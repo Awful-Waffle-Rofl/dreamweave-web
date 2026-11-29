@@ -110,7 +110,6 @@ function isAssetBase(v: string): boolean {
   }
 }
 
-/** DreamWeave fork: an https URL or a same-origin path (never protocol-relative, never http). */
 /**
  * DreamWeave fork: the creator's catalog URL, an https URL with a plain host (no wildcard, no userinfo) or a
  * same-origin path, with no quote, backslash, whitespace or ';' (the origin goes into the CSP). The SAME two

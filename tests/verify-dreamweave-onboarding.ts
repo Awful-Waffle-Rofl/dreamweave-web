@@ -673,6 +673,24 @@ describe('the credential record', () => {
     expect(c.username).toBe(d.username);
   });
 
+  it('IndexedDB lifecycle: versionchange closes and the next call reopens; a browser close reopens; blocked waits', async () => {
+    const idb = fakeIndexedDb();
+    const b = indexedDbBackend(idb.factory);
+    await b.put('dreamweave', 1);
+    expect(idb.connections).toHaveLength(1);
+    idb.connections[0].onversionchange();
+    expect(idb.connections[0].closed).toBe(true); // let the other tab upgrade
+    expect(await b.get('dreamweave')).toBe(1); // reopened cleanly, not a closed-connection error
+    expect(idb.connections).toHaveLength(2);
+    idb.connections[1].closed = true; idb.connections[1].onclose();
+    expect(await b.get('dreamweave')).toBe(1);
+    expect(idb.connections).toHaveLength(3);
+    // A blocked open is not a failure: it waits for the old connection, then succeeds.
+    const slow = fakeIndexedDb({ blockFirstOpen: true });
+    slow.data.set('dreamweave', 7);
+    expect(await indexedDbBackend(slow.factory).get('dreamweave')).toBe(7);
+  });
+
   it('updatePassword: only for a stored record of that username (case-insensitive), else a no-op', async () => {
     for (const kind of ['memory', 'indexeddb'] as const) {
       const idb = fakeIndexedDb();
@@ -706,7 +724,7 @@ describe('the credential record', () => {
 // A minimal IDBFactory: one database, one object store, async callbacks like the real one. Transactions run one
 // after another (they all overlap on the one store, so a real IDB serialises them too); a readwrite transaction's
 // writes become visible at its commit, which `holdCommit` holds until release().
-function fakeIndexedDb(opts: { holdCommit?: boolean } = {}) {
+function fakeIndexedDb(opts: { holdCommit?: boolean; blockFirstOpen?: boolean } = {}) {
   const data = new Map<string, unknown>();
   const opened: Array<[string, number]> = [];
   const stores = new Set<string>();
@@ -714,10 +732,17 @@ function fakeIndexedDb(opts: { holdCommit?: boolean } = {}) {
   let commits = 0;
   const later = (f: () => void) => setTimeout(f, 0);
   let chain: Promise<void> = Promise.resolve();
-  const db = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const connections: any[] = [];
+  const connect = () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
+    closed: false,
+    close: () => { db.closed = true; },
     objectStoreNames: { contains: (n: string) => stores.has(n) },
     createObjectStore: (n: string) => { stores.add(n); },
     transaction: (_store: string, mode: IDBTransactionMode) => {
+      if (db.closed) throw new DOMException('The database connection is closing.', 'InvalidStateError');
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const tx: any = { error: null };
       const writes = new Map<string, unknown>();
@@ -750,16 +775,23 @@ function fakeIndexedDb(opts: { holdCommit?: boolean } = {}) {
       return tx;
     },
   };
+  connections.push(db);
+  return db;
+  };
   const factory = {
     open: (name: string, version: number) => {
       opened.push([name, version]);
-      const r: Record<string, unknown> = { result: db };
-      later(() => { (r.onupgradeneeded as () => void)?.(); (r.onsuccess as () => void)?.(); });
+      const r: Record<string, unknown> = { result: connect() };
+      const blocked = opts.blockFirstOpen && opened.length === 1;
+      later(() => {
+        if (blocked) { (r.onblocked as () => void)?.(); setTimeout(() => { (r.onupgradeneeded as () => void)?.(); (r.onsuccess as () => void)?.(); }, 20); return; }
+        (r.onupgradeneeded as () => void)?.(); (r.onsuccess as () => void)?.();
+      });
       return r;
     },
   } as unknown as IDBFactory;
   const release = () => { while (held.length) held.shift()!(); };
-  return { factory, data, opened, stores, release, held, commits: () => commits };
+  return { factory, data, opened, stores, release, held, connections, commits: () => commits };
 }
 
 // -------------------------------------------------------------------------
@@ -788,7 +820,11 @@ function charList(chars: Array<{ id: number; name: string; deleteTime?: number }
   w.writeUInt32(0); w.writeUInt32(slots); w.writeString16(account); w.writeUInt32(1); w.writeUInt32(1);
   return w.toBuffer();
 }
-const msg = (opcode: number): ConnectionEvent => ({ type: 'message', data: { type: 'direct', opcode, payload: new Uint8Array(0) } });
+const msg = (opcode: number, payload: Uint8Array = new Uint8Array(0)): ConnectionEvent => ({ type: 'message', data: { type: 'direct', opcode, payload } });
+const bootBody = (reason: string) => { const w = new BinaryWriter(256); w.writeString16(reason); return w.toBuffer(); };
+// ACE origin/master AuthenticationHandler.cs, the two login boots (wrong password; wrong client version).
+const ACE_PASSWORD_BOOT = ' because the password entered for this account was not correct';
+const ACE_VERSION_BOOT = ' because your client is not the correct version for this server. Please visit http://play.emu.ac/ to update to latest client';
 const login = (c: FakeConn, account = 'dwabcdefghij', chars: Array<{ id: number; name: string }> = []) => {
   c.emit({ type: 'connected' });
   c.emit({ type: 'characterList', data: charList(chars, account) });
@@ -953,10 +989,14 @@ describe('the headless session', () => {
     expect(inCreate.sent).toHaveLength(1);
   });
 
-  it('AccountBoot at login is a refusal of the stored credentials', async () => {
-    const conn = new FakeConn((c) => { c.emit({ type: 'connected' }); c.emit(msg(GameMessageOpcode.AccountBoot)); });
-    expect(await run(conn)).toEqual({ kind: 'failed', reason: 'credentials_refused' });
-    expect(conn.sent).toHaveLength(0);
+  it('AccountBoot at login: credentials_refused only for ACE\'s wrong-password reason, otherwise refused', async () => {
+    const boot = (body: Uint8Array) => new FakeConn((c) => { c.emit({ type: 'connected' }); c.emit(msg(GameMessageOpcode.AccountBoot, body)); });
+    const pw = boot(bootBody(ACE_PASSWORD_BOOT));
+    expect(await run(pw)).toEqual({ kind: 'failed', reason: 'credentials_refused' });
+    expect(pw.sent).toHaveLength(0);
+    expect(await run(boot(bootBody(ACE_VERSION_BOOT)))).toEqual({ kind: 'failed', reason: 'refused' });
+    expect(await run(boot(new Uint8Array(0)))).toEqual({ kind: 'failed', reason: 'refused' }); // reason null: no body
+    expect(await run(boot(new Uint8Array([0xff])))).toEqual({ kind: 'failed', reason: 'refused' }); // unreadable
   });
 
   it('serverTimeout, and the Pending / DatabaseDown / Corrupt answers', async () => {

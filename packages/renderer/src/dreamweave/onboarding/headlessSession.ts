@@ -20,11 +20,12 @@
  *    so a mismatch fails the attempt cleanly instead of racing the create.
  */
 import {
-  createConnection, parseCharacterList, GameMessageGroup, GameMessageOpcode, EOR_LOGIN_PROFILE,
+  BinaryReader, createConnection, parseCharacterList, GameMessageGroup, GameMessageOpcode, EOR_LOGIN_PROFILE,
   type ConnectionEvent, type ConnectionListener, type CharacterCreateResponseData,
 } from '@ac/network';
 import { CharacterError, characterErrorMessage } from '@ac/shared';
 import { DAT_ITERATIONS } from '../files/pins.js';
+import { PASSWORD_MISMATCH_BOOT_REASON } from '../../session/AccountBoot.js';
 
 /** What the headless session needs from a connection (ClientConnection satisfies it; tests pass a fake). */
 export interface HeadlessConnection {
@@ -77,6 +78,21 @@ export interface HeadlessCreateOptions {
 }
 
 /** CharacterGenerationVerificationResponse (ACE Network/Enum). */
+/**
+ * Whether an AccountBoot body (ACE GameMessageBootAccount: an optional String16L reason, absent when the reason is
+ * null) carries ACE's wrong-password reason: AuthenticationHandler.cs on ACE origin/master,
+ * `new GameMessageBootAccount(" because the password entered for this account was not correct")`, the same text
+ * as webAC's PASSWORD_MISMATCH_BOOT_REASON. Compared exactly, ignoring surrounding whitespace.
+ */
+export function isPasswordMismatchBoot(payload: Uint8Array | undefined): boolean {
+  if (!payload || payload.length < 2) return false;
+  try {
+    return new BinaryReader(payload).readString16().trim() === PASSWORD_MISMATCH_BOOT_REASON.trim();
+  } catch {
+    return false;
+  }
+}
+
 export const CREATE_RESPONSE = { Ok: 1, Pending: 2, NameInUse: 3, NameBanned: 4, Corrupt: 5, DatabaseDown: 6, AdminPrivilegeDenied: 7 } as const;
 
 function defaultConnection(url: string): HeadlessConnection {
@@ -180,11 +196,14 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
         case 'characterList': onCharacterList(e.data as Uint8Array); break;
         case 'characterCreateResponse': onCreateResponse(e.data as CharacterCreateResponseData); break;
         case 'message': {
-          const op = (e.data as { opcode?: number } | undefined)?.opcode;
+          const m = e.data as { opcode?: number; payload?: Uint8Array } | undefined;
+          const op = m?.opcode;
           if (op === GameMessageOpcode.AccountBanned) fail('banned');
-          // AccountBoot at login: ACE's answer to a password that does not match (or a wrong client version);
-          // while waiting on DDD: the dat iterations differ (DDDHandler).
-          else if (op === GameMessageOpcode.AccountBoot) fail(phase === 'login' ? 'credentials_refused' : phase === 'ddd' ? 'files_mismatch' : 'refused');
+          // AccountBoot at login: credentials_refused only for ACE's wrong-password reason; any other login boot
+          // (a wrong client version, ...) stays `refused`. While waiting on DDD: the dat iterations differ (DDDHandler).
+          else if (op === GameMessageOpcode.AccountBoot) {
+            fail(phase === 'login' ? (isPasswordMismatchBoot(m?.payload) ? 'credentials_refused' : 'refused') : phase === 'ddd' ? 'files_mismatch' : 'refused');
+          }
           else if (op === GameMessageOpcode.DDD_EndDDD && phase === 'ddd') sendCreate();
           break;
         }

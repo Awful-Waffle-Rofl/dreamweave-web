@@ -146,9 +146,18 @@ export function indexedDbBackend(factory: IDBFactory | undefined = (globalThis a
     db ??= new Promise<IDBDatabase>((resolve, reject) => {
       const r = factory.open(ACCOUNT_DB_NAME, ACCOUNT_DB_VERSION);
       r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(ACCOUNT_STORE)) r.result.createObjectStore(ACCOUNT_STORE); };
-      r.onsuccess = () => resolve(r.result);
+      r.onsuccess = () => {
+        const d = r.result;
+        // Another tab (or a later build) wants a new version: let it go, and reopen on the next call.
+        d.onversionchange = () => { d.close(); db = null; };
+        // The browser closed the connection (storage cleared, ...): reopen on the next call.
+        d.onclose = () => { db = null; };
+        resolve(d);
+      };
       r.onerror = () => reject(r.error ?? new Error('IndexedDB open failed'));
-      r.onblocked = () => reject(new Error('IndexedDB open blocked'));
+      // Blocked: an older connection elsewhere has not closed yet. Not an error: the request stays pending and
+      // succeeds once that connection closes (its own onversionchange closes it).
+      r.onblocked = () => undefined;
     }).catch((e) => { db = null; throw e; });
     return db;
   };
