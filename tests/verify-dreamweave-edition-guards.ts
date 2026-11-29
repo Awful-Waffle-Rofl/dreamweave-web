@@ -261,6 +261,58 @@ describe('6. the DreamWeave image ships no webAC site', () => {
   });
 });
 
+describe('6b. the release builder defaults to DreamWeave\'s own site and cache', () => {
+  const stamped = (tmp: string) => {
+    const dist = join(tmp, 'dist');
+    mkdirSync(join(dist, 'assets'), { recursive: true });
+    writeFileSync(join(dist, 'assets', 'dw.js'), '//');
+    writeFileSync(join(dist, 'index.html'), '<html><head><meta name="acjs-edition" content="dreamweave" /></head></html>');
+    return dist;
+  };
+  const list = (d: string, base = d): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(join(d, e.name), base) : [join(d, e.name).slice(base.length + 1)]));
+
+  it('a DreamWeave env with NO --site ships no webAC page, .webp, og-image, sitemap or llms.txt; --site deploy/web/site is refused', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'dw-site-'));
+    try {
+      const dist = stamped(tmp);
+      const out = join(tmp, 'out');
+      const run = (extra: string[], o = out) => spawnSync('node', [resolve(ROOT, 'tools/build-web-release.mjs'), '--dist', dist, '--out', o, '--build', 'b1', '--env', resolve(ROOT, 'deploy/web/env/dreamweave.json'), ...extra],
+        { env: { PATH: process.env.PATH ?? '', HOME: tmp }, encoding: 'utf8' });
+      const r = run([]);
+      expect(r.status, r.stderr).toBe(0);
+      const files = list(out);
+      expect(files.filter((f) => /\.webp$|og-image|sitemap|llms|^(about|eras|servers|mac-linux|how-to-play)/.test(f))).toEqual([]);
+      expect(files).toContain('robots.txt');
+      expect(readFileSync(join(out, 'robots.txt'), 'utf8')).toBe('User-agent: *\nDisallow: /\n');
+      const refused = run(['--site', resolve(ROOT, 'deploy/web/site')], join(tmp, 'out2'));
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toMatch(/must not be deploy\/web\/site/);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it('the carried-over asset cache is per edition: a DreamWeave release never merges upstream chunks', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'dw-cache-'));
+    try {
+      const seed = (cacheDir: string, name: string) => {
+        mkdirSync(join(tmp, '.cache/webac', cacheDir, 'old1/assets'), { recursive: true });
+        writeFileSync(join(tmp, '.cache/webac', cacheDir, 'old1/assets', name), '//');
+      };
+      seed('web-assets', 'upstream-chunk.js');
+      seed('web-assets-dreamweave', 'dreamweave-chunk.js');
+      const dist = stamped(tmp);
+      const out = join(tmp, 'out');
+      const r = spawnSync('node', [resolve(ROOT, 'tools/build-web-release.mjs'), '--dist', dist, '--out', out, '--build', 'b2', '--env', resolve(ROOT, 'deploy/web/env/dreamweave.json')],
+        { env: { PATH: process.env.PATH ?? '', HOME: tmp }, encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+      const assets = readdirSync(join(out, 'assets'));
+      expect(assets).toContain('dreamweave-chunk.js');
+      expect(assets).not.toContain('upstream-chunk.js');
+      expect(existsSync(join(tmp, '.cache/webac/web-assets-dreamweave/b2/assets/dw.js'))).toBe(true);
+      expect(existsSync(join(tmp, '.cache/webac/web-assets/b2'))).toBe(false); // upstream's cache untouched
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+});
+
 describe('7. index.html carries no webAC identity in the DreamWeave build', () => {
   const html = read('packages/renderer/index.html');
   it('the DreamWeave page has the owner copy and no playwebac, jakemmarsh, og, canonical or JSON-LD', () => {

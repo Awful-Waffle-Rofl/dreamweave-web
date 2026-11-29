@@ -30,7 +30,7 @@ export interface EditionState { edition: Edition; features: EditionFeatures }
  * (vite.config.ts also refuses to build with one).
  */
 export function buildEdition(): Edition | null {
-  const v: unknown = import.meta.env.VITE_ACJS_EDITION;
+  const v: unknown = import.meta.env?.VITE_ACJS_EDITION;
   if (typeof v !== 'string' || v === '') return null;
   return v === 'webac' ? 'webac' : 'dreamweave';
 }
