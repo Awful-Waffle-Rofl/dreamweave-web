@@ -983,6 +983,13 @@ async function loadEraDat(
   src: DatSource, label: string,
   onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void,
 ): Promise<ArrayBuffer> {
+  // DreamWeave fork: the player's own file from OPFS, no fetch and no DatCache (dreamweave/files/localSource.ts).
+  if (src.kind === 'local') {
+    const { readLocalDat } = await import('./dreamweave/files/localSource.js');
+    const buf = await readLocalDat(src.role);
+    if (patchCancelled) throw patchAbortError();
+    return buf;
+  }
   return fetchDat(src.url, label, onProgress, src.cacheNamespace);
 }
 
@@ -990,6 +997,7 @@ async function initRangedDatSplash(): Promise<boolean> {
   try {
     const t0 = performance.now();
     const portalSrc = eraDatPlan.sources.portal;
+    if (portalSrc.kind !== 'url') return false; // DreamWeave fork: a local file has no byte-range fetch; the splash waits for the whole portal
     const files = await loadPatchSplashFiles(httpRangeFetcher(portalSrc.url, patchAbort?.signal));
     console.log(`[AC] patch screen: ${files.fileIds.length} splash files read by byte range in ${Math.round(performance.now() - t0)} ms`);
     if (patchCancelled || datSplashBuilt || !patchScreenActive) return datSplashBuilt;
@@ -1579,6 +1587,8 @@ async function main() {
     ? skippedWeenieSideTables()
     : startWeenieSideTables({ url: (path) => assetUrl(runtimeConfig, path) });
 
+  // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
+  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate();
   preworldReporter.bootStage('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch
