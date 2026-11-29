@@ -319,3 +319,22 @@ export async function addCharacter(server: string, name: string, now: number = D
   });
   return result;
 }
+
+/**
+ * Front door (Remember me): keep the account the player signed in with, under the same v1 record. The record for
+ * this username keeps its createdAt, claimed flag and characters and gets the new password; a record for another
+ * username (or none, or an unreadable one) is replaced by a fresh record for this login. The caller passes the
+ * name ACE stores (lower case, validGeneratedUsername). Resolves with what is stored, read back after the commit.
+ */
+export async function saveSignedInAccount(server: string, username: string, password: string, now: number = Date.now()): Promise<DreamWeaveAccountRecord> {
+  if (!validGeneratedUsername(username) || password.length === 0) throw new Error('the account could not be saved in this browser');
+  const s = store();
+  await s.modify(server, (v) => {
+    const cur = parseAccountRecord(v, server);
+    if (cur && cur.username === username) return cur.password === password ? undefined : { ...cur, password };
+    return { v: 1, server, username, password, createdAt: now, claimed: false, characters: [] } satisfies DreamWeaveAccountRecord;
+  });
+  const back = parseAccountRecord(await s.get(server), server);
+  if (!back || back.username !== username || back.password !== password) throw new Error('the account could not be saved in this browser');
+  return back;
+}
