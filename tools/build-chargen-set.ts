@@ -11,9 +11,10 @@
  * Deploying the output is owner-only (see docs/chargen-set.md).
  */
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.ts';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.ts';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
@@ -27,17 +28,24 @@ function arg(name: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
-/** True when `p` is inside this repository's directory or inside any git work tree. */
+/**
+ * True unless `p` is provably outside every git work tree. Fails CLOSED: only
+ * git's own "not a git repository" answer (exit 128) counts as outside; git
+ * missing from PATH, a permissions failure or anything else refuses.
+ */
 export function insideGitWorktree(p: string): boolean {
-  const abs = resolve(p);
-  if (abs === ROOT || abs.startsWith(ROOT + sep)) return true;
-  let dir = abs;
+  let dir = resolve(p);
   while (!existsSync(dir)) dir = dirname(dir);
+  const real = realpathSync(dir); // symlinks resolved before any prefix test
+  const root = realpathSync(ROOT);
+  if (real === root || real.startsWith(root + sep)) return true;
   try {
-    execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { stdio: 'pipe' });
+    execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], { stdio: 'pipe' });
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    const err = e as { status?: number | null; stderr?: Buffer };
+    const outside = err.status === 128 && /not a git repository/i.test(err.stderr?.toString() ?? '');
+    return !outside;
   }
 }
 
@@ -97,4 +105,4 @@ async function main(): Promise<void> {
   console.log(`\nwrote ${listFiles(v1).length} files under ${relative(process.cwd(), join(base, 'chargen')) || join(base, 'chargen')}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) void main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) void main();

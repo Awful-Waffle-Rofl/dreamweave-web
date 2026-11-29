@@ -21,13 +21,13 @@ import { DatClosure, type ClosureStore } from '../../packages/renderer/src/dat/s
 import { fileKey, splitFileKey } from '../../packages/renderer/src/dat/streaming/DatStore.js';
 import { chargenAppearanceIds, chargenBaseIds, chargenOptionIds } from '../../packages/renderer/src/models/ChargenPrefetch.js';
 import {
-  CHARGEN_FILE_ID, CHARGEN_SET_VERSION, SMALL_GZIP_LIMIT, bigFilesNeeded, hashBytes, writePack, writePointer,
+  CHARGEN_ALLOWED_TYPES, CHARGEN_FILE_ID, CHARGEN_SET_VERSION, SMALL_GZIP_LIMIT, bigFilesNeeded, hashBytes, isAllowedChargenId, writePack, writePointer,
   type ChargenPackIndex, type ChargenPointer, type IndexEntry, type PointerPack,
 } from '../../packages/renderer/src/dreamweave/chargenSet/format.js';
 import { chargenSources } from '../measure-chargen-prefetch.js';
 import { LocalClosureStore } from './area-packs.js';
 
-/** gzip level 6, header mtime 0, OS byte pinned: identical bytes on every platform and run. */
+/** gzip level 6, header mtime 0, OS byte pinned: same bytes on every run on one machine and Node version (zlib's deflate output is not specified across versions). */
 export function gzipStable(data: Uint8Array): Uint8Array {
   const out = new Uint8Array(gzipSync(data, { level: 6 }));
   out[4] = out[5] = out[6] = out[7] = 0; // mtime
@@ -63,28 +63,46 @@ export function chargenClickVariants(sex: SexCG): Array<[string, Appearance]> {
   return v;
 }
 
-/** Shade steps the coverage check walks for every colour disk (the palettes a shade picks). */
-export const HUE_STEPS: readonly number[] = [0, 0.13, 0.27, 0.41, 0.55, 0.69, 0.83, 0.999];
+/** The shades that land on every palette of a PalSet of `n` palettes: the middle of each palette's slot. */
+const palSetHues = (n: number): number[] => Array.from({ length: n }, (_, i) => (i + 0.5) / n);
+type Src = ReturnType<typeof chargenSources>;
+
+/** Shades covering every palette of every PalSet a gear item's colour templates reference. */
+function gearHues(g: { clothingTable: number }, src: Src): number[] {
+  const hues = new Set<number>();
+  const table = g.clothingTable ? src.loadClothingTable(g.clothingTable) : null;
+  for (const effect of table?.clothingSubPalEffects.values() ?? []) {
+    for (const sub of effect.cloSubPalettes) {
+      const n = src.loadPaletteSet(sub.paletteSet)?.paletteList.length ?? 0;
+      for (const h of palSetHues(n)) hues.add(h);
+    }
+  }
+  return [...hues].sort((a, b) => a - b);
+}
 
 /**
  * Every option value a player can reach, including the colour / shade
- * dimensions the click variants leave at default: every hair / skin shade,
- * and every clothing item at every shade (colour template 0) and at every
- * offered colour template (at a shade rotated with the item and template, so
- * each pairing of template and shade is not walked, but each is walked often).
+ * dimensions the click variants leave at default: every skin shade, every
+ * hair colour at every shade, and every clothing item at every shade that
+ * picks a distinct palette of any of its PalSets (colour template 0), plus
+ * every offered colour template at a shade rotated with item and template.
+ * Shades are derived per PalSet from its palette count, never a fixed grid.
  */
-export function chargenCoverageVariants(sex: SexCG): Array<[string, Appearance]> {
+export function chargenCoverageVariants(sex: SexCG, src: Src): Array<[string, Appearance]> {
   const app = defaultAppearance(sex);
   const v = chargenClickVariants(sex);
-  for (const h of HUE_STEPS) {
-    v.push([`skinHue${h}`, { ...app, skinHue: h }]);
-    sex.hairColorList.forEach((_, i) => v.push([`haircol${i}@${h}`, { ...app, hairColor: i, hairHue: h }]));
-  }
+  const skinN = sex.skinPalSet ? src.loadPaletteSet(sex.skinPalSet)?.paletteList.length ?? 0 : 0;
+  for (const h of palSetHues(skinN)) v.push([`skinHue${h}`, { ...app, skinHue: h }]);
+  sex.hairColorList.forEach((palSet, i) => {
+    for (const h of palSetHues(src.loadPaletteSet(palSet)?.paletteList.length ?? 0)) v.push([`haircol${i}@${h}`, { ...app, hairColor: i, hairHue: h }]);
+  });
   for (const [list, f] of [[sex.headgearList, 'headgear'], [sex.shirtList, 'shirt'], [sex.pantsList, 'pants'], [sex.footwearList, 'footwear']] as const) {
-    list.forEach((_, i) => {
-      for (const h of HUE_STEPS) v.push([`${f}${i}@${h}`, { ...app, [`${f}Style`]: i, [`${f}Hue`]: h }]);
+    list.forEach((g, i) => {
+      const hues = gearHues(g, src);
+      for (const h of hues) v.push([`${f}${i}@${h}`, { ...app, [`${f}Style`]: i, [`${f}Hue`]: h }]);
+      if (!hues.length) return;
       sex.clothingColorsList.forEach((_c, c) => {
-        const h = HUE_STEPS[(i + c) % HUE_STEPS.length];
+        const h = hues[(i + c) % hues.length];
         v.push([`${f}${i}c${c}@${h}`, { ...app, [`${f}Style`]: i, [`${f}Color`]: c, [`${f}Hue`]: h }]);
       });
     });
@@ -159,7 +177,7 @@ export async function planChargenSet(db: DatDatabase): Promise<Plan> {
         const figureRoots = [...new Set([...run(() => chargenAppearanceIds(sex, app, src)), ...run(() => chargenBaseIds(sex, src, heritage))])];
         const optionRoots = run(() => chargenOptionIds(sex, src, heritage));
         const variantRoots = chargenClickVariants(sex).map(([name, a]) => ({ name, roots: run(() => chargenAppearanceIds(sex, a, src)) }));
-        for (const [, a] of chargenCoverageVariants(sex)) run(() => chargenAppearanceIds(sex, a, src));
+        for (const [, a] of chargenCoverageVariants(sex, src)) run(() => chargenAppearanceIds(sex, a, src));
         const structural = new Set([...rec].filter((id) => db.hasFile(id)));
         rec = null;
         const figure = await closureOfAll([...figureRoots, ...structural]);
@@ -170,6 +188,12 @@ export async function planChargenSet(db: DatDatabase): Promise<Plan> {
         for (const c of clicks) for (const x of c.files) reachable.add(x);
         for (const x of structural) reachable.add(x);
         pairs.push({ heritage, gender, name: `${heritage} ${group.name} ${gender === 1 ? 'M' : 'F'}`, sex, structural, figure, reachable, clicks, figureRoots });
+      }
+    }
+    // Every reachable id's own closure (not just the roots'): an index entry's deps are its true closure's big files.
+    for (const p of pairs) {
+      for (const id of [...p.reachable]) {
+        for (const x of await closure(id)) if (!p.reachable.has(x)) throw new Error(`${p.name}: closure of 0x${id.toString(16)} reaches 0x${x.toString(16)}, which is not reachable`);
       }
     }
     const payloadC = new Map<number, Uint8Array>();
@@ -224,6 +248,12 @@ const stat = (xs: number[]): Stat => {
 
 export async function buildChargenSet(db: DatDatabase, portalSha256: string): Promise<BuiltSet> {
   const plan = await planChargenSet(db);
+  const offenders = new Map<number, string>();
+  for (const p of plan.pairs) for (const id of p.reachable) if (!isAllowedChargenId(id)) offenders.set(id, p.name);
+  if (offenders.size) {
+    throw new Error(`reachable files of a type outside CHARGEN_ALLOWED_TYPES (${[...CHARGEN_ALLOWED_TYPES].map((t) => t.toString(16)).join(',')}): ` +
+      [...offenders].map(([id, n]) => `0x${id.toString(16)} (${n})`).slice(0, 20).join(', ') + ` (${offenders.size} total)`);
+  }
   const objects = new Map<string, Uint8Array>();
   const hashes = new Map<number, string>();
   const hashOf = (id: number): string => { let h = hashes.get(id); if (!h) hashes.set(id, h = hashBytes(plan.payload(id))); return h; };

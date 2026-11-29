@@ -30,7 +30,7 @@
  * click's whole need is: for each root id the click reads, the root itself if
  * it is big, plus its deps - fetchable in one parallel batch (bigFilesNeeded).
  */
-import { parsePack } from '../../../../dat-parser/src/streaming/DatSetFormat.js';
+import { parsePack } from '@ac/dat-parser/streaming/DatSetFormat.js';
 import { sha256Hex } from '../files/sha256.js';
 
 export const CHARGEN_SET_VERSION = 1;
@@ -40,6 +40,14 @@ export const SMALL_GZIP_LIMIT = 4096;
 export const INDEX_FILE_ID = 0xffffffff;
 /** The CharGen file every pack's ids are computed from. */
 export const CHARGEN_FILE_ID = 0x0e000002;
+/**
+ * The DAT file types (id >>> 24) a chargen set may carry: exactly those the
+ * pinned build reaches (every pack index dumped and checked). The build tool
+ * refuses to write any other type and readPack refuses an index naming one, so
+ * the set cannot grow into world data (Scene 0x12, Region 0x13, ...) unnoticed.
+ */
+export const CHARGEN_ALLOWED_TYPES: ReadonlySet<number> = new Set([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x08, 0x0e, 0x0f, 0x10, 0x11, 0x25, 0x32, 0x33]);
+export const isAllowedChargenId = (id: number): boolean => CHARGEN_ALLOWED_TYPES.has((id >>> 24) & 0xff);
 
 export class ChargenSetError extends Error {
   constructor(message: string) {
@@ -118,17 +126,40 @@ export function verifyHash(bytes: Uint8Array, hash: string, size?: number, what 
   if (got !== hash) throw new ChargenSetError(`${what}: hash ${got} does not match ${hash}`);
 }
 
-/** Inflate gzip bytes with the platform's DecompressionStream. */
-export async function gunzip(stored: Uint8Array): Promise<Uint8Array> {
+/**
+ * Inflate gzip bytes with the platform's DecompressionStream. With `maxBytes`
+ * the output is read as a stream and the read is cancelled, with a
+ * ChargenSetError, the moment it passes the cap (a gzip bomb never inflates
+ * fully). Callers pass the size the pointer / index declared.
+ */
+export async function gunzip(stored: Uint8Array, maxBytes?: number): Promise<Uint8Array> {
   const ds = new DecompressionStream('gzip');
-  const body = new Blob([stored as BlobPart]).stream().pipeThrough(ds);
-  return new Uint8Array(await new Response(body).arrayBuffer());
+  const reader = new Blob([stored as BlobPart]).stream().pipeThrough(ds).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (maxBytes !== undefined && total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ChargenSetError(`inflated past the declared ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.byteLength; }
+  return out;
 }
 
-/** Inflate a stored object and verify it against its content hash. */
+/** Inflate a stored object (output capped at `size` when given) and verify it against its content hash. */
 export async function openObject(stored: Uint8Array, hash: string, size?: number, what = 'object'): Promise<Uint8Array> {
   let bytes: Uint8Array;
-  try { bytes = await gunzip(stored); } catch (e) { throw new ChargenSetError(`${what}: not valid gzip (${e instanceof Error ? e.message : String(e)})`); }
+  try { bytes = await gunzip(stored, size); } catch (e) {
+    if (e instanceof ChargenSetError) throw new ChargenSetError(`${what}: ${e.message}`);
+    throw new ChargenSetError(`${what}: not valid gzip (${e instanceof Error ? e.message : String(e)})`);
+  }
   verifyHash(bytes, hash, size, what);
   return bytes;
 }
@@ -216,15 +247,51 @@ export interface ChargenPack {
   files: Map<number, Uint8Array>;
 }
 
-/** Parse an UNCOMPRESSED pack: split the index off, verify every payload against it. */
+const DEC = /^\d+$/;
+
+/** Ids of an ACPK in file order, read straight from its header (parsePack's Map would hide a duplicate). */
+function acpkIds(bytes: Uint8Array): number[] {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = dv.getUint32(4, true);
+  const ids: number[] = [];
+  for (let i = 0; i < count; i++) ids.push(dv.getUint32(8 + i * 12, true));
+  return ids;
+}
+
+/** Validate an index as untrusted input. */
+function checkIndex(index: ChargenPackIndex): void {
+  if (!index || index.v !== CHARGEN_SET_VERSION || typeof index.files !== 'object' || index.files === null || Array.isArray(index.files)) throw new ChargenSetError('pack: bad index');
+  if (!Number.isInteger(index.heritage) || !Number.isInteger(index.gender)) throw new ChargenSetError('pack: bad index heritage / gender');
+  const entries = Object.entries(index.files);
+  for (const [k, e] of entries) {
+    if (!DEC.test(k) || Number(k) > 0xfffffffe) throw new ChargenSetError(`pack: bad index key "${k}"`);
+    if (!isAllowedChargenId(Number(k))) throw new ChargenSetError(`pack: index names 0x${Number(k).toString(16)}, a file type a chargen set never carries`);
+    if (typeof e !== 'object' || e === null || typeof e.hash !== 'string' || !HEX64.test(e.hash)) throw new ChargenSetError(`pack: bad hash for ${k}`);
+    if (!Number.isInteger(e.size) || e.size < 0) throw new ChargenSetError(`pack: bad size for ${k}`);
+    if (e.big !== undefined && e.big !== true) throw new ChargenSetError(`pack: bad big flag for ${k}`);
+    if (e.deps !== undefined) {
+      if (!Array.isArray(e.deps) || e.deps.length === 0) throw new ChargenSetError(`pack: bad deps for ${k}`);
+      let prev = -1;
+      for (const d of e.deps) {
+        if (!Number.isInteger(d) || d <= prev) throw new ChargenSetError(`pack: deps of ${k} are not a sorted list of ids`);
+        prev = d;
+        if (index.files[String(d)]?.big !== true) throw new ChargenSetError(`pack: dep ${d} of ${k} is not a big file in this index`);
+      }
+    }
+  }
+}
+
+/** Parse an UNCOMPRESSED pack: split the index off, validate it, verify every payload against it. */
 export function readPack(bytes: Uint8Array): ChargenPack {
   let parsed;
   try { parsed = parsePack(bytes); } catch (e) { throw new ChargenSetError(`pack: ${e instanceof Error ? e.message : String(e)}`); }
+  const ids = acpkIds(bytes);
+  if (new Set(ids).size !== ids.length) throw new ChargenSetError('pack: duplicate file id');
   const raw = parsed.files.get(INDEX_FILE_ID);
   if (!raw) throw new ChargenSetError('pack: no index');
   let index: ChargenPackIndex;
   try { index = JSON.parse(dec.decode(raw)) as ChargenPackIndex; } catch { throw new ChargenSetError('pack: index is not JSON'); }
-  if (index.v !== CHARGEN_SET_VERSION || typeof index.files !== 'object' || index.files === null) throw new ChargenSetError('pack: bad index');
+  checkIndex(index);
   const files = new Map<number, Uint8Array>();
   for (const [id, data] of parsed.files) {
     if (id === INDEX_FILE_ID) continue;
@@ -242,7 +309,7 @@ export function readPack(bytes: Uint8Array): ChargenPack {
 
 /** Inflate a stored pack, verify it against its pointer entry, and read it. */
 export async function openPack(stored: Uint8Array, entry: PointerPack): Promise<ChargenPack> {
-  const bytes = await openObject(stored, entry.hash, entry.size, `pack ${entry.heritage}:${entry.gender}`);
+  const bytes = await openObject(stored, entry.hash, entry.size, `pack ${entry.heritage}:${entry.gender}`); // output capped at the pointer's size
   const pack = readPack(bytes);
   if (pack.index.heritage !== entry.heritage || pack.index.gender !== entry.gender) throw new ChargenSetError('pack: index is for another heritage + sex');
   return pack;

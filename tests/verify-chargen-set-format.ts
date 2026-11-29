@@ -6,16 +6,17 @@
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
-  CHARGEN_SET_VERSION, INDEX_FILE_ID, ChargenSetError, bigFilesNeeded, hashBytes, objectUrl, openObject, openPack, packFor, packUrl, parsePointer,
+  CHARGEN_ALLOWED_TYPES, CHARGEN_SET_VERSION, INDEX_FILE_ID, gunzip, ChargenSetError, bigFilesNeeded, hashBytes, objectUrl, writeAcpk, openObject, openPack, packFor, packUrl, parsePointer,
   pointerUrl, readPack, verifyHash, writePack, writePointer,
   type ChargenPackIndex, type IndexEntry,
 } from '../packages/renderer/src/dreamweave/chargenSet/format.js';
+import { gzipSync } from 'node:zlib';
 import { gzipStable } from '../tools/lib/chargen-set-build.js';
 
 const nodeSha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const bytesOf = (s: string) => new TextEncoder().encode(s);
 
-/** Files: 0x06000001 big (not in pack), 0x06000002 big dep of 0x0d000001, small ones in the pack. */
+/** Files: 0x06000001 big (not in pack), 0x06000002 big dep of 0x10000001, small ones in the pack. */
 function synthetic() {
   const big1 = bytesOf('big-one-'.repeat(900));
   const big2 = bytesOf('big-two-'.repeat(700));
@@ -26,10 +27,10 @@ function synthetic() {
     [String(0x06000001)]: { ...entry(big1), big: true },
     [String(0x06000002)]: { ...entry(big2), big: true },
     [String(0x04000001)]: entry(s1),
-    [String(0x0d000001)]: { ...entry(s2), deps: [0x06000001, 0x06000002] },
+    [String(0x10000001)]: { ...entry(s2), deps: [0x06000001, 0x06000002] },
   };
   const index: ChargenPackIndex = { v: CHARGEN_SET_VERSION, heritage: 3, gender: 2, files };
-  const inPack = [{ id: 0x0d000001, data: s2 }, { id: 0x04000001, data: s1 }];
+  const inPack = [{ id: 0x10000001, data: s2 }, { id: 0x04000001, data: s1 }];
   return { big1, big2, s1, s2, index, inPack };
 }
 
@@ -48,15 +49,15 @@ describe('chargen set format', () => {
     expect(packFor(p, 3, 1)).toBeUndefined();
 
     const pack = await openPack(stored, packFor(p, 3, 2)!);
-    expect([...pack.files.keys()].sort((a, b) => a - b)).toEqual([0x04000001, 0x0d000001]);
+    expect([...pack.files.keys()].sort((a, b) => a - b)).toEqual([0x04000001, 0x10000001]);
     expect(pack.files.get(0x04000001)).toEqual(s1);
-    expect(pack.files.get(0x0d000001)).toEqual(s2);
+    expect(pack.files.get(0x10000001)).toEqual(s2);
     expect(pack.index).toEqual(index);
     expect(readPack(raw).index.files[String(INDEX_FILE_ID)]).toBeUndefined();
 
-    // A click on root 0x0d000001 needs both big files; one already held leaves one.
-    expect(bigFilesNeeded(pack.index, [0x0d000001])).toEqual([0x06000001, 0x06000002]);
-    expect(bigFilesNeeded(pack.index, [0x0d000001, 0x04000001], new Set([0x06000001]))).toEqual([0x06000002]);
+    // A click on root 0x10000001 needs both big files; one already held leaves one.
+    expect(bigFilesNeeded(pack.index, [0x10000001])).toEqual([0x06000001, 0x06000002]);
+    expect(bigFilesNeeded(pack.index, [0x10000001, 0x04000001], new Set([0x06000001]))).toEqual([0x06000002]);
     expect(bigFilesNeeded(pack.index, [0x04000001, 0x0badf00d])).toEqual([]);
     expect(bigFilesNeeded(pack.index, [0x06000002])).toEqual([0x06000002]);
 
@@ -100,13 +101,11 @@ describe('chargen set format', () => {
 
   it('refuses a pack that holds a big file, lacks a small one, or has no index', () => {
     const { index, inPack } = synthetic();
-    const noIndex = (() => { const r = writePack(index, inPack); return r; })();
     expect(() => readPack(new Uint8Array([0x41, 0x43, 0x50, 0x4b, 0, 0, 0, 0]))).toThrow(/no index/);
     const missing = writePack(index, inPack.slice(1));
     expect(() => readPack(missing)).toThrow(/missing/);
     const bigIn = writePack(index, [...inPack, { id: 0x06000001, data: bytesOf('x') }]);
     expect(() => readPack(bigIn)).toThrow(/big file/);
-    expect(noIndex.byteLength).toBeGreaterThan(8);
   });
 
   it('is deterministic: the same input writes the same bytes, whatever the input order', () => {
@@ -133,5 +132,69 @@ describe('chargen set format', () => {
     expect([...g.subarray(0, 3)]).toEqual([0x1f, 0x8b, 8]);
     expect([...g.subarray(4, 8)]).toEqual([0, 0, 0, 0]);
     expect(g[9]).toBe(0xff);
+  });
+
+  it('type fence: an index naming a Scene (0x12) or Region (0x13) id is refused', () => {
+    expect(CHARGEN_ALLOWED_TYPES.has(0x12)).toBe(false);
+    expect(CHARGEN_ALLOWED_TYPES.has(0x13)).toBe(false);
+    for (const bad of [0x13000000, 0x12000001]) {
+      const { index, inPack } = synthetic();
+      const data = bytesOf('world data');
+      const hostile: ChargenPackIndex = { ...index, files: { ...index.files, [String(bad)]: { hash: nodeSha(data), size: data.byteLength } } };
+      expect(() => readPack(writePack(hostile, [...inPack, { id: bad, data }]))).toThrow(/never carries/);
+    }
+  });
+
+  it('gunzip with a cap stops a gzip bomb before it inflates', async () => {
+    const bomb = new Uint8Array(gzipSync(new Uint8Array(64 * 1024 * 1024), { level: 9 }));
+    expect(bomb.byteLength).toBeLessThan(100_000);
+    await expect(gunzip(bomb, 1024)).rejects.toThrow(/declared 1024/);
+    const entry = { heritage: 1, gender: 1, hash: 'a'.repeat(64), size: 1024, stored: bomb.byteLength };
+    await expect(openPack(bomb, entry)).rejects.toThrow(/declared 1024/);
+    await expect(openObject(bomb, 'a'.repeat(64), 1024)).rejects.toThrow(/declared 1024/);
+    expect((await gunzip(gzipStable(bytesOf('ok')), 2)).byteLength).toBe(2);
+  });
+
+  it('validates the index as untrusted input', () => {
+    const mk = (mut: (files: Record<string, unknown>) => void, extra: Array<{ id: number; data: Uint8Array }> = []) => {
+      const { index, inPack } = synthetic();
+      const files = JSON.parse(JSON.stringify(index.files)) as Record<string, unknown>;
+      mut(files);
+      // Raw JSON, not writePack: the writer's own normalisation would hide a hostile index.
+      const raw = bytesOf(JSON.stringify({ ...index, files }));
+      return () => readPack(writeAcpk([...inPack, ...extra, { id: INDEX_FILE_ID, data: raw }]));
+    };
+    const k = String(0x10000001);
+    expect(mk(() => undefined)).not.toThrow();
+    expect(mk((f) => { f['abc'] = f[k]; })).toThrow(/bad index key/);
+    expect(mk((f) => { f['-5'] = f[k]; })).toThrow(/bad index key/);
+    expect(mk((f) => { (f[k] as IndexEntry).hash = 'XYZ'; })).toThrow(/bad hash/);
+    expect(mk((f) => { (f[k] as IndexEntry).size = -1; })).toThrow(/bad size/);
+    expect(mk((f) => { (f[k] as IndexEntry).size = 1.5; })).toThrow(/bad size/);
+    expect(mk((f) => { (f[k] as { big: unknown }).big = 'yes'; })).toThrow(/big flag/);
+    expect(mk((f) => { (f[k] as IndexEntry).deps = [0x06000002, 0x06000001]; })).toThrow(/sorted/);
+    expect(mk((f) => { (f[k] as IndexEntry).deps = [0x06000001, 0x06000001]; })).toThrow(/sorted/);
+    expect(mk((f) => { (f[k] as IndexEntry).deps = [0x06000009]; })).toThrow(/not a big file/);
+    expect(mk((f) => { (f[k] as IndexEntry).deps = [0x04000001]; })).toThrow(/not a big file/); // exists but is small
+    expect(mk((f) => { (f[k] as IndexEntry).deps = []; })).toThrow(/bad deps/);
+  });
+
+  it('rejects hostile ACPK containers: truncated, overlong, out-of-range, duplicate ids', () => {
+    const { index, inPack } = synthetic();
+    const good = writePack(index, inPack);
+    expect(() => readPack(good.subarray(0, 6))).toThrow(ChargenSetError);
+    expect(() => readPack(good.subarray(0, 20))).toThrow(/truncated/);
+    expect(() => readPack(good.subarray(0, good.length - 5))).toThrow(/out of bounds/);
+    const huge = new Uint8Array(good); new DataView(huge.buffer).setUint32(4, 0xffffffff, true);
+    expect(() => readPack(huge)).toThrow(/truncated/);
+    const oob = new Uint8Array(good); new DataView(oob.buffer).setUint32(12, 0xfffffff0, true); // first file's offset
+    expect(() => readPack(oob)).toThrow(/out of bounds/);
+    const overlong = new Uint8Array(good); new DataView(overlong.buffer).setUint32(16, 0xfffffff0, true); // first file's size
+    expect(() => readPack(overlong)).toThrow(/out of bounds/);
+    const badMagic = new Uint8Array(good); badMagic[0] = 0x58;
+    expect(() => readPack(badMagic)).toThrow(/bad magic/);
+    const dup = new Uint8Array(good); const dv = new DataView(dup.buffer);
+    dv.setUint32(8 + 12, dv.getUint32(8, true), true); // second entry's id := first entry's id
+    expect(() => readPack(dup)).toThrow(/duplicate/);
   });
 });

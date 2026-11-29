@@ -16,8 +16,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
+import { DatReader } from '../packages/dat-parser/src/DatReader.js';
+import { CharacterGenerator } from '../packages/dat-parser/src/file-types/CharacterGenerator.js';
+import { DatClosure, type ClosureStore } from '../packages/renderer/src/dat/streaming/DatClosure.js';
+import { fileKey, splitFileKey } from '../packages/renderer/src/dat/streaming/DatStore.js';
+import { loadChargenDidMapper, resolveChargenAnimationDids } from '../packages/renderer/src/ui/ChargenViewAnimation.js';
+import { LocalClosureStore } from '../tools/lib/area-packs.js';
 import { chargenAppearanceIds, chargenBaseIds } from '../packages/renderer/src/models/ChargenPrefetch.js';
-import { bigFilesNeeded, openObject, openPack, packFor, type ChargenPack } from '../packages/renderer/src/dreamweave/chargenSet/format.js';
+import { CHARGEN_ALLOWED_TYPES, bigFilesNeeded, openObject, openPack, packFor, type ChargenPack } from '../packages/renderer/src/dreamweave/chargenSet/format.js';
 import { buildChargenSet, chargenCoverageVariants, defaultAppearance, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -90,7 +96,7 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
     const figureRoots = [...chargenAppearanceIds(sex, defaultAppearance(sex), src), ...chargenBaseIds(sex, src, entry.heritage)];
     const have = new Set<number>();
     for (const id of bigFilesNeeded(pack.index, figureRoots)) { resident.set(id, await fetchBig(pack, id)); have.add(id); }
-    for (const [name, a] of [['default', defaultAppearance(sex)] as [string, unknown], ...chargenCoverageVariants(sex)]) {
+    for (const [name, a] of [['default', defaultAppearance(sex)] as [string, unknown], ...chargenCoverageVariants(sex, src)]) {
       s.misses.clear();
       const roots = chargenAppearanceIds(sex, a as never, src);
       const added: number[] = [];
@@ -134,6 +140,76 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
     expect(builds).toBeGreaterThan(1000);
     expect(big).toBeGreaterThan(500);
   }, 900_000);
+
+  it('type fence: every built index key is an allowed chargen file type', () => {
+    for (const p of built.packs) {
+      for (const k of Object.keys(p.index.files)) expect(CHARGEN_ALLOWED_TYPES.has(Number(k) >>> 24), `${p.name} 0x${Number(k).toString(16)}`).toBe(true);
+    }
+  });
+
+  it('selector icons and the view animations are in every index and resolvable, from ids read off the CharGen itself', async () => {
+    // Read independently of ChargenPrefetch: straight off the CharGen's own lists and the view's DidMapper.
+    const cg = new CharacterGenerator(new DatReader(real.getFileData(0x0e000002)!));
+    const mapper = loadChargenDidMapper(real);
+    let checked = 0;
+    for (let i = 0; i < built.packs.length; i++) {
+      const p = built.packs[i];
+      const sex = cg.heritageGroups.get(p.heritage)!.genders.get(p.gender)!;
+      const ids = new Set<number>();
+      for (const h of sex.hairStyleList) ids.add(h.iconImage);
+      for (const e of sex.eyeStripList) { ids.add(e.iconImage); ids.add(e.iconImageBald); }
+      for (const n of sex.noseStripList) ids.add(n.iconImage);
+      for (const m of sex.mouthStripList) ids.add(m.iconImage);
+      const d = resolveChargenAnimationDids(p.heritage, mapper);
+      for (const a of [d.animation, d.rest, ...d.gestures]) ids.add(a);
+      const pack = await openPackOf(i);
+      expect(ids.size).toBeGreaterThan(10);
+      for (const raw of ids) {
+        const id = raw >>> 0;
+        if (!id || !real.hasFile(id)) continue;
+        const e = pack.index.files[String(id)];
+        expect(e, `${p.name}: 0x${id.toString(16)} missing from the index`).toBeDefined();
+        const need = bigFilesNeeded(pack.index, [id]);
+        for (const n of need) expect(pack.index.files[String(n)]?.big, `${p.name}: dep 0x${n.toString(16)} of 0x${id.toString(16)}`).toBe(true);
+        if (e.big) expect(need, `${p.name}: 0x${id.toString(16)} must name itself`).toContain(id);
+        else expect(pack.files.has(id), `${p.name}: 0x${id.toString(16)} not in the pack`).toBe(true);
+        // Resolvable: after fetching what the index names, the file is resident.
+        const have = new Map(pack.files);
+        for (const n of need) have.set(n, await fetchBig(pack, n));
+        expect(have.has(id), `${p.name}: 0x${id.toString(16)} unresolvable`).toBe(true);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(500);
+  }, 300_000);
+
+  it('every index entry (roots and non-roots) lists exactly the big files of its own closure', async () => {
+    const memo = new Map<number, Set<number>>();
+    const closureOf = async (id: number): Promise<Set<number>> => {
+      let s = memo.get(id);
+      if (!s) {
+        const c = new DatClosure(new LocalClosureStore({ portal: real }) as unknown as ClosureStore);
+        const { keys } = await c.ensure([fileKey('portal', id)]);
+        s = new Set<number>([id]);
+        for (const k of keys) { const { dat, id: x } = splitFileKey(k); if (dat === 'portal' && real.hasFile(x)) s.add(x >>> 0); }
+        memo.set(id, s);
+      }
+      return s;
+    };
+    let entries = 0, withDeps = 0;
+    for (const p of built.packs) {
+      for (const [k, e] of Object.entries(p.index.files)) {
+        const id = Number(k);
+        const truth = [...await closureOf(id)].filter((x) => x !== id && p.index.files[String(x)]?.big).sort((a, b) => a - b);
+        expect(e.deps ?? [], `${p.name} 0x${id.toString(16)}`).toEqual(truth);
+        entries++; if (truth.length) withDeps++;
+      }
+    }
+    // Surface 0x08000519 (a non-root whose texture is big) is the reviewer's example.
+    const surf = built.packs.flatMap((p) => (p.index.files[String(0x08000519)] ? [p.index.files[String(0x08000519)]] : []));
+    console.info(`deps check: ${entries} entries, ${withDeps} with deps; 0x08000519 in ${surf.length} packs, deps ${JSON.stringify(surf[0]?.deps)}`);
+    expect(withDeps).toBeGreaterThan(500);
+  }, 600_000);
 
   it('MUTATION: dropping one dep from one index makes the same check fail', async () => {
     // Pick, on the first pair, an in-pack root whose deps are exercised by a click: drop its first dep.
