@@ -16,7 +16,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
-import { textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { CharacterGenerator } from '../packages/dat-parser/src/file-types/CharacterGenerator.js';
 import { DatClosure, type ClosureStore } from '../packages/renderer/src/dat/streaming/DatClosure.js';
@@ -53,17 +52,11 @@ function strictDat(real: DatDatabase, resident: Map<number, Uint8Array>): Strict
 }
 
 /**
- * The process-wide TextureSamplerPrefs registry holds every texture a build creates until it is
- * unregistered, and nothing does that for a throwaway builder: left alone, a full walk retains ~0.65 MB
- * per build (measured by heap snapshot: 143 big retainers, all textures under TextureSamplerPrefs.registry)
- * and reached 16.7 GB. Clear it whenever a builder is dropped.
+ * A throwaway builder's textures stay registered in the process-wide TextureSamplerPrefs until its
+ * TextureManager is cleared: left alone, a full walk retains ~0.65 MB per build (heap snapshot: all
+ * textures under TextureSamplerPrefs.registry) and reached 16.7 GB. Call `tm.clear()` when a builder is dropped.
  */
-function releaseTextures(): void {
-  (textureSamplerPrefs as unknown as { registry: Map<unknown, unknown> }).registry.clear();
-}
-
 async function makeBuilder(db: DatDatabase) {
-  releaseTextures();
   const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
   const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
   const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
@@ -73,7 +66,7 @@ async function makeBuilder(db: DatDatabase) {
   const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
   const tm = new TextureManager(db); const mf = new MaterialFactory(db, tm); const mr = new ModelRenderer(db, mf);
   const smr = new SetupModelRenderer(db, mr); const cr = new ClothingRenderer(db, smr, mr, mf); const am = new AppearanceManager(db);
-  return new CharacterModelBuilder(db, smr, cr, am);
+  return { builder: new CharacterModelBuilder(db, smr, cr, am), tm };
 }
 
 describe.skipIf(!present)('chargen set covers every build of every option (real portal.dat)', () => {
@@ -102,7 +95,8 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
     // A fresh builder every REBUILD builds: its texture / material / palette caches (decoded RGBA per
     // palette variant) grow with every variant and would otherwise hold gigabytes for one pair.
     const REBUILD = 100;
-    let builder = await makeBuilder(s.db);
+    let made = await makeBuilder(s.db);
+    let builder = made.builder;
     const { sex } = builder.sexes().find((x) => x.heritage === entry.heritage && x.gender === entry.gender)!;
     let src = builder.prefetchSources;
     const misses: string[] = [];
@@ -112,7 +106,7 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
     const have = new Set<number>();
     for (const id of bigFilesNeeded(pack.index, figureRoots)) { resident.set(id, await fetchBig(pack, id)); have.add(id); }
     for (const [name, a] of [['default', defaultAppearance(sex)] as [string, unknown], ...(quick ? chargenClickVariants(sex) : chargenCoverageVariants(sex, src))]) {
-      if (builds > 0 && builds % REBUILD === 0) { builder = await makeBuilder(s.db); src = builder.prefetchSources; }
+      if (builds > 0 && builds % REBUILD === 0) { made.tm.clear(); made = await makeBuilder(s.db); builder = made.builder; src = builder.prefetchSources; }
       s.misses.clear();
       const roots = chargenAppearanceIds(sex, a as never, src);
       const added: number[] = [];
@@ -123,7 +117,7 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
       for (const m of s.misses) misses.push(`${entry.name} ${name}: 0x${m.toString(16)}`);
       for (const id of added) resident.delete(id); // the next click starts from the first figure
     }
-    releaseTextures();
+    made.tm.clear();
     return { misses, builds, bigFetched };
   }
 

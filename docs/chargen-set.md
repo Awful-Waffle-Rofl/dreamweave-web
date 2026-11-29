@@ -19,7 +19,7 @@ npx tsx tools/build-chargen-set.ts --portal /path/to/client_portal.dat --out /pa
   `chargenOptionIds`, `chargenAppearanceIds`) over `chargenSources`, walked down by the client's own
   `DatClosure`. Every heritage + sex the CharGen offers, every option value, the view's animations and the
   selector strip icons are covered.
-- Output is deterministic: two runs on the same machine and Node version write byte-identical files (stable ordering, gzip level 6, mtime 0, OS byte pinned). zlib's deflate output is not specified across versions, so a different Node build may write different (equally valid) bytes and a different set id.
+- Output is deterministic: two runs on the same machine and Node version write byte-identical files (stable ordering, gzip level 6, mtime 0, OS byte pinned). zlib's deflate output is not specified across versions, so a different Node build may write different (equally valid) bytes and a different set id. It can also move a file across the 4 KB big/small boundary (the classification uses the gzip size), which changes which files are in a pack and which are objects. The old set stays valid; the new one is simply another set.
 - A type fence (`CHARGEN_ALLOWED_TYPES` in format.ts) makes the build fail if any reachable file is of another DAT file type, and the reader refuses an index naming one.
 - A size report prints and is written to `<out>/report.json` (not part of the served tree).
 

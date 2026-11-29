@@ -197,4 +197,15 @@ describe('chargen set format', () => {
     dv.setUint32(8 + 12, dv.getUint32(8, true), true); // second entry's id := first entry's id
     expect(() => readPack(dup)).toThrow(/duplicate/);
   });
+
+  it('rejects non-canonical index keys and absurd pointer sizes', () => {
+    const { index, inPack } = synthetic();
+    const k = String(0x10000001);
+    const raw = (files: Record<string, unknown>) => () => readPack(writeAcpk([...inPack, { id: INDEX_FILE_ID, data: bytesOf(JSON.stringify({ ...index, files })) }]));
+    const f = JSON.parse(JSON.stringify(index.files)) as Record<string, unknown>;
+    expect(raw({ ...f, ['0' + k]: f[k] })).toThrow(/bad index key/);
+    const mk = (size: number) => parsePointer(writePointer({ portal: 'a'.repeat(64), chargen: 'b'.repeat(64), packs: [{ heritage: 1, gender: 1, hash: 'c'.repeat(64), size, stored: 1 }] }).bytes);
+    expect(() => mk(300 * 1024 * 1024)).toThrow(/out of range/);
+    expect(mk(3_000_000).packs[0].size).toBe(3_000_000);
+  });
 });

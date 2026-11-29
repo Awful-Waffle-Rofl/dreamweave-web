@@ -28,24 +28,26 @@ function arg(name: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
+export type GitVerdict = 'inside' | 'outside' | 'unknown';
+
 /**
- * True unless `p` is provably outside every git work tree. Fails CLOSED: only
- * git's own "not a git repository" answer (exit 128) counts as outside; git
- * missing from PATH, a permissions failure or anything else refuses.
+ * Is `p` inside this repository or any git work tree? Fails CLOSED: only
+ * git's own "not a git repository" answer (exit 128, C locale) is 'outside';
+ * git missing from PATH, a permissions failure or anything else is 'unknown',
+ * and the caller refuses on both 'inside' and 'unknown'.
  */
-export function insideGitWorktree(p: string): boolean {
+export function insideGitWorktree(p: string): GitVerdict {
   let dir = resolve(p);
   while (!existsSync(dir)) dir = dirname(dir);
   const real = realpathSync(dir); // symlinks resolved before any prefix test
   const root = realpathSync(ROOT);
-  if (real === root || real.startsWith(root + sep)) return true;
+  if (real === root || real.startsWith(root + sep)) return 'inside';
   try {
-    execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], { stdio: 'pipe' });
-    return true;
+    execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], { stdio: 'pipe', env: { ...process.env, LC_ALL: 'C' } });
+    return 'inside';
   } catch (e) {
     const err = e as { status?: number | null; stderr?: Buffer };
-    const outside = err.status === 128 && /not a git repository/i.test(err.stderr?.toString() ?? '');
-    return !outside;
+    return err.status === 128 && /not a git repository/i.test(err.stderr?.toString() ?? '') ? 'outside' : 'unknown';
   }
 }
 
@@ -82,7 +84,9 @@ async function main(): Promise<void> {
   const portal = arg('portal');
   const out = arg('out');
   if (!portal || !out) { console.error('usage: tools/build-chargen-set.ts --portal <client_portal.dat> --out <dir>'); process.exit(2); }
-  if (insideGitWorktree(out)) { console.error(`refusing --out ${out}: it is inside a git work tree (the generated set is never committed)`); process.exit(2); }
+  const where = insideGitWorktree(out);
+  if (where === 'inside') { console.error(`refusing --out ${out}: it is inside a git work tree (the generated set is never committed)`); process.exit(2); }
+  if (where === 'unknown') { console.error(`refusing --out ${out}: cannot verify --out is outside a git work tree (is git installed?)`); process.exit(2); }
   if (!existsSync(portal)) { console.error(`no such file ${portal}`); process.exit(2); }
   const pin = DAT_PINS.portal!;
   const sha = await sha256File(portal);
@@ -105,4 +109,4 @@ async function main(): Promise<void> {
   console.log(`\nwrote ${listFiles(v1).length} files under ${relative(process.cwd(), join(base, 'chargen')) || join(base, 'chargen')}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) void main();
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) void main();

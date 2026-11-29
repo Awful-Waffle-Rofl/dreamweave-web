@@ -36,6 +36,8 @@ import { sha256Hex } from '../files/sha256.js';
 export const CHARGEN_SET_VERSION = 1;
 /** A file whose gzip (level 6) size is at or above this is a big file: stored once as o/<hash>. */
 export const SMALL_GZIP_LIMIT = 4096;
+/** Sanity ceiling on any size a pointer declares (the real packs are ~3 MB): bounds the inflate cap a hostile pointer could ask for. */
+export const MAX_DECLARED_BYTES = 256 * 1024 * 1024;
 /** ACPK file id carrying the pack's index JSON. Never a real DAT id. */
 export const INDEX_FILE_ID = 0xffffffff;
 /** The CharGen file every pack's ids are computed from. */
@@ -130,7 +132,8 @@ export function verifyHash(bytes: Uint8Array, hash: string, size?: number, what 
  * Inflate gzip bytes with the platform's DecompressionStream. With `maxBytes`
  * the output is read as a stream and the read is cancelled, with a
  * ChargenSetError, the moment it passes the cap (a gzip bomb never inflates
- * fully). Callers pass the size the pointer / index declared.
+ * fully). Callers pass the size the pointer / index declared. Called WITHOUT
+ * maxBytes the output is uncapped: only for input the caller already trusts.
  */
 export async function gunzip(stored: Uint8Array, maxBytes?: number): Promise<Uint8Array> {
   const ds = new DecompressionStream('gzip');
@@ -192,6 +195,7 @@ export function parsePointer(bytes: Uint8Array): ChargenPointer {
     if (!Number.isInteger(k.heritage) || !Number.isInteger(k.gender) || !HEX64.test(k.hash) || !Number.isInteger(k.size) || !Number.isInteger(k.stored)) {
       throw new ChargenSetError('pointer: bad pack entry');
     }
+    if (k.size < 0 || k.stored < 0 || k.size > MAX_DECLARED_BYTES || k.stored > MAX_DECLARED_BYTES) throw new ChargenSetError('pointer: declared size out of range');
   }
   const { set, ...rest } = j;
   if (setIdOf(rest) !== set) throw new ChargenSetError('pointer: set id does not match its content');
@@ -264,7 +268,7 @@ function checkIndex(index: ChargenPackIndex): void {
   if (!Number.isInteger(index.heritage) || !Number.isInteger(index.gender)) throw new ChargenSetError('pack: bad index heritage / gender');
   const entries = Object.entries(index.files);
   for (const [k, e] of entries) {
-    if (!DEC.test(k) || Number(k) > 0xfffffffe) throw new ChargenSetError(`pack: bad index key "${k}"`);
+    if (!DEC.test(k) || Number(k) > 0xfffffffe || String(Number(k)) !== k) throw new ChargenSetError(`pack: bad index key "${k}"`);
     if (!isAllowedChargenId(Number(k))) throw new ChargenSetError(`pack: index names 0x${Number(k).toString(16)}, a file type a chargen set never carries`);
     if (typeof e !== 'object' || e === null || typeof e.hash !== 'string' || !HEX64.test(e.hash)) throw new ChargenSetError(`pack: bad hash for ${k}`);
     if (!Number.isInteger(e.size) || e.size < 0) throw new ChargenSetError(`pack: bad size for ${k}`);
