@@ -1597,7 +1597,8 @@ async function main() {
     : startWeenieSideTables({ url: (path) => assetUrl(runtimeConfig, path) });
 
   // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
-  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate();
+  // Step 8: with the edition's catalog URL, the character creator is offered there too (dreamweave/onboarding/entry.ts).
+  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
   preworldReporter.bootStage('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch

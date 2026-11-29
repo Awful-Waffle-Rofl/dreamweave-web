@@ -69,6 +69,12 @@ export interface RuntimeConfig {
    * plugin windows). Absent = on, except in the DreamWeave edition, where absent = off.
    */
   features: EditionFeatures;
+  /**
+   * DreamWeave fork: where the character creator reads its catalog (dreamweave/onboarding/catalog.ts): an
+   * https URL or a same-origin path, from config.json only. Absent in the upstream edition (its config objects
+   * stay key for key as upstream's).
+   */
+  chargenCatalogUrl?: string | null;
 }
 
 export const DEV_RUNTIME_CONFIG: Readonly<RuntimeConfig> = Object.freeze({
@@ -102,6 +108,12 @@ function isAssetBase(v: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** DreamWeave fork: an https URL or a same-origin path (never protocol-relative, never http). */
+function isChargenCatalogUrl(v: string): boolean {
+  if (v.startsWith('/')) return !v.startsWith('//') && !/[\s"\\]/.test(v);
+  try { return new URL(v).protocol === 'https:'; } catch { return false; }
 }
 
 function isSetPointerUrl(v: string): boolean {
@@ -147,6 +159,8 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
       try { cfg.sourceUrl = new URL(src).toString(); } catch { /* invalid: no link */ }
     }
     if (!dreamweave && (file as Record<string, unknown>).siteLinks === true) cfg.siteLinks = true; // webAC's site pages are not DreamWeave's
+    const catalog = (file as Record<string, unknown>).chargenCatalogUrl;
+    if (dreamweave && typeof catalog === 'string' && isChargenCatalogUrl(catalog)) cfg.chargenCatalogUrl = catalog;
   }
   if (file && typeof file === 'object') {
     const bases = (file as Record<string, unknown>).eraAssetBases;

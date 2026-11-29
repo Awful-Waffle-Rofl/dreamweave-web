@@ -28,7 +28,14 @@ export const DREAMWEAVE_CONNECT_EXTRA = ['https://g.api.mega.co.nz', 'https://*.
  * site is 'self'), and no asset / DAT-set / era host (the edition has none).
  */
 export function dreamweaveConnect(config) {
-  return [...new Set(["'self'", originOf(config.bridgeUrl), ...DREAMWEAVE_CONNECT_EXTRA].filter(Boolean))];
+  return [...new Set(["'self'", originOf(config.bridgeUrl), ...DREAMWEAVE_CONNECT_EXTRA, originOf(config.chargenCatalogUrl)].filter(Boolean))];
+}
+
+/** DreamWeave fork: the character creator's catalog URL, an https URL or a same-origin path; anything else is refused. */
+function chargenCatalogUrl(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string' || !/^(https:\/\/|\/(?!\/))/.test(v) || /["\\\s]/.test(v)) throw new Error(`env file: chargenCatalogUrl must be an https:// URL or a /path, got ${JSON.stringify(v)}`);
+  return v;
 }
 
 /** config.json, key for key as entrypoint.sh writes it. */
@@ -47,6 +54,7 @@ export function buildConfig(env) {
       eraDatSets: {},
       edition: 'dreamweave',
       features: { automation: false },
+      chargenCatalogUrl: chargenCatalogUrl(env.chargenCatalogUrl),
     };
   }
   return {
