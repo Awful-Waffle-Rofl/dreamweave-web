@@ -4,7 +4,7 @@
  * Invariant 7, ONE CharacterCreate encoder: the bytes come from `buildCharacterCreate` (@ac/network), the
  * encoder webAC's own wizard uses. Up to it, the creator produces the SAME intermediate the wizard does
  * (`CharacterCreateInfo`, what `CharacterCreateWizard.getCharacterInfo()` returns) and composes the message
- * the way main.ts's `onCharacterCreated` does:
+ * through `characterCreateParamsFromInfo` (ui/CharacterCreate.ts), the composition main.ts's `onCharacterCreated` calls:
  *  - the skill array is `defaultChargenSkillClasses` (webAC's ResetSkillLevels port) with the explicit picks
  *    laid over it. Its SkillTable input is built from the catalog: a trainable skill with its resolved costs, every
  *    other index with a negative cost, so it comes out Inactive (the catalog's rule; ids absent from the dat's
@@ -14,9 +14,9 @@
  *  - characterSlot 0, classId 1, startArea as chosen.
  * tests/verify-dreamweave-onboarding.ts drives the real wizard and main.ts's composition to the same bytes.
  */
-import { buildCharacterCreate, type CharacterCreateParams } from '@ac/network';
+import { buildCharacterCreate } from '@ac/network';
 import type { CharacterCreateInfo, AppearanceInfo } from '@ac/shared';
-import { characterCreateAppearance } from '../../ui/CharacterCreate.js';
+import { characterCreateParamsFromInfo } from '../../ui/CharacterCreate.js';
 import { defaultChargenSkillClasses, type ChargenSkillCosts } from '../../ui/chargenSkillDefaults.js';
 import type { ChargenClothingColors, ClothingColorChoices } from '../../models/ChargenClothingColors.js';
 import { heritageOf, ignoresClothing, type ChargenCatalog, type ChargenHeritage } from './catalog.js';
@@ -69,40 +69,9 @@ export function catalogClothingColors(c: Creator): ChargenClothingColors {
   };
 }
 
-/**
- * main.ts `onCharacterCreated`'s composition, given the wizard's info, the account the CharacterList named, the
- * heritage's default skill array and the chosen garments' colour choices.
- */
-export function characterCreateParamsFor(
-  info: CharacterCreateInfo, accountName: string, defaultSkills: number[], clothingColors: ChargenClothingColors,
-): CharacterCreateParams {
-  const skillValues = defaultSkills.slice();
-  for (const [skillId, skillClass] of info.skills) {
-    if (skillId >= 0 && skillId < skillValues.length) skillValues[skillId] = skillClass;
-  }
-  return {
-    accountName,
-    heritage: info.heritage,
-    gender: info.gender,
-    appearance: characterCreateAppearance(info.appearance, clothingColors),
-    templateOption: info.templateIndex,
-    strength: info.attributes.strength,
-    endurance: info.attributes.endurance,
-    coordination: info.attributes.coordination,
-    quickness: info.attributes.quickness,
-    focus: info.attributes.focus,
-    self: info.attributes.self,
-    characterSlot: 0,
-    classId: 1,
-    skills: skillValues,
-    name: info.name,
-    startArea: info.startArea >= 0 ? info.startArea : 0,
-  };
-}
-
 /** The CharacterCreate bytes for the creator's choices, through webAC's one encoder. */
 export function creatorCharacterCreate(c: Creator, accountName: string): Uint8Array {
-  return buildCharacterCreate(characterCreateParamsFor(
+  return buildCharacterCreate(characterCreateParamsFromInfo(
     creatorCharacterInfo(c), accountName, catalogDefaultSkills(c.catalog, c.choices.heritage), catalogClothingColors(c),
   ));
 }

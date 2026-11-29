@@ -37,7 +37,7 @@ export interface HeadlessConnection {
 }
 
 export type FailureReason =
-  | 'server_full' | 'no_new_accounts' | 'account_in_use' | 'banned' | 'refused' | 'no_slot' | 'too_many_sessions'
+  | 'server_full' | 'no_new_accounts' | 'account_in_use' | 'banned' | 'refused' | 'credentials_refused' | 'no_slot' | 'too_many_sessions'
   | 'timeout' | 'connection_lost' | 'files_mismatch' | 'heritage_unavailable' | 'rejected' | 'database' | 'server_error';
 
 export type CreateOutcome =
@@ -54,8 +54,13 @@ export interface HeadlessTimeouts {
   dddMs: number;
   /** From the CharacterCreate to its response. */
   createMs: number;
+  /**
+   * After a "two accounts logged on" refusal with ClientConnection's own retry scheduled: how long the login
+   * may keep retrying (its budget is 40 x 3 s, about 2 min) before the attempt ends as account_in_use.
+   */
+  loginRetryMs: number;
 }
-export const DEFAULT_TIMEOUTS: Readonly<HeadlessTimeouts> = Object.freeze({ loginMs: 30_000, dddMs: 8_000, createMs: 20_000 });
+export const DEFAULT_TIMEOUTS: Readonly<HeadlessTimeouts> = Object.freeze({ loginMs: 30_000, dddMs: 8_000, createMs: 20_000, loginRetryMs: 130_000 });
 
 export interface HeadlessCreateOptions {
   url: string;
@@ -144,8 +149,9 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
 
     const onCharacterError = (e: ConnectionEvent): void => {
       const code = e.characterError ?? 0;
-      // "Cannot have two accounts logged on": ClientConnection retries the login itself (ACE frees the account ~2 s later).
-      if (code === CharacterError.Logon && e.loginRetryScheduled) return;
+      // "Cannot have two accounts logged on": ClientConnection retries the login itself (ACE frees the account ~2 s
+      // later). Give its retries their budget; past it the account is still in use.
+      if (code === CharacterError.Logon && e.loginRetryScheduled) { arm(t.loginRetryMs, () => fail('account_in_use')); return; }
       if (code === CharacterError.Logon) { fail('account_in_use'); return; }
       if (code === CharacterError.LogonServerFull) { fail('server_full'); return; }
       if (code === CharacterError.AccountDoesntExist) { fail('no_new_accounts'); return; }
@@ -166,8 +172,9 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
           else if (e.serverNetError) fail('refused');
           break;
         case 'disconnected':
+          // A dat mismatch is an AccountBoot (handled below, before the close), so a bare close is just a lost link.
           if (!opened || e.everOpened === false) finish({ kind: 'unreachable' });
-          else fail(phase === 'ddd' ? 'files_mismatch' : 'connection_lost');
+          else fail('connection_lost');
           break;
         case 'serverTimeout': fail('timeout'); break;
         case 'characterList': onCharacterList(e.data as Uint8Array); break;
@@ -175,7 +182,9 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
         case 'message': {
           const op = (e.data as { opcode?: number } | undefined)?.opcode;
           if (op === GameMessageOpcode.AccountBanned) fail('banned');
-          else if (op === GameMessageOpcode.AccountBoot) fail(phase === 'ddd' ? 'files_mismatch' : 'refused');
+          // AccountBoot at login: ACE's answer to a password that does not match (or a wrong client version);
+          // while waiting on DDD: the dat iterations differ (DDDHandler).
+          else if (op === GameMessageOpcode.AccountBoot) fail(phase === 'login' ? 'credentials_refused' : phase === 'ddd' ? 'files_mismatch' : 'refused');
           else if (op === GameMessageOpcode.DDD_EndDDD && phase === 'ddd') sendCreate();
           break;
         }

@@ -111,9 +111,16 @@ function isAssetBase(v: string): boolean {
 }
 
 /** DreamWeave fork: an https URL or a same-origin path (never protocol-relative, never http). */
+/**
+ * DreamWeave fork: the creator's catalog URL, an https URL with a plain host (no wildcard, no userinfo) or a
+ * same-origin path, with no quote, backslash, whitespace or ';' (the origin goes into the CSP). The SAME two
+ * patterns as tools/lib/web-release.mjs and deploy/web/entrypoint.sh (tests/verify-dreamweave-edition.ts runs one
+ * accept/refuse matrix through all three and compares these sources with the release tool's).
+ */
+export const CHARGEN_CATALOG_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[^"\\\s;]*)?$/;
+export const CHARGEN_CATALOG_PATH = /^\/(?!\/)[^"\\\s;]*$/;
 function isChargenCatalogUrl(v: string): boolean {
-  if (v.startsWith('/')) return !v.startsWith('//') && !/[\s"\\]/.test(v);
-  try { return new URL(v).protocol === 'https:'; } catch { return false; }
+  return CHARGEN_CATALOG_HTTPS.test(v) || CHARGEN_CATALOG_PATH.test(v);
 }
 
 function isSetPointerUrl(v: string): boolean {

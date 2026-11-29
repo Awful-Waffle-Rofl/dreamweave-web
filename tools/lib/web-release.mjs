@@ -32,9 +32,12 @@ export function dreamweaveConnect(config) {
 }
 
 /** DreamWeave fork: the character creator's catalog URL, an https URL or a same-origin path; anything else is refused. */
+// The SAME two patterns as RuntimeConfig.ts (CHARGEN_CATALOG_HTTPS / _PATH) and entrypoint.sh's grep.
+export const CHARGEN_CATALOG_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[^"\\\s;]*)?$/;
+export const CHARGEN_CATALOG_PATH = /^\/(?!\/)[^"\\\s;]*$/;
 function chargenCatalogUrl(v) {
   if (v === undefined || v === null || v === '') return null;
-  if (typeof v !== 'string' || !/^(https:\/\/|\/(?!\/))/.test(v) || /["\\\s]/.test(v)) throw new Error(`env file: chargenCatalogUrl must be an https:// URL or a /path, got ${JSON.stringify(v)}`);
+  if (typeof v !== 'string' || !(CHARGEN_CATALOG_HTTPS.test(v) || CHARGEN_CATALOG_PATH.test(v))) throw new Error(`env file: chargenCatalogUrl must be an https:// URL or a /path, got ${JSON.stringify(v)}`);
   return v;
 }
 

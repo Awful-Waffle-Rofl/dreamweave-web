@@ -274,9 +274,12 @@ export interface CatalogFetchResult { ok: true; catalog: ChargenCatalog }
 export type CatalogLoad = CatalogFetchResult | { ok: false; error: string; unreachable: boolean };
 
 /** GET the catalog. Never throws: a network failure is `unreachable`, a bad body is not. */
-export async function fetchCatalog(url: string, fetchFn: typeof fetch = fetch, timeoutMs = 15_000): Promise<CatalogLoad> {
+export async function fetchCatalog(url: string, fetchFn: typeof fetch = fetch, timeoutMs = 15_000, signal?: AbortSignal): Promise<CatalogLoad> {
   const ctl = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+  // The caller's cancel (the player left the loading step) aborts the same request.
+  const onCancel = (): void => ctl?.abort();
+  if (signal?.aborted) onCancel(); else signal?.addEventListener('abort', onCancel, { once: true });
   try {
     const res = await fetchFn(url, { credentials: 'omit', cache: 'no-cache', signal: ctl?.signal, headers: { accept: 'application/json' } });
     if (!res.ok) return { ok: false, error: `the catalog answered ${res.status}`, unreachable: res.status >= 500 || res.status === 429 };
@@ -288,5 +291,6 @@ export async function fetchCatalog(url: string, fetchFn: typeof fetch = fetch, t
     return { ok: false, error: 'the catalog could not be reached', unreachable: true };
   } finally {
     if (timer) clearTimeout(timer);
+    signal?.removeEventListener('abort', onCancel);
   }
 }

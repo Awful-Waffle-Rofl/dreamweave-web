@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { BinaryReader, BinaryWriter, buildCharacterCreate, GameMessageOpcode, type ConnectionEvent, type ConnectionListener } from '@ac/network';
 import { CharacterError, SkillAdvancementClass } from '@ac/shared';
-import { CharacterCreateWizard, characterCreateAppearance } from '../packages/renderer/src/ui/CharacterCreate.js';
+import { CharacterCreateWizard, characterCreateAppearance, characterCreateParamsFromInfo } from '../packages/renderer/src/ui/CharacterCreate.js';
 import { defaultChargenSkillClasses } from '../packages/renderer/src/ui/chargenSkillDefaults.js';
 import { defaultRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import { characterMessageAccount } from '../packages/renderer/src/session/ServerAccountName.js';
@@ -36,12 +36,12 @@ import {
 } from '../packages/renderer/src/dreamweave/onboarding/creatorState.js';
 import { catalogDefaultSkills, creatorCharacterCreate } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import {
-  addCharacter, generatePassword, generateUsername, getAccount, indexedDbBackend, markClaimed, memoryBackend,
-  parseAccountRecord, saveNewAccountIfMissing, setAccountBackend, type AccountBackend,
+  addCharacter, generatePassword, generateUsername, getAccount, indexedDbBackend, markClaimed, memoryBackend, newAccountRecord,
+  parseAccountRecord, replaceAccountWithoutCharacters, saveNewAccountIfMissing, setAccountBackend, updatePassword, type AccountBackend,
 } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
 import { createCharacterHeadless, CREATE_RESPONSE, type HeadlessConnection } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
-import { submitCharacter } from '../packages/renderer/src/dreamweave/onboarding/submit.js';
-import { CREATOR_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
+import { startOverAndSubmit, submitCharacter } from '../packages/renderer/src/dreamweave/onboarding/submit.js';
+import { CREATOR_COPY, CREATOR_PLACEHOLDER_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
 import { hasEditStep, showCreatorScreen } from '../packages/renderer/src/dreamweave/onboarding/creatorUi.js';
 import { CREATOR_SKIPPED_KEY, makeOnboarding } from '../packages/renderer/src/dreamweave/onboarding/entry.js';
 import { DAT_ITERATIONS } from '../packages/renderer/src/dreamweave/files/pins.js';
@@ -399,7 +399,7 @@ function decodeCreate(bytes: Uint8Array): Decoded {
 const DAT_SKILLS = new Map(DERIVED.skillTable.map((s) => [s.id, { trainedCost: s.trainedCost, specializedCost: s.specializedCost }]));
 
 /** The bytes webAC's own wizard sends for the creator's effective choices, composed exactly as main.ts onCharacterCreated does. */
-function wizardBytes(c: Creator, serverAccount: string, opts: { zeroClothingColors?: boolean } = {}): Uint8Array {
+function wizardBytes(c: Creator, serverAccount: string, opts: { zeroClothingColors?: boolean; frozen?: boolean } = {}): Uint8Array {
   const ch = c.choices;
   const dh = DERIVED.heritages.find((h) => h.id === ch.heritage)!;
   const w = new CharacterCreateWizard(dh.attributeCredits, dh.skillCredits);
@@ -427,13 +427,6 @@ function wizardBytes(c: Creator, serverAccount: string, opts: { zeroClothingColo
   w.startArea = ch.startArea;
   const info = w.getCharacterInfo();
 
-  // -- main.ts onCharacterCreated, verbatim in shape (gameUI.defaultChargenSkillClasses = the dat SkillTable + heritage overrides) --
-  const skillValues: number[] = defaultChargenSkillClasses(DAT_SKILLS, dh.skills);
-  if (info.skills) {
-    for (const [skillId, skillClass] of info.skills) {
-      if (skillId >= 0 && skillId < skillValues.length) skillValues[skillId] = skillClass;
-    }
-  }
   const dg = dh.genders.find((g) => g.id === ch.gender)!;
   const pick = (lists: number[][], style: number) => ({ templateIds: opts.zeroClothingColors || style < 0 ? [] : lists[style] ?? [], palSetIds: [] });
   // characterModelBuilder.getChargenClothingColors: storeColorInformation over each chosen gear's ClothingTable (precomputed in the fixture).
@@ -441,8 +434,27 @@ function wizardBytes(c: Creator, serverAccount: string, opts: { zeroClothingColo
     headgear: pick(dg.headgear, info.appearance.headgearStyle), shirt: pick(dg.shirts, info.appearance.shirtStyle),
     pants: pick(dg.pants, info.appearance.pantsStyle), footwear: pick(dg.footwear, info.appearance.footwearStyle),
   };
-  return buildCharacterCreate({
-    accountName: characterMessageAccount(serverAccount, 'typed-but-ignored'),
+  // main.ts onCharacterCreated's call, with gameUI.defaultChargenSkillClasses = the dat SkillTable + heritage overrides.
+  const defaults = defaultChargenSkillClasses(DAT_SKILLS, dh.skills);
+  const params = characterCreateParamsFromInfo(info, characterMessageAccount(serverAccount, 'typed-but-ignored'), defaults, clothing);
+  if (opts.frozen) return buildCharacterCreate(originMainComposition(info, characterMessageAccount(serverAccount, 'typed-but-ignored'), defaults, clothing));
+  return buildCharacterCreate(params);
+}
+
+/**
+ * GOLDEN SOURCE, frozen: origin/main 3186ad3's inline composition in main.ts onCharacterCreated (before it was
+ * extracted to characterCreateParamsFromInfo), copied verbatim in shape. It must never be edited to follow the
+ * extracted function: it is what the extraction is proven against.
+ */
+function originMainComposition(info: ReturnType<CharacterCreateWizard['getCharacterInfo']>, accountName: string, defaults: number[], clothing: ChargenClothingColors) {
+  const skillValues: number[] = defaults.slice();
+  if (info.skills) {
+    for (const [skillId, skillClass] of info.skills) {
+      if (skillId >= 0 && skillId < skillValues.length) skillValues[skillId] = skillClass;
+    }
+  }
+  return {
+    accountName,
     heritage: info.heritage,
     gender: info.gender,
     appearance: characterCreateAppearance(info.appearance, clothing),
@@ -458,7 +470,7 @@ function wizardBytes(c: Creator, serverAccount: string, opts: { zeroClothingColo
     skills: skillValues,
     name: info.name,
     startArea: info.startArea >= 0 ? info.startArea : 0,
-  });
+  };
 }
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
@@ -506,6 +518,8 @@ describe('CharacterCreate golden: the creator\'s bytes equal webAC\'s wizard for
       const mine = creatorCharacterCreate(c, 'dwabcdefghij');
       const theirs = wizardBytes(c, 'dwabcdefghij', { zeroClothingColors: k.zeroClothing });
       expect(hex(mine)).toBe(hex(theirs));
+      // The extracted composition (main.ts's) equals origin/main's inline one for the same wizard state.
+      expect(hex(theirs)).toBe(hex(wizardBytes(c, 'dwabcdefghij', { zeroClothingColors: k.zeroClothing, frozen: true })));
       const d = decodeCreate(mine);
       expect(d.account).toBe('dwabcdefghij');
       expect(d.skills).toHaveLength(55);
@@ -572,7 +586,8 @@ describe('the credential record', () => {
     expect(await getAccount('dreamweave')).toBeNull();
     await memory.put('dreamweave', { ...(await (async () => { setAccountBackend(memoryBackend()); const r = await saveNewAccountIfMissing('x'); setAccountBackend(memory); return r; })()) });
     expect(await getAccount('dreamweave')).toBeNull(); // record.server is 'x'
-    useBackend({ get: async () => { throw new Error('blocked'); }, put: async () => { throw new Error('blocked'); } });
+    const blocked = async () => { throw new Error('blocked'); };
+    useBackend({ get: blocked, put: blocked, putIfAbsent: blocked, modify: blocked });
     expect(await getAccount('dreamweave')).toBeNull();
   });
 
@@ -585,22 +600,152 @@ describe('the credential record', () => {
     expect(idb.data.get('dreamweave')).toEqual(r);
     expect(await getAccount('dreamweave')).toEqual(r);
   });
+
+  // Review item 2: an existing value that does not parse may hold the password of an account the server made.
+  for (const [label, bad] of [
+    ['v: 2', { v: 2, server: 'dreamweave', username: 'dwabcdefghij', password: 'P'.repeat(24), createdAt: 1, claimed: false, characters: [] }],
+    ['a malformed character', { ...newAccountRecord('dreamweave', 1), characters: [{ name: 5, createdAt: 'x' }] }],
+  ] as const) {
+    it(`saveNewAccountIfMissing refuses an unreadable stored value (${label}) and writes nothing`, async () => {
+      for (const kind of ['memory', 'indexeddb'] as const) {
+        const idb = fakeIndexedDb();
+        const target = kind === 'memory' ? memory : indexedDbBackend(idb.factory);
+        if (kind === 'memory') memory.data.set('dreamweave', structuredClone(bad)); else idb.data.set('dreamweave', structuredClone(bad));
+        useBackend(target);
+        await expect(saveNewAccountIfMissing('dreamweave')).rejects.toThrow('stored account is unreadable');
+        expect(kind === 'memory' ? memory.data.get('dreamweave') : idb.data.get('dreamweave')).toEqual(bad);
+        // The other writers leave it alone too.
+        await addCharacter('dreamweave', 'Aerin');
+        await markClaimed('dreamweave');
+        await updatePassword('dreamweave', 'dwabcdefghij', 'Q'.repeat(24));
+        await expect(replaceAccountWithoutCharacters('dreamweave')).rejects.toThrow('stored account is unreadable');
+        expect(kind === 'memory' ? memory.data.get('dreamweave') : idb.data.get('dreamweave')).toEqual(bad);
+      }
+    });
+  }
+
+  // Review item 3: the read-back is what proves the password is held before any login.
+  for (const [label, get] of [['undefined', async () => undefined], ['a different record', async () => newAccountRecord('dreamweave')]] as const) {
+    it(`the write "succeeds" but the read-back returns ${label}: rejects, and no login starts`, async () => {
+      useBackend({ get, put: async () => undefined, putIfAbsent: async () => undefined, modify: async () => undefined });
+      await expect(saveNewAccountIfMissing('dreamweave')).rejects.toThrow('could not be saved');
+      const runSpy = vi.fn();
+      const r = await submitCharacter((() => { const c = startCreator(catalog(), 'warrior-placeholder', seeded(2))!; setName(c, 'Aerin'); return c; })(),
+        { server: 'dreamweave', bridgeUrl: 'wss://x', run: runSpy });
+      expect(runSpy).not.toHaveBeenCalled();
+      expect(r.kind).toBe('error');
+    });
+  }
+
+  it('the IndexedDB writes resolve only at the commit: put and putIfAbsent stay pending while oncomplete is held', async () => {
+    const idb = fakeIndexedDb({ holdCommit: true });
+    const b = indexedDbBackend(idb.factory);
+    let put = false; let pia = false;
+    void b.put('a', 1).then(() => { put = true; });
+    await ticks(10);
+    expect(idb.held.length).toBe(1);
+    expect(put).toBe(false);
+    idb.release(); await ticks(4);
+    expect(put).toBe(true);
+    void b.putIfAbsent('b', 2).then(() => { pia = true; });
+    await ticks(10);
+    expect(pia).toBe(false);
+    idb.release(); await ticks(4);
+    expect(pia).toBe(true);
+    expect(idb.data.get('b')).toBe(2);
+  });
+
+  it('concurrent tabs: two saveNewAccountIfMissing at once end with ONE account, and both get it', async () => {
+    const idb = fakeIndexedDb();
+    const tabA = indexedDbBackend(idb.factory);
+    const tabB = indexedDbBackend(idb.factory);
+    useBackend(tabA);
+    const pa = saveNewAccountIfMissing('dreamweave');
+    useBackend(tabB);
+    const pb = saveNewAccountIfMissing('dreamweave');
+    const [a, b] = await Promise.all([pa, pb]);
+    expect(a.username).toBe(b.username);
+    expect(a.password).toBe(b.password);
+    expect(parseAccountRecord(idb.data.get('dreamweave'), 'dreamweave')).toEqual(a);
+    // The memory backend gives the same answer.
+    useBackend(memory);
+    const [c, d] = await Promise.all([saveNewAccountIfMissing('m'), saveNewAccountIfMissing('m')]);
+    expect(c.username).toBe(d.username);
+  });
+
+  it('updatePassword: only for a stored record of that username (case-insensitive), else a no-op', async () => {
+    for (const kind of ['memory', 'indexeddb'] as const) {
+      const idb = fakeIndexedDb();
+      useBackend(kind === 'memory' ? (memory = memoryBackend()) : indexedDbBackend(idb.factory));
+      await updatePassword('dreamweave', 'dwabcdefghij', 'N'.repeat(24)); // no record: nothing written
+      expect(await getAccount('dreamweave')).toBeNull();
+      const r = await saveNewAccountIfMissing('dreamweave');
+      await addCharacter('dreamweave', 'Aerin', 5);
+      await updatePassword('dreamweave', 'dwsomeoneels', 'X'.repeat(24)); // another username: no-op
+      expect((await getAccount('dreamweave'))!.password).toBe(r.password);
+      await updatePassword('other', r.username, 'X'.repeat(24)); // another server: no-op
+      expect((await getAccount('dreamweave'))!.password).toBe(r.password);
+      await updatePassword('dreamweave', r.username.toUpperCase(), 'Fresh'.padEnd(24, 'z'));
+      const after = (await getAccount('dreamweave'))!;
+      expect(after).toEqual({ ...r, password: 'Fresh'.padEnd(24, 'z'), characters: [{ name: 'Aerin', createdAt: 5 }] });
+    }
+  });
+
+  it('replaceAccountWithoutCharacters: a fresh account for a character-less record; never for one with characters', async () => {
+    const r = await saveNewAccountIfMissing('dreamweave');
+    const fresh = await replaceAccountWithoutCharacters('dreamweave');
+    expect(fresh.username).not.toBe(r.username);
+    expect(await getAccount('dreamweave')).toEqual(fresh);
+    await addCharacter('dreamweave', 'Aerin');
+    const kept = await getAccount('dreamweave');
+    await expect(replaceAccountWithoutCharacters('dreamweave')).rejects.toThrow('never replaced');
+    expect(await getAccount('dreamweave')).toEqual(kept);
+  });
 });
 
-// A minimal IDBFactory: one database, one object store, async callbacks like the real one.
-function fakeIndexedDb() {
+// A minimal IDBFactory: one database, one object store, async callbacks like the real one. Transactions run one
+// after another (they all overlap on the one store, so a real IDB serialises them too); a readwrite transaction's
+// writes become visible at its commit, which `holdCommit` holds until release().
+function fakeIndexedDb(opts: { holdCommit?: boolean } = {}) {
   const data = new Map<string, unknown>();
   const opened: Array<[string, number]> = [];
   const stores = new Set<string>();
+  const held: Array<() => void> = [];
+  let commits = 0;
   const later = (f: () => void) => setTimeout(f, 0);
+  let chain: Promise<void> = Promise.resolve();
   const db = {
     objectStoreNames: { contains: (n: string) => stores.has(n) },
     createObjectStore: (n: string) => { stores.add(n); },
-    transaction: () => {
-      const tx: Record<string, unknown> = {};
+    transaction: (_store: string, mode: IDBTransactionMode) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const tx: any = { error: null };
+      const writes = new Map<string, unknown>();
+      let pending = 0; let aborted = false; let finished = false;
+      let finish!: () => void;
+      const prev = chain;
+      chain = new Promise<void>((r) => { finish = () => { if (!finished) { finished = true; r(); } }; });
+      const settle = () => later(() => {
+        if (pending > 0 || aborted || finished) return;
+        const commit = () => { for (const [k, v] of writes) data.set(k, v); commits++; tx.oncomplete?.(); finish(); };
+        if (mode === 'readwrite' && opts.holdCommit) held.push(commit); else commit();
+      });
+      const request = (work: () => unknown) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const r: any = {};
+        pending++;
+        void prev.then(() => later(() => {
+          if (aborted) return;
+          r.result = work(); pending--;
+          r.onsuccess?.();
+          settle();
+        }));
+        return r;
+      };
+      tx.abort = () => { aborted = true; tx.error = new Error('AbortError'); later(() => { tx.onabort?.(); finish(); }); };
       tx.objectStore = () => ({
-        get: (k: string) => { const r: Record<string, unknown> = {}; later(() => { r.result = structuredClone(data.get(k)); (r.onsuccess as () => void)?.(); }); return r; },
-        put: (v: unknown, k: string) => { later(() => { data.set(k, structuredClone(v)); later(() => (tx.oncomplete as () => void)?.()); }); return {}; },
+        get: (k: string) => request(() => structuredClone(writes.has(k) ? writes.get(k) : data.get(k))),
+        put: (v: unknown, k: string) => request(() => { writes.set(k, structuredClone(v)); return k; }),
       });
       return tx;
     },
@@ -613,7 +758,8 @@ function fakeIndexedDb() {
       return r;
     },
   } as unknown as IDBFactory;
-  return { factory, data, opened, stores };
+  const release = () => { while (held.length) held.shift()!(); };
+  return { factory, data, opened, stores, release, held, commits: () => commits };
 }
 
 // -------------------------------------------------------------------------
@@ -774,6 +920,87 @@ describe('the headless session', () => {
     expect(await run(conn)).toEqual({ kind: 'failed', reason: 'no_slot' });
   });
 
+  it('account in use, retry scheduled, and the retries never get in: account_in_use after the retry budget (not the 30 s login wait)', async () => {
+    vi.useFakeTimers();
+    const conn = new FakeConn((c) => { c.emit({ type: 'connected' }); c.emit({ type: 'error', characterError: CharacterError.Logon, loginRetryScheduled: true }); });
+    let out: unknown = null;
+    void run(conn).then((o) => { out = o; });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(out).toBeNull(); // the login wait would have said "timeout" here
+    await vi.advanceTimersByTimeAsync(129_000 - 31_000);
+    expect(out).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(out).toEqual({ kind: 'failed', reason: 'account_in_use' });
+    expect(conn.disconnects).toBe(1);
+  });
+
+  it('a close while waiting on DDD is a lost link unless AccountBoot came first', async () => {
+    const closeInDdd = (boot: boolean) => new FakeConn((c) => {
+      c.emit({ type: 'connected' }); c.emit({ type: 'characterList', data: charList([], 'dwabcdefghij') });
+      if (boot) c.emit(msg(GameMessageOpcode.AccountBoot));
+      c.emit({ type: 'disconnected', everOpened: true });
+    });
+    expect(await run(closeInDdd(false))).toEqual({ kind: 'failed', reason: 'connection_lost' });
+    expect(await run(closeInDdd(true))).toEqual({ kind: 'failed', reason: 'files_mismatch' });
+  });
+
+  it('a close after the socket opened, during login or during the create, is connection_lost', async () => {
+    const inLogin = new FakeConn((c) => { c.emit({ type: 'connected' }); c.emit({ type: 'disconnected', everOpened: true }); });
+    expect(await run(inLogin)).toEqual({ kind: 'failed', reason: 'connection_lost' });
+    const inCreate = new FakeConn((c) => login(c));
+    inCreate.onSend = () => queueMicrotask(() => inCreate.emit({ type: 'disconnected', everOpened: true }));
+    expect(await run(inCreate)).toEqual({ kind: 'failed', reason: 'connection_lost' });
+    expect(inCreate.sent).toHaveLength(1);
+  });
+
+  it('AccountBoot at login is a refusal of the stored credentials', async () => {
+    const conn = new FakeConn((c) => { c.emit({ type: 'connected' }); c.emit(msg(GameMessageOpcode.AccountBoot)); });
+    expect(await run(conn)).toEqual({ kind: 'failed', reason: 'credentials_refused' });
+    expect(conn.sent).toHaveLength(0);
+  });
+
+  it('serverTimeout, and the Pending / DatabaseDown / Corrupt answers', async () => {
+    const st = new FakeConn((c) => { c.emit({ type: 'connected' }); c.emit({ type: 'serverTimeout' } as ConnectionEvent); });
+    expect(await run(st)).toEqual({ kind: 'failed', reason: 'timeout' });
+    expect(st.disconnects).toBe(1);
+    for (const [code, reason] of [[CREATE_RESPONSE.Pending, 'heritage_unavailable'], [CREATE_RESPONSE.DatabaseDown, 'database'], [CREATE_RESPONSE.Corrupt, 'rejected']] as const) {
+      const conn = new FakeConn((c) => login(c));
+      conn.onSend = () => queueMicrotask(() => conn.emit({ type: 'characterCreateResponse', data: { responseCode: code } }));
+      expect(await run(conn)).toEqual({ kind: 'failed', reason });
+      expect(conn.disconnects).toBe(1);
+    }
+  });
+
+  it('a real ClientConnection, its own on/off/emit, driven through createCharacterHeadless (no socket)', async () => {
+    const { createConnection } = await import('@ac/network');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const real: any = createConnection('wss://relay.test/relay');
+    const sent: Uint8Array[] = [];
+    let connects = 0;
+    real.connect = () => {
+      connects++;
+      queueMicrotask(() => {
+        real.emit({ type: 'connected' });
+        real.emit({ type: 'characterList', data: charList([], 'dwabcdefghij') });
+        real.emit(msg(GameMessageOpcode.DDD_EndDDD));
+      });
+    };
+    real.sendMessage = (b: Uint8Array) => {
+      sent.push(b);
+      queueMicrotask(() => real.emit({ type: 'characterCreateResponse', data: { responseCode: CREATE_RESPONSE.Ok, characterGuid: 0x50000002, characterName: 'Aerin' } }));
+    };
+    const o = await run(undefined as never, { makeConnection: () => real });
+    expect(o).toEqual({ kind: 'created', name: 'Aerin', guid: 0x50000002, recovered: false });
+    expect(connects).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect(real.datIterations).toEqual({ portal: 2072, cell: 982, language: 994 });
+    // The session took its listener off the real connection when it finished.
+    let late = 0;
+    const probe = () => { late++; };
+    real.on(probe); real.emit({ type: 'connected' });
+    expect(late).toBe(1);
+  });
+
   it('the real ClientConnection has the surface the session uses, and constructs without opening a socket', async () => {
     const { createConnection } = await import('@ac/network');
     const real = createConnection('wss://relay.test/relay') as unknown as HeadlessConnection;
@@ -804,7 +1031,8 @@ describe('submit: record before login, update after create, password never logge
   });
 
   it('no login is attempted when the record cannot be saved', async () => {
-    useBackend({ get: async () => undefined, put: async () => { throw new Error('QuotaExceeded'); } });
+    const quota = async () => { throw new Error('QuotaExceeded'); };
+    useBackend({ get: async () => undefined, put: quota, putIfAbsent: quota, modify: quota });
     const runSpy = vi.fn();
     const r = await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: runSpy });
     expect(runSpy).not.toHaveBeenCalled();
@@ -826,6 +1054,44 @@ describe('submit: record before login, update after create, password never logge
     expect(await answer({ kind: 'name_banned' })).toEqual({ kind: 'name', message: 'That name isn\'t allowed. Try another.' });
     expect(await answer({ kind: 'unreachable' })).toEqual({ kind: 'error', message: 'Can\'t reach the DreamWeave server right now. Try again in a moment.' });
     expect(await answer({ kind: 'failed', reason: 'server_full' })).toEqual({ kind: 'error', message: 'Character creation failed: the server is full. Try again.' });
+  });
+
+  it('the record is durable before the login: no login while the IndexedDB commit is held', async () => {
+    const idb = fakeIndexedDb({ holdCommit: true });
+    useBackend(indexedDbBackend(idb.factory));
+    const runSpy = vi.fn(async (_o: { username: string; password: string }) => ({ kind: 'unreachable' as const }));
+    const p = submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: runSpy as never });
+    await ticks(12);
+    expect(idb.held.length).toBe(1);
+    expect(runSpy).not.toHaveBeenCalled();
+    idb.release();
+    await ticks(12);
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    const stored = parseAccountRecord(idb.data.get('dreamweave'), 'dreamweave')!;
+    expect(runSpy.mock.calls[0][0]).toMatchObject({ username: stored.username, password: stored.password });
+    expect(await p).toEqual({ kind: 'error', message: CREATOR_COPY.unreachable });
+  });
+
+  it('stored credentials refused: a character-less account offers Start over; one with characters never does', async () => {
+    const refused = (async () => ({ kind: 'failed', reason: 'credentials_refused' })) as never;
+    const first = await saveNewAccountIfMissing('dreamweave');
+    expect(await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: refused }))
+      .toEqual({ kind: 'start_over', message: 'Your saved account could not be used. Start over with a new account?' });
+    expect((await getAccount('dreamweave'))!.username).toBe(first.username); // nothing replaced until the player says so
+    // Start over: a fresh record, then a create with ITS credentials.
+    const seen: string[] = [];
+    const ok = (async (o: { username: string; characterName: string }) => { seen.push(o.username); return { kind: 'created', name: o.characterName, guid: 1, recovered: false }; }) as never;
+    const r = await startOverAndSubmit(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: ok });
+    expect(r.kind).toBe('created');
+    const now = (await getAccount('dreamweave'))!;
+    expect(now.username).not.toBe(first.username);
+    expect(seen).toEqual([now.username]);
+    expect(now.characters.map((c) => c.name)).toEqual(['Aerin']);
+    // With a character the generic failure, and the record stays.
+    expect(await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: refused }))
+      .toEqual({ kind: 'error', message: 'Character creation failed: the server refused the account saved in this browser. Try again.' });
+    expect(await startOverAndSubmit(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: ok })).toEqual({ kind: 'error', message: 'Character creation failed: this browser could not save your account. Try again.' });
+    expect(await getAccount('dreamweave')).toEqual(now);
   });
 
   it('a name the dat-free check refuses never opens a session', async () => {
@@ -930,7 +1196,9 @@ describe('the creator screen', () => {
     q<HTMLButtonElement>('.creator-create')!.click();
     await ticks();
     expect(q('.creator-name-error')!.textContent).toBe('That name is taken. Try another.');
-    expect(q('.creator-name-error')!.getAttribute('role')).toBe('alert');
+    // Announced through the plate's persistent alert region (render() never replaces it).
+    expect(q('.creator-live-alert')!.getAttribute('role')).toBe('alert');
+    expect(q('.creator-live-alert')!.textContent).toBe('That name is taken. Try another.');
     expect(doc.activeElement?.getAttribute('data-key')).toBe('name');
     q<HTMLButtonElement>('.creator-create')!.click();
     await ticks();
@@ -966,6 +1234,111 @@ describe('the creator screen', () => {
     expect(root.querySelector('h2')!.textContent).toBe('Choose a path');
     (root.querySelector('.creator-back') as HTMLButtonElement).click();
     expect(await done).toBe('closed');
+  });
+
+  // Shared walk to the name step.
+  const toName = async (doc: Document, extra: Record<string, unknown>) => {
+    const done = showCreatorScreen({ doc, catalogUrl: '/api', fetchFn: okFetch(), submit: { server: 'dreamweave', bridgeUrl: 'wss://x' }, random: seeded(5), ...extra });
+    await ticks();
+    const root = doc.getElementById('dreamweave-creator')!;
+    (root.querySelector('[data-preset="mage-placeholder"]') as HTMLButtonElement).click();
+    for (let i = 0; i < 3; i++) (root.querySelector('.creator-next') as HTMLButtonElement).click();
+    const name = root.querySelector('.creator-name') as HTMLInputElement;
+    name.value = 'Aerin'; name.dispatchEvent(new (doc.defaultView as unknown as { Event: typeof Event }).Event('input'));
+    return { root, done };
+  };
+
+  it('Back (or Skip) is offered while the catalog loads, and aborts the request', async () => {
+    for (const standalone of [false, true]) {
+      const { doc } = await dom();
+      let signal: AbortSignal | undefined;
+      const hanging = ((_u: string, init: RequestInit) => { signal = init.signal ?? undefined; return new Promise((_r, rej) => signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))); }) as unknown as typeof fetch;
+      const done = showCreatorScreen({ doc, catalogUrl: '/api', fetchFn: hanging, standalone, submit: { server: 'dreamweave', bridgeUrl: 'wss://x' } });
+      await ticks();
+      const root = doc.getElementById('dreamweave-creator')!;
+      expect(root.querySelector('.creator-loading')).not.toBeNull();
+      const back = root.querySelector('.creator-back') as HTMLButtonElement;
+      expect(back.textContent).toBe(standalone ? CREATOR_PLACEHOLDER_COPY.skip : 'Back');
+      expect(signal?.aborted).toBe(false);
+      back.click();
+      expect(await done).toBe('closed');
+      expect(signal?.aborted).toBe(true);
+      await ticks();
+      expect(doc.getElementById('dreamweave-creator')).toBeNull();
+    }
+  });
+
+  it('a real modal: other boot notices are inert while it is open and restored after; no nested dialog role', async () => {
+    const { doc } = await dom();
+    const under = doc.createElement('div'); under.className = 'boot-notice'; doc.body.appendChild(under);
+    const alreadyInert = doc.createElement('div'); alreadyInert.className = 'boot-notice'; alreadyInert.setAttribute('inert', ''); doc.body.appendChild(alreadyInert);
+    const done = showCreatorScreen({ doc, catalogUrl: '/api', fetchFn: okFetch(), submit: { server: 'dreamweave', bridgeUrl: 'wss://x' } });
+    await ticks();
+    const root = doc.getElementById('dreamweave-creator')!;
+    expect(under.hasAttribute('inert')).toBe(true);
+    expect(root.hasAttribute('inert')).toBe(false);
+    expect(root.querySelectorAll('[role="dialog"]')).toHaveLength(0); // the root is the one alertdialog
+    (root.querySelector('.creator-back') as HTMLButtonElement).click();
+    expect(await done).toBe('closed');
+    expect(under.hasAttribute('inert')).toBe(false);
+    expect(alreadyInert.hasAttribute('inert')).toBe(true); // not ours to restore
+  });
+
+  it('the preset radiogroup is one tab stop (roving tabindex); arrows move it, and the live regions survive render()', async () => {
+    const { win, doc } = await dom();
+    void showCreatorScreen({ doc, catalogUrl: '/api', fetchFn: okFetch(), submit: { server: 'dreamweave', bridgeUrl: 'wss://x' }, random: seeded(5) });
+    await ticks();
+    const root = doc.getElementById('dreamweave-creator')!;
+    const tabs = () => [...root.querySelectorAll<HTMLButtonElement>('.creator-card')].map((c) => c.tabIndex);
+    expect(tabs()).toEqual([0, -1, -1]);
+    const status = root.querySelector('.creator-live-status')!;
+    (root.querySelectorAll('.creator-card')[1] as HTMLButtonElement).click();
+    expect(tabs()).toEqual([-1, 0, -1]);
+    (root.querySelectorAll('.creator-card')[1] as HTMLElement).dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(tabs()).toEqual([-1, -1, 0]);
+    expect(doc.activeElement?.getAttribute('data-preset')).toBe('mage-placeholder');
+    (root.querySelectorAll('.creator-card')[2] as HTMLElement).dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(tabs()).toEqual([0, -1, -1]); // wraps
+    (root.querySelector('.creator-next') as HTMLButtonElement).click();
+    (root.querySelector('.creator-next') as HTMLButtonElement).click(); // appearance (warrior has an edit step)
+    expect(root.querySelector('h2')!.textContent).toBe('Appearance');
+    expect(root.querySelector('.creator-live-status')).toBe(status); // the same node across every render()
+    expect(root.querySelectorAll('.creator-body [aria-live], .creator-body [role="status"], .creator-body [role="alert"]')).toHaveLength(0);
+    (root.querySelector('.creator-sel-hairStyle .creator-sel-next') as HTMLButtonElement).click();
+    expect(status.textContent).toBe(root.querySelector('.creator-sel-hairStyle output')!.textContent);
+  });
+
+  it('a submit runner that throws leaves a message and a working Create button', async () => {
+    const { doc } = await dom();
+    const submitFn = vi.fn(async () => { throw new Error('boom'); });
+    const { root } = await toName(doc, { submitFn });
+    (root.querySelector('.creator-create') as HTMLButtonElement).click();
+    await ticks();
+    expect(root.querySelector('.creator-name-error')!.textContent).toBe(`Character creation failed: ${CREATOR_PLACEHOLDER_COPY.unexpected}. Try again.`);
+    expect((root.querySelector('.creator-create') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('stored account refused: Start over / Cancel; Start over runs the replace-and-create, Cancel dismisses', async () => {
+    const { doc } = await dom();
+    const submitFn = vi.fn(async () => ({ kind: 'start_over', message: CREATOR_COPY.startOverPrompt }));
+    const startOverFn = vi.fn(async (c: Creator) => ({ kind: 'created', name: c.choices.name, message: 'ok', accountNotice: CREATOR_COPY.accountNotice }));
+    const { root } = await toName(doc, { submitFn, startOverFn });
+    (root.querySelector('.creator-create') as HTMLButtonElement).click();
+    await ticks();
+    expect(root.querySelector('.creator-name-error')!.textContent).toBe('Your saved account could not be used. Start over with a new account?');
+    expect(root.querySelector('.creator-start-over-yes')!.textContent).toBe('Start over');
+    expect(root.querySelector('.creator-start-over-no')!.textContent).toBe('Cancel');
+    expect(doc.activeElement?.getAttribute('data-key')).toBe('start-over');
+    (root.querySelector('.creator-start-over-no') as HTMLButtonElement).click();
+    expect(root.querySelector('.creator-start-over')).toBeNull();
+    expect(root.querySelector('.creator-name-error')).toBeNull();
+    (root.querySelector('.creator-create') as HTMLButtonElement).click();
+    await ticks();
+    (root.querySelector('.creator-start-over-yes') as HTMLButtonElement).click();
+    await ticks();
+    expect(submitFn).toHaveBeenCalledTimes(2);
+    expect(startOverFn).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('.creator-success')!.textContent).toBe('ok');
   });
 });
 
@@ -1028,6 +1401,22 @@ describe('wiring: the first-run screen and the boot', () => {
     expect(storage.get(CREATOR_SKIPPED_KEY)).toBe('1');
     await dreamweaveBootGate({ makeClient: () => ready as never, verifyFiles: async () => [], onboarding });
     expect(shown).toEqual([true]); // not again
+  });
+
+  it('Back from the first-run creator is remembered: files-ready does not re-open it', async () => {
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } };
+    const showCreator = vi.fn(async () => 'closed' as const);
+    const ob = makeOnboarding({ bridgeUrl: 'wss://x', chargenCatalogUrl: '/api' }, { storage, showCreator })!;
+    expect(await ob.firstRunEntry().open()).toBe('closed');
+    expect(store.get(CREATOR_SKIPPED_KEY)).toBe('1');
+    await ob.offerStandalone();
+    expect(showCreator).toHaveBeenCalledTimes(1);
+    // A first-run create that succeeded does not set it.
+    const store2 = new Map<string, string>();
+    const ob2 = makeOnboarding({ bridgeUrl: 'wss://x', chargenCatalogUrl: '/api' }, { storage: { getItem: (k) => store2.get(k) ?? null, setItem: (k, v) => { store2.set(k, v); } }, showCreator: async () => 'created' })!;
+    await ob2.firstRunEntry().open();
+    expect(store2.has(CREATOR_SKIPPED_KEY)).toBe(false);
   });
 
   it('files ready and an account with a character: no creator', async () => {

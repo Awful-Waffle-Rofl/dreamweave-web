@@ -34,7 +34,19 @@ export const ACCOUNT_STORE = 'accounts';
 /** The key-value backend (IndexedDB in the browser; an in-memory one in tests), keyed by server. */
 export interface AccountBackend {
   get(server: string): Promise<unknown>;
+  /** Resolves only once the write is durable (the IndexedDB transaction completed). */
   put(server: string, value: unknown): Promise<void>;
+  /**
+   * Write `value` only when nothing is stored under `server`, check and write in ONE readwrite transaction, so
+   * two tabs creating at once end with one account. Resolves after the commit with what was stored before
+   * (undefined when `value` was written).
+   */
+  putIfAbsent(server: string, value: unknown): Promise<unknown>;
+  /**
+   * Read-modify-write in ONE readwrite transaction: `fn` gets the stored value and returns the value to write, or
+   * undefined to write nothing. Resolves after the commit with what `fn` returned.
+   */
+  modify(server: string, fn: (current: unknown) => unknown): Promise<unknown>;
 }
 
 // -- generation ---------------------------------------------------------
@@ -111,6 +123,14 @@ export function newAccountRecord(server: string, now: number = Date.now(), fill?
 
 // -- IndexedDB ----------------------------------------------------------
 
+function committed(tx: IDBTransaction): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'));
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'));
+  });
+}
+
 function req<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     r.onsuccess = () => resolve(r.result);
@@ -140,13 +160,43 @@ export function indexedDbBackend(factory: IDBFactory | undefined = (globalThis a
     async put(server, value) {
       const d = await open();
       const tx = d.transaction(ACCOUNT_STORE, 'readwrite');
+      const done = committed(tx);
       tx.objectStore(ACCOUNT_STORE).put(value, server);
       // Resolved only once the transaction COMMITS: the login must not start before the password is durable.
-      await new Promise<void>((resolve, reject) => {
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'));
-        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'));
-      });
+      await done;
+    },
+    async putIfAbsent(server, value) {
+      const d = await open();
+      const tx = d.transaction(ACCOUNT_STORE, 'readwrite');
+      const done = committed(tx);
+      const os = tx.objectStore(ACCOUNT_STORE);
+      let before: unknown;
+      // The read and the conditional write share the transaction: IndexedDB runs overlapping readwrite
+      // transactions on one store one after another, so a second tab's check sees this tab's write.
+      const g = os.get(server);
+      g.onsuccess = () => {
+        before = g.result;
+        if (before === undefined) os.put(value, server);
+      };
+      await done;
+      return before;
+    },
+    async modify(server, fn) {
+      const d = await open();
+      const tx = d.transaction(ACCOUNT_STORE, 'readwrite');
+      const done = committed(tx);
+      const os = tx.objectStore(ACCOUNT_STORE);
+      let out: unknown;
+      let refused: unknown;
+      const g = os.get(server);
+      g.onsuccess = () => {
+        // A throwing fn aborts the transaction (nothing written); the call rejects with fn's own error.
+        try { out = fn(g.result); } catch (e) { refused = e ?? new Error('refused'); tx.abort(); return; }
+        if (out !== undefined) os.put(out, server);
+      };
+      try { await done; } catch (e) { throw refused ?? e; }
+      if (refused) throw refused;
+      return out;
     },
   };
 }
@@ -157,6 +207,16 @@ export function memoryBackend(): AccountBackend & { data: Map<string, unknown> }
     data,
     async get(key) { return data.has(key) ? structuredClone(data.get(key)) : undefined; },
     async put(key, value) { data.set(key, structuredClone(value)); },
+    async putIfAbsent(key, value) {
+      if (data.has(key)) return structuredClone(data.get(key));
+      data.set(key, structuredClone(value));
+      return undefined;
+    },
+    async modify(key, fn) {
+      const out = fn(structuredClone(data.get(key)));
+      if (out !== undefined) data.set(key, structuredClone(out));
+      return out;
+    },
   };
 }
 
@@ -175,24 +235,64 @@ export async function getAccount(server: string): Promise<DreamWeaveAccountRecor
 
 /** Mark the account claimed (the player saved the credentials elsewhere). No record: nothing happens. */
 export async function markClaimed(server: string): Promise<void> {
-  const s = store();
-  const r = parseAccountRecord(await s.get(server), server);
-  if (!r || r.claimed) return;
-  await s.put(server, { ...r, claimed: true });
+  await store().modify(server, (v) => {
+    const r = parseAccountRecord(v, server);
+    return !r || r.claimed ? undefined : { ...r, claimed: true };
+  });
+}
+
+/**
+ * Step 9: repair a stale stored password after the player logged in by hand. Updates the password only when a
+ * readable record exists for `server` AND its username equals `username` (case-insensitive: ACE lowercases
+ * account names); otherwise a no-op. One transaction; an unreadable record is never overwritten.
+ */
+export async function updatePassword(server: string, username: string, password: string): Promise<void> {
+  await store().modify(server, (v) => {
+    const r = parseAccountRecord(v, server);
+    if (!r || r.username.toLowerCase() !== username.toLowerCase() || r.password === password) return undefined;
+    return { ...r, password };
+  });
 }
 
 // -- step 8's writers ---------------------------------------------------
 
+export const UNREADABLE_ACCOUNT_MESSAGE = 'stored account is unreadable';
+
 /**
- * The account to log in with: the stored one for `server`, else a new one WRITTEN FIRST and read back. Rejects
- * when the new record could not be saved, so no login is attempted with credentials the browser does not hold.
+ * The account to log in with: the stored one for `server`, else a new one WRITTEN FIRST (check and write in one
+ * transaction) and read back. Rejects, and writes nothing, when a stored value exists but is not a readable v1
+ * record: it may hold the password of an account the server already made. Rejects when the new record could
+ * not be saved or read back, so no login is attempted with credentials the browser does not hold.
  */
 export async function saveNewAccountIfMissing(server: string, now?: number, fill?: RandomFill): Promise<DreamWeaveAccountRecord> {
   const s = store();
-  const existing = parseAccountRecord(await s.get(server), server);
-  if (existing) return existing;
   const rec = newAccountRecord(server, now, fill);
-  await s.put(server, rec);
+  const before = await s.putIfAbsent(server, rec);
+  let expected = rec;
+  if (before !== undefined) {
+    const existing = parseAccountRecord(before, server);
+    if (!existing) throw new Error(UNREADABLE_ACCOUNT_MESSAGE);
+    expected = existing;
+  }
+  const back = parseAccountRecord(await s.get(server), server);
+  if (!back || back.username !== expected.username || back.password !== expected.password) throw new Error('the account could not be saved in this browser');
+  return back;
+}
+
+/**
+ * Start over (the server refused the stored credentials): replace the record with a fresh account, but ONLY
+ * while the stored one has no character. A record with characters is never replaced. Read back like a new one.
+ */
+export async function replaceAccountWithoutCharacters(server: string, now?: number, fill?: RandomFill): Promise<DreamWeaveAccountRecord> {
+  const s = store();
+  const rec = newAccountRecord(server, now, fill);
+  // Checked and replaced in one transaction: a character another tab added meanwhile is never lost.
+  await s.modify(server, (v) => {
+    const current = parseAccountRecord(v, server);
+    if (!current) throw new Error(UNREADABLE_ACCOUNT_MESSAGE);
+    if (current.characters.length > 0) throw new Error('the stored account has characters and is never replaced');
+    return rec;
+  });
   const back = parseAccountRecord(await s.get(server), server);
   if (!back || back.username !== rec.username || back.password !== rec.password) throw new Error('the account could not be saved in this browser');
   return back;
@@ -200,11 +300,13 @@ export async function saveNewAccountIfMissing(server: string, now?: number, fill
 
 /** Add a created character to the record (idempotent by name, case-insensitive). */
 export async function addCharacter(server: string, name: string, now: number = Date.now()): Promise<DreamWeaveAccountRecord | null> {
-  const s = store();
-  const r = parseAccountRecord(await s.get(server), server);
-  if (!r) return null;
-  if (r.characters.some((c) => c.name.toLowerCase() === name.toLowerCase())) return r;
-  const next = { ...r, characters: [...r.characters, { name, createdAt: now }] };
-  await s.put(server, next);
-  return next;
+  let result: DreamWeaveAccountRecord | null = null;
+  await store().modify(server, (v) => {
+    const r = parseAccountRecord(v, server);
+    if (!r) return undefined;
+    if (r.characters.some((c) => c.name.toLowerCase() === name.toLowerCase())) { result = r; return undefined; }
+    result = { ...r, characters: [...r.characters, { name, createdAt: now }] };
+    return result;
+  });
+  return result;
 }

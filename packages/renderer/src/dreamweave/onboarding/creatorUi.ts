@@ -20,7 +20,7 @@ import {
   setGender, setHeritage, setName, setShade, setSkill, setStartArea, skillCreditsLeft, skillEditMode, skillLevel, startAreasFor,
   startCreator, type AppearanceIndexField, type AppearanceShadeField, type Creator,
 } from './creatorState.js';
-import { submitCharacter, type SubmitDeps, type SubmitResult } from './submit.js';
+import { startOverAndSubmit, submitCharacter, type SubmitDeps, type SubmitResult } from './submit.js';
 import { el, para, plateButton, setDisabled, styleField, HALF_LINE } from './plate.js';
 import type { ChargenRandomSource } from '../../ui/ChargenRandomize.js';
 
@@ -36,6 +36,8 @@ export interface CreatorScreenOptions {
   random?: ChargenRandomSource;
   /** Test seam: the submit runner. */
   submitFn?: typeof submitCharacter;
+  /** Test seam: the start-over runner (replace a character-less account the server refused, then create). */
+  startOverFn?: typeof startOverAndSubmit;
 }
 
 type Step = 'loading' | 'unavailable' | 'preset' | 'edit' | 'appearance' | 'name' | 'done';
@@ -70,11 +72,32 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
     const notice: BootNoticeHandle = showBootNotice(doc, { id: 'dreamweave-creator', title: CREATOR_COPY.title, paragraphs: [], buttons: [] });
     const plate = notice.plate;
     Object.assign(plate.style, { width: '600px', maxWidth: 'calc(100vw - 32px)', maxHeight: '92vh', overflowY: 'auto', textAlign: 'left' });
-    plate.setAttribute('role', 'dialog');
-    plate.setAttribute('aria-label', CREATOR_COPY.title);
     const body = el(doc, 'div', 'creator-body');
     Object.assign(body.style, { width: '100%', maxWidth: '570px' });
     plate.appendChild(body);
+    // The live regions live OUTSIDE body, so render() (which rebuilds body) never replaces them: a screen
+    // reader announces a change to a region it already tracks, not a region that is new each time.
+    const visuallyHidden = { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' };
+    const liveStatus = el(doc, 'div', 'creator-live-status');
+    liveStatus.setAttribute('role', 'status');
+    liveStatus.setAttribute('aria-live', 'polite');
+    const liveAlert = el(doc, 'div', 'creator-live-alert');
+    liveAlert.setAttribute('role', 'alert');
+    liveAlert.setAttribute('aria-live', 'assertive');
+    Object.assign(liveStatus.style, visuallyHidden); Object.assign(liveAlert.style, visuallyHidden);
+    plate.append(liveStatus, liveAlert);
+    const announce = (text: string): void => { liveStatus.textContent = text; };
+    // Cleared first so the same message twice (a second failed try) is announced again.
+    const alert = (text: string): void => { liveAlert.textContent = ''; liveAlert.textContent = text; };
+
+    // A real modal: everything else on the page (the first-run screen under it) is inert while the creator is
+    // open, so Tab and a screen reader's virtual cursor stay on the creator. Restored on close.
+    const inerted: HTMLElement[] = [];
+    for (const other of Array.from(doc.querySelectorAll<HTMLElement>('.boot-notice'))) {
+      if (other === notice.root || other.hasAttribute('inert')) continue;
+      other.setAttribute('inert', '');
+      inerted.push(other);
+    }
 
     let step: Step = 'loading';
     let catalog: ChargenCatalog | null = null;
@@ -84,14 +107,27 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
     let nameMessage: string | null = null;
     let status: string | null = null;
     let created: SubmitResult & { kind: 'created' } | null = null;
+    /** The server refused the stored, character-less account: the name step offers Start over / Cancel. */
+    let offerStartOver = false;
+    let loading: AbortController | null = null;
 
-    const close = (r: CreatorScreenResult): void => { notice.close(); resolve(r); };
+    const close = (r: CreatorScreenResult): void => {
+      loading?.abort(); loading = null;
+      for (const other of inerted) other.removeAttribute('inert');
+      notice.close(); resolve(r);
+    };
 
     const load = async (): Promise<void> => {
       step = 'loading'; render();
-      const r = opts.catalogUrl ? await fetchCatalog(opts.catalogUrl, opts.fetchFn) : null;
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      loading = ctl;
+      const r = opts.catalogUrl ? await fetchCatalog(opts.catalogUrl, opts.fetchFn, undefined, ctl?.signal) : null;
+      // Closed (Back/Skip) while it loaded: the screen is gone, nothing to show.
+      if (ctl?.signal.aborted || loading !== ctl) return;
+      loading = null;
       if (r?.ok) { catalog = r.catalog; step = 'preset'; } else step = 'unavailable';
       render(true);
+      if (step === 'unavailable') alert(P.catalogUnavailable);
     };
 
     const steps = (): Step[] => ['preset', ...(creator && hasEditStep(creator) ? ['edit' as Step] : []), 'appearance', 'name'];
@@ -157,6 +193,8 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
         card.dataset.preset = p.id;
         card.setAttribute('role', 'radio');
         card.setAttribute('aria-checked', selectedPreset === p.id ? 'true' : 'false');
+        // Roving tabindex: the group is ONE tab stop (the checked card, else the first); arrows move within it.
+        card.tabIndex = p.id === (selectedPreset && presets.some((x) => x.id === selectedPreset) ? selectedPreset : presets[0]?.id) ? 0 : -1;
         Object.assign(card.style, {
           display: 'flex', flexDirection: 'column', textAlign: 'left', padding: '6px', cursor: 'pointer', font: 'inherit', color: 'inherit',
           background: selectedPreset === p.id ? 'rgba(232, 214, 160, 0.22)' : 'rgba(0, 0, 0, 0.25)',
@@ -183,7 +221,10 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
         card.addEventListener('click', () => { selectedPreset = p.id; render(); });
         card.addEventListener('keydown', (e) => {
           const i = presets.indexOf(p);
-          const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? presets[i + 1] : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? presets[i - 1] : undefined;
+          const n = presets.length;
+          const to = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? presets[(i + 1) % n]
+            : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? presets[(i - 1 + n) % n]
+              : e.key === 'Home' ? presets[0] : e.key === 'End' ? presets[n - 1] : undefined;
           if (to) { e.preventDefault(); selectedPreset = to.id; render(); (body.querySelector(`[data-key="preset:${to.id}"]`) as HTMLElement | null)?.focus(); }
         });
         list.appendChild(card);
@@ -250,9 +291,12 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
       Object.assign(row.style, { display: 'flex', alignItems: 'center', gap: '4px' });
       const shown = cur === NO_HEADGEAR ? `${label}: ${P.none}` : fill(P.selectorValue, { label, n: (isHat ? at : at + 1), total: n });
       const out = el(doc, 'output', 'creator-sel-value', shown);
-      out.setAttribute('aria-live', 'polite');
       out.style.minWidth = '180px';
-      const move = (d: number): void => { setAppearanceIndex(c, field, values[(at + d + values.length) % values.length]); render(); };
+      const move = (d: number): void => {
+        setAppearanceIndex(c, field, values[(at + d + values.length) % values.length]);
+        render();
+        announce(body.querySelector(`.creator-sel-${field} .creator-sel-value`)?.textContent ?? '');
+      };
       const prev = plateButton(doc, '<', 'creator-sel-prev', `sel-prev:${field}`, () => move(-1), { small: true, ariaLabel: fill(P.previous, { label }) });
       const next = plateButton(doc, '>', 'creator-sel-next', `sel-next:${field}`, () => move(1), { small: true, ariaLabel: fill(P.following, { label }) });
       const lock = !canEditAppearance(c) || values.length < 2;
@@ -299,8 +343,16 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
         const areas = startAreasFor(heritageRow(c)).map((i) => ({ value: i, label: c.catalog.rules.start_areas.find((a) => a.index === i)?.name ?? String(i) }));
         body.appendChild(labelled(P.startArea, select('start-area', areas, c.choices.startArea, (v) => setStartArea(c, v)), 'creator-start-row'));
       }
-      if (nameMessage) body.appendChild(para(doc, nameMessage, 'creator-name-error', 'error'));
-      if (status) body.appendChild(para(doc, status, 'creator-status', 'status'));
+      if (nameMessage) body.appendChild(para(doc, nameMessage, 'creator-name-error'));
+      if (status) body.appendChild(para(doc, status, 'creator-status'));
+      if (offerStartOver && !busy) {
+        const so = el(doc, 'div', 'creator-start-over');
+        so.append(
+          plateButton(doc, CREATOR_COPY.startOver, 'creator-start-over-yes', 'start-over', () => { void create(c, true); }),
+          plateButton(doc, CREATOR_COPY.cancel, 'creator-start-over-no', 'start-over-cancel', () => { offerStartOver = false; nameMessage = null; render(false, 'create'); }),
+        );
+        body.appendChild(so);
+      }
       const row = navRow(false, false);
       const go2 = plateButton(doc, CREATOR_COPY.create, 'creator-create', 'create', () => { setName(c, input.value); void create(c); });
       setDisabled(go2, busy);
@@ -311,30 +363,43 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
     };
 
     const renderDone = (): void => {
-      body.appendChild(para(doc, created!.message, 'creator-success', 'status'));
+      body.appendChild(para(doc, created!.message, 'creator-success'));
       body.appendChild(para(doc, created!.accountNotice, 'creator-account-notice', 'note'));
       body.appendChild(plateButton(doc, P.continue, 'creator-continue', 'continue', () => close('created')));
     };
 
-    async function create(c: Creator): Promise<void> {
+    async function create(c: Creator, startOver = false): Promise<void> {
       if (busy) return;
-      busy = true; nameMessage = null; status = P.creating;
+      busy = true; nameMessage = null; status = P.creating; offerStartOver = false;
       render();
+      announce(P.creating);
       let r: SubmitResult;
-      try { r = await (opts.submitFn ?? submitCharacter)(c, opts.submit); } finally { busy = false; }
+      try {
+        r = startOver ? await (opts.startOverFn ?? startOverAndSubmit)(c, opts.submit) : await (opts.submitFn ?? submitCharacter)(c, opts.submit);
+      } catch {
+        // A runner that throws (it should not) still leaves the player a message and a working Create button.
+        r = { kind: 'error', message: fill(CREATOR_COPY.failed, { reason: P.unexpected }) };
+      } finally { busy = false; }
       status = null;
-      if (r.kind === 'created') { created = r; step = 'done'; render(true); return; }
+      if (r.kind === 'created') { created = r; step = 'done'; render(true); announce(r.message); return; }
       nameMessage = r.message;
-      render(true, r.kind === 'name' ? 'name' : 'create');
+      offerStartOver = r.kind === 'start_over';
+      render(true, r.kind === 'name' ? 'name' : offerStartOver ? 'start-over' : 'create');
+      alert(r.message);
     }
 
     function render(newStep = false, focusKey?: string): void {
       const active = doc.activeElement as HTMLElement | null;
       const keep = focusKey ?? (!newStep && active && body.contains(active) ? active.dataset.key : undefined);
       body.replaceChildren();
-      if (step === 'loading') body.appendChild(para(doc, P.loadingCatalog, 'creator-loading', 'status'));
+      if (step === 'loading') {
+        body.appendChild(para(doc, P.loadingCatalog, 'creator-loading'));
+        const row = el(doc, 'div', 'creator-nav');
+        row.appendChild(plateButton(doc, opts.standalone ? P.skip : CREATOR_COPY.back, 'creator-back', 'back', () => close('closed')));
+        body.appendChild(row);
+      }
       else if (step === 'unavailable') {
-        body.appendChild(para(doc, P.catalogUnavailable, 'creator-unavailable', 'error'));
+        body.appendChild(para(doc, P.catalogUnavailable, 'creator-unavailable'));
         const row = el(doc, 'div', 'creator-nav');
         row.append(
           plateButton(doc, opts.standalone ? P.skip : CREATOR_COPY.back, 'creator-back', 'back', () => close('closed')),
@@ -355,5 +420,6 @@ export function showCreatorScreen(opts: CreatorScreenOptions): Promise<CreatorSc
     }
 
     void load();
+    announce(P.loadingCatalog);
   });
 }

@@ -6,7 +6,7 @@
  * on the server, then the character is added to it after the server confirms the create.
  */
 import { CREATOR_COPY, CREATOR_PLACEHOLDER_COPY, fill } from './copy.js';
-import { addCharacter, saveNewAccountIfMissing } from './accountStore.js';
+import { addCharacter, getAccount, replaceAccountWithoutCharacters, saveNewAccountIfMissing } from './accountStore.js';
 import { creatorCharacterCreate } from './encode.js';
 import { createCharacterHeadless, type CreateOutcome, type HeadlessConnection, type HeadlessTimeouts } from './headlessSession.js';
 import { nameAcceptable, type Creator } from './creatorState.js';
@@ -28,7 +28,12 @@ export type SubmitResult =
   /** Back to the name step with this message (the name was refused). */
   | { kind: 'name'; message: string }
   /** Stay on the name step; pressing Create again retries. */
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string }
+  /**
+   * The server refused the stored credentials and the stored account has no character: offer to start over with a
+   * fresh account (startOverAndSubmit). Never offered for an account with characters.
+   */
+  | { kind: 'start_over'; message: string };
 
 export function outcomeText(o: CreateOutcome): SubmitResult | null {
   switch (o.kind) {
@@ -58,6 +63,10 @@ export async function submitCharacter(c: Creator, deps: SubmitDeps): Promise<Sub
     timeouts: deps.timeouts,
     onPhase: deps.onPhase,
   });
+  if (outcome.kind === 'failed' && outcome.reason === 'credentials_refused') {
+    const stored = await getAccount(deps.server);
+    if (stored && stored.characters.length === 0) return { kind: 'start_over', message: CREATOR_COPY.startOverPrompt };
+  }
   if (outcome.kind !== 'created') return outcomeText(outcome)!;
   try { await addCharacter(deps.server, outcome.name); } catch { /* the character exists on the server; the list is a convenience */ }
   return {
@@ -65,4 +74,14 @@ export async function submitCharacter(c: Creator, deps: SubmitDeps): Promise<Sub
     message: fill(CREATOR_COPY.success, { name: outcome.name }),
     accountNotice: CREATOR_COPY.accountNotice,
   };
+}
+
+/** "Start over": replace the stored account (only one with no character) with a fresh one, then create again. */
+export async function startOverAndSubmit(c: Creator, deps: SubmitDeps): Promise<SubmitResult> {
+  try {
+    await replaceAccountWithoutCharacters(deps.server);
+  } catch {
+    return { kind: 'error', message: fill(CREATOR_COPY.failed, { reason: CREATOR_PLACEHOLDER_COPY.saveFailed }) };
+  }
+  return submitCharacter(c, deps);
 }

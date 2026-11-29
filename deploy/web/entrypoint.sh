@@ -85,7 +85,16 @@ fi
 # the client, so the launcher links to those pages.
 # DreamWeave fork: the character creator's catalog (an https URL, or a same-origin path), DreamWeave edition only.
 CHARGEN_CATALOG_URL="${ACJS_CHARGEN_CATALOG_URL:-}"
-case "$CHARGEN_CATALOG_URL" in //*|*[\"[:space:]]*) echo "ACJS_CHARGEN_CATALOG_URL must be an https:// URL or a /path" >&2; exit 2 ;; ''|https://*|/*) ;; *) echo "ACJS_CHARGEN_CATALOG_URL must be an https:// URL or a /path" >&2; exit 2 ;; esac
+# The same two patterns as RuntimeConfig.ts / web-release.mjs (the path one's (?!/) spelled as "a first character
+# that is not /"). grep matches per line, so any whitespace (a newline included) is refused before it runs.
+chargen_ok() {
+  case "$1" in *[[:space:]]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^"\\;]*)?$' && return 0
+  printf '%s\n' "$1" | grep -Eq '^/([^/"\\;][^"\\;]*)?$'
+}
+if [ -n "$CHARGEN_CATALOG_URL" ] && ! chargen_ok "$CHARGEN_CATALOG_URL"; then
+  echo "ACJS_CHARGEN_CATALOG_URL must be an https:// URL (plain host) or a /path" >&2; exit 2
+fi
 if [ -n "$CHARGEN_CATALOG_URL" ]; then
   CHARGEN_JSON="\"$(json_escape "$CHARGEN_CATALOG_URL")\""
 else

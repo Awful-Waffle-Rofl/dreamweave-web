@@ -51,18 +51,23 @@ export function makeOnboarding(cfg: Pick<RuntimeConfig, 'bridgeUrl' | 'chargenCa
     doc: deps.doc, catalogUrl: cfg.chargenCatalogUrl ?? null, standalone,
     submit: { server: edition(), bridgeUrl: cfg.bridgeUrl },
   });
+  const remember = (): void => { try { storage?.setItem(CREATOR_SKIPPED_KEY, '1'); } catch { /* not remembered */ } };
   const needsCharacter = async (): Promise<boolean> => {
     const r = await getAccount(edition());
     return !r || r.characters.length === 0;
   };
   return {
     needsCharacter,
-    firstRunEntry: () => ({ label: CREATOR_COPY.entryButton, open: () => screen(false) }),
+    firstRunEntry: () => ({
+      label: CREATOR_COPY.entryButton,
+      // Back from the first-run creator is a skip too: the files-ready offer does not re-open it.
+      open: async () => { const r = await screen(false); if (r === 'closed') remember(); return r; },
+    }),
     async offerStandalone() {
       if (!(await needsCharacter())) return;
       try { if (storage?.getItem(CREATOR_SKIPPED_KEY) === '1') return; } catch { /* storage blocked: offer it */ }
       const r = await screen(true);
-      if (r === 'closed') { try { storage?.setItem(CREATOR_SKIPPED_KEY, '1'); } catch { /* not remembered */ } }
+      if (r === 'closed') remember();
     },
   };
 }
