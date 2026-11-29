@@ -36,9 +36,9 @@ import {
 } from '../packages/renderer/src/dreamweave/onboarding/creatorState.js';
 import { catalogDefaultSkills, creatorCharacterCreate } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import {
-  ACCOUNT_RECORD_KEY, ensureAccount, generatePassword, generateUsername, getAccount, indexedDbStore, markClaimed, memoryStore,
-  parseAccountRecord, recordCharacter, type RecordStore,
-} from '../packages/renderer/src/dreamweave/onboarding/credentials.js';
+  addCharacter, generatePassword, generateUsername, getAccount, indexedDbBackend, markClaimed, memoryBackend,
+  parseAccountRecord, saveNewAccountIfMissing, setAccountBackend, type AccountBackend,
+} from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
 import { createCharacterHeadless, CREATE_RESPONSE, type HeadlessConnection } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import { submitCharacter } from '../packages/renderer/src/dreamweave/onboarding/submit.js';
 import { CREATOR_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
@@ -76,7 +76,11 @@ function withPreset(from: string, over: Record<string, unknown>): ChargenCatalog
 }
 const T = SkillAdvancementClass;
 
-afterEach(() => { resetEdition(); vi.useRealTimers(); vi.restoreAllMocks(); });
+/** Every test gets a fresh in-memory account backend (the pinned API reads the module's backend). */
+let memory = memoryBackend();
+const useBackend = (b: AccountBackend) => setAccountBackend(b);
+beforeEach(() => { memory = memoryBackend(); setAccountBackend(memory); });
+afterEach(() => { resetEdition(); setAccountBackend(null); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 // -------------------------------------------------------------------------
 describe('catalog v1 parsing and validation', () => {
@@ -543,40 +547,43 @@ describe('the credential record', () => {
     for (let i = 0; i < 100; i++) expect(generatePassword()).toMatch(/^[A-Za-z0-9]{24}$/);
   });
 
-  it('ensureAccount writes the record (and reads it back) before returning; a second call reuses it', async () => {
-    const store = memoryStore();
-    const r = await ensureAccount('dreamweave', store, new Date('2026-11-29T00:00:00Z'));
-    expect(parseAccountRecord(store.data.get(ACCOUNT_RECORD_KEY))).toEqual(r);
-    expect(r).toMatchObject({ v: 1, server: 'dreamweave', claimed: false, characters: [], createdAt: '2026-11-29T00:00:00.000Z' });
-    expect(await ensureAccount('dreamweave', store)).toEqual(r);
+  it('saveNewAccountIfMissing writes the record (and reads it back) before returning; a second call reuses it', async () => {
+    const r = await saveNewAccountIfMissing('dreamweave', 1_764_374_400_000);
+    expect(parseAccountRecord(memory.data.get('dreamweave'), 'dreamweave')).toEqual(r);
+    expect(r).toMatchObject({ v: 1, server: 'dreamweave', claimed: false, characters: [], createdAt: 1_764_374_400_000 });
+    expect(await saveNewAccountIfMissing('dreamweave')).toEqual(r);
   });
 
-  it('getAccount / markClaimed / recordCharacter: the read and update API for step 9', async () => {
-    const store = memoryStore();
-    expect(await getAccount(store)).toBeNull();
-    const r = await ensureAccount('dreamweave', store);
-    await recordCharacter('Aerin', store, new Date('2026-11-29T01:00:00Z'));
-    await recordCharacter('aerin', store); // idempotent by name
-    expect((await getAccount(store))!.characters).toEqual([{ name: 'Aerin', createdAt: '2026-11-29T01:00:00.000Z' }]);
-    expect((await markClaimed(store))!.claimed).toBe(true);
-    expect((await getAccount(store))!).toMatchObject({ username: r.username, password: r.password, claimed: true });
+  it('the pinned API: getAccount(server) / markClaimed(server), keyed by server; addCharacter', async () => {
+    expect(await getAccount('dreamweave')).toBeNull();
+    const r = await saveNewAccountIfMissing('dreamweave');
+    await addCharacter('dreamweave', 'Aerin', 1_764_378_000_000);
+    await addCharacter('dreamweave', 'aerin'); // idempotent by name
+    expect((await getAccount('dreamweave'))!.characters).toEqual([{ name: 'Aerin', createdAt: 1_764_378_000_000 }]);
+    expect(await markClaimed('dreamweave')).toBeUndefined();
+    expect((await getAccount('dreamweave'))!).toMatchObject({ username: r.username, password: r.password, claimed: true });
+    expect(await getAccount('other-edition')).toBeNull(); // another key
+    await markClaimed('other-edition'); // no record: nothing happens
+    expect(memory.data.has('other-edition')).toBe(false);
   });
 
-  it('a malformed stored value reads as no record', async () => {
-    const store = memoryStore();
-    await store.put(ACCOUNT_RECORD_KEY, { v: 2, username: 'x' });
-    expect(await getAccount(store)).toBeNull();
-    const broken: RecordStore = { get: async () => { throw new Error('blocked'); }, put: async () => { throw new Error('blocked'); } };
-    expect(await getAccount(broken)).toBeNull();
+  it('a malformed stored value, or one for another server, reads as no record', async () => {
+    await memory.put('dreamweave', { v: 2, username: 'x' });
+    expect(await getAccount('dreamweave')).toBeNull();
+    await memory.put('dreamweave', { ...(await (async () => { setAccountBackend(memoryBackend()); const r = await saveNewAccountIfMissing('x'); setAccountBackend(memory); return r; })()) });
+    expect(await getAccount('dreamweave')).toBeNull(); // record.server is 'x'
+    useBackend({ get: async () => { throw new Error('blocked'); }, put: async () => { throw new Error('blocked'); } });
+    expect(await getAccount('dreamweave')).toBeNull();
   });
 
-  it('the IndexedDB store: database dreamweave-onboarding, store records, put resolves only after the transaction completes', async () => {
+  it('the IndexedDB backend: database "dreamweave", store "accounts", key = server; put resolves only after the transaction completes', async () => {
     const idb = fakeIndexedDb();
-    const store = indexedDbStore(idb.factory);
-    const r = await ensureAccount('dreamweave', store);
-    expect(idb.opened).toEqual([['dreamweave-onboarding', 1]]);
-    expect(idb.data.get(ACCOUNT_RECORD_KEY)).toEqual(r);
-    expect(await getAccount(store)).toEqual(r);
+    useBackend(indexedDbBackend(idb.factory));
+    const r = await saveNewAccountIfMissing('dreamweave');
+    expect(idb.opened).toEqual([['dreamweave', 1]]);
+    expect(idb.stores).toEqual(new Set(['accounts']));
+    expect(idb.data.get('dreamweave')).toEqual(r);
+    expect(await getAccount('dreamweave')).toEqual(r);
   });
 });
 
@@ -606,7 +613,7 @@ function fakeIndexedDb() {
       return r;
     },
   } as unknown as IDBFactory;
-  return { factory, data, opened };
+  return { factory, data, opened, stores };
 }
 
 // -------------------------------------------------------------------------
@@ -780,44 +787,41 @@ describe('submit: record before login, update after create, password never logge
   const creator = () => { const c = startCreator(catalog(), 'warrior-placeholder', seeded(21))!; setName(c, 'Aerin'); return c; };
 
   it('the record exists with the exact credentials when the login starts, and gains the character after', async () => {
-    const store = memoryStore();
     let atLogin: unknown = 'not called';
     const conn = new FakeConn((c) => login(c));
     conn.connect = (a, p) => {
-      atLogin = parseAccountRecord(store.data.get(ACCOUNT_RECORD_KEY));
+      atLogin = parseAccountRecord(memory.data.get('dreamweave'), 'dreamweave');
       expect((atLogin as { username: string }).username).toBe(a);
       expect((atLogin as { password: string }).password).toBe(p);
       conn.connects.push([a, p]);
       queueMicrotask(() => login(conn));
     };
     conn.onSend = () => queueMicrotask(() => conn.emit({ type: 'characterCreateResponse', data: { responseCode: 1, characterGuid: 5, characterName: 'Aerin' } }));
-    const r = await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', store, makeConnection: () => conn });
+    const r = await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', makeConnection: () => conn });
     expect(atLogin).toMatchObject({ v: 1, server: 'dreamweave', characters: [] });
     expect(r).toEqual({ kind: 'created', name: 'Aerin', message: 'Aerin is ready. You can log in as soon as the game files finish.', accountNotice: CREATOR_COPY.accountNotice });
-    expect((await getAccount(store))!.characters.map((c) => c.name)).toEqual(['Aerin']);
+    expect((await getAccount('dreamweave'))!.characters.map((c) => c.name)).toEqual(['Aerin']);
   });
 
   it('no login is attempted when the record cannot be saved', async () => {
-    const failing: RecordStore = { get: async () => undefined, put: async () => { throw new Error('QuotaExceeded'); } };
+    useBackend({ get: async () => undefined, put: async () => { throw new Error('QuotaExceeded'); } });
     const runSpy = vi.fn();
-    const r = await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', store: failing, run: runSpy });
+    const r = await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: runSpy });
     expect(runSpy).not.toHaveBeenCalled();
     expect(r).toEqual({ kind: 'error', message: 'Character creation failed: this browser could not save your account. Try again.' });
   });
 
   it('a failed attempt keeps the same credentials for the retry (no second account)', async () => {
-    const store = memoryStore();
     const seen: string[] = [];
     const runFake = vi.fn(async (o: { username: string; password: string }) => { seen.push(`${o.username}:${o.password}`); return { kind: 'unreachable' as const }; });
-    expect(await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', store, run: runFake as never }))
+    expect(await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: runFake as never }))
       .toEqual({ kind: 'error', message: CREATOR_COPY.unreachable });
-    await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', store, run: runFake as never });
+    await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: runFake as never });
     expect(new Set(seen).size).toBe(1);
   });
 
   it('server answers map to the orchestrator\'s copy', async () => {
-    const store = memoryStore();
-    const answer = (o: unknown) => submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', store, run: (async () => o) as never });
+    const answer = (o: unknown) => submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', run: (async () => o) as never });
     expect(await answer({ kind: 'name_in_use' })).toEqual({ kind: 'name', message: 'That name is taken. Try another.' });
     expect(await answer({ kind: 'name_banned' })).toEqual({ kind: 'name', message: 'That name isn\'t allowed. Try another.' });
     expect(await answer({ kind: 'unreachable' })).toEqual({ kind: 'error', message: 'Can\'t reach the DreamWeave server right now. Try again in a moment.' });
@@ -827,18 +831,17 @@ describe('submit: record before login, update after create, password never logge
   it('a name the dat-free check refuses never opens a session', async () => {
     const c = creator(); setName(c, 'x1');
     const runSpy = vi.fn();
-    expect(await submitCharacter(c, { server: 'dreamweave', bridgeUrl: 'wss://x', store: memoryStore(), run: runSpy })).toEqual({ kind: 'name', message: CREATOR_COPY.nameNotAllowed });
+    expect(await submitCharacter(c, { server: 'dreamweave', bridgeUrl: 'wss://x', run: runSpy })).toEqual({ kind: 'name', message: CREATOR_COPY.nameNotAllowed });
     expect(runSpy).not.toHaveBeenCalled();
   });
 
   it('the password never appears in any console output of a full create (real session code, fake socket)', async () => {
-    const store = memoryStore();
     const lines: string[] = [];
     for (const m of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ')); });
     const conn = new FakeConn((c) => login(c));
     conn.onSend = () => queueMicrotask(() => conn.emit({ type: 'characterCreateResponse', data: { responseCode: CREATE_RESPONSE.NameInUse } }));
-    await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', store, makeConnection: () => conn });
-    const { password } = (await getAccount(store))!;
+    await submitCharacter(creator(), { server: 'dreamweave', bridgeUrl: 'wss://x', makeConnection: () => conn });
+    const { password } = (await getAccount('dreamweave'))!;
     expect(lines.join('\n')).not.toContain(password);
   });
 });
@@ -1015,9 +1018,8 @@ describe('wiring: the first-run screen and the boot', () => {
   it('files ready and no account: the boot offers the creator on its own; Skip is remembered', async () => {
     const storage = new Map<string, string>();
     const shown: boolean[] = [];
-    const store = memoryStore();
     const onboarding = makeOnboarding({ bridgeUrl: 'wss://x', chargenCatalogUrl: '/api' }, {
-      store, storage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } },
+      storage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); } },
       showCreator: async (o) => { shown.push(!!o.standalone); return 'closed'; },
     })!;
     const ready = { sweep: async () => ({ ok: true as const }), readState: async () => READY_STATE, dispose: () => undefined };
@@ -1029,11 +1031,10 @@ describe('wiring: the first-run screen and the boot', () => {
   });
 
   it('files ready and an account with a character: no creator', async () => {
-    const store = memoryStore();
-    await ensureAccount('dreamweave', store);
-    await recordCharacter('Aerin', store);
+    await saveNewAccountIfMissing('dreamweave');
+    await addCharacter('dreamweave', 'Aerin');
     const showCreator = vi.fn(async () => 'closed' as const);
-    const onboarding = makeOnboarding({ bridgeUrl: 'wss://x', chargenCatalogUrl: '/api' }, { store, storage: null, showCreator })!;
+    const onboarding = makeOnboarding({ bridgeUrl: 'wss://x', chargenCatalogUrl: '/api' }, { storage: null, showCreator })!;
     const ready = { sweep: async () => ({ ok: true as const }), readState: async () => READY_STATE, dispose: () => undefined };
     await dreamweaveBootGate({ makeClient: () => ready as never, verifyFiles: async () => [], onboarding });
     expect(showCreator).not.toHaveBeenCalled();

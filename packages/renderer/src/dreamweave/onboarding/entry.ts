@@ -13,7 +13,7 @@
 import type { RuntimeConfig } from '../../config/RuntimeConfig.js';
 import { edition } from '../edition.js';
 import { CREATOR_COPY } from './copy.js';
-import { getAccount, type RecordStore } from './credentials.js';
+import { getAccount } from './accountStore.js';
 import { showCreatorScreen, type CreatorScreenOptions, type CreatorScreenResult } from './creatorUi.js';
 
 export const CREATOR_SKIPPED_KEY = 'dreamweave.creator.skipped';
@@ -26,7 +26,6 @@ export interface FirstRunCreatorEntry {
 }
 
 export interface OnboardingDeps {
-  store?: RecordStore;
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
   showCreator?: (opts: CreatorScreenOptions) => Promise<CreatorScreenResult>;
   doc?: Document;
@@ -50,10 +49,10 @@ export function makeOnboarding(cfg: Pick<RuntimeConfig, 'bridgeUrl' | 'chargenCa
   const show = deps.showCreator ?? showCreatorScreen;
   const screen = (standalone: boolean): Promise<CreatorScreenResult> => show({
     doc: deps.doc, catalogUrl: cfg.chargenCatalogUrl ?? null, standalone,
-    submit: { server: edition(), bridgeUrl: cfg.bridgeUrl, store: deps.store },
+    submit: { server: edition(), bridgeUrl: cfg.bridgeUrl },
   });
   const needsCharacter = async (): Promise<boolean> => {
-    const r = await getAccount(deps.store);
+    const r = await getAccount(edition());
     return !r || r.characters.length === 0;
   };
   return {

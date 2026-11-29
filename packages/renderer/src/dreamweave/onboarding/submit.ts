@@ -6,7 +6,7 @@
  * on the server, then the character is added to it after the server confirms the create.
  */
 import { CREATOR_COPY, CREATOR_PLACEHOLDER_COPY, fill } from './copy.js';
-import { ensureAccount, recordCharacter, type RecordStore } from './credentials.js';
+import { addCharacter, saveNewAccountIfMissing } from './accountStore.js';
 import { creatorCharacterCreate } from './encode.js';
 import { createCharacterHeadless, type CreateOutcome, type HeadlessConnection, type HeadlessTimeouts } from './headlessSession.js';
 import { nameAcceptable, type Creator } from './creatorState.js';
@@ -16,7 +16,6 @@ export interface SubmitDeps {
   server: string;
   /** The relay WebSocket URL (the edition config's bridgeUrl). */
   bridgeUrl: string;
-  store?: RecordStore;
   makeConnection?: (url: string) => HeadlessConnection;
   timeouts?: Partial<HeadlessTimeouts>;
   onPhase?(phase: 'connecting' | 'creating'): void;
@@ -45,7 +44,7 @@ export async function submitCharacter(c: Creator, deps: SubmitDeps): Promise<Sub
   if (!nameAcceptable(c.choices.name)) return { kind: 'name', message: CREATOR_COPY.nameNotAllowed };
   let account;
   try {
-    account = await ensureAccount(deps.server, deps.store);
+    account = await saveNewAccountIfMissing(deps.server);
   } catch {
     return { kind: 'error', message: fill(CREATOR_COPY.failed, { reason: CREATOR_PLACEHOLDER_COPY.saveFailed }) };
   }
@@ -60,7 +59,7 @@ export async function submitCharacter(c: Creator, deps: SubmitDeps): Promise<Sub
     onPhase: deps.onPhase,
   });
   if (outcome.kind !== 'created') return outcomeText(outcome)!;
-  try { await recordCharacter(outcome.name, deps.store); } catch { /* the character exists on the server; the list is a convenience */ }
+  try { await addCharacter(deps.server, outcome.name); } catch { /* the character exists on the server; the list is a convenience */ }
   return {
     kind: 'created', name: outcome.name,
     message: fill(CREATOR_COPY.success, { name: outcome.name }),
