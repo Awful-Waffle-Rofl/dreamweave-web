@@ -5,6 +5,7 @@
  * the client-IP resolution that honours X-Forwarded-For only behind a
  * trusted proxy.
  */
+import * as net from 'net';
 import { normalizeAddress } from './bridgeUtil.js';
 
 /** Classic token bucket: `ratePerSec` tokens refill continuously up to `burst`. */
@@ -115,9 +116,8 @@ export function clientIp(
   const peer = normalizeAddress(remoteAddress ?? 'unknown');
   if (trustProxyHops <= 0) return peer;
   if (clientIpHeader) {
-    const h = headers[clientIpHeader.toLowerCase()];
-    const v = (Array.isArray(h) ? h[0] : h)?.trim();
-    if (v && /^[0-9a-fA-F:.]+$/.test(v)) return normalizeAddress(v);
+    const v = trustedClientIpHeader(headers, clientIpHeader);
+    if (v) return v;
   }
   const raw = headers['x-forwarded-for'];
   const value = Array.isArray(raw) ? raw.join(',') : raw;
@@ -128,9 +128,9 @@ export function clientIp(
 }
 
 /**
- * The client address a trusted proxy's single-value header (BRIDGE_CLIENT_IP_HEADER) carries, or null when
- * the header is absent or not an address. Guard B (server.ts) refuses an upgrade when this is null under
- * SPP, so a request that bypassed the proxy's header never falls back to the peer address (clientIp above).
+ * A client address from a trusted proxy's single-value header: a real IP (net.isIP), and not an unspecified,
+ * multicast or loopback one, which no player has. Null otherwise. Used by clientIp and by guard B (server.ts),
+ * so a request without a usable header is refused under SPP instead of falling back to the peer address.
  */
 export function trustedClientIpHeader(
   headers: Record<string, string | string[] | undefined>,
@@ -138,7 +138,15 @@ export function trustedClientIpHeader(
 ): string | null {
   const h = headers[clientIpHeader.toLowerCase()];
   const v = (Array.isArray(h) ? h[0] : h)?.trim();
-  return v && /^[0-9a-fA-F:.]+$/.test(v) ? normalizeAddress(v) : null;
+  if (!v || net.isIP(v) === 0) return null;
+  const a = normalizeAddress(v);
+  if (net.isIPv4(a)) {
+    const first = Number(a.split('.')[0]);
+    if (first === 0 || first === 127 || (first >= 224 && first <= 239)) return null; // unspecified, loopback, multicast
+    return a;
+  }
+  if (a === '::' || a === '::1' || /^0*:0*:0*:0*:0*:0*:0*:0*1?$/.test(a) || /^ff/i.test(a)) return null;
+  return a;
 }
 
 /** Loopback peers (local dev tools, the dev client) skip per-IP limits. */

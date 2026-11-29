@@ -12,7 +12,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { AddressInfo } from 'net';
 import WebSocket from 'ws';
-import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
+import { FLAG_CONNECT_REQUEST, FLAG_DISCONNECT, readConnectRequestClientId, readPacketFlags, readPacketId, resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 import { SPP_HEADER_SIZE, SPP_MAGIC, sppAddressBytes } from '../services/ws-tcp-bridge/src/spp';
 
@@ -20,6 +20,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = path.join(here, '..', 'services', 'ws-tcp-bridge', 'dreamweave.env.template');
 const ORIGIN = 'https://web.acdreamweave.com';
 const PLAYER_IP = '203.0.113.7';
+const TOKEN = 'test-metrics-token-0123456789abcdef-xyz';
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const c of cleanups.splice(0)) await c(); });
@@ -36,7 +37,7 @@ function templateEnv(): Record<string, string> {
 
 /** The template with its placeholders filled, as an operator would, pointed at a local UDP server. */
 function relayEnv(port: number, over: Record<string, string | undefined> = {}): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...templateEnv(), NODE_ENV: 'production', BRIDGE_TARGET: `127.0.0.1:${port}`, BRIDGE_METRICS_TOKEN: 'test-metrics-token', ...over };
+  const env: Record<string, string | undefined> = { ...templateEnv(), NODE_ENV: 'production', BRIDGE_TARGET: `127.0.0.1:${port}`, BRIDGE_METRICS_TOKEN: TOKEN, ...over };
   return env;
 }
 
@@ -55,13 +56,17 @@ async function aceStandIn(reply: (d: Buffer) => Buffer | null): Promise<{ port: 
   return { port: (sock.address() as AddressInfo).port, got };
 }
 
-async function relay(port: number, over: Record<string, string | undefined> = {}): Promise<number> {
+async function relayWithBridge(port: number, over: Record<string, string | undefined> = {}) {
   const config = resolveBridgeConfig([], relayEnv(port, over));
   config.wsPort = 0;
   const bridge = createBridgeServer(config, { log: () => {} });
   const bound = await bridge.listen();
   cleanups.push(() => bridge.shutdown());
-  return bound;
+  return { bridge, port: bound };
+}
+
+async function relay(port: number, over: Record<string, string | undefined> = {}): Promise<number> {
+  return (await relayWithBridge(port, over)).port;
 }
 
 function connect(wsPort: number, headers: Record<string, string>): Promise<WebSocket> {
@@ -123,7 +128,15 @@ describe('dreamweave.env.template', () => {
     expect(c.handoverSecret).toBeNull();
     expect(c.serverList.url).toBeNull();
   });
-  it('guard A trips when the proxy settings are removed from the production template', () => {
+  it('refuses to start with the template placeholders unfilled', () => {
+    const raw = { ...templateEnv(), NODE_ENV: 'production' };
+    expect(() => resolveBridgeConfig([], raw)).toThrow(/placeholder/);
+    expect(() => resolveBridgeConfig([], { ...raw, BRIDGE_TARGET: '127.0.0.1:9000' })).toThrow(/placeholder/); // token still unfilled
+    expect(() => resolveBridgeConfig([], { ...raw, BRIDGE_METRICS_TOKEN: TOKEN })).toThrow(/placeholder/); // target still unfilled
+    expect(() => resolveBridgeConfig([], { ...raw, BRIDGE_TARGET: '127.0.0.1:9000', BRIDGE_METRICS_TOKEN: TOKEN })).not.toThrow();
+  });
+  it('guard A trips when the proxy settings are removed from the template (any NODE_ENV)', () => {
+    expect(() => resolveBridgeConfig([], relayEnv(9000, { NODE_ENV: undefined, BRIDGE_TRUST_PROXY: undefined }))).toThrow(/no trusted proxy/);
     expect(() => resolveBridgeConfig([], relayEnv(9000, { BRIDGE_TRUST_PROXY: undefined }))).toThrow(/no trusted proxy/);
     expect(() => resolveBridgeConfig([], relayEnv(9000, { BRIDGE_CLIENT_IP_HEADER: undefined }))).toThrow(/no trusted proxy/);
   });
@@ -156,6 +169,33 @@ describe('DreamWeave relay pinned to a trusting ACE stand-in', () => {
     expect(ace.got.map((g) => g.header.subarray(2, 18).toString('hex'))).toEqual([
       sppAddressBytes('198.51.100.9').toString('hex'), sppAddressBytes('2001:db8::5').toString('hex'),
     ]);
+  });
+
+  it('puts the SPP header on the Disconnect the bridge sends at shutdown (SIGTERM path)', async () => {
+    // ACE answers the first datagram with a ConnectRequest naming the client's session id; the bridge
+    // remembers it and aims its Disconnect there, wrapped in the stored header like every other datagram.
+    const CLIENT_ID = 0x2a;
+    const ace = await aceStandIn((d) => {
+      const cr = Buffer.alloc(20 + 32);
+      cr.writeUInt32LE(FLAG_CONNECT_REQUEST, 4);
+      cr.writeUInt16LE(0xb, 12);
+      cr.writeUInt32LE(CLIENT_ID, 20 + 16);
+      return Buffer.concat([d.subarray(0, SPP_HEADER_SIZE), cr]);
+    });
+    const { bridge, port } = await relayWithBridge(ace.port);
+    const ws = await connect(port, { 'x-real-ip': PLAYER_IP });
+    const reply = await sendOnce(ws, 0x11); // fill bytes without the ConnectResponse flag: login port
+    expect(reply && readConnectRequestClientId(reply)).toBe(CLIENT_ID);
+    expect(ace.got).toHaveLength(1);
+    await bridge.shutdown();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(ace.got).toHaveLength(2);
+    const last = ace.got[ace.got.length - 1];
+    expect(last.header.readUInt16BE(0)).toBe(SPP_MAGIC);
+    expect(last.header.subarray(2, 18).toString('hex')).toBe(sppAddressBytes(PLAYER_IP).toString('hex'));
+    expect(last.header.readUInt16BE(34)).toBe(0);
+    expect(readPacketFlags(last.payload) & FLAG_DISCONNECT).toBe(FLAG_DISCONNECT);
+    expect(readPacketId(last.payload)).toBe(CLIENT_ID);
   });
 
   it('drops a reply that has no SPP header', async () => {
@@ -197,7 +237,7 @@ describe('DreamWeave relay pinned to a trusting ACE stand-in', () => {
     // Ordinary endpoints stay up, and /metrics keeps its token.
     expect(await httpStatus(port, 'GET', '/healthz')).toBe(200);
     expect(await httpStatus(port, 'GET', '/metrics')).toBe(401);
-    expect(await httpStatus(port, 'GET', '/metrics', { authorization: 'Bearer test-metrics-token' })).toBe(200);
+    expect(await httpStatus(port, 'GET', '/metrics', { authorization: `Bearer ${TOKEN}` })).toBe(200);
   });
 
   it('answers the in-band `routines` request with no token and the automation and preview flags off', async () => {

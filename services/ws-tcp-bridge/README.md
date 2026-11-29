@@ -107,7 +107,7 @@ frozen page shows as a large `browserQuietMs` on a socket that never timed out.
 | `BRIDGE_METRICS_TOKEN` | — | Bearer token for `/metrics` |
 | `BRIDGE_ROUTINES_DIR` | dev: `~/.acjs-agent/routines`; production: off | Where `/routines` keeps each account's automation routines (`<server>/<account>.json`). A session gets a token for them with the text message `routines` once its server's CharacterList has named the account (`src/routines.ts`). Production keeps none unless this names a volume; `none` turns it off |
 | `BRIDGE_ALLOW_ANY_UDP_SOURCE` | off | Accept reply datagrams from any source (default: only the target's IP on base/base+1) |
-| `BRIDGE_SPP` | off | Pinned mode: the target trusts this bridge and reads each player's real address from a [Simple Proxy Protocol](https://developers.cloudflare.com/spectrum/reference/simple-proxy-protocol-header/) header on every datagram. Needs a server running the proposed ACE `TrustedProxyAddresses` (ACEmulator/ACE#4508, not merged; stock ACE has no support). Turn on only together with the server (docs/operators.md) |
+| `BRIDGE_SPP` | off | Pinned mode: the target trusts this bridge and reads each player's real address from a [Simple Proxy Protocol](https://developers.cloudflare.com/spectrum/reference/simple-proxy-protocol-header/) header on every datagram. Needs a server that trusts this bridge's address (`TrustedProxyAddresses`); stock ACE has none. ACE side for DreamWeave: Awful-Waffle-Rofl/WaffleACE#2412 (merged). Turn on only together with the server (docs/operators.md). Strict: any value but 1/true/yes/0/false/no throws. With SPP on, see "DreamWeave relay" for what must stay empty |
 | `BRIDGE_SPP_SERVERS` | unset | Multi mode: comma-separated server ids that trust this bridge (as `BRIDGE_SPP`); era probes skip them |
 | `BRIDGE_EGRESS_SERVERS` | unset (off) | Per-session egress addresses (below): comma list of `<server id>:<sessionsPerAddress>[:<newAccountsPerRealIp>[:<accountsPerAddress>]]`, e.g. `ac1999:2:2:2,1f069f0d-1b2a-421b-a723-297486a82cd7:1` (AC1999, and DreamWeave's one session per address; pinned mode: `pinned:…`). `accountsPerAddress` (the world's lifetime account creations per source address) defaults to `newAccountsPerRealIp`. Unset = off: no egress code runs and the AWS SDK is never loaded. A malformed entry stops the bridge from starting |
 | `BRIDGE_EGRESS_PROVIDER` | aws | `aws`: an Elastic IP per slot (secondary private IPv4) while it carries sessions. `static`: the slots are used as they are (tests, dev with loopback aliases, a host whose addresses are already public) |
@@ -160,30 +160,46 @@ docker run --env-file dreamweave.env dw-relay
 # compose: services.dw-relay: { build: {context: ., dockerfile: services/ws-tcp-bridge/Dockerfile}, env_file: dreamweave.env }
 ```
 
-Behind the reverse proxy (Caddy: `reverse_proxy /relay* dw-relay` with `header_up X-Real-IP {remote_host}`) and
-with ACE's `Server.Network.TrustedProxyAddresses` set to this container's address. The relay's address must be
-one fixed value, and a restart or rebind changes its UDP source port, which ACE treats as a new session.
+Behind the reverse proxy, and with ACE's `Server.Network.TrustedProxyAddresses` set to this container's address:
 
-Fail-closed guards, both specific to SPP:
+```
+reverse_proxy /relay* dw-relay:8080 {
+    header_up X-Real-IP {remote_host}
+}
+```
 
-- **Guard A (startup).** With `NODE_ENV=production` and `BRIDGE_SPP` / `BRIDGE_SPP_SERVERS` set, the bridge
-  exits unless `BRIDGE_TRUST_PROXY` and `BRIDGE_CLIENT_IP_HEADER` are both set; otherwise every header would
-  carry the reverse proxy's own address (`resolveBridgeConfig`, `bridgeUtil.ts`).
-- **Guard B (upgrade).** With SPP on and a trusted proxy, a WebSocket upgrade whose client-IP header is missing
-  or not an address is refused with 400 (`connect_rejected reason=client_ip_missing`), instead of falling back to
-  the peer address or to `X-Forwarded-For` (`server.ts`, `trustedClientIpHeader` in `limits.ts`). Keep the
-  proxy overwriting `X-Real-IP`: a header the client can forge defeats the guard.
+**Never publish port 8080 to the host or the WAN.** Only the reverse proxy may reach it: anything that can reach
+the bridge directly can send its own `X-Real-IP` and be attributed to any address. The relay's address must be one
+fixed value, and a restart or rebind changes its UDP source port, which ACE treats as a new session.
+
+Fail-closed checks, all in `resolveBridgeConfig` (`bridgeUtil.ts`) unless noted. Whenever `BRIDGE_SPP` or
+`BRIDGE_SPP_SERVERS` is set, whatever `NODE_ENV` is (the image sets `production`; a test pins that):
+
+- **Guard A (startup).** The bridge exits unless `BRIDGE_TRUST_PROXY` and `BRIDGE_CLIENT_IP_HEADER` are both set;
+  otherwise every header would carry the reverse proxy's own address.
+- **Guard B (upgrade, `server.ts`).** A WebSocket upgrade whose client-IP header is missing, not an IP address, or
+  an unspecified, multicast or loopback address is refused with 400 (`connect_rejected reason=client_ip_missing`),
+  instead of falling back to the peer address or to `X-Forwarded-For`. Pinned mode checks `BRIDGE_SPP` only;
+  multi mode checks `BRIDGE_SPP_SERVERS`. Keep the proxy overwriting `X-Real-IP`: a header the client can forge defeats it.
+- **Automation-free relay.** It exits if any of `BRIDGE_MCP`, `BRIDGE_MCP_DEV_TOKENS`, `BRIDGE_MCP_ACCOUNTS`,
+  `BRIDGE_AUTOMATION_ACCOUNTS`, `BRIDGE_PREVIEW_ACCOUNTS`, `BRIDGE_HANDOVER_SECRET`, `BRIDGE_MCP_SECRET`,
+  `BRIDGE_EGRESS_SERVERS` is non-empty, or `BRIDGE_ROUTINES_DIR` is not exactly `none`. (An SPP multi-mode bridge
+  with automation, as on playwebac.com, is therefore not possible in this fork.)
+- **Placeholders.** `BRIDGE_METRICS_TOKEN` must be at least 32 characters, and neither it nor `BRIDGE_TARGET` may
+  contain `<`.
+- **Ambiguous values.** `BRIDGE_SPP` other than 1/true/yes/0/false/no, `BRIDGE_MCP` other than `on`/`off`, and a
+  `BRIDGE_ROUTINES_DIR` such as `None` or `off` (which would be read as a directory) throw, with or without SPP.
 
 No automation in this release. Every automation surface of the bridge, and how this config turns it off:
 
 | Surface | Off by |
 |---|---|
-| `/mcp` (hosted MCP relay) | `BRIDGE_MCP_DEV_TOKENS` empty and `BRIDGE_MCP` not `on`: no relay, the path falls through to the 404 handler |
+| `/mcp` (hosted MCP relay) | `BRIDGE_MCP_DEV_TOKENS` empty and `BRIDGE_MCP` not `on`: no relay, the path falls through to the stock handler (404 to a GET, 405 to other methods) |
 | `/oauth/*`, `/.well-known/oauth*` (pairing) | `BRIDGE_MCP` not `on`: no OAuth server is built |
-| `/routines` (HTTP) | `BRIDGE_ROUTINES_DIR=none`: no store, answers 404 (`OPTIONS` still gets the CORS 204) |
+| `/routines` (HTTP) | `BRIDGE_ROUTINES_DIR=none`: no store, answers 404 to every method except `OPTIONS` (the CORS 204) |
 | the in-band `routines` text request | same: replies `routines: null`, `automation: false`, `preview: false` |
 | the `automation` / `preview` UI flags | `BRIDGE_AUTOMATION_ACCOUNTS` and `BRIDGE_PREVIEW_ACCOUNTS` empty; the second is set explicitly because unset it falls back to `BRIDGE_MCP_ACCOUNTS` |
-| session handover, per-session egress, capture | `BRIDGE_HANDOVER_SECRET` / `BRIDGE_MCP_SECRET`, `BRIDGE_EGRESS_SERVERS`, `BRIDGE_CAPTURE` left unset |
+| session handover, per-session egress, capture | `BRIDGE_HANDOVER_SECRET` / `BRIDGE_MCP_SECRET`, `BRIDGE_EGRESS_SERVERS` (startup refuses them while SPP is on), `BRIDGE_CAPTURE` (refused in production) left unset |
 | `POST /client-preworld` automation usage events | not switched off here: passive telemetry the page sends; the client edition switch (plan step 4) stops it being sent |
 
 ## Deploying

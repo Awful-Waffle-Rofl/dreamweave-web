@@ -7,6 +7,9 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import * as dgram from 'dgram';
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
 import type { AddressInfo } from 'net';
 import WebSocket from 'ws';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
@@ -15,6 +18,7 @@ import {
   SPP_HEADER_SIZE, SPP_MAGIC, encodeSppHeader, sppAddressBytes, stripSppHeader,
 } from '../services/ws-tcp-bridge/src/spp';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const c of cleanups.splice(0)) await c(); });
 
@@ -50,31 +54,92 @@ describe('SPP header encoding', () => {
   });
 });
 
+/** The settings an SPP relay needs next to BRIDGE_SPP (guard A, the metrics token, no automation). */
+const RELAY = {
+  BRIDGE_TRUST_PROXY: '1', BRIDGE_CLIENT_IP_HEADER: 'x-real-ip',
+  BRIDGE_METRICS_TOKEN: 'm'.repeat(32), BRIDGE_ROUTINES_DIR: 'none',
+};
+
 describe('resolveBridgeConfig: SPP opt-in', () => {
   it('is off unless BRIDGE_SPP / BRIDGE_SPP_SERVERS say so', () => {
     expect(resolveBridgeConfig([], {}).spp).toEqual({ pinned: false, servers: new Set() });
-    const cfg = resolveBridgeConfig([], { BRIDGE_SPP: '1', BRIDGE_SPP_SERVERS: ' PortalStorm-ID , other ,' });
+    const cfg = resolveBridgeConfig([], { ...RELAY, BRIDGE_SPP: '1', BRIDGE_SPP_SERVERS: ' PortalStorm-ID , other ,' });
     expect(cfg.spp.pinned).toBe(true);
     expect([...cfg.spp.servers]).toEqual(['portalstorm-id', 'other']);
   });
+  it('reads 1/true/yes/0/false/no (any case, trimmed) and throws on anything else', () => {
+    for (const v of ['1', 'true', ' YES ', 'True']) expect(resolveBridgeConfig([], { ...RELAY, BRIDGE_SPP: v }).spp.pinned, v).toBe(true);
+    for (const v of ['0', 'false', 'No', '']) expect(resolveBridgeConfig([], { BRIDGE_SPP: v }).spp.pinned, v).toBe(false);
+    for (const v of ['on', 'enabled', '2', 'y', 'ture']) expect(() => resolveBridgeConfig([], { ...RELAY, BRIDGE_SPP: v }), v).toThrow(/BRIDGE_SPP must be/);
+  });
 });
 
-describe('guard A: SPP in production needs a trusted proxy and its client-IP header', () => {
-  const prod = { NODE_ENV: 'production', BRIDGE_SPP: '1' };
-  it('refuses to start in production with SPP and no trusted proxy', () => {
-    expect(() => resolveBridgeConfig([], prod)).toThrow(/no trusted proxy client-IP header/);
-  });
-  it('refuses a trusted proxy without the client-IP header, and the header without the proxy', () => {
-    expect(() => resolveBridgeConfig([], { ...prod, BRIDGE_TRUST_PROXY: '1' })).toThrow(/no trusted proxy/);
-    expect(() => resolveBridgeConfig([], { ...prod, BRIDGE_CLIENT_IP_HEADER: 'x-real-ip' })).toThrow(/no trusted proxy/);
-  });
-  it('covers multi-mode SPP servers too', () => {
-    expect(() => resolveBridgeConfig([], { NODE_ENV: 'production', BRIDGE_SPP_SERVERS: 'dw' })).toThrow(/no trusted proxy/);
-  });
-  it('starts in production with both set, and outside production without them; SPP off is unaffected', () => {
-    expect(resolveBridgeConfig([], { ...prod, BRIDGE_TRUST_PROXY: '1', BRIDGE_CLIENT_IP_HEADER: 'x-real-ip' }).spp.pinned).toBe(true);
-    expect(resolveBridgeConfig([], { BRIDGE_SPP: '1' }).spp.pinned).toBe(true);
+describe('guard A: SPP needs a trusted proxy and its client-IP header, whatever NODE_ENV is', () => {
+  for (const env of [{ NODE_ENV: 'production' }, {}, { NODE_ENV: 'development' }, { NODE_ENV: 'Production' }]) {
+    const base = { ...RELAY, ...env, BRIDGE_SPP: '1' };
+    const label = JSON.stringify(env);
+    it(`refuses a missing proxy, a missing header, and multi-mode servers (${label})`, () => {
+      const { BRIDGE_TRUST_PROXY: _t, ...noProxy } = base;
+      const { BRIDGE_CLIENT_IP_HEADER: _h, ...noHeader } = base;
+      expect(() => resolveBridgeConfig([], noProxy)).toThrow(/no trusted proxy client-IP header/);
+      expect(() => resolveBridgeConfig([], noHeader)).toThrow(/no trusted proxy client-IP header/);
+      expect(() => resolveBridgeConfig([], { ...noProxy, BRIDGE_SPP: '', BRIDGE_SPP_SERVERS: 'dw' })).toThrow(/no trusted proxy client-IP header/);
+      expect(() => resolveBridgeConfig([], { ...base, BRIDGE_TRUST_PROXY: '0' })).toThrow(/no trusted proxy client-IP header/);
+    });
+    it(`starts with the pair set (${label})`, () => {
+      expect(resolveBridgeConfig([], base).spp.pinned).toBe(true);
+    });
+  }
+  it('leaves a bridge with SPP off alone', () => {
     expect(resolveBridgeConfig([], { NODE_ENV: 'production' }).spp.pinned).toBe(false);
+  });
+  it('the image sets NODE_ENV=production anyway', () => {
+    const dockerfile = fs.readFileSync(path.join(here, '..', 'services', 'ws-tcp-bridge', 'Dockerfile'), 'utf8');
+    expect(dockerfile).toMatch(/^ENV NODE_ENV=production\b/m);
+  });
+});
+
+describe('SPP relay: token, placeholders, automation-free, ambiguous values', () => {
+  const on = { ...RELAY, BRIDGE_SPP: '1' };
+  it('needs a metrics token of at least 32 characters', () => {
+    expect(() => resolveBridgeConfig([], { ...on, BRIDGE_METRICS_TOKEN: undefined })).toThrow(/at least 32/);
+    expect(() => resolveBridgeConfig([], { ...on, BRIDGE_METRICS_TOKEN: '' })).toThrow(/at least 32/);
+    expect(() => resolveBridgeConfig([], { ...on, BRIDGE_METRICS_TOKEN: 'x'.repeat(31) })).toThrow(/at least 32/);
+    expect(resolveBridgeConfig([], { ...on, BRIDGE_METRICS_TOKEN: 'x'.repeat(32) }).metricsToken).toHaveLength(32);
+    // SPP off: no length rule.
+    expect(resolveBridgeConfig([], { BRIDGE_METRICS_TOKEN: 'short' }).metricsToken).toBe('short');
+  });
+  it('refuses an unfilled placeholder in the token or the target', () => {
+    expect(() => resolveBridgeConfig([], { ...on, BRIDGE_METRICS_TOKEN: '<random-token>'.padEnd(40, 'x') })).toThrow(/placeholder/);
+    expect(() => resolveBridgeConfig([], { ...on, BRIDGE_TARGET: '<ace-host>:9000' })).toThrow(/placeholder/);
+    expect(() => resolveBridgeConfig([], { BRIDGE_TARGET: '<ace-host>:9000' })).toThrow(/placeholder/);
+  });
+  it.each([
+    ['BRIDGE_MCP', 'on'], ['BRIDGE_MCP_DEV_TOKENS', 'tok=local-eor:acct'], ['BRIDGE_MCP_ACCOUNTS', 'a'],
+    ['BRIDGE_AUTOMATION_ACCOUNTS', '*'], ['BRIDGE_PREVIEW_ACCOUNTS', 'a'], ['BRIDGE_HANDOVER_SECRET', 's'.repeat(32)],
+    ['BRIDGE_MCP_SECRET', 's'.repeat(32)], ['BRIDGE_EGRESS_SERVERS', 'pinned:2'],
+  ])('refuses %s=%s while SPP is on', (k, v) => {
+    expect(() => resolveBridgeConfig([], { ...on, [k]: v })).toThrow(new RegExp(`${k} must be empty`));
+    expect(() => resolveBridgeConfig([], { ...on, [k]: '  ' })).not.toThrow(); // blank is empty
+  });
+  it.each([undefined, '', '/var/lib/routines', 'None', ' none2'])('refuses BRIDGE_ROUTINES_DIR=%s while SPP is on', (v) => {
+    expect(() => resolveBridgeConfig([], { ...on, BRIDGE_ROUTINES_DIR: v })).toThrow(/ROUTINES_DIR/);
+  });
+  it('the same automation values are fine on a bridge with SPP off', () => {
+    expect(resolveBridgeConfig([], { BRIDGE_MCP: 'on', BRIDGE_AUTOMATION_ACCOUNTS: '*', BRIDGE_EGRESS_SERVERS: '' }).mcpOAuth).toBe(true);
+  });
+  it.each(['1', 'true', 'yes', 'enabled', 'ON!'])('BRIDGE_MCP=%s is ambiguous and throws', (v) => {
+    expect(() => resolveBridgeConfig([], { BRIDGE_MCP: v })).toThrow(/BRIDGE_MCP must be/);
+  });
+  it('BRIDGE_MCP accepts on, off and empty', () => {
+    for (const v of ['on', 'ON', 'off', '', undefined]) expect(() => resolveBridgeConfig([], { BRIDGE_MCP: v })).not.toThrow();
+  });
+  it.each(['None', 'NONE', 'off', 'false', '0', 'disabled', ' null '])('BRIDGE_ROUTINES_DIR=%s would be read as a path and throws, SPP or not', (v) => {
+    expect(() => resolveBridgeConfig([], { BRIDGE_ROUTINES_DIR: v })).toThrow(/use exactly "none"/);
+  });
+  it('BRIDGE_ROUTINES_DIR accepts none and a real path', () => {
+    expect(resolveBridgeConfig([], { BRIDGE_ROUTINES_DIR: 'none' }).routinesDir).toBeNull();
+    expect(resolveBridgeConfig([], { BRIDGE_ROUTINES_DIR: '/data/routines' }).routinesDir).toBe('/data/routines');
   });
 });
 
@@ -97,7 +162,7 @@ async function gameServer(reply: (d: Buffer) => Buffer | null): Promise<{ port: 
 async function bridgeTo(port: number, env: Record<string, string>): Promise<string> {
   const config = resolveBridgeConfig(['0', '127.0.0.1', String(port)], {
     BRIDGE_SERVERS_URL: 'none', BRIDGE_SERVERS_CACHE: 'none',
-    BRIDGE_TRUST_PROXY: '1', BRIDGE_CLIENT_IP_HEADER: 'x-real-ip', ...env,
+    ...RELAY, ...env,
   });
   config.wsPort = 0;
   const bridge = createBridgeServer(config, { log: () => {} });
@@ -167,11 +232,19 @@ describe('guard B: with SPP and a trusted proxy, an upgrade without the client-I
     const server = await gameServer((d) => d);
     const url = await bridgeTo(server.port, { BRIDGE_SPP: '1' });
     expect(await noHeader(url)).toBe('http 400');
-    expect(await noHeader(url, { 'x-real-ip': 'not an address' })).toBe('http 400');
+    for (const bad of ['not an address', 'dead', '1', '999.1.1.1', '::::', '0.0.0.0', '::', '224.0.0.1', 'ff02::1', '127.0.0.1', '::1', '::ffff:127.0.0.1', '0:0:0:0:0:0:0:1']) {
+      expect(await noHeader(url, { 'x-real-ip': bad }), bad).toBe('http 400');
+    }
     expect(await noHeader(url, { 'x-forwarded-for': '203.0.113.7' })).toBe('http 400'); // XFF is no substitute
     expect(server.got).toHaveLength(0);
     // The same bridge still admits a request that carries the header.
     expect(await send(await open(url, '203.0.113.7'), 3)).toEqual(Buffer.alloc(24, 3));
+  });
+
+  it('does not fire in pinned mode when only BRIDGE_SPP_SERVERS is set', async () => {
+    const server = await gameServer((d) => d);
+    const url = await bridgeTo(server.port, { BRIDGE_SPP: '', BRIDGE_SPP_SERVERS: 'dw' });
+    expect(await noHeader(url)).toBe('open');
   });
 
   it('does not apply when SPP is off (an ordinary proxied bridge keeps its fallback)', async () => {
