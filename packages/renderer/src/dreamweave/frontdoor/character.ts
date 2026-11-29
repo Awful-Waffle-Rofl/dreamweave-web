@@ -19,10 +19,11 @@ export function createCharacterPlaceholderView(doc: Document): ViewHandle {
       const session = s.session;
       const parts: HTMLElement[] = [];
       if (session?.notice) parts.push(message(doc, 'info', session.notice));
-      if (!session || session.characters.length === 0) parts.push(h(doc, 'p', 'dwfd-lead', TODO_COPY.characterNone));
+      const live = session?.characters.filter((c) => !c.deleted) ?? [];
+      if (live.length === 0) parts.push(h(doc, 'p', 'dwfd-lead', TODO_COPY.characterNone));
       else {
         const ul = h(doc, 'ul', 'dwfd-rows');
-        for (const c of session.characters) ul.append(h(doc, 'li', 'dwfd-row', h(doc, 'span', '', c.name)));
+        for (const c of live) ul.append(h(doc, 'li', 'dwfd-row', h(doc, 'span', '', c.name)));
         parts.push(ul);
       }
       parts.push(h(doc, 'p', 'dwfd-note', TODO_COPY.characterNote));

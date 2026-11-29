@@ -26,7 +26,8 @@ export function createStartView(d: StartDeps): ViewHandle {
   root.append(grid, h(doc, 'p', 'dwfd-fine', C.footer));
 
   // ── account card ──
-  const acct = card(doc, { step: '1', headingId: 'dwfd-acct-h', heading: C.accountHeading, tip: tip(doc, C.accountTip, C.accountTipLabel) });
+  const tips = [tip(doc, C.accountTip, C.accountTipLabel), tip(doc, C.rememberTip, C.rememberTipLabel, { small: true }), tip(doc, C.filesTip, C.filesTipLabel)];
+  const acct = card(doc, { step: '1', headingId: 'dwfd-acct-h', heading: C.accountHeading, tip: tips[0] });
   const hint = h(doc, 'div', 'dwfd-hint',
     h(doc, 'div', 'dwfd-hint-row', ICONS.plus(doc), h(doc, 'span', '', h(doc, 'strong', '', C.newHereLead), C.newHereBody)),
     h(doc, 'div', 'dwfd-hint-row', ICONS.signIn(doc), h(doc, 'span', '', h(doc, 'strong', '', C.playedBeforeLead), C.playedBeforeBody)));
@@ -34,19 +35,21 @@ export function createStartView(d: StartDeps): ViewHandle {
   form.style.gap = '16px';
   form.noValidate = true;
   const name = textField(doc, { id: 'dwfd-acct', label: C.accountNameLabel, autocomplete: 'username', placeholder: C.accountNamePlaceholder, onInput: (v) => d.account.setName(v) });
-  const pw = textField(doc, { id: 'dwfd-pw', label: C.passwordLabel, type: 'password', autocomplete: 'current-password', placeholder: C.passwordPlaceholder, showLabel: C.show, hideLabel: C.hide, onInput: (v) => d.account.setPassword(v) });
-  const remember = checkbox(doc, C.remember, { checked: true, onChange: (c) => d.account.setRemember(c) }, tip(doc, C.rememberTip, C.rememberTipLabel, { small: true }).root);
+  const pw = textField(doc, { id: 'dwfd-pw', label: C.passwordLabel, type: 'password', autocomplete: 'current-password', placeholder: C.passwordPlaceholder, showLabel: C.show, hideLabel: C.hide, showAria: C.showPasswordLabel, hideAria: C.hidePasswordLabel, onInput: (v) => d.account.setPassword(v) });
+  const remember = checkbox(doc, C.remember, { checked: true, onChange: (c) => d.account.setRemember(c) });
+  // The (i) sits beside the label, not inside it: a click on the tooltip button must not toggle the box.
+  const rememberRow = h(doc, 'div', 'dwfd-check-row', remember.label, tips[1].root);
   const cont = button(doc, C.continue, { large: true });
   cont.type = 'submit';
   const result = h(doc, 'div', 'dwfd-stack');
   result.style.gap = '16px';
   const note = h(doc, 'p', 'dwfd-note', C.continueNote);
-  form.append(name.wrap, pw.wrap, remember.label, cont, result, note);
+  form.append(name.wrap, pw.wrap, rememberRow, cont, result, note);
   form.addEventListener('submit', (e) => { e.preventDefault(); void d.account.continue(); });
   acct.body.append(hint, form);
 
   // ── files card ──
-  const files = card(doc, { step: '2', headingId: 'dwfd-files-h', heading: C.filesHeading, tip: tip(doc, C.filesTip, C.filesTipLabel) });
+  const files = card(doc, { step: '2', headingId: 'dwfd-files-h', heading: C.filesHeading, tip: tips[2] });
   grid.append(acct.section, files.section);
   const filesHost = h(doc, 'div', 'dwfd-files');
   files.body.append(filesHost);
@@ -125,8 +128,9 @@ export function createStartView(d: StartDeps): ViewHandle {
   // ── patching ──
   const syncAccount = (s: FrontDoorState): void => {
     const a = s.account;
-    if (name.input.value !== a.name && doc.activeElement !== name.input) name.input.value = a.name;
-    if (pw.input.value !== a.password && doc.activeElement !== pw.input) pw.input.value = a.password;
+    // Typing updates the state first, so a difference here is an outside change (prefill, sign out): show it.
+    if (name.input.value !== a.name) name.input.value = a.name;
+    if (pw.input.value !== a.password) pw.input.value = a.password;
     if (remember.input.checked !== a.remember) remember.input.checked = a.remember;
     cont.disabled = a.busy || a.name.trim() === '' || a.password === '';
     cont.setAttribute('aria-busy', String(a.busy));
@@ -136,6 +140,11 @@ export function createStartView(d: StartDeps): ViewHandle {
     if (r.kind === 'created') msgs.push(message(doc, 'ok', C.createdPrefix, h(doc, 'strong', '', nm), C.createdSuffix));
     else if (r.kind === 'wrongPassword') msgs.push(message(doc, 'error', C.wrongPrefix, h(doc, 'strong', '', nm), C.wrongSuffix));
     else if (r.kind === 'error') msgs.push(message(doc, 'error', r.message));
+    const bad = r.kind === 'error' || r.kind === 'wrongPassword';
+    for (const i of [name.input, pw.input]) {
+      if (bad) { i.setAttribute('aria-invalid', 'true'); i.setAttribute('aria-describedby', 'dwfd-acct-msg'); } else { i.removeAttribute('aria-invalid'); i.removeAttribute('aria-describedby'); }
+    }
+    if (msgs[0]) msgs[0].id = 'dwfd-acct-msg';
     const key = `${r.kind}|${nm}|${r.kind === 'error' ? r.message : ''}`;
     if (result.dataset.key !== key) { result.dataset.key = key; result.replaceChildren(...msgs); }
   };
@@ -150,5 +159,6 @@ export function createStartView(d: StartDeps): ViewHandle {
   return {
     el: root,
     update(s) { syncAccount(s); syncFiles(s); },
+    dispose() { for (const t of tips) t.dispose(); },
   };
 }

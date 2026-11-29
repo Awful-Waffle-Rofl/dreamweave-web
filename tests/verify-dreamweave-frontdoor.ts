@@ -9,12 +9,12 @@
  * placeholder, header and sign-out; the (i) tooltip's hover, keyboard focus, tap and Escape behaviour; the boot
  * gate's front-door branch.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BinaryWriter, GameMessageOpcode, type ConnectionEvent, type ConnectionListener } from '@ac/network';
 import { CharacterError } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
 import { listCharactersHeadless, type HeadlessConnection, type ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
-import { getAccount, memoryBackend, saveSignedInAccount, setAccountBackend } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
+import { ACCOUNT_RECORD_KEPT, forgetSignedInAccount, getAccount, memoryBackend, newAccountRecord, saveSignedInAccount, setAccountBackend, validAccountName } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
 import { DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { emptyState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bootEntry.js';
@@ -24,11 +24,16 @@ import { FilesFlow, rowsFrom, type FilesClientLike } from '../packages/renderer/
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { START_COPY, TODO_COPY, HEADER_COPY, fmtEta } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { FRONT_DOOR_ROOT_ID, tip } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
+import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
+import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { resetReturnWiring, returnFilesReady, returnRefreshBanner, returnTakeAutoLogin, setReturnSourceForTest, isFrontDoorActive } from '../packages/renderer/src/dreamweave/return/wiring.js';
 import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../packages/renderer/src/dreamweave/files/types.js';
 
 // -------------------------------------------------------------------------
 // Helpers.
+
+afterEach(() => { resetReturnWiring(); resetEdition(); });
 
 async function dom() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -74,10 +79,10 @@ const runList = (conn: FakeConn, extra: Partial<Parameters<typeof listCharacters
 
 // -------------------------------------------------------------------------
 describe('listCharactersHeadless: login -> CharacterList -> clean disconnect', () => {
-  it('lists the slots (guid + name), leaves out deleted ones, and ends with one disconnect', async () => {
+  it('lists every slot (guid + name), flags the one pending deletion, and ends with one disconnect', async () => {
     const conn = new FakeConn((c) => listed(c, [{ id: 0x50000001, name: 'Aerin' }, { id: 0x50000002, name: 'Gone', deleteTime: 1700000000 }, { id: 0x50000003, name: 'Bram' }]));
     const o = await runList(conn);
-    expect(o).toEqual({ kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 0x50000001, name: 'Aerin' }, { guid: 0x50000003, name: 'Bram' }] });
+    expect(o).toEqual({ kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 0x50000001, name: 'Aerin', deleted: false }, { guid: 0x50000002, name: 'Gone', deleted: true }, { guid: 0x50000003, name: 'Bram', deleted: false }] });
     expect(conn.connects).toEqual([['lanternrunner', 'hunter2hunter2']]);
     expect(conn.disconnects).toBe(1);
     expect(conn.listeners).toHaveLength(0);
@@ -157,53 +162,102 @@ describe('listCharactersHeadless: login -> CharacterList -> clean disconnect', (
 
 // -------------------------------------------------------------------------
 describe('saveSignedInAccount: the v1 record, written after a login', () => {
-  it('writes a fresh record, keeps characters and createdAt for the same name, replaces a different name', async () => {
+  const withBackend = async (fn: (b: ReturnType<typeof memoryBackend>) => Promise<void>) => {
     const b = memoryBackend();
     setAccountBackend(b);
-    try {
+    try { await fn(b); } finally { setAccountBackend(null); }
+  };
+
+  it('writes a fresh record as claimed (typed credentials are the player\'s own); the same name keeps createdAt and characters', async () => {
+    await withBackend(async (b) => {
       const first = await saveSignedInAccount('dreamweave', 'lanternrunner', 'pw-one', 1000);
-      expect(first).toEqual({ v: 1, server: 'dreamweave', username: 'lanternrunner', password: 'pw-one', createdAt: 1000, claimed: false, characters: [] });
-      await b.modify('dreamweave', (v) => ({ ...(v as object), claimed: true, characters: [{ name: 'Aerin', createdAt: 5 }] }));
-      const again = await saveSignedInAccount('dreamweave', 'lanternrunner', 'pw-two', 9000);
-      expect(again).toMatchObject({ password: 'pw-two', createdAt: 1000, claimed: true, characters: [{ name: 'Aerin', createdAt: 5 }] });
-      const other = await saveSignedInAccount('dreamweave', 'someoneelse', 'pw-x', 9500);
-      expect(other).toMatchObject({ username: 'someoneelse', createdAt: 9500, claimed: false, characters: [] });
-      expect((await getAccount('dreamweave'))?.username).toBe('someoneelse');
-    } finally { setAccountBackend(null); }
+      expect(first).toEqual({ v: 1, server: 'dreamweave', username: 'lanternrunner', password: 'pw-one', createdAt: 1000, claimed: true, characters: [] });
+      await b.modify('dreamweave', (v) => ({ ...(v as object), characters: [{ name: 'Aerin', createdAt: 5 }] }));
+      expect(await saveSignedInAccount('dreamweave', 'lanternrunner', 'pw-two', 9000)).toMatchObject({ password: 'pw-two', createdAt: 1000, claimed: true, characters: [{ name: 'Aerin', createdAt: 5 }] });
+    });
   });
 
-  it('refuses a name the record cannot hold, and writes nothing', async () => {
-    const b = memoryBackend();
-    setAccountBackend(b);
-    try {
-      await expect(saveSignedInAccount('dreamweave', 'Lantern_Runner', 'pw')).rejects.toThrow();
+  it('a different name NEVER replaces a record that has characters or is unclaimed: nothing is written, ACCOUNT_RECORD_KEPT', async () => {
+    await withBackend(async (b) => {
+      await b.put('dreamweave', newAccountRecord('dreamweave', 1)); // a generated, unclaimed account
+      const before = structuredClone(b.data.get('dreamweave'));
+      await expect(saveSignedInAccount('dreamweave', 'someoneelse', 'pw-x', 9500)).rejects.toThrow(ACCOUNT_RECORD_KEPT);
+      expect(b.data.get('dreamweave')).toEqual(before);
+      // claimed but with a character: still kept
+      await b.put('dreamweave', { ...newAccountRecord('dreamweave', 1), claimed: true, characters: [{ name: 'Aerin', createdAt: 5 }] });
+      const before2 = structuredClone(b.data.get('dreamweave'));
+      await expect(saveSignedInAccount('dreamweave', 'someoneelse', 'pw-x', 9500)).rejects.toThrow(ACCOUNT_RECORD_KEPT);
+      expect(b.data.get('dreamweave')).toEqual(before2);
+    });
+  });
+
+  it('a different name replaces a record that is claimed and has no character', async () => {
+    await withBackend(async (b) => {
+      await b.put('dreamweave', { ...newAccountRecord('dreamweave', 1), claimed: true });
+      expect(await saveSignedInAccount('dreamweave', 'someoneelse', 'pw-x', 9500)).toMatchObject({ username: 'someoneelse', createdAt: 9500, claimed: true, characters: [] });
+    });
+  });
+
+  it('an unreadable stored value is never overwritten', async () => {
+    await withBackend(async (b) => {
+      await b.put('dreamweave', { v: 9, junk: true });
+      await expect(saveSignedInAccount('dreamweave', 'lantern', 'pw')).rejects.toThrow();
+      expect(b.data.get('dreamweave')).toEqual({ v: 9, junk: true });
+    });
+  });
+
+  it('holds any name ACE accepts (1-50 chars): underscores, capitals, spaces inside; refuses 51, control characters, edge spaces, empty', async () => {
+    await withBackend(async (b) => {
+      expect(await saveSignedInAccount('dreamweave', 'my_account-1', 'pw')).toMatchObject({ username: 'my_account-1' });
+      expect(validAccountName('a'.repeat(50))).toBe(true);
+      expect(validAccountName('two words')).toBe(true);
+      for (const bad of ['', 'a'.repeat(51), ' lead', 'trail ', 'tab\there', 'nul\u0000x']) expect(validAccountName(bad)).toBe(false);
+      b.data.clear();
+      await expect(saveSignedInAccount('dreamweave', 'a'.repeat(51), 'pw')).rejects.toThrow();
       await expect(saveSignedInAccount('dreamweave', 'lantern', '')).rejects.toThrow();
       expect(b.data.size).toBe(0);
-    } finally { setAccountBackend(null); }
+    });
+  });
+
+  it('forgetSignedInAccount deletes only this name\'s claimed record without characters', async () => {
+    await withBackend(async (b) => {
+      await saveSignedInAccount('dreamweave', 'lanternrunner', 'pw');
+      expect(await forgetSignedInAccount('dreamweave', 'someoneelse')).toBe(false);
+      expect(b.data.size).toBe(1);
+      expect(await forgetSignedInAccount('dreamweave', 'lanternrunner')).toBe(true);
+      expect(b.data.size).toBe(0);
+      await b.put('dreamweave', { ...newAccountRecord('dreamweave', 1), username: 'lanternrunner' }); // unclaimed
+      expect(await forgetSignedInAccount('dreamweave', 'lanternrunner')).toBe(false);
+      await b.put('dreamweave', { ...newAccountRecord('dreamweave', 1), username: 'lanternrunner', claimed: true, characters: [{ name: 'Aerin', createdAt: 5 }] });
+      expect(await forgetSignedInAccount('dreamweave', 'lanternrunner')).toBe(false);
+      expect(b.data.size).toBe(1);
+    });
   });
 });
 
 // -------------------------------------------------------------------------
 // AccountFlow against a fake list/save.
 
-function accountHarness(outcome: ListOutcome | (() => Promise<ListOutcome>), over: { stored?: { username: string } | null; saveFails?: boolean } = {}) {
+function accountHarness(outcome: ListOutcome | (() => Promise<ListOutcome>), over: { stored?: { username: string } | null; saveFails?: boolean | string } = {}) {
   const store = createStore();
   const shown: string[] = [];
   const saves: Array<[string, string, string]> = [];
+  const forgets: Array<[string, string]> = [];
   const listCalls: Array<{ username: string; password: string; url: string }> = [];
   const flow = new AccountFlow(store, {
     server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay',
     list: async (o) => { listCalls.push({ username: o.username, password: o.password, url: o.url }); return typeof outcome === 'function' ? outcome() : outcome; },
-    save: async (s, u, p) => { if (over.saveFails) throw new Error('no storage'); saves.push([s, u, p]); },
+    save: async (s, u, p) => { if (over.saveFails) throw new Error(typeof over.saveFails === 'string' ? over.saveFails : 'no storage'); saves.push([s, u, p]); },
+    forget: async (s, u) => { forgets.push([s, u]); },
     getStored: async () => (over.stored ? ({ username: over.stored.username } as never) : null),
     show: (v) => { shown.push(v); store.update((s) => ({ ...s, view: v })); },
     welcomeDelayMs: 0,
   });
   const fill = (name: string, password: string, remember = true) => { flow.setName(name); flow.setPassword(password); flow.setRemember(remember); };
-  return { store, flow, shown, saves, listCalls, fill };
+  return { store, flow, shown, saves, forgets, listCalls, fill };
 }
 const LISTED_NONE: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', characters: [], slotCount: 11 };
-const LISTED_TWO: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin' }, { guid: 2, name: 'Bram' }] };
+const LISTED_TWO: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] };
 
 describe('AccountFlow: Continue', () => {
   it('a new name: logs in headless, reports created, routes to the character view with the slots', async () => {
@@ -211,7 +265,7 @@ describe('AccountFlow: Continue', () => {
     h.fill('  LanternRunner ', 'hunter2hunter2');
     await h.flow.continue();
     expect(h.listCalls).toEqual([{ username: 'lanternrunner', password: 'hunter2hunter2', url: 'wss://relay.test/relay' }]); // trimmed + lower-cased, as ACE stores it
-    expect(h.store.get().session).toMatchObject({ username: 'lanternrunner', accountName: 'lanternrunner', characters: [], created: true, notice: null });
+    expect(h.store.get().session).toMatchObject({ username: 'lanternrunner', accountName: 'lanternrunner', characters: [], likelyCreated: true, notice: null });
     expect(h.shown).toEqual(['character']);
     expect(h.store.get().account.busy).toBe(false);
   });
@@ -233,14 +287,14 @@ describe('AccountFlow: Continue', () => {
     h.store.subscribe((s) => seen.push(s.account.result.kind));
     await h.flow.continue();
     expect(seen).not.toContain('created');
-    expect(h.store.get().session).toMatchObject({ created: false, characters: [{ guid: 1, name: 'Aerin' }, { guid: 2, name: 'Bram' }] });
+    expect(h.store.get().session).toMatchObject({ likelyCreated: false, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] });
   });
 
   it('an empty account this browser already knows is returning, not created', async () => {
     const h = accountHarness(LISTED_NONE, { stored: { username: 'lanternrunner' } });
     h.fill('lanternrunner', 'pw');
     await h.flow.continue();
-    expect(h.store.get().session?.created).toBe(false);
+    expect(h.store.get().session?.likelyCreated).toBe(false);
   });
 
   it('wrong password: the design state, no session, stays on Start', async () => {
@@ -265,13 +319,59 @@ describe('AccountFlow: Continue', () => {
     expect(a.store.get().account.busy).toBe(false);
   });
 
-  it('a name the stored record cannot hold is refused before any network call', async () => {
-    const h = accountHarness(LISTED_NONE);
-    h.fill('lantern runner!', 'pw');
+  it('ACE\'s real rule: any 1-50 character name reaches the login (my_account), lower-cased the retail way; 51 is refused with no network call', async () => {
+    const ok = accountHarness(LISTED_TWO);
+    ok.fill('  My_Account ', 'pw');
+    await ok.flow.continue();
+    expect(ok.listCalls.map((c) => c.username)).toEqual(['my_account']);
+    expect(ok.saves).toEqual([['dreamweave', 'my_account', 'pw']]);
+    const long = accountHarness(LISTED_NONE);
+    long.fill('a'.repeat(51), 'pw');
+    await long.flow.continue();
+    expect(long.listCalls).toHaveLength(0);
+    expect(long.store.get().account.result).toEqual({ kind: 'error', message: TODO_COPY.accountNameTooLong });
+    const edge = accountHarness(LISTED_NONE);
+    edge.fill('a'.repeat(50), 'pw');
+    await edge.flow.continue();
+    expect(edge.listCalls).toHaveLength(1);
+    expect(normalizeAccountName(' ABC\u00c9 ')).toBe('abc\u00c9'); // A-Z only, as retail does
+  });
+
+  it('only a LISTED empty account is "likely created": characters pending deletion count as characters', async () => {
+    const pending = accountHarness({ kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 9, name: 'Gone', deleted: true }] });
+    pending.fill('lanternrunner', 'pw');
+    const seen: string[] = [];
+    pending.store.subscribe((s) => seen.push(s.account.result.kind));
+    await pending.flow.continue();
+    expect(pending.store.get().session?.likelyCreated).toBe(false);
+    expect(seen).not.toContain('created');
+  });
+
+  it('"account already in use" shows the owner sentence on its own, without the "Try again" suffix', async () => {
+    const h = accountHarness({ kind: 'failed', reason: 'account_in_use' });
+    h.fill('lanternrunner', 'pw');
     await h.flow.continue();
-    expect(h.listCalls).toHaveLength(0);
-    expect(h.store.get().account.result).toEqual({ kind: 'error', message: TODO_COPY.accountNameRule });
-    expect(normalizeAccountName(' ABC ')).toBe('abc');
+    expect(h.store.get().account.result).toEqual({ kind: 'error', message: 'That account is signed in somewhere else. Log out there, then try again.' });
+  });
+
+  it('a refused save (another account is remembered) still signs in, with the "kept" notice', async () => {
+    const h = accountHarness(LISTED_TWO, { saveFails: ACCOUNT_RECORD_KEPT });
+    h.fill('lanternrunner', 'pw', true);
+    await h.flow.continue();
+    expect(h.shown).toEqual(['character']);
+    expect(h.store.get().session?.notice).toBe(TODO_COPY.recordKept);
+  });
+
+  it('Remember me is read at save time: unticked while the login ran, nothing is saved', async () => {
+    let release!: (o: ListOutcome) => void;
+    const h = accountHarness(() => new Promise<ListOutcome>((r) => { release = r; }));
+    h.fill('lanternrunner', 'pw', true);
+    const run = h.flow.continue();
+    await tick();
+    h.flow.setRemember(false);
+    release(LISTED_TWO);
+    await run;
+    expect(h.saves).toEqual([]);
   });
 
   it('Remember me ON saves the record after a successful login; OFF keeps the credential in memory only', async () => {
@@ -319,6 +419,8 @@ describe('AccountFlow: Continue', () => {
     expect(h.store.get().session).toBeNull();
     expect(h.store.get().account.password).toBe('');
     expect(h.shown.at(-1)).toBe('start');
+    await tick();
+    expect(h.forgets).toEqual([['dreamweave', 'lanternrunner']]); // the store's own guard decides whether a record goes
   });
 });
 
@@ -765,7 +867,7 @@ describe('after Continue: the character placeholder, the header, sign out, Remem
       box.checked = true;
       box.dispatchEvent(new win.Event('change', { bubbles: true }));
       await signIn(r);
-      expect(await getAccount('dreamweave')).toMatchObject({ v: 1, server: 'dreamweave', username: 'lanternrunner', password: 'hunter2hunter2', claimed: false });
+      expect(await getAccount('dreamweave')).toMatchObject({ v: 1, server: 'dreamweave', username: 'lanternrunner', password: 'hunter2hunter2', claimed: true });
     } finally { setAccountBackend(null); }
   });
 
@@ -906,5 +1008,165 @@ describe('the boot gate hands the first-run slot to the front door', () => {
     }
     expect(shown).toHaveBeenCalledTimes(2);
     expect(mount).not.toHaveBeenCalled();
+  });
+});
+
+// -------------------------------------------------------------------------
+describe('review fixes: old auto-login off while the door is up, config flag, mount failure, a11y', () => {
+  it('F3: while the door is mounted the stored login does not auto-run and the banner refresh is a no-op; disposing it restores both', async () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const rec = { v: 1 as const, server: 'dreamweave', username: 'wanderer42', password: 'pw', createdAt: 1, claimed: false, characters: [] };
+    const getAccountFn = vi.fn(async () => rec);
+    setReturnSourceForTest({ getAccount: getAccountFn, markClaimed: async () => undefined, updatePassword: async () => undefined });
+    await returnFilesReady();
+    const r = await rig();
+    expect(isFrontDoorActive()).toBe(true);
+    const calls = getAccountFn.mock.calls.length;
+    returnRefreshBanner();
+    expect(getAccountFn.mock.calls.length).toBe(calls);
+    expect(returnTakeAutoLogin()).toBeNull();
+    r.door.dispose();
+    expect(isFrontDoorActive()).toBe(false);
+    (globalThis as { document?: Document }).document = r.doc; // the claim banner the refresh may show builds on the global document
+    try {
+      returnRefreshBanner();
+      await ticks(3);
+    } finally { delete (globalThis as { document?: Document }).document; }
+    expect(getAccountFn.mock.calls.length).toBeGreaterThan(calls);
+    expect(returnTakeAutoLogin()).toMatchObject({ username: 'wanderer42' });
+  });
+
+  it('F4: the front door is OFF by default: runtime config has no flag, and the boot gate keeps the first-run screen', async () => {
+    const cfg = resolveRuntimeConfig({ edition: 'dreamweave', bridgeUrl: 'wss://relay.test/relay' }, '', false);
+    expect(cfg.frontDoor).toBeUndefined();
+    expect('frontDoor' in cfg).toBe(false);
+    expect(resolveRuntimeConfig({ edition: 'dreamweave', frontDoor: true }, '', false).frontDoor).toBe(true);
+    expect(resolveRuntimeConfig({ edition: 'dreamweave', frontDoor: 'yes' }, '', false).frontDoor).toBeUndefined();
+    expect(resolveRuntimeConfig({ edition: 'dreamweave' }, '?frontDoor=1', false).frontDoor).toBeUndefined(); // a URL cannot switch it on in a deployed build
+    expect(resolveRuntimeConfig({ edition: 'dreamweave' }, '?frontDoor=1', true).frontDoor).toBe(true);
+    expect(resolveRuntimeConfig({ edition: 'webac', frontDoor: true }, '', false).frontDoor).toBeUndefined(); // upstream stays key for key
+
+    // The gate with a runtime config that lacks the flag does what it does today: the old first-run screen.
+    const gate = async (frontDoor: boolean | undefined) => {
+      const mount = vi.fn();
+      const shown = vi.fn();
+      let state: DatStateV1 | null = null;
+      await dreamweaveBootGate({
+        makeClient: () => ({ sweep: async () => ({ ok: true }), readState: async () => state, dispose: () => undefined }) as never,
+        verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x', ...(frontDoor === undefined ? {} : { frontDoor }) },
+        showFirstRun: async () => { shown(); state = { ...emptyState(), files: { portal: pinnedFile('portal'), cell: pinnedFile('cell'), local: pinnedFile('local') } }; },
+      });
+      return { mount, shown };
+    };
+    expect((await gate(undefined)).shown).toHaveBeenCalled();
+  });
+
+  it('F4: with the flag on (config.runtimeConfig.frontDoor) and no override, the door is the one mounted', async () => {
+    const mounted = vi.fn();
+    const door = { whenFilesReady: async () => undefined, markFilesReady: vi.fn(), needFiles: vi.fn() } as unknown as FrontDoor;
+    await dreamweaveBootGate({
+      makeClient: () => ({ sweep: async () => ({ ok: true }), readState: async () => ({ ...emptyState(), files: { portal: pinnedFile('portal'), cell: pinnedFile('cell'), local: pinnedFile('local') } }), dispose: () => undefined }) as never,
+      verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x', frontDoor: true }, frontDoor: (o) => { mounted(o); return door; },
+    });
+    expect(mounted).toHaveBeenCalledTimes(1);
+  });
+
+  it('F7: a door that throws on mount is logged, the first-run screen takes over, and the gate still resolves', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { win, doc } = await dom();
+    (globalThis as { document?: Document }).document = doc;
+    try {
+      let state: DatStateV1 | null = null;
+      const client = {
+        sweep: async () => ({ ok: true }), readState: async () => state, dispose: vi.fn(), onProgress: () => () => undefined,
+        start: vi.fn(async () => { state = { ...emptyState(), files: { portal: pinnedFile('portal'), cell: pinnedFile('cell'), local: pinnedFile('local') } }; return OK; }),
+      };
+      let result: { firstRun: boolean } | null = null;
+      const p = dreamweaveBootGate({
+        makeClient: () => client as never, verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x' },
+        frontDoor: () => { throw new Error('boom'); },
+      }).then((r) => { result = r; });
+      await ticks(10);
+      expect(doc.getElementById('dreamweave-first-run')).not.toBeNull(); // the old first-run plate
+      expect(err).toHaveBeenCalledWith(expect.stringContaining('front door failed'), expect.any(Error));
+      expect(result).toBeNull();
+      const box = doc.querySelector<HTMLInputElement>('.first-run-consent-box')!;
+      box.checked = true;
+      box.dispatchEvent(new win.Event('change', { bubbles: true }));
+      doc.querySelector<HTMLButtonElement>('.first-run-start')!.click();
+      await p; // the screen shows "ready" for its short pause, then the gate re-checks and resolves
+      expect(result).toEqual({ firstRun: true });
+      expect(client.dispose).toHaveBeenCalled();
+    } finally { delete (globalThis as { document?: Document }).document; err.mockRestore(); }
+  });
+
+  it('F8: the password toggle names itself and reports pressed; the (i) is not inside a label; links open a new tab safely; the account field is focused', async () => {
+    const r = await rig();
+    const toggle = q<HTMLButtonElement>(r, '.dwfd-input-toggle');
+    expect(toggle.getAttribute('aria-label')).toBe(START_COPY.showPasswordLabel);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    toggle.click();
+    expect(toggle.getAttribute('aria-label')).toBe(START_COPY.hidePasswordLabel);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(r.doc.querySelector('label .dwfd-tip')).toBeNull();
+    for (const a of r.doc.querySelectorAll<HTMLAnchorElement>('.dwfd-nav a')) { expect(a.target).toBe('_blank'); expect(a.rel).toBe('noopener noreferrer'); }
+    expect(r.doc.activeElement?.id).toBe('dwfd-acct');
+  });
+
+  it('F8: an error marks both fields aria-invalid and points them at the message; typing clears it', async () => {
+    const r = await rig({ outcome: { kind: 'failed', reason: 'credentials_refused' } });
+    await signIn(r);
+    const msg = q<HTMLElement>(r, '.dwfd-msg');
+    for (const id of ['dwfd-acct', 'dwfd-pw']) {
+      const i = r.doc.getElementById(id)!;
+      expect(i.getAttribute('aria-invalid')).toBe('true');
+      expect(i.getAttribute('aria-describedby')).toBe(msg.id);
+    }
+    type(r, 'dwfd-acct', 'x');
+    expect(r.doc.getElementById('dwfd-acct')!.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  it('F8: tip().dispose removes the page listener, and the view disposes its tips', async () => {
+    const { win, doc } = await dom();
+    const t = tip(doc, 'x', 'y');
+    doc.body.append(t.root);
+    t.button.click();
+    t.dispose();
+    doc.body.dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
+    expect(t.isOpen()).toBe(true); // no longer listening
+    const r = await rig();
+    const spy = vi.spyOn(r.doc, 'removeEventListener');
+    r.door.show('character'); // the start view is replaced, so its tips are disposed
+    expect(spy.mock.calls.filter((c) => c[0] === 'pointerdown').length).toBe(3);
+  });
+
+  it('F6: Sign out with a remembered claimed account deletes the record; one with characters, or unclaimed, stays', async () => {
+    const b = memoryBackend();
+    setAccountBackend(b);
+    try {
+      const mk = async (): Promise<Rig> => {
+        const { win, doc } = await dom();
+        const door = createFrontDoor({
+          doc,
+          account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => LISTED_TWO, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount },
+          files: { client: () => fakeClient() as unknown as FilesClientLike, pick: async () => [] },
+        });
+        return { door, doc, win, client: fakeClient(), saves: [], lists: [] };
+      };
+      const r = await mk();
+      await signIn(r);
+      expect(b.data.size).toBe(1);
+      r.door.signOut();
+      await ticks(4);
+      expect(b.data.size).toBe(0);
+      // A record that has characters is only signed out of, never deleted.
+      const r2 = await mk();
+      await signIn(r2);
+      await b.modify('dreamweave', (v) => ({ ...(v as object), characters: [{ name: 'Aerin', createdAt: 5 }] }));
+      r2.door.signOut();
+      await ticks(4);
+      expect(b.data.size).toBe(1);
+      expect(r2.door.state().session).toBeNull();
+    } finally { setAccountBackend(null); }
   });
 });

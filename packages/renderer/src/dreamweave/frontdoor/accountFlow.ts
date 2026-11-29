@@ -6,14 +6,19 @@
  * when AllowAutoAccountCreation and account_creation_enabled are on), so "new" and "returning" use the same call.
  *
  * "Created" cannot be read from the wire: ACE answers a created account and an existing one with no characters
- * identically. The flow reports `created` when the login listed no characters AND this browser holds no stored
- * account of that name. A returning player with an empty account on a fresh browser therefore also sees the welcome
- * line; it is cosmetic (the account is theirs either way).
+ * identically. The flow sets `likelyCreated` when the CharacterList was empty (characters marked for deletion count)
+ * AND this browser holds no stored account of that name. A returning player with an empty account on a fresh browser
+ * therefore also sees the welcome line; it is cosmetic (the account is theirs either way).
  *
- * Remember me on: the credential is written to the existing `dreamweave.account.v1` record (accountStore.ts) after
- * the login succeeded. Off: it lives only in `Session.password`, in memory for this tab.
+ * Account names: ACE accepts 1-50 characters (it rejects only Length > 50), lower-cased the retail way (A-Z only),
+ * so Continue pre-blocks only a name over 50.
+ *
+ * Remember me on: the credential is written to the existing `dreamweave.account.v1` record (accountStore.ts
+ * saveSignedInAccount, which never destroys a record it should keep) after the login succeeded. Off: it lives only in
+ * `Session.password`, in memory for this tab.
  */
-import { validGeneratedUsername, type DreamWeaveAccountRecord } from '../onboarding/accountStore.js';
+import { retailLowercase } from '@ac/network';
+import { ACCOUNT_RECORD_KEPT, type DreamWeaveAccountRecord } from '../onboarding/accountStore.js';
 import type { FailureReason, HeadlessListOptions, ListOutcome } from '../onboarding/headlessSession.js';
 import { TODO_COPY, fill } from './copy.js';
 import type { AccountResult, Store, ViewId } from './state.js';
@@ -23,17 +28,22 @@ export interface AccountFlowDeps {
   bridgeUrl: string;
   list(opts: HeadlessListOptions): Promise<ListOutcome>;
   save(server: string, username: string, password: string): Promise<unknown>;
+  /** Sign out: delete the remembered record when that is safe (accountStore.forgetSignedInAccount). */
+  forget?(server: string, username: string): Promise<unknown>;
   getStored(server: string): Promise<DreamWeaveAccountRecord | null>;
   show(view: ViewId): void;
   /** How long the "Welcome! We created..." line stays before the view changes. */
   welcomeDelayMs?: number;
 }
 
-/** ACE stores account names lower-cased; the stored record accepts [a-z0-9]{1,50} only. */
-export function normalizeAccountName(raw: string): string { return raw.trim().toLowerCase(); }
+export const MAX_ACCOUNT_NAME = 50;
+
+/** The name ACE stores: trimmed, A-Z lower-cased (the retail rule, network/LoginProfile.ts retailLowercase). */
+export function normalizeAccountName(raw: string): string { return retailLowercase(raw.trim()); }
 
 export function resultForFailure(reason: FailureReason): AccountResult {
   if (reason === 'credentials_refused') return { kind: 'wrongPassword' };
+  if (reason === 'account_in_use') return { kind: 'error', message: TODO_COPY.accountInUse };
   return { kind: 'error', message: fill(TODO_COPY.signInFailed, { reason: TODO_COPY.reasons[reason] }) };
 }
 
@@ -55,7 +65,7 @@ export class AccountFlow {
     const username = normalizeAccountName(a.name);
     const password = a.password;
     if (username.length === 0 || password.length === 0) return;
-    if (!validGeneratedUsername(username)) { this.result({ kind: 'error', message: TODO_COPY.accountNameRule }); return; }
+    if (username.length > MAX_ACCOUNT_NAME) { this.result({ kind: 'error', message: TODO_COPY.accountNameTooLong }); return; }
     this.result({ kind: 'none' }, true);
 
     const storedP = this.deps.getStored(this.deps.server).catch(() => null);
@@ -64,16 +74,18 @@ export class AccountFlow {
     if (outcome.kind === 'failed') { this.result(resultForFailure(outcome.reason)); return; }
 
     const stored = await storedP;
-    const created = outcome.characters.length === 0 && !(stored && stored.username === username);
+    const likelyCreated = outcome.characters.length === 0 && !(stored && stored.username === username);
     let notice: string | null = null;
-    if (a.remember) {
-      try { await this.deps.save(this.deps.server, username, password); } catch { notice = TODO_COPY.rememberFailed; }
+    if (this.store.get().account.remember) { // read now: the box may have changed while the login ran
+      try { await this.deps.save(this.deps.server, username, password); } catch (e) {
+        notice = e instanceof Error && e.message === ACCOUNT_RECORD_KEPT ? TODO_COPY.recordKept : TODO_COPY.rememberFailed;
+      }
     }
     this.store.update((s) => ({
       ...s,
-      session: { username, password, accountName: outcome.accountName, characters: outcome.characters, slotCount: outcome.slotCount, created, notice },
+      session: { username, password, accountName: outcome.accountName, characters: outcome.characters, slotCount: outcome.slotCount, likelyCreated, notice },
     }));
-    if (created) {
+    if (likelyCreated) {
       this.result({ kind: 'created' }, true);
       await new Promise<void>((r) => setTimeout(r, this.deps.welcomeDelayMs ?? 1500));
     }
@@ -81,9 +93,14 @@ export class AccountFlow {
     this.deps.show('character');
   }
 
-  /** Forget the signed-in session (the password leaves memory) and go back to the Start screen. */
+  /**
+   * Forget the signed-in session (the password leaves memory), delete the remembered record when that is safe
+   * (never one with characters or an unclaimed one: forgetSignedInAccount), and go back to the Start screen.
+   */
   signOut(): void {
+    const who = this.store.get().session?.username ?? null;
     this.store.update((s) => ({ ...s, session: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
     this.deps.show('start');
+    if (who && this.deps.forget) void this.deps.forget(this.deps.server, who).catch(() => undefined);
   }
 }

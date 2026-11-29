@@ -16,6 +16,7 @@ import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
 import { createStartView } from './start.js';
 import { createCharacterPlaceholderView } from './character.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { setFrontDoorActive } from '../return/wiring.js';
 
 /** A rendered view: its element, and `update` which patches it from the state (called on every state change). */
 export interface ViewHandle {
@@ -120,6 +121,9 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const unsub = store.subscribe(render);
   doc.body.prepend(root);
   render(store.get());
+  try { doc.getElementById('dwfd-acct')?.focus(); } catch { /* a detached or headless document */ }
+  // Mounted: the old stored-login return stays off while the door is up (README: the hand-off step clears it).
+  setFrontDoorActive(true);
 
   // Remember me: prefill from the stored account (only while the form is still empty).
   void deps.prefill?.().then((p) => {
@@ -140,7 +144,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     whenFilesReady: () => files.whenReady(),
     markFilesReady: () => files.markReady(),
     needFiles: () => { if (store.get().files.kind === 'ready') files.reset(); },
-    dispose() { unsub(); files.dispose(); handle?.dispose?.(); root.remove(); },
+    dispose() { unsub(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 

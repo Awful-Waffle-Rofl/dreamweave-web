@@ -224,12 +224,12 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
         case 'message': {
           const m = e.data as { opcode?: number; payload?: Uint8Array } | undefined;
           const op = m?.opcode;
-          if (op === GameMessageOpcode.AccountBanned) fail('banned');
-          // AccountBoot at login: credentials_refused only for ACE's wrong-password reason; any other login boot
-          // (a wrong client version, ...) stays `refused`. While waiting on DDD: the dat iterations differ (DDDHandler).
-          else if (op === GameMessageOpcode.AccountBoot) {
-            fail(phase === 'login' ? (isPasswordMismatchBoot(m?.payload) ? 'credentials_refused' : 'refused') : phase === 'ddd' ? 'files_mismatch' : 'refused');
-          }
+          // At login: a ban, or an AccountBoot (credentials_refused only for ACE's wrong-password reason; any other
+          // login boot, such as a wrong client version, stays `refused`): the shared loginMessageFailure.
+          if (phase === 'login' && loginMessageFailure(m)) fail(loginMessageFailure(m)!);
+          else if (op === GameMessageOpcode.AccountBanned) fail('banned');
+          // While waiting on DDD: the dat iterations differ (DDDHandler).
+          else if (op === GameMessageOpcode.AccountBoot) fail(phase === 'ddd' ? 'files_mismatch' : 'refused');
           else if (op === GameMessageOpcode.DDD_EndDDD && phase === 'ddd') sendCreate();
           break;
         }
@@ -250,8 +250,8 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
 
 // -- list-only session (front door, step 1) ------------------------------
 
-/** One character slot as the CharacterList carries it. */
-export interface CharacterSlot { guid: number; name: string }
+/** One character slot as the CharacterList carries it; `deleted` = marked for deletion (still counted, still on the list). */
+export interface CharacterSlot { guid: number; name: string; deleted: boolean }
 
 export type ListOutcome =
   | { kind: 'listed'; accountName: string; characters: CharacterSlot[]; slotCount: number }
@@ -271,7 +271,7 @@ export interface HeadlessListOptions {
  * Login -> CharacterList -> clean disconnect. Nothing is created and the session never waits for DDD: ACE asks for
  * the dat iterations only after the CharacterList, and this session is gone by then (the iterations are still set,
  * so an interrogation that races the disconnect is answered with the pinned files' numbers). Characters marked for
- * deletion are left out. Never rejects; always ends the session it opened. An unknown account with a non-empty
+ * deletion stay on the list, flagged `deleted`. Never rejects; always ends the session it opened. An unknown account with a non-empty
  * password is created by ACE at this login (see the header comment), which is why a first login can list nothing.
  */
 export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListOutcome> {
@@ -321,7 +321,7 @@ export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListO
           finish({
             kind: 'listed',
             accountName: list.accountName && list.accountName.length > 0 ? list.accountName : opts.username.toLowerCase(),
-            characters: list.characters.filter((c) => c.deleteTime === 0).map((c) => ({ guid: c.id, name: c.name })),
+            characters: list.characters.map((c) => ({ guid: c.id, name: c.name, deleted: c.deleteTime !== 0 })),
             slotCount: list.slotCount,
           });
           break;

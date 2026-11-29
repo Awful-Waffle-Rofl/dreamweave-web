@@ -20,7 +20,7 @@ const client = {
 const acct = params.get('account');
 const outcome: ListOutcome = acct === 'wrong' ? { kind: 'failed', reason: 'credentials_refused' }
   : acct === 'unreachable' ? { kind: 'unreachable' }
-    : acct === 'returning' ? { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin' }, { guid: 2, name: 'Bram' }] }
+    : acct === 'returning' ? { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] }
       : { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [] };
 
 const door = createFrontDoor({

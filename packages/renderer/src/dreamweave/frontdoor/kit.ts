@@ -95,6 +95,7 @@ export function kitCss(): string {
 .dwfd-input-wrap .dwfd-input{width:100%;box-sizing:border-box;padding:0 64px 0 14px}
 .dwfd-input-toggle{position:absolute;right:6px;top:6px;height:36px;padding:0 10px;border:0;border-radius:8px;background:var(--dw-raised);color:var(--dw-text-2);font:inherit;font-size:13px;cursor:pointer}
 .dwfd-check{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--dw-text-2);cursor:pointer}
+.dwfd-check-row{display:flex;align-items:center;gap:10px}
 .dwfd-check[data-top="1"]{align-items:flex-start}
 .dwfd-check input{width:18px;height:18px;margin:0;accent-color:var(--dw-gold);flex:none}
 .dwfd-check[data-top="1"] input{margin-top:1px}
@@ -207,7 +208,7 @@ export interface TextInput { wrap: HTMLElement; input: HTMLInputElement; toggle:
 /** A labelled text input; `toggle` adds the Show/Hide button of a password field (labels from the caller). */
 export function textField(doc: Document, o: {
   id: string; label: string; type?: 'text' | 'password'; autocomplete: string; placeholder?: string; value?: string;
-  showLabel?: string; hideLabel?: string; onInput?: (v: string) => void;
+  showLabel?: string; hideLabel?: string; showAria?: string; hideAria?: string; onInput?: (v: string) => void;
 }): TextInput {
   const field = h(doc, 'div', 'dwfd-field');
   const label = h(doc, 'label', 'dwfd-label', o.label);
@@ -225,10 +226,14 @@ export function textField(doc: Document, o: {
     toggle = h(doc, 'button', 'dwfd-input-toggle', o.showLabel);
     toggle.type = 'button';
     toggle.setAttribute('aria-controls', o.id);
+    toggle.setAttribute('aria-pressed', 'false');
+    if (o.showAria) toggle.setAttribute('aria-label', o.showAria);
     toggle.addEventListener('click', () => {
       const show = input.type === 'password';
       input.type = show ? 'text' : 'password';
       toggle!.textContent = show ? o.hideLabel! : o.showLabel!;
+      toggle!.setAttribute('aria-pressed', String(show));
+      if (o.showAria && o.hideAria) toggle!.setAttribute('aria-label', show ? o.hideAria : o.showAria);
     });
     wrap.append(input, toggle);
     field.append(label, wrap);
@@ -252,7 +257,7 @@ export function checkbox(doc: Document, text: string, o: { checked?: boolean; to
 }
 
 let tipSeq = 0;
-export interface TipHandle { root: HTMLElement; button: HTMLButtonElement; box: HTMLElement; isOpen(): boolean; close(): void }
+export interface TipHandle { root: HTMLElement; button: HTMLButtonElement; box: HTMLElement; isOpen(): boolean; close(): void; /** Remove the page-level listener (call when the view goes away). */ dispose(): void }
 /**
  * The (i) tooltip. Opens on hover, on keyboard focus and on tap/click; Escape or a click elsewhere closes it.
  * A tap (which on touch browsers may not focus the button) pins it open until the next tap, Escape or outside tap.
@@ -286,8 +291,9 @@ export function tip(doc: Document, text: string, label: string, o: { side?: 'cen
   btn.addEventListener('blur', () => { focus = false; pinned = false; sync(); });
   btn.addEventListener('click', (e) => { e.preventDefault(); pinned = !pinned; if (!pinned) hover = false; sync(); });
   btn.addEventListener('keydown', (e) => { if (e.key === 'Escape') { close(); } });
-  doc.addEventListener('pointerdown', (e) => { if (!root.contains(e.target as Node)) close(); });
-  return { root, button: btn, box, isOpen: () => root.hasAttribute('data-open'), close };
+  const outside = (e: Event): void => { if (!root.contains(e.target as Node)) close(); };
+  doc.addEventListener('pointerdown', outside);
+  return { root, button: btn, box, isOpen: () => root.hasAttribute('data-open'), close, dispose: () => doc.removeEventListener('pointerdown', outside) };
 }
 
 export interface CardParts { section: HTMLElement; body: HTMLElement }
@@ -342,6 +348,8 @@ export function header(doc: Document, m: HeaderModel): HTMLElement {
     for (const [text, href] of [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref], [HEADER_COPY.source, HEADER_COPY.sourceHref]] as const) {
       const a = h(doc, 'a', '', text);
       a.href = href;
+      a.target = '_blank'; // a same-tab click would unload the page and kill a running download
+      a.rel = 'noopener noreferrer';
       nav.append(a);
     }
     el.append(nav);

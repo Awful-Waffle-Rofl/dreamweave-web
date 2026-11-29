@@ -4,7 +4,7 @@
  */
 import { edition } from '../edition.js';
 import { GameFilesClient, pickGameFiles } from '../files/GameFilesClient.js';
-import { getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
+import { forgetSignedInAccount, getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
 import { listCharactersHeadless } from '../onboarding/headlessSession.js';
 import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor.js';
 import type { FilesClientLike } from './filesFlow.js';
@@ -29,7 +29,7 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
   const client = o.client ?? ((): FilesClientLike => (own ??= new GameFilesClient()));
   return createFrontDoor({
     doc: o.doc,
-    account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, getStored: getAccount, ...o.overrides?.account },
+    account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, ...o.overrides?.account },
     files: { client, pick: () => pickGameFiles(), ...o.overrides?.files },
     prefill: o.overrides?.prefill ?? (async () => {
       const r = await getAccount(server);

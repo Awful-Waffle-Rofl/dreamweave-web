@@ -46,6 +46,8 @@ export const START_COPY = {
   passwordPlaceholder: 'At least 8 characters',
   show: 'Show',
   hide: 'Hide',
+  showPasswordLabel: 'Show password',
+  hidePasswordLabel: 'Hide password',
   remember: 'Remember me on this device',
   rememberTip: 'Signs you straight in next time you open DreamWeave. Leave it off on a shared computer.',
   rememberTipLabel: 'About remember me',
@@ -81,11 +83,9 @@ export const START_COPY = {
   useDifferent: 'Use different files',
 } as const;
 
-/** Text the design does not have. Every entry here needs the owner's wording. */
+/** Text the design does not have. Entries marked TODO(owner copy) still need the owner's wording; the rest is orchestrator-written. */
 export const TODO_COPY = {
-  // TODO(owner copy)
-  accountNameRule: 'Use only letters and numbers in the account name.',
-  // TODO(owner copy): reuses the wording of onboarding/copy.ts CREATOR_COPY.unreachable.
+  // Reuses the wording of onboarding/copy.ts CREATOR_COPY.unreachable.
   unreachable: 'Can\'t reach the DreamWeave server right now. Try again in a moment.',
   // TODO(owner copy)
   signInFailed: 'We couldn\'t sign you in: {reason}. Try again.',
@@ -93,7 +93,7 @@ export const TODO_COPY = {
   reasons: {
     server_full: 'the server is full',
     no_new_accounts: 'the server is not accepting new accounts right now',
-    account_in_use: 'the account is already logged in',
+    account_in_use: 'the account is already logged in', // not shown: accountInUse is used instead
     banned: 'this account is banned',
     refused: 'the server refused the login',
     credentials_refused: 'the server refused the login',
@@ -107,20 +107,19 @@ export const TODO_COPY = {
     database: 'the server could not read the account',
     server_error: 'the server sent something unexpected',
   },
-  // TODO(owner copy): shown when this browser could not save the account for Remember me.
-  rememberFailed: 'We signed you in, but this browser could not remember you.',
+  accountNameTooLong: 'Account names can be up to 50 characters.',
+  rememberFailed: 'You\'re signed in, but this browser couldn\'t remember you. You\'ll need to sign in again next time.',
+  recordKept: 'You\'re signed in. This browser already remembers a different account, so it kept that one.',
+  accountInUse: 'That account is signed in somewhere else. Log out there, then try again.',
   // TODO(owner copy): carried over from the old first-run screen (files/firstRun.ts persistRefused).
   persistRefused: 'Your browser may clear these files if your disk gets full.',
-  // TODO(owner copy): per-file row when a file failed.
   rowProblem: 'Problem',
-  // TODO(owner copy): used when the time left is under a minute and a half.
   etaSeconds: 'about {n} sec left',
   // TODO(owner copy): the temporary character view (steps 4-5 replace it).
   characterHeading: 'Your characters',
   characterNone: 'This account has no characters yet.',
   characterNote: 'Character creation and selection arrive in the next step.',
-  // TODO(owner copy): fallback when the file helper gives no message.
-  filesFailed: 'The game files could not be saved. Try again.',
+  filesFailed: 'Something went wrong getting the game files. Try again, or choose your own files instead.',
 } as const;
 
 /** "190 of 500 MB" - whole megabytes. */

@@ -45,8 +45,12 @@ export interface Session {
   accountName: string;
   characters: CharacterSlot[];
   slotCount: number;
-  /** True when this login made the account (no stored record for it and nothing listed). */
-  created: boolean;
+  /**
+   * True when this login PROBABLY made the account: the CharacterList was empty (pending-deletion characters count)
+   * and this browser holds no stored record of that name. ACE answers a created account and an existing empty one
+   * identically, so this is a guess, used only to pick the welcome line.
+   */
+  likelyCreated: boolean;
   /** A note for the next view (for example, Remember me could not save), or null. */
   notice: string | null;
 }
