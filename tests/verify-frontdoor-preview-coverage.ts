@@ -96,7 +96,7 @@ async function walk(real: DatDatabase, tree: Tree, heritage: number, gender: num
     if (clicks.has(label)) clickObjects.push(fetched.length);
     check(label, figures.buildAppearance(heritage, gender, a as never));
     builds++;
-    fetcher.resident.forget(fetched); // the next click starts from the first figure again
+    fetcher.resident.forgetForTest(fetched); // the next click starts from the first figure again
   }
   figures.dispose();
   return { failures, builds, firstRequests, firstBytes, clickObjects };
@@ -180,6 +180,12 @@ describe.skipIf(!present)('front door preview: the kit never misses over the rea
     await c.setLook({ ...look, anim_parts: [...look.anim_parts, { part: 9, model: foreign }] }, owner);
     expect(statuses.at(-1)).toEqual({ state: 'partial', dropped: 1 });
     expect(fetcher.stats.requests).toBe(before); // nothing asked for the missing piece
+    // A setup the set does not carry: the heritage + sex's own base setup stands in, counted as dropped.
+    const foreignSetup = real.listFileIds(0x02).find((id) => !index.files[String(id)])!;
+    expect(real.hasFile(foreignSetup)).toBe(true);
+    await c.setLook({ ...look, setup: foreignSetup }, owner);
+    expect(statuses.at(-1)).toEqual({ state: 'partial', dropped: 1 });
+    expect(c.shown?.group.children.length).toBeGreaterThan(0);
     // The contract's golden sample, as received: its pieces the set lacks are exactly the ones dropped.
     const golden = JSON.parse(GOLDEN_SUMMARIES).characters[0] as { heritage: number; gender: number; look: CharacterLook };
     const gIndex = readPack(built.packs.find((k) => k.heritage === golden.heritage && k.gender === golden.gender)!.raw).index;
@@ -193,7 +199,7 @@ describe.skipIf(!present)('front door preview: the kit never misses over the rea
     // A null look draws the default figure.
     await c.setLook(null, owner);
     expect(statuses.at(-1)).toEqual({ state: 'ready' });
-    expect(shown).toEqual(['look', 'look', 'look', 'look']);
+    expect(shown).toEqual(['look', 'look', 'look', 'look', 'look']);
     c.dispose();
     figures.dispose();
   }, 300_000);

@@ -8,6 +8,9 @@
  * (fetcher.ts), the gmCG3DView camera / light / idle animation from the
  * exported Chargen* modules, and the input (drag to rotate, wheel to zoom).
  * `dispose()` frees only what it created. API: ./README.md.
+ *
+ * The DOM / GPU edges are injectable (renderer factory, animation frames,
+ * ResizeObserver, devicePixelRatio) so the lifecycle is testable without WebGL.
  */
 import * as THREE from 'three';
 import type { AppearanceInfo } from '@ac/shared';
@@ -24,6 +27,21 @@ import { ChargenSetFetcher, type FetchFn } from './fetcher.js';
 import { PreviewFigures, type CharacterLook, type LookOwner } from './figure.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type PreviewStatus, type ShownFigure, type StatusListener } from './controller.js';
 
+/** The slice of THREE.WebGLRenderer the kit uses (a test passes a fake through `createRenderer`). */
+export interface PreviewRenderer {
+  setClearColor(color: THREE.ColorRepresentation, alpha?: number): void;
+  setSize(width: number, height: number, updateStyle?: boolean): void;
+  render(scene: THREE.Object3D, camera: THREE.Camera): void;
+  dispose(): void;
+}
+
+export interface FrameScheduler {
+  request(cb: (now: number) => void): number;
+  cancel(handle: number): void;
+}
+
+type ResizeObserverCtor = new (cb: (entries: ReadonlyArray<ResizeObserverEntry>) => void) => { observe(t: Element): void; disconnect(): void };
+
 export interface PreviewOptions {
   /** Where `chargen/v1/` is served (runtime config). Default: same origin, `/`. */
   baseUrl?: string;
@@ -37,6 +55,14 @@ export interface PreviewOptions {
   zoomedIn?: boolean;
   /** Controller timers and the intent policy (tests). */
   env?: ControllerEnv;
+  /** The renderer on `canvas` (default: a THREE.WebGLRenderer with the CORE.18 mirror culling). Throwing = no WebGL. */
+  createRenderer?: (canvas: HTMLCanvasElement) => PreviewRenderer;
+  /** Animation frames (default requestAnimationFrame). */
+  frames?: FrameScheduler;
+  /** ResizeObserver (default the global one; null = none). */
+  ResizeObserver?: ResizeObserverCtor | null;
+  /** devicePixelRatio (default window.devicePixelRatio). */
+  devicePixelRatio?: () => number;
 }
 
 interface PreviewBase {
@@ -44,12 +70,15 @@ interface PreviewBase {
   rotate(deltaRad: number): void;
   /** Zoom by `step` notches: positive towards the face, negative towards the full body. */
   zoom(step: number): void;
-  /** Status changes ('loading' after 150 ms in flight, 'ready', 'partial', 'unavailable'). Returns the unsubscribe. */
+  /**
+   * Status changes ('loading' after 150 ms in flight, 'ready', 'partial', 'unavailable'). Returns the
+   * unsubscribe. Without WebGL the kit is inert and every subscriber gets 'unavailable' at once.
+   */
   onStatus(cb: StatusListener): () => void;
   /** Free what the kit created (renderer, materials, textures, listeners). Idempotent. */
   dispose(): void;
   /** Probe / dev access. */
-  readonly debug: { fetcher: ChargenSetFetcher; controller: PreviewController; renderer: THREE.WebGLRenderer; frames(): number };
+  readonly debug: { fetcher: ChargenSetFetcher; controller: PreviewController; renderer: PreviewRenderer | null; frames(): number };
 }
 
 export interface CharacterPreview extends PreviewBase {
@@ -71,64 +100,118 @@ export interface LookPreview extends PreviewBase {
 export const ZOOM_NOTCH = 0.25;
 /** Radians of turn per CSS pixel of drag. */
 export const DRAG_RADIANS_PER_PX = 0.01;
+/** The drawing buffer's largest side, in device pixels. */
+export const MAX_BUFFER_SIDE = 4096;
 /** Above this zoom the view holds the rest pose (gmCGAppearancePage: zoomed in = StopAnimation). */
 const REST_ZOOM = 0.5;
 
 const lerp3 = (a: AcVec3, b: AcVec3, t: number): AcVec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 
+function defaultRenderer(canvas: HTMLCanvasElement): PreviewRenderer {
+  const r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true });
+  installMirrorAwareCulling(r as unknown as MirrorCullingRenderer);
+  return r;
+}
+
+const defaultFrames: FrameScheduler = {
+  request: (cb) => requestAnimationFrame(cb),
+  cancel: (h) => cancelAnimationFrame(h),
+};
+
+/** A ResizeObserverEntry's CSS content size (contentBoxSize is an array in current browsers, an object in old ones). */
+function entrySize(e: ResizeObserverEntry | undefined): { w: number; h: number } | null {
+  if (!e) return null;
+  const box = e.contentBoxSize as unknown as ResizeObserverSize | ReadonlyArray<ResizeObserverSize> | undefined;
+  const b = Array.isArray(box) ? box[0] : (box as ResizeObserverSize | undefined);
+  if (b && b.inlineSize > 0 && b.blockSize > 0) return { w: b.inlineSize, h: b.blockSize };
+  if (e.contentRect && e.contentRect.width > 0 && e.contentRect.height > 0) return { w: e.contentRect.width, h: e.contentRect.height };
+  return null;
+}
+
 class PreviewView {
-  readonly renderer: THREE.WebGLRenderer;
+  readonly renderer: PreviewRenderer | null;
   readonly fetcher: ChargenSetFetcher;
   readonly figures: PreviewFigures;
   readonly controller: PreviewController;
-  private readonly ownsFetcher: boolean;
   private readonly holder = new THREE.Group();
   private readonly scene: THREE.Scene;
   private readonly camera = new THREE.PerspectiveCamera(CREATURE_MODE_FOV_DEGREES, 1, CREATURE_MODE_NEAR, 100);
   private readonly animator: ChargenViewAnimator;
-  private readonly built = new Set<THREE.Object3D>();
+  private readonly frameSched: FrameScheduler | null;
+  private readonly dpr: () => number;
   private heading = APPEARANCE_INITIAL_HEADING;
   private zoomT: number;
   private zoomTarget: number;
   private heritage = 1;
   private mode: 'idle' | 'rest' | null = null;
-  private raf = 0;
+  private raf: number | null = null;
   private last = 0;
+  private dirty = true;
   private lost = false;
   private disposed = false;
   private frameCount = 0;
+  /** The drawing-buffer size the kit last set (an observed CSS size equal to it is the canvas echoing its attributes). */
+  private lastBuffer: { w: number; h: number } | null = null;
+  private echoWarned = false;
   private readonly cleanups: Array<() => void> = [];
+  /** Set when there is no WebGL: the kit is inert and reports 'unavailable'. */
+  readonly fatal: string | null;
 
   constructor(private readonly canvas: HTMLCanvasElement, opts: PreviewOptions) {
-    this.ownsFetcher = !opts.fetcher;
     this.fetcher = opts.fetcher ?? new ChargenSetFetcher({ baseUrl: opts.baseUrl, fetch: opts.fetch });
     this.figures = new PreviewFigures(this.fetcher);
     this.controller = new PreviewController(this.figures, (f) => this.showFigure(f), opts.env);
     this.animator = new ChargenViewAnimator(this.figures.db);
     this.zoomT = this.zoomTarget = opts.zoomedIn ? 1 : 0;
-
-    this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true });
-    installMirrorAwareCulling(this.renderer as unknown as MirrorCullingRenderer);
-    this.renderer.setClearColor(0x000000, 0);
+    this.dpr = opts.devicePixelRatio ?? (() => (typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1));
+    this.frameSched = opts.frames ?? (typeof requestAnimationFrame !== 'undefined' ? defaultFrames : null);
     // CORE.17.k.b.b.a.e: CreatureMode's ambient 0.3 + ONE distant light of 2.0 along AC (0.3, 1.9, 0.65).
     this.scene = buildCreatureModeScene(this.holder, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
 
+    let renderer: PreviewRenderer | null = null;
+    let fatal: string | null = null;
+    try {
+      renderer = (opts.createRenderer ?? defaultRenderer)(canvas);
+      renderer.setClearColor(0x000000, 0);
+    } catch (e) {
+      renderer = null;
+      fatal = `WebGL is not available (${e instanceof Error ? e.message : String(e)})`;
+    }
+    this.renderer = renderer;
+    this.fatal = fatal;
+    if (!renderer) { this.controller.dispose(); return; }
+
     this.listen(canvas, 'webglcontextlost', (e) => { e.preventDefault(); this.lost = true; this.stopLoop(); });
-    this.listen(canvas, 'webglcontextrestored', () => { this.lost = false; this.resize(); this.startLoop(); });
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => this.resize());
+    this.listen(canvas, 'webglcontextrestored', () => { this.lost = false; this.dirty = true; this.resize(); this.wake(); });
+    const RO = opts.ResizeObserver === undefined ? (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null) : opts.ResizeObserver;
+    if (RO) {
+      const ro = new RO((entries) => this.resize(entries[entries.length - 1]));
       ro.observe(canvas);
       this.cleanups.push(() => ro.disconnect());
     }
     if (opts.input !== false) this.attachInput();
     this.resize();
-    this.startLoop();
+    this.wake();
   }
 
-  rotate(deltaRad: number): void { if (Number.isFinite(deltaRad)) this.heading = (this.heading + (deltaRad * 180) / Math.PI) % 360; }
+  rotate(deltaRad: number): void {
+    if (!Number.isFinite(deltaRad) || !deltaRad) return;
+    this.heading = (this.heading + (deltaRad * 180) / Math.PI) % 360;
+    this.dirty = true;
+    this.wake();
+  }
 
-  zoom(step: number): void { if (Number.isFinite(step)) this.zoomTarget = clamp01(this.zoomTarget + step * ZOOM_NOTCH); }
+  zoom(step: number): void {
+    if (!Number.isFinite(step)) return;
+    this.zoomTarget = clamp01(this.zoomTarget + step * ZOOM_NOTCH);
+    this.wake();
+  }
+
+  onStatus(cb: StatusListener): () => void {
+    if (this.fatal) { cb({ state: 'unavailable', reason: this.fatal }); return () => undefined; }
+    return this.controller.onStatus(cb);
+  }
 
   frames(): number { return this.frameCount; }
 
@@ -139,11 +222,9 @@ class PreviewView {
     this.controller.dispose();
     for (const c of this.cleanups.splice(0)) { try { c(); } catch { /* already gone */ } }
     this.animator.dispose();
-    for (const g of this.built) { this.holder.remove(g); disposeObjectTree(g); }
-    this.built.clear();
+    for (const g of [...this.holder.children]) { this.holder.remove(g); disposeObjectTree(g); }
     this.figures.dispose();
-    this.renderer.dispose();
-    void this.ownsFetcher; // the fetcher holds no GPU or DOM resources: nothing to free either way
+    this.renderer?.dispose();
   }
 
   // -- figure -------------------------------------------------------------
@@ -152,50 +233,60 @@ class PreviewView {
     if (this.disposed) { disposeObjectTree(f.group); return; }
     // The replaced figure's geometry and owned material copies go (shared cached materials stay:
     // MaterialOwnership's rule); a geometry the new figure shares is simply re-uploaded.
-    for (const old of [...this.holder.children]) { this.holder.remove(old); this.built.delete(old); disposeObjectTree(old); }
+    for (const old of [...this.holder.children]) { this.holder.remove(old); disposeObjectTree(old); }
     this.holder.add(f.group);
-    this.built.add(f.group);
     if (f.heritage !== this.heritage) this.mode = null;
     this.heritage = f.heritage;
     this.animator.bind(f.group, f.heritage);
     if (this.animator.currentMode === null) this.mode = null;
     this.syncAnimation();
-    this.startLoop();
+    this.dirty = true;
+    this.wake();
   }
 
   private syncAnimation(): void {
     const want = this.zoomT >= REST_ZOOM ? 'rest' : 'idle';
     if (want === this.mode && this.animator.currentMode !== null) return;
-    if (want === 'idle' ? this.animator.start() : this.animator.stop()) this.mode = want;
+    if (want === 'idle' ? this.animator.start() : this.animator.stop()) { this.mode = want; this.dirty = true; }
   }
 
-  // -- loop ---------------------------------------------------------------
+  // -- loop: a frame only while something moves --------------------------
 
-  private startLoop(): void {
-    if (this.raf || this.disposed || this.lost || typeof requestAnimationFrame === 'undefined') return;
+  private wake(): void {
+    if (this.raf !== null || this.disposed || this.lost || !this.renderer || !this.frameSched) return;
     this.last = 0;
-    const tick = (now: number): void => {
-      this.raf = 0;
-      if (this.disposed || this.lost) return;
-      const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
-      this.last = now;
-      this.zoomT += (this.zoomTarget - this.zoomT) * Math.min(1, dt * 10);
+    this.raf = this.frameSched.request((now) => this.tick(now));
+  }
+
+  private tick(now: number): void {
+    this.raf = null;
+    if (this.disposed || this.lost) return;
+    const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
+    this.last = now;
+    let moving = false;
+    if (this.zoomT !== this.zoomTarget) {
+      this.zoomT += (this.zoomTarget - this.zoomT) * Math.min(1, dt * 10 || 0.1);
       if (Math.abs(this.zoomTarget - this.zoomT) < 1e-3) this.zoomT = this.zoomTarget;
-      if (this.holder.children.length) { this.syncAnimation(); this.animator.update(dt); }
-      this.draw();
-      this.raf = requestAnimationFrame(tick);
-    };
-    this.raf = requestAnimationFrame(tick);
+      this.dirty = true;
+      moving = true;
+    }
+    if (this.holder.children.length) {
+      this.syncAnimation();
+      if (this.animator.update(dt)) this.dirty = true;
+      if (this.animator.playing) moving = true;
+    }
+    if (this.dirty) { this.draw(); this.dirty = false; }
+    if (moving && this.frameSched) this.raf = this.frameSched.request((t) => this.tick(t));
   }
 
   private stopLoop(): void {
-    if (this.raf && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this.raf);
-    this.raf = 0;
+    if (this.raf !== null) this.frameSched?.cancel(this.raf);
+    this.raf = null;
   }
 
   private draw(): void {
     const w = this.canvas.width, h = this.canvas.height;
-    if (!w || !h) return;
+    if (!w || !h || !this.renderer) return;
     const pos = lerp3(appearanceZoomedOutCamera(this.heritage), appearanceZoomedInCamera(this.heritage), this.zoomT);
     placeCreatureModeCamera(this.camera, pos, CREATURE_MODE_FOV_DEGREES, w / h);
     this.holder.rotation.set(0, (this.heading * Math.PI) / 180, 0);
@@ -203,13 +294,33 @@ class PreviewView {
     this.frameCount++;
   }
 
-  private resize(): void {
-    if (this.disposed) return;
-    const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-    const cw = this.canvas.clientWidth || this.canvas.width / dpr;
-    const ch = this.canvas.clientHeight || this.canvas.height / dpr;
-    const w = Math.max(1, Math.round(cw * dpr)), h = Math.max(1, Math.round(ch * dpr));
-    if (this.canvas.width !== w || this.canvas.height !== h) this.renderer.setSize(w, h, false);
+  /**
+   * Size the drawing buffer to the canvas's CSS box x devicePixelRatio (from
+   * the ResizeObserver entry when there is one, else the canvas, else its
+   * parent), capped at MAX_BUFFER_SIDE. A canvas with no CSS size takes its
+   * size from its own width / height attributes, so each resize would feed
+   * the next (x dpr per round): an observed size equal to the buffer the kit
+   * just set is that echo, and is ignored.
+   */
+  private resize(entry?: ResizeObserverEntry): void {
+    if (this.disposed || !this.renderer) return;
+    let css = entrySize(entry);
+    if (!css && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) css = { w: this.canvas.clientWidth, h: this.canvas.clientHeight };
+    const parent = this.canvas.parentElement;
+    if (!css && parent && parent.clientWidth > 0 && parent.clientHeight > 0) css = { w: parent.clientWidth, h: parent.clientHeight };
+    if (!css) return;
+    const dpr = this.dpr();
+    if (this.lastBuffer && dpr !== 1 && Math.round(css.w) === this.lastBuffer.w && Math.round(css.h) === this.lastBuffer.h) {
+      if (!this.echoWarned) { this.echoWarned = true; console.warn('[frontdoor preview] the canvas has no CSS size: give it one (README)'); }
+      return;
+    }
+    const w = Math.max(1, Math.min(MAX_BUFFER_SIDE, Math.round(css.w * dpr)));
+    const h = Math.max(1, Math.min(MAX_BUFFER_SIDE, Math.round(css.h * dpr)));
+    if (this.canvas.width === w && this.canvas.height === h) { this.lastBuffer ??= { w, h }; return; }
+    this.renderer.setSize(w, h, false);
+    this.lastBuffer = { w, h };
+    this.dirty = true;
+    this.wake();
   }
 
   // -- input --------------------------------------------------------------
@@ -217,7 +328,7 @@ class PreviewView {
   private attachInput(): void {
     let dragId: number | null = null;
     let lastX = 0;
-    this.canvas.style.touchAction = 'none';
+    if (this.canvas.style) this.canvas.style.touchAction = 'none';
     this.listen(this.canvas, 'pointerdown', (e) => {
       const p = e as PointerEvent;
       dragId = p.pointerId; lastX = p.clientX;
@@ -250,26 +361,26 @@ function base(v: PreviewView): PreviewBase {
   return {
     rotate: (d) => v.rotate(d),
     zoom: (s) => v.zoom(s),
-    onStatus: (cb) => v.controller.onStatus(cb),
+    onStatus: (cb) => v.onStatus(cb),
     dispose: () => v.dispose(),
     debug: { fetcher: v.fetcher, controller: v.controller, renderer: v.renderer, frames: () => v.frames() },
   };
 }
 
-/** The creator's paper doll on `canvas`. */
+/** The creator's paper doll on `canvas`. Without WebGL it is inert and reports 'unavailable'. */
 export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewOptions = {}): CharacterPreview {
   const v = new PreviewView(canvas, opts);
   return {
     ...base(v),
-    setAppearance: (h, g, a) => v.controller.setAppearance(h, g, a),
-    prefetchIntent: (d) => v.controller.prefetchIntent(d),
+    setAppearance: (h, g, a) => (v.fatal ? Promise.resolve() : v.controller.setAppearance(h, g, a)),
+    prefetchIntent: (d) => { if (!v.fatal) v.controller.prefetchIntent(d); },
   };
 }
 
-/** A character from a server look snapshot (the character-select screen). */
+/** A character from a server look snapshot (the character-select screen). Without WebGL it is inert ('unavailable'). */
 export function createLookPreview(canvas: HTMLCanvasElement, opts: PreviewOptions = {}): LookPreview {
   const v = new PreviewView(canvas, opts);
-  return { ...base(v), setLook: (look, owner) => v.controller.setLook(look, owner) };
+  return { ...base(v), setLook: (look, owner) => (v.fatal ? Promise.resolve() : v.controller.setLook(look, owner)) };
 }
 
 export type { PreviewStatus, AppearanceDelta, CharacterLook, LookOwner };

@@ -54,6 +54,8 @@ export class PreviewController {
   private readonly intent: IntentRest;
   private current: { heritage: number; gender: number; appearance: AppearanceInfo } | null = null;
   private spinner: unknown = null;
+  /** Set by dispose(): nothing is fetched, built, shown or emitted after it. */
+  private disposed = false;
   /** The figure on screen (null before the first complete one). */
   shown: ShownFigure | null = null;
   /** Probe counters. */
@@ -68,6 +70,7 @@ export class PreviewController {
   }
 
   onStatus(cb: StatusListener): () => void {
+    if (this.disposed) return () => undefined;
     this.listeners.add(cb);
     return () => { this.listeners.delete(cb); };
   }
@@ -77,6 +80,7 @@ export class PreviewController {
 
   /** Show the creator's choices. Resolves once the request settled (shown, superseded or failed). */
   async setAppearance(heritage: number, gender: number, appearance: AppearanceInfo): Promise<void> {
+    if (this.disposed) return;
     const app = { ...appearance };
     this.current = { heritage, gender, appearance: app };
     const gen = this.begin();
@@ -90,9 +94,9 @@ export class PreviewController {
 
   /** Build `app` (its files already resident) and present it, unless a newer request came in. */
   private async showAppearance(gen: number, heritage: number, gender: number, app: AppearanceInfo, kind: ShownFigure['kind']): Promise<void> {
-    if (gen !== this.gen) return;
+    if (!this.live(gen)) return;
     const built = await this.buildWithRepair(gen, () => this.figures.buildAppearance(heritage, gender, app), heritage, gender);
-    if (gen !== this.gen || !built) return;
+    if (!this.live(gen) || !built) return;
     if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
     if (built.misses.length) { this.end(gen, { state: 'unavailable', reason: `missing ${built.misses.length} file(s)` }); return; }
     this.present(gen, { group: built.group, heritage, kind }, { state: 'ready' });
@@ -104,11 +108,13 @@ export class PreviewController {
    * look (no snapshot recorded yet) draws that heritage + sex's default figure.
    */
   async setLook(look: CharacterLook | null, owner: LookOwner): Promise<void> {
+    if (this.disposed) return;
     if (!look) {
       this.current = null;
       const gen = this.begin();
       try {
         await this.figures.fetcher.pack(owner.heritage, owner.gender);
+        if (!this.live(gen)) return;
         const sex = this.figures.sex(owner.heritage, owner.gender);
         if (!sex) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
         const app = defaultAppearanceFor(sex);
@@ -123,9 +129,9 @@ export class PreviewController {
     const gen = this.begin();
     try {
       const prepared = await this.figures.prepareLook(look, owner);
-      if (gen !== this.gen) return;
+      if (!this.live(gen)) return;
       const built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
-      if (gen !== this.gen || !built) return;
+      if (!this.live(gen) || !built) return;
       if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
       this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look' }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
@@ -140,8 +146,13 @@ export class PreviewController {
    * Save-Data or a slow connection.
    */
   prefetchIntent(delta: AppearanceDelta | null): void {
+    if (this.disposed) return;
     if (!delta) { this.intent.leave(); return; }
-    this.intent.rest(JSON.stringify(delta), () => { this.stats.intents++; void this.runIntent(delta).catch(() => undefined); });
+    this.intent.rest(JSON.stringify(delta), () => {
+      if (this.disposed) return;
+      this.stats.intents++;
+      void this.runIntent(delta).catch(() => undefined);
+    });
   }
 
   private async runIntent(delta: AppearanceDelta): Promise<void> {
@@ -152,6 +163,7 @@ export class PreviewController {
     if (heritage === undefined || gender === undefined) return;
     const switching = !cur || heritage !== cur.heritage || gender !== cur.gender;
     await this.figures.fetcher.pack(heritage, gender);
+    if (this.disposed) return;
     const sex = this.figures.sex(heritage, gender);
     if (!sex) return;
     if (switching) {
@@ -166,6 +178,8 @@ export class PreviewController {
 
   /** Stop timers and listeners; a request still in flight is dropped when it settles. */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.gen++;
     this.intent.leave();
     this.clearSpinner();
@@ -174,27 +188,33 @@ export class PreviewController {
 
   // -- internals ----------------------------------------------------------
 
+  /** This request is still the latest, and the controller is not disposed. */
+  private live(gen: number): boolean {
+    return !this.disposed && gen === this.gen;
+  }
+
   private begin(): number {
     const gen = ++this.gen;
     this.stats.requests++;
     this.clearSpinner();
-    this.spinner = this.env.setTimer(() => { this.spinner = null; if (gen === this.gen) this.emit({ state: 'loading' }); }, SPINNER_DELAY_MS);
+    this.spinner = this.env.setTimer(() => { this.spinner = null; if (this.live(gen)) this.emit({ state: 'loading' }); }, SPINNER_DELAY_MS);
     return gen;
   }
 
   /** Build; on a miss of an indexed file, fetch what was missed and build once more. */
   private async buildWithRepair(gen: number, build: () => BuiltFigure, heritage: number, gender: number): Promise<BuiltFigure | null> {
+    if (!this.live(gen)) return null;
     let built = build();
     if (!built.misses.length) return built;
     this.stats.rebuilds++;
     await this.figures.fetcher.ensure(heritage, gender, built.misses.map((m) => m.id));
-    if (gen !== this.gen) return null;
+    if (!this.live(gen)) return null;
     built = build();
     return built;
   }
 
   private present(gen: number, f: ShownFigure, status: PreviewStatus): void {
-    if (gen !== this.gen) { this.stats.superseded++; return; }
+    if (!this.live(gen)) { this.stats.superseded++; return; }
     this.shown = f;
     this.stats.shown++;
     this.show(f);
@@ -206,7 +226,7 @@ export class PreviewController {
   }
 
   private end(gen: number, status: PreviewStatus): void {
-    if (gen !== this.gen) { this.stats.superseded++; return; }
+    if (!this.live(gen)) { this.stats.superseded++; return; }
     this.clearSpinner();
     this.emit(status);
   }

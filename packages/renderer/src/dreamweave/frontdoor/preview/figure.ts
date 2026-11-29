@@ -193,13 +193,17 @@ export class PreviewFigures {
   async prepareLook(look: CharacterLook, owner: LookOwner): Promise<PreparedLook> {
     const pack: ChargenPack = await this.fetcher.pack(owner.heritage, owner.gender);
     const inSet = (id: number): boolean => !!pack.index.files[String(id >>> 0)] || this.fetcher.resident.has(id);
+    // A setup the set does not carry (a non-starter form): draw the heritage + sex's own base setup instead.
+    let setupDropped = 0;
+    const baseSetup = this.sex(owner.heritage, owner.gender)?.setupId ?? 0;
+    if (!inSet(look.setup) && baseSetup) { look = { ...look, setup: baseSetup }; setupDropped = 1; }
     const kept = filterLook(look, inSet);
     const parts = (id: number) => this.setups.loadSetupModel(id)?.parts ?? null;
     const { fetched } = await this.fetcher.ensureIn(pack, lookRoots(kept.look, parts));
     // The base figure's animations, so the view can pose it.
     const anims = this.sources.chargenAnimations?.(owner.heritage) ?? [];
     const more = (await this.fetcher.ensureIn(pack, anims)).fetched;
-    return { look: kept.look, dropped: kept.dropped, fetched: [...fetched, ...more] };
+    return { look: kept.look, dropped: kept.dropped + setupDropped, fetched: [...fetched, ...more] };
   }
 
   /** Build a (filtered) look now. */

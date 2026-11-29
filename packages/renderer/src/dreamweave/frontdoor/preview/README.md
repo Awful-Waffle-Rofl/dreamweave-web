@@ -35,6 +35,14 @@ await select.setLook(summary.look, { heritage: summary.heritage, gender: summary
   `dreamweave/onboarding/encode.ts` `creatorCharacterInfo(c).appearance` builds it.
 - Options: `baseUrl` (runtime config, default same-origin `/`), `fetcher` (share one between previews),
   `fetch` (injected), `input` (drag and wheel on the canvas, default on), `zoomedIn` (start on the face).
+  Seams for tests: `createRenderer`, `frames` (animation-frame scheduler), `ResizeObserver`, `devicePixelRatio`.
+- **The canvas must have a CSS size** (a width and height from a stylesheet, or a sized parent such as a flex
+  or grid cell). The kit sets the drawing buffer to that CSS box x `devicePixelRatio`, capped at
+  `MAX_BUFFER_SIDE` (4096) per side. A canvas with no CSS size takes its size from its own attributes, so
+  each resize would feed the next; the kit detects that echo, ignores it, and warns once.
+- **Without WebGL** (no context, a blocklisted GPU), the kit is inert. It never throws: every `onStatus`
+  subscriber gets `{ state: 'unavailable', reason: 'WebGL is not available (...)' }` at once, nothing is
+  fetched, and `setAppearance` / `setLook` resolve immediately. Show a fallback image in that case.
 - `setAppearance` / `setLook` resolve once the request settles (shown, replaced by a newer one, or failed).
   They never reject: failures arrive as a status.
 
@@ -62,6 +70,8 @@ pack.
   because webAC's parsed ranges are the bytes x 8 (`models/AppearanceOverrides.ts`).
 - `motion` is carried but not read: the figure poses with the chargen view's own animations.
 - A `null` look (no snapshot recorded yet) draws that heritage + sex's default figure, as the contract asks.
+- A `setup` the set does not carry (a non-starter form) is replaced by the heritage + sex's base setup and
+  counted as dropped (`partial`).
 - The set only carries starter pieces, so worn non-starter gear is dropped piece by piece: a missing part keeps
   the setup's own part, a missing texture keeps the part's surface, and a missing sub-palette leaves its range on
   the base palette. The status is then `partial`, and nothing is requested for the missing pieces.
@@ -79,9 +89,17 @@ built (about 0.65 MB per build) for the life of the page. `dispose()` clears the
   consent gate: the set is game data (CLAUDE.md hard rules, `docs/chargen-set.md`).
 - `pointer.json` uses `cache: 'no-cache'`. Packs and objects use default caching (immutable content-hash
   names). In memory, objects are kept by hash, and requests in flight are shared.
-- Every payload is inflated (`DecompressionStream`) and checked with SHA-256 (`crypto.subtle`, or the
-  format's pure-TS hash). A mismatch is rejected and never retried. Network errors and 408/425/429/5xx are
-  retried with backoff (4 attempts, 250 ms doubling). Other statuses fail at once.
+- Every payload is inflated (`DecompressionStream`) with the declared size as the inflate cap, then checked
+  with SHA-256 (`crypto.subtle`, or the format's pure-TS hash). A body whose `Content-Length` is over what the
+  pointer (packs) or `maxStoredFor(size)` (objects) allows is refused before it is read. A mismatch, a cap
+  hit or an oversized body is rejected and never retried.
+- Network errors and 408/425/429/5xx are retried with backoff (4 attempts, 250 ms doubling). A 404 on a
+  pack or object re-reads `pointer.json` once (the set may have been replaced) and retries once, following
+  the new pointer for a pack. Other statuses fail at once.
+- Cache lifetime: the pointer, packs, objects and resident files stay in memory for the fetcher's lifetime
+  (the whole set is about 25 MB stored). `fetcher.clear()` drops them all; the next call starts from
+  `pointer.json` again, and the HTTP cache still holds the immutable objects. A fetcher shared between
+  previews outlives each one's `dispose()`; clear it when the front door is done with the set.
 - A first figure costs the pointer, the heritage + sex pack and its big files, in one parallel batch. An
   option click costs only the big files that option's build adds.
 - Intent prefetch fires after the pointer or keyboard has rested 150 ms on one option, and fetches only
@@ -100,10 +118,13 @@ gmCG3DView does:
   StopAnimation).
 
 The kit also handles the rest of its own lifecycle:
+- It requests an animation frame only while something moves (the idle loop, a zoom easing in) or after a
+  change (a new figure, a turn, a resize); in the rest pose with nothing changing, the loop idles.
 - A `ResizeObserver` keeps the drawing buffer at CSS size x `devicePixelRatio`.
 - On WebGL context loss, drawing pauses. On restore it resumes, and three re-uploads.
-- `dispose()` frees what the kit created: listeners, the loop, the figure, materials, textures and the
-  renderer. It does not force context loss on your canvas.
+- `dispose()` frees what the kit created: listeners, the loop, the resize observer, the figure, materials,
+  textures and the renderer. It is idempotent, and nothing is fetched, built or emitted after it. It does
+  not force context loss on your canvas.
 
 ## Dev page
 
@@ -122,6 +143,8 @@ never committed or bundled. Query parameters:
 
 ## Tests
 
+- `tests/verify-frontdoor-preview-kit.ts` runs without dats or WebGL, through the seams: listeners, the
+  frame loop, context loss / restore, dispose, the resize echo guard and cap, and the no-WebGL status.
 - `tests/verify-frontdoor-preview-fetcher.ts` runs without dats. It covers the fetcher against a synthetic
   set (request counts, de-duplication, hash rejection, retry/backoff, 404), the intent policy, the
   controller (hold, spinner delay, latest wins, failure) and the look filter.

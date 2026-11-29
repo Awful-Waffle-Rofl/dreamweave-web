@@ -75,8 +75,14 @@ export class ResidentStore {
   get size(): number { return this.files.size; }
   ids(): IterableIterator<number> { return this.files.keys(); }
   put(id: number, bytes: Uint8Array): void { this.files.set(id >>> 0, bytes); }
-  /** Test hook: drop files again (a coverage walk returning to the first figure). */
-  forget(ids: Iterable<number>): void { for (const id of ids) this.files.delete(id >>> 0); }
+  /**
+   * @internal Test-only: drop files again (a coverage walk returning to the
+   * first figure). Production code never forgets single files; see
+   * ChargenSetFetcher.clear().
+   */
+  forgetForTest(ids: Iterable<number>): void { for (const id of ids) this.files.delete(id >>> 0); }
+  /** Drop every file and every index entry (ChargenSetFetcher.clear). */
+  clear(): void { this.files.clear(); this.known.clear(); this.misses = []; }
   /** Record that an index names `id` (it exists in the set, resident or not). */
   know(id: number, size: number): void { this.known.set(id >>> 0, size); }
   isKnown(id: number): boolean { return this.known.has(id >>> 0) || this.files.has(id >>> 0); }
@@ -125,9 +131,22 @@ export async function verifyHashAsync(bytes: Uint8Array, hash: string, size: num
 /** A response status worth another try (a 404 or 403 will not change). */
 const retryableStatus = (s: number): boolean => s === 408 || s === 425 || s === 429 || s >= 500;
 
-class HttpError extends Error {
-  constructor(readonly status: number, url: string) { super(`${url}: HTTP ${status}`); this.name = 'HttpError'; }
+/** A request answered with a non-2xx status (after any retries). */
+export class ChargenHttpError extends ChargenSetError {
+  constructor(readonly status: number, url: string) { super(`${url}: HTTP ${status}`); this.name = 'ChargenHttpError'; }
 }
+
+/** A response whose Content-Length is over what the pointer / index allows for it. */
+class TooLargeError extends ChargenSetError {}
+
+const is404 = (e: unknown): boolean => e instanceof ChargenHttpError && e.status === 404;
+
+/**
+ * The most gzip bytes a payload of `size` bytes can take (deflate's stored-block
+ * worst case is 5 bytes per 64 KB, plus the gzip header / trailer): a looser
+ * bound than any real object needs, tight enough to stop a hostile body early.
+ */
+export const maxStoredFor = (size: number): number => size + Math.ceil(size / 1024) + 1024;
 
 /** What one ensure() call did. */
 export interface EnsureResult {
@@ -150,7 +169,6 @@ export class ChargenSetFetcher {
   private readonly packs = new Map<string, Promise<ChargenPack>>();
   /** object hash -> verified payload (in flight or done). */
   private readonly objects = new Map<string, Promise<Uint8Array>>();
-  private readonly arrivalListeners = new Set<() => void>();
 
   constructor(opts: ChargenFetcherOptions = {}) {
     this.baseUrl = opts.baseUrl ?? DEFAULT_CHARGEN_BASE_URL;
@@ -162,10 +180,17 @@ export class ChargenSetFetcher {
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  /** Run `cb` whenever new files became resident. Returns the unsubscribe. */
-  onArrival(cb: () => void): () => void {
-    this.arrivalListeners.add(cb);
-    return () => { this.arrivalListeners.delete(cb); };
+  /**
+   * Forget everything held in memory: the pointer, packs, objects and the
+   * resident files (in-flight requests settle, but nothing they bring is kept
+   * by the caches). The next call starts from pointer.json again; the HTTP
+   * cache still has the immutable objects.
+   */
+  clear(): void {
+    this.pointerP = null;
+    this.packs.clear();
+    this.objects.clear();
+    this.resident.clear();
   }
 
   /** pointer.json (no-cache), once per fetcher; a failed load is asked again next time. */
@@ -189,13 +214,24 @@ export class ChargenSetFetcher {
     let p = this.packs.get(e.hash);
     if (!p) {
       p = (async () => {
-        const stored = await this.get(packUrl(e.hash, this.baseUrl));
-        const raw = await this.inflate(stored, e.hash, e.size, `pack ${heritage}:${gender}`);
+        let entry = e;
+        let stored: Uint8Array;
+        try {
+          stored = await this.get(packUrl(entry.hash, this.baseUrl), {}, entry.stored);
+        } catch (err) {
+          // A 404: the set may have been replaced under us. Read the pointer again and try once more.
+          if (!is404(err)) throw err;
+          this.pointerP = null;
+          const fresh = await this.entry(heritage, gender);
+          if (!fresh) throw new ChargenSetError(`the set has no pack for heritage ${heritage} gender ${gender}`);
+          entry = fresh;
+          stored = await this.get(packUrl(entry.hash, this.baseUrl), {}, entry.stored);
+        }
+        const raw = await this.inflate(stored, entry.hash, entry.size, `pack ${heritage}:${gender}`);
         const pack = readPack(raw); // also verifies every in-pack file against the index
         if (pack.index.heritage !== heritage || pack.index.gender !== gender) throw new ChargenSetError('pack: index is for another heritage + sex');
         for (const [id, ent] of Object.entries(pack.index.files)) this.resident.know(Number(id), ent.size);
         for (const [id, data] of pack.files) this.resident.put(id, data);
-        this.arrived();
         return pack;
       })();
       this.packs.set(e.hash, p);
@@ -224,20 +260,23 @@ export class ChargenSetFetcher {
       const bytes = await this.object(e.hash, e.size, `object 0x${id.toString(16)}`);
       this.resident.put(id, bytes);
     }));
-    if (need.length) this.arrived();
     return { fetched: need, unknownRoots };
-  }
-
-  /** The big files `roots` would still need (no request): what a click costs right now. */
-  pending(pack: ChargenPack, roots: Iterable<number>): number[] {
-    return bigFilesNeeded(pack.index, roots, new Set(this.resident.ids()));
   }
 
   /** One object by content hash: de-duplicated in flight, kept in memory once verified. */
   object(hash: string, size: number | undefined, what = 'object'): Promise<Uint8Array> {
     let p = this.objects.get(hash);
     if (!p) {
-      p = this.get(objectUrl(hash, this.baseUrl)).then((stored) => this.inflate(stored, hash, size, what));
+      const cap = size === undefined ? undefined : maxStoredFor(size);
+      p = this.get(objectUrl(hash, this.baseUrl), {}, cap)
+        .catch(async (err) => {
+          // A 404: the set may have been replaced. Read the pointer again, then try the object once more.
+          if (!is404(err)) throw err;
+          this.pointerP = null;
+          await this.pointer();
+          return this.get(objectUrl(hash, this.baseUrl), {}, cap);
+        })
+        .then((stored) => this.inflate(stored, hash, size, what));
       this.objects.set(hash, p);
       p.catch(() => { this.objects.delete(hash); });
     }
@@ -255,28 +294,30 @@ export class ChargenSetFetcher {
     return bytes;
   }
 
-  /** GET with retry and backoff; resolves to the body bytes. */
-  private async get(url: string, init: RequestInit = {}): Promise<Uint8Array> {
+  /** GET with retry and backoff; resolves to the body bytes. `maxStored`: refuse a larger body before reading it. */
+  private async get(url: string, init: RequestInit = {}, maxStored?: number): Promise<Uint8Array> {
     let delay = this.backoffMs;
     for (let attempt = 1; ; attempt++) {
       try {
         this.stats.requests++;
         const res = await this.fetchFn(url, { credentials: 'same-origin', ...init });
-        if (!res.ok) throw new HttpError(res.status, url);
+        if (!res.ok) throw new ChargenHttpError(res.status, url);
+        const declared = Number(res.headers?.get('content-length') ?? NaN);
+        if (maxStored !== undefined && Number.isFinite(declared) && declared > maxStored) {
+          this.stats.rejected++;
+          void res.body?.cancel().catch(() => undefined);
+          throw new TooLargeError(`${url}: Content-Length ${declared} is over the ${maxStored} bytes allowed`);
+        }
         const body = new Uint8Array(await res.arrayBuffer());
         this.stats.bytes += body.byteLength;
         return body;
       } catch (e) {
-        const retry = attempt < this.attempts && !(e instanceof HttpError && !retryableStatus(e.status));
+        const retry = attempt < this.attempts && !(e instanceof TooLargeError) && !(e instanceof ChargenHttpError && !retryableStatus(e.status));
         if (!retry) throw e instanceof ChargenSetError ? e : new ChargenSetError(`${url}: ${e instanceof Error ? e.message : String(e)}`);
         this.stats.retries++;
         await this.sleep(delay);
         delay *= 2;
       }
     }
-  }
-
-  private arrived(): void {
-    for (const l of [...this.arrivalListeners]) { try { l(); } catch { /* a listener's failure is its own */ } }
   }
 }
