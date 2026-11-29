@@ -12,7 +12,7 @@ import {
 import { ChargenSetFetcher, type FetchFn } from '../packages/renderer/src/dreamweave/frontdoor/preview/fetcher.js';
 import { IntentRest, intentPrefetchAllowed, INTENT_REST_MS } from '../packages/renderer/src/dreamweave/frontdoor/preview/intent.js';
 import { PreviewController, SPINNER_DELAY_MS, type ControllerEnv, type PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
-import { filterLook, lookAppearanceData, type CharacterLook, type PreviewFigures } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
+import { filterLook, lookAppearanceData, lookRoots, type CharacterLook, type PreviewFigures } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 
 const bytes = (n: number, seed: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed) & 0xff);
 
@@ -242,8 +242,9 @@ function stubFigures() {
     appearanceRoots: () => [1, 2, 3],
     prepareAppearance: vi.fn(() => new Promise<number[]>((res, rej) => { const f = failNext; failNext = false; gates.push(() => (f ? rej(new Error('offline')) : res([]))); })),
     buildAppearance: (_h: number, _g: number, a: { shirtStyle: number }) => ({ group: { name: `fig${a.shirtStyle}` }, misses: [], unknownReads: [] }),
+    releaseExcept: vi.fn((_live: Iterable<{ name: string }>) => 0),
   };
-  return { figures: figures as unknown as PreviewFigures, ensure, gates, failNextPrepare: () => { failNext = true; } };
+  return { figures: figures as unknown as PreviewFigures, ensure, gates, releaseExcept: figures.releaseExcept, failNextPrepare: () => { failNext = true; } };
 }
 
 const app = (shirtStyle: number) => ({ shirtStyle }) as never;
@@ -281,6 +282,17 @@ describe('preview controller', () => {
     expect(c.shown?.group.name).toBe('fig3');
   });
 
+  it('every swap releases what the shown figure does not draw (the sampler registry must not grow)', async () => {
+    const { s, c } = setup();
+    for (const n of [1, 2, 3]) { const p = c.setAppearance(1, 1, app(n)); s.gates.shift()!(); await p; }
+    expect(s.releaseExcept.mock.calls.map((args) => [...args[0]].map((g) => g.name))).toEqual([['fig1'], ['fig2'], ['fig3']]);
+    // A superseded request never releases (its figure is never shown).
+    const a = c.setAppearance(1, 1, app(4)); const b = c.setAppearance(1, 1, app(5));
+    s.gates[1](); await b; s.gates[0](); await a;
+    expect([...s.releaseExcept.mock.calls.at(-1)![0]].map((g) => g.name)).toEqual(['fig5']);
+    expect(s.releaseExcept).toHaveBeenCalledTimes(4);
+  });
+
   it('a warm request never flashes the spinner', async () => {
     const { t, s, c, statuses } = setup();
     const p = c.setAppearance(1, 1, app(1));
@@ -296,6 +308,17 @@ describe('preview controller', () => {
     const p2 = c.setAppearance(1, 1, app(2)); s.gates.shift()!(); await p2;
     expect(shown).toEqual(['fig1']);
     expect(statuses.at(-1)).toEqual({ state: 'unavailable', reason: 'offline' });
+  });
+
+  it('a null look (no snapshot yet) draws the heritage + sex default figure as the look', async () => {
+    const { s, c, shown, statuses } = setup();
+    const p = c.setLook(null, { heritage: 2, gender: 2 });
+    await flush(); await flush();
+    s.gates.shift()!(); await p;
+    expect(shown).toEqual([expect.stringMatching(/^fig/)]);
+    expect(c.shown?.kind).toBe('look');
+    expect(c.shown?.heritage).toBe(2);
+    expect(statuses.at(-1)).toEqual({ state: 'ready' });
   });
 
   it('intent prefetch fetches only the rested option, after 150 ms, and never on Save-Data', async () => {
@@ -321,24 +344,38 @@ describe('preview controller', () => {
   });
 });
 
-describe('look snapshot', () => {
-  const look: CharacterLook = {
-    heritage: 1, gender: 1, setup: 0x02000001, palette: 0x0400007e,
-    sub_palettes: [{ palette: 0x04001000, offset: 0x18, length: 0x08 }, { palette: 0x04009999, offset: 0, length: 0x18 }],
-    texture_changes: [{ part: 16, old: 0x05000001, new: 0x05000002 }, { part: 9, old: 0x05000003, new: 0x05009999 }],
-    anim_parts: [{ part: 16, model: 0x01000010 }, { part: 9, model: 0x01009999 }],
-  };
+/**
+ * The golden sample of ACE's character summaries contract v1, byte for byte
+ * (ACE Docs/WebClient/character-summaries-v1.md, "Golden sample"; the server's
+ * CharacterSummaryBuilderTests.GoldenJson).
+ */
+const GOLDEN_SUMMARIES = `{"v":1,"enabled":true,"characters":[{"guid":1342177281,"name":"Aerin Vale","level":126,"heritage":1,"gender":1,"template":"Swordsman","town":"Holtburg","indoors":false,"last_played_unix":1794996400,"offline_bonus":{"enabled":true,"multiplier":1,"seconds":4600},"look":{"setup":33554433,"motion":150994945,"palette":67108990,"sub_palettes":[{"id":67113524,"offset":0,"length":24},{"id":67131000,"offset":24,"length":8}],"texture_changes":[{"part":0,"old":83886371,"new":83887190}],"anim_parts":[{"part":16,"model":16779964}]}},{"guid":1342177282,"name":"Tal'mor","level":12,"heritage":2,"gender":2,"template":null,"town":null,"indoors":true,"last_played_unix":null,"offline_bonus":{"enabled":true,"multiplier":1,"seconds":0},"look":null}]}`;
 
-  it('scales wire sub-palette bytes by 8', () => {
-    expect(lookAppearanceData(look).subPalettes[0]).toEqual({ paletteId: 0x04001000, offset: 0xc0, length: 0x40 });
+describe('look snapshot (contract v1)', () => {
+  const summaries = JSON.parse(GOLDEN_SUMMARIES) as { characters: Array<{ heritage: number; gender: number; look: CharacterLook | null }> };
+  const [aerin, talmor] = summaries.characters;
+  const look = aerin.look!;
+
+  it('takes the golden look as received: x8 on sub-palette wire bytes, every piece a root', () => {
+    expect(lookAppearanceData(look)).toEqual({
+      basePalette: 67108990,
+      subPalettes: [{ paletteId: 67113524, offset: 0, length: 192 }, { paletteId: 67131000, offset: 192, length: 64 }],
+      textureChanges: [{ partIndex: 0, oldTexture: 83886371, newTexture: 83887190 }],
+      animPartChanges: [{ partIndex: 16, partId: 16779964 }],
+    });
+    expect(lookRoots(look, (id) => (id === 33554433 ? [0x01000001, 0x01000002] : null)).sort())
+      .toEqual([0x01000001, 0x01000002, 67108990, 67113524, 67131000, 83887190, 16779964].sort());
+    expect(talmor.look).toBeNull();
   });
 
   it('drops the pieces the set lacks and counts them', () => {
-    const r = filterLook(look, (id) => (id & 0xffff) !== 0x9999);
-    expect(r.dropped).toBe(3);
-    expect(r.look.anim_parts).toEqual([{ part: 16, model: 0x01000010 }]);
-    expect(r.look.texture_changes.map((t) => t.new)).toEqual([0x05000002]);
-    expect(r.look.sub_palettes.map((s) => s.palette)).toEqual([0x04001000]);
-    expect(filterLook(look, () => true).dropped).toBe(0);
+    expect(filterLook(look, () => true)).toEqual({ look, dropped: 0 });
+    const r = filterLook(look, (id) => id !== 67131000 && id !== 16779964);
+    expect(r.dropped).toBe(2);
+    expect(r.look.anim_parts).toEqual([]);
+    expect(r.look.sub_palettes).toEqual([{ id: 67113524, offset: 0, length: 24 }]);
+    expect(r.look.texture_changes).toEqual(look.texture_changes);
+    // No base palette: its sub-palettes go with it.
+    expect(filterLook(look, (id) => id !== 67108990)).toMatchObject({ dropped: 3, look: { palette: 0, sub_palettes: [] } });
   });
 });

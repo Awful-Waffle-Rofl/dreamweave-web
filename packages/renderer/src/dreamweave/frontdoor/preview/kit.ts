@@ -21,7 +21,7 @@ import { CREATURE_MODE_FOV_DEGREES, CREATURE_MODE_NEAR, placeCreatureModeCamera,
 import { buildCreatureModeScene } from '../../../ui/CreatureViewRender.js';
 import { ChargenViewAnimator } from '../../../ui/ChargenViewAnimation.js';
 import { ChargenSetFetcher, type FetchFn } from './fetcher.js';
-import { PreviewFigures, type CharacterLook } from './figure.js';
+import { PreviewFigures, type CharacterLook, type LookOwner } from './figure.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type PreviewStatus, type ShownFigure, type StatusListener } from './controller.js';
 
 export interface PreviewOptions {
@@ -60,8 +60,11 @@ export interface CharacterPreview extends PreviewBase {
 }
 
 export interface LookPreview extends PreviewBase {
-  /** Show a server look snapshot; pieces the set lacks fall back to the base figure ('partial'). */
-  setLook(look: CharacterLook): Promise<void>;
+  /**
+   * Show a character's summary `look` (contract v1, as received) for its heritage + sex (the summary's
+   * character fields). Pieces the set lacks fall back to the base figure ('partial'); null draws the default figure.
+   */
+  setLook(look: CharacterLook | null, owner: LookOwner): Promise<void>;
 }
 
 /** One zoom notch, as a fraction of the full-body -> face travel. */
@@ -266,7 +269,7 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
 /** A character from a server look snapshot (the character-select screen). */
 export function createLookPreview(canvas: HTMLCanvasElement, opts: PreviewOptions = {}): LookPreview {
   const v = new PreviewView(canvas, opts);
-  return { ...base(v), setLook: (look) => v.controller.setLook(look) };
+  return { ...base(v), setLook: (look, owner) => v.controller.setLook(look, owner) };
 }
 
-export type { PreviewStatus, AppearanceDelta, CharacterLook };
+export type { PreviewStatus, AppearanceDelta, CharacterLook, LookOwner };

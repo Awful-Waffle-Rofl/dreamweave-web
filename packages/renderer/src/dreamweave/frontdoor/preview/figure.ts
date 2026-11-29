@@ -27,26 +27,31 @@ import { AppearanceManager } from '../../../models/AppearanceManager.js';
 import { CharacterModelBuilder } from '../../../models/CharacterModelBuilder.js';
 import { buildAppearanceOverrides, type AppearanceData } from '../../../models/AppearanceOverrides.js';
 import { PLACEMENT_RESTING } from '../../../models/SetupModelGroup.js';
+import { collectLiveResources } from '../../../models/ResourceSweep.js';
 import { chargenAppearanceIds, chargenBaseIds, type ChargenPrefetchSources } from '../../../models/ChargenPrefetch.js';
 import { loadChargenDidMapper, resolveChargenAnimationDids } from '../../../ui/ChargenViewAnimation.js';
 import type { ChargenPack } from '../../chargenSet/format.js';
 import type { ChargenSetFetcher, ResidentMiss } from './fetcher.js';
 
 /**
- * A server "look" snapshot (the character-select list's per-character ObjDesc).
- * `sub_palettes[].offset/length` are WIRE bytes: webAC's parsed ranges are the
+ * A character's `look`, exactly as the server's character summaries carry it
+ * (contract v1: ACE Docs/WebClient/character-summaries-v1.md). `sub_palettes[]`
+ * `offset` / `length` are WIRE bytes (0-255): webAC's parsed ranges are the
  * bytes x 8 (Subpalette::UnPack; models/AppearanceOverrides.ts), and this
- * module does that conversion. `heritage` and `gender` pick the set's pack.
+ * module does that conversion. `motion` is carried but not read (the preview
+ * poses with the chargen view's own animations).
  */
 export interface CharacterLook {
-  heritage: number;
-  gender: number;
   setup: number;
+  motion: number;
   palette: number;
-  sub_palettes: ReadonlyArray<{ palette: number; offset: number; length: number }>;
+  sub_palettes: ReadonlyArray<{ id: number; offset: number; length: number }>;
   texture_changes: ReadonlyArray<{ part: number; old: number; new: number }>;
   anim_parts: ReadonlyArray<{ part: number; model: number }>;
 }
+
+/** Which heritage + sex a look belongs to (the summary's character fields): it picks the set's pack. */
+export interface LookOwner { heritage: number; gender: number }
 
 /** Wire sub-palette bytes -> webAC's parsed colour units. */
 export const SUBPALETTE_WIRE_SCALE = 8;
@@ -80,7 +85,7 @@ export function lookRoots(look: CharacterLook, setupParts: (id: number) => reado
   const parts = setupParts(look.setup);
   if (parts) for (const p of parts) add(p); else add(look.setup);
   add(look.palette);
-  for (const s of look.sub_palettes) add(s.palette);
+  for (const s of look.sub_palettes) add(s.id);
   for (const t of look.texture_changes) add(t.new);
   for (const a of look.anim_parts) add(a.model);
   return [...out];
@@ -96,7 +101,7 @@ export function filterLook(look: CharacterLook, available: (id: number) => boole
   const anim_parts = look.anim_parts.filter((a) => available(a.model));
   const texture_changes = look.texture_changes.filter((t) => available(t.new));
   const basePalette = available(look.palette);
-  const sub_palettes = basePalette ? look.sub_palettes.filter((s) => available(s.palette)) : [];
+  const sub_palettes = basePalette ? look.sub_palettes.filter((s) => available(s.id)) : [];
   const dropped = (look.anim_parts.length - anim_parts.length) + (look.texture_changes.length - texture_changes.length)
     + (look.sub_palettes.length - sub_palettes.length) + (look.palette && !basePalette ? 1 : 0);
   return { look: { ...look, palette: basePalette ? look.palette : 0, anim_parts, texture_changes, sub_palettes }, dropped };
@@ -106,7 +111,7 @@ export function filterLook(look: CharacterLook, available: (id: number) => boole
 export function lookAppearanceData(look: CharacterLook): AppearanceData {
   return {
     basePalette: look.palette,
-    subPalettes: look.sub_palettes.map((s) => ({ paletteId: s.palette, offset: s.offset * SUBPALETTE_WIRE_SCALE, length: s.length * SUBPALETTE_WIRE_SCALE })),
+    subPalettes: look.sub_palettes.map((s) => ({ paletteId: s.id, offset: s.offset * SUBPALETTE_WIRE_SCALE, length: s.length * SUBPALETTE_WIRE_SCALE })),
     textureChanges: look.texture_changes.map((t) => ({ partIndex: t.part, oldTexture: t.old, newTexture: t.new })),
     animPartChanges: look.anim_parts.map((a) => ({ partIndex: a.part, partId: a.model })),
   };
@@ -185,14 +190,14 @@ export class PreviewFigures {
   }
 
   /** Fetch the look's pieces the set carries, and drop the ones it does not. */
-  async prepareLook(look: CharacterLook): Promise<PreparedLook> {
-    const pack: ChargenPack = await this.fetcher.pack(look.heritage, look.gender);
+  async prepareLook(look: CharacterLook, owner: LookOwner): Promise<PreparedLook> {
+    const pack: ChargenPack = await this.fetcher.pack(owner.heritage, owner.gender);
     const inSet = (id: number): boolean => !!pack.index.files[String(id >>> 0)] || this.fetcher.resident.has(id);
     const kept = filterLook(look, inSet);
     const parts = (id: number) => this.setups.loadSetupModel(id)?.parts ?? null;
     const { fetched } = await this.fetcher.ensureIn(pack, lookRoots(kept.look, parts));
     // The base figure's animations, so the view can pose it.
-    const anims = this.sources.chargenAnimations?.(look.heritage) ?? [];
+    const anims = this.sources.chargenAnimations?.(owner.heritage) ?? [];
     const more = (await this.fetcher.ensureIn(pack, anims)).fetched;
     return { look: kept.look, dropped: kept.dropped, fetched: [...fetched, ...more] };
   }
@@ -206,7 +211,20 @@ export class PreviewFigures {
     return settle(group, this.fetcher.resident.takeMisses());
   }
 
-  /** Free the GPU-side caches this stack created (materials, textures). */
+  /**
+   * Release every material and texture this stack created that `live` (the
+   * figure on screen) does not draw: MaterialFactory.sweep, then
+   * TextureManager.sweep, which also unregisters each released texture from
+   * the global textureSamplerPrefs registry (it would otherwise keep every
+   * figure ever built: ~0.65 MB per build). Returns the textures released.
+   */
+  releaseExcept(live: Iterable<THREE.Object3D>): number {
+    const res = collectLiveResources(live);
+    this.materials.sweep(res.materials);
+    return this.textures.sweep(res.textures);
+  }
+
+  /** Free the GPU-side caches this stack created (materials, textures; textures leave the sampler registry). */
   dispose(): void {
     this.materials.clear();
     this.textures.clear();

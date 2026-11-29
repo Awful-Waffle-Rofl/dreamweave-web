@@ -29,10 +29,14 @@ import { ChargenSetFetcher, type FetchFn } from '../packages/renderer/src/dreamw
 import { PreviewFigures, type CharacterLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 import { PreviewController, type PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
 import { ChargenViewAnimator } from '../packages/renderer/src/ui/ChargenViewAnimation.js';
+import { textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { buildChargenSet, chargenClickVariants, defaultAppearance, chargenCoverageVariants, gzipStable, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const present = existsSync(DAT_PATHS.portal);
+
+/** ACE Docs/WebClient/character-summaries-v1.md, Golden sample (byte for byte). */
+const GOLDEN_SUMMARIES = `{"v":1,"enabled":true,"characters":[{"guid":1342177281,"name":"Aerin Vale","level":126,"heritage":1,"gender":1,"template":"Swordsman","town":"Holtburg","indoors":false,"last_played_unix":1794996400,"offline_bonus":{"enabled":true,"multiplier":1,"seconds":4600},"look":{"setup":33554433,"motion":150994945,"palette":67108990,"sub_palettes":[{"id":67113524,"offset":0,"length":24},{"id":67131000,"offset":24,"length":8}],"texture_changes":[{"part":0,"old":83886371,"new":83887190}],"anim_parts":[{"part":16,"model":16779964}]}},{"guid":1342177282,"name":"Tal'mor","level":12,"heritage":2,"gender":2,"template":null,"town":null,"indoors":true,"last_played_unix":null,"offline_bonus":{"enabled":true,"multiplier":1,"seconds":0},"look":null}]}`;
 
 type Tree = Map<string, Uint8Array>;
 
@@ -159,25 +163,66 @@ describe.skipIf(!present)('front door preview: the kit never misses over the rea
     // A server-shaped look of the starter figure: base ObjDesc + hair, base palette, skin over wire bytes 0x00/0x18.
     const hair = sex.hairStyleList[0]?.objDesc;
     const skin = figures.appearance.loadPaletteSet(sex.skinPalSet)!.getPaletteId(0);
+    const owner = { heritage: p.heritage, gender: p.gender };
     const look: CharacterLook = {
-      heritage: p.heritage, gender: p.gender, setup: sex.setupId, palette: sex.basePalette,
-      sub_palettes: [{ palette: skin, offset: 0x00, length: 0x18 }],
+      setup: sex.setupId, motion: sex.motionTable, palette: sex.basePalette,
+      sub_palettes: [{ id: skin, offset: 0x00, length: 0x18 }],
       texture_changes: [...sex.baseObjDesc.textureChanges, ...(hair?.textureChanges ?? [])].map((t) => ({ part: t.partIndex, old: t.oldTexture, new: t.newTexture })),
       anim_parts: [...sex.baseObjDesc.animPartChanges, ...(hair?.animPartChanges ?? [])].map((a) => ({ part: a.partIndex, model: a.partId })),
     };
-    await c.setLook(look);
+    await c.setLook(look, owner);
     expect(statuses.at(-1)).toEqual({ state: 'ready' });
     // Worn gear outside the set: a real GfxObj the pack's index does not name.
     const index = readPack(p.raw).index;
     const foreign = real.listFileIds(0x01).find((id) => !index.files[String(id)])!;
     expect(real.hasFile(foreign)).toBe(true);
     const before = fetcher.stats.requests;
-    await c.setLook({ ...look, anim_parts: [...look.anim_parts, { part: 9, model: foreign }] });
+    await c.setLook({ ...look, anim_parts: [...look.anim_parts, { part: 9, model: foreign }] }, owner);
     expect(statuses.at(-1)).toEqual({ state: 'partial', dropped: 1 });
     expect(fetcher.stats.requests).toBe(before); // nothing asked for the missing piece
-    expect(shown).toEqual(['look', 'look']);
+    // The contract's golden sample, as received: its pieces the set lacks are exactly the ones dropped.
+    const golden = JSON.parse(GOLDEN_SUMMARIES).characters[0] as { heritage: number; gender: number; look: CharacterLook };
+    const gIndex = readPack(built.packs.find((k) => k.heritage === golden.heritage && k.gender === golden.gender)!.raw).index;
+    const inSet = (id: number) => !!gIndex.files[String(id)];
+    const gl = golden.look;
+    const expectDropped = gl.anim_parts.filter((a) => !inSet(a.model)).length + gl.texture_changes.filter((t) => !inSet(t.new)).length
+      + (inSet(gl.palette) ? gl.sub_palettes.filter((x) => !inSet(x.id)).length : gl.sub_palettes.length + 1);
+    await c.setLook(gl, { heritage: golden.heritage, gender: golden.gender });
+    expect(statuses.at(-1)).toEqual(expectDropped ? { state: 'partial', dropped: expectDropped } : { state: 'ready' });
+    console.info(`golden look over the real set: ${JSON.stringify(statuses.at(-1))}`);
+    // A null look draws the default figure.
+    await c.setLook(null, owner);
+    expect(statuses.at(-1)).toEqual({ state: 'ready' });
+    expect(shown).toEqual(['look', 'look', 'look', 'look']);
     c.dispose();
     figures.dispose();
+  }, 300_000);
+
+  it('N rebuilds do not grow the global texture sampler registry (or the kit\'s own texture set)', async () => {
+    const p = built.packs[0];
+    const fetcher = new ChargenSetFetcher({ fetch: serve(tree).fn, sleep: async () => undefined });
+    const figures = new PreviewFigures(fetcher);
+    const c = new PreviewController(figures, () => undefined, { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false });
+    await fetcher.pack(p.heritage, p.gender);
+    const sex = figures.sex(p.heritage, p.gender)!;
+    const base = defaultAppearance(sex);
+    const looks = [base, { ...base, shirtStyle: 1, shirtHue: 0.4 }, { ...base, hairStyle: 1, pantsStyle: 1 }, { ...base, shirtColor: 1, footwearHue: 0.7 }];
+    const start = textureSamplerPrefs.registeredCount;
+    const after: number[] = [];
+    const owned: number[] = [];
+    for (let i = 0; i < 24; i++) {
+      await c.setAppearance(p.heritage, p.gender, looks[i % looks.length] as never);
+      after.push(textureSamplerPrefs.registeredCount - start);
+      owned.push(figures.textures.ownedCount);
+    }
+    console.info(`registry growth per figure: ${after.join(',')}; kit-owned textures: ${owned.join(',')}`);
+    // Each look's count is the same every time it comes round: nothing accumulates across rebuilds.
+    for (let i = looks.length; i < after.length; i++) expect(after[i], `rebuild ${i}`).toBe(after[i - looks.length]);
+    expect(Math.max(...after)).toBeLessThan(200);
+    expect(after[0]).toBeGreaterThan(0); // positive control: a figure does register textures
+    c.dispose();
+    figures.dispose();
+    expect(textureSamplerPrefs.registeredCount).toBe(start); // dispose() takes the rest out
   }, 300_000);
 
   it('MUTATION: dropping one dep from one index (re-packed, re-pointed) makes the same walk fail', async () => {

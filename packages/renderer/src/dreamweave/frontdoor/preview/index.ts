@@ -6,5 +6,5 @@ export type { PreviewStatus, StatusListener, AppearanceDelta, ShownFigure, Contr
 export { ChargenSetFetcher, ResidentStore, DEFAULT_CHARGEN_BASE_URL, verifyHashAsync } from './fetcher.js';
 export type { ChargenFetcherOptions, FetchFn, FetchStats, EnsureResult, ResidentMiss } from './fetcher.js';
 export { PreviewFigures, defaultAppearanceFor, filterLook, lookRoots, lookAppearanceData, SUBPALETTE_WIRE_SCALE } from './figure.js';
-export type { CharacterLook, BuiltFigure, PreparedLook } from './figure.js';
+export type { CharacterLook, LookOwner, BuiltFigure, PreparedLook } from './figure.js';
 export { IntentRest, intentPrefetchAllowed, INTENT_REST_MS } from './intent.js';

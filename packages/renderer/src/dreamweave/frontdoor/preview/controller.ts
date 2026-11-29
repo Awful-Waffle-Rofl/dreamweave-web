@@ -19,7 +19,7 @@
 import type * as THREE from 'three';
 import type { AppearanceInfo } from '@ac/shared';
 import { IntentRest, intentPrefetchAllowed, type IntentTimers } from './intent.js';
-import { defaultAppearanceFor, type BuiltFigure, type CharacterLook, type PreviewFigures } from './figure.js';
+import { defaultAppearanceFor, type BuiltFigure, type CharacterLook, type LookOwner, type PreviewFigures } from './figure.js';
 
 export const SPINNER_DELAY_MS = 150;
 
@@ -57,7 +57,7 @@ export class PreviewController {
   /** The figure on screen (null before the first complete one). */
   shown: ShownFigure | null = null;
   /** Probe counters. */
-  readonly stats = { requests: 0, shown: 0, superseded: 0, rebuilds: 0, intents: 0 };
+  readonly stats = { requests: 0, shown: 0, superseded: 0, rebuilds: 0, intents: 0, released: 0 };
 
   constructor(
     readonly figures: PreviewFigures,
@@ -82,29 +82,53 @@ export class PreviewController {
     const gen = this.begin();
     try {
       await this.figures.prepareAppearance(heritage, gender, app);
-      if (gen !== this.gen) return;
-      const built = await this.buildWithRepair(gen, () => this.figures.buildAppearance(heritage, gender, app), heritage, gender);
-      if (gen !== this.gen || !built) return;
-      if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
-      if (built.misses.length) { this.end(gen, { state: 'unavailable', reason: `missing ${built.misses.length} file(s)` }); return; }
-      this.present(gen, { group: built.group, heritage, kind: 'appearance' }, { state: 'ready' });
+      await this.showAppearance(gen, heritage, gender, app, 'appearance');
     } catch (e) {
       this.end(gen, { state: 'unavailable', reason: errText(e) });
     }
   }
 
-  /** Show a server look snapshot; pieces the set lacks fall back to the base figure ('partial'). */
-  async setLook(look: CharacterLook): Promise<void> {
+  /** Build `app` (its files already resident) and present it, unless a newer request came in. */
+  private async showAppearance(gen: number, heritage: number, gender: number, app: AppearanceInfo, kind: ShownFigure['kind']): Promise<void> {
+    if (gen !== this.gen) return;
+    const built = await this.buildWithRepair(gen, () => this.figures.buildAppearance(heritage, gender, app), heritage, gender);
+    if (gen !== this.gen || !built) return;
+    if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
+    if (built.misses.length) { this.end(gen, { state: 'unavailable', reason: `missing ${built.misses.length} file(s)` }); return; }
+    this.present(gen, { group: built.group, heritage, kind }, { state: 'ready' });
+  }
+
+  /**
+   * Show a character's summary `look` (contract v1) for its heritage + sex;
+   * pieces the set lacks fall back to the base figure ('partial'). A null
+   * look (no snapshot recorded yet) draws that heritage + sex's default figure.
+   */
+  async setLook(look: CharacterLook | null, owner: LookOwner): Promise<void> {
+    if (!look) {
+      this.current = null;
+      const gen = this.begin();
+      try {
+        await this.figures.fetcher.pack(owner.heritage, owner.gender);
+        const sex = this.figures.sex(owner.heritage, owner.gender);
+        if (!sex) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
+        const app = defaultAppearanceFor(sex);
+        await this.figures.prepareAppearance(owner.heritage, owner.gender, app);
+        await this.showAppearance(gen, owner.heritage, owner.gender, app, 'look');
+      } catch (e) {
+        this.end(gen, { state: 'unavailable', reason: errText(e) });
+      }
+      return;
+    }
     this.current = null;
     const gen = this.begin();
     try {
-      const prepared = await this.figures.prepareLook(look);
+      const prepared = await this.figures.prepareLook(look, owner);
       if (gen !== this.gen) return;
-      const built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), look.heritage, look.gender);
+      const built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
       if (gen !== this.gen || !built) return;
       if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
-      this.present(gen, { group: built.group, heritage: look.heritage, kind: 'look' }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
+      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look' }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
     } catch (e) {
       this.end(gen, { state: 'unavailable', reason: errText(e) });
     }
@@ -174,6 +198,10 @@ export class PreviewController {
     this.shown = f;
     this.stats.shown++;
     this.show(f);
+    // The replaced figure (and any superseded build) is not drawn any more: free its materials and
+    // textures, and take the textures out of the global sampler registry, or a long-lived page grows
+    // by every figure it ever built.
+    this.stats.released += this.figures.releaseExcept([f.group]);
     this.end(gen, status);
   }
 
