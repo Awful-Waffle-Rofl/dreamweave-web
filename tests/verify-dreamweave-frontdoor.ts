@@ -894,16 +894,17 @@ describe('the boot gate hands the first-run slot to the front door', () => {
 
   it('frontDoor: null, or an explicit showFirstRun, keeps the old first-run path (the door is never mounted)', async () => {
     const mount = vi.fn();
-    for (const extra of [{ showFirstRun: vi.fn(async () => undefined) }, { frontDoor: null }]) {
+    const shown = vi.fn();
+    for (const extra of [{ explicit: true }, { explicit: false }]) {
       let state: DatStateV1 | null = null;
-      const shown = (extra as { showFirstRun?: ReturnType<typeof vi.fn> }).showFirstRun;
+      const showFirstRun = async (): Promise<void> => { shown(); state = READY(); };
       const r = await dreamweaveBootGate({
         makeClient: () => gateClient(() => state) as never, verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x' },
-        frontDoor: mount as never, ...extra,
-        ...(shown ? { showFirstRun: async () => { await shown(); state = READY(); } } : { showFirstRun: async () => { state = READY(); } }),
+        ...(extra.explicit ? { frontDoor: mount as never } : { frontDoor: null }), showFirstRun,
       });
       expect(r.firstRun).toBe(true);
     }
+    expect(shown).toHaveBeenCalledTimes(2);
     expect(mount).not.toHaveBeenCalled();
   });
 });
