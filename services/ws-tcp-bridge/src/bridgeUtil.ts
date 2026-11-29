@@ -393,7 +393,7 @@ export function resolveBridgeConfig(
   const sppOn = sppPinned || (env.BRIDGE_SPP_SERVERS ?? '').split(',').some(x => x.trim() !== '');
   const clientIpHeader = env.BRIDGE_CLIENT_IP_HEADER?.trim().toLowerCase() || undefined;
   // An unfilled placeholder from dreamweave.env.template is never a value.
-  for (const k of ['BRIDGE_TARGET', 'BRIDGE_METRICS_TOKEN'] as const) {
+  for (const k of ['BRIDGE_TARGET', 'BRIDGE_METRICS_TOKEN', 'BRIDGE_ALLOWED_ORIGINS'] as const) {
     if ((env[k] ?? '').includes('<')) throw new Error(`${k} still holds a template placeholder ("<...>"): fill it in`);
   }
   if (sppOn) {
@@ -463,7 +463,7 @@ export function resolveBridgeConfig(
     routinesDir: resolveRoutinesDir(env, production),
     automationAccounts: (env.BRIDGE_AUTOMATION_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     mcpTokens: env.BRIDGE_MCP_DEV_TOKENS ?? '',
-    mcpOAuth: (env.BRIDGE_MCP ?? '').toLowerCase() === 'on',
+    mcpOAuth: (env.BRIDGE_MCP ?? '').trim().toLowerCase() === 'on',
     mcpPublicUrl: (env.BRIDGE_PUBLIC_URL ?? '').replace(/\/+$/, ''),
     mcpAccounts: (env.BRIDGE_MCP_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     previewAccounts: (env.BRIDGE_PREVIEW_ACCOUNTS ?? env.BRIDGE_MCP_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),

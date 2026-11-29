@@ -13,6 +13,7 @@ import { fileURLToPath } from 'url';
 import type { AddressInfo } from 'net';
 import WebSocket from 'ws';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
+import { clientIp, trustedClientIpHeader } from '../services/ws-tcp-bridge/src/limits';
 import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 import {
   SPP_HEADER_SIZE, SPP_MAGIC, encodeSppHeader, sppAddressBytes, stripSppHeader,
@@ -113,6 +114,8 @@ describe('SPP relay: token, placeholders, automation-free, ambiguous values', ()
     expect(() => resolveBridgeConfig([], { ...on, BRIDGE_METRICS_TOKEN: '<random-token>'.padEnd(40, 'x') })).toThrow(/placeholder/);
     expect(() => resolveBridgeConfig([], { ...on, BRIDGE_TARGET: '<ace-host>:9000' })).toThrow(/placeholder/);
     expect(() => resolveBridgeConfig([], { BRIDGE_TARGET: '<ace-host>:9000' })).toThrow(/placeholder/);
+    expect(() => resolveBridgeConfig([], { ...on, BRIDGE_ALLOWED_ORIGINS: '<https://web.example.com>' })).toThrow(/BRIDGE_ALLOWED_ORIGINS still holds/);
+    expect(() => resolveBridgeConfig([], { BRIDGE_ALLOWED_ORIGINS: 'https://<client-domain>' })).toThrow(/BRIDGE_ALLOWED_ORIGINS still holds/);
   });
   it.each([
     ['BRIDGE_MCP', 'on'], ['BRIDGE_MCP_DEV_TOKENS', 'tok=local-eor:acct'], ['BRIDGE_MCP_ACCOUNTS', 'a'],
@@ -130,6 +133,10 @@ describe('SPP relay: token, placeholders, automation-free, ambiguous values', ()
   });
   it.each(['1', 'true', 'yes', 'enabled', 'ON!'])('BRIDGE_MCP=%s is ambiguous and throws', (v) => {
     expect(() => resolveBridgeConfig([], { BRIDGE_MCP: v })).toThrow(/BRIDGE_MCP must be/);
+  });
+  it('BRIDGE_MCP is trimmed: " on " turns the connector on, like "on"', () => {
+    expect(resolveBridgeConfig([], { BRIDGE_MCP: ' on ' }).mcpOAuth).toBe(true);
+    expect(resolveBridgeConfig([], { BRIDGE_MCP: ' OFF ' }).mcpOAuth).toBe(false);
   });
   it('BRIDGE_MCP accepts on, off and empty', () => {
     for (const v of ['on', 'ON', 'off', '', undefined]) expect(() => resolveBridgeConfig([], { BRIDGE_MCP: v })).not.toThrow();
@@ -220,6 +227,15 @@ describe('bridge with SPP on', () => {
   });
 });
 
+describe('clientIp keeps upstream behaviour; only guard B is strict', () => {
+  it('a loopback x-real-ip is still taken as the client address (no SPP), while guard B refuses it', () => {
+    const headers = { 'x-real-ip': '127.0.0.1', 'x-forwarded-for': '9.9.9.9' };
+    expect(clientIp('172.18.0.2', headers, 1, 'x-real-ip')).toBe('127.0.0.1');
+    expect(trustedClientIpHeader(headers, 'x-real-ip')).toBeNull();
+    expect(trustedClientIpHeader({ 'x-real-ip': '203.0.113.7' }, 'x-real-ip')).toBe('203.0.113.7');
+  });
+});
+
 describe('guard B: with SPP and a trusted proxy, an upgrade without the client-IP header is refused', () => {
   const noHeader = (url: string, headers: Record<string, string> = {}) => new Promise<string>((resolve) => {
     const ws = new WebSocket(url, { headers });
@@ -232,7 +248,7 @@ describe('guard B: with SPP and a trusted proxy, an upgrade without the client-I
     const server = await gameServer((d) => d);
     const url = await bridgeTo(server.port, { BRIDGE_SPP: '1' });
     expect(await noHeader(url)).toBe('http 400');
-    for (const bad of ['not an address', 'dead', '1', '999.1.1.1', '::::', '0.0.0.0', '::', '224.0.0.1', 'ff02::1', '127.0.0.1', '::1', '::ffff:127.0.0.1', '0:0:0:0:0:0:0:1']) {
+    for (const bad of ['not an address', 'dead', '1', '999.1.1.1', '::::', '0.0.0.0', '::', '224.0.0.1', 'ff02::1', '127.0.0.1', '::1', '::ffff:127.0.0.1', '0:0:0:0:0:0:0:1', '::0001', '0000::1', '::0', '::ffff:7f00:1', '::ffff:0:0', '255.255.255.255', '::ffff:255.255.255.255', '::ffff:0.0.0.0', '::ffff:224.0.0.1', 'ff00::', 'FF02::1']) {
       expect(await noHeader(url, { 'x-real-ip': bad }), bad).toBe('http 400');
     }
     expect(await noHeader(url, { 'x-forwarded-for': '203.0.113.7' })).toBe('http 400'); // XFF is no substitute
