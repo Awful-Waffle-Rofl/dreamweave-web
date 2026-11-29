@@ -3,6 +3,7 @@
 # Runtime env (written to /config.json at start, read by config/RuntimeConfig.ts):
 #   ACJS_BRIDGE_URL  wss:// URL of the WS→UDP bridge   (required in production)
 #   ACJS_ASSET_BASE  base URL of the hosted DATs        ('' = same origin)
+#   ACJS_ENV         dreamweave | dreamweave-stage: the DreamWeave edition (deploy/web/env/<name>.json); unset = upstream
 #   PORT             listen port (default 8080; the AWS deploy agent sets 8080)
 # The official images through AWS's public mirror: Docker Hub's anonymous pull limit (429)
 # failed Railway builds twice on 2026-10-09, leaving playwebac.com on the old build.
@@ -30,6 +31,8 @@ RUN ACJS_BUILD_ID="$ACJS_BUILD_ID" npx vite build
 FROM public.ecr.aws/docker/library/caddy:2-alpine
 COPY deploy/web/Caddyfile /etc/caddy/Caddyfile
 COPY deploy/web/entrypoint.sh /usr/local/bin/acjs-entrypoint
+# DreamWeave fork: the env files, selected with ACJS_ENV=dreamweave or dreamweave-stage (entrypoint.sh).
+COPY deploy/web/env/ /etc/acjs/env/
 COPY --from=build /app/dist/web /srv
 # Static site files outside the bundle (the link-preview image named by index.html's og:image).
 COPY deploy/web/site/ /srv/

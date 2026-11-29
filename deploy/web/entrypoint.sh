@@ -6,6 +6,20 @@ json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 # scheme://host[:port] of a URL ('' if none).
 origin_of() { printf '%s' "$1" | sed -n 's#^\([a-z][a-z0-9+.-]*://[^/?#]*\).*#\1#p'; }
 
+# DreamWeave fork: ACJS_ENV=dreamweave|dreamweave-stage reads that file of deploy/web/env (baked into the
+# image at /etc/acjs/env) for the edition, the bridge URL and the source URL. An explicit ACJS_* variable
+# still wins. Unset = upstream's behaviour, byte for byte.
+ENV_DIR="${ACJS_ENV_DIR:-/etc/acjs/env}"
+env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
+EDITION="${ACJS_EDITION:-}"
+if [ -n "${ACJS_ENV:-}" ]; then
+  case "$ACJS_ENV" in *[!a-z0-9-]*) echo "ACJS_ENV must be an env file name such as dreamweave-stage" >&2; exit 2 ;; esac
+  ENV_FILE="$ENV_DIR/$ACJS_ENV.json"
+  [ -f "$ENV_FILE" ] || { echo "ACJS_ENV=$ACJS_ENV: no $ENV_FILE" >&2; exit 2; }
+  [ -n "${ACJS_BRIDGE_URL:-}" ] || ACJS_BRIDGE_URL="$(env_str "$ENV_FILE" bridgeUrl)"
+  [ -n "${ACJS_SOURCE_URL:-}" ] || ACJS_SOURCE_URL="$(env_str "$ENV_FILE" sourceUrl)"
+  [ -n "$EDITION" ] || EDITION="$(env_str "$ENV_FILE" edition)"
+fi
 BRIDGE_URL="${ACJS_BRIDGE_URL:-ws://localhost:9090}"
 ASSET_BASE="${ACJS_ASSET_BASE:-}"
 # RELEASE.dat-streaming: the DAT set pointer to stream (docs/dat-streaming.md),
@@ -50,8 +64,15 @@ else
 fi
 # siteLinks: this image serves deploy/web/site (/about/, /servers/, …) beside
 # the client, so the launcher links to those pages.
-printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
-  "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json
+if [ "$EDITION" = "dreamweave" ]; then
+  # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
+  # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false}}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" > /srv/config.json
+else
+  printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
+    "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json
+fi
 
 # Update notifier: the build this image carries, plus an optional urgent flag
 # (ACJS_UPDATE_URGENT=1 makes in-world players see a dialog).
@@ -68,5 +89,10 @@ DAT_SET_ORIGIN="$(origin_of "$DAT_SET_URL")"
 ERA_ORIGINS="$(printf '%s %s' "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" | grep -o 'https\{0,1\}://[^"/]*' | sort -u | tr '\n' ' ')"
 # wss: stays open so a player can point "Custom…" at a server's own bridge.
 CONNECT="'self' wss: $BRIDGE_ORIGIN $BRIDGE_HTTP_ORIGIN $ASSET_ORIGIN $DAT_SET_ORIGIN $ERA_ORIGINS"
+if [ "$EDITION" = "dreamweave" ]; then
+  # DreamWeave fork: exactly 'self', the relay's wss origin and mega (tools/lib/web-release.mjs dreamweaveConnect
+  # lists the same hosts for the static release; tests/verify-dreamweave-edition.ts pins both).
+  CONNECT="'self' $BRIDGE_ORIGIN https://g.api.mega.co.nz https://*.userstorage.mega.co.nz"
+fi
 export ACJS_CSP="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src $CONNECT; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

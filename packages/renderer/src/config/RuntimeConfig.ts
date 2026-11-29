@@ -8,6 +8,7 @@
  * URL overrides are enabled (dev builds; see config/urlOverrides.ts).
  */
 import { urlOverridesEnabled } from './urlOverrides.js';
+import { resolveEdition, type Edition, type EditionFeatures } from '../dreamweave/edition.js';
 
 export interface RuntimeConfig {
   /**
@@ -57,6 +58,17 @@ export interface RuntimeConfig {
    * "https://dats.example.org/v1/sets/ac1999-retail-world-p102-c67.json" }.
    */
   eraDatSets: Record<string, string>;
+  /**
+   * DreamWeave fork: which edition this deployment is ('webac' = upstream behaviour, 'dreamweave' =
+   * the DreamWeave world only, DreamWeave branding; dreamweave/edition.ts). Absent from config.json = 'webac'.
+   */
+  edition: Edition;
+  /**
+   * DreamWeave fork: the edition's feature switches. `automation` is the ONE switch behind every
+   * automation entry point (the agent API, /ub, /vt, /automation, routine sync, the relay link, the
+   * plugin windows). Absent = on, except in the DreamWeave edition, where absent = off.
+   */
+  features: EditionFeatures;
 }
 
 export const DEV_RUNTIME_CONFIG: Readonly<RuntimeConfig> = Object.freeze({
@@ -67,6 +79,8 @@ export const DEV_RUNTIME_CONFIG: Readonly<RuntimeConfig> = Object.freeze({
   siteLinks: false,
   eraAssetBases: Object.freeze({}) as Record<string, string>,
   eraDatSets: Object.freeze({}) as Record<string, string>,
+  edition: 'webac',
+  features: Object.freeze({ automation: true }) as EditionFeatures,
 });
 
 export const RUNTIME_CONFIG_PATH = '/config.json';
@@ -108,6 +122,8 @@ function isSetPointerUrl(v: string): boolean {
  */
 export function resolveRuntimeConfig(file: unknown, search: string, allowOverrides: boolean = urlOverridesEnabled()): RuntimeConfig {
   const cfg: RuntimeConfig = { ...DEV_RUNTIME_CONFIG, eraAssetBases: {}, eraDatSets: {} };
+  // DreamWeave fork: config.json only (never the query string), so a URL cannot switch automation on.
+  Object.assign(cfg, resolveEdition(file));
   if (file && typeof file === 'object') {
     const f = file as Record<string, unknown>;
     if (typeof f.assetBase === 'string' && isAssetBase(f.assetBase)) {

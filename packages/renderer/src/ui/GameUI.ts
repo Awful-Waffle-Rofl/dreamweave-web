@@ -64,6 +64,7 @@ import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './autom
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
+import { automationAllowed } from '../dreamweave/edition.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
 import { UB_ICON_PNG } from './automation/ubIcon.js';
@@ -25358,6 +25359,8 @@ export class GameUI {
 
   /** Decal's plugins are on: the player's choice for this era, else the era's default (EraClientRules.decalPlugins). */
   get decalPluginsOn(): boolean {
+    // DreamWeave fork: the edition's automation switch overrides the player's choice (dreamweave/edition.ts).
+    if (!automationAllowed()) return false;
     const v = this.optionsSettings[DECAL_PLUGINS_OPTION_KEY];
     return typeof v === 'boolean' ? v : this.clientRules.decalPlugins;
   }

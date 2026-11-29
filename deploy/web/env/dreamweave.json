@@ -1,0 +1,7 @@
+{
+  "edition": "dreamweave",
+  "features": { "automation": false },
+  "bridgeUrl": "wss://web.acdreamweave.com/relay",
+  "sourceUrl": "https://github.com/Awful-Waffle-Rofl/dreamweave-web",
+  "updateUrgent": false
+}
