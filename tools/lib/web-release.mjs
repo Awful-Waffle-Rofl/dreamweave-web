@@ -33,20 +33,30 @@ export function dreamweaveConnect(config) {
 
 /** config.json, key for key as entrypoint.sh writes it. */
 export function buildConfig(env) {
-  const edition = env.edition === 'dreamweave'
-    // Fail-safe, as dreamweave/edition.ts resolveEdition: automation is on only when the env file says true.
-    ? { edition: 'dreamweave', features: { automation: env.features?.automation === true } }
-    : {};
+  if (env.edition !== undefined && env.edition !== 'webac' && env.edition !== 'dreamweave') throw new Error(`env file: edition must be "webac" or "dreamweave", got ${JSON.stringify(env.edition)}`);
+  // DreamWeave fork: the DreamWeave edition has no game-data host and no automation, whatever the env file says
+  // (owner ruling: automation is always off there; a later release turns it on with a code change).
+  if (env.edition === 'dreamweave') {
+    return {
+      assetBase: '',
+      bridgeUrl: env.bridgeUrl ?? 'ws://localhost:9090',
+      datSet: null,
+      sourceUrl: env.sourceUrl || null,
+      siteLinks: false, // webAC's own site pages (/about/, /servers/) are not part of the DreamWeave edition
+      eraAssetBases: {},
+      eraDatSets: {},
+      edition: 'dreamweave',
+      features: { automation: false },
+    };
+  }
   return {
     assetBase: env.assetBase ?? '',
     bridgeUrl: env.bridgeUrl ?? 'ws://localhost:9090',
     datSet: env.datSetUrl ? { manifestUrl: env.datSetUrl } : null,
     sourceUrl: env.sourceUrl || null,
-    // DreamWeave fork: webAC's own site pages (/about/, /servers/) are not part of the DreamWeave edition.
-    siteLinks: edition.edition !== 'dreamweave',
+    siteLinks: true,
     eraAssetBases: validEraMap(env.eraAssetBases),
     eraDatSets: validEraMap(env.eraDatSets),
-    ...edition,
   };
 }
 

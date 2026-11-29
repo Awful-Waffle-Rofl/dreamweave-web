@@ -68,6 +68,16 @@ copyTree(path.join(dist, 'assets'), mine);
 // 3. Runtime files, headers and redirects.
 const env = JSON.parse(fs.readFileSync(envFile, 'utf8'));
 const config = buildConfig(env);
+// DreamWeave fork: the bundle must have been built for the env file's edition (VITE_ACJS_EDITION; vite.config.ts stamps
+// index.html), so a DreamWeave release can never carry an upstream bundle, nor the reverse.
+{
+  const wanted = env.edition === 'dreamweave' ? 'dreamweave' : null;
+  const stamp = /<meta name="acjs-edition" content="([a-z]+)"/.exec(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'))?.[1] ?? null;
+  if (wanted === 'dreamweave' ? stamp !== 'dreamweave' : stamp === 'dreamweave') {
+    console.error(`dist/index.html is stamped edition ${stamp ?? '(none)'} but ${envFile} is ${env.edition ?? 'upstream'}: rebuild with VITE_ACJS_EDITION=${wanted ?? 'webac'}`);
+    process.exit(2);
+  }
+}
 const pageDirs = fs.readdirSync(site, { withFileTypes: true })
   .filter((e) => e.isDirectory() && fs.existsSync(path.join(site, e.name, 'index.html'))).map((e) => e.name).sort();
 fs.writeFileSync(path.join(out, 'config.json'), JSON.stringify(config) + '\n');

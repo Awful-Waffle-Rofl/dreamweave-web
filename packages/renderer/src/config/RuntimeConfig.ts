@@ -123,17 +123,21 @@ function isSetPointerUrl(v: string): boolean {
 export function resolveRuntimeConfig(file: unknown, search: string, allowOverrides: boolean = urlOverridesEnabled()): RuntimeConfig {
   const cfg: RuntimeConfig = { ...DEV_RUNTIME_CONFIG, eraAssetBases: {}, eraDatSets: {} };
   // DreamWeave fork: config.json only (never the query string), so a URL cannot switch automation on.
-  Object.assign(cfg, resolveEdition(file));
+  const ed = resolveEdition(file);
+  Object.assign(cfg, ed);
+  // The DreamWeave edition has no game-data host of any kind: the asset base, DAT sets and era maps stay empty,
+  // whatever config.json or the query string says (the player supplies the files; docs in dreamweave/edition.ts).
+  const dreamweave = ed.edition === 'dreamweave';
   if (file && typeof file === 'object') {
     const f = file as Record<string, unknown>;
-    if (typeof f.assetBase === 'string' && isAssetBase(f.assetBase)) {
+    if (!dreamweave && typeof f.assetBase === 'string' && isAssetBase(f.assetBase)) {
       cfg.assetBase = f.assetBase.replace(/\/+$/, '');
     }
     if (typeof f.bridgeUrl === 'string' && isWsUrl(f.bridgeUrl)) cfg.bridgeUrl = f.bridgeUrl;
   }
   if (file && typeof file === 'object') {
     const ds = (file as Record<string, unknown>).datSet as Record<string, unknown> | null | undefined;
-    if (ds && typeof ds === 'object' && typeof ds.manifestUrl === 'string' && isSetPointerUrl(ds.manifestUrl)) {
+    if (!dreamweave && ds && typeof ds === 'object' && typeof ds.manifestUrl === 'string' && isSetPointerUrl(ds.manifestUrl)) {
       cfg.datSet = { manifestUrl: ds.manifestUrl };
     }
   }
@@ -142,11 +146,11 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (typeof src === 'string' && /^https:\/\//.test(src)) {
       try { cfg.sourceUrl = new URL(src).toString(); } catch { /* invalid: no link */ }
     }
-    if ((file as Record<string, unknown>).siteLinks === true) cfg.siteLinks = true;
+    if (!dreamweave && (file as Record<string, unknown>).siteLinks === true) cfg.siteLinks = true; // webAC's site pages are not DreamWeave's
   }
   if (file && typeof file === 'object') {
     const bases = (file as Record<string, unknown>).eraAssetBases;
-    if (bases && typeof bases === 'object') {
+    if (!dreamweave && bases && typeof bases === 'object') {
       for (const [era, base] of Object.entries(bases as Record<string, unknown>)) {
         if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(era) && typeof base === 'string' && base !== '' && isAssetBase(base)) {
           cfg.eraAssetBases[era] = base.replace(/\/+$/, '');
@@ -156,7 +160,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
   }
   if (file && typeof file === 'object') {
     const sets = (file as Record<string, unknown>).eraDatSets;
-    if (sets && typeof sets === 'object') {
+    if (!dreamweave && sets && typeof sets === 'object') {
       for (const [era, url] of Object.entries(sets as Record<string, unknown>)) {
         if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(era) && typeof url === 'string' && isSetPointerUrl(url)) cfg.eraDatSets[era] = url;
       }
@@ -169,11 +173,11 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (bridgeParam && isWsUrl(bridgeParam)) cfg.bridgeUrl = bridgeParam;
     // ?datSet=<pointer url> streams that set (dev / probes).
     const datSetParam = params.get('datSet');
-    if (datSetParam && isSetPointerUrl(datSetParam)) cfg.datSet = { manifestUrl: datSetParam };
+    if (!dreamweave && datSetParam && isSetPointerUrl(datSetParam)) cfg.datSet = { manifestUrl: datSetParam };
     // ?eraDatSet=<era>:<pointer url> streams that era from that set (dev / probes: a locally staged set).
     const eraParam = params.get('eraDatSet');
     const sep = eraParam ? eraParam.indexOf(':') : -1;
-    if (eraParam && sep > 0) {
+    if (!dreamweave && eraParam && sep > 0) {
       const era = eraParam.slice(0, sep), url = eraParam.slice(sep + 1);
       if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(era) && isSetPointerUrl(url)) cfg.eraDatSets[era] = url;
     }

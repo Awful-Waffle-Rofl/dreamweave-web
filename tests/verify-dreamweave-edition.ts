@@ -82,14 +82,16 @@ describe('deploy/web/env/dreamweave*.json', () => {
     expect(cfg.features.automation).toBe(false);
   });
 
-  it('fails safe: the DreamWeave edition without an explicit features.automation:true has automation off', () => {
-    expect(resolveEdition({ edition: 'dreamweave' }).features.automation).toBe(false);
-    expect(resolveEdition({ edition: 'dreamweave', features: {} }).features.automation).toBe(false);
-    expect(resolveEdition({ edition: 'dreamweave', features: { automation: 'true' } }).features.automation).toBe(false);
-    expect(resolveEdition({ edition: 'dreamweave', features: { automation: true } }).features.automation).toBe(true);
+  it('automation is ALWAYS off in the DreamWeave edition: no config value turns it on (owner ruling)', () => {
+    for (const features of [undefined, {}, { automation: true }, { automation: 'true' }, { automation: 1 }]) {
+      expect(resolveEdition({ edition: 'dreamweave', features }, null).features.automation, JSON.stringify(features)).toBe(false);
+    }
+    // ... nor setEdition (the boot hook) when handed a DreamWeave config that says true.
+    setEdition({ edition: 'dreamweave', features: { automation: true } });
+    expect(automationAllowed()).toBe(false);
     // Upstream: on unless the file says false.
-    expect(resolveEdition(null)).toEqual({ edition: 'webac', features: { automation: true } });
-    expect(resolveEdition({ features: { automation: false } }).features.automation).toBe(false);
+    expect(resolveEdition(null, null)).toEqual({ edition: 'webac', features: { automation: true } });
+    expect(resolveEdition({ features: { automation: false } }, null).features.automation).toBe(false);
     expect(DEV_RUNTIME_CONFIG.edition).toBe('webac');
   });
 });
@@ -257,8 +259,11 @@ describe('the automation switch (features.automation)', () => {
     expect(automationUiEnabled(true)).toBe(false); // even where URL overrides are honoured
     setEdition({ edition: 'webac', features: { automation: false } }); // the switch alone, without the edition
     expect(agentApiEnabled('?agent')).toBe(false);
-    setEdition({ edition: 'dreamweave', features: { automation: true } }); // switched on explicitly: upstream behaviour
+    setEdition({ edition: 'dreamweave', features: { automation: true } }); // a DreamWeave config cannot switch it on
     expect(isDreamWeave()).toBe(true);
+    expect(agentApiEnabled('?agent')).toBe(false);
+    expect(automationUiEnabled(true)).toBe(false);
+    setEdition({ edition: 'webac', features: { automation: true } }); // upstream behaviour when on
     expect(agentApiEnabled('?agent')).toBe(true);
     expect(automationUiEnabled(true)).toBe(true);
   });

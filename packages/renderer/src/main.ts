@@ -139,7 +139,8 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
-import { automationAllowed, bridgeEventAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { loadDirectoryFor } from './dreamweave/world.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -8696,9 +8697,9 @@ async function main() {
   // AGENT.hosted-mcp-connector — Claude's connect button lands here (the bridge's /oauth/authorize redirects to
   // ?connect=<request>): the pairing screen, drawn like the launcher. Nothing logs in on this page.
   const connectReq = new URLSearchParams(window.location.search).get('connect');
-  const connectOrigin = connectReq && /^[A-Za-z0-9_-]{8,64}$/.test(connectReq) ? bridgeHttpOrigin(bridgeUrl) : null;
-  // DreamWeave fork: ?connect= is the Claude connector's pairing screen: an automation entry point.
-  if (connectReq && connectOrigin && automationAllowed()) {
+  // DreamWeave fork: no pairing screen without automation (dreamweave/automationEntry.ts).
+  const connectOrigin = connectScreenOrigin(connectReq && /^[A-Za-z0-9_-]{8,64}$/.test(connectReq) ? bridgeHttpOrigin(bridgeUrl) : null);
+  if (connectReq && connectOrigin) {
     await gameUI.showConnectClaude(bridgeConnectApi(connectOrigin), connectReq);
     await new Promise<never>(() => {});
   }
@@ -15786,7 +15787,7 @@ async function main() {
       // AGENT.vtank-window: /automation opens the VirindiTank-style window; /automation panel, the docked panel.
       // AGENT.vtank-window: VirindiTank's /vt commands, handled by the automation window's model.
       // AGENT.hosted-mcp-connector: /automation pair|unpair|claude connects Claude (its own allowlist, on the bridge).
-      if (automationAllowed() && pairingChat?.(message)) return; // DreamWeave fork: /automation pair|unpair|claude
+      if (guardPairingChat(pairingChat)(message)) return; // DreamWeave fork: /automation pair|unpair|claude, off without automation
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
       if (gameUI.automationAvailable && ubRuntime?.onChatSend(message)) return;
       if (gameUI.automationAvailable && VT_COMMAND.test(message)) { gameUI.automationCommand(message); return; }
@@ -18168,9 +18169,8 @@ async function main() {
       if (r.kind === 'unpaired' && r.ok && r.at) { writeRevokedBefore(relayStorage, relayKey(), r.at); relayState(); }
       gameUI.addSystemMessage(pairingLine(r), chatColorFor(ChatMessageType.System), ChatMessageType.System);
     }
-    aceConnection.on((e) => {
-      // DreamWeave fork: the bridge's agent / relay / routines / automation-access messages are ignored without automation.
-      if (!bridgeEventAllowed(e.type)) return;
+    // DreamWeave fork: guardBridgeListener drops the agent / relay / routines / automation-access messages without automation.
+    aceConnection.on(guardBridgeListener((e) => {
       if (e.type === 'agentCall') { runRelayCall(e.data as RelayCall); return; }
       if (e.type === 'agentPairing') { onPairingReply(e.data as PairingReply); return; }
       if (e.type === 'relayLink') { relayLink.onNotice(e.data as RelayLinkNotice); return; }
@@ -18193,10 +18193,10 @@ async function main() {
         // The reconnect lands on a live bridge, which carries the relay on the game socket again.
         relayLink.reset();
       }
-    });
-    function startAgent(exposeApi: boolean): void {
-      // DreamWeave fork: the one automation switch (dreamweave/edition.ts) guards the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync, all built below.
-      if (!automationAllowed()) return;
+    }));
+    // DreamWeave fork: guardStartAgent is the one automation switch for the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync, all built below.
+    const startAgent = guardStartAgent(startAgentImpl);
+    function startAgentImpl(exposeApi: boolean): void {
       if (exposeApi) agentApiExposed = true;
       if (agentStarted) return;
       agentStarted = true;

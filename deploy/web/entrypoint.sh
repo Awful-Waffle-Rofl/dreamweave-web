@@ -6,19 +6,37 @@ json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 # scheme://host[:port] of a URL ('' if none).
 origin_of() { printf '%s' "$1" | sed -n 's#^\([a-z][a-z0-9+.-]*://[^/?#]*\).*#\1#p'; }
 
-# DreamWeave fork: ACJS_ENV=dreamweave|dreamweave-stage reads that file of deploy/web/env (baked into the
-# image at /etc/acjs/env) for the edition, the bridge URL and the source URL. An explicit ACJS_* variable
-# still wins. Unset = upstream's behaviour, byte for byte.
+# DreamWeave fork: the edition, from up to three sources that must AGREE (a typo or a conflict exits 2: a
+# DreamWeave bundle with an upstream CSP and a `wss:` wildcard would be silently wrong):
+#   - the image's own edition, baked at build time (/etc/acjs/edition, ARG EDITION in the Dockerfile),
+#   - ACJS_ENV=dreamweave|dreamweave-stage|<name>: that file of deploy/web/env (baked at /etc/acjs/env), whose
+#     `edition` key (absent = webac) and bridgeUrl / sourceUrl apply (an explicit ACJS_* variable wins for those two),
+#   - ACJS_EDITION: an explicit assertion, never an override.
+# None set = upstream's behaviour, byte for byte.
 ENV_DIR="${ACJS_ENV_DIR:-/etc/acjs/env}"
+EDITION_FILE="${ACJS_EDITION_FILE:-/etc/acjs/edition}"
 env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
-EDITION="${ACJS_EDITION:-}"
+EDITION=""
+note_edition() { # $1 = where it came from, $2 = its value
+  case "$2" in webac|dreamweave) ;; *) echo "$1: edition must be exactly webac or dreamweave, got '$2'" >&2; exit 2 ;; esac
+  if [ -n "$EDITION" ] && [ "$EDITION" != "$2" ]; then echo "edition conflict: $1 says $2 but another source says $EDITION" >&2; exit 2; fi
+  EDITION="$2"
+}
+[ ! -f "$EDITION_FILE" ] || note_edition "the image ($EDITION_FILE)" "$(tr -d '[:space:]' < "$EDITION_FILE")"
+[ -z "${ACJS_EDITION:-}" ] || note_edition "ACJS_EDITION" "$ACJS_EDITION"
 if [ -n "${ACJS_ENV:-}" ]; then
   case "$ACJS_ENV" in *[!a-z0-9-]*) echo "ACJS_ENV must be an env file name such as dreamweave-stage" >&2; exit 2 ;; esac
   ENV_FILE="$ENV_DIR/$ACJS_ENV.json"
   [ -f "$ENV_FILE" ] || { echo "ACJS_ENV=$ACJS_ENV: no $ENV_FILE" >&2; exit 2; }
+  FILE_EDITION="$(env_str "$ENV_FILE" edition)"
+  note_edition "ACJS_ENV=$ACJS_ENV" "${FILE_EDITION:-webac}"
   [ -n "${ACJS_BRIDGE_URL:-}" ] || ACJS_BRIDGE_URL="$(env_str "$ENV_FILE" bridgeUrl)"
   [ -n "${ACJS_SOURCE_URL:-}" ] || ACJS_SOURCE_URL="$(env_str "$ENV_FILE" sourceUrl)"
-  [ -n "$EDITION" ] || EDITION="$(env_str "$ENV_FILE" edition)"
+fi
+EDITION="${EDITION:-webac}"
+if [ "$EDITION" = "dreamweave" ]; then
+  # The DreamWeave edition connects to its relay over TLS and nothing else: no default bridge (ws://localhost) here.
+  case "${ACJS_BRIDGE_URL:-}" in wss://*) ;; *) echo "the dreamweave edition needs a wss:// ACJS_BRIDGE_URL (or ACJS_ENV=dreamweave|dreamweave-stage)" >&2; exit 2 ;; esac
 fi
 BRIDGE_URL="${ACJS_BRIDGE_URL:-ws://localhost:9090}"
 ASSET_BASE="${ACJS_ASSET_BASE:-}"
