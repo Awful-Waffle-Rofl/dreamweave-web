@@ -1,3 +1,12 @@
+> **This is DreamWeave Web, a fork of [webAC](https://github.com/jakemmarsh/webac)** (AGPL-3.0).
+> It is the browser client for the DreamWeave Asheron's Call server. It keeps webAC's client and
+> changes the onboarding: game files come only from the player (their own files, or a download
+> they start from the community archive), and new players can make a character while the files
+> download. DreamWeave never hosts game files. The branch `upstream` tracks webAC; `main` is ours.
+> Everything below is webAC's own README.
+
+---
+
 # webAC: an Asheron's Call client for the browser
 
 webAC is a free, open-source game client that plays Asheron's Call in a web
