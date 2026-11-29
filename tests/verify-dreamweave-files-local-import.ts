@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { importLocalFiles, mapFilesToRoles, type LocalFileLike } from '../packages/renderer/src/dreamweave/files/localImport.js';
-import { DAT_PINS, OPFS_DATS_DIR, STATE_FILE_NAME, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, importNameFor, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { bootReadiness, parseDatState } from '../packages/renderer/src/dreamweave/files/state.js';
 import { MemoryStore, sha256Hex, syntheticDat } from './_harness/dreamweave-files-fixtures.js';
 
@@ -133,4 +133,54 @@ describe('importLocalFiles', () => {
     expect(r.error).toMatch(/Not enough storage space/);
     expect(store.get(dat('client_portal.dat'))).toBeUndefined();
   });
+
+  it('a failed re-import leaves the previous good file and its record intact', async () => {
+    const store = new MemoryStore();
+    const good = syntheticDat('portal', 9 * 1024 * 1024, 7);
+    const first = await importLocalFiles([file('client_portal.dat', good)], { store, pins }, new AbortController().signal);
+    expect(first.files.find((f) => f.role === 'portal')?.status).toBe('imported');
+    const goodSha = sha256Hex(good);
+    const other = syntheticDat('portal', 9 * 1024 * 1024, 8);
+    const flaky: LocalFileLike = { name: 'client_portal.dat', size: other.length, slice: (s = 0, e = other.length) => ({ arrayBuffer: async () => { if (s >= 8 * 1024 * 1024) throw new DOMException('gone', 'NotReadableError'); return other.slice(s, e).buffer; } }) };
+    const r = await importLocalFiles([flaky], { store, pins }, new AbortController().signal);
+    expect(r.files.find((f) => f.role === 'portal')).toMatchObject({ status: 'invalid', error: expect.stringMatching(/could not be read/) });
+    expect(sha256Hex(store.get(dat('client_portal.dat'))!)).toBe(goodSha);
+    expect(readState(store).files.portal).toMatchObject({ complete: true, sha256: goodSha, error: null });
+    expect(store.get([...OPFS_WORK_DIR, importNameFor('client_portal.dat')].join('/'))).toBeUndefined();
+    expect(store.open_.size).toBe(0);
+  });
+
+  it('valid files not copied because storage is short say so (not "missing")', async () => {
+    const store = new MemoryStore();
+    const r = await importLocalFiles([file('client_portal.dat', portal), file('client_cell_1.dat', cell), file('client_local_English.dat', local)], { store, pins, estimate: async () => ({ quota: 1000, usage: 0 }) }, new AbortController().signal);
+    expect(r.ok).toBe(false);
+    for (const role of ['portal', 'cell', 'local']) {
+      expect(r.files.find((f) => f.role === role)).toMatchObject({ status: 'not-copied', error: expect.stringMatching(/was not copied: there is not enough storage space/) });
+    }
+    expect(r.error).toMatch(/Not enough storage space/);
+  });
+
+  it('a cancelled import reports the stopped and the never-started files as not copied, and keeps what is there', async () => {
+    const store = new MemoryStore();
+    await importLocalFiles([file('client_local_English.dat', local)], { store, pins }, new AbortController().signal);
+    const big = syntheticDat('portal', 9 * 1024 * 1024, 9);
+    const stop = new AbortController();
+    const r = await importLocalFiles([file('client_portal.dat', big), file('client_cell_1.dat', cell)], { store, pins, onProgress: (p) => { if (p.bytesDone > 0) stop.abort(); } }, stop.signal);
+    expect(r.ok).toBe(false);
+    expect(r.status).toBe('cancelled');
+    expect(r.files.find((f) => f.role === 'portal')).toMatchObject({ status: 'not-copied', error: expect.stringMatching(/stopped before it finished/) });
+    expect(r.files.find((f) => f.role === 'cell')).toMatchObject({ status: 'not-copied', error: expect.stringMatching(/stopped before this file/) });
+    expect(r.files.find((f) => f.role === 'local')?.status).toBe('kept');
+    expect(store.get(dat('client_portal.dat'))).toBeUndefined();
+    expect(store.get([...OPFS_WORK_DIR, importNameFor('client_portal.dat')].join('/'))).toBeUndefined();
+  });
+
+  it('an invalid optional client_highres.dat is reported but does not fail the import', async () => {
+    const store = new MemoryStore();
+    const r = await importLocalFiles([file('client_portal.dat', portal), file('client_cell_1.dat', cell), file('client_local_English.dat', local), file('client_highres.dat', new Uint8Array(0))], { store, pins }, new AbortController().signal);
+    expect(r.ok).toBe(true);
+    expect(r.files.find((f) => f.role === 'highres')).toMatchObject({ status: 'invalid', error: expect.stringMatching(/empty/) });
+    expect(bootReadiness(readState(store))).toMatchObject({ ready: true, highres: false });
+  });
 });
+

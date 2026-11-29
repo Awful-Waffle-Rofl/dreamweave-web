@@ -6,6 +6,7 @@
  */
 import { MEGA_ARCHIVE } from './pins.js';
 import { abortableSleep } from './throttle.js';
+import { MegaPermanentError } from './errors.js';
 
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -29,36 +30,45 @@ export function megaErrorText(code: number): string {
   return MEGA_ERRORS[code] ?? `mega error ${code}`;
 }
 
-/** Resolve the download URL. Retries mega's "busy" answers a few times. */
+/** Codes no retry can change: the link is gone, taken down, access denied, quota, or a bad request. */
+export const PERMANENT_MEGA_CODES: readonly number[] = [-2, -9, -11, -16, -17];
+const RETRYABLE_MEGA_CODES: readonly number[] = [-3, -4, -18];
+
+/**
+ * Resolve the download URL. Mega's "busy" answers are retried here; a
+ * permanent answer throws MegaPermanentError with mega's own meaning, which
+ * callers must not retry.
+ */
 export async function resolveMegaDownload(fetchFn: FetchFn, signal?: AbortSignal, attempts = 4): Promise<MegaDownloadTarget> {
   let lastErr = 'mega did not answer';
   for (let i = 0; i < attempts; i++) {
     if (i > 0) await abortableSleep(500 * 2 ** i, signal);
-    let res: Response;
+    let body: unknown;
     try {
-      res = await fetchFn(`${MEGA_ARCHIVE.apiUrl}?id=${requestSeq++}`, {
+      const res = await fetchFn(`${MEGA_ARCHIVE.apiUrl}?id=${requestSeq++}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify([{ a: 'g', g: 1, p: MEGA_ARCHIVE.handle }]),
         signal,
       });
+      if (!res.ok) { lastErr = `mega answered HTTP ${res.status}`; continue; }
+      body = await res.json();
     } catch (e) {
       if (signal?.aborted) throw e;
       lastErr = `could not reach mega (${(e as Error).message})`;
       continue;
     }
-    if (!res.ok) { lastErr = `mega answered HTTP ${res.status}`; continue; }
-    const body: unknown = await res.json();
     const first = Array.isArray(body) ? body[0] : body;
-    if (typeof first === 'number') {
-      lastErr = megaErrorText(first);
-      if (first === -3 || first === -4 || first === -18) continue;
-      throw new Error(lastErr);
+    const code = typeof first === 'number' ? first : typeof (first as { e?: unknown })?.e === 'number' ? (first as { e: number }).e : null;
+    if (code !== null) {
+      lastErr = megaErrorText(code);
+      if (RETRYABLE_MEGA_CODES.includes(code)) continue;
+      if (PERMANENT_MEGA_CODES.includes(code)) throw new MegaPermanentError(lastErr);
+      continue;
     }
-    const o = first as { s?: unknown; g?: unknown; e?: unknown };
-    if (typeof o?.e === 'number') throw new Error(megaErrorText(o.e));
+    const o = first as { s?: unknown; g?: unknown };
     if (typeof o?.g !== 'string' || typeof o.s !== 'number') { lastErr = 'mega gave no download address'; continue; }
-    if (o.s !== MEGA_ARCHIVE.size) throw new Error(`the archive on mega is ${o.s} bytes, expected ${MEGA_ARCHIVE.size}: it has changed, so DreamWeave will not use it`);
+    if (o.s !== MEGA_ARCHIVE.size) throw new MegaPermanentError(`the archive on mega is ${o.s} bytes, expected ${MEGA_ARCHIVE.size}: it has changed, so DreamWeave will not use it`);
     return { url: o.g.replace(/^http:\/\//i, 'https://'), size: o.s };
   }
   throw new Error(lastErr);

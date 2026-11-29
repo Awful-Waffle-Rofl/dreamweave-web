@@ -12,53 +12,150 @@ import type { ArchiveConfig } from '../../packages/renderer/src/dreamweave/files
 
 /* ---------------- in-memory GameFileStore ---------------- */
 
-export class MemoryStore implements GameFileStore {
-  readonly files = new Map<string, Uint8Array>();
-  readonly open_ = new Set<string>();
-  private key(dir: readonly string[], name: string) { return [...dir, name].join('/'); }
+interface MemFile {
+  /** What reads see: committed bytes plus writes not yet flushed (an OS page cache). */
+  visible: Uint8Array;
+  /** What survives a crash; null for a file never flushed (it vanishes on crash). */
+  committed: Uint8Array | null;
+  mtime: number;
+}
 
-  get(path: string): Uint8Array | undefined { return this.files.get(path); }
-  set(path: string, bytes: Uint8Array): void { this.files.set(path, bytes); }
+export interface MemoryStoreHooks {
+  /** Before flush() of `path` commits it (`n` counts flushes of that path). */
+  beforeFlush?(path: string, n: number): void;
+  /** After flush() of `path` committed it. */
+  afterFlush?(path: string, n: number): void;
+  /** After write() of `path` landed in the visible (uncommitted) bytes. */
+  afterWrite?(path: string): void;
+  /** Before writeText() of `path` (state.json and the journal) replaces it. */
+  beforeWriteText?(path: string, text: string): void;
+}
+
+export const notAllowed = (m: string) => new DOMException(m, 'NoModificationAllowedError');
+
+/**
+ * In-memory GameFileStore with the durability rules that matter for resume:
+ * - write() is visible at once but only durable after flush();
+ * - crash() drops every unflushed byte and freezes the store (every later call
+ *   throws, as in a closed tab); restarted() returns the store a new tab sees;
+ * - like OPFS, one handle per file, and remove()/move() of an open file throw
+ *   NoModificationAllowedError;
+ * - an optional byte quota throws QuotaExceededError on the write that would pass it.
+ */
+export class MemoryStore implements GameFileStore {
+  readonly files = new Map<string, MemFile>();
+  readonly open_ = new Set<string>();
+  hooks: MemoryStoreHooks = {};
+  quota: number | null = null;
+  now: () => number = () => Date.now();
+  private dead = false;
+  private flushes = new Map<string, number>();
+
+  private key(dir: readonly string[], name: string) { return [...dir, name].join('/'); }
+  private alive() { if (this.dead) throw new Error('store crashed (tab closed)'); }
+  private used() { let n = 0; for (const f of this.files.values()) n += f.visible.length; return n; }
+
+  /** Visible bytes of a file (what a reader sees now). */
+  get(path: string): Uint8Array | undefined { return this.files.get(path)?.visible; }
+  /** Durable bytes of a file (what survives a crash). */
+  committed(path: string): Uint8Array | null | undefined { return this.files.get(path)?.committed; }
+  set(path: string, bytes: Uint8Array, mtime = this.now()): void { this.files.set(path, { visible: bytes.slice(), committed: bytes.slice(), mtime }); }
+
+  crash(): void { this.dead = true; }
+  get crashed(): boolean { return this.dead; }
+
+  /** The storage a fresh tab finds after a crash: committed bytes only, no open handles. */
+  restarted(): MemoryStore {
+    const next = new MemoryStore();
+    next.now = this.now;
+    for (const [k, f] of this.files) if (f.committed) next.files.set(k, { visible: f.committed.slice(), committed: f.committed.slice(), mtime: f.mtime });
+    return next;
+  }
 
   async open(dir: readonly string[], name: string): Promise<StoredFile> {
+    this.alive();
     const k = this.key(dir, name);
-    // Like OPFS: one sync access handle per file at a time.
-    if (this.open_.has(k)) throw Object.assign(new Error(`${k} is already open`), { name: 'NoModificationAllowedError' });
+    if (this.open_.has(k)) throw notAllowed(`${k} is already open`);
     this.open_.add(k);
-    if (!this.files.has(k)) this.files.set(k, new Uint8Array(0));
+    if (!this.files.has(k)) this.files.set(k, { visible: new Uint8Array(0), committed: null, mtime: this.now() });
     let closed = false;
-    const live = () => { if (closed) throw new Error(`${k} used after close`); };
-    const grow = (n: number) => {
-      const cur = this.files.get(k)!;
-      if (n <= cur.length) return cur;
-      const next = new Uint8Array(Math.max(n, cur.length * 2));
-      next.set(cur);
-      return next;
+    const file = () => {
+      this.alive();
+      if (closed) throw new Error(`${k} used after close`);
+      const f = this.files.get(k);
+      if (!f) throw new Error(`${k} vanished while open`);
+      return f;
     };
-    // Track the logical length separately from the capacity.
-    let length = this.files.get(k)!.length;
-    const sync = (buf: Uint8Array) => this.files.set(k, buf.subarray(0, length));
-    let buf = this.files.get(k)!;
     return {
-      getSize: async () => { live(); return length; },
-      read: async (dst, at) => { live(); const n = Math.max(0, Math.min(dst.length, length - at)); dst.set(buf.subarray(at, at + n)); return n; },
+      getSize: async () => file().visible.length,
+      read: async (dst, at) => { const v = file().visible; const n = Math.max(0, Math.min(dst.length, v.length - at)); dst.set(v.subarray(at, at + n)); return n; },
       write: async (src, at) => {
-        live();
-        if (at + src.length > buf.length) { buf = grow(at + src.length); }
-        buf.set(src, at);
-        length = Math.max(length, at + src.length);
-        sync(buf);
+        const f = file();
+        const end = at + src.length;
+        if (this.quota !== null && this.used() - f.visible.length + Math.max(end, f.visible.length) > this.quota) throw new DOMException('quota exceeded', 'QuotaExceededError');
+        if (end > f.visible.length) { const n = new Uint8Array(end); n.set(f.visible); f.visible = n; }
+        f.visible.set(src, at);
+        f.mtime = this.now();
+        this.hooks.afterWrite?.(k);
+        this.alive();
       },
-      truncate: async (size) => { live(); if (size > buf.length) buf = grow(size); else buf.fill(0, size, length); length = size; sync(buf); },
-      flush: async () => { live(); },
+      truncate: async (size) => {
+        const f = file();
+        const n = new Uint8Array(size);
+        n.set(f.visible.subarray(0, Math.min(size, f.visible.length)));
+        f.visible = n;
+        f.mtime = this.now();
+      },
+      flush: async () => {
+        const f = file();
+        const n = (this.flushes.get(k) ?? 0) + 1;
+        this.flushes.set(k, n);
+        this.hooks.beforeFlush?.(k, n);
+        this.alive();
+        f.committed = f.visible.slice();
+        this.hooks.afterFlush?.(k, n);
+        this.alive();
+      },
       close: async () => { if (!closed) { closed = true; this.open_.delete(k); } },
     };
   }
 
-  async size(dir: readonly string[], name: string) { return this.files.get(this.key(dir, name))?.length ?? null; }
-  async remove(dir: readonly string[], name: string) { this.files.delete(this.key(dir, name)); }
-  async readText(dir: readonly string[], name: string) { const b = this.files.get(this.key(dir, name)); return b ? new TextDecoder().decode(b) : null; }
-  async writeText(dir: readonly string[], name: string, text: string) { this.files.set(this.key(dir, name), new TextEncoder().encode(text)); }
+  async size(dir: readonly string[], name: string) { this.alive(); return this.files.get(this.key(dir, name))?.visible.length ?? null; }
+
+  async remove(dir: readonly string[], name: string) {
+    this.alive();
+    const k = this.key(dir, name);
+    if (this.open_.has(k)) throw notAllowed(`cannot remove ${k}: it is open`);
+    this.files.delete(k);
+  }
+
+  async readText(dir: readonly string[], name: string) { this.alive(); const b = this.files.get(this.key(dir, name))?.visible; return b ? new TextDecoder().decode(b) : null; }
+
+  async writeText(dir: readonly string[], name: string, text: string) {
+    this.alive();
+    const k = this.key(dir, name);
+    this.hooks.beforeWriteText?.(k, text);
+    this.alive();
+    const b = new TextEncoder().encode(text);
+    this.files.set(k, { visible: b, committed: b.slice(), mtime: this.now() });
+  }
+
+  async list(dir: readonly string[]) {
+    this.alive();
+    const prefix = dir.join('/') + '/';
+    return [...this.files].filter(([k]) => k.startsWith(prefix) && !k.slice(prefix.length).includes('/')).map(([k, f]) => ({ name: k.slice(prefix.length), lastModified: f.mtime }));
+  }
+
+  async move(fromDir: readonly string[], fromName: string, toDir: readonly string[], toName: string) {
+    this.alive();
+    const a = this.key(fromDir, fromName);
+    const b = this.key(toDir, toName);
+    if (this.open_.has(a) || this.open_.has(b)) throw notAllowed(`cannot move ${a} -> ${b}: open`);
+    const f = this.files.get(a);
+    if (!f) throw new DOMException(`${a} not found`, 'NotFoundError');
+    this.files.delete(a);
+    this.files.set(b, f);
+  }
 }
 
 /* ---------------- synthetic DAT bytes ---------------- */
@@ -222,12 +319,17 @@ export interface FakeMegaOptions {
   failWith?: (start: number, end: number, n: number) => number | null;
   /** Called with the running total of body bytes served; used to "kill the tab". */
   onServed?: (total: number) => void;
+  /** Request number `n` sends one chunk and then stalls until aborted. */
+  stallOn?: (start: number, end: number, n: number) => boolean;
+  /** Answer for a POST to the mega API (`n` counts API calls); without it the API is not served. */
+  api?: (n: number) => unknown;
 }
 
 export interface FakeMega {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   requests: Array<{ start: number; end: number; status: number }>;
   served: number;
+  apiCalls: number;
 }
 
 export function fakeMega(cipher: Uint8Array, opts: FakeMegaOptions = {}): FakeMega {
@@ -235,9 +337,11 @@ export function fakeMega(cipher: Uint8Array, opts: FakeMegaOptions = {}): FakeMe
   const self: FakeMega = {
     requests: [],
     served: 0,
-    fetch: async (_url, init) => {
+    apiCalls: 0,
+    fetch: async (url, init) => {
       const signal = init?.signal ?? undefined;
       if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      if (init?.method === 'POST' && opts.api) return new Response(JSON.stringify(opts.api(self.apiCalls++)), { status: 200 });
       const range = (init?.headers as Record<string, string>)?.Range ?? '';
       const m = /^bytes=(\d+)-(\d+)$/.exec(range);
       if (!m) throw new Error(`fake mega: no range header (${range})`);
@@ -247,9 +351,17 @@ export function fakeMega(cipher: Uint8Array, opts: FakeMegaOptions = {}): FakeMe
       self.requests.push({ start, end, status: forced ?? 206 });
       if (forced !== null) return new Response('nope', { status: forced });
       let pos = start;
+      const stall = opts.stallOn?.(start, end, self.requests.length - 1) ?? false;
+      let sent = 0;
       const body = new ReadableStream<Uint8Array>({
         pull(ctrl) {
           if (signal?.aborted) { ctrl.error(new DOMException('aborted', 'AbortError')); return; }
+          if (stall && sent++ > 0) {
+            // Hang until the client gives up on this attempt.
+            return new Promise<void>((resolve) => {
+              signal?.addEventListener('abort', () => { try { ctrl.error(new DOMException('aborted', 'AbortError')); } catch { /* closed */ } resolve(); }, { once: true });
+            });
+          }
           if (pos >= end) { ctrl.close(); return; }
           const n = Math.min(chunk, end - pos);
           ctrl.enqueue(cipher.slice(pos, pos + n));

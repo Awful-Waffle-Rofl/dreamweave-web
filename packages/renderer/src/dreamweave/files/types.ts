@@ -65,13 +65,28 @@ export interface AcquisitionResult {
   error?: string;
   perFile: FileProgress[];
   state: DatStateV1 | null;
+  /** Set when the job was refused because another job holds the files (this tab or another). */
+  busy?: true;
+}
+
+/** Result of a command that is not a job (cancel with discard, sweep). */
+export interface CommandResult {
+  ok: boolean;
+  error?: string;
+  busy?: true;
+  /** For sweep: what was removed. */
+  removed?: string[];
 }
 
 /** Per-file outcome of importing the player's own files. */
 export interface LocalFileOutcome {
   role: DatRole;
-  /** imported: copied now; kept: already present and not supplied; missing: required, not supplied; invalid: rejected. */
-  status: 'imported' | 'kept' | 'missing' | 'invalid' | 'absent';
+  /**
+   * imported: copied now; kept: already present and not supplied; missing: required, not supplied;
+   * invalid: rejected (bad header, unreadable); not-copied: valid but never copied (storage short,
+   * the copy was stopped), see `error` for why; absent: optional and not supplied.
+   */
+  status: 'imported' | 'kept' | 'missing' | 'invalid' | 'not-copied' | 'absent';
   fileName?: string;
   error?: string;
   pinned?: boolean;

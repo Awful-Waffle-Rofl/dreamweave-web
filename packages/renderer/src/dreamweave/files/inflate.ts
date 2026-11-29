@@ -64,7 +64,8 @@ export async function inflateRaw(opts: InflateOptions): Promise<number> {
 }
 
 function toInflateError(e: unknown): Error {
-  if (e instanceof Error && e.name === 'AbortError') return e;
+  // Aborts and storage-write failures keep their type: they are not corrupt data.
+  if (e instanceof Error && (e.name === 'AbortError' || e.name === 'StorageWriteError')) return e;
   const msg = e instanceof Error ? e.message : String(e);
   return new Error(/inflated|expected/.test(msg) ? msg : `the compressed data is corrupt (${msg})`);
 }

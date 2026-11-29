@@ -7,11 +7,11 @@
  * whole, and load() falls back to the journal, so a crash can never lose the
  * resume record (which would cost a full re-download).
  */
-import { DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME } from './pins.js';
+import { DAT_PINS, JOURNAL_FILE_NAME, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME } from './pins.js';
 import { emptyState, parseDatState, serializeDatState, type DatStateV1, type PinTable } from './state.js';
 import type { GameFileStore } from './store.js';
 
-export const JOURNAL_FILE_NAME = 'state.journal.json';
+export { JOURNAL_FILE_NAME };
 
 export class StateKeeper {
   private chain: Promise<void> = Promise.resolve();

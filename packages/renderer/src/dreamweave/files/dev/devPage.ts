@@ -46,8 +46,8 @@ $('apply').addEventListener('click', () => {
 });
 $('pause').addEventListener('click', () => client.pause());
 $('resume').addEventListener('click', () => client.resume());
-$('cancel').addEventListener('click', () => client.cancel());
-$('discard').addEventListener('click', () => client.cancel({ discard: true }));
+$('cancel').addEventListener('click', () => { void client.cancel(); });
+$('discard').addEventListener('click', async () => { const r = await client.cancel({ discard: true }); if (!r.ok) out.textContent += `\n${r.error}`; void refreshReady(); });
 
 async function importFiles(files: File[]): Promise<void> {
   if (files.length === 0) return;
@@ -58,10 +58,10 @@ async function importFiles(files: File[]): Promise<void> {
 $<HTMLInputElement>('files').addEventListener('change', (e) => { void importFiles([...((e.target as HTMLInputElement).files ?? [])]); });
 $('pick').addEventListener('click', async () => {
   const files = await pickGameFiles().catch(() => null);
-  if (files) await importFiles(files);
-  else $<HTMLInputElement>('files').click();
+  if (files === null) $<HTMLInputElement>('files').click(); // no native picker
+  else await importFiles(files); // [] = the player cancelled the picker
 });
 
 // Handle for local automated checks of this dev page only.
 (window as unknown as { __dwFilesDev: unknown }).__dwFilesDev = { client, refreshReady };
-void refreshReady();
+void client.sweep().then(() => refreshReady());

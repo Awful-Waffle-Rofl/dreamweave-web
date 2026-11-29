@@ -11,6 +11,8 @@
  * player files that have no HTTP origin.
  */
 
+import { StorageWriteError, guardWrite } from './errors.js';
+
 export interface StoredFile {
   getSize(): Promise<number>;
   /** Read up to dst.length bytes at `at`; returns the count read (less at end of file). */
@@ -31,6 +33,13 @@ export interface GameFileStore {
   remove(dir: readonly string[], name: string): Promise<void>;
   readText(dir: readonly string[], name: string): Promise<string | null>;
   writeText(dir: readonly string[], name: string, text: string): Promise<void>;
+  /** Files directly in `dir` (none when it does not exist), with last-modified time in ms since the epoch. */
+  list(dir: readonly string[]): Promise<Array<{ name: string; lastModified: number }>>;
+  /**
+   * Move a closed file over another (replacing it). Uses FileSystemFileHandle.move()
+   * where the browser has it, else copies and deletes the source.
+   */
+  move(fromDir: readonly string[], fromName: string, toDir: readonly string[], toName: string): Promise<void>;
 }
 
 /** The parts of the OPFS API used here. Methods are awaited: Safari 15.2-16 returned promises. */
@@ -38,10 +47,12 @@ interface OpfsDir {
   getDirectoryHandle(name: string, opts?: { create?: boolean }): Promise<OpfsDir>;
   getFileHandle(name: string, opts?: { create?: boolean }): Promise<OpfsFile>;
   removeEntry(name: string): Promise<void>;
+  entries(): AsyncIterable<[string, { kind: string }]>;
 }
 interface OpfsFile {
   getFile(): Promise<File>;
   createSyncAccessHandle(): Promise<OpfsSyncHandle>;
+  move?(dest: OpfsDir, name: string): Promise<void>;
 }
 interface OpfsSyncHandle {
   read(buf: Uint8Array, opts?: { at?: number }): number | Promise<number>;
@@ -75,12 +86,12 @@ export class OpfsGameFileStore implements GameFileStore {
     return {
       getSize: async () => Number(await h.getSize()),
       read: async (dst, at) => Number(await h.read(dst, { at })),
-      write: async (src, at) => {
+      write: (src, at) => guardWrite(name, async () => {
         const n = Number(await h.write(src, { at }));
-        if (n !== src.length) throw new Error(`short write (${n} of ${src.length} bytes): out of storage space?`);
-      },
-      truncate: async (size) => { await h.truncate(size); },
-      flush: async () => { await h.flush(); },
+        if (n !== src.length) throw new StorageWriteError(name, new Error(`short write (${n} of ${src.length} bytes)`));
+      }),
+      truncate: (size) => guardWrite(name, async () => { await h.truncate(size); }),
+      flush: (() => guardWrite(name, async () => { await h.flush(); })),
       close: async () => { await h.close(); },
     };
   }
@@ -109,6 +120,48 @@ export class OpfsGameFileStore implements GameFileStore {
       if (isNotFound(e)) return null;
       throw e;
     }
+  }
+
+  async list(dir: readonly string[]): Promise<Array<{ name: string; lastModified: number }>> {
+    let d: OpfsDir;
+    try { d = await this.dir(dir, false); } catch (e) { if (isNotFound(e)) return []; throw e; }
+    const out: Array<{ name: string; lastModified: number }> = [];
+    for await (const [name, h] of d.entries()) {
+      if (h.kind !== 'file') continue;
+      // A file another handle has open may refuse getFile(): treat it as fresh (never expired).
+      let lastModified = Date.now();
+      try { lastModified = (await (await d.getFileHandle(name)).getFile()).lastModified; } catch { /* in use */ }
+      out.push({ name, lastModified });
+    }
+    return out;
+  }
+
+  async move(fromDir: readonly string[], fromName: string, toDir: readonly string[], toName: string): Promise<void> {
+    const src = await (await this.dir(fromDir, false)).getFileHandle(fromName);
+    const dst = await this.dir(toDir, true);
+    if (typeof src.move === 'function') {
+      try { await src.move(dst, toName); return; } catch { /* destination exists on some engines: clear it and retry */ }
+      await this.remove(toDir, toName);
+      try { await src.move(dst, toName); return; } catch { /* fall back to copying */ }
+    }
+    const from = await this.open(fromDir, fromName);
+    const to = await this.open(toDir, toName);
+    try {
+      const size = await from.getSize();
+      await to.truncate(0);
+      const buf = new Uint8Array(8 * 1024 * 1024);
+      for (let at = 0; at < size;) {
+        const n = await from.read(buf, at);
+        if (n <= 0) throw new Error(`could not read ${fromName} while moving it`);
+        await to.write(n === buf.length ? buf : buf.subarray(0, n), at);
+        at += n;
+      }
+      await to.flush();
+    } finally {
+      await from.close().catch(() => {});
+      await to.close().catch(() => {});
+    }
+    await this.remove(fromDir, fromName);
   }
 
   async writeText(dir: readonly string[], name: string, text: string): Promise<void> {

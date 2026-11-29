@@ -7,7 +7,7 @@
  * file (portal, cell, local) that is missing, empty, truncated or unreadable
  * gets a clear per-file error. highres is optional.
  */
-import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, REQUIRED_ROLES, spoolNameFor, type DatRole } from './pins.js';
+import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, REQUIRED_ROLES, importNameFor, spoolNameFor, type DatRole } from './pins.js';
 import { DAT_HEADER_PROBE_BYTES, validateDatHeader } from './datHeader.js';
 import { Sha256 } from './sha256.js';
 import { matchesPin, type PinTable } from './state.js';
@@ -15,6 +15,7 @@ import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
 import { AbortedError, PauseGate } from './throttle.js';
+import { guardWrite, isStorageWriteError } from './errors.js';
 import type { AcquisitionProgress, AcquisitionStatus, FileProgress, LocalFileOutcome, LocalImportResult } from './types.js';
 
 /** The File surface used (a DOM File satisfies it). */
@@ -94,11 +95,17 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     valid.push({ role, file });
   }
 
-  // 2. Free space for what will be written (minus the files being replaced).
+  // 2. Free space. Each file is copied beside the one it replaces and swapped in
+  // only once complete, so the largest replaced file is counted twice at the peak.
   let replacing = 0;
-  for (const v of valid) replacing += (await store.size(OPFS_DATS_DIR, DAT_FILE_NAMES[v.role])) ?? 0;
+  let largestReplaced = 0;
+  for (const v of valid) {
+    const old = (await store.size(OPFS_DATS_DIR, DAT_FILE_NAMES[v.role])) ?? 0;
+    replacing += old;
+    largestReplaced = Math.max(largestReplaced, old);
+  }
   const total = valid.reduce((n, v) => n + v.file.size, 0);
-  const space = checkStorage(deps.estimate ? await deps.estimate() : null, total - replacing);
+  const space = checkStorage(deps.estimate ? await deps.estimate() : null, total - replacing + largestReplaced);
   const perFile: FileProgress[] = valid.map((v) => ({ role: v.role, name: DAT_FILE_NAMES[v.role], phase: 'pending', bytesDone: 0, bytesTotal: v.file.size, written: 0, writtenTotal: v.file.size }));
   let status: AcquisitionStatus = 'importing';
   const started = now();
@@ -111,7 +118,11 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
   };
   const emit = () => { try { deps.onProgress?.(progress()); } catch { /* listener bug */ } };
 
-  const finish = (ok: boolean, error?: string): LocalImportResult => {
+  /** `notCopiedReason`: why valid files that were never copied were not (storage short, stopped). */
+  const finish = (ok: boolean, error?: string, notCopiedReason?: string): LocalImportResult => {
+    for (const { role, file } of valid) {
+      if (!outcomes.has(role)) outcomes.set(role, { role, status: 'not-copied', fileName: file.name, error: `${DAT_FILE_NAMES[role]} was not copied: ${notCopiedReason ?? 'the import stopped first'}` });
+    }
     for (const role of REQUIRED_ROLES) {
       if (outcomes.has(role)) continue;
       const f = keeper.state.files[role];
@@ -124,7 +135,9 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
       outcomes.set('highres', f?.complete ? { role: 'highres', status: 'kept', pinned: f.pinned, sha256: f.sha256 ?? undefined } : { role: 'highres', status: 'absent' });
     }
     const list = ALL_ROLES.map((r) => outcomes.get(r)!);
-    const problems = list.filter((o) => o.status === 'missing' || o.status === 'invalid');
+    // Every outcome is reported per file, but only a required file's problem fails the import:
+    // a bad optional client_highres.dat is skipped and the game runs without it.
+    const problems = list.filter((o) => (o.status === 'missing' || o.status === 'invalid' || o.status === 'not-copied') && REQUIRED_ROLES.includes(o.role));
     const allOk = ok && problems.length === 0;
     status = allOk ? 'complete' : (status === 'cancelled' ? 'cancelled' : 'error');
     emit();
@@ -134,23 +147,23 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     };
   };
 
-  if (!space.ok) return finish(false, space.error);
+  if (!space.ok) return finish(false, space.error, 'there is not enough storage space');
 
-  // 3. Copy each valid file: hash while writing, record in state.json.
+  // 3. Copy each valid file into the work directory, verify it, then move it over
+  // the real one. A failed or stopped copy leaves the previous file and its state record intact.
   for (const [i, { role, file }] of valid.entries()) {
     const name = DAT_FILE_NAMES[role];
+    const tmp = importNameFor(name);
     const fp = perFile[i];
-    // The record says incomplete BEFORE the old file is overwritten.
-    keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: null };
-    await keeper.save();
-    await store.remove(OPFS_WORK_DIR, spoolNameFor(name)).catch(() => {});
     fp.phase = 'copying';
-    const out = await store.open(OPFS_DATS_DIR, name);
+    await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
+    const out = await store.open(OPFS_WORK_DIR, tmp);
     const hasher = new Sha256();
     let pos = 0;
     let failure: string | null = null;
+    let stopped = false;
     try {
-      await out.truncate(0);
+      await guardWrite(tmp, () => out.truncate(0));
       while (pos < file.size) {
         if (signal.aborted) throw new AbortedError();
         await deps.gate?.wait(signal);
@@ -164,36 +177,52 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
         }
         if (chunk.length !== end - pos) { failure = 'the file changed size while copying (truncated?)'; break; }
         hasher.update(chunk);
-        await out.write(chunk, pos);
+        await guardWrite(tmp, () => out.write(chunk, pos));
         pos = end;
         fp.bytesDone = fp.written = pos;
         emit();
       }
-      if (!failure) await out.flush();
+      if (!failure) await guardWrite(tmp, () => out.flush());
     } catch (e) {
-      await out.close().catch(() => {});
-      await store.remove(OPFS_DATS_DIR, name).catch(() => {});
-      if ((e as Error)?.name === 'AbortError') {
-        keeper.state.files[role] = { ...keeper.state.files[role]!, error: 'copy stopped' };
-        await keeper.save();
-        status = 'cancelled';
-        outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: 'copy stopped before it finished' });
-        return finish(false, 'The copy was stopped.');
-      }
-      failure = `could not save the file (${(e as Error)?.message ?? e})`;
+      if ((e as Error)?.name === 'AbortError') stopped = true;
+      else failure = isStorageWriteError(e) ? 'there is not enough storage space to save it' : `could not save the file (${(e as Error)?.message ?? e})`;
     }
     await out.close().catch(() => {});
-    if (failure) {
-      await store.remove(OPFS_DATS_DIR, name).catch(() => {});
-      fp.phase = 'error';
-      fp.error = failure;
-      keeper.state.files[role] = { ...keeper.state.files[role]!, error: failure };
-      await keeper.save();
+    if (stopped || failure) {
+      await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
+      fp.phase = stopped ? 'pending' : 'error';
+      if (stopped) {
+        status = 'cancelled';
+        outcomes.set(role, { role, status: 'not-copied', fileName: file.name, error: `${name} was not copied: the copy was stopped before it finished` });
+        return finish(false, 'The copy was stopped. Files already present were kept.', 'the copy was stopped before this file');
+      }
+      fp.error = failure!;
+      // A previous good copy (and its record) stays as it was; otherwise record why there is none.
+      if (!keeper.state.files[role]?.complete) {
+        keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: failure };
+        await keeper.save();
+      }
       outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: `${name}: ${failure}` });
       continue;
     }
     const sha = hasher.digestHex();
     const pinned = matchesPin(role, file.size, sha, pins);
+    try {
+      if ((await store.size(OPFS_WORK_DIR, tmp)) !== file.size) throw new Error('the copy is incomplete');
+      // Incomplete while the swap runs, so a crash mid-swap never leaves "complete" over a missing file.
+      keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: null };
+      await keeper.save();
+      await store.remove(OPFS_WORK_DIR, spoolNameFor(name)).catch(() => {});
+      await store.move(OPFS_WORK_DIR, tmp, OPFS_DATS_DIR, name);
+    } catch (e) {
+      const msg = `could not save the file (${(e as Error)?.message ?? e})`;
+      fp.phase = 'error';
+      fp.error = msg;
+      keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: msg };
+      await keeper.save();
+      outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: `${name}: ${msg}` });
+      continue;
+    }
     keeper.state.files[role] = { name, size: file.size, sha256: sha, pinned, source: 'local', complete: true, resume: null, error: null };
     await keeper.save();
     fp.phase = 'done';

@@ -7,7 +7,7 @@
  * final name can exist while still being written or after a failed verify.
  * Use bootReadiness() (or readDatState + bootReadiness).
  */
-import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, OPFS_DATS_DIR, REQUIRED_ROLES, STATE_FILE_NAME, type DatPin, type DatRole } from './pins.js';
+import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, JOURNAL_FILE_NAME, OPFS_DATS_DIR, OPFS_WORK_DIR, REQUIRED_ROLES, STATE_FILE_NAME, type DatPin, type DatRole } from './pins.js';
 
 /** The pin table state is checked against (DAT_PINS; tests pass synthetic pins). */
 export type PinTable = Readonly<Record<DatRole, DatPin | null>>;
@@ -147,18 +147,31 @@ export interface ReadableDir {
 }
 
 /**
- * Read and validate state.json from OPFS. Returns null when there is no state
- * yet, or it cannot be read or does not validate (the caller then treats the
- * files as absent). Works in a window and in a worker.
+ * Read and validate state.json from OPFS. A read that comes back empty, torn
+ * or unreadable (the worker may be mid-write) is retried once after
+ * `retryDelayMs`; if it still does not validate, the journal copy in the work
+ * directory is used. Returns null when neither validates or there is no state
+ * yet (the caller then treats the files as absent). Works in a window and in a worker.
  */
-export async function readDatState(root?: ReadableDir): Promise<DatStateV1 | null> {
+export async function readDatState(root?: ReadableDir, retryDelayMs = 50): Promise<DatStateV1 | null> {
+  let base: ReadableDir;
   try {
-    let dir = root ?? (await navigator.storage.getDirectory() as unknown as ReadableDir);
-    for (const part of OPFS_DATS_DIR) dir = await dir.getDirectoryHandle(part);
-    const text = await (await (await dir.getFileHandle(STATE_FILE_NAME)).getFile()).text();
-    const parsed = parseDatState(text);
-    return parsed.ok ? parsed.state : null;
+    base = root ?? (await navigator.storage.getDirectory() as unknown as ReadableDir);
   } catch {
     return null;
   }
+  const read = async (dirPath: readonly string[], name: string): Promise<DatStateV1 | null> => {
+    try {
+      let dir = base;
+      for (const part of dirPath) dir = await dir.getDirectoryHandle(part);
+      const parsed = parseDatState(await (await (await dir.getFileHandle(name)).getFile()).text());
+      return parsed.ok ? parsed.state : null;
+    } catch {
+      return null;
+    }
+  };
+  const first = await read(OPFS_DATS_DIR, STATE_FILE_NAME);
+  if (first) return first;
+  await new Promise((r) => setTimeout(r, retryDelayMs));
+  return (await read(OPFS_DATS_DIR, STATE_FILE_NAME)) ?? (await read(OPFS_WORK_DIR, JOURNAL_FILE_NAME));
 }

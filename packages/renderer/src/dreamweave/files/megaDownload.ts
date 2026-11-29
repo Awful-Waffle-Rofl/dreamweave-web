@@ -39,6 +39,7 @@ import { matchesPin, type DatFileStateV1, type MegaResumeV1, type PinTable } fro
 import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore, StoredFile } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
+import { guardWrite, isMegaPermanentError, isStorageWriteError, outOfSpaceMessage } from './errors.js';
 import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, abortableSleep } from './throttle.js';
 import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, FilePhase, FileProgress, MegaStartOptions, ThrottleOptions } from './types.js';
 
@@ -76,6 +77,8 @@ export interface MegaDownloadDeps {
   maxAttempts?: number;
   /** Shared pause gate (the worker pauses it even before the job object exists). */
   gate?: PauseGate;
+  /** Abort and retry a range when no body bytes arrive for this long (not counted while paused). */
+  stallTimeoutMs?: number;
 }
 
 /** An error retrying cannot fix (the archive changed, quota, a hash mismatch). */
@@ -84,6 +87,7 @@ export class FatalDownloadError extends Error {
 }
 
 const HEADER_PROBE_BYTES = 1024;
+const DEFAULT_STALL_MS = 30_000;
 const INFLATE_CHUNK = 4 * 1024 * 1024;
 const RATE_WINDOW_MS = 5000;
 
@@ -212,6 +216,8 @@ export class MegaDownload {
       if (prev?.complete && (await store.size(OPFS_DATS_DIR, pin.name)) === prev.size) {
         this.skipped.push({ role: pin.role, name: pin.name, phase: 'skipped', bytesDone: pin.compressedSize, bytesTotal: pin.compressedSize, written: prev.size, writtenTotal: prev.size });
         if (prev.source === 'mega') this.resumedBytes += pin.compressedSize;
+        // A spool left behind by a run that died between "complete" and the spool delete.
+        await store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {});
         continue;
       }
       const spoolName = spoolNameFor(pin.name);
@@ -241,6 +247,7 @@ export class MegaDownload {
     await keeper.save();
   }
 
+  /** One resolve in flight, shared by every concurrent caller; cleared on failure so a later attempt asks again. */
   private getTarget(signal: AbortSignal): Promise<MegaDownloadTarget> {
     if (!this.target) {
       const resolve = this.deps.resolveTarget ?? ((s: AbortSignal) => resolveMegaDownload(this.deps.fetch, s));
@@ -254,19 +261,42 @@ export class MegaDownload {
   /**
    * GET archive bytes [start, end) with retries. `onBytes` sees every body
    * chunk as it arrives (negative to take back bytes of a failed attempt).
+   *
+   * Each attempt has its own AbortController, linked to `signal`, and a stall
+   * watchdog: if no body bytes arrive for stallTimeoutMs the attempt is aborted
+   * and retried. The watchdog is stopped while the download is paused.
    */
   private async fetchBytes(start: number, end: number, signal: AbortSignal, onBytes: (n: number) => void): Promise<Uint8Array> {
     assertAllowedRange(start, end, this.archive.forbiddenFromOffset);
     const len = end - start;
     const maxAttempts = this.deps.maxAttempts ?? 6;
+    const stallMs = this.deps.stallTimeoutMs ?? DEFAULT_STALL_MS;
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) await abortableSleep(Math.min(30_000, (this.deps.retryDelayMs ?? 1000) * 2 ** (attempt - 1)), signal);
       await this.gate.wait(signal);
-      let got = 0;
+      let target: MegaDownloadTarget;
       try {
-        const target = await this.getTarget(signal);
-        const res = await this.deps.fetch(target.url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal });
+        target = await this.getTarget(signal);
+      } catch (e) {
+        // A permanent mega answer (link removed, archive changed...) stops at once with mega's own text.
+        if (signal.aborted) throw new AbortedError();
+        if (isMegaPermanentError(e)) throw e;
+        lastErr = e;
+        continue;
+      }
+      const attemptCtl = new AbortController();
+      const onOuter = () => attemptCtl.abort();
+      signal.addEventListener('abort', onOuter, { once: true });
+      let stalled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const stopWatch = () => { if (timer) { clearTimeout(timer); timer = null; } };
+      const armWatch = () => { stopWatch(); timer = setTimeout(() => { stalled = true; attemptCtl.abort(); }, stallMs); };
+      let got = 0;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+      try {
+        armWatch();
+        const res = await this.deps.fetch(target.url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal: attemptCtl.signal });
         if (res.status === 509) {
           await res.body?.cancel().catch(() => {});
           throw new FatalDownloadError('Mega\'s download quota for this connection is used up. Try again in a few hours.');
@@ -277,35 +307,37 @@ export class MegaDownload {
         }
         if (res.status !== 206 || !res.body) {
           await res.body?.cancel().catch(() => {});
-          if (res.status === 403 || res.status === 404 || res.status === 410) {
-            if (this.target) { const t = this.target; void t.then(() => { if (this.target === t) this.target = null; }); }
-          }
+          // The temporary URL may have expired: resolve a fresh one next attempt.
+          if (res.status === 403 || res.status === 404 || res.status === 410) this.target = null;
           throw new Error(`mega storage answered HTTP ${res.status}`);
         }
         const buf = new Uint8Array(len);
-        const reader = res.body.getReader();
-        try {
-          for (;;) {
-            await this.gate.wait(signal);
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (got + value.length > len) throw new Error('mega sent more bytes than requested');
-            buf.set(value, got);
-            got += value.length;
-            this.networkBytes += value.length;
-            onBytes(value.length);
-            await this.limiter.take(value.length, signal);
-          }
-        } finally {
-          reader.releaseLock?.();
+        reader = res.body.getReader();
+        for (;;) {
+          if (this.gate.paused) { stopWatch(); await this.gate.wait(signal); }
+          armWatch();
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (got + value.length > len) throw new Error('mega sent more bytes than requested');
+          buf.set(value, got);
+          got += value.length;
+          this.networkBytes += value.length;
+          onBytes(value.length);
+          stopWatch();
+          await this.limiter.take(value.length, signal);
         }
         if (got !== len) throw new Error(`mega sent ${got} of ${len} bytes`);
         return buf;
       } catch (e) {
         onBytes(-got);
-        if (isAbort(e) || signal.aborted) throw signal.aborted ? new AbortedError() : e;
-        if (e instanceof FatalDownloadError) throw e;
-        lastErr = e;
+        if (signal.aborted) throw new AbortedError();
+        if (e instanceof FatalDownloadError || isMegaPermanentError(e)) throw e;
+        lastErr = stalled ? new Error(`no data from mega for ${Math.round(stallMs / 1000)} s`) : e;
+      } finally {
+        stopWatch();
+        signal.removeEventListener('abort', onOuter);
+        if (reader) { await reader.cancel().catch(() => {}); }
+        attemptCtl.abort();
       }
     }
     throw new FatalDownloadError(`The download kept failing (${(lastErr as Error)?.message ?? lastErr}). Check the connection and try again.`);
@@ -365,8 +397,14 @@ export class MegaDownload {
       const cipher = await this.fetchBytes(r.start, r.end, signal, (n) => { mine += n; w.inflight += n; });
       const plain = await dec.decryptAt(cipher, r.start);
       if (!w.spool) throw new AbortedError();
-      await w.spool.write(plain, r.spoolOffset);
-      await w.spool.flush();
+      const spool = w.spool;
+      try {
+        await guardWrite(spoolNameFor(w.pin.name), () => spool.write(plain, r.spoolOffset));
+        await guardWrite(spoolNameFor(w.pin.name), () => spool.flush());
+      } catch (e) {
+        if (isStorageWriteError(e)) throw await this.outOfSpace(w, e);
+        throw e;
+      }
       // Only after the bytes are flushed does the range count as done.
       w.done.add(r.index);
       w.resume.rangesDone = [...w.done].sort((a, b) => a - b);
@@ -393,7 +431,7 @@ export class MegaDownload {
     let pos = 0;
     w.written = 0;
     try {
-      await out.truncate(0);
+      await guardWrite(w.pin.name, () => out.truncate(0));
       await inflateRaw({
         expectedSize: w.pin.uncompressedSize,
         readCompressed: async () => {
@@ -415,15 +453,18 @@ export class MegaDownload {
         },
         onOutput: async (chunk) => {
           hasher.update(chunk);
-          await out.write(chunk, w.written);
+          await guardWrite(w.pin.name, () => out.write(chunk, w.written));
           w.written += chunk.length;
         },
       });
-      await out.flush();
+      await guardWrite(w.pin.name, () => out.flush());
       await closeOut();
     } catch (e) {
       await closeOut();
       if (isAbort(e) || signal.aborted) throw isAbort(e) ? e : new AbortedError();
+      // Out of space (or the file is locked): the spool and resume record are still good. Keep them.
+      if (isStorageWriteError(e)) throw await this.outOfSpace(w, e);
+      // Only a real decode error reaches here: the spool itself is bad, so start the entry over.
       await this.failEntry(w, null, `${w.pin.name} could not be unpacked: ${(e as Error).message}. It was deleted; try again.`);
     }
     const sha = hasher.digestHex();
@@ -438,7 +479,21 @@ export class MegaDownload {
     this.emit();
   }
 
-  /** Delete a bad file and its spool, record why, and stop the run. */
+  /**
+   * Storage ran out (or a file was locked) while writing `w`: record why and
+   * stop, keeping the spool and the resume record so the next start continues.
+   */
+  private async outOfSpace(w: Work, cause: unknown): Promise<FatalDownloadError> {
+    const message = outOfSpaceMessage(w.pin.name);
+    w.phase = 'error';
+    w.error = message;
+    w.file.error = message;
+    void cause;
+    await this.keeper!.save().catch(() => {});
+    return new FatalDownloadError(message);
+  }
+
+  /** Delete a bad file and its spool, record why, and stop the run. Only for decode errors and hash mismatches. */
   private async failEntry(w: Work, sha: string | null, message: string): Promise<never> {
     const { store } = this.deps;
     w.phase = 'error';

@@ -38,6 +38,12 @@ export const STATE_FILE_NAME = 'state.json';
 export const OPFS_WORK_DIR: readonly string[] = ['dreamweave', 'dats', 'work-v1'];
 /** Spool file (decrypted compressed bytes of one archive entry) inside OPFS_WORK_DIR. */
 export const spoolNameFor = (fileName: string): string => `${fileName}.deflate`;
+/** Journal copy of state.json inside OPFS_WORK_DIR (written first, read when state.json is torn). */
+export const JOURNAL_FILE_NAME = 'state.journal.json';
+/** A player file being imported is copied here first and moved over the real one only once complete. */
+export const importNameFor = (fileName: string): string => `${fileName}.import`;
+/** A partial download spool untouched this long is abandoned and swept (orchestrator decision: 14 days). */
+export const SPOOL_EXPIRY_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** Pinned identity of one DAT file. null for a role with no pin (highres is not in the archive or the manifest). */
 export interface DatPin { size: number; sha256: string }
