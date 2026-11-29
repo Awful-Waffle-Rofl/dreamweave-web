@@ -19,7 +19,8 @@ npx tsx tools/build-chargen-set.ts --portal /path/to/client_portal.dat --out /pa
   `chargenOptionIds`, `chargenAppearanceIds`) over `chargenSources`, walked down by the client's own
   `DatClosure`. Every heritage + sex the CharGen offers, every option value, the view's animations and the
   selector strip icons are covered.
-- Output is deterministic: two runs write byte-identical files (stable ordering, gzip level 6, mtime 0, OS byte pinned).
+- Output is deterministic: two runs on the same machine and Node version write byte-identical files (stable ordering, gzip level 6, mtime 0, OS byte pinned). zlib's deflate output is not specified across versions, so a different Node build may write different (equally valid) bytes and a different set id.
+- A type fence (`CHARGEN_ALLOWED_TYPES` in format.ts) makes the build fail if any reachable file is of another DAT file type, and the reader refuses an index naming one.
 - A size report prints and is written to `<out>/report.json` (not part of the served tree).
 
 ## Output tree (the contract is `packages/renderer/src/dreamweave/chargenSet/format.ts`)
@@ -42,10 +43,15 @@ files (gzip 4 KB or more) that id's closure needs, so a click's whole need is on
 
 ## Serving
 
+Hosting is per PR #10 (pending merge); nothing here is deployed.
+
 | path | Cache-Control |
 |---|---|
 | `chargen/v1/pointer.json` | `no-cache` |
 | `chargen/v1/p/*`, `chargen/v1/o/*` | `public, max-age=31536000, immutable` |
+
+- Serve `p/*` and `o/*` as `application/octet-stream` with NO `Content-Encoding`: the objects are already gzip and the client inflates them itself (a server-side `Content-Encoding: gzip` would make the browser inflate them first and the client's gunzip would fail).
+- If the set is served from another origin than the page, send `Access-Control-Allow-Origin` for the page's origin on all three paths.
 
 Names are content hashes, so a new set never overwrites an old object; upload `p/` and `o/` first and
 `pointer.json` last. The browser must not request any of this before the player has consented (CLAUDE.md

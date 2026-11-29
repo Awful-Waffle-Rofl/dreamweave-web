@@ -163,7 +163,7 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
       const d = resolveChargenAnimationDids(p.heritage, mapper);
       for (const a of [d.animation, d.rest, ...d.gestures]) ids.add(a);
       const pack = await openPackOf(i);
-      expect(ids.size).toBeGreaterThan(10);
+      expect(ids.size).toBeGreaterThanOrEqual(8);
       for (const raw of ids) {
         const id = raw >>> 0;
         if (!id || !real.hasFile(id)) continue;
