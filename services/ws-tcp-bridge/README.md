@@ -144,6 +144,48 @@ as the `node` user with `NODE_ENV=production`, `BRIDGE_HOST=0.0.0.0` and
 `.dockerignore`). SIGTERM sends each session's Disconnect to its server
 before exiting.
 
+## DreamWeave relay
+
+DreamWeave's browser client reaches the game through this bridge, pinned to one ACE server and speaking
+[Simple Proxy Protocol](src/spp.ts) so ACE judges each player by their real address. Config:
+[`dreamweave.env.template`](dreamweave.env.template) (production; the stage copy changes only
+`BRIDGE_ALLOWED_ORIGINS` to `https://web-stage.acdreamweave.com` and the target). It is parsed by
+`tests/verify-bridge-dreamweave-relay.ts`, so a rename there fails CI.
+
+```sh
+# from the repo root: the stock image, no changes (it sets NODE_ENV=production, BRIDGE_HOST=0.0.0.0, PORT=8080)
+docker build -f services/ws-tcp-bridge/Dockerfile -t dw-relay .
+cp services/ws-tcp-bridge/dreamweave.env.template dreamweave.env   # fill <ace-host> and <random-token>; never commit it
+docker run --env-file dreamweave.env dw-relay
+# compose: services.dw-relay: { build: {context: ., dockerfile: services/ws-tcp-bridge/Dockerfile}, env_file: dreamweave.env }
+```
+
+Behind the reverse proxy (Caddy: `reverse_proxy /relay* dw-relay` with `header_up X-Real-IP {remote_host}`) and
+with ACE's `Server.Network.TrustedProxyAddresses` set to this container's address. The relay's address must be
+one fixed value, and a restart or rebind changes its UDP source port, which ACE treats as a new session.
+
+Fail-closed guards, both specific to SPP:
+
+- **Guard A (startup).** With `NODE_ENV=production` and `BRIDGE_SPP` / `BRIDGE_SPP_SERVERS` set, the bridge
+  exits unless `BRIDGE_TRUST_PROXY` and `BRIDGE_CLIENT_IP_HEADER` are both set; otherwise every header would
+  carry the reverse proxy's own address (`resolveBridgeConfig`, `bridgeUtil.ts`).
+- **Guard B (upgrade).** With SPP on and a trusted proxy, a WebSocket upgrade whose client-IP header is missing
+  or not an address is refused with 400 (`connect_rejected reason=client_ip_missing`), instead of falling back to
+  the peer address or to `X-Forwarded-For` (`server.ts`, `trustedClientIpHeader` in `limits.ts`). Keep the
+  proxy overwriting `X-Real-IP`: a header the client can forge defeats the guard.
+
+No automation in this release. Every automation surface of the bridge, and how this config turns it off:
+
+| Surface | Off by |
+|---|---|
+| `/mcp` (hosted MCP relay) | `BRIDGE_MCP_DEV_TOKENS` empty and `BRIDGE_MCP` not `on`: no relay, the path falls through to the 404 handler |
+| `/oauth/*`, `/.well-known/oauth*` (pairing) | `BRIDGE_MCP` not `on`: no OAuth server is built |
+| `/routines` (HTTP) | `BRIDGE_ROUTINES_DIR=none`: no store, answers 404 (`OPTIONS` still gets the CORS 204) |
+| the in-band `routines` text request | same: replies `routines: null`, `automation: false`, `preview: false` |
+| the `automation` / `preview` UI flags | `BRIDGE_AUTOMATION_ACCOUNTS` and `BRIDGE_PREVIEW_ACCOUNTS` empty; the second is set explicitly because unset it falls back to `BRIDGE_MCP_ACCOUNTS` |
+| session handover, per-session egress, capture | `BRIDGE_HANDOVER_SECRET` / `BRIDGE_MCP_SECRET`, `BRIDGE_EGRESS_SERVERS`, `BRIDGE_CAPTURE` left unset |
+| `POST /client-preworld` automation usage events | not switched off here: passive telemetry the page sends; the client edition switch (plan step 4) stops it being sent |
+
 ## Deploying
 
 playwebac.com runs the bridge on AWS (docs/aws-hosting.md: one EC2 host, nginx in

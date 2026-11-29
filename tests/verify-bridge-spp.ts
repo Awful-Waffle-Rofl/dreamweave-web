@@ -59,6 +59,25 @@ describe('resolveBridgeConfig: SPP opt-in', () => {
   });
 });
 
+describe('guard A: SPP in production needs a trusted proxy and its client-IP header', () => {
+  const prod = { NODE_ENV: 'production', BRIDGE_SPP: '1' };
+  it('refuses to start in production with SPP and no trusted proxy', () => {
+    expect(() => resolveBridgeConfig([], prod)).toThrow(/no trusted proxy client-IP header/);
+  });
+  it('refuses a trusted proxy without the client-IP header, and the header without the proxy', () => {
+    expect(() => resolveBridgeConfig([], { ...prod, BRIDGE_TRUST_PROXY: '1' })).toThrow(/no trusted proxy/);
+    expect(() => resolveBridgeConfig([], { ...prod, BRIDGE_CLIENT_IP_HEADER: 'x-real-ip' })).toThrow(/no trusted proxy/);
+  });
+  it('covers multi-mode SPP servers too', () => {
+    expect(() => resolveBridgeConfig([], { NODE_ENV: 'production', BRIDGE_SPP_SERVERS: 'dw' })).toThrow(/no trusted proxy/);
+  });
+  it('starts in production with both set, and outside production without them; SPP off is unaffected', () => {
+    expect(resolveBridgeConfig([], { ...prod, BRIDGE_TRUST_PROXY: '1', BRIDGE_CLIENT_IP_HEADER: 'x-real-ip' }).spp.pinned).toBe(true);
+    expect(resolveBridgeConfig([], { BRIDGE_SPP: '1' }).spp.pinned).toBe(true);
+    expect(resolveBridgeConfig([], { NODE_ENV: 'production' }).spp.pinned).toBe(false);
+  });
+});
+
 interface Received { header: Buffer; payload: Buffer; port: number }
 
 /** A UDP server standing in for ACE; `reply` decides what goes back. */
@@ -133,6 +152,32 @@ describe('bridge with SPP on', () => {
     const server = await gameServer((d) => d.subarray(SPP_HEADER_SIZE)); // forgets to echo
     const url = await bridgeTo(server.port, { BRIDGE_SPP: '1' });
     expect(await send(await open(url, '203.0.113.7'), 1)).toBeNull();
+  });
+});
+
+describe('guard B: with SPP and a trusted proxy, an upgrade without the client-IP header is refused', () => {
+  const noHeader = (url: string, headers: Record<string, string> = {}) => new Promise<string>((resolve) => {
+    const ws = new WebSocket(url, { headers });
+    ws.once('open', () => { cleanups.push(() => ws.close()); resolve('open'); });
+    ws.once('unexpected-response', (_req, res) => { resolve(`http ${res.statusCode}`); res.resume(); });
+    ws.once('error', (e) => resolve(`error ${e.message}`));
+  });
+
+  it('answers 400 and never sends a datagram, instead of using the peer address', async () => {
+    const server = await gameServer((d) => d);
+    const url = await bridgeTo(server.port, { BRIDGE_SPP: '1' });
+    expect(await noHeader(url)).toBe('http 400');
+    expect(await noHeader(url, { 'x-real-ip': 'not an address' })).toBe('http 400');
+    expect(await noHeader(url, { 'x-forwarded-for': '203.0.113.7' })).toBe('http 400'); // XFF is no substitute
+    expect(server.got).toHaveLength(0);
+    // The same bridge still admits a request that carries the header.
+    expect(await send(await open(url, '203.0.113.7'), 3)).toEqual(Buffer.alloc(24, 3));
+  });
+
+  it('does not apply when SPP is off (an ordinary proxied bridge keeps its fallback)', async () => {
+    const server = await gameServer((d) => d);
+    const url = await bridgeTo(server.port, {});
+    expect(await noHeader(url)).toBe('open');
   });
 });
 

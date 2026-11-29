@@ -385,6 +385,15 @@ export function resolveBridgeConfig(
   const captureRequested = env.BRIDGE_CAPTURE || '';
   const captureRefused = production && captureRequested !== '';
 
+  // Guard A (DreamWeave relay): SPP stamps each player's address into every datagram, and that address comes
+  // from the trusted proxy's client-IP header. In production without both, every header would carry the
+  // reverse proxy's own address and the game server would see one household. Fail closed at startup.
+  const sppOn = truthy(env.BRIDGE_SPP) || (env.BRIDGE_SPP_SERVERS ?? '').split(',').some(x => x.trim() !== '');
+  const clientIpHeader = env.BRIDGE_CLIENT_IP_HEADER?.trim().toLowerCase() || undefined;
+  if (production && sppOn && (trustProxyHops <= 0 || !clientIpHeader)) {
+    throw new Error('SPP is on in production but no trusted proxy client-IP header is configured: set BRIDGE_TRUST_PROXY=1 and BRIDGE_CLIENT_IP_HEADER=<header the proxy overwrites, e.g. x-real-ip>');
+  }
+
   const urlRaw = env.BRIDGE_SERVERS_URL;
   const cacheRaw = env.BRIDGE_SERVERS_CACHE;
   const d = DEFAULT_LIMITS;
@@ -403,7 +412,7 @@ export function resolveBridgeConfig(
     impairment: resolveImpairment(env),
     mode,
     trustProxyHops,
-    clientIpHeader: env.BRIDGE_CLIENT_IP_HEADER?.trim().toLowerCase() || undefined,
+    clientIpHeader,
     spp: {
       pinned: truthy(env.BRIDGE_SPP),
       servers: new Set((env.BRIDGE_SPP_SERVERS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)),

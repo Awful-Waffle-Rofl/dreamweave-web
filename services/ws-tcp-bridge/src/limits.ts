@@ -127,6 +127,20 @@ export function clientIp(
   return normalizeAddress(parts[parts.length - trustProxyHops]);
 }
 
+/**
+ * The client address a trusted proxy's single-value header (BRIDGE_CLIENT_IP_HEADER) carries, or null when
+ * the header is absent or not an address. Guard B (server.ts) refuses an upgrade when this is null under
+ * SPP, so a request that bypassed the proxy's header never falls back to the peer address (clientIp above).
+ */
+export function trustedClientIpHeader(
+  headers: Record<string, string | string[] | undefined>,
+  clientIpHeader: string,
+): string | null {
+  const h = headers[clientIpHeader.toLowerCase()];
+  const v = (Array.isArray(h) ? h[0] : h)?.trim();
+  return v && /^[0-9a-fA-F:.]+$/.test(v) ? normalizeAddress(v) : null;
+}
+
 /** Loopback peers (local dev tools, the dev client) skip per-IP limits. */
 export function isLoopbackAddress(ip: string): boolean {
   const a = normalizeAddress(ip);
