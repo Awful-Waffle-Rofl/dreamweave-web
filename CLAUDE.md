@@ -11,11 +11,17 @@ Read `NOTICE.md` for what this fork is and is not.
   `--repo Awful-Waffle-Rofl/dreamweave-web` (and `--base main` on create), or it targets jakemmarsh/webac.
 - DreamWeave never hosts, streams or bundles the game's dat files, and never uses webAC's dat CDN. Players
   either download the community archive from mega.nz in their own browser after consenting, or pick their
-  own files. No game-data request of any kind before that consent.
-- No automation in the DreamWeave edition (no agent/MCP, routines, plugins, pairing). One edition switch
-  (`isDreamWeave()` in `packages/renderer/src/dreamweave/edition.ts`) governs every entry point, through the
-  guards in `packages/renderer/src/dreamweave/automationEntry.ts`; the relay refuses to start with any
-  automation variable set to a non-empty value.
+  own files. No dat or game-file request before that consent.
+- No automation in the DreamWeave edition (no agent/MCP, routines, plugins, pairing).
+  `isDreamWeave()` in `packages/renderer/src/dreamweave/edition.ts` is only the edition predicate; the
+  automation switch is `automationAllowed()` in the same file, and it is always false for DreamWeave. Any new
+  automation entry point must go through a guard in `packages/renderer/src/dreamweave/automationEntry.ts` or
+  check `automationAllowed()` itself - never `isDreamWeave()` alone.
+- The relay (`services/ws-tcp-bridge`, dreamweave-web#4) fails closed when SPP is on: it refuses to start if
+  any of `BRIDGE_MCP`, `BRIDGE_MCP_DEV_TOKENS`, `BRIDGE_MCP_ACCOUNTS`, `BRIDGE_AUTOMATION_ACCOUNTS`,
+  `BRIDGE_PREVIEW_ACCOUNTS`, `BRIDGE_HANDOVER_SECRET`, `BRIDGE_MCP_SECRET` or `BRIDGE_EGRESS_SERVERS` is
+  non-empty, if `BRIDGE_ROUTINES_DIR` is not exactly `none`, or if the trusted-proxy pair is missing. With
+  SPP off it does not check; keep the DreamWeave env template's `BRIDGE_SPP=1`.
 - Keep upstream files' diffs minimal: put DreamWeave code under `dreamweave/` and call it from guarded hook
   points (`isDreamWeave()`), so upstream merges stay easy.
 - ASCII hyphens only in code, docs, commits and player-facing text.
@@ -27,11 +33,14 @@ Read `NOTICE.md` for what this fork is and is not.
   THROWAWAY worktree at the same base, run it, and compare the failing-file SETS (not the counts - the JSON
   reporter's suite count differs from the console's file count).
 - Never `git stash` to get a baseline: the stash stack is shared across worktrees and other sessions.
-- A machine-wide lock serialises full runs (`tests/_harness/suite-guard.ts`). `ACJS_TEST_LOCK=0` skips it;
-  use that only for targeted single files, never for full runs on a shared machine.
-- `tests/verify-test-suite-hygiene.ts` forbids tests that read `packages/**` source text. Source-pin tests
-  are not available here: to make wiring in `main.ts` testable, extract the logic into a function and call it.
-- `tests/verify-no-random-in-gameplay.ts` scans source text, so even a COMMENT naming a forbidden API trips it.
+- Every vitest run passes a machine-wide lock and a free-memory gate (`tests/_harness/suite-guard.ts`), so
+  even a single-file run can wait behind another session's full run. `ACJS_TEST_LOCK=0` skips both; use it
+  only for targeted single files, never for full runs on a shared machine.
+- `tests/verify-test-suite-hygiene.ts` forbids NEW tests that read `packages/**/*.ts` source text (existing
+  ones are grandfathered in `tests/source-grep-baseline.json`, which may only shrink). Source-pin tests are not
+  available for new work: to make wiring in `main.ts` testable, extract the logic into a function and call it.
+- `tests/verify-no-random-in-gameplay.ts` scans source lines for `Math.random`, so even a COMMENT containing
+  that token trips it outside the approved directories.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it
   alone before treating it as a regression.
 - A new worktree has no `node_modules`: run `npm ci` in it first.
