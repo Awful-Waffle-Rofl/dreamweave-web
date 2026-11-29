@@ -25,7 +25,7 @@ export function createStartView(d: StartDeps): ViewHandle {
   const grid = h(doc, 'div', 'dwfd-grid');
   root.append(grid, h(doc, 'p', 'dwfd-fine', C.footer));
 
-  // ── account card ──
+  // -- account card --
   const tips = [tip(doc, C.accountTip, C.accountTipLabel), tip(doc, C.rememberTip, C.rememberTipLabel, { small: true }), tip(doc, C.filesTip, C.filesTipLabel)];
   const acct = card(doc, { step: '1', headingId: 'dwfd-acct-h', heading: C.accountHeading, tip: tips[0] });
   const hint = h(doc, 'div', 'dwfd-hint',
@@ -48,7 +48,7 @@ export function createStartView(d: StartDeps): ViewHandle {
   form.addEventListener('submit', (e) => { e.preventDefault(); void d.account.continue(); });
   acct.body.append(hint, form);
 
-  // ── files card ──
+  // -- files card --
   const files = card(doc, { step: '2', headingId: 'dwfd-files-h', heading: C.filesHeading, tip: tips[2] });
   grid.append(acct.section, files.section);
   const filesHost = h(doc, 'div', 'dwfd-files');
@@ -125,7 +125,7 @@ export function createStartView(d: StartDeps): ViewHandle {
     };
   }
 
-  // ── patching ──
+  // -- patching --
   const syncAccount = (s: FrontDoorState): void => {
     const a = s.account;
     // Typing updates the state first, so a difference here is an outside change (prefill, sign out): show it.
