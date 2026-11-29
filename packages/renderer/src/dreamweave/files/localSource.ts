@@ -11,7 +11,10 @@
  * while this tab is loading.
  */
 import { DAT_FILE_NAMES, DATS_LOCK_NAME, OPFS_DATS_DIR, REQUIRED_ROLES, type DatRole } from './pins.js';
+import { LOCAL_FILES_BUSY_TEXT, LocalGameFileError } from './localGameFileError.js';
 import { readDatState, type DatStateV1 } from './state.js';
+
+export { LocalGameFileError } from './localGameFileError.js';
 
 /** The OPFS surface the boot read needs (a window getDirectory() root). */
 export interface LocalDatDir {
@@ -21,15 +24,7 @@ export interface LocalDatDir {
 
 /** navigator.locks, as far as the shared read needs it. */
 export interface SharedLockManager {
-  request<T>(name: string, opts: { mode: 'shared' }, cb: (lock: unknown) => Promise<T>): Promise<T>;
-}
-
-/** The game files are missing, incomplete or damaged. patchFailureText words this for the player. */
-export class LocalGameFileError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'LocalGameFileError';
-  }
+  request<T>(name: string, opts: { mode: 'shared'; signal?: AbortSignal }, cb: (lock: unknown) => Promise<T>): Promise<T>;
 }
 
 /** Why `role` may not be read from `state`, or null when it may. */
@@ -54,13 +49,14 @@ async function sizeOnDisk(dir: LocalDatDir, role: DatRole): Promise<number | nul
 }
 
 /**
- * Roles the boot needs (every required role, and highres when state says it is complete) whose file is
- * absent or a different size than state.json recorded. Empty means the files on disk match the record.
+ * Required roles whose file is absent or a different size than state.json recorded. Empty means the files
+ * on disk match the record. highres is NOT checked: it is optional, and a bad one degrades safely
+ * (ensureHighResDat catches the read error), so it must never send the player back to first-run.
  */
 export async function damagedLocalFiles(state: DatStateV1, root?: LocalDatDir): Promise<DatRole[]> {
-  const roles: DatRole[] = [...REQUIRED_ROLES, ...(state.files.highres?.complete ? ['highres' as const] : [])];
+  const roles: readonly DatRole[] = REQUIRED_ROLES;
   let dir: LocalDatDir;
-  try { dir = await datsDir(root); } catch { return roles; }
+  try { dir = await datsDir(root); } catch { return [...roles]; }
   const bad: DatRole[] = [];
   for (const role of roles) {
     if ((await sizeOnDisk(dir, role)) !== state.files[role]?.size) bad.push(role);
@@ -74,7 +70,23 @@ function defaultLocks(): SharedLockManager | null {
 }
 
 /** One DAT's whole bytes from the player's OPFS copy. Throws LocalGameFileError when state.json does not vouch for it. */
-export async function readLocalDat(role: DatRole, root?: LocalDatDir, locks: SharedLockManager | null = defaultLocks()): Promise<ArrayBuffer> {
+export const LOCK_WAIT_MS = 30_000;
+
+export interface ReadLocalOptions {
+  /** The boot's own abort (the patch Cancel). */
+  signal?: AbortSignal;
+  /** How long to wait for another tab's exclusive work before giving up (default 30 s). */
+  timeoutMs?: number;
+}
+
+function lockWaitSignal(opts: ReadLocalOptions): AbortSignal | undefined {
+  const timeout = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(opts.timeoutMs ?? LOCK_WAIT_MS) : undefined;
+  const all = [opts.signal, timeout].filter((x): x is AbortSignal => !!x);
+  if (all.length <= 1) return all[0];
+  return typeof AbortSignal.any === 'function' ? AbortSignal.any(all) : all[0];
+}
+
+export async function readLocalDat(role: DatRole, root?: LocalDatDir, locks: SharedLockManager | null = defaultLocks(), opts: ReadLocalOptions = {}): Promise<ArrayBuffer> {
   const read = async (): Promise<ArrayBuffer> => {
     const state = await readDatState(root as never);
     const refusal = localDatRefusal(role, state);
@@ -92,5 +104,12 @@ export async function readLocalDat(role: DatRole, root?: LocalDatDir, locks: Sha
     }
     return bytes;
   };
-  return locks ? locks.request(DATS_LOCK_NAME, { mode: 'shared' }, read) : read();
+  if (!locks) return read();
+  try {
+    // The signal only ends the WAIT for the lock; once granted, the read runs to the end.
+    return await locks.request(DATS_LOCK_NAME, { mode: 'shared', signal: lockWaitSignal(opts) }, read);
+  } catch (e) {
+    if ((e as { name?: string })?.name === 'AbortError') throw new LocalGameFileError(LOCAL_FILES_BUSY_TEXT, 'busy');
+    throw e;
+  }
 }

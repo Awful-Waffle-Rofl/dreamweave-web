@@ -10,6 +10,7 @@ import { BOOT_NOTICE_BUTTON_LABEL_ARGB, BOOT_NOTICE_FONT_STACK, BOOT_NOTICE_GEOM
 import { cssFromArgb } from '../../ui/DatTextStyle.js';
 import { DEFAULT_TEXT_OUTLINE_ARGB } from '../../ui/TextOutline.js';
 import { pickGameFiles } from './GameFilesClient.js';
+import { DATS_LOCK_NAME } from './pins.js';
 import { bootReadiness } from './state.js';
 import type { GameFilesClient } from './GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, LocalImportResult } from './types.js';
@@ -55,6 +56,8 @@ export interface FirstRunOptions {
   doneDelayMs?: number;
   /** How often to re-read state.json while a 'busy' refusal shows (another tab holds the files). */
   busyPollMs?: number;
+  /** Whether another tab still holds the files' lock: true/false, or null when the browser cannot say. */
+  lockHeld?: () => Promise<boolean | null>;
   pick?: () => Promise<File[] | null>;
   doc?: Document;
 }
@@ -69,6 +72,12 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
   const doc = opts.doc ?? document;
   const doneDelay = opts.doneDelayMs ?? 1200;
   const busyPollMs = opts.busyPollMs ?? 3000;
+  const lockHeld = opts.lockHeld ?? (async (): Promise<boolean | null> => {
+    try {
+      const q = await (navigator as { locks?: { query(): Promise<{ held?: Array<{ name?: string }> }> } }).locks?.query();
+      return q ? !!q.held?.some((l) => l.name === DATS_LOCK_NAME) : null;
+    } catch { return null; }
+  });
   const pick = opts.pick ?? (() => pickGameFiles());
   const G = BOOT_NOTICE_GEOMETRY;
 
@@ -222,7 +231,13 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
       if (pollTimer !== null || finished) return;
       pollTimer = setInterval(() => {
         void client.readState().then((state) => {
-          if (!finished && !busy && bootReadiness(state).ready) succeed({ ok: true, status: 'complete', perFile: [], state });
+          if (finished || busy) return;
+          if (bootReadiness(state).ready) { succeed({ ok: true, status: 'complete', perFile: [], state }); return; }
+          // Not ready and nothing holds the files any more: the other job ended without finishing. Stop
+          // waiting, drop the busy message and let the player start again.
+          void lockHeld().then((held) => {
+            if (held === false && !finished && !busy && pollTimer !== null) { stopPoll(); showErrors([]); }
+          });
         }, () => { /* try again next tick */ });
       }, busyPollMs);
     };

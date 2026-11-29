@@ -177,11 +177,26 @@ describe('the boot gate: disk check and failures', () => {
     }
   });
 
-  it('complete state + files of the recorded sizes on a (fake) OPFS goes straight on (highres checked only when recorded complete)', async () => {
+  it('complete state + files of the recorded sizes on a (fake) OPFS goes straight on; a damaged OPTIONAL highres is not checked', async () => {
     const full = { [DAT_FILE_NAMES.portal]: { size: DAT_PINS.portal!.size }, [DAT_FILE_NAMES.cell]: { size: DAT_PINS.cell!.size }, [DAT_FILE_NAMES.local]: { size: DAT_PINS.local!.size } };
     expect(await damagedLocalFiles(READY(), fakeOpfs(READY(), full))).toEqual([]);
     const withHighres = { ...READY(), files: { ...READY().files, highres: file('highres', { size: 500 }) } };
-    expect(await damagedLocalFiles(withHighres, fakeOpfs(withHighres, full))).toEqual(['highres']);
+    expect(await damagedLocalFiles(withHighres, fakeOpfs(withHighres, full))).toEqual([]);
+  });
+
+  it('a damaged highres with the three required files intact: the boot continues, no first-run', async () => {
+    const full = { [DAT_FILE_NAMES.portal]: { size: DAT_PINS.portal!.size }, [DAT_FILE_NAMES.cell]: { size: DAT_PINS.cell!.size }, [DAT_FILE_NAMES.local]: { size: DAT_PINS.local!.size } };
+    const withHighres = { ...READY(), files: { ...READY().files, highres: file('highres', { size: 500 }) } };
+    // highres complete in state.json, on disk a wrong size.
+    const root = fakeOpfs(withHighres, { ...full, [DAT_FILE_NAMES.highres]: { size: 499 } });
+    let shown = 0;
+    const r = await runBootGate({
+      sweep: async () => ({ ok: true }), readState: async () => withHighres,
+      verifyFiles: (st) => damagedLocalFiles(st, root),
+      showFirstRun: async () => { shown++; },
+    });
+    expect(shown).toBe(0);
+    expect(r.firstRun).toBe(false);
   });
 });
 
@@ -271,6 +286,39 @@ describe('readLocalDat: typed error and the shared lock', () => {
     await p;
     expect(locks.tryExclusive()).toBe(true);
     expect(calls).toEqual([{ name: DATS_LOCK_NAME, mode: 'shared' }]);
+  });
+
+  it('N2: an exclusive holder that outlasts the wait aborts the request with the busy LocalGameFileError, which patchFailureText words', async () => {
+    const locks: SharedLockManager = {
+      request: (_n, opts) => new Promise((_res, rej) => { opts.signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError'))); }),
+    };
+    const root = fakeOpfs(READY(), { [DAT_FILE_NAMES.local]: { size: DAT_PINS.local!.size } });
+    const err = await readLocalDat('local', root, locks, { timeoutMs: 20 }).catch((e) => e);
+    expect(err).toBeInstanceOf(LocalGameFileError);
+    expect(err.kind).toBe('busy');
+    expect(err.message).toBe('Your game files are being updated in another tab. Close the other DreamWeave tab or wait, then reload.');
+    expect(patchFailureText(err)).toBe('Your game files are being updated in another tab. Close the other DreamWeave tab or wait, then reload.');
+  });
+
+  it('N2: the boot\'s own abort signal also ends the wait', async () => {
+    const ctl = new AbortController();
+    const locks: SharedLockManager = {
+      request: (_n, opts) => new Promise((_res, rej) => { opts.signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError'))); }),
+    };
+    const p = readLocalDat('local', fakeOpfs(READY(), {}), locks, { signal: ctl.signal, timeoutMs: 60_000 });
+    ctl.abort();
+    await expect(p).rejects.toBeInstanceOf(LocalGameFileError);
+  });
+
+  it('N2: a lock that is granted is never cut short by the timeout (the signal only bounds the wait)', async () => {
+    const locks: SharedLockManager = { request: async (_n, _o, cb) => { await new Promise((r) => setTimeout(r, 40)); return cb(null); } };
+    const root = fakeOpfs(READY(), { [DAT_FILE_NAMES.local]: { size: DAT_PINS.local!.size } });
+    expect((await readLocalDat('local', root, locks, { timeoutMs: 10 })).byteLength).toBe(DAT_PINS.local!.size);
+  });
+
+  it('N4: PatchScreen reaches the error class through its own tiny module', async () => {
+    const mod = await import('../packages/renderer/src/dreamweave/files/localGameFileError.js');
+    expect(mod.LocalGameFileError).toBe(LocalGameFileError);
   });
 
   it('DATS_LOCK_NAME is the lock F2 writers take', () => {
@@ -386,7 +434,7 @@ describe('dreamweaveBootGate (bootEntry)', () => {
 // ── the first-run screen ──
 const ev = (win: { Event: typeof Event }, el: Element, type: string) => el.dispatchEvent(new win.Event(type));
 
-async function screen(opts: { pick?: () => Promise<File[] | null>; busyPollMs?: number; doneDelayMs?: number } = {}) {
+async function screen(opts: { pick?: () => Promise<File[] | null>; busyPollMs?: number; doneDelayMs?: number; lockHeld?: () => Promise<boolean | null> } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 720 });
   const doc = win.document as Document;
@@ -601,6 +649,34 @@ describe('the first-run screen: another tab holds the files (busy)', () => {
     await done;
     expect(doc.getElementById('dreamweave-first-run')).toBeNull();
     expect(q('.first-run-done')).toBeNull(); // closed
+  });
+
+  it('N5: not ready and no lock held any more: stops polling and clears the busy message back to the choice', async () => {
+    let held: boolean | null = true;
+    const { startMega, resultOf, tick2, doc, q, workers } = await screen({ busyPollMs: 5, lockHeld: async () => held });
+    const w = await startMega();
+    resultOf(w, { ok: false, status: 'error', error: BUSY_MESSAGE, busy: true, perFile: [], state: null });
+    await tick2();
+    expect(doc.querySelectorAll('.first-run-error')).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(doc.querySelectorAll('.first-run-error')).toHaveLength(1); // still held: keeps waiting
+    held = false;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(doc.querySelectorAll('.first-run-error')).toHaveLength(0);
+    expect(q<HTMLElement>('.first-run-choice').style.display).toBe('');
+    const n = workers[0].posted.filter((m) => m.type === 'read-state').length;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(workers[0].posted.filter((m) => m.type === 'read-state').length).toBe(n); // polling stopped
+    expect(doc.getElementById('dreamweave-first-run')).not.toBeNull();
+  });
+
+  it('N5: a browser that cannot say (null) keeps waiting', async () => {
+    const { startMega, resultOf, tick2, doc } = await screen({ busyPollMs: 5, lockHeld: async () => null });
+    const w = await startMega();
+    resultOf(w, { ok: false, status: 'error', error: BUSY_MESSAGE, busy: true, perFile: [], state: null });
+    await tick2();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(doc.querySelectorAll('.first-run-error')).toHaveLength(1);
   });
 
   it('a new Start stops the polling', async () => {

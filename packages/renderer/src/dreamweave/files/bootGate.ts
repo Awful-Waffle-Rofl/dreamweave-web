@@ -36,5 +36,7 @@ export async function runBootGate(deps: BootGateDeps): Promise<{ firstRun: boole
   for (;;) {
     await deps.showFirstRun();
     if (await isReady(deps)) return { firstRun: true };
+    // A screen that reports done without the files being ready must not spin the event loop.
+    await new Promise((r) => setTimeout(r, 0));
   }
 }

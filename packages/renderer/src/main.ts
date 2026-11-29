@@ -987,10 +987,15 @@ async function loadEraDat(
   // (era/EraBoot.ts loadDatFromSource; dreamweave/files/localSource.ts).
   return loadDatFromSource(src, {
     readLocalDat: async (role) => {
-      if (patchPlan.splash) renderSplashLabel('load-text-right', 'Loading game files');
-      const buf = await (await import('./dreamweave/files/localSource.js')).readLocalDat(role);
-      if (patchCancelled) throw patchAbortError();
-      return buf;
+      if (patchScreenActive && patchPlan.splash) renderSplashLabel('load-text-right', 'Loading game files');
+      try {
+        const buf = await (await import('./dreamweave/files/localSource.js')).readLocalDat(role, undefined, undefined, { signal: patchAbort?.signal });
+        if (patchCancelled) throw patchAbortError();
+        return buf;
+      } catch (e) {
+        if (patchCancelled) throw patchAbortError(); // the Cancel aborted the lock wait
+        throw e;
+      }
     },
     fetchDat: (u) => fetchDat(u.url, label, onProgress, u.cacheNamespace),
   });
