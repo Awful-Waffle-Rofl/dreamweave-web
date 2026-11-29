@@ -1602,7 +1602,6 @@ async function main() {
   if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
   // F5: the gate resolves only once the files are ready; read the stored account for a one-click return (no-op outside DreamWeave; dreamweave/return/wiring.ts).
   await returnFilesReady();
->>>>>>> 8d3bf7e (DreamWeave F5: one-click return and account claim)
   preworldReporter.bootStage('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch

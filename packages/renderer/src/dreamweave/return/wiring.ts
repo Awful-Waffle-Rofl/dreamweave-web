@@ -1,22 +1,21 @@
 /**
  * DreamWeave F5 (plan r2 step 9): main.ts's one hook point for one-click return and claim.
  *
- * Every export is a no-op outside the DreamWeave edition, and while no AccountSource is bound (the state
- * of this branch: step 8 owns the credential store and has not merged here).
+ * Every export is a no-op outside the DreamWeave edition.
  *
- * TODO(step 8 wiring, orchestrator): once packages/renderer/src/dreamweave/onboarding/accountStore.ts is on
- * main, rename ./accountSourceReal.ts.example to ./accountSourceReal.ts and make `boundSource()` below return
- * its `realAccountSource` (import it here). That is the ONLY change needed; main.ts already calls everything in
- * this file. (Step 8's creator runs inside the boot gate, so a new record exists before returnFilesReady() reads it.)
+ * The credential store is step 8's (onboarding/accountStore.ts), bound in accountSourceReal.ts. Step 8's creator runs
+ * inside the boot gate (bootEntry.ts: firstRunEntry / offerStandalone are awaited before the gate resolves), so a
+ * record created this session already exists when returnFilesReady() reads it.
  */
 import { edition, isDreamWeave } from '../edition.js';
+import { realAccountSource } from './accountSourceReal.js';
 import { ReturnController } from './returnController.js';
 import type { LoginFailure, StoredLoginRefusal } from './returnPlan.js';
 import type { AccountRecordLike, AccountSource } from './types.js';
 
-/** TODO(step 8 wiring): return the real source (see the header). Null until then. */
-let injected: AccountSource | null = null;
-function boundSource(): AccountSource | null { return injected; }
+/** undefined: the real store. A test may inject a fake, or null for "no store". */
+let injected: AccountSource | null | undefined;
+function boundSource(): AccountSource | null { return injected === undefined ? realAccountSource : injected; }
 
 /** Test seam: the source the next controller is built with (the real one is bound in boundSource()). */
 export function setReturnSourceForTest(source: AccountSource | null): void { injected = source; controller = null; }
@@ -28,7 +27,7 @@ const ctl = (): ReturnController | null => {
 };
 
 /** Test hook: back to a fresh controller. */
-export function resetReturnWiring(): void { controller = null; injected = null; }
+export function resetReturnWiring(): void { controller = null; injected = undefined; }
 
 /** The boot gate resolved: the game files are ready. Reads the stored account. */
 export async function returnFilesReady(): Promise<void> {

@@ -1,7 +1,0 @@
-// DreamWeave F5: bind step 8's credential store. Rename to accountSourceReal.ts once
-// packages/renderer/src/dreamweave/onboarding/accountStore.ts is on main (it does not exist on this branch,
-// so this file is not compiled here), then import `realAccountSource` in wiring.ts's boundSource().
-import { getAccount, markClaimed, updatePassword } from '../onboarding/accountStore.js';
-import type { AccountSource } from './types.js';
-
-export const realAccountSource: AccountSource = { getAccount, markClaimed, updatePassword };

@@ -12,6 +12,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
+import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bootEntry.js';
+import { memoryBackend, saveNewAccountIfMissing, setAccountBackend } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
+import { DAT_FILE_NAMES, DAT_PINS, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { emptyState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { PASSWORD_MISMATCH_BOOT_REASON } from '../packages/renderer/src/session/AccountBoot.js';
 import { LOGIN_FILE_NAME, RETURN_COPY } from '../packages/renderer/src/dreamweave/return/copy.js';
@@ -144,8 +148,9 @@ describe('the upstream edition is unaffected', () => {
     expect(returnLoginFailed({ kind: 'boot', reason: PASSWORD_MISMATCH_BOOT_REASON })).toBeNull();
   });
 
-  it('dreamweave with no account source bound yet (step 8 wiring pending): inert', async () => {
+  it('dreamweave with no store (null injected): inert', async () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
+    setReturnSourceForTest(null);
     await returnFilesReady();
     expect(returnTakeAutoLogin()).toBeNull();
   });
@@ -630,5 +635,35 @@ describe('the banner and boot notices', () => {
     await tick();
     expect(banner.style.display).toBe('flex');
     expect(banner.inert).toBe(false);
+  });
+});
+
+describe('step 8 wiring: the real credential store, with the creator inside the boot gate', () => {
+  afterEach(() => setAccountBackend(null));
+
+  it('a record the creator saves during the gate is seen by prepare(): auto-login for it and the banner, no reload', async () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const backend = memoryBackend();
+    setAccountBackend(backend);
+    const order: string[] = [];
+    const onboarding = {
+      needsCharacter: async () => false,
+      firstRunEntry: () => { throw new Error('not used: the files are already ready'); },
+      offerStandalone: async () => { order.push('creator'); await saveNewAccountIfMissing('dreamweave'); order.push('creator-saved'); },
+    };
+    const file = (role: DatRole): DatFileStateV1 => {
+      const pin = DAT_PINS[role];
+      return { name: DAT_FILE_NAMES[role], size: pin?.size ?? 1000, sha256: pin?.sha256 ?? 'a'.repeat(64), pinned: !!pin, source: 'local', complete: true, resume: null, error: null };
+    };
+    const ready: DatStateV1 = { ...emptyState(), files: { portal: file('portal'), cell: file('cell'), local: file('local') } };
+    const client = { sweep: async () => ({ ok: true }), readState: async () => ready, dispose: () => undefined };
+    await dreamweaveBootGate({ onboarding: onboarding as never, makeClient: () => client as never, verifyFiles: async () => [] });
+    expect(order).toEqual(['creator', 'creator-saved']); // the creator finished before the gate resolved
+    await returnFilesReady();
+    const login = returnTakeAutoLogin();
+    expect(login).not.toBeNull();
+    expect(login!.username).toMatch(/^dw/);
+    expect(login!.claimed).toBe(false);
+    expect(returnTakeAutoLogin()).toBeNull();
   });
 });
