@@ -28,7 +28,7 @@ preview.zoom(1);                             // notches: + towards the face, - t
 preview.dispose();
 
 const select = createLookPreview(canvas2, { fetcher: preview.debug.fetcher });  // share caches if both are up
-await select.setLook({ heritage, gender, setup, palette, sub_palettes, texture_changes, anim_parts });
+await select.setLook(summary.look, { heritage: summary.heritage, gender: summary.gender });  // look may be null
 ```
 
 - `appearanceInfo` is the creator's shape: `AppearanceInfo` from `@ac/shared`, as
@@ -52,13 +52,26 @@ ever shown.
 
 ### Look snapshots
 
-`CharacterLook` is `{ heritage, gender, setup, palette, sub_palettes: [{ palette, offset, length }],
-texture_changes: [{ part, old, new }], anim_parts: [{ part, model }] }`. `sub_palettes[].offset/length` are
-WIRE bytes. The kit multiplies them by 8 (`SUBPALETTE_WIRE_SCALE`), because webAC's parsed ranges are the
-bytes x 8 (`models/AppearanceOverrides.ts`). `heritage` + `gender` pick the set's pack. The set only carries
-starter pieces, so worn non-starter gear is dropped piece by piece: a missing part keeps the setup's own
-part, a missing texture keeps the part's surface, and a missing sub-palette leaves its range on the base
-palette. The status is then `partial`, and nothing is requested for the missing pieces.
+`setLook(look, { heritage, gender })` takes a character's `look` exactly as ACE's character summaries carry it
+(contract v1, ACE `Docs/WebClient/character-summaries-v1.md`):
+`{ setup, motion, palette, sub_palettes: [{ id, offset, length }], texture_changes: [{ part, old, new }],
+anim_parts: [{ part, model }] }`. `heritage` and `gender` are the summary's character fields; they pick the set's
+pack.
+
+- `sub_palettes[].offset/length` are WIRE bytes (0-255). The kit multiplies them by 8 (`SUBPALETTE_WIRE_SCALE`),
+  because webAC's parsed ranges are the bytes x 8 (`models/AppearanceOverrides.ts`).
+- `motion` is carried but not read: the figure poses with the chargen view's own animations.
+- A `null` look (no snapshot recorded yet) draws that heritage + sex's default figure, as the contract asks.
+- The set only carries starter pieces, so worn non-starter gear is dropped piece by piece: a missing part keeps
+  the setup's own part, a missing texture keeps the part's surface, and a missing sub-palette leaves its range on
+  the base palette. The status is then `partial`, and nothing is requested for the missing pieces.
+
+### Memory
+
+Every figure swap releases the materials and textures the shown figure does not draw
+(`PreviewFigures.releaseExcept`: the kit's own MaterialFactory / TextureManager sweeps). That also takes each
+released texture out of the global `textureSamplerPrefs` registry, which otherwise keeps every texture ever
+built (about 0.65 MB per build) for the life of the page. `dispose()` clears the rest.
 
 ## Network behaviour
 
@@ -114,6 +127,7 @@ never committed or bundled. Query parameters:
   controller (hold, spinner delay, latest wins, failure) and the look filter.
 - `tests/verify-frontdoor-preview-coverage.ts` is LOCAL ONLY (it needs `ACJS_DAT_DIR`). It walks every
   heritage + sex and every option value through this kit's fetch-then-build path. The DAT it reads holds only
-  what the fetcher requested. It also runs `setLook` (`ready` and `partial`) and a wire-level mutation (one
+  what the fetcher requested. It also runs `setLook` (`ready`, `partial`, the contract's golden look, a null look), a sampler-registry
+  growth check over 24 rebuilds, and a wire-level mutation (one
   dep dropped from a re-packed index must fail). With `ACJS_CHARGEN_SET_DIR` it also compares the on-disk
   pointer with a fresh build.

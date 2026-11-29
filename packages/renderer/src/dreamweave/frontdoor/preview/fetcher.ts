@@ -246,9 +246,10 @@ export class ChargenSetFetcher {
 
   private async inflate(stored: Uint8Array, hash: string, size: number | undefined, what: string): Promise<Uint8Array> {
     let bytes: Uint8Array;
-    try { bytes = await gunzip(stored); } catch (e) {
+    // The declared size caps the inflate (a gzip bomb or a wrong object stops at the cap, not at memory).
+    try { bytes = await gunzip(stored, size); } catch (e) {
       this.stats.rejected++;
-      throw new ChargenSetError(`${what}: not valid gzip (${e instanceof Error ? e.message : String(e)})`);
+      throw new ChargenSetError(`${what}: ${e instanceof ChargenSetError ? e.message : `not valid gzip (${e instanceof Error ? e.message : String(e)})`}`);
     }
     try { await verifyHashAsync(bytes, hash, size, what); } catch (e) { this.stats.rejected++; throw e; }
     return bytes;

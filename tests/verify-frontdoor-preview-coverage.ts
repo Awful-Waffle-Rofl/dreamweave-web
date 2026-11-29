@@ -73,7 +73,7 @@ async function walk(real: DatDatabase, tree: Tree, heritage: number, gender: num
   // First figure: exactly what setAppearance does.
   await fetcher.pack(heritage, gender);
   const sex = figures.sex(heritage, gender)!;
-  const variants = chargenCoverageVariants(sex);
+  const variants = chargenCoverageVariants(sex, figures.sources);
   const clicks = new Set(chargenClickVariants(sex).map(([n]) => n));
   const def = defaultAppearance(sex);
   await figures.prepareAppearance(heritage, gender, def as never);
