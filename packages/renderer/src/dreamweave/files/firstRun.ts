@@ -10,6 +10,7 @@ import { BOOT_NOTICE_BUTTON_LABEL_ARGB, BOOT_NOTICE_FONT_STACK, BOOT_NOTICE_GEOM
 import { cssFromArgb } from '../../ui/DatTextStyle.js';
 import { DEFAULT_TEXT_OUTLINE_ARGB } from '../../ui/TextOutline.js';
 import { pickGameFiles } from './GameFilesClient.js';
+import { bootReadiness } from './state.js';
 import type { GameFilesClient } from './GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, LocalImportResult } from './types.js';
 
@@ -28,6 +29,7 @@ export const FIRST_RUN_COPY = {
   cancel: 'Cancel',
   done: 'Game files ready.',
   persistRefused: 'Your browser may clear these files if your disk gets full.',
+  continueButton: 'Continue',
 } as const;
 
 const MB = 1024 * 1024;
@@ -51,6 +53,8 @@ export function progressLine(p: AcquisitionProgress): string {
 export interface FirstRunOptions {
   /** How long "Game files ready." stays up before the boot continues. */
   doneDelayMs?: number;
+  /** How often to re-read state.json while a 'busy' refusal shows (another tab holds the files). */
+  busyPollMs?: number;
   pick?: () => Promise<File[] | null>;
   doc?: Document;
 }
@@ -64,6 +68,7 @@ type Parts = { text: string; kind?: 'heading' | 'error' | 'note' | 'status' };
 export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOptions = {}): Promise<void> {
   const doc = opts.doc ?? document;
   const doneDelay = opts.doneDelayMs ?? 1200;
+  const busyPollMs = opts.busyPollMs ?? 3000;
   const pick = opts.pick ?? (() => pickGameFiles());
   const G = BOOT_NOTICE_GEOMETRY;
 
@@ -102,6 +107,7 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
         btn.style.background = f.background;
         btn.style.boxShadow = f.boxShadow;
         btn.style.textShadow = pressed ? outlineTextShadow(DEFAULT_TEXT_OUTLINE_ARGB) : 'none';
+        btn.dataset.pressed = pressed ? '1' : '0';
       };
       Object.assign(btn.style, {
         boxSizing: 'border-box', minWidth: `${G.buttonWidth}px`, height: `${G.buttonHeight}px`,
@@ -113,6 +119,8 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
       btn.addEventListener('mousedown', () => face(true));
       btn.addEventListener('mouseup', () => face(false));
       btn.addEventListener('mouseleave', () => face(false));
+      btn.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') face(true); });
+      btn.addEventListener('keyup', () => face(false));
       btn.addEventListener('click', onClick);
       return btn;
     };
@@ -181,16 +189,21 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     progress.append(line, controls);
 
     body.append(choice, progress, errors, note);
+    try { consent.focus(); } catch { /* a detached or headless document */ }
 
     let busy = false;
     let paused = false;
     let finished = false;
-    const showChoice = (): void => { choice.style.display = ''; progress.style.display = 'none'; paused = false; pauseBtn.textContent = FIRST_RUN_COPY.pause; };
+    let lastAction: HTMLElement = start;
+    const showChoice = (): void => {
+      choice.style.display = ''; progress.style.display = 'none'; paused = false; pauseBtn.textContent = FIRST_RUN_COPY.pause;
+      lastAction.focus();
+    };
     const showProgress = (local: boolean): void => {
       choice.style.display = 'none'; progress.style.display = '';
       line.textContent = local ? 'Copying game files: 0%.' : 'Downloading game files: 0%.';
       pauseBtn.style.display = local ? 'none' : '';
-      cancelBtn.style.display = local ? 'none' : '';
+      (local ? cancelBtn : pauseBtn).focus();
     };
     const togglePause = (): void => {
       paused = !paused;
@@ -202,24 +215,46 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     const showErrors = (lines: string[]): void => {
       errors.replaceChildren(...lines.map((l) => { const e = para({ text: l, kind: 'error' }, 'first-run-error'); e.setAttribute('role', 'alert'); return e; }));
     };
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    const stopPoll = (): void => { if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; } };
+    /** Another tab holds the files: keep re-reading state.json and carry on when it turns ready. */
+    const startPoll = (): void => {
+      if (pollTimer !== null || finished) return;
+      pollTimer = setInterval(() => {
+        void client.readState().then((state) => {
+          if (!finished && !busy && bootReadiness(state).ready) succeed({ ok: true, status: 'complete', perFile: [], state });
+        }, () => { /* try again next tick */ });
+      }, busyPollMs);
+    };
+    const succeed = (r: AcquisitionResult): void => {
+      stopPoll();
+      finished = true;
+      unsub();
+      choice.style.display = 'none'; progress.style.display = 'none'; errors.replaceChildren();
+      const done = para({ text: FIRST_RUN_COPY.done, kind: 'status' }, 'first-run-done');
+      done.setAttribute('role', 'status');
+      body.insertBefore(done, note);
+      const leave = (): void => { notice.close(); resolve(); };
+      if (r.state?.storagePersisted === false) {
+        // The browser may evict these files: keep the warning up until the player has seen it.
+        note.style.display = '';
+        const go = button(FIRST_RUN_COPY.continueButton, 'first-run-continue', leave);
+        body.insertBefore(go, note.nextSibling);
+        go.focus();
+      } else {
+        setTimeout(leave, doneDelay);
+      }
+    };
     const finish = (r: AcquisitionResult): void => {
       if (r.state?.storagePersisted === false) note.style.display = '';
-      if (r.ok) {
-        finished = true;
-        unsub();
-        choice.style.display = 'none'; progress.style.display = 'none'; errors.replaceChildren();
-        const done = para({ text: FIRST_RUN_COPY.done, kind: 'status' }, 'first-run-done');
-        done.setAttribute('role', 'status');
-        body.insertBefore(done, note);
-        setTimeout(() => { notice.close(); resolve(); }, doneDelay);
-        return;
-      }
+      if (r.ok) { succeed(r); return; }
       showChoice();
+      if (r.busy) startPoll();
     };
 
     async function runMega(): Promise<void> {
       if (busy || finished || !consent.checked) return;
-      busy = true; showErrors([]); showProgress(false);
+      busy = true; stopPoll(); lastAction = start; showErrors([]); showProgress(false);
       try {
         const r = await client.start({ source: 'mega', consent: true });
         if (r.status === 'cancelled') { showErrors([]); finish({ ...r, ok: false }); }
@@ -231,7 +266,7 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     }
     async function runLocal(files: File[]): Promise<void> {
       if (busy || finished) return;
-      busy = true; showErrors([]); showProgress(true);
+      busy = true; stopPoll(); lastAction = choose; showErrors([]); showProgress(true);
       try {
         const r: LocalImportResult = await client.start({ source: 'local', files });
         if (!r.ok) {

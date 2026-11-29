@@ -157,6 +157,22 @@ export type DatSource =
   // DreamWeave fork: the player's own end-of-retail file in OPFS (dreamweave/dats/v1), read whole, never fetched.
   | { kind: 'local'; role: EorDatRole };
 
+/** The two ways a source's bytes arrive; main.ts passes the real ones, tests pass spies. */
+export interface DatSourceLoaders {
+  readLocalDat(role: EorDatRole): Promise<ArrayBuffer>;
+  fetchDat(src: Extract<DatSource, { kind: 'url' }>): Promise<ArrayBuffer>;
+}
+
+/** One DAT's bytes: a local source is read from OPFS and NEVER fetched; a url source goes through the (cached) download. */
+export function loadDatFromSource(src: DatSource, loaders: DatSourceLoaders): Promise<ArrayBuffer> {
+  return src.kind === 'local' ? loaders.readLocalDat(src.role) : loaders.fetchDat(src);
+}
+
+/** The URL a byte-range splash read may use, or null for a local source (nothing to fetch). */
+export function rangedSplashUrl(src: DatSource): string | null {
+  return src.kind === 'url' ? src.url : null;
+}
+
 export interface EraDatPlan {
   era: EraProfile;
   /** Every end-of-retail role, plus `worldPortal` only when the era owns one. */
