@@ -91,7 +91,7 @@ describe('storage runs out mid-download', () => {
     store.quota = totalCompressed(a) + a.dats.local.length + (a.dats.cell.length >> 1) + 50_000;
     const r1 = await new MegaDownload(deps(a, store, fakeMega(a.cipher)), { consent: true, rangeSize: RANGE }).run(new AbortController().signal);
     expect(r1.ok).toBe(false);
-    expect(r1.error).toMatch(/^Ran out of storage space while writing client_\w+\.dat\. Free up disk space and press resume\.$/);
+    expect(r1.error).toMatch(/^Ran out of storage space while writing client_\w+\.dat \(QuotaExceededError\)\. Free up disk space\. Start the download again; it continues where it stopped\.$/);
     const s1 = readState(store, a);
     const failed = Object.values(s1.files).find((f) => f?.error)!;
     expect(failed.error).toMatch(/storage space/);
@@ -107,6 +107,23 @@ describe('storage runs out mid-download', () => {
     expect(r2.ok).toBe(true);
     expectFilesMatch(a, store);
     expect(dataBytes(a, mega2)).toBe(totalCompressed(a) - done1);
+  });
+});
+
+describe('other storage write failures', () => {
+  it('a write refused for another reason gets the generic storage message with its cause, and keeps the spool', async () => {
+    const a = syntheticArchive();
+    const store = new MemoryStore();
+    let once = true;
+    store.hooks.failWrite = (path) => (path === dat('client_cell_1.dat') && once ? ((once = false), new DOMException('locked', 'NoModificationAllowedError')) : null);
+    const r1 = await new MegaDownload(deps(a, store, fakeMega(a.cipher)), { consent: true, rangeSize: RANGE }).run(new AbortController().signal);
+    expect(r1.error).toBe("Could not write client_cell_1.dat to this browser's storage (NoModificationAllowedError). Start the download again; it continues where it stopped.");
+    const s1 = readState(store, a);
+    expect(s1.files.cell?.resume?.rangesDone.length ?? 0).toBeGreaterThan(0);
+    expect(store.get(work(spoolNameFor('client_cell_1.dat')))).toBeDefined();
+    const r2 = await new MegaDownload(deps(a, store, fakeMega(a.cipher)), { consent: true, rangeSize: RANGE }).run(new AbortController().signal);
+    expect(r2.ok).toBe(true);
+    expectFilesMatch(a, store);
   });
 });
 
@@ -195,6 +212,12 @@ describe('spool cleanup', () => {
     expect(store.get(work(spoolNameFor('client_portal.dat')))).toBeDefined();
     expect(store.get(work(JOURNAL_FILE_NAME))).toBeDefined();
 
+    // An old mtime alone is not abandonment: state.json was written recently.
+    store.files.get(work(spoolNameFor('client_portal.dat')))!.mtime = Date.now() - 20 * DAY;
+    const recent = await sweepWorkDir(store, { archive: a.config, now: () => Date.now() });
+    expect(recent.expired).toEqual([]);
+    expect(store.get(work(spoolNameFor('client_portal.dat')))).toBeDefined();
+
     const stale = await sweepWorkDir(store, { archive: a.config, now: () => Date.now() + 15 * DAY });
     expect(stale.expired).toContain('portal');
     expect(store.get(work(spoolNameFor('client_portal.dat')))).toBeUndefined();
@@ -253,6 +276,57 @@ describe('stall watchdog', () => {
     expect(r.ok).toBe(true);
     const starts = mega.requests.map((q) => q.start);
     expect(new Set(starts).size).toBe(starts.length); // no range was retried
+  });
+});
+
+describe('pause during network waits', () => {
+  it('a pause while response headers are pending is not a stall', async () => {
+    const a = syntheticArchive();
+    const store = new MemoryStore();
+    let dl!: MegaDownload;
+    const mega = fakeMega(a.cipher, {
+      onRequest: (n) => { if (n === 4) { dl.pause(); setTimeout(() => dl.resume(), 500); } },
+      headerDelayMs: (n) => (n === 4 ? 300 : 0),
+    });
+    dl = new MegaDownload(deps(a, store, mega, { stallTimeoutMs: 100 }), { consent: true, rangeSize: RANGE, concurrency: 1 });
+    const r = await dl.run(new AbortController().signal);
+    expect(r.ok).toBe(true);
+    const starts = mega.requests.map((q) => q.start);
+    expect(new Set(starts).size).toBe(starts.length);
+  });
+
+  it('a pause while a body read is pending is not a stall', async () => {
+    const a = syntheticArchive();
+    const store = new MemoryStore();
+    let dl!: MegaDownload;
+    const mega = fakeMega(a.cipher, {
+      chunkDelayMs: (n, i) => {
+        if (n === 4 && i === 1) { setTimeout(() => dl.pause(), 50); setTimeout(() => dl.resume(), 500); return 300; }
+        return 0;
+      },
+    });
+    dl = new MegaDownload(deps(a, store, mega, { stallTimeoutMs: 100 }), { consent: true, rangeSize: RANGE, concurrency: 1 });
+    const r = await dl.run(new AbortController().signal);
+    expect(r.ok).toBe(true);
+    const starts = mega.requests.map((q) => q.start);
+    expect(new Set(starts).size).toBe(starts.length);
+  });
+});
+
+describe('expired download URL', () => {
+  it('late 403s from the old URL do not throw away the fresh one', async () => {
+    const a = syntheticArchive();
+    let resolves = 0;
+    const mega = fakeMega(a.cipher, {
+      statusForUrl: (url) => (url.endsWith('/dl/1') ? 403 : null),
+      headerDelayMs: (n) => (n < 6 ? n * 20 : 0),
+    });
+    const r = await new MegaDownload(deps(a, new MemoryStore(), mega, {
+      resolveTarget: async () => ({ url: `https://gfs.example.invalid/dl/${++resolves}`, size: a.cipher.length }),
+    }), { consent: true, rangeSize: RANGE, concurrency: 6 }).run(new AbortController().signal);
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(resolves).toBe(2);
   });
 });
 

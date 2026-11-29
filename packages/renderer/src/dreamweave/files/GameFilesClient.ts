@@ -172,8 +172,8 @@ export class GameFilesClient {
     return this.call<DatStateV1 | null>('state', (id) => ({ type: 'read-state', id }));
   }
 
+  /** Stop the worker. Pending calls resolve (as if the worker had stopped) instead of hanging. */
   dispose(): void {
-    this.worker?.terminate();
-    this.worker = null;
+    if (this.worker) this.workerFailed(this.worker);
   }
 }

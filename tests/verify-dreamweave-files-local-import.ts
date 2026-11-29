@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { importLocalFiles, mapFilesToRoles, type LocalFileLike } from '../packages/renderer/src/dreamweave/files/localImport.js';
-import { DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, importNameFor, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, STORAGE_MARGIN_BYTES, importNameFor, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { bootReadiness, parseDatState } from '../packages/renderer/src/dreamweave/files/state.js';
 import { MemoryStore, sha256Hex, syntheticDat } from './_harness/dreamweave-files-fixtures.js';
 
@@ -181,6 +181,30 @@ describe('importLocalFiles', () => {
     expect(r.ok).toBe(true);
     expect(r.files.find((f) => f.role === 'highres')).toMatchObject({ status: 'invalid', error: expect.stringMatching(/empty/) });
     expect(bootReadiness(readState(store))).toMatchObject({ ready: true, highres: false });
+  });
+
+  it('without an atomic rename the precheck reserves a second copy, so a tight quota keeps the old file', async () => {
+    for (const canMove of [false, true]) {
+      const store = new MemoryStore();
+      const good = syntheticDat('portal', 9 * 1024 * 1024, 7);
+      await importLocalFiles([file('client_portal.dat', good)], { store, pins }, new AbortController().signal);
+      const other = syntheticDat('portal', 9 * 1024 * 1024, 8);
+      store.canMove = canMove;
+      // Room for the import copy plus the precheck margin, but not for a second copy.
+      store.quota = store.usedBytes() + other.length + STORAGE_MARGIN_BYTES + 1024 * 1024;
+      const estimate = async () => ({ quota: store.quota!, usage: store.usedBytes() });
+      const r = await importLocalFiles([file('client_portal.dat', other)], { store, pins, estimate }, new AbortController().signal);
+      const portalOutcome = r.files.find((f) => f.role === 'portal')!;
+      if (canMove) {
+        expect(portalOutcome.status).toBe('imported'); // control: a rename needs no extra room
+        expect(sha256Hex(store.get(dat('client_portal.dat'))!)).toBe(sha256Hex(other));
+      } else {
+        expect(portalOutcome).toMatchObject({ status: 'not-copied', error: expect.stringMatching(/not enough storage space/) });
+        expect(sha256Hex(store.get(dat('client_portal.dat'))!)).toBe(sha256Hex(good));
+        expect(readState(store).files.portal).toMatchObject({ complete: true, sha256: sha256Hex(good) });
+      }
+      expect(store.get([...OPFS_WORK_DIR, importNameFor('client_portal.dat')].join('/'))).toBeUndefined();
+    }
   });
 });
 

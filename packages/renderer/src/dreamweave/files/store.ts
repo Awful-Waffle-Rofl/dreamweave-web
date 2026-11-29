@@ -36,8 +36,14 @@ export interface GameFileStore {
   /** Files directly in `dir` (none when it does not exist), with last-modified time in ms since the epoch. */
   list(dir: readonly string[]): Promise<Array<{ name: string; lastModified: number }>>;
   /**
-   * Move a closed file over another (replacing it). Uses FileSystemFileHandle.move()
-   * where the browser has it, else copies and deletes the source.
+   * True when move() is an atomic rename (FileSystemFileHandle.move). When
+   * false, move() must copy: it removes the destination, writes the copy, then
+   * removes the source, so it needs room for a second copy of the file.
+   */
+  readonly canMove: boolean;
+  /**
+   * Move a closed file over another (replacing it). An atomic rename where
+   * canMove is true, else the copy described above.
    */
   move(fromDir: readonly string[], fromName: string, toDir: readonly string[], toName: string): Promise<void>;
 }
@@ -66,12 +72,18 @@ interface OpfsSyncHandle {
 const isNotFound = (e: unknown) => (e as { name?: string })?.name === 'NotFoundError' || (e as { name?: string })?.name === 'TypeMismatchError';
 
 export class OpfsGameFileStore implements GameFileStore {
-  private constructor(private readonly root: OpfsDir) {}
+  private constructor(private readonly root: OpfsDir, readonly canMove: boolean) {}
 
   /** Requires a dedicated worker (createSyncAccessHandle is not exposed to windows). */
   static async open(): Promise<OpfsGameFileStore> {
     if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) throw new Error('this browser has no private file storage (OPFS)');
-    return new OpfsGameFileStore(await navigator.storage.getDirectory() as unknown as OpfsDir);
+    const canMove = typeof FileSystemFileHandle !== 'undefined' && typeof (FileSystemFileHandle.prototype as unknown as OpfsFile).move === 'function';
+    return new OpfsGameFileStore(await navigator.storage.getDirectory() as unknown as OpfsDir, canMove);
+  }
+
+  /** Over a given OPFS root (tests pass a fake). */
+  static fromRoot(root: unknown, canMove: boolean): OpfsGameFileStore {
+    return new OpfsGameFileStore(root as OpfsDir, canMove);
   }
 
   private async dir(path: readonly string[], create: boolean): Promise<OpfsDir> {
@@ -88,7 +100,7 @@ export class OpfsGameFileStore implements GameFileStore {
       read: async (dst, at) => Number(await h.read(dst, { at })),
       write: (src, at) => guardWrite(name, async () => {
         const n = Number(await h.write(src, { at }));
-        if (n !== src.length) throw new StorageWriteError(name, new Error(`short write (${n} of ${src.length} bytes)`));
+        if (n !== src.length) throw new StorageWriteError(name, new Error(`short write (${n} of ${src.length} bytes)`), true);
       }),
       truncate: (size) => guardWrite(name, async () => { await h.truncate(size); }),
       flush: (() => guardWrite(name, async () => { await h.flush(); })),
@@ -139,16 +151,22 @@ export class OpfsGameFileStore implements GameFileStore {
   async move(fromDir: readonly string[], fromName: string, toDir: readonly string[], toName: string): Promise<void> {
     const src = await (await this.dir(fromDir, false)).getFileHandle(fromName);
     const dst = await this.dir(toDir, true);
-    if (typeof src.move === 'function') {
-      try { await src.move(dst, toName); return; } catch { /* destination exists on some engines: clear it and retry */ }
+    if (this.canMove && typeof src.move === 'function') {
+      try { await src.move(dst, toName); return; } catch { /* some engines refuse an existing destination: clear it and retry */ }
       await this.remove(toDir, toName);
-      try { await src.move(dst, toName); return; } catch { /* fall back to copying */ }
+      await src.move(dst, toName);
+      return;
     }
+    // No rename: the destination is removed (never truncated in place and half
+    // rewritten), a fresh file is written, and the source goes last, so the
+    // verified source survives any failure in between. Callers reserve room
+    // for the second copy (localImport's precheck does, when canMove is false).
+    await this.remove(toDir, toName);
     const from = await this.open(fromDir, fromName);
-    const to = await this.open(toDir, toName);
+    let to: StoredFile | null = null;
     try {
+      to = await this.open(toDir, toName);
       const size = await from.getSize();
-      await to.truncate(0);
       const buf = new Uint8Array(8 * 1024 * 1024);
       for (let at = 0; at < size;) {
         const n = await from.read(buf, at);
@@ -157,9 +175,13 @@ export class OpfsGameFileStore implements GameFileStore {
         at += n;
       }
       await to.flush();
+    } catch (e) {
+      if (to) { await to.close().catch(() => {}); to = null; }
+      await this.remove(toDir, toName).catch(() => {});
+      throw e;
     } finally {
       await from.close().catch(() => {});
-      await to.close().catch(() => {});
+      if (to) await to.close().catch(() => {});
     }
     await this.remove(fromDir, fromName);
   }

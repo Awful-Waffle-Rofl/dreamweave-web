@@ -3,7 +3,5 @@ export * from './pins.js';
 export { bootReadiness, emptyState, matchesPin, parseDatState, readDatState, serializeDatState } from './state.js';
 export type { BootReadiness, DatFileStateV1, DatSourceKind, DatStateV1, MegaResumeV1, ParseResult, PinTable, ReadableDir } from './state.js';
 export { GameFilesClient, pickGameFiles, requestPersistentStorage, WORKER_STOPPED_MESSAGE } from './GameFilesClient.js';
-export { sweepWorkDir } from './sweep.js';
-export type { SweepOptions, SweepResult } from './sweep.js';
 export type { StartRequest } from './GameFilesClient.js';
 export type * from './types.js';

@@ -10,6 +10,8 @@ import { readDatState, serializeDatState, type DatStateV1, type ReadableDir } fr
 import { ARCHIVE_ENTRIES, DAT_PINS, JOURNAL_FILE_NAME, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, spoolNameFor } from '../packages/renderer/src/dreamweave/files/pins.js';
 import type { FromWorker, ToWorker } from '../packages/renderer/src/dreamweave/files/protocol.js';
 import { MemoryStore } from './_harness/dreamweave-files-fixtures.js';
+import { OpfsGameFileStore } from '../packages/renderer/src/dreamweave/files/store.js';
+import { isOutOfSpace, isStorageWriteError, storageCauseName, storageFailureMessage } from '../packages/renderer/src/dreamweave/files/errors.js';
 
 class FakeWorker implements WorkerLike {
   readonly posted: ToWorker[] = [];
@@ -81,6 +83,19 @@ describe('GameFilesClient', () => {
     w.emit({ type: 'result', id: w.lastId(), result: { ok: false, status: 'error', error: BUSY_MESSAGE, perFile: [], state: null, busy: true } });
     expect((await second).busy).toBe(true);
     expect(client.status).toBe('downloading');
+  });
+});
+
+describe('GameFilesClient.dispose', () => {
+  it('resolves pending calls instead of leaving them hanging', async () => {
+    const { client, workers } = harness();
+    const job = client.start({ source: 'mega', consent: true });
+    await tick();
+    const state = client.readState();
+    client.dispose();
+    expect(await job).toMatchObject({ ok: false, error: WORKER_STOPPED_MESSAGE });
+    expect(await state).toBeNull();
+    expect(workers[0].terminated).toBe(true);
   });
 });
 
@@ -195,5 +210,113 @@ describe('readDatState', () => {
   it('returns null when neither validates or nothing exists', async () => {
     expect(await readDatState(root({ [statePath]: ['x'], [journalPath]: ['y'] }).dir, 5)).toBeNull();
     expect(await readDatState(root({}).dir, 5)).toBeNull();
+  });
+});
+
+/* A small fake of the OPFS surface OpfsGameFileStore uses (directory handles, sync access handles). */
+class FakeOpfsFile {
+  data = new Uint8Array(0);
+  lastModified = 1000;
+  shortWrites = false;
+  writeError: Error | null = null;
+  moved: Array<[FakeOpfsDir, string]> = [];
+  constructor(public dir: FakeOpfsDir, public name: string, withMove: boolean) { if (!withMove) (this as { move?: unknown }).move = undefined; }
+  async getFile() { const d = this.data; return { size: d.length, lastModified: this.lastModified, text: async () => new TextDecoder().decode(d) }; }
+  async createSyncAccessHandle() {
+    return {
+      read: (buf: Uint8Array, o?: { at?: number }) => { const at = o?.at ?? 0; const n = Math.max(0, Math.min(buf.length, this.data.length - at)); buf.set(this.data.subarray(at, at + n)); return n; },
+      write: (buf: Uint8Array, o?: { at?: number }) => {
+        if (this.writeError) throw this.writeError;
+        const at = o?.at ?? 0;
+        const len = this.shortWrites ? buf.length >> 1 : buf.length;
+        if (at + len > this.data.length) { const d = new Uint8Array(at + len); d.set(this.data); this.data = d; }
+        this.data.set(buf.subarray(0, len), at);
+        return len;
+      },
+      truncate: (n: number) => { const d = new Uint8Array(n); d.set(this.data.subarray(0, n)); this.data = d; },
+      getSize: () => this.data.length,
+      flush: () => {},
+      close: () => {},
+    };
+  }
+  async move(dest: FakeOpfsDir, name: string) {
+    if (dest.files.has(name)) throw new DOMException('exists', 'InvalidModificationError');
+    this.dir.files.delete(this.name);
+    this.dir = dest; this.name = name;
+    dest.files.set(name, this);
+    this.moved.push([dest, name]);
+  }
+}
+class FakeOpfsDir {
+  files = new Map<string, FakeOpfsFile>();
+  dirs = new Map<string, FakeOpfsDir>();
+  constructor(private withMove = true) {}
+  async getDirectoryHandle(name: string, o?: { create?: boolean }) {
+    let d = this.dirs.get(name);
+    if (!d) { if (!o?.create) throw new DOMException('nf', 'NotFoundError'); d = new FakeOpfsDir(this.withMove); this.dirs.set(name, d); }
+    return d;
+  }
+  async getFileHandle(name: string, o?: { create?: boolean }) {
+    let f = this.files.get(name);
+    if (!f) { if (!o?.create) throw new DOMException('nf', 'NotFoundError'); f = new FakeOpfsFile(this, name, this.withMove); this.files.set(name, f); }
+    return f;
+  }
+  async removeEntry(name: string) { if (!this.files.delete(name) && !this.dirs.delete(name)) throw new DOMException('nf', 'NotFoundError'); }
+  async *entries() { for (const k of this.files.keys()) yield [k, { kind: 'file' }] as [string, { kind: string }]; for (const k of this.dirs.keys()) yield [k, { kind: 'directory' }] as [string, { kind: string }]; }
+}
+
+describe('OpfsGameFileStore over a fake OPFS', () => {
+  it('lists files (not directories) with their modification time', async () => {
+    const root = new FakeOpfsDir();
+    const store = OpfsGameFileStore.fromRoot(root, true);
+    await store.writeText(['a'], 'x.json', '{}');
+    await store.writeText(['a', 'sub'], 'y.json', '{}');
+    (await (await root.getDirectoryHandle('a')).getFileHandle('x.json')).lastModified = 4242;
+    expect(await store.list(['a'])).toEqual([{ name: 'x.json', lastModified: 4242 }]);
+    expect(await store.list(['missing'])).toEqual([]);
+  });
+
+  it('move renames with FileSystemFileHandle.move when it can, replacing the destination', async () => {
+    const root = new FakeOpfsDir();
+    const store = OpfsGameFileStore.fromRoot(root, true);
+    await store.writeText(['w'], 'new.import', 'NEW');
+    await store.writeText(['v'], 'f.dat', 'OLD');
+    await store.move(['w'], 'new.import', ['v'], 'f.dat');
+    expect(await store.readText(['v'], 'f.dat')).toBe('NEW');
+    expect(await store.size(['w'], 'new.import')).toBeNull();
+    expect(store.canMove).toBe(true);
+  });
+
+  it('without move() it copies into a fresh destination, never a half-rewritten old file, then removes the source', async () => {
+    const root = new FakeOpfsDir(false);
+    const store = OpfsGameFileStore.fromRoot(root, false);
+    await store.writeText(['w'], 'new.import', 'NEW CONTENT');
+    await store.writeText(['v'], 'f.dat', 'OLD');
+    const oldHandle = (await root.getDirectoryHandle('v')).files.get('f.dat')!;
+    await store.move(['w'], 'new.import', ['v'], 'f.dat');
+    expect(await store.readText(['v'], 'f.dat')).toBe('NEW CONTENT');
+    expect((await root.getDirectoryHandle('v')).files.get('f.dat')).not.toBe(oldHandle);
+    expect(new TextDecoder().decode(oldHandle.data)).toBe('OLD'); // the old file object was never truncated in place
+    expect(await store.size(['w'], 'new.import')).toBeNull();
+  });
+
+  it('turns a short write and a thrown quota error into StorageWriteError, out of space; other errors stay generic', async () => {
+    const root = new FakeOpfsDir();
+    const store = OpfsGameFileStore.fromRoot(root, true);
+    const f = await store.open(['d'], 'x.dat');
+    const fake = (await root.getDirectoryHandle('d')).files.get('x.dat')!;
+    fake.shortWrites = true;
+    const short = await f.write(new Uint8Array(10), 0).catch((e) => e);
+    expect(isStorageWriteError(short) && short.shortWrite).toBe(true);
+    expect(storageFailureMessage('x.dat', short)).toMatch(/^Ran out of storage space while writing x\.dat \(short write\)\./);
+    fake.shortWrites = false;
+    fake.writeError = new DOMException('full', 'QuotaExceededError');
+    const quota = await f.write(new Uint8Array(10), 0).catch((e) => e);
+    expect(isStorageWriteError(quota) && isOutOfSpace(quota) && storageCauseName(quota)).toBe('QuotaExceededError');
+    fake.writeError = new DOMException('busy', 'NoModificationAllowedError');
+    const locked = await f.write(new Uint8Array(10), 0).catch((e) => e);
+    expect(isStorageWriteError(locked) && !isOutOfSpace(locked)).toBe(true);
+    expect(storageFailureMessage('x.dat', locked)).toBe("Could not write x.dat to this browser's storage (NoModificationAllowedError). Start the download again; it continues where it stopped.");
+    await f.close();
   });
 });

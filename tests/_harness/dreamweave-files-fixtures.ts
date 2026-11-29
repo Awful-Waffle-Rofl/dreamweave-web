@@ -29,6 +29,8 @@ export interface MemoryStoreHooks {
   afterWrite?(path: string): void;
   /** Before writeText() of `path` (state.json and the journal) replaces it. */
   beforeWriteText?(path: string, text: string): void;
+  /** Return an error to make this write() of `path` fail (nothing is written). */
+  failWrite?(path: string): Error | null;
 }
 
 export const notAllowed = (m: string) => new DOMException(m, 'NoModificationAllowedError');
@@ -47,6 +49,8 @@ export class MemoryStore implements GameFileStore {
   readonly open_ = new Set<string>();
   hooks: MemoryStoreHooks = {};
   quota: number | null = null;
+  /** false: no atomic rename, move() copies (remove destination, write copy, remove source) under the quota. */
+  canMove = true;
   now: () => number = () => Date.now();
   private dead = false;
   private flushes = new Map<string, number>();
@@ -54,6 +58,8 @@ export class MemoryStore implements GameFileStore {
   private key(dir: readonly string[], name: string) { return [...dir, name].join('/'); }
   private alive() { if (this.dead) throw new Error('store crashed (tab closed)'); }
   private used() { let n = 0; for (const f of this.files.values()) n += f.visible.length; return n; }
+  /** Bytes stored (for a storage estimate in tests). */
+  usedBytes(): number { return this.used(); }
 
   /** Visible bytes of a file (what a reader sees now). */
   get(path: string): Uint8Array | undefined { return this.files.get(path)?.visible; }
@@ -91,6 +97,8 @@ export class MemoryStore implements GameFileStore {
       read: async (dst, at) => { const v = file().visible; const n = Math.max(0, Math.min(dst.length, v.length - at)); dst.set(v.subarray(at, at + n)); return n; },
       write: async (src, at) => {
         const f = file();
+        const injected = this.hooks.failWrite?.(k);
+        if (injected) throw injected;
         const end = at + src.length;
         if (this.quota !== null && this.used() - f.visible.length + Math.max(end, f.visible.length) > this.quota) throw new DOMException('quota exceeded', 'QuotaExceededError');
         if (end > f.visible.length) { const n = new Uint8Array(end); n.set(f.visible); f.visible = n; }
@@ -153,6 +161,14 @@ export class MemoryStore implements GameFileStore {
     if (this.open_.has(a) || this.open_.has(b)) throw notAllowed(`cannot move ${a} -> ${b}: open`);
     const f = this.files.get(a);
     if (!f) throw new DOMException(`${a} not found`, 'NotFoundError');
+    if (!this.canMove) {
+      // The copy fallback: destination removed, a second copy written (needs the room), source removed.
+      this.files.delete(b);
+      if (this.quota !== null && this.used() + f.visible.length > this.quota) throw new DOMException('quota exceeded', 'QuotaExceededError');
+      this.files.set(b, { visible: f.visible.slice(), committed: f.visible.slice(), mtime: this.now() });
+      this.files.delete(a);
+      return;
+    }
     this.files.delete(a);
     this.files.set(b, f);
   }
@@ -323,6 +339,14 @@ export interface FakeMegaOptions {
   stallOn?: (start: number, end: number, n: number) => boolean;
   /** Answer for a POST to the mega API (`n` counts API calls); without it the API is not served. */
   api?: (n: number) => unknown;
+  /** Called when request `n` arrives (before any delay). */
+  onRequest?: (n: number, start: number, url: string) => void;
+  /** Delay before request `n`'s response headers. */
+  headerDelayMs?: (n: number) => number;
+  /** Delay before body chunk `i` of request `n` is delivered. */
+  chunkDelayMs?: (n: number, i: number) => number;
+  /** Answer a status instead of 206 for this URL (an expired download URL). */
+  statusForUrl?: (url: string) => number | null;
 }
 
 export interface FakeMega {
@@ -347,14 +371,22 @@ export function fakeMega(cipher: Uint8Array, opts: FakeMegaOptions = {}): FakeMe
       if (!m) throw new Error(`fake mega: no range header (${range})`);
       const start = Number(m[1]);
       const end = Number(m[2]) + 1;
-      const forced = opts.failWith?.(start, end, self.requests.length) ?? null;
+      const reqN = self.requests.length;
+      opts.onRequest?.(reqN, start, url);
+      const forced = opts.failWith?.(start, end, reqN) ?? opts.statusForUrl?.(url) ?? null;
       self.requests.push({ start, end, status: forced ?? 206 });
+      const hd = opts.headerDelayMs?.(reqN) ?? 0;
+      if (hd > 0) await new Promise((r) => setTimeout(r, hd));
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
       if (forced !== null) return new Response('nope', { status: forced });
       let pos = start;
-      const stall = opts.stallOn?.(start, end, self.requests.length - 1) ?? false;
+      const stall = opts.stallOn?.(start, end, reqN) ?? false;
       let sent = 0;
+      let chunkIdx = 0;
       const body = new ReadableStream<Uint8Array>({
-        pull(ctrl) {
+        async pull(ctrl) {
+          const cd = opts.chunkDelayMs?.(reqN, chunkIdx++) ?? 0;
+          if (cd > 0) await new Promise((r) => setTimeout(r, cd));
           if (signal?.aborted) { ctrl.error(new DOMException('aborted', 'AbortError')); return; }
           if (stall && sent++ > 0) {
             // Hang until the client gives up on this attempt.

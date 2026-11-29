@@ -20,14 +20,27 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
 
 export class PauseGate {
   private waiters: Array<() => void> = [];
+  private listeners = new Set<(paused: boolean) => void>();
   private _paused = false;
 
   get paused(): boolean { return this._paused; }
 
-  pause(): void { this._paused = true; }
+  /** Called on every pause and resume; returns an unsubscribe. */
+  onChange(cb: (paused: boolean) => void): () => void {
+    this.listeners.add(cb);
+    return () => { this.listeners.delete(cb); };
+  }
+
+  pause(): void {
+    if (this._paused) return;
+    this._paused = true;
+    for (const cb of [...this.listeners]) cb(true);
+  }
 
   resume(): void {
+    const was = this._paused;
     this._paused = false;
+    if (was) for (const cb of [...this.listeners]) cb(false);
     const w = this.waiters;
     this.waiters = [];
     for (const f of w) f();
@@ -132,5 +145,45 @@ export class Notifier {
       this.waiters.push(done);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
+  }
+}
+
+/**
+ * Idle timer for one network attempt: fires `onStall` when `ms` pass with
+ * no kick(). It never runs while the gate is paused (pausing clears it,
+ * resuming re-arms it), so a pause before the response headers arrive or
+ * during a pending read is never taken for a stall. hold()/release() suspend
+ * it around deliberate waits (the bandwidth cap).
+ */
+export class StallWatch {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private active = false;
+  private held = false;
+  private unsubscribe: (() => void) | null = null;
+
+  constructor(private readonly gate: PauseGate, private readonly ms: number, private readonly onStall: () => void) {}
+
+  start(): void {
+    this.active = true;
+    this.unsubscribe = this.gate.onChange(() => this.arm());
+    this.arm();
+  }
+
+  kick(): void { this.arm(); }
+  hold(): void { this.held = true; this.clear(); }
+  release(): void { this.held = false; this.arm(); }
+
+  stop(): void {
+    this.active = false;
+    this.clear();
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+  }
+
+  private clear(): void { if (this.timer) { clearTimeout(this.timer); this.timer = null; } }
+
+  private arm(): void {
+    this.clear();
+    if (this.active && !this.held && !this.gate.paused) this.timer = setTimeout(() => { this.timer = null; this.onStall(); }, this.ms);
   }
 }

@@ -15,7 +15,7 @@ import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
 import { AbortedError, PauseGate } from './throttle.js';
-import { guardWrite, isStorageWriteError } from './errors.js';
+import { guardWrite, isOutOfSpace, storageCauseName } from './errors.js';
 import type { AcquisitionProgress, AcquisitionStatus, FileProgress, LocalFileOutcome, LocalImportResult } from './types.js';
 
 /** The File surface used (a DOM File satisfies it). */
@@ -97,6 +97,8 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
 
   // 2. Free space. Each file is copied beside the one it replaces and swapped in
   // only once complete, so the largest replaced file is counted twice at the peak.
+  // Without an atomic rename (store.canMove false) the swap writes a second copy
+  // of the file being moved, so the largest new file is counted once more.
   let replacing = 0;
   let largestReplaced = 0;
   for (const v of valid) {
@@ -105,7 +107,8 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     largestReplaced = Math.max(largestReplaced, old);
   }
   const total = valid.reduce((n, v) => n + v.file.size, 0);
-  const space = checkStorage(deps.estimate ? await deps.estimate() : null, total - replacing + largestReplaced);
+  const largestNew = valid.reduce((n, v) => Math.max(n, v.file.size), 0);
+  const space = checkStorage(deps.estimate ? await deps.estimate() : null, total - replacing + largestReplaced + (store.canMove ? 0 : largestNew));
   const perFile: FileProgress[] = valid.map((v) => ({ role: v.role, name: DAT_FILE_NAMES[v.role], phase: 'pending', bytesDone: 0, bytesTotal: v.file.size, written: 0, writtenTotal: v.file.size }));
   let status: AcquisitionStatus = 'importing';
   const started = now();
@@ -185,7 +188,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
       if (!failure) await guardWrite(tmp, () => out.flush());
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') stopped = true;
-      else failure = isStorageWriteError(e) ? 'there is not enough storage space to save it' : `could not save the file (${(e as Error)?.message ?? e})`;
+      else failure = isOutOfSpace(e) ? `there is not enough storage space to save it (${storageCauseName(e)})` : `could not save the file (${storageCauseName(e)}: ${(e as Error)?.message ?? e})`;
     }
     await out.close().catch(() => {});
     if (stopped || failure) {
@@ -215,7 +218,8 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
       await store.remove(OPFS_WORK_DIR, spoolNameFor(name)).catch(() => {});
       await store.move(OPFS_WORK_DIR, tmp, OPFS_DATS_DIR, name);
     } catch (e) {
-      const msg = `could not save the file (${(e as Error)?.message ?? e})`;
+      await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
+      const msg = isOutOfSpace(e) ? `there is not enough storage space to save it (${storageCauseName(e)})` : `could not save the file (${storageCauseName(e)}: ${(e as Error)?.message ?? e})`;
       fp.phase = 'error';
       fp.error = msg;
       keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: msg };
