@@ -21,6 +21,19 @@ import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.j
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
 import { ACE_RELEASE_MS } from './handoff.js';
+import { CREATOR_COPY } from '../onboarding/copy.js';
+
+/** A door session that has not ended after this long is given up (the queue moves on; the caller gets an error). */
+export const SESSION_WATCHDOG_MS = 180_000;
+
+/**
+ * A clock whose sleep returns at once and moves its time forward by the wait: the ACE release gate never waits.
+ * For dev pages over fake services, and tests that do not test the gate's timing.
+ */
+export function instantClock(): { now(): number; sleep(ms: number): Promise<void> } {
+  let t = 0;
+  return { now: () => t, sleep: async (ms) => { t += Math.max(0, ms); } };
+}
 
 /** A rendered view: its element, and `update` which patches it from the state (called on every state change). */
 export interface ViewHandle {
@@ -59,7 +72,7 @@ export interface FrontDoor {
    * Back from the engine (logout, Exit Game, a failed enter): shown again on the select screen of the same account
    * (Start when signed out), Play unlocked, `notice` as an error banner (null clears the line).
    */
-  resume(o: { notice: string | null }): void;
+  resume(o: { notice: string | null; engineEnded?: boolean }): void;
   /** List the signed-in account again (with summaries), as after the creator. */
   refresh(): Promise<void>;
   /**
@@ -94,6 +107,11 @@ export interface FrontDoorDeps {
    * setTimeout. Test seam.
    */
   clock?: { now(): number; sleep(ms: number): Promise<void> };
+  /**
+   * The per-session watchdog (SESSION_WATCHDOG_MS): `set(fn, ms)` arms it, `clear` disarms it when the session ends.
+   * Default: setTimeout / clearTimeout. Test seam.
+   */
+  watchdog?: { set(fn: () => void, ms: number): unknown; clear(t: unknown): void };
   /** The stored account to prefill the form with (Remember me), or null. Read once at mount. */
   prefill?: () => Promise<{ username: string; password: string } | null>;
 }
@@ -119,19 +137,42 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   // previous one ended AND ACE_RELEASE_MS (handoff.ts) has passed since then, or since the engine's session ended
   // (resume() stamps that). Seen on stage before this: the re-list on the way back from the creator started while
   // the create's session was still closing. idle() (the engine hand-off) waits on the same clock.
+  //
+  // A session still queued when the player signs out (or the door is disposed) never runs: it would log in with the
+  // credentials that just left. `epoch` moves on each sign-out / dispose; a session whose epoch is stale when it
+  // reaches the front resolves with `skipped()` at once, and only a session that ran stamps lastSessionEndedAt. A
+  // session that never ends is given up after SESSION_WATCHDOG_MS so the queue cannot wedge.
   const clock = deps.clock ?? { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); }) };
+  const watchdog = deps.watchdog ?? { set: (fn: () => void, ms: number) => setTimeout(fn, ms), clear: (t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>) };
   const busy = new Set<Promise<unknown>>();
   let lastSessionEndedAt = Number.NEGATIVE_INFINITY;
   let chain: Promise<unknown> = Promise.resolve();
+  let epoch = 0;
   const released = async (): Promise<void> => {
-    const wait = lastSessionEndedAt + ACE_RELEASE_MS - clock.now();
-    if (wait > 0) await clock.sleep(wait);
+    for (;;) {
+      const wait = lastSessionEndedAt + ACE_RELEASE_MS - clock.now();
+      if (wait <= 0) return;
+      await clock.sleep(wait);
+    }
   };
-  const gated = <T>(start: () => Promise<T>): Promise<T> => {
-    const p = chain.then(released).then(start);
+  const gated = <T>(start: () => Promise<T>, skipped: () => T): Promise<T> => {
+    const mine = epoch;
+    const run = async (): Promise<T> => {
+      if (mine !== epoch) return skipped();
+      await released();
+      if (mine !== epoch) return skipped();
+      let timer: unknown = null;
+      const expired = new Promise<T>((resolve) => {
+        timer = watchdog.set(() => { console.warn('[DreamWeave] a front door session did not end; giving up on it'); resolve(skipped()); }, SESSION_WATCHDOG_MS);
+      });
+      const session = start();
+      session.then(() => undefined, () => undefined).then(() => { watchdog.clear(timer); });
+      try { return await Promise.race([session, expired]); } finally { lastSessionEndedAt = clock.now(); }
+    };
+    const p = chain.then(run);
     chain = p.then(() => undefined, () => undefined);
     busy.add(p);
-    const done = (): void => { busy.delete(p); lastSessionEndedAt = clock.now(); };
+    const done = (): void => { busy.delete(p); };
     p.then(done, done);
     return p;
   };
@@ -142,7 +183,20 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       if (!busy.size) return;
     }
   };
-  const account = new AccountFlow(store, { ...deps.account, list: (o) => gated(() => deps.account.list(o)), show, creatorAvailable: !!deps.creator });
+  // The re-list that is queued but not started yet: a second refresh() meanwhile shares it (one pending re-list).
+  let pendingRefresh: { p: Promise<void> } | null = null;
+  let refreshToken: { p: Promise<void> } | null = null;
+  const account = new AccountFlow(store, {
+    ...deps.account,
+    list: (o) => {
+      const tok = refreshToken;
+      return gated(() => { if (tok && pendingRefresh === tok) pendingRefresh = null; return deps.account.list(o); }, () => ({ kind: 'unreachable' as const }));
+    },
+    show,
+    creatorAvailable: !!deps.creator,
+  });
+  /** Sign out: queued sessions of the account that leaves are dropped (the epoch moves on). */
+  const signOut = (): void => { epoch++; pendingRefresh = null; account.signOut(); };
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
@@ -156,7 +210,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   page.append(waves, headerSlot, main);
   root.append(page);
 
-  const ctx: ViewContext = { doc, state: () => store.get(), show, signOut: () => account.signOut() };
+  const ctx: ViewContext = { doc, state: () => store.get(), show, signOut };
   // -- Play: the hand-off seam ---------------------------------------------------------------------------------
   const handOff = (guid: number): void => {
     const s = store.get();
@@ -176,7 +230,16 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
   const cancelPlay = (): void => { store.update((x) => (x.play?.phase === 'waiting' ? { ...x, play: null } : x)); };
   const memory = deps.selection ?? localSelectionMemory(doc.defaultView);
-  const refresh = (): Promise<void> => account.refresh(); // its list is tracked (above)
+  const refresh = (): Promise<void> => {
+    if (pendingRefresh) return pendingRefresh.p;
+    const tok = {} as { p: Promise<void> };
+    refreshToken = tok;
+    try { tok.p = account.refresh(); } finally { refreshToken = null; }
+    pendingRefresh = tok;
+    const clear = (): void => { if (pendingRefresh === tok) pendingRefresh = null; };
+    tok.p.then(clear, clear);
+    return tok.p;
+  };
   let lastView: ViewId = store.get().view;
   const unsubPlay = store.subscribe((s) => {
     const was = lastView;
@@ -194,7 +257,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     creator: () => deps.creator
       ? createCreatorView({
         ...deps.creator,
-        create: (...a) => gated(() => deps.creator!.create(...a)),
+        create: (...a) => gated(() => deps.creator!.create(...a), () => ({ kind: 'error' as const, message: CREATOR_COPY.unreachable })),
         doc,
         state: () => store.get(),
         // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
@@ -220,7 +283,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       variant: 'app',
       files: f.kind === 'downloading' ? { kind: 'downloading', pct: f.pct, etaText: f.etaSeconds === null ? null : fmtEta(f.etaSeconds) } : f.kind === 'ready' ? { kind: 'ready' } : { kind: 'idle' },
       // Not while the game is taking over (a sign-in from here would open a second session beside the engine's).
-      signedIn: s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: () => account.signOut() } : null,
+      signedIn: s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null,
     };
   };
 
@@ -268,7 +331,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     state: () => store.get(),
     subscribe: (fn) => store.subscribe(fn),
     show,
-    signOut: () => account.signOut(),
+    signOut,
     setView(id, factory) {
       factories[id] = factory;
       if (handleFor === id) { handleFor = null; render(store.get()); }
@@ -286,9 +349,9 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       root.style.display = 'none';
       setFrontDoorActive(false);
     },
-    resume({ notice }) {
+    resume({ notice, engineEnded }) {
       // The engine's session just ended (logout, Exit Game, a failed enter): the next door session waits it out too.
-      lastSessionEndedAt = Math.max(lastSessionEndedAt, clock.now());
+      if (engineEnded) lastSessionEndedAt = Math.max(lastSessionEndedAt, clock.now());
       suspended = false;
       root.style.display = '';
       headerKey = '';
@@ -303,7 +366,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     },
     refresh,
     idle,
-    dispose() { unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
+    dispose() { epoch++; pendingRefresh = null; unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 
