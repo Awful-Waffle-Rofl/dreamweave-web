@@ -80,6 +80,9 @@ export class TunnelWorkerCore {
 
   constructor(private readonly env: TunnelWorkerEnv) {}
 
+  /** The renderer the worker built (tests and probes). */
+  get drawTarget(): TunnelDrawTarget | null { return this.target; }
+
   /** The draw loop is running (between begin and end, context live). */
   get drawing(): boolean { return this.running && !this.lost && !this.broken; }
 

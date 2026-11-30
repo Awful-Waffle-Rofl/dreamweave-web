@@ -41,7 +41,7 @@ import { recordPortalTunnelAssets } from '../packages/renderer/src/dreamweave/pe
 import { RecordingDatSource, ReplayDatSource, type ReplayMiss } from '../packages/renderer/src/dreamweave/perf/RecordedDatSource.js';
 import { captureTunnelRenderState, type TunnelRenderState } from '../packages/renderer/src/dreamweave/perf/PortalTunnelState.js';
 import type { PortalTunnelAssets } from '../packages/renderer/src/dreamweave/perf/PortalTunnelAssets.js';
-import type { WorkerToMain } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProtocol.js';
+import type { MainToWorker, WorkerToMain } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProtocol.js';
 
 const HAS_PORTAL = existsSync(DAT_PATHS.portal);
 const HAS_HIGHRES = existsSync(DAT_PATHS.highres);
@@ -117,23 +117,39 @@ async function freshWorkerGraph() {
     lighting: await import('../packages/renderer/src/models/RetailLighting.js'),
     sampler: await import('../packages/renderer/src/models/TextureSamplerPrefs.js'),
     scale: await import('../packages/renderer/src/scene/RenderScale.js'),
+    entry: await import('../packages/renderer/src/dreamweave/perf/portalTunnelWorkerEnv.js'),
   };
 }
 type WorkerGraph = Awaited<ReturnType<typeof freshWorkerGraph>>;
 
-/** portalTunnel.worker.ts's build, in the fresh graph: init applies the state, assets build the renderer. */
-function workerTunnel(W: WorkerGraph, state: TunnelRenderState, assets: PortalTunnelAssets, ambient: number, misses: ReplayMiss[]): PortalSpaceRenderer {
-  W.fog.installRetailFog();
-  W.state.applyTunnelRenderState(state);
-  W.lighting.setObjectAmbientScale(ambient);
-  const p = new W.replay.ReplayDatSource(assets.portal, (m) => misses.push(m));
-  const h = assets.highRes ? new W.replay.ReplayDatSource(assets.highRes, (m) => misses.push(m)) : null;
-  const chain = W.assets.buildTunnelChain(p.db, h?.db ?? null);
-  const r = new W.psr.PortalSpaceRenderer(800, 600, chain.setupModelRenderer, p.db, undefined,
-    { canvas: createStubGl(800, 600).canvas, pixelRatio: 1, updateStyle: false }) as unknown as PortalSpaceRenderer;
-  r.setGameFov(90); // begin
-  r.setAmbientScale(ambient); // begin's ambientScaleAtMount
-  return r;
+/**
+ * The worker as portalTunnel.worker.ts starts it (startTunnelWorker on a fake
+ * scope, in the fresh graph), sent init + assets over its message handler.
+ */
+function startWorker(W: WorkerGraph, state: TunnelRenderState, assets: PortalTunnelAssets) {
+  const out: WorkerToMain[] = [];
+  const scope = {
+    postMessage: (m: WorkerToMain) => { out.push(m); },
+    onmessage: null as ((e: MessageEvent<MainToWorker>) => void) | null,
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, close: () => {},
+  };
+  const core = W.entry.startTunnelWorker(scope);
+  const send = (msg: MainToWorker): void => scope.onmessage!({ data: msg } as MessageEvent<MainToWorker>);
+  send({ type: 'init', canvas: createStubGl(800, 600).canvas as unknown as OffscreenCanvas, mainTimeOrigin: 0, cssW: 800, cssH: 600, dpr: 1, state });
+  send({ type: 'assets', assets });
+  return { core, out, send };
+}
+
+/** The pinned main-clock time both tunnels draw at (animation frame 0, no roll, no fade). */
+const AT_MS = 5000;
+const STILL = { state: 3, transitionStart: 0, gameVDist: 1, rotStart: 0, rotDuration: 0, rotStartAngle: 0, rotEndAngle: 0 } as const;
+
+/** The worker's tunnel after a pinned begin and its first view, as the proxy sends them. */
+function workerTunnel(W: WorkerGraph, state: TunnelRenderState, assets: PortalTunnelAssets, ambient: number): { r: PortalSpaceRenderer; out: WorkerToMain[] } {
+  const { core, out, send } = startWorker(W, state, assets);
+  send({ type: 'begin', animStartMs: AT_MS, gameFovDeg: 90, ambientScaleAtMount: ambient, cssW: 800, cssH: 600, clock: { kind: 'pinned', ms: AT_MS } });
+  send({ type: 'view', nowMs: AT_MS, snapshot: STILL, frame: { rollDeg: 0, viewDistanceRatio: null }, ambientScale: ambient });
+  return { r: core.drawTarget as unknown as PortalSpaceRenderer, out };
 }
 
 const hash = (data: ArrayBufferView | null | undefined): string | null =>
@@ -249,18 +265,19 @@ describe.skipIf(!HAS_PORTAL)('worker tunnel over the real DATs: material parity 
       expect(W.lighting.pointLightRule.value).toBe('d3d');
       expect(W.sampler.textureSamplerPrefs.values).toEqual({ textureFiltering: 1, landscapeTextureDetail: 2, environmentTextureDetail: 1 });
       expect(W.lighting.currentObjectAmbientScale()).toBe(1);
-      const misses: ReplayMiss[] = [];
-      const worker = workerTunnel(W, state, assets, ambient, misses);
-      expect(misses).toEqual([]);
+      const { r: worker, out } = workerTunnel(W, state, assets, ambient);
+      expect(out).toEqual([{ type: 'ready' }]); // no miss, no failure: the warm draw and the first view drew
       expect(W.state.captureTunnelRenderState()).toEqual(state);
       expect(W.lighting.currentObjectAmbientScale()).toBe(ambient);
+      // The main thread's tunnel at the same pinned time.
+      main.clock = () => AT_MS;
+      main.startAnimation(AT_MS);
+      main.setView(0, null);
+      main.render();
       const a = sceneSig(main);
       const b = sceneSig(worker);
       expect(a.length).toBeGreaterThan(4);
       for (let i = 0; i < Math.max(a.length, b.length); i++) expect(b[i], `scene node ${i}`).toEqual(a[i]);
-      // Both draw on their stub contexts without throwing.
-      main.render();
-      worker.render();
     });
   }
 });
@@ -268,25 +285,8 @@ describe.skipIf(!HAS_PORTAL)('worker tunnel over the real DATs: material parity 
 describe.skipIf(!HAS_PORTAL)('worker tunnel over the real DATs: a miss fails loudly', () => {
   async function runCore(assets: PortalTunnelAssets, state: TunnelRenderState) {
     const W = await freshWorkerGraph();
-    const out: WorkerToMain[] = [];
-    const core = new W.core.TunnelWorkerCore({
-      post: (m) => out.push(m), now: () => 0, timeOrigin: 0, requestFrame: () => 1, cancelFrame: () => {},
-      applyRenderState: W.state.applyTunnelRenderState, applySampler: W.state.applySamplerState,
-      setObjectAmbientScale: W.lighting.setObjectAmbientScale,
-      build: (init, a) => {
-        const misses: ReplayMiss[] = [];
-        const p = new W.replay.ReplayDatSource(a.portal, (m) => misses.push(m));
-        const h = a.highRes ? new W.replay.ReplayDatSource(a.highRes, (m) => misses.push(m)) : null;
-        const chain = W.assets.buildTunnelChain(p.db, h?.db ?? null);
-        const target = new W.psr.PortalSpaceRenderer(init.cssW, init.cssH, chain.setupModelRenderer, p.db, undefined,
-          { canvas: createStubGl(800, 600).canvas, pixelRatio: init.dpr, updateStyle: false });
-        return { target, misses: () => misses };
-      },
-      clearToBlack: () => {}, close: () => {},
-    });
-    core.handle({ type: 'init', canvas: {} as OffscreenCanvas, mainTimeOrigin: 0, cssW: 800, cssH: 600, dpr: 1, state });
-    core.handle({ type: 'assets', assets });
-    return { core, out };
+    const { out, send } = startWorker(W, state, assets);
+    return { out, send };
   }
 
   it('a file left out of the recording: failed at build, never ready', async () => {
@@ -305,9 +305,9 @@ describe.skipIf(!HAS_PORTAL)('worker tunnel over the real DATs: a miss fails lou
     textureSamplerPrefs.setHighResMounted(false);
     const state = structuredClone(captureTunnelRenderState());
     const rec = recordPortalTunnelAssets(portal, highRes);
-    const { core, out } = await runCore(structuredClone(rec.assets), state);
+    const { send, out } = await runCore(structuredClone(rec.assets), state);
     expect(out).toEqual([{ type: 'ready' }]);
-    core.handle({ type: 'prefs', sampler: { ...state.sampler, environmentTextureDetail: 0, highResMounted: true } });
+    send({ type: 'prefs', sampler: { ...state.sampler, environmentTextureDetail: 0, highResMounted: true } });
     expect(out.map((m) => m.type)).toEqual(['ready', 'failed']);
     expect((out[1] as { reason: string }).reason).toMatch(/^asset miss: /);
   });
