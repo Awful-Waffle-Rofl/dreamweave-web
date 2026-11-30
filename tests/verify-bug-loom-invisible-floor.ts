@@ -303,6 +303,9 @@ describe.skipIf(!datPresent)('BUG.loom-invisible-floor - the Loom, 0x526A (needs
     }));
     const sources = { loadSetupModel: (id: number) => setupRenderer.loadSetupModel(id), loadGfxObj: (id: number) => modelRenderer.loadGfxObj(id) };
     const physics = (id: number) => resolveObjectPhysics(id, sources);
+    // floorObjectRegistrar keeps only HasPhysicsBSP objects and addCreatureObstacles uses part BSPs only when the
+    // Setup has them too: a plate Setup without a physics BSP would leave every walk here without its plates.
+    expect(physics(0x02000c2e)?.hasPhysicsBSP).toBe(true);
     objects = registrar(plates, physics);
     floorObjects = floorObjectRegistrar(nearOf(plates), physics);
   }, 120_000);
