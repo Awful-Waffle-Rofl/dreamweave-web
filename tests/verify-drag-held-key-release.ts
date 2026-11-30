@@ -83,11 +83,11 @@ describe('a key released during a native drag (its keyup suppressed) stops when 
     k.frames(10, false);
     const before = k.moveToStates().length;
     const mark = k.log.length;
-    pack.dispatchEvent(new w.Event('dragstart', { bubbles: true }) as unknown as Event);
+    pack.dispatchEvent(new w.Event('dragstart', { bubbles: true }));
     // The player lets go of A here; the browser delivers no keyup during the drag.
     k.frames(10, false);
-    pack.dispatchEvent(new w.Event('drop', { bubbles: true }) as unknown as Event);
-    pack.dispatchEvent(new w.Event('dragend', { bubbles: true }) as unknown as Event);
+    pack.dispatchEvent(new w.Event('drop', { bubbles: true }));
+    pack.dispatchEvent(new w.Event('dragend', { bubbles: true }));
     expect(k.c.isTurningLeft).toBe(false);
     // One stop went out, and it went out BEFORE the pickup (ACE cancels a pickup's walk on a later MoveToState).
     expect(k.log.slice(mark)).toMatchObject([{ what: 'moveToState', state: { turnLeft: false } }, { what: 'pickup' }]);
