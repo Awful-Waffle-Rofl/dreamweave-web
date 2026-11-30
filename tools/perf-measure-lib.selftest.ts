@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord } from './lib/perf-measure-lib.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -204,4 +204,53 @@ const bn = analysisBasis({ phaseAttribution: 'start', profileMapping: 'navstart'
 eq('basis: same basis -> no warnings', basisMismatch([{ name: 'a', basis: bn }, { name: 'b', basis: bn }]), []);
 eq('basis: old vs new -> both fields reported', basisMismatch([{ name: 'a', basis: bo }, { name: 'b', basis: bn }]).length, 2);
 eq('basis: only the mapping differs -> one warning naming both files', basisMismatch([{ name: 'a', basis: { ...bn, profileMapping: 'stop-before' } }, { name: 'b', basis: bn }]), ['profileMapping differs: a=stop-before, b=navstart']);
+
+// --- stateDurations: hand-derived. Record at t holds the state after that frame, until the next record. ---
+const sd = (rows: Array<[number, unknown]>, a: number, b: number) => stateDurations(rows.map(([t, st]) => ({ t, st, cover: false, hid: false })), a, b);
+// 100:0 200:1 300:1 400:4 700:4 800:5 900:4 1000:0, window [150, 950]:
+//  150-200 off 50 | 200-400 st1 200 | 400-800 st4 400 | 800-900 st5 100 | 900-950 st4 50 (window ends mid-state, and state 4 is revisited)
+const sdA = sd([[100, 0], [200, 1], [300, 1], [400, 4], [700, 4], [800, 5], [900, 4], [1000, 0]], 150, 950);
+eq('durations: revisited state 4 sums both visits, window cut mid-state', sdA.stateDurationsMs, { '1': 200, '2': 0, '3': 0, '4': 450, '5': 100, '6': 0 });
+eq('durations: carried-in off state and no unknown time', [sdA.offMs, sdA.unknownMs, sdA.otherMs, sdA.windowMs], [50, 0, 0, 800]);
+eq('durations: sequence merges equal neighbours and keeps both state-4 visits', sdA.sequence.map((x) => [x.t, x.st, x.durMs]), [[150, 0, 50], [200, 1, 200], [400, 4, 400], [800, 5, 100], [900, 4, 50]]);
+eq('durations: parts add up to the window', Object.values(sdA.stateDurationsMs).reduce((a, b) => a + b, 0) + sdA.offMs + sdA.unknownMs + sdA.otherMs, sdA.windowMs);
+const sdB = sd([[100, 0], [200, 0], [300, 0]], 150, 450);
+eq('durations: no tunnel at all -> every numeric state 0, all time off', [Object.values(sdB.stateDurationsMs), sdB.offMs, sdB.sequence.length], [[0, 0, 0, 0, 0, 0], 300, 1]);
+const sdC = sd([], 100, 400);
+eq('durations: no records -> all unknown, empty sequence', [sdC.unknownMs, sdC.offMs, sdC.sequence], [300, 0, []]);
+const sdD = sd([[500, 4], [600, 0]], 100, 900);
+eq('durations: first record inside the window -> leading unknown time', [sdD.unknownMs, sdD.stateDurationsMs['4'], sdD.offMs], [400, 100, 300]);
+const sdE = sd([[0, 4], [50, 'weird'], [60, null], [80, 3]], 0, 100);
+eq('durations: other / null states are kept apart from 1-6', [sdE.stateDurationsMs['4'], sdE.otherMs, sdE.unknownMs, sdE.stateDurationsMs['3']], [50, 10, 20, 20]);
+eq('durations: a record at or after window end is ignored', sd([[0, 4], [100, 5]], 0, 100).stateDurationsMs, { '1': 0, '2': 0, '3': 0, '4': 100, '5': 0, '6': 0 });
+eq('durations: unsorted input gives the same answer', sdA.stateDurationsMs, stateDurations([{ t: 900, st: 4 }, { t: 100, st: 0 }, { t: 800, st: 5 }, { t: 200, st: 1 }, { t: 1000, st: 0 }, { t: 300, st: 1 }, { t: 700, st: 4 }, { t: 400, st: 4 }], 150, 950).stateDurationsMs);
+eq('durations: empty window', sd([[0, 4]], 50, 50).windowMs, 0);
+
+// --- phaseWindow ---
+const pcs = [{ name: 'start', t: 0 }, { name: 'A:arrive', t: 100 }, { name: 'A:settled', t: 900 }, { name: 'A:arrive', t: 2000 }];
+eq('phaseWindow: ends at the next change', phaseWindow(pcs, 'A:arrive', 5000), { start: 100, end: 900 });
+eq('phaseWindow: second occurrence by index, last window ends at the fallback', phaseWindow(pcs, 'A:arrive', 5000, 1), { start: 2000, end: 5000 });
+eq('phaseWindow: absent', phaseWindow(pcs, 'B:arrive', 5000), null);
+
+// --- numericStats / warmupDelta: copy every numeric field, no hard-coded list ---
+eq('numericStats: drops non-numeric, keeps unknown future fields', numericStats({ catchUpMsTotal: 12.5, texturesDrained: 3, label: 'x', bad: NaN, flag: true }), { catchUpMsTotal: 12.5, texturesDrained: 3 });
+eq('numericStats: null in, null out', numericStats(null), null);
+eq('warmupDelta: after - before per field', warmupDelta({ compiled: 10, variantQueueMax: 4 }, { compiled: 25, variantQueueMax: 9 }), { compiled: 15, variantQueueMax: 5 });
+eq('warmupDelta: a field only in `after` counts from 0, only in `before` goes negative', warmupDelta({ a: 2 }, { b: 3 }), { a: -2, b: 3 });
+eq('warmupDelta: no stats on either side -> null', [warmupDelta(null, { a: 1 }), warmupDelta({ a: 1 }, null)], [null, null]);
+
+// --- compileTraceInWindow ---
+const ctf = [{ at: 50 }, { at: 150 }, { at: 250 }, { at: 950 }];
+eq('compileTrace: only frames inside the window', compileTraceInWindow(ctf, 100, 300)?.frames, [{ at: 150 }, { at: 250 }]);
+eq('compileTrace: a short ring is not truncated', compileTraceInWindow(ctf, 0, 1000)?.mayBeTruncated, false);
+eq('compileTrace: a full ring that starts after the window start may be truncated', compileTraceInWindow(ctf, 0, 1000, 4)?.mayBeTruncated, true);
+eq('compileTrace: a full ring that reaches back before the window start is complete', compileTraceInWindow(ctf, 60, 1000, 4)?.mayBeTruncated, false);
+eq('compileTrace: no trace -> null', compileTraceInWindow(null, 0, 1), null);
+
+// --- throttleUsageError: session mode must refuse --throttle ---
+eq('throttle: run mode with throttle is fine', throttleUsageError(4, 60, false), null);
+eq('throttle: session mode without throttle is fine', throttleUsageError(1, 0, false), null);
+eq('throttle: session mode with --throttle 4 is refused and names the run-mode flags', /--run SECS/.test(throttleUsageError(4, 0, false) ?? '') && /4x/.test(throttleUsageError(4, 0, false) ?? ''), true);
+eq('throttle: session mode with --throttle-arrive alone is refused', throttleUsageError(1, 0, true) !== null, true);
+eq('throttle: NaN is refused', throttleUsageError(NaN, 60, false) !== null, true);
 process.exit(fail ? 1 : 0);

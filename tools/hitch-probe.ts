@@ -55,6 +55,15 @@
  *    (frameAttribution in the JSON says which is which).
  *  - Throttling is unchanged: in run mode setCPUThrottlingRate is still applied inside the per-stop loop (before the arrive phase
  *    with --throttle-arrive, else after settled), after the new settle wait, so every throttled phase is throttled exactly as before.
+ *  - Arrive-phase warm-up data (additive JSON `arrive`, one entry per stop): `stateSequence` (the portal state changes over the arrive
+ *    phase, page ms, with `durMs` each), `stateDurationsMs` ({'1'..'6'}: ms in each teleport state; 4 = TunnelContinue, the state the tunnel
+ *    holds while the shader warm-up runs) plus `stateOffMs` / `stateUnknownMs` / `stateOtherMs` (they sum to `windowMs`), computed by
+ *    stateDurations() in tools/lib/perf-measure-lib.ts from the per-rAF records; `rendererWarmup` { phaseBefore, phaseAfter, before, after,
+ *    delta } = window.__ac.rendererWarmup.stats sampled before the teleport command and after the stop settles (every numeric field is
+ *    copied, so stats the page adds later appear on their own); `compileTraceFrames` = window.__ac.compileTrace.frames inside the phase
+ *    (the page keeps the last 80 only: `compileTraceMayBeTruncated`). The window is the arrive phase, which includes the settle wait.
+ *  - `--throttle` / `--throttle-arrive` only work in run mode (the CPU throttle is applied only there); in session mode they exit 2 with a usage
+ *    error naming the run-mode flags instead of recording unthrottled numbers labelled Nx.
  *  - Each report entry also carries `renderStart` (the long frame's renderStart on the page clock).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -62,7 +71,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -84,6 +93,8 @@ if (!Number.isFinite(PROFILER_SETTLE_MS) || PROFILER_SETTLE_MS < 0) { console.er
 const START = arg('start');
 /** Throttle from the teleport on, so the arrival's object builds run at the slow CPU too (measured as the `arrive` phase). */
 const THROTTLE_ARRIVE = args.includes('--throttle-arrive');
+const throttleErr = throttleUsageError(THROTTLE, RUN_SECS, THROTTLE_ARRIVE);
+if (throttleErr) { console.error(`[hitch-probe] ${throttleErr}`); process.exit(2); }
 const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 
 // This tool documents remote (production) runs, so a non-local target is a warning, not a refusal.
@@ -138,6 +149,21 @@ async function timed(name: string, fn: () => Promise<void>): Promise<void> {
   const t1 = await page.evaluate('performance.now()') as number;
   phaseTimes.set(name, { t0, t1 });
 }
+/**
+ * Per-stop arrive data (additive JSON `arrive`): the renderer warm-up stats sampled before the teleport command and after the stop settles,
+ * the page-clock window of the phase (portal state durations are derived from it after the run) and the compile trace frames at the end.
+ */
+interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null }
+const arriveCaptures: ArriveCapture[] = [];
+async function captureArrive(stop: string, run: () => Promise<void>): Promise<void> {
+  const warmBefore = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
+  const t0 = await page.evaluate('performance.now()') as number;
+  await run();
+  const t1 = await page.evaluate('performance.now()') as number;
+  const warmAfter = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
+  const probe = await page.evaluate(STALL_PROBE_JS) as { compileTrace: Array<{ at: number }> | null } | null;
+  arriveCaptures.push({ stop, phase: `${stop}:arrive`, t0, t1, warmBefore, warmAfter, compileFrames: probe?.compileTrace ?? null });
+}
 const setYaw = (deg: number) => page.evaluate(`window.acDebug.setPlayerYaw(${(deg * Math.PI) / 180})`);
 
 await cdp.send('Profiler.enable');
@@ -153,10 +179,10 @@ for (const stop of STOPS) {
     if (DRAW_DISTANCE !== null) await page.evaluate(`window.__ac.setLandscapeDrawDistance(${DRAW_DISTANCE})`);
     if (EVAL) await page.evaluate(EVAL);
     if (THROTTLE > 1 && THROTTLE_ARRIVE) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
-    await timed(`${stop}:arrive`, async () => {
+    await captureArrive(stop, () => timed(`${stop}:arrive`, async () => {
       await settleTeleport(page, START ?? '@telepoi ' + stop, 2000);
       await page.waitForTimeout(SETTLE_MS);
-    });
+    }));
     await phase(`${stop}:settled`);
     await page.mouse.click(780, 250);
     if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
@@ -183,7 +209,7 @@ for (const stop of STOPS) {
     if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     continue;
   }
-  await phase(`${stop}:arrive`); await settleTeleport(page, '@telepoi ' + stop);
+  await captureArrive(stop, async () => { await phase(`${stop}:arrive`); await settleTeleport(page, '@telepoi ' + stop); });
   await phase(`${stop}:running`);
   await page.mouse.click(780, 250);
   await page.keyboard.down('KeyW'); await page.keyboard.down('KeyD');
@@ -319,6 +345,24 @@ for (const name of new Set(stateFr.map((f) => f.phase ?? ''))) {
   arriveCadence[name] = tunnelCadence(recs, tunnelFrames);
   arriveCoveredCadence[name] = coveredCadence(recs, tunnelFrames);
 }
+// Per-stop arrive data: portal state sequence + stateDurationsMs from the per-rAF records over the arrive phase's page-clock window,
+// renderer warm-up stats before / after / delta (every numeric field), the compile trace frames inside the window.
+const lastRecT = stateFr.length ? stateFr[stateFr.length - 1].t : 0;
+const arrive = arriveCaptures.map((c, i) => {
+  const occurrence = arriveCaptures.slice(0, i).filter((o) => o.phase === c.phase).length;
+  const w = phaseWindow(phaseChanges, c.phase, Math.max(lastRecT, c.t1), occurrence) ?? { start: c.t0, end: c.t1 };
+  const sd = stateDurations(stateFr, w.start, w.end);
+  const before = numericStats(c.warmBefore?.stats), after = numericStats(c.warmAfter?.stats);
+  const ct = compileTraceInWindow(c.compileFrames, w.start, w.end);
+  return {
+    stop: c.stop, phase: c.phase, windowStart: Math.round(w.start), windowEnd: Math.round(w.end), windowMs: Math.round(sd.windowMs),
+    stateSequence: sd.sequence.map((x) => ({ ...x, t: Math.round(x.t), durMs: Math.round(x.durMs) })),
+    stateDurationsMs: Object.fromEntries(Object.entries(sd.stateDurationsMs).map(([k, v]) => [k, Math.round(v)])),
+    stateOffMs: Math.round(sd.offMs), stateUnknownMs: Math.round(sd.unknownMs), stateOtherMs: Math.round(sd.otherMs),
+    rendererWarmup: { phaseBefore: c.warmBefore?.phase ?? null, phaseAfter: c.warmAfter?.phase ?? null, before, after, delta: warmupDelta(before, after) },
+    compileTraceFrames: ct?.frames ?? null, compileTraceFrameCount: ct?.frames.length ?? null, compileTraceMayBeTruncated: ct?.mayBeTruncated ?? null,
+  };
+});
 const report = long.map((e) => {
   const { incl, self } = attribute([e]);
   return { phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), renderStart: Math.round(e.renderStart), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), ...longFrameStates(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
@@ -334,10 +378,12 @@ if (RUN_SECS === 0) {
 const perPhase = new Map<string, { n: number; max: number }>();
 for (const e of loaf) { const p = perPhase.get(e.phaseAtStart) ?? { n: 0, max: 0 }; if (e.dur >= MIN_MS) p.n++; p.max = Math.max(p.max, e.dur); perPhase.set(e.phaseAtStart, p); }
 console.log('\nprogram churn:'); for (const p of progs.filter((q) => !/:arrive$|^start$/.test(q.phase))) console.log(`  ${p.phase.padEnd(22)} ${p.op} #${p.id} ${p.name}  @${Math.round(p.t)}`);
+console.log('\narrive phase: portal state ms (1 WorldFadeOut, 2 TunnelFadeIn, 3 Tunnel, 4 TunnelContinue, 5 TunnelFadeOut, 6 WorldFadeIn) and warm-up delta:');
+for (const a of arrive) console.log(`  ${a.phase.padEnd(22)} states ${JSON.stringify(a.stateDurationsMs)} off ${a.stateOffMs} unknown ${a.stateUnknownMs}  warm delta ${JSON.stringify(a.rendererWarmup.delta)}  compile frames ${a.compileTraceFrameCount}${a.compileTraceMayBeTruncated ? ' (ring may have dropped older ones)' : ''}`);
 console.log('\ntunnel cadence per arrive phase (main-thread rAF; portalTunnel.frames when the page exposes it):');
 for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22)} main ${JSON.stringify(v.main)}${v.portalTunnel ? ' portalTunnel ' + JSON.stringify(v.portalTunnel) : ''}`);
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify({ phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
 console.log('wrote', file);

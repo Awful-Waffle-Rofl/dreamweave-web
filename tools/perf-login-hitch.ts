@@ -34,7 +34,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -80,13 +80,7 @@ const fr = await page.evaluate('window.__fr') as Array<{ t: number; d: number; s
 const lt = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
 // Shader-stall attribution (Phase 1 plan): which frames created programs, the warm-up's state, and whether the
 // driver can link in parallel. compileTrace keeps only the last 80 frames that were long (>= 250 ms) or created programs.
-const stall = await page.evaluate(`(() => {
-  const a = window.__ac; if (!a) return null;
-  const ct = a.compileTrace, w = a.rendererWarmup;
-  let ext = null;
-  try { const gl = a.sceneManager.renderer.getContext(); ext = gl.getSupportedExtensions().includes('KHR_parallel_shader_compile'); } catch (e) { /* no renderer */ }
-  return { compileTrace: ct ? JSON.parse(JSON.stringify(ct.frames)) : null, warmupStats: w ? { ...w.stats } : null, warmupPhase: w ? w.phaseName : null, parallelShaderCompile: ext };
-})()`) as { compileTrace: unknown[] | null; warmupStats: Record<string, number> | null; warmupPhase: string | null; parallelShaderCompile: boolean | null } | null;
+const stall = await page.evaluate(STALL_PROBE_JS) as { compileTrace: unknown[] | null; warmupStats: Record<string, number> | null; warmupPhase: string | null; parallelShaderCompile: boolean | null } | null;
 // window.__ac.portalTunnel.frames: written by the worker tunnel PR; null until it exists.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const endT = await page.evaluate('performance.now()') as number;

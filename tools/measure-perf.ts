@@ -49,6 +49,8 @@
  * (frameStep through render, from __ac.framePhases), p50 / p95 / mean and the
  * mean per frameStep phase; work p50 ratchets at the renderJs tolerance (25%).
  * URL override: AC_URL=http://localhost:<port>/?ace&bridge=… (default :3000).
+ * Precedence: AC_URL (the full URL, wins) > AC_BASE (base origin + path with a trailing slash, as tools/lib/game-session.ts gameUrl reads it;
+ * the ?ace&bridge=ws://localhost:9090&account=testacjs... query is appended) > http://localhost:3000/.
  * Requires: vite dev server (:3000), ws-tcp-bridge (:9090), ACE stack.
  * NOTE: uses the testacjs account — close other clients on that account first.
  *
@@ -116,7 +118,7 @@ import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = join(__dir, '..', 'verification', 'perf');
 const URL = process.env.AC_URL
-  ?? 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf';
+  ?? `${process.env.AC_BASE ?? 'http://localhost:3000/'}?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf`;
 const VIEW = { width: 1568, height: 775 };
 const HEADED = process.argv.includes('--headed');
 const GPU = process.argv.includes('--gpu');
