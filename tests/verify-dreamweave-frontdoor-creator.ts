@@ -1328,6 +1328,10 @@ describe('round 2: the default name', () => {
     const first = input.value;
     const reroll = one<HTMLButtonElement>(r, '.dwfc-reroll');
     expect(reroll.getAttribute('aria-label')).toBe(C.nameRerollLabel);
+    expect(reroll.title).toBe(C.nameReroll); // an icon button: the words are its title and label
+    expect(reroll.querySelector('svg')).not.toBeNull();
+    expect(reroll.textContent).toBe('');
+    expect(reroll.closest('.dwfc-name-row')!.contains(input)).toBe(true); // beside the field, not in the cramped header
     reroll.click();
     expect(input.value).not.toBe(first);
     expect(nameAcceptable(input.value)).toBe(true);

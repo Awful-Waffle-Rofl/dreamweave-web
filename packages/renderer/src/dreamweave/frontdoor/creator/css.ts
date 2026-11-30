@@ -42,6 +42,7 @@ ${R}[data-compact="1"] .dwfc-rows{gap:10px}
 ${R}[data-compact="1"] .dwfc-row{gap:6px}
 ${R}[data-compact="1"] .dwfc-create{min-height:48px}
 ${R}[data-compact="1"] .dwfc-name-input{height:40px}
+${R}[data-compact="1"] .dwfc-reroll{width:40px;height:40px}
 ${R}[data-compact="1"] .dwfc-mid{gap:8px}
 ${R}[data-fit="fit"] .dwfc-doll{flex:1 1 0;min-height:0}
 ${R}[data-fit="fit"] .dwfc-skills{flex:1 1 0;min-height:110px;display:flex;flex-direction:column}
@@ -91,7 +92,10 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 .dwfc-name{display:flex;flex-direction:column;gap:6px}
 .dwfc-name-head{display:flex;align-items:center;gap:8px}
 .dwfc-name-head label{font-size:14px;font-weight:600}
-.dwfc-name-head .dwfc-reroll{height:26px;padding:0 10px;font-size:12px}
+.dwfc-name-row{display:flex;gap:8px}
+.dwfc-name-row .dwfc-name-input{flex:1 1 auto;min-width:0;width:auto}
+.dwfc-reroll{flex:none;width:48px;height:48px;border-radius:10px;border:1px solid var(--dw-border-strong);background:var(--dw-surface-2);color:var(--dw-text-2);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
+.dwfc-reroll:hover:not(:disabled){border-color:var(--dw-gold);color:var(--dw-gold-light)}
 .dwfc-starts{margin-left:auto;font-size:12px;color:var(--dw-text-5)}
 .dwfc-name-input{height:48px;border-radius:10px;border:1px solid var(--dw-border-strong);background:var(--dw-field);color:var(--dw-text);padding:0 14px;font:inherit;font-size:18px;text-align:center;width:100%;box-sizing:border-box}
 .dwfc-name-input[aria-invalid="true"]{border-color:var(--dw-err-border)}

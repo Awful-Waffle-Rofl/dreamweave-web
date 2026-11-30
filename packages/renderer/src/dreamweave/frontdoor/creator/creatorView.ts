@@ -73,6 +73,7 @@ const ICON = {
   up: '<path d="M6 15l6-6 6 6"></path>', down: '<path d="M6 9l6 6 6-6"></path>',
   left: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path>', right: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path>',
   plus: '<path d="M12 5v14M5 12h14"></path>', minus: '<path d="M5 12h14"></path>',
+  dice: '<rect x="4" y="4" width="16" height="16" rx="3"></rect><circle cx="9" cy="9" r="1" fill="currentColor"></circle><circle cx="15" cy="9" r="1" fill="currentColor"></circle><circle cx="12" cy="12" r="1" fill="currentColor"></circle><circle cx="9" cy="15" r="1" fill="currentColor"></circle><circle cx="15" cy="15" r="1" fill="currentColor"></circle>',
 } as const;
 function icon(doc: Document, name: keyof typeof ICON, size = 16, width = 2.5): SVGElement {
   const s = doc.createElementNS(SVG_NS, 'svg');
@@ -326,11 +327,13 @@ class CreatorView {
       if (this.nameError) { this.nameError = null; this.renderName(); }
     });
     this.nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void this.submit(); } });
-    this.rerollBtn = h(d, 'button', 'dwfc-quiet dwfc-reroll', C.nameReroll);
+    this.rerollBtn = h(d, 'button', 'dwfc-reroll');
     this.rerollBtn.type = 'button';
+    this.rerollBtn.title = C.nameReroll;
     this.rerollBtn.setAttribute('aria-label', C.nameRerollLabel);
+    this.rerollBtn.append(icon(d, 'dice', 20, 2));
     this.rerollBtn.addEventListener('click', () => { this.suggestName(); this.renderName(); });
-    const nameBox = h(d, 'div', 'dwfc-name', h(d, 'div', 'dwfc-name-head', label, this.addTip(C.nameTip, C.nameTipLabel, 'center'), this.rerollBtn, this.startsIn), this.nameInput, this.nameErr);
+    const nameBox = h(d, 'div', 'dwfc-name', h(d, 'div', 'dwfc-name-head', label, this.addTip(C.nameTip, C.nameTipLabel, 'center'), this.startsIn), h(d, 'div', 'dwfc-name-row', this.nameInput, this.rerollBtn), this.nameErr);
 
     const canvas = h(d, 'canvas', 'dwfc-canvas');
     canvas.setAttribute('role', 'img');

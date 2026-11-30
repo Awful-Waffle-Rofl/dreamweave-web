@@ -13,6 +13,8 @@ import { createCharacterPreview } from '../preview/index.js';
 import fixtureText from '../../../../../../tests/fixtures/dreamweave-chargen/catalog-v1.json?raw';
 
 const params = new URLSearchParams(location.search);
+// ?still=1: no transitions, so a headless screenshot never catches a tooltip mid-fade.
+if (params.get('still') === '1') document.head.append(Object.assign(document.createElement('style'), { textContent: '*{transition:none!important;animation:none!important}' }));
 // The repo's test fixture, read by vite as text (dev only; it sits outside the project's TypeScript file list).
 const fixture = JSON.parse(fixtureText as string);
 // ?presets=6: six starting styles (the real set is expected to have about that many), for the short-window fit check.
@@ -95,7 +97,8 @@ if (acts.length) {
       if (kind === 'heritage') all('.dwfc-look .dwfc-chip').find((t) => t.textContent === arg)?.click();
       if (kind === 'herhover') { const b = all('.dwfc-look .dwfc-chip').find((t) => t.textContent === arg); const box = b?.parentElement?.querySelector<HTMLElement>('.dwfc-blurb-box'); if (box) { box.style.visibility = 'visible'; box.style.opacity = '1'; } }
       if (kind === 'attr') { const i = document.querySelector<HTMLInputElement>(`.dwfc-attr input[id$="-attr-${arg}"]`); if (i) { i.value = String(Number(i.value) - 5); i.dispatchEvent(new Event('input', { bubbles: true })); } }
-      if (kind === 'tips') for (const t of all('.dwfd-tip')) t.setAttribute('data-open', '');
+      // tip:<aria-label of the (i)> opens that one tooltip (headless has no pointer).
+      if (kind === 'tip') all('.dwfd-tip').find((t) => t.querySelector('button')?.getAttribute('aria-label') === arg)?.setAttribute('data-open', '');
       // Re-applied for a few seconds: a headless run may deliver a stray mouseleave that would hide it again.
       if (kind === 'hover') { let n = 0; const iv = setInterval(() => { all('.dwfc-skill').find((r) => r.querySelector('.dwfc-skill-name')?.textContent === arg)?.dispatchEvent(new Event('mouseenter')); if (++n > 40) clearInterval(iv); }, 250); }
       if (kind === 'up' || kind === 'help') {

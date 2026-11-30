@@ -168,7 +168,7 @@ export const CREATOR_FD_COPY = {
   // TODO(owner copy): shown on the button while the create runs.
   creating: 'Creating your character...',
   nameLabel: 'Character name',
-  // TODO(owner copy): the small button that suggests another generated name.
+  // TODO(owner copy): the small dice button beside the name field that suggests another generated name (title and aria-label).
   nameReroll: 'Another name',
   nameRerollLabel: 'Suggest another character name',
   nameTipLabel: 'About names',
