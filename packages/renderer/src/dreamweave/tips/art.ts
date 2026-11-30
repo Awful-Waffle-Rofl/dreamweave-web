@@ -7,6 +7,7 @@
  * the forward slot. The slots themselves are fixed by the action, laid out as the retail default cluster.
  */
 import { retailKeyLabel } from '../../input/KeyNames.js';
+import { baseOfCode } from '../../input/MouseControls.js';
 import { RADAR_RGBA, type RadarRGBA } from '../../ui/RadarBlips.js';
 
 export type ArtKind = 'move' | 'camera' | 'chat' | 'radar';
@@ -86,11 +87,11 @@ export function cap(k: Cap): string {
   return parts.join('');
 }
 
-function legendRow(x: number, y: number, key: string, what: string): string {
+export function legendRow(x: number, y: number, key: string, what: string): string {
   return `<text x="${x}" y="${y}" font-size="12"><tspan font-weight="700" fill="${C.hotText}">${esc(key)}</tspan><tspan fill="${C.caption}" dx="6">${esc(what)}</tspan></text>`;
 }
 
-function svg(w: number, h: number, body: string, label: string): string {
+export function svg(w: number, h: number, body: string, label: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" class="dwtip-art-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(label)}" font-family="Inter,system-ui,sans-serif">${body}</svg>`;
 }
 
@@ -125,8 +126,12 @@ function moveArt(keys: KeyLookup): string {
 
 /** A mouse with the mouselook button lit (Button 0 left, 1 right, 2 middle), beside the number pad's camera keys. */
 function cameraArt(keys: KeyLookup): string {
-  const look = keys(ACTION.mouselook).find((c) => /^MouseButton[0-2]$/.test(c)) ?? null;
+  // The game accepts any control bound to Toggle Mouselook, modified or not: a modifier is stripped, buttons 0-2 are
+  // drawn lit, and anything else (a side button, a key) is named in the caption with no button lit.
+  const lookCodes = keys(ACTION.mouselook);
+  const look = lookCodes.map(baseOfCode).find((c) => /^MouseButton[0-2]$/.test(c)) ?? null;
   const btn = look ? Number(look.slice(-1)) : -1;
+  const caption = lookCodes.length === 0 ? 'unbound' : btn >= 0 ? 'hold' : `hold ${retailKeyLabel(lookCodes[0]) || '?'}`;
   const mx = 4; const my = 6; const mw = 52; const mh = 80;
   const hot = (on: boolean): string => (on ? `fill="${C.hot}" stroke="${C.hotEdge}"` : `fill="${C.cap}" stroke="${C.capEdge}"`);
   const mouse = [
@@ -135,7 +140,7 @@ function cameraArt(keys: KeyLookup): string {
     `<path d="M${mx + mw / 2} ${my} A26 26 0 0 0 ${mx} ${my + 26} V${my + 34} H${mx + mw / 2} Z" ${hot(btn === 0)}/>`,
     `<path d="M${mx + mw / 2} ${my} A26 26 0 0 1 ${mx + mw} ${my + 26} V${my + 34} H${mx + mw / 2} Z" ${hot(btn === 1)}/>`,
     `<rect x="${mx + mw / 2 - 5}" y="${my + 9}" width="10" height="20" rx="5" ${hot(btn === 2)} stroke-width="1.5"/>`,
-    `<text x="${mx + mw / 2}" y="${my + mh + 16}" font-size="11" fill="${C.caption}" text-anchor="middle">${btn >= 0 ? 'hold' : 'unbound'}</text>`,
+    `<text x="${mx + mw / 2}" y="${my + mh + 16}" font-size="11" fill="${C.caption}" text-anchor="middle">${esc(caption)}</text>`,
   ].join('');
 
   // Number pad, physical layout: 7 8 9 / 4 5 6 / 1 2 3 / 0 (two wide) and the decimal point.
@@ -180,7 +185,7 @@ function cameraArt(keys: KeyLookup): string {
 function chatArt(keys: KeyLookup): string {
   const label = keyLabel(keys, ACTION.chat);
   return svg(288, 40, cap({ x: 2, y: 2, w: 86, h: 36, label, icon: 'enter', tone: 'hot' })
-    + `<text x="98" y="25" font-size="11.5" fill="${C.caption}">type, then press it again to send</text>`, 'Chat key');
+    + `<text x="98" y="25" font-size="11.5" fill="${C.caption}">type, then press Enter to send</text>`, 'Chat key');
 }
 
 function rgb(c: RadarRGBA): string {

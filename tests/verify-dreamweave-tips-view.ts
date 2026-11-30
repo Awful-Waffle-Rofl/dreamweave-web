@@ -16,7 +16,7 @@ import { CHAT_AFTER_WELCOME_MS } from '../packages/renderer/src/dreamweave/tips/
 import { GAP_MS, ITEM_SETTLE_MS, WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/tips/store.js';
 import { RETAIL_DEFAULT_KEYBINDS } from '../packages/renderer/src/input/KeybindDefaults.generated.js';
-import { configureTips, makeKeyLookup, notify, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { configureTips, keysFromSource, makeKeyLookup, notify, setTipsKeyRegistrySource, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
 
 afterEach(() => resetTipsHost());
 
@@ -223,6 +223,22 @@ describe('tips view', () => {
     expect(view.anchorRect('none')).not.toBeNull();
   });
 });
+
+/** A host over a fresh DOM with the given extra deps (the manual clock and timers as in `hosted`). */
+async function hostedWith(extra: { keys?: (id: number) => readonly string[] }) {
+  resetTipsHost();
+  const { doc } = await dom();
+  const f = frames();
+  let now = 0;
+  const poll: { fn: (() => void) | null } = { fn: null };
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } } as unknown as Storage;
+  const host = configureTips({
+    doc, storage: () => storage, now: () => now, ...extra,
+    timers: { setInterval: (cb) => { poll.fn = cb; return 1; }, clearInterval: () => { poll.fn = null; }, raf: f.timers.raf, caf: f.timers.caf },
+  });
+  return { doc, host, at: (t: number) => { now = t; poll.fn?.(); host.pump(); } };
+}
 
 /** The real entry point, on a manual clock: what the hook lines in main.ts / GameUI.ts / frontDoor.ts do. */
 async function hosted(seed?: unknown) {
@@ -451,6 +467,34 @@ describe('notify (the entry point the upstream hooks call)', () => {
     now += 10_000; poll.fn?.(); host.pump();
     expect(text(doc)).toContain(bodyOf('welcome'));
     expect(forwardLabel(doc)).toBe('W');
+  });
+
+  it('the real wiring: the registry main.ts hands over is what a default-keys host draws', async () => {
+    const reg = { getMappings: (id: number) => (id === 0x29 ? ['KeyI'] : (RETAIL_DEFAULT_KEYBINDS[id] ?? [])) };
+    const h = await hostedWith({ keys: keysFromSource() });
+    setTipsKeyRegistrySource(() => reg);
+    notify({ type: 'worldEntered' });
+    h.at(WORLD_ENTRY_DELAY_MS);
+    expect(forwardLabel(h.doc)).toBe('I');
+    setTipsKeyRegistrySource(() => null);
+    (card(h.doc)!.querySelector('button') as HTMLButtonElement).click();
+    resetTips();
+    h.at(100_000);
+    expect(forwardLabel(h.doc)).toBe('W'); // read at show time: the registry going away is reflected too
+  });
+
+  it('a lookup that throws still shows the card, without art', async () => {
+    const h = await hostedWith({ keys: () => { throw new Error('bindings unavailable'); } });
+    const quiet = console.error;
+    console.error = () => undefined;
+    try {
+      notify({ type: 'worldEntered' });
+      h.at(WORLD_ENTRY_DELAY_MS);
+    } finally { console.error = quiet; }
+    expect(text(h.doc)).toContain(bodyOf('welcome'));
+    expect(card(h.doc)!.querySelector('.dwtip-art')).toBeNull();
+    (card(h.doc)!.querySelector('button') as HTMLButtonElement).click(); // and it can be dismissed: no phantom
+    expect(card(h.doc)).toBeNull();
   });
 
   it('is a no-op before the first world entry, and never throws into the caller', async () => {

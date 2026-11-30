@@ -79,9 +79,11 @@ export class TipsHost {
     if (after !== this.shownId) {
       const def = after ? tipById(after) : undefined;
       if (shown && def) {
-        this.shownId = after;
-        const art = def.art ? renderArt(def.art, this.deps.keys ?? makeKeyLookup(() => null)) : undefined;
+        // An illustration that fails to draw must not cost the player the tip: show the card without it.
+        let art: string | undefined;
+        try { art = def.art ? renderArt(def.art, this.deps.keys ?? makeKeyLookup(() => null)) : undefined; } catch (err) { console.error('[DreamWeave] tip illustration failed', err); }
         this.view.show({ title: def.title, body: def.body, anchor: shown.anchor, art });
+        this.shownId = after;
       }
       else this.hideCard();
     }
@@ -156,6 +158,11 @@ export function makeKeyLookup(registry: () => KeyRegistryLike | null): KeyLookup
 
 let keyRegistrySource: () => KeyRegistryLike | null = () => null;
 
+/** The lookup the real game uses: the registry main.ts handed over (read at each call), else the retail defaults. */
+export function keysFromSource(): KeyLookup {
+  return makeKeyLookup(() => keyRegistrySource());
+}
+
 /** main.ts: where the live registry is (a getter, so a registry swapped in later is still the one read). */
 export function setTipsKeyRegistrySource(source: () => KeyRegistryLike | null): void {
   keyRegistrySource = source;
@@ -183,7 +190,7 @@ function defaultDeps(): TipsHostDeps | null {
       caf: (h) => window.cancelAnimationFrame(h),
     },
     targetModeActive: () => targetProbe?.() === true,
-    keys: makeKeyLookup(() => keyRegistrySource()),
+    keys: keysFromSource(),
   };
 }
 

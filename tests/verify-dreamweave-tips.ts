@@ -11,7 +11,7 @@ import { ANCHOR_SELECTORS, TIPS, CHAT_AFTER_WELCOME_MS, type AnchorKey, type Tip
 import { GAP_MS, ITEM_SETTLE_MS, TipEngine, WORLD_ENTRY_DELAY_MS, type EngineEnv } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { RETAIL_DEFAULT_KEYBINDS } from '../packages/renderer/src/input/KeybindDefaults.generated.js';
 import { RADAR_RGBA } from '../packages/renderer/src/ui/RadarBlips.js';
-import { ACTION, cap, esc, keyLabel, renderArt, type KeyLookup } from '../packages/renderer/src/dreamweave/tips/art.js';
+import { ACTION, cap, esc, keyLabel, legendRow, renderArt, svg as svgWrap, type KeyLookup } from '../packages/renderer/src/dreamweave/tips/art.js';
 import { TIPS_STORE_KEY, freshTipsState, loadTipsState, saveTipsState, type TipsState } from '../packages/renderer/src/dreamweave/tips/store.js';
 
 const everywhere = (blocked = false): ((now: number) => EngineEnv) => (now) => ({ now, blocked, anchorVisible: () => true });
@@ -266,6 +266,33 @@ describe('engine: spellbook, level, death', () => {
   });
 });
 
+describe('engine: a chain whose next link is already seen', () => {
+  it('an old-chain player (welcome, chat seen) gets camera and then radar, not a stall', () => {
+    const { e } = world({ v: 1, disabled: false, seen: ['welcome', 'chat'] });
+    expect(shownId(e, everywhere()(WORLD_ENTRY_DELAY_MS))).toBe('camera');
+    e.dismiss(5000);
+    expect(e.queuedIds()).toEqual(['radar']);
+    expect(shownId(e, everywhere()(5000 + GAP_MS - 1))).toBeNull();
+    expect(shownId(e, everywhere()(5000 + GAP_MS))).toBe('radar');
+    e.dismiss(20_000);
+    expect(shownId(e, everywhere()(20_000 + GAP_MS))).toBe('vitals');
+  });
+
+  it('with radar seen too, camera leads to vitals', () => {
+    const { e } = world({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar'] });
+    expect(shownId(e, everywhere()(WORLD_ENTRY_DELAY_MS))).toBe('camera');
+    e.dismiss(5000);
+    expect(shownId(e, everywhere()(5000 + GAP_MS))).toBe('vitals');
+  });
+
+  it('with everything after it seen, the last link queues nothing', () => {
+    const { e } = world({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
+    e.update(everywhere()(WORLD_ENTRY_DELAY_MS));
+    e.dismiss(5000);
+    expect(e.queuedIds()).toEqual([]);
+  });
+});
+
 describe('engine: logout and resume', () => {
   it('leaving clears the card and queue, keeps what was seen, and the next entry resumes at the next unseen step', () => {
     const { e, saved } = world();
@@ -404,7 +431,41 @@ describe('art: the illustrations draw the live bindings', () => {
     expect(html).toContain('&lt;img src=x&gt;');
   });
 
-  it('the chat art shows the chat key', () => {
+  it('the chat art shows the chat key and always says Enter sends', () => {
     expect(renderArt('chat', defaults)).toContain('Enter');
+    expect(renderArt('chat', rebound({ [ACTION.chat]: ['KeyT'] }))).toContain('type, then press Enter to send');
+  });
+
+  /** The fill of the left button, the right button and the wheel of the mouse picture. */
+  const mouseFills = (svg: string): { left: string; right: string; wheel: string } => ({
+    left: svg.match(/<path d="[^"]*A26 26 0 0 0[^"]*" fill="([^"]+)"/)![1],
+    right: svg.match(/<path d="[^"]*A26 26 0 0 1[^"]*" fill="([^"]+)"/)![1],
+    wheel: svg.match(/<rect [^>]*rx="5" fill="([^"]+)"/)![1],
+  });
+  const HOT = '#3a2f17'; const CAP = '#1b2a45';
+
+  it('lights exactly the mouse button bound to mouselook: left, right or wheel', () => {
+    const at = (code: string) => mouseFills(renderArt('camera', rebound({ [ACTION.mouselook]: [code] })));
+    expect(at('MouseButton0')).toEqual({ left: HOT, right: CAP, wheel: CAP });
+    expect(at('MouseButton1')).toEqual({ left: CAP, right: HOT, wheel: CAP });
+    expect(at('MouseButton2')).toEqual({ left: CAP, right: CAP, wheel: HOT });
+  });
+
+  it('a modified mouselook button still lights its button; one it cannot draw lights none and is named', () => {
+    const mod = renderArt('camera', rebound({ [ACTION.mouselook]: ['Ctrl+MouseButton2'] }));
+    expect(mouseFills(mod).wheel).toBe(HOT);
+    expect(mod).toContain('>hold</text>');
+    const side = renderArt('camera', rebound({ [ACTION.mouselook]: ['MouseButton3'] }));
+    expect(mouseFills(side)).toEqual({ left: CAP, right: CAP, wheel: CAP });
+    expect(side).toContain('hold Button 3');
+    expect(side).not.toContain('unbound');
+    expect(renderArt('camera', rebound({ [ACTION.mouselook]: [] }))).toContain('>unbound</text>');
+  });
+
+  it('escapes in every place a label is written: the legend rows, the aria label and the markup of a hostile lookup', () => {
+    expect(legendRow(0, 0, '<img src=x>', '<b>')).not.toMatch(/<img|<b>/);
+    expect(svgWrap(10, 10, '', '"><script>')).not.toContain('<script>');
+    expect(renderArt('move', () => ['<img src=x>'])).not.toContain('<img');
+    expect(renderArt('camera', () => ['<img src=x>'])).not.toContain('<img');
   });
 });
