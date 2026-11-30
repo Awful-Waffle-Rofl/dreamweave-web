@@ -324,6 +324,16 @@ describe('the view: the live look preview', () => {
     expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('none');
   });
 
+  it('the chip has no box at all (display none) until a load is under way, so no empty oval sits on the doll', async () => {
+    const r = await viewRig();
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).toBe('none');
+    r.card("Tal'mor").click();
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).not.toBe('none');
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).toBe('none');
+  });
+
   it('the loading chip shows at once on a new selection, before the kit reports anything', async () => {
     const r = await viewRig();
     r.previews[0].emit({ state: 'ready' } as PreviewStatus);

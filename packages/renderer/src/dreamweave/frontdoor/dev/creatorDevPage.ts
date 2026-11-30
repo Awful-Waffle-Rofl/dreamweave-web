@@ -3,7 +3,7 @@
  * as an account with no characters, so it opens on the creator. Catalog = the repo's test fixture; the doll is the
  * real preview kit over `/chargen/v1/` (vite config tools/frontdoor-preview-dev.vite.config.ts maps it from
  * $DW_CHARGEN_SET_DIR). Query: ?preview=0 (no doll), ?account=returning (two characters: the select placeholder),
- * ?fail=name|banner (what Create answers). Not part of the shipped build (nothing imports it).
+ * ?fail=name|banned|banner (what Create answers). Not part of the shipped build (nothing imports it).
  */
 import { createFrontDoor } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
@@ -35,7 +35,8 @@ const door = createFrontDoor({
     loadCatalog: async () => ({ ok: true as const, catalog: parsed.catalog }),
     create: async (c) => {
       await new Promise((r) => setTimeout(r, 600));
-      if (fail === 'name') return { kind: 'name' as const, message: 'That name is taken. Try another.' };
+      if (fail === 'name') return { kind: 'name' as const, message: 'That name is taken. Try another.', reason: 'in_use' as const };
+      if (fail === 'banned') return { kind: 'name' as const, message: 'That name is not allowed. Try another.', reason: 'refused' as const };
       if (fail === 'banner') return { kind: 'error' as const, message: 'Can\'t reach the DreamWeave server right now. Try again in a moment.' };
       return { kind: 'created' as const, name: c.choices.name, guid: 4242 };
     },
@@ -90,6 +91,11 @@ if (acts.length) {
       const arg = rest.join(':');
       if (kind === 'tab') all('[role="tab"]').find((t) => t.textContent?.toLowerCase() === arg)?.click();
       if (kind === 'preset') all('.dwfc-play .dwfc-chip').find((t) => t.textContent === arg)?.click();
+      // heritage:<name> picks a heritage; herhover:<name> forces its hover line visible (headless has no pointer).
+      if (kind === 'heritage') all('.dwfc-look .dwfc-chip').find((t) => t.textContent === arg)?.click();
+      if (kind === 'herhover') { const b = all('.dwfc-look .dwfc-chip').find((t) => t.textContent === arg); const box = b?.parentElement?.querySelector<HTMLElement>('.dwfc-blurb-box'); if (box) { box.style.visibility = 'visible'; box.style.opacity = '1'; } }
+      if (kind === 'attr') { const i = document.querySelector<HTMLInputElement>(`.dwfc-attr input[id$="-attr-${arg}"]`); if (i) { i.value = String(Number(i.value) - 5); i.dispatchEvent(new Event('input', { bubbles: true })); } }
+      if (kind === 'tips') for (const t of all('.dwfd-tip')) t.setAttribute('data-open', '');
       // Re-applied for a few seconds: a headless run may deliver a stray mouseleave that would hide it again.
       if (kind === 'hover') { let n = 0; const iv = setInterval(() => { all('.dwfc-skill').find((r) => r.querySelector('.dwfc-skill-name')?.textContent === arg)?.dispatchEvent(new Event('mouseenter')); if (++n > 40) clearInterval(iv); }, 250); }
       if (kind === 'up' || kind === 'help') {

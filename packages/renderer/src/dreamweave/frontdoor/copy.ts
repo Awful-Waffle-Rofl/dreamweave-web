@@ -138,6 +138,8 @@ export const CREATOR_FD_COPY = {
   heritage: 'Heritage',
   heritageTipLabel: 'About heritage',
   heritageTipLead: 'Mostly a look.',
+  // TODO(owner copy): the heritage chip's hover line: the augmentation that heritage starts with (ACE PlayerFactory.SetInnateAugmentations).
+  heritageStarts: 'Starts with {name}: {effect}',
   heritageTipBody: ' Heritage sets your face, hair and starting clothes, plus a small starting perk. Any heritage can play any style, so pick the one you like the look of.',
   body: 'Body',
   bodyTipLabel: 'About body type',
@@ -158,13 +160,17 @@ export const CREATOR_FD_COPY = {
 
   create: 'Create {name}',
   createFallback: 'your character',
-  edited: '(edited)',
+  // TODO(owner copy): the Create button once the build is Custom (replaces the old "(edited)" mark).
+  createCustom: 'Create Custom {name}',
   createSub: 'Ready to play as soon as the game files finish',
   // TODO(owner copy): the same line once the game files are ready (the line above would say they are still coming).
   createSubReady: 'Ready to play right away',
   // TODO(owner copy): shown on the button while the create runs.
   creating: 'Creating your character...',
   nameLabel: 'Character name',
+  // TODO(owner copy): the small button that suggests another generated name.
+  nameReroll: 'Another name',
+  nameRerollLabel: 'Suggest another character name',
   nameTipLabel: 'About names',
   nameTip: 'The name other players see. It has to be unique on DreamWeave, and you can\'t change it later.',
   startsIn: 'Starts in {town}',
@@ -180,6 +186,9 @@ export const CREATOR_FD_COPY = {
   playHeading: '2 \u00b7 How you play',
   styleHeading: 'Starting style',
   styleTipLabel: 'About starting styles',
+  // TODO(owner copy): the chip a build becomes the moment attributes or skills differ from the chosen style.
+  styleCustom: 'Custom',
+  styleCustomBlurb: 'Your own mix of attributes and skills. Pick a style again to start over from it.',
   styleTip: 'A ready-made build with sensible attributes and skills. Pick one and you\'re done, or fine-tune anything below. Most skills can still be trained later as you level.',
   attributes: 'Attributes',
   attributesTipLabel: 'About attributes',
@@ -204,6 +213,8 @@ export const CREATOR_FD_COPY = {
   searchLabel: 'Search skills',
   searchPlaceholder: 'Search',
   creditsLeft: '{n} credits left',
+  creditsTipLabel: 'About credits',
+  creditsTip: 'Unspent credits can be spent later if you want to save up as you level.',
   groupSpecialized: 'Specialized', noteSpecialized: 'Grow fastest, go highest',
   groupTrained: 'Trained', noteTrained: 'Usable and raisable',
   groupUntrained: 'Untrained', noteUntrained: 'Raise to train',
