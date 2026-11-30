@@ -11,7 +11,7 @@ import { ANCHOR_SELECTORS, TIPS, CHAT_AFTER_WELCOME_MS, type AnchorKey, type Tip
 import { GAP_MS, ITEM_SETTLE_MS, TipEngine, WORLD_ENTRY_DELAY_MS, type EngineEnv } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { RETAIL_DEFAULT_KEYBINDS } from '../packages/renderer/src/input/KeybindDefaults.generated.js';
 import { RADAR_RGBA } from '../packages/renderer/src/ui/RadarBlips.js';
-import { ACTION, cap, esc, keyLabel, legendRow, renderArt, svg as svgWrap, type KeyLookup } from '../packages/renderer/src/dreamweave/tips/art.js';
+import { ACTION, ICON_PATH, cap, esc, keyLabel, legendRow, renderArt, svg as svgWrap, type KeyLookup } from '../packages/renderer/src/dreamweave/tips/art.js';
 import { TIPS_STORE_KEY, freshTipsState, loadTipsState, saveTipsState, type TipsState } from '../packages/renderer/src/dreamweave/tips/store.js';
 
 const everywhere = (blocked = false): ((now: number) => EngineEnv) => (now) => ({ now, blocked, anchorVisible: () => true });
@@ -399,6 +399,8 @@ describe('art: the illustrations draw the live bindings', () => {
     const svg = renderArt('move', defaults);
     expect(legend(svg, 'examine')).toBe('E');
     expect(legend(svg, 'use')).toBe('R');
+    expect(capWithIcon(svg, ICON_PATH.examine)).toBe('E');
+    expect(capWithIcon(svg, ICON_PATH.use)).toBe('R');
     const moved = renderArt('move', rebound({ [ACTION.examine]: ['KeyV'], [ACTION.use]: ['KeyG'] }));
     expect(legend(moved, 'examine')).toBe('V');
     expect(legend(moved, 'use')).toBe('G');

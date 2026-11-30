@@ -50,7 +50,7 @@ function plainCode(keys: KeyLookup, actionId: number): string | null {
 }
 
 // 16 x 16 action icons, stroked in the cap's text colour.
-const ICON: Record<string, string> = {
+export const ICON_PATH: Record<string, string> = {
   up: 'M8 13V3M4 7l4-4 4 4',
   down: 'M8 3v10M4 9l4 4 4-4',
   left: 'M13 8H3M7 4 3 8l4 4',
@@ -82,7 +82,7 @@ export function cap(k: Cap): string {
   if (k.icon) {
     parts.push(`<text x="${k.x + 7}" y="${k.y + 5 + size}" font-size="${size}" font-weight="700" fill="${text}">${esc(k.label)}</text>`);
     const s = 16;
-    parts.push(`<path transform="translate(${k.x + k.w - s - 5} ${k.y + k.h - s - 7})" d="${ICON[k.icon]}" fill="none" stroke="${text}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`);
+    parts.push(`<path transform="translate(${k.x + k.w - s - 5} ${k.y + k.h - s - 7})" d="${ICON_PATH[k.icon]}" fill="none" stroke="${text}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`);
   } else {
     parts.push(`<text x="${k.x + k.w / 2}" y="${k.y + k.h / 2 + size / 2 - 2}" font-size="${size}" font-weight="700" fill="${text}" text-anchor="middle">${esc(k.label)}</text>`);
   }
@@ -149,7 +149,10 @@ function cameraArt(keys: KeyLookup): string {
     `<path d="M${mx + mw / 2} ${my} A26 26 0 0 0 ${mx} ${my + 26} V${my + 34} H${mx + mw / 2} Z" ${hot(btn === 0)}/>`,
     `<path d="M${mx + mw / 2} ${my} A26 26 0 0 1 ${mx + mw} ${my + 26} V${my + 34} H${mx + mw / 2} Z" ${hot(btn === 1)}/>`,
     `<rect x="${mx + mw / 2 - 5}" y="${my + 9}" width="10" height="20" rx="5" ${hot(btn === 2)} stroke-width="1.5"/>`,
-    `<text x="${mx + mw / 2}" y="${my + mh + 16}" font-size="11" fill="${C.caption}" text-anchor="middle">${esc(caption)}</text>`,
+    // A long caption ("hold Button 3") would overhang the left edge when centred: start it at the mouse edge instead.
+    caption.length > 8
+      ? `<text x="${mx}" y="${my + mh + 16}" font-size="11" fill="${C.caption}">${esc(caption)}</text>`
+      : `<text x="${mx + mw / 2}" y="${my + mh + 16}" font-size="11" fill="${C.caption}" text-anchor="middle">${esc(caption)}</text>`,
   ].join('');
 
   // Number pad, physical layout: 7 8 9 / 4 5 6 / 1 2 3 / 0 (two wide) and the decimal point.
@@ -170,7 +173,7 @@ function cameraArt(keys: KeyLookup): string {
     const fill = b.tone === 'hot' ? C.hot : C.cap; const edge = b.tone === 'hot' ? C.hotEdge : C.capEdge;
     const text = b.tone === 'hot' ? C.hotText : C.capText;
     pad.push(`<rect x="${x + 0.5}" y="${y + 0.5}" width="${w - 1}" height="${s - 1}" rx="5" fill="${fill}" stroke="${edge}"/>`);
-    pad.push(`<path transform="translate(${x + w / 2 - 8} ${y + s / 2 - 8})" d="${ICON[b.icon]}" fill="none" stroke="${text}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`);
+    pad.push(`<path transform="translate(${x + w / 2 - 8} ${y + s / 2 - 8})" d="${ICON_PATH[b.icon]}" fill="none" stroke="${text}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`);
   };
   [['7', 0], ['8', 1], ['9', 2]].forEach(([d, c]) => key(`Numpad${d}`, String(d), Number(c), 0));
   [['4', 0], ['5', 1], ['6', 2]].forEach(([d, c]) => key(`Numpad${d}`, String(d), Number(c), 1));
