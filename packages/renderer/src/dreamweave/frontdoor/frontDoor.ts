@@ -150,8 +150,10 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   let epoch = 0;
   const released = async (): Promise<void> => {
     for (;;) {
-      const wait = lastSessionEndedAt + ACE_RELEASE_MS - clock.now();
+      let wait = lastSessionEndedAt + ACE_RELEASE_MS - clock.now();
       if (wait <= 0) return;
+      // More than one window to go means the wall clock stepped backwards: count the window from now, never longer.
+      if (wait > ACE_RELEASE_MS) { lastSessionEndedAt = clock.now(); wait = ACE_RELEASE_MS; }
       await clock.sleep(wait);
     }
   };
@@ -165,7 +167,8 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       const expired = new Promise<T>((resolve) => {
         timer = watchdog.set(() => { console.warn('[DreamWeave] a front door session did not end; giving up on it'); resolve(skipped()); }, SESSION_WATCHDOG_MS);
       });
-      const session = start();
+      // Started on a microtask, so a synchronous throw is a rejection and still disarms the watchdog below.
+      const session = Promise.resolve().then(start);
       session.then(() => undefined, () => undefined).then(() => { watchdog.clear(timer); });
       try { return await Promise.race([session, expired]); } finally { lastSessionEndedAt = clock.now(); }
     };

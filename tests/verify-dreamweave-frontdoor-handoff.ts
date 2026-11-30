@@ -572,6 +572,51 @@ describe('the door\'s ACE session gate: sign-out, dispose, coalescing, watchdog'
     door.dispose();
   });
 
+  /** A door on a hand-driven clock (`t`), with a list the test controls; signed in at the current `t`. */
+  async function bareDoor(list: (n: number) => Promise<ListOutcome>, watchdogs: Array<{ cleared: boolean }> = []) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const c = { t: 0, starts: [] as number[] };
+    let n = 0;
+    const door = createFrontDoor({
+      doc: win.document, clock: { now: () => c.t, sleep: async (ms: number) => { c.t += ms; } },
+      watchdog: { set: () => { const w = { cleared: false }; watchdogs.push(w); return w; }, clear: (w) => { (w as { cleared: boolean }).cleared = true; } },
+      // Not async: a throw here is synchronous, as a broken service's would be.
+      account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: (() => { c.starts.push(c.t); return list(n++); }) as never, save: async () => undefined, getStored: async () => null },
+      files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
+    });
+    const signIn = async (): Promise<void> => {
+      const set = (id: string, v: string): void => { const i = win.document.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new win.Event('input', { bubbles: true })); };
+      set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
+      win.document.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+      await ticks(12);
+    };
+    return { door, c, signIn };
+  }
+
+  it('a session whose start throws synchronously leaves no watchdog armed', async () => {
+    const watchdogs: Array<{ cleared: boolean }> = [];
+    const b = await bareDoor((n) => { if (n > 0) throw new Error('broken service'); return Promise.resolve(listed()); }, watchdogs);
+    await b.signIn();
+    await b.door.refresh(); // the re-list's start throws; refresh still settles
+    await ticks(4);
+    expect(b.c.starts).toHaveLength(2);
+    expect(watchdogs).toHaveLength(2);
+    expect(watchdogs.map((w) => w.cleared)).toEqual([true, true]);
+    b.door.dispose();
+  });
+
+  it('a wall clock that steps backwards never holds a session longer than one ACE_RELEASE_MS', async () => {
+    const b = await bareDoor(() => Promise.resolve(listed()));
+    b.c.t = 100_000;
+    await b.signIn(); // its session ends at 100 000
+    b.c.t = 0; // the clock jumps back
+    await b.door.refresh();
+    expect(b.c.starts[0]).toBe(100_000);
+    expect(b.c.starts[1]).toBe(ACE_RELEASE_MS); // one window from the jump, not 103 000
+    b.door.dispose();
+  });
+
   it('a resume with no engine session behind it (the pending timeout) adds no wait', async () => {
     const r = await doorRig();
     await r.clock.advance(20_000);
