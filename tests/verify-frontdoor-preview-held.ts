@@ -17,7 +17,7 @@ import type { LocationType } from '../packages/dat-parser/src/file-types/SetupMo
 import { hashBytes, objectPath, packPath, pointerPath, writePack, writePointer, type ChargenPackIndex } from '../packages/renderer/src/dreamweave/chargenSet/format.js';
 import { ChargenSetFetcher, type FetchFn } from '../packages/renderer/src/dreamweave/frontdoor/preview/fetcher.js';
 import { PreviewController, type ControllerEnv, type PreviewStatus, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
-import { PreviewFigures, type BuiltFigure, type CharacterLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
+import { PreviewFigures, type BuiltFigure, type CharacterLook, type PreviewFiguresOptions } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 import { attachHeldItems, heldRoots, heldVisual, type HeldItemLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/held.js';
 import type { LocalPortalLike } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
 import { heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
@@ -51,7 +51,10 @@ function hostedSet() {
 const SWORD_SETUP = 0x02000201, SWORD_PAL = 0x04000202, SHIELD_SETUP = 0x02000203;
 const SWORD: HeldItemLook = { loc: 1, placement: 1, setup: SWORD_SETUP, scale: 1.5, palette: SWORD_PAL, sub_palettes: [{ id: P, offset: 0, length: 3 }], texture_changes: [], anim_parts: [] };
 const SHIELD: HeldItemLook = { loc: 3, placement: 6, setup: SHIELD_SETUP, scale: 1, palette: 0, sub_palettes: [], texture_changes: [], anim_parts: [] };
-const LOCAL_FILES = new Map<number, Uint8Array>([[SWORD_SETUP, bytes(40, 21)], [SWORD_PAL, bytes(40, 22)], [SHIELD_SETUP, bytes(40, 23)], [P, bytes(64, 4)]]);
+/** A worn piece only the player's files have (the body's local armor). */
+const BODY_LOCAL = 0x01000301;
+const LOCAL_FILES = new Map<number, Uint8Array>([[SWORD_SETUP, bytes(40, 21)], [SWORD_PAL, bytes(40, 22)], [SHIELD_SETUP, bytes(40, 23)], [P, bytes(64, 4)], [BODY_LOCAL, bytes(50, 24)]]);
+const HELD_IDS = new Set([SWORD_SETUP, SWORD_PAL, SHIELD_SETUP]);
 
 /** A body the set carries whole (status ready), holding both items. */
 const BODY: CharacterLook = { setup: 0, motion: 0, palette: P, sub_palettes: [], texture_changes: [], anim_parts: [{ part: 1, model: A }] };
@@ -67,9 +70,14 @@ class StubHeldFigures extends PreviewFigures {
   /** Item setups whose build throws. */
   throwOn: ReadonlySet<number> = new Set();
   heldBuilds: number[] = [];
+  /** Body piece ids whose build throws (a local body file that decodes but does not build). */
+  bodyThrowOn: ReadonlySet<number> = new Set();
+  bodies: CharacterLook[] = [];
   override buildLook(look: CharacterLook, opts: { local?: boolean } = {}): BuiltFigure {
     return this.withLocalReads(opts.local === true, () => {
       this.fetcher.resident.takeMisses();
+      if (look.anim_parts.some((a) => this.bodyThrowOn.has(a.model))) throw new Error('a damaged body file');
+      this.bodies.push(look);
       const g = new THREE.Group();
       for (let i = 0; i < 4; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
       void look;
@@ -99,10 +107,10 @@ function fakeLocal(files: ReadonlyMap<number, Uint8Array> = LOCAL_FILES) {
   return { local, asked };
 }
 
-function rig(local: LocalPortalLike | null) {
+function rig(local: LocalPortalLike | null, figOpts: Omit<PreviewFiguresOptions, 'local'> = {}) {
   const set = hostedSet();
   const fetcher = new ChargenSetFetcher({ fetch: set.fetch, sleep: async () => undefined });
-  const figures = new StubHeldFigures(fetcher, { local });
+  const figures = new StubHeldFigures(fetcher, { local, ...figOpts });
   const env: ControllerEnv = { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>), intentAllowed: () => false };
   const shown: ShownFigure[] = [];
   const c = new PreviewController(figures, (f) => shown.push(f), env);
@@ -201,6 +209,61 @@ describe('held items on the select doll', () => {
     await r.c.setLook(BODY, OWNER, { useLocal: true });
     expect(r.shown).toHaveLength(2);
     expect(r.held()).toEqual([]);
+  });
+});
+
+describe('the held read never costs the body', () => {
+  const ARMORED: CharacterLook = { ...BODY, anim_parts: [...BODY.anim_parts, { part: 2, model: BODY_LOCAL }] };
+
+  /** A local source that hangs (or answers nothing) on any call naming a held id; the body's pieces resolve. */
+  function heldHostile(mode: 'hang' | 'empty') {
+    const calls: number[][] = [];
+    const local: LocalPortalLike = {
+      ensureRoots: (ids) => {
+        calls.push([...ids]);
+        if (ids.some((id) => HELD_IDS.has(id))) return mode === 'hang' ? new Promise(() => undefined) : Promise.resolve(new Set<number>());
+        return Promise.resolve(new Set(ids.filter((id) => LOCAL_FILES.has(id))));
+      },
+      peek: (id) => LOCAL_FILES.get(id) ?? null, has: (id) => LOCAL_FILES.has(id), ids: () => LOCAL_FILES.keys(), clear: () => undefined,
+    };
+    return { local, calls };
+  }
+
+  for (const mode of ['hang', 'empty'] as const) {
+    it(`held roots that ${mode === 'hang' ? 'never answer' : 'answer nothing'}: the body keeps its local pieces, dropped identical to the no-held run`, async () => {
+      const h = heldHostile(mode);
+      const a = rig(h.local, { heldWaitMs: 20 });
+      const pa = await a.figures.prepareLook({ ...ARMORED, held: [SWORD, SHIELD] }, OWNER, true);
+      await a.c.setLook({ ...ARMORED, held: [SWORD, SHIELD] }, OWNER, { useLocal: true });
+      const b = rig(heldHostile(mode).local, { heldWaitMs: 20 });
+      const pb = await b.figures.prepareLook(ARMORED, OWNER, true);
+      await b.c.setLook(ARMORED, OWNER, { useLocal: true });
+      expect(pa.local).toEqual([BODY_LOCAL]);
+      expect(pa.local).toEqual(pb.local);
+      expect(pa.dropped).toBe(0);
+      expect(pa.look).toEqual(pb.look);
+      expect(pa.held).toEqual([]);
+      expect(a.final()).toEqual({ state: 'ready' });
+      expect(a.final()).toEqual(b.final());
+      expect(a.held()).toEqual([]);
+      // The body's own call names only body ids.
+      expect(h.calls[0]).toEqual([BODY_LOCAL]);
+    });
+  }
+
+  it('a local body build failure draws the hosted figure with no held item, though the items resolved locally', async () => {
+    const r = rig(fakeLocal().local);
+    r.figures.bodyThrowOn = new Set([BODY_LOCAL]);
+    await r.c.setLook({ ...ARMORED, held: [SWORD, SHIELD] }, OWNER, { useLocal: true });
+    expect(r.statuses.some((s) => s.state === 'unavailable')).toBe(false);
+    expect(r.final()).toEqual({ state: 'partial', dropped: 1 }); // the hosted figure: the local armor dropped
+    expect(r.held()).toEqual([]);
+    expect(r.figures.heldBuilds).toEqual([]);
+    // Control: the same look with a body that builds hangs both items.
+    const ok = rig(fakeLocal().local);
+    await ok.c.setLook({ ...ARMORED, held: [SWORD, SHIELD] }, OWNER, { useLocal: true });
+    expect(ok.final()).toEqual({ state: 'ready' });
+    expect(ok.held()).toHaveLength(2);
   });
 });
 

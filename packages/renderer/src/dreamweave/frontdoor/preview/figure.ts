@@ -174,6 +174,8 @@ export interface PreparedLook {
 
 /** How long a look waits for the local source before drawing without it (on top of its own timeout). */
 export const LOCAL_LOOK_WAIT_MS = 6_000;
+/** The held items' own local wait cap (their read only ever drops held items). */
+export const LOCAL_HELD_WAIT_MS = 3_000;
 
 /** The figure stack's options beyond the fetcher. */
 export interface PreviewFiguresOptions {
@@ -181,6 +183,8 @@ export interface PreviewFiguresOptions {
   local?: LocalPortalLike | null;
   /** The local wait cap (default LOCAL_LOOK_WAIT_MS) and its timers (tests). */
   localWaitMs?: number;
+  /** The held items' local wait cap (default LOCAL_HELD_WAIT_MS). */
+  heldWaitMs?: number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (h: unknown) => void;
 }
@@ -235,6 +239,7 @@ export class PreviewFigures {
   /** The player's own portal.dat (select doll only), or null. */
   readonly local: LocalPortalLike | null;
   private readonly localWaitMs: number;
+  private readonly heldWaitMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (h: unknown) => void;
   /**
@@ -248,6 +253,7 @@ export class PreviewFigures {
   constructor(readonly fetcher: ChargenSetFetcher, opts: PreviewFiguresOptions = {}) {
     this.local = opts.local ?? null;
     this.localWaitMs = opts.localWaitMs ?? LOCAL_LOOK_WAIT_MS;
+    this.heldWaitMs = opts.heldWaitMs ?? LOCAL_HELD_WAIT_MS;
     this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     const hosted = fetcher.resident.source();
@@ -321,25 +327,21 @@ export class PreviewFigures {
     const { held: heldIn, ...body } = look;
     const heldItems = useLocal && this.local ? (heldIn ?? []) : [];
     let localOk: ReadonlySet<number> = NO_ROOTS;
-    let bodyLocal: ReadonlySet<number> = NO_ROOTS;
     if (useLocal && this.local) {
       // A locally supplied setup's parts are in its own closure, so the look's own ids are the roots.
       const missing = lookRoots(body, () => null).filter((id) => !inSet(id));
-      // Held roots go to the local source whether or not the set happens to name them: they are never fetched.
-      const heldIds = heldItems.flatMap(heldRoots);
-      if (missing.length || heldIds.length) localOk = await this.localRoots([...new Set([...missing, ...heldIds])], signal);
-      if (localOk.size) bodyLocal = new Set(missing.filter((id) => localOk.has(id >>> 0)));
+      if (missing.length) localOk = await this.localRoots(missing, signal);
     }
-    const held = heldItems.filter((it) => { const r = heldRoots(it); return r.length > 0 && r.every((id) => localOk.has(id)); }).map((it) => ({ ...it }));
-    let prepared: PreparedLook;
-    if (bodyLocal.size === 0) prepared = await this.prepareKept(body, owner, pack, inSet, NO_ROOTS);
-    else {
-      try {
-        prepared = await this.prepareKept(body, owner, pack, inSet, bodyLocal);
-      } catch {
-        prepared = await this.prepareKept(body, owner, pack, inSet, NO_ROOTS);
-      }
-    }
+    // The held items' own local read, after the body's and with its own cap, while the body's set files are fetched:
+    // it can only drop held items, never the body's local pieces. Held roots go to the local source whether or not
+    // the set happens to name them: they are never fetched.
+    const heldIds = [...new Set(heldItems.flatMap(heldRoots))];
+    const heldAsk = heldIds.length && !signal?.aborted ? this.localRoots(heldIds, signal, this.heldWaitMs) : Promise.resolve(NO_ROOTS);
+    const bodyAsk = localOk.size === 0
+      ? this.prepareKept(body, owner, pack, inSet, NO_ROOTS)
+      : this.prepareKept(body, owner, pack, inSet, localOk).catch(() => this.prepareKept(body, owner, pack, inSet, NO_ROOTS));
+    const [prepared, heldOk] = await Promise.all([bodyAsk, heldAsk]);
+    const held = heldItems.filter((it) => { const r = heldRoots(it); return r.length > 0 && r.every((id) => heldOk.has(id)); }).map((it) => ({ ...it }));
     return { ...prepared, held };
   }
 
@@ -392,8 +394,8 @@ export class PreviewFigures {
     return { look: kept.look, dropped: kept.dropped, fetched: [...fetched, ...more], local: [...localOk] };
   }
 
-  /** The local source's answer for `roots`, or none: a rejection, a throw or no answer within localWaitMs all mean none. */
-  private async localRoots(roots: number[], signal?: AbortSignal): Promise<ReadonlySet<number>> {
+  /** The local source's answer for `roots`, or none: a rejection, a throw or no answer within `waitMs` all mean none. */
+  private async localRoots(roots: number[], signal?: AbortSignal, waitMs = this.localWaitMs): Promise<ReadonlySet<number>> {
     const local = this.local;
     if (!local || signal?.aborted) return NO_ROOTS;
     let timer: unknown = null;
@@ -403,7 +405,7 @@ export class PreviewFigures {
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const waited = new Promise<ReadonlySet<number>>((res) => {
-        timer = this.setTimer(() => { ask.abort(); res(NO_ROOTS); }, this.localWaitMs);
+        timer = this.setTimer(() => { ask.abort(); res(NO_ROOTS); }, waitMs);
         ask.signal.addEventListener('abort', () => res(NO_ROOTS), { once: true });
       });
       const asked = Promise.resolve().then(() => local.ensureRoots(roots, { signal: ask.signal }));

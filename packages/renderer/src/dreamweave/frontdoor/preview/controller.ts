@@ -157,8 +157,8 @@ export class PreviewController {
     try {
       let prepared = await this.figures.prepareLook(look, owner, opts.useLocal === true, abort?.signal);
       if (!this.live(gen)) return;
-      // The held items stand apart from the body (figure.ts attachHeld): a hosted-only retry of the body keeps them.
-      const held = prepared.held ?? [];
+      // The held items stand apart from the body (figure.ts attachHeld).
+      let held = prepared.held ?? [];
       let built: BuiltFigure | null;
       try {
         const local = !!prepared.local?.length;
@@ -167,6 +167,8 @@ export class PreviewController {
       } catch (e) {
         // A local piece that decodes but does not build (a damaged or other-version file): the hosted figure.
         if (!prepared.local?.length) throw e;
+        // A local failure means the hosted figure, held items included (they come only from the player's files).
+        held = [];
         prepared = await this.figures.prepareLook(look, owner, false);
         if (!this.live(gen)) return;
         built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
