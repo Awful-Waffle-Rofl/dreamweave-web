@@ -399,6 +399,16 @@ export class RendererWarmup {
   private asyncPending = 0;
   /** Bumped when a cover drops: a compileAsync of an earlier cover settles into nothing. */
   private coverEpoch = 0;
+  /**
+   * KHR path: an arrival (requestWarm) whose warm the tunnel waits for
+   * (tunnelHold), until a cover warm started after it has compiled and swept
+   * and the catch-up compiles have settled. Cleared when the cover drops.
+   */
+  private arrivalOwed = false;
+  /** The generation of the cover warm the arrival waits on (-1: none started yet). */
+  private arrivalGen = -1;
+  /** That warm's sweep has run all its passes. */
+  private arrivalSwept = false;
   /** The running sliced cover warm (no KHR_parallel_shader_compile). */
   private coverJob: SlicedWarmJob | null = null;
   /** The content version the sliced cover warm last swept (null: not yet, or an arrival asked for another). */
@@ -464,6 +474,9 @@ export class RendererWarmup {
    * world program to the tunnel fade-out's first world draw.
    */
   requestWarm(): void {
+    this.arrivalOwed = true;
+    this.arrivalGen = -1;
+    this.arrivalSwept = false;
     this.dirty = true;
     this.warmedThisCover = false;
     this.coverSinceMs = null;
@@ -492,6 +505,34 @@ export class RendererWarmup {
   /** True while a sliced cover warm (no KHR_parallel_shader_compile) still has programs to compile. */
   get slicing(): boolean { return this.phase === 'slicing'; }
 
+  /**
+   * PERF.p1-warm-misses - the portal-space tunnel's CONTINUE waits while this
+   * is true (main.ts portalTunnelHold -> GameUI.teleportTick ->
+   * TeleportAnimation.update, capped there by TELEPORT_ANIM_WARM_HOLD_MAX_TIME,
+   * never for a logoff). Without KHR_parallel_shader_compile: `slicing`. With
+   * it: an arrival's warm under the cover has not yet compiled the scene AND
+   * run its sweep, or a catch-up / variant compileAsync is still linking. At a
+   * 4x CPU throttle the cover lifted while the scene compile was still pending
+   * (sweepRenders 0) and the world's first draws compiled what the warm had
+   * not. False once that is done (later streaming does not re-arm it), when
+   * nothing asked for a warm, when uncovered, or when the context is lost.
+   */
+  get tunnelHold(): boolean {
+    if (this.slicing) return true;
+    if (!this.arrivalOwed || !this.parallelCompile || this.contextLost()) return false;
+    if (!this.opts.isCovered()) return false;
+    return !this.arrivalWarmDone();
+  }
+
+  /** The arrival's cover warm compiled and swept, and nothing it started is still linking. */
+  private arrivalWarmDone(): boolean {
+    return this.arrivalSwept && this.asyncPending === 0 && this.pendingExtras.length === 0;
+  }
+
+  private contextLost(): boolean {
+    try { return this.renderer.getContext?.()?.isContextLost?.() === true; } catch { return false; }
+  }
+
   /** The warm's phase, for diagnostics (CompileTrace). */
   get phaseName(): string { return this.phase; }
 
@@ -512,7 +553,7 @@ export class RendererWarmup {
         this.dirty = true; // finish it under the next cover
       }
       this.coverJob = null;
-      if (this.coverSinceMs !== null) { this.coverEpoch++; this.asyncPending = 0; }
+      if (this.coverSinceMs !== null) { this.coverEpoch++; this.asyncPending = 0; this.arrivalOwed = false; }
       this.coverSinceMs = null;
       this.warmedThisCover = false;
       this.runPrecompiles();
@@ -525,6 +566,7 @@ export class RendererWarmup {
     this.precompileJob = null;
     if (this.coverSinceMs === null) this.coverSinceMs = nowMs;
 
+    if (this.arrivalOwed && this.arrivalWarmDone()) this.arrivalOwed = false; // done: later streaming does not re-arm the hold
     if (this.parallelCompile && this.warmedThisCover) {
       // The cover warm has traversed the scene: compile what came after it.
       this.catchUpCover(nowMs, version);
@@ -555,6 +597,7 @@ export class RendererWarmup {
     this.warmedVersion = version;
     this.stats.coverWarms++;
     const gen = ++this.generation;
+    if (this.arrivalOwed && !this.arrivalSwept) this.arrivalGen = gen;
 
     // 1. Textures — uploaded now rather than on first draw.
     const drawables: THREE.Object3D[] = [];
@@ -890,7 +933,10 @@ export class RendererWarmup {
       r.setScissorTest(prevScissorTest);
       r.setRenderTarget(prevTarget);
     }
-    if (this.sweepIndex >= total) this.phase = 'idle';
+    if (this.sweepIndex >= total) {
+      this.phase = 'idle';
+      if (this.generation === this.arrivalGen) this.arrivalSwept = true;
+    }
   }
 
   /**
