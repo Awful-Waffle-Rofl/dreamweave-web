@@ -171,7 +171,10 @@ class SelectView {
     this.cancelBtn.hidden = true;
     this.cancelBtn.addEventListener('click', () => deps.cancelPlay());
     this.waitBox = h(d, 'div', 'dwfs-wait', this.liveEl, this.cancelBtn);
-    const foot = h(d, 'div', 'dwfs-foot', this.lastEl, h(d, 'div', 'dwfs-playbox', this.playBtn, this.waitBox));
+    // The Play button and its wait line sit at the top of the character list (upper left), not under the doll.
+    const playBox = h(d, 'div', 'dwfs-playbox', this.playBtn, this.waitBox);
+    list.prepend(playBox);
+    const foot = h(d, 'div', 'dwfs-foot', this.lastEl);
     const stage = h(d, 'section', 'dwfs-stage', doll, foot);
     stage.setAttribute('aria-label', C.stageLabel);
 

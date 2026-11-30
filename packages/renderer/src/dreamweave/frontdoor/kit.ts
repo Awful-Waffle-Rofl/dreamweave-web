@@ -49,6 +49,10 @@ export function kitCss(): string {
 .dwfd-wordmark{font-family:var(--dw-font-display);font-weight:700;font-size:22px;letter-spacing:.06em;color:var(--dw-gold-light)}
 .dwfd-header[data-variant="app"] .dwfd-wordmark{font-size:20px}
 .dwfd-nav{display:flex;flex-wrap:wrap;gap:20px;font-size:14px}
+.dwfd-header[data-variant="app"] .dwfd-nav{margin-right:auto;margin-left:12px}
+.dwfd-files-screen{display:flex;flex-direction:column;align-items:flex-start;gap:16px}
+.dwfd-files-screen>.dwfd-files{align-self:stretch}
+.dwfd-own-actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .dwfd-header-right{display:flex;flex-wrap:wrap;align-items:center;gap:16px;font-size:14px}
 .dwfd-chip{display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:999px;background:var(--dw-surface-2);border:1px solid var(--dw-border)}
 .dwfd-chip-label{color:var(--dw-text-3)}
@@ -59,8 +63,8 @@ export function kitCss(): string {
 .dwfd-ready-chip{display:inline-flex;align-items:center;gap:6px;color:var(--dw-ok-text)}
 .dwfd-signed{color:var(--dw-text-3)}
 .dwfd-signed strong{color:var(--dw-text)}
-.dwfd-linkbtn{border:0;background:transparent;padding:0;font:inherit;color:var(--dw-gold-light);cursor:pointer}
-.dwfd-linkbtn:hover{color:var(--dw-gold-pale)}
+.dwfd-linkbtn,.dwfd-filesbtn{border:0;background:transparent;padding:0;font:inherit;color:var(--dw-gold-light);cursor:pointer}
+.dwfd-linkbtn:hover,.dwfd-filesbtn:hover{color:var(--dw-gold-pale)}
 
 /* page */
 .dwfd-main{position:relative;max-width:1120px;margin:0 auto;padding:24px var(--dw-gutter) 64px}
@@ -179,7 +183,8 @@ function svg(doc: Document, markup: string): Element {
 
 const SVG_OPEN = 'aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg"';
 export const ICONS = {
-  logo: (d: Document, size = 34) => svg(d, `<svg ${SVG_OPEN} width="${size}" height="${size}" viewBox="0 0 34 34" stroke="#e3b660" stroke-width="2"><circle cx="17" cy="17" r="14"></circle><path d="M5 17c4-6 8-6 12 0s8 6 12 0"></path><path d="M5 17c4 6 8 6 12 0s8-6 12 0"></path></svg>`),
+  /** The DreamWeave mark (dreamweave-wiki assets/branding/mark.svg, the woven portal), inlined with its gradients. */
+  logo: (d: Document, size = 34) => svg(d, `<svg ${SVG_OPEN} width="${size}" height="${size}" viewBox="0 0 64 64" role="img" aria-label="DreamWeave"><defs><linearGradient id="dwfd-mark-g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d5bd0"/><stop offset="1" stop-color="#37d0c4"/></linearGradient><radialGradient id="dwfd-mark-c" cx="32" cy="32" r="9" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f4e6b8"/><stop offset="1" stop-color="#d9b45b"/></radialGradient></defs><g fill="none" stroke="url(#dwfd-mark-g)" stroke-width="3" stroke-linejoin="round"><rect x="14" y="14" width="36" height="36" rx="6" transform="rotate(45 32 32)"/><rect x="21" y="21" width="22" height="22" rx="4" transform="rotate(45 32 32)"/></g><g stroke="url(#dwfd-mark-g)" stroke-width="2.4" stroke-linecap="round" opacity="0.9"><line x1="32" y1="6" x2="32" y2="58"/><line x1="6" y1="32" x2="58" y2="32"/></g><circle cx="32" cy="32" r="5.5" fill="url(#dwfd-mark-c)"/></svg>`),
   plus: (d: Document) => svg(d, `<svg ${SVG_OPEN} width="18" height="18" viewBox="0 0 24 24" stroke="#f2cd7f" stroke-width="2"><path d="M12 5v14M5 12h14"></path></svg>`),
   signIn: (d: Document) => svg(d, `<svg ${SVG_OPEN} width="18" height="18" viewBox="0 0 24 24" stroke="#f2cd7f" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><path d="M10 17l5-5-5-5M15 12H3"></path></svg>`),
   check: (d: Document, size = 18, width = 2.5) => svg(d, `<svg ${SVG_OPEN} width="${size}" height="${size}" viewBox="0 0 24 24" stroke="#6fcf97" stroke-width="${width}"><path d="M5 12l5 5L19 7"></path></svg>`),
@@ -337,6 +342,22 @@ export interface HeaderModel {
   /** App variant: the files chip and the signed-in slot. */
   files?: { kind: 'downloading'; pct: number; etaText: string | null } | { kind: 'ready' } | { kind: 'idle' };
   signedIn?: { account: string; onSignOut(): void } | null;
+  /** App variant, signed in: the "Game files" entry; `open` = the game-files screen is showing. */
+  filesEntry?: { open: boolean; onToggle(): void } | null;
+}
+
+/** The header's links (new tab: a same-tab click would unload the page and kill a running download). */
+function navLinks(doc: Document, pairs: ReadonlyArray<readonly [string, string]>): HTMLElement {
+  const nav = h(doc, 'nav', 'dwfd-nav');
+  nav.setAttribute('aria-label', HEADER_COPY.navLabel);
+  for (const [text, href] of pairs) {
+    const a = h(doc, 'a', '', text);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    nav.append(a);
+  }
+  return nav;
 }
 
 export function header(doc: Document, m: HeaderModel): HTMLElement {
@@ -344,18 +365,11 @@ export function header(doc: Document, m: HeaderModel): HTMLElement {
   el.dataset.variant = m.variant;
   el.append(h(doc, 'div', 'dwfd-brand', ICONS.logo(doc, m.variant === 'app' ? 30 : 34), h(doc, 'span', 'dwfd-wordmark', HEADER_COPY.wordmark)));
   if (m.variant === 'start') {
-    const nav = h(doc, 'nav', 'dwfd-nav');
-    nav.setAttribute('aria-label', HEADER_COPY.navLabel);
-    for (const [text, href] of [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref], [HEADER_COPY.source, HEADER_COPY.sourceHref]] as const) {
-      const a = h(doc, 'a', '', text);
-      a.href = href;
-      a.target = '_blank'; // a same-tab click would unload the page and kill a running download
-      a.rel = 'noopener noreferrer';
-      nav.append(a);
-    }
+    const nav = navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref], [HEADER_COPY.source, HEADER_COPY.sourceHref]]);
     el.append(nav);
     return el;
   }
+  el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref]]));
   const right = h(doc, 'div', 'dwfd-header-right');
   if (m.files?.kind === 'downloading') {
     const chip = h(doc, 'div', 'dwfd-chip', h(doc, 'span', 'dwfd-chip-label', HEADER_COPY.filesChip),
@@ -365,6 +379,16 @@ export function header(doc: Document, m: HeaderModel): HTMLElement {
     right.append(chip);
   } else if (m.files?.kind === 'ready') {
     right.append(h(doc, 'span', 'dwfd-ready-chip', ICONS.check(doc, 16, 3), HEADER_COPY.filesReadyChip));
+  }
+  if (m.filesEntry) {
+    const fe = m.filesEntry;
+    const b = h(doc, 'button', 'dwfd-filesbtn', HEADER_COPY.manageFiles);
+    b.type = 'button';
+    b.setAttribute('aria-label', HEADER_COPY.manageFilesLabel);
+    b.setAttribute('aria-pressed', String(fe.open));
+    b.dataset.role = 'files-entry';
+    b.addEventListener('click', () => fe.onToggle());
+    right.append(b);
   }
   if (m.signedIn) {
     const out = h(doc, 'button', 'dwfd-linkbtn', HEADER_COPY.signOut);

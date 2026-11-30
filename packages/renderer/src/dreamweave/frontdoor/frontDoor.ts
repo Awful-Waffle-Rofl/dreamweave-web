@@ -16,6 +16,7 @@ import { createStore, initialState, type CharacterSlot, type FrontDoorState, typ
 import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
 import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
 import { createStartView } from './start.js';
+import { createFilesScreen, type FilesScreen } from './filesScreen.js';
 import { createSelectView, localSelectionMemory, type LookPreviewLike, type SelectionMemory } from './select/index.js';
 import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
@@ -199,7 +200,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     creatorAvailable: !!deps.creator,
   });
   /** Sign out: queued sessions of the account that leaves are dropped (the epoch moves on). */
-  const signOut = (): void => { epoch++; pendingRefresh = null; account.signOut(); };
+  const signOut = (): void => { epoch++; pendingRefresh = null; account.signOut(); store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s)); };
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
@@ -278,15 +279,19 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   let handle: ViewHandle | null = null;
   let handleFor: ViewId | null = null;
   let headerKey = '';
+  const toggleFiles = (): void => { store.update((s) => ({ ...s, filesPanel: !s.filesPanel })); };
+  let screen: FilesScreen | null = null;
 
   const headerModel = (s: Readonly<FrontDoorState>): HeaderModel => {
     if (s.view === 'start') return { variant: 'start' };
     const f = s.files;
+    const signedIn = s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null;
     return {
       variant: 'app',
+      filesEntry: signedIn ? { open: !!s.filesPanel, onToggle: toggleFiles } : null,
       files: f.kind === 'downloading' ? { kind: 'downloading', pct: f.pct, etaText: f.etaSeconds === null ? null : fmtEta(f.etaSeconds) } : f.kind === 'ready' ? { kind: 'ready' } : { kind: 'idle' },
       // Not while the game is taking over (a sign-in from here would open a second session beside the engine's).
-      signedIn: s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null,
+      signedIn,
     };
   };
 
@@ -301,8 +306,14 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       main.replaceChildren(handle.el);
     }
     handle!.update(s);
+    // The Game files screen sits over the current view, which stays mounted (hidden), so Back is exactly where they were.
+    const showScreen = !!s.filesPanel && s.view !== 'start' && !!s.session && s.play?.phase !== 'handed';
+    if (showScreen && !screen) screen = createFilesScreen(doc, files, () => store.update((x) => ({ ...x, filesPanel: false })));
+    if (!showScreen && screen) { screen.el.remove(); screen = null; }
+    handle!.el.style.display = showScreen ? 'none' : '';
+    if (screen) { screen.update(s); if (screen.el.parentNode !== main) main.append(screen.el); }
     const m = headerModel(s);
-    const key = JSON.stringify([m.variant, m.files, m.signedIn?.account ?? null]);
+    const key = JSON.stringify([m.variant, m.files, m.signedIn?.account ?? null, !!m.filesEntry, !!s.filesPanel]);
     if (key !== headerKey) { headerKey = key; headerSlot.replaceChildren(header(doc, m)); }
   };
   const unsub = store.subscribe(render);
@@ -348,6 +359,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       try { handle?.dispose?.(); } catch (e) { console.error('[DreamWeave] a front door view failed to dispose', e); }
       handle = null;
       handleFor = null;
+      screen = null;
       main.replaceChildren();
       root.style.display = 'none';
       setFrontDoorActive(false);
@@ -363,6 +375,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       store.update((s) => ({
         ...s,
         play: null,
+        filesPanel: false,
         view: s.session ? 'character' : 'start',
         session: s.session ? { ...s.session, notice, noticeKind: notice === null ? 'info' : 'error' } : null,
       }));

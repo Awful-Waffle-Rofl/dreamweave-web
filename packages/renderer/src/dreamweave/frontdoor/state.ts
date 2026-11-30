@@ -75,6 +75,8 @@ export interface FrontDoorState {
   session: Session | null;
   files: FilesState;
   play: PlayState | null;
+  /** The signed-in "Game files" screen is open over the current view (frontDoor.ts). Absent = closed. */
+  filesPanel?: boolean;
 }
 
 export function initialState(): FrontDoorState {
