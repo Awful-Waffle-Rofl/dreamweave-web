@@ -131,7 +131,13 @@ export const ZLayer = {
   PANEL_BASE: 1000,
 
   /** Cap for panel z-ordering */
-  PANEL_MAX: 1999,
+  PANEL_MAX: 1990,
+
+  /**
+   * DreamWeave tutorial tip cards (dreamweave/tips/view.ts): over every panel, under hover tooltips so an item's
+   * tooltip still draws above a tip. Carved out of the top of the panel range (it was 1999).
+   */
+  TUTORIAL: 1995,
 
   /** Tooltips and examine popups */
   TOOLTIP: 2000,
