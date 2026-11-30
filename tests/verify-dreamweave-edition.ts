@@ -200,6 +200,18 @@ describe('the DreamWeave CSP', () => {
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_FRONT_DOOR: '1' }).config).not.toHaveProperty('frontDoor');
     });
 
+    it('the chargen set path: absent by default; written from ACJS_CHARGEN_SET_URL, identical to the static release; a bad path is refused', () => {
+      expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('chargenSetUrl');
+      const on = run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_SET_URL: '/assets/chargen/v1/' }).config;
+      expect(on.chargenSetUrl).toBe('/assets/chargen/v1/');
+      expect(on).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), chargenSetUrl: '/assets/chargen/v1/' }));
+      expect(resolveRuntimeConfig(on, '', false).chargenSetUrl).toBe('/assets/chargen/v1/');
+      for (const bad of ['https://x.example/chargen/v1/', '//x.example/chargen/v1/', '/chargen/v1', '/a b/chargen/v1/', '/x;/chargen/v1/']) {
+        expect(() => run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_SET_URL: bad }), bad).toThrow();
+        expect(() => buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', chargenSetUrl: bad }), bad).toThrow();
+      }
+    });
+
     it('an unknown ACJS_ENV is refused', () => {
       expect(() => run({ ACJS_ENV: 'nope' })).toThrow();
     });

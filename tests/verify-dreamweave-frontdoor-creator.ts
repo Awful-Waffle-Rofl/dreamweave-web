@@ -32,6 +32,7 @@ import { FIT_MIN_HEIGHT, FIT_MIN_WIDTH, fitMode } from '../packages/renderer/src
 import { startAreaFor, townIndex } from '../packages/renderer/src/dreamweave/frontdoor/creator/startArea.js';
 import { createForSession, type CreateResult } from '../packages/renderer/src/dreamweave/frontdoor/creator/create.js';
 import { lookRows, lookTabs, skillGroups } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
+import type { PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
 import type { PreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import { CREATOR_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
 import { CHARGEN_SET_PATH, resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
@@ -221,15 +222,15 @@ class FakePreview implements PreviewLike {
   intents: unknown[] = [];
   rotations: number[] = [];
   zooms: number[] = [];
-  listeners: Array<(s: { state: string }) => void> = [];
+  listeners: Array<(s: PreviewStatus) => void> = [];
   disposed = false;
   setAppearance = async (heritage: number, gender: number, appearance: unknown): Promise<void> => { this.appearances.push({ heritage, gender, appearance }); };
   prefetchIntent = (d: unknown): void => { this.intents.push(d); };
   rotate = (r: number): void => { this.rotations.push(r); };
   zoom = (z: number): void => { this.zooms.push(z); };
-  onStatus = (cb: (s: { state: string }) => void): (() => void) => { this.listeners.push(cb); return () => undefined; };
+  onStatus = (cb: (s: PreviewStatus) => void): (() => void) => { this.listeners.push(cb); return () => undefined; };
   dispose = (): void => { this.disposed = true; };
-  emit(s: { state: string }): void { for (const l of this.listeners) l(s); }
+  emit(s: PreviewStatus): void { for (const l of this.listeners) l(s); }
 }
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const ticks = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
@@ -452,7 +453,7 @@ describe('the middle column', () => {
     expect(chip.textContent).toBe('Loading Aluvian styles');
     p.emit({ state: 'ready' });
     expect(chip.hidden).toBe(true);
-    p.emit({ state: 'unavailable' });
+    p.emit({ state: 'unavailable', reason: 'no webgl' });
     expect(chip.textContent).toBe(C.previewUnavailable);
   });
 });
@@ -571,6 +572,16 @@ describe('how you play', () => {
     fk(r, 'skill:33:down').click();
     expect(group()).toBe('Untrained');
     expect(pill(r, 1)).toBe(fill(C.creditsLeft, { n: left0 }));
+  });
+
+  it('a free skill the player puts back to Untrained reads "Train free"', async () => {
+    const r = await creatorRig();
+    byText(r, '.dwfc-chip', 'Free Mage').click();
+    const next = () => skillRowEl(r, 'Jump').querySelector('.dwfc-skill-next')!.textContent;
+    expect(next()).toMatch(/^Spec \+\d+$/); // free to train: Trained by default
+    fk(r, 'skill:22:down').click();
+    expect(skillRowEl(r, 'Jump').closest('[role="group"]')!.getAttribute('aria-label')).toBe('Untrained');
+    expect(next()).toBe(C.trainFree);
   });
 
   it('an arrow the credits cannot pay for is disabled', async () => {

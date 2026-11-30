@@ -32,6 +32,7 @@ ${R}[data-fit="fit"] .dwfc-skills{flex:1 1 0;min-height:110px;display:flex;flex-
 ${R}[data-fit="fit"] .dwfc-skillwrap{flex:1 1 0;min-height:0}
 ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 
+.dwfc-look,.dwfc-list{scrollbar-width:thin;scrollbar-color:var(--dw-border-strong) transparent}
 .dwfc-h2{margin:0;font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--dw-gold-light)}
 .dwfc-h3{margin:0;font-size:15px;font-weight:600}
 .dwfc-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
