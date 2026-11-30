@@ -10,7 +10,9 @@
  * at 16) arrives ON it. Seeding the search from the terrain height instead
  * left the rim beyond the search's reach and dropped the player through it.
  */
-import { transitionNumSteps } from '../player/OutdoorMovement.js';
+import {
+  transitionNumSteps, CREATURE_OBSTACLE_RANGE, type MovementCollider, type MovementCreatureObstacles,
+} from '../player/OutdoorMovement.js';
 
 export interface OutdoorGroundSources {
   /** Terrain heightmap height (renderer Y) at renderer (x, z), or null before the block loads. */
@@ -196,6 +198,61 @@ export function interiorGroundY(
     if (below !== null) return below;
   }
   return fallbackY;
+}
+
+/**
+ * BUG.loom-invisible-floor - run a ground query for the move (fromX, fromZ) ->
+ * (toX, toZ) with the server objects near it registered in `collider`, and
+ * take them out again whatever happens. Retail's step down is part of the
+ * same transition as the move (CTransition::step_down -> CheckOtherCells,
+ * ACE Transition.cs StepDown), so a walkable object polygon is a floor like a
+ * cell's: the Loom's invisible floor plates (Setup 0x02000C2E laid flat over
+ * the open cells 0x526A0296 / 0x526A02AC, ACE Content/realms/loom.sql) are
+ * only server objects. The movement step registered them for its own sweep
+ * (OutdoorMovement withCreatures) and removed them before the frame's floor
+ * follow, which then found no floor and dropped the body 6 m into the room
+ * below. `objects` = MovementServices.creatureObstacles (null: none known).
+ */
+export function withObjectsNearMove<T>(
+  objects: MovementCreatureObstacles | null, collider: MovementCollider,
+  fromX: number, fromZ: number, toX: number, toZ: number, query: () => T,
+): T {
+  if (!objects) return query();
+  const undo = objects(collider, toX, toZ, CREATURE_OBSTACLE_RANGE + Math.hypot(toX - fromX, toZ - fromZ));
+  try {
+    return query();
+  } finally {
+    undo();
+  }
+}
+
+/** The interior collision world as dungeonBodyGroundY reads it (DungeonCollision). */
+export interface DungeonGroundCollider extends MovementCollider {
+  getBodyFloorHeight(worldX: number, worldZ: number, fromY: number, stepDownHeight: number, maxDrop?: number): number | null;
+  findCellContaining(acX: number, acY: number, acZ: number, preferredCellId?: number): number;
+  readonly lowerSphereHeight: number;
+  readonly transitionSphereRadius: number;
+}
+
+/**
+ * The ground of a body in a dungeon after the move (fromX, fromZ) -> (toX,
+ * toZ): interiorGroundY over the cells' walkables (the feet sphere's step-down
+ * contact, getBodyFloorHeight) and those of the server objects near the move
+ * (withObjectsNearMove). `landblockId` (0xXXYYFFFF) is the cell search's
+ * preferred landblock; `floorFromY` the search height (floorSearchFromY),
+ * `lastGroundY` the floor the body stood on (interiorGroundY's fallback).
+ */
+export function dungeonBodyGroundY(
+  dc: DungeonGroundCollider, objects: MovementCreatureObstacles | null, landblockId: number, stepDownHeight: number,
+  fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number,
+): number {
+  return withObjectsNearMove(objects, dc, fromX, fromZ, toX, toZ, () => interiorGroundY(
+    {
+      floorHeight: (x, z, fromY, maxDrop) => dc.getBodyFloorHeight(x, z, fromY, stepDownHeight, maxDrop),
+      cellAt: (x, z, footY) => dc.findCellContaining(x, z, footY + dc.lowerSphereHeight, landblockId >>> 0),
+    },
+    fromX, fromZ, toX, toZ, floorFromY, dc.transitionSphereRadius, lastGroundY,
+  ));
 }
 
 /** A collision world as objectLandingZ reads it (DungeonCollision). */
