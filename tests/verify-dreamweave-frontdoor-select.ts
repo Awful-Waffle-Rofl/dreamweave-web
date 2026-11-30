@@ -23,7 +23,7 @@ import { buildCards, pickSelection, slotsFull, stripLevel } from '../packages/re
 import { localSelectionMemory, type SelectionMemory } from '../packages/renderer/src/dreamweave/frontdoor/select/remember.js';
 import { createSelectView, type LookPreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/select/selectView.js';
 import { parseSummariesJson, type CharacterLook, type CharacterSummaries } from '../packages/renderer/src/dreamweave/select/summaries.js';
-import type { LookOwner, PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
+import type { LookOptions, LookOwner, PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { resetReturnWiring } from '../packages/renderer/src/dreamweave/return/wiring.js';
@@ -138,11 +138,13 @@ describe('remembering the last character', () => {
 
 class FakeLookPreview implements LookPreviewLike {
   looks: Array<{ look: CharacterLook | null; owner: LookOwner }> = [];
+  /** Each setLook's third argument, in call order (parallel to `looks`). */
+  lookOpts: Array<LookOptions | undefined> = [];
   rotations: number[] = [];
   listeners: Array<(s: PreviewStatus) => void> = [];
   offs = 0;
   disposed = 0;
-  setLook = async (look: CharacterLook | null, owner: LookOwner): Promise<void> => { this.looks.push({ look, owner }); };
+  setLook = async (look: CharacterLook | null, owner: LookOwner, opts?: LookOptions): Promise<void> => { this.looks.push({ look, owner }); this.lookOpts.push(opts); };
   rotate = (r: number): void => { this.rotations.push(r); };
   onStatus = (cb: (s: PreviewStatus) => void): (() => void) => { this.listeners.push(cb); return () => { this.offs++; }; };
   dispose = (): void => { this.disposed++; };
@@ -300,6 +302,34 @@ describe('the view: the live look preview', () => {
     r.card("Tal'mor").click();
     expect(p.looks).toHaveLength(2);
     expect(p.looks[1]).toEqual({ look: null, owner: { heritage: 2, gender: 2 } }); // no snapshot yet: the kit draws that heritage and sex's default
+  });
+
+  it('the player\'s own files: useLocal only once the files are ready; choose -> downloading -> ready redraws exactly once', async () => {
+    const r = await viewRig();
+    const p = r.previews[0];
+    const g = golden();
+    const withFiles = (files: FrontDoorState['files']): FrontDoorState => ({ ...stateOf(sessionOf()), files });
+    expect(p.lookOpts).toEqual([{ useLocal: false }]); // the initial state: files 'choose'
+    r.push(withFiles({ kind: 'choose', consent: true, error: null }));
+    r.push(withFiles({ kind: 'downloading', source: 'mega', pct: 10, bytesDone: 1, bytesTotal: 10, etaSeconds: null, rows: [] }));
+    r.push(withFiles({ kind: 'downloading', source: 'mega', pct: 90, bytesDone: 9, bytesTotal: 10, etaSeconds: 1, rows: [] }));
+    expect(p.looks).toHaveLength(1); // no redraw while the files are not ready
+    r.push(withFiles({ kind: 'ready', persistWarning: false }));
+    expect(p.looks).toHaveLength(2);
+    expect(p.looks[1]).toEqual({ look: g.characters[0].look, owner: { heritage: 1, gender: 1 } });
+    expect(p.lookOpts[1]).toEqual({ useLocal: true });
+    r.push(withFiles({ kind: 'ready', persistWarning: true }));
+    expect(p.looks).toHaveLength(2); // still ready: no second redraw
+    // A null look draws the default figure, which the set always carries: never local, and no redraw for it.
+    r.card("Tal'mor").click();
+    expect(p.lookOpts.at(-1)).toEqual({ useLocal: false });
+    const n = p.looks.length;
+    r.push(withFiles({ kind: 'choose', consent: false, error: null }));
+    r.push(withFiles({ kind: 'ready', persistWarning: false }));
+    expect(p.looks).toHaveLength(n);
+    // Back on Aerin with the files ready: local from the start.
+    r.card('Aerin Vale').click();
+    expect(p.lookOpts.at(-1)).toEqual({ useLocal: true });
   });
 
   it('a character with no summary gets the silhouette, not a body of a guessed heritage; the kit is never asked', async () => {

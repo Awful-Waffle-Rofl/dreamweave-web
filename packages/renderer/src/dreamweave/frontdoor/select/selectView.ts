@@ -15,14 +15,15 @@ import { fitCompact, fitMode } from '../creator/fit.js';
 import type { FrontDoorState } from '../state.js';
 import type { ViewHandle } from '../frontDoor.js';
 import type { CharacterLook } from '../../select/summaries.js';
-import type { LookOwner, PreviewStatus } from '../preview/index.js';
+import type { LookOptions, LookOwner, PreviewStatus } from '../preview/index.js';
 import { buildCards, pickSelection, slotsFull, type CardVm } from './model.js';
 import { installSelectStyle } from './css.js';
 import type { SelectionMemory } from './remember.js';
 
 /** The slice of the preview kit's LookPreview the view drives (a test passes a fake). */
 export interface LookPreviewLike {
-  setLook(look: CharacterLook | null, owner: LookOwner): Promise<void>;
+  /** `opts.useLocal`: the game files are ready, so pieces the hosted set lacks may come from the player's own portal.dat. */
+  setLook(look: CharacterLook | null, owner: LookOwner, opts?: LookOptions): Promise<void>;
   rotate(deltaRad: number): void;
   onStatus(cb: (s: PreviewStatus) => void): () => void;
   dispose(): void;
@@ -402,13 +403,16 @@ class SelectView {
     this.silhouette.style.display = c && !sum ? '' : 'none';
     if (!this.preview || !c || !sum) return;
     const owner = { heritage: sum.heritage, gender: sum.gender };
-    const key = JSON.stringify([c.guid, owner, sum.look]);
+    // Files becoming ready redraws a look once, now with the player's own portal.dat for the pieces the set lacks (a
+    // null look draws the default figure, which the set always carries).
+    const useLocal = this.state?.files.kind === 'ready' && sum.look !== null;
+    const key = JSON.stringify([c.guid, owner, sum.look, useLocal]);
     if (key === this.previewKey) return;
     this.previewKey = key;
     // At once: the kit's own 'loading' only follows after 150 ms. A kit that said it cannot run (no WebGL) says so once and
     // never again, so that stays.
     if (this.status?.state !== 'unavailable') this.status = { state: 'loading' };
-    void this.preview.setLook(sum.look, owner).catch(() => undefined);
+    void this.preview.setLook(sum.look, owner, { useLocal }).catch(() => undefined);
   }
 
   private renderChip(): void {

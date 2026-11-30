@@ -44,6 +44,12 @@ export interface ShownFigure {
   objScale?: number;
 }
 
+/** How one look is drawn. */
+export interface LookOptions {
+  /** Read the pieces the hosted set lacks from the player's own portal.dat (the select doll, files ready). */
+  useLocal?: boolean;
+}
+
 export interface ControllerEnv extends IntentTimers {
   intentAllowed(): boolean;
 }
@@ -119,7 +125,7 @@ export class PreviewController {
    * pieces the set lacks fall back to the base figure ('partial'). A null
    * look (no snapshot recorded yet) draws that heritage + sex's default figure.
    */
-  async setLook(look: CharacterLook | null, owner: LookOwner): Promise<void> {
+  async setLook(look: CharacterLook | null, owner: LookOwner, opts: LookOptions = {}): Promise<void> {
     if (this.disposed) return;
     if (!look) {
       this.current = null;
@@ -140,7 +146,7 @@ export class PreviewController {
     this.current = null;
     const gen = this.begin();
     try {
-      const prepared = await this.figures.prepareLook(look, owner);
+      const prepared = await this.figures.prepareLook(look, owner, opts.useLocal === true);
       if (!this.live(gen)) return;
       const built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
       if (!this.live(gen) || !built) return;
