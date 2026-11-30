@@ -163,6 +163,14 @@ export const WARM_SLICE_MAX_OBJECTS = 512;
  * compile every frame.
  */
 export const CATCH_UP_SCAN_TICKS = 8;
+/**
+ * PERF.p1-warm-cost - the scene children 'childadded' reported are walked at
+ * most this often (ms), whole-scene scans included: every catch-up
+ * compileAsync walks the whole scene for its lights, so one new child a frame
+ * at 60 fps must not cost a compile a frame. Frames of 100 ms or longer still
+ * find them the next frame. noteAdded subtrees are not held back.
+ */
+export const SCENE_ADDED_MERGE_MS = 100;
 
 type Phase = 'idle' | 'compiling' | 'slicing' | 'sweeping';
 
@@ -242,6 +250,11 @@ function slotKey(t: THREE.Texture | null | undefined): string {
   return t ? `${t.channel}${(t as THREE.Texture & { isVideoTexture?: boolean }).isVideoTexture ? 'v' : ''}` : '-';
 }
 
+/** A video texture's colour space (decodeVideoTexture / decodeVideoTextureEmissive); '-' for any other texture. */
+function videoColorSpace(t: THREE.Texture | null | undefined): string {
+  return t && (t as THREE.Texture & { isVideoTexture?: boolean }).isVideoTexture ? t.colorSpace : '-';
+}
+
 /**
  * PERF.p1-warm-cost - everything three.js 0.186 keys a Lambert / Basic
  * program on that can differ between two of our materials on two objects
@@ -266,8 +279,9 @@ export function programSignature(o: THREE.Object3D, material: THREE.Material): s
   return [
     m.type, m.precision, m.customProgramCacheKey(), JSON.stringify(m.defines ?? null),
     slotKey(m.map), slotKey(m.alphaMap), slotKey(m.lightMap), slotKey(m.aoMap), slotKey(m.specularMap),
-    slotKey(m.emissiveMap), slotKey(m.envMap), m.envMap?.mapping ?? '-', m.combine,
-    slotKey(m.bumpMap), slotKey(m.normalMap), m.normalMapType, slotKey(m.displacementMap),
+    slotKey(m.emissiveMap), slotKey(m.envMap), m.envMap?.mapping ?? '-', (m.envMap?.image as { height?: number } | undefined)?.height ?? '-', m.combine,
+    slotKey(m.bumpMap), slotKey(m.normalMap), m.normalMapType, m.normalMap?.format ?? '-', slotKey(m.displacementMap),
+    videoColorSpace(m.map), videoColorSpace(m.emissiveMap), m.clippingPlanes?.length ?? 0, m.clipIntersection,
     !!m.alphaHash, m.alphaToCoverage, m.premultipliedAlpha,
     m.toneMapped, m.dithering, m.vertexColors, m.flatShading, m.wireframe, m.side, m.fog,
     !!m.extensions?.clipCullDistance, !!m.extensions?.multiDraw,
@@ -436,6 +450,9 @@ export class RendererWarmup {
   private readonly savedScissor = new THREE.Vector4();
   /** Subtrees added since the last frame: noteAdded (landblock streaming) and, covered, every direct scene child (scene 'childadded'). */
   private readonly pendingAdded = new Set<THREE.Object3D>();
+  /** Covered: the scene's direct children added since the last merge into pendingAdded (SCENE_ADDED_MERGE_MS). */
+  private readonly sceneAdded = new Set<THREE.Object3D>();
+  private sceneAddedMergeMs = -Infinity;
   /** Counters for tests / the acDebug surface. */
   readonly stats = {
     coverWarms: 0, sweepRenders: 0, texturesInitialized: 0, playCompiles: 0, playUploadRenders: 0, precompiles: 0,
@@ -548,10 +565,11 @@ export class RendererWarmup {
     // PERF.p1-warm-cost - under the cover, every direct child the scene gains
     // (a server object's CreateObject, an emitter, a projectile: scene.add
     // dispatches 'childadded') is walked by the next frame's catch-up, not
-    // left to the next whole-scene scan. Nothing else hears it; the warmup
-    // lives as long as its scene (no dispose path).
+    // left to the next whole-scene scan (at most every SCENE_ADDED_MERGE_MS).
+    // Nothing else hears it; the warmup lives as long as its scene (no
+    // dispose path).
     scene.addEventListener('childadded', (e: { child: THREE.Object3D }) => {
-      if (this.warmedThisCover && this.opts.isCovered()) this.pendingAdded.add(e.child);
+      if (this.warmedThisCover && this.opts.isCovered()) this.sceneAdded.add(e.child);
     });
   }
 
@@ -674,6 +692,7 @@ export class RendererWarmup {
         this.asyncPending = 0;
         this.arrivalOwed = false;
         this.pendingTextures.length = 0; // a texture left over is uploaded by its first draw, as before
+        this.sceneAdded.clear();
       }
       this.coverSinceMs = null;
       this.warmedThisCover = false;
@@ -700,6 +719,7 @@ export class RendererWarmup {
     } else {
       // Under the cover a full warm subsumes per-subtree compiles.
       this.pendingAdded.clear();
+      this.sceneAdded.clear();
     }
 
     if (this.phase === 'sweeping') {
@@ -865,6 +885,13 @@ export class RendererWarmup {
         try {
           if ('upload' in unit) r.compile(this.uploadBatch, this.uploadCamera, this.uploadRoot);
           else r.compile(this.uploadBatch, this.camera, this.scene);
+        } catch {
+          // Not compiled: left to the first draw, as before; a variant's
+          // signature is free again for a waiting or later material (one try
+          // each, as in stepVariantsAsync), and this frame stops here.
+          this.stats.compileErrors++;
+          if (!('upload' in unit)) this.variantSignatureDropped(unit.signature);
+          break;
         } finally {
           this.uploadBatch.items = [];
           m.material = material;
@@ -982,15 +1009,24 @@ export class RendererWarmup {
       for (const m of mats) { collectMaterialTextures(m, textures); this.everCompiled.add(m); }
     };
     this.ticksSinceScan++;
-    if (nowMs - this.catchUpMs >= QUIET_MS && this.ticksSinceScan >= CATCH_UP_SCAN_TICKS) {
+    // The scan also walks the scene's new children, so it keeps their SCENE_ADDED_MERGE_MS spacing too.
+    if (nowMs - this.catchUpMs >= QUIET_MS && this.ticksSinceScan >= CATCH_UP_SCAN_TICKS
+      && nowMs - this.sceneAddedMergeMs >= SCENE_ADDED_MERGE_MS) {
       this.catchUpMs = nowMs;
       this.ticksSinceScan = 0;
       this.stats.catchUpScans++;
       this.pendingAdded.clear();
+      this.sceneAdded.clear(); // walked by this scan, which counts as their merge
+      this.sceneAddedMergeMs = nowMs;
       const scanStart = this.clock();
       this.scene.traverse(visit);
       this.stats.catchUpScanMsTotal += this.clock() - scanStart;
     } else {
+      if (this.sceneAdded.size > 0 && nowMs - this.sceneAddedMergeMs >= SCENE_ADDED_MERGE_MS) {
+        this.sceneAddedMergeMs = nowMs;
+        for (const o of this.sceneAdded) this.pendingAdded.add(o);
+        this.sceneAdded.clear();
+      }
       for (const o of this.pendingAdded) if (attachedTo(o, this.scene)) o.traverse(visit);
       this.pendingAdded.clear();
     }
@@ -1052,7 +1088,12 @@ export class RendererWarmup {
         this.trackAsync(r.compileAsync(this.uploadBatch, this.camera, this.scene));
       } catch {
         this.stats.compileErrors++; // not compiled: left to the fade's first draw, as before
-        for (const sig of signatures) this.variantSignatureServed(sig); // its waiters too: left to the first fade's draw
+        // Not compiled: the signature is free again, and a waiting (or later)
+        // material with it queues its own variant. Each attempt uses up a
+        // different material (a failed unit's own material stays queued), so a
+        // persistent failure costs at most one throw per material - the same
+        // as without signatures - and never re-queues within this frame.
+        for (const sig of signatures) this.variantSignatureDropped(sig);
         return;
       }
       for (const sig of signatures) this.variantSignatureServed(sig);

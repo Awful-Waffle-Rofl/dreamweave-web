@@ -21,7 +21,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
-import { RendererWarmup, PARALLEL_COMPILE_EXT, QUIET_MS, WARM_SLICE_BUDGET_MS, CATCH_UP_SCAN_TICKS, programSignature } from '../packages/renderer/src/scene/RendererWarmup.js';
+import { RendererWarmup, PARALLEL_COMPILE_EXT, QUIET_MS, WARM_SLICE_BUDGET_MS, CATCH_UP_SCAN_TICKS, SCENE_ADDED_MERGE_MS, programSignature } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { applyRetailLighting, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
@@ -66,9 +66,9 @@ function creature(name: string, materials: THREE.Material[]): THREE.Group {
   return root;
 }
 
-function setup(opts: { variants: boolean; before?: THREE.Object3D[] }) {
+function setup(opts: { variants: boolean; before?: THREE.Object3D[]; sliced?: boolean }) {
   const clock = { ms: 0 };
-  const { renderer, stub } = createStubRenderer(64, 64, { extensions: [PARALLEL_COMPILE_EXT] });
+  const { renderer, stub } = createStubRenderer(64, 64, { extensions: opts.sliced ? [] : [PARALLEL_COMPILE_EXT] });
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x808080, 10, 500);
   for (let i = 0; i < POINT_LIGHTS; i++) scene.add(new THREE.PointLight(0xffffff, 0, 10, 1));
@@ -557,6 +557,10 @@ describe('PERF.p1-warm-cost - the catch-up\'s cost under the tunnel (KHR path)',
   it('programSignature never merges two programs: a material differing from a base in any one keyed input still gets its fade compiled under the cover (and a same-program twin is skipped)', async () => {
     type Spec = { name: string; mat: () => THREE.Material; mesh?: (m: THREE.Material) => THREE.Mesh; same?: string };
     const lambert = (p: THREE.MeshLambertMaterialParameters = {}) => surface({ map: tex(), side: THREE.FrontSide, ...p });
+    const texFormat = (format: THREE.PixelFormat) => { const t = new THREE.DataTexture(new Uint8Array(2), 1, 1, format); t.needsUpdate = true; return t; };
+    // Not used by the app today; keyed so a future use cannot share a faded program by accident.
+    const videoTex = (cs: THREE.ColorSpace) => { const t = tex() as THREE.DataTexture & { isVideoTexture?: boolean; update?: () => void }; t.isVideoTexture = true; t.update = () => {}; t.colorSpace = cs; return t; };
+    const cubeUv = (h: number) => { const t = new THREE.DataTexture(new Uint8Array(4 * h * h), h, h); t.mapping = THREE.CubeUVReflectionMapping; t.needsUpdate = true; return t; };
     const noNormals = () => { const g = new THREE.BoxGeometry(); g.deleteAttribute('normal'); return g; };
     const rgba = () => { const g = new THREE.BoxGeometry(); g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 4), 4)); return g; };
     const specs: Spec[] = [
@@ -572,6 +576,16 @@ describe('PERF.p1-warm-cost - the catch-up\'s cost under the tunnel (KHR path)',
       { name: 'specularMap', mat: () => lambert({ specularMap: tex() }) },
       { name: 'bumpMap', mat: () => lambert({ bumpMap: tex() }) },
       { name: 'normalMap', mat: () => lambert({ normalMap: tex() }) },
+      { name: 'normalMapFormat', mat: () => lambert({ normalMap: texFormat(THREE.RGFormat) }) },
+      { name: 'videoMapSrgb', mat: () => lambert({ map: videoTex(THREE.SRGBColorSpace) }) },
+      { name: 'videoMapLinear', mat: () => lambert({ map: videoTex(THREE.LinearSRGBColorSpace) }) },
+      { name: 'videoEmissiveSrgb', mat: () => lambert({ emissiveMap: videoTex(THREE.SRGBColorSpace) }) },
+      { name: 'videoEmissiveLinear', mat: () => lambert({ emissiveMap: videoTex(THREE.LinearSRGBColorSpace) }) },
+      { name: 'clip1', mat: () => lambert({ clippingPlanes: [new THREE.Plane()] }) },
+      { name: 'clip2', mat: () => lambert({ clippingPlanes: [new THREE.Plane(), new THREE.Plane()] }) },
+      { name: 'clip2Intersect', mat: () => lambert({ clippingPlanes: [new THREE.Plane(), new THREE.Plane()], clipIntersection: true }) },
+      { name: 'envCubeUV64', mat: () => lambert({ envMap: cubeUv(64) }) },
+      { name: 'envCubeUV128', mat: () => lambert({ envMap: cubeUv(128) }) },
       { name: 'displacementMap', mat: () => lambert({ displacementMap: tex() }) },
       { name: 'combine', mat: () => lambert({ combine: THREE.MixOperation }) },
       { name: 'doubleSided', mat: () => lambert({ side: THREE.DoubleSide }) },
@@ -649,5 +663,70 @@ describe('PERF.p1-warm-cost - the catch-up\'s cost under the tunnel (KHR path)',
     setObjectTranslucency(stays, 0.5);
     h.renderer.render(h.scene, h.camera);
     expect(h.stub.log.programsCreated - created0).toBe(0);
+  });
+
+  /** Whether a compile batch draws a faded (transparent) copy: a variant batch. */
+  const drawsFaded = (s: THREE.Object3D) => {
+    let faded = false;
+    s.traverse(o => { const m = (o as THREE.Mesh).material; if (m && !Array.isArray(m) && (m as THREE.Material).transparent) faded = true; });
+    return faded;
+  };
+
+  for (const path of ['KHR', 'sliced'] as const) {
+    it(`a variant batch that throws once frees its signature: a later same-program creature's fade still creates no program (${path} path)`, async () => {
+      const spec = () => surface({ map: tex(), side: THREE.BackSide, dithering: true });
+      const first = creature('server_first', [spec()]);
+      const h = setup({ variants: true, before: [first], sliced: path === 'sliced' });
+      h.held.splice(0).forEach(r => r());
+      let thrown = 0;
+      if (path === 'KHR') {
+        const inner = h.renderer.compileAsync;
+        h.renderer.compileAsync = (sc, c, t) => {
+          if (thrown === 0 && drawsFaded(sc)) { thrown++; throw new Error('variant batch failed'); }
+          return inner(sc, c, t);
+        };
+      } else {
+        const inner = h.renderer.compile.bind(h.renderer);
+        h.renderer.compile = (sc, c, t) => {
+          if (thrown === 0 && drawsFaded(sc)) { thrown++; throw new Error('variant compile failed'); }
+          return inner(sc, c, t);
+        };
+      }
+      for (let i = 0; i < 40 && thrown === 0; i++) { expect(() => h.frame()).not.toThrow(); await h.settle(); h.held.splice(0).forEach(r => r()); }
+      expect(thrown).toBe(1);
+      const later = creature('server_later', [spec()]);
+      h.scene.add(later);
+      for (let i = 0; i < 30; i++) { h.frame(); await h.settle(); h.held.splice(0).forEach(r => r()); }
+      expect(h.warm.stats.compileErrors).toBeGreaterThanOrEqual(1);
+      h.env.covered = false;
+      h.frame();
+      h.renderer.render(h.scene, h.camera);
+      const created0 = h.stub.log.programsCreated;
+      setObjectTranslucency(later, 0.5);
+      h.renderer.render(h.scene, h.camera);
+      expect(h.stub.log.programsCreated - created0).toBe(0);
+    });
+  }
+
+  it('one new scene child a frame at 60 fps costs a catch-up compile at most every SCENE_ADDED_MERGE_MS, and each is still compiled within it', async () => {
+    const h = await warmed({ variants: false });
+    const step = () => { h.clock.ms += 16; h.warm.tick(h.clock.ms); };
+    step();
+    const compiles0 = h.warm.stats.catchUpCompiles;
+    const TICKS = 160;
+    const heads: Array<{ mat: THREE.Material; at: number }> = [];
+    let worst = 0;
+    for (let i = 0; i < TICKS; i++) {
+      const head = surface({ color: 0x010203 * (i + 1), side: THREE.FrontSide });
+      h.scene.add(creature(`server_stream_${i}`, [head]));
+      heads.push({ mat: head, at: i });
+      step();
+      for (const x of heads.splice(0)) {
+        if (h.warm.compiledMaterial(x.mat)) worst = Math.max(worst, i - x.at + 1);
+        else heads.push(x);
+      }
+    }
+    expect(h.warm.stats.catchUpCompiles - compiles0).toBeLessThanOrEqual(Math.floor(TICKS * 16 / SCENE_ADDED_MERGE_MS) + 1);
+    expect(worst).toBeLessThanOrEqual(Math.ceil(SCENE_ADDED_MERGE_MS / 16) + 1);
   });
 });
