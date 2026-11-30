@@ -22,12 +22,14 @@
  *
  * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name]
  * Writes verification/perf/login-hitch-<utc>[-tag].json. Local stack only; AC_ACCOUNT default testacjs.
+ * Profile samples are mapped to page time from the Profiler.stop bracket (`profileMapping: 'stop'`, profileTimeToPage in the lib), not
+ * the Profiler.start bracket midpoint used by older files; `startBracket`, `stopBracket`, `profilerStartMs` and `profileStartAnchorDeltaMs` are in the JSON.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, normalizeTunnelFrames, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -63,7 +65,9 @@ const entered = await waitForWorld(page, { reloadEveryMs: 0, timeoutMs: 360_000 
 await page.waitForTimeout(8000);
 if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
 type PN = { id: number; children?: number[]; callFrame: { functionName: string; url: string; lineNumber: number } };
-const { profile } = await cdp.send('Profiler.stop') as { profile: { nodes: PN[]; samples: number[]; timeDeltas: number[] } };
+const stopBefore = await page.evaluate('performance.now()') as number;
+const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: PN[]; samples: number[]; timeDeltas: number[] } };
+const stopAfter = await page.evaluate('performance.now()') as number;
 const loaf = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
 const fr = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
 const lt = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
@@ -85,9 +89,11 @@ const parent = new Map<number, number>();
 for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
 const byId = new Map(profile.nodes.map((n) => [n.id, n]));
 const label = (id: number) => { const f = byId.get(id)!.callFrame; return `${f.functionName || '(anon)'} ${f.url.replace(/^.*\/(src|deps)\//, '$1/').replace(/\?.*$/, '')}:${f.lineNumber + 1}`; };
-const pageAt0 = (t0Page + t1Page) / 2;
+// Profile time -> page time anchored at the Profiler.stop bracket (profileTimeToPage), not the Profiler.start bracket midpoint.
+const stopBracket = { before: stopBefore, after: stopAfter };
 const times: number[] = []; let acc = 0;
-for (const d of profile.timeDeltas) { acc += d; times.push(pageAt0 + acc / 1000); }
+for (const d of profile.timeDeltas) { acc += d; times.push(profileTimeToPage(profile, stopBracket, Math.min(profile.endTime, profile.startTime + acc))); }
+const profileStartAnchorDeltaMs = profileTimeToPage(profile, stopBracket, profile.startTime) - (t0Page + t1Page) / 2;
 const sampleMs = (i: number) => (profile.timeDeltas[i + 1] ?? 500) / 1000;
 function attribute(start: number, dur: number) {
   const incl = new Map<string, number>(); const self = new Map<string, number>(); const area = new Map<string, number>();
@@ -117,7 +123,7 @@ const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
 const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), ...coverFields(longFrameStates(records, f.t - f.d, f.t)), st: f.st, cover: f.cover, hid: f.hid }));
 const summary = (rows: Array<{ tunnel: boolean; transition: string }>) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length, in: rows.filter((r) => r.transition === 'in').length, out: rows.filter((r) => r.transition === 'out').length, inside: rows.filter((r) => r.transition === 'inside').length });
 const out = {
-  tool: 'tools/perf-login-hitch.ts', args, throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
+  tool: 'tools/perf-login-hitch.ts', args, profileMapping: 'stop', startBracket: { t0Page, t1Page }, stopBracket, profilerStartMs: +(t1Page - t0Page).toFixed(1), profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
   windowMs: Math.round(endT - t0Page), tunnelFrames: records.filter((r) => r.tunnel).length, totalFrames: fr.length,
   loafSummary: summary(longLoaf), rafSummary: summary(longRaf),
   worstLoafMs: Math.max(0, ...longLoaf.map((e) => e.dur)), worstRafMs: Math.max(0, ...longRaf.map((e) => e.d)),

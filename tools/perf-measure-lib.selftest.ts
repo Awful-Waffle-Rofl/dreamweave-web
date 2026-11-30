@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -156,4 +156,27 @@ eq('chat: #hud-chat absent fails even with a count', chatBurstProduced(false, 50
 eq('chat: a lone stray node (5 of 60 lines) fails', chatBurstProduced(true, 5, 60).ok, false);
 eq('chat: exactly ceil(0.5 * lines) passes, one less fails', [chatBurstProduced(true, 30, 60).ok, chatBurstProduced(true, 29, 60).ok, chatBurstProduced(true, 1, 1).ok, chatBurstProduced(true, 0, 1).ok], [true, false, true, false]);
 eq('chat: odd line count rounds the requirement up (7 lines -> 4)', chatBurstProduced(true, 3, 7), { ok: false, added: 3, required: 4 });
+// --- phaseAt: phase by START time against page-clock change timestamps ---
+const pc = [{ name: 'start', t: 10 }, { name: 'A:arrive', t: 100 }, { name: 'A:settled', t: 500 }];
+eq('phaseAt: before the first change -> null', phaseAt(pc, 9.9), null);
+eq('phaseAt: exactly on the first change', phaseAt(pc, 10), 'start');
+eq('phaseAt: between changes', phaseAt(pc, 99.9), 'start');
+eq('phaseAt: exactly on a change belongs to the new phase', phaseAt(pc, 100), 'A:arrive');
+eq('phaseAt: inside a middle phase', phaseAt(pc, 300), 'A:arrive');
+eq('phaseAt: after the last change', phaseAt(pc, 1e9), 'A:settled');
+eq('phaseAt: empty list -> null', phaseAt([], 5), null);
+eq('phaseAt: unsorted list gives the same answer', phaseAt([pc[2], pc[0], pc[1]], 300), 'A:arrive');
+eq('phaseAt: a frame that STARTED in start but was delivered later is start', phaseAt(pc, 95), 'start');
+
+// --- profileTimeToPage: anchored at the Profiler.stop bracket (microsecond profile clock -> page ms) ---
+const prof = { startTime: 5_000_000, endTime: 65_000_000 }; // a 60 s profile
+const sb = { before: 70000, after: 70010 };
+eq('profileTimeToPage: endTime maps to the bracket midpoint', profileTimeToPage(prof, sb, 65_000_000), 70005);
+eq('profileTimeToPage: 1 s before endTime is 1000 ms earlier', profileTimeToPage(prof, sb, 64_000_000), 69005);
+eq('profileTimeToPage: startTime maps 60 s before the midpoint', profileTimeToPage(prof, sb, 5_000_000), 10005);
+eq('profileTimeToPage: microsecond resolution (250 us before end = 0.25 ms)', profileTimeToPage(prof, sb, 64_999_750), 70004.75);
+eq('profileTimeToPage: zero-width bracket', profileTimeToPage(prof, { before: 1000, after: 1000 }, 65_000_000), 1000);
+const thrown = (f: () => unknown) => { try { f(); return false; } catch { return true; } };
+eq('profileTimeToPage: refuses a timestamp outside the profile', [thrown(() => profileTimeToPage(prof, sb, 4_999_999)), thrown(() => profileTimeToPage(prof, sb, 65_000_001))], [true, true]);
+eq('profileTimeToPage: refuses inverted bracket / endTime<startTime / NaN', [thrown(() => profileTimeToPage(prof, { before: 5, after: 4 }, 6e6)), thrown(() => profileTimeToPage({ startTime: 9, endTime: 3 }, sb, 5)), thrown(() => profileTimeToPage({ startTime: 0, endTime: NaN }, sb, 0))], [true, true, true]);
 process.exit(fail ? 1 : 0);

@@ -15,6 +15,8 @@
  * - tunnelCadence: frame cadence while the tunnel is visible, from main-thread rAF ticks and, when
  *   the page exposes it, from window.__ac.portalTunnel.frames (a later phase moves the tunnel to a worker).
  * - perFrameDeltas: per-animation-frame counter deltas (perf-chat-layout).
+ * - phaseAt: the phase in force at a page time (long frames are attributed by START time, not delivery time).
+ * - profileTimeToPage: CPU-profile timestamp -> page time, anchored at the Profiler.stop bracket.
  */
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -389,4 +391,39 @@ export function perFrameDeltas(samples: CounterSample[]): PerFrameDeltas {
 export function chatBurstProduced(present: boolean, added: number, lines: number, minFraction = 0.5): { ok: boolean; added: number; required: number } {
   const required = Math.ceil(minFraction * lines);
   return { ok: present && added >= required && added > 0, added, required };
+}
+
+/** A phase change on the PAGE clock (performance.now()), recorded by the tool in the same evaluate that sets window.__phase. */
+export interface PhaseChange { name: string; t: number }
+
+/**
+ * The phase in force at page time `t`: the name of the latest change with change.t <= t (a change exactly at t counts).
+ * null before the first change or for an empty list. Pure; does not assume the list is sorted. Use a long frame's or long
+ * task's START time, not the time its entry was delivered to the observer (a frame that began in one phase is often
+ * delivered after the next phase has begun).
+ */
+export function phaseAt(changes: PhaseChange[], t: number): string | null {
+  let best: PhaseChange | null = null;
+  for (const c of changes) if (c.t <= t && (best === null || c.t >= best.t)) best = c;
+  return best ? best.name : null;
+}
+
+/** Page-clock bracket (performance.now() read immediately before and immediately after the Profiler.stop CDP call). */
+export interface StopBracket { before: number; after: number }
+
+/**
+ * Page time (ms) of a CPU-profile timestamp. The profile's clock (startTime, endTime, startTime + cumulative timeDeltas) is in
+ * microseconds on a different origin than performance.now(), so it is anchored at the one instant both sides know: the profile's
+ * endTime is taken when Profiler.stop runs, which happened between `stop.before` and `stop.after` on the page clock; the midpoint
+ * is the anchor and (after - before) is its uncertainty. A sample at `tUs` is (endTime - tUs) microseconds before that instant.
+ * The old start anchor (the midpoint of a bracket around Profiler.start) is wrong by up to half the time starting the profiler took.
+ * Throws when the inputs cannot be a profile (non-finite, endTime before startTime, tUs outside the profile, inverted bracket).
+ */
+export function profileTimeToPage(profile: { startTime: number; endTime: number }, stop: StopBracket, tUs: number): number {
+  const { startTime, endTime } = profile;
+  if (![startTime, endTime, stop.before, stop.after, tUs].every(Number.isFinite)) throw new Error('profileTimeToPage: non-finite input');
+  if (endTime < startTime) throw new Error('profileTimeToPage: profile endTime is before startTime');
+  if (stop.after < stop.before) throw new Error('profileTimeToPage: stop bracket is inverted');
+  if (tUs < startTime || tUs > endTime) throw new Error('profileTimeToPage: timestamp is outside the profile');
+  return (stop.before + stop.after) / 2 - (endTime - tUs) / 1000;
 }
