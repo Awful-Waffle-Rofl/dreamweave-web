@@ -34,9 +34,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Page } from 'playwright';
-import { REPO, adminCommand, enterWorld } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, isTunnelVisible, normalizeTunnelFrames, tagLongFrame, tunnelCadence, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, isTunnelVisible, localTargetError, normalizeTunnelFrames, tagLongFrame, tunnelCadence, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -57,6 +57,9 @@ const START = arg('start');
 const THROTTLE_ARRIVE = args.includes('--throttle-arrive');
 const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 
+// This tool documents remote (production) runs, so a non-local target is a warning, not a refusal.
+const targetErr = localTargetError(gameUrl());
+if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
 const { browser, page } = await enterWorld({ gpu: args.includes('--gpu') });
 const cdp = await page.context().newCDPSession(page);
 
