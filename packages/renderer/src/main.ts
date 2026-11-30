@@ -6641,6 +6641,9 @@ async function main() {
    * Idempotent; safe to call when nothing is up.
    */
   function teardownWorldState(): void {
+    // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
+    // flag is cleared where a session ends, not where one starts.
+    playerDescLevelKnown = false;
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
@@ -13484,7 +13487,6 @@ async function main() {
       },
       onPlayerCreate: (_payload) => {
         loginCompleteOutstanding = true;
-        playerDescLevelKnown = false; // DreamWeave tips: a new session's PlayerDescription has not set the level yet
         // PlayerCreate signals the server has accepted us; our
         // onObjectCreate handler picks up the player CreateObject right
         // after, so no extra work is needed beyond logging.
