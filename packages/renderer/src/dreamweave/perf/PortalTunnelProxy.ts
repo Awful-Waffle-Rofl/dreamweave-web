@@ -10,6 +10,16 @@
  * If the worker's context is lost (or it reports a failure) mid-tunnel, the
  * proxy swaps in today's main-thread PortalSpaceRenderer for the rest of this
  * tunnel, started at the same animation start, in the same place in the page.
+ *
+ * Watchdog: a worker that stops presenting without saying so (a hung GPU
+ * process, a dead worker) is caught by its silence. Once WATCHDOG_MS of wall
+ * time has passed since the last `stats`, the proxy counts the page's own
+ * animation frames, and swaps when WATCHDOG_FRAMES of them have run with still
+ * no stats (about 2 s of silence at 60 Hz). Counting frames the page actually
+ * ran, from the moment the silence is overdue, keeps a main-thread stall from
+ * tripping it: no frames run during the stall, and the stats it delayed are
+ * delivered between the first frames after it. A hidden page counts nothing
+ * (both loops stop there).
  */
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
@@ -52,10 +62,21 @@ export interface PortalTunnelMountArgs {
 export interface PortalTunnelProxyDeps {
   /** RetailLighting.currentObjectAmbientScale. */
   ambientScale(): number;
-  dpr(): number;
   /** Today's main-thread renderer (new PortalSpaceRenderer(...)). */
   createFallback(args: PortalTunnelMountArgs): PortalSpaceTunnel;
+  /** The page's performance.now(). */
+  now(): number;
+  /** document.visibilityState === 'hidden'. */
+  hidden(): boolean;
+  /** The page's requestAnimationFrame / cancelAnimationFrame (the watchdog's frame count). */
+  requestFrame(cb: () => void): number;
+  cancelFrame(id: number): void;
 }
+
+/** Page frames that must run, after the silence is overdue, with still no worker stats before the watchdog swaps. */
+export const WATCHDOG_FRAMES = 30;
+/** Wall time with no worker stats after which the watchdog starts counting page frames (ms); stats arrive about every 500 ms. */
+export const WATCHDOG_MS = 1500;
 
 export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener {
   private readonly animClock: PortalAnimClock;
@@ -67,6 +88,9 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
   private animStartMs: number | null = null;
   private fallbackValue: PortalSpaceTunnel | null = null;
   private disposed = false;
+  private watchdogId: number | null = null;
+  private overdueFrames = 0;
+  private lastStatsAt = 0;
   readonly domElement: HTMLCanvasElement;
 
   constructor(
@@ -105,9 +129,39 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
     const pinned = this.game.pinned();
     this.host.post({
       type: 'begin', animStartMs: nowMs, gameFovDeg: this.args.gameFovDeg, ambientScaleAtMount: this.ambientAtMount,
-      cssW: this.width, cssH: this.height, dpr: this.deps.dpr(),
+      cssW: this.width, cssH: this.height,
       clock: pinned ? { kind: 'pinned', ms: this.clock() } : { kind: 'live' },
     });
+    this.onStats();
+    this.armWatchdog();
+  }
+
+  /** TunnelHostListener: the worker presented frames. */
+  onStats(): void {
+    this.overdueFrames = 0;
+    this.lastStatsAt = this.deps.now();
+  }
+
+  private armWatchdog(): void {
+    if (this.watchdogId !== null || this.disposed || this.fallbackValue) return;
+    this.watchdogId = this.deps.requestFrame(() => this.watchdogFrame());
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogId !== null) { this.deps.cancelFrame(this.watchdogId); this.watchdogId = null; }
+  }
+
+  private watchdogFrame(): void {
+    this.watchdogId = null;
+    if (this.disposed || this.fallbackValue) return;
+    if (this.deps.hidden()) {
+      // Hidden: the worker's frames stop too. Start the count over when the page shows again.
+      this.onStats();
+    } else if (this.deps.now() - this.lastStatsAt >= WATCHDOG_MS && ++this.overdueFrames >= WATCHDOG_FRAMES) {
+      this.swapToFallback();
+      return;
+    }
+    this.armWatchdog();
   }
 
   /** clear_sequence_anims (PortalSpaceRenderer.stopAnimation): frame 0, no hooks, until the next start. */
@@ -137,7 +191,7 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
     this.width = width;
     this.height = height;
     if (this.fallbackValue) { this.fallbackValue.resize(width, height); return; }
-    this.host.post({ type: 'resize', cssW: width, cssH: height, dpr: this.deps.dpr() });
+    this.host.post({ type: 'resize', cssW: width, cssH: height });
   }
 
   rebuildIfIncomplete(): boolean {
@@ -151,6 +205,7 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
   }
 
   private swapToFallback(): void {
+    this.stopWatchdog();
     const fb = this.deps.createFallback({ ...this.args, width: this.width, height: this.height });
     this.fallbackValue = fb;
     fb.clock = this.animClock.clock;
@@ -169,6 +224,7 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopWatchdog();
     this.animClock.stop();
     this.host.detach(this);
     if (this.fallbackValue) {

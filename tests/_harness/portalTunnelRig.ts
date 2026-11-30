@@ -89,6 +89,8 @@ export interface RigOptions {
   /** The recording is incomplete (the host must not post assets). */
   incomplete?: boolean;
   anim?: Animation | null;
+  /** The placeholder canvas (default: a plain object); a DOM test passes a real element. */
+  makeCanvas?: () => { transferControlToOffscreen(): OffscreenCanvas; dataset: DOMStringMap };
 }
 
 export class TunnelRig {
@@ -103,6 +105,16 @@ export class TunnelRig {
   health: ContextHealth = { webglLost: 0, webglRestored: 0, canvas2dLost: 0, canvas2dRestored: 0, fontSheetBad: 0, events: [] };
   recordCalls = 0;
   incomplete: boolean;
+  /** document.hidden for the proxy's watchdog. */
+  hidden = false;
+  /** Queue worker -> main messages instead of delivering them (a stalled main thread); deliverMain() flushes. */
+  holdMain = false;
+  private heldMain: Array<() => void> = [];
+  /** The page's requestAnimationFrame queue (the proxy's watchdog). */
+  mainFrames = new Map<number, () => void>();
+  private nextMainFrame = 1;
+  /** env.later timers: [due main-clock ms, fn]. */
+  timers: Array<[number, () => void]> = [];
 
   constructor(private readonly opts: RigOptions = {}) {
     this.incomplete = opts.incomplete ?? false;
@@ -113,6 +125,31 @@ export class TunnelRig {
   /** The main clock now (ms) for the current worker time. */
   get mainNow(): number { return this.workerNow + WORKER_ORIGIN - MAIN_ORIGIN; }
   set mainNow(ms: number) { this.workerNow = ms - WORKER_ORIGIN + MAIN_ORIGIN; }
+
+  /** Deliver the worker -> main messages held while holdMain was set. */
+  deliverMain(): void {
+    const held = this.heldMain;
+    this.heldMain = [];
+    for (const f of held) f();
+  }
+
+  /** Run one page animation frame (the proxy's watchdog) at the current main time. */
+  stepMainFrame(): boolean {
+    const first = this.mainFrames.entries().next();
+    if (first.done) return false;
+    const [id, cb] = first.value;
+    this.mainFrames.delete(id);
+    cb();
+    return true;
+  }
+
+  /** Run env.later timers due by the current main time. */
+  runTimers(): number {
+    const due = this.timers.filter(([at]) => at <= this.mainNow);
+    this.timers = this.timers.filter(([at]) => at > this.mainNow);
+    for (const [, fn] of due) fn();
+    return due.length;
+  }
 
   /** Run the core's pending frame callback at the current worker time (as a vsync timestamp). */
   stepFrame(): boolean {
@@ -133,7 +170,11 @@ export class TunnelRig {
     } as unknown as FakeWorkerSide;
     let onmessage: ((e: MessageEvent<WorkerToMain>) => void) | null = null;
     side.core = new TunnelWorkerCore({
-      post: (msg) => { side.outbox.push(msg); onmessage?.({ data: msg } as MessageEvent<WorkerToMain>); },
+      post: (msg) => {
+        side.outbox.push(msg);
+        const deliver = (): void => { onmessage?.({ data: msg } as MessageEvent<WorkerToMain>); };
+        if (this.holdMain) this.heldMain.push(deliver); else deliver();
+      },
       now: () => this.workerNow,
       timeOrigin: WORKER_ORIGIN,
       requestFrame: (cb) => { const id = nextId++; side.frameQueue.set(id, cb); return id; },
@@ -152,7 +193,8 @@ export class TunnelRig {
       postMessage: (msg: MainToWorker, transfer?: Transferable[]) => { side.inbox.push({ msg, transfer }); side.core.handle(msg); },
       get onmessage() { return onmessage; },
       set onmessage(fn) { onmessage = fn; },
-      onerror: null,
+      onerror: null as ((e: ErrorEvent) => void) | null,
+      onmessageerror: null as ((e: MessageEvent) => void) | null,
       terminate: () => { side.terminated = true; },
     };
     (side as unknown as { worker: unknown }).worker = worker;
@@ -170,6 +212,11 @@ export class TunnelRig {
       hostDeps: (_record, onFrames) => ({
         makeWorker: () => (this.makeSide() as unknown as { worker: never }).worker,
         makeCanvas: () => {
+          if (this.opts.makeCanvas) {
+            const el = this.opts.makeCanvas();
+            this.canvases.push(el as never);
+            return el as never;
+          }
           const c = {
             transfers: 0, dataset: {} as Record<string, string>, style: { cssText: '' }, parentNode: null as unknown,
             transferControlToOffscreen() { c.transfers++; return { fakeOffscreen: true } as unknown as OffscreenCanvas; },
@@ -195,9 +242,14 @@ export class TunnelRig {
       }),
       proxyDeps: () => ({
         ambientScale: () => this.ambient,
-        dpr: () => this.dpr,
         createFallback: (a) => { const f = new FakeFallback(a); this.fallbacks.push(f); return f; },
+        now: () => this.mainNow,
+        hidden: () => this.hidden,
+        requestFrame: (cb) => { const id = this.nextMainFrame++; this.mainFrames.set(id, cb); return id; },
+        cancelFrame: (id) => { this.mainFrames.delete(id); },
       }),
+      now: () => this.mainNow,
+      later: (fn, ms) => { this.timers.push([this.mainNow + ms, fn]); },
     };
   }
 }

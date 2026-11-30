@@ -22,11 +22,12 @@ import { TeleportAnimation, TeleportAnimState, tunnelViewAt } from '../packages/
 import { PortalSpaceRenderer, PortalAnimClock } from '../packages/renderer/src/effects/PortalSpaceRenderer.js';
 import {
   createPortalSpaceTunnel, primePortalTunnelWorker, portalTunnelHost, resetPortalTunnelForTest, setPortalTunnelEnvForTest,
-  PORTAL_TUNNEL_FRAMES_KEPT, type PortalSpaceTunnel,
+  PORTAL_TUNNEL_FRAMES_KEPT, PORTAL_TUNNEL_MAX_REPLACEMENTS, PORTAL_TUNNEL_RECORD_RETRY_MS, type PortalSpaceTunnel,
 } from '../packages/renderer/src/dreamweave/perf/portalTunnelFactory.js';
-import { PortalTunnelProxy } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProxy.js';
+import { PortalTunnelProxy, WATCHDOG_FRAMES, WATCHDOG_MS } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProxy.js';
 import { TUNNEL_STATS_INTERVAL_MS, type MainToWorker } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProtocol.js';
 import { setDebugGlobalsEnabledForTest } from '../packages/renderer/src/utils/debugGlobals.js';
+import { noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { normalizeTunnelFrames, PORTAL_TUNNEL_FRAMES_JS } from '../tools/lib/perf-measure-lib.js';
 import { TunnelRig, MAIN_ORIGIN, WORKER_ORIGIN, seededRand } from './_harness/portalTunnelRig.js';
 
@@ -77,6 +78,7 @@ let tele: TeleportAnimation;
 
 function setup(opts: ConstructorParameters<typeof TunnelRig>[0] = {}): void {
   rig = new TunnelRig({ anim: ANIM, ...opts });
+  rig.mainNow = mainNowMs; // the page and the worker start on the same main-clock time
   setPortalTunnelEnvForTest(rig.env());
   expect(primePortalTunnelWorker({ portalDb: {} as never, highResDb: () => null })).toBe(true);
   tele = new TeleportAnimation(seededRand());
@@ -122,11 +124,11 @@ describe('worker tunnel protocol: message order', () => {
     expect(init.transfer).toHaveLength(1);
     expect(init.msg).toMatchObject({ type: 'init', mainTimeOrigin: MAIN_ORIGIN, cssW: 800, cssH: 600, dpr: 1 });
     expect(rig.side.inbox[2].msg).toEqual({
-      type: 'begin', animStartMs: 10_000, gameFovDeg: 75, ambientScaleAtMount: 1.25, cssW: 800, cssH: 600, dpr: 1, clock: { kind: 'live' },
+      type: 'begin', animStartMs: 10_000, gameFovDeg: 75, ambientScaleAtMount: 1.25, cssW: 800, cssH: 600, clock: { kind: 'live' },
     });
     const v = rig.side.inbox[3].msg;
     expect(v).toMatchObject({ type: 'view', nowMs: 10_016, ambientScale: 1.25 });
-    expect(rig.side.inbox[4].msg).toEqual({ type: 'resize', cssW: 1024, cssH: 700, dpr: 1 });
+    expect(rig.side.inbox[4].msg).toEqual({ type: 'resize', cssW: 1024, cssH: 700 });
     expect(rig.side.outbox.map((m) => m.type)).toContain('ready');
   });
 
@@ -481,6 +483,170 @@ describe('worker tunnel tooling hook: window.__ac.portalTunnel.frames', () => {
       expect(types(rig.side.inbox)).toEqual(['init']); // no assets posted from an incomplete recording
     } finally {
       (globalThis as { window?: unknown }).window = saved;
+    }
+  });
+});
+
+describe('worker tunnel draw clamp', () => {
+  it('a worker vsync stamped before the posted tick draws at the tick, never behind it', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    tick(t, 10_016);
+    tick(t, 10_100);
+    const snap = tele.snapshot();
+    rig.mainNow = 10_090; // the worker's frame began 10 ms before the main tick it now has
+    rig.stepFrame();
+    const d = rig.side.target!.draws.at(-1)!;
+    expect(d.at).toBe(10_100);
+    expect(d.roll).toBe(tunnelViewAt(snap, 10.1).rollDeg);
+    t.dispose();
+  });
+});
+
+describe('worker tunnel replacement cap', () => {
+  it(`after ${PORTAL_TUNNEL_MAX_REPLACEMENTS} replacements, the next stale worker is released and every later tunnel is the main thread's`, () => {
+    setup();
+    expect(mount()).toBeInstanceOf(PortalTunnelProxy);
+    for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) {
+      rig.dpr = 1 + i / 4;
+      expect(mount(), `flip ${i}`).toBeInstanceOf(PortalSpaceRenderer);
+      expect(mount(), `after flip ${i}`).toBeInstanceOf(PortalTunnelProxy);
+    }
+    expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
+    rig.dpr = 3;
+    const fourth = mount();
+    expect(fourth).toBeInstanceOf(PortalSpaceRenderer);
+    fourth.dispose();
+    expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1); // no new worker
+    expect(rig.side.inbox.at(-1)!.msg.type).toBe('dispose'); // the stale one is released, not left drawing
+    rig.dpr = 1 + PORTAL_TUNNEL_MAX_REPLACEMENTS / 4; // even back at its ratio, it stays off
+    expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+  });
+
+  it('a worker that fails at the cap is released too', () => {
+    setup();
+    for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) { rig.dpr = 1 + i / 4; mount().dispose(); }
+    const last = rig.side;
+    last.core.handle({ type: 'prefs', sampler: {} as never }); // fine
+    last.misses.push({ id: 0x06000001, op: 'get' });
+    (last.core as unknown as { checkMisses(): boolean }).checkMisses();
+    expect(last.outbox.at(-1)!.type).toBe('failed');
+    expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+    expect(last.inbox.at(-1)!.msg.type).toBe('dispose');
+    expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
+  });
+});
+
+describe('worker tunnel: a message the page cannot deserialize fails the worker', () => {
+  it('messageerror -> failed -> the mounted tunnel swaps to the main thread', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount() as PortalTunnelProxy;
+    (rig.side as unknown as { worker: { onmessageerror: (e: MessageEvent) => void } }).worker.onmessageerror({} as MessageEvent);
+    expect(portalTunnelHost()!.status).toBe('failed');
+    expect(portalTunnelHost()!.failureReason).toBe('messageerror');
+    expect(t.fallback).toBe(rig.fallbacks[0]);
+    t.dispose();
+  });
+});
+
+describe('worker tunnel watchdog', () => {
+  /** Main ticks and page frames every 16 ms for `ms`, the worker drawing (or not) on each. */
+  function run(t: PortalSpaceTunnel, ms: number, workerDraws: boolean): void {
+    const end = mainNowMs + ms;
+    while (mainNowMs < end) {
+      tick(t, mainNowMs + 16);
+      if (workerDraws) rig.stepFrame();
+      rig.stepMainFrame();
+    }
+  }
+
+  it('a worker that goes silent while the page keeps drawing: the main thread takes over at the same animation start', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount() as PortalTunnelProxy;
+    run(t, 2000, true);
+    expect(t.fallback).toBeNull(); // stats every ~500 ms keep it quiet
+    // The last stats came at most ~500 ms ago, so WATCHDOG_MS - 600 ms more is still under WATCHDOG_MS of silence.
+    run(t, WATCHDOG_MS - 600, false);
+    expect(t.fallback).toBeNull();
+    run(t, 1300, false); // overdue for at least 700 ms: more than WATCHDOG_FRAMES page frames
+    const fb = t.fallback as unknown as import('./_harness/portalTunnelRig.js').FakeFallback;
+    expect(fb).toBe(rig.fallbacks[0]);
+    expect(fb.started).toEqual([10_000]);
+    expect(rig.mainFrames.size).toBe(0); // the watchdog stops with the swap
+    t.dispose();
+  });
+
+  it('a main-thread stall that delays the stats does not trip it', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount() as PortalTunnelProxy;
+    run(t, 1000, true);
+    // Main stalls 3 s: no page frames, no ticks; the worker keeps drawing and its stats queue up.
+    rig.holdMain = true;
+    const stallEnd = mainNowMs + 3000;
+    while (rig.mainNow < stallEnd) { rig.mainNow = rig.mainNow + 16; rig.stepFrame(); }
+    mainNowMs = rig.mainNow;
+    // The first page frames after the stall run before the queued stats are delivered.
+    for (let i = 0; i < WATCHDOG_FRAMES - 1; i++) { rig.mainNow = mainNowMs += 16; rig.stepMainFrame(); }
+    expect(t.fallback).toBeNull();
+    rig.holdMain = false;
+    rig.deliverMain();
+    run(t, 2000, true);
+    expect(t.fallback).toBeNull();
+    t.dispose();
+  });
+
+  it('a hidden page (both loops stop) never trips it, and it counts afresh when shown', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount() as PortalTunnelProxy;
+    run(t, 600, true);
+    rig.hidden = true;
+    run(t, 5000, false);
+    expect(t.fallback).toBeNull();
+    rig.hidden = false;
+    run(t, 600, true);
+    expect(t.fallback).toBeNull();
+    t.dispose();
+  });
+
+  it('needs both: many frames in under WATCHDOG_MS do not trip it', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount() as PortalTunnelProxy;
+    for (let i = 0; i < WATCHDOG_FRAMES * 4; i++) { rig.mainNow = mainNowMs += 2; rig.stepMainFrame(); }
+    expect(t.fallback).toBeNull();
+    t.dispose();
+  });
+});
+
+describe('streamed arrivals retry an incomplete recording, throttled', () => {
+  it(`at most once per ${PORTAL_TUNNEL_RECORD_RETRY_MS} ms, with one trailing retry, and the warning once`, () => {
+    vi.useFakeTimers();
+    try {
+      setup({ incomplete: true });
+      const warns: string[] = [];
+      const host = portalTunnelHost()!;
+      (host as unknown as { deps: { log: { warn(m: string): void } } }).deps.log = { warn: (m: string) => warns.push(m), error: () => {} } as never;
+      const base = rig.recordCalls;
+      const batch = (): void => { noteDatMissResolved(); vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 1); };
+      for (let i = 0; i < 20; i++) { rig.mainNow = rig.mainNow + 60; batch(); } // 20 batches over 1.2 s
+      expect(rig.recordCalls - base).toBe(1);
+      rig.mainNow = rig.mainNow + PORTAL_TUNNEL_RECORD_RETRY_MS;
+      expect(rig.runTimers()).toBe(1); // the trailing retry
+      expect(rig.recordCalls - base).toBe(2);
+      expect(warns).toHaveLength(0); // the first (priming) attempt already warned; retries stay quiet
+      rig.incomplete = false;
+      rig.mainNow = rig.mainNow + PORTAL_TUNNEL_RECORD_RETRY_MS;
+      batch();
+      expect(types(rig.side.inbox)).toEqual(['init', 'assets']);
+      batch();
+      expect(rig.recordCalls - base).toBe(3); // complete: no more recording
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

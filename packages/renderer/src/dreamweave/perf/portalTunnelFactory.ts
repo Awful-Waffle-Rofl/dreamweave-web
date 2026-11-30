@@ -65,6 +65,10 @@ export interface PortalTunnelEnv {
   hasOffscreen(): boolean;
   hostDeps(record: () => ReturnType<typeof recordPortalTunnelAssets>, onFrames: (t: number[]) => void): TunnelHostDeps;
   proxyDeps(): PortalTunnelProxyDeps;
+  /** The page's performance.now() (the streamed-arrival retry throttle). */
+  now(): number;
+  /** setTimeout (the trailing streamed-arrival retry). */
+  later(fn: () => void, ms: number): void;
 }
 
 const defaultEnv: PortalTunnelEnv = {
@@ -86,9 +90,14 @@ const defaultEnv: PortalTunnelEnv = {
   }),
   proxyDeps: () => ({
     ambientScale: currentObjectAmbientScale,
-    dpr: () => window.devicePixelRatio,
     createFallback: (a) => new PortalSpaceRenderer(a.width, a.height, a.setupModelRenderer, a.portalDb, a.gameFovDeg),
+    now: () => performance.now(),
+    hidden: () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
+    requestFrame: (cb) => requestAnimationFrame(cb),
+    cancelFrame: (id) => cancelAnimationFrame(id),
   }),
+  now: () => performance.now(),
+  later: (fn, ms) => { setTimeout(fn, ms); },
 };
 
 let env: PortalTunnelEnv = defaultEnv;
@@ -106,6 +115,8 @@ export interface PortalTunnelFrame { t: number; source: 'worker' }
 export const PORTAL_TUNNEL_FRAMES_KEPT = 4000;
 /** A worker that failed or no longer fits the page is replaced at most this many times a session. */
 export const PORTAL_TUNNEL_MAX_REPLACEMENTS = 3;
+/** Streamed arrivals retry an incomplete recording at most this often (ms); a trailing retry catches the last batch. */
+export const PORTAL_TUNNEL_RECORD_RETRY_MS = 1000;
 
 export interface PortalTunnelPrimeArgs {
   /** The interface portal (the DAT GameUI's tunnel is built from). */
@@ -118,8 +129,12 @@ interface Session {
   args: PortalTunnelPrimeArgs;
   host: PortalTunnelHost;
   replacements: number;
+  /** Past the replacement cap: the worker path is off for the rest of the session. */
+  retired: boolean;
   readonly frames: PortalTunnelFrame[];
   unsubscribe: () => void;
+  lastRetryAt: number;
+  retryPending: boolean;
 }
 
 let session: Session | null = null;
@@ -149,9 +164,11 @@ export function primePortalTunnelWorker(args: PortalTunnelPrimeArgs): boolean {
   try {
     const frames: PortalTunnelFrame[] = [];
     const host = newHost({ args, frames });
-    const s: Session = { args, host, replacements: 0, frames, unsubscribe: () => {} };
-    // Streamed files landed: a recording that missed them can complete now.
-    s.unsubscribe = onDatMissResolved(() => { if (s.host.awaitingAssets) s.host.tryAssets(); });
+    const s: Session = {
+      args, host, replacements: 0, retired: false, frames, unsubscribe: () => {}, lastRetryAt: env.now(), retryPending: false,
+    };
+    // Streamed files landed: a recording that missed them can complete now (throttled; batches arrive every ~50 ms).
+    s.unsubscribe = onDatMissResolved(() => retryAssets(s));
     session = s;
     return true;
   } catch (e) {
@@ -160,23 +177,47 @@ export function primePortalTunnelWorker(args: PortalTunnelPrimeArgs): boolean {
   }
 }
 
+/** Re-record an incomplete recording, at most once per PORTAL_TUNNEL_RECORD_RETRY_MS, with one trailing retry. */
+function retryAssets(s: Session): void {
+  if (session !== s || s.retired || !s.host.awaitingAssets) return;
+  const wait = s.lastRetryAt + PORTAL_TUNNEL_RECORD_RETRY_MS - env.now();
+  if (wait > 0) {
+    if (!s.retryPending) {
+      s.retryPending = true;
+      env.later(() => { s.retryPending = false; retryAssets(s); }, wait);
+    }
+    return;
+  }
+  s.lastRetryAt = env.now();
+  s.host.tryAssets();
+}
+
 /**
- * Replace a worker that failed, or that no longer fits the page (pixel ratio,
- * context-level state). Returns true when it replaced it: a new worker is not
- * ready until it answers, so that mount draws on the main thread.
+ * Decide, once per mount, whether the session's worker can serve it:
+ * 'ok' as it is; 'replaced' when it failed or no longer fits the page (pixel
+ * ratio, context-level state) and a new worker was started (not ready until it
+ * answers, so this mount draws on the main thread); 'retired' past the
+ * replacement cap, when the stale or failed worker is released and every
+ * later tunnel draws on the main thread.
  */
-function refreshSession(s: Session): boolean {
+function refreshSession(s: Session): 'ok' | 'replaced' | 'retired' {
+  if (s.retired) return 'retired';
   const h = s.host;
   const stale = h.status === 'failed' || (h.status !== 'disposed' && !h.lost && !h.matchesPage());
-  if (!stale || s.replacements >= PORTAL_TUNNEL_MAX_REPLACEMENTS) return false;
-  s.replacements++;
+  if (!stale) return 'ok';
   h.dispose();
+  if (s.replacements >= PORTAL_TUNNEL_MAX_REPLACEMENTS) {
+    s.retired = true;
+    console.warn(`[AC] portal tunnel worker replaced ${s.replacements} times this session; the tunnel draws on the main thread from now on`);
+    return 'retired';
+  }
+  s.replacements++;
   try {
     s.host = newHost(s);
   } catch (e) {
     console.warn('[AC] portal tunnel worker could not restart', e);
   }
-  return true;
+  return 'replaced';
 }
 
 /** The primed worker's host (tests and probes). */
@@ -196,11 +237,11 @@ export function createPortalSpaceTunnel(
   game: PortalTunnelGameHooks,
 ): PortalSpaceTunnel {
   const s = session;
-  const replaced = s ? refreshSession(s) : false;
+  const fit = s ? refreshSession(s) : 'retired';
   const host = s?.host ?? null;
   const path = selectPortalTunnelPath({
     ...staticInputs(),
-    workerReady: !replaced && (host?.ready ?? false),
+    workerReady: fit === 'ok' && (host?.ready ?? false),
     contextLost: host?.lost ?? false,
   });
   if (path === 'worker' && s && host) {

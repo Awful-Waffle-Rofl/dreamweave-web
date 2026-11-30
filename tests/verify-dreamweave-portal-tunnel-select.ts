@@ -28,23 +28,51 @@ const KEYS: Array<keyof PortalTunnelPathInputs> = ['switchOn', 'dreamWeave', 'ha
 const GOOD: PortalTunnelPathInputs = { switchOn: true, dreamWeave: true, hasWorker: true, hasOffscreen: true, workerReady: true, contextLost: false };
 
 const g = globalThis as Record<string, unknown>;
-const saved = { location: g.location, Worker: g.Worker, HTMLCanvasElement: g.HTMLCanvasElement };
-let workersMade = 0;
+const SAVED_KEYS = ['location', 'Worker', 'HTMLCanvasElement', 'document', 'window'] as const;
+const saved = Object.fromEntries(SAVED_KEYS.map((k) => [k, g[k]]));
 
-/** A page: its URL, its edition and what the browser has. */
+/** What the real default host dependencies did on this page. */
+const made = {
+  workers: [] as Array<{ url: string; opts: unknown; posted: Array<{ msg: { type: string } & Record<string, unknown>; transfer?: unknown[] }> }>,
+  transfers: 0,
+  canvases: 0,
+};
+
+/**
+ * A page: its URL, its edition and what the browser has. `document` and
+ * `window` always exist (a real page has them), so the switch and the
+ * capability checks, not a missing DOM, are what keeps the worker away.
+ */
 function page(o: { search: string; dreamWeave: boolean; worker: boolean; offscreen: boolean }): void {
   g.location = { search: o.search };
   if (o.dreamWeave) setEdition({ edition: 'dreamweave', features: { automation: false } }); else setEdition({ edition: 'webac', features: { automation: false } });
-  g.Worker = o.worker ? class { constructor() { workersMade++; } } : undefined;
+  g.Worker = o.worker ? class {
+    onmessage = null; onerror = null; onmessageerror = null;
+    readonly posted: Array<{ msg: { type: string } & Record<string, unknown>; transfer?: unknown[] }> = [];
+    constructor(url: URL, opts: unknown) { made.workers.push({ url: String(url), opts, posted: this.posted }); }
+    postMessage(msg: { type: string } & Record<string, unknown>, transfer?: unknown[]): void { this.posted.push({ msg, transfer }); }
+    terminate(): void {}
+  } : undefined;
   g.HTMLCanvasElement = o.offscreen ? class { transferControlToOffscreen(): unknown { return {}; } } : class {};
+  g.document = {
+    createElement: (tag: string) => {
+      made.canvases++;
+      return { tag, dataset: {}, style: {}, transferControlToOffscreen: () => { made.transfers++; return { offscreen: true }; } };
+    },
+  };
+  g.window = { innerWidth: 1568, innerHeight: 775, devicePixelRatio: 1.25 };
 }
+
+const PORTAL_STUB = { getFileData: () => null, hasFile: () => false, listFileIds: () => [], fileCount: 0, getFileEntry: () => undefined } as never;
 
 afterEach(() => {
   setPortalTunnelEnvForTest(null);
   resetEdition();
   Object.assign(g, saved);
   ctorCalls.length = 0;
-  workersMade = 0;
+  made.workers.length = 0;
+  made.transfers = 0;
+  made.canvases = 0;
 });
 
 describe('selectPortalTunnelPath: the worker only when every condition holds', () => {
@@ -79,24 +107,50 @@ describe('selectPortalTunnelPath: the worker only when every condition holds', (
   });
 });
 
-describe('the page as it is: nothing primed without every static condition', () => {
-  it.each([
-    ['no switch (default)', { search: '', dreamWeave: true, worker: true, offscreen: true }],
-    ['?portalworker=0', { search: '?portalworker=0', dreamWeave: true, worker: true, offscreen: true }],
-    ['upstream edition', { search: '?portalworker=1', dreamWeave: false, worker: true, offscreen: true }],
-    ['no Worker', { search: '?portalworker=1', dreamWeave: true, worker: false, offscreen: true }],
-    ['no transferControlToOffscreen', { search: '?portalworker=1', dreamWeave: true, worker: true, offscreen: false }],
-  ] as const)('%s: no worker is created and every tunnel is today\'s renderer, built from today\'s arguments', (_n, p) => {
+describe('the page as it is, through the real default host dependencies', () => {
+  const rows: Array<[string, { search: string; dreamWeave: boolean; worker: boolean; offscreen: boolean }]> = [];
+  for (let mask = 0; mask < 16; mask++) {
+    const p = { search: mask & 1 ? '?portalworker=1' : '', dreamWeave: !!(mask & 2), worker: !!(mask & 4), offscreen: !!(mask & 8) };
+    if (mask === 15) continue; // the positive control below
+    rows.push([JSON.stringify(p), p]);
+  }
+  rows.push(['?portalworker=0, everything else present', { search: '?portalworker=0', dreamWeave: true, worker: true, offscreen: true }]);
+
+  it.each(rows)('%s: no worker, no canvas transfer, and today\'s renderer from today\'s arguments', (_n, p) => {
     page(p);
-    expect(primePortalTunnelWorker({ portalDb: {} as never, highResDb: () => null })).toBe(false);
+    expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(false);
     expect(portalTunnelHost()).toBeNull();
-    expect(workersMade).toBe(0);
     const smr = { tag: 'smr' } as never;
     const db = { tag: 'db' } as never;
     const t = createPortalSpaceTunnel(1568, 775, smr, db, 80, { snapshot: () => { throw new Error('not read'); }, pinned: () => false });
     // GameUI's former call: new PortalSpaceRenderer(window.innerWidth, window.innerHeight, psSetupModelRenderer, uiPortalDb, gameFov).
     expect(ctorCalls).toEqual([[1568, 775, smr, db, 80]]);
     expect(t.constructor.name).toBe('RecordingPortalSpaceRenderer');
-    expect(workersMade).toBe(0);
+    expect(made.workers).toHaveLength(0);
+    expect(made.transfers).toBe(0);
+    expect(made.canvases).toBe(0);
+  });
+
+  it('positive control: switch on, DreamWeave, Worker and offscreen present -> one worker, one transfer, init from the page', () => {
+    page({ search: '?portalworker=1', dreamWeave: true, worker: true, offscreen: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(true);
+      expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(true); // idempotent
+    } finally {
+      warn.mockRestore();
+    }
+    expect(made.workers).toHaveLength(1);
+    expect(made.transfers).toBe(1);
+    expect(made.canvases).toBe(1);
+    const w = made.workers[0];
+    expect(w.url).toMatch(/portalTunnel\.worker\.ts$/);
+    expect(w.opts).toEqual({ type: 'module', name: 'acjs-portal-tunnel' });
+    expect(w.posted.map((x) => x.msg.type)).toEqual(['init']); // the stub DAT has no tunnel: no assets
+    expect(w.posted[0].transfer).toEqual([{ offscreen: true }]);
+    expect(w.posted[0].msg).toMatchObject({ cssW: 1568, cssH: 775, dpr: 1.25, mainTimeOrigin: performance.timeOrigin });
+    // Not ready yet: the tunnel is still today's renderer.
+    const t = createPortalSpaceTunnel(1568, 775, null, null, undefined, { snapshot: () => { throw new Error('not read'); }, pinned: () => false });
+    expect(t.constructor.name).toBe('RecordingPortalSpaceRenderer');
   });
 });

@@ -114,7 +114,7 @@ describe('RecordingDatSource / ReplayDatSource', () => {
     core.handle({ type: 'assets', assets: { portal: { header: { blockSize: 0, dataSet: 0, dataSubset: 0, masterMapId: 0 }, files: [], has: [] }, highRes: null } });
     expect(out).toEqual([{ type: 'failed', reason: 'asset miss: get 0x0600beef' }]);
     expect(rendered).toBe(0); // not even the warm draw
-    core.handle({ type: 'begin', animStartMs: 0, gameFovDeg: undefined, ambientScaleAtMount: 1, cssW: 1, cssH: 1, dpr: 1, clock: { kind: 'live' } });
+    core.handle({ type: 'begin', animStartMs: 0, gameFovDeg: undefined, ambientScaleAtMount: 1, cssW: 1, cssH: 1, clock: { kind: 'live' } });
     expect(core.drawing).toBe(false);
   });
 });

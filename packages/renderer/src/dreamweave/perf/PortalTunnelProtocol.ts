@@ -62,7 +62,6 @@ export interface TunnelBeginMsg {
   ambientScaleAtMount: number;
   cssW: number;
   cssH: number;
-  dpr: number;
   clock: TunnelClockMode;
 }
 
@@ -78,7 +77,8 @@ export interface TunnelViewMsg {
   ambientScale: number;
 }
 
-export interface TunnelResizeMsg { type: 'resize'; cssW: number; cssH: number; dpr: number }
+/** The pixel ratio is fixed per worker (a change replaces the worker), so only the CSS size travels. */
+export interface TunnelResizeMsg { type: 'resize'; cssW: number; cssH: number }
 export interface TunnelPrefsMsg { type: 'prefs'; sampler: TunnelSamplerState }
 export interface TunnelEndMsg { type: 'end' }
 export interface TunnelDisposeMsg { type: 'dispose' }

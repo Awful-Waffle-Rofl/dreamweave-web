@@ -22,6 +22,7 @@ import type { MainToWorker, WorkerToMain } from './PortalTunnelProtocol.js';
 export interface TunnelWorkerLike {
   postMessage(msg: MainToWorker, transfer?: Transferable[]): void;
   onmessage: ((e: MessageEvent<WorkerToMain>) => void) | null;
+  onmessageerror: ((e: MessageEvent) => void) | null;
   onerror: ((e: ErrorEvent) => void) | null;
   terminate(): void;
 }
@@ -36,6 +37,8 @@ export interface TunnelCanvasLike {
 export interface TunnelHostListener {
   /** The worker's context was lost, or it reported a failure: draw on the main thread now. */
   onWorkerUnusable(why: 'lost' | 'failed'): void;
+  /** The worker posted presented frames (it is drawing). */
+  onStats(): void;
 }
 
 export interface TunnelHostDeps {
@@ -64,6 +67,7 @@ export class PortalTunnelHost {
   private lostValue = false;
   private assetsPosted = false;
   private animValue: Animation | null = null;
+  private warnedIncomplete = false;
   private listener: TunnelHostListener | null = null;
   /** What init carried: a change to either needs a new worker. */
   readonly contextState: TunnelContextState;
@@ -78,6 +82,7 @@ export class PortalTunnelHost {
     this.worker = deps.makeWorker();
     this.worker.onmessage = (e) => this.onMessage(e.data);
     this.worker.onerror = (e) => this.markFailed(`worker error: ${e.message}`);
+    this.worker.onmessageerror = () => this.markFailed('messageerror');
     const offscreen = this.canvas.transferControlToOffscreen();
     const { w, h } = deps.cssSize();
     this.worker.postMessage({
@@ -109,6 +114,8 @@ export class PortalTunnelHost {
       return;
     }
     if (!rec.complete) {
+      if (this.warnedIncomplete) return;
+      this.warnedIncomplete = true;
       this.deps.log?.warn(`[AC] portal tunnel worker: assets not ready (${rec.reason ?? 'incomplete'}); the tunnel draws on the main thread until they are`);
       return;
     }
@@ -149,6 +156,7 @@ export class PortalTunnelHost {
         return;
       case 'stats':
         this.deps.onFrames(msg.frames);
+        this.listener?.onStats();
         return;
       case 'lost':
         this.lostValue = true;
