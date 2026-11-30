@@ -78,7 +78,7 @@
  * on an old one (setCellLighting's cellobject clone, a part's own copy) - and
  * compileAsync just those, even while the scene's own compileAsync is still
  * pending: the subtrees noteAdded reported every frame, the whole scene at
- * most every QUIET_MS. The faded variants (variantFor) are compiled here too,
+ * most every QUIET_MS and at most every CATCH_UP_SCAN_TICKS covered frames. The faded variants (variantFor) are compiled here too,
  * as the sliced path does, in batches; their textures upload under
  * WARM_SLICE_BUDGET_MS a frame (the tunnel draws from the same thread). Measured at a 4x CPU throttle (2026-11-30): the scene
  * compileAsync alone took ~1.4 s, every program created after it was a late
@@ -154,6 +154,15 @@ export const UPLOAD_HALF_EXTENT = 6000;
 export const WARM_SLICE_BUDGET_MS = 8;
 /** The most objects in one sliced-warm compile batch (the runs of already-compiled materials between new ones). */
 export const WARM_SLICE_MAX_OBJECTS = 512;
+/**
+ * PERF.p1-warm-cost - covered frames between two whole-scene catch-up scans,
+ * on top of QUIET_MS. At 60 fps QUIET_MS is 15 frames, so this binds only
+ * below 32 fps: at a 4x CPU throttle every frame outlasts QUIET_MS and every
+ * covered frame scanned (Arwic, 2026-11-30: ~15 ms of traverse + visit a
+ * frame); one scan in 8 leaves ~2 ms a frame. noteAdded subtrees still
+ * compile every frame.
+ */
+export const CATCH_UP_SCAN_TICKS = 8;
 
 type Phase = 'idle' | 'compiling' | 'slicing' | 'sweeping';
 
@@ -397,11 +406,19 @@ export class RendererWarmup {
     catchUpCompiles: 0, catchUpObjects: 0,
     /** KHR path: whole-scene catch-up scans, variant batches, compileAsync calls that threw. */
     catchUpScans: 0, variantBatches: 0, compileErrors: 0,
+    /**
+     * KHR path, covered: the longest the faded-variant queue got, main-thread
+     * ms spent in the catch-up and in the variant batches (clock), and the
+     * catch-up textures uploaded.
+     */
+    variantQueueMax: 0, catchUpMsTotal: 0, variantMsTotal: 0, texturesDrained: 0,
   };
   /** KHR path: drawables some warm has handed to compile (catch-up compiles the rest). */
   private readonly seenDrawables = new WeakSet<THREE.Object3D>();
   /** KHR path: when the last whole-scene catch-up scan ran. */
   private catchUpMs = -Infinity;
+  /** KHR path: covered catch-up frames since the last whole-scene scan. */
+  private ticksSinceScan = 0;
   private readonly catchUpRoot = new WarmBatchRoot();
   /** KHR path: textures the catch-up found, uploaded under WARM_SLICE_BUDGET_MS a frame. */
   private readonly pendingTextures: THREE.Texture[] = [];
@@ -522,10 +539,11 @@ export class RendererWarmup {
   get slicing(): boolean { return this.phase === 'slicing'; }
 
   /**
-   * PERF.p1-warm-misses - the portal-space tunnel's CONTINUE waits while this
-   * is true (main.ts portalTunnelHold -> GameUI.teleportTick ->
-   * TeleportAnimation.update, capped there by TELEPORT_ANIM_WARM_HOLD_MAX_TIME,
-   * never for a logoff). Without KHR_parallel_shader_compile: `slicing`. With
+   * PERF.p1-warm-misses - NOT WIRED: the tunnel hold was dropped (2026-11-30)
+   * and main.ts portalTunnelHold no longer reads this; kept as a diagnostic.
+   * It was: the portal-space tunnel's CONTINUE waits while this is true
+   * (portalTunnelHold -> GameUI.teleportTick -> TeleportAnimation.update,
+   * capped there by TELEPORT_ANIM_WARM_HOLD_MAX_TIME, never for a logoff). Without KHR_parallel_shader_compile: `slicing`. With
    * it: an arrival's warm under the cover has not yet compiled the scene AND
    * run its sweep, or a catch-up / variant compileAsync is still linking. At a
    * 4x CPU throttle the cover lifted while the scene compile was still pending
@@ -541,7 +559,7 @@ export class RendererWarmup {
   get tunnelHold(): boolean {
     if (this.slicing) return true;
     if (!this.arrivalOwed || !this.parallelCompile || this.contextLost() || documentHidden()) return false;
-    // Done is declared only by tick (latchArrivalIfDone), after a whole-scene scan.
+    // Done is declared only by tick (latchArrivalIfDone).
     return this.opts.isCovered();
   }
 
@@ -555,19 +573,12 @@ export class RendererWarmup {
   }
 
   /**
-   * Clear the arrival's hold once its warm is done - after one whole-scene
-   * scan first: server objects reach the scene without noteAdded, so a
-   * creature created since the last QUIET_MS scan is compiled (and holds)
-   * instead of meeting the world's first draw. Later streaming does not
-   * re-arm it.
+   * Clear the arrival's hold once its warm is done. Later streaming does not
+   * re-arm it. (No forced whole-scene scan here any more: with the hold
+   * unwired it served nothing - PERF.p1-warm-cost.)
    */
-  private latchArrivalIfDone(nowMs: number): void {
-    if (!this.arrivalOwed || !this.arrivalWarmDone()) return;
-    if (this.parallelCompile && this.warmedThisCover) {
-      this.catchUpMs = -Infinity;
-      this.catchUpCover(nowMs);
-    }
-    if (this.arrivalWarmDone()) this.arrivalOwed = false;
+  private latchArrivalIfDone(): void {
+    if (this.arrivalOwed && this.arrivalWarmDone()) this.arrivalOwed = false;
   }
 
   private contextLost(): boolean {
@@ -610,12 +621,17 @@ export class RendererWarmup {
     this.precompileJob = null;
     if (this.coverSinceMs === null) this.coverSinceMs = nowMs;
 
-    this.latchArrivalIfDone(nowMs);
+    this.latchArrivalIfDone();
     if (this.parallelCompile && this.warmedThisCover) {
       // The cover warm has traversed the scene: compile what came after it.
       const start = this.clock();
       this.catchUpCover(nowMs);
-      if (this.pendingExtras.length > 0) this.stepVariantsAsync();
+      const caughtUp = this.clock();
+      this.stats.catchUpMsTotal += caughtUp - start;
+      if (this.pendingExtras.length > 0) {
+        this.stepVariantsAsync();
+        this.stats.variantMsTotal += this.clock() - caughtUp;
+      }
       this.drainTextures(start);
     } else {
       // Under the cover a full warm subsumes per-subtree compiles.
@@ -624,7 +640,7 @@ export class RendererWarmup {
 
     if (this.phase === 'sweeping') {
       this.renderSweepPass();
-      this.latchArrivalIfDone(nowMs); // the arrival's last pass: done this frame if nothing else is owed
+      this.latchArrivalIfDone(); // the arrival's last pass: done this frame if nothing else is owed
       return;
     }
     if (!this.parallelCompile) {
@@ -812,6 +828,10 @@ export class RendererWarmup {
       // for it (a static prop sharing it has none).
       for (const material of materialsOf(o)) {
         if (this.variantQueued.has(material)) continue;
+        // A particle emitter's material (one per emitter, ParticleSystem
+        // makeParticleMaterial) is never faded by the object-fade path:
+        // emitters hang off the scene, not a server object's parts.
+        if (material.userData.particleSurface !== undefined) continue;
         let variant: THREE.Material | null = null;
         try { variant = variantFor(o, material); } catch { variant = null; }
         if (!variant) continue;
@@ -819,6 +839,7 @@ export class RendererWarmup {
         this.pendingExtras.push({ object: o, material, variant });
       }
     }
+    this.stats.variantQueueMax = Math.max(this.stats.variantQueueMax, this.pendingExtras.length);
   }
 
   /** A caught-up cover job takes in whatever arrived since it last looked (only the new objects compile). */
@@ -854,7 +875,8 @@ export class RendererWarmup {
    * cover warm's traversal, or carrying a material it never saw - and queue
    * their faded variants and textures. Scans the subtrees noteAdded reported
    * (landblock streaming) every frame, and the whole scene at most every
-   * QUIET_MS (server objects and material swaps do not come through noteAdded).
+   * QUIET_MS and every CATCH_UP_SCAN_TICKS calls (server objects and material
+   * swaps do not come through noteAdded).
    */
   private catchUpCover(nowMs: number): void {
     const fresh: THREE.Object3D[] = [];
@@ -869,8 +891,10 @@ export class RendererWarmup {
       fresh.push(o);
       for (const m of mats) { collectMaterialTextures(m, textures); this.everCompiled.add(m); }
     };
-    if (nowMs - this.catchUpMs >= QUIET_MS) {
+    this.ticksSinceScan++;
+    if (nowMs - this.catchUpMs >= QUIET_MS && this.ticksSinceScan >= CATCH_UP_SCAN_TICKS) {
       this.catchUpMs = nowMs;
+      this.ticksSinceScan = 0;
       this.stats.catchUpScans++;
       this.pendingAdded.length = 0;
       this.scene.traverse(visit);
@@ -955,6 +979,7 @@ export class RendererWarmup {
       try {
         this.renderer.initTexture(this.pendingTextures.shift()!);
         this.stats.texturesInitialized++;
+        this.stats.texturesDrained++;
       } catch {
         this.stats.compileErrors++; // best-effort: its first draw uploads it, as before
       }

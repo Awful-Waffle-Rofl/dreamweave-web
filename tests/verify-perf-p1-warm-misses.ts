@@ -21,11 +21,12 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
-import { RendererWarmup, PARALLEL_COMPILE_EXT, QUIET_MS, WARM_SLICE_BUDGET_MS } from '../packages/renderer/src/scene/RendererWarmup.js';
+import { RendererWarmup, PARALLEL_COMPILE_EXT, QUIET_MS, WARM_SLICE_BUDGET_MS, CATCH_UP_SCAN_TICKS } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { applyRetailLighting, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { setPartTranslucency, fadedMaterialVariant, PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { makeParticleMaterial } from '../packages/renderer/src/effects/ParticleSystem.js';
 
 /** A frame at a 4x throttle: the measured covered frames ran 200-730 ms. */
 const SLOW_FRAME_MS = 500;
@@ -124,7 +125,8 @@ async function slowArrival(opts: { variants: boolean }) {
   h.scene.add(rand);
   setCellLighting(h.grocer, true);
   h.scene.updateMatrixWorld(true);
-  for (let i = 0; i < 3; i++) { h.frame(); await h.settle(); }
+  // Up to CATCH_UP_SCAN_TICKS slow covered frames until the next whole-scene scan.
+  for (let i = 0; i < CATCH_UP_SCAN_TICKS; i++) { h.frame(); await h.settle(); }
   expect(h.warm.phaseName).toBe('compiling'); // the slow compile has not resolved
   // The cover lifts (TunnelFadeOut's world draw, then Off).
   h.env.covered = false;
@@ -146,23 +148,25 @@ describe('PERF.p1-warm-misses - late content under a slow cover warm (KHR path)'
     expect(h.warm.stats.sweepRenders).toBe(0); // the cover still lifted before the sweep: the hold is a separate change
   });
 
-  it('a material swap alone (no content version change) is found within QUIET_MS of covered frames', async () => {
+  it('a material swap alone (no content version change) is found by the next whole-scene scan, QUIET_MS later at 60 fps', async () => {
     const h = setup({ variants: false });
     for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
     h.held.splice(0).forEach(r => r());
     await h.settle();
     const version = h.scene.children.length;
-    const t = h.clock.ms + QUIET_MS;
-    h.clock.ms = t;
-    h.warm.tick(t); // a whole-scene scan: nothing new
+    const step = () => { h.clock.ms += 16; h.warm.tick(h.clock.ms); };
+    const scans0 = h.warm.stats.catchUpScans;
+    for (let i = 0; i < 100 && h.warm.stats.catchUpScans === scans0; i++) step(); // anchor: a whole-scene scan, nothing new
+    expect(h.warm.stats.catchUpScans).toBe(scans0 + 1);
     const before = h.warm.stats.catchUpCompiles;
     setCellLighting(h.player, true);
-    h.clock.ms = t + QUIET_MS - 1;
-    h.warm.tick(h.clock.ms);
+    // 16 ms frames: QUIET_MS is the binding gate (CATCH_UP_SCAN_TICKS frames are shorter).
+    expect(CATCH_UP_SCAN_TICKS * 16).toBeLessThan(QUIET_MS);
+    const frames = Math.ceil(QUIET_MS / 16);
+    for (let i = 1; i < frames; i++) step();
     expect(h.scene.children.length).toBe(version);
     expect(h.warm.stats.catchUpCompiles).toBe(before);
-    h.clock.ms = t + QUIET_MS;
-    h.warm.tick(h.clock.ms);
+    step();
     expect(h.warm.stats.catchUpCompiles).toBe(before + 1);
     const created0 = h.stub.log.programsCreated;
     h.env.covered = false;
@@ -182,7 +186,7 @@ describe('PERF.p1-warm-misses - late content under a slow cover warm (KHR path)'
     const parents = new Map<THREE.Object3D, THREE.Object3D | null>();
     const mats = new Map<THREE.Mesh, unknown>();
     h.scene.traverse(o => { parents.set(o, o.parent); if ((o as THREE.Mesh).isMesh) mats.set(o as THREE.Mesh, (o as THREE.Mesh).material); });
-    for (let i = 0; i < 6; i++) { h.frame(); await h.settle(); }
+    for (let i = 0; i < CATCH_UP_SCAN_TICKS + 2; i++) { h.frame(); await h.settle(); }
     expect(h.warm.stats.catchUpCompiles).toBeGreaterThanOrEqual(1);
     expect(h.warm.stats.variantsCompiled).toBeGreaterThanOrEqual(3);
     expect(h.stub.log.draws).toBe(draws0); // still compiling: no sweep, and the catch-up never draws
@@ -218,9 +222,10 @@ describe('PERF.p1-warm-misses - covered-frame cost (the tunnel draws from the sa
 
   it('a streamed subtree (noteAdded) is compiled the next frame; the whole scene is scanned at most every QUIET_MS', async () => {
     const h = await started({ variants: false });
-    h.clock.ms += QUIET_MS;
-    h.step(); // anchor: a whole-scene scan
+    const scans0 = h.warm.stats.catchUpScans;
+    for (let i = 0; i < 100 && h.warm.stats.catchUpScans === scans0; i++) h.step(); // anchor: a whole-scene scan
     const scans = h.warm.stats.catchUpScans, compiles = h.warm.stats.catchUpCompiles;
+    expect(scans).toBe(scans0 + 1);
     const block = new THREE.Group();
     block.add(new THREE.Mesh(new THREE.BoxGeometry(), surface({ color: 0x224466, side: THREE.FrontSide })));
     h.scene.add(block);
@@ -331,7 +336,9 @@ describe('PERF.p1-warm-misses - covered-frame cost (the tunnel draws from the sa
     expect(h.warm.tunnelHold).toBe(false); // a failed warm counts as done for the tunnel
     // Its catch-up compile of later content throws too: still contained.
     const errors = h.warm.stats.compileErrors;
-    h.scene.add(creature('server_later', [surface({ color: 0x888888, side: THREE.FrontSide })]));
+    const later = creature('server_later', [surface({ color: 0x888888, side: THREE.FrontSide })]);
+    h.scene.add(later);
+    h.warm.noteAdded(later);
     expect(() => h.frame()).not.toThrow();
     expect(h.warm.stats.catchUpCompiles).toBeGreaterThanOrEqual(1);
     expect(h.warm.stats.compileErrors).toBeGreaterThan(errors);
@@ -411,5 +418,90 @@ describe('PERF.p1-warm-misses - the materialize fade after the cover (KHR path)'
     for (const part of h.player.children) setPartTranslucency(part, 0.889);
     h.renderer.render(h.scene, h.camera);
     expect(h.stub.log.programsCreated - created0).toBeGreaterThanOrEqual(1);
+  });
+});
+
+/**
+ * PERF.p1-warm-cost - the catch-up's main-thread cost under the tunnel. At a
+ * 4x throttle (Arwic, 2026-11-30) every covered frame outlasted QUIET_MS, so
+ * every frame ran a whole-scene scan, and the variant batches ran on top.
+ */
+describe('PERF.p1-warm-cost - the catch-up\'s cost under the tunnel (KHR path)', () => {
+  /** The cover warm compiled and its variants drained, at slow frames. */
+  async function warmed(opts: { variants: boolean }) {
+    const h = setup(opts);
+    for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+    h.held.splice(0).forEach(r => r());
+    for (let i = 0; i < CATCH_UP_SCAN_TICKS * 2; i++) { h.frame(); await h.settle(); }
+    return h;
+  }
+
+  it('a stream of new particle emitters under a server object queues no faded variant, and every emitter is still compiled', async () => {
+    const h = await warmed({ variants: true });
+    const variants0 = h.warm.stats.variantsCompiled, queueMax0 = h.warm.stats.variantQueueMax;
+    const part = h.player.getObjectByName('part_16')!;
+    const spark = tex();
+    const mats: THREE.Material[] = [];
+    for (let f = 0; f < CATCH_UP_SCAN_TICKS * 3; f++) {
+      // ParticleSystem: a new material (and InstancedMesh) per emitter.
+      const surf = { map: spark, additive: false, color: 0xffffff, opacity: 1, alphaTest: 0, luminosity: 1 };
+      const m = makeParticleMaterial(surf, new THREE.Color(1, 1, 1), 'object');
+      mats.push(m);
+      part.add(new THREE.InstancedMesh(new THREE.PlaneGeometry(), m, 4));
+      h.frame();
+      await h.settle();
+    }
+    expect(h.warm.stats.variantsCompiled).toBe(variants0);
+    expect(h.warm.stats.variantQueueMax).toBe(queueMax0);
+    for (const m of mats.slice(0, -CATCH_UP_SCAN_TICKS)) expect(h.warm.compiledMaterial(m)).toBe(true);
+    // Control: a plain surface added the same way does queue its faded variant.
+    part.add(new THREE.Mesh(new THREE.BoxGeometry(), surface({ color: 0x335577, side: THREE.FrontSide })));
+    for (let f = 0; f < CATCH_UP_SCAN_TICKS * 2; f++) { h.frame(); await h.settle(); }
+    expect(h.warm.stats.variantsCompiled).toBe(variants0 + 1);
+  });
+
+  it('at slow covered frames (each longer than QUIET_MS) the whole scene is scanned once per CATCH_UP_SCAN_TICKS frames; a noteAdded subtree still compiles the next frame', async () => {
+    expect(CATCH_UP_SCAN_TICKS).toBe(8); // golden: one scan in 8 slow frames
+    expect(SLOW_FRAME_MS).toBeGreaterThan(QUIET_MS);
+    const h = await warmed({ variants: false });
+    const scans0 = h.warm.stats.catchUpScans;
+    for (let i = 0; i < CATCH_UP_SCAN_TICKS * 4; i++) { h.frame(); await h.settle(); }
+    expect(h.warm.stats.catchUpScans - scans0).toBe(4);
+    const scans = h.warm.stats.catchUpScans, compiles = h.warm.stats.catchUpCompiles;
+    const block = new THREE.Group();
+    block.add(new THREE.Mesh(new THREE.BoxGeometry(), surface({ color: 0x664422, side: THREE.FrontSide })));
+    h.scene.add(block);
+    h.warm.noteAdded(block);
+    h.frame();
+    expect(h.warm.stats.catchUpScans).toBe(scans);
+    expect(h.warm.stats.catchUpCompiles).toBe(compiles + 1);
+  });
+
+  it('stats: catchUpMsTotal / variantMsTotal add the clock time of the catch-up and of the variant batches; variantQueueMax and texturesDrained count the queue and the uploads', async () => {
+    const crowd = Array.from({ length: 10 }, (_, i) => creature(`server_crowd_${i}`, [surface({ color: 0x020202 * (i + 1), side: THREE.FrontSide })]));
+    const h = setup({ variants: true, before: crowd });
+    for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+    // Every queued variant at once: 10 crowd surfaces plus the shared cloth and skin.
+    expect(h.warm.stats.variantQueueMax).toBe(12);
+    h.held.splice(0).forEach(r => r());
+    await h.settle();
+    const inner = h.renderer.compileAsync;
+    h.renderer.compileAsync = (s, c, t) => {
+      let faded = false;
+      s.traverse(o => { const m = (o as THREE.Mesh).material; if (m && !Array.isArray(m) && (m as THREE.Material).transparent) faded = true; });
+      h.clock.ms += faded ? 7 : 5; // a variant batch 7 ms, a catch-up compile 5 ms
+      return inner(s, c, t);
+    };
+    const s0 = { ...h.warm.stats };
+    const late = creature('server_late', [surface({ map: tex(), side: THREE.FrontSide }), surface({ map: tex(), side: THREE.FrontSide }), surface({ map: tex(), side: THREE.FrontSide })]);
+    h.scene.add(late);
+    h.warm.noteAdded(late);
+    for (let i = 0; i < 20; i++) { h.clock.ms += 16; h.warm.tick(h.clock.ms); }
+    const d = <K extends keyof typeof s0>(k: K) => h.warm.stats[k] - s0[k];
+    expect(d('catchUpCompiles')).toBeGreaterThanOrEqual(1);
+    expect(d('variantBatches')).toBeGreaterThanOrEqual(1);
+    expect(d('catchUpMsTotal')).toBe(5 * d('catchUpCompiles'));
+    expect(d('variantMsTotal')).toBe(7 * d('variantBatches'));
+    expect(d('texturesDrained')).toBe(3);
   });
 });
