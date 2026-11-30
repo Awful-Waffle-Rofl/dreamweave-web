@@ -257,7 +257,7 @@ export const SELECT_COPY = {
   waitingForFiles: 'Waiting for game files... you\'ll enter as soon as they finish',
   // TODO(owner copy): cancel the wait above.
   cancelWait: 'Cancel',
-  // TODO(owner copy): after the hand-off ran (the engine takes over in a later step).
+  // TODO(owner copy): after Play, until the world is shown (frontdoor/handoff.ts).
   entering: 'Entering Dereth...',
 } as const;
 

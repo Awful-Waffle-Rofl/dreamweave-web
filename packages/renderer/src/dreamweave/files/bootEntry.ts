@@ -86,7 +86,7 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
     client.dispose();
   }
   // Files ready at boot: no screen was needed, but the front door still stands in front of the game (it stays up
-  // after the gate; the hand-off to the engine is a later step).
+  // after the gate until Play hands over to the engine: frontdoor/handoff.ts).
   if (useFrontDoor && !door) {
     const d = mount();
     if (d) d.markFilesReady();
