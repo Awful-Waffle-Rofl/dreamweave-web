@@ -22,7 +22,7 @@ export interface FilesFlowDeps {
   /** The browser's native picker; null = it has none (the view then opens its <input type=file>). */
   pick: () => Promise<File[] | null>;
   /** The folder picker (folderPicker.ts); default = the browser's showDirectoryPicker. Test seam. */
-  pickFolder?: () => Promise<FolderPick>;
+  pickFolder?: (o: { onScan(): void }) => Promise<FolderPick>;
   /** How often to re-read state.json while a 'busy' refusal shows (another tab holds the files). */
   busyPollMs?: number;
   /** Whether another tab still holds the files' lock: true/false, or null when the browser cannot say. */
@@ -116,7 +116,8 @@ export class FilesFlow {
   /** "Choose game folder": the native directory picker, or `fallback` (open the page's folder input) when there is none. */
   async chooseFolder(fallback: () => void): Promise<void> {
     if (this.busy) return;
-    const r = await (this.deps.pickFolder ?? (() => pickGameFolder()))().catch((): FolderPick => ({ kind: 'failed' }));
+    const onScan = (): void => { const f = this.store.get().files; if (f.kind === 'choose') this.set({ ...f, error: null, scanning: true }); };
+    const r = await (this.deps.pickFolder ?? ((o) => pickGameFolder(globalThis, o)))({ onScan }).catch((): FolderPick => ({ kind: 'failed' }));
     if (r.kind === 'unsupported') fallback();
     else await this.folderPicked(r);
   }
@@ -131,9 +132,11 @@ export class FilesFlow {
     if (r.kind === 'files') { await this.startLocal(r.files); return; }
     const f = this.store.get().files;
     if (f.kind !== 'choose') return;
-    if (r.kind === 'missing') this.set({ ...f, error: fill(TODO_COPY.folderMissing, { names: r.missing.join(', ') }) });
-    else if (r.kind === 'failed') this.set({ ...f, error: TODO_COPY.folderFailed });
-    // cancelled: nothing changes
+    const error = r.kind === 'missing' ? (r.truncated ? TODO_COPY.folderTooBig : fill(TODO_COPY.folderMissing, { names: r.missing.join(', ') }))
+      : r.kind === 'duplicate' ? fill(TODO_COPY.folderDuplicate, { name: r.name, folders: r.folders.join(', ') })
+        : r.kind === 'empty' ? TODO_COPY.folderEmpty
+          : r.kind === 'failed' ? TODO_COPY.folderFailed : f.error; // cancelled: nothing changes
+    this.set({ kind: 'choose', consent: f.consent, error });
   }
 
   async startLocal(files: File[]): Promise<void> {

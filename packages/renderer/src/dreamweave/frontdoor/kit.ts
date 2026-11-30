@@ -184,7 +184,7 @@ function svg(doc: Document, markup: string): Element {
 const SVG_OPEN = 'aria-hidden="true" fill="none" xmlns="http://www.w3.org/2000/svg"';
 export const ICONS = {
   /** The DreamWeave mark (dreamweave-wiki assets/branding/mark.svg, the woven portal), inlined with its gradients. */
-  logo: (d: Document, size = 34) => svg(d, `<svg ${SVG_OPEN} width="${size}" height="${size}" viewBox="0 0 64 64" role="img" aria-label="DreamWeave"><defs><linearGradient id="dwfd-mark-g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d5bd0"/><stop offset="1" stop-color="#37d0c4"/></linearGradient><radialGradient id="dwfd-mark-c" cx="32" cy="32" r="9" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f4e6b8"/><stop offset="1" stop-color="#d9b45b"/></radialGradient></defs><g fill="none" stroke="url(#dwfd-mark-g)" stroke-width="3" stroke-linejoin="round"><rect x="14" y="14" width="36" height="36" rx="6" transform="rotate(45 32 32)"/><rect x="21" y="21" width="22" height="22" rx="4" transform="rotate(45 32 32)"/></g><g stroke="url(#dwfd-mark-g)" stroke-width="2.4" stroke-linecap="round" opacity="0.9"><line x1="32" y1="6" x2="32" y2="58"/><line x1="6" y1="32" x2="58" y2="32"/></g><circle cx="32" cy="32" r="5.5" fill="url(#dwfd-mark-c)"/></svg>`),
+  logo: (d: Document, size = 34) => svg(d, `<svg ${SVG_OPEN} width="${size}" height="${size}" viewBox="0 0 64 64"><defs><linearGradient id="dwfd-mark-g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d5bd0"/><stop offset="1" stop-color="#37d0c4"/></linearGradient><radialGradient id="dwfd-mark-c" cx="32" cy="32" r="9" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f4e6b8"/><stop offset="1" stop-color="#d9b45b"/></radialGradient></defs><g fill="none" stroke="url(#dwfd-mark-g)" stroke-width="3" stroke-linejoin="round"><rect x="14" y="14" width="36" height="36" rx="6" transform="rotate(45 32 32)"/><rect x="21" y="21" width="22" height="22" rx="4" transform="rotate(45 32 32)"/></g><g stroke="url(#dwfd-mark-g)" stroke-width="2.4" stroke-linecap="round" opacity="0.9"><line x1="32" y1="6" x2="32" y2="58"/><line x1="6" y1="32" x2="58" y2="32"/></g><circle cx="32" cy="32" r="5.5" fill="url(#dwfd-mark-c)"/></svg>`),
   plus: (d: Document) => svg(d, `<svg ${SVG_OPEN} width="18" height="18" viewBox="0 0 24 24" stroke="#f2cd7f" stroke-width="2"><path d="M12 5v14M5 12h14"></path></svg>`),
   signIn: (d: Document) => svg(d, `<svg ${SVG_OPEN} width="18" height="18" viewBox="0 0 24 24" stroke="#f2cd7f" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><path d="M10 17l5-5-5-5M15 12H3"></path></svg>`),
   check: (d: Document, size = 18, width = 2.5) => svg(d, `<svg ${SVG_OPEN} width="${size}" height="${size}" viewBox="0 0 24 24" stroke="#6fcf97" stroke-width="${width}"><path d="M5 12l5 5L19 7"></path></svg>`),
@@ -360,35 +360,54 @@ function navLinks(doc: Document, pairs: ReadonlyArray<readonly [string, string]>
   return nav;
 }
 
-export function header(doc: Document, m: HeaderModel): HTMLElement {
+/** A rendered header and `patch`, which updates it in place from a new model of the SAME structure (see headerShape). */
+export interface HeaderHandle { el: HTMLElement; patch(m: HeaderModel): void }
+
+/** What forces a rebuild: everything but the progress numbers and whether the Game files screen is open. */
+export function headerShape(m: HeaderModel): string {
+  return JSON.stringify([m.variant, m.files?.kind ?? null, m.files?.kind === 'downloading' ? m.files.etaText !== null : null, m.signedIn?.account ?? null, !!m.filesEntry]);
+}
+
+export function createHeader(doc: Document, m: HeaderModel): HeaderHandle {
   const el = h(doc, 'header', 'dwfd-header');
   el.dataset.variant = m.variant;
   el.append(h(doc, 'div', 'dwfd-brand', ICONS.logo(doc, m.variant === 'app' ? 30 : 34), h(doc, 'span', 'dwfd-wordmark', HEADER_COPY.wordmark)));
   if (m.variant === 'start') {
-    const nav = navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref], [HEADER_COPY.source, HEADER_COPY.sourceHref]]);
-    el.append(nav);
-    return el;
+    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref], [HEADER_COPY.source, HEADER_COPY.sourceHref]]));
+    return { el, patch: () => undefined };
   }
   el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref]]));
   const right = h(doc, 'div', 'dwfd-header-right');
+  let patchFiles: (m: HeaderModel) => void = () => undefined;
+  let patchEntry: (m: HeaderModel) => void = () => undefined;
   if (m.files?.kind === 'downloading') {
-    const chip = h(doc, 'div', 'dwfd-chip', h(doc, 'span', 'dwfd-chip-label', HEADER_COPY.filesChip),
-      progressBar(doc, m.files.pct, HEADER_COPY.filesChip, 'dwfd-chip-bar', 'dwfd-chip-fill'),
-      h(doc, 'span', 'dwfd-chip-pct', `${m.files.pct}%`),
-      m.files.etaText ? h(doc, 'span', 'dwfd-chip-eta', `· ${m.files.etaText}`) : null);
-    right.append(chip);
+    // Only the status: the "Game files" word is the button beside it.
+    const bar = progressBar(doc, m.files.pct, HEADER_COPY.filesChip, 'dwfd-chip-bar', 'dwfd-chip-fill');
+    const fillEl = bar.firstElementChild as HTMLElement;
+    const pct = h(doc, 'span', 'dwfd-chip-pct', `${m.files.pct}%`);
+    const eta = m.files.etaText !== null ? h(doc, 'span', 'dwfd-chip-eta', `\u00b7 ${m.files.etaText}`) : null;
+    right.append(h(doc, 'div', 'dwfd-chip', bar, pct, eta));
+    patchFiles = (n) => {
+      if (n.files?.kind !== 'downloading') return;
+      pct.textContent = `${n.files.pct}%`;
+      bar.setAttribute('aria-valuenow', String(n.files.pct));
+      fillEl.style.width = `${n.files.pct}%`;
+      if (eta && n.files.etaText !== null) eta.textContent = `\u00b7 ${n.files.etaText}`;
+    };
   } else if (m.files?.kind === 'ready') {
     right.append(h(doc, 'span', 'dwfd-ready-chip', ICONS.check(doc, 16, 3), HEADER_COPY.filesReadyChip));
   }
   if (m.filesEntry) {
-    const fe = m.filesEntry;
     const b = h(doc, 'button', 'dwfd-filesbtn', HEADER_COPY.manageFiles);
     b.type = 'button';
     b.setAttribute('aria-label', HEADER_COPY.manageFilesLabel);
-    b.setAttribute('aria-pressed', String(fe.open));
     b.dataset.role = 'files-entry';
-    b.addEventListener('click', () => fe.onToggle());
+    // Read through `entry`, so a patch that swaps the callbacks is honoured.
+    let entry = m.filesEntry;
+    b.setAttribute('aria-pressed', String(entry.open));
+    b.addEventListener('click', () => entry.onToggle());
     right.append(b);
+    patchEntry = (n) => { if (n.filesEntry) { entry = n.filesEntry; b.setAttribute('aria-pressed', String(entry.open)); } };
   }
   if (m.signedIn) {
     const out = h(doc, 'button', 'dwfd-linkbtn', HEADER_COPY.signOut);
@@ -397,5 +416,7 @@ export function header(doc: Document, m: HeaderModel): HTMLElement {
     right.append(h(doc, 'span', 'dwfd-signed', `${HEADER_COPY.signedInAs} `, h(doc, 'strong', '', m.signedIn.account)), out);
   }
   el.append(right);
-  return el;
+  return { el, patch: (n) => { patchFiles(n); patchEntry(n); } };
 }
+
+export function header(doc: Document, m: HeaderModel): HTMLElement { return createHeader(doc, m).el; }

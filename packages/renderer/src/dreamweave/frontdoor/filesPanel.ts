@@ -40,14 +40,19 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     folderInput.addEventListener('change', () => { const f = [...(folderInput.files ?? [])]; folderInput.value = ''; void files.folderListed(f); });
     const folder = button(doc, C.chooseFolder, { kind: 'secondary', onClick: () => { void files.chooseFolder(() => folderInput.click()); } });
     const choose = button(doc, C.chooseFiles, { kind: 'ghost', onClick: () => { void files.chooseFiles(() => input.click()); } });
+    const scanning = h(doc, 'p', 'dwfd-scanning', TODO_COPY.folderScanning);
+    scanning.setAttribute('role', 'status');
+    scanning.hidden = true;
     const ownActions = h(doc, 'div', 'dwfd-own-actions', folder, choose);
-    own.append(h(doc, 'h3', '', C.ownHeading), h(doc, 'p', '', C.ownText), input, folderInput, ownActions);
+    own.append(h(doc, 'h3', '', C.ownHeading), h(doc, 'p', '', C.ownText), input, folderInput, ownActions, scanning);
     wrap.append(dl, own, err);
     filesHost.replaceChildren(wrap);
     return (f) => {
       if (f.kind !== 'choose') return;
       if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
       start.disabled = !f.consent;
+      folder.disabled = choose.disabled = !!f.scanning;
+      scanning.hidden = !f.scanning;
       err.replaceChildren(...(f.error ? [message(doc, 'error', f.error)] : []));
     };
   }

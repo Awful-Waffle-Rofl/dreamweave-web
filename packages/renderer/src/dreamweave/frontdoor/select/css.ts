@@ -63,6 +63,9 @@ ${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:bo
 .dwfs-play:disabled{background:var(--dw-disabled-bg);color:var(--dw-disabled-text);cursor:not-allowed}
 .dwfs-wait{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:10px;font-size:14px;color:var(--dw-text-2)}
 .dwfs-wait[data-active="1"]{margin-top:6px}
+.dwfs-openfiles{border:0;background:transparent;padding:0;font:inherit;color:var(--dw-gold-light);cursor:pointer;text-decoration:underline}
+.dwfs-openfiles:hover{color:var(--dw-gold-pale)}
+.dwfs-openfiles[hidden]{display:none}
 .dwfs-note{margin:0;font-size:13px;color:var(--dw-text-5);text-align:center}
 .dwfs-sil{position:absolute;left:50%;top:50%;transform:translate(-50%,-48%);height:84%;width:auto;pointer-events:none}
 .dwfs-notice{margin:0 0 14px}

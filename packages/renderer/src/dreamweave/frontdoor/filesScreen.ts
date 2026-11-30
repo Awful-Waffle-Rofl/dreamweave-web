@@ -16,5 +16,7 @@ export function createFilesScreen(doc: Document, files: FilesFlow, onBack: () =>
   const back = button(doc, HEADER_COPY.backFromFiles, { kind: 'ghost', onClick: onBack });
   const root = h(doc, 'section', 'dwfd-files-screen', h(doc, 'h1', 'dwfd-h1', C.filesHeading), panel.el, back);
   root.dataset.screen = 'files';
+  root.tabIndex = -1; // focused when the screen opens (frontDoor.ts), so keyboard users start inside it
+  root.style.outline = 'none';
   return { el: root, update: (s) => panel.update(s.files) };
 }

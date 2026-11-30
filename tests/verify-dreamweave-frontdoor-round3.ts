@@ -9,7 +9,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import { createFrontDoor, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
-import { MAX_DEPTH, pickFromFolderList, pickGameFolder, type FolderPick } from '../packages/renderer/src/dreamweave/frontdoor/folderPicker.js';
+import { ENTRY_BUDGET, MAX_DEPTH, pickFromFolderList, pickGameFolder, type FolderPick } from '../packages/renderer/src/dreamweave/frontdoor/folderPicker.js';
 import { HEADER_COPY, START_COPY, SELECT_COPY, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
@@ -82,7 +82,7 @@ describe('the folder input list (webkitdirectory fallback)', () => {
   it('too deep, partial and empty lists', () => {
     expect(pickFromFolderList([fileAt('G/a/b/c/client_portal.dat'), fileAt('G/client_cell_1.dat'), fileAt('G/client_local_English.dat')])).toEqual({ kind: 'missing', missing: ['client_portal.dat'] });
     expect(pickFromFolderList([fileAt('G/x.txt')])).toEqual({ kind: 'missing', missing: NAMES });
-    expect(pickFromFolderList([])).toEqual({ kind: 'cancelled' });
+    expect(pickFromFolderList([])).toEqual({ kind: 'empty' });
   });
 });
 
@@ -128,11 +128,11 @@ describe('FilesFlow: the folder', () => {
 
 const LISTED: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] };
 
-async function rig(o: { pickFolder?: () => Promise<FolderPick> } = {}) {
+async function rig(o: { pickFolder?: () => Promise<FolderPick>; client?: ReturnType<typeof fakeClient>; creatorView?: boolean } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 900 });
   const doc = win.document as Document;
-  const client = fakeClient();
+  const client = o.client ?? fakeClient();
   const door: FrontDoor = createFrontDoor({
     doc, clock: instantClock(),
     account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async () => LISTED, save: async () => undefined, getStored: async () => null },
@@ -265,7 +265,7 @@ describe('Play at the top of the character list', () => {
     expect(r.door.state().play?.phase).toBe('waiting');
     expect(play.disabled).toBe(true);
     expect(r.q('.dwfs-live').textContent).toBe(SELECT_COPY.waitingForFiles);
-    const cancel = r.q<HTMLButtonElement>('.dwfs-wait .dwfd-linkbtn');
+    const cancel = r.qa<HTMLButtonElement>('.dwfs-wait button').find((b) => b.textContent === SELECT_COPY.cancelWait)!;
     expect(cancel.hidden).toBe(false);
     cancel.click();
     expect(r.door.state().play).toBeNull();
@@ -324,5 +324,262 @@ describe('Choose game folder (the Start screen and the Game files screen)', () =
     r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!.click();
     await ticks();
     expect(r.client.start).toHaveBeenCalledWith({ source: 'local', files: three });
+  });
+});
+
+// -- round 3 review: scan bounds, duplicates, focus, in-place header ---------------------------------------------
+
+/** A directory whose entries come from a generator, counting how many were pulled. */
+function countingDir(name: string, gen: () => Iterable<{ kind: 'file' | 'directory'; name: string; getFile?: () => Promise<File>; values?: unknown }>, pulled: { n: number }): unknown {
+  return { kind: 'directory', name, async *values() { for (const e of gen()) { pulled.n++; yield e; } } };
+}
+const fileEntry = (n: string) => ({ kind: 'file' as const, name: n, getFile: async () => new File(['x'], n) });
+
+describe('the scan is bounded', () => {
+  it('stops listing a folder once all three are found (10^6 more entries are never pulled)', async () => {
+    const pulled = { n: 0 };
+    const gen = function* () { for (const n of NAMES) yield fileEntry(n); for (let i = 0; i < 1_000_000; i++) yield fileEntry(`junk${i}.bin`); };
+    const r = await pickGameFolder({ showDirectoryPicker: async () => countingDir('Root', gen, pulled) });
+    expect(r.kind).toBe('files');
+    expect(pulled.n).toBeLessThanOrEqual(NAMES.length);
+  });
+
+  it(`gives up at ${ENTRY_BUDGET} entries when the files are not there`, async () => {
+    const pulled = { n: 0 };
+    const gen = function* () { for (let i = 0; i < 1_000_000; i++) yield fileEntry(`junk${i}.bin`); };
+    const r = await pickGameFolder({ showDirectoryPicker: async () => countingDir('Root', gen, pulled) });
+    expect(r).toEqual({ kind: 'missing', missing: NAMES, truncated: true });
+    expect(pulled.n).toBeLessThanOrEqual(ENTRY_BUDGET + 1);
+  });
+
+  it('gives up at the deadline (an injected clock)', async () => {
+    const pulled = { n: 0 };
+    let t = 0;
+    const gen = function* () { for (let i = 0; i < 1_000_000; i++) yield fileEntry(`junk${i}.bin`); };
+    const r = await pickGameFolder({ showDirectoryPicker: async () => countingDir('Root', gen, pulled) }, { now: () => (t += 1000) });
+    expect(r).toMatchObject({ kind: 'missing', truncated: true });
+    expect(pulled.n).toBeLessThan(10);
+  });
+
+  it('reports the scan start to the caller after the folder is chosen', async () => {
+    const onScan = vi.fn();
+    await pickGameFolder(winWith({}, []), { onScan });
+    expect(onScan).toHaveBeenCalledTimes(1);
+    await pickGameFolder({ showDirectoryPicker: async () => { throw Object.assign(new Error('x'), { name: 'AbortError' }); } }, { onScan });
+    expect(onScan).toHaveBeenCalledTimes(1); // a cancelled dialog never started a scan
+  });
+});
+
+describe('unreadable subfolders and duplicates', () => {
+  const bad = { kind: 'directory', name: 'locked', values() { return { [Symbol.asyncIterator]() { return { next: async () => { throw new Error('denied'); } }; } }; } };
+  it('skips an unreadable subfolder: two found, the rest missing', async () => {
+    const root = { kind: 'directory', name: 'Root', async *values() { yield fileEntry('client_portal.dat'); yield fileEntry('client_cell_1.dat'); yield bad; } };
+    expect(await pickGameFolder({ showDirectoryPicker: async () => root })).toEqual({ kind: 'missing', missing: ['client_local_English.dat'] });
+  });
+  it('an unreadable chosen folder is a failure', async () => {
+    expect(await pickGameFolder({ showDirectoryPicker: async () => bad })).toEqual({ kind: 'failed' });
+  });
+  it('a name twice at its best depth is an error naming the folders, in name order', async () => {
+    const opened: string[] = [];
+    const r = await pickGameFolder(winWith({ zeta: { 'client_portal.dat': 'z' }, alpha: { 'client_portal.dat': 'a' }, 'client_cell_1.dat': 'c', 'client_local_English.dat': 'l' }, opened));
+    expect(r).toEqual({ kind: 'duplicate', name: 'client_portal.dat', folders: ['Root/alpha', 'Root/zeta'] });
+    expect(opened).toEqual([]); // nothing was opened
+  });
+  it('a shallower copy beats a deeper one without complaint; the list fallback follows the same rule', () => {
+    const ok = pickFromFolderList([fileAt('G/client_portal.dat'), fileAt('G/old/client_portal.dat'), fileAt('G/client_cell_1.dat'), fileAt('G/client_local_English.dat')]);
+    expect(ok.kind).toBe('files');
+    expect(pickFromFolderList([fileAt('G/b/client_portal.dat'), fileAt('G/a/client_portal.dat')])).toEqual({ kind: 'duplicate', name: 'client_portal.dat', folders: ['G/a', 'G/b'] });
+  });
+});
+
+describe('the panel: scanning, errors, folder input', () => {
+  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!;
+  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFiles)!;
+
+  it('while scanning both choose buttons are disabled and a "looking" line shows; both clear afterwards', async () => {
+    let release!: (p: FolderPick) => void;
+    let scanStarted!: () => void;
+    const r = await rig({ pickFolder: ((o: { onScan(): void }) => new Promise<FolderPick>((res) => { release = res; scanStarted = o.onScan; })) as never });
+    folderBtn(r).click();
+    scanStarted();
+    expect(folderBtn(r).disabled).toBe(true);
+    expect(filesBtn(r).disabled).toBe(true);
+    expect(r.text()).toContain(TODO_COPY.folderScanning);
+    expect(r.q<HTMLElement>('.dwfd-scanning').hidden).toBe(false);
+    release({ kind: 'missing', missing: ['client_portal.dat'] });
+    await ticks();
+    expect(folderBtn(r).disabled).toBe(false);
+    expect(filesBtn(r).disabled).toBe(false);
+    expect(r.q<HTMLElement>('.dwfd-scanning').hidden).toBe(true);
+  });
+
+  it('the Game files screen shows the folder-missing, failed, duplicate and too-big errors', async () => {
+    const cases: Array<[FolderPick, string]> = [
+      [{ kind: 'missing', missing: ['client_cell_1.dat', 'client_portal.dat'] }, fill(TODO_COPY.folderMissing, { names: 'client_cell_1.dat, client_portal.dat' })],
+      [{ kind: 'failed' }, TODO_COPY.folderFailed],
+      [{ kind: 'duplicate', name: 'client_portal.dat', folders: ['A/x', 'A/y'] }, fill(TODO_COPY.folderDuplicate, { name: 'client_portal.dat', folders: 'A/x, A/y' })],
+      [{ kind: 'missing', missing: ['client_portal.dat'], truncated: true }, TODO_COPY.folderTooBig],
+    ];
+    for (const [pick, expected] of cases) {
+      const r = await rig({ pickFolder: async () => pick });
+      await r.signIn();
+      filesEntry(r).click();
+      r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!.click();
+      await ticks();
+      expect(r.q('.dwfd-files-screen').textContent).toContain(expected);
+      expect(r.client.start).not.toHaveBeenCalled();
+    }
+  });
+
+  it('an empty list from the folder input says the folder had no files; the input is reset after each change', async () => {
+    const r = await rig({ pickFolder: async () => ({ kind: 'unsupported' }) });
+    const input = r.q<HTMLInputElement>('input[webkitdirectory]');
+    Object.defineProperty(input, 'files', { value: [], configurable: true });
+    input.dispatchEvent(new r.win.Event('change', { bubbles: true }));
+    await ticks();
+    expect(r.text()).toContain(TODO_COPY.folderEmpty);
+    expect(r.client.start).not.toHaveBeenCalled();
+  });
+});
+
+describe('focus, Escape and the header while the panel opens and closes', () => {
+  it('opening focuses the screen; Back and Escape close it and focus the header entry', async () => {
+    const r = await rig();
+    await r.signIn();
+    filesEntry(r).click();
+    expect(r.doc.activeElement).toBe(r.q('.dwfd-files-screen'));
+    expect(r.q('.dwfd-files-screen').getAttribute('tabindex')).toBe('-1');
+    r.qa<HTMLButtonElement>('.dwfd-files-screen button').find((b) => b.textContent === HEADER_COPY.backFromFiles)!.click();
+    expect(r.q('.dwfd-files-screen')).toBeNull();
+    expect(r.doc.activeElement).toBe(filesEntry(r));
+
+    filesEntry(r).click();
+    expect(r.doc.activeElement).toBe(r.q('.dwfd-files-screen'));
+    r.q('.dwfd-files-screen').dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(r.door.state().filesPanel).toBe(false);
+    expect(r.q('.dwfd-files-screen')).toBeNull();
+    expect(r.doc.activeElement).toBe(filesEntry(r));
+  });
+
+  it('Escape does nothing while the panel is closed, and other keys do not close it; keys still never reach the page', async () => {
+    const r = await rig();
+    await r.signIn();
+    const seen = vi.fn();
+    r.doc.addEventListener('keydown', seen);
+    r.q('.dwfs').dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(r.door.state().filesPanel).toBeFalsy();
+    filesEntry(r).click();
+    r.q('.dwfd-files-screen').dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }));
+    expect(r.door.state().filesPanel).toBe(true);
+    r.q('.dwfd-files-screen').dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('opening and closing does not rebuild the header; progress patches the chip in place', async () => {
+    let listener: ((p: unknown) => void) | null = null;
+    const client = { ...fakeClient(), start: vi.fn(() => new Promise(() => undefined)), onProgress: (cb: (p: unknown) => void) => { listener = cb; return () => undefined; } };
+    const r = await rig({ client: client as never });
+    await r.signIn();
+    const header = r.q('.dwfd-header');
+    const entry = filesEntry(r);
+    filesEntry(r).click();
+    expect(r.q('.dwfd-header')).toBe(header);
+    expect(filesEntry(r)).toBe(entry);
+    expect(entry.getAttribute('aria-pressed')).toBe('true');
+    // start a download from the panel and feed progress
+    const consent = r.q<HTMLInputElement>('.dwfd-files-screen .dwfd-option[data-primary] input');
+    consent.checked = true;
+    consent.dispatchEvent(new r.win.Event('change', { bubbles: true }));
+    r.q<HTMLButtonElement>('.dwfd-files-screen .dwfd-option[data-primary] button').click();
+    await ticks();
+    const progress = (done: number) => ({ source: 'mega', status: 'downloading', bytesDone: done, bytesTotal: 100, perFile: [], rateBps: 0, etaSeconds: 30, networkBytes: 0, resumedBytes: 0 });
+    listener!(progress(10));
+    const chip = r.q('.dwfd-chip');
+    const sameHeader = r.q('.dwfd-header');
+    expect(chip.textContent).toContain('10%');
+    expect(chip.textContent).not.toContain(HEADER_COPY.filesChip); // status only: the word is the button beside it
+    listener!(progress(55));
+    expect(r.q('.dwfd-chip')).toBe(chip);
+    expect(r.q('.dwfd-header')).toBe(sameHeader);
+    expect(chip.textContent).toContain('55%');
+    expect((r.q('.dwfd-chip-fill') as HTMLElement).style.width).toBe('55%');
+    expect(r.q('.dwfd-chip-bar').getAttribute('aria-valuenow')).toBe('55');
+    expect(filesEntry(r).textContent).toBe(HEADER_COPY.manageFiles);
+  });
+
+  it('the mark is decorative: hidden from assistive tech, no role or label', async () => {
+    const r = await rig();
+    const svg = r.q('.dwfd-brand svg');
+    expect(svg.getAttribute('aria-hidden')).toBe('true');
+    expect(svg.getAttribute('role')).toBeNull();
+    expect(svg.getAttribute('aria-label')).toBeNull();
+  });
+});
+
+describe('Play and the Game files screen', () => {
+  it('clearing the files while signed in re-gates Play', async () => {
+    const r = await rig();
+    await r.signIn();
+    r.door.markFilesReady();
+    filesEntry(r).click();
+    r.qa<HTMLButtonElement>('.dwfd-files-screen button').find((b) => b.textContent === START_COPY.useDifferent)!.click();
+    expect(r.door.state().files.kind).toBe('choose');
+    r.qa<HTMLButtonElement>('.dwfd-files-screen button').find((b) => b.textContent === HEADER_COPY.backFromFiles)!.click();
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    expect(r.door.state().play?.phase).toBe('waiting'); // not handed off
+  });
+
+  it('a waiting Play with nothing on its way offers a link that opens the Game files screen; Play stays waiting', async () => {
+    const r = await rig();
+    await r.signIn();
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    const link = r.qa<HTMLButtonElement>('.dwfs-wait button').find((b) => b.textContent === SELECT_COPY.openFiles)!;
+    expect(link.hidden).toBe(false);
+    link.click();
+    expect(r.q('.dwfd-files-screen')).not.toBeNull();
+    expect(r.door.state().play?.phase).toBe('waiting');
+    r.door.markFilesReady(); // files arrive while the screen is open: Play fires
+    expect(r.door.state().play?.phase).toBe('handed');
+    expect(r.q('.dwfd-files-screen')).toBeNull();
+  });
+
+  it('the link is hidden when not waiting, and while a download is running', async () => {
+    const client = { ...fakeClient(), start: vi.fn(() => new Promise(() => undefined)) };
+    const r = await rig({ client: client as never });
+    await r.signIn();
+    const link = () => r.qa<HTMLButtonElement>('.dwfs-wait button').find((b) => b.textContent === SELECT_COPY.openFiles)!;
+    expect(link().hidden).toBe(true);
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    expect(link().hidden).toBe(false);
+    filesEntry(r).click();
+    const consent = r.q<HTMLInputElement>('.dwfd-files-screen .dwfd-option[data-primary] input');
+    consent.checked = true;
+    consent.dispatchEvent(new r.win.Event('change', { bubbles: true }));
+    r.q<HTMLButtonElement>('.dwfd-files-screen .dwfd-option[data-primary] button').click();
+    await ticks();
+    expect(link().hidden).toBe(true);
+  });
+
+  it('creator in-progress edits survive opening and closing the panel (the view is hidden, not rebuilt)', async () => {
+    const r = await rig();
+    await r.signIn();
+    let built = 0; let disposed = 0;
+    r.door.setView('creator', ({ doc }) => {
+      built++;
+      const el = doc.createElement('div'); el.id = 'fake-creator';
+      const input = doc.createElement('input'); input.id = 'fake-name'; el.append(input);
+      return { el, update: () => undefined, dispose: () => { disposed++; } };
+    });
+    r.door.show('creator');
+    const input = r.doc.getElementById('fake-name') as HTMLInputElement;
+    input.value = 'Half typed';
+    filesEntry(r).click();
+    expect((r.doc.getElementById('fake-creator') as HTMLElement).style.display).toBe('none');
+    r.qa<HTMLButtonElement>('.dwfd-files-screen button').find((b) => b.textContent === HEADER_COPY.backFromFiles)!.click();
+    expect(r.doc.getElementById('fake-name')).toBe(input);
+    expect(input.value).toBe('Half typed');
+    expect(built).toBe(1);
+    expect(disposed).toBe(0);
+    expect(r.door.state().view).toBe('creator');
   });
 });
