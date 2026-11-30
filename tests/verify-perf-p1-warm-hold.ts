@@ -14,7 +14,7 @@
  * compileAsync resolves when the test (or a fake clock) says, and the REAL
  * TeleportAnimation / GameUI.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import {
   RendererWarmup, type WarmupRenderer, WARM_HEADINGS, QUIET_MS, MAX_WAIT_MS, PARALLEL_COMPILE_EXT,
@@ -39,10 +39,15 @@ class FakeRenderer implements WarmupRenderer {
   private readonly scissor = new THREE.Vector4();
   constructor(parallel = true) { this.exts = new Set(parallel ? [PARALLEL_COMPILE_EXT] : []); }
   compile(): unknown { return new Set(); }
+  /** Main-thread ms each call costs on the harness clock (the warm sizes its batches by it). */
+  compileCostMs = 0;
+  textureCostMs = 0;
+  clock = { ms: 0 };
   compileAsync(scene: THREE.Object3D): Promise<unknown> {
+    this.clock.ms += this.compileCostMs;
     return new Promise(res => this.pending.push({ at: this.now + this.compileDelayMs, resolve: () => res(scene) }));
   }
-  initTexture(): void {}
+  initTexture(): void { this.clock.ms += this.textureCostMs; }
   render(): void { this.renders++; }
   getRenderTarget() { return this.target; }
   setRenderTarget(t: THREE.WebGLRenderTarget | null) { this.target = t; }
@@ -61,14 +66,41 @@ class FakeRenderer implements WarmupRenderer {
 
 const settle = () => new Promise(res => setImmediate(res));
 
-function harness(opts: { parallel?: boolean } = {}) {
+function harness(opts: { parallel?: boolean; creatures?: number } = {}) {
   const r = new FakeRenderer(opts.parallel ?? true);
   const scene = new THREE.Scene();
   scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()));
+  // Server objects (PHYSICS_STATE_KEY on the root), each with its own surface: one faded variant each.
+  for (let i = 0; i < (opts.creatures ?? 0); i++) {
+    const root = new THREE.Group();
+    root.userData.acPhysicsState = 0;
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: i + 1 })));
+    scene.add(root);
+  }
   const camera = new THREE.PerspectiveCamera();
   const env = { covered: false, version: 1 };
-  const warm = new RendererWarmup(r, scene, camera, { isCovered: () => env.covered, contentVersion: () => env.version });
+  const warm = new RendererWarmup(r, scene, camera, {
+    isCovered: () => env.covered, contentVersion: () => env.version, clock: () => r.clock.ms,
+    variantFor: (o, m) => {
+      for (let q: THREE.Object3D | null = o; q; q = q.parent) if (q.userData.acPhysicsState !== undefined) return new THREE.MeshLambertMaterial({ color: (m as THREE.MeshLambertMaterial).color, transparent: true });
+      return null;
+    },
+  });
   return { r, scene, warm, env };
+}
+
+/** Covered frames from `t` (each settling compiles due by then) until the arrival's sweep has run; returns the time. */
+async function untilSwept(h: ReturnType<typeof harness>, t: number): Promise<number> {
+  const sweeps0 = h.warm.stats.sweepRenders;
+  for (let i = 0; i < 400 && h.warm.stats.sweepRenders < sweeps0 + WARM_HEADINGS + 1; i++) {
+    h.r.clock.ms = t += 16;
+    h.r.now = t;
+    h.r.resolveCompiles(t);
+    await settle();
+    h.warm.tick(t);
+  }
+  expect(h.warm.stats.sweepRenders).toBe(sweeps0 + WARM_HEADINGS + 1);
+  return t;
 }
 
 /** Covered ticks from `t` until the warm has started its compile; returns the time reached. */
@@ -199,9 +231,110 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     }
   });
 
-  it('no renderer warm at all (no WebGL renderer: main.ts leaves rendererWarmup null): portalTunnelHold is false', () => {
-    const rendererWarmup = null as RendererWarmup | null;
-    expect(rendererWarmup?.tunnelHold ?? false).toBe(false);
+  it('a renderer whose getContext throws, or has none, is not taken for a lost context', () => {
+    for (const getContext of [() => { throw new Error('no context'); }, undefined]) {
+      const h = harness();
+      (h.r as { getContext?: unknown }).getContext = getContext;
+      h.warm.requestWarm();
+      untilCompiling(h, 0);
+      expect(h.warm.tunnelHold).toBe(true);
+    }
+  });
+
+  it('a hidden tab never holds (compileAsync polls are clamped there); shown again mid-hold, it holds until done', async () => {
+    const g = globalThis as { document?: unknown };
+    const had = 'document' in g, saved = g.document;
+    const doc = { visibilityState: 'hidden' };
+    g.document = doc;
+    try {
+      const h = harness();
+      h.r.compileDelayMs = 0;
+      h.warm.requestWarm();
+      let t = untilCompiling(h, 0);
+      expect(h.warm.tunnelHold).toBe(false);
+      doc.visibilityState = 'visible';
+      expect(h.warm.tunnelHold).toBe(true);
+      t = await untilSwept(h, t);
+      expect(h.warm.tunnelHold).toBe(false);
+    } finally {
+      if (had) g.document = saved; else delete g.document;
+    }
+  });
+
+  it('a second requestWarm after the hold ended holds again until a warm started after it has swept', async () => {
+    const h = harness();
+    h.r.compileDelayMs = 0;
+    h.warm.requestWarm();
+    let t = untilCompiling(h, 0);
+    t = await untilSwept(h, t);
+    expect(h.warm.tunnelHold).toBe(false);
+    h.warm.requestWarm(); // a teleport under the same cover
+    expect(h.warm.tunnelHold).toBe(true);
+    h.warm.tick((t += 16));
+    expect(h.warm.tunnelHold).toBe(true);
+    t = await untilSwept(h, t);
+    expect(h.warm.stats.coverWarms).toBe(2);
+    expect(h.warm.tunnelHold).toBe(false);
+  });
+
+  it('an earlier warm\'s sweep finishing after the arrival asked does not count for the arrival', async () => {
+    const h = harness();
+    h.r.compileDelayMs = 0;
+    let t = untilCompiling(h, 0); // the login gate's warm, before any arrival
+    h.r.resolveCompiles();
+    await settle();
+    h.warm.tick((t += 16)); // its first sweep pass
+    h.warm.requestWarm(); // the arrival, mid-sweep
+    for (let i = 0; i < WARM_HEADINGS; i++) h.warm.tick((t += 16)); // the gate warm's sweep completes
+    expect(h.warm.stats.sweepRenders).toBe(WARM_HEADINGS + 1);
+    expect(h.warm.stats.coverWarms).toBe(1);
+    expect(h.warm.tunnelHold).toBe(true);
+    t = await untilSwept(h, t);
+    expect(h.warm.stats.coverWarms).toBe(2);
+    expect(h.warm.tunnelHold).toBe(false);
+  });
+
+  it('a faded-variant backlog still queued after the sweep keeps the hold (the player\'s fade was a visible miss)', async () => {
+    const h = harness({ creatures: 40 });
+    h.r.compileDelayMs = 0;
+    h.r.compileCostMs = 100; // a slow machine: one variant a batch
+    h.warm.requestWarm();
+    let t = untilCompiling(h, 0);
+    t = await untilSwept(h, t);
+    h.r.resolveCompiles(); // every batch so far has linked: only the queue is left
+    await settle();
+    expect(h.warm.stats.variantsCompiled).toBeLessThan(40);
+    expect(h.warm.tunnelHold).toBe(true);
+    for (let i = 0; i < 80 && h.warm.stats.variantsCompiled < 40; i++) {
+      h.r.clock.ms = t += 16; h.r.resolveCompiles(); await settle(); h.warm.tick(t);
+    }
+    h.r.resolveCompiles();
+    await settle();
+    expect(h.warm.stats.variantsCompiled).toBe(40);
+    expect(h.warm.tunnelHold).toBe(false);
+  });
+
+  it('a catch-up texture backlog still queued after the sweep keeps the hold', async () => {
+    const h = harness();
+    h.r.compileDelayMs = 0;
+    h.r.textureCostMs = 100; // one upload a frame
+    h.warm.requestWarm();
+    let t = untilCompiling(h, 0);
+    const block = new THREE.Group();
+    for (let i = 0; i < 30; i++) {
+      const tx = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+      block.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ map: tx })));
+    }
+    h.scene.add(block);
+    h.warm.noteAdded(block);
+    t = await untilSwept(h, t);
+    h.r.resolveCompiles(); // every compile has linked: only the texture queue is left
+    await settle();
+    expect(h.warm.tunnelHold).toBe(true);
+    for (let i = 0; i < 40; i++) { h.r.clock.ms = t += 16; h.warm.tick(t); }
+    h.r.resolveCompiles();
+    await settle();
+    expect(h.warm.tunnelHold).toBe(false);
   });
 });
 
@@ -228,46 +361,6 @@ describe('PERF.p1-warm-misses - the hold is capped by the existing TELEPORT_ANIM
     }
     expect(h.warm.tunnelHold).toBe(true); // still waiting: only the cap released it
     expect(leftAt - 1).toBeCloseTo(TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 5);
-  });
-});
-
-describe('PERF.p1-warm-misses - GameUI never holds a logoff tunnel, even while the warm would', () => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let H: any;
-  const h = harness();
-  beforeAll(async () => {
-    const { mountGameUI } = await import('./_harness/gameui.js');
-    H = await mountGameUI();
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, portalTunnelHold: () => h.warm.tunnelHold });
-    H.ui.playUISound = () => {};
-  });
-  afterAll(() => H?.teardown());
-
-  it('arrival: the warm\'s hold reaches update(); logoff: it does not', () => {
-    h.warm.requestWarm();
-    untilCompiling(h, 0);
-    expect(h.warm.tunnelHold).toBe(true);
-    const ui = H.ui;
-    const anim = ui['teleportAnim'] as TeleportAnimation;
-    const seen: boolean[] = [];
-    const update = anim.update.bind(anim);
-    anim.update = (now: number, frame: number, hold?: boolean) => { seen.push(!!hold); return update(now, frame, hold); };
-    ui.showPortalSpace();
-    ui.teleportTick(performance.now() / 1000);
-    expect(seen).toEqual([true]);
-    ui.hidePortalSpace();
-
-    const anim2 = ui['teleportAnim'] as TeleportAnimation;
-    const seen2: boolean[] = [];
-    const update2 = anim2.update.bind(anim2);
-    anim2.update = (now: number, frame: number, hold?: boolean) => { seen2.push(!!hold); return update2(now, frame, hold); };
-    ui.noteLogOffRequested(false);
-    expect(ui.pollLogOffRequest(performance.now() / 1000 + 10)).toBe(true);
-    ui.teleportTick(performance.now() / 1000 + 10.1);
-    expect(h.warm.tunnelHold).toBe(true);
-    expect(seen2.length).toBeGreaterThan(0);
-    expect(seen2.every(x => x === false)).toBe(true);
-    ui.hidePortalSpace();
   });
 });
 

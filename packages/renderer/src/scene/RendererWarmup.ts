@@ -188,6 +188,12 @@ class WarmBatchRoot extends THREE.Object3D {
   override traverseVisible(_callback: (object: THREE.Object3D) => unknown): void { /* no lights of its own */ }
 }
 
+/** The page is hidden (a background tab): timers are clamped there. False outside a browser. */
+function documentHidden(): boolean {
+  const d = (globalThis as { document?: { visibilityState?: string } }).document;
+  return d !== undefined && d.visibilityState !== undefined && d.visibilityState !== 'visible';
+}
+
 /** What renderer.compile prepares a program for: a mesh, points, line or sprite with a material. */
 function isDrawable(o: THREE.Object3D): boolean {
   const d = o as THREE.Object3D & { isMesh?: boolean; isPoints?: boolean; isLine?: boolean; isSprite?: boolean; material?: unknown };
@@ -524,18 +530,28 @@ export class RendererWarmup {
    * 4x CPU throttle the cover lifted while the scene compile was still pending
    * (sweepRenders 0) and the world's first draws compiled what the warm had
    * not. False once that is done (later streaming does not re-arm it), when
-   * nothing asked for a warm, when uncovered, or when the context is lost.
+   * nothing asked for a warm, when uncovered, when the context is lost, and
+   * while the tab is hidden: there compileAsync's setTimeout polls are clamped
+   * (about 1 s, far longer after minutes hidden), so the hold would run to
+   * the cap and delay LoginComplete with nobody watching. A tab shown again
+   * mid-hold holds again until the warm is done or the cap (still counted
+   * from the start of CONTINUE).
    */
   get tunnelHold(): boolean {
     if (this.slicing) return true;
-    if (!this.arrivalOwed || !this.parallelCompile || this.contextLost()) return false;
+    if (!this.arrivalOwed || !this.parallelCompile || this.contextLost() || documentHidden()) return false;
     if (!this.opts.isCovered()) return false;
     return !this.arrivalWarmDone();
   }
 
-  /** The arrival's cover warm compiled and swept, and nothing it started is still linking. */
+  /**
+   * The arrival's cover warm compiled and swept, nothing it started is still
+   * linking, and no faded variant or catch-up texture is still queued (the
+   * player's own faded copy reached a visible frame at 4x).
+   */
   private arrivalWarmDone(): boolean {
-    return this.arrivalSwept && this.asyncPending === 0 && this.pendingExtras.length === 0;
+    return this.arrivalSwept && this.asyncPending === 0 && this.pendingExtras.length === 0
+      && this.pendingTextures.length === 0;
   }
 
   private contextLost(): boolean {
