@@ -134,6 +134,7 @@ class CreatorView {
   private loadToken = 0;
   private disposed = false;
   private focusedOnOpen = false;
+  private viaPointer = false;
   private preview: PreviewLike | null = null;
   private previewOff: (() => void) | null = null;
   private previewKey = '';
@@ -159,6 +160,9 @@ class CreatorView {
   constructor(private readonly deps: CreatorViewDeps, n: number) {
     this.uid = `dwfc${n}`;
     this.el = h(deps.doc, 'div', 'dwfc-root');
+    // Whether the last interaction was a pointer press: a re-focus after a rebuild must not look like keyboard focus then.
+    this.el.addEventListener('pointerdown', () => { this.viaPointer = true; }, true);
+    this.el.addEventListener('keydown', () => { this.viaPointer = false; for (const m of this.el.querySelectorAll('[data-mouse]')) m.removeAttribute('data-mouse'); }, true);
     this.el.style.height = '100%';
     this.showLoading();
     void this.load();
@@ -451,7 +455,12 @@ class CreatorView {
     for (const want of [key, alt]) {
       if (!want) continue;
       const el = all.find((x) => x.dataset.fk === want);
-      if (el && !(el as HTMLButtonElement).disabled) { el.focus(); return; }
+      if (el && !(el as HTMLButtonElement).disabled) {
+        // After a click the script re-focus may match :focus-visible in some browsers and keep the popover open: mark it
+        // as pointer focus (the CSS skips [data-mouse]) and ask for no focus ring where the option exists.
+        if (this.viaPointer) { el.dataset.mouse = '1'; el.focus({ preventScroll: true, focusVisible: false } as FocusOptions); } else el.focus();
+        return;
+      }
     }
   }
 

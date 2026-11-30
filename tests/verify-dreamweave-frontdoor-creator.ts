@@ -769,6 +769,22 @@ describe('Create', () => {
     expect(r.creates).toHaveLength(1);
   });
 
+  it('Create shows the spinner in its title while busy and clears it when a failed create ends', async () => {
+    const r = await creatorRig();
+    typeName(r, 'Aelith Vane');
+    let release: () => void = () => undefined;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    r.nextCreate.result = { kind: 'error', message: 'boom' } as CreateResult;
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    expect(r.doc.querySelectorAll('.dwfc-create-t .dwfd-btn-spin')).toHaveLength(1);
+    await ticks(2);
+    release();
+    await ticks();
+    expect(r.doc.querySelectorAll('.dwfd-btn-spin')).toHaveLength(0);
+    expect(one<HTMLButtonElement>(r, '.dwfc-create').disabled).toBe(false);
+    expect(createTitle(r)).toBe('Create Character');
+  });
+
   it('a create still running holds the door\'s idle() (the engine hand-off waits on it), even after Back; it resolves ACE\'s release window after the create ends', async () => {
     // A manual clock for idle()'s release wait: `sleeps` resolve only when the test says so.
     let now = 0;
@@ -1485,6 +1501,41 @@ describe('round 2 review fixes', () => {
     expect(her.minHeight).toBe(body.minHeight);
     expect(her.height).toBe(body.height);
     expect(style.height).toBe('46px'); // starting styles: one fixed height for every chip (4 per row)
+  });
+});
+
+describe('round 4: the starting-style grid and popover focus', () => {
+  it('the style chips are a 4-column grid; the popover alignment follows the column (first start, fourth end)', async () => {
+    const r = await creatorRig();
+    const grid = one(r, '.dwfc-play .dwfc-chips');
+    expect(grid.dataset.cols).toBe('4');
+    const wraps = [...grid.children] as HTMLElement[];
+    expect(wraps.length).toBeGreaterThanOrEqual(4);
+    wraps.forEach((w, i) => expect(w.dataset.pos, `chip ${i}`).toBe(i % 4 === 0 ? 'start' : i % 4 === 3 ? 'end' : undefined));
+  });
+
+  it('a chip re-focused after a mouse click is marked pointer focus (no popover), and a key press clears the mark', async () => {
+    const r = await creatorRig();
+    const chip = all<HTMLButtonElement>(r, '[data-fk^="style:"]')[1];
+    const key = chip.dataset.fk!;
+    chip.focus();
+    chip.dispatchEvent(new r.win.Event('pointerdown', { bubbles: true }));
+    chip.click();
+    const again = fk(r, key);
+    expect(r.doc.activeElement).toBe(again);
+    expect(again.dataset.mouse).toBe('1');
+    again.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(again.dataset.mouse).toBeUndefined();
+  });
+
+  it('a chip re-focused by keyboard carries no pointer mark (the keyboard path shows the popover)', async () => {
+    const r = await creatorRig();
+    const chip = all<HTMLButtonElement>(r, '[data-fk^="style:"]')[1];
+    const key = chip.dataset.fk!;
+    chip.focus();
+    chip.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    chip.click();
+    expect(fk(r, key).dataset.mouse).toBeUndefined();
   });
 });
 

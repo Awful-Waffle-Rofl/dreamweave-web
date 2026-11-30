@@ -113,9 +113,8 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 
 .dwfc-blurb{position:relative;display:flex}
 .dwfc-blurb .dwfc-chip{width:100%}
-/* only the starting-style chips grow to fit a two-line name; the heritage chips keep the body chips' size */
-/* Starting styles: 4 per row, every chip (Custom too) the same height: two lines of 12px text fit, longer names ellipsize via the tooltip. */
-.dwfc-play .dwfc-blurb .dwfc-chip{height:46px;padding:3px 4px;font-size:12px;line-height:1.15;display:flex;align-items:center;justify-content:center;text-align:center;overflow-wrap:anywhere}
+/* Starting styles: 4 per row, every chip (Custom too) one fixed height: two lines of 12px text fit; anything longer is clipped (overflow:hidden), the popover carries the full name. The heritage chips keep the body chips' size. */
+.dwfc-play .dwfc-blurb .dwfc-chip{height:46px;padding:3px 4px;font-size:12px;line-height:1.15;display:flex;align-items:center;justify-content:center;text-align:center;overflow-wrap:anywhere;overflow:hidden}
 .dwfc-blurb-box{visibility:hidden;opacity:0;position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);width:250px;max-width:calc(100vw - 32px);background:var(--dw-raised);color:var(--dw-text);border:1px solid var(--dw-border-tip);border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5;box-shadow:0 12px 32px rgba(0,0,0,.45);transition:opacity .15s;z-index:5;text-align:left;pointer-events:none}
 .dwfc-blurb[data-pos="start"] .dwfc-blurb-box{left:0;transform:none}
 .dwfc-blurb[data-pos="end"] .dwfc-blurb-box{left:auto;right:0;transform:none}
@@ -123,7 +122,7 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 /* The popover follows HOVER. Keyboard focus (:focus-visible) shows it too, but a mouse click's focus does not, and while any
    chip of the section is hovered no focused one shows: never two at once. */
 .dwfc-blurb:hover .dwfc-blurb-box{visibility:visible;opacity:1}
-.dwfc-chips:not(:has(.dwfc-blurb:hover)) .dwfc-blurb:has(:focus-visible) .dwfc-blurb-box{visibility:visible;opacity:1}
+.dwfc-chips:not(:has(.dwfc-blurb:hover)) .dwfc-blurb:has(:focus-visible:not([data-mouse])) .dwfc-blurb-box{visibility:visible;opacity:1}
 .dwfc-attrs{display:flex;flex-direction:column;gap:4px}
 .dwfc-attr{display:grid;grid-template-columns:22px 96px minmax(0,1fr) 32px;align-items:center;gap:8px}
 .dwfc-attr label{font-size:14px;color:var(--dw-text-2)}

@@ -41,7 +41,7 @@ export function kitCss(): string {
 #${FRONT_DOOR_ROOT_ID} a:hover,#${FRONT_DOOR_ROOT_ID} a:focus-visible{color:var(--dw-gold-pale);text-decoration:underline;text-underline-offset:4px}
 /* The engine's window-wide cursor (ui/GlobalCursor.ts) is "html * {cursor: ... !important}", which beats every plain cursor rule below,
    so the door's controls would show the DAT arrow. An id-scoped !important rule wins by specificity: a hand over anything clickable. */
-html #${FRONT_DOOR_ROOT_ID} a[href],html #${FRONT_DOOR_ROOT_ID} button:not(:disabled),html #${FRONT_DOOR_ROOT_ID} label,html #${FRONT_DOOR_ROOT_ID} [role="radio"]:not([aria-disabled="true"]),html #${FRONT_DOOR_ROOT_ID} input[type="checkbox"],html #${FRONT_DOOR_ROOT_ID} input[type="range"]{cursor:pointer!important}
+html #${FRONT_DOOR_ROOT_ID} a[href],html #${FRONT_DOOR_ROOT_ID} button:not(:disabled):not([aria-disabled="true"]),html #${FRONT_DOOR_ROOT_ID} label,html #${FRONT_DOOR_ROOT_ID} [role="radio"]:not([aria-disabled="true"]),html #${FRONT_DOOR_ROOT_ID} input[type="checkbox"],html #${FRONT_DOOR_ROOT_ID} input[type="range"]{cursor:pointer!important}
 html #${FRONT_DOOR_ROOT_ID} button:disabled{cursor:not-allowed!important}
 html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOOR_ROOT_ID} button.dwfc-ib:not(:disabled){cursor:help!important}
 .dwfd-navicon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px}
@@ -63,7 +63,7 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-files-screen{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:16px;box-sizing:border-box;width:min(720px,100%);max-height:100%;overflow-y:auto;margin:auto;padding:24px;border-radius:16px;background:var(--dw-surface);border:1px solid var(--dw-border-strong);box-shadow:0 24px 64px rgba(0,0,0,.6)}
 .dwfd-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;align-self:stretch}
 .dwfd-modal-h{margin:0;font-size:30px}
-.dwfd-modal-x{flex:none;width:36px;height:36px;border-radius:10px;border:1px solid var(--dw-border-strong);background:transparent;color:var(--dw-text-2);font:inherit;font-size:22px;line-height:1;cursor:pointer;padding:0}
+.dwfd-modal-x{flex:none;width:36px;height:36px;border-radius:10px;border:1px solid var(--dw-border-strong);background:transparent;color:var(--dw-text-2);font:inherit;font-size:15px;font-weight:700;line-height:1;cursor:pointer;padding:0}
 .dwfd-modal-x:hover{border-color:var(--dw-gold);color:var(--dw-gold-pale)}
 .dwfd-files-screen>.dwfd-files{align-self:stretch}
 .dwfd-own-actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}

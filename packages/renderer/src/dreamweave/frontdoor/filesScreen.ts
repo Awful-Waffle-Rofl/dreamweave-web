@@ -30,7 +30,7 @@ export function wrapTabFocus(root: HTMLElement, e: KeyboardEvent): boolean {
 export function createFilesScreen(doc: Document, files: FilesFlow, onBack: () => void): FilesScreen {
   const panel = createFilesPanel(doc, files);
   const back = button(doc, HEADER_COPY.backFromFiles, { kind: 'ghost', onClick: onBack });
-  const x = h(doc, 'button', 'dwfd-modal-x', '×');
+  const x = h(doc, 'button', 'dwfd-modal-x', 'X');
   x.type = 'button';
   x.setAttribute('aria-label', HEADER_COPY.closeFiles);
   x.title = HEADER_COPY.closeFiles;
