@@ -38,10 +38,14 @@ import type { PreviewFigures } from './figure.js';
 export type SwatchGarment = 'headgear' | 'shirts' | 'pants' | 'footwear';
 
 /** One swatch to resolve. `index` / `style` are the creator's own indices; `template` is a clothing_color_ids entry. */
+/**
+ * `bodyStyle` (the Gear Knight only): the hair style the body is drawn with. Its style swaps the body atlas, and the
+ * swatch is that atlas's colour (absent = style 0, the setup's own atlas).
+ */
 export type SwatchRef =
-  | { kind: 'hair'; index: number }
-  | { kind: 'eyes'; index: number }
-  | { kind: 'skin'; shade: number }
+  | { kind: 'hair'; index: number; bodyStyle?: number }
+  | { kind: 'eyes'; index: number; bodyStyle?: number }
+  | { kind: 'skin'; shade: number; bodyStyle?: number }
   | { kind: 'clothing'; garment: SwatchGarment; style: number; template: number };
 
 /** What resolution reads. Every read is synchronous over what is resident; `ensure` makes ids resident first. */
@@ -59,9 +63,10 @@ export interface SwatchData {
   ensure(ids: readonly number[]): Promise<void>;
   /**
    * The figure's own body textures as palette-index pixel counts (index -> pixels), for a heritage whose body the
-   * face colours recolour directly (the Gear Knight). Absent or null: the retail spot colours.
+   * face colours recolour directly (the Gear Knight), drawn with hair style `style` (which swaps the atlas). Absent
+   * or null: the retail spot colours.
    */
-  bodyIndexWeights?(): Promise<IndexWeights | null>;
+  bodyIndexWeights?(style: number): Promise<IndexWeights | null>;
 }
 
 /** Palette index -> how many texels of the figure's body textures use it. */
@@ -113,9 +118,17 @@ export async function resolveSwatches(data: SwatchData, refs: readonly SwatchRef
     for (const id of data.paletteSet(p.setId) ?? []) need.add(id);
   }
   await data.ensure([...need]);
-  const weights = data.bodyIndexWeights ? await data.bodyIndexWeights().catch(() => null) : null;
+  // One weights read per body style the refs name (the Gear Knight's hair style picks its atlas).
+  const styleOf = (r: SwatchRef): number => (r.kind !== 'clothing' && r.bodyStyle !== undefined ? r.bodyStyle : 0);
+  const byStyle = new Map<number, IndexWeights | null>();
+  if (data.bodyIndexWeights) {
+    for (const st of new Set(refs.filter((r) => r.kind !== 'clothing').map(styleOf))) {
+      byStyle.set(st, await data.bodyIndexWeights(st).catch(() => null));
+    }
+  }
   return plans.map((p, i): string | null => {
     const kind = refs[i].kind;
+    const weights = kind === 'clothing' ? null : byStyle.get(styleOf(refs[i])) ?? null;
     if (weights && kind !== 'clothing') {
       const w = bodyColor(p, kind, weights, data);
       if (w !== undefined) return w ? rgbCss(w) : null;
@@ -148,35 +161,42 @@ function bodyColor(p: Plan, kind: FaceKind, weights: IndexWeights, data: SwatchD
 }
 
 /**
- * The palette-index texel counts of a heritage + sex's base figure: its setup's parts as the sex's base ObjDesc
- * swaps them, each part's surfaces' textures (the level the preview draws), paletted formats only. Null when none
- * of them is a paletted texture.
+ * The palette-index texel counts of a heritage + sex's figure drawn with hair style `style`: its setup's parts as the
+ * sex's base ObjDesc swaps them, each part's surfaces' textures with the style's texture changes applied (the Gear
+ * Knight's style swaps its body atlas), at the level the preview draws, paletted formats only. Null when none of them
+ * is a paletted texture, or when any of them is not readable (a partial count would colour the swatches wrongly).
  */
-export async function figureBodyIndexWeights(figures: PreviewFigures, heritage: number, gender: number): Promise<IndexWeights | null> {
+export async function figureBodyIndexWeights(figures: PreviewFigures, heritage: number, gender: number, style = 0): Promise<IndexWeights | null> {
   const sex = figures.sex(heritage, gender);
   if (!sex) return null;
   await figures.fetcher.ensure(heritage, gender, [sex.setupId >>> 0]);
   const parts = [...(figures.setups.loadSetupModel(sex.setupId)?.parts ?? [])];
   for (const a of sex.baseObjDesc.animPartChanges) parts[a.partIndex] = a.partId;
   const ids = [...new Set(parts.map((id) => id >>> 0).filter((id) => id !== 0))];
-  await figures.fetcher.ensure(heritage, gender, ids);
+  // The style's texture changes, per part: old surface texture -> new (CharacterModelBuilder applies the same ObjDesc).
+  const swaps = new Map<string, number>();
+  for (const t of sex.hairStyleList[style]?.objDesc.textureChanges ?? []) swaps.set(`${t.partIndex}:${t.oldTexture >>> 0}`, t.newTexture >>> 0);
+  await figures.fetcher.ensure(heritage, gender, [...ids, ...new Set(swaps.values())]);
   const read = <T>(id: number, parse: (r: DatReader) => T): T | null => {
     const bytes = figures.db.getFileData(id);
     if (!bytes) return null;
     try { return parse(new DatReader(bytes)); } catch { return null; }
   };
   const textures = new Set<number>();
-  for (const id of ids) {
-    for (const sid of read(id, (r) => new GfxObj(r))?.surfaces ?? []) {
-      const tex = read(sid, (r) => Surface.read(r))?.origTextureId ?? 0;
+  parts.forEach((pid, partIndex) => {
+    if (!pid) return;
+    for (const sid of read(pid >>> 0, (r) => new GfxObj(r))?.surfaces ?? []) {
+      const orig = read(sid, (r) => Surface.read(r))?.origTextureId ?? 0;
+      const tex = swaps.get(`${partIndex}:${orig >>> 0}`) ?? orig;
       const level = tex ? figures.textures.resolveLevelTextureId(tex, 'portal') : null;
       if (level) textures.add(level >>> 0);
     }
-  }
+  });
   const weights = new Map<number, number>();
   for (const id of textures) {
     const t = read(id, (r) => Texture.read(r));
-    if (!t || t.length === 0) continue;
+    if (!t) return null; // not resident (a fetch that failed): no partial count
+    if (t.length === 0) continue;
     const n = t.width * t.height;
     if (t.format === SurfacePixelFormat.PFID_INDEX16) {
       const v = new DataView(t.sourceData.buffer, t.sourceData.byteOffset, t.sourceData.byteLength);
@@ -189,7 +209,7 @@ export async function figureBodyIndexWeights(figures: PreviewFigures, heritage: 
   return weights.size ? weights : null;
 }
 
-/** One body-weights read per PreviewFigures + heritage + sex (the atlas does not change while the page is up). */
+/** One body-weights read per PreviewFigures + heritage + sex + style; only a usable (non-null) count is kept. */
 const bodyWeightsCache = new WeakMap<PreviewFigures, Map<string, Promise<IndexWeights | null>>>();
 
 /** SwatchData over a PreviewFigures' resident DAT for one heritage + sex (its pack must be loaded: `fetcher.pack`). */
@@ -208,15 +228,15 @@ export function figureSwatchData(figures: PreviewFigures, heritage: number, gend
     paletteForShade: (setId, shade) => figures.appearance.loadPaletteSet(setId)?.getPaletteId(shade) ?? 0,
     ensure: async (ids) => { if (ids.length) await figures.fetcher.ensure(heritage, gender, ids); },
     // Only the Gear Knight, by heritage id: its body is the face colours (see the module comment).
-    bodyIndexWeights: heritage === GEAR_KNIGHT_HERITAGE ? () => {
+    bodyIndexWeights: heritage === GEAR_KNIGHT_HERITAGE ? (style) => {
       let byPair = bodyWeightsCache.get(figures);
       if (!byPair) { byPair = new Map(); bodyWeightsCache.set(figures, byPair); }
-      const key = `${heritage}:${gender}`;
+      const key = `${heritage}:${gender}:${style}`;
       let p = byPair.get(key);
       if (!p) {
-        p = figureBodyIndexWeights(figures, heritage, gender);
-        // A failed fetch is not remembered: the next ask tries again.
-        p.catch(() => byPair!.delete(key));
+        p = figureBodyIndexWeights(figures, heritage, gender, style);
+        // A failed fetch, or a null count (a texture that did not arrive), is not remembered: the next ask tries again.
+        p.then((w) => { if (!w && byPair!.get(key) === p) byPair!.delete(key); }, () => { if (byPair!.get(key) === p) byPair!.delete(key); });
         byPair.set(key, p);
       }
       return p;

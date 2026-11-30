@@ -115,7 +115,8 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
   a colour the set lacks (or a page with no preview) shows the swatch's number instead. Labels stay "Hair color 3" etc.
   The Gear Knight (heritage 6) is the exception: its body is one paletted atlas that the face colours recolour directly,
   mostly from the dark end of each range, so its swatches are the texel-weighted mean of the chosen palette over the
-  indices its own body textures use (the retail skin and eye spots are near-white highlights there).
+  indices its own body textures use under the chosen hair style, which swaps the atlas (the retail skin and eye spots
+  are near-white highlights there). Its swatch refs carry `bodyStyle`, so stepping the style asks for new colours.
 - **The Gear Knight's look** (heritage 6, by id; owner ruling 2026-11-30) is one **Colors** list in place of Face and Hair:
   Primary color (the hair colour, with the hair-style stepper, which swaps the body atlas's trim pattern), Secondary color
   (the skin shade) and Tertiary color (the eye colour, no stepper). Its eye strip, nose and mouth choices are identity

@@ -66,6 +66,16 @@ describe('Gear Knight swatches: the body\'s own colour (no DATs)', () => {
     expect(await resolveSwatches(data({ bodyIndexWeights: () => Promise.reject(new Error('offline')) }), refs)).toEqual(['#fafafa', '#ffff00', '#646464']);
   });
 
+  it('each ref is coloured from the body weights of its own hair style (absent = style 0); one read per style', async () => {
+    const asked: number[] = [];
+    const perStyle = new Map([[0, new Map([[0x10, 1]])], [3, new Map([[0x20, 1]])]]);
+    const out = await resolveSwatches(data({ bodyIndexWeights: async (st) => { asked.push(st); return perStyle.get(st) ?? null; } }), [
+      { kind: 'skin', shade: 0.5 }, { kind: 'skin', shade: 0.5, bodyStyle: 3 }, { kind: 'skin', shade: 0.5, bodyStyle: 3 }, { kind: 'skin', shade: 0.5, bodyStyle: 5 },
+    ]);
+    expect(out).toEqual(['#1e3c5a', '#5a001e', '#5a001e', '#fafafa']); // style 5 has no weights: the retail spot
+    expect(asked.sort()).toEqual([0, 3, 5]);
+  });
+
   it('only heritage 6 (by id) reads body weights', () => {
     const figures = {} as PreviewFigures;
     expect(typeof figureSwatchData(figures, 6, 1).bodyIndexWeights).toBe('function');
@@ -129,8 +139,11 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
       expect(new Set(swaps.slice(1).map((s: string[]) => s[0])).size).toBe(swaps.length - 1); // each a different atlas
     });
 
-    it(`Gear ${gender === 1 ? 'male' : 'female'}: every swatch is the mean colour the renderer's decode draws in its range of the body atlas, darker than the retail spot`, async () => {
+    it(`Gear ${gender === 1 ? 'male' : 'female'}: for every hair style, every swatch is the mean colour the renderer's decode draws in its range of that style's body atlas; style 0's are darker than the retail spot`, async () => {
       const sex = dat.builder.getSexCG(6, gender);
+      const atlasOf = (style: number): number => sex.hairStyleList[style].objDesc.textureChanges.find((t: { oldTexture: number }) => t.oldTexture === GEAR_ATLAS)?.newTexture ?? GEAR_ATLAS;
+      expect(sex.hairStyleList).toHaveLength(7);
+      for (let style = 0; style < sex.hairStyleList.length; style++) {
       // Every base part draws the one atlas.
       for (const a of sex.baseObjDesc.animPartChanges) {
         if (a.partId === 0x010001ec) continue;
@@ -138,10 +151,11 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
         for (const sid of g.surfaces) expect(dat.Surface.read(new dat.DatReader(dat.db.getFileData(sid))).origTextureId).toBe(GEAR_ATLAS);
       }
       /** Decode the atlas with `colors` over the face range and transparent black elsewhere; mean of the opaque texels. */
+      const atlas = atlasOf(style);
       const drawn = (colors: readonly number[], kind: 'skin' | 'hair' | 'eyes'): [number, number, number] => {
         const { offset, numColors } = dat.FACE_SUBPALETTE_RANGES[kind];
         const p = Array.from({ length: 2048 }, (_, i) => (i >= offset && i < offset + numColors ? (colors[i] | 0xff000000) >>> 0 : 0));
-        const img = dat.textures.getRGBAWithPalette(GEAR_ATLAS, p);
+        const img = dat.textures.getRGBAWithPalette(atlas, p);
         let r = 0, g = 0, b = 0, n = 0;
         for (let i = 0; i < img.data.length; i += 4) if (img.data[i + 3] === 255) { r += img.data[i]; g += img.data[i + 1]; b += img.data[i + 2]; n++; }
         expect(n).toBeGreaterThan(0);
@@ -152,9 +166,9 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
       const luma = (c: readonly number[]) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
       const data = figureSwatchData(dat.figures, 6, gender);
       const refs: SwatchRef[] = [
-        ...sex.hairColorList.map((_: number, i: number) => ({ kind: 'hair', index: i }) as SwatchRef),
-        ...sex.eyeColorList.map((_: number, i: number) => ({ kind: 'eyes', index: i }) as SwatchRef),
-        ...Array.from({ length: 30 }, (_, i) => ({ kind: 'skin', shade: skinShadeOf(i, 30) }) as SwatchRef),
+        ...sex.hairColorList.map((_: number, i: number) => ({ kind: 'hair', index: i, bodyStyle: style }) as SwatchRef),
+        ...sex.eyeColorList.map((_: number, i: number) => ({ kind: 'eyes', index: i, bodyStyle: style }) as SwatchRef),
+        ...Array.from({ length: 30 }, (_, i) => ({ kind: 'skin', shade: skinShadeOf(i, 30), bodyStyle: style }) as SwatchRef),
       ];
       const out = await resolveSwatches(data, refs);
       let spotLighter = 0, skinGap = 0, hairGap = 0;
@@ -177,17 +191,39 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
           spot = dat.paletteSpotColor(colors, dat.CHARGEN_SPOT_SAMPLE.skin);
         }
         const got = parse(out[i]!);
-        got.forEach((v, k) => expect(Math.abs(v - expected[k]), `${JSON.stringify(ref)} channel ${k}: got ${got} drawn ${hex(expected)}`).toBeLessThanOrEqual(1));
+        got.forEach((v, k) => expect(Math.abs(v - expected[k]), `style ${style} ${JSON.stringify(ref)} channel ${k}: got ${got} drawn ${hex(expected)}`).toBeLessThanOrEqual(1));
         const spotRgb = [spot.r, spot.g, spot.b];
         if (ref.kind !== 'hair' && luma(spotRgb) > luma(got)) spotLighter++;
         if (ref.kind === 'skin') skinGap += luma(spotRgb) - luma(got);
         if (ref.kind === 'hair') hairGap = Math.max(hairGap, Math.abs(luma(spotRgb) - luma(got)));
       });
-      // The finding: the skin and eye spots are lighter than the body for every choice but the black eye, the skin
-      // tones by a lot; the hair spot (0xD0) sits inside the band the atlas uses, so it was already close.
-      expect(spotLighter).toBe(30 + sex.eyeColorList.length - 1);
-      expect(skinGap / 30).toBeGreaterThan(80);
-      expect(hairGap).toBeLessThan(20);
+      // The finding (style 0, the setup's own atlas): the skin and eye spots are lighter than the body for every
+      // choice but the black eye, the skin tones by a lot; the hair spot (0xD0) sits inside the band the atlas uses.
+      if (style === 0) {
+        expect(spotLighter).toBe(30 + sex.eyeColorList.length - 1);
+        expect(skinGap / 30).toBeGreaterThan(80);
+        expect(hairGap).toBeLessThan(20);
+      }
+      }
+    });
+
+    it(`Gear ${gender === 1 ? 'male' : 'female'}: a weights read that found its atlas missing is not kept; the next ask, once it arrived, gets the colours`, async () => {
+      // The atlas level texture of style 0 is not resident until after the first ask (a fetch that failed or was late).
+      const level = dat.textures.resolveLevelTextureId(GEAR_ATLAS, 'portal');
+      let ensures = 0, firstAskDone = false;
+      const figures = {
+        ...dat.figures,
+        db: { getFileData: (id: number) => ((id >>> 0) === level && !firstAskDone ? null : dat.db.getFileData(id)) },
+        fetcher: { ensure: async () => { ensures++; return { fetched: [], unknownRoots: [] }; } },
+      } as unknown as PreviewFigures;
+      const data = figureSwatchData(figures, 6, gender);
+      expect(await data.bodyIndexWeights!(0)).toBeNull();
+      firstAskDone = true;
+      const before = ensures;
+      const w = await data.bodyIndexWeights!(0);
+      expect(w).not.toBeNull();
+      expect(ensures).toBeGreaterThan(before); // a real second read, not the remembered null
+      expect(await data.bodyIndexWeights!(0)).toBe(w); // a usable count is kept
     });
   }
 });

@@ -1593,9 +1593,10 @@ describe('round 4: the Gear Knight look list', () => {
       ['tertiary', 'Tertiary color', false, 0, 9],
     ]);
     expect(lookRows(c, 'face').length).toBeGreaterThan(0); // the specs still exist; the tab is simply not offered
-    expect(swatchRef(c, 'colors', 'primary', 4)).toEqual({ kind: 'hair', index: 4 });
-    expect(swatchRef(c, 'colors', 'secondary', 0)).toEqual({ kind: 'skin', shade: skinShadeOf(0, 30) });
-    expect(swatchRef(c, 'colors', 'tertiary', 8)).toEqual({ kind: 'eyes', index: 8 });
+    const st = c.choices.appearance.hairStyle;
+    expect(swatchRef(c, 'colors', 'primary', 4)).toEqual({ kind: 'hair', index: 4, bodyStyle: st });
+    expect(swatchRef(c, 'colors', 'secondary', 0)).toEqual({ kind: 'skin', shade: skinShadeOf(0, 30), bodyStyle: st });
+    expect(swatchRef(c, 'colors', 'tertiary', 8)).toEqual({ kind: 'eyes', index: 8, bodyStyle: st });
     const aluvian = startCreator(catalogOf(richRaw()), 'warrior-placeholder', seeded(4), { unlocked: true })!;
     expect(setHeritage(aluvian, 1)).toBe(true);
     expect(lookTabs(aluvian)).toEqual(['face', 'hair', 'clothes']);
@@ -1617,6 +1618,27 @@ describe('round 4: the Gear Knight look list', () => {
     expect(viaRows.choices.appearance).toEqual(direct.choices.appearance);
     const bytes = (c: Creator) => Array.from(new Uint8Array(creatorCharacterCreate(c, 'lanternrunner')));
     expect(bytes(viaRows)).toEqual(bytes(direct));
+  });
+
+  it('the Gear swatch refs follow the hair style (it swaps the body atlas), so stepping it asks for new colours', async () => {
+    const c = gearCreator();
+    const before = swatchRef(c, 'colors', 'tertiary', 1)!;
+    expect(applyLook(c, 'colors', 'primary', { step: 1 })).toBe(true);
+    const after = swatchRef(c, 'colors', 'tertiary', 1)!;
+    expect(after).toEqual({ ...before, bodyStyle: c.choices.appearance.hairStyle });
+    expect(JSON.stringify(after)).not.toBe(JSON.stringify(before));
+    // other heritages' refs carry no style
+    const aluvian = startCreator(catalogOf(richRaw()), 'warrior-placeholder', seeded(4), { unlocked: true })!;
+    expect(swatchRef(aluvian, 'face', 'eyes', 1)).toEqual({ kind: 'eyes', index: 1 });
+    // the view asks again after a step: the new style's refs reach the kit
+    const r = await creatorRig();
+    fk(r, 'her:6').click();
+    await ticks();
+    const styleNow = (): number => r.previews[0].swatchAsks.flatMap((a) => a.refs).map((x) => (x as { bodyStyle?: number }).bodyStyle ?? -1).at(-1)!;
+    const s0 = styleNow();
+    fk(r, 'look:colors:primary:1').click();
+    await ticks();
+    expect(styleNow()).toBe((s0 + 1) % 7);
   });
 
   it('view: picking Gear shows one Colors tab with Primary / Secondary / Tertiary rows; their swatches are labelled by row; picking Aluvian brings Face / Hair back', async () => {

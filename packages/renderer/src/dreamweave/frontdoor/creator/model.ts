@@ -87,6 +87,8 @@ interface RowSpec {
   color?: AppearanceIndexField;
   /** Which palette list the swatches are (preview/swatches.ts); clothing rows leave it out. */
   swatch?: 'hair' | 'eyes';
+  /** The Gear Knight's rows: the swatch is the body's colour under the chosen hair style (it swaps the body atlas). */
+  bodyStyle?: true;
   /** Headgear: one extra value, none, before the list. */
   allowNone?: boolean;
 }
@@ -104,9 +106,9 @@ const SPECS: Record<LookTab, RowSpec[]> = {
   // ObjDesc on its invisible head part (texture changes old == new on GfxObj 0x010001EC). The hair style stays on the
   // Primary row: it swaps the body texture atlas (0x05002F81 -> 0x05002F84..89), a visible trim pattern.
   colors: [
-    { key: 'primary', label: C.rowPrimary, swatchLabel: C.rowPrimary, style: 'hairStyle', color: 'hairColor', swatch: 'hair' },
-    { key: 'secondary', label: C.rowSecondary, swatchLabel: C.rowSecondary, style: 'skin' },
-    { key: 'tertiary', label: C.rowTertiary, swatchLabel: C.rowTertiary, color: 'eyeColor', swatch: 'eyes' },
+    { key: 'primary', label: C.rowPrimary, swatchLabel: C.rowPrimary, style: 'hairStyle', color: 'hairColor', swatch: 'hair', bodyStyle: true },
+    { key: 'secondary', label: C.rowSecondary, swatchLabel: C.rowSecondary, style: 'skin', bodyStyle: true },
+    { key: 'tertiary', label: C.rowTertiary, swatchLabel: C.rowTertiary, color: 'eyeColor', swatch: 'eyes', bodyStyle: true },
   ],
   clothes: [
     { key: 'headgear', label: C.rowHeadgear, swatchLabel: C.swatchHeadgear, style: 'headgearStyle', color: 'headgearColor', allowNone: true },
@@ -201,9 +203,12 @@ export function applyLook(c: Creator, tab: LookTab, key: string, to: { step: 1 |
 export function swatchRef(c: Creator, tab: LookTab, key: string, s: number): SwatchRef | null {
   const spec = specOf(tab, key);
   if (!spec) return null;
-  if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { kind: 'skin', shade: skinShadeOf(s, n) } : null; }
-  if (spec.swatch === 'hair') return { kind: 'hair', index: s };
-  if (spec.swatch === 'eyes') return { kind: 'eyes', index: s };
+  // The Gear Knight's swatches name the hair style the body is drawn with, so they follow its atlas (and the view's
+  // swatch cache key changes when the style steps).
+  const body = spec.bodyStyle ? { bodyStyle: c.choices.appearance.hairStyle } : {};
+  if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { kind: 'skin', shade: skinShadeOf(s, n), ...body } : null; }
+  if (spec.swatch === 'hair') return { kind: 'hair', index: s, ...body };
+  if (spec.swatch === 'eyes') return { kind: 'eyes', index: s, ...body };
   const garment = ({ headgear: 'headgear', shirt: 'shirts', pants: 'pants', footwear: 'footwear' } as const)[spec.key as 'headgear'];
   if (!garment) return null;
   const style = c.choices.appearance[spec.style as AppearanceIndexField] as number;
