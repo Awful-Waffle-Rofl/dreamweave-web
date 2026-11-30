@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { CombatMode } from '@ac/shared';
 import { ANCHOR_SELECTORS, TIPS, CHAT_AFTER_WELCOME_MS, type AnchorKey, type TipId } from '../packages/renderer/src/dreamweave/tips/catalog.js';
-import { GAP_MS, TipEngine, WORLD_ENTRY_DELAY_MS, type EngineEnv } from '../packages/renderer/src/dreamweave/tips/engine.js';
+import { GAP_MS, ITEM_SETTLE_MS, TipEngine, WORLD_ENTRY_DELAY_MS, type EngineEnv } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_STORE_KEY, freshTipsState, loadTipsState, saveTipsState, type TipsState } from '../packages/renderer/src/dreamweave/tips/store.js';
 
 const everywhere = (blocked = false): ((now: number) => EngineEnv) => (now) => ({ now, blocked, anchorVisible: () => true });
@@ -23,7 +23,7 @@ function world(init?: TipsState) {
 const shownId = (e: TipEngine, env: EngineEnv): TipId | null => e.update(env)?.id ?? null;
 
 describe('catalog', () => {
-  it('has the eleven owner tips, ASCII only, each with a registered anchor', () => {
+  it('has the owner\'s eleven tips as thirteen rows (the combat tip is three), ASCII only, each with a registered anchor', () => {
     const ids = TIPS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(['welcome', 'chat', 'radar', 'vitals', 'inventory', 'combat-melee', 'combat-missile', 'combat-magic', 'spellbook', 'vendor', 'death', 'levelup', 'help']);
@@ -93,6 +93,14 @@ describe('engine: once-only, the chain, the gap', () => {
     expect(shownId(e, env(5000 + GAP_MS))).toBe('vendor');
   });
 
+  it('ignores item-received until the login inventory has settled, then shows the pack tip', () => {
+    const { e } = world({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
+    e.event({ type: 'itemReceived' }, ITEM_SETTLE_MS - 1); // the login CreateObjects
+    expect(e.queuedIds()).toEqual([]);
+    e.event({ type: 'itemReceived' }, ITEM_SETTLE_MS);
+    expect(shownId(e, everywhere()(ITEM_SETTLE_MS))).toBe('inventory');
+  });
+
   it('ignores every event until the world is entered, and after leaving it', () => {
     const e = new TipEngine();
     e.event({ type: 'itemReceived' }, 0);
@@ -111,7 +119,7 @@ describe('engine: anchors and blocked states', () => {
     let present = false;
     const env = (now: number): EngineEnv => ({ now, blocked: false, anchorVisible: (a: AnchorKey) => a !== 'vendorWindow' || present });
     e.event({ type: 'vendorOpened' }, 0);
-    e.event({ type: 'itemReceived' }, 0);
+    e.event({ type: 'panel', key: 'inventory', show: true }, 0);
     // The vendor tip cannot show without its window, but the pack tip behind it can overtake.
     expect(shownId(e, env(10))).toBe('inventory');
     e.dismiss(20);
@@ -134,7 +142,7 @@ describe('engine: anchors and blocked states', () => {
 
   it('shows nothing while target/use selection or a modal dialog is up, then shows it', () => {
     const { e } = world({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
-    e.event({ type: 'itemReceived' }, 0);
+    e.event({ type: 'panel', key: 'inventory', show: true }, 0);
     expect(shownId(e, everywhere(true)(10))).toBeNull();
     expect(e.queuedIds()).toEqual(['inventory']);
     expect(shownId(e, everywhere(false)(11))).toBe('inventory');

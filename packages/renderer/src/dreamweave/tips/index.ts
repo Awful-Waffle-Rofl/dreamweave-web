@@ -10,7 +10,7 @@
  *   tipsEnabled / setTipsEnabled / resetTips   the Options page's "Show new-player tips" row and reset control.
  *
  * The host is created lazily on the first world entry. Upstream-edition builds never call any of this: every hook
- * site is behind `isDreamWeave()`.
+ * site is behind `isDreamWeave()`. The logout hook is in frontdoor/frontDoor.ts (`resume`).
  */
 import { tipById, type TipEvent } from './catalog.js';
 import { TipEngine } from './engine.js';
@@ -45,61 +45,67 @@ export class TipsHost {
   readonly engine: TipEngine;
   private readonly view: TipsView;
   private poll: number | null = null;
+  /** What the VIEW is showing (the engine can take a tip back without the host being asked). */
+  private shownId: string | null = null;
 
   constructor(private readonly deps: TipsHostDeps) {
     this.engine = new TipEngine(loadTipsState(deps.storage), (s) => saveTipsState(deps.storage, s));
     this.view = createTipsView(deps.doc, {
       onGotIt: () => this.dismiss(),
       onDisable: (checked) => this.setDisabled(checked),
-      onAnchorLost: () => { this.engine.anchorLost(this.deps.now()); this.view.hide(); this.pump(); },
+      onAnchorLost: () => { this.engine.anchorLost(this.deps.now()); this.hideCard(); this.pump(); },
     }, deps.timers);
   }
 
   notify(e: TipEvent): void {
     this.engine.event(e, this.deps.now());
-    if (e.type === 'worldLeft') this.view.hide();
+    if (e.type === 'worldLeft') this.hideCard();
     this.pump();
   }
 
   /** One look at the world: show the next due tip, hide a card the engine took back, and run the poll only while needed. */
   pump(): void {
     const now = this.deps.now();
-    const before = this.engine.shown?.id ?? null;
     const shown = this.engine.update({
       now,
       blocked: this.blocked(),
       anchorVisible: (a) => this.view.anchorRect(a) !== null,
     });
     const after = shown?.id ?? null;
-    if (after !== before) {
+    if (after !== this.shownId) {
       const def = after ? tipById(after) : undefined;
-      if (shown && def) this.view.show({ title: def.title, body: def.body, anchor: shown.anchor });
-      else this.view.hide();
+      if (shown && def) { this.shownId = after; this.view.show({ title: def.title, body: def.body, anchor: shown.anchor }); }
+      else this.hideCard();
     }
     this.syncPoll();
   }
 
   dismiss(): void {
     this.engine.dismiss(this.deps.now());
-    this.view.hide();
+    this.hideCard();
     this.pump();
   }
 
   setDisabled(disabled: boolean): void {
     this.engine.setDisabled(disabled, this.deps.now());
-    this.view.hide();
+    this.hideCard();
     this.pump();
   }
 
   resetSeen(): void {
     this.engine.resetSeen(this.deps.now());
-    this.view.hide();
+    this.hideCard();
     this.pump();
   }
 
   destroy(): void {
     if (this.poll !== null) { this.deps.timers.clearInterval(this.poll); this.poll = null; }
     this.view.destroy();
+  }
+
+  private hideCard(): void {
+    this.shownId = null;
+    this.view.hide();
   }
 
   private blocked(): boolean {
@@ -185,6 +191,14 @@ export function setTipsTargetModeProbe(probe: () => boolean): void {
 }
 
 // -- Options -------------------------------------------------------------------------------------------------
+
+/**
+ * main.ts's Level update: the old level is only trustworthy once PlayerDescription has set it (PlayerState.level
+ * starts at 1, so an update landing before it reads as 1 -> 25). Until then report 0, which the engine ignores.
+ */
+export function notifyLevel(descLevelKnown: boolean, oldLevel: number, newLevel: number): void {
+  notify({ type: 'level', oldLevel: descLevelKnown ? oldLevel : 0, newLevel });
+}
 
 /** The Options page rows (not retail rows: retail had no tips). The key lives in memory only, like Decal's. */
 export const TIPS_OPTION_KEY = 'dwTips';

@@ -179,8 +179,9 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     frame = null;
     if (!card) return;
     place();
-    // place() may have hidden the card (anchor lost) and cleared state; only keep tracking a card still up.
-    if (card && shownAnchor !== null) frame = timers.raf(track);
+    // place() may have lost the anchor, and the host may then have shown the NEXT card, which scheduled its own
+    // frame: only schedule when none is pending, so there is never a second loop.
+    if (frame === null && card && shownAnchor !== null) frame = timers.raf(track);
   }
 
   function hide(): void {
@@ -208,6 +209,9 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
       },
     });
     box.label.className = 'dwtip-check';
+    // A press on the box that never becomes a change (released elsewhere) would leave focus on an INPUT, which the
+    // game's keyboard handler treats as a text field: never keep focus there.
+    box.input.addEventListener('focus', () => box.input.blur());
     const actions = h(doc, 'div', 'dwtip-actions', got, box.label);
     arrow = h(doc, 'div', 'dwtip-arrow');
     card = h(doc, 'div', 'dwtip-card', arrow, title, body, actions);
@@ -215,14 +219,19 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     card.setAttribute('aria-label', o.title);
     // The card is on top of the world and the panels but must not act on them: presses and clicks end here.
     // Escape is a key event and is left alone, so the game's own Escape handling is unchanged.
-    for (const type of ['mousedown', 'mouseup', 'click', 'dblclick', 'pointerdown', 'pointerup', 'contextmenu', 'wheel'] as const) {
+    // Releases (mouseup, pointerup) are NOT stopped: a panel drag ends on a bubble-phase document mouseup, and a
+    // drag released over the card would otherwise leave the panel stuck to the cursor.
+    for (const type of ['mousedown', 'pointerdown', 'click', 'dblclick', 'wheel'] as const) {
       card.addEventListener(type, (e) => e.stopPropagation());
     }
+    // The game's context-menu suppressor is bubble-phase on the document, so stopping the event here would let the
+    // native menu open on the card: cancel it as well.
+    card.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
     r.appendChild(card);
     r.hidden = false;
     shownAnchor = o.anchor;
     place();
-    if (card && shownAnchor !== null) frame = timers.raf(track);
+    if (frame === null && card && shownAnchor !== null) frame = timers.raf(track);
   }
 
   return {

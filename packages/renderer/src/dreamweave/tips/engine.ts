@@ -15,6 +15,11 @@ import { freshTipsState, type TipsState } from './store.js';
 export const GAP_MS = 3000;
 /** The wait after entering the world before the first chain step shows, so the HUD has settled. */
 export const WORLD_ENTRY_DELAY_MS = 2000;
+/**
+ * `itemReceived` is ignored for this long after entering the world: the login inventory arrives as CreateObjects
+ * around world entry, and an item that was already carried is not "received".
+ */
+export const ITEM_SETTLE_MS = 10_000;
 
 export interface QueuedTip { id: TipId; anchor: AnchorKey; readyAt: number }
 export interface ShownTip { id: TipId; anchor: AnchorKey }
@@ -62,6 +67,7 @@ export class TipEngine {
   private current: ShownTip | null = null;
   private nextAt = 0;
   private inWorld = false;
+  private enteredAt = 0;
   private dead = false;
 
   constructor(init: TipsState = freshTipsState(), private readonly persist?: (s: TipsState) => void) {
@@ -86,6 +92,7 @@ export class TipEngine {
       // A resume (or a second entry) starts clean: whatever was queued or showing belonged to the last session.
       this.clearTransient();
       this.inWorld = true;
+      this.enteredAt = now;
       this.dead = false;
       this.nextAt = 0;
       if (!this.disabled) this.startChain(now);
@@ -98,6 +105,7 @@ export class TipEngine {
       this.requeueCurrent(now);
     }
     if (this.disabled) return;
+    if (e.type === 'itemReceived' && now - this.enteredAt < ITEM_SETTLE_MS) return;
     if (e.type === 'level') {
       // The login load reports the level as an update from 0 (or nothing): only a real increase teaches.
       if (e.oldLevel > 0 && e.newLevel > e.oldLevel) this.fire({ type: 'levelUp' }, now);

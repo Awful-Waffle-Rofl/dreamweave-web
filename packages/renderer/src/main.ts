@@ -141,7 +141,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
-import { notify as tipsNotify, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
+import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -4309,6 +4309,8 @@ async function main() {
   // BUG.ac1999-use-examine-one-click — 1999's use / examine follow its one-click rule too (EraClientRules.oneClickTargetModes).
   const worldTargetModeController = new WorldTargetModeController(eraRules.oneClickTargetModes);
   if (isDreamWeave()) setTipsTargetModeProbe(() => worldTargetModeController.current !== 'none');
+  /** DreamWeave tips: PlayerDescription has set playerState.level (it starts at 1), so a Level update's old value is real. */
+  let playerDescLevelKnown = false;
   /** BUG.ac1999-fellow-recruit-silent — the last recruit / swear sent, for the era's refusal lines. */
   const socialRefusalMemo = eraRules.socialRefusalLines ? new SocialRefusalMemo(eraRules.socialRefusalLines) : null;
   /**
@@ -10402,6 +10404,7 @@ async function main() {
           // AC1999 / GDLE give reaches the receiver as this create alone (the server inserts at
           // slot 0); pre-fix it fell to the end of the pack until a relog put it first.
           if (!isUpdate) {
+            if (isDreamWeave() && (data.containerId === aceCharGuid || sidePackGuids.includes(data.containerId ?? 0))) tipsNotify({ type: 'itemReceived' });
             const placed = applyContainOnCreate(playerState.inventory, data);
             if (placed.changed && placed.packs && aceCharGuid !== null && data.containerId === aceCharGuid && sidePackGuids.length > 2) {
               packPlacement = playerState.inventory.containerOrder(aceCharGuid, true);
@@ -11332,7 +11335,7 @@ async function main() {
             for (let i = 0; i < intCount && pos + 8 <= data.rawPayload.byteLength; i++) {
               const key = view.getUint32(pos, true);
               const val = view.getInt32(pos + 4, true);
-              if (key === PropertyInt.Level) playerState.level = val;
+              if (key === PropertyInt.Level) { playerState.level = val; playerDescLevelKnown = true; }
               if (key === PropertyInt.Gender) playerState.gender = val;
               if (key === PropertyInt.HeritageGroup) playerState.heritage = val;
               if (key === PropertyInt.AvailableSkillCredits) playerState.xp.setSkillCredits(val, val);
@@ -11359,6 +11362,7 @@ async function main() {
         // Set name and level
         playerState.name = desc.name;
         playerState.level = desc.level;
+        playerDescLevelKnown = true;
         playerState.totalXp = desc.totalExperience;
         playerState.availableXp = desc.availableExperience;
 
@@ -11924,7 +11928,7 @@ async function main() {
         if (data.key === PropertyInt.Level) {
           const oldLevel = playerState.level;
           playerState.level = val;
-          if (isDreamWeave()) tipsNotify({ type: 'level', oldLevel, newLevel: val });
+          if (isDreamWeave()) tipsNotifyLevel(playerDescLevelKnown, oldLevel, val);
           // FAITHFUL.508 — No local "You are now level X!" echo here.
           // ACE Player_Xp.cs:310-345 emits the canonical level-up
           // SystemChat alongside the PropertyInt(Level) update:

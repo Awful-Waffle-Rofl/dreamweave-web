@@ -15,7 +15,7 @@ import { TIPS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { CHAT_AFTER_WELCOME_MS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { GAP_MS, WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/tips/store.js';
-import { configureTips, notify, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { configureTips, notify, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
 
 afterEach(() => resetTipsHost());
 
@@ -99,7 +99,7 @@ describe('tips view', () => {
     view.show({ title: 'Chat', body: 'Press Enter to talk.', anchor: 'chat' });
     const root = doc.getElementById(TIPS_ROOT_ID)!;
     expect(root.style.zIndex).toBe(String(ZLayer.TUTORIAL));
-    expect(ZLayer.TUTORIAL).toBeGreaterThan(ZLayer.PANEL_MAX);
+    expect(ZLayer.TUTORIAL).toBeGreaterThanOrEqual(ZLayer.PANEL_MAX);
     expect(ZLayer.TUTORIAL).toBeLessThan(ZLayer.TOOLTIP);
     const c = card(doc)!;
     expect(c.textContent).toContain('Chat');
@@ -134,7 +134,6 @@ describe('tips view', () => {
     view.show({ title: 'Vitals', body: 'x', anchor: 'vitals' });
     const input = card(doc)!.querySelector('input')! as HTMLInputElement;
     input.focus();
-    expect(doc.activeElement).toBe(input);
     input.click();
     expect(log.disabled).toEqual([true]);
     expect(doc.activeElement).not.toBe(input);
@@ -147,9 +146,9 @@ describe('tips view', () => {
     const { view, log } = viewFixture(doc);
     view.show({ title: 'Chat', body: 'x', anchor: 'chat' });
     const seen: string[] = [];
-    for (const t of ['mousedown', 'mouseup', 'click', 'pointerdown']) doc.addEventListener(t, () => seen.push(t));
+    for (const t of ['mousedown', 'mouseup', 'click', 'pointerdown', 'pointerup', 'dblclick', 'wheel']) doc.addEventListener(t, () => seen.push(t));
     const c = card(doc)!;
-    for (const t of ['mousedown', 'mouseup', 'click', 'pointerdown']) c.dispatchEvent(new win.MouseEvent(t, { bubbles: true }));
+    for (const t of ['mousedown', 'click', 'pointerdown', 'dblclick', 'wheel']) c.dispatchEvent(new win.MouseEvent(t, { bubbles: true }));
     expect(seen).toEqual([]);
     // Positive control: the same listeners do hear a press anywhere else.
     doc.body.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
@@ -157,6 +156,33 @@ describe('tips view', () => {
     // And the card's own button still works through that.
     (c.querySelector('button') as HTMLButtonElement).click();
     expect(log.got).toBe(1);
+  });
+
+  it('lets a release bubble (a panel drag ends on a document mouseup) and cancels the native context menu', async () => {
+    const { win, doc } = await dom();
+    anchorEl(doc, { id: 'hud-chat' }, { left: 100, top: 500, width: 400, height: 150 });
+    const { view } = viewFixture(doc);
+    view.show({ title: 'Chat', body: 'x', anchor: 'chat' });
+    const heard: string[] = [];
+    for (const t of ['mouseup', 'pointerup', 'contextmenu']) doc.addEventListener(t, () => heard.push(t));
+    const c = card(doc)!;
+    c.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    c.dispatchEvent(new win.MouseEvent('pointerup', { bubbles: true }));
+    expect(heard).toEqual(['mouseup', 'pointerup']);
+    const menu = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    c.dispatchEvent(menu);
+    expect(menu.defaultPrevented).toBe(true);
+    expect(heard).toEqual(['mouseup', 'pointerup']); // and it stops there
+  });
+
+  it('never keeps focus on the checkbox, even when a press on it ends without a change', async () => {
+    const { doc } = await dom();
+    anchorEl(doc, { id: 'hud-vitals' }, { left: 10, top: 500, width: 200, height: 80 });
+    const { view } = viewFixture(doc);
+    view.show({ title: 'Vitals', body: 'x', anchor: 'vitals' });
+    const input = card(doc)!.querySelector('input')! as HTMLInputElement;
+    input.focus();
+    expect(doc.activeElement?.tagName).not.toBe('INPUT');
   });
 
   it('hides, and tells the host, when the anchor is removed', async () => {
@@ -201,6 +227,8 @@ async function hosted(seed?: unknown) {
     inv: anchorEl(doc, { id: 'tb-inv' }, { left: 700, top: 650, width: 30, height: 30 }),
     combat: anchorEl(doc, { id: 'combat-mode-btn' }, { left: 740, top: 650, width: 40, height: 30 }),
     magic: anchorEl(doc, { id: 'tb-magic' }, { left: 780, top: 650, width: 30, height: 30 }),
+    character: anchorEl(doc, { id: 'tb-char' }, { left: 820, top: 650, width: 30, height: 30 }),
+    vendor: anchorEl(doc, { 'data-dock-panel': 'vendor' }, { left: 200, top: 450, width: 500, height: 110 }),
   };
   const host = configureTips({
     doc, storage: () => storage, now: () => now,
@@ -284,6 +312,68 @@ describe('notify (the entry point the upstream hooks call)', () => {
     resetTips();
     h.at(2e6 + WORLD_ENTRY_DELAY_MS);
     expect(text(h.doc)).toContain(bodyOf('welcome'));
+  });
+
+  it('a card that is up is removed when the player dies, and when the world is entered a second time', async () => {
+    const h = await hosted();
+    notify({ type: 'worldEntered' });
+    h.at(WORLD_ENTRY_DELAY_MS);
+    expect(card(h.doc)).not.toBeNull();
+    notify({ type: 'died' });
+    expect(card(h.doc)).toBeNull();
+    notify({ type: 'revived' });
+    h.at(1e6);
+    expect(text(h.doc)).toContain(bodyOf('welcome')); // still unseen, so it comes back after the revive
+
+    notify({ type: 'worldEntered' });
+    expect(card(h.doc)).toBeNull();
+    h.at(1e6 + WORLD_ENTRY_DELAY_MS);
+    expect(text(h.doc)).toContain(bodyOf('welcome'));
+  });
+
+  it('a stale card cannot be dismissed into a lost "seen": after death the Got it is gone with the card', async () => {
+    const h = await hosted();
+    notify({ type: 'worldEntered' });
+    h.at(WORLD_ENTRY_DELAY_MS);
+    notify({ type: 'died' });
+    expect(h.doc.querySelector('.dwtip-btn')).toBeNull();
+    expect(h.store.get(TIPS_STORE_KEY) ?? '').not.toContain('welcome');
+  });
+
+  it('level-up: the first update before PlayerDescription is the login load; real increases after it fire', async () => {
+    const seen = { v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] };
+    let h = await hosted(seen);
+    notify({ type: 'worldEntered' });
+    notifyLevel(false, 1, 25); // PlayerState.level starts at 1: this is 1 -> 25 on the wire but not a level-up
+    h.at(10);
+    expect(card(h.doc)).toBeNull();
+
+    h = await hosted(seen);
+    notify({ type: 'worldEntered' });
+    notifyLevel(true, 1, 2); // a new character's real first level
+    h.at(10);
+    expect(text(h.doc)).toContain(bodyOf('levelup'));
+
+    h = await hosted(seen);
+    notify({ type: 'worldEntered' });
+    notifyLevel(false, 1, 25);
+    notifyLevel(true, 25, 26);
+    h.at(10);
+    expect(text(h.doc)).toContain(bodyOf('levelup'));
+  });
+
+  it('keeps one frame loop when the anchor is lost while a second tip is due', async () => {
+    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
+    notify({ type: 'worldEntered' });
+    notify({ type: 'panel', key: 'inventory', show: true });
+    notify({ type: 'vendorOpened' });
+    h.at(10);
+    expect(text(h.doc)).toContain(bodyOf('inventory'));
+    expect(h.frames.pending()).toBe(1);
+    h.anchors.inv.el.remove();
+    h.frames.frame(); // track: the anchor is gone, the host shows the vendor tip
+    expect(text(h.doc)).toContain(bodyOf('vendor'));
+    expect(h.frames.pending()).toBe(1);
   });
 
   it('is a no-op before the first world entry, and never throws into the caller', async () => {
