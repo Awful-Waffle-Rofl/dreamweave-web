@@ -66,7 +66,7 @@ export const CHAT_AFTER_WELCOME_MS = 20000;
 export const TIPS: readonly TipDef[] = [
   {
     id: 'welcome', triggers: [{ on: 'worldEntered' }], anchor: 'none', title: 'Moving', art: 'move',
-    body: 'Welcome to Dereth. These keys walk, turn and strafe you around. The gold ones are the ones you will use most.',
+    body: 'Welcome to Dereth. These keys move you around and examine or use whatever you have selected. The gold ones are the ones you will use most.',
   },
   {
     id: 'camera', triggers: [{ after: 'welcome' }], anchor: 'none', title: 'Looking around', art: 'camera',

@@ -20,7 +20,7 @@ export const ACTION = {
   forward: 0x29, backward: 0x2a, stop: 0x2b, strafeRight: 0x2c, strafeLeft: 0x2d,
   turnRight: 0x2e, turnLeft: 0x2f, autorun: 0x30,
   camLeft: 0x35, camRight: 0x36, camUp: 0x37, camDown: 0x38, camDefault: 0x39, camOverhead: 0x3b,
-  mouselook: 0x3d, chat: 0x10000023,
+  mouselook: 0x3d, chat: 0x10000023, examine: 0x1000002b, use: 0x10000025,
 } as const;
 
 const C = {
@@ -62,6 +62,8 @@ const ICON: Record<string, string> = {
   overhead: 'M2 8s2.5-4 6-4 6 4 6 4-2.5 4-6 4-6-4-6-4zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6',
   reset: 'M3.5 8a4.5 4.5 0 1 0 1.3-3.2M3 2.5v3h3',
   enter: 'M13 3v5H4M7 5 4 8l3 3',
+  examine: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.3 10.3 13.5 13.5',
+  use: 'M8 2.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zM6.6 5.6l3.8 2.4-3.8 2.4z',
 };
 
 export interface Cap { x: number; y: number; w: number; h: number; label: string; icon?: string; tone?: 'hot' | 'dim' | 'cap'; size?: number }
@@ -97,12 +99,16 @@ export function svg(w: number, h: number, body: string, label: string): string {
 
 /** The movement cluster: autorun / forward over turn-left / stop / turn-right over strafe-left / back / strafe-right. */
 function moveArt(keys: KeyLookup): string {
-  const s = 46; const g = 6; const ox = 2; const oy = 2;
+  // Examine and Use are not movement, but they sit beside it on the keyboard and are as common: the top row is
+  // autorun / forward / examine / use, the retail default Q W E R.
+  const s = 44; const g = 6; const ox = 2; const oy = 2;
   const slot = (col: number, row: number, id: number, icon: string, tone?: Cap['tone']): string =>
     cap({ x: ox + col * (s + g), y: oy + row * (s + g), w: s, h: s, label: keyLabel(keys, id), icon, tone });
   const grid = [
     slot(0, 0, ACTION.autorun, 'autorun', 'cap'),
     slot(1, 0, ACTION.forward, 'up', 'hot'),
+    slot(2, 0, ACTION.examine, 'examine', 'hot'),
+    slot(3, 0, ACTION.use, 'use', 'hot'),
     slot(0, 1, ACTION.turnLeft, 'turnLeft', 'hot'),
     slot(1, 1, ACTION.stop, 'stop', 'cap'),
     slot(2, 1, ACTION.turnRight, 'turnRight', 'hot'),
@@ -110,7 +116,7 @@ function moveArt(keys: KeyLookup): string {
     slot(1, 2, ACTION.backward, 'down', 'hot'),
     slot(2, 2, ACTION.strafeRight, 'right', 'cap'),
   ].join('');
-  const lx = ox + 3 * (s + g) + 12;
+  const lx = ox + 4 * (s + g) + 8;
   const L = (id: number): string => keyLabel(keys, id);
   const rows = [
     [L(ACTION.forward), 'forward'],
@@ -119,9 +125,11 @@ function moveArt(keys: KeyLookup): string {
     [`${L(ACTION.strafeLeft)} ${L(ACTION.strafeRight)}`, 'strafe'],
     [L(ACTION.stop), 'stop'],
     [L(ACTION.autorun), 'run on'],
+    [L(ACTION.examine), 'examine'],
+    [L(ACTION.use), 'use'],
   ];
-  const legend = rows.map(([k, w], i) => legendRow(lx, 22 + i * 23, k, w)).join('');
-  return svg(288, 3 * s + 2 * g + 4, grid + legend, 'Movement keys');
+  const legend = rows.map(([k, w], i) => legendRow(lx, 14 + i * 18.5, k, w)).join('');
+  return svg(288, 3 * s + 2 * g + 6, grid + legend, 'Movement, examine and use keys');
 }
 
 /** A mouse with the mouselook button lit (Button 0 left, 1 right, 2 middle), beside the number pad's camera keys. */
@@ -132,7 +140,8 @@ function cameraArt(keys: KeyLookup): string {
   const look = lookCodes.map(baseOfCode).find((c) => /^MouseButton[0-2]$/.test(c)) ?? null;
   const btn = look ? Number(look.slice(-1)) : -1;
   const caption = lookCodes.length === 0 ? 'unbound' : btn >= 0 ? 'hold' : `hold ${retailKeyLabel(lookCodes[0]) || '?'}`;
-  const mx = 4; const my = 6; const mw = 52; const mh = 80;
+  const HEAD = 22; // the MOUSE / NUMBER PAD headers' band
+  const mx = 4; const my = HEAD + 2; const mw = 52; const mh = 80;
   const hot = (on: boolean): string => (on ? `fill="${C.hot}" stroke="${C.hotEdge}"` : `fill="${C.cap}" stroke="${C.capEdge}"`);
   const mouse = [
     `<rect x="${mx}" y="${my}" width="${mw}" height="${mh}" rx="26" fill="${C.cap}" stroke="${C.capEdge}"/>`,
@@ -144,7 +153,7 @@ function cameraArt(keys: KeyLookup): string {
   ].join('');
 
   // Number pad, physical layout: 7 8 9 / 4 5 6 / 1 2 3 / 0 (two wide) and the decimal point.
-  const s = 26; const g = 4; const px = 76; const py = 4;
+  const s = 26; const g = 4; const px = 76; const py = HEAD;
   const bound = new Map<string, { icon: string; tone: Cap['tone'] }>();
   const mark = (id: number, icon: string, tone: Cap['tone']): void => {
     const c = plainCode(keys, id);
@@ -171,14 +180,18 @@ function cameraArt(keys: KeyLookup): string {
 
   const lx = px + 3 * (s + g) + 10;
   const L = (id: number): string => keyLabel(keys, id);
+  const head = (x: number, text: string, w: number): string =>
+    `<text x="${x}" y="13" font-size="11" font-weight="700" letter-spacing="1.6" fill="${C.hotText}">${esc(text)}</text>`
+    + `<path d="M${x} 17.5h${w}" stroke="${C.hotEdge}" stroke-opacity=".45"/>`;
   const legend = [
-    legendRow(lx, 20, `${L(ACTION.camUp)} ${L(ACTION.camDown)}`.replace(/Num /g, ''), 'tilt'),
-    legendRow(lx, 42, `${L(ACTION.camLeft)} ${L(ACTION.camRight)}`.replace(/Num /g, ''), 'rotate'),
-    legendRow(lx, 64, L(ACTION.camOverhead).replace(/Num /g, ''), 'overhead'),
-    legendRow(lx, 86, L(ACTION.camDefault).replace(/Num /g, ''), 'reset'),
-    `<text x="${lx}" y="${py + 4 * s + 3 * g}" font-size="10" fill="${C.caption}">number pad</text>`,
+    head(mx, 'MOUSE', mw),
+    head(px, 'NUMBER PAD', 288 - px - 2),
+    legendRow(lx, py + 16, `${L(ACTION.camUp)} ${L(ACTION.camDown)}`.replace(/Num /g, ''), 'tilt'),
+    legendRow(lx, py + 38, `${L(ACTION.camLeft)} ${L(ACTION.camRight)}`.replace(/Num /g, ''), 'rotate'),
+    legendRow(lx, py + 60, L(ACTION.camOverhead).replace(/Num /g, ''), 'overhead'),
+    legendRow(lx, py + 82, L(ACTION.camDefault).replace(/Num /g, ''), 'reset'),
   ].join('');
-  return svg(288, 4 * s + 3 * g + 22, mouse + pad.join('') + legend, 'Camera controls');
+  return svg(288, py + 4 * s + 3 * g + 4, mouse + pad.join('') + legend, 'Camera controls');
 }
 
 /** The chat key. */

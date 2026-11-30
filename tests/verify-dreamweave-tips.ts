@@ -36,7 +36,7 @@ describe('catalog', () => {
       expect(/^[\x20-\x7e]+$/.test(t.title + t.body), `${t.id} is plain ASCII`).toBe(true);
       if (t.anchor !== 'none') expect(ANCHOR_SELECTORS[t.anchor], t.id).toBeTruthy();
     }
-    expect(TIPS.find((t) => t.id === 'welcome')!.body).toBe('Welcome to Dereth. These keys walk, turn and strafe you around. The gold ones are the ones you will use most.');
+    expect(TIPS.find((t) => t.id === 'welcome')!.body).toBe('Welcome to Dereth. These keys move you around and examine or use whatever you have selected. The gold ones are the ones you will use most.');
     expect(TIPS.find((t) => t.id === 'camera')!.body).toBe('Hold the middle mouse button and move the mouse to look around. The number pad turns the camera too, and the gold key puts it back behind you.');
     expect(TIPS.filter((t) => t.art).map((t) => [t.id, t.art])).toEqual([['welcome', 'move'], ['camera', 'camera'], ['chat', 'chat'], ['radar', 'radar']]);
   });
@@ -393,6 +393,21 @@ describe('art: the illustrations draw the live bindings', () => {
     expect(capWithIcon(svg, DOWN)).toBe('K');
     expect(legend(svg, 'forward')).toBe('I');
     expect(legend(svg, 'back')).toBe('K');
+  });
+
+  it('the move art carries Examine and Use on the top row, from their live bindings', () => {
+    const svg = renderArt('move', defaults);
+    expect(legend(svg, 'examine')).toBe('E');
+    expect(legend(svg, 'use')).toBe('R');
+    const moved = renderArt('move', rebound({ [ACTION.examine]: ['KeyV'], [ACTION.use]: ['KeyG'] }));
+    expect(legend(moved, 'examine')).toBe('V');
+    expect(legend(moved, 'use')).toBe('G');
+  });
+
+  it('the camera art heads its two groups MOUSE and NUMBER PAD', () => {
+    const svg = renderArt('camera', defaults);
+    expect(svg).toContain('>MOUSE</text>');
+    expect(svg).toContain('>NUMBER PAD</text>');
   });
 
   it('an unbound command shows ?, and a modifier or mouse binding is only the fallback', () => {
