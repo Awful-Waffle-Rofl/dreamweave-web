@@ -97,22 +97,28 @@ export class AccountFlow {
     this.deps.show(this.deps.creatorAvailable && !outcome.characters.some((c) => !c.deleted) ? 'creator' : 'character');
   }
 
-  private gen = 0;
+  private calls = 0;
+  private applied = 0;
+  private signOuts = 0;
 
   /**
    * List the account again (with summaries) for the select screen when it comes back from the creator, so a new
    * character shows its level and look. The signed-in credential is reused. An unreachable or failed list keeps what
    * the screen already has, and so does an answer with no summaries (the older ones stay). A character this tab already
-   * lists (the creator just recorded it) is kept even when the answer lacks it. The newest call wins: an older one that
-   * returns later is dropped, and so is any call still running when the player signs out.
+   * lists (the creator just recorded it) is kept even when the answer lacks it. The newest listed answer wins: an older one
+   * that returns later is dropped, a newer failure keeps an older success, and a call still running at sign out is dropped.
    */
   async refresh(): Promise<void> {
     const s0 = this.store.get().session;
     if (!s0) return;
-    const mine = ++this.gen;
+    const mine = ++this.calls;
+    const outs = this.signOuts;
     try {
       const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username: s0.username, password: s0.password, withSummaries: true });
-      if (outcome.kind !== 'listed' || mine !== this.gen) return;
+      // A failed answer never discards an older success; a listed one is dropped only after a sign out, or when a newer
+      // listed answer already went in.
+      if (outcome.kind !== 'listed' || outs !== this.signOuts || mine < this.applied) return;
+      this.applied = mine;
       this.store.update((s) => {
         const cur = s.session;
         if (!cur || cur.username !== s0.username || cur.password !== s0.password) return s; // signed out, or another account since
@@ -128,7 +134,7 @@ export class AccountFlow {
    * (never one with characters or an unclaimed one: forgetSignedInAccount), and go back to the Start screen.
    */
   signOut(): void {
-    this.gen++; // a refresh still running belongs to the account that left
+    this.signOuts++; // a refresh still running belongs to the account that left
     const who = this.store.get().session?.username ?? null;
     this.store.update((s) => ({ ...s, session: null, play: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
     this.deps.show('start');

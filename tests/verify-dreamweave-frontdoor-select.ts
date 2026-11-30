@@ -888,3 +888,71 @@ describe('refresh keeps the screen when the answer is thin, and the newest call 
     expect(r.store.get().session).toBeNull();
   });
 });
+
+// -------------------------------------------------------------------------
+describe('review round 3', () => {
+  it('N1: a kit that says "unavailable" once (no WebGL) keeps the chip on that, whatever the selection does', async () => {
+    const win = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const doc = win.document as Document;
+    const kit = new FakeLookPreview();
+    kit.onStatus = (cb) => { cb({ state: 'unavailable', reason: 'no webgl' }); return () => undefined; }; // once, on subscribe; setLook says nothing
+    const view = createSelectView({ doc, win, createPreview: () => kit, play: () => undefined, cancelPlay: () => undefined, memory: memoryOf(), now: () => NOW });
+    doc.body.append(view.el);
+    view.update(stateOf(sessionOf()));
+    const chip = view.el.querySelector<HTMLElement>('.dwfs-chip')!;
+    expect(chip.hidden).toBe(false);
+    expect(chip.textContent).toBe(C.previewUnavailable);
+    (view.el.querySelectorAll<HTMLElement>('.dwfs-card')[1]).click(); // a new selection
+    expect(chip.textContent).toBe(C.previewUnavailable);
+  });
+
+  it('N1: a normal kit still shows loading on a new selection and clears on ready', async () => {
+    const r = await viewRig();
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    r.card("Tal'mor").click();
+    expect(r.q('.dwfs-chip').textContent).toBe(C.previewLoading);
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.q('.dwfs-chip').hidden).toBe(true);
+  });
+
+  it('N2: a key with Alt, Ctrl, Meta or Shift is left to the browser (Alt+Left is Back)', async () => {
+    const r = await viewRig();
+    for (const mod of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const) {
+      const ev = new r.win.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true, [mod]: true });
+      r.card('Aerin Vale').dispatchEvent(ev);
+      expect(ev.defaultPrevented, mod).toBe(false);
+      expect(r.q('.dwfs-title-name').textContent, mod).toBe('Aerin Vale');
+    }
+    const plain = new r.win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    r.card('Aerin Vale').dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(true);
+  });
+
+  it('N4: arriving does not steal focus from something already focused', async () => {
+    const win = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const doc = win.document as Document;
+    const other = doc.createElement('input');
+    doc.body.append(other);
+    other.focus();
+    const view = createSelectView({ doc, win, play: () => undefined, cancelPlay: () => undefined, memory: memoryOf(), now: () => NOW });
+    doc.body.append(view.el);
+    view.update(stateOf(sessionOf()));
+    expect(doc.activeElement).toBe(other);
+  });
+
+  it('N3: a newer FAILED refresh does not discard an older success, and a newer success still beats an older one', async () => {
+    const store = createStore({ ...initialState(), view: 'character', session: sessionOf({ summaries: null }) });
+    const pending: Array<(o: ListOutcome) => void> = [];
+    const flow = new AccountFlow(store, {
+      server: 'dreamweave', bridgeUrl: 'wss://x', save: async () => undefined, getStored: async () => null, show: () => undefined,
+      list: () => new Promise<ListOutcome>((res) => pending.push(res)),
+    });
+    const a = flow.refresh();
+    const b = flow.refresh();
+    pending[1]({ kind: 'unreachable' }); // the newer call fails first
+    await b;
+    pending[0](listed(SLOTS, golden())); // the older one succeeds afterwards
+    await a;
+    expect(store.get().session!.summaries!.characters.map((c) => c.level)).toEqual([126, 12]);
+  });
+});

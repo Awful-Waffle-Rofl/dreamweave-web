@@ -236,6 +236,9 @@ class SelectView {
   private focusFirst(): void {
     if (this.focusedOnce || this.selected === null) return;
     this.focusedOnce = true;
+    // Only from nowhere: something the player (or another screen) already focused keeps it.
+    const at = this.deps.doc.activeElement;
+    if (at && at !== this.deps.doc.body) return;
     try { this.cardEls.get(this.selected)?.focus(); } catch { /* detached */ }
   }
 
@@ -295,6 +298,7 @@ class SelectView {
 
   /** Arrow keys, Home and End move the selection (and the focus) over the playable cards; pending deletions are skipped. */
   private onKey(e: KeyboardEvent): void {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return; // Alt+Left is the browser's Back, and so on
     const playable = this.cards.filter((c) => !c.deleted);
     if (playable.length === 0 || this.locked()) return;
     const at = playable.findIndex((c) => c.guid === this.selected);
@@ -388,7 +392,9 @@ class SelectView {
     const key = JSON.stringify([c.guid, owner, sum.look]);
     if (key === this.previewKey) return;
     this.previewKey = key;
-    this.status = { state: 'loading' }; // at once: the kit's own 'loading' only follows after 150 ms
+    // At once: the kit's own 'loading' only follows after 150 ms. A kit that said it cannot run (no WebGL) says so once and
+    // never again, so that stays.
+    if (this.status?.state !== 'unavailable') this.status = { state: 'loading' };
     void this.preview.setLook(sum.look, owner).catch(() => undefined);
   }
 
