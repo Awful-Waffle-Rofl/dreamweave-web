@@ -105,6 +105,8 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 .dwfc-blurb{position:relative;display:flex}
 .dwfc-blurb .dwfc-chip{width:100%;min-height:44px;height:auto;padding:6px 8px;font-size:13px;line-height:1.2}
 .dwfc-blurb-box{visibility:hidden;opacity:0;position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);width:250px;max-width:calc(100vw - 32px);background:var(--dw-raised);color:var(--dw-text);border:1px solid var(--dw-border-tip);border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5;box-shadow:0 12px 32px rgba(0,0,0,.45);transition:opacity .15s;z-index:5;text-align:left;pointer-events:none}
+.dwfc-blurb[data-pos="start"] .dwfc-blurb-box{left:0;transform:none}
+.dwfc-blurb[data-pos="end"] .dwfc-blurb-box{left:auto;right:0;transform:none}
 .dwfc-blurb:hover .dwfc-blurb-box,.dwfc-blurb:focus-within .dwfc-blurb-box{visibility:visible;opacity:1}
 .dwfc-attrs{display:flex;flex-direction:column;gap:4px}
 .dwfc-attr{display:grid;grid-template-columns:22px 96px minmax(0,1fr) 32px;align-items:center;gap:8px}
@@ -132,13 +134,10 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 .dwfc-skill .dwfc-step{width:32px;height:32px}
 .dwfc-ib{width:20px;height:20px;flex:none;border-radius:50%;border:1px solid var(--dw-border-tip);background:transparent;color:var(--dw-text-4);font:inherit;font-size:11px;cursor:help;padding:0}
 .dwfc-nomatch{margin:0;padding:16px 12px;font-size:13px;color:var(--dw-text-5)}
-.dwfc-pop{position:absolute;right:calc(100% + 12px);width:260px;z-index:6;padding:12px 14px;border-radius:10px;background:var(--dw-raised);border:1px solid var(--dw-border-tip);box-shadow:0 12px 32px rgba(0,0,0,.45);font-size:13px;line-height:1.5;color:var(--dw-text-2);pointer-events:none}
+.dwfc-pop{position:absolute;left:0;right:0;z-index:6;padding:12px 14px;border-radius:10px;background:var(--dw-raised);border:1px solid var(--dw-border-tip);box-shadow:0 12px 32px rgba(0,0,0,.45);font-size:13px;line-height:1.5;color:var(--dw-text-2);pointer-events:none}
 .dwfc-pop[hidden]{display:none}
 .dwfc-pop strong{display:block;color:var(--dw-text);margin-bottom:4px}
 .dwfc-state{max-width:520px;margin:48px auto;display:flex;flex-direction:column;gap:14px;align-items:flex-start}
-@media (max-width:1099px){
-  .dwfc-pop{right:0;left:0;width:auto;top:auto !important;bottom:calc(100% + 8px)}
-}
 @media (prefers-reduced-motion:reduce){.dwfc-blurb-box{transition:none}}
 `;
 }

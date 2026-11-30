@@ -51,7 +51,7 @@ export interface CreatorViewDeps {
   createPreview?: (canvas: HTMLCanvasElement) => PreviewLike | null;
   create(c: Creator, who: CreateCredentials): Promise<CreateResult>;
   /** The character exists on the server: list it in the session. Always runs, even when the view was left mid-create. */
-  record(r: { name: string; guid: number }): void;
+  record(r: { name: string; guid: number; username: string }): void;
   /** Then leave the creator. Runs only while the creator is still on screen. */
   leave(): void;
   /** "Back to your characters" (offered only when the account has some). */
@@ -372,6 +372,8 @@ class CreatorView {
     this.pop.hidden = true;
     this.skillWrap = h(d, 'div', 'dwfc-skillwrap', this.pop, this.list);
     this.skillWrap.addEventListener('mouseleave', () => this.hidePopover());
+    // A focus scroll (or a wheel) moves the row under the popover: follow it.
+    this.list.addEventListener('scroll', () => { if (this.helpSkill !== null) this.positionPopover(); });
     this.skillWrap.addEventListener('focusout', (e) => {
       const to = (e as FocusEvent).relatedTarget as Node | null;
       if (!to || !this.skillWrap.contains(to)) this.hidePopover();
@@ -550,7 +552,7 @@ class CreatorView {
     const c = this.c!;
     const d = this.deps.doc;
     this.keepFocus(() => {
-      this.styles.replaceChildren(...offeredPresets(c.catalog).map((p) => {
+      this.styles.replaceChildren(...offeredPresets(c.catalog).map((p, i) => {
         const b = this.chip(p.name, p.id === c.choices.presetId, `style:${p.id}`, () => {
           const next = switchPreset(c, p.id);
           if (next) { this.c = next; this.syncStartArea(true); this.changed(); }
@@ -559,7 +561,10 @@ class CreatorView {
         box.id = `${this.uid}-blurb-${p.id}`;
         box.setAttribute('role', 'tooltip');
         b.setAttribute('aria-describedby', box.id);
-        return h(d, 'span', 'dwfc-blurb', b, box);
+        const wrap = h(d, 'span', 'dwfc-blurb', b, box);
+        // The first and last chip of a row keep their blurb inside the column (left / right aligned, not centred).
+        if (i % 3 === 0) wrap.dataset.pos = 'start'; else if (i % 3 === 2) wrap.dataset.pos = 'end';
+        return wrap;
       }));
     });
   }
@@ -676,9 +681,15 @@ class CreatorView {
     for (const r of this.list.querySelectorAll<HTMLElement>('[data-help]')) r.removeAttribute('data-help');
     rowEl.dataset.help = '1';
     this.pop.replaceChildren(h(this.deps.doc, 'strong', '', vm.name), popoverText(vm));
-    const top = rowEl.getBoundingClientRect().top - this.skillWrap.getBoundingClientRect().top - 8;
-    this.pop.style.top = `${Math.max(0, Math.round(top))}px`;
+    // Inside the list area (never outside the panel, which clips): over the half of the list the row is NOT in, so the
+    // row stays visible. Anchored with CSS (top or bottom), so it never depends on a measured height.
     this.pop.hidden = false;
+    const wrapRect = this.skillWrap.getBoundingClientRect();
+    const rowRect = rowEl.getBoundingClientRect();
+    const rowMid = rowRect.top + rowRect.height / 2 - wrapRect.top;
+    const upper = wrapRect.height > 0 && rowMid < wrapRect.height / 2;
+    this.pop.style.top = upper ? 'auto' : '4px';
+    this.pop.style.bottom = upper ? '4px' : 'auto';
   }
 
   // -- the preview ------------------------------------------------------------
@@ -712,7 +723,7 @@ class CreatorView {
     const c = this.c!;
     const s = startAreaFor(c.catalog, c.choices.heritage, warn ? (m) => this.warn(m) : () => undefined);
     this.startBlocked = s === null;
-    if (s) { c.choices.startArea = s.index; this.town = s.name; } else this.town = '';
+    if (s) { c.choices.startArea = s.index; this.town = s.name; if (this.banner === C.noStartArea) this.banner = null; } else this.town = '';
   }
 
   private snapshot(c: Creator): Creator {
@@ -734,20 +745,27 @@ class CreatorView {
       return;
     }
     this.syncStartArea(false);
-    if (this.startBlocked) { this.banner = C.noStartArea; this.renderMid(); return; }
+    if (this.startBlocked) { this.banner = C.noStartArea; this.renderMid(); this.createBtn.focus(); return; }
     // The server gets a SNAPSHOT: the message is built from it after the login, long after the click.
     const snapshot = this.snapshot(c);
     this.busy = true; this.banner = null; this.nameError = null;
     this.renderMid();
     let result: CreateResult;
     try { result = await this.deps.create(snapshot, { username: session.username, password: session.password }); } catch { result = { kind: 'error', message: CREATOR_COPY.unreachable }; }
-    // The character exists whatever happened to this view meanwhile: the session always lists it.
-    if (result.kind === 'created') this.deps.record({ name: result.name, guid: result.guid });
+    // The character exists whatever happened to this view meanwhile: the session of the account that made it lists it.
+    // A throwing record must not leave the view stuck busy and inert, so the recovery is in the finally.
+    try {
+      if (result.kind === 'created') {
+        try { this.deps.record({ name: result.name, guid: result.guid, username: session.username }); } catch (e) { console.warn('[DreamWeave] could not list the new character', e); }
+      }
+    } finally {
+      if (!this.disposed) { this.busy = false; this.renderMid(); }
+    }
     if (this.disposed) return;
-    this.busy = false;
-    if (result.kind === 'created') { this.renderMid(); this.deps.leave(); return; }
+    if (result.kind === 'created') { this.deps.leave(); return; }
     if (result.kind === 'name') { this.nameError = result.message; this.renderMid(); this.nameInput.focus(); return; }
     this.banner = result.message;
     this.renderMid();
+    this.createBtn.focus();
   }
 }

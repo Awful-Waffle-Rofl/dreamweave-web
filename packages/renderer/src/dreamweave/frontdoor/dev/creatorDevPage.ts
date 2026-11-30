@@ -63,19 +63,25 @@ if (params.get('probe') === '1') {
       pageScroll: Math.max(rootEl.scrollHeight - rootEl.clientHeight, document.documentElement.scrollHeight - document.documentElement.clientHeight),
       list: list ? [list.scrollHeight, list.clientHeight] : null, look: look ? [look.scrollHeight, look.clientHeight] : null,
       doll: rect('.dwfc-doll'), play: rect('.dwfc-play'), lookRect: rect('.dwfc-look'), mid: rect('.dwfc-mid'),
+      popRect: rect('.dwfc-pop'), listTop: list ? list.scrollTop : null, listRect: rect('.dwfc-list'),
+      popIn: (() => { const p = q('.dwfc-pop'); const w = q('.dwfc-play'); if (!p || p.hidden || !w) return null; const a = p.getBoundingClientRect(), b = w.getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom; })(),
+      blurbsIn: (() => { const w = q('.dwfc-play'); const bs = [...document.querySelectorAll<HTMLElement>('.dwfc-blurb-box')].filter((e) => e.style.visibility === 'visible'); if (!w) return null; const b = w.getBoundingClientRect(); return bs.map((e) => { const a = e.getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom; }); })(),
       playOverflow: (() => { const p = q('.dwfc-play'); return p ? [p.scrollHeight, p.clientHeight] : null; })(),
     };
     const out = document.createElement('pre');
     out.id = 'probe';
     out.textContent = JSON.stringify(probe);
     document.body.append(out);
-  }, 4000);
+  }, Math.max(4000, Number(params.get('delay') ?? 0) + 2500));
 }
 
 // ?act=tab:clothes,preset:Free Mage,up:Life Magic,help:War Magic: scripted states for screenshots.
 const acts = (params.get('act') ?? '').split(',').filter(Boolean);
 if (acts.length) {
+  // ?delay=<ms> holds the acts back until the page's layout has settled (fonts, the doll), for screenshots.
+  const startAt = Date.now() + Number(params.get('delay') ?? 0);
   const timer = setInterval(() => {
+    if (Date.now() < startAt) return;
     if (!document.querySelector('.dwfc')) return;
     clearInterval(timer);
     const all = (sel: string): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(sel)];
@@ -84,6 +90,8 @@ if (acts.length) {
       const arg = rest.join(':');
       if (kind === 'tab') all('[role="tab"]').find((t) => t.textContent?.toLowerCase() === arg)?.click();
       if (kind === 'preset') all('.dwfc-play .dwfc-chip').find((t) => t.textContent === arg)?.click();
+      // Re-applied for a few seconds: a headless run may deliver a stray mouseleave that would hide it again.
+      if (kind === 'hover') { let n = 0; const iv = setInterval(() => { all('.dwfc-skill').find((r) => r.querySelector('.dwfc-skill-name')?.textContent === arg)?.dispatchEvent(new Event('mouseenter')); if (++n > 40) clearInterval(iv); }, 250); }
       if (kind === 'up' || kind === 'help') {
         const row = all('.dwfc-skill').find((r) => r.querySelector('.dwfc-skill-name')?.textContent === arg);
         if (kind === 'up') row?.querySelector<HTMLElement>('[aria-label^="Raise"]')?.click();
@@ -91,6 +99,7 @@ if (acts.length) {
       }
       if (kind === 'search') { const i = document.querySelector<HTMLInputElement>('.dwfc-search input')!; i.value = arg; i.dispatchEvent(new Event('input', { bubbles: true })); }
       if (kind === 'name') { const i = document.querySelector<HTMLInputElement>('.dwfc-name-input')!; i.value = arg; i.dispatchEvent(new Event('input', { bubbles: true })); }
+      if (kind === 'blurbs') { const b = all('.dwfc-blurb-box'); for (const e of [b[0], b[b.length - 1]]) { e.style.visibility = 'visible'; e.style.opacity = '1'; } }
       if (kind === 'create') document.querySelector<HTMLElement>('.dwfc-create')?.click();
     }
   }, 100);

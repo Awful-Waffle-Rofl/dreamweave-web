@@ -33,6 +33,7 @@ import { startAreaFor, townIndex } from '../packages/renderer/src/dreamweave/fro
 import { createForSession, type CreateResult } from '../packages/renderer/src/dreamweave/frontdoor/creator/create.js';
 import { lookRows, lookTabs, skillGroups } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
 import type { PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
+import { createCreatorView } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import type { PreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import { CREATOR_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
 import { CHARGEN_SET_PATH, resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
@@ -296,9 +297,9 @@ async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number
   await ticks(2);
   return { door, doc, win, creates, warns, previews, nextCreate };
 }
-async function signIn(r: Rig): Promise<void> {
+async function signIn(r: Rig, name = 'lanternrunner'): Promise<void> {
   const set = (id: string, v: string): void => { const i = r.doc.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new r.win.Event('input', { bubbles: true })); };
-  set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
+  set('dwfd-acct', name); set('dwfd-pw', 'hunter2hunter2');
   r.doc.querySelector('form')!.dispatchEvent(new r.win.Event('submit', { cancelable: true, bubbles: true }));
   await ticks(12);
 }
@@ -889,6 +890,12 @@ describe('review fixes (#15)', () => {
     await new Promise((res) => setTimeout(res, 80));
     expect(r.door.state().view).toBe('start');
     expect(r.doc.querySelector('.dwfc')).toBeNull();
+    expect(r.door.state().account.busy).toBe(false); // Continue works again
+    expect(r.door.state().account.result).toEqual({ kind: 'none' });
+    await signIn(r, 'second');
+    await new Promise((res) => setTimeout(res, 80));
+    expect(r.door.state().session?.username).toBe('second');
+    expect(r.door.state().view).toBe('creator');
   });
 
   it('the skill popover shows when focus is on either arrow, not only the (i)', async () => {
@@ -906,5 +913,74 @@ describe('review fixes (#15)', () => {
     expect(root(a).dataset.compact).toBe('1');
     const b = await creatorRig({ size: { w: 1920, h: 940 } });
     expect(root(b).dataset.compact).toBe('0');
+  });
+
+  it('a character made mid-create is listed only for the account that made it, not for a later sign-in as another', async () => {
+    const r = await creatorRig();
+    typeName(r, 'Aelith Vane');
+    let release: () => void = () => undefined;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    r.door.signOut();
+    r.nextCreate.gate = null;
+    await signIn(r, 'someoneelse');
+    release();
+    await ticks();
+    expect(r.door.state().session?.username).toBe('someoneelse');
+    expect(r.door.state().session!.characters).toEqual([]);
+  });
+
+  it('a throwing record cannot leave the view stuck: busy and inert clear and the view still leaves', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const doc = win.document as Document;
+    const rootEl = doc.createElement('div');
+    rootEl.id = FRONT_DOOR_ROOT_ID;
+    doc.body.append(rootEl);
+    const leave = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const view = createCreatorView({
+      doc, state: () => ({ session: { username: 'a', password: 'b', accountName: 'a', characters: [], slotCount: 11, likelyCreated: false, notice: null } }) as never,
+      loadCatalog: async () => ({ ok: true as const, catalog: catalogOf(richRaw()) }),
+      create: async () => ({ kind: 'created', name: 'Aelith Vane', guid: 1 }),
+      record: () => { throw new Error('boom'); }, leave, onBack: () => undefined, random: seeded(1), warn: () => undefined,
+    });
+    rootEl.append(view.el);
+    await ticks();
+    const input = doc.querySelector<HTMLInputElement>('.dwfc-name-input')!;
+    input.value = 'Aelith Vane';
+    input.dispatchEvent(new win.Event('input', { bubbles: true }));
+    doc.querySelector<HTMLButtonElement>('.dwfc-create')!.click();
+    await ticks();
+    expect(warn).toHaveBeenCalled();
+    expect(leave).toHaveBeenCalledTimes(1);
+    for (const sel of ['.dwfc-look', '.dwfc-play', '.dwfc-name-input']) expect(doc.querySelector(sel)!.hasAttribute('inert'), sel).toBe(false);
+    expect(doc.querySelector<HTMLButtonElement>('.dwfc-create')!.disabled).toBe(false);
+  });
+
+  it('the no-start-area banner clears once a heritage with a listed area is picked; Create is refocused after the banner', async () => {
+    const raw = richRaw() as { rules: { start_areas: unknown[] }; presets: Array<Record<string, unknown>> };
+    raw.rules.start_areas = [{ index: 4, name: 'OlthoiLair' }]; // Aluvian lists none of its areas; OlthoiAcid starts there
+    raw.presets.push({ ...(raw.presets[2] as object), id: 'mixed', name: 'Mixed', order: 70, heritages: [1, 13], template_option: 0,
+      attributes: { strength: 10, endurance: 10, coordination: 10, quickness: 10, focus: 10, self: 10 }, skills: { specialized: [], trained: [] } });
+    const r = await creatorRig({ raw });
+    byText(r, '.dwfc-chip', 'Mixed').click();
+    typeName(r, 'Aelith Vane');
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks();
+    expect(one(r, '.dwfc-mid > .dwfc-err').textContent).toBe(C.noStartArea);
+    expect(r.doc.activeElement).toBe(one(r, '.dwfc-create'));
+    fk(r, 'her:13').click();
+    expect(one<HTMLElement>(r, '.dwfc-mid > .dwfc-err').hidden).toBe(true);
+    expect(one(r, '.dwfc-starts').textContent).toBe('Starts in OlthoiLair');
+  });
+
+  it('the first and last starting-style blurbs are anchored inside the column; the popover lives inside the list area', async () => {
+    const r = await creatorRig();
+    const boxes = all(r, '.dwfc-blurb');
+    expect(boxes[0].dataset.pos).toBe('start');
+    expect(boxes[1].dataset.pos).toBeUndefined();
+    expect(boxes[2].dataset.pos).toBe('end');
+    expect(one(r, '.dwfc-pop').parentElement).toBe(one(r, '.dwfc-skillwrap'));
   });
 });
