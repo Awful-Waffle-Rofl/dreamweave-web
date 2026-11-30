@@ -22,6 +22,7 @@ import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterIn
 import { SpellEffects } from '../../../effects/SpellEffects.js';
 import { PhysicsScriptPlayer } from '../../../effects/PhysicsScriptPlayer.js';
 import { resolveEmitterSprite } from '../../../effects/EmitterSprite.js';
+import type { ParticleSpriteOptions } from '../../../effects/ParticleSystem.js';
 import { playCreationDefaultScript } from '../../../effects/PlayScriptResolve.js';
 import type { SoundPlayer } from '../../../audio/SoundPlayer.js';
 import type { TextureManager } from '../../../models/TextureManager.js';
@@ -34,6 +35,12 @@ export interface PreviewEffects {
   detach(figure: THREE.Object3D): void;
   /** Advance by `dt` seconds. True while anything is live (the view must keep drawing). */
   update(dt: number): boolean;
+  /**
+   * The scene nodes the effects draw now. World-frame emitters (the Umbraen smoke) hang off the scene, not
+   * the figure, so the figure release (PreviewFigures.releaseExcept) must count these as live too, or it
+   * disposes their sprite textures under them.
+   */
+  liveRoots(): THREE.Object3D[];
   dispose(): void;
 }
 
@@ -43,10 +50,19 @@ export interface PreviewEffectsSources {
   textures: Pick<TextureManager, 'getTexture'>;
   /** A Setup's DefaultScript DID (0 / undefined: none). */
   setupDefaultScript(setupId: number): number | undefined;
+  /** The hooks' sound player (default: silent; the front door has no audio). */
+  soundPlayer?: SoundPlayer;
 }
 
 /** No audio in the front door: SoundTable / Sound hooks play nothing. */
 const SILENT = { playPositionalSound: () => undefined, effectsVolume: 0 } as unknown as SoundPlayer;
+
+/** Whether a resolved emitter sprite draws any texture (its own map, or a map on one of its GfxObj surfaces). */
+function spriteTextured(s: ParticleSpriteOptions | null): boolean {
+  if (!s) return false;
+  if (s.map) return true;
+  return !!s.gfx?.gfxObjs.some((subs) => subs.some((sub) => !!sub.surface.map));
+}
 
 export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSources): PreviewEffects {
   const spellEffects = new SpellEffects(scene);
@@ -56,20 +72,29 @@ export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSour
     try { return parse(new DatReader(data)); } catch { return null; }
   };
   const loadScript = (id: number): PhysicsScript | null => read(id, (r) => PhysicsScript.read(r));
+  // resolveEmitterSprite caches per DAT + texture source + HW GfxObj itself.
+  const sprite = (info: ParticleEmitterInfo) => resolveEmitterSprite(info, src.db, src.textures);
   const player = new PhysicsScriptPlayer({
     spellEffects,
-    soundPlayer: SILENT,
-    loadEmitterInfo: (id) => read(id, (r) => new ParticleEmitterInfo(r)),
+    soundPlayer: src.soundPlayer ?? SILENT,
+    // An emitter whose sprite carries no texture draws solid squares over the figure: ParticleSystem's
+    // white fallback (no sprite), or the GfxObj's surfaces with their maps missing (a texture the set
+    // lacks: resolveEmitterSprite still builds the GfxObj, every surface map-less). Left out instead.
+    loadEmitterInfo: (id) => {
+      const info = read(id, (r) => new ParticleEmitterInfo(r));
+      return info && spriteTextured(sprite(info)) ? info : null;
+    },
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     loadScript,
-    // resolveEmitterSprite caches per DAT + texture source + HW GfxObj itself.
-    resolveEmitterSprite: (info) => resolveEmitterSprite(info, src.db, src.textures),
+    resolveEmitterSprite: sprite,
   });
   let disposed = false;
   return {
     attach(figure, setupId) {
       if (disposed) return false;
       // The world's own InitDefaults step (LocalPlayerObject initSetupDefaults).
+      // play runs the script's time-zero hooks at once, so its emitters are already live (liveRoots) when the
+      // controller releases what the old figure drew, right after showing this one.
       return playCreationDefaultScript(figure, src.setupDefaultScript(setupId), loadScript, (script, a) => player.play(script, a)) !== undefined;
     },
     detach(figure) {
@@ -80,6 +105,9 @@ export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSour
       player.update(dt);
       spellEffects.update(dt);
       return spellEffects.activeCount > 0 || player.countActive(() => true) > 0;
+    },
+    liveRoots() {
+      return disposed ? [] : spellEffects.liveObjects();
     },
     dispose() {
       if (disposed) return;

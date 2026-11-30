@@ -29,6 +29,9 @@ import { createPreviewEffects, type PreviewEffects } from './effects.js';
 import { figureSwatchData, resolveSwatches, type SwatchRef } from './swatches.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type PreviewStatus, type ShownFigure, type StatusListener } from './controller.js';
 
+/** The effects-only frame cap: ~30 fps (two 60 Hz frames, with slack for frame timing jitter). */
+export const EFFECTS_FRAME_MS = 1000 / 30 - 2;
+
 /** The slice of THREE.WebGLRenderer the kit uses (a test passes a fake through `createRenderer`). */
 export interface PreviewRenderer {
   setClearColor(color: THREE.ColorRepresentation, alpha?: number): void;
@@ -85,7 +88,9 @@ export interface PreviewOptions {
   /** The figure's Setup DefaultScript player over the kit's scene and DAT (default createPreviewEffects). */
   createEffects?: (scene: THREE.Scene, figures: PreviewFigures) => PreviewEffects;
   /** The controller (default PreviewController); `show` is how a built figure reaches the view. */
-  createController?: (figures: PreviewFigures, show: (f: ShownFigure) => void, env?: ControllerEnv) => PreviewController;
+  createController?: (
+    figures: PreviewFigures, show: (f: ShownFigure) => void, env?: ControllerEnv, liveExtras?: () => Iterable<THREE.Object3D>,
+  ) => PreviewController;
 }
 
 interface PreviewBase {
@@ -180,6 +185,8 @@ class PreviewView {
   private raf: number | null = null;
   private last = 0;
   private dirty = true;
+  /** The frame time of the last draw (the effects-only frame cap). */
+  private lastDrawAt = 0;
   private lost = false;
   private disposed = false;
   private frameCount = 0;
@@ -196,7 +203,11 @@ class PreviewView {
     this.fetcher = opts.fetcher ?? new ChargenSetFetcher({ baseUrl: opts.baseUrl, fetch: opts.fetch });
     this.figures = new PreviewFigures(this.fetcher);
     const show = (f: ShownFigure): void => this.showFigure(f);
-    this.controller = opts.createController ? opts.createController(this.figures, show, opts.env) : new PreviewController(this.figures, show, opts.env);
+    // The figure release keeps what the effects draw (their sprite textures): effects.ts liveRoots.
+    const liveExtras = () => this.effects.liveRoots();
+    this.controller = opts.createController
+      ? opts.createController(this.figures, show, opts.env, liveExtras)
+      : new PreviewController(this.figures, show, opts.env, liveExtras);
     this.animator = opts.createAnimator ? opts.createAnimator(this.figures) : new ChargenViewAnimator(this.figures.db);
     this.timers = opts.env ?? { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     this.zoomT = this.zoomTarget = opts.zoomedIn ? 1 : 0;
@@ -343,9 +354,14 @@ class PreviewView {
       if (this.animator.update(dt)) this.dirty = true;
       if (this.animator.playing) moving = true;
     }
-    // Live emitters move every frame (they keep the loop running while they last).
-    if (this.effects.update(dt)) { this.dirty = true; moving = true; }
-    if (this.dirty) { this.draw(); this.dirty = false; }
+    // Live emitters keep the loop running while they last (an endless one, the Umbraen smoke, for as long as
+    // the figure is up). Alone they redraw at most EFFECTS_FRAME_MS apart: a front door page left open on a
+    // figure with an endless emitter need not draw at the display's full rate.
+    if (this.effects.update(dt)) {
+      moving = true;
+      if (now - this.lastDrawAt >= EFFECTS_FRAME_MS) this.dirty = true;
+    }
+    if (this.dirty) { this.draw(); this.dirty = false; this.lastDrawAt = now; }
     if (moving && this.frameSched) this.raf = this.frameSched.request((t) => this.tick(t));
   }
 

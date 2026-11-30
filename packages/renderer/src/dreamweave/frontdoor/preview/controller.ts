@@ -66,6 +66,8 @@ export class PreviewController {
     readonly figures: PreviewFigures,
     private readonly show: (f: ShownFigure) => void,
     private readonly env: ControllerEnv = defaultEnv,
+    /** What else the view draws besides the figure (its DefaultScript's emitters: effects.ts liveRoots). */
+    private readonly liveExtras: () => Iterable<THREE.Object3D> = () => [],
   ) {
     this.intent = new IntentRest(() => env.intentAllowed(), env);
   }
@@ -221,8 +223,8 @@ export class PreviewController {
     this.show(f);
     // The replaced figure (and any superseded build) is not drawn any more: free its materials and
     // textures, and take the textures out of the global sampler registry, or a long-lived page grows
-    // by every figure it ever built.
-    this.stats.released += this.figures.releaseExcept([f.group]);
+    // by every figure it ever built. The figure's emitters are live too (show just started them).
+    this.stats.released += this.figures.releaseExcept([f.group, ...this.liveExtras()]);
     this.end(gen, status);
   }
 

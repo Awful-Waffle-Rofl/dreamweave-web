@@ -126,8 +126,10 @@ gmCG3DView does:
   StopAnimation).
 
 The kit also handles the rest of its own lifecycle:
-- It requests an animation frame only while something moves (the idle loop, a zoom easing in) or after a
-  change (a new figure, a turn, a resize); in the rest pose with nothing changing, the loop idles.
+- It requests an animation frame only while something moves (the idle loop, a zoom easing in, live
+  particles from the figure's DefaultScript) or after a change (a new figure, a turn, a resize); in the rest
+  pose with nothing changing and no live particles, the loop idles. Live particles alone redraw at about
+  30 fps (`EFFECTS_FRAME_MS`); a figure with an endless emitter (the Umbraen smoke) keeps that up while shown.
 - If the view's animation cannot start when a figure appears (its file not resident yet), it is tried again
   every 500 ms, up to 20 times (`ANIMATION_RETRY_MS`, `ANIMATION_RETRIES`), and on every frame in between.
 - A `ResizeObserver` keeps the drawing buffer at CSS size x `devicePixelRatio`.
