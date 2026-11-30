@@ -5966,6 +5966,7 @@ async function main() {
   /** The gameplay UI (the HUD): up when the login hold begins, else at the game start (session/GameplayUiShow.ts). */
   const gameplayUi = new GameplayUiShow(() => {
     console.log(`[AC] Gameplay UI up (${sessionEventGate.isHolding ? 'during the arrival hold' : 'at the game start'})`);
+    frontDoorHandoff.progress(); // DreamWeave front door: the world is coming up (handoff.ts no-progress timeout)
     gameUI.showGame();
     // FAITHFUL.447 — restore panel-visibility layout AFTER showGame().
     // The earlier FAITHFUL.444 placement (right after GameUI
@@ -9324,8 +9325,8 @@ async function main() {
     if (doorTakesOver) {
       // DreamWeave front door: a world that had started to come up (a failed or timed-out enter) is torn down as
       // raiseServerDied does; no enter may fire later; the password lives in the door's session, not here.
+      worldReporter?.left('disconnected', { endCause: 'local' }); // named before teardownWorldState, as raiseServerDied does
       if (gameStarted || gameplayUi.isShown) teardownWorldState();
-      worldReporter?.left('disconnected', { endCause: 'local' });
       autoEnterTimer.cancel();
       acePassword = '';
     }
@@ -19871,6 +19872,7 @@ async function main() {
               // (retail HandleCreateObject never touches Attribute2nd).
               applyOwnFirstSpawn(playerState, obj.name);
               console.log(`[AC] ACE: start position ${worldX.toFixed(0)}, ${worldZ.toFixed(0)} (landblock 0x${pos.landblock.toString(16)})`);
+              frontDoorHandoff.progress(); // DreamWeave front door: the landblock load starts (handoff.ts no-progress timeout)
               startGame(worldX, worldZ, mode.kind === 'outdoor' && mode.surfaceCellId !== 0
                 ? { cellId: mode.surfaceCellId, z: pos.z } : null);
             }
@@ -20394,12 +20396,15 @@ async function main() {
         // The hold begins now (the world packs may still be on their way): the gate's cap counts from here.
         const heldSince = performance.now();
         console.log(`[AC:DatStream] portal-space gate: holding for cell 0x${dest.toString(16).padStart(8, '0')}`);
+        frontDoorHandoff.progress(); // DreamWeave front door: the arrival hold begins (handoff.ts no-progress timeout)
         // RELEASE.streaming-charselect-weight — the latest point the world packs are awaited.
         return (worldPending && streamedWorldReady ? streamedWorldReady : Promise.resolve()).then(() => {
+          frontDoorHandoff.progress(); // DreamWeave front door: the world packs are in; the cells prefetch next
           const prefetch = cellGate.prefetch(dest, roots, hudArt, { since: heldSince });
           dddStatus.check(); // PreFetchCells counts what is missing as soon as it asks
           return prefetch;
         }).then((o) => {
+          frontDoorHandoff.progress(); // DreamWeave front door: the destination cells are resident (or given up)
           const st = sum();
           console.log(`[AC:DatStream] portal-space gate: ${o.ok ? 'resident' : 'gave up'} after ${Math.round(o.ms)} ms — net ${st.netBytes - before.netBytes} B / ${st.netObjects - before.netObjects} objects, cache ${st.cacheBytes - before.cacheBytes} B`);
           if (!o.ok) {

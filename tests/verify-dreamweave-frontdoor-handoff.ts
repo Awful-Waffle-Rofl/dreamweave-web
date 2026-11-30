@@ -144,6 +144,37 @@ describe('the hand-off controller: Play to the world', () => {
     expect(h.preWorld()).toBe(false);
   });
 
+  it('while entering, a list that is not the engine\'s resume is dropped (no second enter)', async () => {
+    const { h, door, clock } = rig();
+    h.attach(door);
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    ask(h);
+    await clock.advance(0);
+    h.characterList(ENGINE_LIST, { resuming: false });
+    expect(h.characterList(ENGINE_LIST, { resuming: false })).toEqual({ kind: 'ignore' });
+    expect(h.state()).toBe('entering');
+  });
+
+  it('a late game start with no enter of ours under way never hides the door (door up, pending, or after an abort)', async () => {
+    const { h, door, clock } = rig();
+    h.attach(door);
+    h.worldEntered(); // door phase
+    expect(door.calls).toEqual([]);
+    expect(h.state()).toBe('door');
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    h.worldEntered(); // pending
+    expect(door.calls).toEqual([]);
+    ask(h);
+    await clock.advance(0);
+    h.characterList(ENGINE_LIST, { resuming: false });
+    h.leaving('refused'); // aborted while entering
+    ask(h);
+    h.worldEntered(); // the engine's startGame arriving late
+    expect(door.calls).toEqual(['resume']);
+    expect(h.state()).toBe('door');
+    expect(h.holdsScreen()).toBe(true);
+  });
+
   it('no double hand-off: a second Play while one is pending or under way is ignored', async () => {
     const { h, door, clock } = rig();
     h.attach(door);

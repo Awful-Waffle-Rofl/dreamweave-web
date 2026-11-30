@@ -161,9 +161,12 @@ export class FrontDoorHandoff {
       return s && (s.deleteTime ?? 0) === 0 ? s : null;
     };
     switch (this.phase) {
-      case 'connecting':
-      case 'entering': {
-        // A fresh login's list, or (entering) the list of a resume of a drop before the world: enter the chosen one.
+      case 'entering':
+        // Entering: a second list is dropped (as before), unless it is the list of the engine's resume of a drop
+        // before the world, which enters the chosen character again.
+        if (!o.resuming) return { kind: 'ignore' };
+      // falls through
+      case 'connecting': {
         this.phase = 'entering';
         this.armEnterTimer();
         const slot = find(this.target);
@@ -179,12 +182,14 @@ export class FrontDoorHandoff {
 
   /** main.ts: the world is shown. The door goes away until the player comes back. */
   worldEntered(): void {
-    if (!this.door || this.phase === 'world') return;
+    // Only an enter of ours that is still under way: a late game start after an abort must not hide the door over a
+    // dead session.
+    if (!this.preWorld()) return;
     this.cancelEnterTimer();
     this.phase = 'world';
     this.entered = this.target;
     this.target = null;
-    this.door.suspend();
+    this.door!.suspend();
   }
 
   /**
