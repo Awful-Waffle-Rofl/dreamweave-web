@@ -25,12 +25,18 @@ const secs = (a, b) => (a && b ? (Date.parse(b) - Date.parse(a)) / 1000 : null);
 /** Shard index parsed from "test (3)" style job names. */
 const shardOfJob = (name) => /^test \((\d+)\)$/.exec(name)?.[1];
 
+/** vitest's JSON reporter marks a file `passed` even when every assertion in it was skipped; call that file skipped. */
+export function fileStatus(t) {
+  const a = t.assertionResults ?? [];
+  return a.length > 0 && a.every((x) => x.status === 'pending' || x.status === 'skipped') ? 'skipped' : t.status;
+}
+
 export function fileRows(report, shard, root) {
   const norm = (p) => p.replace(/\\/g, '/');
   const base = root ? norm(root).replace(/\/?$/, '/') : '';
   return report.testResults.map((t) => {
     const name = norm(t.name);
-    return { file: base && name.startsWith(base) ? name.slice(base.length) : name, shard, seconds: (t.endTime - t.startTime) / 1000, status: t.status };
+    return { file: base && name.startsWith(base) ? name.slice(base.length) : name, shard, seconds: (t.endTime - t.startTime) / 1000, status: fileStatus(t) };
   });
 }
 
@@ -68,7 +74,7 @@ export function analyse({ reports, jobs, shards, budget, top = 25, root }) {
 
   const all = expected.flatMap((i) => (reports[i] ? fileRows(reports[i], i, root) : []));
   all.sort((a, b) => b.seconds - a.seconds);
-  const skippedFiles = all.filter((r) => r.status === 'skipped' || r.status === 'pending').length;
+  const skippedFiles = all.filter((r) => r.status === 'skipped').length;
   const skippedTests = Object.values(reports).reduce((n, r) => n + (r.numPendingTests ?? 0) + (r.numTodoTests ?? 0), 0);
   const totalTests = Object.values(reports).reduce((n, r) => n + (r.numTotalTests ?? 0), 0);
 

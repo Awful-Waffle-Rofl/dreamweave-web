@@ -183,6 +183,7 @@ jobs:
           name: vitest-shard-${{ matrix.shard }}
           path: vitest-report/
           retention-days: 14
+          overwrite: true
           if-no-files-found: warn
 
   # Per-shard times, the critical path against the budget, the slowest files, skip visibility.
@@ -222,10 +223,11 @@ jobs:
           if-no-files-found: ignore
 
   # The job that used to run everything. It now gates on ALL shards and the type check
-  # (needs: succeeds only if every matrix job and typecheck passed), then does what the old
+  # (needs: succeeds only if every matrix job, typecheck and report passed; report fails when the
+  # shard set is wrong, so a SHARD_TOTAL/matrix mismatch blocks the push; budget overruns only warn), then does what the old
   # job did after its tests: push images, then move ci-green. Same conditions, same secrets.
   build-and-test:
-    needs: [typecheck, test]
+    needs: [typecheck, test, report]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40
