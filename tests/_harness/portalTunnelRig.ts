@@ -238,7 +238,7 @@ export class TunnelRig {
         dpr: () => this.dpr,
         onFrames,
         health: () => this.health,
-        log: { warn: () => {}, error: () => {} },
+        log: { warn: (m: string) => console.warn(m), error: (m: string) => console.error(m) },
       }),
       proxyDeps: () => ({
         ambientScale: () => this.ambient,

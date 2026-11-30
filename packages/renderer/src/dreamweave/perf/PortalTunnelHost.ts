@@ -35,8 +35,8 @@ export interface TunnelCanvasLike {
 
 /** What one proxy hears from the host while it is attached. */
 export interface TunnelHostListener {
-  /** The worker's context was lost, or it reported a failure: draw on the main thread now. */
-  onWorkerUnusable(why: 'lost' | 'failed'): void;
+  /** The worker's context was lost, it reported a failure (an asset miss or another), or it went silent: draw on the main thread now. */
+  onWorkerUnusable(why: TunnelSwapReason): void;
   /** The worker posted presented frames (it is drawing). */
   onStats(): void;
 }
@@ -59,6 +59,12 @@ export interface TunnelHostDeps {
 
 export type TunnelHostStatus = 'priming' | 'ready' | 'failed' | 'disposed';
 
+/** Why a mounted tunnel left the worker for the main thread (window.__ac.portalTunnel.swaps). */
+export type TunnelSwapReason = 'watchdog' | 'lost' | 'failed' | 'miss';
+
+/** The failure reason the proxy's watchdog reports (PortalTunnelHost.silent). */
+export const SILENT_REASON = 'silent: no stats';
+
 export class PortalTunnelHost {
   readonly canvas: HTMLCanvasElement & TunnelCanvasLike;
   private readonly worker: TunnelWorkerLike;
@@ -68,6 +74,7 @@ export class PortalTunnelHost {
   private assetsPosted = false;
   private animValue: Animation | null = null;
   private warnedIncomplete = false;
+  private incompleteReasonValue: string | null = null;
   private listener: TunnelHostListener | null = null;
   /** What init carried: a change to either needs a new worker. */
   readonly contextState: TunnelContextState;
@@ -114,14 +121,28 @@ export class PortalTunnelHost {
       return;
     }
     if (!rec.complete) {
+      this.incompleteReasonValue = rec.reason ?? 'incomplete';
       if (this.warnedIncomplete) return;
       this.warnedIncomplete = true;
       this.deps.log?.warn(`[AC] portal tunnel worker: assets not ready (${rec.reason ?? 'incomplete'}); the tunnel draws on the main thread until they are`);
       return;
     }
     this.animValue = rec.anim;
+    this.incompleteReasonValue = null;
     this.assetsPosted = true;
     this.worker.postMessage({ type: 'assets', assets: rec.assets });
+  }
+
+  /** Why the last recording was incomplete (assets not posted yet), or null. */
+  get incompleteReason(): string | null { return this.incompleteReasonValue; }
+
+  /**
+   * The proxy's watchdog saw no stats while the worker should have been
+   * drawing: fail this worker (logged once), so the next mount replaces it
+   * and the replacement counts toward the cap.
+   */
+  silent(): void {
+    this.markFailed(SILENT_REASON);
   }
 
   /** Whether this worker can still serve the page as it is now (same context state and pixel ratio). */
@@ -175,7 +196,7 @@ export class PortalTunnelHost {
     this.statusValue = 'failed';
     this.failReason = reason;
     this.deps.log?.warn(`[AC] portal tunnel worker failed (${reason}); the tunnel draws on the main thread`);
-    this.listener?.onWorkerUnusable('failed');
+    this.listener?.onWorkerUnusable(reason === SILENT_REASON ? 'watchdog' : reason.startsWith('asset miss') ? 'miss' : 'failed');
   }
 
   /** ContextHealth's own record and log line, as its window listener would write them for a page canvas. */

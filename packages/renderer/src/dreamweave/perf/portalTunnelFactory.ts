@@ -24,7 +24,7 @@ import type { ContextHealth } from '../../ui/ContextHealth.js';
 import { debugBag } from '../../utils/debugGlobals.js';
 import { isDreamWeave } from '../edition.js';
 import { recordPortalTunnelAssets } from './PortalTunnelAssets.js';
-import { PortalTunnelHost, type TunnelHostDeps } from './PortalTunnelHost.js';
+import { PortalTunnelHost, type TunnelHostDeps, type TunnelSwapReason } from './PortalTunnelHost.js';
 import {
   PortalTunnelProxy, type PortalSpaceTunnel, type PortalTunnelGameHooks, type PortalTunnelMountArgs, type PortalTunnelProxyDeps,
 } from './PortalTunnelProxy.js';
@@ -64,7 +64,7 @@ export interface PortalTunnelEnv {
   hasWorker(): boolean;
   hasOffscreen(): boolean;
   hostDeps(record: () => ReturnType<typeof recordPortalTunnelAssets>, onFrames: (t: number[]) => void): TunnelHostDeps;
-  proxyDeps(): PortalTunnelProxyDeps;
+  proxyDeps(): Omit<PortalTunnelProxyDeps, 'onSwap'>;
   /** The page's performance.now() (the streamed-arrival retry throttle). */
   now(): number;
   /** setTimeout (the trailing streamed-arrival retry). */
@@ -111,6 +111,29 @@ export function setPortalTunnelEnvForTest(e: Partial<PortalTunnelEnv> | null): v
 /** One frame the tunnel worker presented, on the page's performance.now() clock (tools/lib/perf-measure-lib.ts TunnelFrame). */
 export interface PortalTunnelFrame { t: number; source: 'worker' }
 
+/** A mounted tunnel that left the worker for the main thread, at page time `t` (ms). */
+export interface PortalTunnelSwap { t: number; why: TunnelSwapReason }
+
+/**
+ * Where the worker path stands: 'ready' (the next tunnel is the worker's),
+ * 'priming' (waiting for the worker), 'incomplete: <reason>' (the recording is
+ * waiting for streamed files), 'failed' (the next mount replaces the worker),
+ * 'lost' (its context is lost), 'retired' (past the replacement cap: off for
+ * the session).
+ */
+export type PortalTunnelState = 'priming' | 'ready' | 'failed' | 'lost' | 'retired' | `incomplete: ${string}`;
+
+/**
+ * window.__ac.portalTunnel, created only with the switch on (at prime):
+ * frames the worker presented (tools/lib/perf-measure-lib.ts reads only
+ * `frames`), every swap to the main thread, and the state now.
+ */
+export interface PortalTunnelTooling {
+  frames: PortalTunnelFrame[];
+  swaps: PortalTunnelSwap[];
+  state(): PortalTunnelState;
+}
+
 /** How many presented frames window.__ac.portalTunnel.frames keeps (the newest). */
 export const PORTAL_TUNNEL_FRAMES_KEPT = 4000;
 /** A worker that failed or no longer fits the page is replaced at most this many times a session. */
@@ -132,6 +155,8 @@ interface Session {
   /** Past the replacement cap: the worker path is off for the rest of the session. */
   retired: boolean;
   readonly frames: PortalTunnelFrame[];
+  readonly swaps: PortalTunnelSwap[];
+  readonly tooling: PortalTunnelTooling;
   unsubscribe: () => void;
   lastRetryAt: number;
   retryPending: boolean;
@@ -164,9 +189,12 @@ export function primePortalTunnelWorker(args: PortalTunnelPrimeArgs): boolean {
   try {
     const frames: PortalTunnelFrame[] = [];
     const host = newHost({ args, frames });
+    const swaps: PortalTunnelSwap[] = [];
     const s: Session = {
-      args, host, replacements: 0, retired: false, frames, unsubscribe: () => {}, lastRetryAt: env.now(), retryPending: false,
+      args, host, replacements: 0, retired: false, frames, swaps, unsubscribe: () => {}, lastRetryAt: env.now(), retryPending: false,
+      tooling: { frames, swaps, state: () => sessionState(s) },
     };
+    exposeTooling(s);
     // Streamed files landed: a recording that missed them can complete now (throttled; batches arrive every ~50 ms).
     s.unsubscribe = onDatMissResolved(() => retryAssets(s));
     session = s;
@@ -175,6 +203,23 @@ export function primePortalTunnelWorker(args: PortalTunnelPrimeArgs): boolean {
     console.warn('[AC] portal tunnel worker could not start; the tunnel draws on the main thread', e);
     return false;
   }
+}
+
+/** The worker path's state now (PortalTunnelTooling.state). */
+function sessionState(s: Session): PortalTunnelState {
+  if (s.retired) return 'retired';
+  const h = s.host;
+  if (h.lost) return 'lost';
+  if (h.status === 'ready') return 'ready';
+  if (h.status === 'failed' || h.status === 'disposed') return 'failed';
+  const why = h.incompleteReason;
+  return why ? `incomplete: ${why}` : 'priming';
+}
+
+/** Put the tooling object on window.__ac (debug pages only); again at each mount, since main.ts may replace window.__ac. */
+function exposeTooling(s: Session): void {
+  const bag = debugBag();
+  if (bag.portalTunnel !== s.tooling) bag.portalTunnel = s.tooling;
 }
 
 /** Re-record an incomplete recording, at most once per PORTAL_TUNNEL_RECORD_RETRY_MS, with one trailing retry. */
@@ -237,6 +282,7 @@ export function createPortalSpaceTunnel(
   game: PortalTunnelGameHooks,
 ): PortalSpaceTunnel {
   const s = session;
+  if (s) exposeTooling(s);
   const fit = s ? refreshSession(s) : 'retired';
   const host = s?.host ?? null;
   const path = selectPortalTunnelPath({
@@ -246,12 +292,9 @@ export function createPortalSpaceTunnel(
   });
   if (path === 'worker' && s && host) {
     host.syncPrefs();
-    // Tooling (tools/lib/perf-measure-lib.ts): the frames the worker presented, created only on the worker path.
-    const bag = debugBag();
-    const cur = bag.portalTunnel as { frames?: unknown } | undefined;
-    if (!cur || cur.frames !== s.frames) bag.portalTunnel = { frames: s.frames };
     const args: PortalTunnelMountArgs = { width, height, setupModelRenderer, portalDb, gameFovDeg };
-    return new PortalTunnelProxy(host, args, game, env.proxyDeps());
+    const onSwap = (why: TunnelSwapReason): void => { s.swaps.push({ t: env.now(), why }); };
+    return new PortalTunnelProxy(host, args, game, { ...env.proxyDeps(), onSwap });
   }
   return new PortalSpaceRenderer(width, height, setupModelRenderer, portalDb, gameFovDeg);
 }

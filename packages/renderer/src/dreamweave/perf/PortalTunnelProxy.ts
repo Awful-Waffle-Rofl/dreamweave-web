@@ -15,7 +15,8 @@
  * process, a dead worker) is caught by its silence. Once WATCHDOG_MS of wall
  * time has passed since the last `stats`, the proxy counts the page's own
  * animation frames, and swaps when WATCHDOG_FRAMES of them have run with still
- * no stats (about 2 s of silence at 60 Hz). Counting frames the page actually
+ * no stats, and at least WATCHDOG_SWAP_MS of silence has passed. The swap
+ * fails the worker (PortalTunnelHost.silent), so the next mount replaces it. Counting frames the page actually
  * ran, from the moment the silence is overdue, keeps a main-thread stall from
  * tripping it: no frames run during the stall, and the stats it delayed are
  * delivered between the first frames after it. A hidden page counts nothing
@@ -26,7 +27,7 @@ import type { AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import type { SetupModelRenderer } from '../../models/SetupModelRenderer.js';
 import { PortalAnimClock } from '../../effects/PortalSpaceRenderer.js';
 import type { TunnelViewSnapshot } from '../../effects/PortalSpaceModel.js';
-import type { PortalTunnelHost, TunnelHostListener } from './PortalTunnelHost.js';
+import type { PortalTunnelHost, TunnelHostListener, TunnelSwapReason } from './PortalTunnelHost.js';
 
 /** The surface GameUI drives a portal-space tunnel through (PortalSpaceRenderer satisfies it). */
 export interface PortalSpaceTunnel {
@@ -71,12 +72,16 @@ export interface PortalTunnelProxyDeps {
   /** The page's requestAnimationFrame / cancelAnimationFrame (the watchdog's frame count). */
   requestFrame(cb: () => void): number;
   cancelFrame(id: number): void;
+  /** A mounted tunnel left the worker (window.__ac.portalTunnel.swaps). */
+  onSwap(why: TunnelSwapReason): void;
 }
 
 /** Page frames that must run, after the silence is overdue, with still no worker stats before the watchdog swaps. */
 export const WATCHDOG_FRAMES = 30;
 /** Wall time with no worker stats after which the watchdog starts counting page frames (ms); stats arrive about every 500 ms. */
 export const WATCHDOG_MS = 1500;
+/** And the least wall time with no worker stats before it may swap (ms), whatever the frame count. */
+export const WATCHDOG_SWAP_MS = 2500;
 
 export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener {
   private readonly animClock: PortalAnimClock;
@@ -157,9 +162,14 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
     if (this.deps.hidden()) {
       // Hidden: the worker's frames stop too. Start the count over when the page shows again.
       this.onStats();
-    } else if (this.deps.now() - this.lastStatsAt >= WATCHDOG_MS && ++this.overdueFrames >= WATCHDOG_FRAMES) {
-      this.swapToFallback();
-      return;
+    } else {
+      const silentMs = this.deps.now() - this.lastStatsAt;
+      if (silentMs >= WATCHDOG_MS && ++this.overdueFrames >= WATCHDOG_FRAMES && silentMs >= WATCHDOG_SWAP_MS) {
+        // Fail the worker (logged once; the next mount replaces it), which swaps this tunnel through onWorkerUnusable.
+        this.host.silent();
+        if (!this.fallbackValue) this.swapToFallback('watchdog');
+        return;
+      }
     }
     this.armWatchdog();
   }
@@ -199,13 +209,14 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
   }
 
   /** TunnelHostListener: the worker cannot draw this tunnel any more. */
-  onWorkerUnusable(): void {
+  onWorkerUnusable(why: TunnelSwapReason): void {
     if (this.disposed || this.fallbackValue) return;
-    this.swapToFallback();
+    this.swapToFallback(why);
   }
 
-  private swapToFallback(): void {
+  private swapToFallback(why: TunnelSwapReason): void {
     this.stopWatchdog();
+    this.deps.onSwap(why);
     const fb = this.deps.createFallback({ ...this.args, width: this.width, height: this.height });
     this.fallbackValue = fb;
     fb.clock = this.animClock.clock;
