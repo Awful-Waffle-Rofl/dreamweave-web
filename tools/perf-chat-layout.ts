@@ -13,7 +13,9 @@
  * Phases: idle (--idle-ms of nothing, the baseline) and burst (the sends plus --tail-ms for the echoes).
  * The run proves it produced chat lines: chatElementsBefore / chatElementsAfter count `#hud-chat *` and
  * chatTextBefore / chatTextAfter its text length; exit 3 (no result file) when #hud-chat is missing or
- * neither grew.
+ * its element count did not grow by at least half the lines sent (chatBurstGrew). chatTextBefore / After are
+ * kept so old and new JSONs compare, but they are NOT evidence: chat lines are drawn into canvases, so the
+ * text length never moves (68 -> 68 while 60 lines added 120 elements).
  * --gap-ms defaults to 80 ms between lines, as perf-soak and hitch-probe send them; --gap-ms 0 is the
  * opt-in stress case (every line in one burst). Refuses --attach (unmuted) and any non-local target
  * (exit 2; AC_ALLOW_REMOTE=1 overrides); the browser is launched with --mute-audio by launchBrowser.
@@ -24,7 +26,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs } from './lib/game-session.ts';
-import { assertLocalTarget, keepConsistentSamples, perFrameDeltas, refuseAttach, type BracketedSample } from './lib/perf-measure-lib.ts';
+import { assertLocalTarget, chatBurstGrew, keepConsistentSamples, perFrameDeltas, refuseAttach, type BracketedSample } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -91,8 +93,9 @@ try {
   await sampler;
   const after = await chatProbe(page);
 
-  if (!after.present || !(after.elements > before.elements || after.text !== before.text)) {
-    console.error(`[perf-chat-layout] the burst produced no chat lines (#hud-chat present=${after.present}, elements ${before.elements} -> ${after.elements}, text chars ${before.text} -> ${after.text}). Not writing a result.`);
+  const grew = chatBurstGrew(before, after, LINES);
+  if (!grew.ok) {
+    console.error(`[perf-chat-layout] the burst produced no chat lines (#hud-chat present=${after.present}, elements ${before.elements} -> ${after.elements}: grew ${grew.growth}, needed >= ${grew.required}; text chars ${before.text} -> ${after.text} is not evidence). Not writing a result.`);
     exitCode = 3;
   } else {
     const out = {

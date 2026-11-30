@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { isTunnelVisible, keepConsistentSamples, localTargetError, normalizeTunnelFrames, perFrameDeltas, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstGrew, coverSplit, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -91,4 +91,44 @@ eq('per-frame deltas (stalled frame counter ignored, 3-frame gap spread)', pf, {
 const ks = keepConsistentSamples([{ frameBefore: 5, frameAfter: 5, layout: 1, style: 1 }, { frameBefore: 6, frameAfter: 7, layout: 2, style: 2 }, { frameBefore: 8, frameAfter: 8, layout: 3, style: 3 }]);
 eq('mismatched before/after is dropped', [ks.kept.map((k) => k.frame), ks.discarded], [[5, 8], 1]);
 eq('per-frame deltas: <2 samples', perFrameDeltas([{ frame: 1, layout: 1, style: 1 }]).frames, 0);
+
+// --- isWorldCovered: the world is hidden (cover up or world draw hidden), NOT merely "teleport animation active" ---
+eq('covered: state 4 cover+hid', isWorldCovered({ cover: true, hid: true }), true);
+eq('covered: state 5 TunnelFadeOut (cover, world drawn under it)', isWorldCovered({ cover: true, hid: false }), true);
+eq('covered: hid alone', isWorldCovered({ cover: false, hid: true }), true);
+eq('not covered: state 6 WorldFadeIn (isTunnelVisible says true, world is visible)', [isTunnelVisible({ st: 6, cover: false, hid: false }), isWorldCovered({ cover: false, hid: false })], [true, false]);
+eq('not covered: null (page not ready)', isWorldCovered({ cover: null, hid: null }), false);
+
+// --- longFrameStates: numeric state before / after, from the same lookup as tagLongFrame ---
+const sr = (t: number, st: unknown, cover: boolean | null, hid: boolean | null) => stateRecordOf({ t, st, cover, hid });
+const prec = [sr(100, 0, false, false), sr(200, 0, false, false), sr(800, 4, true, true), sr(850, 5, true, false), sr(900, 6, false, false)];
+eq('in-frame: before visible, after covered, state carried', longFrameStates(prec, 200, 800), { stateBefore: { st: 0, cover: false, hid: false }, stateAfter: { st: 4, cover: true, hid: true }, covered: { before: false, after: true } });
+eq('inside the cover', longFrameStates(prec, 800, 850).covered, { before: true, after: true });
+eq('out-frame: covered then world visible (state 6)', [longFrameStates(prec, 850, 900).covered, longFrameStates(prec, 850, 900).stateAfter?.st], [{ before: true, after: false }, 6]);
+eq('no earlier record: stateBefore null', longFrameStates(prec, 0, 100).stateBefore, null);
+eq('no records at all', longFrameStates([], 0, 10), { stateBefore: null, stateAfter: null, covered: { before: false, after: false } });
+eq('record without state: null state, not covered', longFrameStates([{ t: 1, tunnel: true }], 1, 1), { stateBefore: null, stateAfter: null, covered: { before: false, after: false } });
+eq('agrees with tagLongFrame: its before/after flags are isTunnelVisible of the states longFrameStates returns, for every bracket', [[0, 100], [100, 160], [150, 210], [200, 800], [800, 850], [850, 900], [850, 2000], [0, 50]].every(([a, e]) => { const t = tagLongFrame(prec, a, e), l = longFrameStates(prec, a, e); const tv = (x: typeof l.stateBefore) => !!x && isTunnelVisible(x); return t.before === tv(l.stateBefore) && t.after === tv(l.stateAfter); }), true);
+
+// --- coveredCadence: spans are covered-only; the all-tunnel block still spans the whole animation ---
+const cc: StateRecord[] = [sr(0, 0, false, false), sr(100, 1, false, false), sr(116, 3, true, true), sr(132, 3, true, true), sr(400, 5, true, false), sr(416, 6, false, false), sr(432, 6, false, false), sr(448, 0, false, false)];
+eq('all-tunnel span covers states 1..6', [tunnelCadence(cc).main.frames, tunnelCadence(cc).main.spans], [6, 1]);
+const cov = coveredCadence(cc);
+eq('covered-only span is the cover (states 3,3,5), with the 268 ms gap inside it', [cov.main.frames, cov.main.spans, cov.main.maxGapMs, cov.main.gapsOver100], [3, 1, 268, 1]);
+eq('covered edges: entry 100 -> 116 = 16, exit 400 -> 416 = 16', [cov.main.maxEntryGapMs, cov.main.maxExitGapMs], [16, 16]);
+eq('covered portalTunnel block present when frames given, same shape', coveredCadence(cc, nf([{ t: 120, source: 'worker' }, { t: 140, source: 'worker' }])).portalTunnel?.source, 'portalTunnel:worker');
+eq('no state -> nothing covered', coveredCadence([{ t: 0, tunnel: true }, { t: 16, tunnel: true }]).main.frames, 0);
+
+// --- coverSplit ---
+const cs = coverSplit([{ dur: 100, covered: { before: true, after: true } }, { dur: 300, covered: { before: true, after: true } }, { dur: 70, covered: { before: false, after: false } }, { dur: 900, covered: { before: false, after: true } }, { dur: 60, covered: { before: true, after: false } }]);
+eq('split: covered 2 worst 300, visible 1 worst 70, edge 2 worst 900', cs, { n: 5, covered: { n: 2, worstMs: 300 }, visible: { n: 1, worstMs: 70 }, edge: { n: 2, worstMs: 900 } });
+eq('split: empty', coverSplit([]), { n: 0, covered: { n: 0, worstMs: 0 }, visible: { n: 0, worstMs: 0 }, edge: { n: 0, worstMs: 0 } });
+
+// --- chatBurstGrew: element growth only (chat text is canvas-drawn, textContent never moves) ---
+eq('chat: real sample 77 -> 197 for 60 lines passes', chatBurstGrew({ elements: 77 }, { present: true, elements: 197 }, 60), { ok: true, growth: 120, required: 30 });
+eq('chat: no growth fails even if text had changed (text is not an input)', chatBurstGrew({ elements: 77 }, { present: true, elements: 77 }, 60).ok, false);
+eq('chat: a lone stray element (growth 5 of 60 lines) fails', chatBurstGrew({ elements: 77 }, { present: true, elements: 82 }, 60).ok, false);
+eq('chat: exactly the required growth passes, one less fails', [chatBurstGrew({ elements: 0 }, { present: true, elements: 30 }, 60).ok, chatBurstGrew({ elements: 0 }, { present: true, elements: 29 }, 60).ok], [true, false]);
+eq('chat: missing #hud-chat fails', chatBurstGrew({ elements: 0 }, { present: false, elements: 500 }, 60).ok, false);
+eq('chat: 1 line needs 1 element, never 0', chatBurstGrew({ elements: 3 }, { present: true, elements: 3 }, 1).ok, false);
 process.exit(fail ? 1 : 0);
