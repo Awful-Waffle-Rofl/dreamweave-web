@@ -9,6 +9,7 @@ fed piece by piece from the hosted character-creation set (`docs/chargen-set.md`
 | `kit.ts` | `createCharacterPreview` / `createLookPreview`: its own WebGLRenderer on your canvas, camera, light, idle animation, input, resize, context loss |
 | `controller.ts` | what is shown and when: latest request wins, the last complete figure is held, status events, intent prefetch |
 | `figure.ts` | the renderer stack over a resident DAT, the build ids (the set tool's own id functions), the look snapshot path |
+| `effects.ts` | the figure's Setup DefaultScript (particle emitters: the Umbraen smoke body and head wisps), with the world's PhysicsScriptPlayer over the resident DAT |
 | `fetcher.ts` | pointer / pack / object fetches: verify, de-duplicate, cache, retry |
 | `intent.ts` | the 150 ms rest detector and the Save-Data / slow-connection policy |
 | `dev/` | a dev page with heritage, sex and option controls (see "Dev page" below) |

@@ -25,6 +25,7 @@ import { buildCreatureModeScene } from '../../../ui/CreatureViewRender.js';
 import { ChargenViewAnimator } from '../../../ui/ChargenViewAnimation.js';
 import { ChargenSetFetcher, type FetchFn } from './fetcher.js';
 import { PreviewFigures, type CharacterLook, type LookOwner } from './figure.js';
+import { createPreviewEffects, type PreviewEffects } from './effects.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type PreviewStatus, type ShownFigure, type StatusListener } from './controller.js';
 
 /** The slice of THREE.WebGLRenderer the kit uses (a test passes a fake through `createRenderer`). */
@@ -80,6 +81,8 @@ export interface PreviewOptions {
   devicePixelRatio?: () => number;
   /** The view's animator over the kit's DAT (default ChargenViewAnimator). */
   createAnimator?: (figures: PreviewFigures) => PreviewAnimator;
+  /** The figure's Setup DefaultScript player over the kit's scene and DAT (default createPreviewEffects). */
+  createEffects?: (scene: THREE.Scene, figures: PreviewFigures) => PreviewEffects;
   /** The controller (default PreviewController); `show` is how a built figure reaches the view. */
   createController?: (figures: PreviewFigures, show: (f: ShownFigure) => void, env?: ControllerEnv) => PreviewController;
 }
@@ -157,6 +160,7 @@ class PreviewView {
   private readonly scene: THREE.Scene;
   private readonly camera = new THREE.PerspectiveCamera(CREATURE_MODE_FOV_DEGREES, 1, CREATURE_MODE_NEAR, 100);
   private readonly animator: PreviewAnimator;
+  private readonly effects: PreviewEffects;
   private readonly timers: { setTimer(fn: () => void, ms: number): unknown; clearTimer(h: unknown): void };
   private animRetry: unknown = null;
   private animRetries = 0;
@@ -194,6 +198,14 @@ class PreviewView {
     this.frameSched = opts.frames ?? (typeof requestAnimationFrame !== 'undefined' ? defaultFrames : null);
     // CORE.17.k.b.b.a.e: CreatureMode's ambient 0.3 + ONE distant light of 2.0 along AC (0.3, 1.9, 0.65).
     this.scene = buildCreatureModeScene(this.holder, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
+    // The figure's DefaultScript (the Umbraen smoke body and eyes): effects.ts.
+    this.effects = opts.createEffects
+      ? opts.createEffects(this.scene, this.figures)
+      : createPreviewEffects(this.scene, {
+        db: this.figures.db,
+        textures: this.figures.textures,
+        setupDefaultScript: (id) => this.figures.setups.loadSetupModel(id)?.defaultScript,
+      });
 
     let renderer: PreviewRenderer | null = null;
     let fatal: string | null = null;
@@ -249,7 +261,8 @@ class PreviewView {
     for (const c of this.cleanups.splice(0)) { try { c(); } catch { /* already gone */ } }
     this.clearAnimRetry();
     this.animator.dispose();
-    for (const g of [...this.holder.children]) { this.holder.remove(g); disposeObjectTree(g); }
+    for (const g of [...this.holder.children]) { this.effects.detach(g); this.holder.remove(g); disposeObjectTree(g); }
+    this.effects.dispose();
     this.figures.dispose();
     this.renderer?.dispose();
   }
@@ -260,8 +273,9 @@ class PreviewView {
     if (this.disposed) { disposeObjectTree(f.group); return; }
     // The replaced figure's geometry and owned material copies go (shared cached materials stay:
     // MaterialOwnership's rule); a geometry the new figure shares is simply re-uploaded.
-    for (const old of [...this.holder.children]) { this.holder.remove(old); disposeObjectTree(old); }
+    for (const old of [...this.holder.children]) { this.effects.detach(old); this.holder.remove(old); disposeObjectTree(old); }
     this.holder.add(f.group);
+    if (f.setupId) this.effects.attach(f.group, f.setupId);
     if (f.heritage !== this.heritage) this.mode = null;
     this.heritage = f.heritage;
     this.animator.bind(f.group, f.heritage);
@@ -320,6 +334,8 @@ class PreviewView {
       if (this.animator.update(dt)) this.dirty = true;
       if (this.animator.playing) moving = true;
     }
+    // Live emitters move every frame (they keep the loop running while they last).
+    if (this.effects.update(dt)) { this.dirty = true; moving = true; }
     if (this.dirty) { this.draw(); this.dirty = false; }
     if (moving && this.frameSched) this.raf = this.frameSched.request((t) => this.tick(t));
   }

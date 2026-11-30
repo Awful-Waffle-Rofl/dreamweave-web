@@ -1,0 +1,181 @@
+/**
+ * DreamWeave front door preview: the figure's Setup DefaultScript plays
+ * (preview/effects.ts). The Umbraen body is drawn partly by it: Setups
+ * 0x0200196F (male) / 0x02001970 (female) have invisible leg parts
+ * (GfxObj 0x010001EC) and their DefaultScript 0x33001256 hangs particle
+ * emitters on the pelvis (0x320009D0, the smoke lower half) and the head
+ * (0x320009CE / 0x320009CF, the eyes). The preview never played it, so the
+ * Umbraen doll ended at the waist (owner report, 2026-11-29).
+ *
+ * The kit block drives the kit through its seams with a fake effects player
+ * (no WebGL, no DATs). The DAT block plays the real Umbraen script on a real
+ * Umbraen figure.
+ */
+import { describe, expect, it, beforeAll, vi } from 'vitest';
+import { existsSync } from 'node:fs';
+import * as THREE from 'three';
+import {
+  createCharacterPreview, type FrameScheduler, type PreviewAnimator, type PreviewRenderer,
+} from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
+import { PreviewController, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
+import type { PreviewEffects } from '../packages/renderer/src/dreamweave/frontdoor/preview/effects.js';
+import { openDat, DAT_PATHS } from './_harness/dat.js';
+
+function fakeCanvas() {
+  const c = new EventTarget() as EventTarget & Record<string, unknown>;
+  Object.assign(c, { width: 300, height: 150, clientWidth: 300, clientHeight: 150, style: {}, parentElement: null, setPointerCapture: () => undefined });
+  return c;
+}
+
+function fakeFrames() {
+  const pending = new Map<number, (now: number) => void>();
+  let next = 1, now = 0;
+  const sched: FrameScheduler = {
+    request: (cb) => { const id = next++; pending.set(id, cb); return id; },
+    cancel: (id) => { pending.delete(id); },
+  };
+  return { sched, pending, step() { now += 16; const cbs = [...pending.values()]; pending.clear(); for (const cb of cbs) cb(now); } };
+}
+
+/** An animator that never plays (only the effects keep the loop running). */
+const stillAnimator: PreviewAnimator = {
+  bind: () => undefined, start: () => true, stop: () => true, update: () => false, playing: false, currentMode: 'idle', dispose: () => undefined,
+};
+
+/** A recording effects player: live while it has an attached figure and `live` is set. */
+function fakeEffects() {
+  const e = {
+    scene: null as THREE.Scene | null,
+    attached: [] as Array<[THREE.Object3D, number]>,
+    detached: [] as THREE.Object3D[],
+    updates: 0,
+    live: true,
+    disposed: 0,
+    current: null as THREE.Object3D | null,
+    attach(figure: THREE.Object3D, setupId: number) { e.attached.push([figure, setupId]); e.current = figure; return true; },
+    detach(figure: THREE.Object3D) { e.detached.push(figure); if (e.current === figure) e.current = null; },
+    update() { e.updates++; return e.live && e.current !== null; },
+    dispose() { e.disposed++; },
+  };
+  return e;
+}
+
+function make() {
+  const canvas = fakeCanvas();
+  const renderer = { renders: 0, setClearColor: vi.fn(), setSize: vi.fn(), render() { renderer.renders++; }, dispose: vi.fn() };
+  const frames = fakeFrames();
+  const effects = fakeEffects();
+  let show!: (f: ShownFigure) => void;
+  const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+    fetch: vi.fn(), env: { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false },
+    frames: frames.sched, ResizeObserver: null, devicePixelRatio: () => 1,
+    createRenderer: () => renderer as unknown as PreviewRenderer,
+    createAnimator: () => stillAnimator,
+    createEffects: (scene) => { effects.scene = scene; return effects as PreviewEffects; },
+    createController: (figures, s, env) => { show = s; return new PreviewController(figures, s, env); },
+  });
+  frames.step(); // the first draw, then idle
+  return { renderer, frames, effects, kit, show: (f: ShownFigure) => show(f) };
+}
+
+describe('front door preview: the figure plays its Setup DefaultScript', () => {
+  it('a shown figure starts its setup\'s default script, on the group the view draws', () => {
+    const { effects, show, kit } = make();
+    const group = new THREE.Group();
+    show({ group, heritage: 5, kind: 'appearance', setupId: 0x0200196f });
+    expect(effects.attached).toEqual([[group, 0x0200196f]]);
+    expect(effects.scene).toBeInstanceOf(THREE.Scene);
+    let root: THREE.Object3D = group;
+    while (root.parent) root = root.parent;
+    expect(root).toBe(effects.scene); // the emitters live in the scene the kit renders
+    kit.dispose();
+  });
+
+  it('keeps drawing frames while the effects are live, and idles when they are not', () => {
+    const { effects, frames, renderer, show, kit } = make();
+    show({ group: new THREE.Group(), heritage: 5, kind: 'appearance', setupId: 0x0200196f });
+    for (let i = 0; i < 20; i++) {
+      expect(frames.pending.size, `frame ${i}`).toBe(1);
+      frames.step();
+    }
+    expect(renderer.renders).toBeGreaterThanOrEqual(20);
+    effects.live = false;
+    frames.step();
+    expect(frames.pending.size).toBe(0);
+    kit.dispose();
+  });
+
+  it('a replaced figure\'s effects stop with it; dispose stops the last and frees the player', () => {
+    const { effects, show, kit } = make();
+    const a = new THREE.Group();
+    const b = new THREE.Group();
+    show({ group: a, heritage: 5, kind: 'appearance', setupId: 0x0200196f });
+    show({ group: b, heritage: 5, kind: 'look', setupId: 0x02001970 });
+    expect(effects.detached).toEqual([a]);
+    expect(effects.attached.map(([, id]) => id)).toEqual([0x0200196f, 0x02001970]);
+    kit.dispose();
+    expect(effects.detached).toEqual([a, b]);
+    expect(effects.disposed).toBe(1);
+  });
+
+  it('a figure without a setup id plays nothing', () => {
+    const { effects, show, kit } = make();
+    show({ group: new THREE.Group(), heritage: 1, kind: 'appearance' });
+    expect(effects.attached).toEqual([]);
+    kit.dispose();
+  });
+});
+
+const datPresent = existsSync(DAT_PATHS.portal);
+
+describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs DAT files)', () => {
+  let scene: THREE.Scene;
+  let figure: THREE.Group;
+  let effects: PreviewEffects;
+  let setupId: number;
+  let defaultScript: number | undefined;
+
+  beforeAll(async () => {
+    const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
+    const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
+    const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
+    const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
+    const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+    const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
+    const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
+    const { defaultAppearanceFor } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+    const { createPreviewEffects } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/effects.js');
+    const db = openDat(DAT_PATHS.portal);
+    const textures = new TextureManager(db);
+    const materials = new MaterialFactory(db, textures);
+    const models = new ModelRenderer(db, materials);
+    const setups = new SetupModelRenderer(db, models);
+    const builder = new CharacterModelBuilder(db, setups, new ClothingRenderer(db, setups, models, materials), new AppearanceManager(db));
+    const sex = builder.getSexCG(5 as never, 1 as never)!;
+    setupId = sex.setupId;
+    defaultScript = setups.loadSetupModel(setupId)?.defaultScript;
+    figure = builder.buildCharacterModel(5 as never, 1 as never, defaultAppearanceFor(sex))!;
+    scene = new THREE.Scene();
+    scene.add(figure);
+    effects = createPreviewEffects(scene, { db, textures, setupDefaultScript: (id) => setups.loadSetupModel(id)?.defaultScript });
+  }, 120_000);
+
+  it('the Umbraen male setup is 0x0200196F with DefaultScript 0x33001256', () => {
+    expect(setupId).toBe(0x0200196f);
+    expect(defaultScript).toBe(0x33001256);
+  });
+
+  it('attaching plays its five emitters into the scene; they last, and detaching removes them', () => {
+    const before = scene.children.length;
+    expect(effects.attach(figure, setupId)).toBe(true);
+    for (let i = 0; i < 30; i++) expect(effects.update(1 / 30)).toBe(true);
+    const added = scene.children.length - before;
+    expect(added).toBe(5); // 2 x 0x320009CF, 2 x 0x320009CE (eyes), 1 x 0x320009D0 (pelvis smoke)
+    // Still live seconds later: the smoke is a standing emitter, not a burst.
+    for (let i = 0; i < 90; i++) effects.update(1 / 30);
+    expect(scene.children.length - before).toBe(5);
+    effects.detach(figure);
+    expect(scene.children.length).toBe(before);
+    expect(effects.update(1 / 30)).toBe(false);
+  });
+});
