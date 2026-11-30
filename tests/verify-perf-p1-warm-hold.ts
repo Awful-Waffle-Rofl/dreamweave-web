@@ -111,7 +111,7 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     expect(h.warm.tunnelHold).toBe(false);
     // Content streaming in on the very next frame (a catch-up compile, still linking) does not re-arm it...
     const catchUps = h.warm.stats.catchUpCompiles;
-    h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x654321 })));
+    { const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x654321 })); h.scene.add(m); h.warm.noteAdded(m); } // a streamed landblock object
     h.env.version++;
     h.warm.tick((t += 16));
     expect(h.warm.stats.catchUpCompiles).toBe(catchUps + 1);
@@ -128,7 +128,7 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     h.warm.requestWarm();
     let t = untilCompiling(h, 0);
     // Content arrives while the scene compile is pending: the catch-up compileAsyncs it.
-    h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x123456 })));
+    { const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x123456 })); h.scene.add(m); h.warm.noteAdded(m); } // a streamed landblock object
     h.env.version++;
     h.warm.tick((t += 16));
     expect(h.warm.stats.catchUpCompiles).toBe(1);
@@ -142,7 +142,7 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     await settle();
     expect(h.warm.tunnelHold).toBe(false);
     // Done stays done: the next frame's catch-up of newer content does not re-arm it.
-    h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x0abcde })));
+    { const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x0abcde })); h.scene.add(m); h.warm.noteAdded(m); } // a streamed landblock object
     h.env.version++;
     h.warm.tick((t += 16));
     expect(h.r.pending.length).toBe(1);
