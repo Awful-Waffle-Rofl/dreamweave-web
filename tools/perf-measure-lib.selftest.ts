@@ -236,7 +236,7 @@ eq('phaseWindow: absent', phaseWindow(pcs, 'B:arrive', 5000), null);
 // --- numericStats / warmupDelta: copy every numeric field, no hard-coded list ---
 eq('numericStats: drops non-numeric, keeps unknown future fields', numericStats({ catchUpMsTotal: 12.5, texturesDrained: 3, label: 'x', bad: NaN, flag: true }), { catchUpMsTotal: 12.5, texturesDrained: 3 });
 eq('numericStats: null in, null out', numericStats(null), null);
-eq('warmupDelta: after - before per field', warmupDelta({ compiled: 10, variantQueueMax: 4 }, { compiled: 25, variantQueueMax: 9 }), { compiled: 15, variantQueueMax: 5 });
+eq('warmupDelta: after - before per counter field (the max-type one reports `after`, see below)', warmupDelta({ compiled: 10, variantQueueMax: 4 }, { compiled: 25, variantQueueMax: 9 }), { compiled: 15, variantQueueMax: 9 });
 eq('warmupDelta: a field only in `after` counts from 0, only in `before` goes negative', warmupDelta({ a: 2 }, { b: 3 }), { a: -2, b: 3 });
 eq('warmupDelta: no stats on either side -> null', [warmupDelta(null, { a: 1 }), warmupDelta({ a: 1 }, null)], [null, null]);
 
@@ -287,4 +287,14 @@ eq('stall: hidden while "Game files ready." shows is not a stall', walk([[0, L1]
 eq('stall: hidden while the Continue button shows is not a stall', walk([[0, L1], hid(1000, { continueVisible: true }), hid(30_000, { continueVisible: true })]), null);
 eq('stall: the progress view coming back resets the hidden clock', walk([[0, L1], hid(1000), [3000, L1], hid(4000), hid(8000)]), null);
 eq('stall: never any progress line -> reason says so', /no progress line was ever shown/.test(walk([hid(0), hid(9000)]) ?? ''), true);
+
+// --- review round 2: endState, max-type deltas, a mid-window gap with zero records ---
+eq('endState: window closes with state 4 open -> 4 (and its duration is the truncated 400)', [sd([[0, 0], [100, 4]], 0, 500).endState, sd([[0, 0], [100, 4]], 0, 500).stateDurationsMs['4']], [4, 400]);
+eq('endState: window closes after the tunnel ended -> null', sd([[0, 0], [100, 4], [300, 0]], 0, 500).endState, null);
+eq('endState: no records, or a non-tunnel state, -> null', [sd([], 0, 500).endState, sd([[0, 'weird']], 0, 500).endState], [null, null]);
+eq('endState: a record exactly at the window end counts (state 5 in force at the end)', sd([[0, 4], [100, 5]], 0, 100).endState, 5);
+eq('durations: a mid-window gap with zero records holds the last known state across it (4 for 300 ms), not unknown', ((r) => [r.stateDurationsMs['4'], r.offMs, r.unknownMs, r.sequence.length])(sd([[0, 0], [100, 4], [400, 0]], 0, 500)), [300, 200, 0, 3]);
+eq('warmupDelta max-type: a mark that rose reports `after`', warmupDelta({ variantQueueMax: 10, compiled: 5 }, { variantQueueMax: 40, compiled: 9 }), { variantQueueMax: 40, compiled: 4 });
+eq('warmupDelta max-type: an unchanged mark is null, never 0 or a subtraction', warmupDelta({ variantQueueMax: 40 }, { variantQueueMax: 40 }), { variantQueueMax: null });
+eq('warmupDelta max-type: matches case-insensitively; a mark that appeared only in `after` reports it', warmupDelta({}, { peakMAXdepth: 7, other: 1 }), { peakMAXdepth: 7, other: 1 });
 process.exit(fail ? 1 : 0);

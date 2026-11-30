@@ -118,7 +118,7 @@ import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = join(__dir, '..', 'verification', 'perf');
 const URL = process.env.AC_URL
-  ?? `${process.env.AC_BASE ?? 'http://localhost:3000/'}?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf`;
+  || `${process.env.AC_BASE || 'http://localhost:3000/'}?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf`;
 const VIEW = { width: 1568, height: 775 };
 const HEADED = process.argv.includes('--headed');
 const GPU = process.argv.includes('--gpu');

@@ -494,6 +494,11 @@ export interface StateDurations {
   unknownMs: number;
   /** ms in any other state value (not 0, 1-6, off, or null). */
   otherMs: number;
+  /**
+   * The numeric teleport state (1-6) still in force at the END of the window, else null. Non-null means the window closed with the tunnel
+   * state still open: that state's duration in `stateDurationsMs` is TRUNCATED at the window end and is not the real duration.
+   */
+  endState: number | null;
 }
 const isOffState = (st: unknown): boolean => st === 0 || st === 'off' || st === 'Off';
 const stateKeyOf = (st: unknown): '1' | '2' | '3' | '4' | '5' | '6' | null => (typeof st === 'number' && Number.isInteger(st) && st >= 1 && st <= 6 ? String(st) as '1' : null);
@@ -508,8 +513,11 @@ const stateKeyOf = (st: unknown): '1' | '2' | '3' | '4' | '5' | '6' | null => (t
 export function stateDurations(rows: StateRow[], start: number, end: number): StateDurations {
   const recs = [...rows].sort((a, b) => a.t - b.t);
   const windowMs = Math.max(0, end - start);
-  const out: StateDurations = { windowMs, sequence: [], stateDurationsMs: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0, '6': 0 }, offMs: 0, unknownMs: 0, otherMs: 0 };
+  const out: StateDurations = { windowMs, sequence: [], stateDurationsMs: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0, '6': 0 }, offMs: 0, unknownMs: 0, otherMs: 0, endState: null };
   if (windowMs === 0) return out;
+  let atEnd: StateRow | undefined; // last record at or before end
+  for (const r of recs) if (r.t <= end) atEnd = r;
+  out.endState = atEnd && stateKeyOf(atEnd.st) ? (atEnd.st as number) : null;
   let idx0 = -1; // last record at or before start
   for (let i = 0; i < recs.length; i++) if (recs[i].t <= start) idx0 = i;
   const add = (st: unknown, ms: number): void => {
@@ -570,11 +578,17 @@ export function numericStats(stats: Record<string, unknown> | null | undefined):
   for (const [k, v] of Object.entries(stats)) if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
   return out;
 }
-/** after - before for every numeric field in either (a field missing on one side counts as 0 there). null when either side has no stats. */
-export function warmupDelta(before: Record<string, number> | null, after: Record<string, number> | null): Record<string, number> | null {
+/**
+ * after - before for every numeric field in either (a field missing on one side counts as 0 there). null when either side has no stats.
+ * A max-type stat (key matches /max/i, e.g. variantQueueMax) is a high-water mark, not a counter: a difference means nothing, so the delta is
+ * `after` when the mark rose during the window and null when it did not.
+ */
+export function warmupDelta(before: Record<string, number> | null, after: Record<string, number> | null): Record<string, number | null> | null {
   if (!before || !after) return null;
-  const out: Record<string, number> = {};
-  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) out[k] = +((after[k] ?? 0) - (before[k] ?? 0)).toFixed(6);
+  const out: Record<string, number | null> = {};
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    out[k] = /max/i.test(k) ? ((after[k] ?? 0) > (before[k] ?? 0) ? after[k] : null) : +((after[k] ?? 0) - (before[k] ?? 0)).toFixed(6);
+  }
   return out;
 }
 

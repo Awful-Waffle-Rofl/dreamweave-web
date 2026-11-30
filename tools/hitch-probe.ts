@@ -62,6 +62,10 @@
  *    delta } = window.__ac.rendererWarmup.stats sampled before the teleport command and after the stop settles (every numeric field is
  *    copied, so stats the page adds later appear on their own); `compileTraceFrames` = window.__ac.compileTrace.frames inside the phase
  *    (the page keeps the last 80 only: `compileTraceMayBeTruncated`). The window is the arrive phase, which includes the settle wait.
+ *    `endState` (per `arrive` entry) is the teleport state 1-6 still open when the window ended, else null: when non-null that state's
+ *    `stateDurationsMs` is TRUNCATED at the window end, never read it as the real duration (a console warning is printed). In `rendererWarmup.delta`
+ *    a max-type stat (key matches /max/i) is `after` when the mark rose during the window and null otherwise. The after-samples are taken after the
+ *    NEXT phase() call (so they do not stretch the arrive phase); `afterProbeMs` is how long they took.
  *  - `--throttle` / `--throttle-arrive` only work in run mode (the CPU throttle is applied only there); in session mode they exit 2 with a usage
  *    error naming the run-mode flags instead of recording unthrottled numbers labelled Nx.
  *  - Each report entry also carries `renderStart` (the long frame's renderStart on the page clock).
@@ -153,16 +157,28 @@ async function timed(name: string, fn: () => Promise<void>): Promise<void> {
  * Per-stop arrive data (additive JSON `arrive`): the renderer warm-up stats sampled before the teleport command and after the stop settles,
  * the page-clock window of the phase (portal state durations are derived from it after the run) and the compile trace frames at the end.
  */
-interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null }
+interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null; afterProbeMs: number | null }
 const arriveCaptures: ArriveCapture[] = [];
 async function captureArrive(stop: string, run: () => Promise<void>): Promise<void> {
   const warmBefore = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
   const t0 = await page.evaluate('performance.now()') as number;
   await run();
   const t1 = await page.evaluate('performance.now()') as number;
-  const warmAfter = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
+  arriveCaptures.push({ stop, phase: `${stop}:arrive`, t0, t1, warmBefore, warmAfter: null, compileFrames: null, afterProbeMs: null });
+}
+/**
+ * The after-samples (warm stats, compile trace: three evaluates, the last copying up to 80 frames) run AFTER the caller's next phase() call, so
+ * they neither stretch the arrive phase nor add main-thread work to it under throttle. They land in the next phase instead; their duration is
+ * recorded as `afterProbeMs`. The compile trace ring keeps the last 80 frames, so a late read can lose old ones (compileTraceMayBeTruncated).
+ */
+async function sampleArriveAfter(): Promise<void> {
+  const c = arriveCaptures[arriveCaptures.length - 1];
+  if (!c || c.afterProbeMs !== null) return;
+  const p0 = await page.evaluate('performance.now()') as number;
+  c.warmAfter = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
   const probe = await page.evaluate(STALL_PROBE_JS) as { compileTrace: Array<{ at: number }> | null } | null;
-  arriveCaptures.push({ stop, phase: `${stop}:arrive`, t0, t1, warmBefore, warmAfter, compileFrames: probe?.compileTrace ?? null });
+  c.compileFrames = probe?.compileTrace ?? null;
+  c.afterProbeMs = (await page.evaluate('performance.now()') as number) - p0;
 }
 const setYaw = (deg: number) => page.evaluate(`window.acDebug.setPlayerYaw(${(deg * Math.PI) / 180})`);
 
@@ -184,6 +200,7 @@ for (const stop of STOPS) {
       await page.waitForTimeout(SETTLE_MS);
     }));
     await phase(`${stop}:settled`);
+    await sampleArriveAfter();
     await page.mouse.click(780, 250);
     if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
     if (PIN_ADAPT) await page.evaluate(`(() => { const d = window.__ac.sceneManager.dynamicResolution; if (d && !d.__pinned) { d.__pinned = true; d.frame = () => {}; } })()`);
@@ -211,6 +228,7 @@ for (const stop of STOPS) {
   }
   await captureArrive(stop, async () => { await phase(`${stop}:arrive`); await settleTeleport(page, '@telepoi ' + stop); });
   await phase(`${stop}:running`);
+  await sampleArriveAfter();
   await page.mouse.click(780, 250);
   await page.keyboard.down('KeyW'); await page.keyboard.down('KeyD');
   await page.waitForTimeout(10000);
@@ -358,11 +376,13 @@ const arrive = arriveCaptures.map((c, i) => {
     stop: c.stop, phase: c.phase, windowStart: Math.round(w.start), windowEnd: Math.round(w.end), windowMs: Math.round(sd.windowMs),
     stateSequence: sd.sequence.map((x) => ({ ...x, t: Math.round(x.t), durMs: Math.round(x.durMs) })),
     stateDurationsMs: Object.fromEntries(Object.entries(sd.stateDurationsMs).map(([k, v]) => [k, Math.round(v)])),
+    endState: sd.endState, afterProbeMs: c.afterProbeMs === null ? null : Math.round(c.afterProbeMs),
     stateOffMs: Math.round(sd.offMs), stateUnknownMs: Math.round(sd.unknownMs), stateOtherMs: Math.round(sd.otherMs),
     rendererWarmup: { phaseBefore: c.warmBefore?.phase ?? null, phaseAfter: c.warmAfter?.phase ?? null, before, after, delta: warmupDelta(before, after) },
     compileTraceFrames: ct?.frames ?? null, compileTraceFrameCount: ct?.frames.length ?? null, compileTraceMayBeTruncated: ct?.mayBeTruncated ?? null,
   };
 });
+for (const a of arrive) if (a.endState !== null) console.warn(`[hitch-probe] WARNING: ${a.phase} ended with portal state ${a.endState} still open: its stateDurationsMs[${a.endState}] is truncated at the window end, not the real duration (raise --settle-ms).`);
 const report = long.map((e) => {
   const { incl, self } = attribute([e]);
   return { phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), renderStart: Math.round(e.renderStart), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), ...longFrameStates(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
