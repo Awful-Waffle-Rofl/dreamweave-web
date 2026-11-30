@@ -5,12 +5,13 @@
  * options (canvas, pixelRatio, updateStyle) and setters (setGameFov,
  * setAmbientScale) a worker needs. With none of them it must behave as before.
  *
- * Expected values are GOLDEN, captured from origin/main acb8a78's
- * PortalSpaceRenderer (tests/fixtures/portal-space-tunnel-golden.json,
- * "clock"): the frame and the hooks fired at each render over a scripted
+ * Expected values are GOLDEN, printed by tools/capture-portal-space-golden.ts
+ * from origin/main acb8a78's PortalSpaceRenderer
+ * (tests/fixtures/portal-space-tunnel-golden.json, "clock"): the frame and the hooks fired at each render over a scripted
  * clock (a 12-frame synthetic animation with hooks on frames 0, 2, 7, 11 and
  * a backward-only one on 5; late ticks that trigger the one-loop catch-up;
- * stop, restart, hooks detached, the clock running backwards), and the
+ * stop, restart, hooks detached, the clock running backwards), the clock's
+ * guards (no animation, a 0-frame animation, a clock before the start), and the
  * WebGLRenderer calls, camera FOV and ambient intensity of a default renderer.
  * THREE's WebGLRenderer is swapped for a recorder (node has no WebGL).
  */
@@ -43,8 +44,9 @@ type ClockOp = [string, number?];
 type ClockRow =
   | { op: 'render'; now: number; frameBefore: number; fired: number[]; frameAfter: number }
   | { op: 'start'; v?: number } | { op: 'stop' } | { op: 'hooks'; v: number };
+type GuardScript = { frames: number | null; ops: ClockOp[]; rows: Array<{ now: number; frame: number; fired: number[] }> };
 interface ClockGolden {
-  clockOps: ClockOp[]; clock: ClockRow[];
+  clockOps: ClockOp[]; clock: ClockRow[]; guards: Record<'nullAnimation' | 'zeroFrames' | 'backwardClock', GuardScript>;
   ctorCalls: unknown[][]; resizeCalls: unknown[][]; disposeCalls: unknown[][];
   fovDefault: number; fovRatio4: number; fov75: number; ambDefault: number; scale: number; ambScaled: number;
 }
@@ -132,6 +134,59 @@ describe('PortalAnimClock: golden hook sequence from the original renderer clock
       frame: () => r.animFrame, render: () => r.render(), fired,
     });
     expect(rows).toEqual(G.clock);
+  });
+});
+
+describe('PortalAnimClock guards: golden values from the original renderer clock', () => {
+  /**
+   * Replay one guard script: ['now', ms] / ['start', ms] / ['hooks', 0|1] /
+   * ['anim', frames] (swap the animation in place, as rebuildIfIncomplete
+   * does) / ['run'] (the frame, then runHooks).
+   */
+  async function replayGuard(g: GuardScript, target: 'clock' | 'renderer'): Promise<GuardScript['rows']> {
+    const { PortalAnimClock, PortalSpaceRenderer } = await import('../packages/renderer/src/effects/PortalSpaceRenderer.js');
+    const { Animation } = await import('../packages/dat-parser/src/file-types/Animation.js');
+    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
+    const animOf = (frames: number) => new Animation(new DatReader(syntheticAnimation(frames)));
+    let now = 0;
+    const fired: number[] = [];
+    const onHook = (h: AnimationHook): void => { fired.push(hookFrame(h)); };
+    let api: { start(ms?: number): void; setHooks(on: boolean): void; setAnim(frames: number): void; frame(): number; run(): void };
+    if (target === 'clock') {
+      const c = new PortalAnimClock(g.frames === null ? null : animOf(g.frames));
+      c.clock = () => now;
+      c.onHook = onHook;
+      api = { start: (ms) => c.start(ms), setHooks: (on) => { c.onHook = on ? onHook : null; }, setAnim: (f) => { c.anim = animOf(f); }, frame: () => c.frame, run: () => c.runHooks() };
+    } else {
+      const buf = g.frames === null ? null : syntheticAnimation(g.frames);
+      const r = new PortalSpaceRenderer(800, 600, null, buf ? ({ getFileData: (id: number) => (id === ANIM_ID ? buf : null) } as never) : null);
+      r.clock = () => now;
+      r.onHook = onHook;
+      api = { start: (ms) => r.startAnimation(ms), setHooks: (on) => { r.onHook = on ? onHook : null; }, setAnim: () => { throw new Error('clock only'); }, frame: () => r.animFrame, run: () => r.runHooks() };
+    }
+    const rows: GuardScript['rows'] = [];
+    for (const [op, v] of g.ops) {
+      if (op === 'now') now = v!;
+      else if (op === 'start') api.start(v);
+      else if (op === 'hooks') api.setHooks(!!v);
+      else if (op === 'anim') api.setAnim(v!);
+      else { const frame = api.frame(); fired.length = 0; api.run(); rows.push({ now, frame, fired: [...fired] }); }
+    }
+    return rows;
+  }
+
+  it('no animation: frame 0 and no hooks, nothing thrown', async () => {
+    expect(await replayGuard(G.guards.nullAnimation, 'clock')).toEqual(G.guards.nullAnimation.rows);
+    expect(await replayGuard(G.guards.nullAnimation, 'renderer')).toEqual(G.guards.nullAnimation.rows);
+  });
+
+  it('a 0-frame animation runs nothing; when the real one lands the catch-up runs one loop from frame 0', async () => {
+    expect(await replayGuard(G.guards.zeroFrames, 'clock')).toEqual(G.guards.zeroFrames.rows);
+  });
+
+  it('a clock before the start, hooks detached then attached: the hook count clamps at 0', async () => {
+    expect(await replayGuard(G.guards.backwardClock, 'clock')).toEqual(G.guards.backwardClock.rows);
+    expect(await replayGuard(G.guards.backwardClock, 'renderer')).toEqual(G.guards.backwardClock.rows);
   });
 });
 

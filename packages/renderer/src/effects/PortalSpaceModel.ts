@@ -185,6 +185,24 @@ function fadeViewDistance(state: TeleportAnimState, transitionStart: number, gam
  * update would draw the next segment). The roll is computed from the segment
  * in every state; it matches update's rollDeg only while the tunnel shows
  * (TunnelFadeIn through TunnelFadeOut), the only states that draw it.
+ *
+ * On a pass where update() changes state, tunnelViewAt(snapshot after that
+ * pass, same now) differs from that pass's frame by design: update() computes
+ * the fade before its transitions, the snapshot already holds the new state.
+ * - TunnelFadeIn ends: update() returned a ratio of 1; tunnelViewAt (Tunnel) returns null.
+ * - TunnelContinue releases: update() returned null; tunnelViewAt (TunnelFadeOut at 0) returns 1.
+ * - WorldFadeOut ends: update() returned g / (the fade-out's eased endpoint), about
+ *   1000 with rounding; tunnelViewAt (TunnelFadeIn at 0) returns exactly g / 0.001.
+ * A caller carrying the last snapshot forward should expect that step. The
+ * snapshot taken BEFORE a pass, read at that pass's time, gives the pass's
+ * own rollDeg (tunnel states) and viewDistanceRatio, except on the pass that
+ * finishes (update() then returns null).
+ *
+ * Inputs are absorbed silently: a `now` before rotStart or transitionStart
+ * clamps to the segment's or fade's start (getAnimLevel clamps below 0); a
+ * NaN `now` gives rotEndAngle and a finite fade (the fade's start); a
+ * rotDuration of 0 gives rotEndAngle from rotStart on, and before rotStart
+ * its -Infinity fraction clamps to rotStartAngle, never NaN.
  */
 export function tunnelViewAt(s: TunnelViewSnapshot, now: number): TunnelView {
   const rollDeg = rollSegmentRunning(s.rotStart, s.rotDuration, now)

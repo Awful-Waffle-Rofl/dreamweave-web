@@ -192,7 +192,12 @@ export class PortalAnimClock {
 export interface PortalSpaceRendererOptions {
   /** Draw into this canvas (an OffscreenCanvas in a worker) instead of a new one. domElement is then this canvas. */
   canvas?: HTMLCanvasElement | OffscreenCanvas;
-  /** The device pixel ratio, in place of window.devicePixelRatio (a worker has no window). */
+  /**
+   * The device pixel ratio, in place of window.devicePixelRatio (a worker has
+   * no window). Used as given, 0 included (only an omitted value falls back
+   * to window); either way it then meets Math.min(.., 2) and, under software
+   * rendering, renderPixelRatio's cap, which treats a non-positive ratio as 1.
+   */
   pixelRatio?: number;
   /** setSize's updateStyle (false for an OffscreenCanvas, which has no style); omitted, three's default. */
   updateStyle?: boolean;
