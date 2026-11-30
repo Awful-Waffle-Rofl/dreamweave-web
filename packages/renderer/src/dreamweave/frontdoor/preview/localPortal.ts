@@ -231,6 +231,7 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     try {
       const work = locks.request(DATS_LOCK_NAME, { mode: 'shared', ifAvailable: true }, async (lock) => {
         if (!lock) return EMPTY; // another tab is downloading or importing: the hosted figure
+        if (call.stopped) return EMPTY; // given up between the request and the grant: read nothing
         // The lock goes when this callback settles: on a timeout that is at once (the call's reads then stop).
         return Promise.race([readUnderLock(roots, call).catch(() => EMPTY), timedOut]);
       });

@@ -226,8 +226,13 @@ export class PreviewFigures {
   private readonly localWaitMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (h: unknown) => void;
-  /** Whether the overlay is read: only while the look being prepared / built took pieces from it. */
-  private localOn = false;
+  /**
+   * The overlay is read only (a) inside one synchronous step of a look that took local pieces (its setup's parts in
+   * prepare, its build), and (b) for the figure on screen when that is such a look (its DefaultScript plays later).
+   * Never a flag a slower, superseded request can flip under a newer one.
+   */
+  private buildLocal = false;
+  private shownLocal = false;
 
   constructor(readonly fetcher: ChargenSetFetcher, opts: PreviewFiguresOptions = {}) {
     this.local = opts.local ?? null;
@@ -235,7 +240,7 @@ export class PreviewFigures {
     this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     const hosted = fetcher.resident.source();
-    this.db = new DatDatabase(this.local ? layeredSource(hosted, (id) => fetcher.resident.has(id), this.local, () => this.localOn) : hosted);
+    this.db = new DatDatabase(this.local ? layeredSource(hosted, (id) => fetcher.resident.has(id), this.local, () => this.buildLocal || this.shownLocal) : hosted);
     this.textures = new TextureManager(this.db);
     this.materials = new MaterialFactory(this.db, this.textures);
     this.models = new ModelRenderer(this.db, this.materials);
@@ -307,12 +312,10 @@ export class PreviewFigures {
       const missing = lookRoots(look, () => null).filter((id) => !inSet(id));
       if (missing.length) localOk = await this.localRoots(missing, signal);
     }
-    this.localOn = localOk.size > 0;
-    if (!this.localOn) return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
+    if (localOk.size === 0) return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
     try {
       return await this.prepareKept(look, owner, pack, inSet, localOk);
     } catch {
-      this.localOn = false;
       return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
     }
   }
@@ -325,7 +328,8 @@ export class PreviewFigures {
     const kept = filterLook(look, available, this.sex(owner.heritage, owner.gender)?.setupId ?? 0);
     // Through the layered DAT, so a local setup's parts are expanded too (local ids are skipped by the fetch).
     const parts = (id: number) => this.setups.loadSetupModel(id)?.parts ?? null;
-    const { fetched } = await this.fetcher.ensureIn(pack, lookRoots(kept.look, parts));
+    const roots = this.withLocalReads(localOk.size > 0, () => lookRoots(kept.look, parts));
+    const { fetched } = await this.fetcher.ensureIn(pack, roots);
     // The base figure's animations, so the view can pose it.
     const anims = this.sources.chargenAnimations?.(owner.heritage) ?? [];
     const more = (await this.fetcher.ensureIn(pack, anims)).fetched;
@@ -358,16 +362,28 @@ export class PreviewFigures {
     }
   }
 
-  /** Whether the look last prepared took pieces from the player's own portal.dat. */
-  get usingLocal(): boolean { return this.localOn; }
+  /** Whether the figure now on screen took pieces from the player's own portal.dat (the controller says, on show). */
+  setShownLocal(on: boolean): void { this.shownLocal = on; }
+
+  /** Whether a read now may come from the overlay (tests, probes). */
+  get readsLocal(): boolean { return this.buildLocal || this.shownLocal; }
 
   /** Build a (filtered) look now. */
-  buildLook(look: CharacterLook): BuiltFigure {
+  buildLook(look: CharacterLook, opts: { local?: boolean } = {}): BuiltFigure {
     this.fetcher.resident.takeMisses();
-    const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
-    const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
-    if (group) group.name = 'player_character';
-    return settle(group, this.fetcher.resident.takeMisses());
+    // `local`: this look took pieces from the player's portal.dat, so this build (and only it) reads the overlay.
+    return this.withLocalReads(opts.local === true, () => {
+      const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
+      const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
+      if (group) group.name = 'player_character';
+      return settle(group, this.fetcher.resident.takeMisses());
+    });
+  }
+
+  /** Run one synchronous step with the overlay readable (`on`) or not; the overlay is closed again after it. */
+  protected withLocalReads<T>(on: boolean, step: () => T): T {
+    this.buildLocal = on;
+    try { return step(); } finally { this.buildLocal = false; }
   }
 
   /**

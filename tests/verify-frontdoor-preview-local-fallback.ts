@@ -119,7 +119,7 @@ interface OpfsOptions {
 
 /** A fake OPFS root: dreamweave/dats/v1/{state.json, client_portal.dat}. Counts range reads. */
 function fakeOpfs(o: OpfsOptions = {}) {
-  const stats = { reads: 0, bytes: 0, getFiles: 0 };
+  const stats = { reads: 0, bytes: 0, getFiles: 0, stateReads: 0 };
   const own = o.files ? syntheticDat(o.files) : null;
   const stateText = o.state === undefined ? serializeDatState({ ...emptyState(), files: { portal: portalRecord(own ? { size: own.length } : {}) } }) : o.state;
   const dat = o.dat === undefined ? own ?? DAT : o.dat;
@@ -142,7 +142,7 @@ function fakeOpfs(o: OpfsOptions = {}) {
   const leaf: LocalPortalDir = {
     getDirectoryHandle: async () => { throw notFound(); },
     getFileHandle: async (name) => {
-      if (name === STATE_FILE_NAME && stateText !== null) return { getFile: async () => fileOf(new TextEncoder().encode(stateText)) };
+      if (name === STATE_FILE_NAME && stateText !== null) return { getFile: async () => { stats.stateReads++; return fileOf(new TextEncoder().encode(stateText)); } };
       if (name === DAT_FILE_NAMES.portal && dat) return { getFile: async () => { stats.getFiles++; return fileOf(dat); } };
       throw notFound();
     },
@@ -189,12 +189,18 @@ class StubBuildFigures extends PreviewFigures {
   built: CharacterLook[] = [];
   /** Throw on a look holding any of these ids (a local file that decodes but does not build). */
   throwOn: ReadonlySet<number> = new Set();
-  override buildLook(look: CharacterLook): BuiltFigure {
-    this.fetcher.resident.takeMisses();
-    const ids = [look.setup, look.palette, ...look.sub_palettes.map((x) => x.id), ...look.texture_changes.map((x) => x.new), ...look.anim_parts.map((x) => x.model)];
-    if (ids.some((id) => this.throwOn.has(id))) throw new Error('a damaged local file');
-    this.built.push(look);
-    return { group: new THREE.Group(), misses: [], unknownReads: [] };
+  /** Per build: whether a local-only file was readable through the figure's DAT while it ran. */
+  sawLocal: boolean[] = [];
+  override buildLook(look: CharacterLook, opts: { local?: boolean } = {}): BuiltFigure {
+    return this.withLocalReads(opts.local === true, () => {
+      this.fetcher.resident.takeMisses();
+      const ids = [look.setup, look.palette, ...look.sub_palettes.map((x) => x.id), ...look.texture_changes.map((x) => x.new), ...look.anim_parts.map((x) => x.model)];
+      if (ids.some((id) => this.throwOn.has(id))) throw new Error('a damaged local file');
+      this.sawLocal.push(this.db.getFileData(L3) !== null);
+      this.fetcher.resident.takeMisses();
+      this.built.push(look);
+      return { group: new THREE.Group(), misses: [], unknownReads: [] };
+    });
   }
   override sex(): null { return null; }
 }
@@ -299,12 +305,43 @@ describe('I-1: every local failure draws the hosted figure (ready or partial, ne
     await r.c.setLook(LOOK, OWNER, { useLocal: true });
     r.assertI1();
     expect(r.final()).toEqual(HOSTED_ONLY);
-    expect(r.figures.usingLocal).toBe(false);
+    expect(r.figures.readsLocal).toBe(false);
     expect(r.figures.db.getFileData(L1)).toBeNull(); // the overlay is out of the hosted-only build's DAT
     // The same source with builds that work: the local look again.
     r.figures.throwOn = new Set();
     await r.c.setLook(LOOK, OWNER, { useLocal: true });
     expect(r.final()).toEqual({ state: 'ready' });
+  });
+
+  it('a slower look failing late does not close the overlay under a newer one; the default figure never reads it', async () => {
+    const fake: LocalPortalLike = {
+      ensureRoots: async (ids) => new Set(ids.filter((id) => LOCAL_FILES.has(id))),
+      peek: (id) => LOCAL_FILES.get(id) ?? null, has: (id) => LOCAL_FILES.has(id), ids: () => LOCAL_FILES.keys(), clear: () => undefined,
+    };
+    // The hosted big file X (look A needs it, look B does not) fails, but only once released.
+    const set = hostedSet();
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const fetch: FetchFn = async (url, init) => (url.includes('/o/') ? gate.then(() => new Response('', { status: 503 })) : set.fetch(url, init));
+    const fetcher = new ChargenSetFetcher({ fetch, sleep: async () => undefined, attempts: 1 });
+    const figures = new StubBuildFigures(fetcher, { local: fake });
+    const lookB: CharacterLook = { ...LOOK, anim_parts: [{ part: 2, model: L3 }] };
+    const pA = figures.prepareLook(LOOK, OWNER, true);
+    const b = await figures.prepareLook(lookB, OWNER, true);
+    expect(b.local?.length).toBeGreaterThan(0);
+    release();
+    await expect(pA).rejects.toThrow();
+    figures.buildLook(b.look, { local: true });
+    expect(figures.sawLocal.at(-1)).toBe(true);
+    expect(figures.readsLocal).toBe(false); // only inside the build
+    // Through the controller: the shown local figure keeps the overlay; a null look (the default figure) closes it.
+    const r = rig(fake);
+    await r.c.setLook(LOOK, OWNER, { useLocal: true });
+    expect(r.final()).toEqual({ state: 'ready' });
+    expect(r.figures.db.getFileData(L1)).not.toBeNull();
+    await r.c.setLook(null, OWNER);
+    expect(r.figures.readsLocal).toBe(false);
+    expect(r.figures.db.getFileData(L1)).toBeNull();
   });
 
   it('(c) the local read fails partway: the roots read before it are drawn, the rest fall back', async () => {
@@ -496,6 +533,15 @@ describe('createLocalPortal on its own', () => {
     gone.abort();
     expect([...await local.ensureRoots([L3], { signal: gone.signal })]).toEqual([]);
     expect(lk.requests.length).toBe(1);
+  });
+
+  it('a caller that gives up between the lock request and its grant: not even state.json is read', async () => {
+    const opfs = fakeOpfs();
+    const ac = new AbortController();
+    const locks: LocalPortalLocks = { request: async (_n, _o, cb) => { ac.abort(); return cb({}); } };
+    const local = createLocalPortal({ root: opfs.root, locks });
+    expect([...await local.ensureRoots([L1], { signal: ac.signal })]).toEqual([]);
+    expect(opfs.stats.stateReads + opfs.stats.getFiles + opfs.stats.reads).toBe(0);
   });
 
   it('files no longer vouched for (record not complete, or another size on disk): what they supplied is dropped', async () => {

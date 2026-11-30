@@ -170,7 +170,7 @@ describe.skipIf(!present)('front door preview: worn gear from the player\'s own 
     const figures = new PreviewFigures(fetcher, { local });
     const prepared = await figures.prepareLook(look, owner, true);
     expect(prepared.dropped).toBe(0);
-    const b = figures.buildLook(prepared.look);
+    const b = figures.buildLook(prepared.look, { local: (prepared.local?.length ?? 0) > 0 }); // as the controller builds it
     expect(b.group).not.toBeNull();
     expect(b.misses).toEqual([]);
     expect(b.unknownReads.map((id) => `0x${id.toString(16)}`)).toEqual([]);
