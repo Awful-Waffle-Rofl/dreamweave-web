@@ -18,7 +18,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import { parseCatalog, type ChargenCatalog } from '../packages/renderer/src/dreamweave/onboarding/catalog.js';
 import {
   attributeCreditsLeft, isEdited, setAttribute, setHeritage, setName, skillCreditsLeft, skillLevel, startCreator,
-  stepSkill, switchPreset, canStepSkill, type Creator,
+  stepSkill, switchPreset, canStepSkill, setAttributeClamped, type Creator,
 } from '../packages/renderer/src/dreamweave/onboarding/creatorState.js';
 import { creatorCharacterCreate, creatorCharacterInfo } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import { defaultRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
@@ -28,7 +28,7 @@ import { chargenBaseUrl } from '../packages/renderer/src/dreamweave/frontdoor/in
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { CREATOR_FD_COPY as C, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { SKILL_COPY, SKILL_COPY_TODO } from '../packages/renderer/src/dreamweave/frontdoor/skillCopy.js';
-import { FIT_MIN_HEIGHT, FIT_MIN_WIDTH, fitMode } from '../packages/renderer/src/dreamweave/frontdoor/creator/fit.js';
+import { FIT_MIN_HEIGHT, FIT_MIN_WIDTH, fitCompact, fitMode } from '../packages/renderer/src/dreamweave/frontdoor/creator/fit.js';
 import { startAreaFor, townIndex } from '../packages/renderer/src/dreamweave/frontdoor/creator/startArea.js';
 import { createForSession, type CreateResult } from '../packages/renderer/src/dreamweave/frontdoor/creator/create.js';
 import { lookRows, lookTabs, skillGroups } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
@@ -133,6 +133,19 @@ describe('creatorState additions', () => {
     expect(canStepSkill(w, 44, 'down')).toBe(false); // the preset's own skills are fixed
   });
 
+  it('setAttributeClamped holds a drag to the credits left and the rules\' range, and still refuses a locked preset', () => {
+    const c = startCreator(catalogOf(richRaw()), 'free-mage', seeded(7))!;
+    expect(setAttributeClamped(c, 'self', 60)).toBe(true); // frees 40
+    expect(setAttributeClamped(c, 'strength', 100)).toBe(true);
+    expect(c.choices.attributes.strength).toBe(60); // 20 + the 40 free
+    expect(attributeCreditsLeft(c)).toBe(0);
+    expect(setAttributeClamped(c, 'self', 0)).toBe(true);
+    expect(c.choices.attributes.self).toBe(c.catalog.rules.attribute_min);
+    expect(setAttributeClamped(c, 'self', Number.NaN)).toBe(false);
+    const locked = startCreator(catalogOf(richRaw()), 'locked', seeded(7))!;
+    expect(setAttributeClamped(locked, 'self', 50)).toBe(false);
+  });
+
   it('attribute credits come from the heritage row', () => {
     const c = startCreator(catalogOf(richRaw()), 'free-mage', seeded(6))!;
     expect(attributeCreditsLeft(c)).toBe(0);
@@ -157,7 +170,7 @@ describe('Holtburg: the only start area', () => {
 
   it('a heritage whose areas exclude Holtburg falls back to its first primary area and warns', () => {
     const warn = vi.fn();
-    const r = startAreaFor(cat, 12, warn); // Olthoi: primary [4] only
+    const r = startAreaFor(cat, 12, warn)!; // Olthoi: primary [4] only
     expect(r).toEqual({ index: 4, name: 'OlthoiLair', fellBack: true });
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain('Holtburg');
@@ -165,11 +178,22 @@ describe('Holtburg: the only start area', () => {
     expect(startAreaFor(cat, 2, warn)).toEqual({ index: 0, name: 'Holtburg', fellBack: false });
   });
 
+  it('only indices the catalog lists are returned; none listed = null (never 0, never a made-up name)', () => {
+    const raw = clone(RAW);
+    raw.rules.start_areas = [{ index: 9, name: 'Elsewhere' }]; // heritage 1's areas (0..3) are all unlisted
+    const warn = vi.fn();
+    expect(startAreaFor(catalogOf(raw), 1, warn)).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const some = clone(RAW);
+    some.rules.start_areas = [{ index: 2, name: 'Yaraq' }]; // Aluvian lists 0 | 1,2,3: the first LISTED one wins
+    expect(startAreaFor(catalogOf(some), 1, () => undefined)).toEqual({ index: 2, name: 'Yaraq', fellBack: true });
+  });
+
   it('a catalog with no Holtburg at all falls back and warns', () => {
     const raw = clone(RAW);
     raw.rules.start_areas = raw.rules.start_areas.filter((a: { name: string }) => a.name !== 'Holtburg');
     const warn = vi.fn();
-    const r = startAreaFor(catalogOf(raw), 3, warn); // Sho: primary [1]
+    const r = startAreaFor(catalogOf(raw), 3, warn)!; // Sho: primary [1]
     expect(r.index).toBe(1);
     expect(r.fellBack).toBe(true);
     expect(warn).toHaveBeenCalledTimes(1);
@@ -186,6 +210,13 @@ describe('fit to viewport', () => {
     expect(fitMode(1099, 900)).toBe('stack');
     expect(fitMode(1400, 639)).toBe('stack');
     expect(fitMode(900, 1200)).toBe('stack');
+  });
+  it('compact rows below 760 high, only while fitting', () => {
+    expect(fitCompact(1100, 640)).toBe(true);
+    expect(fitCompact(1536, 730)).toBe(true);
+    expect(fitCompact(1920, 940)).toBe(false);
+    expect(fitCompact(1920, 760)).toBe(false);
+    expect(fitCompact(900, 700)).toBe(false); // stacked: the page scrolls, nothing to tighten
   });
 });
 
@@ -238,7 +269,7 @@ const ticks = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
 const NO_CHARS: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [] };
 const TWO_CHARS: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] };
 
-async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number; h: number }; loadFails?: boolean; seed?: number } = {}): Promise<Rig> {
+async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number; h: number }; loadFails?: boolean; seed?: number; delayMs?: number } = {}): Promise<Rig> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: o.size?.w ?? 1920, innerHeight: o.size?.h ?? 940 });
   const doc = win.document as Document;
@@ -250,7 +281,7 @@ async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number
   const door = createFrontDoor({
     doc,
     account: {
-      server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0,
+      server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: o.delayMs ?? 0,
       list: async () => o.outcome ?? NO_CHARS, save: async () => undefined, getStored: async () => null,
     },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
@@ -784,5 +815,96 @@ describe('runtime config: chargenSetUrl', () => {
     expect(chargenBaseUrl('/chargen/v1/')).toBe('/');
     expect(chargenBaseUrl('/assets/chargen/v1/')).toBe('/assets/');
     expect(chargenBaseUrl('nonsense')).toBe('/');
+  });
+});
+
+describe('review fixes (#15)', () => {
+  it('Create sends a SNAPSHOT: look, skills and name changed while it runs do not reach the bytes; the columns are inert meanwhile and recover', async () => {
+    const r = await creatorRig();
+    byText(r, '.dwfc-chip', 'Free Mage').click();
+    typeName(r, 'Aelith Vane');
+    let release: () => void = () => undefined;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    expect(r.creates).toHaveLength(1);
+    const sent = r.creates[0].c;
+    const atClick = Buffer.from(creatorCharacterCreate(sent, 'lanternrunner')).toString('hex');
+    for (const sel of ['.dwfc-look', '.dwfc-play', '.dwfc-name-input']) expect(one(r, sel).hasAttribute('inert'), sel).toBe(true);
+    // a programmatic change (inert only stops a real user) must still not reach the sent creator
+    const shots = r.previews[0].appearances.length;
+    fk(r, 'look:face:nose:1').click();
+    fk(r, 'skill:33:up').click();
+    typeName(r, 'Someone Else');
+    expect(r.previews[0].appearances.length).toBeGreaterThan(shots); // the screen did change
+    release();
+    await ticks();
+    expect(Buffer.from(creatorCharacterCreate(sent, 'lanternrunner')).toString('hex')).toBe(atClick);
+    expect(sent.choices.name).toBe('Aelith Vane');
+  });
+
+  it('inert is cleared on a name error and on a banner error', async () => {
+    const r = await creatorRig();
+    typeName(r, 'Aelith Vane');
+    for (const result of [{ kind: 'name', message: 'taken' }, { kind: 'error', message: 'down' }] as CreateResult[]) {
+      r.nextCreate.result = result;
+      one<HTMLButtonElement>(r, '.dwfc-create').click();
+      await ticks();
+      for (const sel of ['.dwfc-look', '.dwfc-play', '.dwfc-name-input']) expect(one(r, sel).hasAttribute('inert'), `${result.kind} ${sel}`).toBe(false);
+    }
+  });
+
+  it('leaving the creator mid-create still lists the new character (the server made it); Back is disabled while it runs', async () => {
+    const r = await creatorRig({ outcome: TWO_CHARS });
+    byText(r, 'button', TODO_COPY.createNew).click();
+    await ticks(4);
+    typeName(r, 'Aelith Vane');
+    let release: () => void = () => undefined;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    expect(byText(r, 'button', C.back).hasAttribute('disabled')).toBe(true);
+    r.door.show('character'); // e.g. the header's sign-in area, or any other route away
+    release();
+    await ticks();
+    expect(r.door.state().session!.characters.map((c) => c.name)).toEqual(['Aerin', 'Bram', 'Aelith Vane']);
+    expect(r.door.state().view).toBe('character');
+  });
+
+  it('Create is blocked, with an error, when the catalog lists no start area for the heritage', async () => {
+    const raw = richRaw() as { rules: { start_areas: unknown[] } };
+    raw.rules.start_areas = [{ index: 9, name: 'Elsewhere' }];
+    const r = await creatorRig({ raw });
+    typeName(r, 'Aelith Vane');
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks();
+    expect(r.creates).toHaveLength(0);
+    expect(one(r, '.dwfc-mid > .dwfc-err').textContent).toBe(C.noStartArea);
+    expect(one(r, '.dwfc-starts').textContent).toBe('');
+  });
+
+  it('signing out during the welcome pause does not pull the player into the creator', async () => {
+    const r = await rig({ delayMs: 30 });
+    await signIn(r);
+    expect(r.door.state().session).not.toBeNull();
+    r.door.signOut();
+    await new Promise((res) => setTimeout(res, 80));
+    expect(r.door.state().view).toBe('start');
+    expect(r.doc.querySelector('.dwfc')).toBeNull();
+  });
+
+  it('the skill popover shows when focus is on either arrow, not only the (i)', async () => {
+    const r = await creatorRig();
+    byText(r, '.dwfc-chip', 'Free Mage').click();
+    const pop = one(r, '.dwfc-pop');
+    expect(pop.hidden).toBe(true);
+    skillRowEl(r, 'Life Magic').querySelector<HTMLButtonElement>('[aria-label^="Raise"]')!.focus();
+    expect(pop.hidden).toBe(false);
+    expect(pop.textContent).toContain(SKILL_COPY[33]);
+  });
+
+  it('compact rows follow the window height on the root', async () => {
+    const a = await creatorRig({ size: { w: 1100, h: 640 } });
+    expect(root(a).dataset.compact).toBe('1');
+    const b = await creatorRig({ size: { w: 1920, h: 940 } });
+    expect(root(b).dataset.compact).toBe('0');
   });
 });

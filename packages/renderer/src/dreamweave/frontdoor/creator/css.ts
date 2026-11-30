@@ -26,13 +26,29 @@ ${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:bo
 .dwfc-play{flex:1.1 1 360px}
 ${R}[data-fit="fit"] .dwfc{height:100%;align-items:stretch;flex-wrap:nowrap}
 ${R}[data-fit="fit"] .dwfc-col{min-height:0;max-height:100%}
-${R}[data-fit="fit"] .dwfc-look{overflow-y:auto}
+${R}[data-fit="fit"] .dwfc-look,${R}[data-fit="fit"] .dwfc-play{overflow-y:auto;overflow-x:hidden}
+/* The play column scrolls as a last resort, so its tips and blurbs open downward (overflow would clip them upward). */
+${R}[data-fit="fit"] .dwfc-play .dwfd-tipbox,${R}[data-fit="fit"] .dwfc-play .dwfc-blurb-box{bottom:auto;top:calc(100% + 10px)}
+${R}[data-compact="1"] .dwfc-panel{padding:14px;gap:10px}
+${R}[data-compact="1"] .dwfc-head{margin-bottom:6px}
+${R}[data-compact="1"] .dwfc-chip{height:34px;font-size:13px}
+${R}[data-compact="1"] .dwfc-blurb .dwfc-chip{min-height:34px;padding:3px 6px}
+${R}[data-compact="1"] .dwfc-chips[data-cols="3"]{gap:6px}
+${R}[data-compact="1"] .dwfc-attrs{gap:0}
+${R}[data-compact="1"] .dwfc-attr{grid-template-columns:22px 96px minmax(0,1fr) 32px}
+${R}[data-compact="1"] .dwfc-attr input[type=range]{height:18px;margin:0}
+${R}[data-compact="1"] .dwfc-skillhead{margin-bottom:6px}
+${R}[data-compact="1"] .dwfc-rows{gap:10px}
+${R}[data-compact="1"] .dwfc-row{gap:6px}
+${R}[data-compact="1"] .dwfc-create{min-height:48px}
+${R}[data-compact="1"] .dwfc-name-input{height:40px}
+${R}[data-compact="1"] .dwfc-mid{gap:8px}
 ${R}[data-fit="fit"] .dwfc-doll{flex:1 1 0;min-height:0}
 ${R}[data-fit="fit"] .dwfc-skills{flex:1 1 0;min-height:110px;display:flex;flex-direction:column}
 ${R}[data-fit="fit"] .dwfc-skillwrap{flex:1 1 0;min-height:0}
 ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 
-.dwfc-look,.dwfc-list{scrollbar-width:thin;scrollbar-color:var(--dw-border-strong) transparent}
+.dwfc-look,.dwfc-play,.dwfc-list{scrollbar-width:thin;scrollbar-color:var(--dw-border-strong) transparent}
 .dwfc-h2{margin:0;font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--dw-gold-light)}
 .dwfc-h3{margin:0;font-size:15px;font-weight:600}
 .dwfc-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}

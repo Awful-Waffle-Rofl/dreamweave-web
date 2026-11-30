@@ -16,7 +16,7 @@ import { CREATOR_COPY } from '../../onboarding/copy.js';
 import type { ChargenRandomSource } from '../../../ui/ChargenRandomize.js';
 import {
   allowedGenders, allowedHeritages, attributeCreditsLeft, canEditAppearance, canEditAttributes, heritageRow, isEdited,
-  nameAcceptable, randomize, setAttribute, setGender, setHeritage, setName, skillCreditsLeft, skillEditMode, startCreator,
+  nameAcceptable, randomize, setAttributeClamped, setGender, setHeritage, setName, skillCreditsLeft, skillEditMode, startCreator,
   stepSkill, switchPreset, type Creator,
 } from '../../onboarding/creatorState.js';
 import { creatorCharacterInfo } from '../../onboarding/encode.js';
@@ -26,7 +26,7 @@ import { h, tip, type TipHandle } from '../kit.js';
 import type { FrontDoorState } from '../state.js';
 import type { ViewHandle } from '../frontDoor.js';
 import { installCreatorStyle } from './css.js';
-import { fitMode } from './fit.js';
+import { fitCompact, fitMode } from './fit.js';
 import {
   applyLook, lookRows, lookTabs, lookTarget, popoverText, skillGroups, skillRow, type LookTab, type SkillRowVm,
 } from './model.js';
@@ -50,8 +50,10 @@ export interface CreatorViewDeps {
   /** The paper doll on `canvas`; null (or absent) = no preview. */
   createPreview?: (canvas: HTMLCanvasElement) => PreviewLike | null;
   create(c: Creator, who: CreateCredentials): Promise<CreateResult>;
-  /** The character exists: update the session and leave. */
-  onCreated(r: { name: string; guid: number }): void;
+  /** The character exists on the server: list it in the session. Always runs, even when the view was left mid-create. */
+  record(r: { name: string; guid: number }): void;
+  /** Then leave the creator. Runs only while the creator is still on screen. */
+  leave(): void;
   /** "Back to your characters" (offered only when the account has some). */
   onBack(): void;
   random?: ChargenRandomSource;
@@ -119,7 +121,7 @@ class CreatorView {
   private surpriseBtn!: HTMLButtonElement;
   private createBtn!: HTMLButtonElement; private createTitle!: HTMLElement; private createSub!: HTMLElement;
   private nameInput!: HTMLInputElement; private nameErr!: HTMLElement; private startsIn!: HTMLElement; private bannerEl!: HTMLElement;
-  private chipEl!: HTMLElement; private backRow!: HTMLElement;
+  private chipEl!: HTMLElement; private backRow!: HTMLElement; private backBtn!: HTMLButtonElement; private startBlocked = false;
   private pointsPill!: HTMLElement; private attrTipBox!: HTMLElement; private attrNote!: HTMLElement; private attrRows: Array<{ key: typeof ATTRIBUTE_KEYS[number]; input: HTMLInputElement; out: HTMLElement }> = [];
   private creditsPill!: HTMLElement; private skillNote!: HTMLElement; private list!: HTMLElement; private pop!: HTMLElement; private skillWrap!: HTMLElement;
 
@@ -144,7 +146,7 @@ class CreatorView {
     this.preview = null;
     for (const t of this.tips) t.dispose();
     const root = this.rootEl();
-    if (root) root.removeAttribute('data-fit');
+    if (root) { root.removeAttribute('data-fit'); root.removeAttribute('data-compact'); }
   }
 
   private rootEl(): HTMLElement | null { return this.el.closest<HTMLElement>('#dreamweave-front-door'); }
@@ -155,6 +157,7 @@ class CreatorView {
     const root = this.rootEl();
     if (!w || !root) return;
     root.dataset.fit = fitMode(w.innerWidth, w.innerHeight);
+    root.dataset.compact = fitCompact(w.innerWidth, w.innerHeight) ? '1' : '0';
   }
 
   private warn = (m: string): void => (this.deps.warn ?? ((x: string) => console.warn(x)))(m);
@@ -308,6 +311,7 @@ class CreatorView {
     const back = h(d, 'button', 'dwfd-linkbtn', C.back);
     back.type = 'button';
     back.addEventListener('click', () => this.deps.onBack());
+    this.backBtn = back;
     this.backRow = h(d, 'div', '', back);
     this.backRow.hidden = true;
 
@@ -326,13 +330,13 @@ class CreatorView {
     this.styles = h(d, 'div', 'dwfc-chips');
     this.styles.dataset.cols = '3';
     this.styles.style.gap = '6px';
-    sec.append(h(d, 'div', '', this.heading(C.styleHeading, this.addTip(C.styleTip, C.styleTipLabel, 'center')), this.styles));
+    sec.append(h(d, 'div', '', this.heading(C.styleHeading, this.addTip(C.styleTip, C.styleTipLabel, 'left')), this.styles));
 
     // Attributes: built once and patched, so a slider drag is never interrupted.
     const r = this.c!.catalog.rules;
     this.pointsPill = h(d, 'span', 'dwfc-pill');
     this.pointsPill.setAttribute('role', 'status');
-    const attrTipEl = this.addTip('', C.attributesTipLabel, 'center');
+    const attrTipEl = this.addTip('', C.attributesTipLabel, 'left');
     this.attrTipBox = attrTipEl.querySelector<HTMLElement>('.dwfd-tipbox')!;
     const attrHead = h(d, 'div', 'dwfc-head dwfc-head-split', h(d, 'div', 'dwfc-head-l', h(d, 'h3', 'dwfc-h3', C.attributes), attrTipEl), this.pointsPill);
     this.attrNote = h(d, 'p', 'dwfc-note');
@@ -359,7 +363,7 @@ class CreatorView {
     search.type = 'search'; search.placeholder = C.searchPlaceholder; search.setAttribute('aria-label', C.searchLabel); search.autocomplete = 'off';
     search.addEventListener('input', () => { this.query = search.value; this.renderList(); });
     const searchBox = h(d, 'div', 'dwfc-search', searchIcon(d), search);
-    const skillHead = h(d, 'div', 'dwfc-skillhead', h(d, 'h3', 'dwfc-h3', C.skills), this.addTip(skillsTip, C.skillsTipLabel, 'center'), searchBox, this.creditsPill);
+    const skillHead = h(d, 'div', 'dwfc-skillhead', h(d, 'h3', 'dwfc-h3', C.skills), this.addTip(skillsTip, C.skillsTipLabel, 'left'), searchBox, this.creditsPill);
     this.skillNote = h(d, 'p', 'dwfc-note');
     this.list = h(d, 'div', 'dwfc-list');
     this.pop = h(d, 'div', 'dwfc-pop');
@@ -506,7 +510,13 @@ class CreatorView {
     this.createSub.hidden = this.busy;
     this.createBtn.disabled = this.busy;
     this.createBtn.setAttribute('aria-busy', String(this.busy));
-    this.startsIn.textContent = fill(C.startsIn, { town: this.town });
+    // While the create runs nothing the player can change may change (the server gets the snapshot taken at the click).
+    for (const part of [this.look, this.styles.closest('.dwfc-play') as HTMLElement | null, this.nameInput]) {
+      if (!part) continue;
+      if (this.busy) part.setAttribute('inert', ''); else part.removeAttribute('inert');
+    }
+    this.backBtn.disabled = this.busy;
+    this.startsIn.textContent = this.startBlocked ? '' : fill(C.startsIn, { town: this.town });
     this.bannerEl.hidden = !this.banner;
     this.bannerEl.textContent = this.banner ?? '';
     this.backRow.hidden = !(this.deps.state().session?.characters.some((x) => !x.deleted));
@@ -557,9 +567,8 @@ class CreatorView {
   private onAttribute(key: typeof ATTRIBUTE_KEYS[number], wanted: number): void {
     const c = this.c;
     if (!c) return;
-    // The slider stops where the points run out instead of snapping back: clamp to what is left.
-    const allowed = Math.min(wanted, c.choices.attributes[key] + attributeCreditsLeft(c));
-    setAttribute(c, key, allowed);
+    // The slider stops where the points run out instead of snapping back (creatorState holds the rule).
+    setAttributeClamped(c, key, wanted);
     this.renderAttributes();
     this.renderMid();
     this.pushPreview();
@@ -621,7 +630,6 @@ class CreatorView {
     info.setAttribute('aria-label', fill(C.aboutSkill, { name: r.name }));
     info.setAttribute('aria-describedby', this.pop.id);
     info.dataset.fk = `skill:${r.id}:info`;
-    info.addEventListener('focus', () => this.showPopover(r.id));
     info.addEventListener('click', () => this.showPopover(r.id));
     const arrow = (dir: 'up' | 'down'): HTMLButtonElement => {
       const b = h(d, 'button', 'dwfc-step');
@@ -639,6 +647,7 @@ class CreatorView {
     row.dataset.skill = String(r.id);
     if (this.helpSkill === r.id) row.dataset.help = '1';
     row.addEventListener('mouseenter', () => this.showPopover(r.id));
+    row.addEventListener('focusin', () => this.showPopover(r.id)); // the (i) or either arrow
     return row;
   }
 
@@ -694,12 +703,21 @@ class CreatorView {
 
   // -- start area -------------------------------------------------------------
 
-  /** Holtburg by name (heritage's first primary area when it is excluded or missing); the choice goes into the create. */
+  /**
+   * Holtburg by name (the heritage's first primary area when it is excluded or missing); the choice goes into the
+   * create. Holtburg-always is an owner ruling: there is no picker, and a preset that names its own fixed
+   * `start_area` is overridden on purpose. Null (the catalog lists no usable area) blocks Create.
+   */
   private syncStartArea(warn: boolean): void {
     const c = this.c!;
     const s = startAreaFor(c.catalog, c.choices.heritage, warn ? (m) => this.warn(m) : () => undefined);
-    c.choices.startArea = s.index;
-    this.town = s.name;
+    this.startBlocked = s === null;
+    if (s) { c.choices.startArea = s.index; this.town = s.name; } else this.town = '';
+  }
+
+  private snapshot(c: Creator): Creator {
+    const ch = c.choices;
+    return { catalog: c.catalog, preset: c.preset, choices: { ...ch, attributes: { ...ch.attributes }, skills: new Map(ch.skills), appearance: { ...ch.appearance }, name: ch.name } };
   }
 
   // -- create -------------------------------------------------------------------
@@ -716,13 +734,18 @@ class CreatorView {
       return;
     }
     this.syncStartArea(false);
+    if (this.startBlocked) { this.banner = C.noStartArea; this.renderMid(); return; }
+    // The server gets a SNAPSHOT: the message is built from it after the login, long after the click.
+    const snapshot = this.snapshot(c);
     this.busy = true; this.banner = null; this.nameError = null;
     this.renderMid();
     let result: CreateResult;
-    try { result = await this.deps.create(c, { username: session.username, password: session.password }); } catch { result = { kind: 'error', message: CREATOR_COPY.unreachable }; }
+    try { result = await this.deps.create(snapshot, { username: session.username, password: session.password }); } catch { result = { kind: 'error', message: CREATOR_COPY.unreachable }; }
+    // The character exists whatever happened to this view meanwhile: the session always lists it.
+    if (result.kind === 'created') this.deps.record({ name: result.name, guid: result.guid });
     if (this.disposed) return;
     this.busy = false;
-    if (result.kind === 'created') { this.deps.onCreated({ name: result.name, guid: result.guid }); return; }
+    if (result.kind === 'created') { this.renderMid(); this.deps.leave(); return; }
     if (result.kind === 'name') { this.nameError = result.message; this.renderMid(); this.nameInput.focus(); return; }
     this.banner = result.message;
     this.renderMid();

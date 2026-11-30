@@ -101,12 +101,13 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
         ...deps.creator,
         doc,
         state: () => store.get(),
-        // The character exists on the server: list it, and go back to the character view (the select screen is a later step).
-        onCreated: ({ name, guid }) => {
+        // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
+        record: ({ name, guid }) => {
           store.update((s) => (s.session && !s.session.characters.some((c) => c.name.toLowerCase() === name.toLowerCase())
             ? { ...s, session: { ...s.session, characters: [...s.session.characters, { guid, name, deleted: false }] } } : s));
-          show('character');
         },
+        // ... and go back to the character view only if the creator is still on screen (the select screen is a later step).
+        leave: () => show('character'),
         onBack: () => show('character'),
       })
       : createCharacterPlaceholderView(doc),

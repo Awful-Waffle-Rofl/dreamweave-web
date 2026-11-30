@@ -91,6 +91,8 @@ export class AccountFlow {
       this.result({ kind: 'created' }, true);
       await new Promise<void>((r) => setTimeout(r, this.deps.welcomeDelayMs ?? 1500));
     }
+    // Signed out during the welcome pause: the session is gone, so no view change (signOut already went to Start).
+    if (!this.store.get().session) return;
     this.result({ kind: 'none' });
     this.deps.show(this.deps.creatorAvailable && !outcome.characters.some((c) => !c.deleted) ? 'creator' : 'character');
   }

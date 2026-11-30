@@ -418,3 +418,14 @@ export function stepSkill(c: Creator, skill: number, dir: 'up' | 'down'): boolea
   const to = adjacentSkillLevel(c, skill, dir);
   return to !== null && setSkill(c, skill, to);
 }
+
+/**
+ * A slider drag: the value the player asked for, held to what the credits and the rules' range allow, then set through
+ * `setAttribute` (so a preset that locks attributes still refuses). Returns false when nothing was set.
+ */
+export function setAttributeClamped(c: Creator, key: keyof ChargenAttributes, wanted: number): boolean {
+  if (!Number.isFinite(wanted)) return false;
+  const r = c.catalog.rules;
+  const cap = c.choices.attributes[key] + attributeCreditsLeft(c);
+  return setAttribute(c, key, Math.max(r.attribute_min, Math.min(r.attribute_max, cap, Math.round(wanted))));
+}

@@ -15,7 +15,7 @@ export const DEFAULT_TOWN = 'Holtburg';
 
 export interface StartAreaChoice {
   index: number;
-  /** The town's name from the catalog (what "Starts in ..." shows). */
+  /** The town's name as the catalog lists it (never a stand-in). */
   name: string;
   /** True when Holtburg was not usable and the heritage's first primary area was used instead. */
   fellBack: boolean;
@@ -26,20 +26,30 @@ export function townIndex(catalog: ChargenCatalog, town = DEFAULT_TOWN): number 
   return catalog.rules.start_areas.find((a) => a.name.toLowerCase() === want)?.index ?? null;
 }
 
-const nameOf = (catalog: ChargenCatalog, index: number): string => catalog.rules.start_areas.find((a) => a.index === index)?.name ?? DEFAULT_TOWN;
+const listed = (catalog: ChargenCatalog, index: number): { index: number; name: string } | undefined =>
+  catalog.rules.start_areas.find((a) => a.index === index);
 
 /**
  * The start area to send for `heritageId`: Holtburg when the catalog lists it and the heritage may start there,
- * else the heritage's first primary start area (then its first allowed one, then 0), logging a warning.
+ * else the heritage's first primary start area (then its first allowed one), logging a warning. Only an index the
+ * catalog's `start_areas` lists is ever returned; when there is none, null (the creator then blocks Create: an
+ * index the catalog does not name is not sent, and 0 is not assumed).
+ *
+ * Holtburg-always is an owner ruling: there is no town picker, and a preset's own fixed `start_area` is ignored on
+ * purpose (see `syncStartArea` in creatorView.ts).
  */
-export function startAreaFor(catalog: ChargenCatalog, heritageId: number, warn: (msg: string) => void = (m) => console.warn(m)): StartAreaChoice {
+export function startAreaFor(catalog: ChargenCatalog, heritageId: number, warn: (msg: string) => void = (m) => console.warn(m)): StartAreaChoice | null {
   const h = heritageOf(catalog, heritageId);
   const allowed = h ? startAreasFor(h) : [];
   const town = townIndex(catalog);
-  if (town !== null && allowed.includes(town)) return { index: town, name: nameOf(catalog, town), fellBack: false };
-  const fallback = h?.primary_start_areas[0] ?? allowed[0] ?? 0;
+  if (town !== null && allowed.includes(town)) return { index: town, name: listed(catalog, town)!.name, fellBack: false };
+  const fallback = [...(h?.primary_start_areas ?? []), ...allowed].map((i) => listed(catalog, i)).find((a) => !!a);
+  if (!fallback) {
+    warn(`[DreamWeave] heritage ${heritageId} has no start area the catalog lists; Create is blocked`);
+    return null;
+  }
   warn(town === null
-    ? `[DreamWeave] the catalog has no "${DEFAULT_TOWN}" start area; using start area ${fallback} for heritage ${heritageId}`
-    : `[DreamWeave] heritage ${heritageId} may not start in ${DEFAULT_TOWN}; using start area ${fallback}`);
-  return { index: fallback, name: nameOf(catalog, fallback), fellBack: true };
+    ? `[DreamWeave] the catalog has no "${DEFAULT_TOWN}" start area; using start area ${fallback.index} for heritage ${heritageId}`
+    : `[DreamWeave] heritage ${heritageId} may not start in ${DEFAULT_TOWN}; using start area ${fallback.index}`);
+  return { index: fallback.index, name: fallback.name, fellBack: true };
 }

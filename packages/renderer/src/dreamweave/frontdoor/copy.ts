@@ -218,6 +218,8 @@ export const CREATOR_FD_COPY = {
   skillsLocked: 'This starting style sets your skills.',
 
   // TODO(owner copy): the character options could not be loaded.
+  // TODO(owner copy): Create is blocked because the catalog lists no start area for this heritage.
+  noStartArea: 'This heritage has no starting town right now. Pick another heritage.',
   loadingCatalog: 'Loading character options...',
   catalogUnavailable: 'Character options could not be loaded.',
   retry: 'Try again',

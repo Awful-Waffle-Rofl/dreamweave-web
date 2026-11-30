@@ -11,3 +11,10 @@ export type FitMode = 'fit' | 'stack';
 export function fitMode(width: number, height: number): FitMode {
   return width >= FIT_MIN_WIDTH && height >= FIT_MIN_HEIGHT ? 'fit' : 'stack';
 }
+
+/** Below this window height the fit layout tightens its rows and gaps so the columns still fit without scrolling. */
+export const COMPACT_BELOW_HEIGHT = 760;
+
+export function fitCompact(width: number, height: number): boolean {
+  return fitMode(width, height) === 'fit' && height < COMPACT_BELOW_HEIGHT;
+}

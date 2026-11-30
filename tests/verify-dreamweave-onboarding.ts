@@ -528,7 +528,7 @@ describe('CharacterCreate golden: the creator\'s bytes equal webAC\'s wizard for
       expect(stepSkill(c, 33, 'up')).toBe(true); expect(stepSkill(c, 33, 'up')).toBe(true); // Life Magic: trained, then specialized
       expect(stepSkill(c, 22, 'down')).toBe(true); // Jump is free: put it back to Untrained
       expect(setAttribute(c, 'self', 90)).toBe(true);
-      c.choices.startArea = startAreaFor(c.catalog, c.choices.heritage, () => undefined).index;
+      c.choices.startArea = startAreaFor(c.catalog, c.choices.heritage, () => undefined)!.index;
       setName(c, 'Aelith Vane'); return c;
     } },
   ];

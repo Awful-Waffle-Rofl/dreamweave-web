@@ -14,7 +14,13 @@ import fixtureText from '../../../../../../tests/fixtures/dreamweave-chargen/cat
 
 const params = new URLSearchParams(location.search);
 // The repo's test fixture, read by vite as text (dev only; it sits outside the project's TypeScript file list).
-const parsed = parseCatalog(JSON.parse(fixtureText as string));
+const fixture = JSON.parse(fixtureText as string);
+// ?presets=6: six starting styles (the real set is expected to have about that many), for the short-window fit check.
+if (params.get('presets') === '6') {
+  const names = ['Sword and Shield', 'Two-Hander', 'Archer'];
+  names.forEach((n, i) => fixture.presets.push({ ...fixture.presets[i], id: `extra-${i}`, name: n, description: `Dev style ${n}.`, order: 40 + i }));
+}
+const parsed = parseCatalog(fixture);
 if (!parsed.ok) throw new Error(parsed.error);
 const client = { start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined };
 const outcome: ListOutcome = params.get('account') === 'returning'
