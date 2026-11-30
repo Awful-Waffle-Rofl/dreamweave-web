@@ -178,12 +178,29 @@ describe('the Game files modal: focus', () => {
     expect(dialog(r)).toBeNull();
   });
 
-  it('the document-level listener is gone after close: Escape on the body then does nothing, and a later open works', async () => {
+  it('the document-level key listener is removed on close and on suspend, and a later open works', async () => {
     const r = await signedIn();
-    entry(r).click(); r.q<HTMLButtonElement>('.dwfd-modal-x').click();
-    const spy = vi.spyOn(r.door, 'show');
+    const added: unknown[] = []; const removed: unknown[] = [];
+    const add = r.doc.addEventListener.bind(r.doc); const rem = r.doc.removeEventListener.bind(r.doc);
+    r.doc.addEventListener = ((t: string, f: unknown, o?: unknown) => { if (t === 'keydown') added.push(f); return add(t, f as never, o as never); }) as never;
+    r.doc.removeEventListener = ((t: string, f: unknown, o?: unknown) => { if (t === 'keydown') removed.push(f); return rem(t, f as never, o as never); }) as never;
+    entry(r).click();
+    expect(added).toHaveLength(1);
+    const handler = added[0];
+    removed.length = 0;
+    r.q<HTMLButtonElement>('.dwfd-modal-x').click();
+    expect(removed).toContain(handler); // closing removes the very function that opening added
     r.key(r.doc.body, 'Escape');
-    expect(spy).not.toHaveBeenCalled();
+    expect(r.door.state().filesPanel).toBe(false);
+    entry(r).click();
+    expect(dialog(r)).not.toBeNull();
+    removed.length = 0;
+    r.door.suspend();
+    expect(removed).toContain(added[added.length - 1]);
+    r.key(r.doc.body, 'Escape');
+    expect(r.door.state().filesPanel).toBe(true); // suspended: nothing closes it, and nothing throws
+    r.door.resume({ notice: null, engineEnded: false } as never);
+    expect(r.door.state().filesPanel).toBe(false);
     entry(r).click();
     expect(dialog(r)).not.toBeNull();
   });

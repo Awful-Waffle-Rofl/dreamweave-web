@@ -124,7 +124,9 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
 - **Heritage and style popovers (round 4).** A heritage chip shows the augmentation that heritage starts with, a style chip
   its blurb. The popover FOLLOWS HOVER: it goes when the pointer leaves the chip, selected or not (selecting no longer
   keeps it open: the CSS shows it on `:focus-visible`, keyboard focus only, not on a mouse click's focus), and while any chip
-  of a section is hovered no focused one shows, so never two at once. The heritage (i) and credits (i) tooltips: the
+  of a section is hovered no focused one shows, so never two at once. The view's re-focus after a rebuild that follows a mouse press
+  is marked `data-mouse` (the CSS skips it, since some browsers would call a script re-focus `:focus-visible`); the mark goes on
+  blur or the next key press, so the keyboard path still shows the popover. The heritage (i) and credits (i) tooltips: the
   heritage one opens below its icon.
 - **Heritage names.** The catalog's heritage name is the dat text (id 6 is "Gear"). The creator shows `heritageDisplayName(id,
   catalogName)` (select/summaries.ts, the same table the select screen uses): id 6 is "Gear Knight", every other id keeps
@@ -140,7 +142,9 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
   ring). `dev/index.html?account=busy` holds Continue busy for a look.
 - **Game files is a modal** (filesScreen.ts): a `role="dialog"` `aria-modal` box over the current view with a dimmed
   backdrop, an X and a Back button, Escape and a backdrop press close it. Focus moves into the dialog, Tab wraps inside
-  (`wrapTabFocus`), and focus returns to the control that opened it (the header entry, or the select screen's link). The page
+  (`wrapTabFocus`) and, when the panel rebuilds (Start download, ready) and focus falls to the body, is pulled back into the dialog.
+  While it is open one document-level keydown listener (Escape, Tab wrap) covers keys that reach the document; it is removed on
+  close, suspend and dispose. Focus returns to the control that opened it (the header entry, or the select screen's link). The page
   behind (header and view) stays visible under the dim and is `inert` while it is open. The consent gate, progress, folder
   picker and cancel are the unchanged `filesPanel`.
 - **Discord is an icon** (inline SVG, `currentColor`, `aria-label` and `title` "Discord"); Website and Source stay text.

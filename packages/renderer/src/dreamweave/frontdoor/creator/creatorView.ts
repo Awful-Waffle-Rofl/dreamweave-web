@@ -458,7 +458,7 @@ class CreatorView {
       if (el && !(el as HTMLButtonElement).disabled) {
         // After a click the script re-focus may match :focus-visible in some browsers and keep the popover open: mark it
         // as pointer focus (the CSS skips [data-mouse]) and ask for no focus ring where the option exists.
-        if (this.viaPointer) { el.dataset.mouse = '1'; el.focus({ preventScroll: true, focusVisible: false } as FocusOptions); } else el.focus();
+        if (this.viaPointer) { el.dataset.mouse = '1'; el.addEventListener('blur', () => { delete el.dataset.mouse; }, { once: true }); el.focus({ preventScroll: true, focusVisible: false } as FocusOptions); } else el.focus();
         return;
       }
     }

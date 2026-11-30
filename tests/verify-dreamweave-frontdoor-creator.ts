@@ -1528,6 +1528,19 @@ describe('round 4: the starting-style grid and popover focus', () => {
     expect(again.dataset.mouse).toBeUndefined();
   });
 
+  it('the pointer mark goes when the chip loses focus (a click outside, then Tab from the body, shows the popover again)', async () => {
+    const r = await creatorRig();
+    const chip = all<HTMLButtonElement>(r, '[data-fk^="style:"]')[1];
+    const key = chip.dataset.fk!;
+    chip.focus();
+    chip.dispatchEvent(new r.win.Event('pointerdown', { bubbles: true }));
+    chip.click();
+    const again = fk(r, key);
+    expect(again.dataset.mouse).toBe('1');
+    again.blur();
+    expect(again.dataset.mouse).toBeUndefined();
+  });
+
   it('a chip re-focused by keyboard carries no pointer mark (the keyboard path shows the popover)', async () => {
     const r = await creatorRig();
     const chip = all<HTMLButtonElement>(r, '[data-fk^="style:"]')[1];
