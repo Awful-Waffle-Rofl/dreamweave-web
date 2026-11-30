@@ -541,18 +541,33 @@ export class RendererWarmup {
   get tunnelHold(): boolean {
     if (this.slicing) return true;
     if (!this.arrivalOwed || !this.parallelCompile || this.contextLost() || documentHidden()) return false;
-    if (!this.opts.isCovered()) return false;
-    return !this.arrivalWarmDone();
+    // Done is declared only by tick (latchArrivalIfDone), after a whole-scene scan.
+    return this.opts.isCovered();
   }
 
   /**
    * The arrival's cover warm compiled and swept, nothing it started is still
-   * linking, and no faded variant or catch-up texture is still queued (the
-   * player's own faded copy reached a visible frame at 4x).
+   * linking, and no faded variant is still queued (the player's own faded
+   * copy reached a visible frame at 4x). Catch-up textures drain best-effort.
    */
   private arrivalWarmDone(): boolean {
-    return this.arrivalSwept && this.asyncPending === 0 && this.pendingExtras.length === 0
-      && this.pendingTextures.length === 0;
+    return this.arrivalSwept && this.asyncPending === 0 && this.pendingExtras.length === 0;
+  }
+
+  /**
+   * Clear the arrival's hold once its warm is done - after one whole-scene
+   * scan first: server objects reach the scene without noteAdded, so a
+   * creature created since the last QUIET_MS scan is compiled (and holds)
+   * instead of meeting the world's first draw. Later streaming does not
+   * re-arm it.
+   */
+  private latchArrivalIfDone(nowMs: number): void {
+    if (!this.arrivalOwed || !this.arrivalWarmDone()) return;
+    if (this.parallelCompile && this.warmedThisCover) {
+      this.catchUpMs = -Infinity;
+      this.catchUpCover(nowMs);
+    }
+    if (this.arrivalWarmDone()) this.arrivalOwed = false;
   }
 
   private contextLost(): boolean {
@@ -595,7 +610,7 @@ export class RendererWarmup {
     this.precompileJob = null;
     if (this.coverSinceMs === null) this.coverSinceMs = nowMs;
 
-    if (this.arrivalOwed && this.arrivalWarmDone()) this.arrivalOwed = false; // done: later streaming does not re-arm the hold
+    this.latchArrivalIfDone(nowMs);
     if (this.parallelCompile && this.warmedThisCover) {
       // The cover warm has traversed the scene: compile what came after it.
       const start = this.clock();
@@ -609,6 +624,7 @@ export class RendererWarmup {
 
     if (this.phase === 'sweeping') {
       this.renderSweepPass();
+      this.latchArrivalIfDone(nowMs); // the arrival's last pass: done this frame if nothing else is owed
       return;
     }
     if (!this.parallelCompile) {

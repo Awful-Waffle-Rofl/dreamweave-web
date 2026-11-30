@@ -7,12 +7,14 @@
  * compileAsync was still pending when the tunnel left CONTINUE, so the warm
  * was abandoned with sweepRenders 0 and the world's first draws compiled the
  * programs it had not reached. "Done" therefore means: the arrival's warm
- * compiled the scene AND ran its sweep, and no catch-up / variant compile is
- * still linking - not merely "phase is no longer compiling".
+ * compiled the scene AND ran its sweep, no catch-up / variant compile is
+ * still linking and no faded variant is still queued, and a whole-scene scan
+ * on that tick found nothing new - not merely "phase is no longer compiling".
  *
  * These tests drive the REAL RendererWarmup through a fake renderer whose
  * compileAsync resolves when the test (or a fake clock) says, and the REAL
- * TeleportAnimation / GameUI.
+ * TeleportAnimation. (GameUI passing the hold, never for a logoff, is pinned
+ * in verify-perf-firefox-cover-compile-stall.ts.)
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
@@ -170,8 +172,14 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     for (let i = 0; i < WARM_HEADINGS + 1; i++) h.warm.tick((t += 16));
     expect(h.warm.stats.sweepRenders).toBe(WARM_HEADINGS + 1);
     expect(h.warm.tunnelHold).toBe(true);
+    // While it links, ticks do not force whole-scene scans (only the tick that would declare done does).
+    const scans = h.warm.stats.catchUpScans;
+    for (let i = 0; i < 3; i++) h.warm.tick((t += 16));
+    expect(h.warm.stats.catchUpScans).toBe(scans);
     h.r.resolveCompiles();
     await settle();
+    expect(h.warm.tunnelHold).toBe(true); // done is declared by the next tick, after its whole-scene scan
+    h.warm.tick((t += 16));
     expect(h.warm.tunnelHold).toBe(false);
     // Done stays done: the next frame's catch-up of newer content does not re-arm it.
     { const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x0abcde })); h.scene.add(m); h.warm.noteAdded(m); } // a streamed landblock object
@@ -303,6 +311,8 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     t = await untilSwept(h, t);
     h.r.resolveCompiles(); // every batch so far has linked: only the queue is left
     await settle();
+    h.r.clock.ms = t += 16;
+    h.warm.tick(t); // the tick that would declare done (its latch runs before this frame's batch)
     expect(h.warm.stats.variantsCompiled).toBeLessThan(40);
     expect(h.warm.tunnelHold).toBe(true);
     for (let i = 0; i < 80 && h.warm.stats.variantsCompiled < 40; i++) {
@@ -310,30 +320,65 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     }
     h.r.resolveCompiles();
     await settle();
+    h.warm.tick((t += 16)); // done is declared by a tick, after its whole-scene scan
     expect(h.warm.stats.variantsCompiled).toBe(40);
     expect(h.warm.tunnelHold).toBe(false);
   });
 
-  it('a catch-up texture backlog still queued after the sweep keeps the hold', async () => {
+  it('a deep catch-up texture backlog at slow (250 ms) frames does not extend the hold past the sweep', async () => {
     const h = harness();
     h.r.compileDelayMs = 0;
     h.r.textureCostMs = 100; // one upload a frame
     h.warm.requestWarm();
     let t = untilCompiling(h, 0);
     const block = new THREE.Group();
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 300; i++) {
       const tx = new THREE.DataTexture(new Uint8Array(4), 1, 1);
       block.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ map: tx })));
     }
     h.scene.add(block);
     h.warm.noteAdded(block);
-    t = await untilSwept(h, t);
-    h.r.resolveCompiles(); // every compile has linked: only the texture queue is left
-    await settle();
-    expect(h.warm.tunnelHold).toBe(true);
-    for (let i = 0; i < 40; i++) { h.r.clock.ms = t += 16; h.warm.tick(t); }
+    let uploads = 0;
+    const init = h.r.initTexture.bind(h.r);
+    h.r.initTexture = () => { uploads++; init(); };
+    for (let i = 0; i < 40 && h.warm.stats.sweepRenders < WARM_HEADINGS + 1; i++) {
+      h.r.clock.ms = t += 250;
+      h.r.now = t;
+      h.r.resolveCompiles(t);
+      await settle();
+      h.warm.tick(t);
+    }
+    expect(h.warm.stats.sweepRenders).toBe(WARM_HEADINGS + 1);
     h.r.resolveCompiles();
     await settle();
+    h.r.clock.ms = t += 250;
+    h.warm.tick(t);
+    expect(uploads).toBeLessThan(300); // most of the backlog is still queued...
+    expect(h.warm.tunnelHold).toBe(false); // ...and the hold has ended with the sweep
+  });
+
+  it('a creature added straight to the scene (no noteAdded) just before the sweep ends keeps the hold until it is compiled', async () => {
+    const h = harness();
+    h.warm.requestWarm();
+    let t = untilCompiling(h, 0);
+    h.r.resolveCompiles();
+    await settle();
+    for (let i = 0; i < WARM_HEADINGS; i++) h.warm.tick((t += 16));
+    const compiles = h.warm.stats.catchUpCompiles;
+    // CreateObject: ServerObjectManager adds the mesh with scene.add, well inside QUIET_MS of the last whole-scene scan.
+    const root = new THREE.Group();
+    root.userData.acPhysicsState = 0;
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0xabcdef })));
+    h.scene.add(root);
+    h.warm.tick((t += 16)); // the look-down pass: the sweep is complete
+    expect(h.warm.stats.sweepRenders).toBe(WARM_HEADINGS + 1);
+    expect(h.warm.stats.catchUpCompiles).toBe(compiles + 1);
+    expect(h.warm.tunnelHold).toBe(true);
+    for (let i = 0; i < 20; i++) {
+      h.r.resolveCompiles();
+      await settle();
+      h.warm.tick((t += 16));
+    }
     expect(h.warm.tunnelHold).toBe(false);
   });
 });
