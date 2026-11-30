@@ -50,6 +50,10 @@ export interface FirstRunSnapshot {
   continueVisible: boolean;
   /** Text of every `.first-run-error` (a failed import returns the screen to the choice view and lists why). */
   errors: string[];
+  /** The progress view (`.first-run-progress`) is showing (the choice view is not). */
+  progressVisible: boolean;
+  /** `.first-run-done` ("Game files ready.") is showing: the screen is about to close. */
+  doneVisible: boolean;
   /** `.first-run-progress-line`, e.g. "Copying game files: 41% (540 MB of 1.3 GB)." */
   progressLine: string;
 }
@@ -58,6 +62,8 @@ export const FIRST_RUN_SNAPSHOT_JS = `(() => ({
   gameReady: !!window.__ac,
   continueVisible: !!document.querySelector('.first-run-continue'),
   errors: [...document.querySelectorAll('.first-run-error')].map((e) => e.textContent || ''),
+  progressVisible: (() => { const p = document.querySelector('.first-run-progress'); return !!p && p.style.display !== 'none'; })(),
+  doneVisible: !!document.querySelector('.first-run-done'),
   progressLine: (document.querySelector('.first-run-progress-line') || {}).textContent || '',
 }))()`;
 
@@ -72,4 +78,29 @@ export function firstRunStep(s: FirstRunSnapshot): FirstRunStep {
   if (s.errors.length) return { kind: 'error', errors: s.errors };
   if (s.continueVisible) return { kind: 'continue' };
   return { kind: 'wait' };
+}
+
+/** State carried between polls of the stall guard. */
+export interface StallState { line: string; lineSince: number; hiddenSince: number | null; lastLine: string }
+export const newStallState = (now: number): StallState => ({ line: '', lineSince: now, hiddenSince: null, lastLine: '' });
+/**
+ * The page's import can throw inside a detached promise and leave the progress view up (or drop back to the choice view) with no error element,
+ * so "wait for done or error" would run to the full timeout. Stalled = the progress line unchanged for `unchangedMs` (default 180 s; the line
+ * moves every 8 MB chunk, so a live copy never sits that long), or the progress view hidden with no error, no Continue button and no
+ * "Game files ready." for more than `hiddenMs` (default 5 s). Pure: returns the next state and a reason string (with the last progress line) or null.
+ */
+export function stallCheck(prev: StallState, s: FirstRunSnapshot, now: number, opts: { unchangedMs?: number; hiddenMs?: number } = {}): { state: StallState; reason: string | null } {
+  const unchangedMs = opts.unchangedMs ?? 180_000, hiddenMs = opts.hiddenMs ?? 5_000;
+  const state: StallState = { ...prev, lastLine: s.progressLine || prev.lastLine };
+  const last = state.lastLine ? `last progress line: "${state.lastLine}"` : 'no progress line was ever shown';
+  if (s.progressVisible) {
+    state.hiddenSince = null;
+    if (s.progressLine !== prev.line) { state.line = s.progressLine; state.lineSince = now; }
+    else if (now - prev.lineSince >= unchangedMs) return { state, reason: `the progress line has not changed for ${Math.round((now - prev.lineSince) / 1000)} s (${last})` };
+    return { state, reason: null };
+  }
+  if (s.doneVisible || s.continueVisible || s.errors.length) { state.hiddenSince = null; return { state, reason: null }; }
+  state.hiddenSince = prev.hiddenSince ?? now;
+  if (now - state.hiddenSince > hiddenMs) return { state, reason: `the progress view is hidden with no error for ${Math.round((now - state.hiddenSince) / 1000)} s (the import probably threw inside the page; ${last})` };
+  return { state, reason: null };
 }

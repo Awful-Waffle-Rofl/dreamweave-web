@@ -3,7 +3,7 @@
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord } from './lib/perf-measure-lib.ts';
-import { firstRunStep, planGameFileImport } from './lib/dw-game-files.ts';
+import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -263,10 +263,28 @@ eq('import plan: names match ignoring case (like mapFilesToRoles), keeps the on-
 eq('import plan: highres alone is never enough, all three required reported', planGameFileImport(['client_highres.dat']).missingRequired, ['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat']);
 eq('import plan: a role under two spellings is a duplicate and sends one', (() => { const p = planGameFileImport(['client_portal.dat', 'Client_Portal.dat', 'client_cell_1.dat', 'client_local_English.dat']); return [p.chosen.length, p.duplicates]; })(), [3, ['portal']]);
 eq('import plan: a near-miss name is ignored, not accepted', planGameFileImport(['client_portal.dat.bak', 'client_portal.dat']).ignored, ['client_portal.dat.bak']);
-const snap = (o: object = {}) => ({ inputPresent: true, gameReady: false, continueVisible: false, errors: [] as string[], progressLine: '', ...o });
+const snap = (o: object = {}) => ({ inputPresent: true, gameReady: false, continueVisible: false, progressVisible: true, doneVisible: false, errors: [] as string[], progressLine: '', ...o });
 eq('first-run step: copying -> wait', firstRunStep(snap({ progressLine: 'Copying game files: 41% (540 MB of 1.3 GB).' })), { kind: 'wait' });
 eq('first-run step: screen closed -> done', firstRunStep(snap({ inputPresent: false })), { kind: 'done' });
 eq('first-run step: engine up -> done even if the input lingers', firstRunStep(snap({ gameReady: true })), { kind: 'done' });
 eq('first-run step: Continue showing -> click it', firstRunStep(snap({ continueVisible: true })), { kind: 'continue' });
 eq('first-run step: errors win over a stale Continue button', firstRunStep(snap({ continueVisible: true, errors: ['client_portal.dat: not a DAT file'] })), { kind: 'error', errors: ['client_portal.dat: not a DAT file'] });
+
+// --- stallCheck: a hung import must fail in minutes, not at the 30 min timeout ---
+const walk = (steps: Array<[number, object]>) => { let st = newStallState(0); let r: { state: typeof st; reason: string | null } = { state: st, reason: null }; for (const [t, o] of steps) { r = stallCheck(st, snap(o), t); st = r.state; } return r.reason; };
+const L1 = { progressLine: 'Copying game files: 41% (540 MB of 1.3 GB).' };
+eq('stall: a progress line that keeps changing never stalls', walk([[0, L1], [100_000, { progressLine: 'Copying game files: 50%.' }], [250_000, { progressLine: 'Copying game files: 60%.' }]]), null);
+eq('stall: the unchanged clock restarts at each change (150 s after the last change is fine)', walk([[0, L1], [150_000, { progressLine: 'Copying game files: 50%.' }], [300_000, { progressLine: 'Copying game files: 50%.' }]]), null);
+eq('stall: line unchanged 179 s is not yet a stall', walk([[0, L1], [100_000, L1], [179_000, L1]]), null);
+const stalled = walk([[0, L1], [100_000, L1], [200_000, L1]]);
+eq('stall: line unchanged 200 s -> stalled, with the last progress line in the reason', [/200 s/.test(stalled ?? ''), /41%/.test(stalled ?? '')], [true, true]);
+const hid = (t: number, o: object = {}) => [t, { progressVisible: false, ...o }] as [number, object];
+const hidReason = walk([[0, L1], hid(1000), hid(7000)]);
+eq('stall: choice view back with no error for 6 s -> stalled, last line kept', [/hidden with no error for 6 s/.test(hidReason ?? ''), /41%/.test(hidReason ?? '')], [true, true]);
+eq('stall: hidden only 4 s is tolerated', walk([[0, L1], hid(1000), hid(5000)]), null);
+eq('stall: hidden with an error showing is the error path, not a stall', walk([[0, L1], hid(1000, { errors: ['x'] }), hid(30_000, { errors: ['x'] })]), null);
+eq('stall: hidden while "Game files ready." shows is not a stall', walk([[0, L1], hid(1000, { doneVisible: true }), hid(30_000, { doneVisible: true })]), null);
+eq('stall: hidden while the Continue button shows is not a stall', walk([[0, L1], hid(1000, { continueVisible: true }), hid(30_000, { continueVisible: true })]), null);
+eq('stall: the progress view coming back resets the hidden clock', walk([[0, L1], hid(1000), [3000, L1], hid(4000), hid(8000)]), null);
+eq('stall: never any progress line -> reason says so', /no progress line was ever shown/.test(walk([hid(0), hid(9000)]) ?? ''), true);
 process.exit(fail ? 1 : 0);

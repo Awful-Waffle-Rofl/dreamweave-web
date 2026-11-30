@@ -33,7 +33,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cameraZoomToJs } from './camera-pins.js';
-import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, planGameFileImport, type FirstRunSnapshot } from './dw-game-files.ts';
+import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 
 /** Repo root (tools/lib/ → ../..). */
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -334,7 +334,7 @@ export interface EnterOptions extends SessionOptions, WaitOptions {
 }
 
 /** What importDreamWeaveFilesIfRequested did. */
-export type DwImportResult = 'disabled' | 'not-needed' | 'no-screen' | 'imported';
+export type DwImportResult = 'disabled' | 'not-needed' | 'imported';
 
 /**
  * DreamWeave edition only, opt-in (env AC_DW_FILES_DIR). The edition's boot gate (main.ts -> dreamweaveBootGate) shows the first-run "Get the
@@ -346,8 +346,9 @@ export type DwImportResult = 'disabled' | 'not-needed' | 'no-screen' | 'imported
  * bypassed. Nothing is downloaded or served: the files move from the operator's disk into the operator's local browser profile.
  *
  * Call right after the first navigation. Returns 'disabled' (env unset), 'not-needed' (no first-run screen: the engine came up, or a stored
- * profile already had the files), 'no-screen' (neither appeared within `appearMs`; warns and lets the caller carry on) or 'imported'.
- * Throws when the directory lacks a required file (before touching the page), the page reports an import error, or `timeoutMs` passes.
+ * profile already had the files) or 'imported'. Throws when the directory lacks a required file (before touching the page), neither the screen nor
+ * the engine appears within `appearMs` (front-door variant, or a build without debug globals), the page reports an import error, the import
+ * stalls (stallCheck: progress line unchanged ~180 s, or the progress view gone with no error for >5 s) or `timeoutMs` passes.
  */
 export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?: NodeJS.ProcessEnv; appearMs?: number; timeoutMs?: number; log?: (s: string) => void } = {}): Promise<DwImportResult> {
   const env = opts.env ?? process.env;
@@ -361,22 +362,25 @@ export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?:
   const appearMs = opts.appearMs ?? 120_000;
   // Either the screen appears, or the engine does (a non-DreamWeave page, or files already stored): window.__ac is only exposed after the gate.
   const appeared = await page.waitForFunction("!!document.querySelector('.first-run-file-input') || !!window.__ac", undefined, { timeout: appearMs, polling: 500 }).then(() => true, () => false);
-  if (!appeared) { log(`neither the first-run screen nor the engine appeared within ${Math.round(appearMs / 1000)} s; carrying on without an import`); return 'no-screen'; }
+  if (!appeared) throw new Error(`AC_DW_FILES_DIR is set but neither the first-run screen (.first-run-file-input) nor window.__ac appeared within ${Math.round(appearMs / 1000)} s. Likely causes: the front-door variant of the boot screen (config \`frontDoor: true\` or ?frontDoor=1, a different UI this step does not drive), or a build without debug globals (no window.__ac).`);
   if (!(await page.evaluate(FIRST_RUN_SNAPSHOT_JS) as FirstRunSnapshot).inputPresent) { log('no first-run screen: game files already in place or not the DreamWeave edition'); return 'not-needed'; }
   const paths = plan.chosen.map((c) => join(dir, c.fileName));
   const sizes = plan.chosen.map((c) => `${c.fileName} ${Math.round(statSync(join(dir, c.fileName)).size / (1024 * 1024))} MB`);
   log(`feeding ${paths.length} local files to the first-run screen: ${sizes.join(', ')}${plan.ignored.length ? ` (ignored: ${plan.ignored.join(', ')})` : ''}`);
   const t0 = Date.now();
   await page.setInputFiles('.first-run-file-input', paths, { timeout: 60_000 });
-  let lastLine = '', lastLogAt = 0;
+  let lastLine = '', lastLogAt = 0, stall = newStallState(Date.now());
   for (;;) {
     if (Date.now() - t0 > timeoutMs) throw new Error(`the first-run import did not finish within ${Math.round(timeoutMs / 1000)} s (last: ${lastLine || 'no progress line'}); raise AC_DW_IMPORT_TIMEOUT_MS`);
     const snap = await page.evaluate(FIRST_RUN_SNAPSHOT_JS).catch(() => null) as FirstRunSnapshot | null;
     if (snap) {
       if (snap.progressLine && snap.progressLine !== lastLine && Date.now() - lastLogAt >= 5000) { log(snap.progressLine); lastLine = snap.progressLine; lastLogAt = Date.now(); }
+      const sc = stallCheck(stall, snap, Date.now());
+      stall = sc.state;
       const step = firstRunStep(snap);
       if (step.kind === 'done') { log(`first-run screen closed after ${Math.round((Date.now() - t0) / 1000)} s`); return 'imported'; }
       if (step.kind === 'error') throw new Error(`first-run import failed: ${step.errors.join(' | ')}`);
+      if (step.kind === 'wait' && sc.reason) throw new Error(`first-run import stalled: ${sc.reason}`);
       if (step.kind === 'continue') { log('storage not persisted: clicking Continue'); await page.click('.first-run-continue', { timeout: 10_000 }).catch(() => {}); }
     }
     await page.waitForTimeout(1000);
@@ -387,9 +391,9 @@ export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?:
 export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string; ms: number }> {
   const { browser, page } = await openSession(opts);
   const url = opts.url ?? gameUrl({ cb: opts.cb });
-  const t0 = Date.now();
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
+  const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
   let onPoll = opts.onPoll ?? (opts.createCharacter ? createCharacterIfNeeded(opts.createCharacter) : undefined);
   if (opts.launcher) {
     await launcherLogin(page, opts.launcher);
