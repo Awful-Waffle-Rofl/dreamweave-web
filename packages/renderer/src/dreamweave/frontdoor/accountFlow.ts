@@ -71,7 +71,7 @@ export class AccountFlow {
     this.result({ kind: 'none' }, true);
 
     const storedP = this.deps.getStored(this.deps.server).catch(() => null);
-    const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username, password });
+    const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username, password, withSummaries: true });
     if (outcome.kind === 'unreachable') { this.result({ kind: 'error', message: TODO_COPY.unreachable }); return; }
     if (outcome.kind === 'failed') { this.result(resultForFailure(outcome.reason)); return; }
 
@@ -85,7 +85,7 @@ export class AccountFlow {
     }
     this.store.update((s) => ({
       ...s,
-      session: { username, password, accountName: outcome.accountName, characters: outcome.characters, slotCount: outcome.slotCount, likelyCreated, notice },
+      session: { username, password, accountName: outcome.accountName, characters: outcome.characters, slotCount: outcome.slotCount, summaries: outcome.summaries ?? null, likelyCreated, notice },
     }));
     if (likelyCreated) {
       this.result({ kind: 'created' }, true);
@@ -97,13 +97,37 @@ export class AccountFlow {
     this.deps.show(this.deps.creatorAvailable && !outcome.characters.some((c) => !c.deleted) ? 'creator' : 'character');
   }
 
+  private refreshing = false;
+
+  /**
+   * List the account again (with summaries) for the select screen when it comes back from the creator, so a new
+   * character shows its level and look. The signed-in credential is reused. An unreachable or failed list keeps what
+   * the screen already has. A character this tab already lists (the creator just recorded it) is kept even when the answer lacks it.
+   */
+  async refresh(): Promise<void> {
+    const s0 = this.store.get().session;
+    if (!s0 || this.refreshing) return;
+    this.refreshing = true;
+    try {
+      const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username: s0.username, password: s0.password, withSummaries: true });
+      if (outcome.kind !== 'listed') return;
+      this.store.update((s) => {
+        const cur = s.session;
+        if (!cur || cur.username !== s0.username || cur.password !== s0.password) return s; // signed out, or another account since
+        // Never drop a character this tab already knows (the creator just recorded it): a list can only add, a slot leaves only by deletion.
+        const extra = cur.characters.filter((c) => !outcome.characters.some((o) => o.guid === c.guid));
+        return { ...s, session: { ...cur, characters: [...outcome.characters, ...extra], slotCount: outcome.slotCount, summaries: outcome.summaries ?? null } };
+      });
+    } catch { /* the list never rejects; a broken fake must not break the screen */ } finally { this.refreshing = false; }
+  }
+
   /**
    * Forget the signed-in session (the password leaves memory), delete the remembered record when that is safe
    * (never one with characters or an unclaimed one: forgetSignedInAccount), and go back to the Start screen.
    */
   signOut(): void {
     const who = this.store.get().session?.username ?? null;
-    this.store.update((s) => ({ ...s, session: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
+    this.store.update((s) => ({ ...s, session: null, play: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
     this.deps.show('start');
     if (who && this.deps.forget) void this.deps.forget(this.deps.server, who).catch(() => undefined);
   }
