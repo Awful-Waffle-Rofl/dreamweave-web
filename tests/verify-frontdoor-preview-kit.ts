@@ -6,8 +6,11 @@
  * and the no-WebGL status. Nothing is fetched (no set calls are made).
  */
 import { describe, expect, it, vi } from 'vitest';
-import { createCharacterPreview, createLookPreview, MAX_BUFFER_SIDE, type FrameScheduler, type PreviewRenderer } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
-import type { PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
+import * as THREE from 'three';
+import {
+  ANIMATION_RETRY_MS, createCharacterPreview, createLookPreview, MAX_BUFFER_SIDE, type FrameScheduler, type PreviewAnimator, type PreviewRenderer,
+} from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
+import { PreviewController, type PreviewStatus, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
 
 /** A canvas stand-in: an EventTarget that counts its live listeners. */
 class FakeCanvas extends EventTarget {
@@ -155,8 +158,14 @@ describe('front door preview kit sizing', () => {
   it('sizes the buffer to CSS x devicePixelRatio and ignores the echo of an unsized canvas', () => {
     const { canvas, renderer, ro, kit } = make({ dpr: 2 });
     expect([canvas.width, canvas.height]).toEqual([600, 300]);
-    // An unsized canvas: its CSS box follows its own attributes, so the observer reports the buffer back.
-    for (let i = 0; i < 5; i++) ro.fire(canvas.width, canvas.height);
+    // An unsized canvas: its CSS box follows its own attributes. A ResizeObserver fires only when that box
+    // changes, so report it each time it differs from the last report (as the browser would).
+    let reported = [300, 150];
+    for (let i = 0; i < 6; i++) {
+      if (canvas.width === reported[0] && canvas.height === reported[1]) break;
+      reported = [canvas.width, canvas.height];
+      ro.fire(reported[0], reported[1]);
+    }
     expect([canvas.width, canvas.height]).toEqual([600, 300]);
     // A real layout change still resizes.
     ro.fire(400, 200);
@@ -165,6 +174,16 @@ describe('front door preview kit sizing', () => {
     const calls = renderer.sizes.length;
     ro.fire(400, 200);
     expect(renderer.sizes.length).toBe(calls);
+    kit.dispose();
+  });
+
+  it('honours a real resize to exactly devicePixelRatio x the buffer (only the callback right after our own resize can be an echo)', () => {
+    const { canvas, ro, kit } = make({ dpr: 2 });
+    expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    ro.fire(300, 150); // the observer's first report: the real CSS box, not an echo
+    expect([canvas.width, canvas.height]).toEqual([600, 300]);
+    ro.fire(600, 300); // a layout change to exactly the old buffer size
+    expect([canvas.width, canvas.height]).toEqual([1200, 600]);
     kit.dispose();
   });
 
@@ -209,5 +228,106 @@ describe('front door preview kit without WebGL', () => {
     expect(canvas.listenerCount).toBe(0);
     expect(kit.debug.renderer).toBeNull();
     kit.dispose();
+  });
+});
+
+/** An animator stand-in: `start` succeeds once `startable` is true; while playing, every update poses. */
+function fakeAnimator() {
+  const a = {
+    startable: true, starts: 0, mode: null as 'idle' | 'rest' | null,
+    bind() { /* the clock survives a rebind */ },
+    start() { a.starts++; if (!a.startable) return false; a.mode = 'idle'; return true; },
+    stop() { a.mode = 'rest'; return true; },
+    update(dt: number) { return a.mode === 'idle' && dt > 0; },
+    get playing() { return a.mode === 'idle'; },
+    get currentMode() { return a.mode; },
+    dispose() { a.mode = null; },
+  };
+  return a;
+}
+
+function manualTimers() {
+  let now = 0, next = 1;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  return {
+    timers,
+    setTimer: (fn: () => void, ms: number) => { const id = next++; timers.set(id, { at: now + ms, fn }); return id; },
+    clearTimer: (h: unknown) => { timers.delete(h as number); },
+    advance(ms: number) { now += ms; for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); } },
+  };
+}
+
+/** A kit with a fake animator, and a handle on the controller's `show` (how a built figure reaches the view). */
+function makeWithFigure(animator = fakeAnimator()) {
+  const canvas = new FakeCanvas();
+  const renderer = fakeRenderer(canvas);
+  const frames = fakeFrames();
+  const t = manualTimers();
+  let show!: (f: ShownFigure) => void;
+  const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+    fetch: vi.fn(), env: { ...t, intentAllowed: () => false }, frames: frames.sched, ResizeObserver: null, devicePixelRatio: () => 1,
+    createRenderer: () => renderer as unknown as PreviewRenderer,
+    createAnimator: () => animator as unknown as PreviewAnimator,
+    createController: (figures, s, env) => { show = s; return new PreviewController(figures, s, env); },
+  });
+  frames.step(); // the first draw, then idle
+  const showFigure = () => show({ group: new THREE.Group(), heritage: 1, kind: 'appearance' });
+  return { canvas, renderer, frames, t, kit, animator, showFigure };
+}
+
+describe('front door preview kit animation', () => {
+  it('keeps requesting frames while the idle animation plays, and stops in the rest pose', () => {
+    const { renderer, frames, kit, showFigure } = makeWithFigure();
+    expect(frames.pending.size).toBe(0);
+    showFigure();
+    for (let i = 0; i < 30; i++) {
+      expect(frames.pending.size, `frame ${i}`).toBe(1);
+      frames.step();
+    }
+    expect(renderer.renders).toBeGreaterThanOrEqual(30); // each idle frame is drawn
+    kit.zoom(4); // past half zoom: the rest pose
+    let n = 0;
+    while (frames.pending.size && n < 200) { frames.step(); n++; }
+    expect(frames.pending.size).toBe(0);
+    expect(n).toBeLessThan(200);
+    kit.zoom(-4); // back out: the idle loop resumes
+    for (let i = 0; i < 60; i++) frames.step();
+    expect(frames.pending.size).toBe(1);
+    kit.dispose();
+    expect(frames.pending.size).toBe(0);
+  });
+
+  it('an animation that cannot start yet is tried again on a timer until it plays', () => {
+    const animator = fakeAnimator();
+    animator.startable = false;
+    const { frames, t, kit, showFigure } = makeWithFigure(animator);
+    showFigure();
+    frames.step();
+    expect(frames.pending.size).toBe(0); // nothing plays, nothing moves
+    const tried = animator.starts;
+    expect(tried).toBeGreaterThanOrEqual(1);
+    t.advance(ANIMATION_RETRY_MS);
+    expect(animator.starts).toBeGreaterThan(tried); // tried again on the timer, still not startable
+    expect(animator.playing).toBe(false);
+    animator.startable = true; // its file arrived
+    t.advance(ANIMATION_RETRY_MS);
+    expect(animator.playing).toBe(true);
+    expect(frames.pending.size).toBe(1);
+    frames.step();
+    expect(frames.pending.size).toBe(1); // playing: the loop keeps going
+    kit.dispose();
+    expect(t.timers.size).toBe(0);
+  });
+
+  it('dispose() cancels a pending animation retry', () => {
+    const animator = fakeAnimator();
+    animator.startable = false;
+    const { t, kit, showFigure } = makeWithFigure(animator);
+    showFigure();
+    expect([...t.timers.values()].length).toBeGreaterThan(0);
+    const tried = animator.starts;
+    kit.dispose();
+    t.advance(10_000);
+    expect(animator.starts).toBe(tried);
   });
 });

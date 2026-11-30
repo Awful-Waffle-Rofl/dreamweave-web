@@ -158,7 +158,7 @@ describe('chargen set fetcher', () => {
     const g = fakeFetch(new Map([...s.tree].filter(([k]) => k !== xPath)));
     const fy = new ChargenSetFetcher({ fetch: g.fn, attempts: 3, ...noSleep });
     await expect(fy.ensure(1, 1, [s.A])).rejects.toThrow(/404/);
-    // A 404 is not retried with backoff: one pointer refresh and one retry, then it stands.
+    // A 404 is not retried with backoff: one retry of the same URL, then it stands.
     expect(g.calls.filter((c) => c.path === xPath).length).toBe(2);
     // A failed object is asked again on the next ensure (not cached as a failure).
     const h = fakeFetch(s.tree);
@@ -241,7 +241,7 @@ describe('chargen set fetcher', () => {
     expect(pack.index.heritage).toBe(1);
   });
 
-  it('a 404 on an object re-reads the pointer once and retries the object once', async () => {
+  it('a 404 on an object retries the same content-hash URL once (no pointer read)', async () => {
     const s = syntheticSet();
     const f = fakeFetch(s.tree);
     const xPath = objectPath(s.e(s.X).hash);
@@ -249,13 +249,95 @@ describe('chargen set fetcher', () => {
     const fx = new ChargenSetFetcher({ fetch: f.fn, ...noSleep });
     await fx.ensure(1, 1, [s.A]);
     expect(fx.resident.has(s.X)).toBe(true);
-    expect(f.calls.filter((c) => c.path === pointerPath()).length).toBe(2);
+    expect(f.calls.filter((c) => c.path === pointerPath()).length).toBe(1);
     expect(f.calls.filter((c) => c.path === xPath).length).toBe(2);
     // Still missing after the refresh: one retry only, then the 404 stands.
     const g = fakeFetch(new Map([...s.tree].filter(([k]) => k !== xPath)));
     const fy = new ChargenSetFetcher({ fetch: g.fn, ...noSleep });
     await expect(fy.ensure(1, 1, [s.A])).rejects.toThrow(/404/);
     expect(g.calls.filter((c) => c.path === xPath).length).toBe(2);
+  });
+
+  it('45 objects failing with 404 together: no pointer read for them, each retried once', async () => {
+    const R = 0x01000001;
+    const bigIds = Array.from({ length: 45 }, (_, i) => 0x06000100 + i);
+    const payload = new Map<number, Uint8Array>([[R, bytes(64, 1)], ...bigIds.map((id, i) => [id, bytes(6000, i + 2)] as [number, Uint8Array])]);
+    const e = (id: number) => ({ hash: hashBytes(payload.get(id)!), size: payload.get(id)!.byteLength });
+    const files: ChargenPackIndex['files'] = { [R]: { ...e(R), deps: bigIds } };
+    for (const id of bigIds) files[id] = { ...e(id), big: true };
+    const raw = writePack({ v: 1, heritage: 1, gender: 1, files }, [{ id: R, data: payload.get(R)! }]);
+    const stored = new Uint8Array(gzipSync(raw));
+    const tree = new Map<string, Uint8Array>([
+      [pointerPath(), writePointer({ portal: 'a'.repeat(64), chargen: 'b'.repeat(64), packs: [{ heritage: 1, gender: 1, hash: hashBytes(raw), size: raw.byteLength, stored: stored.byteLength }] }).bytes],
+      [packPath(hashBytes(raw)), stored],
+    ]);
+    for (const id of bigIds) tree.set(objectPath(e(id).hash), new Uint8Array(gzipSync(payload.get(id)!)));
+    const f = fakeFetch(tree);
+    f.setFail((path, n) => (path.includes('/o/') && n === 1 ? new Response('', { status: 404 }) : null));
+    const fx = new ChargenSetFetcher({ fetch: f.fn, ...noSleep });
+    await fx.ensure(1, 1, [R]);
+    expect(bigIds.every((id) => fx.resident.has(id))).toBe(true);
+    expect(f.calls.filter((c) => c.path === pointerPath()).length).toBeLessThanOrEqual(2);
+    expect(f.calls.filter((c) => c.path.includes('/o/')).length).toBe(90);
+  });
+
+  it('concurrent 404s on two packs share one pointer re-read', async () => {
+    const a = syntheticSet();
+    const b = syntheticSet({ indexHeritage: 2 });
+    // One pointer naming both packs (each set's own entry), first served stale (hashes that 404).
+    const own = (t: Map<string, Uint8Array>) => JSON.parse(new TextDecoder().decode(t.get(pointerPath())!)).packs[0];
+    const real = [{ ...own(a.tree), heritage: 1 }, { ...own(b.tree), heritage: 2 }];
+    const good = writePointer({ portal: 'a'.repeat(64), chargen: 'b'.repeat(64), packs: real }).bytes;
+    const stale = writePointer({ portal: 'a'.repeat(64), chargen: 'b'.repeat(64), packs: real.map((x, i) => ({ ...x, hash: (i ? 'd' : 'c').repeat(64) })) }).bytes;
+    const t = new Map([...a.tree, ...b.tree]);
+    let pointerReads = 0;
+    const fn: FetchFn = async (url) => {
+      const path = url.slice(1);
+      if (path === pointerPath()) { pointerReads++; return new Response((pointerReads === 1 ? stale : good).slice() as BlobPart); }
+      const body = t.get(path);
+      return body ? new Response(body.slice() as BlobPart) : new Response('', { status: 404 });
+    };
+    const fx = new ChargenSetFetcher({ fetch: fn, ...noSleep });
+    const [p1, p2] = await Promise.all([fx.pack(1, 1), fx.pack(2, 1)]);
+    expect([p1.index.heritage, p2.index.heritage]).toEqual([1, 2]);
+    expect(pointerReads).toBe(2);
+  });
+
+  it('a request in flight at clear() brings nothing back and settles with an error', async () => {
+    const s = syntheticSet();
+    const gate: Array<() => void> = [];
+    const base = fakeFetch(s.tree);
+    const xPath = objectPath(s.e(s.X).hash);
+    const fn: FetchFn = (url, init) => (url.endsWith(xPath) ? new Promise((r) => gate.push(() => r(base.fn(url, init)))) : base.fn(url, init));
+    const fx = new ChargenSetFetcher({ fetch: fn, ...noSleep });
+    const pending = fx.ensure(1, 1, [s.A]);
+    while (!gate.length) await new Promise((r) => setTimeout(r, 0));
+    fx.clear();
+    gate[0]();
+    await expect(pending).rejects.toThrow(/cleared while this request was in flight/);
+    expect(fx.resident.has(s.X)).toBe(false);
+    expect(fx.resident.size).toBe(0);
+    // A pack in flight at clear() leaves nothing resident either.
+    const packGate: Array<() => void> = [];
+    const fn2: FetchFn = (url, init) => (url.includes('/p/') ? new Promise((r) => packGate.push(() => r(base.fn(url, init)))) : base.fn(url, init));
+    const fy = new ChargenSetFetcher({ fetch: fn2, ...noSleep });
+    const pp = fy.pack(1, 1);
+    while (!packGate.length) await new Promise((r) => setTimeout(r, 0));
+    fy.clear();
+    packGate[0]();
+    await expect(pp).rejects.toThrow(/cleared/);
+    expect(fy.resident.size).toBe(0);
+  });
+
+  it('a pack body over maxStoredFor(stored) by Content-Length is refused unread', async () => {
+    const s = syntheticSet();
+    const t = new Map(s.tree);
+    const stored = s.tree.get(packPath(s.packHash))!;
+    const big = new Uint8Array(maxStoredFor(stored.byteLength) + 1);
+    t.set(packPath(s.packHash), big);
+    const fx = new ChargenSetFetcher({ fetch: fakeFetch(t, '/', true).fn, ...noSleep });
+    await expect(fx.pack(1, 1)).rejects.toThrow(new RegExp(`Content-Length ${big.byteLength} is over the ${maxStoredFor(stored.byteLength)} bytes allowed`));
+    expect(fx.stats.rejected).toBe(1);
   });
 
   it('clear() forgets everything: the next call starts from the pointer again', async () => {
@@ -558,6 +640,10 @@ describe('look snapshot (contract v1)', () => {
     expect(r.look.anim_parts).toEqual([]);
     expect(r.look.sub_palettes).toEqual([{ id: 67113524, offset: 0, length: 24 }]);
     expect(r.look.texture_changes).toEqual(look.texture_changes);
+    // A setup the set does not carry gives way to the heritage + sex's base setup, counted as one dropped.
+    expect(filterLook(look, (id) => id !== 33554433, 0x02000004)).toMatchObject({ dropped: 1, look: { setup: 0x02000004, anim_parts: look.anim_parts } });
+    expect(filterLook(look, (id) => id !== 33554433)).toMatchObject({ dropped: 0, look: { setup: 33554433 } }); // no base given: kept
+    expect(filterLook(look, () => true, 0x02000004).look.setup).toBe(33554433); // carried: never replaced
     // No base palette: its sub-palettes go with it.
     expect(filterLook(look, (id) => id !== 67108990)).toMatchObject({ dropped: 3, look: { palette: 0, sub_palettes: [] } });
   });

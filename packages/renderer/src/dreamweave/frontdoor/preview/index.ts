@@ -1,6 +1,6 @@
 /** DreamWeave front door: the character preview kit and its on-demand fetcher (API: ./README.md). */
-export { createCharacterPreview, createLookPreview, ZOOM_NOTCH, DRAG_RADIANS_PER_PX, MAX_BUFFER_SIDE } from './kit.js';
-export type { CharacterPreview, LookPreview, PreviewOptions, PreviewRenderer, FrameScheduler } from './kit.js';
+export { createCharacterPreview, createLookPreview, ZOOM_NOTCH, DRAG_RADIANS_PER_PX, MAX_BUFFER_SIDE, ANIMATION_RETRY_MS, ANIMATION_RETRIES } from './kit.js';
+export type { CharacterPreview, LookPreview, PreviewOptions, PreviewRenderer, PreviewAnimator, FrameScheduler } from './kit.js';
 export { PreviewController, SPINNER_DELAY_MS } from './controller.js';
 export type { PreviewStatus, StatusListener, AppearanceDelta, ShownFigure, ControllerEnv } from './controller.js';
 export { ChargenSetFetcher, ChargenHttpError, ResidentStore, DEFAULT_CHARGEN_BASE_URL, verifyHashAsync, maxStoredFor } from './fetcher.js';

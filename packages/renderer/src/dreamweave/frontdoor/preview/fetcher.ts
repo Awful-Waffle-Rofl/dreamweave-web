@@ -165,6 +165,10 @@ export class ChargenSetFetcher {
   private readonly backoffMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private pointerP: Promise<ChargenPointer> | null = null;
+  /** A pointer re-read in flight: every concurrent 404 shares it. */
+  private refreshing: Promise<ChargenPointer> | null = null;
+  /** Bumped by clear(): a request that started before it brings nothing back into the caches. */
+  private generation = 0;
   /** pack hash -> its pack (in flight or done). */
   private readonly packs = new Map<string, Promise<ChargenPack>>();
   /** object hash -> verified payload (in flight or done). */
@@ -182,12 +186,14 @@ export class ChargenSetFetcher {
 
   /**
    * Forget everything held in memory: the pointer, packs, objects and the
-   * resident files (in-flight requests settle, but nothing they bring is kept
-   * by the caches). The next call starts from pointer.json again; the HTTP
+   * resident files. A request in flight at clear() settles with a
+   * ChargenSetError and nothing it brings is kept. The next call starts from pointer.json again; the HTTP
    * cache still has the immutable objects.
    */
   clear(): void {
+    this.generation++;
     this.pointerP = null;
+    this.refreshing = null;
     this.packs.clear();
     this.objects.clear();
     this.resident.clear();
@@ -202,6 +208,22 @@ export class ChargenSetFetcher {
     return this.pointerP;
   }
 
+  /** Re-read pointer.json (the set may have been replaced); concurrent callers share one read. */
+  private refreshPointer(): Promise<ChargenPointer> {
+    if (!this.refreshing) {
+      this.pointerP = null;
+      const r = this.pointer();
+      this.refreshing = r;
+      const done = (): void => { if (this.refreshing === r) this.refreshing = null; };
+      r.then(done, done);
+    }
+    return this.refreshing;
+  }
+
+  private checkGeneration(g: number, what: string): void {
+    if (g !== this.generation) throw new ChargenSetError(`${what}: the fetcher was cleared while this request was in flight`);
+  }
+
   /** The pointer entry for a heritage + sex (undefined when the set has none). */
   async entry(heritage: number, gender: number): Promise<PointerPack | undefined> {
     return packFor(await this.pointer(), heritage, gender);
@@ -213,29 +235,33 @@ export class ChargenSetFetcher {
     if (!e) throw new ChargenSetError(`the set has no pack for heritage ${heritage} gender ${gender}`);
     let p = this.packs.get(e.hash);
     if (!p) {
+      const g = this.generation;
+      const what = `pack ${heritage}:${gender}`;
       p = (async () => {
         let entry = e;
         let stored: Uint8Array;
         try {
-          stored = await this.get(packUrl(entry.hash, this.baseUrl), {}, entry.stored);
+          stored = await this.get(packUrl(entry.hash, this.baseUrl), {}, maxStoredFor(entry.stored));
         } catch (err) {
-          // A 404: the set may have been replaced under us. Read the pointer again and try once more.
+          // A 404: the set may have been replaced under us. Re-read the pointer (one read shared by every
+          // concurrent 404) and follow it once.
           if (!is404(err)) throw err;
-          this.pointerP = null;
-          const fresh = await this.entry(heritage, gender);
+          const fresh = packFor(await this.refreshPointer(), heritage, gender);
           if (!fresh) throw new ChargenSetError(`the set has no pack for heritage ${heritage} gender ${gender}`);
           entry = fresh;
-          stored = await this.get(packUrl(entry.hash, this.baseUrl), {}, entry.stored);
+          stored = await this.get(packUrl(entry.hash, this.baseUrl), {}, maxStoredFor(entry.stored));
         }
-        const raw = await this.inflate(stored, entry.hash, entry.size, `pack ${heritage}:${gender}`);
+        const raw = await this.inflate(stored, entry.hash, entry.size, what);
         const pack = readPack(raw); // also verifies every in-pack file against the index
         if (pack.index.heritage !== heritage || pack.index.gender !== gender) throw new ChargenSetError('pack: index is for another heritage + sex');
+        this.checkGeneration(g, what);
         for (const [id, ent] of Object.entries(pack.index.files)) this.resident.know(Number(id), ent.size);
         for (const [id, data] of pack.files) this.resident.put(id, data);
         return pack;
       })();
       this.packs.set(e.hash, p);
-      p.catch(() => { this.packs.delete(e.hash); });
+      const mine = p;
+      p.catch(() => { if (this.packs.get(e.hash) === mine) this.packs.delete(e.hash); });
     }
     return p;
   }
@@ -255,9 +281,12 @@ export class ChargenSetFetcher {
     const list = [...roots].map((r) => r >>> 0).filter((r) => r !== 0);
     const unknownRoots = list.filter((r) => !pack.index.files[String(r)]);
     const need = bigFilesNeeded(pack.index, list, new Set(this.resident.ids()));
+    const g = this.generation;
     await Promise.all(need.map(async (id) => {
       const e = pack.index.files[String(id)];
-      const bytes = await this.object(e.hash, e.size, `object 0x${id.toString(16)}`);
+      const what = `object 0x${id.toString(16)}`;
+      const bytes = await this.object(e.hash, e.size, what);
+      this.checkGeneration(g, what);
       this.resident.put(id, bytes);
     }));
     return { fetched: need, unknownRoots };
@@ -269,16 +298,16 @@ export class ChargenSetFetcher {
     if (!p) {
       const cap = size === undefined ? undefined : maxStoredFor(size);
       p = this.get(objectUrl(hash, this.baseUrl), {}, cap)
-        .catch(async (err) => {
-          // A 404: the set may have been replaced. Read the pointer again, then try the object once more.
+        .catch((err) => {
+          // A 404 (an object published late, a cache that answered too early): the same content-hash URL once
+          // more. Objects never change name, so there is nothing to re-read in the pointer for them.
           if (!is404(err)) throw err;
-          this.pointerP = null;
-          await this.pointer();
           return this.get(objectUrl(hash, this.baseUrl), {}, cap);
         })
         .then((stored) => this.inflate(stored, hash, size, what));
       this.objects.set(hash, p);
-      p.catch(() => { this.objects.delete(hash); });
+      const mine = p;
+      p.catch(() => { if (this.objects.get(hash) === mine) this.objects.delete(hash); });
     }
     return p;
   }

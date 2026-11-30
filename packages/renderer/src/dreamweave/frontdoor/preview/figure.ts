@@ -92,19 +92,23 @@ export function lookRoots(look: CharacterLook, setupParts: (id: number) => reado
 }
 
 /**
- * Drop every piece of `look` whose file `available` refuses: a missing
- * replacement part keeps the setup's own part, a missing texture keeps the
- * part's own surface, a missing sub-palette leaves its range on the base
- * palette. Returns the kept look and how many pieces were dropped.
+ * Drop every piece of `look` whose file `available` refuses: a setup the set
+ * does not carry (a non-starter form) is replaced by `baseSetup` (the heritage +
+ * sex's own; kept as it is when none is given), a missing replacement part keeps
+ * the setup's own part, a missing texture keeps the part's own surface, a
+ * missing sub-palette leaves its range on the base palette. Returns the kept
+ * look and how many pieces were dropped (a replaced setup counts as one).
  */
-export function filterLook(look: CharacterLook, available: (id: number) => boolean): { look: CharacterLook; dropped: number } {
+export function filterLook(look: CharacterLook, available: (id: number) => boolean, baseSetup = 0): { look: CharacterLook; dropped: number } {
+  const setupDropped = !available(look.setup) && baseSetup !== 0 && baseSetup !== look.setup ? 1 : 0;
+  const setup = setupDropped ? baseSetup : look.setup;
   const anim_parts = look.anim_parts.filter((a) => available(a.model));
   const texture_changes = look.texture_changes.filter((t) => available(t.new));
   const basePalette = available(look.palette);
   const sub_palettes = basePalette ? look.sub_palettes.filter((s) => available(s.id)) : [];
-  const dropped = (look.anim_parts.length - anim_parts.length) + (look.texture_changes.length - texture_changes.length)
+  const dropped = setupDropped + (look.anim_parts.length - anim_parts.length) + (look.texture_changes.length - texture_changes.length)
     + (look.sub_palettes.length - sub_palettes.length) + (look.palette && !basePalette ? 1 : 0);
-  return { look: { ...look, palette: basePalette ? look.palette : 0, anim_parts, texture_changes, sub_palettes }, dropped };
+  return { look: { ...look, setup, palette: basePalette ? look.palette : 0, anim_parts, texture_changes, sub_palettes }, dropped };
 }
 
 /** A look as webAC's parsed AppearanceData (sub-palette ranges scaled from wire bytes). */
@@ -193,17 +197,14 @@ export class PreviewFigures {
   async prepareLook(look: CharacterLook, owner: LookOwner): Promise<PreparedLook> {
     const pack: ChargenPack = await this.fetcher.pack(owner.heritage, owner.gender);
     const inSet = (id: number): boolean => !!pack.index.files[String(id >>> 0)] || this.fetcher.resident.has(id);
-    // A setup the set does not carry (a non-starter form): draw the heritage + sex's own base setup instead.
-    let setupDropped = 0;
-    const baseSetup = this.sex(owner.heritage, owner.gender)?.setupId ?? 0;
-    if (!inSet(look.setup) && baseSetup) { look = { ...look, setup: baseSetup }; setupDropped = 1; }
-    const kept = filterLook(look, inSet);
+    // A setup the set does not carry (a non-starter form) gives way to the heritage + sex's own base setup.
+    const kept = filterLook(look, inSet, this.sex(owner.heritage, owner.gender)?.setupId ?? 0);
     const parts = (id: number) => this.setups.loadSetupModel(id)?.parts ?? null;
     const { fetched } = await this.fetcher.ensureIn(pack, lookRoots(kept.look, parts));
     // The base figure's animations, so the view can pose it.
     const anims = this.sources.chargenAnimations?.(owner.heritage) ?? [];
     const more = (await this.fetcher.ensureIn(pack, anims)).fetched;
-    return { look: kept.look, dropped: kept.dropped + setupDropped, fetched: [...fetched, ...more] };
+    return { look: kept.look, dropped: kept.dropped, fetched: [...fetched, ...more] };
   }
 
   /** Build a (filtered) look now. */

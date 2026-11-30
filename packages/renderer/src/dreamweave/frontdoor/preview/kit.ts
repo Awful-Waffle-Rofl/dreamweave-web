@@ -40,6 +40,21 @@ export interface FrameScheduler {
   cancel(handle: number): void;
 }
 
+/** The slice of ChargenViewAnimator the kit drives (a test passes a fake through `createAnimator`). */
+export interface PreviewAnimator {
+  bind(group: THREE.Object3D, heritage: number): void;
+  start(): boolean;
+  stop(): boolean;
+  update(dt: number): boolean;
+  readonly playing: boolean;
+  readonly currentMode: 'idle' | 'rest' | null;
+  dispose(): void;
+}
+
+/** If the view's animation could not start (its file not resident yet), try again this often, this many times. */
+export const ANIMATION_RETRY_MS = 500;
+export const ANIMATION_RETRIES = 20;
+
 type ResizeObserverCtor = new (cb: (entries: ReadonlyArray<ResizeObserverEntry>) => void) => { observe(t: Element): void; disconnect(): void };
 
 export interface PreviewOptions {
@@ -63,6 +78,10 @@ export interface PreviewOptions {
   ResizeObserver?: ResizeObserverCtor | null;
   /** devicePixelRatio (default window.devicePixelRatio). */
   devicePixelRatio?: () => number;
+  /** The view's animator over the kit's DAT (default ChargenViewAnimator). */
+  createAnimator?: (figures: PreviewFigures) => PreviewAnimator;
+  /** The controller (default PreviewController); `show` is how a built figure reaches the view. */
+  createController?: (figures: PreviewFigures, show: (f: ShownFigure) => void, env?: ControllerEnv) => PreviewController;
 }
 
 interface PreviewBase {
@@ -137,7 +156,10 @@ class PreviewView {
   private readonly holder = new THREE.Group();
   private readonly scene: THREE.Scene;
   private readonly camera = new THREE.PerspectiveCamera(CREATURE_MODE_FOV_DEGREES, 1, CREATURE_MODE_NEAR, 100);
-  private readonly animator: ChargenViewAnimator;
+  private readonly animator: PreviewAnimator;
+  private readonly timers: { setTimer(fn: () => void, ms: number): unknown; clearTimer(h: unknown): void };
+  private animRetry: unknown = null;
+  private animRetries = 0;
   private readonly frameSched: FrameScheduler | null;
   private readonly dpr: () => number;
   private heading = APPEARANCE_INITIAL_HEADING;
@@ -153,6 +175,8 @@ class PreviewView {
   private frameCount = 0;
   /** The drawing-buffer size the kit last set (an observed CSS size equal to it is the canvas echoing its attributes). */
   private lastBuffer: { w: number; h: number } | null = null;
+  /** Set by our own setSize until the next observer callback: only that callback can be the echo of it. */
+  private awaitingEcho = false;
   private echoWarned = false;
   private readonly cleanups: Array<() => void> = [];
   /** Set when there is no WebGL: the kit is inert and reports 'unavailable'. */
@@ -161,8 +185,10 @@ class PreviewView {
   constructor(private readonly canvas: HTMLCanvasElement, opts: PreviewOptions) {
     this.fetcher = opts.fetcher ?? new ChargenSetFetcher({ baseUrl: opts.baseUrl, fetch: opts.fetch });
     this.figures = new PreviewFigures(this.fetcher);
-    this.controller = new PreviewController(this.figures, (f) => this.showFigure(f), opts.env);
-    this.animator = new ChargenViewAnimator(this.figures.db);
+    const show = (f: ShownFigure): void => this.showFigure(f);
+    this.controller = opts.createController ? opts.createController(this.figures, show, opts.env) : new PreviewController(this.figures, show, opts.env);
+    this.animator = opts.createAnimator ? opts.createAnimator(this.figures) : new ChargenViewAnimator(this.figures.db);
+    this.timers = opts.env ?? { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     this.zoomT = this.zoomTarget = opts.zoomedIn ? 1 : 0;
     this.dpr = opts.devicePixelRatio ?? (() => (typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1));
     this.frameSched = opts.frames ?? (typeof requestAnimationFrame !== 'undefined' ? defaultFrames : null);
@@ -221,6 +247,7 @@ class PreviewView {
     this.stopLoop();
     this.controller.dispose();
     for (const c of this.cleanups.splice(0)) { try { c(); } catch { /* already gone */ } }
+    this.clearAnimRetry();
     this.animator.dispose();
     for (const g of [...this.holder.children]) { this.holder.remove(g); disposeObjectTree(g); }
     this.figures.dispose();
@@ -239,6 +266,8 @@ class PreviewView {
     this.heritage = f.heritage;
     this.animator.bind(f.group, f.heritage);
     if (this.animator.currentMode === null) this.mode = null;
+    this.clearAnimRetry();
+    this.animRetries = 0;
     this.syncAnimation();
     this.dirty = true;
     this.wake();
@@ -247,7 +276,23 @@ class PreviewView {
   private syncAnimation(): void {
     const want = this.zoomT >= REST_ZOOM ? 'rest' : 'idle';
     if (want === this.mode && this.animator.currentMode !== null) return;
-    if (want === 'idle' ? this.animator.start() : this.animator.stop()) { this.mode = want; this.dirty = true; }
+    if (want === 'idle' ? this.animator.start() : this.animator.stop()) { this.mode = want; this.dirty = true; this.clearAnimRetry(); return; }
+    // Not startable yet (the animation's file is not resident): try again shortly, a bounded number of times.
+    this.mode = null;
+    if (this.animRetry === null && this.animRetries < ANIMATION_RETRIES && !this.disposed) {
+      this.animRetries++;
+      this.animRetry = this.timers.setTimer(() => {
+        this.animRetry = null;
+        if (this.disposed || !this.holder.children.length) return;
+        this.syncAnimation();
+        this.wake();
+      }, ANIMATION_RETRY_MS);
+    }
+  }
+
+  private clearAnimRetry(): void {
+    if (this.animRetry !== null) this.timers.clearTimer(this.animRetry);
+    this.animRetry = null;
   }
 
   // -- loop: a frame only while something moves --------------------------
@@ -310,7 +355,11 @@ class PreviewView {
     if (!css && parent && parent.clientWidth > 0 && parent.clientHeight > 0) css = { w: parent.clientWidth, h: parent.clientHeight };
     if (!css) return;
     const dpr = this.dpr();
-    if (this.lastBuffer && dpr !== 1 && Math.round(css.w) === this.lastBuffer.w && Math.round(css.h) === this.lastBuffer.h) {
+    // The echo of an unsized canvas arrives in the first observer callback after our own setSize, reporting
+    // exactly the buffer we set. Any other callback (a real layout change, even to that size) is honoured.
+    const echo = entry !== undefined && this.awaitingEcho;
+    if (entry !== undefined) this.awaitingEcho = false;
+    if (echo && this.lastBuffer && dpr !== 1 && Math.round(css.w) === this.lastBuffer.w && Math.round(css.h) === this.lastBuffer.h) {
       if (!this.echoWarned) { this.echoWarned = true; console.warn('[frontdoor preview] the canvas has no CSS size: give it one (README)'); }
       return;
     }
@@ -319,6 +368,7 @@ class PreviewView {
     if (this.canvas.width === w && this.canvas.height === h) { this.lastBuffer ??= { w, h }; return; }
     this.renderer.setSize(w, h, false);
     this.lastBuffer = { w, h };
+    this.awaitingEcho = true;
     this.dirty = true;
     this.wake();
   }
