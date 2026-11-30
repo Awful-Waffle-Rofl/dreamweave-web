@@ -1,0 +1,48 @@
+{
+ "tool": "tools/perf-chat-layout.ts",
+ "args": [
+  "--gpu",
+  "--lines",
+  "60",
+  "--gap-ms",
+  "0",
+  "--tag",
+  "p1-chat-stress"
+ ],
+ "lines": 60,
+ "gapMs": 0,
+ "sendMs": 55,
+ "hudChatPresent": true,
+ "chatElementsBefore": 77,
+ "chatElementsAfter": 197,
+ "chatTextBefore": 68,
+ "chatTextAfter": 68,
+ "idle": {
+  "discardedSamples": 0,
+  "samples": 180,
+  "frames": 180,
+  "layoutTotal": 0,
+  "styleTotal": 12,
+  "layoutMaxPerFrame": 0,
+  "styleMaxPerFrame": 1,
+  "layoutMeanPerFrame": 0,
+  "styleMeanPerFrame": 0.07,
+  "maxFramesSpanned": 1,
+  "layoutMs": 0,
+  "styleMs": 1
+ },
+ "burst": {
+  "discardedSamples": 0,
+  "samples": 183,
+  "frames": 183,
+  "layoutTotal": 48,
+  "styleTotal": 58,
+  "layoutMaxPerFrame": 20,
+  "styleMaxPerFrame": 20,
+  "layoutMeanPerFrame": 0.26,
+  "styleMeanPerFrame": 0.32,
+  "maxFramesSpanned": 1,
+  "layoutMs": 1,
+  "styleMs": 1
+ }
+}
