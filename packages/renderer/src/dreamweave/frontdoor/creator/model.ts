@@ -5,7 +5,7 @@
  */
 import { SkillAdvancementClass } from '@ac/shared';
 import type { ChargenSkill } from '../../onboarding/catalog.js';
-import type { SwatchRef } from '../preview/swatches.js';
+import { skinShadeOf, type SwatchRef } from '../preview/swatches.js';
 import {
   canEditAppearance, canStepSkill, colorIdsFor, fieldCount, genderRow, heritageRow, NO_HEADGEAR, setAppearanceIndex, setShade,
   skillCostOf, skillLevel, type AppearanceIndexField, type Creator,
@@ -110,7 +110,6 @@ export interface LookRowVm {
   canStep: boolean;
 }
 
-const skinShadeMid = (i: number, n: number): number => (i + 0.5) / n;
 const skinCount = (c: Creator): number => genderRow(c).counts.skin_shades;
 const skinIndex = (c: Creator): number => {
   const n = skinCount(c);
@@ -153,13 +152,13 @@ export function lookTarget(c: Creator, tab: LookTab, key: string, to: { step: 1 
   const spec = specOf(tab, key);
   if (!spec) return null;
   if ('swatch' in to) {
-    if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { field: 'skinHue', value: skinShadeMid(to.swatch, n) } : null; }
+    if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { field: 'skinHue', value: skinShadeOf(to.swatch, n) } : null; }
     return spec.color ? { field: spec.color, value: to.swatch } : null;
   }
   const { values, index } = styleIndex(c, spec);
   if (values <= 0) return null;
   const next = (index + to.step + values) % values;
-  if (spec.style === 'skin') return { field: 'skinHue', value: skinShadeMid(next, values) };
+  if (spec.style === 'skin') return { field: 'skinHue', value: skinShadeOf(next, values) };
   return { field: spec.style, value: spec.allowNone ? next - 1 : next };
 }
 
@@ -178,7 +177,7 @@ export function applyLook(c: Creator, tab: LookTab, key: string, to: { step: 1 |
 export function swatchRef(c: Creator, tab: LookTab, key: string, s: number): SwatchRef | null {
   const spec = specOf(tab, key);
   if (!spec) return null;
-  if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { kind: 'skin', shade: skinShadeMid(s, n) } : null; }
+  if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { kind: 'skin', shade: skinShadeOf(s, n) } : null; }
   if (spec.key === 'hair') return { kind: 'hair', index: s };
   if (spec.key === 'eyes') return { kind: 'eyes', index: s };
   const garment = ({ headgear: 'headgear', shirt: 'shirts', pants: 'pants', footwear: 'footwear' } as const)[spec.key as 'headgear'];

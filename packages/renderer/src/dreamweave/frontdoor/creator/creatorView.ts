@@ -15,7 +15,7 @@ import { ATTRIBUTE_KEYS, offeredPresets } from '../../onboarding/catalog.js';
 import { CREATOR_COPY } from '../../onboarding/copy.js';
 import type { ChargenRandomSource } from '../../../ui/ChargenRandomize.js';
 import {
-  allowedGenders, allowedHeritages, attributeCreditsLeft, canEditAppearance, canEditAttributes, heritageRow, isCustom, markCustom,
+  allowedGenders, allowedHeritages, attributeCreditsLeft, canEditAppearance, canEditAttributes, heritageRow, isCustom, markCustom, offersProfession,
   nameAcceptable, randomize, setAttributeClamped, setGender, setHeritage, setName, skillCreditsLeft, skillEditMode, startCreator,
   stepSkill, switchPreset, type Creator,
 } from '../../onboarding/creatorState.js';
@@ -66,6 +66,7 @@ export interface CreatorViewDeps {
   win?: Window | null;
 }
 
+/** Turn right = what dragging right does: counter-clockwise seen from above, which the kit takes as negative. */
 const ROTATE_STEP = Math.PI / 8;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ICON = {
@@ -124,6 +125,8 @@ class CreatorView {
   private query = '';
   private helpSkill: number | null = null;
   private busy = false;
+  /** `isCustom` as the style chips last drew it: they are rebuilt only when it changes. */
+  private styleCustom = false;
   private nameError: string | null = null;
   private banner: string | null = null;
   private town = '';
@@ -350,10 +353,10 @@ class CreatorView {
       return b;
     };
     const tools = h(d, 'div', 'dwfc-tools',
-      tool('left', C.turnLeft, () => this.preview?.rotate(-ROTATE_STEP)),
+      tool('left', C.turnLeft, () => this.preview?.rotate(ROTATE_STEP)),
       tool('plus', C.zoomIn, () => this.preview?.zoom(1)),
       tool('minus', C.zoomOut, () => this.preview?.zoom(-1)),
-      tool('right', C.turnRight, () => this.preview?.rotate(ROTATE_STEP)));
+      tool('right', C.turnRight, () => this.preview?.rotate(-ROTATE_STEP)));
     const doll = h(d, 'div', 'dwfc-doll', canvas, this.chipEl, tools, h(d, 'span', 'dwfc-drag', C.dragToTurn));
 
     const back = h(d, 'button', 'dwfd-linkbtn', C.back);
@@ -583,6 +586,7 @@ class CreatorView {
       if (this.busy) part.setAttribute('inert', ''); else part.removeAttribute('inert');
     }
     this.backBtn.disabled = this.busy;
+    this.rerollBtn.disabled = this.busy;
     this.startsIn.textContent = this.startBlocked ? '' : fill(C.startsIn, { town: this.town });
     this.bannerEl.hidden = !this.banner;
     this.bannerEl.textContent = this.banner ?? '';
@@ -618,6 +622,7 @@ class CreatorView {
     const d = this.deps.doc;
     this.keepFocus(() => {
       const custom = isCustom(c);
+      this.styleCustom = custom;
       const offered = offeredPresets(c.catalog);
       const entry = (label: string, blurb: string, id: string, pressed: boolean, i: number, onClick: () => void): HTMLElement => {
         const b = this.chip(label, pressed, `style:${id}`, onClick);
@@ -635,9 +640,9 @@ class CreatorView {
       this.styles.replaceChildren(...offered.map((p, i) => entry(p.name, p.description, p.id, !custom && p.id === c.choices.presetId, i, () => {
         const next = switchPreset(c, p.id);
         if (next) { this.c = next; this.syncStartArea(true); this.changed(); }
-      })), entry(C.styleCustom, C.styleCustomBlurb, 'custom', custom, offered.length, () => {
+      })), ...(offersProfession(c) ? [entry(C.styleCustom, C.styleCustomBlurb, 'custom', custom, offered.length, () => {
         if (this.c) { markCustom(this.c); this.renderStyles(); this.renderMid(); }
-      }));
+      })] : []));
     });
   }
 
@@ -647,7 +652,7 @@ class CreatorView {
     // The slider stops where the points run out instead of snapping back (creatorState holds the rule).
     setAttributeClamped(c, key, wanted);
     this.renderAttributes();
-    this.renderStyles();
+    if (isCustom(c) !== this.styleCustom) this.renderStyles();
     this.renderMid();
     this.pushPreview();
   }
@@ -718,7 +723,7 @@ class CreatorView {
       // After a press the control may be disabled (Max, or back at the bottom): focus goes to its sibling arrow.
       b.dataset.fkAlt = `skill:${r.id}:${dir === 'up' ? 'down' : 'up'}`;
       b.append(icon(d, dir));
-      b.addEventListener('click', () => { if (this.c && stepSkill(this.c, r.id, dir)) { this.renderList(); this.renderStyles(); this.renderMid(); } });
+      b.addEventListener('click', () => { if (this.c && stepSkill(this.c, r.id, dir)) { this.renderList(); if (isCustom(this.c) !== this.styleCustom) this.renderStyles(); this.renderMid(); } });
       return b;
     };
     const row = h(d, 'div', 'dwfc-skill', info, h(d, 'span', 'dwfc-skill-name', r.name), h(d, 'span', 'dwfc-skill-next', r.next), arrow('up'), arrow('down'));
@@ -755,7 +760,7 @@ class CreatorView {
 
   /** A swatch shows its resolved colour, its number when the set has none, else a neutral placeholder until it is known. */
   private paintSwatch(b: HTMLElement, ref: SwatchRef | null): void {
-    if (!ref) { b.dataset.pending = '1'; return; }
+    if (!ref) { this.fillSwatch(b, null); return; }
     const key = this.swatchKey(ref);
     b.dataset.swkey = key;
     if (!this.swatchColors.has(key)) { b.dataset.pending = '1'; return; }
@@ -794,6 +799,7 @@ class CreatorView {
         if (wanted.some((w) => w.key === key)) this.fillSwatch(b, this.swatchColors.get(key) ?? null);
       }
     }, () => {
+      // A transient failure is not "absent": nothing is cached, and the next render asks for these again.
       for (const w of wanted) this.swatchAsked.delete(w.key);
     });
   }
@@ -897,9 +903,9 @@ class CreatorView {
       try { return await this.deps.create(snapshot, { username: session.username, password: session.password }); } catch { return { kind: 'error', message: CREATOR_COPY.unreachable }; }
     };
     result = await run();
-    // A suggested name the player never touched that turns out to be taken is replaced silently, once. A name the
-    // player typed keeps the inline error.
-    if (result.kind === 'name' && result.reason === 'in_use' && !this.nameEdited && !this.disposed) {
+    // A suggested name the player never touched that the server refuses (taken or not allowed) is replaced silently,
+    // once. A name the player typed keeps the inline error.
+    if (result.kind === 'name' && !this.nameEdited && !this.disposed) {
       this.suggestName(snapshot.choices.name);
       snapshot = this.snapshot(c);
       result = await run();

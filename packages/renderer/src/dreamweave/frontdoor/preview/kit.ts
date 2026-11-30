@@ -108,7 +108,7 @@ export interface CharacterPreview extends PreviewBase {
   prefetchIntent(delta: AppearanceDelta | null): void;
   /**
    * Real colours for the creator's swatches (see ./swatches.ts): each ref's colour as `#rrggbb` from the set's palette
-   * data for that heritage + sex, null where the set does not carry it. Fetches the palettes it needs; never rejects.
+   * data for that heritage + sex, null where the set does not carry it. Fetches the palettes it needs. A colour the set does not carry is null; a failed fetch REJECTS (transient: ask again later).
    */
   swatchColors(heritage: number, gender: number, refs: readonly SwatchRef[]): Promise<Array<string | null>>;
 }
@@ -435,11 +435,9 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
     setAppearance: (h, g, a) => (v.fatal ? Promise.resolve() : v.controller.setAppearance(h, g, a)),
     prefetchIntent: (d) => { if (!v.fatal) v.controller.prefetchIntent(d); },
     swatchColors: async (h, g, refs) => {
-      if (v.fatal) return refs.map(() => null);
-      try {
-        await v.fetcher.pack(h, g);
-        return await resolveSwatches(figureSwatchData(v.figures, h, g), refs);
-      } catch { return refs.map(() => null); }
+      if (v.fatal) return refs.map(() => null); // no WebGL: the set is never fetched, so every colour is simply absent
+      await v.fetcher.pack(h, g); // a failed fetch rejects: the caller may ask again later
+      return resolveSwatches(figureSwatchData(v.figures, h, g), refs);
     },
   };
 }

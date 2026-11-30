@@ -64,7 +64,7 @@ function seeded(seed: number) {
   return defaultRandomSource(() => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 0x1_0000_0000; });
 }
 
-afterEach(() => { resetReturnWiring(); resetEdition(); vi.restoreAllMocks(); swatchImpl = fixtureColor; });
+afterEach(() => { resetReturnWiring(); resetEdition(); vi.restoreAllMocks(); swatchImpl = fixtureColor; swatchFail = 0; });
 
 // -------------------------------------------------------------------------
 describe('creatorState additions', () => {
@@ -269,6 +269,7 @@ class FakePreview implements PreviewLike {
   swatchAsks: Array<{ heritage: number; gender: number; refs: SwatchRef[] }> = [];
   swatchColors = async (heritage: number, gender: number, refs: readonly SwatchRef[]): Promise<Array<string | null>> => {
     this.swatchAsks.push({ heritage, gender, refs: [...refs] });
+    if (swatchFail > 0) { swatchFail--; throw new Error('network'); }
     return refs.map((r) => swatchImpl(r));
   };
   emit(s: PreviewStatus): void { for (const l of this.listeners) l(s); }
@@ -279,6 +280,7 @@ const fixtureColor = (r: SwatchRef): string => {
   return `#${n.toString(16).padStart(6, '0')}`;
 };
 let swatchImpl: (r: SwatchRef) => string | null = fixtureColor;
+let swatchFail = 0; // the next N swatchColors calls reject (a transient fetch failure)
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const ticks = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
 
@@ -493,7 +495,8 @@ describe('the middle column', () => {
     const p = r.previews[0];
     const tool = (label: string): HTMLButtonElement => all<HTMLButtonElement>(r, '.dwfc-tools button').find((b) => b.getAttribute('aria-label') === label)!;
     tool(C.turnLeft).click(); tool(C.turnRight).click(); tool(C.zoomIn).click(); tool(C.zoomOut).click();
-    expect(p.rotations).toEqual([-Math.PI / 8, Math.PI / 8]);
+    // Turn left / right go the way dragging left / right does (the kit: right = negative, counter-clockwise from above).
+    expect(p.rotations).toEqual([Math.PI / 8, -Math.PI / 8]);
     expect(p.zooms).toEqual([1, -1]);
     const chip = one(r, '.dwfc-chipstatus');
     expect(chip.hidden).toBe(true);
@@ -1149,7 +1152,9 @@ describe('round 2: starting styles never lock the player out; Custom', () => {
     await ticks();
     const sent = r.creates[0].c;
     expect(sent.preset.id).toBe('locked'); // the last chosen style stays the preset...
-    expect(creatorCharacterInfo(sent).templateIndex).toBe(sent.preset.template_option); // ...so its template option is what is sent
+    // ...so its template option is what is sent: the fixture's mage template is 4, not the first style's (warrior, 6)
+    expect(creatorCharacterInfo(sent).templateIndex).toBe(4);
+    expect(r.creates[0].c.catalog.presets[0].template_option).toBe(6);
     expect(isCustom(sent)).toBe(true);
   });
 });
@@ -1370,7 +1375,7 @@ describe('round 2: the default name', () => {
     expect(r.door.state().view).toBe('character'); // no error was shown: it went through
   });
 
-  it('...but only once, and only for NameInUse: a second NameInUse shows inline; a banned suggestion is not retried', async () => {
+  it('...but only once, for any refusal of an unedited name: a second refusal shows inline', async () => {
     const r = await creatorRig();
     r.nextCreate.result = { kind: 'name', message: CREATOR_COPY.nameInUse, reason: 'in_use' };
     one<HTMLButtonElement>(r, '.dwfc-create').click();
@@ -1381,7 +1386,8 @@ describe('round 2: the default name', () => {
     one<HTMLButtonElement>(r, '.dwfc-reroll').click();
     one<HTMLButtonElement>(r, '.dwfc-create').click();
     await ticks(16);
-    expect(r.creates).toHaveLength(3); // one more try, no retry
+    expect(r.creates).toHaveLength(4); // a banned suggestion is replaced and retried once too, and no more
+    expect(r.creates[3].c.choices.name).not.toBe(r.creates[2].c.choices.name);
     expect(one(r, '.dwfc-name .dwfc-err').textContent).toBe(CREATOR_COPY.nameNotAllowed);
   });
 
@@ -1415,5 +1421,66 @@ describe('round 2: skill descriptions are the owner\'s draft, word for word', ()
     };
     for (const [id, text] of Object.entries(draft)) expect(SKILL_COPY[Number(id)]).toBe(text);
     expect(SKILL_COPY_TODO).toEqual([]);
+  });
+});
+
+
+describe('round 2 review fixes', () => {
+  it('a failed swatch fetch is not cached as absent: the swatches stay pending and are asked for again on a later render', async () => {
+    swatchFail = 1;
+    const r = await creatorRig();
+    const eyes = () => all<HTMLButtonElement>(r, '[aria-label="Eye color"] .dwfc-sw');
+    expect(eyes().every((b) => b.getAttribute('data-pending') === '1' && b.textContent === '')).toBe(true);
+    byText(r, '[role="tab"]', 'Hair').click();
+    byText(r, '[role="tab"]', 'Face').click();
+    await ticks();
+    expect(r.previews[0].swatchAsks.length).toBeGreaterThanOrEqual(2);
+    expect(eyes().map((b) => b.style.backgroundColor)).toEqual(eyes().map((_, i) => cssColor(r, fixtureColor({ kind: 'eyes', index: i }))));
+    expect(eyes().some((b) => b.hasAttribute('data-pending'))).toBe(false);
+  });
+
+  it('the dice button is disabled and inert while the create runs', async () => {
+    const r = await creatorRig();
+    let release!: () => void;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    const input = one<HTMLInputElement>(r, '.dwfc-name-input');
+    const name = input.value;
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks(2);
+    const dice = one<HTMLButtonElement>(r, '.dwfc-reroll');
+    expect(dice.disabled).toBe(true);
+    dice.click();
+    expect(input.value).toBe(name);
+    release();
+    await ticks(8);
+  });
+
+  it('Olthoi have no editable profession: never Custom, no Custom chip state', () => {
+    const c = startCreator(catalogOf(richRaw()), 'warrior-placeholder', seeded(1), { unlocked: true })!;
+    c.choices.heritage = 13;
+    markCustom(c);
+    expect(isCustom(c)).toBe(false);
+  });
+
+  it('the style chips are rebuilt only when Custom flips, not on every slider tick', async () => {
+    const r = await creatorRig();
+    const chip = () => byText(r, '.dwfc-play .dwfc-chip', C.styleCustom);
+    const before = byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)');
+    setAttrInput(r, 5, 18); // flips to Custom: rebuilt once
+    const afterFlip = byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)');
+    expect(afterFlip).not.toBe(before);
+    expect(chip().getAttribute('aria-pressed')).toBe('true');
+    setAttrInput(r, 5, 17); setAttrInput(r, 5, 16);
+    expect(byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)')).toBe(afterFlip); // same node: no rebuild
+  });
+
+  it('heritage chips keep the body chips\' size: the two-line style-chip override applies to starting styles only', async () => {
+    const r = await creatorRig();
+    const her = r.win.getComputedStyle(fk(r, 'her:1'));
+    const body = r.win.getComputedStyle(fk(r, 'sex:1'));
+    const style = r.win.getComputedStyle(byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)'));
+    expect(her.minHeight).toBe(body.minHeight);
+    expect(her.height).toBe(body.height);
+    expect(style.minHeight).toBe('44px');
   });
 });

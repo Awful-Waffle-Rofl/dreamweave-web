@@ -359,7 +359,8 @@ describe('the view: the live look preview', () => {
     const p = r.previews[0];
     const [left, right] = r.qa<HTMLButtonElement>('.dwfs-step');
     left.click(); right.click(); right.click();
-    expect(p.rotations).toEqual([-Math.PI / 8, Math.PI / 8, Math.PI / 8]);
+    // left = what dragging left does (positive in the kit), right = what dragging right does (negative)
+    expect(p.rotations).toEqual([Math.PI / 8, -Math.PI / 8, -Math.PI / 8]);
     p.emit({ state: 'ready' } as PreviewStatus);
     expect(r.q('.dwfs-chip').hidden).toBe(true);
     p.emit({ state: 'loading' } as PreviewStatus);

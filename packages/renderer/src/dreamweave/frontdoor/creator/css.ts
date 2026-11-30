@@ -32,7 +32,7 @@ ${R}[data-fit="fit"] .dwfc-play .dwfd-tipbox,${R}[data-fit="fit"] .dwfc-play .dw
 ${R}[data-compact="1"] .dwfc-panel{padding:14px;gap:10px}
 ${R}[data-compact="1"] .dwfc-head{margin-bottom:6px}
 ${R}[data-compact="1"] .dwfc-chip{height:34px;font-size:13px}
-${R}[data-compact="1"] .dwfc-blurb .dwfc-chip{min-height:34px;padding:3px 6px}
+${R}[data-compact="1"] .dwfc-play .dwfc-blurb .dwfc-chip{min-height:34px;padding:3px 6px}
 ${R}[data-compact="1"] .dwfc-chips[data-cols="3"]{gap:6px}
 ${R}[data-compact="1"] .dwfc-attrs{gap:0}
 ${R}[data-compact="1"] .dwfc-attr{grid-template-columns:22px 96px minmax(0,1fr) 32px}
@@ -110,7 +110,9 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 .dwfc-drag{position:absolute;bottom:22px;right:16px;font-size:12px;color:var(--dw-text-5);pointer-events:none}
 
 .dwfc-blurb{position:relative;display:flex}
-.dwfc-blurb .dwfc-chip{width:100%;min-height:44px;height:auto;padding:6px 8px;font-size:13px;line-height:1.2}
+.dwfc-blurb .dwfc-chip{width:100%}
+/* only the starting-style chips grow to fit a two-line name; the heritage chips keep the body chips' size */
+.dwfc-play .dwfc-blurb .dwfc-chip{min-height:44px;height:auto;padding:6px 8px;font-size:13px;line-height:1.2}
 .dwfc-blurb-box{visibility:hidden;opacity:0;position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);width:250px;max-width:calc(100vw - 32px);background:var(--dw-raised);color:var(--dw-text);border:1px solid var(--dw-border-tip);border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5;box-shadow:0 12px 32px rgba(0,0,0,.45);transition:opacity .15s;z-index:5;text-align:left;pointer-events:none}
 .dwfc-blurb[data-pos="start"] .dwfc-blurb-box{left:0;transform:none}
 .dwfc-blurb[data-pos="end"] .dwfc-blurb-box{left:auto;right:0;transform:none}

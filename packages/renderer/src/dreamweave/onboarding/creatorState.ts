@@ -447,7 +447,7 @@ export function setAttributeClamped(c: Creator, key: keyof ChargenAttributes, wa
  * a style again (`switchPreset`) gives a new creator that is not custom. The preset stays the LAST CHOSEN style, so
  * its template option is what CharacterCreate carries for a custom build.
  */
-export const isCustom = (c: Creator): boolean => c.choices.custom === true || isEdited(c);
+export const isCustom = (c: Creator): boolean => offersProfession(c) && (c.choices.custom === true || isEdited(c));
 
 /** The Custom chip pressed on purpose: only the flag changes, never an attribute or a skill. */
 export function markCustom(c: Creator): void { c.choices.custom = true; }
