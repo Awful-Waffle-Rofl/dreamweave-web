@@ -499,6 +499,8 @@ export function placementStepDownReach(numSphere: number, radius: number, stepDo
 
 /** How long an object waits for its Setup / cell collision before its placement is given up (s). */
 const PLACEMENT_WAIT_LIMIT = 10;
+/** Once the wait limit has passed, how often (s) a still-missing Setup is looked up again. */
+const SHAPE_RETRY_INTERVAL = 1;
 
 /** Receiving a position (the PositionPack fields HandleReceivedPosition uses). */
 export interface ReceivedPosition extends PhysPosition {
@@ -545,8 +547,9 @@ export class RemotePhysicsObject implements PositionHost {
    */
   private shapeSource: (() => PlacementShape | null) | null = null;
   private sphereless: boolean | null = null;
-  /** When the shape source first missed (bounded retry, like PLACEMENT_WAIT_LIMIT). */
+  /** When the shape source first missed; after PLACEMENT_WAIT_LIMIT it is retried at most once a second. */
   private shapeSince: number | null = null;
+  private shapeTriedAt = -Infinity;
   /**
    * Set by a placement that found no contact: the origin z the object's
    * fall ends at (env.landingZ — its spheres on the desk top or floor).
@@ -739,9 +742,25 @@ export class RemotePhysicsObject implements PositionHost {
   private isSphereless(now: number): boolean {
     if (this.sphereless === null && this.shapeSource) {
       if (this.shapeSince === null) this.shapeSince = now;
-      const shape = this.shapeSource();
-      if (shape) this.sphereless = shape.spheres.length === 0;
-      else if (now - this.shapeSince > PLACEMENT_WAIT_LIMIT) this.shapeSource = null;
+      // A Setup that loads late still takes effect; past the wait limit the lookup is throttled.
+      if (now - this.shapeSince <= PLACEMENT_WAIT_LIMIT || now - this.shapeTriedAt >= SHAPE_RETRY_INTERVAL) {
+        this.shapeTriedAt = now;
+        const shape = this.shapeSource();
+        if (shape) {
+          this.sphereless = shape.spheres.length === 0;
+          if (this.sphereless && (!this.contact || !this.onWalkable || this.settle || this.slidePlane)) {
+            // (calcAcceleration zeroes omega on a grounded object, so an undisturbed one is left alone.)
+            // The object ran as a normal one until now: drop the airborne / sliding state its
+            // discarded motion left (the contact block no longer runs to restore it), or a
+            // later server position (contact) would never be applied.
+            this.contact = true;
+            this.onWalkable = true;
+            this.settle = null;
+            if (this.slidePlane) this.endSlide();
+            this.calcAcceleration();
+          }
+        }
+      }
     }
     return this.sphereless === true;
   }

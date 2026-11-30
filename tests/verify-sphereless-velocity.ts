@@ -123,16 +123,45 @@ describe('sphereless objects keep their origin on the per-frame path', () => {
     expect(b.contact).toBe(true);
   });
 
-  it('gives up re-querying a Setup that never loads', () => {
-    let calls = 0;
+  it('a Setup that resolves late does not leave the object airborne: a later server position still applies', () => {
+    const b = outdoorBody(PhysicsState.Gravity);
+    let ready = false;
+    b.enterWorld(() => (ready ? NO_SPHERES : null));
+    runIn(b, outdoorEnv, 0.5);
+    ready = true;
+    runIn(b, outdoorEnv, 0.5, 0.5);
+    b.receivePosition({ cell: OUTDOOR, pos: { x: 5, y: 0, z: 50 }, orient: { w: 1, x: 0, y: 0, z: 0 }, contact: true, positionTs: 1 }, 5);
+    runIn(b, outdoorEnv, 3, 1);
+    expect(b.pos.x).toBeGreaterThan(4.9);
+    expect(b.contact).toBe(true);
+  });
+
+  it('a Setup that never loads is looked up at most once a second past the wait limit', () => {
+    const times: number[] = [];
     const b = body(0);
-    b.enterWorld(() => { calls++; return null; });
-    run(b, 1);
-    const early = calls;
-    runIn(b, env, 1, 11);
-    const afterLimit = calls;
-    runIn(b, env, 1, 30);
-    expect(early).toBeGreaterThan(0);
-    expect(calls).toBe(afterLimit);
+    let t = 0;
+    b.enterWorld(() => { times.push(t); return null; });
+    for (; t < 30; t += 1 / 60) b.update(1 / 60, null, env, t);
+    const late = times.filter((x) => x > 10);
+    expect(times.length).toBeGreaterThan(0);
+    expect(late.length).toBeGreaterThanOrEqual(15);
+    expect(late.length).toBeLessThanOrEqual(21);
+    for (let i = 1; i < late.length; i++) expect(late[i] - late[i - 1]).toBeGreaterThanOrEqual(1 - 1e-9);
+  });
+
+  it('a Setup that resolves after the wait limit still stops an airborne object drifting', () => {
+    const b = new RemotePhysicsObject({
+      position: { cell: CELL, pos: { ...START }, orient: { w: 1, x: 0, y: 0, z: 0 } },
+      state: 0,
+      velocity: { x: 2, y: 0, z: 1 },
+    });
+    let t = 0;
+    b.enterWorld(() => (t >= 11 ? NO_SPHERES : null));
+    for (; t < 11; t += 1 / 60) b.update(1 / 60, null, env, t);
+    for (; t < 12.5; t += 1 / 60) b.update(1 / 60, null, env, t);
+    const x = b.pos.x;
+    for (; t < 15; t += 1 / 60) b.update(1 / 60, null, env, t);
+    expect(x).toBeGreaterThan(START.x + 5);
+    expect(b.pos.x).toBeCloseTo(x, 9);
   });
 });
