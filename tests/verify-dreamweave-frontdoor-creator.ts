@@ -23,6 +23,7 @@ import {
 import { generateName } from '../packages/renderer/src/dreamweave/frontdoor/creator/names.js';
 import { HERITAGE_AUGMENTATIONS, heritageAugmentation } from '../packages/renderer/src/dreamweave/frontdoor/creator/heritageAugs.js';
 import { resolveSwatches, skinShadeOf, type SwatchData } from '../packages/renderer/src/dreamweave/frontdoor/preview/swatches.js';
+import { heritageDisplayName } from '../packages/renderer/src/dreamweave/select/summaries.js';
 import { swatchRef } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
 import { creatorCharacterCreate, creatorCharacterInfo } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import { defaultRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
@@ -404,7 +405,9 @@ describe('the look column', () => {
     const c = catalogOf(richRaw());
     const chips = all(r, '.dwfc-chips[data-cols="3"] .dwfc-chip').filter((b) => b.dataset.fk?.startsWith('her:'));
     const mage = c.presets.find((p) => p.id === 'warrior-placeholder')!;
-    expect(chips.map((b) => b.textContent)).toEqual(mage.heritages.map((id) => c.rules.heritages.find((h) => h.id === id)!.name));
+    // The catalog's own name, except id 6 ("Gear"), which the door shows as "Gear Knight" (heritageDisplayName).
+    expect(chips.map((b) => b.textContent)).toEqual(mage.heritages.map((id) => heritageDisplayName(id, c.rules.heritages.find((h) => h.id === id)!.name)));
+    if (mage.heritages.includes(6)) expect(chips.some((b) => b.textContent === 'Gear Knight')).toBe(true);
     expect(chips.filter((b) => b.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
     const body = all(r, '[aria-label="Body type"] .dwfc-chip');
     expect(body.map((b) => b.textContent)).toEqual(['Female', 'Male']);
@@ -1481,7 +1484,7 @@ describe('round 2 review fixes', () => {
     const style = r.win.getComputedStyle(byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)'));
     expect(her.minHeight).toBe(body.minHeight);
     expect(her.height).toBe(body.height);
-    expect(style.minHeight).toBe('44px');
+    expect(style.height).toBe('46px'); // starting styles: one fixed height for every chip (4 per row)
   });
 });
 
