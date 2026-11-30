@@ -142,8 +142,7 @@ import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
-import { frontDoorHandoff } from './dreamweave/frontdoor/handoff.js';
-import { HANDOFF_COPY } from './dreamweave/frontdoor/copy.js';
+import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -8751,7 +8750,7 @@ async function main() {
     await new Promise<never>(() => {});
   }
   // DreamWeave front door: a login that skips the launcher (URL login, era reload) is not the door's; it steps aside.
-  if (pendingEraLogin || urlLogin.autoLogin) frontDoorHandoff.abandon();
+  if (hookSkipsDoor(!!pendingEraLogin, !!urlLogin.autoLogin, frontDoorHandoff)) frontDoorHandoff.abandon();
   if (pendingEraLogin) {
     // The era reload of a launcher ENTER: log in where the player was going,
     // exactly as that ENTER would have on a page of this era.
@@ -9303,8 +9302,11 @@ async function main() {
    */
   const leaveForLauncher = (why: LauncherLeaveReason, refusal?: string): void => {
     console.log(`[AC] ACE: ${why} — leaving this world for the launcher`);
-    // DreamWeave front door: the door is the launcher, and a refusal is its banner (not a dialog under it).
-    const doorTakesOver = frontDoorHandoff.leaving(refusal);
+    // DreamWeave front door: the door is the launcher, and a refusal is its banner (not a dialog under it). Already
+    // up with no engine session (a second leave for the same end): nothing to do, never a second runLauncher.
+    const doorLeave = frontDoorHandoff.leaving(refusal);
+    if (doorLeave === 'already') return;
+    const doorTakesOver = doorLeave === 'door';
     // BUG.resume-silent-launcher — every return to the server select says why (a resume
     // that ended there at 2026-10-17 02:34Z left no trace of how).
     preworldReporter?.leftForLauncher(why);
@@ -9319,6 +9321,14 @@ async function main() {
     enterRequestTimer.cancel();
     aceConnection.disconnect();
     pageStorage('session').setItem('aceDisconnectTime', Date.now().toString());
+    if (doorTakesOver) {
+      // DreamWeave front door: a world that had started to come up (a failed or timed-out enter) is torn down as
+      // raiseServerDied does; no enter may fire later; the password lives in the door's session, not here.
+      if (gameStarted || gameplayUi.isShown) teardownWorldState();
+      worldReporter?.left('disconnected', { endCause: 'local' });
+      autoEnterTimer.cancel();
+      acePassword = '';
+    }
     // A refusal on the way to a new build's reload: say why first, reload on OK.
     if (refusal !== undefined && !doorTakesOver && reloadAtBreak(updateWatcher.pendingVersion)) {
       gameUI.showRefusalDialog(refusal, () => { reloadIfUpdatePending(); });
@@ -9359,7 +9369,7 @@ async function main() {
   ): void => {
     if (serverDiedShown || gameUI.disconnectedScreenShown) return;
     // DreamWeave front door: before the world the door is still up; the failure is its banner on the select screen.
-    if (frontDoorHandoff.preWorld()) { leaveForLauncher('refused', text); return; }
+    if (hookPreWorldFailureToDoor(frontDoorHandoff)) { leaveForLauncher('refused', text); return; }
     serverDiedShown = true;
     cancelProvenLoginRetry();
     worldResumePending = false;
@@ -13690,7 +13700,7 @@ async function main() {
         // @ 0055d780 resets the player state and drops the world connection;
         // it posts nothing. The old 'You have been logged off.' was invented.
         // DreamWeave front door: a logout goes back to the door's select screen for the same account, like Exit Game.
-        if (exitToLauncherAfterLogOff || frontDoorHandoff.inCharge()) {
+        if (hookLogOffLeaves(exitToLauncherAfterLogOff, frontDoorHandoff)) {
           leaveForLauncher('exit_logoff');
           return;
         }
@@ -15264,6 +15274,7 @@ async function main() {
       // RELEASE.streaming-charselect-weight — the world packs (portal space,
       // terrain materials, HUD art) load behind character select: resident first.
       if (streamedWorldReady) await streamedWorldReady;
+      frontDoorHandoff.progress(); // DreamWeave front door: the world packs are in (handoff.ts no-progress timeout)
 
       aceCharGuid = parseInt(slot.id, 10);
       myPlayerGuid = aceCharGuid;
@@ -19434,7 +19445,8 @@ async function main() {
         case 'serverName': {
           // Exit Game's logoff left for the launcher: ACE's post-logoff
           // ServerName would re-render char select over it (setWorldName).
-          if (launcherActive) break;
+          // DreamWeave front door: also while the door holds the screen (handoff.ts hookDropSessionEvent).
+          if (hookDropSessionEvent(launcherActive, frontDoorHandoff)) break;
           // VISUAL.79/.149 — the ServerName (0xF7E1) world identity, previously
           // dropped. Plumb it to the char-select world plate. One-time console
           // log validates the parse (NOT an in-game chat line — diagnostic only).
@@ -19451,7 +19463,7 @@ async function main() {
 
         case 'characterList': {
           // Same for the post-logoff CharacterList (Session.cs:272).
-          if (launcherActive) break;
+          if (hookDropSessionEvent(launcherActive, frontDoorHandoff)) break;
           aceCharList = parseCharacterList(event.data as Uint8Array);
           returnLoginAccepted(aceAccount, acePassword); // DreamWeave F5: a typed login that follows a refused stored one refreshes the stored password
           // UX.chargen-resume — the AC1999 server sends every login's list twice (a sequence probe after
@@ -19503,20 +19515,13 @@ async function main() {
           // UX.chargen-resume — a chargen draft for this world + account + era (any other is dropped here).
           // UX.charselect-resume — a drop at character select lands back there, its selection kept, nothing entered.
           // BUG.resume-loop-unbounded — either resume succeeds here: a drop within RESUME_HEALTHY_MS continues its budget.
+          // DreamWeave front door: read before takeListResume, which ends the resume.
+          const doorResuming = sessionLifecycle.resumingAfterDrop;
           const { chargen: chargenResume, charSelect: charSelectResume, selection: charSelectResumeSelection } = sessionLifecycle.takeListResume();
-          // The draft is decided on the session's first list only (a repeat would offer it twice).
-          const draftAction = listRole === 'first'
-            ? decideChargenDraft(chargenDrafts, chargenDraftOwner(), characterSlots, chargenResume)
-            : { kind: 'none' as const };
-          // The pending FINISH made the character: its row selected, never a second create.
-          if (draftAction.kind === 'created') gameUI.noteSelectedAvatar(draftAction.slotId);
-          // A list after the connecting screen starts from the default pick; the resumes keep theirs.
-          const keepSelectedId = draftAction.kind === 'created' ? draftAction.slotId : charSelectResumeSelection;
-          gameUI.showCharacterSelect(characterSlots, aceCharList.slotCount, { selectId: keepSelectedId });
-          console.log(`[AC] ACE: ${characterSlots.length} character(s) on ${aceCharList.accountName}`);
-          // DreamWeave front door (handoff.ts): enter the character Play was pressed on, or back to the door; the old
-          // character select above stays under the door. Null (door off, or the drop resume): the handling below.
-          const doorList = frontDoorHandoff.characterList(characterSlots, { resuming: sessionLifecycle.resumingAfterDrop });
+          // DreamWeave front door (handoff.ts): enter the character Play was pressed on, or back to the door. The old
+          // character select is never built while the door is in charge. Null (door off, or the engine's resume of a
+          // drop in the world for a character still listed): the handling below.
+          const doorList = frontDoorHandoff.characterList(characterSlots, { resuming: doorResuming });
           if (doorList) {
             if (doorList.kind === 'enter') {
               const doorSlot = doorList.slot as CharacterSlot;
@@ -19529,6 +19534,16 @@ async function main() {
             else if (doorList.kind === 'door') leaveForLauncher('exit_logoff');
             break;
           }
+          // The draft is decided on the session's first list only (a repeat would offer it twice).
+          const draftAction = listRole === 'first'
+            ? decideChargenDraft(chargenDrafts, chargenDraftOwner(), characterSlots, chargenResume)
+            : { kind: 'none' as const };
+          // The pending FINISH made the character: its row selected, never a second create.
+          if (draftAction.kind === 'created') gameUI.noteSelectedAvatar(draftAction.slotId);
+          // A list after the connecting screen starts from the default pick; the resumes keep theirs.
+          const keepSelectedId = draftAction.kind === 'created' ? draftAction.slotId : charSelectResumeSelection;
+          gameUI.showCharacterSelect(characterSlots, aceCharList.slotCount, { selectId: keepSelectedId });
+          console.log(`[AC] ACE: ${characterSlots.length} character(s) on ${aceCharList.accountName}`);
           if (charSelectResume) {
             preworldReporter?.resumeEnded('charselect_restored');
             console.log(`[AC] ACE: char-select resume — back on character select${charSelectResumeSelection ? ' with the same character selected' : ''}`);
@@ -19739,6 +19754,7 @@ async function main() {
 
         case 'enterWorldReady': {
           // Server says it's ready — send CharacterEnterWorld with GUID
+          frontDoorHandoff.progress(); // DreamWeave front door: the enter is moving (handoff.ts no-progress timeout)
           if (aceCharGuid !== null) {
             console.log(`[AC] ACE: Server ready, entering world with GUID=0x${aceCharGuid.toString(16)} (${aceCharGuid}) account="${aceAccount}"`);
             const enterMsg = buildCharacterEnterWorld(aceCharGuid, characterMessageAccount(aceServerAccount, aceAccount));
@@ -19755,6 +19771,7 @@ async function main() {
         case 'playerCreate': {
           console.log(`[AC] ACE: PlayerCreate received — we are in the world! aceCharGuid=0x${(aceCharGuid ?? 0).toString(16)}`);
           sessionLifecycle.noteWorldEntered();
+          frontDoorHandoff.progress(); // DreamWeave front door: the world is loading (handoff.ts no-progress timeout)
           inWorldWait.end();
           enterRequestTimer.cancel();
 
@@ -20129,6 +20146,7 @@ async function main() {
               // tabs once and set the line under Entering World; the retries never stop for a holder.
               preworldReporter?.enterRetry(code, sessionLifecycle.resumingAfterDrop);
               console.log('[AC] ACE: Character still in world, retrying enter world');
+              frontDoorHandoff.progress(); // DreamWeave front door: a retry is progress (handoff.ts)
               break;
             }
             // ASSESS — "two accounts logged on" with a timed fresh login
@@ -20160,7 +20178,7 @@ async function main() {
                 ? inWorldWait.finalText(charError.text, charError.text.split('\n\n')[0]) : charError.text;
               console.warn(`[AC] ACE: CharacterError ${notice.token || `0x${code.toString(16)} (not in retail's switch)`} → char-select dialog: "${charSelectText}"`);
               // DreamWeave front door: the refusal goes back to the door's select screen as its banner.
-              if (frontDoorHandoff.preWorld()) { leaveForLauncher('refused', charSelectText); break; }
+              if (hookPreWorldFailureToDoor(frontDoorHandoff)) { leaveForLauncher('refused', charSelectText); break; }
               // QueueUIModeWithError(0x1000000a): a fresh character select
               // (the wait dialogs go with the old one), then the OK dialog.
               gameUI.showCharacterErrorDialog(charSelectText, aceCharList?.characters.map(c => ({

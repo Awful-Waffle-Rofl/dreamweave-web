@@ -261,10 +261,5 @@ export const SELECT_COPY = {
   entering: 'Entering Dereth...',
 } as const;
 
-/** The hand-off to the game (handoff.ts): the banners on the select screen when an enter did not reach the world. */
-export const HANDOFF_COPY = {
-  // TODO(owner copy): the chosen character is not on the account's list any more (deleted elsewhere, say).
-  characterMissing: 'That character is no longer on this account.',
-  // TODO(owner copy): Play was pressed but the world never came up.
-  enterTimedOut: 'Entering the world took too long. Please try again.',
-} as const;
+/** The hand-off's two banners live in handoff.ts (so main.ts does not pull this file into the main bundle). */
+export { HANDOFF_COPY } from './handoff.js';

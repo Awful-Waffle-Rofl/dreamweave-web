@@ -20,6 +20,7 @@ import { createSelectView, localSelectionMemory, type LookPreviewLike, type Sele
 import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
+import { ACE_RELEASE_MS } from './handoff.js';
 
 /** A rendered view: its element, and `update` which patches it from the state (called on every state change). */
 export interface ViewHandle {
@@ -61,7 +62,10 @@ export interface FrontDoor {
   resume(o: { notice: string | null }): void;
   /** List the signed-in account again (with summaries), as after the creator. */
   refresh(): Promise<void>;
-  /** Resolves when none of the door's headless sessions (a re-list, a create) is running: one ACE session at a time. */
+  /**
+   * Resolves when none of the door's headless sessions (sign-in, re-list, create) is running and the last one ended
+   * ACE_RELEASE_MS ago: one ACE session at a time, and never inside ACE's termination window.
+   */
   idle(): Promise<void>;
   dispose(): void;
 }
@@ -85,6 +89,11 @@ export interface FrontDoorDeps {
    * earlier. The door itself does not enter the world. Absent = Play only marks the screen as handed off.
    */
   onPlay?: (slot: CharacterSlot, session: Readonly<Session>) => void;
+  /**
+   * The clock idle() waits on (ACE_RELEASE_MS after the door's last headless session). Default: Date.now and
+   * setTimeout. Test seam.
+   */
+  clock?: { now(): number; sleep(ms: number): Promise<void> };
   /** The stored account to prefill the form with (Remember me), or null. Read once at mount. */
   prefill?: () => Promise<{ username: string; password: string } | null>;
 }
@@ -104,7 +113,26 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const store: Store = createStore(initialState());
   const files = new FilesFlow(store, deps.files);
   const show = (view: ViewId): void => { store.update((s) => ({ ...s, view })); };
-  const account = new AccountFlow(store, { ...deps.account, show, creatorAvailable: !!deps.creator });
+  // -- the door's own headless ACE sessions (sign-in, re-list, create), so the hand-off never logs the engine in
+  // beside one, nor inside ACE's 2 s termination window after one (handoff.ts ACE_RELEASE_MS) ---------------------
+  const clock = deps.clock ?? { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); }) };
+  const busy = new Set<Promise<unknown>>();
+  let lastHeadlessEndedAt = Number.NEGATIVE_INFINITY;
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    busy.add(p);
+    const done = (): void => { busy.delete(p); lastHeadlessEndedAt = clock.now(); };
+    p.then(done, done);
+    return p;
+  };
+  const idle = async (): Promise<void> => {
+    for (;;) {
+      if (busy.size) { await Promise.allSettled([...busy]); continue; }
+      const wait = lastHeadlessEndedAt + ACE_RELEASE_MS - clock.now();
+      if (wait <= 0) return;
+      await clock.sleep(wait);
+    }
+  };
+  const account = new AccountFlow(store, { ...deps.account, list: (o) => track(deps.account.list(o)), show, creatorAvailable: !!deps.creator });
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
@@ -138,16 +166,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
   const cancelPlay = (): void => { store.update((x) => (x.play?.phase === 'waiting' ? { ...x, play: null } : x)); };
   const memory = deps.selection ?? localSelectionMemory(doc.defaultView);
-  // -- the door's own headless sessions, so the hand-off never opens the engine's beside one --------------------
-  const busy = new Set<Promise<unknown>>();
-  const track = <T>(p: Promise<T>): Promise<T> => {
-    busy.add(p);
-    const done = (): void => { busy.delete(p); };
-    p.then(done, done);
-    return p;
-  };
-  const idle = async (): Promise<void> => { while (busy.size) await Promise.allSettled([...busy]); };
-  const refresh = (): Promise<void> => track(account.refresh());
+  const refresh = (): Promise<void> => account.refresh(); // its list is tracked (above)
   let lastView: ViewId = store.get().view;
   const unsubPlay = store.subscribe((s) => {
     const was = lastView;

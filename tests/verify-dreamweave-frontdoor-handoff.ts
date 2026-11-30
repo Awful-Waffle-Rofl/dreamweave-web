@@ -4,13 +4,17 @@
  *
  * main.ts is not importable in a test, so the engine side is a fake that makes the calls main.ts makes, in its order:
  * runLauncher -> takeLogin -> (connect) -> characterList -> autoEnter -> worldEntered; logout / Exit Game / a refusal
- * -> leaving -> runLauncher -> takeLogin again.
+ * -> leaving -> runLauncher -> takeLogin again. main.ts's decisions at each hook are handoff.ts's pure `hook*`
+ * functions, tested directly. Time is a manual clock throughout (ACE's termination window is 3 s of it).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
-import { FrontDoorHandoff, type HandoffDoor, type HandoffLogin, type EngineSlot } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
+import {
+  ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor,
+  type EngineSlot, type HandoffDoor, type HandoffLogin,
+} from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
 import { HANDOFF_COPY, SELECT_COPY } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import type { LookPreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/select/selectView.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
@@ -29,18 +33,32 @@ const GONE = 1342177291;
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const ticks = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
 
-/** A manual clock: timers run only when the test says so. */
+/** A manual clock: `advance` moves time and runs every timer that falls due, in order. */
 function fakeClock() {
+  let t = 0;
   let next = 1;
-  const timers = new Map<number, { fn: () => void; ms: number }>();
-  return {
-    timers,
-    setTimer: (fn: () => void, ms: number) => { const id = next++; timers.set(id, { fn, ms }); return id; },
-    clearTimer: (t: unknown) => { timers.delete(t as number); },
-    /** Run every timer of exactly `ms`. */
-    fire(ms: number) { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.fn(); } },
-    pending: (ms: number) => [...timers.values()].filter((t) => t.ms === ms).length,
+  const timers = new Map<number, { fn: () => void; at: number }>();
+  const c = {
+    now: () => t,
+    setTimer: (fn: () => void, ms: number) => { const id = next++; timers.set(id, { fn, at: t + ms }); return id; },
+    clearTimer: (id: unknown) => { timers.delete(id as number); },
+    sleep: (ms: number) => new Promise<void>((r) => { c.setTimer(r, ms); }),
+    async advance(ms: number) {
+      const end = t + ms;
+      for (;;) {
+        await ticks(4);
+        const due = [...timers].filter(([, x]) => x.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        t = Math.max(t, due[1].at);
+        due[1].fn();
+      }
+      t = end;
+      await ticks(4);
+    },
+    pending: () => timers.size,
   };
+  return c;
 }
 
 class FakeDoor implements HandoffDoor {
@@ -58,195 +76,278 @@ const session = (over: Partial<Session> = {}): Session => ({ username: 'lanternr
 const slotOf = (guid: number, name: string): CharacterSlot => ({ guid, name, deleted: false });
 const ENGINE_LIST: EngineSlot[] = [{ id: String(AERIN), name: 'Aerin Vale', deleteTime: 0 }, { id: String(TALMOR), name: "Tal'mor", deleteTime: 0 }, { id: String(GONE), name: 'Old Hero', deleteTime: 1800000000 }];
 
-function rig(o: { timeout?: number; delay?: number } = {}) {
+function rig(o: { timeout?: number } = {}) {
   const clock = fakeClock();
-  const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, enterTimeoutMs: o.timeout ?? 1000, refreshDelayMs: o.delay ?? 50 });
+  const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, enterTimeoutMs: o.timeout ?? 100_000 });
   const door = new FakeDoor();
   const aborts: string[] = [];
   h.onAbort((m) => aborts.push(m));
   return { h, door, clock, aborts };
 }
-/** What main.ts's runLauncher does with the door: await its login. */
-async function runLauncher(h: FrontDoorHandoff): Promise<HandoffLogin | 'none'> {
-  const p = h.takeLogin();
-  return p ? await p : 'none';
+/** takeLogin, recording the login when (and if) it resolves. */
+function ask(h: FrontDoorHandoff): { got: HandoffLogin | null } {
+  const r = { got: null as HandoffLogin | null };
+  void h.takeLogin()!.then((l) => { r.got = l; });
+  return r;
+}
+/** Play -> login -> list -> world, then the leave main.ts makes on a logout. */
+async function inWorld(o: { timeout?: number } = {}) {
+  const r = rig(o);
+  r.h.attach(r.door);
+  r.h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+  const a = ask(r.h);
+  await r.clock.advance(0);
+  expect(a.got).not.toBeNull();
+  r.h.characterList(ENGINE_LIST, { resuming: false });
+  r.h.worldEntered();
+  r.door.calls.length = 0;
+  return r;
 }
 
 // -------------------------------------------------------------------------
 describe('the hand-off controller: Play to the world', () => {
-  it('Play before the engine asks: takeLogin resolves at once with the session credentials and the chosen guid', async () => {
-    const { h, door } = rig();
+  it('Play before the engine asks: takeLogin resolves with the session credentials and the chosen guid (first boot: no wait)', async () => {
+    const { h, door, clock } = rig();
     h.attach(door);
     h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
     expect(h.state()).toBe('pending');
-    expect(await runLauncher(h)).toEqual({ username: 'lanternrunner', password: 'hunter2hunter2', guid: TALMOR, name: "Tal'mor" });
+    const a = ask(h);
+    await clock.advance(0);
+    expect(a.got).toEqual({ username: 'lanternrunner', password: 'hunter2hunter2', guid: TALMOR, name: "Tal'mor" });
     expect(h.state()).toBe('connecting');
     expect(h.preWorld()).toBe(true);
     expect(door.calls).toEqual([]); // first boot: the door is already up, nothing to resume
   });
 
   it('the engine asks first: takeLogin waits for Play', async () => {
-    const { h, door } = rig();
+    const { h, door, clock } = rig();
     h.attach(door);
-    let got: HandoffLogin | null = null;
-    void h.takeLogin()!.then((l) => { got = l; });
-    await ticks(3);
-    expect(got).toBeNull();
+    const a = ask(h);
+    await clock.advance(5000);
+    expect(a.got).toBeNull();
     h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
-    await ticks(3);
-    expect(got).toMatchObject({ guid: AERIN, username: 'lanternrunner' });
+    await clock.advance(0);
+    expect(a.got).toMatchObject({ guid: AERIN, username: 'lanternrunner' });
   });
 
-  it('the CharacterList after the login enters the chosen character, by guid', async () => {
-    const { h, door } = rig();
+  it('the CharacterList enters the chosen character by guid; a list again before the world (a resume of a drop) enters it again', async () => {
+    const { h, door, clock } = rig();
     h.attach(door);
     h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
-    await runLauncher(h);
+    ask(h);
+    await clock.advance(0);
     expect(h.characterList(ENGINE_LIST, { resuming: false })).toEqual({ kind: 'enter', slot: ENGINE_LIST[1] });
     expect(h.state()).toBe('entering');
-    // A second list while the enter runs is dropped, never a second enter.
-    expect(h.characterList(ENGINE_LIST, { resuming: false })).toEqual({ kind: 'ignore' });
+    expect(h.characterList(ENGINE_LIST, { resuming: true })).toEqual({ kind: 'enter', slot: ENGINE_LIST[1] });
     h.worldEntered();
     expect(door.calls).toEqual(['suspend']);
     expect(h.preWorld()).toBe(false);
   });
 
   it('no double hand-off: a second Play while one is pending or under way is ignored', async () => {
-    const { h, door } = rig();
+    const { h, door, clock } = rig();
     h.attach(door);
     h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
     h.onPlay(slotOf(AERIN, 'Aerin Vale'), session({ username: 'other' }));
-    const l = await runLauncher(h);
-    expect(l).toMatchObject({ guid: TALMOR, username: 'lanternrunner' });
+    const a = ask(h);
+    await clock.advance(0);
+    expect(a.got).toMatchObject({ guid: TALMOR, username: 'lanternrunner' });
     h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
     expect(h.state()).toBe('connecting');
-    // The engine asking again (it never does mid-login) gets nothing until a real Play.
-    let second: HandoffLogin | null = null;
-    h.characterList(ENGINE_LIST, { resuming: false });
-    h.worldEntered();
-    void h.takeLogin()!.then((x) => { second = x; });
-    await ticks(3);
-    expect(second).toBeNull();
   });
 
-  it('one ACE session at a time: the login is handed over only once the door\'s own headless sessions are done', async () => {
-    const { h, door } = rig();
+  it('one ACE session at a time: the login is handed over only once the door is idle', async () => {
+    const { h, door, clock } = rig();
     let release!: () => void;
     door.idleGate = new Promise<void>((r) => { release = r; });
     h.attach(door);
     h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
-    let got: HandoffLogin | null = null;
-    void h.takeLogin()!.then((l) => { got = l; });
-    await ticks(4);
-    expect(got).toBeNull();
+    const a = ask(h);
+    await clock.advance(10_000);
+    expect(a.got).toBeNull();
     expect(h.state()).toBe('pending');
     release();
-    await ticks(4);
-    expect(got).toMatchObject({ guid: TALMOR });
+    await clock.advance(0);
+    expect(a.got).toMatchObject({ guid: TALMOR });
+  });
+});
+
+describe('the hand-off controller: ACE\'s termination window', () => {
+  it('after the engine left, Play is handed over only ACE_RELEASE_MS after the leave', async () => {
+    const { h, door, clock } = await inWorld();
+    expect(h.leaving()).toBe('door');
+    const a = ask(h);
+    await clock.advance(100);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    await clock.advance(ACE_RELEASE_MS - 200);
+    expect(a.got).toBeNull();
+    await clock.advance(100);
+    expect(a.got).toMatchObject({ guid: AERIN });
+    expect(door.calls).not.toContain('refresh'); // Play inside the delay: the re-list never ran
+  });
+
+  it('the re-list after a return runs ACE_RELEASE_MS after the leave, only while the door is up (red-first for the uncancelled timer)', async () => {
+    const { h, door, clock } = await inWorld();
+    h.leaving();
+    ask(h);
+    expect(door.calls).toEqual(['resume']);
+    await clock.advance(ACE_RELEASE_MS - 1);
+    expect(door.calls).toEqual(['resume']);
+    await clock.advance(1);
+    expect(door.calls).toEqual(['resume', 'refresh']);
+  });
+
+  it('Play inside the re-list delay cancels the re-list: no headless login beside the engine\'s', async () => {
+    const { h, door, clock } = await inWorld();
+    h.leaving();
+    ask(h);
+    await clock.advance(500);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    await clock.advance(60_000);
+    expect(door.calls).toEqual(['resume']);
+    expect(clock.pending()).toBe(1); // only the enter timeout is left
+  });
+
+  it('abandon cancels a pending re-list too', async () => {
+    const { h, door, clock } = await inWorld();
+    h.leaving();
+    ask(h);
+    h.abandon();
+    await clock.advance(60_000);
+    expect(door.calls).toEqual(['resume', 'dispose']);
   });
 });
 
 describe('the hand-off controller: failures come back to the door', () => {
   it('the chosen character is gone (absent, or pending deletion): missing, with the banner text', async () => {
     for (const guid of [999, GONE]) {
-      const { h, door } = rig();
+      const { h, door, clock } = rig();
       h.attach(door);
       h.onPlay(slotOf(guid, 'x'), session());
-      await runLauncher(h);
+      ask(h);
+      await clock.advance(0);
       expect(h.characterList(ENGINE_LIST, { resuming: false })).toEqual({ kind: 'missing', message: HANDOFF_COPY.characterMissing });
     }
   });
 
-  it('a refusal (main.ts leaveForLauncher) is the banner the door comes back with, on the same account', async () => {
+  it('a refusal is the banner the door comes back with; a second leave while the door is up is "already" and changes nothing', async () => {
     const { h, door, clock } = rig();
     h.attach(door);
     h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
-    await runLauncher(h);
-    expect(h.leaving('The server refused the login.')).toBe(true);
-    const again = h.takeLogin();
-    expect(again).not.toBeNull();
-    expect(door.calls).toEqual(['resume']);
+    ask(h);
+    await clock.advance(0);
+    expect(h.leaving('The server refused the login.')).toBe('door');
+    ask(h);
     expect(door.resumes).toEqual(['The server refused the login.']);
     expect(h.state()).toBe('door');
-    expect(h.preWorld()).toBe(false);
-    clock.fire(50);
-    expect(door.calls).toEqual(['resume', 'refresh']);
+    expect(h.leaving('A late second refusal')).toBe('already');
+    ask(h);
+    expect(door.resumes).toEqual(['The server refused the login.']);
+    expect(door.calls.filter((c) => c === 'resume')).toHaveLength(1);
   });
 
-  it('an enter that never reaches the world times out to the door; one that does is never aborted', async () => {
-    const a = rig({ timeout: 1000 });
-    a.h.attach(a.door);
-    a.h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
-    await runLauncher(a.h);
-    a.h.characterList(ENGINE_LIST, { resuming: false });
-    a.clock.fire(1000);
-    expect(a.aborts).toEqual([HANDOFF_COPY.enterTimedOut]);
+  it('the enter timeout is a no-progress timeout: each step of progress restarts it; silence aborts once', async () => {
+    const { h, door, clock, aborts } = rig({ timeout: 1000 });
+    h.attach(door);
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    ask(h);
+    await clock.advance(0);
+    await clock.advance(900);
+    h.characterList(ENGINE_LIST, { resuming: false }); // progress
+    await clock.advance(900);
+    h.progress(); // PlayerCreate, say
+    await clock.advance(900);
+    expect(aborts).toEqual([]);
+    await clock.advance(100);
+    expect(aborts).toEqual([HANDOFF_COPY.enterTimedOut]);
+  });
 
-    const b = rig({ timeout: 1000 });
-    b.h.attach(b.door);
-    b.h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
-    await runLauncher(b.h);
-    b.h.characterList(ENGINE_LIST, { resuming: false });
-    b.h.worldEntered();
-    expect(b.clock.pending(1000)).toBe(0);
-    b.clock.fire(1000);
-    expect(b.aborts).toEqual([]);
+  it('no abort once the world is up', async () => {
+    const { clock, aborts } = await inWorld({ timeout: 1000 });
+    await clock.advance(10_000);
+    expect(aborts).toEqual([]);
+  });
+
+  it('the timeout covers the pending phase too: the door comes back with the banner by itself (no engine session to end)', async () => {
+    const { h, door, clock, aborts } = rig({ timeout: 1000 });
+    door.idleGate = new Promise<void>(() => undefined); // a headless session that never ends
+    h.attach(door);
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    const a = ask(h);
+    await clock.advance(1000);
+    expect(aborts).toEqual([]);
+    expect(door.resumes).toEqual([HANDOFF_COPY.enterTimedOut]);
+    expect(h.state()).toBe('door');
+    expect(a.got).toBeNull();
   });
 });
 
 describe('the hand-off controller: back from the world', () => {
-  async function inWorld() {
-    const r = rig();
-    r.h.attach(r.door);
-    r.h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
-    await runLauncher(r.h);
-    r.h.characterList(ENGINE_LIST, { resuming: false });
-    r.h.worldEntered();
-    r.door.calls.length = 0;
-    return r;
-  }
-
-  it('logout and Exit Game (both leaveForLauncher, no refusal): the door resumes on select with no banner, re-lists after the delay, and Play enters again', async () => {
+  it('logout and Exit Game: the door resumes on select with no banner, and Play enters again', async () => {
     const { h, door, clock } = await inWorld();
-    expect(h.leaving()).toBe(true);
-    let got: HandoffLogin | null = null;
-    void h.takeLogin()!.then((l) => { got = l; });
-    expect(door.calls).toEqual(['resume']);
+    expect(h.leaving()).toBe('door');
+    const a = ask(h);
     expect(door.resumes).toEqual([null]);
-    expect(door.calls).not.toContain('refresh'); // not before the server released the account
-    clock.fire(50);
-    expect(door.calls).toEqual(['resume', 'refresh']);
+    await clock.advance(ACE_RELEASE_MS);
     h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
-    await ticks(3);
-    expect(got).toEqual({ username: 'lanternrunner', password: 'hunter2hunter2', guid: AERIN, name: 'Aerin Vale' });
+    await clock.advance(0);
+    expect(a.got).toEqual({ username: 'lanternrunner', password: 'hunter2hunter2', guid: AERIN, name: 'Aerin Vale' });
   });
 
-  it('a CharacterList in the world that is not the drop resume (Quit Game\'s relaunch) goes back to the door; the resume is the engine\'s', async () => {
+  it('a list in the world: the engine\'s resume of a listed character is the engine\'s; a gone character or any other list goes to the door', async () => {
     const { h } = await inWorld();
     expect(h.characterList(ENGINE_LIST, { resuming: true })).toBeNull();
+    expect(h.characterList(ENGINE_LIST.filter((s) => s.id !== String(TALMOR)), { resuming: true })).toEqual({ kind: 'door' });
     expect(h.characterList(ENGINE_LIST, { resuming: false })).toEqual({ kind: 'door' });
   });
 
-  it('a late list from the session just closed, while the door is up, is ignored', async () => {
+  it('while the door is up a late list is ignored and the door holds the screen', async () => {
     const { h } = await inWorld();
+    expect(h.holdsScreen()).toBe(false);
     h.leaving();
-    void h.takeLogin();
+    ask(h);
+    expect(h.holdsScreen()).toBe(true);
     expect(h.characterList(ENGINE_LIST, { resuming: false })).toEqual({ kind: 'ignore' });
   });
 });
 
-describe('the hand-off controller: door off', () => {
-  it('nothing attached: every engine call is inert (main.ts runs its old paths)', () => {
+describe('main.ts hook decisions (pure)', () => {
+  it('door off: every hook leaves main.ts on its old path', () => {
     const { h, aborts } = rig();
     expect(h.inCharge()).toBe(false);
     expect(h.takeLogin()).toBeNull();
     expect(h.characterList(ENGINE_LIST, { resuming: false })).toBeNull();
-    expect(h.leaving('refused')).toBe(false);
-    expect(h.preWorld()).toBe(false);
+    expect(h.leaving('refused')).toBe('old');
+    expect(hookDropSessionEvent(false, h)).toBe(false);
+    expect(hookDropSessionEvent(true, h)).toBe(true); // the launcher's own guard is unchanged
+    expect(hookLogOffLeaves(false, h)).toBe(false);
+    expect(hookLogOffLeaves(true, h)).toBe(true);
+    expect(hookPreWorldFailureToDoor(h)).toBe(false);
+    expect(hookSkipsDoor(true, true, h)).toBe(false);
     h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    h.progress();
     h.worldEntered();
     expect(h.state()).toBe('door');
     expect(aborts).toEqual([]);
+  });
+
+  it('door on: session events are dropped only while the door holds the screen; logoff always leaves; pre-world failures go to the door', async () => {
+    const { h, door, clock } = rig();
+    h.attach(door);
+    const at = () => [hookDropSessionEvent(false, h), hookLogOffLeaves(false, h), hookPreWorldFailureToDoor(h)];
+    expect(at()).toEqual([true, true, false]); // door
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    expect(at()).toEqual([true, true, false]); // pending
+    ask(h);
+    await clock.advance(0);
+    expect(at()).toEqual([false, true, true]); // connecting
+    h.characterList(ENGINE_LIST, { resuming: false });
+    expect(at()).toEqual([false, true, true]); // entering
+    h.worldEntered();
+    expect(at()).toEqual([false, true, false]); // world
+    expect(hookSkipsDoor(false, false, h)).toBe(false);
+    expect(hookSkipsDoor(false, true, h)).toBe(true);
+    expect(hookSkipsDoor(true, false, h)).toBe(true);
   });
 
   it('abandon (URL login, era reload): the door is disposed and the controller goes inert', () => {
@@ -256,11 +357,12 @@ describe('the hand-off controller: door off', () => {
     expect(door.calls).toEqual(['dispose']);
     expect(h.takeLogin()).toBeNull();
     expect(h.characterList(ENGINE_LIST, { resuming: false })).toBeNull();
+    expect(h.leaving()).toBe('old');
   });
 });
 
 // -------------------------------------------------------------------------
-// The real door driven by the real controller.
+// The real door driven by the real controller, on the same manual clock.
 
 class FakeLookPreview implements LookPreviewLike {
   disposed = 0;
@@ -276,14 +378,16 @@ async function doorRig(o: { gateList?: boolean } = {}) {
   const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
   const doc = win.document as Document;
   const lists: HeadlessListOptions[] = [];
+  const listEnds: number[] = [];
   const previews: FakeLookPreview[] = [];
   const clock = fakeClock();
   let releaseList: () => void = () => undefined;
   const listGate = (): Promise<void> => (o.gateList && lists.length > 1 ? new Promise<void>((res) => { releaseList = res; }) : Promise.resolve());
-  const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, enterTimeoutMs: 1000, refreshDelayMs: 50 });
+  const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, enterTimeoutMs: 100_000 });
   const door: FrontDoor = createFrontDoor({
     doc,
-    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); await listGate(); return listed(); }, save: async () => undefined, getStored: async () => null },
+    clock: { now: clock.now, sleep: clock.sleep },
+    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); await listGate(); listEnds.push(clock.now()); return listed(); }, save: async () => undefined, getStored: async () => null },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: { loadCatalog: () => new Promise(() => undefined), create: async () => ({ kind: 'error' as const, message: 'unused' }) },
     selectPreview: () => { const p = new FakeLookPreview(); previews.push(p); return p; },
@@ -298,20 +402,32 @@ async function doorRig(o: { gateList?: boolean } = {}) {
   await ticks(12);
   const q = <E extends Element = HTMLElement>(sel: string): E => { const e = doc.querySelector<E>(sel); if (!e) throw new Error(`no ${sel}`); return e; };
   const card = (name: string): HTMLButtonElement => [...doc.querySelectorAll<HTMLButtonElement>('.dwfs-card')].find((b) => b.querySelector('.dwfs-card-name')!.textContent === name)!;
-  return { win, doc, door, h, clock, lists, previews, q, card, releaseList: () => releaseList() };
+  return { win, doc, door, h, clock, lists, listEnds, previews, q, card, releaseList: () => releaseList() };
 }
 
 describe('the real door with the controller', () => {
-  it('Play -> login; the door stays on "Entering Dereth..." (no Sign out) until the world, then hides and disposes its preview', async () => {
+  it('Play right after sign-in waits ACE_RELEASE_MS after the sign-in list ended (its session is still terminating on ACE)', async () => {
     const r = await doorRig();
-    expect(r.door.state().view).toBe('character');
+    expect(r.lists).toHaveLength(1);
+    await r.clock.advance(1000);
     r.card("Tal'mor").click();
     r.q<HTMLButtonElement>('.dwfs-play').click();
-    const login = await r.h.takeLogin()!;
-    expect(login).toEqual({ username: 'lanternrunner', password: 'hunter2hunter2', guid: TALMOR, name: "Tal'mor" });
+    const a = ask(r.h);
+    await r.clock.advance(ACE_RELEASE_MS - 1000 - 1);
+    expect(a.got).toBeNull();
+    await r.clock.advance(1);
+    expect(a.got).toEqual({ username: 'lanternrunner', password: 'hunter2hunter2', guid: TALMOR, name: "Tal'mor" });
+  });
+
+  it('Play -> login; the door stays on "Entering Dereth..." (no Sign out) until the world, then hides and disposes its preview', async () => {
+    const r = await doorRig();
+    r.card("Tal'mor").click();
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    const a = ask(r.h);
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(a.got).toMatchObject({ guid: TALMOR });
     expect(r.q('.dwfs-play').textContent).toBe(SELECT_COPY.entering);
     expect(r.door.root.style.display).toBe('');
-    expect(r.doc.querySelector('.dwfd-signout, [data-action="signout"]')).toBeNull();
     expect(r.doc.body.textContent).not.toContain('lanternrunner'); // the header's signed-in account (and its Sign out) is gone while handed
     expect(isFrontDoorActive()).toBe(true);
     r.h.characterList([{ id: String(TALMOR), name: "Tal'mor", deleteTime: 0 }], { resuming: false });
@@ -322,16 +438,15 @@ describe('the real door with the controller', () => {
     expect(isFrontDoorActive()).toBe(false); // README: the hand-off clears the old auto-login suppression
   });
 
-  it('logout / Exit Game: the door is back on select for the SAME account, Play unlocked, re-listed with summaries; Play again hands over again', async () => {
+  it('logout / Exit Game: back on select for the SAME account, Play unlocked, re-listed with summaries after the window; Play again hands over again', async () => {
     const r = await doorRig();
     r.q<HTMLButtonElement>('.dwfs-play').click();
-    await r.h.takeLogin()!;
+    ask(r.h);
+    await r.clock.advance(ACE_RELEASE_MS);
     r.h.characterList([{ id: String(AERIN), name: 'Aerin Vale', deleteTime: 0 }], { resuming: false });
     r.h.worldEntered();
-    expect(r.lists).toHaveLength(1);
-    r.h.leaving();
-    let second: HandoffLogin | null = null;
-    void r.h.takeLogin()!.then((l) => { second = l; });
+    expect(r.h.leaving()).toBe('door');
+    const second = ask(r.h);
     await ticks(2);
     expect(r.door.root.style.display).toBe('');
     expect(r.door.state().view).toBe('character');
@@ -340,23 +455,23 @@ describe('the real door with the controller', () => {
     expect(r.q<HTMLButtonElement>('.dwfs-play').disabled).toBe(false);
     expect(r.q('.dwfs-notice').hidden).toBe(true);
     expect(isFrontDoorActive()).toBe(true);
-    r.clock.fire(50);
-    await ticks(4);
+    await r.clock.advance(ACE_RELEASE_MS);
     expect(r.lists).toHaveLength(2);
     expect(r.lists[1]).toMatchObject({ username: 'lanternrunner', password: 'hunter2hunter2', withSummaries: true });
     r.card("Tal'mor").click();
     r.q<HTMLButtonElement>('.dwfs-play').click();
-    await ticks(4);
-    expect(second).toMatchObject({ guid: TALMOR, username: 'lanternrunner' });
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(second.got).toMatchObject({ guid: TALMOR, username: 'lanternrunner' });
   });
 
   it('a failed enter: back on select with the refusal as an error banner, never a dead screen', async () => {
     const r = await doorRig();
     r.q<HTMLButtonElement>('.dwfs-play').click();
-    await r.h.takeLogin()!;
+    ask(r.h);
+    await r.clock.advance(ACE_RELEASE_MS);
     r.h.characterList([], { resuming: false }); // the character is gone
     r.h.leaving(HANDOFF_COPY.characterMissing);
-    void r.h.takeLogin();
+    ask(r.h);
     await ticks(2);
     const n = r.q('.dwfs-notice');
     expect(n.hidden).toBe(false);
@@ -367,25 +482,27 @@ describe('the real door with the controller', () => {
     expect(r.door.state().play).toBeNull();
   });
 
-  it('a re-list still running holds the hand-off until it finishes (one ACE session at a time)', async () => {
+  it('a re-list still running holds the hand-off until it ends plus ACE_RELEASE_MS', async () => {
     const r = await doorRig({ gateList: true });
-    r.q<HTMLButtonElement>('.dwfs-play').click(); // Play while nothing runs: handed straight over
-    await r.h.takeLogin()!;
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    ask(r.h);
+    await r.clock.advance(ACE_RELEASE_MS);
+    r.h.characterList([{ id: String(AERIN), name: 'Aerin Vale', deleteTime: 0 }], { resuming: false });
+    r.h.worldEntered();
     r.h.leaving();
-    void r.h.takeLogin(); // back on select; the re-list starts after the delay
-    r.clock.fire(50);
-    await ticks(2);
+    ask(r.h);
+    await r.clock.advance(ACE_RELEASE_MS); // the re-list starts and hangs
     expect(r.lists).toHaveLength(2);
     r.q<HTMLButtonElement>('.dwfs-play').click();
-    let got: HandoffLogin | null = null;
-    // The controller already holds a waiter from the takeLogin above; ask through it as main.ts would (one waiter).
-    void r.h.takeLogin()!.then((l) => { got = l; });
-    await ticks(6);
-    expect(got).toBeNull();
+    const a = ask(r.h);
+    await r.clock.advance(20_000);
+    expect(a.got).toBeNull();
     expect(r.h.state()).toBe('pending');
     r.releaseList();
-    await ticks(6);
-    expect(got).toMatchObject({ guid: AERIN });
+    await r.clock.advance(ACE_RELEASE_MS - 1);
+    expect(a.got).toBeNull();
+    await r.clock.advance(1);
+    expect(a.got).toMatchObject({ guid: AERIN });
   });
 });
 
