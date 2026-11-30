@@ -17,6 +17,7 @@
 import type * as THREE from 'three';
 import { DatDatabase, type DatResidentSource } from '@ac/dat-parser/DatDatabase.js';
 import type { SexCG } from '@ac/dat-parser/file-types/CharacterGenerator.js';
+import type { LocationType } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { AppearanceInfo, Gender, Heritage } from '@ac/shared';
 import { TextureManager } from '../../../models/TextureManager.js';
 import { MaterialFactory } from '../../../models/MaterialFactory.js';
@@ -34,6 +35,9 @@ import { chargenSetupId } from '../../../ui/BarberModel.js';
 import type { ChargenPack } from '../../chargenSet/format.js';
 import type { ChargenSetFetcher, ResidentMiss } from './fetcher.js';
 import type { LocalPortalLike } from './localPortal.js';
+import { buildWieldedItemMesh } from '../../../models/WieldedItemVisual.js';
+import { disposeObjectTree } from '../../../models/MaterialOwnership.js';
+import { attachHeldItems, heldRoots, heldVisual, type HeldItemLook, type HeldOutcome } from './held.js';
 
 /**
  * A character's `look`, exactly as the server's character summaries carry it
@@ -50,6 +54,8 @@ export interface CharacterLook {
   sub_palettes: ReadonlyArray<{ id: number; offset: number; length: number }>;
   texture_changes: ReadonlyArray<{ part: number; old: number; new: number }>;
   anim_parts: ReadonlyArray<{ part: number; model: number }>;
+  /** The items in the character's hands (additive to v1; held.ts). Read only from the player's own portal.dat. */
+  held?: ReadonlyArray<HeldItemLook>;
 }
 
 /** Which heritage + sex a look belongs to (the summary's character fields): it picks the set's pack. */
@@ -157,8 +163,13 @@ export interface PreparedLook {
   dropped: number;
   /** Big files fetched for it. */
   fetched: number[];
-  /** Roots the player's own portal.dat supplied (empty without a local source). */
+  /** Roots the player's own portal.dat supplied for the body (empty without a local source). */
   local?: number[];
+  /**
+   * The held items whose every root the player's own portal.dat supplied (held.ts); the rest are left out silently and
+   * never count in `dropped`. Empty without a local source: the hosted set never carries held items.
+   */
+  held?: HeldItemLook[];
 }
 
 /** How long a look waits for the local source before drawing without it (on top of its own timeout). */
@@ -306,18 +317,63 @@ export class PreviewFigures {
   async prepareLook(look: CharacterLook, owner: LookOwner, useLocal = false, signal?: AbortSignal): Promise<PreparedLook> {
     const pack: ChargenPack = await this.fetcher.pack(owner.heritage, owner.gender);
     const inSet = (id: number): boolean => !!pack.index.files[String(id >>> 0)] || this.fetcher.resident.has(id);
+    // The held items are not part of the body: they come from the player's files or not at all (held.ts).
+    const { held: heldIn, ...body } = look;
+    const heldItems = useLocal && this.local ? (heldIn ?? []) : [];
     let localOk: ReadonlySet<number> = NO_ROOTS;
+    let bodyLocal: ReadonlySet<number> = NO_ROOTS;
     if (useLocal && this.local) {
       // A locally supplied setup's parts are in its own closure, so the look's own ids are the roots.
-      const missing = lookRoots(look, () => null).filter((id) => !inSet(id));
-      if (missing.length) localOk = await this.localRoots(missing, signal);
+      const missing = lookRoots(body, () => null).filter((id) => !inSet(id));
+      // Held roots go to the local source whether or not the set happens to name them: they are never fetched.
+      const heldIds = heldItems.flatMap(heldRoots);
+      if (missing.length || heldIds.length) localOk = await this.localRoots([...new Set([...missing, ...heldIds])], signal);
+      if (localOk.size) bodyLocal = new Set(missing.filter((id) => localOk.has(id >>> 0)));
     }
-    if (localOk.size === 0) return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
+    const held = heldItems.filter((it) => { const r = heldRoots(it); return r.length > 0 && r.every((id) => localOk.has(id)); }).map((it) => ({ ...it }));
+    let prepared: PreparedLook;
+    if (bodyLocal.size === 0) prepared = await this.prepareKept(body, owner, pack, inSet, NO_ROOTS);
+    else {
+      try {
+        prepared = await this.prepareKept(body, owner, pack, inSet, bodyLocal);
+      } catch {
+        prepared = await this.prepareKept(body, owner, pack, inSet, NO_ROOTS);
+      }
+    }
+    return { ...prepared, held };
+  }
+
+  /**
+   * Hang the prepared held items on a built look figure (held.ts attachHeldItems), reading the player's own files.
+   * Each item stands alone: one that does not resolve, has no holding location on this figure, reads a missing file
+   * or throws is skipped and freed. Never throws; the figure's misses are untouched (taken before and after).
+   */
+  attachHeld(group: THREE.Group, figureSetup: number, items: readonly HeldItemLook[], objScale = 1): HeldOutcome[] {
+    if (!items.length) return [];
+    const resident = this.fetcher.resident;
     try {
-      return await this.prepareKept(look, owner, pack, inSet, localOk);
+      resident.takeMisses();
+      return this.withLocalReads(true, () => attachHeldItems(group, figureSetup, items, {
+        holdingLocation: (setup, loc) => this.heldHoldingLocation(setup, loc),
+        build: (item) => { resident.takeMisses(); return this.buildHeldMesh(item); },
+        buildMissed: () => resident.takeMisses().length > 0,
+        discard: (mesh) => disposeObjectTree(mesh),
+      }, objScale));
     } catch {
-      return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
+      return items.map(() => 'threw' as const);
+    } finally {
+      resident.takeMisses();
     }
+  }
+
+  /** The figure Setup's holding location for a ParentLocation (tests override it). */
+  protected heldHoldingLocation(figureSetup: number, loc: number): LocationType | null {
+    return this.setups.loadSetupModel(figureSetup)?.holdingLocations?.get(loc) ?? null;
+  }
+
+  /** One held item's mesh (tests override it): the world's wielded-item builder over this stack. */
+  protected buildHeldMesh(item: HeldItemLook): THREE.Object3D | null {
+    return buildWieldedItemMesh(this.setups, heldVisual(item), item.placement, (id) => this.appearance.loadPaletteColors(id));
   }
 
   /** prepareLook's second half: drop what neither source has, fetch the rest from the set. */
