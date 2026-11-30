@@ -95,7 +95,7 @@ class SelectView {
   private createNote!: HTMLElement;
   private titleName!: HTMLElement; private titleSub!: HTMLElement;
   private bonusBox!: HTMLElement; private bonusValue!: HTMLElement;
-  private chipEl!: HTMLElement; private emptyEl!: HTMLElement;
+  private chipEl!: HTMLElement; private emptyEl!: HTMLElement; private gearNoteEl!: HTMLElement;
   private lastEl!: HTMLElement; private playBtn!: HTMLButtonElement;
   private filesLink!: HTMLButtonElement; private waitBox!: HTMLElement; private liveEl!: HTMLElement; private cancelBtn!: HTMLButtonElement;
   private cardEls = new Map<number, HTMLButtonElement>();
@@ -148,6 +148,8 @@ class SelectView {
     this.chipEl = h(d, 'div', 'dwfs-chip');
     this.chipEl.setAttribute('role', 'status');
     this.chipEl.hidden = true;
+    this.gearNoteEl = h(d, 'div', 'dwfs-gearnote', C.gearNeedsFiles);
+    this.gearNoteEl.hidden = true;
     this.emptyEl = h(d, 'div', 'dwfs-empty', C.nothingToPlay);
     this.emptyEl.hidden = true;
     const turn = (name: 'left' | 'right', label: string, dir: number): HTMLButtonElement => {
@@ -159,7 +161,7 @@ class SelectView {
       return b;
     };
     const tools = h(d, 'div', 'dwfs-tools', turn('left', C.turnLeft, 1), turn('right', C.turnRight, -1));
-    const doll = h(d, 'div', 'dwfs-doll', canvas, sil, title, this.bonusBox, this.chipEl, this.emptyEl, tools);
+    const doll = h(d, 'div', 'dwfs-doll', canvas, sil, title, this.bonusBox, this.chipEl, this.gearNoteEl, this.emptyEl, tools);
 
     this.lastEl = h(d, 'span', 'dwfs-last');
     this.playBtn = h(d, 'button', 'dwfs-play');
@@ -420,6 +422,18 @@ class SelectView {
     if (s?.state === 'loading') { this.chipEl.textContent = C.previewLoading; this.chipEl.hidden = false; }
     else if (s?.state === 'unavailable') { this.chipEl.textContent = C.previewUnavailable; this.chipEl.hidden = false; }
     else { this.chipEl.textContent = ''; this.chipEl.hidden = true; }
+    this.renderGearNote();
+  }
+
+  /**
+   * The quiet gear line: the shown look fell back to the base figure ('partial') and the game files are not ready,
+   * so the player's own portal.dat has not been read for it yet. Once the files are ready the doll redraws with them,
+   * so a 'partial' then is final and the line stays hidden. Only the hidden flag changes (no churn on other updates).
+   */
+  private renderGearNote(): void {
+    const c = this.current();
+    const show = this.status?.state === 'partial' && this.state?.files.kind !== 'ready' && !!c?.summary;
+    if (this.gearNoteEl.hidden === show) this.gearNoteEl.hidden = !show;
   }
 }
 

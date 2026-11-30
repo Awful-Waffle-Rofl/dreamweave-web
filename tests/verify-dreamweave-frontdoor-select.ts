@@ -332,6 +332,74 @@ describe('the view: the live look preview', () => {
     expect(p.lookOpts.at(-1)).toEqual({ useLocal: true });
   });
 
+  describe('the gear line (worn gear waits for the game files)', () => {
+    const withFiles = (files: FrontDoorState['files']): FrontDoorState => ({ ...stateOf(sessionOf()), files });
+    const CHOOSE: FrontDoorState['files'] = { kind: 'choose', consent: false, error: null };
+    const DOWNLOADING: FrontDoorState['files'] = { kind: 'downloading', source: 'mega', pct: 40, bytesDone: 4, bytesTotal: 10, etaSeconds: 5, rows: [] };
+    const READY: FrontDoorState['files'] = { kind: 'ready', persistWarning: false };
+    const note = (r: Awaited<ReturnType<typeof viewRig>>) => r.q<HTMLElement>('.dwfs-gearnote');
+    const shown = (r: Awaited<ReturnType<typeof viewRig>>) => !note(r).hidden && r.win.getComputedStyle(note(r)).display !== 'none';
+
+    it('shown, with the owner\'s copy, for a partial figure while the files are not ready (choose, downloading)', async () => {
+      const r = await viewRig();
+      expect(note(r).textContent).toBe(C.gearNeedsFiles);
+      expect(C.gearNeedsFiles).toBe('Your gear appears here once your game files are ready.');
+      expect(shown(r)).toBe(false); // nothing reported yet
+      r.previews[0].emit({ state: 'partial', dropped: 2 });
+      expect(shown(r)).toBe(true);
+      expect(r.q('.dwfs-chip').hidden).toBe(true); // the line, not the warning chip
+      r.push(withFiles(DOWNLOADING));
+      expect(shown(r)).toBe(true);
+      r.push(withFiles(CHOOSE));
+      expect(shown(r)).toBe(true);
+    });
+
+    it('hidden for a partial figure once the files are ready (the local read was tried)', async () => {
+      const r = await viewRig();
+      r.push(withFiles(READY));
+      r.previews[0].emit({ state: 'partial', dropped: 2 });
+      expect(shown(r)).toBe(false);
+      r.push(withFiles(CHOOSE)); // files no longer ready: the line comes back with the same partial figure
+      r.previews[0].emit({ state: 'partial', dropped: 2 });
+      expect(shown(r)).toBe(true);
+      r.push(withFiles(READY));
+      expect(shown(r)).toBe(false);
+    });
+
+    it('hidden for ready, loading and unavailable (their own chips stay), and for the silhouette or no selection', async () => {
+      const r = await viewRig();
+      const p = r.previews[0];
+      p.emit({ state: 'ready' });
+      expect(shown(r)).toBe(false);
+      p.emit({ state: 'partial', dropped: 1 });
+      expect(shown(r)).toBe(true);
+      p.emit({ state: 'loading' });
+      expect(shown(r)).toBe(false);
+      expect(r.q('.dwfs-chip').textContent).toBe(C.previewLoading);
+      p.emit({ state: 'unavailable', reason: 'x' });
+      expect(shown(r)).toBe(false);
+      expect(r.q('.dwfs-chip').textContent).toBe(C.previewUnavailable);
+      p.emit({ state: 'partial', dropped: 1 });
+      r.card('Bryn Nameonly').click(); // no summary: the silhouette
+      expect(shown(r)).toBe(false);
+      r.push(stateOf(sessionOf({ characters: [slot(1, 'Gone', true)], summaries: null }))); // nobody to select
+      expect(shown(r)).toBe(false);
+    });
+
+    it('an unrelated store update does not touch the line', async () => {
+      const r = await viewRig();
+      r.previews[0].emit({ state: 'partial', dropped: 1 });
+      let flips = 0;
+      const obs = new r.win.MutationObserver((m: unknown[]) => { flips += m.length; });
+      obs.observe(note(r), { attributes: true, childList: true, characterData: true, subtree: true });
+      for (let i = 0; i < 3; i++) r.push(withFiles({ kind: 'downloading', source: 'mega', pct: 10 + i, bytesDone: i, bytesTotal: 10, etaSeconds: null, rows: [] }));
+      await tick();
+      expect(flips).toBe(0);
+      expect(shown(r)).toBe(true);
+      obs.disconnect();
+    });
+  });
+
   it('a character with no summary gets the silhouette, not a body of a guessed heritage; the kit is never asked', async () => {
     const r = await viewRig({ session: sessionOf({ summaries: null }) });
     const p = r.previews[0];
