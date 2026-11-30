@@ -54,10 +54,15 @@ export function bindHeldInputRelease(
   // Capture phase on the window: it runs before any drop target's own
   // handler. That order matters: the target's handler sends the pickup
   // (PutItemInContainer), and ACE cancels a pickup's walk on any MoveToState
-  // that follows it (StopExistingMoveToChains), so the stop for a released
-  // key must go out first. The dragend that follows the drop finds nothing
-  // held and sends nothing. A drag dropped outside the page, or cancelled
-  // with Escape, ends with the dragend alone.
+  // that follows it (StopExistingMoveToChains), so the stop for a key
+  // released during the drag must go out first; that key is guaranteed not
+  // to cancel the pickup. A key still physically held through the drop is
+  // released here too, and presses again on its next OS auto-repeat: that
+  // press is a MoveToState after the pickup and cancels its walk, as a
+  // movement key pressed during a pickup walk does in retail. The dragend
+  // that follows the drop finds nothing held and sends nothing. A drag
+  // dropped outside the page, or cancelled with Escape, ends with the
+  // dragend alone.
   targets.window.addEventListener('dragend', onDragEnd, true);
   targets.window.addEventListener('drop', onDragEnd, true);
   return () => {

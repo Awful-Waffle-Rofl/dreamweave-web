@@ -96,26 +96,65 @@ describe('a key released during a native drag (its keyup suppressed) stops when 
     expect(k.moveToStates().length).toBe(before + 1);
   });
 
-  it('after the drop, a fresh W during the pickup walk takes control and moves (the walk is cancelled)', () => {
+  it('a drag that ends with no drop (outside the page, Escape) releases on the dragend alone', () => {
+    const k = client();
+    k.el.dispatchEvent(key('keydown', 'KeyA'));
+    k.frames(5, false);
+    const before = k.moveToStates().length;
+    k.win.dispatchEvent(new Event('dragstart'));
+    // A released mid-drag (no keyup); the drag is cancelled: no drop event, only dragend.
+    k.win.dispatchEvent(new Event('dragend'));
+    expect(k.c.isTurningLeft).toBe(false);
+    expect(k.moveToStates().length).toBe(before + 1);
+    expect(k.log.at(-1)).toMatchObject({ what: 'moveToState', state: { turnLeft: false } });
+  });
+
+  it('a key released mid-drag no longer swallows its own next press: W after the drop moves and cancels the walk', () => {
     const k = client();
     k.el.dispatchEvent(key('keydown', 'KeyW'));
     k.win.dispatchEvent(new Event('dragstart'));
-    // W released mid-drag (no keyup), then the drop sends the pickup and the drag ends.
+    // W released mid-drag (no keyup), then the drop and the drag's end.
     k.win.dispatchEvent(new Event('drop'));
-    k.win.dispatchEvent(new Event('dragend'));
     k.log.push({ what: 'pickup' });
-    // ACE's MoveToObject for the pickup arrives: the server walks the player.
+    k.win.dispatchEvent(new Event('dragend'));
+    // What the fix changes: W is no longer held (before it, it stayed held and the run went on).
+    expect(k.c.movementInputHeld).toBe(false);
+    expect(k.c.isMovingForward).toBe(false);
+    // ACE's MoveToObject for the pickup arrives, and the walk runs with nothing held.
     k.c.loseControlToServer();
     k.frames(30, true);
+    expect(k.c.controlledByServer).toBe(true);
     const sentBefore = k.moveToStates().length;
-    // The player presses W again.
+    // The player presses W again: before the fix pressKey dropped it as a repeat of the stuck W.
     k.el.dispatchEvent(key('keydown', 'KeyW'));
     expect(k.c.controlledByServer).toBe(false);
     expect(k.takenBack()).toBe(1); // main.ts: stopPlayerMoveTo('input') + StopCompletely
     expect(k.c.isMovingForward).toBe(true);
-    // The press is a MoveToState after the pickup: ACE's StopExistingMoveToChains cancels the walk and the pickup.
     expect(k.moveToStates().length).toBe(sentBefore + 1);
     expect(k.log.at(-1)).toMatchObject({ what: 'moveToState', state: { forward: true } });
+  });
+
+  it('a key held THROUGH the drop is released, then its OS auto-repeat presses it again and cancels the walk', () => {
+    const k = client();
+    k.el.dispatchEvent(key('keydown', 'KeyW'));
+    k.win.dispatchEvent(new Event('dragstart'));
+    const mark = k.log.length;
+    k.win.dispatchEvent(new Event('drop'));
+    k.log.push({ what: 'pickup' });
+    k.win.dispatchEvent(new Event('dragend'));
+    // The release's stop went out before the pickup.
+    expect(k.log.slice(mark)).toMatchObject([{ what: 'moveToState', state: { forward: false } }, { what: 'pickup' }]);
+    k.c.loseControlToServer();
+    k.frames(5, true);
+    // W is still physically down: the next OS auto-repeat keydown arrives.
+    const repeat = key('keydown', 'KeyW');
+    Object.assign(repeat, { repeat: true });
+    k.el.dispatchEvent(repeat);
+    expect(k.c.isMovingForward).toBe(true);
+    expect(k.c.controlledByServer).toBe(false);
+    // A MoveToState AFTER the pickup: ACE's StopExistingMoveToChains cancels the walk, as retail's would.
+    expect(k.log.at(-1)).toMatchObject({ what: 'moveToState', state: { forward: true } });
+    expect(k.log.findIndex((s) => s.what === 'pickup')).toBeLessThan(k.log.length - 1);
   });
 
   it('control: with no drag in the way, W during the pickup walk cancels it as retail does', () => {
@@ -163,6 +202,16 @@ describe('focus loss releases held keys and tells the server', () => {
     doc.visibilityState = 'hidden';
     doc.dispatchEvent(new Event('visibilitychange'));
     expect(k.c.isTurningRight).toBe(false);
+  });
+
+  it('macOS Cmd coming up (MetaLeft keyup) with a movement key held stops it and sends a stop', () => {
+    const k = client();
+    k.el.dispatchEvent(key('keydown', 'KeyA'));
+    const before = k.moveToStates().length;
+    k.el.dispatchEvent(key('keyup', 'MetaLeft'));
+    expect(k.c.isTurningLeft).toBe(false);
+    expect(k.moveToStates().length).toBe(before + 1);
+    expect(k.log.at(-1)).toMatchObject({ what: 'moveToState', state: { turnLeft: false } });
   });
 
   it('under server control the release only empties the lists (a key-up there sends nothing)', () => {
