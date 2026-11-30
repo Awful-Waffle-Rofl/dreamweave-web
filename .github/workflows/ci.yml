@@ -71,7 +71,7 @@ concurrency:
 # CI_BUDGET_SECONDS is the critical-path budget (first test/type-check job start to last end):
 # above it the report job emits a ::warning:: annotation and a summary line, but never fails.
 env:
-  SHARD_TOTAL: 8
+  SHARD_TOTAL: 10
   CI_BUDGET_SECONDS: 300
 
 jobs:
@@ -122,7 +122,7 @@ jobs:
       # Let every shard finish: a red shard must not hide the others' failures or timings.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v4
         with:
