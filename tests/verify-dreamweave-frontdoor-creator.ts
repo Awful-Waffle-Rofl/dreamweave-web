@@ -477,17 +477,17 @@ describe('the look column', () => {
 });
 
 describe('the middle column', () => {
-  it('Create names the preset, says "Custom" once attributes or skills leave it, and shows the sub-line; Starts in Holtburg', async () => {
+  it('Create always reads "Create Character" (never a style, Custom or edited), and shows the sub-line; Starts in Holtburg', async () => {
     const r = await creatorRig();
-    expect(createTitle(r)).toBe('Create Warrior (placeholder)');
+    expect(createTitle(r)).toBe('Create Character');
     expect(one(r, '.dwfc-create-s').textContent).toBe(C.createSub);
     expect(one(r, '.dwfc-starts').textContent).toBe('Starts in Holtburg');
     byText(r, '.dwfc-chip', 'Free Mage').click();
-    expect(createTitle(r)).toBe('Create Free Mage');
+    expect(createTitle(r)).toBe('Create Character');
     fk(r, 'skill:33:up').click();
-    expect(createTitle(r)).toBe('Create Custom Free Mage');
+    expect(createTitle(r)).toBe('Create Character');
     fk(r, 'skill:33:down').click();
-    expect(createTitle(r)).toBe('Create Free Mage');
+    expect(createTitle(r)).toBe('Create Character');
   });
 
   it('the paper doll controls drive the preview; the loading chip follows the kit\'s status', async () => {
@@ -1129,7 +1129,7 @@ describe('round 2: starting styles never lock the player out; Custom', () => {
     setAttrInput(r, 5, warriorAttrs[5] - 10); // Self down 10
     expect(attrValues(r)[5]).toBe(warriorAttrs[5] - 10);
     expect(stylePressed(r)).toEqual([C.styleCustom]);
-    expect(createTitle(r)).toBe('Create Custom Warrior (placeholder)');
+    expect(createTitle(r)).toBe('Create Character');
     const edited = attrValues(r);
     byText(r, '.dwfc-play .dwfc-chip', C.styleCustom).click();
     expect(attrValues(r)).toEqual(edited); // explicit click: no value moves
@@ -1137,7 +1137,7 @@ describe('round 2: starting styles never lock the player out; Custom', () => {
     byText(r, '.dwfc-play .dwfc-chip', 'Warrior (placeholder)').click();
     expect(attrValues(r)).toEqual(warriorAttrs); // the style is applied again
     expect(stylePressed(r)).toEqual(['Warrior (placeholder)']);
-    expect(createTitle(r)).toBe('Create Warrior (placeholder)');
+    expect(createTitle(r)).toBe('Create Character');
   });
 
   it('a skill edit flips to Custom too, and Create still sends the last chosen style\'s template option with the edited skills', async () => {

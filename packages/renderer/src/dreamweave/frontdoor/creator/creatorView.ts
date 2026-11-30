@@ -575,8 +575,7 @@ class CreatorView {
 
   private renderMid(): void {
     const c = this.c!;
-    const base = c.preset.name || C.createFallback;
-    this.createTitle.textContent = this.busy ? C.creating : fill(isCustom(c) ? C.createCustom : C.create, { name: base });
+    this.createTitle.textContent = this.busy ? C.creating : C.create;
     this.createSub.hidden = this.busy;
     this.createBtn.disabled = this.busy;
     this.createBtn.setAttribute('aria-busy', String(this.busy));

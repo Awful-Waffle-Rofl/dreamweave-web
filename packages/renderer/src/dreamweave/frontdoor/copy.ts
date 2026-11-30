@@ -158,10 +158,8 @@ export const CREATOR_FD_COPY = {
   // TODO(owner copy): the starting style fixes the look, so the controls are off.
   lookLocked: 'This starting style sets your look.',
 
-  create: 'Create {name}',
-  createFallback: 'your character',
-  // TODO(owner copy): the Create button once the build is Custom (replaces the old "(edited)" mark).
-  createCustom: 'Create Custom {name}',
+  // Owner ruling: the button is always this, never a style or "Custom" (the player is not locked into a build).
+  create: 'Create Character',
   createSub: 'Ready to play as soon as the game files finish',
   // TODO(owner copy): the same line once the game files are ready (the line above would say they are still coming).
   createSubReady: 'Ready to play right away',
