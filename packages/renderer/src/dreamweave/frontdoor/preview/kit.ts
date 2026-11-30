@@ -187,6 +187,8 @@ class PreviewView {
   private dirty = true;
   /** The frame time of the last draw (the effects-only frame cap). */
   private lastDrawAt = 0;
+  /** Whether the effects were live last frame (their end needs one more draw). */
+  private effectsLive = false;
   private lost = false;
   private disposed = false;
   private frameCount = 0;
@@ -357,10 +359,15 @@ class PreviewView {
     // Live emitters keep the loop running while they last (an endless one, the Umbraen smoke, for as long as
     // the figure is up). Alone they redraw at most EFFECTS_FRAME_MS apart: a front door page left open on a
     // figure with an endless emitter need not draw at the display's full rate.
-    if (this.effects.update(dt)) {
+    const effectsLive = this.effects.update(dt);
+    if (effectsLive) {
       moving = true;
       if (now - this.lastDrawAt >= EFFECTS_FRAME_MS) this.dirty = true;
+    } else if (this.effectsLive) {
+      // A finite script just ended: draw the frame without its last particles (the cap may have skipped it).
+      this.dirty = true;
     }
+    this.effectsLive = effectsLive;
     if (this.dirty) { this.draw(); this.dirty = false; this.lastDrawAt = now; }
     if (moving && this.frameSched) this.raf = this.frameSched.request((t) => this.tick(t));
   }

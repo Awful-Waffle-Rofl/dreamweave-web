@@ -130,6 +130,9 @@ The kit also handles the rest of its own lifecycle:
   particles from the figure's DefaultScript) or after a change (a new figure, a turn, a resize); in the rest
   pose with nothing changing and no live particles, the loop idles. Live particles alone redraw at about
   30 fps (`EFFECTS_FRAME_MS`); a figure with an endless emitter (the Umbraen smoke) keeps that up while shown.
+- An emitter whose sprite surface expects a texture (Base1Image / Base1ClipMap) the set lacks is left out
+  (effects.ts), not drawn as solid squares. A particle surface with a null map is a solid-colour surface
+  (`ParticleSurface.map` in `effects/ParticleGfx.ts`), not a missing texture, and still plays.
 - If the view's animation cannot start when a figure appears (its file not resident yet), it is tried again
   every 500 ms, up to 20 times (`ANIMATION_RETRY_MS`, `ANIMATION_RETRIES`), and on every frame in between.
 - A `ResizeObserver` keeps the drawing buffer at CSS size x `devicePixelRatio`.

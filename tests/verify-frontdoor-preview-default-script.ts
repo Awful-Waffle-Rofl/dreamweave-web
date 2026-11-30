@@ -121,6 +121,18 @@ describe('front door preview: the figure plays its Setup DefaultScript', () => {
     kit.dispose();
   });
 
+  it('the frame the effects end on is drawn, even inside the frame cap (a finite script\'s last particles go)', () => {
+    const { effects, frames, renderer, show, kit } = make();
+    show({ group: new THREE.Group(), heritage: 5, kind: 'appearance', setupId: 0x0200196f });
+    frames.step(); // drawn: the new figure
+    const before = renderer.renders;
+    effects.live = false; // the script ends 16 ms later, inside EFFECTS_FRAME_MS
+    frames.step();
+    expect(renderer.renders).toBe(before + 1);
+    expect(frames.pending.size).toBe(0);
+    kit.dispose();
+  });
+
   it('the figure release counts what the effects draw as live (the kit hands the controller their roots)', () => {
     const { effects, liveExtras, kit } = make();
     expect(liveExtras()).toEqual(effects.roots);
@@ -214,14 +226,12 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     expect(effects.liveRoots()).toEqual([]);
   });
 
-  it('100 rounds of attach / update / detach leave the scene as it was, and nothing calls the sound player', () => {
+  it('100 rounds of attach / update / detach leave the scene as it was', () => {
     const s = new THREE.Scene();
     const f = dat.builder.buildCharacterModel(5, 1, dat.defaultAppearanceFor(dat.sex)) as THREE.Group;
     s.add(f);
     const baseline = s.children.length;
-    const calls: string[] = [];
-    const loud = new Proxy({}, { get: (_t, key) => { calls.push(String(key)); throw new Error(`sound player read: ${String(key)}`); } });
-    const fx: PreviewEffects = dat.createPreviewEffects(s, { db: dat.db, textures: dat.textures, setupDefaultScript: dat.setupDefaultScript, soundPlayer: loud });
+    const fx: PreviewEffects = dat.createPreviewEffects(s, { db: dat.db, textures: dat.textures, setupDefaultScript: dat.setupDefaultScript });
     for (let round = 0; round < 100; round++) {
       expect(fx.attach(f, setupId)).toBe(true);
       for (let i = 0; i < 5; i++) fx.update(1 / 30);
@@ -230,7 +240,59 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
       expect(s.children.length, `round ${round}`).toBe(baseline);
       expect(fx.update(1 / 30)).toBe(false);
     }
-    expect(calls).toEqual([]);
+    fx.dispose();
+  });
+
+  // No retail 0x33 script in the portal DAT carries a Sound hook (hook type 1), so the sound path is driven by a
+  // synthetic one: a Sound hook (wave 0x0A000001) at time 0, served by a wrapped DAT under an unused id.
+  const SOUND_SCRIPT = 0x3300fff0;
+  function soundScriptDb() {
+    const b = new DataView(new ArrayBuffer(4 + 4 + 8 + 12));
+    b.setUint32(0, SOUND_SCRIPT, true); b.setUint32(4, 1, true); b.setFloat64(8, 0, true);
+    b.setUint32(16, 1, true); b.setInt32(20, 0, true); b.setUint32(24, 0x0a000001, true);
+    return { getFileData: (id: number) => ((id >>> 0) === SOUND_SCRIPT ? b.buffer.slice(0) : dat.db.getFileData(id)) };
+  }
+
+  it('a Sound hook reaches the injected sound player, and the default player takes it without a script fault', () => {
+    const db = soundScriptDb();
+    const calls: string[] = [];
+    const recorder = new Proxy({}, {
+      get: (_t, key) => { calls.push(String(key)); return key === 'playPositionalSound' ? () => Promise.resolve() : 1; },
+    });
+    const f = new THREE.Group();
+    const s = new THREE.Scene();
+    s.add(f);
+    const loud: PreviewEffects = dat.createPreviewEffects(s, { db, textures: dat.textures, setupDefaultScript: () => SOUND_SCRIPT, soundPlayer: recorder });
+    expect(loud.attach(f, 1)).toBe(true);
+    loud.update(1 / 30);
+    expect(calls).toContain('playPositionalSound');
+    loud.dispose();
+    // The default (PREVIEW_SILENT_SOUND): the same hook runs without a throw (it chains .catch on the result).
+    // A throwing hook is contained by PhysicsScriptPlayer.scriptFault, which logs it and drops the object's
+    // scripts: no such log.
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const quiet: PreviewEffects = dat.createPreviewEffects(s, { db, textures: dat.textures, setupDefaultScript: () => SOUND_SCRIPT });
+      quiet.attach(f, 1);
+      quiet.update(1 / 30);
+      quiet.dispose();
+      expect(errors.mock.calls.filter((c) => String(c[0]).includes('PhysicsScript error'))).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('a solid-colour emitter still plays: Setup 0x02000BA6 (script 0x33000453, emitter 0x320002C2)', () => {
+    expect(dat.setupDefaultScript(0x02000ba6)).toBe(0x33000453);
+    const s = new THREE.Scene();
+    const f = new THREE.Group();
+    s.add(f);
+    const fx: PreviewEffects = dat.createPreviewEffects(s, { db: dat.db, textures: dat.textures, setupDefaultScript: dat.setupDefaultScript });
+    expect(fx.attach(f, 0x02000ba6)).toBe(true);
+    // Its emitter (surface type 0x10011: solid colour, additive, no Base1Image) is a short burst, live from
+    // attach for ~0.3 s.
+    expect(fx.liveRoots()).toHaveLength(1);
+    expect(fx.update(1 / 30)).toBe(true);
     fx.dispose();
   });
 

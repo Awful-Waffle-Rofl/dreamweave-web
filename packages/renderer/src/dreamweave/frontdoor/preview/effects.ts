@@ -23,6 +23,7 @@ import { SpellEffects } from '../../../effects/SpellEffects.js';
 import { PhysicsScriptPlayer } from '../../../effects/PhysicsScriptPlayer.js';
 import { resolveEmitterSprite } from '../../../effects/EmitterSprite.js';
 import type { ParticleSpriteOptions } from '../../../effects/ParticleSystem.js';
+import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { playCreationDefaultScript } from '../../../effects/PlayScriptResolve.js';
 import type { SoundPlayer } from '../../../audio/SoundPlayer.js';
 import type { TextureManager } from '../../../models/TextureManager.js';
@@ -54,14 +55,24 @@ export interface PreviewEffectsSources {
   soundPlayer?: SoundPlayer;
 }
 
-/** No audio in the front door: SoundTable / Sound hooks play nothing. */
-const SILENT = { playPositionalSound: () => undefined, effectsVolume: 0 } as unknown as SoundPlayer;
+/**
+ * No audio in the front door: Sound hooks play nothing. playPositionalSound resolves (the player chains
+ * `.catch` onto it: returning undefined threw out of the hook).
+ */
+export const PREVIEW_SILENT_SOUND = { playPositionalSound: () => Promise.resolve(), effectsVolume: 0 } as unknown as SoundPlayer;
 
-/** Whether a resolved emitter sprite draws any texture (its own map, or a map on one of its GfxObj surfaces). */
-function spriteTextured(s: ParticleSpriteOptions | null): boolean {
+const TEXTURED = SurfaceType.Base1Image | SurfaceType.Base1ClipMap;
+
+/**
+ * Whether a resolved emitter sprite draws as its DAT means it to. A null surface map is a solid-colour
+ * surface (ParticleSurface.map), drawn as is; only a surface whose type EXPECTS a texture (Base1Image /
+ * Base1ClipMap) with no map is a missing texture. No sprite at all (no HW GfxObj) is ParticleSystem's
+ * untextured fallback square, as is a GfxObj-less sprite without its map.
+ */
+function spriteDrawable(s: ParticleSpriteOptions | null): boolean {
   if (!s) return false;
-  if (s.map) return true;
-  return !!s.gfx?.gfxObjs.some((subs) => subs.some((sub) => !!sub.surface.map));
+  if (!s.gfx) return !!s.map;
+  return s.gfx.gfxObjs.every((subs) => subs.every((sub) => !!sub.surface.map || ((sub.surface.type ?? TEXTURED) & TEXTURED) === 0));
 }
 
 export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSources): PreviewEffects {
@@ -76,13 +87,12 @@ export function createPreviewEffects(scene: THREE.Scene, src: PreviewEffectsSour
   const sprite = (info: ParticleEmitterInfo) => resolveEmitterSprite(info, src.db, src.textures);
   const player = new PhysicsScriptPlayer({
     spellEffects,
-    soundPlayer: src.soundPlayer ?? SILENT,
-    // An emitter whose sprite carries no texture draws solid squares over the figure: ParticleSystem's
-    // white fallback (no sprite), or the GfxObj's surfaces with their maps missing (a texture the set
-    // lacks: resolveEmitterSprite still builds the GfxObj, every surface map-less). Left out instead.
+    soundPlayer: src.soundPlayer ?? PREVIEW_SILENT_SOUND,
+    // An emitter whose sprite lost a texture it needs draws solid squares over the figure (a texture the
+    // set lacks: resolveEmitterSprite still builds the GfxObj, the surface map-less). Left out instead.
     loadEmitterInfo: (id) => {
       const info = read(id, (r) => new ParticleEmitterInfo(r));
-      return info && spriteTextured(sprite(info)) ? info : null;
+      return info && spriteDrawable(sprite(info)) ? info : null;
     },
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     loadScript,
