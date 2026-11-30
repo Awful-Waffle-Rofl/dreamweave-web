@@ -3,6 +3,7 @@
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord } from './lib/perf-measure-lib.ts';
+import { firstRunStep, planGameFileImport } from './lib/dw-game-files.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -253,4 +254,19 @@ eq('throttle: session mode without throttle is fine', throttleUsageError(1, 0, f
 eq('throttle: session mode with --throttle 4 is refused and names the run-mode flags', /--run SECS/.test(throttleUsageError(4, 0, false) ?? '') && /4x/.test(throttleUsageError(4, 0, false) ?? ''), true);
 eq('throttle: session mode with --throttle-arrive alone is refused', throttleUsageError(1, 0, true) !== null, true);
 eq('throttle: NaN is refused', throttleUsageError(NaN, 60, false) !== null, true);
+
+// --- dw-game-files: which names the first-run screen maps, and when the import has finished ---
+const plan0 = planGameFileImport(['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat', 'client_highres.dat', 'acclient.exe', 'readme.txt']);
+eq('import plan: all four roles in role order, others ignored', [plan0.chosen.map((c) => c.fileName), plan0.ignored, plan0.missingRequired, plan0.duplicates], [['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat', 'client_highres.dat'], ['acclient.exe', 'readme.txt'], [], []]);
+const plan1 = planGameFileImport(['CLIENT_PORTAL.DAT', 'client_cell_1.dat']);
+eq('import plan: names match ignoring case (like mapFilesToRoles), keeps the on-disk spelling, reports the missing required file', [plan1.chosen.map((c) => c.fileName), plan1.missingRequired], [['CLIENT_PORTAL.DAT', 'client_cell_1.dat'], ['client_local_English.dat']]);
+eq('import plan: highres alone is never enough, all three required reported', planGameFileImport(['client_highres.dat']).missingRequired, ['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat']);
+eq('import plan: a role under two spellings is a duplicate and sends one', (() => { const p = planGameFileImport(['client_portal.dat', 'Client_Portal.dat', 'client_cell_1.dat', 'client_local_English.dat']); return [p.chosen.length, p.duplicates]; })(), [3, ['portal']]);
+eq('import plan: a near-miss name is ignored, not accepted', planGameFileImport(['client_portal.dat.bak', 'client_portal.dat']).ignored, ['client_portal.dat.bak']);
+const snap = (o: object = {}) => ({ inputPresent: true, gameReady: false, continueVisible: false, errors: [] as string[], progressLine: '', ...o });
+eq('first-run step: copying -> wait', firstRunStep(snap({ progressLine: 'Copying game files: 41% (540 MB of 1.3 GB).' })), { kind: 'wait' });
+eq('first-run step: screen closed -> done', firstRunStep(snap({ inputPresent: false })), { kind: 'done' });
+eq('first-run step: engine up -> done even if the input lingers', firstRunStep(snap({ gameReady: true })), { kind: 'done' });
+eq('first-run step: Continue showing -> click it', firstRunStep(snap({ continueVisible: true })), { kind: 'continue' });
+eq('first-run step: errors win over a stale Continue button', firstRunStep(snap({ continueVisible: true, errors: ['client_portal.dat: not a DAT file'] })), { kind: 'error', errors: ['client_portal.dat: not a DAT file'] });
 process.exit(fail ? 1 : 0);

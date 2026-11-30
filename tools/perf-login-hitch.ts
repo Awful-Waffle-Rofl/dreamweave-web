@@ -32,7 +32,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
+import { REPO, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
@@ -60,6 +60,8 @@ let navs = 0;
 page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
 const cdp = await page.context().newCDPSession(page);
 await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+// DreamWeave edition + AC_DW_FILES_DIR: import the operator's local game files through the first-run screen BEFORE the profile starts (the import is not part of the login).
+await importDreamWeaveFilesIfRequested(page);
 await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
 const t0Page = await page.evaluate('performance.now()') as number;
 await cdp.send('Profiler.start');

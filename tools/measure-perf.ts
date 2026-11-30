@@ -112,7 +112,7 @@ import {
   type PerfThrottledPass, type PerfWorkStats, type RatchetVerdict,
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS } from './lib/game-session.js';
+import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -663,6 +663,7 @@ async function main() {
   if (!ATTACH || !isGameUrl(page.url()) || !(await inWorld(page))) {
     console.log(`[perf] navigating ${URL}`);
     await page.goto(URL, { waitUntil: 'domcontentloaded' });
+    await importDreamWeaveFilesIfRequested(page); // opt-in (AC_DW_FILES_DIR), DreamWeave edition only
   } else {
     console.log('[perf] attached tab is already in world — skipping navigation');
   }
