@@ -53,7 +53,13 @@ export function buildSummariesRequest(): Uint8Array {
 const bad = (reason: SummariesErrorReason, detail: string): { ok: false; error: SummariesError } => ({ ok: false, error: { reason, detail } });
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isU32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xFFFFFFFF;
-const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
+const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
+const inRange = (v: unknown, lo: number, hi: number): v is number => isInt(v) && v >= lo && v <= hi;
+/** Bounds on untrusted numbers: far above any real value, below anything that breaks Date or the display. */
+const MAX_COUNT = 1e6; // level, heritage, gender
+const MAX_SECONDS = 1e9; // banked bonus seconds
+const MAX_MULTIPLIER = 1e4;
+const MAX_UNIX = 8.64e12 / 1000; // the Date range, in seconds
 const isStrOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
 
 function parseLook(v: unknown): CharacterLook | null | undefined {
@@ -85,15 +91,15 @@ function parseCharacter(v: unknown): CharacterSummary | string {
   if (!isObj(v)) return 'not an object';
   if (!isU32(v.guid)) return 'guid';
   if (typeof v.name !== 'string' || v.name.length === 0) return 'name';
-  if (!isInt(v.level) || v.level < 0) return 'level';
-  if (!isInt(v.heritage) || !isInt(v.gender)) return 'heritage/gender';
+  if (!inRange(v.level, 0, MAX_COUNT)) return 'level';
+  if (!inRange(v.heritage, 0, MAX_COUNT) || !inRange(v.gender, 0, MAX_COUNT)) return 'heritage/gender';
   if (!isStrOrNull(v.template)) return 'template';
   if (!isStrOrNull(v.town)) return 'town';
   if (typeof v.indoors !== 'boolean') return 'indoors';
-  if (v.last_played_unix !== null && !(isInt(v.last_played_unix) && v.last_played_unix >= 0)) return 'last_played_unix';
+  if (v.last_played_unix !== null && !inRange(v.last_played_unix, 0, MAX_UNIX)) return 'last_played_unix';
   const ob = v.offline_bonus;
-  if (!isObj(ob) || typeof ob.enabled !== 'boolean' || typeof ob.multiplier !== 'number' || !Number.isFinite(ob.multiplier) || ob.multiplier < 0
-    || !isInt(ob.seconds) || ob.seconds < 0) return 'offline_bonus';
+  if (!isObj(ob) || typeof ob.enabled !== 'boolean' || typeof ob.multiplier !== 'number' || !Number.isFinite(ob.multiplier) || ob.multiplier < 0 || ob.multiplier > MAX_MULTIPLIER
+    || !inRange(ob.seconds, 0, MAX_SECONDS)) return 'offline_bonus';
   const look = parseLook(v.look);
   if (look === undefined) return 'look';
   return {
@@ -112,10 +118,14 @@ export function parseSummariesJson(text: string): SummariesParse {
   if (typeof root.enabled !== 'boolean') return bad('shape', 'enabled');
   if (!Array.isArray(root.characters)) return bad('shape', 'characters');
   if (root.characters.length > MAX_CHARACTERS) return bad('shape', 'too many characters');
+  // A malformed row is skipped (a character with no summary is a normal state, so is one the client cannot read);
+  // so is a repeated guid (the first wins). Only structural failures above reject the whole answer.
   const characters: CharacterSummary[] = [];
-  for (let i = 0; i < root.characters.length; i++) {
-    const c = parseCharacter(root.characters[i]);
-    if (typeof c === 'string') return bad('shape', `character ${i}: ${c}`);
+  const seen = new Set<number>();
+  for (const raw of root.characters) {
+    const c = parseCharacter(raw);
+    if (typeof c === 'string' || seen.has(c.guid)) continue;
+    seen.add(c.guid);
     characters.push(c);
   }
   return { ok: true, summaries: { enabled: root.enabled, characters: sortSummaries(characters) } };
@@ -159,7 +169,7 @@ export function sortSummaries(list: readonly CharacterSummary[]): CharacterSumma
 
 // -- formatting ------------------------------------------------------------
 
-/** Heritage names by HeritageGroup id: ACE's HeritageGroupExtensions.ToSentence, and the chargen catalog's "Gear" for 6. */
+/** Heritage names by HeritageGroup id: ACE's HeritageGroupExtensions.ToSentence, except id 6, shown as "Gear Knight" (ToSentence says "Gearknight"; the chargen catalog says "Gear"). */
 export const HERITAGE_NAMES: Readonly<Record<number, string>> = Object.freeze({
   1: 'Aluvian', 2: "Gharu'ndim", 3: 'Sho', 4: 'Viamontian', 5: 'Umbraen', 6: 'Gear Knight', 7: 'Tumerok',
   8: 'Lugian', 9: 'Empyrean', 10: 'Penumbraen', 11: 'Undead', 12: 'Olthoi', 13: 'Olthoi',
@@ -167,6 +177,7 @@ export const HERITAGE_NAMES: Readonly<Record<number, string>> = Object.freeze({
 
 /** C# Math.Round default (half to even), which ACE uses for the same percentage. */
 function roundHalfEven(x: number): number {
+  if (!Number.isFinite(x)) return x;
   const f = Math.floor(x), d = x - f;
   if (d < 0.5) return f;
   if (d > 0.5) return f + 1;
@@ -182,11 +193,11 @@ export function formatBonusDuration(seconds: number): string {
   return `${sec}s`;
 }
 
-/** "+100% XP for 1h 16m", "None banked", or null when the server's bonus is off (show nothing). */
+/** "+100% XP and Luminance for 1h 16m", "None banked", or null when the server's bonus is off (show nothing). */
 export function formatOfflineBonus(b: OfflineBonus): string | null {
   if (!b.enabled) return null;
   if (b.seconds <= 0) return 'None banked';
-  return `+${roundHalfEven(b.multiplier * 100)}% XP for ${formatBonusDuration(b.seconds)}`;
+  return `+${roundHalfEven(b.multiplier * 100)}% XP and Luminance for ${formatBonusDuration(b.seconds)}`;
 }
 
 /**
@@ -210,10 +221,11 @@ function calendarDaysBetween(then: Date, now: Date): number {
   return Math.round((b - a) / 86_400_000);
 }
 
-/** "today", "yesterday", "N days ago" (2-6), "last week" (7-13), else "YYYY-MM-DD"; null (never logged out) is "not yet". */
+/** "today", "yesterday", "N days ago" (2-6), "last week" (7-13), else "YYYY-MM-DD"; null (never logged out since the server began tracking it) is "New"; an unusable date is "unknown". */
 export function formatLastPlayed(unix: number | null, now: Date = new Date()): string {
-  if (unix === null) return 'not yet';
+  if (unix === null) return 'New';
   const then = new Date(unix * 1000);
+  if (!Number.isFinite(unix) || Number.isNaN(then.getTime()) || Number.isNaN(now.getTime())) return 'unknown';
   const days = calendarDaysBetween(then, now);
   if (days <= 0) return 'today'; // also a clock-skewed future stamp
   if (days === 1) return 'yesterday';
