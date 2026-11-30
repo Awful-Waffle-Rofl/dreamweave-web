@@ -6,26 +6,34 @@
  * profile right after the page's first navigation.
  *
  * Per frame it records the game's portal-space state (gameUI.portalSpaceState /
- * portalSpaceCovering) so each long frame is tagged "tunnel" (a frame that starts while
- * the portal-space state is not Off, or the world is covered) or "other".
+ * portalSpaceCovering / worldHiddenByPortalSpace). The record at a tick holds the state
+ * AFTER that tick's frame work, so a long frame is tagged with the state BEFORE it (last
+ * record at or before its start) and AFTER it (first record at or after its end):
+ * tunnel = before || after, and transition = in / out / inside / none (tagLongFrame in
+ * tools/lib/perf-measure-lib.ts). A frame that starts the tunnel is an "in" frame.
+ * Refuses --attach (unmuted) and any non-local target (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * Long frames = Long Animation Frames >= --min-ms (default 50) and rAF deltas >= --min-ms.
  * Attribution = CPU-profile self / inclusive time inside each LoAF window (same method as
  * hitch-probe's attribute()).
  *
- * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--attach [url]] [--throttle N] [--min-ms 50] [--tag name]
+ * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name]
  * Writes verification/perf/login-hitch-<utc>[-tag].json. Local stack only; AC_ACCOUNT default testacjs.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
+import { assertLocalTarget, refuseAttach, tagLongFrame, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
 const MIN_MS = Number(arg('min-ms') ?? 50);
 const THROTTLE = Number(arg('throttle') ?? 1);
 const TAG = arg('tag');
+refuseAttach('perf-login-hitch', args);
 const sess = sessionArgs(args);
+const TARGET_URL = gameUrl({ cb: 'loginhitch' });
+assertLocalTarget('perf-login-hitch', TARGET_URL);
 
 const INIT = `(() => {
   window.__loaf = []; window.__fr = []; window.__lt = [];
@@ -46,7 +54,7 @@ const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach
 let navs = 0;
 page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
 const cdp = await page.context().newCDPSession(page);
-await page.goto(gameUrl({ cb: 'loginhitch' }), { waitUntil: 'domcontentloaded' });
+await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
 await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
 const t0Page = await page.evaluate('performance.now()') as number;
 await cdp.send('Profiler.start');
@@ -85,24 +93,24 @@ function attribute(start: number, dur: number) {
   const top = (m: Map<string, number>, n: number) => [...m.entries()].filter(([k]) => !/^\(root\)|^\(program\)|^\(idle\)/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${v.toFixed(0)} ms  ${k}`);
   return { self: top(self, 8), incl: top(incl, 14), area: Object.fromEntries([...area.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, Math.round(v)])) };
 }
-/** Frame record whose interval contains time t (the frame that ends at/after t). */
-const frameAt = (t: number) => fr.find((f) => f.t >= t) ?? fr[fr.length - 1];
-const tunnelOf = (f: { st: unknown; cover: boolean | null; hid: boolean | null } | undefined) => !!f && ((f.st !== null && f.st !== 0 && f.st !== 'off' && f.st !== 'Off') || f.cover === true || f.hid === true);
+const tunnelOf = (f: { st: unknown; cover: boolean | null; hid: boolean | null }) => (f.st !== null && f.st !== 0 && f.st !== 'off' && f.st !== 'Off') || f.cover === true || f.hid === true;
+/** Per-tick state records: the record at tick t holds the state after the frame that ended at t (pure pairing in tools/lib/perf-measure-lib.ts). */
+const records: StateRecord[] = fr.map((f) => ({ t: f.t, tunnel: tunnelOf(f) }));
 const stateSeq: Array<{ t: number; st: unknown; cover: boolean | null; hid: boolean | null }> = [];
 for (const f of fr) { const l = stateSeq[stateSeq.length - 1]; if (!l || l.st !== f.st || l.cover !== f.cover || l.hid !== f.hid) stateSeq.push({ t: Math.round(f.t), st: f.st, cover: f.cover, hid: f.hid }); }
 
 const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
   start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block),
-  tunnel: tunnelOf(frameAt(e.start + e.dur)),
+  ...tagLongFrame(records, e.start, e.start + e.dur),
   scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`),
   ...attribute(e.start, e.dur),
 }));
-const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), tunnel: tunnelOf(f), st: f.st, cover: f.cover, hid: f.hid }));
-const summary = (rows: Array<{ tunnel: boolean }>, d: (r: never) => number) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length });
+const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), st: f.st, cover: f.cover, hid: f.hid }));
+const summary = (rows: Array<{ tunnel: boolean; transition: string }>) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length, in: rows.filter((r) => r.transition === 'in').length, out: rows.filter((r) => r.transition === 'out').length, inside: rows.filter((r) => r.transition === 'inside').length });
 const out = {
   tool: 'tools/perf-login-hitch.ts', args, throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
-  windowMs: Math.round(endT - t0Page), tunnelFrames: fr.filter((f) => tunnelOf(f)).length, totalFrames: fr.length,
-  loafSummary: summary(longLoaf, () => 0), rafSummary: summary(longRaf, () => 0),
+  windowMs: Math.round(endT - t0Page), tunnelFrames: records.filter((r) => r.tunnel).length, totalFrames: fr.length,
+  loafSummary: summary(longLoaf), rafSummary: summary(longRaf),
   worstLoafMs: Math.max(0, ...longLoaf.map((e) => e.dur)), worstRafMs: Math.max(0, ...longRaf.map((e) => e.d)),
   longTasksGE100: lt.filter((e) => e.dur >= 100).length,
   stateSequence: stateSeq, longLoaf, longRaf,

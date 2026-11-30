@@ -11,24 +11,31 @@
  * Headings: 0 (what measure-perf uses) and 210 (what perf-profile uses, the draw-heavy
  * view into town).
  *
- * Usage: npx tsx tools/perf-material-census.ts [--gpu] [--attach [url]] [--tag name]
+ * Counting rules: Object3D.traverseVisible (hidden descendant groups are skipped), InstancedMesh with count 0 skipped,
+ * materials with visible === false not counted. Refuses --attach (unmuted) and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
+ * Usage: npx tsx tools/perf-material-census.ts [--gpu] [--tag name]
  * Writes verification/perf/material-census-<utc>[-tag].json. Account: AC_ACCOUNT
  * (default testacjs), needs admin for @telepoi. Local stack only.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs } from './lib/game-session.ts';
+import { assertLocalTarget, refuseAttach } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const tagI = args.indexOf('--tag');
 const TAG = tagI > -1 ? args[tagI + 1] : undefined;
+refuseAttach('perf-material-census', args);
 const sess = sessionArgs(args);
+const TARGET_URL = gameUrl();
+assertLocalTarget('perf-material-census', TARGET_URL);
 
-const { browser, page } = await enterWorld({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000 });
+const { browser, page } = await enterWorld({ gpu: sess.gpu, url: TARGET_URL, timeoutMs: 420000 });
 let done = false;
 page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi holtburg');
 for (let i = 0; i < 120 && !done; i++) await page.waitForTimeout(500);
+if (!done) console.warn('[perf-material-census] WARNING: LoginComplete was not seen within 60 s of @telepoi; the census may be of the wrong place (arrived=false in the JSON)');
 await page.waitForTimeout(10000);
 // Plateau: mesh count stable within 1% across 4 polls, 120 s cap.
 let prev = -1; let stable = 0;
@@ -60,9 +67,9 @@ const CENSUS = `(() => {
   for (const top of scene.children) {
     if (!top.name || !top.name.startsWith('server_')) continue;
     if (!visibleChain(top)) continue;
-    const meshes = []; top.traverse((o) => { if (o.isMesh && o.visible) meshes.push(o); });
+    const meshes = []; top.traverseVisible((o) => { if (o.isMesh && !(o.isInstancedMesh && o.count === 0)) meshes.push(o); });
     const mats = new Set();
-    for (const m of meshes) for (const mat of (Array.isArray(m.material) ? m.material : [m.material])) if (mat) mats.add(mat);
+    for (const m of meshes) for (const mat of (Array.isArray(m.material) ? m.material : [m.material])) if (mat && mat.visible !== false) mats.add(mat);
     rows.push({ name: top.name.replace(/^server_[0-9a-f]+_/, ''), meshes: meshes.length, materials: mats.size, inFrustum: inFrustum(centerOf(meshes)) });
   }
   return rows;
@@ -84,7 +91,7 @@ function summarize(rows: Row[]) {
   };
 }
 
-const result: Record<string, unknown> = { tool: 'tools/perf-material-census.ts', at: new Date().toISOString(), gpu: sess.gpu, attach: sess.attach ?? null };
+const result: Record<string, unknown> = { tool: 'tools/perf-material-census.ts', at: new Date().toISOString(), arrived: done, gpu: sess.gpu, attach: sess.attach ?? null };
 for (const yaw of [0, 210]) {
   await page.evaluate(`window.acDebug.setPlayerYaw(${(yaw * Math.PI) / 180})`);
   await page.waitForTimeout(3000);

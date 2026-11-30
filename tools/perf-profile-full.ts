@@ -1,34 +1,39 @@
 /**
- * perf-profile — where the main thread's time and the browser's memory go
+ * perf-profile-full - where the main thread's time and the browser's memory go
  * while the game runs (real GPU). Records a CDP CPU profile of N seconds of
  * running + turning outdoors, prints the top self-time functions (by source
  * file:function), and a per-process RSS breakdown of the launched Chromium
  * (browser / GPU / renderer), plus the renderer's JS heap and ArrayBuffer
- * external memory. Writes verification/perf/profile-<utc>.json.
- * Usage: npx tsx tools/perf-profile.ts [--secs 6] [--swiftshader] [--throttle N] [--yaw DEG] [--idle]
- *   --throttle N  CDP CPU throttling (N× slower main thread) — a stand-in
+ * external memory. Writes verification/perf/profilefull-<utc>.json.
+ * Usage: npx tsx tools/perf-profile-full.ts [--secs 6] [--swiftshader] [--throttle N] [--yaw DEG] [--idle]
+ *   --throttle N  CDP CPU throttling (Nx slower main thread) - a stand-in
  *                 for the low-end laptops behind PERF.integrated-gpu-cpu-bound.
- *   --yaw DEG     face this heading before profiling (Holtburg: 180–240 looks
+ *   --yaw DEG     face this heading before profiling (Holtburg: 180-240 looks
  *                 into town, the draw-heaviest view; 0 looks out of it).
  *   --idle        stand still instead of running + turning.
- * perf-profile-full (Phase 0 variant of perf-profile.ts): same flow, but the JSON keeps the top 300 functions
+ * Phase 0 variant of perf-profile.ts: same flow, but the JSON keeps the top 300 functions
  * with self ms and pct (perf-profile keeps 25, pct only), looks up syncFromPlayerState / pickAtScreenPos /
- * updateMatrixWorld by name, and reads per-process working set on Windows (tools/lib/win-playwright-rss.ps1)
- * because perf-profile reads RSS through `ps`. Writes verification/perf/profilefull-<utc>.json.
+ * updateMatrixWorld by name, and reads per-process working set on Windows (tools/lib/win-playwright-rss.ps1,
+ * limited to descendants of this node process) because perf-profile reads RSS through `ps`.
+ * Refuses --attach (unmuted) and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * The output also groups self time by area (three.js renderer, game code,
  * GC, idle) so the draw-submission share is one number.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, adminCommand, enterWorld } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
+import { assertLocalTarget, refuseAttach } from './lib/perf-measure-lib.ts';
 import { profileArea } from './lib/profile-area.ts';
 const args = process.argv.slice(2);
 const SECS = Number(args[args.indexOf('--secs') + 1]) || 6;
 const THROTTLE = args.includes('--throttle') ? Number(args[args.indexOf('--throttle') + 1]) || 1 : 1;
 const YAW = args.includes('--yaw') ? Number(args[args.indexOf('--yaw') + 1]) : null;
 const IDLE = args.includes('--idle');
-const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader') });
+refuseAttach('perf-profile-full', args);
+const TARGET_URL = gameUrl();
+assertLocalTarget('perf-profile-full', TARGET_URL);
+const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader'), url: TARGET_URL });
 let done = false; page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi Holtburg'); for (let i = 0; i < 90 && !done; i++) await page.waitForTimeout(500); await page.waitForTimeout(5000);
 const cdp = await page.context().newCDPSession(page);
@@ -69,7 +74,7 @@ const named = Object.fromEntries(['syncFromPlayerState', 'pickAtScreenPos', 'upd
 const profiledMs = +(total / 1000).toFixed(0);
 const heap = await cdp.send('Runtime.getHeapUsage') as { usedSize: number; totalSize: number; embedderHeapUsedSize?: number; backingStorageSize?: number };
 const procs = (() => { try {
-  const rows = execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve(REPO, 'tools/lib/win-playwright-rss.ps1')], { encoding: 'utf8' }).trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(','));
+  const rows = execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve(REPO, 'tools/lib/win-playwright-rss.ps1'), '-RootPid', String(process.pid)], { encoding: 'utf8' }).trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(','));
   return rows.map((r) => ({ pid: Number(r[0]), type: r[1], rssMB: Number(r[2]) })).sort((a, b) => b.rssMB - a.rssMB);
 } catch (e) { return [{ error: String(e).slice(0, 200) }]; } })();
 const out = { tool: 'tools/perf-profile-full.ts', args, profiledMs, named, secs: SECS, throttle: THROTTLE, yaw: YAW, idle: IDLE, fps, areas, top, heapMB: { used: +(heap.usedSize / 1048576).toFixed(0), total: +(heap.totalSize / 1048576).toFixed(0), backingStore: heap.backingStorageSize ? +(heap.backingStorageSize / 1048576).toFixed(0) : null }, processes: procs };
