@@ -5,7 +5,7 @@
  * Loads DAT files, presents character creation / selection,
  * then runs the game with HUD, terrain, models, and game logic.
  */
-import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, dungeonBodyGroundY, withObjectsNearMove, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
+import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, dungeonBodyGroundY, floorObjectRegistrar, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
@@ -3754,6 +3754,8 @@ async function main() {
     const keys = addCreatureObstacles(collision, serverObjectManager!.getBlockersNear(x, z, range), objectPhysics);
     return () => { for (const k of keys) collision.removeKey(k); };
   };
+  /** BUG.loom-invisible-floor - the floor follow's objects: only those that can supply a floor (HasPhysicsBSP). */
+  const floorObjects = floorObjectRegistrar((x, z, range) => serverObjectManager!.getBlockersNear(x, z, range), objectPhysics);
   const movementServices: MovementServices = {
     get dungeonCollision() { return dungeonCollision; },
     outdoorCollision,
@@ -4040,28 +4042,27 @@ async function main() {
    * The frame loop and the agent's jump planner (navFlight, BUG.planner-live-jump-gap) both call it.
    */
   const bodyGroundY = (inDungeon: boolean, fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number): number | null => {
-    // BUG.loom-invisible-floor - both searches see the walkables of the server objects near the move
-    // (withObjectsNearMove): the Loom's invisible floor plates are objects, not cell geometry.
-    const objects = movementServices.creatureObstacles;
     if (inDungeon && dungeonCollision?.hasCells) {
       // BUG.academy-olthoi-leg-upper-floor - with no floor found (a step
       // ending exactly on a doorway's shared polygon edge) the body
       // keeps the floor it stood on. dungeonFloorY is only the ARRIVAL
       // height, so a fresh character (who arrives upstairs) popped 6 m up
       // at the x = 195 seam of 0x86020121 | 0x86020111.
-      return dungeonBodyGroundY(dungeonCollision, objects, dungeonLandblockId, playerStepDownHeight,
+      // BUG.loom-invisible-floor - the search sees the walkables of the server objects near the move that can
+      // supply a floor (floorObjectRegistrar): the Loom's invisible floor plates are objects, not cell geometry.
+      return dungeonBodyGroundY(dungeonCollision, serverObjectManager ? floorObjects : null, dungeonLandblockId, playerStepDownHeight,
         fromX, fromZ, toX, toZ, floorFromY, lastGroundY);
     }
     if (inDungeon) return dungeonFloorY;
     // Outdoors: use terrain heightmap, but also check BSP floor from building
     // interior cells (stairs, elevated floors in surface buildings).
     const terrainY = terrainCollision.getHeightAt(toX, toZ);
-    let ground = withObjectsNearMove(objects, outdoorCollision, fromX, fromZ, toX, toZ, () => traceGroundAlongPath(
+    let ground = traceGroundAlongPath(
       // In a surface env cell with no walkable under it at all, the floor it stood on (as interiorGroundY).
       (x, z, fromY) => outdoorGroundY(playerGroundSources, x, z, fromY, { fallbackY: lastGroundY }),
       fromX, fromZ, toX, toZ,
       floorFromY, outdoorCollision.transitionSphereRadius,
-    ));
+    );
     // GAP.6 — wading: on water-textured terrain the resting plane sits
     // waterDepth BELOW the water surface (ACE ObjectInfo.cs:124 adds
     // waterDepth to the contact-plane distance; depth per

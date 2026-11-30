@@ -12,22 +12,28 @@
  * frame's floor follow (main.ts bodyGroundY), so the follow found no floor
  * over the hole and the body dropped into 0x526A01E9 below (seen live on
  * stage, 2026-11-29). dungeonBodyGroundY runs the follow with the objects
- * near the move registered (withObjectsNearMove), as retail's step down is
- * part of the same transition (CTransition::step_down -> CheckOtherCells).
+ * near the move that can supply a floor registered (withObjectsNearMove,
+ * floorObjectRegistrar), as retail's step down is part of the same
+ * transition (CTransition::step_down -> CheckOtherCells).
  *
  * The first block builds the same shape from synthetic polygons (no DATs);
- * the second replays the Loom itself from the DAT files.
+ * the second drives a plate through the real ServerObjectManager
+ * (createObject -> getBlockersNear -> blockerOf); the third replays the Loom
+ * itself from the DAT files.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import { makePlane, PhysicsState } from '@ac/shared';
 import type { PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
-import { dungeonBodyGroundY, withObjectsNearMove, floorSearchFromY } from '@ac/renderer/world/outdoorGround.js';
+import * as THREE from 'three';
+import { dungeonBodyGroundY, withObjectsNearMove, floorObjectRegistrar, floorSearchFromY } from '@ac/renderer/world/outdoorGround.js';
+import { ServerObjectManager } from '@ac/renderer/world/ServerObjectManager.js';
 import { addCreatureObstacles, type CreatureBlocker } from '@ac/renderer/world/CreatureCollision.js';
 import type { ObjectPhysicsModel } from '@ac/renderer/world/ObjectCollision.js';
 import { stepPlayerMovement, type MovementCreatureObstacles } from '@ac/renderer/player/OutdoorMovement.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
+import { objectData } from './_harness/doorFixture.js';
 
 type V = [number, number, number];
 
@@ -57,7 +63,26 @@ function gfx(polys: PhysicsPolygon[]) {
 
 const IDENTITY = { w: 1, x: 0, y: 0, z: 0 };
 
-/** The movement services' creatureObstacles (main.ts) over a fixed set of objects. */
+/**
+ * The PhysicsState the server sends a Loom plate: 0x10018. Derived, no packet
+ * capture: weenie 22174 (which 1000060 clones) carries PhysicsState int 93 =
+ * 0x18 (ReportCollisions | IgnoreCollisions), and ACE adds HasPhysicsBSP when
+ * the Setup has a physics BSP (WorldObject_Networking.cs, CSetup.HasPhysicsBSP;
+ * Setup 0x02000C2E's flags carry it).
+ */
+const PLATE_STATE = PhysicsState.HasPhysicsBSP | PhysicsState.ReportCollisions | PhysicsState.IgnoreCollisions;
+
+/** ServerObjectManager.getBlockersNear over a fixed set of objects, counting its calls. */
+function nearOf(blockers: CreatureBlocker[]): ((x: number, z: number, range: number) => CreatureBlocker[]) & { calls: number } {
+  const fn = ((x: number, z: number, range: number) => {
+    fn.calls++;
+    return blockers.filter((b) => Math.hypot(b.worldX - x, b.worldZ - z) <= range);
+  }) as ((x: number, z: number, range: number) => CreatureBlocker[]) & { calls: number };
+  fn.calls = 0;
+  return fn;
+}
+
+/** The movement step's creatureObstacles (main.ts): every blocker near the point, unfiltered. */
 function registrar(blockers: CreatureBlocker[], physics: (setupId: number) => ObjectPhysicsModel | null): MovementCreatureObstacles & { calls: number } {
   const fn = ((collider, x, z, range) => {
     fn.calls++;
@@ -81,9 +106,13 @@ describe('BUG.loom-invisible-floor - a floor that is a server object (synthetic)
   };
   const plate: CreatureBlocker = {
     guid: 0x7526af90, worldX: 10, worldY: 0, worldZ: 0, collisionRadius: 0, setupId: 0x02000c2e,
-    quat: IDENTITY, scale: 1, physicsState: PhysicsState.HasPhysicsBSP | PhysicsState.ReportCollisions | PhysicsState.IgnoreCollisions,
+    quat: IDENTITY, scale: 1, physicsState: PLATE_STATE,
   };
   const physics = (id: number) => (id === 0x02000c2e ? plateModel : null);
+  const floorObjects = (blockers: CreatureBlocker[]) => {
+    const near = nearOf(blockers);
+    return { near, objects: floorObjectRegistrar(near, physics) };
+  };
   const STEP_DOWN = 0.6;
 
   /** Walk the body along +x from x 6 to x 10 (over the hole) in 0.2 m frames; the ground of every frame. */
@@ -102,26 +131,130 @@ describe('BUG.loom-invisible-floor - a floor that is a server object (synthetic)
   });
 
   it('with the object near the move the body stays on its walkable top', () => {
-    const objects = registrar([plate], physics);
+    const { near, objects } = floorObjects([plate]);
     const ys = walk(objects);
-    expect(objects.calls).toBe(ys.length);
+    expect(near.calls).toBe(ys.length);
     for (const y of ys) expect(y).toBeGreaterThanOrEqual(-1e-6);
     expect(ys.at(-1)).toBeCloseTo(0.1, 3);
   });
 
   it('the objects are taken out again after the query, even when it throws', () => {
-    const objects = registrar([plate], physics);
-    expect(withObjectsNearMove(objects, dc, 10, 0, 10, 0, () => dc.getBodyFloorHeight(10, 0, 0.1, STEP_DOWN))).toBeCloseTo(0.1, 3);
+    const { objects } = floorObjects([plate]);
+    const R = dc.transitionSphereRadius;
+    expect(withObjectsNearMove(objects, dc, 10, 0, 10, 0, R, () => dc.getBodyFloorHeight(10, 0, 0.1, STEP_DOWN))).toBeCloseTo(0.1, 3);
     expect(dc.getBodyFloorHeight(10, 0, 0.1, STEP_DOWN)).toBeCloseTo(-3, 3);
-    expect(() => withObjectsNearMove(objects, dc, 10, 0, 10, 0, () => { throw new Error('boom'); })).toThrow('boom');
+    expect(() => withObjectsNearMove(objects, dc, 10, 0, 10, 0, R, () => { throw new Error('boom'); })).toThrow('boom');
     expect(dc.getBodyFloorHeight(10, 0, 0.1, STEP_DOWN)).toBeCloseTo(-3, 3);
   });
 
-  it('the objects are registered around the destination, out to the obstacle range plus the move', () => {
+  it('the objects are registered around the destination, out to the obstacle range plus a traced move only', () => {
     const seen: Array<{ x: number; z: number; range: number }> = [];
     const spy: MovementCreatureObstacles = (_c, x, z, range) => { seen.push({ x, z, range }); return () => {}; };
-    withObjectsNearMove(spy, dc, 0, 0, 3, 4, () => 0);
-    expect(seen).toEqual([{ x: 3, z: 4, range: 15 + 5 }]);
+    withObjectsNearMove(spy, dc, 0, 0, 3, 4, 0.5, () => 0);
+    // 32 m at a 0.5 m sphere is 64 steps, the longest move traceGroundAlongPath follows: still covered.
+    withObjectsNearMove(spy, dc, 0, 0, 32, 0, 0.5, () => 0);
+    // 32.5 m is 65 steps: the trace makes one query at the destination, so the move adds nothing.
+    withObjectsNearMove(spy, dc, 0, 0, 32.5, 0, 0.5, () => 0);
+    withObjectsNearMove(spy, dc, 0, 0, 0, 5000, 0.5, () => 0);
+    expect(seen).toEqual([
+      { x: 3, z: 4, range: 15 + 5 },
+      { x: 32, z: 0, range: 15 + 32 },
+      { x: 32.5, z: 0, range: 15 },
+      { x: 0, z: 5000, range: 15 },
+    ]);
+  });
+});
+
+describe('BUG.loom-invisible-floor - only objects that can supply a floor join the floor follow (synthetic)', () => {
+  // A ledge at z 0 over x 0..8, a lower floor at z -1 under x 0..20 (a drop past the 0.6 m step down); a short
+  // creature (a 0.6 m cylinder, no physics BSP, not ethereal) stands on it just past the ledge, its top at z -0.4,
+  // inside the step down's reach (DungeonCollision obstacleLandings: a cylinder top lands only within it).
+  const dc = new DungeonCollision();
+  dc.addGfxObjCollision(1, gfx([floor(0, 8, -5, 5, 0), floor(0, 20, -5, 5, -1)]), { x: 0, y: 0, z: 0 }, IDENTITY, 0, 0);
+  const CREATURE_SETUP = 0x02000001;
+  const creatureModel: ObjectPhysicsModel = {
+    parts: [], hasPhysicsBSP: false, cylSpheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.6, height: 0.6 }], spheres: [],
+    sortingSphere: { origin: { x: 0, y: 0, z: 0.5 }, radius: 1 },
+  };
+  const creature: CreatureBlocker = {
+    guid: 0x80000001, worldX: 9, worldY: -1, worldZ: 0, collisionRadius: 0.6, setupId: CREATURE_SETUP,
+    quat: IDENTITY, scale: 1, physicsState: PhysicsState.ReportCollisions | PhysicsState.Gravity,
+  };
+  const physics = (id: number) => (id === CREATURE_SETUP ? creatureModel : null);
+  const STEP_DOWN = 0.6;
+
+  function walkOffLedge(objects: MovementCreatureObstacles | null): number {
+    let y = 0;
+    for (let x = 6; x < 9 - 1e-9; x += 0.2) y = dungeonBodyGroundY(dc, objects, 0, STEP_DOWN, x, 0, x + 0.2, 0, y, y);
+    return y;
+  }
+
+  it('control: registered unfiltered (the movement step\'s set) the body would land on the cylinder\'s top', () => {
+    const y = walkOffLedge(registrar([creature], physics));
+    expect(y).toBeGreaterThan(-0.45);
+    expect(y).toBeLessThan(-0.35);
+  });
+
+  it('the floor registrar leaves the creature out: the body walks off the ledge to the floor below', () => {
+    const near = nearOf([creature]);
+    expect(walkOffLedge(floorObjectRegistrar(near, physics))).toBeCloseTo(-1, 3);
+    expect(near.calls).toBeGreaterThan(0);
+  });
+});
+
+describe('BUG.loom-invisible-floor - a plate created by the real ServerObjectManager (synthetic)', () => {
+  // A plate shaped like Setup 0x02000C2E's panel: a wall quad in its local y = 0.1 plane (normal +y), x -2.5..2.5,
+  // z 0..6. Created as loom.sql places it (+90 degrees about X, W = X = 0.707107), it lies flat: normal +z, its
+  // top 0.1 m above its origin, spanning y -6..0 from it. A wrong quaternion sign in blockerOf turns it face down.
+  const SETUP = 0x02000f02;
+  const wall = quad([-2.5, 0.1, 0], [-2.5, 0.1, 6], [2.5, 0.1, 6], [2.5, 0.1, 0]);
+  const plateModel: ObjectPhysicsModel = {
+    parts: [{ gfx: gfx([wall]), frame: { origin: { x: 0, y: 0, z: 0 }, orientation: IDENTITY } }],
+    hasPhysicsBSP: true, cylSpheres: [], spheres: [], sortingSphere: { origin: { x: 0, y: 0.1, z: 3 }, radius: 4 },
+  };
+  const physics = (id: number) => (id === SETUP ? plateModel : null);
+  const STEP_DOWN = 0.6;
+
+  function rig() {
+    const smr = {
+      createSetupMeshWithOverrides: () => { const g = new THREE.Group(); const p = new THREE.Group(); p.name = 'part_0'; g.add(p); return g; },
+      loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 3, height: 6 }),
+    };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    som.setPlayerGuid(0x50000001);
+    const obj = som.createObject(objectData({
+      guid: 0x7526af90, name: 'Floor', weenieClassId: 1000060, itemType: 0x80,
+      position: { landblock: 0x526a0296, x: 230, y: -60, z: 0, rw: 0.707107, rx: 0.707107, ry: 0, rz: 0 },
+      setupId: SETUP, physicsState: PLATE_STATE, objectDescFlags: 0,
+    }));
+    if (!obj) throw new Error('plate not created');
+    return { som, ox: obj.worldX, oy: obj.worldZ, oz: obj.worldY };
+  }
+
+  it('a walk across the hole the plate covers stays on its top', () => {
+    const { som, ox, oy, oz } = rig();
+    expect(som.getBlockersNear(ox, oy, 5).map((b) => b.guid)).toEqual([0x7526af90]);
+    // A floor flush with the plate's top (0.1 m over its origin; a higher plate is the movement step's step up,
+    // not the floor follow's) with a 4 x 4 m hole under the plate, and a room 3 m below.
+    const top = oz + 0.1;
+    const dc = new DungeonCollision();
+    dc.addGfxObjCollision(1, gfx([
+      floor(-5, 5, -1, 5, 0.1), floor(-5, 5, -10, -5, 0.1), floor(-5, -2, -5, -1, 0.1), floor(2, 5, -5, -1, 0.1),
+      floor(-5, 5, -10, 5, -2.9),
+    ]), { x: ox, y: oy, z: oz }, IDENTITY, 0, 0);
+    const walk = (objects: MovementCreatureObstacles | null) => {
+      const ys: number[] = [];
+      let y = top;
+      for (let ay = oy + 2; ay > oy - 7 + 1e-9; ay -= 0.2) {
+        y = dungeonBodyGroundY(dc, objects, 0, STEP_DOWN, ox, ay, ox, ay - 0.2, y, y);
+        ys.push(y);
+      }
+      return ys;
+    };
+    expect(Math.min(...walk(null))).toBeCloseTo(top - 3, 3);
+    for (const y of walk(floorObjectRegistrar((x, z, range) => som.getBlockersNear(x, z, range), physics))) {
+      expect(y).toBeCloseTo(top, 3);
+    }
   });
 });
 
@@ -136,6 +269,7 @@ describe.skipIf(!datPresent)('BUG.loom-invisible-floor - the Loom, 0x526A (needs
   const STEP_DOWN = 0.6;
   let dc: DungeonCollision;
   let objects: MovementCreatureObstacles & { calls: number };
+  let floorObjects: MovementCreatureObstacles;
   let plates: CreatureBlocker[];
 
   beforeAll(async () => {
@@ -158,18 +292,19 @@ describe.skipIf(!datPresent)('BUG.loom-invisible-floor - the Loom, 0x526A (needs
       if (coll) dc.addCell(cellId, coll.cellStruct, coll.position);
     }
     // The eight plates of ACE Content/realms/loom.sql (weenie 1000060): Setup 0x02000C2E, DefaultScale 0.9167,
-    // rotated +90 degrees about X (W = X = 0.707107), the PhysicsState the server sends (0x10018).
+    // rotated +90 degrees about X (W = X = 0.707107), the PhysicsState the server sends (PLATE_STATE, derived).
     const at: Array<[number, number]> = [
       [227.70925, -60.001], [227.70925, -54.4988], [234.5825, -60.001], [234.5825, -54.4988],
       [247.70925, -80.001], [247.70925, -74.4988], [254.5825, -80.001], [254.5825, -74.4988],
     ];
     plates = at.map(([x, y], i) => ({
       guid: 0x7526af90 + i, worldX: BX + x, worldY: -23.954165, worldZ: BY + y, collisionRadius: 0, setupId: 0x02000c2e,
-      quat: { w: 0.707107, x: 0.707107, y: 0, z: 0 }, scale: 0.9167,
-      physicsState: PhysicsState.HasPhysicsBSP | PhysicsState.ReportCollisions | PhysicsState.IgnoreCollisions,
+      quat: { w: 0.707107, x: 0.707107, y: 0, z: 0 }, scale: 0.9167, physicsState: PLATE_STATE,
     }));
     const sources = { loadSetupModel: (id: number) => setupRenderer.loadSetupModel(id), loadGfxObj: (id: number) => modelRenderer.loadGfxObj(id) };
-    objects = registrar(plates, (id) => resolveObjectPhysics(id, sources));
+    const physics = (id: number) => resolveObjectPhysics(id, sources);
+    objects = registrar(plates, physics);
+    floorObjects = floorObjectRegistrar(nearOf(plates), physics);
   }, 120_000);
 
   it('the holes are open: no cell floor in 0x526A0296 / 0x526A02AC, the room 6 m below under them', () => {
@@ -213,7 +348,7 @@ describe.skipIf(!datPresent)('BUG.loom-invisible-floor - the Loom, 0x526A (needs
 
   it('with the plates the walk across both holes stays on the Loom floor, on the plates\' tops', () => {
     for (const [x, y0, y1] of [[232, -50, -68], [228, -50, -68], [252, -70, -88], [248, -88, -70]] as const) {
-      for (const g of walk(objects, x, y0, y1)) {
+      for (const g of walk(floorObjects, x, y0, y1)) {
         expect(g).toBeGreaterThan(-24.01);
         expect(g).toBeLessThan(-23.8);
       }
@@ -221,7 +356,7 @@ describe.skipIf(!datPresent)('BUG.loom-invisible-floor - the Loom, 0x526A (needs
   });
 
   it('the plates are only registered for the query: the collision world holds none of them after it', () => {
-    walk(objects, 232, -50, -62);
+    walk(floorObjects, 232, -50, -62);
     expect(dc.getBodyFloorHeight(BX + 232, BY - 60, -23.86, STEP_DOWN)).toBeNull();
   });
 });
