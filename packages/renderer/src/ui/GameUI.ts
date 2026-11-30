@@ -30662,6 +30662,22 @@ export class GameUI {
     container.appendChild(row);
   }
 
+  /** DreamWeave tutorial tips: a click-to-run row (no bullet), laid out like a toggle row so its text lines up with theirs. */
+  private addActionRow(container: HTMLElement, label: string, run: () => void): void {
+    const row = document.createElement('div');
+    row.className = 'option-action-row';
+    Object.assign(row.style, {
+      position: 'relative', display: 'flex', alignItems: 'center', boxSizing: 'border-box',
+      width: '272px', maxWidth: '100%', height: '20px', padding: '0 0 0 24px', flexShrink: '0', cursor: 'pointer',
+    });
+    row.appendChild(this.renderACText(
+      label, argbToCssHex(OPTIONS_TEXT_STYLES.label.colorArgb), 1, undefined,
+      this.loadFontRenderer(OPTIONS_TEXT_STYLES.label.font),
+    ));
+    row.addEventListener('click', () => { run(); this.renderOptionsPanel(); });
+    container.appendChild(row);
+  }
+
   /**
    * VISUAL3.66/.67 — retail options section header: bright-gold label sitting
    * on the DAT gold divider rule, matching options-config.jpg / options-
@@ -31306,22 +31322,6 @@ export class GameUI {
     if (suffix) return { stringId: chatFilterHelpId(suffix), tableId: CHAT_OPTIONS_STRING_TABLE };
     const slider = (CHAT_OPACITY_OPTION_DESCS as Record<string, { tooltipId: number }>)[key];
     return slider ? { stringId: slider.tooltipId, tableId: CHAT_OPTIONS_STRING_TABLE } : undefined;
-  }
-
-  /** DreamWeave tutorial tips: a click-to-run row (no bullet), laid out like a toggle row so its text lines up with theirs. */
-  private addActionRow(container: HTMLElement, label: string, run: () => void): void {
-    const row = document.createElement('div');
-    row.className = 'option-action-row';
-    Object.assign(row.style, {
-      position: 'relative', display: 'flex', alignItems: 'center', boxSizing: 'border-box',
-      width: '272px', maxWidth: '100%', height: '20px', padding: '0 0 0 24px', flexShrink: '0', cursor: 'pointer',
-    });
-    row.appendChild(this.renderACText(
-      label, argbToCssHex(OPTIONS_TEXT_STYLES.label.colorArgb), 1, undefined,
-      this.loadFontRenderer(OPTIONS_TEXT_STYLES.label.font),
-    ));
-    row.addEventListener('click', () => { run(); this.renderOptionsPanel(); });
-    container.appendChild(row);
   }
 
   /**

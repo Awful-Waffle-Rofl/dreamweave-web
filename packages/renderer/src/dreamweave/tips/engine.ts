@@ -16,10 +16,11 @@ export const GAP_MS = 3000;
 /** The wait after entering the world before the first chain step shows, so the HUD has settled. */
 export const WORLD_ENTRY_DELAY_MS = 2000;
 /**
- * `itemReceived` is ignored for this long after entering the world: the login inventory arrives as CreateObjects
- * around world entry, and an item that was already carried is not "received".
+ * `itemReceived` is also ignored for this long after entering the world, a fallback for main.ts's own guard (the
+ * hook sites skip it while the login is incomplete): the login inventory arrives as CreateObjects around world entry,
+ * and an item that was already carried is not "received".
  */
-export const ITEM_SETTLE_MS = 10_000;
+export const ITEM_SETTLE_MS = 3000;
 
 export interface QueuedTip { id: TipId; anchor: AnchorKey; readyAt: number }
 export interface ShownTip { id: TipId; anchor: AnchorKey }

@@ -13,7 +13,7 @@ import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { createTipsView, placeCard, TIPS_COPY, TIPS_ROOT_ID, type Rect } from '../packages/renderer/src/dreamweave/tips/view.js';
 import { TIPS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { CHAT_AFTER_WELCOME_MS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
-import { GAP_MS, WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
+import { GAP_MS, ITEM_SETTLE_MS, WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/tips/store.js';
 import { configureTips, notify, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
 
@@ -374,6 +374,19 @@ describe('notify (the entry point the upstream hooks call)', () => {
     h.frames.frame(); // track: the anchor is gone, the host shows the vendor tip
     expect(text(h.doc)).toContain(bodyOf('vendor'));
     expect(h.frames.pending()).toBe(1);
+  });
+
+  it('item-received inside the 3 s settle window after world entry is ignored, and counts after it', async () => {
+    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
+    notify({ type: 'worldEntered' });
+    h.at(ITEM_SETTLE_MS - 1);
+    notify({ type: 'itemReceived' });
+    h.at(ITEM_SETTLE_MS);
+    expect(ITEM_SETTLE_MS).toBe(3000);
+    expect(card(h.doc)).toBeNull();
+    notify({ type: 'itemReceived' });
+    h.at(ITEM_SETTLE_MS + 1);
+    expect(text(h.doc)).toContain(bodyOf('inventory'));
   });
 
   it('is a no-op before the first world entry, and never throws into the caller', async () => {

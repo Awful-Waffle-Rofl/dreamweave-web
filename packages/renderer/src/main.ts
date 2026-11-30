@@ -10398,13 +10398,14 @@ async function main() {
           // addItem with the wire guid as forceId upserts — on an
           // ObjectUpdate this refreshes the existing entry's name/icon/
           // appearance in place (the retail destroy-and-recreate semantic).
+          const heldBefore = !!playerState.inventory.getItem(data.guid); // DreamWeave tips: a re-sent create of a held item is not a new one
           playerState.inventory.addItem(buildInventoryEntry(data), data.guid);
           // webac#29 — ACCObjectMaint::SetWeenieDesc @ 00557a20 (1999: 0x004df510): a contained
           // create keeps its place in its container's list, or goes first when not listed. An
           // AC1999 / GDLE give reaches the receiver as this create alone (the server inserts at
           // slot 0); pre-fix it fell to the end of the pack until a relog put it first.
           if (!isUpdate) {
-            if (isDreamWeave() && (data.containerId === aceCharGuid || sidePackGuids.includes(data.containerId ?? 0))) tipsNotify({ type: 'itemReceived' });
+            if (isDreamWeave() && !heldBefore && !loginCompleteOutstanding && (data.containerId === aceCharGuid || sidePackGuids.includes(data.containerId ?? 0))) tipsNotify({ type: 'itemReceived' });
             const placed = applyContainOnCreate(playerState.inventory, data);
             if (placed.changed && placed.packs && aceCharGuid !== null && data.containerId === aceCharGuid && sidePackGuids.length > 2) {
               packPlacement = playerState.inventory.containerOrder(aceCharGuid, true);
@@ -10608,7 +10609,7 @@ async function main() {
     const handleInventoryPut = (data: { itemGuid: number; containerGuid: number; slot: number; itemType: number }): void => {
       // CORE.17.k.c.a — 0x0022 ServerSaysContainID → ServerSaysMoveItem @ 0058dbb0 clears the pending request for this object.
       inventoryRequests.respond(data.itemGuid);
-      if (isDreamWeave() && aceCharGuid !== null && (data.containerGuid === aceCharGuid || sidePackGuids.includes(data.containerGuid)) && !playerState.inventory.getItem(data.itemGuid)) tipsNotify({ type: 'itemReceived' });
+      if (isDreamWeave() && !loginCompleteOutstanding && aceCharGuid !== null && (data.containerGuid === aceCharGuid || sidePackGuids.includes(data.containerGuid)) && !playerState.inventory.getItem(data.itemGuid)) tipsNotify({ type: 'itemReceived' });
       // ServerSaysMoveItem also clears ACCWeenieObject::waiting (RECON.inventory-grid-dat-cells.b).
       gameUI.itemRequestAnswered(data.itemGuid);
       // RecvNotice_ServerSaysMoveItem @ 00563260: the container we are viewing moved → SetGroundObject(0, true).
@@ -13483,6 +13484,7 @@ async function main() {
       },
       onPlayerCreate: (_payload) => {
         loginCompleteOutstanding = true;
+        playerDescLevelKnown = false; // DreamWeave tips: a new session's PlayerDescription has not set the level yet
         // PlayerCreate signals the server has accepted us; our
         // onObjectCreate handler picks up the player CreateObject right
         // after, so no extra work is needed beyond logging.
