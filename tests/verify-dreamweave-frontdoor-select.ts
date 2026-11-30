@@ -15,7 +15,7 @@ import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/
 import { AccountFlow } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { ACCOUNT_RECORD_KEPT } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
-import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import { createFrontDoor, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { initialState, type FrontDoorState, type PlayState, type Session } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { SELECT_COPY as C, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
@@ -324,6 +324,16 @@ describe('the view: the live look preview', () => {
     expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('none');
   });
 
+  it('the chip has no box at all (display none) until a load is under way, so no empty oval sits on the doll', async () => {
+    const r = await viewRig();
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).toBe('none');
+    r.card("Tal'mor").click();
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).not.toBe('none');
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).toBe('none');
+  });
+
   it('the loading chip shows at once on a new selection, before the kit reports anything', async () => {
     const r = await viewRig();
     r.previews[0].emit({ state: 'ready' } as PreviewStatus);
@@ -349,7 +359,8 @@ describe('the view: the live look preview', () => {
     const p = r.previews[0];
     const [left, right] = r.qa<HTMLButtonElement>('.dwfs-step');
     left.click(); right.click(); right.click();
-    expect(p.rotations).toEqual([-Math.PI / 8, Math.PI / 8, Math.PI / 8]);
+    // left = what dragging left does (positive in the kit), right = what dragging right does (negative)
+    expect(p.rotations).toEqual([Math.PI / 8, -Math.PI / 8, -Math.PI / 8]);
     p.emit({ state: 'ready' } as PreviewStatus);
     expect(r.q('.dwfs-chip').hidden).toBe(true);
     p.emit({ state: 'loading' } as PreviewStatus);
@@ -486,6 +497,8 @@ async function doorRig(o: { outcome?: ListOutcome; saveFails?: string | true; cr
   const previews: FakeLookPreview[] = [];
   const door = createFrontDoor({
     doc,
+    // The ACE release gate's timing is covered in verify-dreamweave-frontdoor-handoff.ts: here it never waits.
+    clock: instantClock(),
     account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); return outcome; }, save: async () => { if (o.saveFails) throw new Error(o.saveFails === true ? 'blocked' : o.saveFails); }, getStored: async () => null },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: o.creator === false ? undefined : {

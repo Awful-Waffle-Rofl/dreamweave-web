@@ -20,7 +20,7 @@ The look and every player-facing string come from the owner-approved design (`dw
 | `start.ts` | The Start view |
 | `select/` | The character select screen (see "Character select" below) |
 | `creator/` | The one-screen character creator (see "The creator" below) |
-| `skillCopy.ts` | One-sentence skill descriptions by skill id for the creator's popover (`TODO(owner copy)` stand-ins) |
+| `skillCopy.ts` | One-sentence skill descriptions by skill id for the creator's popover (all from the owner: the design and the 2026-11-29 skill-copy draft) |
 | `frontDoor.ts` | The shell and the router/state API |
 | `handoff.ts` | The hand-off to the engine: Play enters the world, logout / Exit Game come back to select (see "Hand-off" below) |
 | `index.ts` | `mountFrontDoor` with the real services |
@@ -89,10 +89,14 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
 | `creator/model.ts` | View-model: skill groups and rows, look rows, the step / swatch targets. No rule lives here |
 | `creator/fit.ts` | `fitMode(width, height)`: `fit` from 1100 x 640 up, else `stack`. The view sets `data-fit` on the door root |
 | `creator/startArea.ts` | Holtburg by NAME from the catalog; the heritage's first primary area (and a warning) when it is excluded or missing |
-| `creator/create.ts` | Create: one `createCharacterHeadless` session with the signed-in account's credentials |
+| `creator/create.ts` | Create: one `createCharacterHeadless` session with the signed-in account's credentials. A `name` failure carries `reason: 'in_use' | 'refused'` |
+| `creator/names.ts` | The suggested character name: heritage-flavoured syllable lists over `crypto.getRandomValues`, always passing `nameAcceptable` |
+| `creator/heritageAugs.ts` | The augmentation each heritage starts with (static map, cited to ACE `PlayerFactory.SetInnateAugmentations`; the catalog does not carry it) |
 | `creator/css.ts` | The creator's styles, installed once on top of the kit |
 | `dev/creator.html` | Dev page with fake services and the test catalog: `?preview=0`, `?account=returning`, `?fail=name|banner`, `?probe=1`, `?act=tab:clothes,preset:<name>,up:<skill>,help:<skill>,search:<q>,name:<n>` |
 
+- **Create's sub-line** reads "Ready to play as soon as the game files finish" while the files are still coming and
+  "Ready to play right away" once they are ready (`createSubReady`, `TODO(owner copy)`).
 - **Rules come from creatorState.** Credits, costs, what a preset's `editable` block allows, appearance bounds: all
   through `creatorState.ts` over the catalog. The additions there are `switchPreset`, `isEdited` and the skill arrows
   (`adjacentSkillLevel`, `canStepSkill`, `stepSkill`). The CharacterCreate bytes are `creatorCharacterCreate` (webAC's
@@ -106,7 +110,19 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
   prefetch on pointer / keyboard rest on an appearance control. `baseUrl` comes from the runtime config key
   `chargenSetUrl` (a same-origin path ending `chargen/v1/`; absent = `/chargen/v1/` on the page's origin), through
   `ACJS_CHARGEN_SET_URL` or the env file's `chargenSetUrl`.
-- **Swatches** are numbered buttons for now: the catalog carries palette ids, not colours.
+- **Swatches** are buttons painted with the real colour (the preview kit's `swatchColors`, preview/swatches.ts: the retail
+  creator's spot colours from the chargen set's palette data). A neutral hatched placeholder shows until the colour is known;
+  a colour the set lacks (or a page with no preview) shows the swatch's number instead. Labels stay "Hair color 3" etc.
+- **Starting styles never lock.** The creator is started `unlocked` (creatorState `Creator.unlocked`): a preset's `editable`
+  attributes / skills have no effect (the credits and rules still bound every change; Olthoi stay off). The style row ends
+  with a **Custom** chip: selected automatically the moment attributes or skills differ from the chosen style
+  (`isCustom`), pressing it changes no value, pressing a style again re-applies that style. The preset stays the LAST CHOSEN
+  style, so its `template_option` is what CharacterCreate carries for a custom build. The appearance lock still applies.
+- **Name.** The field starts with a generated name (`names.ts`) and the player can Create without typing. While the player
+  has not typed in the field, a heritage change, "Surprise me" or the "Another name" button suggests a new one, and a
+  NameInUse answer is replaced silently and retried once (any other refusal, or a typed name, keeps the inline error).
+- **Heritage hover.** Each heritage chip shows the augmentation that heritage starts with (hover and focus); the heritage
+  (i) and credits (i) tooltips: the heritage one opens below its icon.
 
 ## Character select
 
@@ -157,9 +173,12 @@ flag off it runs unchanged.
 
 - **One ACE session at a time, spaced.** ACE keeps a session for 2 s after its connection ends (`Session.Terminate`
   sets `TerminationEndTicks` to now + 2 s and `NetworkManager.Find` still returns it), and a login inside that window is
-  answered "account still logged on". So `ACE_RELEASE_MS` (3 s) separates every pair of sessions: `door.idle()` tracks
-  all of the door's headless sessions (sign-in, re-list, create) and resolves only once none runs and the last ended
-  3 s ago; the hand-off also waits until 3 s after the engine left; the re-list after a return starts 3 s after it.
+  answered "Cannot have two accounts logged on". So `ACE_RELEASE_MS` (3 s) separates every pair of sessions on the
+  account. Every headless session the door starts (sign-in, re-list, create) goes through one gate in `frontDoor.ts`:
+  they run one at a time, each starting only 3 s after the previous one ended, or after the engine's session ended
+  (`resume()` stamps that). `door.idle()` waits on the same gate; the hand-off also waits 3 s after the engine left.
+  Seen on stage before the gate covered the door's own sessions: the re-list on the way back from the creator started
+  while the create's session was still closing.
 - **Play.** main.ts `runLauncher` calls `takeLogin()` before the old stored login and the launcher: it resolves with the
   session's username and password and the chosen guid once Play is pressed and the waits above are over. main.ts logs
   in with them as a launcher login. On the CharacterList (asked before the old character select would be built, so it
