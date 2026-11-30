@@ -19,6 +19,8 @@ export const MAX_DEPTH = 2;
 export const ENTRY_BUDGET = 20_000;
 /** Wall-clock limit of one scan. */
 export const DEADLINE_MS = 5_000;
+/** A listing that never answers (a stalled share, a removed drive) is given up this long after the deadline. */
+export const SLACK_MS = 1_000;
 
 export type FolderPick =
   /** All three found (the File objects are the matches, unread), in role order. */
@@ -43,6 +45,11 @@ export interface ScanOptions {
   now?: () => number;
   entryBudget?: number;
   deadlineMs?: number;
+  /** Extra time beyond the deadline before a listing that never answers is given up (default SLACK_MS). */
+  slackMs?: number;
+  /** Timer seam (default setTimeout / clearTimeout). */
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (t: unknown) => void;
 }
 
 const REQUIRED_NAMES: readonly string[] = REQUIRED_ROLES.map((r) => DAT_FILE_NAMES[r]);
@@ -82,31 +89,47 @@ export async function pickGameFolder(win: unknown = globalThis, o: ScanOptions =
   const started = now();
   const budget = o.entryBudget ?? ENTRY_BUDGET;
   const deadline = o.deadlineMs ?? DEADLINE_MS;
+  const setTimer = o.setTimer ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms));
+  const clearTimer = o.clearTimer ?? ((t: unknown): void => clearTimeout(t as ReturnType<typeof setTimeout>));
+  let abandoned = false;
+  let timer: unknown = null;
+  // The whole scan races a timer: a listing that never answers cannot leave the choose buttons disabled forever.
+  const gaveUp = new Promise<FolderPick>((resolve) => {
+    timer = setTimer(() => { abandoned = true; resolve({ kind: 'missing', missing: [...REQUIRED_NAMES], truncated: true }); }, deadline + (o.slackMs ?? SLACK_MS));
+  });
+  try {
+    return await Promise.race([scan(root, now, started, budget, deadline, () => abandoned), gaveUp]);
+  } finally { clearTimer(timer); }
+}
+
+async function scan(root: DirHandleLike, now: () => number, started: number, budget: number, deadline: number, abandoned: () => boolean): Promise<FolderPick> {
   let seen = 0;
   let truncated = false;
+  let cutDepth = -1;
   const cands = new Map<string, Array<Candidate<FileHandleLike>>>();
   const have = (): boolean => REQUIRED_NAMES.every((n) => (cands.get(n)?.length ?? 0) > 0);
-  const over = (): boolean => { if (seen >= budget || now() - started > deadline) { truncated = true; return true; } return false; };
+  const over = (depth: number): boolean => {
+    if (abandoned() || seen >= budget || now() - started > deadline) { truncated = true; cutDepth = depth; return true; }
+    return false;
+  };
   try {
     // Breadth first, folders in name order. Once all three are found, deeper levels are not opened (the level that
-    // found the last one is finished first, so a copy beside it is still seen).
+    // found the last one is finished first, so a copy beside it is still seen). A folder is listed to its end (the
+    // budget bounds the cost), so a case-variant copy in the same folder is seen too.
     let level: Array<{ dir: DirHandleLike; path: string }> = [{ dir: root, path: root.name }];
     for (let depth = 0; level.length && depth <= MAX_DEPTH && !have() && !truncated; depth++) {
       const next: Array<{ dir: DirHandleLike; path: string }> = [];
       for (const { dir, path } of level) {
-        if (over()) break;
-        const here = new Set<string>();
+        if (over(depth)) break;
         try {
           for await (const entry of dir.values()) {
             seen++;
             if (entry.kind === 'directory') { if (depth < MAX_DEPTH) next.push({ dir: entry, path: `${path}/${entry.name}` }); }
             else {
               const n = wanted(entry.name);
-              if (n) { (cands.get(n) ?? cands.set(n, []).get(n)!).push({ depth, folder: path, item: entry }); here.add(n); }
+              if (n) (cands.get(n) ?? cands.set(n, []).get(n)!).push({ depth, folder: path, item: entry });
             }
-            // This folder has all three: nothing more to learn from it.
-            if (here.size === REQUIRED_NAMES.length) break;
-            if (over()) break;
+            if (over(depth)) break;
           }
         } catch (e) {
           if (depth === 0) throw e; // the chosen folder itself cannot be read
@@ -117,9 +140,13 @@ export async function pickGameFolder(win: unknown = globalThis, o: ScanOptions =
       level = next;
     }
   } catch { return { kind: 'failed' }; }
+  if (abandoned()) return { kind: 'failed' };
   try {
     const d = decide(cands, truncated);
     if (d.kind !== 'ok') return d;
+    // The scan was cut while the level a name was found at was still being read: a copy beside it may be unseen,
+    // so do not choose silently.
+    if (truncated && REQUIRED_NAMES.some((n) => Math.min(...cands.get(n)!.map((c) => c.depth)) === cutDepth)) return { kind: 'missing', missing: [], truncated: true };
     const files = await Promise.all(REQUIRED_NAMES.map((n) => d.items.get(n)!.getFile()));
     return { kind: 'files', files };
   } catch { return { kind: 'failed' }; }

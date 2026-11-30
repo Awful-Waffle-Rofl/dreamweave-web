@@ -336,12 +336,45 @@ function countingDir(name: string, gen: () => Iterable<{ kind: 'file' | 'directo
 const fileEntry = (n: string) => ({ kind: 'file' as const, name: n, getFile: async () => new File(['x'], n) });
 
 describe('the scan is bounded', () => {
-  it('stops listing a folder once all three are found (10^6 more entries are never pulled)', async () => {
+  it('a folder with the three files then 10^6 more entries is bounded by the budget, and not chosen silently', async () => {
     const pulled = { n: 0 };
     const gen = function* () { for (const n of NAMES) yield fileEntry(n); for (let i = 0; i < 1_000_000; i++) yield fileEntry(`junk${i}.bin`); };
     const r = await pickGameFolder({ showDirectoryPicker: async () => countingDir('Root', gen, pulled) });
-    expect(r.kind).toBe('files');
-    expect(pulled.n).toBeLessThanOrEqual(NAMES.length);
+    expect(r).toEqual({ kind: 'missing', missing: [], truncated: true });
+    expect(pulled.n).toBeLessThanOrEqual(ENTRY_BUDGET + 1);
+  });
+
+  it('a case-variant duplicate in the SAME folder is caught (the folder is listed to its end)', async () => {
+    const root = { kind: 'directory', name: 'Root', async *values() { yield fileEntry('client_portal.dat'); yield fileEntry('client_cell_1.dat'); yield fileEntry('client_local_English.dat'); yield fileEntry('Client_Portal.DAT'); } };
+    expect(await pickGameFolder({ showDirectoryPicker: async () => root })).toEqual({ kind: 'duplicate', name: 'client_portal.dat', folders: ['Root', 'Root'] });
+  });
+
+  it('cut by the budget with unscanned folders at the best depth: not chosen silently; the same tree uncut is chosen', async () => {
+    const tree = (): unknown => ({ kind: 'directory', name: 'Root', async *values() {
+      yield { kind: 'directory', name: 'a', async *values() { for (const n of NAMES) yield fileEntry(n); } };
+      yield { kind: 'directory', name: 'b', async *values() { yield fileEntry('readme.txt'); } };
+    } });
+    expect(await pickGameFolder({ showDirectoryPicker: async () => tree() }, { entryBudget: 5 })).toEqual({ kind: 'missing', missing: [], truncated: true });
+    expect((await pickGameFolder({ showDirectoryPicker: async () => tree() }, { entryBudget: 100 })).kind).toBe('files');
+  });
+
+  it('a listing that never answers is given up by the timer (the scan ends, the timer is cleared)', async () => {
+    const hung = { kind: 'directory', name: 'Root', values() { return { [Symbol.asyncIterator]() { return { next: () => new Promise<never>(() => undefined) }; } }; } };
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    const cleared: unknown[] = [];
+    const p = pickGameFolder({ showDirectoryPicker: async () => hung }, { setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: (t) => { cleared.push(t); } });
+    await ticks();
+    expect(timers).toHaveLength(1);
+    expect(timers[0].ms).toBeGreaterThan(5000); // deadline plus slack
+    timers[0].fn();
+    expect(await p).toEqual({ kind: 'missing', missing: NAMES, truncated: true });
+    expect(cleared).toEqual([1]);
+  });
+
+  it('a scan that finishes clears its timer', async () => {
+    const cleared: unknown[] = [];
+    await pickGameFolder(winWith({ 'client_portal.dat': 'a' }, []), { setTimer: () => 7, clearTimer: (t) => { cleared.push(t); } });
+    expect(cleared).toEqual([7]);
   });
 
   it(`gives up at ${ENTRY_BUDGET} entries when the files are not there`, async () => {
