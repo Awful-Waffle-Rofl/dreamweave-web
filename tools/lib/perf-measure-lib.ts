@@ -98,16 +98,32 @@ export function isTunnelVisible(f: { st: unknown; cover: boolean | null; hid: bo
 }
 
 /**
- * The "world is hidden from the player" predicate. True when the portal-space cover is up
- * (gameUI.portalSpaceCovering = GameUI.tunnelUp: the tunnel overlay is mounted, or the teleport state is
- * Tunnel or TunnelContinue) OR the world draw is hidden (gameUI.worldHiddenByPortalSpace = tunnelUp and
- * state != TunnelFadeOut). The second implies the first, so in practice this equals `cover === true`; both
- * are tested so the predicate stays right if the page ever reports them independently. State 5 (TunnelFadeOut)
- * counts as covered: the world is drawn but under the still-opaque tunnel. States 1 (WorldFadeOut) and
- * 6 (WorldFadeIn) are NOT covered: the world is on screen. Null (page not ready) is not covered.
+ * "The tunnel is on screen" predicate (the name predates the finding: it does NOT mean the world is harmless to
+ * stall under). True when the portal-space cover is up (gameUI.portalSpaceCovering = GameUI.tunnelUp: the tunnel
+ * overlay is mounted, or the teleport state is Tunnel or TunnelContinue) OR the world draw is hidden
+ * (gameUI.worldHiddenByPortalSpace = tunnelUp and state != TunnelFadeOut). The second implies the first, so in
+ * practice this equals `cover === true`; both are tested so it stays right if the page reports them independently.
+ * What the player sees: while this is true they look at the opaque full-screen TUNNEL overlay, never the world, so
+ * a long frame here freezes the tunnel (the tunnel is drawn on the main thread today). State 5 (TunnelFadeOut)
+ * is included: the world draws again under the still-opaque overlay (its first draw happens there), but the
+ * overlay is what is on screen. In states 1 (WorldFadeOut) and 6 (WorldFadeIn) this is false and the WORLD is on
+ * screen, so a long frame there freezes the world. Null (page not ready) is false here; shownPlane keeps that
+ * case apart as 'unknown'.
  */
 export function isWorldCovered(f: { cover: boolean | null; hid: boolean | null }): boolean {
   return f.cover === true || f.hid === true;
+}
+
+export type ShownPlane = 'tunnel' | 'world' | 'unknown';
+
+/**
+ * What is on screen for a portal record: 'tunnel' when cover === true or hid === true (a stall freezes the
+ * tunnel), 'unknown' when there is no record or cover is null (the page's game UI does not exist yet: boot and
+ * loading frames), else 'world' (a stall freezes the world).
+ */
+export function shownPlane(f: { cover: boolean | null; hid: boolean | null } | null | undefined): ShownPlane {
+  if (!f || f.cover === null) return 'unknown';
+  return f.cover === true || f.hid === true ? 'tunnel' : 'world';
 }
 
 /** A per-rAF record as the page recorder writes it (window.__fr). `phase` is window.__phase when a tool sets one. */
@@ -127,31 +143,43 @@ export interface LongFrameStates {
   /** The portal state record before / after the frame, as tagLongFrame finds them; null when absent or the record carries no state. */
   stateBefore: PortalState | null;
   stateAfter: PortalState | null;
-  /** isWorldCovered of each (false when the state is null). */
+  /** isWorldCovered of each = tunnel on screen (false when the state is null; see `shows` to tell that from world). */
   covered: { before: boolean; after: boolean };
+  /** shownPlane of each: what the player is looking at before / after the frame. */
+  shows: { before: ShownPlane; after: ShownPlane };
 }
 
 /** The numeric portal state around a long frame, from the same lookup tagLongFrame uses (so the two cannot disagree). */
 export function longFrameStates(records: StateRecord[], start: number, end: number): LongFrameStates {
   const { prev, next } = locateRecords(records, start, end);
   const stateBefore = prev?.state ?? null, stateAfter = next?.state ?? null;
-  return { stateBefore, stateAfter, covered: { before: !!stateBefore && isWorldCovered(stateBefore), after: !!stateAfter && isWorldCovered(stateAfter) } };
+  return { stateBefore, stateAfter, covered: { before: !!stateBefore && isWorldCovered(stateBefore), after: !!stateAfter && isWorldCovered(stateAfter) }, shows: { before: shownPlane(stateBefore), after: shownPlane(stateAfter) } };
 }
 
-export interface CoverSplitBucket { n: number; worstMs: number }
-export interface CoverSplit { n: number; covered: CoverSplitBucket; visible: CoverSplitBucket; edge: CoverSplitBucket }
+/** Just the `covered` and `shows` keys of longFrameStates, for tools that do not write the full state records. */
+export function coverFields(ls: LongFrameStates): { covered: LongFrameStates['covered']; shows: LongFrameStates['shows'] } {
+  return { covered: ls.covered, shows: ls.shows };
+}
+
+export interface CoverSplitBucket { n: number; over100: number; over250: number; worstMs: number }
+export interface CoverSplit { n: number; covered: CoverSplitBucket; visible: CoverSplitBucket; edge: CoverSplitBucket; unknown: CoverSplitBucket }
 
 /**
- * Split long frames by whether the player could see the world: covered = covered both before and after,
- * visible = covered neither before nor after, edge = mixed (the frame that raises or lowers the cover).
- * `dur` is the frame duration in ms.
+ * Split long frames by what the player is looking at (shownPlane before and after the frame). Exhaustive and
+ * mutually exclusive: n = covered.n + visible.n + edge.n + unknown.n.
+ *  - covered = TUNNEL on screen both before and after: a stall here freezes the tunnel.
+ *  - visible = WORLD on screen both before and after: a stall here freezes the world.
+ *  - edge = tunnel one side, world the other (the frame that raises or lowers the cover).
+ *  - unknown = either side has no record or no game UI yet (boot / loading); never counted in the other three.
+ * over100 / over250 count durations strictly greater than 100 / 250 ms (as tunnelCadence does); `dur` is ms.
  */
-export function coverSplit(rows: Array<{ dur: number; covered: { before: boolean; after: boolean } }>): CoverSplit {
-  const b = (): CoverSplitBucket => ({ n: 0, worstMs: 0 });
-  const out: CoverSplit = { n: rows.length, covered: b(), visible: b(), edge: b() };
+export function coverSplit(rows: Array<{ dur: number; shows: { before: ShownPlane; after: ShownPlane } }>): CoverSplit {
+  const b = (): CoverSplitBucket => ({ n: 0, over100: 0, over250: 0, worstMs: 0 });
+  const out: CoverSplit = { n: rows.length, covered: b(), visible: b(), edge: b(), unknown: b() };
   for (const r of rows) {
-    const k = r.covered.before && r.covered.after ? out.covered : !r.covered.before && !r.covered.after ? out.visible : out.edge;
-    k.n++; k.worstMs = Math.max(k.worstMs, r.dur);
+    const { before, after } = r.shows;
+    const k = before === 'unknown' || after === 'unknown' ? out.unknown : before === 'tunnel' && after === 'tunnel' ? out.covered : before === 'world' && after === 'world' ? out.visible : out.edge;
+    k.n++; if (r.dur > 100) k.over100++; if (r.dur > 250) k.over250++; k.worstMs = Math.max(k.worstMs, r.dur);
   }
   return out;
 }
@@ -160,6 +188,9 @@ export function coverSplit(rows: Array<{ dur: number; covered: { before: boolean
  * Page script: records one RafRecord per animation frame into window.__fr (the record at tick t holds
  * the state AFTER that frame's work). Install it before the page loads (addInitScript) or on a running
  * page (evaluate). Idempotent. Clock = performance.now(), the same clock as Long Animation Frames.
+ * Caveat: "the record holds the state AFTER that tick's frame" depends on this rAF callback running after GameUI's
+ * own teleport rAF loop in the same browser frame, which is registration order, not a guarantee. A state change
+ * can therefore land one record late, so the `edge` bucket of coverSplit is one frame fuzzy at state transitions.
  */
 export const PORTAL_RECORDER_JS = `(() => {
   if (window.__frRec) return; window.__frRec = true; window.__fr = window.__fr || [];
@@ -344,16 +375,18 @@ export function perFrameDeltas(samples: CounterSample[]): PerFrameDeltas {
 }
 
 /**
- * Did a chat burst produce chat lines? Pure. Only element growth counts: the chat log draws each line into
- * canvases (GameUI.renderACText -> renderChatText), so a line adds elements (a flex div plus its text canvas, 2 per
- * soak line in the committed samples: 77 -> 197 for 60 lines) but ~no textContent, which is why chatText never
- * moved (68 -> 68). Required growth is minFraction * lines elements (default 0.5): one element per line is the
- * floor of what a line adds, so half of that tolerates echoes the server dropped and lines the log cap trimmed
- * (the log trims by glyphs at 10000 -> 7500, or by lines at 300 -> 200 on the lines-capped era, never 60 lines
- * from a near-empty log) while a no-op burst (growth 0) or a lone stray element still fails.
+ * Did a chat burst produce chat lines? Pure. `added` = element nodes added under #hud-chat during the burst
+ * (a MutationObserver sum, descendants of added subtrees included), NOT net growth: the log trims on append
+ * (lines mode 300 -> 200, glyph mode 10000 -> 7500), so a correct run against a near-full log can show net growth
+ * of zero or less while every line was added. Text length is no evidence either: chat lines are drawn into
+ * canvases (GameUI.renderACText -> renderChatText), so textContent barely moves. The Windows baseline run on branch
+ * origin/perf/p1-baseline-results (verification/perf/chat-layout-2026-11-30T17-43-44-045Z-p1-chat.json) shows
+ * chatElementsBefore 77 -> After 197 and chatTextBefore 68 -> After 68 for 60 lines, i.e. 2 elements per line.
+ * Required: added >= ceil(minFraction * lines), default half of one element per line. One element per line is the
+ * floor of what a line adds, so half tolerates echoes the server dropped, while a no-op burst (0) or a lone stray
+ * node still fails.
  */
-export function chatBurstGrew(before: { elements: number }, after: { present: boolean; elements: number }, lines: number, minFraction = 0.5): { ok: boolean; growth: number; required: number } {
-  const growth = after.elements - before.elements;
+export function chatBurstProduced(present: boolean, added: number, lines: number, minFraction = 0.5): { ok: boolean; added: number; required: number } {
   const required = Math.ceil(minFraction * lines);
-  return { ok: after.present && growth >= required && growth > 0, growth, required };
+  return { ok: present && added >= required && added > 0, added, required };
 }

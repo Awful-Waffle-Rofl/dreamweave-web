@@ -260,7 +260,8 @@ if (RUN_SECS > 0) {
 
 const long = loaf.filter((e) => e.dur >= MIN_MS);
 // Portal state around each long frame (tagLongFrame; tunnel = before || after) and the tunnel cadence of each arrive phase.
-// tunnel = teleport animation active (isTunnelVisible), NOT world covered; covered = isWorldCovered (cover or world hidden).
+// tunnel = teleport animation active (isTunnelVisible), NOT world covered; covered = isWorldCovered = the TUNNEL is on screen
+// (a stall freezes the tunnel); shows = shownPlane ('tunnel' | 'world' | 'unknown'). coverSplit: covered / visible (world on screen) / edge / unknown.
 const stateRecords: StateRecord[] = stateFr.map(stateRecordOf);
 const arriveCadence: Record<string, ReturnType<typeof tunnelCadence>> = {};
 const arriveCoveredCadence: Record<string, ReturnType<typeof tunnelCadence>> = {};
