@@ -47,7 +47,6 @@ export const START_COPY = {
   show: 'Show',
   hide: 'Hide',
   showPasswordLabel: 'Show password',
-  hidePasswordLabel: 'Hide password',
   remember: 'Remember me on this device',
   rememberTip: 'Signs you straight in next time you open DreamWeave. Leave it off on a shared computer.',
   rememberTipLabel: 'About remember me',

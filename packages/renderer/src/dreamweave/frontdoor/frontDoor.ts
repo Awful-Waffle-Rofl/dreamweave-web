@@ -119,11 +119,21 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     if (key !== headerKey) { headerKey = key; headerSlot.replaceChildren(header(doc, m)); }
   };
   const unsub = store.subscribe(render);
-  doc.body.prepend(root);
-  render(store.get());
-  try { doc.getElementById('dwfd-acct')?.focus(); } catch { /* a detached or headless document */ }
-  // Mounted: the old stored-login return stays off while the door is up (README: the hand-off step clears it).
-  setFrontDoorActive(true);
+  try {
+    doc.body.prepend(root);
+    render(store.get());
+    try { doc.getElementById('dwfd-acct')?.focus(); } catch { /* a detached or headless document */ }
+    // Mounted: the old stored-login return stays off while the door is up (README: the hand-off step clears it).
+    setFrontDoorActive(true);
+  } catch (e) {
+    // A first render that throws must not leave a dead door covering the page or the old auto-login suppressed.
+    unsub();
+    files.dispose();
+    try { (handle as ViewHandle | null)?.dispose?.(); } catch { /* already broken */ }
+    root.remove();
+    setFrontDoorActive(false);
+    throw e;
+  }
 
   // Remember me: prefill from the stored account (only while the form is still empty).
   void deps.prefill?.().then((p) => {

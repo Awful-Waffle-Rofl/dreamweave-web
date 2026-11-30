@@ -29,9 +29,11 @@ export interface BootEntryDeps {
 /** Resolves once the player's game files are ready in OPFS, showing the first-run screen when they are not. */
 export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ firstRun: boolean }> {
   const useFrontDoor = deps.frontDoor !== null && deps.showFirstRun === undefined && (deps.frontDoor !== undefined || deps.runtimeConfig?.frontDoor === true);
-  // The front door has its own account step; the old creator offer is not shown while it is active.
-  const onboarding = useFrontDoor ? null : deps.onboarding !== undefined ? deps.onboarding
+  const buildOnboarding = async (): Promise<Onboarding | null> => deps.onboarding !== undefined ? deps.onboarding
     : deps.runtimeConfig?.chargenCatalogUrl ? (await import('../onboarding/entry.js')).makeOnboarding(deps.runtimeConfig) : null;
+  // The front door has its own account step; the old creator offer is not made while it is active, and is built
+  // only if the door fails to start (the fallback keeps the old creator offer).
+  let onboarding = useFrontDoor ? null : await buildOnboarding();
   const client = (deps.makeClient ?? (() => new GameFilesClient()))();
   let door: FrontDoor | null = null;
   let doorFailed = false;
@@ -61,6 +63,7 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
           const d = mount();
           if (d) { d.needFiles(); await d.whenFilesReady(); return; }
         }
+        if (useFrontDoor && doorFailed) onboarding = await buildOnboarding();
         const creator = onboarding && (await onboarding.needsCharacter().catch(() => false)) ? onboarding.firstRunEntry() : null;
         await (deps.showFirstRun ?? ((c, o) => showFirstRunScreen(c, o)))(client as GameFilesClient, { creator });
       },
@@ -70,7 +73,11 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
   }
   // Files ready at boot: no screen was needed, but the front door still stands in front of the game (it stays up
   // after the gate; the hand-off to the engine is a later step).
-  if (useFrontDoor && !door) mount()?.markFilesReady();
+  if (useFrontDoor && !door) {
+    const d = mount();
+    if (d) d.markFilesReady();
+    else onboarding = await buildOnboarding(); // the door failed: the old standalone creator offer below
+  }
   // Files ready and no account here yet: offer the creator on its own (Skip is remembered). Never blocks the boot on failure.
   if (onboarding) { try { await onboarding.offerStandalone(); } catch { /* the launcher still works without it */ } }
   return result;

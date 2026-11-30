@@ -208,7 +208,7 @@ export interface TextInput { wrap: HTMLElement; input: HTMLInputElement; toggle:
 /** A labelled text input; `toggle` adds the Show/Hide button of a password field (labels from the caller). */
 export function textField(doc: Document, o: {
   id: string; label: string; type?: 'text' | 'password'; autocomplete: string; placeholder?: string; value?: string;
-  showLabel?: string; hideLabel?: string; showAria?: string; hideAria?: string; onInput?: (v: string) => void;
+  showLabel?: string; hideLabel?: string; showAria?: string; onInput?: (v: string) => void;
 }): TextInput {
   const field = h(doc, 'div', 'dwfd-field');
   const label = h(doc, 'label', 'dwfd-label', o.label);
@@ -227,13 +227,12 @@ export function textField(doc: Document, o: {
     toggle.type = 'button';
     toggle.setAttribute('aria-controls', o.id);
     toggle.setAttribute('aria-pressed', 'false');
-    if (o.showAria) toggle.setAttribute('aria-label', o.showAria);
+    if (o.showAria) toggle.setAttribute('aria-label', o.showAria); // fixed: aria-pressed carries the on/off state
     toggle.addEventListener('click', () => {
       const show = input.type === 'password';
       input.type = show ? 'text' : 'password';
       toggle!.textContent = show ? o.hideLabel! : o.showLabel!;
       toggle!.setAttribute('aria-pressed', String(show));
-      if (o.showAria && o.hideAria) toggle!.setAttribute('aria-label', show ? o.hideAria : o.showAria);
     });
     wrap.append(input, toggle);
     field.append(label, wrap);

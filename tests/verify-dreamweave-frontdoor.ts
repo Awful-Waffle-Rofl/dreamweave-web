@@ -26,7 +26,7 @@ import { START_COPY, TODO_COPY, HEADER_COPY, fmtEta } from '../packages/renderer
 import { FRONT_DOOR_ROOT_ID, tip } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
-import { resetReturnWiring, returnFilesReady, returnRefreshBanner, returnTakeAutoLogin, setReturnSourceForTest, isFrontDoorActive } from '../packages/renderer/src/dreamweave/return/wiring.js';
+import { resetReturnWiring, returnFilesReady, returnLauncherShown, returnRefreshBanner, returnTakeAutoLogin, setReturnSourceForTest, isFrontDoorActive } from '../packages/renderer/src/dreamweave/return/wiring.js';
 import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../packages/renderer/src/dreamweave/files/types.js';
 
@@ -1106,7 +1106,7 @@ describe('review fixes: old auto-login off while the door is up, config flag, mo
     expect(toggle.getAttribute('aria-label')).toBe(START_COPY.showPasswordLabel);
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     toggle.click();
-    expect(toggle.getAttribute('aria-label')).toBe(START_COPY.hidePasswordLabel);
+    expect(toggle.getAttribute('aria-label')).toBe(START_COPY.showPasswordLabel); // fixed label; aria-pressed flips
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     expect(r.doc.querySelector('label .dwfd-tip')).toBeNull();
     for (const a of r.doc.querySelectorAll<HTMLAnchorElement>('.dwfd-nav a')) { expect(a.target).toBe('_blank'); expect(a.rel).toBe('noopener noreferrer'); }
@@ -1168,5 +1168,97 @@ describe('review fixes: old auto-login off while the door is up, config flag, mo
       expect(b.data.size).toBe(1);
       expect(r2.door.state().session).toBeNull();
     } finally { setAccountBackend(null); }
+  });
+
+  it('N1: a first render that throws leaves no door in the body, the auto-login flag off, and the gate falls back to the first-run plate', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { win, doc } = await dom();
+    (globalThis as { document?: Document }).document = doc;
+    try {
+      const real = await import('../packages/renderer/src/dreamweave/frontdoor/frontDoor.js');
+      const broken = () => real.createFrontDoor({
+        doc,
+        account: { server: 'dreamweave', bridgeUrl: 'wss://x', list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null },
+        files: { client: () => fakeClient() as unknown as FilesClientLike, pick: async () => [] },
+        prefill: async () => null,
+        // A view that throws on its first update, i.e. in the first render after the root is in the body.
+      });
+      // Drive the throw through the real createFrontDoor: sabotage the doc so the first render's header build fails.
+      const origCreate = doc.createElement.bind(doc);
+      let n = 0;
+      doc.createElement = ((tag: string, o?: unknown) => { if (tag === 'header' && n++ === 0) throw new Error('render boom'); return origCreate(tag, o as never); }) as typeof doc.createElement;
+      expect(broken).toThrow('render boom');
+      doc.createElement = origCreate as typeof doc.createElement;
+      expect(doc.getElementById(FRONT_DOOR_ROOT_ID)).toBeNull();
+      expect(isFrontDoorActive()).toBe(false);
+
+      // Through the boot gate: the real mount throws the same way once, and the first-run plate takes over.
+      let state: DatStateV1 | null = null;
+      const client = {
+        sweep: async () => ({ ok: true }), readState: async () => state, dispose: vi.fn(), onProgress: () => () => undefined,
+        start: vi.fn(async () => { state = { ...emptyState(), files: { portal: pinnedFile('portal'), cell: pinnedFile('cell'), local: pinnedFile('local') } }; return OK; }),
+      };
+      let first = true;
+      doc.createElement = ((tag: string, o?: unknown) => { if (tag === 'header' && first) { first = false; throw new Error('render boom'); } return origCreate(tag, o as never); }) as typeof doc.createElement;
+      const p = dreamweaveBootGate({
+        makeClient: () => client as never, verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x', frontDoor: true },
+        frontDoor: (o) => real.createFrontDoor({
+          doc, account: { server: 'dreamweave', bridgeUrl: o.bridgeUrl, list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null },
+          files: { client: () => client as never, pick: async () => [] }, prefill: async () => null,
+        }),
+      });
+      await ticks(10);
+      expect(doc.getElementById(FRONT_DOOR_ROOT_ID)).toBeNull();
+      expect(isFrontDoorActive()).toBe(false);
+      expect(doc.getElementById('dreamweave-first-run')).not.toBeNull();
+      const box = doc.querySelector<HTMLInputElement>('.first-run-consent-box')!;
+      box.checked = true;
+      box.dispatchEvent(new win.Event('change', { bubbles: true }));
+      doc.querySelector<HTMLButtonElement>('.first-run-start')!.click();
+      expect(await p).toEqual({ firstRun: true });
+    } finally { delete (globalThis as { document?: Document }).document; err.mockRestore(); }
+  });
+
+  it('N2: when the door fails, the fallback keeps the old creator offer', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { win, doc } = await dom();
+    (globalThis as { document?: Document }).document = doc;
+    try {
+      let state: DatStateV1 | null = null;
+      const client = {
+        sweep: async () => ({ ok: true }), readState: async () => state, dispose: vi.fn(), onProgress: () => () => undefined,
+        start: vi.fn(async () => { state = { ...emptyState(), files: { portal: pinnedFile('portal'), cell: pinnedFile('cell'), local: pinnedFile('local') } }; return OK; }),
+      };
+      const onboarding = { needsCharacter: vi.fn(async () => true), firstRunEntry: vi.fn(() => ({ label: 'Create your character while you wait', open: async () => 'closed' as const })), offerStandalone: vi.fn(async () => undefined) };
+      const p = dreamweaveBootGate({
+        makeClient: () => client as never, verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x', frontDoor: true },
+        frontDoor: () => { throw new Error('boom'); }, onboarding: onboarding as never,
+      });
+      await ticks(10);
+      expect(doc.querySelector('.first-run-create-character')).not.toBeNull(); // the creator button of the old screen
+      const box = doc.querySelector<HTMLInputElement>('.first-run-consent-box')!;
+      box.checked = true;
+      box.dispatchEvent(new win.Event('change', { bubbles: true }));
+      doc.querySelector<HTMLButtonElement>('.first-run-start')!.click();
+      await p;
+      expect(onboarding.firstRunEntry).toHaveBeenCalled();
+      expect(onboarding.offerStandalone).toHaveBeenCalled();
+    } finally { delete (globalThis as { document?: Document }).document; err.mockRestore(); }
+  });
+
+  it('N3: returnLauncherShown does not refresh the banner while the door is active', async () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const getAccountFn = vi.fn(async () => null);
+    setReturnSourceForTest({ getAccount: getAccountFn, markClaimed: async () => undefined, updatePassword: async () => undefined });
+    await returnFilesReady();
+    const r = await rig();
+    const calls = getAccountFn.mock.calls.length;
+    returnLauncherShown();
+    await tick();
+    expect(getAccountFn.mock.calls.length).toBe(calls);
+    r.door.dispose();
+    returnLauncherShown();
+    await tick();
+    expect(getAccountFn.mock.calls.length).toBeGreaterThan(calls);
   });
 });

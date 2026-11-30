@@ -55,7 +55,7 @@ export function returnLauncherShown(): void {
   const c = ctl();
   if (!c) return;
   c.noteManualLogin();
-  void c.refreshBanner();
+  if (!frontDoorActive) void c.refreshBanner();
 }
 
 /** The message and prefill for a refused stored login (bad credentials only), or null. */

@@ -35,7 +35,7 @@ export function createStartView(d: StartDeps): ViewHandle {
   form.style.gap = '16px';
   form.noValidate = true;
   const name = textField(doc, { id: 'dwfd-acct', label: C.accountNameLabel, autocomplete: 'username', placeholder: C.accountNamePlaceholder, onInput: (v) => d.account.setName(v) });
-  const pw = textField(doc, { id: 'dwfd-pw', label: C.passwordLabel, type: 'password', autocomplete: 'current-password', placeholder: C.passwordPlaceholder, showLabel: C.show, hideLabel: C.hide, showAria: C.showPasswordLabel, hideAria: C.hidePasswordLabel, onInput: (v) => d.account.setPassword(v) });
+  const pw = textField(doc, { id: 'dwfd-pw', label: C.passwordLabel, type: 'password', autocomplete: 'current-password', placeholder: C.passwordPlaceholder, showLabel: C.show, hideLabel: C.hide, showAria: C.showPasswordLabel, onInput: (v) => d.account.setPassword(v) });
   const remember = checkbox(doc, C.remember, { checked: true, onChange: (c) => d.account.setRemember(c) });
   // The (i) sits beside the label, not inside it: a click on the tooltip button must not toggle the box.
   const rememberRow = h(doc, 'div', 'dwfd-check-row', remember.label, tips[1].root);
