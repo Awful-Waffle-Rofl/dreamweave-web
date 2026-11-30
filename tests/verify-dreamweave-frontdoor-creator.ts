@@ -23,7 +23,7 @@ import {
 } from '../packages/renderer/src/dreamweave/onboarding/creatorState.js';
 import { generateName } from '../packages/renderer/src/dreamweave/frontdoor/creator/names.js';
 import { HERITAGE_AUGMENTATIONS, heritageAugmentation } from '../packages/renderer/src/dreamweave/frontdoor/creator/heritageAugs.js';
-import { resolveSwatches, skinShadeOf, type SwatchData } from '../packages/renderer/src/dreamweave/frontdoor/preview/swatches.js';
+import { resolveSwatches, retryingBodyWeights, skinShadeOf, type IndexWeights, type SwatchData } from '../packages/renderer/src/dreamweave/frontdoor/preview/swatches.js';
 import { heritageDisplayName } from '../packages/renderer/src/dreamweave/select/summaries.js';
 import { swatchRef } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
 import { creatorCharacterCreate, creatorCharacterInfo } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
@@ -1639,6 +1639,51 @@ describe('round 4: the Gear Knight look list', () => {
     fk(r, 'look:colors:primary:1').click();
     await ticks();
     expect(styleNow()).toBe((s0 + 1) % 7);
+  });
+
+  /**
+   * The view over the real resolveSwatches and retryingBodyWeights: every palette has a white retail spot and a dark
+   * (10, 20, 30) entry where the fixture body's texels are. `reads` answers each body-weights read in turn.
+   */
+  async function gearViewWith(reads: Array<IndexWeights | null>) {
+    const white = argbOf(255, 255, 255), dark = argbOf(10, 20, 30);
+    const palette = Array.from({ length: 2048 }, (_, i) => ([0xb0, 0x103, 0xd0].includes(i) ? white : [0x10, 0xc8, 0x110].includes(i) ? dark : 0));
+    const ids = Array.from({ length: 30 }, (_, i) => 0x04000100 + i);
+    const data: SwatchData = {
+      sex: () => ({ hairColorList: Array(9).fill(0x0f000100), eyeColorList: ids.slice(0, 9), skinPalSet: 0x0f000101 }) as never,
+      clothingPalSet: () => null,
+      paletteSet: () => ids,
+      palette: () => palette,
+      paletteForShade: () => ids[0],
+      ensure: async () => undefined,
+      bodyIndexWeights: retryingBodyWeights(async () => (reads.length ? reads.shift()! : null)),
+    };
+    const r = await creatorRig();
+    const p = r.previews[0];
+    let asks = 0;
+    p.swatchColors = async (_h, _g, refs) => { asks++; return resolveSwatches(data, refs); };
+    fk(r, 'her:6').click();
+    await ticks();
+    const tertiary = () => all<HTMLButtonElement>(r, '[aria-label="Tertiary color"] .dwfc-sw');
+    const rerender = async () => { fk(r, `sw:colors:tertiary:${(Number(tertiary().findIndex((b) => b.getAttribute('aria-pressed') === 'true')) + 1) % 9}`).click(); await ticks(); };
+    return { r, tertiary, rerender, asks: () => asks };
+  }
+  const argbOf = (r: number, g: number, b: number): number => (0xff000000 | (r << 16) | (g << 8) | b) >>> 0;
+
+  it('view: a Gear weights read that is not ready leaves the swatches pending, and the next render paints the body colour (never the light spot)', async () => {
+    const v = await gearViewWith([null, new Map([[0x10, 1], [0xc8, 1], [0x110, 1]])]);
+    expect(v.tertiary().every((b) => b.hasAttribute('data-pending'))).toBe(true); // not the white spots
+    await v.rerender();
+    expect(v.tertiary().map((b) => b.style.backgroundColor)).toEqual(Array(9).fill(cssColor(v.r, '#0a141e')));
+  });
+
+  it('view: a set that never carries the atlas stops asking after the cap and falls back to the retail spots', async () => {
+    const v = await gearViewWith([]);
+    for (let i = 0; i < 6; i++) await v.rerender();
+    expect(v.tertiary().map((b) => b.style.backgroundColor)).toEqual(Array(9).fill(cssColor(v.r, '#ffffff')));
+    const n = v.asks();
+    await v.rerender(); await v.rerender();
+    expect(v.asks()).toBe(n); // settled: no more asks
   });
 
   it('view: picking Gear shows one Colors tab with Primary / Secondary / Tertiary rows; their swatches are labelled by row; picking Aluvian brings Face / Hair back', async () => {

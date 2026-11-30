@@ -123,7 +123,9 @@ export async function resolveSwatches(data: SwatchData, refs: readonly SwatchRef
   const byStyle = new Map<number, IndexWeights | null>();
   if (data.bodyIndexWeights) {
     for (const st of new Set(refs.filter((r) => r.kind !== 'clothing').map(styleOf))) {
-      byStyle.set(st, await data.bodyIndexWeights(st).catch(() => null));
+      // A rejection (the atlas not resident yet: retryingBodyWeights) rejects the whole call, so the view keeps its
+      // placeholders and asks again; resolving with the retail spots would cache the too-light colours for good.
+      byStyle.set(st, await data.bodyIndexWeights(st));
     }
   }
   return plans.map((p, i): string | null => {
@@ -212,6 +214,35 @@ export async function figureBodyIndexWeights(figures: PreviewFigures, heritage: 
 /** One body-weights read per PreviewFigures + heritage + sex + style; only a usable (non-null) count is kept. */
 const bodyWeightsCache = new WeakMap<PreviewFigures, Map<string, Promise<IndexWeights | null>>>();
 
+/** How many reads a style's body weights get before its swatches settle for the retail spots. */
+export const BODY_WEIGHTS_TRIES = 3;
+
+/** The body weights of a style are not readable yet (its atlas has not arrived): ask again later. */
+export class BodyWeightsPending extends Error {
+  constructor(readonly style: number, readonly tries: number) { super(`body weights for style ${style} not readable yet (try ${tries})`); }
+}
+
+/**
+ * `read` with a per-style retry cap: a null or failed read rejects (BodyWeightsPending) for the first `tries - 1`
+ * misses, so the caller asks again, and resolves null on the last, so a set that never carries the atlas settles
+ * for the retail spots instead of asking forever. A usable read resets that style's count.
+ */
+export function retryingBodyWeights(read: (style: number) => Promise<IndexWeights | null>, tries = BODY_WEIGHTS_TRIES): (style: number) => Promise<IndexWeights | null> {
+  const misses = new Map<number, number>();
+  return async (style) => {
+    let w: IndexWeights | null = null;
+    try { w = await read(style); } catch { w = null; }
+    if (w) { misses.delete(style); return w; }
+    const n = (misses.get(style) ?? 0) + 1;
+    misses.set(style, n);
+    if (n < tries) throw new BodyWeightsPending(style, n);
+    return null;
+  };
+}
+
+/** One retrying reader per PreviewFigures + heritage + sex (figureSwatchData is made per call; the counts must last). */
+const bodyWeightsReaders = new WeakMap<PreviewFigures, Map<string, (style: number) => Promise<IndexWeights | null>>>();
+
 /** SwatchData over a PreviewFigures' resident DAT for one heritage + sex (its pack must be loaded: `fetcher.pack`). */
 export function figureSwatchData(figures: PreviewFigures, heritage: number, gender: number): SwatchData {
   const gearList = (sex: SexCG, g: SwatchGarment) => g === 'headgear' ? sex.headgearList : g === 'shirts' ? sex.shirtList : g === 'pants' ? sex.pantsList : sex.footwearList;
@@ -229,17 +260,27 @@ export function figureSwatchData(figures: PreviewFigures, heritage: number, gend
     ensure: async (ids) => { if (ids.length) await figures.fetcher.ensure(heritage, gender, ids); },
     // Only the Gear Knight, by heritage id: its body is the face colours (see the module comment).
     bodyIndexWeights: heritage === GEAR_KNIGHT_HERITAGE ? (style) => {
-      let byPair = bodyWeightsCache.get(figures);
-      if (!byPair) { byPair = new Map(); bodyWeightsCache.set(figures, byPair); }
-      const key = `${heritage}:${gender}:${style}`;
-      let p = byPair.get(key);
-      if (!p) {
-        p = figureBodyIndexWeights(figures, heritage, gender, style);
-        // A failed fetch, or a null count (a texture that did not arrive), is not remembered: the next ask tries again.
-        p.then((w) => { if (!w && byPair!.get(key) === p) byPair!.delete(key); }, () => { if (byPair!.get(key) === p) byPair!.delete(key); });
-        byPair.set(key, p);
-      }
-      return p;
+      let readers = bodyWeightsReaders.get(figures);
+      if (!readers) { readers = new Map(); bodyWeightsReaders.set(figures, readers); }
+      let reader = readers.get(`${heritage}:${gender}`);
+      if (!reader) { reader = retryingBodyWeights((st) => cachedBodyWeights(figures, heritage, gender, st)); readers.set(`${heritage}:${gender}`, reader); }
+      return reader(style);
     } : undefined,
   };
+}
+
+/** figureBodyIndexWeights, kept per style once usable (a null or failed read is dropped: the next ask reads again). */
+function cachedBodyWeights(figures: PreviewFigures, heritage: number, gender: number, style: number): Promise<IndexWeights | null> {
+  let byPair = bodyWeightsCache.get(figures);
+  if (!byPair) { byPair = new Map(); bodyWeightsCache.set(figures, byPair); }
+  const key = `${heritage}:${gender}:${style}`;
+  let p = byPair.get(key);
+  if (!p) {
+    const read = figureBodyIndexWeights(figures, heritage, gender, style);
+    p = read;
+    // A failed fetch, or a null count (a texture that did not arrive), is not remembered: the next ask tries again.
+    read.then((w) => { if (!w && byPair!.get(key) === read) byPair!.delete(key); }, () => { if (byPair!.get(key) === read) byPair!.delete(key); });
+    byPair.set(key, read);
+  }
+  return p;
 }

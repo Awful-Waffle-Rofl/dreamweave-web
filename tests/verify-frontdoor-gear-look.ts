@@ -16,7 +16,7 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import {
-  figureSwatchData, resolveSwatches, skinShadeOf, weightedRangeColor, type SwatchData, type SwatchRef,
+  BODY_WEIGHTS_TRIES, BodyWeightsPending, figureSwatchData, resolveSwatches, retryingBodyWeights, skinShadeOf, weightedRangeColor, type SwatchData, type SwatchRef,
 } from '../packages/renderer/src/dreamweave/frontdoor/preview/swatches.js';
 import type { PreviewFigures } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
@@ -61,9 +61,23 @@ describe('Gear Knight swatches: the body\'s own colour (no DATs)', () => {
     expect(weightedRangeColor(eyes, new Map([[0x150, 9]]), 'eyes')).toBeNull();
   });
 
-  it('a range the body does not use keeps its retail spot; a failed weights read falls back to the spots', async () => {
+  it('a range the body does not use keeps its retail spot; a weights read that rejects rejects the call (the view asks again), never a silent spot', async () => {
     expect(await resolveSwatches(data({ bodyIndexWeights: async () => new Map([[0x10, 1]]) }), refs)).toEqual(['#1e3c5a', '#ffff00', '#646464']);
-    expect(await resolveSwatches(data({ bodyIndexWeights: () => Promise.reject(new Error('offline')) }), refs)).toEqual(['#fafafa', '#ffff00', '#646464']);
+    await expect(resolveSwatches(data({ bodyIndexWeights: () => Promise.reject(new BodyWeightsPending(0, 1)) }), refs)).rejects.toBeInstanceOf(BodyWeightsPending);
+  });
+
+  it(`retryingBodyWeights: a null or failed read rejects (pending) until miss ${BODY_WEIGHTS_TRIES} of ${BODY_WEIGHTS_TRIES}, which settles for null; per style; a usable read resets`, async () => {
+    const answers: Array<Map<number, number> | null | 'throw'> = [null, 'throw', null, new Map([[1, 1]])];
+    const read = retryingBodyWeights(async () => { const a = answers.shift(); if (a === 'throw') throw new Error('404'); return a ?? null; });
+    await expect(read(2)).rejects.toBeInstanceOf(BodyWeightsPending);
+    await expect(read(2)).rejects.toBeInstanceOf(BodyWeightsPending);
+    expect(await read(2)).toBeNull(); // the cap: the retail spots from here on
+    expect(await read(4)).toEqual(new Map([[1, 1]])); // another style has its own count
+    const flaky = [null, new Map([[1, 1]]), null];
+    const r2 = retryingBodyWeights(async () => flaky.shift() ?? null);
+    await expect(r2(0)).rejects.toBeInstanceOf(BodyWeightsPending);
+    expect(await r2(0)).not.toBeNull();
+    await expect(r2(0)).rejects.toBeInstanceOf(BodyWeightsPending); // the count restarted after the usable read
   });
 
   it('each ref is coloured from the body weights of its own hair style (absent = style 0); one read per style', async () => {
@@ -217,7 +231,7 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
         fetcher: { ensure: async () => { ensures++; return { fetched: [], unknownRoots: [] }; } },
       } as unknown as PreviewFigures;
       const data = figureSwatchData(figures, 6, gender);
-      expect(await data.bodyIndexWeights!(0)).toBeNull();
+      await expect(data.bodyIndexWeights!(0)).rejects.toBeInstanceOf(BodyWeightsPending); // not yet: ask again
       firstAskDone = true;
       const before = ensures;
       const w = await data.bodyIndexWeights!(0);
