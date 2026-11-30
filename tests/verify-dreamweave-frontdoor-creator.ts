@@ -27,7 +27,7 @@ import { swatchRef } from '../packages/renderer/src/dreamweave/frontdoor/creator
 import { creatorCharacterCreate, creatorCharacterInfo } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import { defaultRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import type { ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
-import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import { createFrontDoor, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { chargenBaseUrl } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { CREATOR_FD_COPY as C, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
@@ -299,7 +299,7 @@ async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number
   const door = createFrontDoor({
     doc,
     // The ACE release gate never waits unless a test brings its own clock (timing: verify-dreamweave-frontdoor-handoff.ts).
-    clock: o.clock ?? { now: () => 0, sleep: async () => undefined },
+    clock: o.clock ?? instantClock(),
     account: {
       server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: o.delayMs ?? 0,
       list: async () => o.outcome ?? NO_CHARS, save: async () => undefined, getStored: async () => null,
@@ -358,7 +358,7 @@ describe('routing', () => {
     const r = await rig();
     r.door.dispose();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const bare = createFrontDoor({ doc: r.doc, account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => NO_CHARS, save: async () => undefined, getStored: async () => null }, files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] } });
+    const bare = createFrontDoor({ doc: r.doc, clock: instantClock(), account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => NO_CHARS, save: async () => undefined, getStored: async () => null }, files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] } });
     const set = (id: string, v: string): void => { const i = r.doc.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new r.win.Event('input', { bubbles: true })); };
     set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
     r.doc.querySelector('form')!.dispatchEvent(new r.win.Event('submit', { cancelable: true, bubbles: true }));
