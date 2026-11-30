@@ -265,8 +265,8 @@ describe('worker tunnel draw loop', () => {
     t.setView(f.rollDeg, f.viewDistanceRatio);
     t.render();
     const posted = { at: 1_001_800, roll: f.rollDeg, ratio: f.viewDistanceRatio };
-    for (const w of [0, 16, 500, 5000, 60_000]) {
-      rig.workerNow = w; // the worker's clock moves on; the pinned draw must not
+    for (const dt of [0, 16, 500, 5000, 60_000]) {
+      rig.mainNow = posted.at + dt; // the worker's clock moves on past the pinned time; the pinned draw must not
       rig.stepFrame();
     }
     const drawn = rig.side.target!.draws.slice(-6);
