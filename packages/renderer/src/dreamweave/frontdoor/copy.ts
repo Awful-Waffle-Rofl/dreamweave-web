@@ -260,3 +260,11 @@ export const SELECT_COPY = {
   // TODO(owner copy): after the hand-off ran (the engine takes over in a later step).
   entering: 'Entering Dereth...',
 } as const;
+
+/** The hand-off to the game (handoff.ts): the banners on the select screen when an enter did not reach the world. */
+export const HANDOFF_COPY = {
+  // TODO(owner copy): the chosen character is not on the account's list any more (deleted elsewhere, say).
+  characterMissing: 'That character is no longer on this account.',
+  // TODO(owner copy): Play was pressed but the world never came up.
+  enterTimedOut: 'Entering the world took too long. Please try again.',
+} as const;

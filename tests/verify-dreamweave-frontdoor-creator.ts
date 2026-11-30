@@ -745,6 +745,25 @@ describe('Create', () => {
     expect(r.creates).toHaveLength(1);
   });
 
+  it('a create still running holds the door\'s idle() (the engine hand-off waits on it), even after Back; it resolves when the create ends', async () => {
+    const r = await creatorRig({ outcome: TWO_CHARS });
+    byText(r, 'button', TODO_COPY.createNew).click();
+    await ticks(4);
+    typeName(r, 'Aelith Vane');
+    let release: () => void = () => undefined;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    let idle = false;
+    void r.door.idle().then(() => { idle = true; });
+    r.door.show('character'); // the player left the creator mid-create
+    await ticks(6);
+    expect(r.creates).toHaveLength(1);
+    expect(idle).toBe(false);
+    release();
+    await ticks(8);
+    expect(idle).toBe(true);
+  });
+
   it('createForSession: the CharacterCreate it builds carries Holtburg as its last field, and it never touches a record of another account', async () => {
     const c = startCreator(catalogOf(richRaw()), 'free-mage', seeded(8))!;
     setName(c, 'Aelith Vane');
