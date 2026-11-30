@@ -19,6 +19,7 @@ import { parseCatalog, type ChargenCatalog } from '../packages/renderer/src/drea
 import {
   attributeCreditsLeft, isEdited, setAttribute, setHeritage, setName, skillCreditsLeft, skillLevel, startCreator,
   stepSkill, switchPreset, canStepSkill, setAttributeClamped, isCustom, markCustom, nameAcceptable, skillEditMode, canEditAttributes, type Creator,
+  setAppearanceIndex, setShade,
 } from '../packages/renderer/src/dreamweave/onboarding/creatorState.js';
 import { generateName } from '../packages/renderer/src/dreamweave/frontdoor/creator/names.js';
 import { HERITAGE_AUGMENTATIONS, heritageAugmentation } from '../packages/renderer/src/dreamweave/frontdoor/creator/heritageAugs.js';
@@ -36,7 +37,7 @@ import { SKILL_COPY, SKILL_COPY_TODO } from '../packages/renderer/src/dreamweave
 import { FIT_MIN_HEIGHT, FIT_MIN_WIDTH, fitCompact, fitMode } from '../packages/renderer/src/dreamweave/frontdoor/creator/fit.js';
 import { startAreaFor, townIndex } from '../packages/renderer/src/dreamweave/frontdoor/creator/startArea.js';
 import { createForSession, type CreateResult } from '../packages/renderer/src/dreamweave/frontdoor/creator/create.js';
-import { lookRows, lookTabs, skillGroups } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
+import { applyLook, lookRows, lookTabs, skillGroups } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
 import type { PreviewStatus, SwatchRef } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
 import { createCreatorView } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import type { PreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
@@ -878,7 +879,8 @@ describe('model: skills and look', () => {
     const c = startCreator(catalogOf(richRaw()), 'free-mage', seeded(10))!;
     expect(lookTabs(c)).toEqual(['face', 'hair', 'clothes']);
     setHeritage(c, 6);
-    expect(lookTabs(c)).toEqual(['face', 'hair']);
+    // Round 4: the Gear Knight's Face and Hair are one Colors list (owner, 2026-11-30); still no clothes tab.
+    expect(lookTabs(c)).toEqual(['colors']);
     expect(lookRows(c, 'clothes')).toEqual([]);
   });
 });
@@ -1565,5 +1567,76 @@ describe('the Game files screen over the real creator', () => {
     expect(one<HTMLInputElement>(r, '.dwfc-name-input')).toBe(input);
     expect(input.value).toBe('Half Typed');
     expect(r.door.state().view).toBe('creator');
+  });
+});
+
+// -------------------------------------------------------------------------
+// Owner (2026-11-30): the Gear Knight's look is its three face colours. Heritage 6 (by id) gets one list, Primary =
+// hair colour, Secondary = skin shade, Tertiary = eye colour, in place of the Face and Hair tabs; its eye strip, nose
+// and mouth (identity ObjDescs on an invisible head, verify-frontdoor-gear-look.ts) are gone. Presentation only:
+// the CharacterCreate fields are the same ones.
+describe('round 4: the Gear Knight look list', () => {
+  const GEAR = 6;
+  const gearCreator = (): Creator => {
+    const c = startCreator(catalogOf(richRaw()), 'warrior-placeholder', seeded(4), { unlocked: true })!;
+    expect(setHeritage(c, GEAR)).toBe(true);
+    return c;
+  };
+
+  it('model: heritage 6 has one Colors list of three rows (Primary keeps the visible hair-style stepper, Tertiary has none); other heritages keep Face / Hair', () => {
+    const c = gearCreator();
+    expect(lookTabs(c)).toEqual(['colors']);
+    const rows = lookRows(c, 'colors');
+    expect(rows.map((r) => [r.key, r.label, r.stepper, r.values, r.swatchCount])).toEqual([
+      ['primary', 'Primary color', true, 7, 9],
+      ['secondary', 'Secondary color', true, 30, 30],
+      ['tertiary', 'Tertiary color', false, 0, 9],
+    ]);
+    expect(lookRows(c, 'face').length).toBeGreaterThan(0); // the specs still exist; the tab is simply not offered
+    expect(swatchRef(c, 'colors', 'primary', 4)).toEqual({ kind: 'hair', index: 4 });
+    expect(swatchRef(c, 'colors', 'secondary', 0)).toEqual({ kind: 'skin', shade: skinShadeOf(0, 30) });
+    expect(swatchRef(c, 'colors', 'tertiary', 8)).toEqual({ kind: 'eyes', index: 8 });
+    const aluvian = startCreator(catalogOf(richRaw()), 'warrior-placeholder', seeded(4), { unlocked: true })!;
+    expect(setHeritage(aluvian, 1)).toBe(true);
+    expect(lookTabs(aluvian)).toEqual(['face', 'hair', 'clothes']);
+  });
+
+  it('the rows set exactly the hair colour, skin shade and eye colour fields, and the CharacterCreate bytes match setting those fields directly', () => {
+    const viaRows = gearCreator();
+    expect(applyLook(viaRows, 'colors', 'primary', { swatch: 5 })).toBe(true);
+    expect(applyLook(viaRows, 'colors', 'secondary', { swatch: 17 })).toBe(true);
+    expect(applyLook(viaRows, 'colors', 'tertiary', { swatch: 2 })).toBe(true);
+    expect(applyLook(viaRows, 'colors', 'primary', { step: 1 })).toBe(true);
+    expect(applyLook(viaRows, 'colors', 'tertiary', { step: 1 })).toBe(false); // no stepper: nothing to step
+    const direct = gearCreator();
+    const style = direct.choices.appearance.hairStyle;
+    expect(setAppearanceIndex(direct, 'hairColor', 5)).toBe(true);
+    expect(setShade(direct, 'skinHue', skinShadeOf(17, 30))).toBe(true);
+    expect(setAppearanceIndex(direct, 'eyeColor', 2)).toBe(true);
+    expect(setAppearanceIndex(direct, 'hairStyle', (style + 1) % 7)).toBe(true);
+    expect(viaRows.choices.appearance).toEqual(direct.choices.appearance);
+    const bytes = (c: Creator) => Array.from(new Uint8Array(creatorCharacterCreate(c, 'lanternrunner')));
+    expect(bytes(viaRows)).toEqual(bytes(direct));
+  });
+
+  it('view: picking Gear shows one Colors tab with Primary / Secondary / Tertiary rows; their swatches are labelled by row; picking Aluvian brings Face / Hair back', async () => {
+    const r = await creatorRig();
+    fk(r, 'her:6').click();
+    await ticks();
+    expect(all(r, '[role="tab"]').map((t) => t.textContent)).toEqual(['Colors']);
+    const rows = all(r, '.dwfc-row');
+    expect(rows.map((x) => x.querySelector('.dwfc-row-label')!.textContent)).toEqual(['Primary color', 'Secondary color', 'Tertiary color']);
+    expect(rows.map((x) => x.querySelectorAll('.dwfc-step').length)).toEqual([2, 2, 0]);
+    expect(all(r, '[aria-label="Tertiary color"] .dwfc-sw')).toHaveLength(9);
+    expect(all(r, '[aria-label="Primary color"] .dwfc-sw')[0].getAttribute('aria-label')).toBe('Primary color 1');
+    fk(r, 'sw:colors:tertiary:3').click();
+    expect(fk(r, 'sw:colors:tertiary:3').getAttribute('aria-pressed')).toBe('true');
+    // the swatch asks are the same hair / skin / eyes refs, so the kit can colour them
+    const kinds = new Set(r.previews[0].swatchAsks.flatMap((a) => a.refs).map((x) => x.kind));
+    expect([...kinds].sort()).toEqual(['eyes', 'hair', 'skin']);
+    fk(r, 'her:1').click();
+    await ticks();
+    expect(all(r, '[role="tab"]').map((t) => t.textContent)).toEqual(['Face', 'Hair', 'Clothes']);
+    expect(all(r, '.dwfc-row-label').map((t) => t.textContent)).toEqual(['Eyes', 'Nose', 'Mouth', 'Skin']);
   });
 });

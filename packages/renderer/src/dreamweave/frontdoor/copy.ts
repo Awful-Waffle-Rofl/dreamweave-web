@@ -169,6 +169,10 @@ export const CREATOR_FD_COPY = {
   bodyGroup: 'Body type',
   appearanceTabs: 'Appearance',
   tabFace: 'Face', tabHair: 'Hair', tabClothes: 'Clothes',
+  // The Gear Knight's one look list (owner, 2026-11-30): hair colour = Primary, skin = Secondary, eyes = Tertiary.
+  // TODO(owner copy): the name of the tab those three rows sit under.
+  tabColors: 'Colors',
+  rowPrimary: 'Primary color', rowSecondary: 'Secondary color', rowTertiary: 'Tertiary color',
   rowEyes: 'Eyes', rowNose: 'Nose', rowMouth: 'Mouth', rowSkin: 'Skin', rowHair: 'Hair style',
   rowHeadgear: 'Headgear', rowShirt: 'Shirt', rowTrousers: 'Trousers', rowFootwear: 'Footwear',
   swatchEyes: 'Eye color', swatchSkin: 'Skin tone', swatchHair: 'Hair color', swatchShirt: 'Shirt color',
