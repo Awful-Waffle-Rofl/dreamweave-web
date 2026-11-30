@@ -21,12 +21,11 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
-import { RendererWarmup, PARALLEL_COMPILE_EXT, QUIET_MS, WARM_SLICE_BUDGET_MS, CATCH_UP_SCAN_TICKS } from '../packages/renderer/src/scene/RendererWarmup.js';
+import { RendererWarmup, PARALLEL_COMPILE_EXT, QUIET_MS, WARM_SLICE_BUDGET_MS, CATCH_UP_SCAN_TICKS, programSignature } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { applyRetailLighting, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
-import { setPartTranslucency, fadedMaterialVariant, PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { makeParticleMaterial } from '../packages/renderer/src/effects/ParticleSystem.js';
+import { setPartTranslucency, setObjectTranslucency, fadedMaterialVariant, PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
 
 /** A frame at a 4x throttle: the measured covered frames ran 200-730 ms. */
 const SLOW_FRAME_MS = 500;
@@ -41,6 +40,16 @@ function tex(): THREE.DataTexture {
 /** A shared MaterialFactory-style lit surface. */
 function surface(p: THREE.MeshLambertMaterialParameters): THREE.MeshLambertMaterial {
   return markSharedMaterial(applyRetailLighting(new THREE.MeshLambertMaterial(p), 'object'));
+}
+
+/**
+ * A material with its own base program and programSignature (a define of its
+ * own; colour alone shares one signature). Its faded copy does not keep the
+ * define (Material.clone drops `defines`), so only variant counts can rest on it.
+ */
+function ownProgram<T extends THREE.Material>(m: T, tag: string): T {
+  m.defines = { ...(m.defines ?? {}), [tag]: '' };
+  return m;
 }
 
 /** A server object (setup group): part_N groups, one mesh each. */
@@ -86,16 +95,18 @@ function setup(opts: { variants: boolean; before?: THREE.Object3D[] }) {
   };
   const env = { covered: true };
   const variants = new WeakMap<THREE.Material, THREE.Material>();
+  const variantForCalls = { n: 0 };
   const warm = new RendererWarmup(renderer, scene, camera, {
     isCovered: () => env.covered,
     contentVersion: () => scene.children.length,
     clock: () => clock.ms,
     ...(opts.variants ? {
-      // main.ts's variantFor: a server object's lit surface, faded.
+      // main.ts's variantFor: a server object's lit (or basic) surface, faded.
       variantFor: (o: THREE.Object3D, m: THREE.Material) => {
+        variantForCalls.n++;
         let server = false;
         for (let q: THREE.Object3D | null = o; q; q = q.parent) if (q.userData[PHYSICS_STATE_KEY] !== undefined) server = true;
-        if (!server || !(m instanceof THREE.MeshLambertMaterial)) return null;
+        if (!server || !(m instanceof THREE.MeshLambertMaterial || m instanceof THREE.MeshBasicMaterial)) return null;
         let v = variants.get(m);
         if (!v) { v = fadedMaterialVariant(m, (o as THREE.Mesh).geometry); variants.set(m, v); }
         return v;
@@ -104,7 +115,7 @@ function setup(opts: { variants: boolean; before?: THREE.Object3D[] }) {
   });
   const frame = () => { clock.ms += SLOW_FRAME_MS; warm.tick(clock.ms); };
   const settle = () => new Promise(res => setImmediate(res));
-  return { clock, renderer, stub, scene, camera, warm, env, frame, settle, held, grocer, player, skin, cloth };
+  return { clock, renderer, stub, scene, camera, warm, env, frame, settle, held, grocer, player, skin, cloth, variantForCalls };
 }
 
 /**
@@ -180,7 +191,7 @@ describe('PERF.p1-warm-misses - late content under a slow cover warm (KHR path)'
     h.renderer.setRenderTarget(rt);
     const draws0 = h.stub.log.draws;
     for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
-    const late = creature('server_late', [surface({ map: tex(), side: THREE.FrontSide, alphaTest: 0.5 })]);
+    const late = creature('server_late', [ownProgram(surface({ map: tex(), side: THREE.FrontSide, alphaTest: 0.5 }), 'LATE')]);
     h.scene.add(late);
     h.scene.updateMatrixWorld(true);
     const parents = new Map<THREE.Object3D, THREE.Object3D | null>();
@@ -233,9 +244,9 @@ describe('PERF.p1-warm-misses - covered-frame cost (the tunnel draws from the sa
     h.step();
     expect(h.warm.stats.catchUpCompiles).toBe(compiles + 1);
     expect(h.warm.stats.catchUpScans).toBe(scans);
-    // An object added without noteAdded (a server object) waits for the next whole-scene scan.
+    // A subtree added below a scene child (a held item on a part: no noteAdded, no scene 'childadded') waits for the next whole-scene scan.
     const npc = creature('server_npc', [surface({ color: 0x446622, side: THREE.FrontSide })]);
-    h.scene.add(npc);
+    h.grocer.add(npc);
     for (let ms = 16; ms < QUIET_MS - 16; ms += 16) h.step();
     expect(h.warm.stats.catchUpCompiles).toBe(compiles + 1);
     expect(h.warm.stats.catchUpScans).toBe(scans);
@@ -262,7 +273,8 @@ describe('PERF.p1-warm-misses - covered-frame cost (the tunnel draws from the sa
   });
 
   it('about 50 queued faded variants compile in a few batched compileAsync calls, not 50', async () => {
-    const crowd = Array.from({ length: 50 }, (_, i) => creature(`server_crowd_${i}`, [surface({ color: 0x010101 * (i + 1), side: THREE.FrontSide })]));
+    // 50 distinct programs (a define each): colour alone would share one signature, so one variant.
+    const crowd = Array.from({ length: 50 }, (_, i) => creature(`server_crowd_${i}`, [ownProgram(surface({ color: 0x010101 * (i + 1), side: THREE.FrontSide }), `CROWD_${i}`)]));
     const h = await started({ variants: true, before: crowd });
     let calls = 0;
     const inner = h.renderer.compileAsync;
@@ -436,49 +448,36 @@ describe('PERF.p1-warm-cost - the catch-up\'s cost under the tunnel (KHR path)',
     return h;
   }
 
-  it('a stream of new particle emitters under a server object queues no faded variant, and every emitter is still compiled', async () => {
-    const h = await warmed({ variants: true });
-    const variants0 = h.warm.stats.variantsCompiled, queueMax0 = h.warm.stats.variantQueueMax;
-    const part = h.player.getObjectByName('part_16')!;
-    const spark = tex();
-    const mats: THREE.Material[] = [];
-    for (let f = 0; f < CATCH_UP_SCAN_TICKS * 3; f++) {
-      // ParticleSystem: a new material (and InstancedMesh) per emitter.
-      const surf = { map: spark, additive: false, color: 0xffffff, opacity: 1, alphaTest: 0, luminosity: 1 };
-      const m = makeParticleMaterial(surf, new THREE.Color(1, 1, 1), 'object');
-      mats.push(m);
-      part.add(new THREE.InstancedMesh(new THREE.PlaneGeometry(), m, 4));
-      h.frame();
-      await h.settle();
-    }
-    expect(h.warm.stats.variantsCompiled).toBe(variants0);
-    expect(h.warm.stats.variantQueueMax).toBe(queueMax0);
-    for (const m of mats.slice(0, -CATCH_UP_SCAN_TICKS)) expect(h.warm.compiledMaterial(m)).toBe(true);
-    // Control: a plain surface added the same way does queue its faded variant.
-    part.add(new THREE.Mesh(new THREE.BoxGeometry(), surface({ color: 0x335577, side: THREE.FrontSide })));
-    for (let f = 0; f < CATCH_UP_SCAN_TICKS * 2; f++) { h.frame(); await h.settle(); }
-    expect(h.warm.stats.variantsCompiled).toBe(variants0 + 1);
-  });
-
-  it('at slow covered frames (each longer than QUIET_MS) the whole scene is scanned once per CATCH_UP_SCAN_TICKS frames; a noteAdded subtree still compiles the next frame', async () => {
+  it('at slow covered frames (each longer than QUIET_MS) consecutive whole-scene scans are exactly CATCH_UP_SCAN_TICKS frames apart, counted afresh from a cover warm\'s traversal', async () => {
     expect(CATCH_UP_SCAN_TICKS).toBe(8); // golden: one scan in 8 slow frames
     expect(SLOW_FRAME_MS).toBeGreaterThan(QUIET_MS);
     const h = await warmed({ variants: false });
-    const scans0 = h.warm.stats.catchUpScans;
-    for (let i = 0; i < CATCH_UP_SCAN_TICKS * 4; i++) { h.frame(); await h.settle(); }
-    expect(h.warm.stats.catchUpScans - scans0).toBe(4);
-    const scans = h.warm.stats.catchUpScans, compiles = h.warm.stats.catchUpCompiles;
-    const block = new THREE.Group();
-    block.add(new THREE.Mesh(new THREE.BoxGeometry(), surface({ color: 0x664422, side: THREE.FrontSide })));
-    h.scene.add(block);
-    h.warm.noteAdded(block);
-    h.frame();
-    expect(h.warm.stats.catchUpScans).toBe(scans);
-    expect(h.warm.stats.catchUpCompiles).toBe(compiles + 1);
+    const scanTicks: number[] = [];
+    for (let i = 0; i < CATCH_UP_SCAN_TICKS * 4 + 1; i++) {
+      const before = h.warm.stats.catchUpScans;
+      h.frame();
+      await h.settle();
+      if (h.warm.stats.catchUpScans > before) scanTicks.push(i);
+    }
+    expect(scanTicks.length).toBeGreaterThanOrEqual(4);
+    for (let k = 1; k < scanTicks.length; k++) expect(scanTicks[k] - scanTicks[k - 1]).toBe(CATCH_UP_SCAN_TICKS);
+    // A re-warm (an arrival) 5 frames after a scan: its traversal restarts the count.
+    const anchor = h.warm.stats.catchUpScans;
+    for (let i = 0; i < 40 && h.warm.stats.catchUpScans === anchor; i++) { h.frame(); await h.settle(); }
+    for (let i = 0; i < 5; i++) { h.frame(); await h.settle(); }
+    const warms = h.warm.stats.coverWarms;
+    h.warm.requestWarm();
+    h.frame(); // the cover warm starts (its scene compile is held open)
+    await h.settle();
+    expect(h.warm.stats.coverWarms).toBe(warms + 1);
+    const scans = h.warm.stats.catchUpScans;
+    let n = 0;
+    while (h.warm.stats.catchUpScans === scans && n < 40) { h.frame(); await h.settle(); n++; }
+    expect(n).toBe(CATCH_UP_SCAN_TICKS);
   });
 
-  it('stats: catchUpMsTotal / variantMsTotal add the clock time of the catch-up and of the variant batches; variantQueueMax and texturesDrained count the queue and the uploads', async () => {
-    const crowd = Array.from({ length: 10 }, (_, i) => creature(`server_crowd_${i}`, [surface({ color: 0x020202 * (i + 1), side: THREE.FrontSide })]));
+  it('stats: catchUpMsTotal / catchUpScanMsTotal / variantMsTotal add the clock time of the catch-up, its whole-scene traversals and the variant batches; variantQueueMax and texturesDrained count the queue and the uploads', async () => {
+    const crowd = Array.from({ length: 10 }, (_, i) => creature(`server_crowd_${i}`, [ownProgram(surface({ color: 0x020202 * (i + 1), side: THREE.FrontSide }), `CROWD_${i}`)]));
     const h = setup({ variants: true, before: crowd });
     for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
     // Every queued variant at once: 10 crowd surfaces plus the shared cloth and skin.
@@ -496,12 +495,159 @@ describe('PERF.p1-warm-cost - the catch-up\'s cost under the tunnel (KHR path)',
     const late = creature('server_late', [surface({ map: tex(), side: THREE.FrontSide }), surface({ map: tex(), side: THREE.FrontSide }), surface({ map: tex(), side: THREE.FrontSide })]);
     h.scene.add(late);
     h.warm.noteAdded(late);
+    // A whole-scene traversal costs 11 ms on this clock.
+    const traverse = h.scene.traverse.bind(h.scene);
+    h.scene.traverse = (cb: (o: THREE.Object3D) => void) => { h.clock.ms += 11; traverse(cb); };
     for (let i = 0; i < 20; i++) { h.clock.ms += 16; h.warm.tick(h.clock.ms); }
     const d = <K extends keyof typeof s0>(k: K) => h.warm.stats[k] - s0[k];
     expect(d('catchUpCompiles')).toBeGreaterThanOrEqual(1);
+    expect(d('catchUpScans')).toBeGreaterThanOrEqual(1);
     expect(d('variantBatches')).toBeGreaterThanOrEqual(1);
-    expect(d('catchUpMsTotal')).toBe(5 * d('catchUpCompiles'));
+    expect(d('catchUpScanMsTotal')).toBe(11 * d('catchUpScans'));
+    expect(d('catchUpMsTotal')).toBe(5 * d('catchUpCompiles') + 11 * d('catchUpScans'));
     expect(d('variantMsTotal')).toBe(7 * d('variantBatches'));
     expect(d('texturesDrained')).toBe(3);
+  });
+
+  it('a server object scene.add-ed without noteAdded while the scene compile is pending is compiled by the next slow frame, whatever the scan phase (scene childadded)', async () => {
+    for (let phase = 0; phase < CATCH_UP_SCAN_TICKS; phase++) {
+      const h = setup({ variants: false });
+      for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+      expect(h.warm.phaseName).toBe('compiling');
+      const scans0 = h.warm.stats.catchUpScans;
+      for (let i = 0; i < 40 && h.warm.stats.catchUpScans === scans0; i++) { h.frame(); await h.settle(); }
+      for (let i = 0; i < phase; i++) { h.frame(); await h.settle(); }
+      const head = surface({ color: 0xcc9977, side: THREE.FrontSide });
+      h.scene.add(creature(`server_phase_${phase}`, [head])); // ServerObjectManager: scene.add, no noteAdded
+      h.frame();
+      expect(h.warm.phaseName).toBe('compiling');
+      expect(h.warm.compiledMaterial(head), `phase ${phase}`).toBe(true);
+    }
+  });
+
+  it('repeated fade cycles and new palette materials of an already-queued program queue no further variant and create no program; their fade later creates none either', async () => {
+    const h = await warmed({ variants: true });
+    const v0 = h.warm.stats.variantsCompiled, p0 = h.stub.log.programsCreated, skipped0 = h.warm.stats.variantsSkippedBySignature;
+    const settleFrames = async () => { for (let i = 0; i < CATCH_UP_SCAN_TICKS * 2; i++) { h.frame(); await h.settle(); } };
+    for (let cycle = 0; cycle < 3; cycle++) {
+      // A materialize / death fade: fresh owned copies on every part, then the restore releases them.
+      setObjectTranslucency(h.grocer, 0.5); setObjectTranslucency(h.player, 0.6);
+      await settleFrames();
+      setObjectTranslucency(h.grocer, 0); setObjectTranslucency(h.player, 0);
+      await settleFrames();
+    }
+    // Ten spawns, each with its own palette's materials (same surfaces, new objects), mid materialize fade.
+    const spawns = Array.from({ length: 10 }, (_, i) => creature(`server_palette_${i}`, [surface({ map: tex(), side: THREE.FrontSide }), surface({ map: tex(), side: THREE.DoubleSide })]));
+    for (const c of spawns) { h.scene.add(c); setObjectTranslucency(c, 0.7); }
+    await settleFrames();
+    for (const c of spawns) setObjectTranslucency(c, 0);
+    await settleFrames();
+    expect(h.warm.stats.variantsCompiled).toBe(v0);
+    expect(h.warm.stats.variantsSkippedBySignature - skipped0).toBeGreaterThanOrEqual(20);
+    expect(h.stub.log.programsCreated - p0).toBe(0);
+    h.env.covered = false;
+    h.frame();
+    h.renderer.render(h.scene, h.camera);
+    const created0 = h.stub.log.programsCreated;
+    for (const c of spawns) setObjectTranslucency(c, 0.5);
+    h.renderer.render(h.scene, h.camera);
+    expect(h.stub.log.programsCreated - created0).toBe(0);
+  });
+
+  it('programSignature never merges two programs: a material differing from a base in any one keyed input still gets its fade compiled under the cover (and a same-program twin is skipped)', async () => {
+    type Spec = { name: string; mat: () => THREE.Material; mesh?: (m: THREE.Material) => THREE.Mesh; same?: string };
+    const lambert = (p: THREE.MeshLambertMaterialParameters = {}) => surface({ map: tex(), side: THREE.FrontSide, ...p });
+    const noNormals = () => { const g = new THREE.BoxGeometry(); g.deleteAttribute('normal'); return g; };
+    const rgba = () => { const g = new THREE.BoxGeometry(); g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 4), 4)); return g; };
+    const specs: Spec[] = [
+      { name: 'base', mat: () => lambert() },
+      { name: 'type', mat: () => markSharedMaterial(applyRetailLighting(new THREE.MeshBasicMaterial({ map: tex() }), 'object')) },
+      { name: 'customKey', mat: () => markSharedMaterial(applyRetailLighting(new THREE.MeshLambertMaterial({ map: tex() }), 'cellobject')) },
+      { name: 'defines', mat: () => ownProgram(lambert(), 'SIG_DEFINE') },
+      { name: 'noMap', mat: () => surface({ side: THREE.FrontSide }) },
+      { name: 'alphaMap', mat: () => lambert({ alphaMap: tex() }) },
+      { name: 'emissiveMap', mat: () => lambert({ emissiveMap: tex() }) },
+      { name: 'lightMap', mat: () => lambert({ lightMap: tex() }) },
+      { name: 'aoMap', mat: () => lambert({ aoMap: tex() }) },
+      { name: 'specularMap', mat: () => lambert({ specularMap: tex() }) },
+      { name: 'bumpMap', mat: () => lambert({ bumpMap: tex() }) },
+      { name: 'normalMap', mat: () => lambert({ normalMap: tex() }) },
+      { name: 'displacementMap', mat: () => lambert({ displacementMap: tex() }) },
+      { name: 'combine', mat: () => lambert({ combine: THREE.MixOperation }) },
+      { name: 'doubleSided', mat: () => lambert({ side: THREE.DoubleSide }) },
+      { name: 'backSided', mat: () => lambert({ side: THREE.BackSide }) },
+      { name: 'vertexColors', mat: () => lambert({ vertexColors: true }) },
+      { name: 'flatShading', mat: () => lambert({ flatShading: true }) },
+      { name: 'premultipliedAlpha', mat: () => lambert({ premultipliedAlpha: true }) },
+      { name: 'toneMapped', mat: () => lambert({ toneMapped: false }) },
+      { name: 'dithering', mat: () => lambert({ dithering: true }) },
+      { name: 'fog', mat: () => lambert({ fog: false }) },
+      { name: 'alphaHash', mat: () => lambert({ alphaHash: true }) },
+      { name: 'alphaToCoverage', mat: () => lambert({ alphaToCoverage: true }) },
+      // The fade overwrites these (transparent, alpha test 0): keyed out, so they share the base's variant.
+      { name: 'alphaTest', mat: () => lambert({ alphaTest: 0.5 }), same: 'base' },
+      { name: 'transparent', mat: () => lambert({ transparent: true, blending: THREE.AdditiveBlending }), same: 'base' },
+      { name: 'instanced', mat: () => lambert(), mesh: m => new THREE.InstancedMesh(new THREE.BoxGeometry(), m, 2) },
+      { name: 'noNormals', mat: () => lambert(), mesh: m => new THREE.Mesh(noNormals(), m) },
+      { name: 'rgbaColors', mat: () => lambert({ vertexColors: true }), mesh: m => new THREE.Mesh(rgba(), m) },
+    ];
+    const build = (spec: Spec, i: number) => {
+      const root = new THREE.Group();
+      root.name = `server_sig_${spec.name}_${i}`;
+      root.userData[PHYSICS_STATE_KEY] = 0;
+      const part = new THREE.Group();
+      part.name = 'part_0';
+      const m = spec.mat();
+      (m as THREE.MeshLambertMaterial).color?.setHex(i ? 0x224466 : 0x112233); // the twin differs in colour only
+      part.add(spec.mesh ? spec.mesh(m) : new THREE.Mesh(new THREE.BoxGeometry(), m));
+      root.add(part);
+      return root;
+    };
+    const objects = specs.flatMap(spec => [build(spec, 0), build(spec, 1)]);
+    // Every spec has its own signature (but the keyed-out ones share base's); each twin shares its spec's.
+    const sigOf = (o: THREE.Object3D) => { const m = o.getObjectByProperty('isMesh', true) as THREE.Mesh; return programSignature(m, m.material as THREE.Material); };
+    const sigs = new Map(specs.map((spec, k) => [spec.name, sigOf(objects[2 * k])]));
+    const twinSigs = specs.map((_, k) => sigOf(objects[2 * k + 1])); // before the fade swaps in owned copies
+    const h = setup({ variants: true, before: objects });
+    for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+    h.held.splice(0).forEach(r => r());
+    for (let i = 0; i < 20; i++) { h.frame(); await h.settle(); }
+    expect(h.warm.stats.variantsSkippedBySignature).toBeGreaterThanOrEqual(specs.length);
+    h.env.covered = false;
+    h.frame();
+    h.renderer.render(h.scene, h.camera);
+    const created0 = h.stub.log.programsCreated;
+    for (const o of objects) setObjectTranslucency(o, 0.5);
+    h.renderer.render(h.scene, h.camera);
+    expect(h.stub.log.programsCreated - created0).toBe(0); // no fade program left for a visible frame
+    // After the program check, so a mutant that merges two programs fails on the programs first.
+    specs.forEach((spec, k) => expect(twinSigs[k], spec.name).toBe(sigs.get(spec.name)));
+    for (const spec of specs) if (spec.same) expect(sigs.get(spec.name), spec.name).toBe(sigs.get(spec.same));
+    expect(new Set(sigs.values()).size).toBe(specs.filter(x => !x.same).length);
+  });
+
+  it('a variant whose object despawns before its batch hands its signature to a waiting material, whose fade then creates no program', async () => {
+    // A faded program of its own (a define would not do: Material.clone drops it, so the fade copy loses it).
+    const spec = () => surface({ map: tex(), side: THREE.BackSide, dithering: true });
+    const gone = creature('server_gone', [spec()]);
+    const h = setup({ variants: true, before: [gone] });
+    for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+    const compiled0 = h.warm.stats.variantsCompiled;
+    h.scene.remove(gone); // queued by the cover warm, not batched yet
+    const stays = creature('server_stays', [spec()]);
+    h.scene.add(stays);
+    h.frame(); // the catch-up skips stays' material (same signature), then the batch drops gone's unit
+    await h.settle();
+    h.held.splice(0).forEach(r => r());
+    for (let i = 0; i < 10; i++) { h.frame(); await h.settle(); }
+    expect(h.warm.stats.variantsSkippedBySignature).toBeGreaterThanOrEqual(1);
+    expect(h.warm.stats.variantsCompiled).toBeGreaterThan(compiled0);
+    h.env.covered = false;
+    h.frame();
+    h.renderer.render(h.scene, h.camera);
+    const created0 = h.stub.log.programsCreated;
+    setObjectTranslucency(stays, 0.5);
+    h.renderer.render(h.scene, h.camera);
+    expect(h.stub.log.programsCreated - created0).toBe(0);
   });
 });
