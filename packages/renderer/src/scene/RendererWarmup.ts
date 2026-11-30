@@ -433,9 +433,10 @@ export class RendererWarmup {
    * (RendererWarmupOptions.variantFor) of the materials it compiled.
    */
   private readonly pendingExtras: Array<{ upload: THREE.Object3D } | { object: THREE.Object3D; material: THREE.Material; variant: THREE.Material }> = [];
-  /** Base materials whose variant is queued (only once variantFor returned one), and objects already asked. */
+  /** Base materials whose variant is queued (only once variantFor returned one). */
   private readonly variantQueued = new WeakSet<THREE.Material>();
-  private readonly variantAsked = new WeakSet<THREE.Object3D>();
+  /** startCoverWarm's compileAsync threw once already (warned). */
+  private warnedCompileError = false;
   /** KHR path: variant units in the next batch, sized from the last batch's ms per unit to WARM_SLICE_BUDGET_MS. */
   private variantBatchSize = 8;
   private readonly uploadBatch = new WarmBatchRoot();
@@ -647,9 +648,13 @@ export class RendererWarmup {
     let compiled: Promise<unknown>;
     try {
       compiled = this.renderer.compileAsync(this.scene, this.camera);
-    } catch {
+    } catch (err) {
       // A synchronous throw (a lost context mid-compile): this warm is over, never stuck in 'compiling'.
       this.stats.compileErrors++;
+      if (!this.warnedCompileError) {
+        this.warnedCompileError = true;
+        console.warn(`[RendererWarmup] cover warm compileAsync threw: ${err instanceof Error ? err.message : String(err)}`);
+      }
       this.phase = 'idle';
       if (this.arrivalGen === gen) this.arrivalSwept = true;
       return;
@@ -787,10 +792,8 @@ export class RendererWarmup {
     const variantFor = this.opts.variantFor;
     if (!variantFor) return;
     for (const o of objects) {
-      // Each object is asked once; a material is queued once, by the first
-      // object that has a variant for it (a static prop sharing it has none).
-      if (this.variantAsked.has(o)) continue;
-      this.variantAsked.add(o);
+      // A material is queued once, by the first object that has a variant
+      // for it (a static prop sharing it has none).
       for (const material of materialsOf(o)) {
         if (this.variantQueued.has(material)) continue;
         let variant: THREE.Material | null = null;
@@ -912,7 +915,8 @@ export class RendererWarmup {
       try {
         this.trackAsync(r.compileAsync(this.uploadBatch, this.camera, this.scene));
       } catch {
-        this.stats.compileErrors++;
+        this.stats.compileErrors++; // not compiled: left to the fade's first draw, as before
+        return;
       }
       this.stats.variantBatches++;
       for (const v of variants) this.everCompiled.add(v);
@@ -932,8 +936,12 @@ export class RendererWarmup {
     let first = true;
     while (this.pendingTextures.length > 0 && (first || this.clock() - start < WARM_SLICE_BUDGET_MS)) {
       first = false;
-      this.renderer.initTexture(this.pendingTextures.shift()!);
-      this.stats.texturesInitialized++;
+      try {
+        this.renderer.initTexture(this.pendingTextures.shift()!);
+        this.stats.texturesInitialized++;
+      } catch {
+        this.stats.compileErrors++; // best-effort: its first draw uploads it, as before
+      }
     }
   }
 

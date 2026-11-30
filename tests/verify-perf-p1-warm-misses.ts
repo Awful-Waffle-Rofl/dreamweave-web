@@ -19,7 +19,7 @@
  * machine does, and count the programs the world's draw creates after the
  * cover.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, QUIET_MS, WARM_SLICE_BUDGET_MS } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { createStubRenderer } from './_harness/stubGl.js';
@@ -268,8 +268,59 @@ describe('PERF.p1-warm-misses - covered-frame cost (the tunnel draws from the sa
     expect(h.warm.stats.variantBatches).toBeLessThanOrEqual(5);
   });
 
+  it('textures still queued when the cover lifts are dropped (their first draw uploads them), never uploaded under a later cover', async () => {
+    const h = await started({ variants: false });
+    const init = h.renderer.initTexture.bind(h.renderer);
+    const uploaded: THREE.Texture[] = [];
+    h.renderer.initTexture = (t: THREE.Texture) => { uploaded.push(t); h.clock.ms += 1; init(t); };
+    const block = new THREE.Group();
+    const late: THREE.Texture[] = [];
+    for (let i = 0; i < 60; i++) { const t = tex(); late.push(t); block.add(new THREE.Mesh(new THREE.BoxGeometry(), surface({ map: t, side: THREE.FrontSide }))); }
+    h.scene.add(block);
+    h.warm.noteAdded(block);
+    h.step(); // the catch-up queues 60, uploads about WARM_SLICE_BUDGET_MS of them
+    const firstFrame = uploaded.length;
+    expect(firstFrame).toBeLessThan(60);
+    h.env.covered = false;
+    h.step();
+    // The next arrival: a new cover warm (its own initTextures pass), then covered frames with no new content.
+    h.warm.requestWarm();
+    h.env.covered = true;
+    for (let i = 0; i < 200 && h.warm.stats.coverWarms < 2; i++) h.step();
+    expect(h.warm.stats.coverWarms).toBe(2);
+    const afterWarm = uploaded.length;
+    for (let i = 0; i < 10; i++) h.step();
+    expect(uploaded.length).toBe(afterWarm);
+  });
+
+  it('a variant batch whose compileAsync throws, or a texture upload that throws, is contained and not counted as compiled', async () => {
+    const h = await started({ variants: true });
+    const inner = h.renderer.compileAsync;
+    let threw = 0;
+    h.renderer.compileAsync = (s, c, t) => {
+      // Only a variant batch: its items draw a faded (transparent) copy.
+      let faded = false;
+      s.traverse(o => { const m = (o as THREE.Mesh).material; if (m && !Array.isArray(m) && (m as THREE.Material).transparent) faded = true; });
+      if (faded) { threw++; throw new Error('variant batch failed'); }
+      return inner(s, c, t);
+    };
+    const lateTex = tex();
+    const init = h.renderer.initTexture.bind(h.renderer);
+    h.renderer.initTexture = (t: THREE.Texture) => { if (t === lateTex) throw new Error('texture upload failed'); init(t); };
+    const after = creature('server_after', [surface({ map: lateTex, side: THREE.FrontSide })]);
+    h.scene.add(after);
+    h.warm.noteAdded(after);
+    // 16 ms frames, well inside QUIET_MS: the catch-up's own queue and batches, not a re-warm.
+    for (let i = 0; i < 6; i++) expect(() => h.step()).not.toThrow();
+    expect(threw).toBeGreaterThanOrEqual(1);
+    expect(h.warm.stats.variantsCompiled).toBe(0);
+    expect(h.warm.stats.variantBatches).toBe(0);
+    expect(h.warm.stats.compileErrors).toBeGreaterThanOrEqual(2);
+  });
+
   it('a compileAsync that throws never leaves the warm stuck in compiling, and tick does not throw', async () => {
     const h = setup({ variants: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     h.renderer.compileAsync = () => { throw new Error('context lost mid-compile'); };
     h.warm.requestWarm();
     h.scene.add(creature('server_late', [surface({ color: 0x777777 })]));
@@ -284,10 +335,33 @@ describe('PERF.p1-warm-misses - covered-frame cost (the tunnel draws from the sa
     expect(() => h.frame()).not.toThrow();
     expect(h.warm.stats.catchUpCompiles).toBeGreaterThanOrEqual(1);
     expect(h.warm.stats.compileErrors).toBeGreaterThan(errors);
+    // One warning, with the error's message, however many warms threw.
+    h.warm.requestWarm();
+    for (let i = 0; i < 4; i++) h.frame();
+    expect(h.warm.stats.coverWarms).toBeGreaterThanOrEqual(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('context lost mid-compile');
+    warn.mockRestore();
   });
 });
 
 describe('PERF.p1-warm-misses - the materialize fade after the cover (KHR path)', () => {
+  it('an object warmed outdoors that steps into a cell after the warm gets its cellobject clone\'s faded variant too', async () => {
+    const h = setup({ variants: true });
+    for (let i = 0; i < 4 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+    h.held.splice(0).forEach(r => r());
+    for (let i = 0; i < 4; i++) { h.frame(); await h.settle(); }
+    setCellLighting(h.player, true); // the player's cell resolves after the warm: its parts swap to cellobject clones
+    for (let i = 0; i < 10; i++) { h.frame(); await h.settle(); }
+    h.env.covered = false;
+    h.frame();
+    h.renderer.render(h.scene, h.camera);
+    const created0 = h.stub.log.programsCreated;
+    for (const part of h.player.children) setPartTranslucency(part, 0.889);
+    h.renderer.render(h.scene, h.camera);
+    expect(h.stub.log.programsCreated - created0).toBe(0);
+  });
+
   it('a static prop drawn first with a creature\'s material does not stop that creature\'s faded variant', async () => {
     // One MaterialFactory material per (surface, palette): a static prop can share it, and has no variant.
     const shared = surface({ map: tex(), side: THREE.FrontSide, vertexColors: true });
