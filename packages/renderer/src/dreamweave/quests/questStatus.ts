@@ -63,10 +63,15 @@ export function parseQuestStatusUpdate(bytes: Uint8Array): QuestStatusParse {
 }
 
 function parse(bytes: Uint8Array): QuestStatusParse {
-  if (!(bytes instanceof Uint8Array) || bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
+  if (!(bytes instanceof Uint8Array)) return bad('too_short', 'not a byte array');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const version = dv.getUint32(0, true);
-  if (version !== QUEST_STATUS_VERSION) return bad('version', `unsupported version ${version}`);
+  // The version is checked first whenever it is readable, so a future-version message that is shorter than
+  // the v1 header still reports 'version' rather than 'too_short'.
+  if (bytes.length >= 4) {
+    const version = dv.getUint32(0, true);
+    if (version !== QUEST_STATUS_VERSION) return bad('version', `unsupported version ${version}`);
+  }
+  if (bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
   const kind = KINDS[dv.getUint8(4)];
   if (!kind) return bad('kind', `unknown kind ${dv.getUint8(4)}`);
   const count = dv.getUint16(6, true);
@@ -74,7 +79,7 @@ function parse(bytes: Uint8Array): QuestStatusParse {
   if (kind === 'disabled') return { ok: true, msg: { version: 1, kind, serverNowUnix, entries: [] } };
   if (count > MAX_ENTRIES) return bad('count', `count ${count} exceeds ${MAX_ENTRIES}`);
 
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const entries: QuestEntry[] = [];
   let pos = HEADER_BYTES;
   for (let i = 0; i < count; i++) {

@@ -208,3 +208,55 @@ describe('quest status v1: store', () => {
     expect(store.size).toBe(3);
   });
 });
+
+describe('quest status v1: boundary pins', () => {
+  const reason = (b: number[]): string => { const r = parseQuestStatusUpdate(Uint8Array.from(b)); return r.ok ? 'ok' : r.error.reason; };
+  const NEXT = entry(11, 1); // a following entry, so overrunning bytes exist in the buffer
+
+  it('keeps a leading BOM in a title (ignoreBOM)', () => {
+    const m = ok(Uint8Array.from([...header(0, 1), ...entry(10, 1, 2, [4, 0, 0xef, 0xbb, 0xbf, 0x41, 0, 0])]));
+    expect(m.entries[0].title).toBe('\ufeffA');
+  });
+  it('checks the version before the header length when 4 bytes are readable', () => {
+    expect(reason([2, 0, 0, 0, 0])).toBe('version');
+    expect(reason([1, 0, 0])).toBe('too_short');
+    expect(reason([1, 0, 0, 0, 0])).toBe('too_short');
+  });
+  it('an 11-byte input is too_short', () => {
+    expect(reason(header(0, 0).slice(0, 11))).toBe('too_short');
+  });
+  it('status 4 (the first unknown value) reads as None; 3 is still TurnIn', () => {
+    expect(ok(Uint8Array.from([...header(0, 1), ...entry(10, 4)])).entries[0].status).toBe(QuestStatus.None);
+    expect(ok(Uint8Array.from([...header(0, 1), ...entry(10, 3)])).entries[0].status).toBe(QuestStatus.TurnIn);
+  });
+  it('entryLength 5 in a longer buffer is an entry error from the length guard', () => {
+    // 5 declared bytes, then padding that a loosened guard would read as the missing flags byte.
+    expect(reason([...header(0, 1), 5, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0])).toBe('entry');
+    expect(reason([...header(0, 1), ...entry(10, 1), 0, 0, 0, 0])).toBe('ok');
+  });
+  it('a FLIP block overrunning its entry by exactly one byte is an entry error', () => {
+    expect(reason([...header(0, 2), ...entry(10, 1, 1, [1, 2, 3, 4]), ...NEXT])).toBe('entry');
+    expect(reason([...header(0, 2), ...entry(10, 1, 1, [1, 2, 3, 4, 5]), ...NEXT])).toBe('ok');
+  });
+  it('a TEXT length prefix overrunning its entry by exactly one byte is an entry error', () => {
+    // A loosened prefix guard is still caught by the string guard with the same reason, so pin the detail too.
+    const detail = (b: number[]): string => { const r = parseQuestStatusUpdate(Uint8Array.from(b)); return r.ok ? 'ok' : r.error.detail; };
+    expect(reason([...header(0, 2), ...entry(10, 1, 2, [1]), ...NEXT])).toBe('entry');
+    expect(detail([...header(0, 2), ...entry(10, 1, 2, [1]), ...NEXT])).toContain('TEXT length');
+    expect(reason([...header(0, 2), ...entry(10, 1, 2, [0, 0, 1]), ...NEXT])).toBe('entry');
+    expect(detail([...header(0, 2), ...entry(10, 1, 2, [0, 0, 1]), ...NEXT])).toContain('TEXT length');
+    expect(reason([...header(0, 2), ...entry(10, 1, 2, [0, 0, 0, 0]), ...NEXT])).toBe('ok');
+  });
+  it('a TEXT string overrunning its entry by exactly one byte is an entry error', () => {
+    expect(reason([...header(0, 2), ...entry(10, 1, 2, [2, 0, 0x41]), ...NEXT])).toBe('entry');
+    expect(reason([...header(0, 2), ...entry(10, 1, 2, [1, 0, 0x41, 2, 0, 0x42]), ...NEXT])).toBe('entry');
+    expect(reason([...header(0, 2), ...entry(10, 1, 2, [1, 0, 0x41, 1, 0, 0x42]), ...NEXT])).toBe('ok');
+  });
+  it('store.apply normalises a signed guid to unsigned', () => {
+    const t = 1_000_000;
+    const store = new QuestStatusStore(() => t);
+    store.apply({ version: 1, kind: 'snapshot', serverNowUnix: NOW, entries: [{ guid: -1, status: QuestStatus.Available, flip: null, title: null, hint: null }] });
+    expect(store.guids()).toEqual([0xffffffff]);
+    expect(store.markerFor(0xffffffff, t)).toBe(QuestStatus.Available);
+  });
+});
