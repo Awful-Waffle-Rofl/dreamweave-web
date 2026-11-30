@@ -111,19 +111,25 @@ interface OpfsOptions {
   failAfterReads?: number;
   /** Range reads hang forever. */
   hangReads?: boolean;
+  /** Range reads wait for this first. */
+  gate?: Promise<void>;
+  /** Another DAT's files (its own size in state.json); default the LOCAL_FILES DAT. */
+  files?: ReadonlyMap<number, Uint8Array>;
 }
 
 /** A fake OPFS root: dreamweave/dats/v1/{state.json, client_portal.dat}. Counts range reads. */
 function fakeOpfs(o: OpfsOptions = {}) {
   const stats = { reads: 0, bytes: 0, getFiles: 0 };
-  const stateText = o.state === undefined ? serializeDatState({ ...emptyState(), files: { portal: portalRecord() } }) : o.state;
-  const dat = o.dat === undefined ? DAT : o.dat;
+  const own = o.files ? syntheticDat(o.files) : null;
+  const stateText = o.state === undefined ? serializeDatState({ ...emptyState(), files: { portal: portalRecord(own ? { size: own.length } : {}) } }) : o.state;
+  const dat = o.dat === undefined ? own ?? DAT : o.dat;
   const fileOf = (b: Uint8Array): LocalPortalFile & { text(): Promise<string> } => ({
     size: b.length,
     text: async () => new TextDecoder().decode(b),
     slice: (start, end) => ({
       arrayBuffer: async () => {
         stats.reads++;
+        if (o.gate) await o.gate;
         if (o.hangReads) return new Promise<ArrayBuffer>(() => undefined);
         if (o.failAfterReads !== undefined && stats.reads > o.failAfterReads) throw new DOMException('the file could not be read', 'NotReadableError');
         const s = b.slice(start, end);
@@ -181,8 +187,12 @@ function manualTimers() {
 /** The real figure path with the WebGL build stubbed: buildLook records the look it was given and returns a group. */
 class StubBuildFigures extends PreviewFigures {
   built: CharacterLook[] = [];
+  /** Throw on a look holding any of these ids (a local file that decodes but does not build). */
+  throwOn: ReadonlySet<number> = new Set();
   override buildLook(look: CharacterLook): BuiltFigure {
     this.fetcher.resident.takeMisses();
+    const ids = [look.setup, look.palette, ...look.sub_palettes.map((x) => x.id), ...look.texture_changes.map((x) => x.new), ...look.anim_parts.map((x) => x.model)];
+    if (ids.some((id) => this.throwOn.has(id))) throw new Error('a damaged local file');
     this.built.push(look);
     return { group: new THREE.Group(), misses: [], unknownReads: [] };
   }
@@ -277,6 +287,24 @@ describe('I-1: every local failure draws the hosted figure (ready or partial, ne
       r.assertI1();
       expect(r.final()).toEqual(HOSTED_ONLY);
     }
+  });
+
+  it('(b2) local files that are read but do not build (damaged, another version): the look is rebuilt hosted-only', async () => {
+    const fake: LocalPortalLike = {
+      ensureRoots: async (ids) => new Set(ids.filter((id) => LOCAL_FILES.has(id))),
+      peek: (id) => LOCAL_FILES.get(id) ?? null, has: (id) => LOCAL_FILES.has(id), ids: () => LOCAL_FILES.keys(), clear: () => undefined,
+    };
+    const r = rig(fake);
+    r.figures.throwOn = new Set(LOCAL_FILES.keys());
+    await r.c.setLook(LOOK, OWNER, { useLocal: true });
+    r.assertI1();
+    expect(r.final()).toEqual(HOSTED_ONLY);
+    expect(r.figures.usingLocal).toBe(false);
+    expect(r.figures.db.getFileData(L1)).toBeNull(); // the overlay is out of the hosted-only build's DAT
+    // The same source with builds that work: the local look again.
+    r.figures.throwOn = new Set();
+    await r.c.setLook(LOOK, OWNER, { useLocal: true });
+    expect(r.final()).toEqual({ state: 'ready' });
   });
 
   it('(c) the local read fails partway: the roots read before it are drawn, the rest fall back', async () => {
@@ -401,6 +429,8 @@ describe('createLocalPortal on its own', () => {
     const [a, b] = await Promise.all([local.ensureRoots([L1]), local.ensureRoots([L3])]);
     expect([...a, ...b]).toEqual([L1, L3]);
     expect(maxHeld).toBe(1);
+    expect(lk.requests.length).toBe(2);
+    expect(opfs.stats.getFiles).toBe(2); // a fresh File per call
     expect(local.has(L1) && local.has(L3)).toBe(true);
   });
 
@@ -416,6 +446,72 @@ describe('createLocalPortal on its own', () => {
     // The same file again keeps what it holds.
     expect([...await local.ensureRoots([L1])]).toEqual([L1]);
     expect(local.has(L2)).toBe(true);
+  });
+
+  // A paletted texture naming its palette: the closure walk reads both.
+  const PAL = 0x04000301, T1 = 0x06000201, T2 = 0x06000202;
+  const texture = (id: number, n: number): Uint8Array => {
+    const b = new Uint8Array(28 + n);
+    const dv = new DataView(b.buffer);
+    dv.setUint32(0, id, true); dv.setInt32(8, n, true); dv.setInt32(12, 1, true); dv.setUint32(16, 41, true); dv.setInt32(20, n, true); // PFID_P8, n x 1
+    dv.setUint32(24 + n, PAL, true);
+    return b;
+  };
+  const TEX_FILES = new Map<number, Uint8Array>([[PAL, bytes(2048, 21)], [T1, texture(T1, 300)], [T2, texture(T2, 200)]]);
+  const size = (id: number) => TEX_FILES.get(id)!.length;
+
+  it('a file an earlier look read and a newer look also uses survives trimming the earlier look', async () => {
+    const local = createLocalPortal({ root: fakeOpfs({ files: TEX_FILES }).root, locks: fakeLocks().locks, capBytes: size(PAL) + size(T1) - 1 });
+    expect([...await local.ensureRoots([T1])]).toEqual([T1]);
+    expect(local.has(PAL)).toBe(true); // walked through the texture
+    expect([...await local.ensureRoots([T2])]).toEqual([T2]);
+    expect([local.has(T1), local.has(PAL), local.has(T2)]).toEqual([false, true, true]);
+  });
+
+  it('two roots sharing an unread child count its bytes once', async () => {
+    const total = size(PAL) + size(T1) + size(T2);
+    const local = createLocalPortal({ root: fakeOpfs({ files: TEX_FILES }).root, locks: fakeLocks().locks, capBytes: total });
+    expect([...await local.ensureRoots([T1, T2])].sort()).toEqual([T1, T2].sort());
+    await local.ensureRoots([T1]); // a newer look over held files: at the cap, nothing may go
+    expect([local.has(PAL), local.has(T1), local.has(T2)]).toEqual([true, true, true]);
+  });
+
+  it('a caller that gives up while its call is queued: that call never takes the lock or reads', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const opfs = fakeOpfs({ gate });
+    const lk = fakeLocks();
+    const local = createLocalPortal({ root: opfs.root, locks: lk.locks });
+    const first = local.ensureRoots([L1]);
+    const ac = new AbortController();
+    const second = local.ensureRoots([L3], { signal: ac.signal });
+    await flush();
+    ac.abort();
+    open();
+    expect([...await first]).toEqual([L1]);
+    expect([...await second]).toEqual([]);
+    expect(lk.requests.length).toBe(1);
+    expect(local.has(L3)).toBe(false);
+    const gone = new AbortController();
+    gone.abort();
+    expect([...await local.ensureRoots([L3], { signal: gone.signal })]).toEqual([]);
+    expect(lk.requests.length).toBe(1);
+  });
+
+  it('files no longer vouched for (record not complete, or another size on disk): what they supplied is dropped', async () => {
+    let at = fakeOpfs();
+    const root: LocalPortalDir = { getDirectoryHandle: (n, o) => at.root.getDirectoryHandle(n, o), getFileHandle: (n, o) => at.root.getFileHandle(n, o) };
+    const local = createLocalPortal({ root, locks: fakeLocks().locks });
+    await local.ensureRoots([L1]);
+    expect(local.has(L1)).toBe(true);
+    at = fakeOpfs({ state: serializeDatState({ ...emptyState(), files: { portal: portalRecord({ complete: false, sha256: null }) } }) });
+    expect([...await local.ensureRoots([L2])]).toEqual([]);
+    expect(local.has(L1)).toBe(false);
+    at = fakeOpfs();
+    await local.ensureRoots([L1]);
+    at = fakeOpfs({ dat: DAT.subarray(0, DAT.length - BS) });
+    expect([...await local.ensureRoots([L2])]).toEqual([]);
+    expect(local.has(L1)).toBe(false);
   });
 
   it('the overlay cap drops the oldest look\'s files first, never the newest', async () => {

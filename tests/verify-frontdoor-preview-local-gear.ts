@@ -189,7 +189,7 @@ describe.skipIf(!present)('front door preview: worn gear from the player\'s own 
     console.info(`local gear: ClothingTable 0x${table.toString(16)} on ${p.name}; local roots ${prepared.local?.length}, files held ${localIds.length} `
       + `(${localOnly.length} not in the set), ${held} bytes held; ${opfs.stats.reads} range reads, ${opfs.stats.bytes} bytes read of ${DAT_PINS.portal!.size}`);
     expect(prepared.local!.length).toBeGreaterThan(0);
-    expect(opfs.stats.bytes).toBeLessThan(LOCAL_PORTAL_CAP_BYTES);
+    expect(opfs.stats.bytes).toBeLessThan(8 * 1024 * 1024); // measured 0.93 MB
     expect(held).toBeLessThan(LOCAL_PORTAL_CAP_BYTES);
     for (const id of localOnly) expect(fetcher.resident.has(id), `0x${id.toString(16)}`).toBe(false);
     for (const path of s.log) expect(path.startsWith('chargen/v1/'), path).toBe(true);

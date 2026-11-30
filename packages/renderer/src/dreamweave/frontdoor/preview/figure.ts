@@ -179,22 +179,23 @@ const NO_ROOTS: ReadonlySet<number> = new Set();
 /**
  * The hosted resident source with the local overlay under it: a read takes the hosted file when it is resident,
  * else the local one, else goes to the hosted source (which records the miss, as before). Existence and listing are
- * the union. Hosted never holds a local file.
+ * the union. Hosted never holds a local file. While `enabled()` is false the overlay is not there at all (a look
+ * drawn hosted-only, e.g. the retry after a local build failed).
  */
-export function layeredSource(hosted: DatResidentSource, isHostedResident: (id: number) => boolean, local: LocalPortalLike): DatResidentSource {
-  const all = (): Set<number> => { const s = new Set<number>(hosted.listIds()); for (const id of local.ids()) s.add(id >>> 0); return s; };
+export function layeredSource(hosted: DatResidentSource, isHostedResident: (id: number) => boolean, local: LocalPortalLike, enabled: () => boolean = () => true): DatResidentSource {
+  const all = (): Set<number> => { const s = new Set<number>(hosted.listIds()); if (enabled()) for (const id of local.ids()) s.add(id >>> 0); return s; };
   return {
     kind: 'resident',
     header: hosted.header,
     get(fileId: number): ArrayBuffer | null {
       const id = fileId >>> 0;
-      if (!isHostedResident(id)) {
+      if (enabled() && !isHostedResident(id)) {
         const b = local.peek(id);
         if (b) return b.slice().buffer as ArrayBuffer;
       }
       return hosted.get(id);
     },
-    has: (fileId: number) => hosted.has(fileId) || local.has(fileId),
+    has: (fileId: number) => hosted.has(fileId) || (enabled() && local.has(fileId)),
     listIds(typePrefix?: number): number[] {
       const ids = [...all()];
       return typePrefix === undefined ? ids : ids.filter((id) => ((id >>> 24) & 0xff) === typePrefix);
@@ -202,7 +203,7 @@ export function layeredSource(hosted: DatResidentSource, isHostedResident: (id: 
     get count(): number { return all().size; },
     sizeOf(fileId: number): number {
       const s = hosted.sizeOf(fileId);
-      return s >= 0 ? s : local.peek(fileId)?.byteLength ?? -1;
+      return s >= 0 || !enabled() ? s : local.peek(fileId)?.byteLength ?? -1;
     },
   };
 }
@@ -225,6 +226,8 @@ export class PreviewFigures {
   private readonly localWaitMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (h: unknown) => void;
+  /** Whether the overlay is read: only while the look being prepared / built took pieces from it. */
+  private localOn = false;
 
   constructor(readonly fetcher: ChargenSetFetcher, opts: PreviewFiguresOptions = {}) {
     this.local = opts.local ?? null;
@@ -232,7 +235,7 @@ export class PreviewFigures {
     this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     const hosted = fetcher.resident.source();
-    this.db = new DatDatabase(this.local ? layeredSource(hosted, (id) => fetcher.resident.has(id), this.local) : hosted);
+    this.db = new DatDatabase(this.local ? layeredSource(hosted, (id) => fetcher.resident.has(id), this.local, () => this.localOn) : hosted);
     this.textures = new TextureManager(this.db);
     this.materials = new MaterialFactory(this.db, this.textures);
     this.models = new ModelRenderer(this.db, this.materials);
@@ -291,17 +294,31 @@ export class PreviewFigures {
   /**
    * Fetch the look's pieces the set carries, and drop the ones it does not. With `useLocal` (the select doll, once the
    * player's game files are ready) the pieces the set lacks are first read from the player's own portal.dat; any
-   * failure there only means fewer local pieces (the hosted figure), never a failed look.
+   * failure there only means fewer local pieces (the hosted figure), never a failed look: a local piece that does
+   * not even decode here (a damaged or other-version file) prepares the look again hosted-only. `signal`: the caller
+   * gave up (a newer look), so a local read still queued is skipped.
    */
-  async prepareLook(look: CharacterLook, owner: LookOwner, useLocal = false): Promise<PreparedLook> {
+  async prepareLook(look: CharacterLook, owner: LookOwner, useLocal = false, signal?: AbortSignal): Promise<PreparedLook> {
     const pack: ChargenPack = await this.fetcher.pack(owner.heritage, owner.gender);
     const inSet = (id: number): boolean => !!pack.index.files[String(id >>> 0)] || this.fetcher.resident.has(id);
     let localOk: ReadonlySet<number> = NO_ROOTS;
     if (useLocal && this.local) {
       // A locally supplied setup's parts are in its own closure, so the look's own ids are the roots.
       const missing = lookRoots(look, () => null).filter((id) => !inSet(id));
-      if (missing.length) localOk = await this.localRoots(missing);
+      if (missing.length) localOk = await this.localRoots(missing, signal);
     }
+    this.localOn = localOk.size > 0;
+    if (!this.localOn) return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
+    try {
+      return await this.prepareKept(look, owner, pack, inSet, localOk);
+    } catch {
+      this.localOn = false;
+      return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
+    }
+  }
+
+  /** prepareLook's second half: drop what neither source has, fetch the rest from the set. */
+  private async prepareKept(look: CharacterLook, owner: LookOwner, pack: ChargenPack, inSet: (id: number) => boolean, localOk: ReadonlySet<number>): Promise<PreparedLook> {
     const local = this.local;
     const available = (id: number): boolean => inSet(id) || (localOk.has(id >>> 0) && !!local?.has(id));
     // A setup neither source carries (a non-starter form) gives way to the heritage + sex's own base setup.
@@ -316,13 +333,20 @@ export class PreviewFigures {
   }
 
   /** The local source's answer for `roots`, or none: a rejection, a throw or no answer within localWaitMs all mean none. */
-  private async localRoots(roots: number[]): Promise<ReadonlySet<number>> {
+  private async localRoots(roots: number[], signal?: AbortSignal): Promise<ReadonlySet<number>> {
     const local = this.local;
-    if (!local) return NO_ROOTS;
+    if (!local || signal?.aborted) return NO_ROOTS;
     let timer: unknown = null;
+    // Our own give-up (the wait cap) or the caller's: the local source skips or stops the read.
+    const ask = new AbortController();
+    const onAbort = (): void => ask.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const waited = new Promise<ReadonlySet<number>>((res) => { timer = this.setTimer(() => res(NO_ROOTS), this.localWaitMs); });
-      const asked = Promise.resolve().then(() => local.ensureRoots(roots));
+      const waited = new Promise<ReadonlySet<number>>((res) => {
+        timer = this.setTimer(() => { ask.abort(); res(NO_ROOTS); }, this.localWaitMs);
+        ask.signal.addEventListener('abort', () => res(NO_ROOTS), { once: true });
+      });
+      const asked = Promise.resolve().then(() => local.ensureRoots(roots, { signal: ask.signal }));
       asked.catch(() => undefined);
       const got = await Promise.race([asked, waited]);
       return got instanceof Set ? got : NO_ROOTS;
@@ -330,8 +354,12 @@ export class PreviewFigures {
       return NO_ROOTS;
     } finally {
       if (timer !== null) this.clearTimer(timer);
+      signal?.removeEventListener('abort', onAbort);
     }
   }
+
+  /** Whether the look last prepared took pieces from the player's own portal.dat. */
+  get usingLocal(): boolean { return this.localOn; }
 
   /** Build a (filtered) look now. */
   buildLook(look: CharacterLook): BuiltFigure {

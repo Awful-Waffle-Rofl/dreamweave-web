@@ -24,13 +24,19 @@ import { fileKey, splitFileKey, type FileKey } from '../../../dat/streaming/DatS
 import { DAT_FILE_NAMES, DATS_LOCK_NAME, OPFS_DATS_DIR } from '../../files/pins.js';
 import { readDatState, type ReadableDir } from '../../files/state.js';
 
+/** One ensureRoots call's options. */
+export interface EnsureRootsOptions {
+  /** The caller gave up (a newer look, its own wait cap): a queued call is skipped, a running one stops. */
+  signal?: AbortSignal;
+}
+
 /** What the figure path needs from a local source (figure.ts PreviewFigures). Tests pass fakes. */
 export interface LocalPortalLike {
   /**
    * Make each root and its whole build closure resident, as far as the player's files allow. Resolves to the roots
    * whose FULL closure is now resident (a root that failed partway is left out). Never rejects.
    */
-  ensureRoots(ids: readonly number[]): Promise<ReadonlySet<number>>;
+  ensureRoots(ids: readonly number[], opts?: EnsureRootsOptions): Promise<ReadonlySet<number>>;
   /** A resident file's bytes (the caller must not modify them), or null. */
   peek(id: number): Uint8Array | null;
   /** Whether a file is resident. */
@@ -112,6 +118,7 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
   let chain: Promise<unknown> = Promise.resolve();
 
   const dropAll = (): void => { files.clear(); groups.length = 0; bytes = 0; };
+  const forget = (): void => { dropAll(); identity = null; ranged = null; };
 
   const fetchRange = async (offset: number, length: number): Promise<Uint8Array> => {
     const c = current;
@@ -133,12 +140,16 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     ensure: async (keys: Iterable<FileKey>) => {
       await Promise.all([...keys].map(async (k) => {
         const { dat, id } = splitFileKey(k);
-        if (dat !== 'portal' || files.has(id)) return;
+        if (dat !== 'portal') return;
+        // Held already (an earlier look's): this look claims it too, so trimming that look keeps it.
+        if (files.has(id)) { group.add(id); return; }
         if (call.stopped) throw new LocalPortalStopped('the local read was given up');
         const data = await rd.getFileData(id);
         // A read that finished after the call was given up is not kept (the file may have changed since).
         if (call.stopped) throw new LocalPortalStopped('the local read was given up');
         if (!data) return; // the DAT has no such file: nothing to walk (the build reads null, as it would anyway)
+        // Two roots of this call may share a child read in parallel: the second read is not counted again.
+        if (files.has(id)) { group.add(id); return; }
         const b = new Uint8Array(data);
         files.set(id, b);
         bytes += b.byteLength;
@@ -147,11 +158,12 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     },
   });
 
-  /** Drop the oldest looks' files until the overlay is under the cap (never the newest look's). */
+  /** Drop the oldest looks' files until the overlay is under the cap (never the newest look's, nor a file a later look claims). */
   const trim = (): void => {
     for (let i = groups.length - 1; i >= 0; i--) if (groups[i].size === 0) groups.splice(i, 1);
     while (bytes > capBytes && groups.length > 1) {
       for (const id of groups.shift()!) {
+        if (groups.some((g) => g.has(id))) continue;
         const b = files.get(id);
         if (!b) continue;
         files.delete(id);
@@ -165,12 +177,15 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     const base = opts.root ?? await defaultRoot();
     const state = await readDatState(base as unknown as ReadableDir);
     const rec = state?.files.portal;
-    if (call.stopped || !rec?.complete || !rec.sha256) return EMPTY;
+    if (call.stopped) return EMPTY;
+    // The files are not (or no longer) vouched for: nothing held from them is kept.
+    if (!rec?.complete || !rec.sha256) { forget(); return EMPTY; }
     let dir = base;
     for (const part of OPFS_DATS_DIR) dir = await dir.getDirectoryHandle(part);
     // A fresh File each call: a File taken earlier stops reading once the file is written again.
     const file = await (await dir.getFileHandle(DAT_FILE_NAMES.portal)).getFile();
-    if (call.stopped || file.size !== rec.size) return EMPTY;
+    if (call.stopped) return EMPTY;
+    if (file.size !== rec.size) { forget(); return EMPTY; }
     const id = `${rec.size}:${rec.sha256}`;
     if (id !== identity) {
       // Another file (the player picked different files): nothing held from the old one is used again.
@@ -190,6 +205,11 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     groups.push(group);
     const walk = new DatClosure(storeFor(call, rd, group));
     const settled = await Promise.allSettled(roots.map((r) => walk.ensure([fileKey('portal', r)])));
+    // The walk skips files already held, so claim every file each finished closure visited for this look.
+    for (const s of settled) {
+      if (s.status !== 'fulfilled') continue;
+      for (const k of s.value.keys) { const { dat, id } = splitFileKey(k); if (dat === 'portal' && files.has(id)) group.add(id); }
+    }
     trim();
     if (call.stopped) return EMPTY;
     const ok = new Set<number>();
@@ -197,12 +217,16 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     return ok;
   };
 
-  const run = async (roots: readonly number[]): Promise<ReadonlySet<number>> => {
-    if (!locks) return EMPTY;
+  const run = async (roots: readonly number[], signal?: AbortSignal): Promise<ReadonlySet<number>> => {
+    // A caller that gave up while this call was queued: no lock, no read.
+    if (!locks || signal?.aborted) return EMPTY;
     const call: Call = { file: null, stopped: false };
     let timer: unknown = null;
+    let onAbort: (() => void) | null = null;
     const timedOut = new Promise<ReadonlySet<number>>((res) => {
       timer = setTimer(() => { call.stopped = true; res(EMPTY); }, timeoutMs);
+      onAbort = () => { call.stopped = true; res(EMPTY); };
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
     try {
       const work = locks.request(DATS_LOCK_NAME, { mode: 'shared', ifAvailable: true }, async (lock) => {
@@ -217,22 +241,24 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     } finally {
       call.stopped = true;
       if (timer !== null) clearTimer(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
       if (current === call) current = null;
     }
   };
 
   return {
-    ensureRoots(ids) {
+    ensureRoots(ids, o) {
       let roots: number[];
       try { roots = [...new Set([...ids].map((i) => i >>> 0).filter((i) => i !== 0))]; } catch { return Promise.resolve(EMPTY); }
       if (!roots.length) return Promise.resolve(EMPTY);
-      const p = chain.then(() => run(roots), () => run(roots)).catch(() => EMPTY);
+      const signal = o?.signal;
+      const p = chain.then(() => run(roots, signal), () => run(roots, signal)).catch(() => EMPTY);
       chain = p;
       return p;
     },
     peek: (id) => files.get(id >>> 0) ?? null,
     has: (id) => files.has(id >>> 0),
     ids: () => files.keys(),
-    clear: () => { dropAll(); identity = null; ranged = null; },
+    clear: () => forget(),
   };
 }

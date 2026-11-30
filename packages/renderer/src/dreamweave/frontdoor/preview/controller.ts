@@ -68,6 +68,8 @@ export class PreviewController {
   private readonly intent: IntentRest;
   private current: { heritage: number; gender: number; appearance: AppearanceInfo } | null = null;
   private spinner: unknown = null;
+  /** The latest look's local-read give-up (setLook aborts the previous one). */
+  private lookAbort: AbortController | null = null;
   /** Set by dispose(): nothing is fetched, built, shown or emitted after it. */
   private disposed = false;
   /** The figure on screen (null before the first complete one). */
@@ -127,6 +129,9 @@ export class PreviewController {
    */
   async setLook(look: CharacterLook | null, owner: LookOwner, opts: LookOptions = {}): Promise<void> {
     if (this.disposed) return;
+    // A newer request gives up the previous look's local read (a queued one is then skipped).
+    this.lookAbort?.abort();
+    this.lookAbort = null;
     if (!look) {
       this.current = null;
       const gen = this.begin();
@@ -145,10 +150,22 @@ export class PreviewController {
     }
     this.current = null;
     const gen = this.begin();
+    const abort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.lookAbort = abort;
     try {
-      const prepared = await this.figures.prepareLook(look, owner, opts.useLocal === true);
+      let prepared = await this.figures.prepareLook(look, owner, opts.useLocal === true, abort?.signal);
       if (!this.live(gen)) return;
-      const built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
+      let built: BuiltFigure | null;
+      try {
+        built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
+        if (built && !built.group && prepared.local?.length) throw new Error('the look has no buildable setup');
+      } catch (e) {
+        // A local piece that decodes but does not build (a damaged or other-version file): the hosted figure.
+        if (!prepared.local?.length) throw e;
+        prepared = await this.figures.prepareLook(look, owner, false);
+        if (!this.live(gen)) return;
+        built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
+      }
       if (!this.live(gen) || !built) return;
       if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
@@ -199,6 +216,8 @@ export class PreviewController {
     if (this.disposed) return;
     this.disposed = true;
     this.gen++;
+    this.lookAbort?.abort();
+    this.lookAbort = null;
     this.intent.leave();
     this.clearSpinner();
     this.listeners.clear();
