@@ -122,11 +122,17 @@ bonus, last played and Play.
 - **Data.** Continue calls the headless list with `withSummaries: true`; the answer's `summaries` land on the session
   (null = older server, feature off, or timeout). Cards come from the CharacterList slots, so a summary for a guid not on
   the list is ignored. With no summary a card is names-only (ordered by name, after the characters that have one) and the
-  doll shows the default body (Aluvian male: the wire carries no heritage or sex without a summary). A character marked
+  stage shows the design's silhouette instead of a doll (the wire carries no heritage or sex without a summary). A character marked
   for deletion is greyed with "Being deleted" and can be neither selected nor played.
 - **Selection.** The remembered character is preselected when it is still playable, else the first card. Clicking a
   card, or pressing Play, remembers it. Preselecting does not write.
-- **Doll.** `setLook(summary.look, { heritage, gender })`; a null look draws that heritage and sex's default figure. The
+- **Notice.** `session.notice` (Remember me could not save, or kept another account's record) is one persistent status
+  line above the cards, and above the creator; hidden when there is none.
+- **Keyboard.** The cards are a `radiogroup` of `radio`s with one roving tab stop; arrows, Home and End move and select,
+  skipping pending deletions (`aria-disabled`). Focus lands on the selected card once on arrival and stays on the same
+  character across redraws. Waiting for the files is announced through one always-present live region.
+- **Doll.** `setLook(summary.look, { heritage, gender })`; a summary with a null look draws that heritage and sex's default
+  figure. The loading chip shows at once on a new selection. The
   screen is complete without WebGL (a status chip says the preview is unavailable).
 - **Create.** "Create a new character" opens the creator. It is off, with a note, when `slotCount` is reached
   (pending-deletion characters still hold a slot, the way `listCharactersHeadless` counts them) and absent when the door

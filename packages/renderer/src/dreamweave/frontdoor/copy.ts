@@ -234,6 +234,10 @@ export const SELECT_COPY = {
   stageLabel: 'Selected character',
   level: 'Level {n}',
   lastPlayed: 'Last played {when}',
+  // TODO(owner copy): never played (the server has no last-played time yet): replaces the whole "Last played ..." line.
+  newCharacter: 'New character',
+  // TODO(owner copy): the stand-in under a character that has no summary (no heritage or sex to draw).
+  silhouetteLabel: 'Preview not available for this character',
   bonusHeading: 'Offline bonus',
   bonusSub: 'Earned while you were away',
   play: 'Play {name}',
@@ -243,7 +247,6 @@ export const SELECT_COPY = {
   // Reuses the creator's wording for the same condition (the 3D view cannot start).
   previewUnavailable: 'The 3D preview isn\'t available here.',
   previewLoading: 'Loading the preview',
-  dragToTurn: 'Drag to turn',
   // TODO(owner copy): a character marked for deletion (greyed, cannot be played).
   beingDeleted: 'Being deleted',
   // TODO(owner copy): every character slot is taken, so Create is off.

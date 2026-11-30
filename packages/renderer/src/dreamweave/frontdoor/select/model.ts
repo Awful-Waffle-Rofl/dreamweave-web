@@ -21,6 +21,8 @@ export interface CardVm {
   headline: string;
   /** "today", "3 days ago", "New"; null without a summary. */
   lastPlayed: string | null;
+  /** The summary says the character was never played (no last-played time): the view shows "New character" instead of a date. */
+  neverPlayed: boolean;
   /** "+100% XP and Luminance for 1h 16m"; null when the server's bonus is off or there is no summary. */
   bonus: string | null;
   summary: CharacterSummary | null;
@@ -52,6 +54,7 @@ export function buildCards(slots: readonly CharacterSlot[], summaries: Character
       level: summary ? summary.level : null,
       detail: stripLevel(headline), headline,
       lastPlayed: summary ? formatLastPlayed(summary.last_played_unix, now) : null,
+      neverPlayed: !!summary && summary.last_played_unix === null,
       bonus: summary ? formatOfflineBonus(summary.offline_bonus) : null,
       summary,
     };

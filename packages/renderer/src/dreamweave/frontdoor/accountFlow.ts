@@ -97,28 +97,30 @@ export class AccountFlow {
     this.deps.show(this.deps.creatorAvailable && !outcome.characters.some((c) => !c.deleted) ? 'creator' : 'character');
   }
 
-  private refreshing = false;
+  private gen = 0;
 
   /**
    * List the account again (with summaries) for the select screen when it comes back from the creator, so a new
    * character shows its level and look. The signed-in credential is reused. An unreachable or failed list keeps what
-   * the screen already has. A character this tab already lists (the creator just recorded it) is kept even when the answer lacks it.
+   * the screen already has, and so does an answer with no summaries (the older ones stay). A character this tab already
+   * lists (the creator just recorded it) is kept even when the answer lacks it. The newest call wins: an older one that
+   * returns later is dropped, and so is any call still running when the player signs out.
    */
   async refresh(): Promise<void> {
     const s0 = this.store.get().session;
-    if (!s0 || this.refreshing) return;
-    this.refreshing = true;
+    if (!s0) return;
+    const mine = ++this.gen;
     try {
       const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username: s0.username, password: s0.password, withSummaries: true });
-      if (outcome.kind !== 'listed') return;
+      if (outcome.kind !== 'listed' || mine !== this.gen) return;
       this.store.update((s) => {
         const cur = s.session;
         if (!cur || cur.username !== s0.username || cur.password !== s0.password) return s; // signed out, or another account since
         // Never drop a character this tab already knows (the creator just recorded it): a list can only add, a slot leaves only by deletion.
         const extra = cur.characters.filter((c) => !outcome.characters.some((o) => o.guid === c.guid));
-        return { ...s, session: { ...cur, characters: [...outcome.characters, ...extra], slotCount: outcome.slotCount, summaries: outcome.summaries ?? null } };
+        return { ...s, session: { ...cur, characters: [...outcome.characters, ...extra], slotCount: outcome.slotCount, summaries: outcome.summaries ?? cur.summaries ?? null } };
       });
-    } catch { /* the list never rejects; a broken fake must not break the screen */ } finally { this.refreshing = false; }
+    } catch { /* the list never rejects; a broken fake must not break the screen */ }
   }
 
   /**
@@ -126,6 +128,7 @@ export class AccountFlow {
    * (never one with characters or an unclaimed one: forgetSignedInAccount), and go back to the Start screen.
    */
   signOut(): void {
+    this.gen++; // a refresh still running belongs to the account that left
     const who = this.store.get().session?.username ?? null;
     this.store.update((s) => ({ ...s, session: null, play: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
     this.deps.show('start');

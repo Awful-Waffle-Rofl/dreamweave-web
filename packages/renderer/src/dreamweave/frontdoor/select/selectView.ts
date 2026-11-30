@@ -10,7 +10,7 @@
  * and the default body; the screen is fully usable that way.
  */
 import { SELECT_COPY as C, TODO_COPY, fill } from '../copy.js';
-import { h, ICONS } from '../kit.js';
+import { h, ICONS, message } from '../kit.js';
 import { fitCompact, fitMode } from '../creator/fit.js';
 import type { FrontDoorState } from '../state.js';
 import type { ViewHandle } from '../frontDoor.js';
@@ -44,8 +44,6 @@ export interface SelectViewDeps {
   win?: Window | null;
 }
 
-/** A character with no summary has no heritage or sex on the wire: the doll shows the default body (Aluvian, male). */
-export const DEFAULT_OWNER: LookOwner = Object.freeze({ heritage: 1, gender: 1 });
 const ROTATE_STEP = Math.PI / 8;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TURN = {
@@ -53,6 +51,8 @@ const TURN = {
   right: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path>',
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>',
 } as const;
+/** The design's placeholder figure (CharacterSelect.dc.html): shown for a character with no summary. */
+const SILHOUETTE = '<ellipse cx="100" cy="384" rx="62" ry="10" fill="#000" opacity="0.35"></ellipse><g fill="#2b4170" stroke="#4d6aa3" stroke-width="1.5"><circle cx="100" cy="52" r="26"></circle><path d="M70 92 Q100 80 130 92 L142 200 Q100 212 58 200 Z"></path><path d="M70 96 L46 196 L58 200 L80 120 Z"></path><path d="M130 96 L154 196 L142 200 L120 120 Z"></path><path d="M62 198 L76 380 L96 380 L100 230 L104 380 L124 380 L138 198 Z"></path></g>';
 function svgIcon(doc: Document, name: keyof typeof TURN, size: number): SVGElement {
   const s = doc.createElementNS(SVG_NS, 'svg');
   s.setAttribute('aria-hidden', 'true'); s.setAttribute('width', String(size)); s.setAttribute('height', String(size));
@@ -84,6 +84,9 @@ class SelectView {
   private status: PreviewStatus | null = null;
   private winCleanup: (() => void) | null = null;
 
+  private noticeEl!: HTMLElement;
+  private canvas!: HTMLCanvasElement; private silhouette!: SVGElement;
+  private focusedOnce = false;
   private cardsBox!: HTMLElement;
   private createBtn: HTMLButtonElement | null = null;
   private createNote!: HTMLElement;
@@ -91,7 +94,7 @@ class SelectView {
   private bonusBox!: HTMLElement; private bonusValue!: HTMLElement;
   private chipEl!: HTMLElement; private emptyEl!: HTMLElement;
   private lastEl!: HTMLElement; private playBtn!: HTMLButtonElement;
-  private waitBox!: HTMLElement; private waitText!: HTMLElement;
+  private waitBox!: HTMLElement; private liveEl!: HTMLElement; private cancelBtn!: HTMLButtonElement;
   private cardEls = new Map<number, HTMLButtonElement>();
 
   constructor(private readonly deps: SelectViewDeps, n: number) {
@@ -99,11 +102,18 @@ class SelectView {
     const uid = `dwfs${n}`;
     this.el = h(d, 'div', 'dwfs');
     const h1 = h(d, 'h1', 'dwfs-h1', C.heading);
+    // The session's note (Remember me could not save, or kept another account's record): one persistent status line.
+    this.noticeEl = message(d, 'info');
+    this.noticeEl.classList.add('dwfs-notice');
+    this.noticeEl.hidden = true;
 
     // left: the list
     const listH = h(d, 'h2', 'dwfs-h2', C.listHeading);
     listH.id = `${uid}-chars`;
     this.cardsBox = h(d, 'div', 'dwfs-cards');
+    this.cardsBox.setAttribute('role', 'radiogroup');
+    this.cardsBox.setAttribute('aria-labelledby', listH.id);
+    this.cardsBox.addEventListener('keydown', (e) => this.onKey(e));
     this.createNote = h(d, 'p', 'dwfs-note');
     this.createNote.hidden = true;
     const list = h(d, 'section', 'dwfs-list', listH, this.cardsBox);
@@ -120,6 +130,12 @@ class SelectView {
     const canvas = h(d, 'canvas', 'dwfs-canvas');
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', C.previewLabel);
+    this.canvas = canvas;
+    const sil = d.createElementNS(SVG_NS, 'svg');
+    sil.setAttribute('class', 'dwfs-sil'); sil.setAttribute('viewBox', '0 0 200 400'); sil.setAttribute('role', 'img'); sil.setAttribute('aria-label', C.silhouetteLabel);
+    sil.innerHTML = SILHOUETTE;
+    sil.style.display = 'none';
+    this.silhouette = sil;
     this.titleName = h(d, 'div', 'dwfs-title-name');
     this.titleSub = h(d, 'div', 'dwfs-title-sub');
     const title = h(d, 'div', 'dwfs-title', this.titleName, this.titleSub);
@@ -140,24 +156,26 @@ class SelectView {
       return b;
     };
     const tools = h(d, 'div', 'dwfs-tools', turn('left', C.turnLeft, -1), turn('right', C.turnRight, 1));
-    const doll = h(d, 'div', 'dwfs-doll', canvas, title, this.bonusBox, this.chipEl, this.emptyEl, tools);
+    const doll = h(d, 'div', 'dwfs-doll', canvas, sil, title, this.bonusBox, this.chipEl, this.emptyEl, tools);
 
     this.lastEl = h(d, 'span', 'dwfs-last');
     this.playBtn = h(d, 'button', 'dwfs-play');
     this.playBtn.type = 'button';
     this.playBtn.addEventListener('click', () => this.onPlay());
-    this.waitText = h(d, 'span', '', C.waitingForFiles);
-    const cancel = h(d, 'button', 'dwfd-linkbtn', C.cancelWait);
-    cancel.type = 'button';
-    cancel.addEventListener('click', () => deps.cancelPlay());
-    this.waitBox = h(d, 'div', 'dwfs-wait', this.waitText, cancel);
-    this.waitBox.setAttribute('role', 'status');
-    this.waitBox.hidden = true;
+    // One live region that is always in the page: its text changes when Play is waiting for the files, so a screen reader
+    // announces it (a region inserted together with its text is often missed).
+    this.liveEl = h(d, 'span', 'dwfs-live');
+    this.liveEl.setAttribute('role', 'status');
+    this.cancelBtn = h(d, 'button', 'dwfd-linkbtn', C.cancelWait);
+    this.cancelBtn.type = 'button';
+    this.cancelBtn.hidden = true;
+    this.cancelBtn.addEventListener('click', () => deps.cancelPlay());
+    this.waitBox = h(d, 'div', 'dwfs-wait', this.liveEl, this.cancelBtn);
     const foot = h(d, 'div', 'dwfs-foot', this.lastEl, h(d, 'div', 'dwfs-playbox', this.playBtn, this.waitBox));
     const stage = h(d, 'section', 'dwfs-stage', doll, foot);
     stage.setAttribute('aria-label', C.stageLabel);
 
-    this.el.append(h1, h(d, 'div', 'dwfs-cols', list, stage));
+    this.el.append(h1, this.noticeEl, h(d, 'div', 'dwfs-cols', list, stage));
     this.attachPreview(canvas);
     const w = this.win();
     if (w) { const on = (): void => this.applyFit(); w.addEventListener('resize', on); this.winCleanup = () => w.removeEventListener('resize', on); }
@@ -194,6 +212,8 @@ class SelectView {
     this.state = s;
     this.applyFit();
     const session = s.session;
+    this.noticeEl.hidden = !session?.notice;
+    this.noticeEl.textContent = session?.notice ?? '';
     const user = session?.username ?? null;
     if (user !== this.user || session?.characters !== this.slotsRef || session?.summaries !== this.summariesRef) {
       const userChanged = user !== this.user;
@@ -205,9 +225,18 @@ class SelectView {
       if (!keep) this.selected = pickSelection(this.cards, user ? this.deps.memory.get(user) : null);
       this.renderCards();
     }
+    // A Play that is waiting for the files belongs to a character that is no longer the selected one.
+    if (s.play?.phase === 'waiting' && s.play.guid !== this.selected) this.deps.cancelPlay();
     this.renderCreate();
     this.renderStage();
     this.renderPlay();
+    this.focusFirst();
+  }
+
+  private focusFirst(): void {
+    if (this.focusedOnce || this.selected === null) return;
+    this.focusedOnce = true;
+    try { this.cardEls.get(this.selected)?.focus(); } catch { /* detached */ }
   }
 
   private current(): CardVm | null { return this.cards.find((c) => c.guid === this.selected) ?? null; }
@@ -216,39 +245,69 @@ class SelectView {
 
   private renderCards(): void {
     const d = this.deps.doc;
+    const active = d.activeElement as HTMLElement | null;
+    const hadFocus = active && this.cardsBox.contains(active) ? Number(active.dataset.guid) : null;
     this.cardEls.clear();
     const els: HTMLElement[] = [];
     for (const c of this.cards) {
       const top = h(d, 'span', 'dwfs-card-top', h(d, 'span', 'dwfs-card-name', c.name), c.level !== null && h(d, 'span', 'dwfs-card-level', fill(C.level, { n: c.level })));
       const b = h(d, 'button', 'dwfs-card', top);
       b.type = 'button';
+      b.setAttribute('role', 'radio');
       b.dataset.guid = String(c.guid);
       if (c.deleted) {
-        b.disabled = true;
+        // Announced as unavailable but still reachable by pointer; it cannot be chosen.
+        b.setAttribute('aria-disabled', 'true');
         b.append(h(d, 'span', 'dwfs-card-gone', C.beingDeleted));
       } else {
         if (c.detail) b.append(h(d, 'span', 'dwfs-card-detail', c.detail));
-        if (c.lastPlayed !== null || c.bonus !== null) {
-          b.append(h(d, 'span', 'dwfs-card-meta',
-            c.lastPlayed !== null && h(d, 'span', '', fill(C.lastPlayed, { when: c.lastPlayed })),
-            c.bonus !== null && h(d, 'span', 'dwfs-card-bonus', c.bonus)));
+        const last = this.lastText(c);
+        if (last !== null || c.bonus !== null) {
+          b.append(h(d, 'span', 'dwfs-card-meta', last !== null && h(d, 'span', '', last), c.bonus !== null && h(d, 'span', 'dwfs-card-bonus', c.bonus)));
         }
-        b.addEventListener('click', () => this.pick(c.guid));
       }
+      b.addEventListener('click', () => this.pick(c.guid));
       this.cardEls.set(c.guid, b);
       els.push(b);
     }
     this.cardsBox.replaceChildren(...els);
     this.syncPressed();
+    if (hadFocus !== null) { try { this.cardEls.get(hadFocus)?.focus(); } catch { /* detached */ } }
   }
 
+  /** "Last played 3 days ago", "New character" for one never played, null without a summary. */
+  private lastText(c: CardVm): string | null {
+    if (c.lastPlayed === null) return null;
+    return c.neverPlayed ? C.newCharacter : fill(C.lastPlayed, { when: c.lastPlayed });
+  }
+
+  /** Radio state and the roving tabindex: the selected card is the one tab stop (the first playable one when none is). */
   private syncPressed(): void {
     const lock = this.locked();
+    const stop = this.selected ?? this.cards.find((c) => !c.deleted)?.guid ?? null;
     for (const [guid, b] of this.cardEls) {
-      b.setAttribute('aria-pressed', String(guid === this.selected));
       const gone = this.cards.find((c) => c.guid === guid)?.deleted ?? false;
-      b.disabled = gone || lock;
+      b.setAttribute('aria-checked', String(guid === this.selected));
+      b.tabIndex = guid === stop ? 0 : -1;
+      if (gone || lock) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
     }
+  }
+
+  /** Arrow keys, Home and End move the selection (and the focus) over the playable cards; pending deletions are skipped. */
+  private onKey(e: KeyboardEvent): void {
+    const playable = this.cards.filter((c) => !c.deleted);
+    if (playable.length === 0 || this.locked()) return;
+    const at = playable.findIndex((c) => c.guid === this.selected);
+    let to = -1;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') to = at < 0 ? 0 : (at + 1) % playable.length;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') to = at < 0 ? playable.length - 1 : (at - 1 + playable.length) % playable.length;
+    else if (e.key === 'Home') to = 0;
+    else if (e.key === 'End') to = playable.length - 1;
+    if (to < 0) return;
+    e.preventDefault();
+    const guid = playable[to].guid;
+    this.pick(guid);
+    try { this.cardEls.get(guid)?.focus(); } catch { /* detached */ }
   }
 
   private pick(guid: number): void {
@@ -281,7 +340,7 @@ class SelectView {
     this.titleSub.textContent = c?.headline ?? '';
     this.bonusBox.hidden = !c || c.bonus === null;
     this.bonusValue.textContent = c?.bonus ?? '';
-    this.lastEl.textContent = c && c.lastPlayed !== null ? fill(C.lastPlayed, { when: c.lastPlayed }) : '';
+    this.lastEl.textContent = c ? this.lastText(c) ?? '' : '';
     this.pushPreview(c);
     this.renderChip();
   }
@@ -290,10 +349,13 @@ class SelectView {
     const c = this.current();
     const play = this.state?.play ?? null;
     const mine = !!c && play?.guid === c.guid;
+    const waiting = mine && play!.phase === 'waiting';
     this.playBtn.hidden = !c;
     this.playBtn.disabled = !c || mine;
     this.playBtn.textContent = mine && play!.phase === 'handed' ? C.entering : fill(C.play, { name: c?.name ?? '' });
-    this.waitBox.hidden = !(mine && play!.phase === 'waiting');
+    this.liveEl.textContent = waiting ? C.waitingForFiles : '';
+    this.cancelBtn.hidden = !waiting;
+    this.waitBox.dataset.active = waiting ? '1' : '0';
   }
 
   private onPlay(): void {
@@ -311,15 +373,23 @@ class SelectView {
     this.previewOff = this.preview?.onStatus((s) => { this.status = s; this.renderChip(); }) ?? null;
   }
 
-  /** Show the selected character's look (null look, or no summary at all, = the default body). */
+  /**
+   * Show the selected character's look. A summary with a null look draws that heritage and sex's default figure; a
+   * character with no summary at all has no heritage or sex to draw, so the design's silhouette stands in; with nobody
+   * selected the doll is cleared.
+   */
   private pushPreview(c: CardVm | null): void {
-    if (!this.preview || !c) return;
-    const sum = c.summary;
-    const owner = sum ? { heritage: sum.heritage, gender: sum.gender } : DEFAULT_OWNER;
-    const key = JSON.stringify([c.guid, owner, sum?.look ?? null]);
+    const sum = c?.summary ?? null;
+    const draw = !!sum;
+    this.canvas.style.visibility = draw ? '' : 'hidden';
+    this.silhouette.style.display = c && !sum ? '' : 'none';
+    if (!this.preview || !c || !sum) return;
+    const owner = { heritage: sum.heritage, gender: sum.gender };
+    const key = JSON.stringify([c.guid, owner, sum.look]);
     if (key === this.previewKey) return;
     this.previewKey = key;
-    void this.preview.setLook(sum?.look ?? null, owner).catch(() => undefined);
+    this.status = { state: 'loading' }; // at once: the kit's own 'loading' only follows after 150 ms
+    void this.preview.setLook(sum.look, owner).catch(() => undefined);
   }
 
   private renderChip(): void {

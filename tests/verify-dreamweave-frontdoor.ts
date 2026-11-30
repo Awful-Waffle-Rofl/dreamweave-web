@@ -593,7 +593,7 @@ interface Rig {
   saves: Array<[string, string, string]>;
   lists: Array<{ username: string; password: string }>;
 }
-async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null } = {}): Promise<Rig> {
+async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null; saveFails?: string | true } = {}): Promise<Rig> {
   const { win, doc } = await dom();
   const client = fakeClient();
   const saves: Rig['saves'] = [];
@@ -604,7 +604,7 @@ async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; pas
     account: {
       server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0,
       list: async (opts) => { lists.push({ username: opts.username, password: opts.password }); return outcome; },
-      save: async (s, u, p) => { saves.push([s, u, p]); },
+      save: async (s, u, p) => { if (o.saveFails) throw new Error(o.saveFails === true ? 'storage blocked' : o.saveFails); saves.push([s, u, p]); },
       getStored: async () => null,
     },
     files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
@@ -822,6 +822,22 @@ describe('after Continue: the select screen, the header, sign out, Remember me',
     await signIn(r);
     expect(q<HTMLElement>(r, '.dwfd-chip-pct').textContent).toBe('62%');
     expect(q<HTMLElement>(r, '.dwfd-chip [role="progressbar"]').getAttribute('aria-valuenow')).toBe('62');
+  });
+
+  it('the Remember me notices are on the screen after sign-in, as a status line: "kept" and "could not save"; none when it saved', async () => {
+    const kept = await rig({ saveFails: ACCOUNT_RECORD_KEPT });
+    await signIn(kept);
+    const k = q<HTMLElement>(kept, '.dwfs-notice');
+    expect(k.hidden).toBe(false);
+    expect(k.textContent).toBe(TODO_COPY.recordKept);
+    expect(k.getAttribute('role')).toBe('status');
+    const failed = await rig({ saveFails: true });
+    await signIn(failed);
+    expect(q<HTMLElement>(failed, '.dwfs-notice').textContent).toBe(TODO_COPY.rememberFailed);
+    const ok = await rig();
+    await signIn(ok);
+    expect(q<HTMLElement>(ok, '.dwfs-notice').hidden).toBe(true);
+    expect(q<HTMLElement>(ok, '.dwfs-notice').textContent).toBe('');
   });
 
   it('Sign out returns to Start with the password gone from the form', async () => {

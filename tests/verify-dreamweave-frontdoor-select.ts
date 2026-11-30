@@ -12,13 +12,16 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
+import { AccountFlow } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
+import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
+import { ACCOUNT_RECORD_KEPT } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
 import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { initialState, type FrontDoorState, type PlayState, type Session } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { SELECT_COPY as C, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { buildCards, pickSelection, slotsFull, stripLevel } from '../packages/renderer/src/dreamweave/frontdoor/select/model.js';
 import { localSelectionMemory, type SelectionMemory } from '../packages/renderer/src/dreamweave/frontdoor/select/remember.js';
-import { createSelectView, DEFAULT_OWNER, type LookPreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/select/selectView.js';
+import { createSelectView, type LookPreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/select/selectView.js';
 import { parseSummariesJson, type CharacterLook, type CharacterSummaries } from '../packages/renderer/src/dreamweave/select/summaries.js';
 import type { LookOwner, PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
@@ -54,6 +57,7 @@ describe('the view-model', () => {
     expect(a.bonus).toBe('+100% XP and Luminance for 1h 16m');
     expect(t.detail).toBe("Gharu'ndim · Indoors"); // no template, no town: the heritage and "Indoors"
     expect(t.lastPlayed).toBe('New');
+    expect([a.neverPlayed, t.neverPlayed, b.neverPlayed]).toEqual([false, true, false]);
     expect(t.bonus).toBe('None banked');
     for (const c of [b, g]) expect([c.level, c.detail, c.headline, c.lastPlayed, c.bonus, c.summary]).toEqual([null, '', '', null, null, null]);
   });
@@ -188,7 +192,8 @@ describe('the view: cards', () => {
     expect(a.querySelector('.dwfs-card-meta')!.textContent).toBe('Last played 3 days ago+100% XP and Luminance for 1h 16m');
     const t = r.card("Tal'mor");
     expect(t.querySelector('.dwfs-card-level')!.textContent).toBe('Level 12');
-    expect(t.textContent).toContain('Last played New');
+    expect(t.textContent).toContain(C.newCharacter);
+    expect(t.textContent).not.toContain('Last played');
     expect(t.textContent).toContain('None banked');
   });
 
@@ -203,13 +208,14 @@ describe('the view: cards', () => {
   it('a pending-deletion character is greyed with "Being deleted", cannot be clicked, and is never preselected', async () => {
     const r = await viewRig({ memory: memoryOf({ lanternrunner: GONE }) });
     const g = r.card('Old Hero');
-    expect(g.disabled).toBe(true);
+    expect(g.getAttribute('aria-disabled')).toBe('true'); // announced, not removed from the page
+    expect(g.disabled).toBe(false);
     expect(g.textContent).toContain(C.beingDeleted);
     expect(g.querySelector('.dwfs-card-level')).toBeNull();
     g.click();
     expect(r.q('.dwfs-title-name').textContent).toBe('Aerin Vale'); // the remembered one was pending deletion: the first playable
-    expect(r.card('Aerin Vale').getAttribute('aria-pressed')).toBe('true');
-    expect(g.getAttribute('aria-pressed')).toBe('false');
+    expect(r.card('Aerin Vale').getAttribute('aria-checked')).toBe('true');
+    expect(g.getAttribute('aria-checked')).toBe('false');
   });
 
   it('without summaries every card is names-only (by name), the screen still works, and Play is offered', async () => {
@@ -236,15 +242,15 @@ describe('the view: cards', () => {
     r.card("Tal'mor").click();
     r.push(stateOf(sessionOf({ characters: [...SLOTS, slot(77, 'Aelith Vane')] })));
     expect(r.qa('.dwfs-card-name').map((e) => e.textContent)).toContain('Aelith Vane');
-    expect(r.card("Tal'mor").getAttribute('aria-pressed')).toBe('true');
+    expect(r.card("Tal'mor").getAttribute('aria-checked')).toBe('true');
     expect(r.q('.dwfs-title-name').textContent).toBe("Tal'mor");
   });
 });
 
 describe('the view: selection', () => {
-  it('preselects the highest level, then follows clicks (aria-pressed, the stage, last played, the bonus box)', async () => {
+  it('preselects the highest level, then follows clicks (aria-checked, the stage, last played, the bonus box)', async () => {
     const r = await viewRig();
-    expect(r.card('Aerin Vale').getAttribute('aria-pressed')).toBe('true');
+    expect(r.card('Aerin Vale').getAttribute('aria-checked')).toBe('true');
     expect(r.q('.dwfs-title-name').textContent).toBe('Aerin Vale');
     expect(r.q('.dwfs-title-sub').textContent).toBe('Level 126 · Aluvian Swordsman · Holtburg');
     expect(r.q('.dwfs-last').textContent).toBe('Last played 3 days ago');
@@ -252,10 +258,10 @@ describe('the view: selection', () => {
     expect(r.q('.dwfs-bonus-value').textContent).toBe('+100% XP and Luminance for 1h 16m');
     expect(r.q('.dwfs-play').textContent).toBe('Play Aerin Vale');
     r.card("Tal'mor").click();
-    expect(r.card("Tal'mor").getAttribute('aria-pressed')).toBe('true');
-    expect(r.card('Aerin Vale').getAttribute('aria-pressed')).toBe('false');
+    expect(r.card("Tal'mor").getAttribute('aria-checked')).toBe('true');
+    expect(r.card('Aerin Vale').getAttribute('aria-checked')).toBe('false');
     expect(r.q('.dwfs-title-name').textContent).toBe("Tal'mor");
-    expect(r.q('.dwfs-last').textContent).toBe('Last played New');
+    expect(r.q('.dwfs-last').textContent).toBe(C.newCharacter);
     expect(r.q('.dwfs-bonus-value').textContent).toBe('None banked');
     expect(r.q('.dwfs-play').textContent).toBe("Play Tal'mor");
   });
@@ -296,13 +302,46 @@ describe('the view: the live look preview', () => {
     expect(p.looks[1]).toEqual({ look: null, owner: { heritage: 2, gender: 2 } }); // no snapshot yet: the kit draws that heritage and sex's default
   });
 
-  it('a character with no summary gets the default body, and re-rendering the same selection does not re-send it', async () => {
+  it('a character with no summary gets the silhouette, not a body of a guessed heritage; the kit is never asked', async () => {
     const r = await viewRig({ session: sessionOf({ summaries: null }) });
     const p = r.previews[0];
-    expect(p.looks).toEqual([{ look: null, owner: DEFAULT_OWNER }]);
+    expect(p.looks).toEqual([]);
+    expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('');
+    expect(r.q<HTMLElement>('.dwfs-canvas').style.visibility).toBe('hidden');
     r.push(stateOf(sessionOf({ summaries: null })));
-    r.push(stateOf(sessionOf({ summaries: null }), { guid: AERIN, phase: 'waiting' }));
-    expect(p.looks).toHaveLength(1);
+    expect(p.looks).toEqual([]);
+  });
+
+  it('a character WITH a summary but a null look keeps the default body for its heritage and sex; the silhouette is off', async () => {
+    const r = await viewRig();
+    r.card("Tal'mor").click();
+    expect(r.previews[0].looks.at(-1)).toEqual({ look: null, owner: { heritage: 2, gender: 2 } });
+    expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('none');
+    expect(r.q<HTMLElement>('.dwfs-canvas').style.visibility).toBe('');
+    r.card('Bryn Nameonly').click();
+    expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('');
+    r.card('Aerin Vale').click();
+    expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('none');
+  });
+
+  it('the loading chip shows at once on a new selection, before the kit reports anything', async () => {
+    const r = await viewRig();
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.q('.dwfs-chip').hidden).toBe(true);
+    r.card("Tal'mor").click();
+    expect(r.q('.dwfs-chip').hidden).toBe(false);
+    expect(r.q('.dwfs-chip').textContent).toBe(C.previewLoading);
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.q('.dwfs-chip').hidden).toBe(true);
+  });
+
+  it('with no playable character left the doll is cleared: no stale canvas under "No character to play yet."', async () => {
+    const r = await viewRig();
+    expect(r.q<HTMLElement>('.dwfs-canvas').style.visibility).toBe('');
+    r.push(stateOf(sessionOf({ characters: [slot(1, 'Gone', true)], summaries: null })));
+    expect(r.q<HTMLElement>('.dwfs-canvas').style.visibility).toBe('hidden');
+    expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('none');
+    expect(r.q('.dwfs-empty').hidden).toBe(false);
   });
 
   it('the turn buttons rotate a step each way; the status chip follows loading and unavailable', async () => {
@@ -311,6 +350,7 @@ describe('the view: the live look preview', () => {
     const [left, right] = r.qa<HTMLButtonElement>('.dwfs-step');
     left.click(); right.click(); right.click();
     expect(p.rotations).toEqual([-Math.PI / 8, Math.PI / 8, Math.PI / 8]);
+    p.emit({ state: 'ready' } as PreviewStatus);
     expect(r.q('.dwfs-chip').hidden).toBe(true);
     p.emit({ state: 'loading' } as PreviewStatus);
     expect(r.q('.dwfs-chip').hidden).toBe(false);
@@ -348,14 +388,15 @@ describe('the view: Play and Create', () => {
 
   it('while Play waits for the game files: the owner\'s message, Play off, Cancel works', async () => {
     const r = await viewRig({ play: { guid: AERIN, phase: 'waiting' } });
-    expect(r.q('.dwfs-wait').hidden).toBe(false);
-    expect(r.q('.dwfs-wait').textContent).toContain(C.waitingForFiles);
+    expect(r.q('.dwfs-live').textContent).toBe(C.waitingForFiles);
+    expect(r.q<HTMLButtonElement>('.dwfs-wait button').hidden).toBe(false);
     expect(C.waitingForFiles).toBe("Waiting for game files... you'll enter as soon as they finish");
     expect(r.q<HTMLButtonElement>('.dwfs-play').disabled).toBe(true);
     r.q<HTMLButtonElement>('.dwfs-wait button').click();
     expect(r.cancels()).toBe(1);
     r.push(stateOf(sessionOf(), null));
-    expect(r.q('.dwfs-wait').hidden).toBe(true);
+    expect(r.q('.dwfs-live').textContent).toBe('');
+    expect(r.q<HTMLButtonElement>('.dwfs-wait button').hidden).toBe(true);
     expect(r.q<HTMLButtonElement>('.dwfs-play').disabled).toBe(false);
   });
 
@@ -369,7 +410,7 @@ describe('the view: Play and Create', () => {
     const r = await viewRig({ play: { guid: AERIN, phase: 'handed' } });
     expect(r.q('.dwfs-play').textContent).toBe(C.entering);
     expect(r.q<HTMLButtonElement>('.dwfs-play').disabled).toBe(true);
-    expect(r.card("Tal'mor").disabled).toBe(true);
+    expect(r.card("Tal'mor").getAttribute('aria-disabled')).toBe('true');
     expect(r.q<HTMLButtonElement>('.dwfs-create').disabled).toBe(true);
     r.q<HTMLButtonElement>('.dwfs-play').click();
     expect(r.plays).toEqual([]);
@@ -435,7 +476,7 @@ interface DoorRig {
 }
 const listed = (characters = SLOTS, summaries: CharacterSummaries | null = golden(), slotCount = 11): ListOutcome => ({ kind: 'listed', accountName: 'lanternrunner', slotCount, characters, summaries });
 
-async function doorRig(o: { outcome?: ListOutcome; creator?: boolean; size?: { w: number; h: number }; onPlayThrows?: boolean } = {}): Promise<DoorRig> {
+async function doorRig(o: { outcome?: ListOutcome; saveFails?: string | true; creator?: boolean; size?: { w: number; h: number }; onPlayThrows?: boolean } = {}): Promise<DoorRig> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: o.size?.w ?? 1920, innerHeight: o.size?.h ?? 940 });
   const doc = win.document as Document;
@@ -445,7 +486,7 @@ async function doorRig(o: { outcome?: ListOutcome; creator?: boolean; size?: { w
   const previews: FakeLookPreview[] = [];
   const door = createFrontDoor({
     doc,
-    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); return outcome; }, save: async () => undefined, getStored: async () => null },
+    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); return outcome; }, save: async () => { if (o.saveFails) throw new Error(o.saveFails === true ? 'blocked' : o.saveFails); }, getStored: async () => null },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: o.creator === false ? undefined : {
       loadCatalog: () => new Promise(() => undefined),
@@ -480,12 +521,13 @@ describe('the door: sign-in and the select screen', () => {
     expect(r.previews[0].looks[0].owner).toEqual({ heritage: 1, gender: 1 });
   });
 
-  it('an older server (no summaries) gives names-only cards and a default body', async () => {
+  it('an older server (no summaries) gives names-only cards and the silhouette', async () => {
     const r = await doorRig({ outcome: listed(SLOTS, null) });
     await signIn(r);
     expect(r.door.state().session!.summaries).toBeNull();
     expect([...r.doc.querySelectorAll('.dwfs-card-name')].map((e) => e.textContent)).toEqual(['Aerin Vale', 'Bryn Nameonly', "Tal'mor", 'Old Hero']);
-    expect(r.previews[0].looks).toEqual([{ look: null, owner: DEFAULT_OWNER }]);
+    expect(r.previews[0].looks).toEqual([]); // no summary, no heritage or sex: the silhouette
+    expect(dq(r, '.dwfs-sil').style.display).toBe('');
   });
 
   it('a list that says nothing about summaries at all (the old shape) is the same as null', async () => {
@@ -567,8 +609,7 @@ describe('the door: Play and the hand-off seam', () => {
     await ticks(2);
     expect(r.plays).toEqual([]);
     expect(r.door.state().play).toEqual({ guid: AERIN, phase: 'waiting' });
-    expect(dq(r, '.dwfs-wait').hidden).toBe(false);
-    expect(dq(r, '.dwfs-wait').textContent).toContain(C.waitingForFiles);
+    expect(dq(r, '.dwfs-live').textContent).toBe(C.waitingForFiles);
     expect(dq<HTMLButtonElement>(r, '.dwfs-play').disabled).toBe(true);
     r.door.markFilesReady();
     await ticks(2);
@@ -585,7 +626,7 @@ describe('the door: Play and the hand-off seam', () => {
     dq<HTMLButtonElement>(r, '.dwfs-play').click();
     dq<HTMLButtonElement>(r, '.dwfs-wait button').click();
     expect(r.door.state().play).toBeNull();
-    expect(dq(r, '.dwfs-wait').hidden).toBe(true);
+    expect(dq(r, '.dwfs-live').textContent).toBe('');
     r.door.markFilesReady();
     await ticks(2);
     expect(r.plays).toEqual([]);
@@ -667,5 +708,183 @@ describe('the door: dispose', () => {
     await signIn(r);
     expect(r.previews).toHaveLength(2);
     expect(r.previews[1].disposed).toBe(0);
+  });
+});
+
+// -------------------------------------------------------------------------
+describe('the session notice', () => {
+  it('the select screen shows it as a persistent status line, and hides it when there is none', async () => {
+    const r = await viewRig({ session: sessionOf({ notice: TODO_COPY.rememberFailed }) });
+    const n = r.q('.dwfs-notice');
+    expect(n.hidden).toBe(false);
+    expect(n.textContent).toBe(TODO_COPY.rememberFailed);
+    expect(n.getAttribute('role')).toBe('status');
+    r.push(stateOf(sessionOf({ notice: null })));
+    expect(n.hidden).toBe(true);
+    expect(n.textContent).toBe('');
+  });
+
+  it('the creator shows it too (an account with no characters opens there first)', async () => {
+    const r = await doorRig({ outcome: listed([], null), saveFails: ACCOUNT_RECORD_KEPT });
+    await signIn(r);
+    expect(r.door.state().view).toBe('creator');
+    const n = dq(r, '.dwfc-wrap [role="status"]');
+    expect(n.hidden).toBe(false);
+    expect(n.textContent).toBe(TODO_COPY.recordKept);
+    const ok = await doorRig({ outcome: listed([], null) });
+    await signIn(ok);
+    expect(dq(ok, '.dwfc-wrap [role="status"]').hidden).toBe(true);
+  });
+});
+
+describe('the card list as a radio group (keyboard and screen reader)', () => {
+  const key = (r: Awaited<ReturnType<typeof viewRig>>, el: Element, k: string) => el.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+
+  it('is a labelled radiogroup of radios with aria-checked and one roving tab stop (the selected card)', async () => {
+    const r = await viewRig();
+    const g = r.q('.dwfs-cards');
+    expect(g.getAttribute('role')).toBe('radiogroup');
+    expect(r.doc.getElementById(g.getAttribute('aria-labelledby')!)!.textContent).toBe(C.listHeading);
+    expect(r.qa('.dwfs-card').every((c) => c.getAttribute('role') === 'radio')).toBe(true);
+    expect(r.qa<HTMLButtonElement>('.dwfs-card').map((c) => c.tabIndex)).toEqual([0, -1, -1, -1]);
+    r.card("Tal'mor").click();
+    expect(r.qa<HTMLButtonElement>('.dwfs-card').map((c) => c.tabIndex)).toEqual([-1, 0, -1, -1]);
+    expect(r.qa('.dwfs-card').map((c) => c.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false', 'false']);
+  });
+
+  it('arrows, Home and End move the selection and the focus, wrap, and skip the pending deletion', async () => {
+    const r = await viewRig();
+    const a = r.card('Aerin Vale');
+    key(r, a, 'ArrowDown');
+    expect(r.q('.dwfs-title-name').textContent).toBe("Tal'mor");
+    expect(r.doc.activeElement).toBe(r.card("Tal'mor"));
+    key(r, r.card("Tal'mor"), 'ArrowRight');
+    expect(r.q('.dwfs-title-name').textContent).toBe('Bryn Nameonly');
+    key(r, r.card('Bryn Nameonly'), 'ArrowDown'); // Old Hero is skipped: wraps to the first
+    expect(r.q('.dwfs-title-name').textContent).toBe('Aerin Vale');
+    key(r, r.card('Aerin Vale'), 'ArrowUp'); // wraps back to the last playable
+    expect(r.q('.dwfs-title-name').textContent).toBe('Bryn Nameonly');
+    key(r, r.card('Bryn Nameonly'), 'Home');
+    expect(r.q('.dwfs-title-name').textContent).toBe('Aerin Vale');
+    key(r, r.card('Aerin Vale'), 'End');
+    expect(r.q('.dwfs-title-name').textContent).toBe('Bryn Nameonly');
+    expect(r.doc.activeElement).toBe(r.card('Bryn Nameonly'));
+    expect(r.memory.sets.at(-1)).toEqual(['lanternrunner', BARE]);
+    const before = r.q('.dwfs-title-name').textContent;
+    key(r, r.card('Bryn Nameonly'), 'a'); // other keys do nothing
+    expect(r.q('.dwfs-title-name').textContent).toBe(before);
+  });
+
+  it('a pending-deletion card is announced as disabled, is not a tab stop, and cannot be chosen', async () => {
+    const r = await viewRig();
+    const g = r.card('Old Hero');
+    expect(g.getAttribute('aria-disabled')).toBe('true');
+    expect(g.tabIndex).toBe(-1);
+    g.click();
+    expect(r.q('.dwfs-title-name').textContent).toBe('Aerin Vale');
+  });
+
+  it('the first state puts focus on the selected card, once; a redraw keeps the focus on the same character', async () => {
+    const r = await viewRig({ memory: memoryOf({ lanternrunner: TALMOR }) });
+    expect(r.doc.activeElement).toBe(r.card("Tal'mor"));
+    r.card('Aerin Vale').focus();
+    r.push(stateOf(sessionOf())); // no change: no refocus
+    expect(r.doc.activeElement).toBe(r.card('Aerin Vale'));
+    r.push(stateOf(sessionOf({ characters: [...SLOTS, slot(77, 'Zoe New')] }))); // rebuilds every card
+    expect(r.doc.activeElement).toBe(r.card('Aerin Vale'));
+    expect(r.doc.activeElement!.isConnected).toBe(true);
+  });
+
+  it('the live region is always in the page; its text changes for the waiting state and clears again', async () => {
+    const r = await viewRig();
+    const live = r.q('.dwfs-live');
+    expect(live.getAttribute('role')).toBe('status');
+    expect(live.textContent).toBe('');
+    r.push(stateOf(sessionOf(), { guid: AERIN, phase: 'waiting' }));
+    expect(r.q('.dwfs-live')).toBe(live); // the same node: nothing was inserted
+    expect(live.textContent).toBe(C.waitingForFiles);
+    r.push(stateOf(sessionOf(), null));
+    expect(r.q('.dwfs-live')).toBe(live);
+    expect(live.textContent).toBe('');
+  });
+
+  it('the last-played line says "New character" for a never-played one, and a date phrase otherwise', async () => {
+    const r = await viewRig();
+    expect(r.card("Tal'mor").textContent).toContain(C.newCharacter);
+    expect(r.card('Aerin Vale').textContent).toContain('Last played 3 days ago');
+    expect(r.card('Aerin Vale').textContent).not.toContain(C.newCharacter);
+  });
+});
+
+describe('a waiting Play for a character that is no longer selected', () => {
+  it('is cancelled when the state says so (the selection changed by another route, or the list moved on)', async () => {
+    const r = await viewRig({ memory: memoryOf({ lanternrunner: TALMOR }) }); // selected: Tal'mor
+    r.push(stateOf(sessionOf(), { guid: AERIN, phase: 'waiting' }));
+    expect(r.cancels()).toBe(1);
+    r.push(stateOf(sessionOf(), { guid: TALMOR, phase: 'waiting' })); // the selected one: kept
+    expect(r.cancels()).toBe(1);
+    r.push(stateOf(sessionOf(), { guid: AERIN, phase: 'handed' })); // handed is not waiting
+    expect(r.cancels()).toBe(1);
+  });
+});
+
+describe('names are text, never markup', () => {
+  it('a character named with an <img onerror> renders as text on the card, the stage and the Play button', async () => {
+    const evil = '<img src=x onerror=alert(1)>';
+    const r = await viewRig({ session: sessionOf({ characters: [slot(5, evil)], summaries: null }) });
+    expect(r.view.el.querySelector('img')).toBeNull();
+    expect(r.card(evil).querySelector('.dwfs-card-name')!.textContent).toBe(evil);
+    expect(r.q('.dwfs-title-name').textContent).toBe(evil);
+    expect(r.q('.dwfs-play').textContent).toBe(`Play ${evil}`);
+    expect(r.view.el.innerHTML).not.toContain('<img');
+  });
+});
+
+describe('refresh keeps the screen when the answer is thin, and the newest call wins', () => {
+  function flowRig(first: Session) {
+    const store = createStore({ ...initialState(), view: 'character', session: first });
+    const pending: Array<(o: ListOutcome) => void> = [];
+    const lists: HeadlessListOptions[] = [];
+    const flow = new AccountFlow(store, {
+      server: 'dreamweave', bridgeUrl: 'wss://x', save: async () => undefined, getStored: async () => null, show: () => undefined,
+      list: (opts) => { lists.push(opts); return new Promise<ListOutcome>((res) => pending.push(res)); },
+    });
+    return { store, flow, pending, lists };
+  }
+
+  it('a re-list with no summaries keeps the ones already there (levels stay)', async () => {
+    const r = await doorRig();
+    await signIn(r);
+    dq<HTMLButtonElement>(r, '.dwfs-create').click();
+    await ticks(2);
+    r.setOutcome(listed(SLOTS, null));
+    r.door.show('character');
+    await ticks(6);
+    expect(r.lists).toHaveLength(2);
+    expect(r.door.state().session!.summaries!.characters.map((c) => c.level)).toEqual([126, 12]);
+    expect(dcard(r, 'Aerin Vale').querySelector('.dwfs-card-level')!.textContent).toBe('Level 126');
+  });
+
+  it('two refreshes issue two lists and only the newest answer is applied, whatever order they return in', async () => {
+    const r = flowRig(sessionOf({ summaries: null }));
+    const a = r.flow.refresh();
+    const b = r.flow.refresh();
+    expect(r.lists).toHaveLength(2);
+    const sumsB: CharacterSummaries = { enabled: true, characters: [{ ...golden().characters[0], level: 77 }] };
+    const sumsA: CharacterSummaries = { enabled: true, characters: [{ ...golden().characters[0], level: 11 }] };
+    r.pending[1](listed(SLOTS, sumsB));
+    await b;
+    r.pending[0](listed(SLOTS, sumsA)); // the older one returns last
+    await a;
+    expect(r.store.get().session!.summaries!.characters[0].level).toBe(77);
+  });
+
+  it('a refresh still running at sign out is dropped', async () => {
+    const r = flowRig(sessionOf({ summaries: null }));
+    const a = r.flow.refresh();
+    r.flow.signOut();
+    r.pending[0](listed(SLOTS, golden()));
+    await a;
+    expect(r.store.get().session).toBeNull();
   });
 });
