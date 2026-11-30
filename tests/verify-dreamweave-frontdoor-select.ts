@@ -486,6 +486,8 @@ async function doorRig(o: { outcome?: ListOutcome; saveFails?: string | true; cr
   const previews: FakeLookPreview[] = [];
   const door = createFrontDoor({
     doc,
+    // The ACE release gate's timing is covered in verify-dreamweave-frontdoor-handoff.ts: here it never waits.
+    clock: { now: () => 0, sleep: async () => undefined },
     account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); return outcome; }, save: async () => { if (o.saveFails) throw new Error(o.saveFails === true ? 'blocked' : o.saveFails); }, getStored: async () => null },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: o.creator === false ? undefined : {

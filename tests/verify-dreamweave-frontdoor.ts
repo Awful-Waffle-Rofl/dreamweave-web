@@ -601,6 +601,8 @@ async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; pas
   const outcome = o.outcome ?? LISTED_TWO;
   const door = createFrontDoor({
     doc,
+    // The ACE release gate's timing is covered in verify-dreamweave-frontdoor-handoff.ts: here it never waits.
+    clock: { now: () => 0, sleep: async () => undefined },
     account: {
       server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0,
       list: async (opts) => { lists.push({ username: opts.username, password: opts.password }); return outcome; },
@@ -870,6 +872,7 @@ describe('after Continue: the select screen, the header, sign out, Remember me',
       const { win, doc } = await dom();
       const door = createFrontDoor({
         doc,
+        clock: { now: () => 0, sleep: async () => undefined }, // the ACE release gate never waits here (timing: verify-dreamweave-frontdoor-handoff.ts)
         account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => LISTED_TWO, save: saveSignedInAccount, getStored: getAccount },
         files: { client: () => fakeClient() as unknown as FilesClientLike, pick: async () => [] },
       });

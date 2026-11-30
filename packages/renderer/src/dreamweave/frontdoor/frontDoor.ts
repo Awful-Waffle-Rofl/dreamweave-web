@@ -113,26 +113,36 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const store: Store = createStore(initialState());
   const files = new FilesFlow(store, deps.files);
   const show = (view: ViewId): void => { store.update((s) => ({ ...s, view })); };
-  // -- the door's own headless ACE sessions (sign-in, re-list, create), so the hand-off never logs the engine in
-  // beside one, nor inside ACE's 2 s termination window after one (handoff.ts ACE_RELEASE_MS) ---------------------
+  // -- the door's own headless ACE sessions (sign-in, re-list, create) -------------------------------------------
+  // ACE keeps a session for 2 s after its connection ends, and refuses a second login of the account meanwhile ("two
+  // accounts logged on"). So every session the door starts is serialized through `gated`: it starts only after the
+  // previous one ended AND ACE_RELEASE_MS (handoff.ts) has passed since then, or since the engine's session ended
+  // (resume() stamps that). Seen on stage before this: the re-list on the way back from the creator started while
+  // the create's session was still closing. idle() (the engine hand-off) waits on the same clock.
   const clock = deps.clock ?? { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); }) };
   const busy = new Set<Promise<unknown>>();
-  let lastHeadlessEndedAt = Number.NEGATIVE_INFINITY;
-  const track = <T>(p: Promise<T>): Promise<T> => {
+  let lastSessionEndedAt = Number.NEGATIVE_INFINITY;
+  let chain: Promise<unknown> = Promise.resolve();
+  const released = async (): Promise<void> => {
+    const wait = lastSessionEndedAt + ACE_RELEASE_MS - clock.now();
+    if (wait > 0) await clock.sleep(wait);
+  };
+  const gated = <T>(start: () => Promise<T>): Promise<T> => {
+    const p = chain.then(released).then(start);
+    chain = p.then(() => undefined, () => undefined);
     busy.add(p);
-    const done = (): void => { busy.delete(p); lastHeadlessEndedAt = clock.now(); };
+    const done = (): void => { busy.delete(p); lastSessionEndedAt = clock.now(); };
     p.then(done, done);
     return p;
   };
   const idle = async (): Promise<void> => {
     for (;;) {
       if (busy.size) { await Promise.allSettled([...busy]); continue; }
-      const wait = lastHeadlessEndedAt + ACE_RELEASE_MS - clock.now();
-      if (wait <= 0) return;
-      await clock.sleep(wait);
+      await released();
+      if (!busy.size) return;
     }
   };
-  const account = new AccountFlow(store, { ...deps.account, list: (o) => track(deps.account.list(o)), show, creatorAvailable: !!deps.creator });
+  const account = new AccountFlow(store, { ...deps.account, list: (o) => gated(() => deps.account.list(o)), show, creatorAvailable: !!deps.creator });
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
@@ -184,7 +194,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     creator: () => deps.creator
       ? createCreatorView({
         ...deps.creator,
-        create: (...a) => track(deps.creator!.create(...a)),
+        create: (...a) => gated(() => deps.creator!.create(...a)),
         doc,
         state: () => store.get(),
         // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
@@ -277,6 +287,8 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       setFrontDoorActive(false);
     },
     resume({ notice }) {
+      // The engine's session just ended (logout, Exit Game, a failed enter): the next door session waits it out too.
+      lastSessionEndedAt = Math.max(lastSessionEndedAt, clock.now());
       suspended = false;
       root.style.display = '';
       headerKey = '';

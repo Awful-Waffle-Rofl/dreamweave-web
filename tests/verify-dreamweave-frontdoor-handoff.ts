@@ -410,6 +410,7 @@ async function doorRig(o: { gateList?: boolean } = {}) {
   const doc = win.document as Document;
   const lists: HeadlessListOptions[] = [];
   const listEnds: number[] = [];
+  const listStarts: number[] = [];
   const previews: FakeLookPreview[] = [];
   const clock = fakeClock();
   let releaseList: () => void = () => undefined;
@@ -418,7 +419,7 @@ async function doorRig(o: { gateList?: boolean } = {}) {
   const door: FrontDoor = createFrontDoor({
     doc,
     clock: { now: clock.now, sleep: clock.sleep },
-    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); await listGate(); listEnds.push(clock.now()); return listed(); }, save: async () => undefined, getStored: async () => null },
+    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); listStarts.push(clock.now()); await listGate(); listEnds.push(clock.now()); return listed(); }, save: async () => undefined, getStored: async () => null },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: { loadCatalog: () => new Promise(() => undefined), create: async () => ({ kind: 'error' as const, message: 'unused' }) },
     selectPreview: () => { const p = new FakeLookPreview(); previews.push(p); return p; },
@@ -433,8 +434,43 @@ async function doorRig(o: { gateList?: boolean } = {}) {
   await ticks(12);
   const q = <E extends Element = HTMLElement>(sel: string): E => { const e = doc.querySelector<E>(sel); if (!e) throw new Error(`no ${sel}`); return e; };
   const card = (name: string): HTMLButtonElement => [...doc.querySelectorAll<HTMLButtonElement>('.dwfs-card')].find((b) => b.querySelector('.dwfs-card-name')!.textContent === name)!;
-  return { win, doc, door, h, clock, lists, listEnds, previews, q, card, releaseList: () => releaseList() };
+  return { win, doc, door, h, clock, lists, listEnds, listStarts, previews, q, card, releaseList: () => releaseList() };
 }
+
+describe('the door\'s ACE session gate (no two sessions of one account ever overlap)', () => {
+  it('a re-list right after the sign-in starts only ACE_RELEASE_MS after the sign-in\'s session ended', async () => {
+    const r = await doorRig();
+    expect(r.listStarts).toEqual([0]);
+    await r.clock.advance(500);
+    void r.door.refresh();
+    await r.clock.advance(ACE_RELEASE_MS - 500 - 1);
+    expect(r.listStarts).toEqual([0]);
+    await r.clock.advance(1);
+    expect(r.listStarts).toEqual([0, ACE_RELEASE_MS]);
+  });
+
+  it('sessions asked for together run one after another, each ACE_RELEASE_MS after the last ended', async () => {
+    const r = await doorRig();
+    await r.clock.advance(10_000);
+    void r.door.refresh();
+    void r.door.refresh();
+    await r.clock.advance(0);
+    expect(r.listStarts).toEqual([0, 10_000]); // the first waited for nothing (the sign-in ended 10 s ago)
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(r.listStarts).toEqual([0, 10_000, 10_000 + ACE_RELEASE_MS]);
+  });
+
+  it('after the engine\'s session ends (the door resumes), the next door session waits ACE_RELEASE_MS too', async () => {
+    const r = await doorRig();
+    await r.clock.advance(20_000);
+    r.door.resume({ notice: null }); // what takeLogin does on the way back from the world
+    void r.door.refresh();
+    await r.clock.advance(ACE_RELEASE_MS - 1);
+    expect(r.listStarts).toEqual([0]);
+    await r.clock.advance(1);
+    expect(r.listStarts).toEqual([0, 20_000 + ACE_RELEASE_MS]);
+  });
+});
 
 describe('the real door with the controller', () => {
   it('Play right after sign-in waits ACE_RELEASE_MS after the sign-in list ended (its session is still terminating on ACE)', async () => {
