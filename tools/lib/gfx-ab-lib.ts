@@ -247,14 +247,24 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
  * of the same name (forceRawLight, weaponLights), and any other name then throws. A `set` that answers false refused the name.
  * Switches an earlier variant set and this one does not mention go back to their default first.
  */
-export const APPLY_VARIANT_JS = `const applyVariant = (gfx, spec, defaults) => {
-  const dbg = window.__ac && window.__ac.gfxDebug;
-  const setSwitch = (name, on) => {
+export const APPLY_VARIANT_JS = `const setSwitch = (name, on) => {
+    const dbg = window.__ac && window.__ac.gfxDebug;
     if (dbg && typeof dbg.set === 'function') {
-      if (dbg.set(name, on) === false) throw new Error('gfxDebug.set refused the debug switch ' + name + ' (this build does not know it)');
+      if (dbg.set(name, on) !== true) throw new Error('gfxDebug.set refused the debug switch ' + name + ' (it must answer true; this build does not know it)');
     } else if (dbg && (name === 'forceRawLight' || name === 'weaponLights') && typeof dbg[name] === 'function') dbg[name](on);
     else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + ', and ' + name + ' has no older named function');
-  };
+};
+/* Puts every switch a variant set back to its default. Tries them all; rethrows the first failure after the last attempt. */
+const resetDebug = (defaults) => {
+  const touched = window.__gfxabDebug || (window.__gfxabDebug = {});
+  let first = null;
+  for (const name of Object.keys(touched)) {
+    try { if (!(name in defaults)) throw new Error('no default known for debug switch ' + name); setSwitch(name, defaults[name]); delete touched[name]; }
+    catch (e) { if (!first) first = e; }
+  }
+  if (first) throw first;
+};
+const applyVariant = (gfx, spec, defaults) => {
   const touched = window.__gfxabDebug || (window.__gfxabDebug = {});
   const want = spec.debug || {};
   for (const name of Object.keys(touched)) {
@@ -274,6 +284,13 @@ export const APPLY_VARIANT_JS = `const applyVariant = (gfx, spec, defaults) => {
   if (st.active !== spec.preset) throw new Error('preset ' + spec.preset + ' did not become active: ' + JSON.stringify(st));
   for (const k of Object.keys(spec.effects)) if (!!st.effects[k] !== spec.effects[k]) throw new Error('effect ' + k + ' is ' + st.effects[k] + ', wanted ' + spec.effects[k] + ' (preset ' + spec.preset + ')');
 };`;
+
+/**
+ * Page-side, the end of a capture task (`gfx` and `defaults` in scope, APPLY_VARIANT_JS spliced before it): the switch reset and the
+ * return to Classic are SEPARATE attempts, so a switch that fails to reset cannot leave the page on High.
+ */
+export const RESTORE_CLASSIC_JS = `try { resetDebug(defaults); } catch (_) {}
+  try { gfx.setPreset('classic', { persist: false }); gfx.setEffects(${JSON.stringify(NO_EFFECTS)}, { persist: false }); } catch (_) {}`;
 
 /** Page expression: apply one variant and answer the active preset. */
 export const variantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS} applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)}); return window.__ac.gfx.get().active; })()`;
@@ -493,6 +510,11 @@ export interface CostSummary {
   busyGpuMs?: Summary | null;
   /** See CostSample.warmMs, over the rounds. Round 1 is the cold one (later rounds find the programs cached); null when not measured. */
   warmMs?: Summary | null;
+  /**
+   * The warm render of ROUND 1 alone, ms: the only one that compiles (later rounds find the programs cached, so the `warmMs` median is a
+   * cached-program render). The plan's "at most 1.3x Medium" warm budget applies to THIS, not to `warmMs`. Null when not measured.
+   */
+  warmColdMs?: number | null;
   /** The last shadowInfo any round read; absent when none did. */
   shadowInfo?: unknown;
 }
@@ -510,6 +532,7 @@ export function costSummary(rounds: readonly CostSample[]): CostSummary {
     gpuMs: summarize(gpu),
     busyGpuMs: summarize(cat((r) => r.busyGpuMs ?? [])),
     warmMs: summarize(rounds.flatMap((r) => (r.warmMs === undefined ? [] : [r.warmMs]))),
+    warmColdMs: rounds[0]?.warmMs ?? null,
     ...(shadowInfo !== undefined ? { shadowInfo } : {}),
   };
 }
@@ -587,13 +610,14 @@ export function renderMarkdown(r: Report): string {
     // warmMs and shadowInfo are columns only when some capture measured them (an older build, or a run without shadows, has neither).
     const all = r.scenes.flatMap((s) => Object.values(s.cost));
     const showWarm = all.some((c) => c.warmMs);
+    const showCold = all.some((c) => c.warmColdMs !== undefined && c.warmColdMs !== null);
     const showShadow = all.some((c) => c.shadowInfo !== undefined && c.shadowInfo !== null);
-    out.push(`| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |${showWarm ? ' warm render CPU |' : ''}${showShadow ? ' shadow info |' : ''}`, `|---|---|---:|---:|---:|---:|---:|${showWarm ? '---:|' : ''}${showShadow ? '---|' : ''}`);
+    out.push(`| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |${showWarm ? ' warm render CPU |' : ''}${showCold ? ' warm cold (round 1) |' : ''}${showShadow ? ' shadow info |' : ''}`, `|---|---|---:|---:|---:|---:|---:|${showWarm ? '---:|' : ''}${showCold ? '---:|' : ''}${showShadow ? '---|' : ''}`);
     const pair = (s: Summary | null | undefined) => (s ? `${f(s.median)} / ${f(s.p95)}` : '-');
     const shadowCell = (x: unknown) => (x === undefined || x === null ? '-' : `\`${JSON.stringify(x).replace(/\|/g, '/')}\``);
     for (const s of r.scenes) {
       for (const [p, c] of Object.entries(s.cost)) {
-        out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |${showWarm ? ` ${pair(c.warmMs)} |` : ''}${showShadow ? ` ${shadowCell(c.shadowInfo)} |` : ''}`);
+        out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |${showWarm ? ` ${pair(c.warmMs)} |` : ''}${showCold ? ` ${f(c.warmColdMs)} |` : ''}${showShadow ? ` ${shadowCell(c.shadowInfo)} |` : ''}`);
       }
     }
   }
