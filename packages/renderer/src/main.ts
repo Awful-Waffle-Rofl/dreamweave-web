@@ -145,7 +145,7 @@ import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
-import { gfxWorldHooks } from './dreamweave/gfx/worldHooks.js';
+import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
@@ -2692,10 +2692,7 @@ async function main() {
     // full-detail ring (LandscapeDrawDistance.objectRingRadius).
     loadRadius: initialLandscapeDrawDistance,
     // DreamWeave Enhanced Graphics: statics and unloads reach dreamweave/gfx/worldHooks.ts.
-    ...(isDreamWeave() ? {
-      staticPlaced: (blockKey: number, setupId: number, world: THREE.Matrix4) => gfxWorldHooks.staticPlaced(blockKey, setupId, world),
-      blockUnloaded: (blockKey: number) => gfxWorldHooks.blockUnloaded(blockKey),
-    } : {}),
+    ...(isDreamWeave() ? gfxStreamerDeps() : {}),
   });
   // DreamWeave perf (arrival ring, default off) - every arrival's object ring goes through here; off: loadAround as before.
   const arrivalRing = createArrivalRing(landblockObjects);

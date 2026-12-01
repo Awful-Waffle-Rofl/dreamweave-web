@@ -63,13 +63,17 @@ export function wieldedUnder(root: THREE.Object3D, out: THREE.Object3D[]): void 
   }
 }
 
-interface Tracked { mesh: THREE.Object3D; holder: THREE.Object3D; r: number; g: number; b: number }
+interface Tracked { mesh: THREE.Object3D; holder: THREE.Object3D; light: WorldLight }
 
 const tmpV = new THREE.Vector3();
 
 export class WeaponLightTracker {
   private tracked: Tracked[] = [];
   private lastScan = -Infinity;
+  /** Scratch reused by every scan. */
+  private readonly holders: THREE.Object3D[] = [];
+  private readonly held: THREE.Object3D[] = [];
+  private readonly heldBy: THREE.Object3D[] = [];
 
   /** How many glowing weapons were found by the last scan. */
   get count(): number { return this.tracked.length; }
@@ -80,36 +84,50 @@ export class WeaponLightTracker {
     this.lastScan = -Infinity;
   }
 
-  /** Look for glowing wielded items now. */
+  /**
+   * Look for glowing wielded items now. The guid lookup over the server objects is built only when a
+   * wielded item was found (most scans, with nobody holding anything near, build nothing).
+   */
   scan(env: GfxWorldEnv): void {
-    const byGuid = new Map<number, ServerObjectLike>();
-    const holders: THREE.Object3D[] = [];
-    for (const o of env.serverObjects() as Iterable<ServerObjectLike>) {
-      byGuid.set(o.guid, o);
-      if (o.mesh) holders.push(o.mesh);
-    }
+    const holders = this.holders, held = this.held, heldBy = this.heldBy;
+    holders.length = 0; held.length = 0; heldBy.length = 0;
+    for (const o of env.serverObjects() as Iterable<ServerObjectLike>) if (o.mesh) holders.push(o.mesh);
     const player = env.playerRoot();
     if (player && !holders.includes(player)) holders.push(player);
-    const found: Tracked[] = [];
-    const held: THREE.Object3D[] = [];
     for (const holder of holders) {
-      held.length = 0;
+      const before = held.length;
       wieldedUnder(holder, held);
-      for (const mesh of held) {
-        const guid = mesh.userData.wieldedGuid as number;
-        const c = elementLightColor(weaponUiEffects(guid, env, byGuid.get(guid)));
-        if (c) found.push({ mesh, holder, r: c[0] * WEAPON_INTENSITY, g: c[1] * WEAPON_INTENSITY, b: c[2] * WEAPON_INTENSITY });
+      for (let i = before; i < held.length; i++) heldBy.push(holder);
+    }
+    if (held.length === 0) {
+      if (this.tracked.length) this.tracked = [];
+      holders.length = 0;
+      return;
+    }
+    const byGuid = new Map<number, ServerObjectLike>();
+    for (const o of env.serverObjects() as Iterable<ServerObjectLike>) byGuid.set(o.guid, o);
+    const found: Tracked[] = [];
+    for (let i = 0; i < held.length; i++) {
+      const mesh = held[i];
+      const guid = mesh.userData.wieldedGuid as number;
+      const c = elementLightColor(weaponUiEffects(guid, env, byGuid.get(guid)));
+      if (c) {
+        found.push({
+          mesh, holder: heldBy[i],
+          light: { x: 0, y: 0, z: 0, r: c[0] * WEAPON_INTENSITY, g: c[1] * WEAPON_INTENSITY, b: c[2] * WEAPON_INTENSITY, range: WEAPON_RANGE, w: 1 },
+        });
       }
     }
     this.tracked = found;
+    holders.length = 0; held.length = 0; heldBy.length = 0;
   }
 
   /**
-   * Append this frame's weapon lights to `out` (world space), scanning first when WEAPON_SCAN_FRAMES
+   * Offer this frame's weapon lights (world space) to `sink`, scanning first when WEAPON_SCAN_FRAMES
    * have passed since the last scan. A weapon no longer held, or whose holder is hidden or out of the
-   * scene, gives no light.
+   * scene, gives no light. Each weapon's light object is reused frame to frame (moved in place).
    */
-  collect(env: GfxWorldEnv, frame: number, out: WorldLight[]): void {
+  collect(env: GfxWorldEnv, frame: number, sink: { push(l: WorldLight): unknown }): void {
     if (frame - this.lastScan >= WEAPON_SCAN_FRAMES || frame < this.lastScan) {
       this.scan(env);
       this.lastScan = frame;
@@ -119,7 +137,8 @@ export class WeaponLightTracker {
       if (!part || part.parent !== t.holder || !t.holder.parent || !t.holder.visible || !t.mesh.visible) continue;
       t.mesh.updateWorldMatrix(true, false);
       tmpV.set(WEAPON_LIGHT_OFFSET.x, WEAPON_LIGHT_OFFSET.y, WEAPON_LIGHT_OFFSET.z).applyMatrix4(t.mesh.matrixWorld);
-      out.push({ x: tmpV.x, y: tmpV.y, z: tmpV.z, r: t.r, g: t.g, b: t.b, range: WEAPON_RANGE, w: 1 });
+      t.light.x = tmpV.x; t.light.y = tmpV.y; t.light.z = tmpV.z;
+      sink.push(t.light);
     }
   }
 }

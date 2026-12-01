@@ -45,26 +45,86 @@ export function daylightGain(sun: THREE.DirectionalLight | null): number {
 }
 const tmpSun = new THREE.Vector3();
 
+/** Ranks two lights: sphere-edge distance, then centre distance, then position (x, y, z), so the order never depends on the input order. */
+function before(edgeA: number, dA: number, a: WorldLight, edgeB: number, dB: number, b: WorldLight): boolean {
+  if (edgeA !== edgeB) return edgeA < edgeB;
+  if (dA !== dB) return dA < dB;
+  if (a.x !== b.x) return a.x < b.x;
+  if (a.y !== b.y) return a.y < b.y;
+  return a.z < b.z;
+}
+
 /**
- * The nearest `max` lights to `cam`, nearest first: ranked by the distance from the camera to the light's
- * sphere (0 inside it), ties by distance to the centre. Lights whose sphere is farther than
- * MAX_EDGE_DISTANCE are dropped. Writes into `out` (cleared) and returns it.
+ * The nearest few lights to a point, kept as they are offered: a fixed top-`max` insertion list, no
+ * per-frame allocation. Ranked by the distance from the camera to the light's sphere (0 inside it), then
+ * the distance to its centre, then its position (deterministic whatever the input order). A light whose
+ * sphere is farther than MAX_EDGE_DISTANCE, or with no range, is dropped before any square root.
+ */
+export class LightPicker {
+  private readonly lights: WorldLight[];
+  private readonly edges: Float64Array;
+  private readonly dists: Float64Array;
+  private n = 0;
+  private max: number;
+  private cx = 0; private cy = 0; private cz = 0;
+
+  constructor(readonly capacity: number = DW_L_MAX) {
+    this.lights = new Array<WorldLight>(capacity);
+    this.edges = new Float64Array(capacity);
+    this.dists = new Float64Array(capacity);
+    this.max = capacity;
+  }
+
+  /** Start a pick around (x, y, z), keeping at most `max` (at most the capacity). */
+  reset(x: number, y: number, z: number, max: number = this.capacity): void {
+    this.cx = x; this.cy = y; this.cz = z;
+    this.max = Math.max(0, Math.min(max, this.capacity));
+    for (let i = 0; i < this.n; i++) this.lights[i] = undefined as never;
+    this.n = 0;
+  }
+
+  offer(l: WorldLight): void {
+    const range = l.range;
+    if (!(range > 0) || this.max === 0) return;
+    const dx = l.x - this.cx, dy = l.y - this.cy, dz = l.z - this.cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    const reach = MAX_EDGE_DISTANCE + range;
+    if (d2 > reach * reach) return; // sphere farther than MAX_EDGE_DISTANCE
+    const d = Math.sqrt(d2);
+    const edge = d > range ? d - range : 0;
+    const n = this.n;
+    if (n === this.max && !before(edge, d, l, this.edges[n - 1], this.dists[n - 1], this.lights[n - 1])) return;
+    let i = n === this.max ? n - 1 : n;
+    while (i > 0 && before(edge, d, l, this.edges[i - 1], this.dists[i - 1], this.lights[i - 1])) {
+      this.lights[i] = this.lights[i - 1]; this.edges[i] = this.edges[i - 1]; this.dists[i] = this.dists[i - 1];
+      i--;
+    }
+    this.lights[i] = l; this.edges[i] = edge; this.dists[i] = d;
+    if (n < this.max) this.n = n + 1;
+  }
+
+  /** How many are kept. */
+  get count(): number { return this.n; }
+
+  /** The kept lights, nearest first (a view of the picker's own array: valid until the next reset). */
+  picked(out: WorldLight[]): WorldLight[] {
+    out.length = this.n;
+    for (let i = 0; i < this.n; i++) out[i] = this.lights[i];
+    return out;
+  }
+}
+
+/**
+ * The nearest `max` lights to `cam`, nearest first (LightPicker's rank). Writes into `out` (cleared) and
+ * returns it.
  */
 export function selectLights(
   candidates: Iterable<WorldLight>, cam: { x: number; y: number; z: number }, max: number, out: WorldLight[] = [],
 ): WorldLight[] {
-  out.length = 0;
-  const keyed: Array<{ l: WorldLight; edge: number; d: number }> = [];
-  for (const l of candidates) {
-    if (!(l.range > 0)) continue;
-    const d = Math.hypot(l.x - cam.x, l.y - cam.y, l.z - cam.z);
-    const edge = Math.max(0, d - l.range);
-    if (edge > MAX_EDGE_DISTANCE) continue;
-    keyed.push({ l, edge, d });
-  }
-  keyed.sort((a, b) => a.edge - b.edge || a.d - b.d);
-  for (let i = 0; i < keyed.length && i < max; i++) out.push(keyed[i].l);
-  return out;
+  const p = new LightPicker(Math.max(0, max));
+  p.reset(cam.x, cam.y, cam.z, max);
+  for (const l of candidates) p.offer(l);
+  return p.picked(out);
 }
 
 /** The step's uniforms (module singletons, set only in the frame hook). */

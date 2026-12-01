@@ -41,3 +41,17 @@ export const gfxWorldHooks = {
     try { gfxWorldHooks.impl.blockUnloaded(blockKey); } catch (err) { report('blockUnloaded', err); }
   },
 };
+
+/** The LandblockObjectStreamer deps that report statics and unloads here (main.ts spreads them in the DreamWeave edition). */
+export interface GfxStreamerDeps {
+  staticPlaced: (blockKey: number, setupId: number, world: THREE.Matrix4) => void;
+  blockUnloaded: (blockKey: number) => void;
+}
+
+/** The streamer deps, forwarding through `gfxWorldHooks` (so the forwarders' try/catch always applies). */
+export function gfxStreamerDeps(): GfxStreamerDeps {
+  return {
+    staticPlaced: (blockKey, setupId, world) => gfxWorldHooks.staticPlaced(blockKey, setupId, world),
+    blockUnloaded: (blockKey) => gfxWorldHooks.blockUnloaded(blockKey),
+  };
+}

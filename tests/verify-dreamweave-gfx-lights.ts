@@ -6,17 +6,17 @@ import { describe, it, expect, afterEach, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import type { CreateObjectData } from '@ac/network';
-import { installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
-import { gfxWorldHooks } from '../packages/renderer/src/dreamweave/gfx/worldHooks.js';
-import { LightsFrame } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
+import { gfxStreamerDeps, gfxWorldHooks } from '../packages/renderer/src/dreamweave/gfx/worldHooks.js';
+import { installLights, LightsFrame, setWeaponLightsEnabled, weaponLightsEnabled } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
 import {
-  createLightsStep, daylightGain, DW_L_MAX, LIGHT_UNIFORMS, MAX_EDGE_DISTANCE, POINT_GAIN_NIGHT, selectLights, writeLightUniforms,
+  createLightsStep, daylightGain, DW_L_MAX, LIGHT_UNIFORMS, LightPicker, MAX_EDGE_DISTANCE, POINT_GAIN_NIGHT, selectLights, writeLightUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/lights/lightSet.js';
 import {
   recentreLight, setupWorldLights, staticLightIndex, StaticLightIndex, STATIC_MAX_INTENSITY, STATIC_RANGE_SCALE,
@@ -459,14 +459,14 @@ describe('Phase 3: weapon lights', () => {
     npc.root.position.set(3, 0, 0);
     out.length = 0;
     t.collect(env({ serverObjects: objs }), 101, out);
-    expect(objs).toHaveBeenCalledTimes(1);
+    expect(objs).toHaveBeenCalledTimes(2); // one scan: holders, then the guid lookup (a weapon was found)
     expect(out[0].x).toBe(3);
     t.collect(env({ serverObjects: objs }), 100 + WEAPON_SCAN_FRAMES - 1, []);
-    expect(objs).toHaveBeenCalledTimes(1);
-    t.collect(env({ serverObjects: objs }), 100 + WEAPON_SCAN_FRAMES, []);
     expect(objs).toHaveBeenCalledTimes(2);
+    t.collect(env({ serverObjects: objs }), 100 + WEAPON_SCAN_FRAMES, []);
+    expect(objs).toHaveBeenCalledTimes(4);
     t.collect(env({ serverObjects: objs }), 2, []); // the frame counter restarted (pipeline rebuilt)
-    expect(objs).toHaveBeenCalledTimes(3);
+    expect(objs).toHaveBeenCalledTimes(6);
   });
 
   it('no light for a weapon put away, a hidden or removed holder, or an item with no element', () => {
@@ -637,5 +637,174 @@ describe('Phase 3: CreateObject UiEffects reach the server object (wireUiEffects
     expect(o.wireUiEffects).toBe(0x20);
     expect(o.uiEffects).toBeUndefined();
     expect(create(0).wireUiEffects).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------- review F2: the static-only switch and the streamer deps
+
+describe('Phase 3: the weapon-light debug switch (gfx-ab fx:lights-static)', () => {
+  afterEach(() => setWeaponLightsEnabled(true));
+
+  it('off: only the outdoor statics are uploaded; on again: the weapon is back', () => {
+    const npc = holder(0x10);
+    npc.root.position.set(0, 0, -2);
+    const e = env({ serverObjects: () => [sobj(1, npc.root), sobj(0x10, null, { uiEffects: 0x20 })] });
+    const f = new LightsFrame({ all: () => [light(0, 0, -5, 6)] });
+    expect(f.prepare(ctx({ env: e, frame: 1 }))).toBe(2);
+    setWeaponLightsEnabled(false);
+    expect(f.prepare(ctx({ env: e, frame: 2 }))).toBe(1);
+    expect(LIGHT_UNIFORMS.dwLPos.value[0].w).toBe(0);
+    expect(f.weapons.count).toBe(0);
+    setWeaponLightsEnabled(true);
+    expect(f.prepare(ctx({ env: e, frame: 3 }))).toBe(2);
+  });
+
+  it('off in a sealed interior with an armed character: nothing is uploaded (the dungeon interior-leak row)', () => {
+    const me = holder(0x20);
+    const e = env({ sealedInterior: () => true, playerRoot: () => me.root, ownItemUiEffects: () => 0x20 });
+    const f = new LightsFrame({ all: () => [light(0, 0, -1, 6)] });
+    setWeaponLightsEnabled(false);
+    expect(f.prepare(ctx({ env: e, frame: 1 }))).toBe(0);
+  });
+
+  it('__ac.gfxDebug.weaponLights drives the switch; uninstall removes the tool and turns weapon lights back on', () => {
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, debugBag: bag, features: [installLights] });
+    const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+    dbg.weaponLights(false);
+    expect(weaponLightsEnabled()).toBe(false);
+    dbg.weaponLights(true);
+    expect(weaponLightsEnabled()).toBe(true);
+    dbg.weaponLights(false);
+    inst.uninstall();
+    expect(bag[GFX_DEBUG_TOOLS]).toBeUndefined();
+    expect(weaponLightsEnabled()).toBe(true);
+    staticLightIndex.setResolver(null);
+  });
+});
+
+describe('Phase 3: gfxStreamerDeps (main.ts spreads it into the streamer deps)', () => {
+  it('forwards statics and unloads to the static light index, through the guarded forwarders', () => {
+    staticLightIndex.clear();
+    staticLightIndex.setResolver(() => setup([{ x: 0, y: 0, z: 2 }]));
+    try {
+      const deps = gfxStreamerDeps();
+      expect(Object.keys(deps).sort()).toEqual(['blockUnloaded', 'staticPlaced']);
+      deps.staticPlaced(0x2233, 7, at(4, 0, 4));
+      expect(staticLightIndex.all().map((l) => l.x)).toEqual([4]);
+      deps.blockUnloaded(0x2233);
+      expect(staticLightIndex.all()).toHaveLength(0);
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      staticLightIndex.setResolver(() => { throw new Error('dat'); });
+      expect(() => deps.staticPlaced(1, 7, at(0, 0, 0))).not.toThrow();
+      void err;
+    } finally {
+      staticLightIndex.setResolver(null);
+      staticLightIndex.clear();
+    }
+  });
+});
+
+// ---------------------------------------------------------------- review F3: allocation-free selection
+
+/** A seeded stream (no global random source in tests): Park-Miller. */
+function seeded(seed: number): () => number {
+  let x = seed % 2147483647;
+  return () => (x = (x * 48271) % 2147483647) / 2147483647;
+}
+
+/** The reference ranking: build, sort by edge, centre distance, then position. */
+function referencePick(cands: readonly WorldLight[], cam: { x: number; y: number; z: number }, max: number): WorldLight[] {
+  return cands
+    .filter((l) => l.range > 0)
+    .map((l) => { const d = Math.hypot(l.x - cam.x, l.y - cam.y, l.z - cam.z); return { l, d, edge: Math.max(0, d - l.range) }; })
+    .filter((k) => k.edge <= MAX_EDGE_DISTANCE)
+    .sort((a, b) => a.edge - b.edge || a.d - b.d || a.l.x - b.l.x || a.l.y - b.l.y || a.l.z - b.l.z)
+    .slice(0, max)
+    .map((k) => k.l);
+}
+
+describe('Phase 3: the top-8 picker', () => {
+  it('matches the build-and-sort reference over seeded random sets', () => {
+    const rnd = seeded(12345);
+    for (let trial = 0; trial < 200; trial++) {
+      const n = Math.floor(rnd() * 40);
+      const cands = Array.from({ length: n }, () => light((rnd() - 0.5) * 300, (rnd() - 0.5) * 20, (rnd() - 0.5) * 300, Math.floor(rnd() * 4) * 3));
+      const cam = { x: (rnd() - 0.5) * 50, y: 2, z: (rnd() - 0.5) * 50 };
+      expect(selectLights(cands, cam, DW_L_MAX)).toEqual(referencePick(cands, cam, DW_L_MAX));
+    }
+  });
+
+  it('deterministic: the same set in any order picks the same lights in the same order, exact ties included', () => {
+    // Twelve lights exactly 5 m out (3-4-5 triangles): edge and centre distance tie exactly, position decides.
+    const pts: Array<[number, number]> = [[5, 0], [-5, 0], [0, 5], [0, -5], [3, 4], [3, -4], [-3, 4], [-3, -4], [4, 3], [4, -3], [-4, 3], [-4, -3]];
+    const ring = pts.map(([x, z]) => light(x, 0, z, 2));
+    expect(new Set(ring.map((l) => Math.hypot(l.x, l.y, l.z))).size).toBe(1);
+    const first = selectLights(ring, { x: 0, y: 0, z: 0 }, DW_L_MAX).slice();
+    const rnd = seeded(99);
+    for (let k = 0; k < 50; k++) {
+      const shuffled = ring.slice();
+      for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; }
+      expect(selectLights(shuffled, { x: 0, y: 0, z: 0 }, DW_L_MAX)).toEqual(first);
+    }
+  });
+
+  it('a reused picker starts empty after reset and never holds more than its capacity', () => {
+    const p = new LightPicker(DW_L_MAX);
+    p.reset(0, 0, 0);
+    for (let i = 0; i < 30; i++) p.offer(light(i, 0, 0, 1));
+    expect(p.count).toBe(DW_L_MAX);
+    p.reset(0, 0, 0, 3);
+    expect(p.count).toBe(0);
+    p.offer(light(5, 0, 0)); p.offer(light(1, 0, 0)); p.offer(light(9, 0, 0)); p.offer(light(2, 0, 0));
+    expect(p.picked([]).map((l) => l.x)).toEqual([1, 2, 5]);
+  });
+
+  it('weapons: the guid lookup is built only when a wielded item is found; a light object is reused frame to frame', () => {
+    const bare = new THREE.Group(); new THREE.Scene().add(bare);
+    const iter = vi.fn(() => [sobj(1, bare)]);
+    const t = new WeaponLightTracker();
+    t.collect(env({ serverObjects: iter }), 1, []);
+    expect(iter).toHaveBeenCalledTimes(1); // nobody holds anything: one pass, no lookup
+    const npc = holder(0x10);
+    const iter2 = vi.fn(() => [sobj(1, npc.root), sobj(0x10, null, { uiEffects: 0x20 })]);
+    const t2 = new WeaponLightTracker();
+    const a: WorldLight[] = [];
+    t2.collect(env({ serverObjects: iter2 }), 1, a);
+    expect(iter2).toHaveBeenCalledTimes(2); // holders, then the lookup
+    const b: WorldLight[] = [];
+    t2.collect(env({ serverObjects: iter2 }), 2, b);
+    expect(b[0]).toBe(a[0]);
+  });
+});
+
+// ---------------------------------------------------------------- review F4: no light outside the Enhanced frame
+
+describe('Phase 3: the light uniforms are inert outside the Enhanced frame', () => {
+  afterEach(() => { staticLightIndex.setResolver(null); staticLightIndex.clear(); });
+
+  it('live during the world draw, back to nothing after it (a portal-space draw between frames reads no light)', () => {
+    const h = host();
+    const inst = installEnhancedGraphics({
+      sceneManager: h, controller: fakeController('medium'), setShaderExtension: () => {}, features: [installLights],
+      env: env({ loadSetupModel: (() => setup([{ x: 0, y: 0, z: 0 }])) as never }),
+    });
+    gfxWorldHooks.staticPlaced(1, 7, at(0, 0, -3));
+    const r = {
+      info: { autoReset: true, render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 } },
+      autoClear: true, toneMapping: THREE.NoToneMapping, target: null as THREE.WebGLRenderTarget | null,
+      getRenderTarget() { return this.target; }, setRenderTarget(t: THREE.WebGLRenderTarget | null) { this.target = t; },
+      clear() {}, render() {}, getDrawingBufferSize(v: THREE.Vector2) { return v.set(64, 32); },
+    };
+    let during = -1;
+    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => { during = LIGHT_UNIFORMS.dwLCount.value; });
+    expect(during).toBe(1);
+    expect(LIGHT_UNIFORMS.dwLCount.value).toBe(0);
+    expect(LIGHT_UNIFORMS.dwLCol.value[0].toArray()).toEqual([0, 0, 0, 0]);
+    // the next frame prepares again
+    during = -1;
+    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => { during = LIGHT_UNIFORMS.dwLCount.value; });
+    expect(during).toBe(1);
+    inst.uninstall();
   });
 });

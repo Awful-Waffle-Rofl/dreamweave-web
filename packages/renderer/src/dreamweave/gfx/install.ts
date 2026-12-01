@@ -20,7 +20,7 @@ import { setRetailShaderExtension, type RetailShaderExtension } from '../../mode
 import { GFX_DEBUG_HANDLE, NO_EFFECTS, type GfxController, type GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { GfxPipeline } from './GfxPipeline.js';
-import { installLights } from './lights/index.js';
+import { installLights, setWeaponLightsEnabled } from './lights/index.js';
 import { installLook } from './look/index.js';
 import { installPost } from './post/index.js';
 import { GfxEffectsFanout, type GfxFeatureInstaller, type GfxRuntime } from './runtime.js';
@@ -67,6 +67,8 @@ export interface GfxDebugTools {
   forceRawLight(on: boolean): void;
   /** The scaffold uniforms as last set. */
   scaffold(): { dwRawLight: number; dwCeiling: number };
+  /** Weapon lights on or off (gfx-ab `fx:lights-static`: the outdoor statics alone). On again at uninstall. */
+  weaponLights(on: boolean): void;
 }
 
 /** The effect phases, in install order: Phase 1, Phase 2, Phase 3. */
@@ -128,6 +130,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
 
   const debugTools: GfxDebugTools = {
     forceRawLight(on) { registry.debugForceRawLight = on; },
+    weaponLights(on) { setWeaponLightsEnabled(on); },
     scaffold: () => ({ dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value }),
   };
 
@@ -150,6 +153,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       if (host.frameShed) host.frameShed = null;
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_HANDLE] === controller) delete deps.debugBag[GFX_DEBUG_HANDLE];
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_TOOLS] === debugTools) delete deps.debugBag[GFX_DEBUG_TOOLS];
+      setWeaponLightsEnabled(true);
     },
   };
 }

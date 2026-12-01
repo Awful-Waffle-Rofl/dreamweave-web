@@ -75,7 +75,7 @@ Options:
   --presets <a,b,...>       subset of classic,low,medium,high for the frame-cost phase and the informational / identical rows
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
-  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw
+  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:lights-static
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
@@ -197,6 +197,8 @@ export interface VariantSpec {
   preset: GfxPreset; effects: GfxEffects;
   /** Debug: force the shader scaffold's raw-light branch (`__ac.gfxDebug.forceRawLight`). Only 'fx:raw' sets it. */
   forceRawLight?: true;
+  /** Debug: weapon lights off (`__ac.gfxDebug.weaponLights(false)`), so only the outdoor statics light. Only 'fx:lights-static' sets it. */
+  weaponLightsOff?: true;
 }
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
@@ -204,19 +206,21 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 /**
  * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
  * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; 'fx:raw': 'fx:none' with the
- * scaffold's raw-light branch forced on (it must still equal Classic). Throws on anything else.
+ * scaffold's raw-light branch forced on (it must still equal Classic); 'fx:lights-static': 'fx:lights' with weapon lights off (the
+ * outdoor statics alone). Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: { ...NO_EFFECTS } };
   if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) } };
   if (c === 'fx:none') return { preset: 'high', effects: { ...NO_EFFECTS } };
   if (c === 'fx:raw') return { preset: 'high', effects: { ...NO_EFFECTS }, forceRawLight: true };
+  if (c === 'fx:lights-static') return { preset: 'high', effects: { ...NO_EFFECTS, lights: true }, weaponLightsOff: true };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true } };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:lights-static or classic@end)`);
 }
 
 /** A table row with its defaults applied. */

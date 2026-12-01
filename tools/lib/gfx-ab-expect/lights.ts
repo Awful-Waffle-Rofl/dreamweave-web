@@ -18,6 +18,14 @@ export const LIGHTS_TABLE: GfxExpectTable = {
       note: 'the measuring character wields the Flaming Battle Axe (UiEffects Fire), so its weapon light glows in the dungeon; outdoor lamps never light cells (unit-tested: sealed adds no statics, cell kinds skip w = 0)',
     },
     {
+      scene: 'holtburg-midnight', b: 'fx:lights-static', expect: 'differs', minPctOver: 0.05,
+      note: 'the lamp path alone (weapon lights off): the lamp post pool at night (floor provisional: set it from the first GPU run)',
+    },
+    {
+      scene: 'dungeon', b: 'fx:lights-static', expect: 'identical',
+      note: 'the interior-leak check: with weapon lights off nothing may light a sealed interior (no statics while sealed; cell kinds skip w = 0)',
+    },
+    {
       scene: 'holtburg-noon', b: 'fx:lights', expect: 'any',
       note: 'lamps fade to 15% of the night gain in daylight; any visible change is the owner\'s call',
     },
