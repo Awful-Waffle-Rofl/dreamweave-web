@@ -296,6 +296,36 @@ describe('MegaDownload: pause, throttle, discard', () => {
     expect(secs).toBeGreaterThan((compressed - 500_000) / 2_000_000 * 0.8);
   });
 
+  it('a cancel while a file is inflating from the spool stops at once (bounded writes and time), and resumes later', async () => {
+    const a = syntheticArchive();
+    const store = new MemoryStore();
+    const kill = new AbortController();
+    const portal = dat('client_portal.dat');
+    let writesAfterAbort = 0;
+    let abortedAt = 0;
+    store.hooks = {
+      afterWrite: (k) => {
+        if (k !== portal) return;
+        if (kill.signal.aborted) { writesAfterAbort++; return; }
+        abortedAt = Date.now();
+        kill.abort();
+      },
+    };
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)), { consent: true, rangeSize: RANGE }).run(kill.signal);
+    const tookMs = Date.now() - abortedAt;
+    expect(r.status).toBe('cancelled');
+    // Without the check the inflate writes the rest of the 2.6 MB file (dozens of chunks) after the cancel.
+    expect(writesAfterAbort).toBeLessThanOrEqual(1);
+    expect(tookMs).toBeLessThan(2_000);
+    expect(store.get(portal)!.length).toBeLessThan(a.dats.portal.length);
+    const s = parseDatState(new TextDecoder().decode(store.get(dat(STATE_FILE_NAME))!), a.config.pins);
+    expect(s.ok && s.state.files.portal?.complete).toBe(false);
+    store.hooks = {};
+    const r2 = await new MegaDownload(deps(a, store, fakeMega(a.cipher)), { consent: true, rangeSize: RANGE }).run(new AbortController().signal);
+    expect(r2.ok).toBe(true);
+    expectFilesMatch(a, store);
+  });
+
   it('discardPartialDownloads removes spools and unfinished files but keeps finished ones', async () => {
     const a = syntheticArchive();
     const store = new MemoryStore();

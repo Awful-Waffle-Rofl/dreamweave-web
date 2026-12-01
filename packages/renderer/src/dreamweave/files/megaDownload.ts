@@ -532,9 +532,10 @@ export class MegaDownload {
           return buf;
         },
         onOutput: async (chunk) => {
-          // A folder download stops streaming at once on cancel (the swap is thrown away). The OPFS path keeps its
-          // behaviour: it finishes inflating whatever is already spooled.
-          if (this.folder && signal.aborted) throw new AbortedError();
+          // Stop at once on cancel. The pause gate does not watch the abort signal, and a spool already holds the
+          // whole entry, so without this a cancel kept inflating to the end of the file. (Folder: the swap is
+          // thrown away. OPFS: the partial file stays incomplete in state.json and is rewritten on resume.)
+          if (signal.aborted) throw new AbortedError();
           hasher.update(chunk);
           await out.write(chunk, w.written);
           w.written += chunk.length;
