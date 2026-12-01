@@ -5,7 +5,12 @@
  * the retail anchors, so no phase edits the retail lines:
  *
  * - Vertex: after the clamped front varying (`vAcLight = clamp( acSum, 0.0, 1.0 );`) one block computes
- *   the raw (unclamped) light into `vDwRaw`; after the back varying (inside retail's own
+ *   the Enhanced vertex light into `vDwRaw`, clamped PER VERTEX to DW_CEIL as retail clamps `vAcLight`
+ *   (D3D saturates the vertex colour before Gouraud interpolation). Interpolating the unclamped sum and
+ *   clamping per pixel is not the same picture: a point light close to a model gives vertex sums far
+ *   above 1, and each triangle then saturates over most of its area with a hard edge (GPU, 2026-12-01,
+ *   gfx-ab `fx:raw` in the dungeon, max diff 157/255). With no step and DW_CEIL 1 the expression is
+ *   retail's own, `clamp( acSum, 0.0, 1.0 )`. After the back varying (inside retail's own
  *   `#ifdef AC_BACK_LIGHT`) a second block computes `vDwRawBack` for the back normal. Each block declares
  *   `dwAmb` (the ambient term), `dwSum` (the retail sum for that side) and `dwN` (that side's view-space
  *   normal), then runs every step's `vertexSum` in order, so a step lights back faces exactly as it lights
@@ -72,6 +77,11 @@ export interface RetailShaderRegistry {
   updateScaffold(ctx: GfxFrameContext): void;
   /** Put the scaffold uniforms back to SCAFFOLD_DEFAULTS (on the way back to Classic). */
   resetScaffold(): void;
+  /**
+   * Debug only (gfx-ab's `fx:raw` capture, through `__ac.gfxDebug`): take the raw-light branch every frame
+   * whatever the steps say. With every step contributing nothing, the picture must still equal Classic.
+   */
+  debugForceRawLight: boolean;
   /** The scaffold's own uniforms, shared by every Enhanced retail program. */
   readonly scaffold: { readonly dwRawLight: THREE.IUniform<number>; readonly dwCeiling: THREE.IUniform<number> };
 }
@@ -107,12 +117,14 @@ function vertexBlock(steps: readonly RetailShaderStep[], back: boolean): string 
 		vec3 dwSum = ${back ? 'acSumBack' : 'acSum'};
 		vec3 dwN = ${back ? '- acN' : 'acN'};
 ${code}
-		${back ? RAW_VARYING_BACK : RAW_VARYING} = dwSum;
+		${back ? RAW_VARYING_BACK : RAW_VARYING} = clamp( dwSum, 0.0, DW_CEIL );
 	}`;
 }
 
-function vertexPars(steps: readonly RetailShaderStep[]): string {
-  return `varying vec3 ${RAW_VARYING};
+function vertexPars(steps: readonly RetailShaderStep[], kind: GfxStepKind): string {
+  return `uniform float dwCeiling;
+#define DW_CEIL ${ceilingFor(kind)}
+varying vec3 ${RAW_VARYING};
 #if ${GLSL_BACK_LIGHT}
 	varying vec3 ${RAW_VARYING_BACK};
 #endif
@@ -189,7 +201,7 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
     for (const s of mine) Object.assign(shader.uniforms, s.uniforms);
     // Function replacers: step GLSL is inserted literally (a `$&` or `$1` in it is not a pattern).
     shader.vertexShader = vs
-      .replace(MAIN_ANCHOR, () => `${vertexPars(mine)}${MAIN_ANCHOR}`)
+      .replace(MAIN_ANCHOR, () => `${vertexPars(mine, kind)}${MAIN_ANCHOR}`)
       .replace(VERTEX_FRONT_ANCHOR, () => `${VERTEX_FRONT_ANCHOR}${vertexBlock(mine, false)}`)
       .replace(VERTEX_BACK_ANCHOR, () => `${VERTEX_BACK_ANCHOR}${vertexBlock(mine, true)}`);
     shader.fragmentShader = fs
@@ -216,7 +228,7 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
     cacheKey() { return steps.length ? `${SCAFFOLD_CACHE_KEY}:${steps.map((s) => s.id).join('.')}` : SCAFFOLD_CACHE_KEY; },
     extension() { return extension; },
     updateScaffold(ctx) {
-      let raw = false;
+      let raw = reg.debugForceRawLight;
       let ceiling: number = SCAFFOLD_DEFAULTS.dwCeiling;
       for (const s of steps) {
         if (s.needsRawLight?.(ctx)) raw = true;
@@ -231,6 +243,7 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       scaffold.dwCeiling.value = SCAFFOLD_DEFAULTS.dwCeiling;
     },
     scaffold,
+    debugForceRawLight: false,
   };
   return reg;
 }

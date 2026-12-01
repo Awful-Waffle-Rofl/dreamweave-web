@@ -82,6 +82,7 @@ eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['he
 eq('high: all eight', on(variantSpec('high').effects).length, 8);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
+eq('fx:raw: fx:none plus the forced raw-light branch; no other variant forces it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').forceRawLight, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).forceRawLight)], ['high', [], true, [undefined, undefined, undefined, undefined]]);
 eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
@@ -108,7 +109,7 @@ eq('the diff under the tolerance does not count as over (differs)', rowVerdict(r
 // --- planFor / runScenes ---
 eq('no --expect: a control row plus one informational row per non-classic preset', planFor(null, ['classic', 'low', 'high']).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'low', 'any'], ['classic', 'high', 'any']]);
 eq('identical: every preset must match', planFor('identical', ['classic', 'medium']).rows.map((r) => [r.b, r.expect]), [['classic', 'identical'], ['medium', 'identical']]);
-eq('base: the three base rows, classic as A', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'classic@end', 'identical']]);
+eq('base: the four base rows, classic as A', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'fx:raw', 'identical'], ['classic', 'classic@end', 'identical']]);
 eq('runScenes starts with the three stock scenes', runScenes('waveb').slice(0, 3).map((x) => x.name), ['holtburg-noon', 'holtburg-midnight', 'dungeon']);
 
 // --- overallVerdict / report ---

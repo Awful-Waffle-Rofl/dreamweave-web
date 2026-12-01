@@ -11,9 +11,10 @@ export type GfxEffectName = keyof GfxEffects;
 /**
  * What one capture renders. A preset sets the preset and exactly its effects; `fx:<effect>` sets the 'high'
  * preset with only that effect on; `fx:none` sets 'high' with every effect off. Every variant sets the full
- * flag vector (overrides cannot be cleared) with persist: false.
+ * flag vector (overrides cannot be cleared) with persist: false. `fx:raw` is `fx:none` with the shader scaffold's raw-light
+ * branch forced on (debug handle `__ac.gfxDebug`): the raw path with no step contributing must still equal Classic.
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw';
 
 /** A capture: a variant, or Classic captured again after every other variant of the scene ran. */
 export type GfxCapture = GfxVariant | 'classic@end';

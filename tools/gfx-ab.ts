@@ -59,6 +59,9 @@ const PRECHECK_JS = `(() => {
 
 /** Page-side: set one variant (preset plus the full effect vector, never persisted) and fail loudly when it did not take. */
 const APPLY_VARIANT_JS = `const applyVariant = (gfx, spec) => {
+  const dbg = window.__ac && window.__ac.gfxDebug;
+  if (spec.forceRawLight && !(dbg && typeof dbg.forceRawLight === 'function')) throw new Error('fx:raw needs window.__ac.gfxDebug.forceRawLight (a build with the Wave B seam fix)');
+  if (dbg && typeof dbg.forceRawLight === 'function') dbg.forceRawLight(!!spec.forceRawLight);
   gfx.setPreset(spec.preset, { persist: false });
   gfx.setEffects(spec.effects, { persist: false });
   const st = gfx.get();
@@ -87,7 +90,7 @@ const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Arra
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}
     return { stats, w, h };
   } catch (e) { return { err: String(e && e.message || e) }; }
-  finally { try { gfx.setPreset('classic', { persist: false }); gfx.setEffects(${JSON.stringify(variantSpec('classic').effects)}, { persist: false }); } catch (_) {} }
+  finally { try { if (ac.gfxDebug && ac.gfxDebug.forceRawLight) ac.gfxDebug.forceRawLight(false); gfx.setPreset('classic', { persist: false }); gfx.setEffects(${JSON.stringify(variantSpec('classic').effects)}, { persist: false }); } catch (_) {} }
 })()`;
 
 /** One kept capture as a PNG data URL (readPixels is bottom-up; the canvas is flipped to match what the screen shows). */

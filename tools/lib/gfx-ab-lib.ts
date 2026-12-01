@@ -179,24 +179,30 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
 // Capture variants and expectation rows
 
 /** What one capture sets: the preset and the FULL 8-flag effect vector (an override cannot be cleared, so every variant restates all of it). */
-export interface VariantSpec { preset: GfxPreset; effects: GfxEffects }
+export interface VariantSpec {
+  preset: GfxPreset; effects: GfxEffects;
+  /** Debug: force the shader scaffold's raw-light branch (`__ac.gfxDebug.forceRawLight`). Only 'fx:raw' sets it. */
+  forceRawLight?: true;
+}
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
 /**
  * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
- * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off. Throws on anything else.
+ * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; 'fx:raw': 'fx:none' with the
+ * scaffold's raw-light branch forced on (it must still equal Classic). Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: { ...NO_EFFECTS } };
   if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) } };
   if (c === 'fx:none') return { preset: 'high', effects: { ...NO_EFFECTS } };
+  if (c === 'fx:raw') return { preset: 'high', effects: { ...NO_EFFECTS }, forceRawLight: true };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true } };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw or classic@end)`);
 }
 
 /** A table row with its defaults applied. */

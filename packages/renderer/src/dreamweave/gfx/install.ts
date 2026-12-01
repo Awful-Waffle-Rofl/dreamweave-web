@@ -59,6 +59,16 @@ export interface GfxInstallation {
   uninstall(): void;
 }
 
+/** Debug handle (`__ac.gfxDebug`, debug pages only: debugBag is a detached object on a deployed page). */
+export const GFX_DEBUG_TOOLS = 'gfxDebug';
+
+export interface GfxDebugTools {
+  /** Force the shader scaffold's raw-light branch (gfx-ab `fx:raw`); see RetailShaderRegistry.debugForceRawLight. */
+  forceRawLight(on: boolean): void;
+  /** The scaffold uniforms as last set. */
+  scaffold(): { dwRawLight: number; dwCeiling: number };
+}
+
 /** The effect phases, in install order: Phase 1, Phase 2, Phase 3. */
 export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights];
 
@@ -116,10 +126,18 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
 
   for (const install of deps.features ?? GFX_FEATURES) install(runtime);
 
+  const debugTools: GfxDebugTools = {
+    forceRawLight(on) { registry.debugForceRawLight = on; },
+    scaffold: () => ({ dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value }),
+  };
+
   host.frameShed = { shed: () => controller.shed(), restore: () => controller.restore() };
   const unsubscribe = controller.subscribe(follow);
   follow(controller.get());
-  if (deps.debugBag) deps.debugBag[GFX_DEBUG_HANDLE] = controller;
+  if (deps.debugBag) {
+    deps.debugBag[GFX_DEBUG_HANDLE] = controller;
+    deps.debugBag[GFX_DEBUG_TOOLS] = debugTools;
+  }
 
   return {
     pipeline,
@@ -131,6 +149,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       follow({ ...controller.get(), active: 'classic' });
       if (host.frameShed) host.frameShed = null;
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_HANDLE] === controller) delete deps.debugBag[GFX_DEBUG_HANDLE];
+      if (deps.debugBag && deps.debugBag[GFX_DEBUG_TOOLS] === debugTools) delete deps.debugBag[GFX_DEBUG_TOOLS];
     },
   };
 }

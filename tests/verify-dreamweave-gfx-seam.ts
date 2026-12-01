@@ -8,7 +8,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
 import { GfxPipeline, compositeFragment, type GfxCompositeStage, type GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
-import { installEnhancedGraphics, GFX_FEATURES, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import {
@@ -271,10 +271,10 @@ describe('Wave B seam: the shader registry', () => {
     const frontBlock = vs.slice(front, back), backBlock = vs.slice(back, vs.indexOf('#endif', back));
     expect(frontBlock).toContain('vec3 dwSum = acSum;');
     expect(frontBlock).toContain('vec3 dwN = acN;');
-    expect(frontBlock).toContain('vDwRaw = dwSum;');
+    expect(frontBlock).toContain('vDwRaw = clamp( dwSum, 0.0, DW_CEIL );');
     expect(backBlock).toContain('vec3 dwSum = acSumBack;');
     expect(backBlock).toContain('vec3 dwN = - acN;');
-    expect(backBlock).toContain('vDwRawBack = dwSum;');
+    expect(backBlock).toContain('vDwRawBack = clamp( dwSum, 0.0, DW_CEIL );');
     expect(backBlock).toContain('PROBE_V');
     // The step's fragment code sits inside the raw branch.
     expect(fs.indexOf('if ( dwRawLight > 0.5 )')).toBeLessThan(fs.indexOf('PROBE_F'));
@@ -290,6 +290,25 @@ describe('Wave B seam: the shader registry', () => {
       const want = kind === 'landscape' || kind === 'object';
       expect([kind, shader.fragmentShader.includes('ONLY_OUT'), 'dwOut' in shader.uniforms]).toEqual([kind, want, want]);
       expect(shader.fragmentShader).toContain('if ( dwRawLight > 0.5 )'); // the scaffold itself is everywhere
+    }
+  });
+
+  it('the raw varyings are clamped per vertex, and with no step and DW_CEIL 1 the expression is retail\'s own (GPU regression: interpolating the unclamped sum faceted models near a point light)', () => {
+    const reg = createRetailShaderRegistry();
+    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+    for (const kind of ['landscape', 'object', 'envcell', 'cellobject'] as const) {
+      const vs = compile(kind).shader.vertexShader;
+      expect([kind, vs.match(/#define DW_CEIL (\S+)/)?.[1]]).toEqual([kind, ceilingFor(kind)]);
+      expect(vs).toMatch(/uniform float dwCeiling;/);
+      for (const [anchor, varying, sum] of [[VERTEX_FRONT_ANCHOR, 'vDwRaw', 'acSum'], [VERTEX_BACK_ANCHOR, 'vDwRawBack', 'acSumBack']] as const) {
+        const block = vs.slice(vs.indexOf(anchor) + anchor.length);
+        const write = block.match(new RegExp(`${varying} = (clamp\\( dwSum, 0\\.0, DW_CEIL \\));`));
+        expect(write).not.toBeNull();
+        expect(block).toMatch(new RegExp(`vec3 dwSum = ${sum};`));
+        // With no step dwSum is the retail sum; with DW_CEIL at 1 (cells, or dwCeiling at its default) the write is the retail varying's.
+        const asRetail = write![1].replace('dwSum', sum).replace('DW_CEIL', '1.0');
+        expect(anchor).toBe(`${anchor.split(' = ')[0]} = ${asRetail};`);
+      }
     }
   });
 
@@ -728,16 +747,34 @@ describe('Wave B seam: the world env', () => {
 });
 
 describe('Wave B seam: gfx-ab expectation tables', () => {
-  it('base: every scene gets classic vs classic, fx:none and classic@end, all identical; waveb appends the phase tables', () => {
+  it('base: every scene gets classic vs classic, fx:none, fx:raw and classic@end, all identical; waveb appends the phase tables', () => {
     expect(BASE_TABLE.rows.map((r) => [r.scene, r.a, r.b, r.expect])).toEqual([
       ['*', 'classic', 'classic', 'identical'],
       ['*', 'classic', 'fx:none', 'identical'],
+      ['*', 'classic', 'fx:raw', 'identical'],
       ['*', 'classic', 'classic@end', 'identical'],
     ]);
     // waveb = base first, then each phase's own rows, each tagged with its table.
     const w = resolveExpect('waveb');
-    expect(w.rows.slice(0, 3).map((r) => r.table)).toEqual(['base', 'base', 'base']);
+    expect(w.rows.slice(0, 4).map((r) => r.table)).toEqual(['base', 'base', 'base', 'base']);
     const phaseRows = [...LOOK_TABLE.rows, ...POST_TABLE.rows, ...LIGHTS_TABLE.rows].length;
-    expect(w.rows.length).toBe(3 + phaseRows);
+    expect(w.rows.length).toBe(4 + phaseRows);
+  });
+
+  it('the fx:raw debug handle forces the raw branch through updateScaffold, and install exposes it on the debug bag only', () => {
+    const reg = createRetailShaderRegistry();
+    reg.updateScaffold(frameCtx());
+    expect(reg.scaffold.dwRawLight.value).toBe(0);
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, registry: reg, features: [], debugBag: bag });
+    const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+    dbg.forceRawLight(true);
+    reg.updateScaffold(frameCtx());
+    expect(dbg.scaffold()).toEqual({ dwRawLight: 1, dwCeiling: 1 });
+    dbg.forceRawLight(false);
+    reg.updateScaffold(frameCtx());
+    expect(dbg.scaffold()).toEqual({ dwRawLight: 0, dwCeiling: 1 });
+    inst.uninstall();
+    expect(bag[GFX_DEBUG_TOOLS]).toBeUndefined();
   });
 });
