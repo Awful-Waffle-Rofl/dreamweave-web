@@ -64,6 +64,11 @@ export interface MegaStartOptions extends ThrottleOptions {
    * from a click first). On success the folder is bound (folderBinding.ts, mode 'dreamweave') so the boot reads it.
    */
   target?: FolderTargetOption;
+  /**
+   * Folder target only: replace game files already in the folder that its sidecar does not vouch for. Without it such
+   * files are never overwritten: the start is refused with errorCode 'folder-has-game-files' before anything is fetched.
+   */
+  overwrite?: boolean;
 }
 
 export interface AcquisitionResult {

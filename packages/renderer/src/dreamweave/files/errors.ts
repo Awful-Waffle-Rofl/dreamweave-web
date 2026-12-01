@@ -26,12 +26,22 @@ export const isMegaPermanentError = (e: unknown): e is MegaPermanentError => (e 
  * (that needs a click on the page); it reports this and stops, keeping every finished file and the partial download.
  * - 'folder-permission': the browser has not granted 'readwrite' on the folder (or took it back mid-download). The page
  *   asks again (handle.requestPermission({ mode: 'readwrite' }) from a click) and starts again.
- * - 'folder-has-browser-copy': this browser already holds a finished copy of one of the files (OPFS). Moving that copy
- *   into a folder is the separate "Move to a folder" step; the download does not touch it.
+ * - 'folder-has-browser-copy': this browser already holds a finished copy of EVERY game file (OPFS). Moving that copy
+ *   into a folder is the separate "Move to a folder" step; the download does not touch it. (A browser copy of only
+ *   some files is ignored and left as it is: the download fills the folder.)
+ * - 'folder-has-game-files': the folder already holds a game file under its own name that the folder's sidecar does
+ *   not vouch for (the player's own file, or one that changed). It is never overwritten silently: the page offers to
+ *   read those files instead (the install route), or starts again with `overwrite: true`. Empty files are not counted.
+ * - 'folder-busy': the folder's sidecar shows another download writing into it now (a heartbeat younger than
+ *   SIDECAR_STALE_MS that this run did not write): another browser, or a run that died less than a minute ago.
+ * - 'folder-io': a file in the folder could not be read back (another program has it open, a folder of that name, a
+ *   disk error). The partial download is kept; starting again continues.
  * - 'folder-binding': every file is in the folder, but this browser could not remember the folder (IndexedDB failed).
  *   Starting again re-checks the folder (no download) and retries.
+ * Nothing is fetched before the permission, browser-copy, game-files and busy checks pass.
  */
-export type FolderTargetErrorCode = 'folder-permission' | 'folder-has-browser-copy' | 'folder-binding';
+export type FolderTargetErrorCode =
+  | 'folder-permission' | 'folder-has-browser-copy' | 'folder-has-game-files' | 'folder-busy' | 'folder-io' | 'folder-binding';
 
 export class FolderTargetError extends Error {
   constructor(readonly code: FolderTargetErrorCode, message: string) { super(message); this.name = 'FolderTargetError'; }

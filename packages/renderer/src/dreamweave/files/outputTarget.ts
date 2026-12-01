@@ -106,6 +106,11 @@ function permissionError(folderName: string, cause?: unknown): FolderTargetError
   return new FolderTargetError('folder-permission', `The browser does not allow DreamWeave to write into the folder "${folderName}"${why}. Allow it, then start again; nothing is lost.`);
 }
 
+/** A file in the folder could not be read (not a refusal, not absent): FolderTargetError('folder-io'), naming both. */
+export function folderIoError(name: string, folderName: string, cause: unknown): FolderTargetError {
+  return new FolderTargetError('folder-io', `${name} in the folder "${folderName}" could not be read (${errName(cause) || 'Error'}: ${errText(cause)}). Close any program using it and start again; the download continues.`);
+}
+
 /** Map a permission refusal to FolderTargetError('folder-permission'); anything else is rethrown as is. */
 async function mapPermission<T>(folderName: string, op: () => Promise<T>): Promise<T> {
   try { return await op(); } catch (e) {
@@ -143,7 +148,7 @@ export function folderOutputTarget(handle: FolderTargetHandle, writeBatchBytes: 
     } catch (e) {
       if (errName(e) === 'NotFoundError') return null;
       if (isPermissionError(e)) throw permissionError(where, e);
-      throw e;
+      throw folderIoError(name, where, e);
     }
   };
   return {
@@ -162,7 +167,9 @@ export function folderOutputTarget(handle: FolderTargetHandle, writeBatchBytes: 
         if (!existed) await handle.removeEntry?.(name).catch(() => {});
         throw e;
       }
-      let state: 'open' | 'committed' | 'aborted' = 'open';
+      // 'closing': close() was called and has not resolved. An abort then still discards the swap and removes an
+      // entry this sink created (a close that throws, e.g. QuotaExceededError, commits nothing).
+      let state: 'open' | 'closing' | 'committed' | 'aborted' = 'open';
       let written = 0;
       let buf = new Uint8Array(writeBatchBytes);
       let fill = 0;
@@ -191,11 +198,12 @@ export function folderOutputTarget(handle: FolderTargetHandle, writeBatchBytes: 
         async commit() {
           if (state !== 'open') throw new Error(`${name} committed after it was closed`);
           await flushBuf();
-          state = 'committed';
+          state = 'closing';
           await guardWrite(name, () => mapPermission(where, () => w.close()));
+          state = 'committed';
         },
         async abort() {
-          if (state !== 'open') return;
+          if (state !== 'open' && state !== 'closing') return;
           state = 'aborted';
           await w.abort().catch(() => {});
           if (!existed) await handle.removeEntry?.(name).catch(() => {});
@@ -220,19 +228,33 @@ export async function readFolderSidecar(handle: FolderDirHandle, pins?: PinTable
   }
 }
 
-/** Replace the sidecar (createWritable: the old one stays whole until the new one is closed). */
+/**
+ * Replace the sidecar (createWritable: the old one stays whole until the new one is closed). A refused permission is
+ * FolderTargetError('folder-permission'); any other failure (a full disk, a locked file) is a StorageWriteError.
+ */
 export async function writeFolderSidecar(handle: FolderTargetHandle, s: FolderSidecarV1): Promise<void> {
-  const fh = await mapPermission(handle.name, () => handle.getFileHandle(SIDECAR_FILE_NAME, { create: true }));
-  const w = await mapPermission(handle.name, () => fh.createWritable({ keepExistingData: false }));
-  try {
-    await w.write(new TextEncoder().encode(serializeFolderSidecar(s)));
-    await w.close();
-  } catch (e) {
-    await w.abort().catch(() => {});
-    if (isPermissionError(e)) throw permissionError(handle.name, e);
-    throw e;
-  }
+  await guardWrite(SIDECAR_FILE_NAME, () => mapPermission(handle.name, async () => {
+    const fh = await handle.getFileHandle(SIDECAR_FILE_NAME, { create: true });
+    const w = await fh.createWritable({ keepExistingData: false });
+    try {
+      await w.write(new TextEncoder().encode(serializeFolderSidecar(s)));
+      await w.close();
+    } catch (e) {
+      await w.abort().catch(() => {});
+      throw e;
+    }
+  }));
 }
+
+/**
+ * This browser session's id for the sidecar's `inProgress.owner` (one per worker, i.e. per page). Not secret and not
+ * random-for-security: it only has to differ between browsers.
+ */
+export const SESSION_OWNER: string = (() => {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (typeof c?.randomUUID === 'function') return c.randomUUID();
+  return `s-${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
+})();
 
 /**
  * Whether a download is writing into this folder now, from this or another browser: the sidecar carries an
@@ -242,7 +264,7 @@ export async function writeFolderSidecar(handle: FolderTargetHandle, s: FolderSi
  */
 export async function folderDownloadInProgress(
   handle: FolderDirHandle,
-  opts: { now?: () => number; staleMs?: number } = {},
+  opts: { now?: () => number; staleMs?: number; exceptOwner?: string } = {},
 ): Promise<boolean> {
   let inProgress;
   try {
@@ -252,5 +274,6 @@ export async function folderDownloadInProgress(
     return false;
   }
   if (!inProgress) return false;
+  if (opts.exceptOwner !== undefined && inProgress.owner === opts.exceptOwner) return false;
   return sidecarInProgress({ v: 1, updatedAt: '', files: {}, inProgress }, (opts.now ?? Date.now)(), opts.staleMs ?? SIDECAR_STALE_MS);
 }

@@ -101,7 +101,7 @@ export const FOLDER_BINDING_KEY = 'active';
 export const FOLDER_BINDING_TIMEOUT_MS = 2_500;
 
 /** `p`, or a rejection after `ms` (setTimeout, so fake timers drive it in tests). */
-function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
     p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
@@ -250,7 +250,7 @@ async function sameEntry(a: FolderDirHandle, b: FolderDirHandle): Promise<boolea
  *   { "v": 1, "updatedAt": "<ISO-8601>",
  *     "files": { "<role>": { "name": "<DAT_FILE_NAMES[role]>", "size": <int>, "lastModified": <ms>,
  *                            "sha256": "<64 lower-case hex>", "sample": "<64 lower-case hex>", "pinned": <bool> } },
- *     "inProgress": { "startedAt": <ms>, "heartbeatAt": <ms> } }
+ *     "inProgress": { "startedAt": <ms>, "heartbeatAt": <ms>, "owner": "<opaque id>" } }
  *
  * `inProgress` (optional) is present only while a download is writing into the folder: the downloader refreshes
  * `heartbeatAt` every SIDECAR_HEARTBEAT_MS and removes the marker when it stops. A marker whose heartbeat is older
@@ -277,6 +277,11 @@ export interface SidecarInProgressV1 {
   startedAt: number;
   /** Its last heartbeat (ms since the epoch). */
   heartbeatAt: number;
+  /**
+   * Opaque id of the browser session (the game-file worker) that wrote it, so that session can tell its own marker
+   * from another browser's (a run that lost permission cannot clear its marker, and must not then lock itself out).
+   */
+  owner?: string;
 }
 
 export interface FolderSidecarV1 {
@@ -295,7 +300,8 @@ function parseInProgress(raw: unknown): SidecarInProgressV1 | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
   if (!isTime(r.startedAt) || !isTime(r.heartbeatAt)) return undefined;
-  return { startedAt: r.startedAt, heartbeatAt: r.heartbeatAt };
+  const owner = typeof r.owner === 'string' && r.owner.length > 0 && r.owner.length <= 64 ? r.owner : undefined;
+  return { startedAt: r.startedAt, heartbeatAt: r.heartbeatAt, ...(owner ? { owner } : {}) };
 }
 
 /**
@@ -311,11 +317,16 @@ export function parseSidecarInProgress(input: unknown): SidecarInProgressV1 | nu
   return parseInProgress((v as { inProgress?: unknown }).inProgress) ?? null;
 }
 
-/** Whether a sidecar says a download is writing into its folder now: a marker whose heartbeat is younger than `staleMs`. */
+/**
+ * Whether a sidecar says a download is writing into its folder now: a marker whose heartbeat is within `staleMs` of
+ * `now`. A heartbeat more than `staleMs` in the FUTURE is stale too (a clock far ahead, on this or another PC, must not
+ * block the folder until our clock catches up).
+ */
 export function sidecarInProgress(s: FolderSidecarV1 | null, now: number, staleMs: number = SIDECAR_STALE_MS): boolean {
   const p = s?.inProgress;
-  // A heartbeat from the future (another PC's clock ahead of ours) still counts until it is staleMs old by our clock.
-  return !!p && now - p.heartbeatAt < staleMs;
+  if (!p) return false;
+  const age = now - p.heartbeatAt;
+  return age < staleMs && -age <= staleMs;
 }
 
 export type SidecarParse = { ok: true; sidecar: FolderSidecarV1 } | { ok: false; error: string };

@@ -19,7 +19,7 @@ import {
   SIDECAR_FILE_NAME, SIDECAR_STALE_MS, parseFolderSidecar, serializeFolderSidecar,
   type FolderBindingV1, type FolderSidecarV1,
 } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
-import { folderDownloadInProgress, type FolderTargetHandle } from '../packages/renderer/src/dreamweave/files/outputTarget.js';
+import { SESSION_OWNER, folderDownloadInProgress, type FolderTargetHandle } from '../packages/renderer/src/dreamweave/files/outputTarget.js';
 import { sampleFingerprint } from '../packages/renderer/src/dreamweave/files/sampleFingerprint.js';
 import { GameFilesClient, type WorkerLike } from '../packages/renderer/src/dreamweave/files/GameFilesClient.js';
 import type { ToWorker } from '../packages/renderer/src/dreamweave/files/protocol.js';
@@ -41,6 +41,12 @@ interface FolderHooks {
   onWrite?(name: string, total: number): void;
   /** An error to throw from this write of `name` (nothing written). */
   failWrite?(name: string): Error | null;
+  /** An error to throw from close() of `name` (nothing committed; the swap is still open for abort). */
+  failClose?(name: string): Error | null;
+  /** An error to throw from getFile() of `name`. */
+  failGetFile?(name: string): Error | null;
+  /** An error to throw from reading a slice of `name` (the file opens, its bytes do not read). */
+  failRead?(name: string): Error | null;
 }
 
 function fakeFolder(init: Record<string, FolderEntry> = {}) {
@@ -54,7 +60,13 @@ function fakeFolder(init: Record<string, FolderEntry> = {}) {
     const bytes = e.bytes;
     return {
       size: bytes.length, lastModified: e.lastModified,
-      slice: (s: number, end: number) => ({ arrayBuffer: async () => bytes.slice(s, end).buffer as ArrayBuffer }),
+      slice: (s: number, end: number) => ({
+        arrayBuffer: async () => {
+          const injected = ctl.hooks.failRead?.(name);
+          if (injected) throw injected;
+          return bytes.slice(s, end).buffer as ArrayBuffer;
+        },
+      }),
       arrayBuffer: async () => bytes.slice().buffer as ArrayBuffer,
     };
   };
@@ -69,7 +81,11 @@ function fakeFolder(init: Record<string, FolderEntry> = {}) {
         entries.set(name, { bytes: new Uint8Array(0), lastModified: clock++ });
       }
       return {
-        getFile: async () => fileOf(name),
+        getFile: async () => {
+          const injected = ctl.hooks.failGetFile?.(name);
+          if (injected) throw injected;
+          return fileOf(name);
+        },
         async createWritable() {
           if (ctl.permission !== 'granted') throw domErr('NotAllowedError');
           const parts: Uint8Array[] = [];
@@ -92,6 +108,8 @@ function fakeFolder(init: Record<string, FolderEntry> = {}) {
             async close() {
               if (done) throw new TypeError('closed');
               if (ctl.permission !== 'granted') throw domErr('NotAllowedError');
+              const injected = ctl.hooks.failClose?.(name);
+              if (injected) throw injected;
               finish();
               const out = new Uint8Array(total);
               let p = 0;
@@ -236,20 +254,42 @@ describe('MegaDownload into a folder: success', () => {
     await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
     const cell = folder.entries.get(NAMES.cell)!;
     folder.entries.set(NAMES.cell, { bytes: cell.bytes, lastModified: cell.lastModified + 1 }); // touched by another program
+    // Not vouched for any more, so never replaced silently ...
+    const refused = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(refused.errorCode).toBe('folder-has-game-files');
+    // ... only with overwrite.
     const mega2 = fakeMega(a.cipher);
-    const r = await new MegaDownload(deps(a, store, mega2).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    const r = await new MegaDownload(deps(a, store, mega2).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder), overwrite: true }).run(new AbortController().signal);
     expect(r.ok).toBe(true);
     expect(r.perFile.find((f) => f.role === 'cell')!.phase).toBe('done');
     expect(r.perFile.filter((f) => f.phase === 'skipped').map((f) => f.role).sort()).toEqual(['local', 'portal']);
     expect(lastSidecar(folder).files.cell!.lastModified).toBe(folder.entries.get(NAMES.cell)!.lastModified);
   });
 
-  it('replaces a stray file of the same name that the sidecar does not vouch for', async () => {
+  it('with overwrite: true, replaces a stray file of the same name that the sidecar does not vouch for', async () => {
     const { a, store } = setup();
     const folder = fakeFolder({ [NAMES.local]: { bytes: new Uint8Array([1, 2, 3]), lastModified: 5 } });
-    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder), overwrite: true }).run(new AbortController().signal);
     expect(r.ok).toBe(true);
     expect(sha256Hex(folder.entries.get(NAMES.local)!.bytes)).toBe(sha256Hex(a.dats.local));
+  });
+
+  it('without overwrite, a game file the sidecar does not vouch for is refused before any network, and left untouched', async () => {
+    const { a, store } = setup();
+    const stray = new Uint8Array([9, 8, 7, 6]);
+    const folder = fakeFolder({ [NAMES.portal]: { bytes: stray, lastModified: 5 }, [NAMES.local]: { bytes: new Uint8Array(0), lastModified: 6 } });
+    const mega = fakeMega(a.cipher);
+    const { d, bindings } = deps(a, store, mega);
+    const r = await new MegaDownload(d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.ok).toBe(false);
+    expect(r.errorCode).toBe('folder-has-game-files');
+    // Names the non-empty file only (an empty one is never the player's data).
+    expect(r.error).toMatch(/already has client_portal\.dat,/);
+    expect(r.error).not.toMatch(/client_local_English/);
+    expect(mega.requests).toEqual([]);
+    expect(folder.entries.get(NAMES.portal)).toEqual({ bytes: stray, lastModified: 5 });
+    expect(folder.log.committed).toEqual([]);
+    expect(bindings).toEqual([]);
   });
 });
 
@@ -307,6 +347,83 @@ describe('MegaDownload into a folder: failures leave nothing half done', () => {
     expect(r2.perFile.find((f) => f.role === 'local')!.phase).toBe('skipped');
     expect(bindings).toHaveLength(1);
     expect(stateOf(store, a)!.files).toEqual({});
+  });
+
+  it('a close() that throws commits nothing and removes the entry the sink created', async () => {
+    const { a, store, folder } = setup();
+    folder.ctl.hooks = { failClose: (name) => (name === NAMES.cell ? domErr('QuotaExceededError') : null) };
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/Ran out of storage space while writing client_cell_1\.dat/);
+    expect(folder.entries.has(NAMES.cell)).toBe(false);
+    expect(folder.log.aborted).toContain(NAMES.cell);
+    expect(folder.ctl.openSwaps).toBe(0);
+    expect(store.get(work(spoolNameFor(NAMES.cell)))!.length).toBeGreaterThan(0);
+  });
+
+  for (const how of ['cancel', 'mismatch'] as const) {
+    it(`with overwrite, a ${how} mid-file keeps the player's original file: same bytes, same lastModified, nothing removed`, async () => {
+      const { a, store } = setup();
+      const original = new Uint8Array([4, 4, 4, 4, 4]);
+      const folder = fakeFolder({ [NAMES.cell]: { bytes: original, lastModified: 42 } });
+      const kill = new AbortController();
+      let archive = a.config;
+      if (how === 'cancel') folder.ctl.hooks = { onWrite: (name, total) => { if (name === NAMES.cell && total >= BATCH) kill.abort(); } };
+      else { archive = { ...a.config, pins: { ...a.config.pins, cell: { ...a.config.pins.cell!, sha256: '0'.repeat(64) } } }; sidecarPins = archive.pins; }
+      const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher), { archive }).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder), overwrite: true }).run(kill.signal);
+      expect(r.ok).toBe(false);
+      expect(r.status).toBe(how === 'cancel' ? 'cancelled' : 'error');
+      expect(folder.log.aborted).toContain(NAMES.cell);
+      expect(folder.entries.get(NAMES.cell)).toEqual({ bytes: original, lastModified: 42 });
+      expect(folder.log.removed).toEqual([]);
+    });
+  }
+
+  it('a file that cannot be read back after its commit is a typed folder-io error naming the folder; the spool is kept', async () => {
+    const { a, store, folder } = setup();
+    folder.ctl.hooks = { failGetFile: (name) => (name === NAMES.local && folder.log.committed.includes(NAMES.local) ? domErr('NotReadableError', 'locked') : null) };
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.ok).toBe(false);
+    expect(r.errorCode).toBe('folder-io');
+    expect(r.error).toMatch(/client_local_English\.dat in the folder "DreamWeave Files" could not be read \(NotReadableError/);
+    expect(store.get(work(spoolNameFor(NAMES.local)))!.length).toBeGreaterThan(0);
+    expect(stateOf(store, a)!.files.local!.complete).toBe(false);
+  });
+
+  it('a sidecar write after a file commits that fails (disk full) names the sidecar, not the game file; the spool is kept', async () => {
+    const { a, store, folder } = setup();
+    folder.ctl.hooks = { failWrite: (name) => (name === SIDECAR_FILE_NAME && folder.log.committed.includes(NAMES.local) ? domErr('QuotaExceededError') : null) };
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/^Ran out of storage space while writing dreamweave-files\.json/);
+    expect(store.get(work(spoolNameFor(NAMES.local)))!.length).toBeGreaterThan(0);
+  });
+
+  it('a game file that cannot be read during the pre-start check is a typed folder-io error, before any network', async () => {
+    const { a, store } = setup();
+    const folder = fakeFolder({ [NAMES.cell]: { bytes: new Uint8Array([1]), lastModified: 1 } });
+    folder.ctl.hooks = { failGetFile: (name) => (name === NAMES.cell ? domErr('NotReadableError', 'in use') : null) };
+    const mega = fakeMega(a.cipher);
+    const r = await new MegaDownload(deps(a, store, mega).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder), overwrite: true }).run(new AbortController().signal);
+    expect(r.errorCode).toBe('folder-io');
+    expect(r.error).toMatch(/client_cell_1\.dat in the folder "DreamWeave Files" could not be read/);
+    expect(mega.requests).toEqual([]);
+  });
+
+  it('a committed file whose bytes cannot be read back for its sample is a typed folder-io error', async () => {
+    const { a, store, folder } = setup();
+    folder.ctl.hooks = { failRead: (name) => (name === NAMES.local ? domErr('NotReadableError', 'locked by antivirus') : null) };
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.errorCode).toBe('folder-io');
+    expect(r.error).toMatch(/client_local_English\.dat in the folder "DreamWeave Files" could not be read \(NotReadableError: locked by antivirus\)/);
+  });
+
+  it('a sidecar write refused with an I/O error (not quota) names the folder', async () => {
+    const { a, store, folder } = setup();
+    folder.ctl.hooks = { failWrite: (name) => (name === SIDECAR_FILE_NAME ? domErr('NotReadableError') : null) };
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/Could not write dreamweave-files\.json to the folder "DreamWeave Files" \(NotReadableError\)/);
   });
 
   it('pause then resume finishes into the folder', async () => {
@@ -374,6 +491,7 @@ describe('MegaDownload into a folder: permission and conflicts', () => {
     folder.ctl.permission = 'granted';
     const mega2 = fakeMega(a.cipher);
     const r2 = await new MegaDownload(deps(a, store, mega2).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r2.error).toBeUndefined();
     expect(r2.ok).toBe(true);
     expect(mega2.served).toBeLessThan(totalCompressed(a));
   });
@@ -403,6 +521,63 @@ describe('MegaDownload into a folder: permission and conflicts', () => {
     const opfs = await new MegaDownload(deps(a, new MemoryStore(), fakeMega(a.cipher), { estimate }).d, { consent: true, rangeSize: RANGE }).run(new AbortController().signal);
     expect(opfs.ok).toBe(false);
     expect(opfs.error).toMatch(/Not enough storage space/);
+  });
+
+  it('a browser copy of only some files is ignored: the folder run proceeds and leaves that copy and its record alone', async () => {
+    const { a, store, folder } = setup();
+    await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE }).run(new AbortController().signal);
+    // Keep only local finished in OPFS.
+    const st = stateOf(store, a)!;
+    delete st.files.cell;
+    delete st.files.portal;
+    store.files.delete(dat(NAMES.cell));
+    store.files.delete(dat(NAMES.portal));
+    store.set(dat(STATE_FILE_NAME), new TextEncoder().encode(JSON.stringify(st)));
+    store.files.delete(work('state.journal.json'));
+    for (const k of [...store.files.keys()]) if (k.startsWith(OPFS_WORK_DIR.join('/') + '/')) store.files.delete(k);
+    const localBefore = store.get(dat(NAMES.local))!.slice();
+    const { d, bindings } = deps(a, store, fakeMega(a.cipher));
+    const r = await new MegaDownload(d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    for (const role of ['local', 'cell', 'portal'] as const) expect(sha256Hex(folder.entries.get(NAMES[role])!.bytes)).toBe(sha256Hex(a.dats[role]));
+    expect(bindings).toHaveLength(1);
+    expect(store.get(dat(NAMES.local))).toEqual(localBefore);
+    const after = stateOf(store, a)!;
+    expect(after.files.local).toMatchObject({ complete: true, pinned: true, source: 'mega' });
+    expect(after.files.cell).toBeUndefined();
+    expect(after.files.portal).toBeUndefined();
+  });
+
+  it('another download writing into the folder (fresh marker) is refused as folder-busy; a stale marker is ignored', async () => {
+    const T = 1_900_000_000_000;
+    for (const [age, busy] of [[1_000, true], [SIDECAR_STALE_MS + 1, false]] as const) {
+      const { a, store, folder } = setup();
+      const s: FolderSidecarV1 = { v: 1, updatedAt: 'x', files: {}, inProgress: { startedAt: T - age - 5_000, heartbeatAt: T - age, owner: 'another-browser' } };
+      folder.entries.set(SIDECAR_FILE_NAME, { bytes: new TextEncoder().encode(serializeFolderSidecar(s)), lastModified: 1 });
+      const mega = fakeMega(a.cipher);
+      const r = await new MegaDownload(deps(a, store, mega, { wallNow: () => T }).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+      if (busy) {
+        expect(r.ok).toBe(false);
+        expect(r.errorCode).toBe('folder-busy');
+        expect(mega.requests).toEqual([]);
+        expect(folder.log.committed).toEqual([]);
+      } else {
+        expect(r.error).toBeUndefined();
+        expect(r.ok).toBe(true);
+      }
+    }
+  });
+
+  it('this session\'s own fresh marker (a run that lost permission could not clear it) does not make the folder busy', async () => {
+    const T = 1_900_000_000_000;
+    const { a, store, folder } = setup();
+    const s: FolderSidecarV1 = { v: 1, updatedAt: 'x', files: {}, inProgress: { startedAt: T - 2_000, heartbeatAt: T - 1_000, owner: SESSION_OWNER } };
+    folder.entries.set(SIDECAR_FILE_NAME, { bytes: new TextEncoder().encode(serializeFolderSidecar(s)), lastModified: 1 });
+    expect(await folderDownloadInProgress(folder.handle, { now: () => T })).toBe(true);
+    const r = await new MegaDownload(deps(a, store, fakeMega(a.cipher), { wallNow: () => T }).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
   });
 
   it('a malformed target is refused at construction', () => {
@@ -464,6 +639,16 @@ describe('MegaDownload into a folder: heartbeat', () => {
     expect(await folderDownloadInProgress(folder.handle)).toBe(true);
     vi.advanceTimersByTime(1);
     expect(await folderDownloadInProgress(folder.handle)).toBe(false);
+  });
+
+  it('folderDownloadInProgress: a heartbeat more than SIDECAR_STALE_MS in the future is stale (clock skew)', async () => {
+    const folder = fakeFolder();
+    const T = 1_800_000_000_000;
+    const put = (hb: number) => folder.entries.set(SIDECAR_FILE_NAME, { bytes: new TextEncoder().encode(serializeFolderSidecar({ v: 1, updatedAt: 'x', files: {}, inProgress: { startedAt: hb, heartbeatAt: hb } })), lastModified: 1 });
+    put(T + SIDECAR_STALE_MS);
+    expect(await folderDownloadInProgress(folder.handle, { now: () => T })).toBe(true);
+    put(T + SIDECAR_STALE_MS + 1);
+    expect(await folderDownloadInProgress(folder.handle, { now: () => T })).toBe(false);
   });
 
   it('folderDownloadInProgress: no sidecar, no marker, a malformed marker or an unreadable folder -> false', async () => {
