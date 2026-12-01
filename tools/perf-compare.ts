@@ -8,9 +8,12 @@
  * the next `NAME=`; `*` and `?` in a file NAME are expanded by the tool itself (a shell does not expand a glob glued to `cost=`).
  * Rows: content (what was in the world: the comparability gate), outcome (textures / geometries / programs alive at state 0, which
  * the warm-up produced: shown, never gated), cost. For each it prints both sides' medians and every value.
- * The gate looks at every run: if any content measure's largest and smallest value over ALL runs of both sides differ by more than
- * 10% of the largest, or a run lacks a content measure the others have, or no content was measured at all, it prints
- * "content differs, not comparable" and no cost difference below is real. Unequal run counts print a warning.
+ * The gate looks at every run. A content row absent from EVERY run of one side is a row that build does not measure (the warm-start
+ * scene on a build without the warm-up timeline): it is excluded from the gate and printed as `not measured by <side> (excluded from
+ * the content gate)`. Otherwise "content differs, not comparable" is printed, and no cost difference below is real, when: a content
+ * row is missing from SOME runs of a side; any content row's largest and smallest value over ALL runs of both sides differ by more
+ * than 10% of the largest; or the state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are not measured on
+ * both sides in every run. Unequal run counts print a warning.
  *
  * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, or a file that could not be read or parsed (one line on
  * stderr); 3 not comparable (content differs). --json prints the comparison as JSON (same exit codes).
@@ -43,7 +46,7 @@ const load = (files: string[]): RunMeasures[] => files.map((f) => {
 const [a, b] = sides;
 const aRuns = load(a.files), bRuns = load(b.files);
 if (kinds.size > 1) die(`mixed result kinds (${[...kinds].join(', ')}): compare like with like`);
-const cmp = compareRuns(aRuns, bRuns);
+const cmp = compareRuns(aRuns, bRuns, 0.10, [a.name, b.name]);
 if (JSON_OUT) {
   console.log(JSON.stringify({ sides: sides.map((s) => ({ name: s.name, files: s.files })), ...cmp }, null, 1));
   process.exit(cmp.comparable ? 0 : 3);
@@ -52,6 +55,7 @@ const fmt = (v: number | null) => (v === null ? '-' : Number.isInteger(v) ? Stri
 console.log(`${a.name} (n=${a.files.length}): ${a.files.map((f) => basename(f)).join(', ')}`);
 console.log(`${b.name} (n=${b.files.length}): ${b.files.map((f) => basename(f)).join(', ')}`);
 for (const w of cmp.warnings) console.log(`WARNING: ${w}`);
+for (const x of cmp.excluded) console.log(x);
 const w = Math.max(28, ...cmp.rows.map((r) => r.measure.length));
 const titles: Record<string, string> = {
   content: '-- content (the gate: every run within 10%) --',
@@ -62,7 +66,8 @@ let last = '';
 for (const r of cmp.rows) {
   if (r.kind !== last) { last = r.kind; if (r.kind === 'cost' && !cmp.comparable) console.log(`\n!!!! ${cmp.reason}`); console.log(`\n${titles[r.kind]}`); }
   const rel = r.relDelta === null ? '' : ` (${(r.relDelta * 100).toFixed(0)}%)`;
-  const spread = r.kind === 'content' && r.spread !== null && r.spread !== undefined ? `  spread ${(r.spread * 100).toFixed(0)}%${r.missing ? ' MISSING in some runs' : ''}` : '';
+  const spread = r.excludedBy ? `  not measured by ${r.excludedBy} (excluded from the content gate)`
+    : r.kind === 'content' && r.spread !== null && r.spread !== undefined ? `  spread ${(r.spread * 100).toFixed(0)}%${r.missing ? ' MISSING in some runs' : ''}` : '';
   console.log(`${r.measure.padEnd(w)}  ${a.name} ${fmt(r.a).padStart(9)} [${r.aValues.map(fmt).join(' ')}]  ${b.name} ${fmt(r.b).padStart(9)} [${r.bValues.map(fmt).join(' ')}]  diff ${fmt(r.delta)}${rel}${spread}`);
 }
 if (!cmp.comparable) { console.log(`\n${cmp.reason}`); process.exit(3); }

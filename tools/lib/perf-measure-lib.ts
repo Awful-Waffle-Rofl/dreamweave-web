@@ -800,7 +800,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null } | null | undefined;
   const at0 = cs?.atState0?.size ?? null, at4 = cs?.atState4?.size ?? null;
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state0`] = num(at0?.[k]);
-  for (const k of ['serverObjects', 'sceneObjects']) out[`content.${k}@state4`] = num(at4?.[k]);
+  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state4`] = num(at4?.[k]);
   const ws = (j.warmTimelineSummary ?? null) as WarmTimelineSummary | null;
   const scene = ws?.firstWarmStart?.scene;
   out['content.warmStart.drawables'] = scene ? scene.drawables : null;
@@ -841,11 +841,13 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
  */
 export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState0?: { size?: ContentSize | null } | null; after?: ContentSize | null }; warmTimelineSummary?: WarmTimelineSummary | null }>;
+  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; after?: ContentSize | null }; warmTimelineSummary?: WarmTimelineSummary | null }>;
   const seen = new Map<string, number>();
   for (const a of arrive) {
     const n = seen.get(a.stop) ?? 0; seen.set(a.stop, n + 1);
     const key = n ? `${a.stop}#${n + 1}` : a.stop;
+    const at4 = a.contentSize?.atState4?.size ?? null;
+    for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${key}.${k}@state4`] = num(at4?.[k]);
     const at0 = a.contentSize?.atState0?.size ?? null;
     const src = at0 ? 'state0' : 'after';
     const size = at0 ?? a.contentSize?.after ?? null;
@@ -883,16 +885,30 @@ export interface CompareRow {
   measure: string; kind: MeasureKind; a: number | null; b: number | null; aValues: number[]; bValues: number[]; delta: number | null; relDelta: number | null;
   /** Content rows: (max - min) / max over EVERY run of both sides, and whether a run lacks it. */
   spread?: number | null; missing?: boolean;
+  /** Content rows: the side whose build does not measure it at all (absent from every one of its runs): excluded from the gate. */
+  excludedBy?: string;
 }
-export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; rows: CompareRow[] }
+export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; rows: CompareRow[] }
+
+/** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
+export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
+const requiredContentOf = (k: string): string | null => {
+  const m = /^content\.(?:.+\.)?(serverObjects|sceneObjects|landblockModelsPlaced)@state4$/.exec(k);
+  return m ? m[1] : null;
+};
 
 /**
  * Each measure's median for side A and side B, content first, then outcomes, then costs. The content gate looks at every run, not
- * the medians: a content measure whose largest and smallest value over all runs of BOTH sides differ by more than
- * `contentTolerance` of the largest, a content measure that some run lacks (measured on one side only), or no content at all,
- * makes the comparison not comparable. Unequal run counts are a warning.
+ * the medians. A content row:
+ *  - absent from EVERY run of one side: that build does not measure it (e.g. the warm-start scene on a build without the timeline);
+ *    excluded from the gate and listed in `excluded` as `not measured by <side> (excluded from the content gate)`;
+ *  - present in some runs of a side and absent in others: a run failed to measure it -> not comparable;
+ *  - otherwise: not comparable when its largest and smallest value over all runs of both sides differ by more than
+ *    `contentTolerance` of the largest.
+ * The state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are never excluded: each must be measured on
+ * both sides in every run, or the comparison is not comparable. Unequal run counts are a warning.
  */
-export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance = 0.10): CompareResult {
+export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance = 0.10, names: [string, string] = ['A', 'B']): CompareResult {
   const keys: string[] = [];
   for (const m of [...a, ...b]) for (const k of Object.keys(m)) if (!keys.includes(k)) keys.push(k);
   const order: MeasureKind[] = ['content', 'outcome', 'cost'];
@@ -909,21 +925,29 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
       row.missing = all.length > 0 && all.length < a.length + b.length;
       const hi = all.length ? Math.max(...all.map(Math.abs)) : 0;
       row.spread = all.length === 0 ? null : hi === 0 ? 0 : (Math.max(...all) - Math.min(...all)) / hi;
+      if (all.length > 0 && !requiredContentOf(k)) {
+        if (av.length === 0) row.excludedBy = names[0];
+        else if (bv.length === 0) row.excludedBy = names[1];
+      }
     }
     return row;
   });
-  const content = rows.filter((r) => r.kind === 'content' && r.spread !== null);
   const problems: string[] = [];
-  for (const r of content) {
+  const excluded: string[] = [];
+  for (const r of rows) {
+    if (r.kind !== 'content' || r.spread === null) continue;
+    if (r.excludedBy) { excluded.push(`${r.measure}: not measured by ${r.excludedBy} (excluded from the content gate)`); continue; }
     if (r.missing) problems.push(`${r.measure} measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs`);
-    else if ((r.spread ?? 0) > contentTolerance) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (A [${r.aValues.join(' ')}], B [${r.bValues.join(' ')}])`);
+    else if ((r.spread ?? 0) > contentTolerance) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
   }
+  const fullyMeasured = (k: string) => { const r = rows.find((x) => x.measure === k)!; return r.aValues.length === a.length && r.bValues.length === b.length; };
+  const missingRequired = REQUIRED_CONTENT.filter((n) => !rows.some((r) => requiredContentOf(r.measure) === n && fullyMeasured(r.measure)));
   let reason: string | null = null;
-  if (content.length === 0) reason = 'content differs, not comparable (no content size measured: an older build or debug globals off)';
+  if (missingRequired.length) reason = `content differs, not comparable (contentSize ${missingRequired.map((n) => `${n}@state4`).join(', ')} not measured on both sides in every run: an older build, debug globals off, or a run that missed state 4${problems.length ? `; ${problems.join('; ')}` : ''})`;
   else if (problems.length) reason = `content differs, not comparable (${problems.join('; ')})`;
   const warnings: string[] = [];
   if (a.length !== b.length) warnings.push(`unequal run counts: n=${a.length} vs n=${b.length}`);
-  return { comparable: reason === null, reason, warnings, rows };
+  return { comparable: reason === null, reason, warnings, excluded, rows };
 }
 
 /** A minimal glob for one path: `*` and `?` in the LAST path segment only (directory parts are literal). Sorted matches. */
