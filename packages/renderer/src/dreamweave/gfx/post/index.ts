@@ -1,7 +1,12 @@
 /**
- * Enhanced Graphics: Phase 2 (Medium preset: AO, bloom). Seam stub: registers nothing yet, so every preset still renders as Classic.
- * The phase fills this folder; it registers only through the GfxRuntime (see ../runtime.ts).
+ * Enhanced Graphics: Phase 2 (Medium preset: ambient occlusion, bloom). Registers its two post passes
+ * through the GfxRuntime (see ../runtime.ts); each decides its own enablement from the effects and the env.
  */
 import type { GfxFeatureInstaller } from '../runtime.js';
+import { createAoPass } from './ao.js';
+import { createBloomPass } from './bloom.js';
 
-export const installPost: GfxFeatureInstaller = () => {};
+export const installPost: GfxFeatureInstaller = (rt) => {
+  rt.pipeline.addPass(createAoPass());
+  rt.pipeline.addPass(createBloomPass());
+};
