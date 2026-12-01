@@ -631,10 +631,11 @@ export const FIRST_DRAW_UPLOADS_JS = `(() => { const u = window.__ac && window._
 /**
  * Init script: samples window.__ac.contentSize (a full scene walk) into window.__cs as { t, st, which, readStart, readMs, size }:
  *  - 'state4-first': the first frame of each portal state 4 (TunnelContinue: covered, the warm's window);
- *  - 'state0-second': the SECOND frame of state 0 after a tunnel. The last frame of state 5 cannot be known ahead (state 5 ends when
- *    its fade does), and the first frame of state 0 is the world's first fully visible frame, whose cost the tools compare; the
- *    walk is moved one frame later instead. That frame still pays it: the tools flag any long frame overlapping a read
- *    (readStart .. readStart + readMs, page clock).
+ *  - 'state0-second': the SECOND frame of state 0 after a tunnel. State 5 is still covered but already draws the world, state 6
+ *    (the fade-in) is the first state the player sees, and state 0 is its end; the last covered frame (state 5's) cannot be known
+ *    ahead, so the walk waits until state 0 has started and runs on its second frame, never on the world's first plain frame.
+ *    That frame is visible and pays the walk: each sample keeps readStart / readMs (page clock), the tools flag a long frame that
+ *    overlaps a read (`contentRead`), and perf-login-hitch also reports worstVisibleLoafMsExcludingReadFrames.
  */
 export const CONTENT_SIZE_RECORDER_JS = `(() => {
   if (window.__csRec) return; window.__csRec = true; window.__cs = window.__cs || [];
@@ -812,6 +813,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
   out['loaf.visible.n'] = num(split?.visible?.n);
   out['loaf.visible.worstMs'] = num(split?.visible?.worstMs);
+  out['loaf.visible.worstMsExcludingReadFrames'] = num(j.worstVisibleLoafMsExcludingReadFrames);
   out['loaf.covered.n'] = num(split?.covered?.n);
   out['loaf.covered.worstMs'] = num(split?.covered?.worstMs);
   out['longFrames.overlappingContentRead'] = num(j.longFramesOverlappingContentRead);
@@ -890,6 +892,18 @@ export interface CompareRow {
 }
 export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; rows: CompareRow[] }
 
+/** Worst visible long frame (world on screen before and after, as coverSplit's `visible`) that overlaps no content-size read; 0 if none. */
+export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { before: ShownPlane; after: ShownPlane }; contentRead?: boolean }>): number {
+  let worst = 0;
+  for (const r of rows) if (r.shows.before === 'world' && r.shows.after === 'world' && !r.contentRead) worst = Math.max(worst, r.dur);
+  return worst;
+}
+
+/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
+export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
+/** A content difference smaller than this many objects is snapshot noise (one object spawning a frame earlier), never a difference. */
+export const CONTENT_ABS_FLOOR = 5;
+
 /** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
 export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
 const requiredContentOf = (k: string): string | null => {
@@ -900,11 +914,13 @@ const requiredContentOf = (k: string): string | null => {
 /**
  * Each measure's median for side A and side B, content first, then outcomes, then costs. The content gate looks at every run, not
  * the medians. A content row:
- *  - absent from EVERY run of one side: that build does not measure it (e.g. the warm-start scene on a build without the timeline);
- *    excluded from the gate and listed in `excluded` as `not measured by <side> (excluded from the content gate)`;
- *  - present in some runs of a side and absent in others: a run failed to measure it -> not comparable;
+ *  - in EXCLUDABLE_CONTENT (content.*warmStart.*: only a build with the warm-up timeline produces it) and absent from EVERY run of
+ *    one side: excluded from the gate and listed in `excluded` as `not measured by <side> (excluded from the content gate)`;
+ *  - any other row missing from any run (one side or some runs; e.g. a state-0 sample that never fired, or a hitch stop whose end
+ *    sample is `@state0` on one side and `@after` on the other) -> not comparable;
  *  - otherwise: not comparable when its largest and smallest value over all runs of both sides differ by more than
- *    `contentTolerance` of the largest.
+ *    `contentTolerance` of the largest AND by at least CONTENT_ABS_FLOOR (5) objects.
+ * Zero runs on either side is not comparable.
  * The state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are never excluded: each must be measured on
  * both sides in every run, or the comparison is not comparable. Unequal run counts are a warning.
  */
@@ -925,7 +941,7 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
       row.missing = all.length > 0 && all.length < a.length + b.length;
       const hi = all.length ? Math.max(...all.map(Math.abs)) : 0;
       row.spread = all.length === 0 ? null : hi === 0 ? 0 : (Math.max(...all) - Math.min(...all)) / hi;
-      if (all.length > 0 && !requiredContentOf(k)) {
+      if (all.length > 0 && EXCLUDABLE_CONTENT.test(k)) {
         if (av.length === 0) row.excludedBy = names[0];
         else if (bv.length === 0) row.excludedBy = names[1];
       }
@@ -938,12 +954,13 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
     if (r.kind !== 'content' || r.spread === null) continue;
     if (r.excludedBy) { excluded.push(`${r.measure}: not measured by ${r.excludedBy} (excluded from the content gate)`); continue; }
     if (r.missing) problems.push(`${r.measure} measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs`);
-    else if ((r.spread ?? 0) > contentTolerance) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
+    else if ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
   }
   const fullyMeasured = (k: string) => { const r = rows.find((x) => x.measure === k)!; return r.aValues.length === a.length && r.bValues.length === b.length; };
   const missingRequired = REQUIRED_CONTENT.filter((n) => !rows.some((r) => requiredContentOf(r.measure) === n && fullyMeasured(r.measure)));
   let reason: string | null = null;
-  if (missingRequired.length) reason = `content differs, not comparable (contentSize ${missingRequired.map((n) => `${n}@state4`).join(', ')} not measured on both sides in every run: an older build, debug globals off, or a run that missed state 4${problems.length ? `; ${problems.join('; ')}` : ''})`;
+  if (a.length === 0 || b.length === 0) reason = `content differs, not comparable (no runs on ${a.length === 0 ? names[0] : names[1]})`;
+  else if (missingRequired.length) reason = `content differs, not comparable (contentSize ${missingRequired.map((n) => `${n}@state4`).join(', ')} not measured on both sides in every run: an older build, debug globals off, or a run that missed state 4${problems.length ? `; ${problems.join('; ')}` : ''})`;
   else if (problems.length) reason = `content differs, not comparable (${problems.join('; ')})`;
   const warnings: string[] = [];
   if (a.length !== b.length) warnings.push(`unequal run counts: n=${a.length} vs n=${b.length}`);
