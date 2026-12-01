@@ -329,9 +329,11 @@ describe('MegaDownload: pause, throttle, discard', () => {
   it('discardPartialDownloads removes spools and unfinished files but keeps finished ones', async () => {
     const a = syntheticArchive();
     const store = new MemoryStore();
-    const total = a.config.entries.reduce((n, e) => n + e.compressedSize, 0);
     const kill = new AbortController();
-    await new MegaDownload(deps(a, store, fakeMega(a.cipher, { onServed: (n) => { if (n > total * 0.5) kill.abort(); } })), { consent: true, rangeSize: RANGE }).run(kill.signal);
+    // Cancel as soon as local has finished: files inflate in order, so cell and portal are still unfinished. (A cancel
+    // stops the inflate at once, so a cancel by bytes served does not guarantee local finished first.)
+    const onProgress = (p: AcquisitionProgress) => { if (p.perFile.some((f) => f.role === 'local' && f.phase === 'done')) kill.abort(); };
+    await new MegaDownload(deps(a, store, fakeMega(a.cipher), { onProgress }), { consent: true, rangeSize: RANGE }).run(kill.signal);
     await discardPartialDownloads(store, a.config);
     for (const e of a.config.entries) expect(store.get(work(spoolNameFor(e.name)))).toBeUndefined();
     const s = parseDatState(new TextDecoder().decode(store.get(dat(STATE_FILE_NAME))!), a.config.pins);
