@@ -10,6 +10,7 @@
  * The fixture `tests/fixtures/gfx-wave-b-medium-golden.json` was written by this same function run against
  * e99b3b1 (Wave B, before any Wave C change). verify-dreamweave-gfx-seam.ts compares a fresh capture with it,
  * so Wave C cannot change what Low and Medium compile.
+ * Write it with `stringifyGfxGolden` (ASCII only).
  *
  * `features` picks the phase installers; the default is Wave B's three (look, post, lights).
  */
@@ -61,6 +62,14 @@ function compileWith(kind: RetailLightingKind): GfxGoldenProgram {
   };
   mat.onBeforeCompile(shader as never, null as never);
   return { vertexShader: shader.vertexShader, fragmentShader: shader.fragmentShader, uniforms: Object.keys(shader.uniforms).sort(), cacheKey: mat.customProgramCacheKey() };
+}
+
+/**
+ * The fixture's text: JSON with every character above 0x7F written as a backslash-u escape, so the file is
+ * pure ASCII (JSON.parse gives back the same strings; the GLSL itself keeps upstream's em dash comment).
+ */
+export function stringifyGfxGolden(g: GfxGolden): string {
+  return `${JSON.stringify(g, null, 1).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}\n`;
 }
 
 export function captureGfxGolden(features: readonly GfxFeatureInstaller[] = WAVE_B_FEATURES, preset: GfxPreset = 'medium'): GfxGolden {
