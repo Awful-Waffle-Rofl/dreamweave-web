@@ -15,7 +15,7 @@
  *
  * Pure fakes: no DOM, no dats, no renderer.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, type ArrivalRingStreamer,
@@ -143,7 +143,7 @@ describe('(b) LandblockLoadScheduler with a policy', () => {
 });
 
 /** A fake LandblockObjectStreamer: loadNow builds and shows at once; `show` / `hide` stand in for the scheduler and rebuilds. */
-function fakeStreamer(opts: { loadNowCostMs?: number; clock?: { t: number } } = {}) {
+function fakeStreamer(opts: { loadNowCostMs?: number; clock?: { t: number }; throwOn?: Set<string> } = {}) {
   const shown = new Set<string>();
   const calls: string[] = [];
   const loadNow: string[] = [];
@@ -156,6 +156,7 @@ function fakeStreamer(opts: { loadNowCostMs?: number; clock?: { t: number } } = 
       calls.push(`loadNow ${x},${y}`);
       loadNow.push(`${x},${y}`);
       if (opts.clock) opts.clock.t += opts.loadNowCostMs ?? 0;
+      if (opts.throwOn?.has(`${x},${y}`)) throw new Error(`build failed ${x},${y}`);
       shown.add(`${x},${y}`);
     },
     isBlockShown: (x, y) => shown.has(`${x},${y}`),
@@ -431,5 +432,65 @@ describe('(i) with the real LandblockObjectStreamer', () => {
     streamer.pump(B, B, undefined, ring.pumpPolicy(NEAR_X, NEAR_Z));
     expect(streamer.isBlockLoaded(B + 2, B)).toBe(true);
     expect(streamer.isBlockShown(B + 2, B)).toBe(false); // built hidden
+  });
+});
+
+describe('(j) a throwing loadNow never wedges the tunnel', () => {
+  it('the deadline flush: holdTunnel returns false without throwing, every remaining block still gets loadNow, and stays false', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const bad = `${B + 1},${B - 1}`;
+      const st = fakeStreamer({ throwOn: new Set([bad]) });
+      const ring = new ArrivalRing(st, () => true);
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      st.loadNowCalls.length = 0;
+      let hold: boolean | undefined;
+      expect(() => { hold = ring.holdTunnel(ARRIVAL_DEADLINE_MS); }).not.toThrow();
+      expect(hold).toBe(false);
+      expect(new Set(st.loadNowCalls)).toEqual(new Set(RING().filter(k => !['99,99', '99,100', '100,99', '100,100'].includes(k))));
+      expect(st.loadNowCalls.length).toBe(5);
+      expect(ring.holdTunnel(ARRIVAL_DEADLINE_MS + 1)).toBe(false);
+      expect(ring.debugReadings).toMatchObject({ flushFired: true, flushCount: 5, pendingCount: 0 });
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('the game loop\'s tick flush survives a throw too', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const st = fakeStreamer({ throwOn: new Set([`${B + 1},${B + 1}`]) });
+      const ring = new ArrivalRing(st, () => true);
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      st.loadNowCalls.length = 0;
+      expect(() => ring.tick(ARRIVAL_DEADLINE_MS)).not.toThrow();
+      expect(st.loadNowCalls.length).toBe(5);
+      expect(ring.holdTunnel(ARRIVAL_DEADLINE_MS + 1)).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a second arrival whose sync loadNow throws never keeps the first arrival\'s deadline', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const B2 = B + 5;
+      const throwOn = new Set<string>();
+      const st = fakeStreamer({ throwOn });
+      const ring = new ArrivalRing(st, () => true);
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0); // deadline 4500, hold active
+      expect(ring.holdTunnel(1)).toBe(true);
+      throwOn.add(`${B2},${B2}`);
+      try { ring.arrive(B2, B2, B2 * 192 + 20, B2 * 192 + 20, 3000); } catch { /* either outcome below is acceptable */ }
+      st.loadNowCalls.length = 0;
+      // Past the FIRST arrival's deadline: no flush may fire for it.
+      ring.holdTunnel(ARRIVAL_DEADLINE_MS + 100);
+      ring.tick(ARRIVAL_DEADLINE_MS + 100);
+      expect(st.loadNowCalls).toEqual([]);
+      expect(ring.debugReadings.flushFired).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -137,7 +137,7 @@ export class ArrivalRing {
     active: false, ringCount: 0, syncCount: 0, pendingCount: 0, flushFired: false, flushCount: 0, holdMs: null,
   };
 
-  /** `enabled` is read once per arrival (the edition is set after boot). */
+  /** `enabled` is asked at each arrival; createArrivalRing's caches its answer for the page's lifetime (the edition is set after boot). */
   constructor(private readonly streamer: ArrivalRingStreamer, private readonly enabled: () => boolean) {}
 
   /**
@@ -158,7 +158,8 @@ export class ArrivalRing {
   /** Steps 1-4 of an arrival (switch on). `hold` false: no tunnel hold, no deadline. */
   begin(bx: number, by: number, worldX: number, worldZ: number, now: number, hold = true): void {
     const s = this.streamer;
-    this.pending.clear();
+    // The previous arrival's hold and deadline never outlive this one, even if a step below throws.
+    this.end();
     const r = s.objectRadius;
     for (let dx = -r; dx <= r; dx++) {
       for (let dy = -r; dy <= r; dy++) {
@@ -172,7 +173,7 @@ export class ArrivalRing {
     let syncCount = 0;
     for (const [x, y] of this.pending.values()) {
       if ((x === bx && y === by) || distanceToBlock(x, y, worldX, worldZ) < MARGIN_M) {
-        s.loadNow(x, y);
+        this.safeLoadNow(x, y);
         syncCount++;
       }
     }
@@ -245,12 +246,25 @@ export class ArrivalRing {
     const left = [...this.pending.values()];
     this.pending.clear();
     this.readings.flushFired = true;
-    for (const [x, y] of left) {
-      this.streamer.loadNow(x, y);
-      this.readings.flushCount++;
+    try {
+      for (const [x, y] of left) {
+        this.safeLoadNow(x, y);
+        this.readings.flushCount++;
+      }
+    } finally {
+      // Reached from GameUI.teleportTick: a throw here must never keep the player in portal space.
+      this.readings.pendingCount = 0;
+      this.endHold(now);
     }
-    this.readings.pendingCount = 0;
-    this.endHold(now);
+  }
+
+  /** loadNow that never throws: a block that fails to build is reported and the arrival carries on. */
+  private safeLoadNow(x: number, y: number): void {
+    try {
+      this.streamer.loadNow(x, y);
+    } catch (err) {
+      console.warn(`[AC] arrival ring: landblock ${x},${y} failed to build`, err);
+    }
   }
 
   private endHold(now: number): void {
