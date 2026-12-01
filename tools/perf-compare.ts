@@ -1,0 +1,68 @@
+/**
+ * perf-compare - two builds side by side, content size FIRST (PERF.p1-warm-timeline).
+ *
+ *   npx tsx tools/perf-compare.ts cost=verification/perf/login-hitch-*-cost*.json base=verification/perf/login-hitch-*-base*.json
+ *   npx tsx tools/perf-compare.ts cost=verification/perf/hitch-*-cost*.json base=verification/perf/hitch-*-base*.json
+ *
+ * Reads perf-login-hitch and hitch-probe result files (one kind per comparison). A side takes every file named after `NAME=` up to
+ * the next `NAME=`; `*` and `?` in a file NAME are expanded by the tool itself (a shell does not expand a glob glued to `cost=`).
+ * Rows: content (what was in the world: the comparability gate), outcome (textures / geometries / programs alive at state 0, which
+ * the warm-up produced: shown, never gated), cost. For each it prints both sides' medians and every value.
+ * The gate looks at every run: if any content measure's largest and smallest value over ALL runs of both sides differ by more than
+ * 10% of the largest, or a run lacks a content measure the others have, or no content was measured at all, it prints
+ * "content differs, not comparable" and no cost difference below is real. Unequal run counts print a warning.
+ *
+ * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, or a file that could not be read or parsed (one line on
+ * stderr); 3 not comparable (content differs). --json prints the comparison as JSON (same exit codes).
+ */
+import { readFileSync, readdirSync } from 'node:fs';
+import { basename } from 'node:path';
+import { compareRuns, expandGlob, parseSides, resultMeasures, type RunMeasures } from './lib/perf-measure-lib.ts';
+
+const die = (msg: string): never => { console.error(`[perf-compare] ${msg}`); process.exit(2); };
+const JSON_OUT = process.argv.includes('--json');
+const sides = parseSides(process.argv.slice(2).filter((a) => a !== '--json'));
+if (sides.length !== 2 || sides.some((s) => s.files.length === 0)) die('usage: npx tsx tools/perf-compare.ts A=<files...> B=<files...> [--json]  (two sides, at least one file each)');
+for (const s of sides) {
+  s.files = s.files.flatMap((p) => {
+    let m: string[];
+    try { m = expandGlob(p, (d) => readdirSync(d)); } catch (e) { return die(`${s.name}: ${p}: ${(e as Error).message}`); }
+    if (m.length === 0) die(`${s.name}: ${p}: no file matches`);
+    return m;
+  });
+}
+const kinds = new Set<string>();
+const load = (files: string[]): RunMeasures[] => files.map((f) => {
+  let j: Record<string, unknown>;
+  try { j = JSON.parse(readFileSync(f, 'utf8')) as Record<string, unknown>; } catch (e) { return die(`${f}: cannot read or parse: ${(e as Error).message.split('\n')[0]}`); }
+  const r = resultMeasures(j);
+  if (!r) return die(`${f}: not a perf-login-hitch or hitch-probe result file`);
+  kinds.add(r.kind);
+  return r.measures;
+});
+const [a, b] = sides;
+const aRuns = load(a.files), bRuns = load(b.files);
+if (kinds.size > 1) die(`mixed result kinds (${[...kinds].join(', ')}): compare like with like`);
+const cmp = compareRuns(aRuns, bRuns);
+if (JSON_OUT) {
+  console.log(JSON.stringify({ sides: sides.map((s) => ({ name: s.name, files: s.files })), ...cmp }, null, 1));
+  process.exit(cmp.comparable ? 0 : 3);
+}
+const fmt = (v: number | null) => (v === null ? '-' : Number.isInteger(v) ? String(v) : v.toFixed(1));
+console.log(`${a.name} (n=${a.files.length}): ${a.files.map((f) => basename(f)).join(', ')}`);
+console.log(`${b.name} (n=${b.files.length}): ${b.files.map((f) => basename(f)).join(', ')}`);
+for (const w of cmp.warnings) console.log(`WARNING: ${w}`);
+const w = Math.max(28, ...cmp.rows.map((r) => r.measure.length));
+const titles: Record<string, string> = {
+  content: '-- content (the gate: every run within 10%) --',
+  outcome: '-- outcomes of the warm (not gated) --',
+  cost: cmp.comparable ? '-- cost measures --' : '-- cost measures (NOT comparable: no difference below is real) --',
+};
+let last = '';
+for (const r of cmp.rows) {
+  if (r.kind !== last) { last = r.kind; if (r.kind === 'cost' && !cmp.comparable) console.log(`\n!!!! ${cmp.reason}`); console.log(`\n${titles[r.kind]}`); }
+  const rel = r.relDelta === null ? '' : ` (${(r.relDelta * 100).toFixed(0)}%)`;
+  const spread = r.kind === 'content' && r.spread !== null && r.spread !== undefined ? `  spread ${(r.spread * 100).toFixed(0)}%${r.missing ? ' MISSING in some runs' : ''}` : '';
+  console.log(`${r.measure.padEnd(w)}  ${a.name} ${fmt(r.a).padStart(9)} [${r.aValues.map(fmt).join(' ')}]  ${b.name} ${fmt(r.b).padStart(9)} [${r.bValues.map(fmt).join(' ')}]  diff ${fmt(r.delta)}${rel}${spread}`);
+}
+if (!cmp.comparable) { console.log(`\n${cmp.reason}`); process.exit(3); }

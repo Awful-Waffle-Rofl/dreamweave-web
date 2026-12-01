@@ -62,6 +62,7 @@ import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } fro
 import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT } from './scene/RendererWarmup.js';
+import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
@@ -2230,6 +2231,8 @@ async function main() {
   compileTrace.kinds = programKinds;
   const programCreations = new ProgramCreationCounter((p, existing) => compileTrace.noteProgram(p, existing));
   if (sceneManager.renderer) compileTrace.wrapRenderer(sceneManager.renderer);
+  // PERF.p1-warm-timeline - debug pages only: textures / geometries the world's own draw uploaded first (__ac.firstDrawUploads).
+  const firstDrawUploads = debugGlobalsEnabled() ? new FirstDrawUploads() : null;
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics
   // (2026-10-20): the renderer string goes too (printable, 96 chars), to tell a slow first minute's hardware apart.
   {
@@ -22194,7 +22197,13 @@ async function main() {
         const cp = sceneManager.camera.position;
         detailTexturing.setLandscapeOrigin(cp.x, cp.z);
       }
+      const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
+      const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
       sceneManager.render();
+      if (mem && firstDrawUploads) {
+        firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },
+          { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);
+      }
     }
     framePhases.mark(PHASE.render);
     compileTrace.frameEnd({
@@ -22257,6 +22266,19 @@ async function main() {
   // Expose for debugging
   exposeDebugGlobal('__ac', {
     get rendererWarmup() { return rendererWarmup; },
+    /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
+    firstDrawUploads,
+    /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
+    get contentSize() {
+      let sceneObjects = 0;
+      sceneManager.scene.traverse(() => { sceneObjects++; });
+      const info = sceneManager.renderer?.info;
+      return {
+        sceneChildren: sceneManager.scene.children.length, sceneObjects,
+        serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
+        textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,
+      };
+    },
     compileTrace,
     /** frameStep's phase times for the frame just run (tools/measure-perf.ts reads them every frame). */
     framePhases,
