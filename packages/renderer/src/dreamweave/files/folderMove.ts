@@ -268,7 +268,23 @@ export interface RemoveCopyDeps {
 export async function removeBrowserCopy(store: GameFileStore, deps: RemoveCopyDeps = {}): Promise<RemoveCopyResult> {
   const pins = deps.pins ?? DAT_PINS;
   const signal = deps.signal ?? new AbortController().signal;
-  const kept = (reason: string): RemoveCopyResult => ({ ok: false, errorCode: 'not-vouched', error: `The browser copy was kept: ${reason}.` });
+  let perFile: FileProgress[] = [];
+  const emit = (status: AcquisitionStatus): void => {
+    const bytesDone = perFile.reduce((n, f) => n + f.bytesDone, 0);
+    const bytesTotal = perFile.reduce((n, f) => n + f.bytesTotal, 0);
+    try {
+      deps.onProgress?.({ source: 'move', status, bytesDone, bytesTotal, perFile: perFile.map((f) => ({ ...f })), rateBps: 0, etaSeconds: null, networkBytes: 0, resumedBytes: 0 });
+    } catch { /* a listener's bug must not stop the check */ }
+  };
+  // Every refusal ends with a final 'error' report, so a client that saw 'verifying' does not stay there.
+  const kept = (reason: string): RemoveCopyResult => {
+    emit('error');
+    return { ok: false, errorCode: 'not-vouched', error: `The browser copy was kept: ${reason}.` };
+  };
+  const cancelled = (): RemoveCopyResult => {
+    emit('cancelled');
+    return { ok: false, cancelled: true, error: 'The check was stopped. The browser copy was kept.' };
+  };
   const keeper = await StateKeeper.load(store, pins);
   const expected: Partial<Record<DatRole, ExpectedFile>> = {};
   for (const role of ALL_ROLES) {
@@ -282,14 +298,7 @@ export async function removeBrowserCopy(store: GameFileStore, deps: RemoveCopyDe
   if (REQUIRED_ROLES.some((r) => !vouch.roles.includes(r))) return kept('the folder does not hold every game file');
 
   // Prove each file by its full hash before anything is deleted.
-  const perFile: FileProgress[] = vouch.roles.map((role) => ({ role, name: DAT_FILE_NAMES[role], phase: 'pending', bytesDone: 0, bytesTotal: expected[role]!.size, written: 0, writtenTotal: 0 }));
-  const emit = (status: AcquisitionStatus): void => {
-    const bytesDone = perFile.reduce((n, f) => n + f.bytesDone, 0);
-    const bytesTotal = perFile.reduce((n, f) => n + f.bytesTotal, 0);
-    try {
-      deps.onProgress?.({ source: 'move', status, bytesDone, bytesTotal, perFile: perFile.map((f) => ({ ...f })), rateBps: 0, etaSeconds: null, networkBytes: 0, resumedBytes: 0 });
-    } catch { /* a listener's bug must not stop the check */ }
-  };
+  perFile = vouch.roles.map((role) => ({ role, name: DAT_FILE_NAMES[role], phase: 'pending', bytesDone: 0, bytesTotal: expected[role]!.size, written: 0, writtenTotal: 0 }));
   emit('verifying');
   for (const item of perFile) {
     const exp = expected[item.role]!;
@@ -303,23 +312,37 @@ export async function removeBrowserCopy(store: GameFileStore, deps: RemoveCopyDe
         onBytes: (n) => { item.bytesDone += n; emit('verifying'); },
       });
     } catch (e) {
-      if (isAbort(e) && signal.aborted) {
-        emit('cancelled');
-        return { ok: false, cancelled: true, error: 'The check was stopped. The browser copy was kept.' };
-      }
+      if (isAbort(e) && signal.aborted) return cancelled();
       return kept((e as Error)?.message ?? String(e));
     }
     if (sha !== exp.sha256) return kept(`${item.name} in the folder "${vouch.folderName}" does not match this browser's copy (SHA-256 ${sha})`);
     item.phase = 'done';
   }
-  if (signal.aborted) return { ok: false, cancelled: true, error: 'The check was stopped. The browser copy was kept.' };
+  if (signal.aborted) return cancelled();
+  // A file hashed early may have changed while a later one hashed: every vouched file must still be the one that was
+  // checked (fileFor refuses a size or lastModified change) right before anything is deleted.
+  for (const role of vouch.roles) {
+    try { await vouch.fileFor(role); } catch (e) { return kept(`${DAT_FILE_NAMES[role]} changed in the folder while it was checked (${(e as Error)?.message ?? String(e)})`); }
+  }
 
+  // Per role: remove the file, then drop its record and save. A remove that fails keeps that role's record (and every
+  // later role's file and record), so state.json never claims a removed file and no file is left unrecorded.
   const removed: string[] = [];
   for (const role of vouch.roles) {
-    if (keeper.state.files[role]) { delete keeper.state.files[role]; removed.push(DAT_FILE_NAMES[role]); }
+    const name = DAT_FILE_NAMES[role];
+    try {
+      await store.remove(OPFS_DATS_DIR, name);
+    } catch (e) {
+      emit('error');
+      return {
+        ok: false, errorCode: 'remove-failed', removed,
+        error: `${name} could not be removed from this browser's storage (${(e as Error)?.message ?? String(e)}). It and the files after it are kept; try again.`,
+      };
+    }
+    if (keeper.state.files[role]) delete keeper.state.files[role];
+    removed.push(name);
+    await keeper.save();
   }
-  await keeper.save();
-  for (const role of vouch.roles) await store.remove(OPFS_DATS_DIR, DAT_FILE_NAMES[role]);
   emit('complete');
   return { ok: true, removed };
 }

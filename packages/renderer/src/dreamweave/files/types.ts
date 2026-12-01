@@ -143,8 +143,10 @@ export interface RemoveCopyResult extends CommandResult {
   /**
    * 'not-vouched': the folder does not stand in for this browser's copy (no usable DreamWeave folder, its sidecar does
    * not describe the files there, they are not this browser's files, or a full hash disagreed); nothing was deleted.
+   * 'remove-failed': deleting a file from this browser's storage failed part way; `removed` lists what was removed (and
+   * dropped from state.json), every other file and its record are kept.
    */
-  errorCode?: 'not-vouched';
+  errorCode?: 'not-vouched' | 'remove-failed';
   /** The player cancelled the check; nothing was deleted. */
   cancelled?: true;
 }

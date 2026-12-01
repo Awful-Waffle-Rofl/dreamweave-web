@@ -408,6 +408,72 @@ describe('removeBrowserCopy: proof before anything is deleted (review fixes)', (
   });
 });
 
+describe('removeBrowserCopy: second review fixes', () => {
+  it('a folder file swapped after its own hash (while a later one hashes) is caught right before the delete: kept', async () => {
+    const s = await movedForReal();
+    const before = snapshot(s.store);
+    let swapped = false;
+    const progress: AcquisitionProgress[] = [];
+    const r = await removeBrowserCopy(s.store, {
+      pins: s.pins, sliceBytes: SLICE,
+      onProgress: (p) => {
+        progress.push(p);
+        // portal (hashed first) is done and cell is being hashed: swap portal now (same bytes, new lastModified).
+        if (!swapped && p.perFile[0]?.phase === 'done' && p.perFile[1]?.bytesDone > 0) {
+          swapped = true;
+          const portal = s.folder.entries.get(DAT_FILE_NAMES.portal)!;
+          s.folder.entries.set(DAT_FILE_NAMES.portal, { bytes: portal.bytes, lastModified: portal.lastModified + 1 });
+        }
+      },
+    });
+    expect(swapped).toBe(true);
+    expect(r).toMatchObject({ ok: false, errorCode: 'not-vouched' });
+    expect(r.error).toMatch(/client_portal\.dat changed in the folder while it was checked/);
+    expect(snapshot(s.store)).toEqual(before);
+    expect(progress.at(-1)!.status).toBe('error');
+  });
+
+  it('every refusal ends with a final error report, so the client does not stay at verifying', async () => {
+    const s = await movedForReal();
+    const cell = s.folder.entries.get(DAT_FILE_NAMES.cell)!;
+    const bad = cell.bytes.slice();
+    bad[5000] ^= 0x01;
+    s.folder.entries.set(DAT_FILE_NAMES.cell, { bytes: bad, lastModified: cell.lastModified });
+    const progress: AcquisitionProgress[] = [];
+    const r = await removeBrowserCopy(s.store, { pins: s.pins, onProgress: (p) => progress.push(p) });
+    expect(r.errorCode).toBe('not-vouched');
+    expect(progress.some((p) => p.status === 'verifying')).toBe(true);
+    expect(progress.at(-1)!.status).toBe('error');
+    // And a refusal before any hashing (nothing vouched) reports error too.
+    const early: AcquisitionProgress[] = [];
+    await removeBrowserCopy(s.store, { pins: s.pins, vouch: async () => ({ ok: false, reason: 'no' }), onProgress: (p) => early.push(p) });
+    expect(early.map((p) => p.status)).toEqual(['error']);
+  });
+
+  it('a delete that fails part way keeps that file and every later one WITH their records; no record of a removed file', async () => {
+    const s = await movedForReal();
+    const realRemove = s.store.remove.bind(s.store);
+    let datRemoves = 0;
+    s.store.remove = async (dir, name) => {
+      if (dir.join('/') === OPFS_DATS_DIR.join('/') && name.endsWith('.dat') && ++datRemoves === 2) throw domErr('NoModificationAllowedError');
+      return realRemove(dir, name);
+    };
+    const r = await removeBrowserCopy(s.store, { pins: s.pins });
+    expect(r).toMatchObject({ ok: false, errorCode: 'remove-failed', removed: [DAT_FILE_NAMES.portal] });
+    expect(r.error).toMatch(/client_cell_1\.dat could not be removed from this browser's storage/);
+    const st = parseDatState(new TextDecoder().decode(s.store.get(datKey(STATE_FILE_NAME))!), s.pins);
+    if (!st.ok) throw new Error(st.error);
+    // The invariant: a record exactly for each game file still in OPFS.
+    for (const role of REQ) {
+      const has = s.store.get(datKey(DAT_FILE_NAMES[role])) !== undefined;
+      expect([role, !!st.state.files[role]]).toEqual([role, has]);
+    }
+    expect(s.store.get(datKey(DAT_FILE_NAMES.portal))).toBeUndefined();
+    expect(s.store.get(datKey(DAT_FILE_NAMES.cell))).toEqual(s.dats.cell);
+    expect(s.store.get(datKey(DAT_FILE_NAMES.local))).toEqual(s.dats.local);
+  });
+});
+
 describe('the worker: move and remove under the exclusive Web Lock', () => {
   function core(s: ReturnType<typeof setup>, lockHeldElsewhere: boolean, vouched = true) {
     const out: FromWorker[] = [];
