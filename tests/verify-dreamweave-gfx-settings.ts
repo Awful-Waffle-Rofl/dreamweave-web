@@ -8,6 +8,8 @@ import { createGfxSettings, GFX_SOFTWARE_REASON, GFX_STORAGE_KEY, gfxUiEnabled, 
 import { addGfxOptionsRow, gfxRowModel, type GfxRowHost } from '../packages/renderer/src/dreamweave/gfx/gfxOptionsRow.js';
 import { loadDomWindow } from './_harness/dom.js';
 
+const GFX_URL = 'https://dw.example/play?gfx';
+
 class MemStorage implements Storage {
   m = new Map<string, string>();
   writes = 0;
@@ -74,7 +76,7 @@ describe('overrides', () => {
   });
   it('persist unless persist is false', () => {
     const s = new MemStorage();
-    const c = createGfxSettings({ storage: s });
+    const c = createGfxSettings({ storage: s, url: GFX_URL });
     c.setEffects({ ao: true }, { persist: false });
     expect(s.writes).toBe(0);
     c.setEffects({ ao: true });
@@ -99,7 +101,7 @@ describe('shed and restore', () => {
   });
   it('never persist, and setPreset resets active to the new choice', () => {
     const s = new MemStorage();
-    const c = createGfxSettings({ storage: s });
+    const c = createGfxSettings({ storage: s, url: GFX_URL });
     c.setPreset('medium');
     const writes = s.writes;
     c.shed(); c.shed(); c.restore();
@@ -110,27 +112,45 @@ describe('shed and restore', () => {
     expect(c.get().active).toBe('low');
     // A fresh controller reads chosen, never the shed level.
     c.setPreset('high'); c.shed();
-    expect(createGfxSettings({ storage: s }).get().active).toBe('high');
+    expect(createGfxSettings({ storage: s, url: GFX_URL }).get().active).toBe('high');
   });
 });
 
 describe('persistence', () => {
   it('round-trips chosen and overrides', () => {
     const s = new MemStorage();
-    const a = createGfxSettings({ storage: s });
+    const a = createGfxSettings({ storage: s, url: GFX_URL });
     a.setPreset('medium');
     a.setEffects({ bloom: false });
-    const b = createGfxSettings({ storage: s });
+    const b = createGfxSettings({ storage: s, url: GFX_URL });
     expect(b.get().chosen).toBe('medium');
     expect(b.get().effects.bloom).toBe(false);
     expect(b.get().effects.ao).toBe(true);
   });
   it('skips the write with persist: false', () => {
     const s = new MemStorage();
-    const c = createGfxSettings({ storage: s });
+    const c = createGfxSettings({ storage: s, url: GFX_URL });
     c.setPreset('high', { persist: false });
     expect(s.writes).toBe(0);
     expect(c.get().chosen).toBe('high');
+  });
+  it('does not leak a persist:false preset into a later persisted setEffects (F6)', () => {
+    const s = new MemStorage();
+    const c = createGfxSettings({ storage: s, url: GFX_URL });
+    c.setPreset('medium');
+    c.setPreset('high', { persist: false });
+    c.setEffects({ ao: false });
+    expect(stored(s)).toEqual({ chosen: 'medium', overrides: { ao: false } });
+    expect(c.get().chosen).toBe('high');
+  });
+  it('does not leak persist:false overrides into a later persisted setPreset (F6)', () => {
+    const s = new MemStorage();
+    const c = createGfxSettings({ storage: s, url: GFX_URL });
+    c.setEffects({ ao: true });
+    c.setEffects({ bloom: true }, { persist: false });
+    c.setPreset('high');
+    expect(stored(s)).toEqual({ chosen: 'high', overrides: { ao: true } });
+    expect(c.get().effects.bloom).toBe(true);
   });
   it.each([
     ['not json', '{nope'], ['null', 'null'], ['array', '[]'], ['unknown preset', '{"chosen":"ultra","overrides":{}}'],
@@ -139,7 +159,7 @@ describe('persistence', () => {
   ])('falls back to classic on garbage: %s', (_n, raw) => {
     const s = new MemStorage();
     s.m.set(GFX_STORAGE_KEY, raw);
-    expect(createGfxSettings({ storage: s }).get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
+    expect(createGfxSettings({ storage: s, url: GFX_URL }).get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
   });
   it('works with storage that throws on read and write, and with none', () => {
     for (const storage of [new ThrowingStorage(), null]) {
@@ -153,11 +173,40 @@ describe('persistence', () => {
   });
 });
 
+describe('Phase 0 URL gate on a stored preset (F7)', () => {
+  const seeded = () => {
+    const s = new MemStorage();
+    s.m.set(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: { ao: false } }));
+    return s;
+  };
+  it('ignores a stored non-classic preset when the URL has no gfx parameter, and leaves storage alone', () => {
+    const s = seeded();
+    const raw = s.getItem(GFX_STORAGE_KEY);
+    for (const url of ['https://dw.example/play', null]) {
+      const c = createGfxSettings({ storage: s, url });
+      expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
+    }
+    expect(s.writes).toBe(0);
+    expect(s.getItem(GFX_STORAGE_KEY)).toBe(raw);
+  });
+  it('applies it when the URL has the parameter', () => {
+    const c = createGfxSettings({ storage: seeded(), url: GFX_URL });
+    expect(c.get().chosen).toBe('high');
+    expect(c.get().effects.ao).toBe(false);
+  });
+  it('keeps the stored values when a closed-gate page writes only the other half', () => {
+    const s = seeded();
+    const c = createGfxSettings({ storage: s, url: 'https://dw.example/play' });
+    c.setEffects({ bloom: false });
+    expect(stored(s)).toEqual({ chosen: 'high', overrides: { bloom: false } });
+  });
+});
+
 describe('software renderer pin', () => {
   it('reads classic whatever was stored, ignores setters and never writes', () => {
     const s = new MemStorage();
     s.m.set(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: {} }));
-    const c = createGfxSettings({ storage: s, isSoftware: () => true });
+    const c = createGfxSettings({ storage: s, url: GFX_URL, isSoftware: () => true });
     expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
     const seen: GfxState[] = [];
     c.subscribe((x) => seen.push(x));
