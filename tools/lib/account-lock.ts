@@ -9,23 +9,29 @@
  * instead of logging in.
  *
  * The lock is a file per (server target, account), created with O_EXCL ('wx'), holding the holder's pid,
- * side (wsl / win32 / darwin / linux), host, tool and start time. The holder refreshes the file's mtime every
- * HEARTBEAT_EVERY_MS. A lock is stale, and is broken with a message, when its heartbeat is older than
- * HEARTBEAT_STALE_MS, when it started more than MAX_AGE_MS ago, or when its holder ran on this side of this
- * host and that pid is gone.
+ * side (wsl:<distro> / win32 / darwin / linux), host, tool and start time. The holder rewrites the file in
+ * place every HEARTBEAT_EVERY_MS, so its mtime is stamped by the FILESYSTEM's clock, never the holder's.
+ * A lock is stale when its mtime is older than HEARTBEAT_STALE_MS by the filesystem's clock (fsNow: the
+ * mtime of a probe file the checker writes in the same directory, so WSL / Windows clock skew does not
+ * count), or when its holder ran on exactly this side of this host and that pid is gone.
+ *
+ * Breaking a stale lock (breakStaleLock) takes `<lock>.breaking` exclusively first; only that winner re-reads
+ * the lock, re-checks it is still stale, and unlinks it. A guard older than GUARD_ABANDONED_MS is abandoned
+ * and removed. Nothing is renamed aside, so no tombstone files are produced.
  *
  * Where the lock lives (lockDirFor): Windows uses C:\ProgramData\dreamweave-web\account-locks and WSL uses
  * /mnt/c/ProgramData/dreamweave-web/account-locks, the same directory seen from both sides, so a WSL tool and
- * a Windows tool exclude each other. A pid cannot be checked across that boundary, so a holder on the other
- * side is judged by its heartbeat alone. macOS and plain Linux use the OS temp dir (one machine, one side).
+ * a Windows tool exclude each other, but only when /mnt/c really is the Windows drive (/mnt/c/Windows exists);
+ * otherwise WSL locks are WSL-local and the tool says so. A pid cannot be checked across that boundary, so a
+ * holder on the other side is judged by its heartbeat alone. macOS and plain Linux use the OS temp dir.
  *
  * The pure functions here are self-tested by tools/account-lock.selftest.ts. The IO functions take the
  * directory explicitly, so the self-test runs them against a throwaway directory.
  */
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { hostname, tmpdir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 
 // -- Accounts --------------------------------------------------------------
 
@@ -53,17 +59,22 @@ export function defaultAccount(opts: { role?: AccountRole; env: NodeJS.ProcessEn
 }
 
 /**
- * The one-time setup a perf account needs on a local ACE, as a message, or null when nothing is missing.
- * `staff` is the page's own reading of the login description (IsAdmin / IsArch / PSR, see STAFF_CHECK_JS):
- * false = the account is a plain player, so @telepoi / @teleloc / @ci (Developer commands) are silently
- * ignored by the server; null = the page could not say (an older build), which is not treated as missing.
+ * The one-time setup an account needs before a tool can use its admin commands, as a message, or null when nothing
+ * is missing. `staff` is the page's own reading of the login description (STAFF_CHECK_JS): false = a plain player,
+ * whose @telepoi / @teleloc / @ci (Developer commands) the server ignores without a reply; null = the page could not
+ * say (staffUnknownLine), which is not treated as missing.
  */
-export function perfSetupProblem(account: string, staff: boolean | null): string | null {
+export function staffSetupProblem(account: string, staff: boolean | null): string | null {
   if (staff !== false) return null;
   return `account-setup: account '${account}' is not Developer or Admin on this server, so its admin commands `
     + `(@telepoi, @teleloc, @ci) would be ignored. Run once in the ACE server console: set-accountaccess ${account} 4 `
     + `(an account that does not exist yet: accountcreate ${account} ${account} 4), then run the tool again. `
     + `AC_ACCOUNT=<account> runs on another account instead.`;
+}
+
+/** The line printed when the page cannot report staff status (an older build without the hook). */
+export function staffUnknownLine(account: string): string {
+  return `account-setup: could not check staff status for '${account}' (no gameUI.mapTeleportAllowed on this build); continuing. Admin commands are ignored silently if it is a plain player.`;
 }
 
 /**
@@ -72,6 +83,17 @@ export function perfSetupProblem(account: string, staff: boolean | null): string
  * Server.Accounts.OverrideCharacterPermissions is on, or for a PSR advocate). null when the hook is absent.
  */
 export const STAFF_CHECK_JS = "(() => { const ui = window.__ac && window.__ac.gameUI; return ui && typeof ui.mapTeleportAllowed === 'function' ? !!ui.mapTeleportAllowed() : null; })()";
+
+// -- Exit codes --------------------------------------------------------------
+
+/** A tool refused a locked account (EX_TEMPFAIL). */
+export const ACCOUNT_LOCKED_EXIT = 75;
+/** The account lacks its one-time setup (EX_CONFIG). */
+export const ACCOUNT_SETUP_EXIT = 78;
+/** The lock directory could not be created (EX_CANTCREAT). */
+export const ACCOUNT_LOCK_DIR_EXIT = 73;
+/** A bad AC_ACCOUNT_WAIT (EX_USAGE; exit 2 means a breached budget in measure-perf / perf-soak). */
+export const ACCOUNT_USAGE_EXIT = 64;
 
 // -- Lock keys -------------------------------------------------------------
 
@@ -116,22 +138,43 @@ export function lockFileName(target: string, account: string): string {
 
 // -- Where the lock lives --------------------------------------------------
 
-export type Side = 'wsl' | 'win32' | 'darwin' | 'linux' | string;
+/** 'wsl:<distro>' (or 'wsl' when the distro is unknown), 'win32', 'darwin', 'linux', ... */
+export type Side = string;
+
+export const isWslSide = (side: Side): boolean => side === 'wsl' || side.startsWith('wsl:');
 
 /** Which side of the workstation this process runs on. `procVersion` is /proc/version's text (Linux only). */
 export function sideOf(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, procVersion: string | null): Side {
-  if (platform === 'linux' && (env.WSL_DISTRO_NAME || /microsoft/i.test(procVersion ?? ''))) return 'wsl';
+  if (platform === 'linux' && env.WSL_DISTRO_NAME) return `wsl:${env.WSL_DISTRO_NAME}`;
+  if (platform === 'linux' && /microsoft/i.test(procVersion ?? '')) return 'wsl';
   return platform;
 }
 
+export interface LockDir {
+  dir: string;
+  sharedAcrossWslAndWindows: boolean;
+  /** A line to print once when the lock is less shared than it could be. */
+  note?: string;
+}
+
 /**
- * The lock directory, and whether WSL and Windows see the same one. WSL maps C:\ProgramData to /mnt/c/ProgramData;
- * a Windows ProgramData on another drive would break that mapping (not the case on this workstation).
+ * The lock directory, and whether WSL and Windows see the same one. WSL maps C:\ProgramData to /mnt/c/ProgramData,
+ * trusted only when `windowsDriveMounted` (/mnt/c/Windows exists); a Windows ProgramData on another drive would break
+ * that mapping (not the case on this workstation).
  */
-export function lockDirFor(side: Side, env: NodeJS.ProcessEnv, osTmp: string): { dir: string; sharedAcrossWslAndWindows: boolean } {
+export function lockDirFor(side: Side, env: NodeJS.ProcessEnv, osTmp: string, windowsDriveMounted: boolean): LockDir {
   if (side === 'win32') return { dir: win32.join(env.ProgramData || 'C:\\ProgramData', 'dreamweave-web', 'account-locks'), sharedAcrossWslAndWindows: true };
-  if (side === 'wsl') return { dir: '/mnt/c/ProgramData/dreamweave-web/account-locks', sharedAcrossWslAndWindows: true };
+  if (isWslSide(side)) {
+    if (windowsDriveMounted) return { dir: '/mnt/c/ProgramData/dreamweave-web/account-locks', sharedAcrossWslAndWindows: true };
+    const dir = posix.join(osTmp, 'dreamweave-web-account-locks');
+    return { dir, sharedAcrossWslAndWindows: false, note: `account-lock: /mnt/c/Windows not found, so /mnt/c is not the Windows drive; account locks are WSL-local only (${dir}) and do not exclude Windows tools` };
+  }
   return { dir: posix.join(osTmp, 'dreamweave-web-account-locks'), sharedAcrossWslAndWindows: false };
+}
+
+/** The one-line message for a lock directory that cannot be created. */
+export function lockDirErrorLine(dir: string, err: NodeJS.ErrnoException): string {
+  return `account-lock: cannot create the lock directory ${dir} (${err.code ?? err.message}); not logging in without the account lock. Fix the directory's permissions or mount, then rerun.`;
 }
 
 // -- Holders and staleness -------------------------------------------------
@@ -147,22 +190,19 @@ export interface Holder {
   tool: string;
   account: string;
   target: string;
-  /** ISO start time. */
+  /** ISO start time on the holder's clock: for display only, never compared. */
   startedAt: string;
 }
 
 export interface Self { pid: number; side: Side; host: string }
 
-/** Heartbeat period, and how old a heartbeat may get before the lock is stale (long synchronous work must fit). */
+/** Heartbeat period, and how old a heartbeat may get (filesystem clock) before the lock is stale (long synchronous work must fit). */
 export const HEARTBEAT_EVERY_MS = 15_000;
 export const HEARTBEAT_STALE_MS = 5 * 60_000;
-/** No claim outlives this, heartbeat or not. */
-export const MAX_AGE_MS = 24 * 3600_000;
 /** An unreadable lock (a holder caught between creating and writing it) is only stale after this long. */
 export const UNREADABLE_GRACE_MS = 10_000;
-/** Exit code of a tool refused a locked account (EX_TEMPFAIL), and of a perf account missing its one-time setup (EX_CONFIG). */
-export const ACCOUNT_LOCKED_EXIT = 75;
-export const ACCOUNT_SETUP_EXIT = 78;
+/** A `.breaking` guard older than this belongs to a breaker that died mid-break. */
+export const GUARD_ABANDONED_MS = 30_000;
 /** AC_ACCOUNT_WAIT is capped here. */
 export const MAX_WAIT_SEC = 600;
 
@@ -174,26 +214,24 @@ export function parseHolder(text: string): Holder | null {
   const h = o as Record<string, unknown>;
   if (h.v !== 1 || typeof h.nonce !== 'string' || typeof h.pid !== 'number' || !Number.isInteger(h.pid) || h.pid <= 0
     || typeof h.side !== 'string' || typeof h.host !== 'string' || typeof h.tool !== 'string'
-    || typeof h.account !== 'string' || typeof h.target !== 'string' || typeof h.startedAt !== 'string'
-    || !Number.isFinite(Date.parse(h.startedAt))) return null;
+    || typeof h.account !== 'string' || typeof h.target !== 'string' || typeof h.startedAt !== 'string') return null;
   return h as unknown as Holder;
 }
 
-/** "pid 4432 (wsl) tools/hitch-probe.ts since 2026-12-01T15:43:03Z". */
+/** "pid 4432 (wsl:Ubuntu on box) tools/hitch-probe.ts since 2026-12-01T15:43:03Z". */
 export function formatHolder(h: Holder): string {
   return `pid ${h.pid} (${h.side}${h.host ? ` on ${h.host}` : ''}) ${h.tool} since ${h.startedAt.replace(/\.\d{3}Z$/, 'Z')}`;
 }
 
 /**
- * Why an existing lock is stale, or null when it must be honoured. `heartbeatMs` is the file's mtime.
- * `pidAlive` is only asked about a holder on this side of this host.
+ * Why an existing lock is stale, or null when it must be honoured. `heartbeatMs` is the lock file's mtime and
+ * `fsNowMs` the same filesystem's current time (fsNow), so the two come from one clock. `pidAlive` is only asked
+ * about a holder on exactly this side of this host.
  */
-export function staleReason(holder: Holder | null, heartbeatMs: number, nowMs: number, self: Self, pidAlive: (pid: number) => boolean): string | null {
-  const beatAge = nowMs - heartbeatMs;
+export function staleReason(holder: Holder | null, heartbeatMs: number, fsNowMs: number, self: Self, pidAlive: (pid: number) => boolean): string | null {
+  const beatAge = fsNowMs - heartbeatMs;
   if (!holder) return beatAge > UNREADABLE_GRACE_MS ? `unreadable lock file, last written ${Math.round(beatAge / 1000)} s ago` : null;
   if (beatAge > HEARTBEAT_STALE_MS) return `no heartbeat for ${Math.round(beatAge / 1000)} s (bound ${HEARTBEAT_STALE_MS / 1000} s)`;
-  const age = nowMs - Date.parse(holder.startedAt);
-  if (age > MAX_AGE_MS) return `started ${(age / 3600_000).toFixed(1)} h ago (bound ${MAX_AGE_MS / 3600_000} h)`;
   if (holder.side === self.side && holder.host === self.host && holder.pid !== self.pid && !pidAlive(holder.pid)) return `holder pid ${holder.pid} is gone`;
   return null;
 }
@@ -204,9 +242,9 @@ export type ClaimDecision =
   | { kind: 'held'; holder: Holder | null };
 
 /** What to do about the lock file found on disk (null = none). */
-export function decideClaim(existing: { holder: Holder | null; mtimeMs: number } | null, self: Self, nowMs: number, pidAlive: (pid: number) => boolean): ClaimDecision {
+export function decideClaim(existing: { holder: Holder | null; mtimeMs: number } | null, self: Self, fsNowMs: number, pidAlive: (pid: number) => boolean): ClaimDecision {
   if (!existing) return { kind: 'free' };
-  const reason = staleReason(existing.holder, existing.mtimeMs, nowMs, self, pidAlive);
+  const reason = staleReason(existing.holder, existing.mtimeMs, fsNowMs, self, pidAlive);
   return reason ? { kind: 'stale', reason } : { kind: 'held', holder: existing.holder };
 }
 
@@ -245,29 +283,54 @@ export function readLock(path: string): { raw: string; holder: Holder | null; mt
 }
 
 /**
- * Remove a stale lock without removing a fresh one that replaced it in between: rename it aside, and if the
- * renamed file is not the one judged stale, put it back (no-clobber) and report that it was not broken.
+ * The filesystem's current time in `dir`: write a probe file there and read its mtime. Comparing a lock's mtime
+ * with this uses one clock (the filesystem's) on both sides, so a skewed process clock cannot make a live lock look
+ * stale or a dead one look live.
  */
-export function breakStaleLock(path: string, judged: string): boolean {
-  const tomb = `${path}.broken-${process.pid}-${randomUUID()}`;
-  try { renameSync(path, tomb); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true; throw e; }
-  let raw = '';
-  try { raw = readFileSync(tomb, 'utf8'); } catch { /* gone: treat as broken */ }
-  if (raw !== judged) {
-    try { writeFileSync(path, raw, { flag: 'wx' }); } catch { /* a newer lock is already there: it wins */ }
-    try { unlinkSync(tomb); } catch { /* ignore */ }
-    return false;
+export function fsNow(dir: string): number {
+  const probe = join(dir, `.clock-${process.pid}-${randomUUID()}`);
+  writeFileSync(probe, '');
+  try { return statSync(probe).mtimeMs; } finally { try { unlinkSync(probe); } catch { /* ignore */ } }
+}
+
+/** Steps of breakStaleLock a self-test can hook into. */
+export type BreakStep = 'guarded';
+
+/**
+ * Break a stale lock safely against any number of contenders. Takes `<lock>.breaking` exclusively; only that winner
+ * re-reads the lock, asks `stillStale` about what it finds now, and unlinks it; then removes the guard. A guard older
+ * than GUARD_ABANDONED_MS (filesystem clock) is removed as abandoned, and the caller retries. Returns the reason the
+ * lock was broken, or null when it was not (another breaker holds the guard, or the lock is no longer stale).
+ */
+export function breakStaleLock(path: string, stillStale: (cur: { holder: Holder | null; mtimeMs: number }) => string | null, clock: () => number, hook?: (step: BreakStep) => void): string | null {
+  const guard = `${path}.breaking`;
+  let fd: number;
+  try { fd = openSync(guard, 'wx'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    try { if (clock() - statSync(guard).mtimeMs > GUARD_ABANDONED_MS) unlinkSync(guard); } catch { /* gone or busy: retry later */ }
+    return null;
   }
-  try { unlinkSync(tomb); } catch { /* ignore */ }
-  return true;
+  try {
+    try { writeSync(fd, `${process.pid}`); } finally { closeSync(fd); }
+    hook?.('guarded');
+    const cur = readLock(path);
+    if (!cur) return 'already gone';
+    const reason = stillStale(cur);
+    if (!reason) return null;
+    try { unlinkSync(path); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return null; }
+    return reason;
+  } finally {
+    try { unlinkSync(guard); } catch { /* ignore */ }
+  }
 }
 
 export type TryClaimResult =
   | { ok: true; broke: string[] }
   | { ok: false; holder: Holder | null; broke: string[] };
 
-/** One attempt: create the lock, or report who holds it, breaking stale locks on the way. */
-export function tryClaimOnce(path: string, holder: Holder, self: Self, nowMs: () => number, pidAlive: (pid: number) => boolean): TryClaimResult {
+/** One attempt: create the lock, or report who holds it, breaking stale locks on the way. `clock` = fsNow of the lock's directory. */
+export function tryClaimOnce(path: string, holder: Holder, self: Self, pidAlive: (pid: number) => boolean,
+  clock: () => number = () => fsNow(dirname(path)), hook?: (step: BreakStep) => void): TryClaimResult {
   const broke: string[] = [];
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
@@ -278,11 +341,12 @@ export function tryClaimOnce(path: string, holder: Holder, self: Self, nowMs: ()
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
     }
     const existing = readLock(path);
-    const d = decideClaim(existing, self, nowMs(), pidAlive);
+    const d = decideClaim(existing, self, clock(), pidAlive);
     if (d.kind === 'free') continue;
     if (d.kind === 'held') return { ok: false, holder: d.holder, broke };
     const was = existing?.holder ? formatHolder(existing.holder) : 'unknown holder';
-    if (breakStaleLock(path, existing!.raw)) broke.push(`account-lock: broke a stale lock on '${holder.account}' (${was}): ${d.reason}`);
+    const reason = breakStaleLock(path, (cur) => staleReason(cur.holder, cur.mtimeMs, clock(), self, pidAlive), clock, hook);
+    if (reason) broke.push(`account-lock: broke a stale lock on '${holder.account}' (${was}): ${reason}`);
   }
   const last = readLock(path);
   return { ok: false, holder: last?.holder ?? null, broke };
@@ -294,12 +358,29 @@ export function releaseLock(path: string, nonce: string): void {
   if (cur?.holder?.nonce === nonce) { try { unlinkSync(path); } catch { /* already gone */ } }
 }
 
-/** Refresh the heartbeat; false when the file is no longer this claim's (someone broke it). */
-export function heartbeat(path: string, nonce: string, nowMs: number): boolean {
+export type HeartbeatResult = 'ok' | 'missing' | 'recreated' | 'lost';
+
+/**
+ * Refresh the heartbeat by rewriting the file's own bytes in place (the filesystem stamps the mtime with its clock).
+ * A missing file is tolerated once ('missing': a breaker may be between steps); missing again, it is re-created with
+ * this claim's own holder (its nonce is this claim's alone) unless someone else created one first ('lost').
+ * 'lost' also means the file now holds another claim.
+ */
+export function heartbeat(path: string, holder: Holder, state: { missed: number }): HeartbeatResult {
   const cur = readLock(path);
-  if (cur?.holder?.nonce !== nonce) return false;
-  const t = new Date(nowMs);
-  try { utimesSync(path, t, t); return true; } catch { return false; }
+  if (cur && cur.holder?.nonce === holder.nonce) {
+    state.missed = 0;
+    try { writeFileSync(path, cur.raw, { flag: 'r+' }); return 'ok'; } catch { return 'missing'; }
+  }
+  if (cur) return 'lost';
+  if (state.missed === 0) { state.missed = 1; return 'missing'; }
+  try {
+    writeFileSync(path, JSON.stringify(holder), { flag: 'wx' });
+    state.missed = 0;
+    return 'recreated';
+  } catch {
+    return readLock(path)?.holder?.nonce === holder.nonce ? 'ok' : 'lost';
+  }
 }
 
 // -- Process-level claims --------------------------------------------------
@@ -311,13 +392,16 @@ export class AccountLockedError extends Error {
   constructor(message: string, holder: Holder | null) { super(message); this.holder = holder; }
 }
 
+/** The lock directory could not be created: `message` is the one line to print. */
+export class AccountLockDirError extends Error {}
+
 export interface ClaimOptions {
   account: string;
   target: string;
   tool: string;
   /** Lock directory (default: lockDirFor this side). */
   dir?: string;
-  /** Seconds to wait for a held lock (default: AC_ACCOUNT_WAIT). */
+  /** Seconds to wait for a held lock (default 0). */
   waitSec?: number;
   log?: (line: string) => void;
 }
@@ -327,6 +411,7 @@ export interface AccountClaim { path: string; account: string; target: string; r
 interface Held { holder: Holder; path: string; count: number; timer: ReturnType<typeof setInterval> }
 const HELD = new Map<string, Held>();
 let hooksInstalled = false;
+let noteShown = false;
 
 function readProcVersion(): string | null {
   try { return readFileSync('/proc/version', 'utf8'); } catch { return null; }
@@ -336,8 +421,9 @@ export function thisSide(): Side {
   return sideOf(process.platform, process.env, process.platform === 'linux' ? readProcVersion() : null);
 }
 
-export function defaultLockDir(): { dir: string; sharedAcrossWslAndWindows: boolean } {
-  return lockDirFor(thisSide(), process.env, tmpdir());
+export function defaultLockDir(): LockDir {
+  const side = thisSide();
+  return lockDirFor(side, process.env, tmpdir(), isWslSide(side) && existsSync('/mnt/c/Windows'));
 }
 
 function releaseAllNow(): void {
@@ -364,11 +450,16 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /**
  * Claim (target, account) for this process, waiting up to `waitSec` for a holder to let go. Reentrant within a
  * process (a tool that logs the same account in twice on purpose, or relogs). Throws AccountLockedError with the
- * one-line refusal when the account stays held.
+ * one-line refusal when the account stays held, and AccountLockDirError when the directory cannot be created.
  */
 export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
   const log = opts.log ?? ((s: string) => console.error(s));
-  const dir = opts.dir ?? defaultLockDir().dir;
+  let dir = opts.dir;
+  if (!dir) {
+    const d = defaultLockDir();
+    dir = d.dir;
+    if (d.note && !noteShown) { log(d.note); noteShown = true; }
+  }
   const path = join(dir, lockFileName(opts.target, opts.account));
   const held = HELD.get(path);
   let released = false;
@@ -382,7 +473,8 @@ export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
     },
   });
   if (held) { held.count++; return handle(held); }
-  mkdirSync(dir, { recursive: true });
+  try { mkdirSync(dir, { recursive: true }); } catch (e) { throw new AccountLockDirError(lockDirErrorLine(dir, e as NodeJS.ErrnoException)); }
+  const lockDir = dir;
   const self: Self = { pid: process.pid, side: thisSide(), host: hostname() };
   const holder: Holder = {
     v: 1, nonce: randomUUID(), pid: self.pid, side: self.side, host: self.host,
@@ -392,7 +484,8 @@ export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
   const deadline = Date.now() + waitSec * 1000;
   let announced = false;
   for (;;) {
-    const r = tryClaimOnce(path, holder, self, Date.now, pidAliveHere);
+    let r: TryClaimResult;
+    try { r = tryClaimOnce(path, holder, self, pidAliveHere, () => fsNow(lockDir)); } catch (e) { throw new AccountLockDirError(lockDirErrorLine(lockDir, e as NodeJS.ErrnoException)); }
     for (const line of r.broke) log(line);
     if (r.ok) break;
     if (Date.now() >= deadline) throw new AccountLockedError(refusalLine(opts.account, opts.target, r.holder, path), r.holder);
@@ -400,8 +493,11 @@ export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
     await sleep(2000);
   }
   installHooks();
+  const beat = { missed: 0 };
   const h: Held = { holder, path, count: 1, timer: setInterval(() => {
-    if (!heartbeat(path, holder.nonce, Date.now())) { log(`account-lock: the lock on '${opts.account}' is no longer this process's (broken as stale?); another tool may log in on it`); clearInterval(h.timer); }
+    const res = heartbeat(path, holder, beat);
+    if (res === 'recreated') log(`account-lock: the lock on '${opts.account}' had vanished; re-created it`);
+    if (res === 'lost') { log(`account-lock: the lock on '${opts.account}' now belongs to another claim; another tool may log in on it`); clearInterval(h.timer); }
   }, HEARTBEAT_EVERY_MS) };
   h.timer.unref?.();
   HELD.set(path, h);

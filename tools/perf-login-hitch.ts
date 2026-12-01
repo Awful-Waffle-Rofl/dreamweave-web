@@ -45,11 +45,13 @@
  * or was booted inside that window, or that never got in (waitForWorld waits for LoginComplete) is written with `invalid: { reason }`,
  * prints one `INVALID RUN:` line and exits 4 (exit 2 stays the usage error). Another client logging into the same account does exactly
  * this. tools/perf-compare.ts refuses a file marked invalid. The --restore-loc teleport is after the window, so it never invalidates a run.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 73 = the lock directory
+ * cannot be created, 64 = bad AC_ACCOUNT_WAIT. A plain-player account only skips --restore-loc (no exit 78).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { PERF_CHARACTER, REPO, adminCommand, createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
-import { PERF_ACCOUNT, STAFF_CHECK_JS, accountOf, perfSetupProblem } from './lib/account-lock.ts';
+import { PERF_CHARACTER, REPO, adminCommand, createCharacterIfNeeded, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
+import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
@@ -122,8 +124,11 @@ const firstDrawUploads = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as { totals:
 const endT = await page.evaluate('performance.now()') as number;
 const readsDoneWall = Date.now();
 let restoreSent = false;
-// The perf account without its one-time setup ignores @teleloc: say what to run, and skip the restore (the samples are kept).
-const setupProblem = restore.loc && entered ? perfSetupProblem(ACCOUNT, ACCOUNT === PERF_ACCOUNT ? await page.evaluate(STAFF_CHECK_JS).catch(() => null) as boolean | null : null) : null;
+// A plain-player account ignores @teleloc: say what to run once, and skip the restore. Not fatal here: the samples are
+// already taken and are kept (the one exception to exit 78 among the perf tools).
+const staff = restore.loc && entered ? await readStaff(page) : true;
+if (staff === null) console.error(staffUnknownLine(ACCOUNT));
+const setupProblem = staffSetupProblem(ACCOUNT, staff);
 if (setupProblem) console.error(`[perf-login-hitch] --restore-loc skipped. ${setupProblem}`);
 if (restore.loc && entered && !setupProblem) {
   await adminCommand(page, `@teleloc ${restore.loc}`).then(() => { restoreSent = true; }).catch((e) => console.warn(`[perf-login-hitch] --restore-loc failed: ${(e as Error).message}`));

@@ -22,6 +22,8 @@
  *
  * Usage: npx tsx tools/perf-chat-layout.ts [--lines 60] [--gap-ms 80] [--idle-ms 3000] [--tail-ms 3000] [--gpu] [--tag name]
  * Writes verification/perf/chat-layout-<utc>[-tag].json. Local stack only; AC_ACCOUNT default PERF_ACCOUNT (tools/lib/account-lock.ts).
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 73 = the lock directory
+ * cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';

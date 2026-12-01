@@ -100,6 +100,8 @@
  *      the old 1/s schedule, 'phase-mean-1s', aliased with the turn), and
  *      --ratchet compares against the median of the last 3 comparable runs,
  *      reporting a value inside those runs' own range as noise.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 
 import { chromium, type Page } from 'playwright';
@@ -115,7 +117,7 @@ import {
   type PerfThrottledPass, type PerfWorkStats, type RatchetVerdict,
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertPerfAccountReady, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
+import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
 import { PERF_ACCOUNT, PERF_CHARACTER, accountOf } from './lib/account-lock.js';
 import { tagArg } from './lib/perf-measure-lib.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
@@ -714,8 +716,8 @@ async function main() {
     await browser.close();
     throw new Error('never entered world within 360s');
   }
-  // The perf account needs Developer access for the park @telepoi: without its one-time setup, say what to run and stop.
-  if (!NO_RESET) await assertPerfAccountReady(page, ACCOUNT, ATTACH ? undefined : browser);
+  // The park @telepoi needs Developer access: on a plain-player account, say what to run once and stop (exit 78).
+  if (!NO_RESET) await assertStaffAccount(page, ACCOUNT, ATTACH ? undefined : browser);
   console.log('[perf] in world — letting object streams settle (10s)…');
   await page.waitForTimeout(10_000);
 

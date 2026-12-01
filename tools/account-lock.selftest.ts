@@ -4,14 +4,14 @@
  * Usage: NODE_OPTIONS=--max-old-space-size=3072 npx tsx tools/account-lock.selftest.ts   (exit 1 on a failed check)
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ACCOUNT_LOCKED_EXIT, AccountLockedError, HEARTBEAT_STALE_MS, MAX_AGE_MS, PERF_ACCOUNT, PERF_CHARACTER, UNREADABLE_GRACE_MS,
-  __resetForTests, accountOf, breakStaleLock, claimAccount, decideClaim, defaultAccount, formatHolder, heartbeat, lockDirFor, lockFileName,
-  parseHolder, parseWaitSec, perfSetupProblem, readLock, refusalLine, releaseLock, serverTargetOf, sharedDefaultAccount, sideOf, staleReason,
-  targetOfHost, tryClaimOnce, type Holder, type Self,
+  ACCOUNT_LOCKED_EXIT, ACCOUNT_USAGE_EXIT, AccountLockedError, GUARD_ABANDONED_MS, HEARTBEAT_STALE_MS, PERF_ACCOUNT, PERF_CHARACTER, UNREADABLE_GRACE_MS,
+  __resetForTests, accountOf, breakStaleLock, claimAccount, decideClaim, defaultAccount, formatHolder, fsNow, heartbeat, lockDirErrorLine, lockDirFor,
+  lockFileName, parseHolder, parseWaitSec, readLock, refusalLine, releaseLock, serverTargetOf, sharedDefaultAccount, sideOf, staffSetupProblem,
+  staffUnknownLine, staleReason, targetOfHost, tryClaimOnce, type Holder, type Self,
 } from './lib/account-lock.ts';
 import { gameUrl } from './lib/game-session.ts';
 import { ACCOUNT as RETAIL_AB_ACCOUNT } from './retail-ab-scenes.ts';
@@ -44,10 +44,12 @@ eq('gameUrl perf role, AC_ACCOUNT set -> that account', accountOf(gameUrl({ role
 eq('gameUrl perf role, AC_URL wins as-is', accountOf(gameUrl({ role: 'perf', env: { AC_URL: 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs3&password=x' } })), 'testacjs3');
 
 // --- setup check ---
-eq('setup: a staff character needs nothing', perfSetupProblem(PERF_ACCOUNT, true), null);
-eq('setup: unknown (older build) is not treated as missing', perfSetupProblem(PERF_ACCOUNT, null), null);
-const setup = perfSetupProblem(PERF_ACCOUNT, false) ?? '';
+eq('setup: a staff character needs nothing', staffSetupProblem(PERF_ACCOUNT, true), null);
+eq('setup: unknown (older build) is not treated as missing', staffSetupProblem(PERF_ACCOUNT, null), null);
+const setup = staffSetupProblem(PERF_ACCOUNT, false) ?? '';
 eq('setup: a plain player names the exact console command', [setup.includes(`set-accountaccess ${PERF_ACCOUNT} 4`), setup.includes(`accountcreate ${PERF_ACCOUNT} ${PERF_ACCOUNT} 4`), setup.split('\n').length], [true, true, 1]);
+eq('setup: any account, not only the perf default', (staffSetupProblem('testacjs', false) ?? '').includes('set-accountaccess testacjs 4'), true);
+eq('setup: unknown staff status is one "could not check" line', [staffUnknownLine('x').split('\n').length, /could not check staff status/.test(staffUnknownLine('x'))], [1, true]);
 
 // --- lock keys ---
 eq('target: localhost bridge is local', serverTargetOf('http://localhost:3000/?ace&bridge=ws://localhost:9090&account=a'), 'local');
@@ -63,31 +65,38 @@ eq('lock file name: sanitized', lockFileName('bridge.example.com', 'A/b c'), 'br
 eq('lock file name: target and account both in it', lockFileName('local', 'testacjs') !== lockFileName('local', PERF_ACCOUNT) && lockFileName('local', 'x') !== lockFileName('remote', 'x'), true);
 
 // --- sides and directories ---
-eq('side: WSL by env', sideOf('linux', { WSL_DISTRO_NAME: 'Ubuntu' }, null), 'wsl');
+eq('side: WSL by env names the distro', sideOf('linux', { WSL_DISTRO_NAME: 'Ubuntu' }, null), 'wsl:Ubuntu');
 eq('side: WSL by /proc/version', sideOf('linux', {}, 'Linux version 6.6.87.2-microsoft-standard-WSL2'), 'wsl');
 eq('side: plain linux', sideOf('linux', {}, 'Linux version 6.1.0-debian'), 'linux');
 eq('side: windows / mac', [sideOf('win32', {}, null), sideOf('darwin', {}, null)], ['win32', 'darwin']);
-const win = lockDirFor('win32', { ProgramData: 'C:\\ProgramData' }, 'C:\\Temp');
-const wsl = lockDirFor('wsl', {}, '/tmp');
+const win = lockDirFor('win32', { ProgramData: 'C:\\ProgramData' }, 'C:\\Temp', false);
+const wsl = lockDirFor('wsl:Ubuntu', {}, '/tmp', true);
 eq('dir: WSL and Windows name the same directory', wsl.dir, '/mnt/c/' + win.dir.slice(3).replace(/\\/g, '/'));
-eq('dir: shared flag', [win.sharedAcrossWslAndWindows, wsl.sharedAcrossWslAndWindows, lockDirFor('darwin', {}, '/tmp').sharedAcrossWslAndWindows], [true, true, false]);
-eq('dir: mac / linux use the temp dir', lockDirFor('linux', {}, '/tmp').dir, '/tmp/dreamweave-web-account-locks');
+eq('dir: shared flag', [win.sharedAcrossWslAndWindows, wsl.sharedAcrossWslAndWindows, lockDirFor('darwin', {}, '/tmp', false).sharedAcrossWslAndWindows], [true, true, false]);
+eq('dir: mac / linux use the temp dir', lockDirFor('linux', {}, '/tmp', false).dir, '/tmp/dreamweave-web-account-locks');
+const wslLocal = lockDirFor('wsl', {}, '/tmp', false);
+eq('dir: /mnt/c not the Windows drive -> WSL-local, with one line saying so', [wslLocal.dir, wslLocal.sharedAcrossWslAndWindows, /WSL-local only/.test(wslLocal.note ?? ''), (wslLocal.note ?? '').split('\n').length], ['/tmp/dreamweave-web-account-locks', false, true, 1]);
+const dirErr = lockDirErrorLine('/mnt/c/ProgramData/dreamweave-web/account-locks', Object.assign(new Error('x'), { code: 'EACCES' }));
+eq('dir: an uncreatable directory is one line naming it', [dirErr.split('\n').length, dirErr.includes('/mnt/c/ProgramData/dreamweave-web/account-locks'), dirErr.includes('EACCES')], [1, true, true]);
+eq('usage exit is 64, not 2 (2 = budget breached)', ACCOUNT_USAGE_EXIT, 64);
 
 // --- holders and staleness ---
 const NOW = Date.parse('2026-12-01T16:00:00Z');
-const self: Self = { pid: 1000, side: 'wsl', host: 'box' };
-const holder = (o: Partial<Holder> = {}): Holder => ({ v: 1, nonce: 'n1', pid: 2000, side: 'wsl', host: 'box', tool: 'tools/hitch-probe.ts', account: 'testacjs', target: 'local', startedAt: new Date(NOW - 60_000).toISOString(), ...o });
+const self: Self = { pid: 1000, side: 'wsl:Ubuntu', host: 'box' };
+const holder = (o: Partial<Holder> = {}): Holder => ({ v: 1, nonce: 'n1', pid: 2000, side: 'wsl:Ubuntu', host: 'box', tool: 'tools/hitch-probe.ts', account: 'testacjs', target: 'local', startedAt: new Date(NOW - 60_000).toISOString(), ...o });
 const alive = () => true, dead = () => false;
 eq('parse: round trip', parseHolder(JSON.stringify(holder())), holder());
 eq('parse: empty (being written)', parseHolder(''), null);
-eq('parse: wrong version / missing pid / bad date', [parseHolder(JSON.stringify({ ...holder(), v: 2 })), parseHolder(JSON.stringify({ ...holder(), pid: 'x' })), parseHolder(JSON.stringify({ ...holder(), startedAt: 'never' }))], [null, null, null]);
-eq('format: pid, side, tool, start', formatHolder(holder({ startedAt: '2026-12-01T15:43:03.123Z' })), 'pid 2000 (wsl on box) tools/hitch-probe.ts since 2026-12-01T15:43:03Z');
+eq('parse: wrong version / missing pid / no start', [parseHolder(JSON.stringify({ ...holder(), v: 2 })), parseHolder(JSON.stringify({ ...holder(), pid: 'x' })), parseHolder(JSON.stringify({ ...holder(), startedAt: 5 }))], [null, null, null]);
+eq('format: pid, side, tool, start', formatHolder(holder({ startedAt: '2026-12-01T15:43:03.123Z' })), 'pid 2000 (wsl:Ubuntu on box) tools/hitch-probe.ts since 2026-12-01T15:43:03Z');
 eq('stale: fresh live holder is honoured', staleReason(holder(), NOW - 1000, NOW, self, alive), null);
 eq('stale: heartbeat too old', /no heartbeat/.test(staleReason(holder(), NOW - HEARTBEAT_STALE_MS - 1000, NOW, self, alive) ?? ''), true);
 eq('stale: heartbeat just inside the bound is honoured', staleReason(holder(), NOW - HEARTBEAT_STALE_MS + 1000, NOW, self, alive), null);
-eq('stale: older than the max age', /started .* h ago/.test(staleReason(holder({ startedAt: new Date(NOW - MAX_AGE_MS - 1000).toISOString() }), NOW, NOW, self, alive) ?? ''), true);
+eq('stale: the holder\'s own start time is never compared (clock skew)', staleReason(holder({ startedAt: '2001-01-01T00:00:00Z' }), NOW, NOW, self, alive), null);
 eq('stale: same side, pid gone', staleReason(holder(), NOW, NOW, self, dead), 'holder pid 2000 is gone');
 eq('stale: other side, pid not checkable -> heartbeat only', staleReason(holder({ side: 'win32' }), NOW, NOW, self, dead), null);
+eq('stale: another WSL distro -> heartbeat only (pid spaces differ)', staleReason(holder({ side: 'wsl:Debian' }), NOW, NOW, self, dead), null);
+eq('stale: bare wsl vs wsl:Ubuntu is not the same side', staleReason(holder({ side: 'wsl' }), NOW, NOW, self, dead), null);
 eq('stale: other host -> heartbeat only', staleReason(holder({ host: 'other' }), NOW, NOW, self, dead), null);
 eq('stale: unreadable but young (being written) is honoured', staleReason(null, NOW - 1000, NOW, self, alive), null);
 eq('stale: unreadable and old', /unreadable/.test(staleReason(null, NOW - UNREADABLE_GRACE_MS - 1000, NOW, self, alive) ?? ''), true);
@@ -103,34 +112,87 @@ eq('wait: unset / number / capped / bad', [parseWaitSec(undefined).sec, parseWai
 const dir = mkdtempSync(join(tmpdir(), 'account-lock-selftest-'));
 try {
   const path = join(dir, lockFileName('local', 'testacjs'));
-  const meA: Self = { pid: 4001, side: 'wsl', host: 'box' };
-  const meB: Self = { pid: 4002, side: 'wsl', host: 'box' };
+  const meA: Self = { pid: 4001, side: 'wsl:Ubuntu', host: 'box' };
+  const meB: Self = { pid: 4002, side: 'wsl:Ubuntu', host: 'box' };
   const hA = holder({ pid: 4001, nonce: 'A', startedAt: new Date().toISOString() });
   const hB = holder({ pid: 4002, nonce: 'B', tool: 'tools/retail-ab.ts', startedAt: new Date().toISOString() });
-  eq('io: first claim succeeds', tryClaimOnce(path, hA, meA, Date.now, alive).ok, true);
-  const second = tryClaimOnce(path, hB, meB, Date.now, alive);
+  const hZ = holder({ pid: 4003, nonce: 'Z', tool: 'tools/z.ts', startedAt: new Date().toISOString() });
+  const meZ: Self = { pid: 4003, side: 'wsl:Ubuntu', host: 'box' };
+  const back = (p: string, ms: number) => { const t = new Date(fsNow(dir) - ms); utimesSync(p, t, t); };
+  eq('io: first claim succeeds', tryClaimOnce(path, hA, meA, alive).ok, true);
+  const second = tryClaimOnce(path, hB, meB, alive);
   eq('io: a second claimant is refused while the first is alive (lock honoured)', [second.ok, second.ok ? null : second.holder?.pid], [false, 4001]);
   eq('io: the refused claim left the holder\'s file intact', readLock(path)?.holder?.nonce, 'A');
   eq('io: release by a non-holder leaves the file', (releaseLock(path, 'B'), readLock(path)?.holder?.nonce), 'A');
-  eq('io: heartbeat by the holder', heartbeat(path, 'A', Date.now()), true);
-  eq('io: heartbeat by a non-holder is refused', heartbeat(path, 'B', Date.now()), false);
-  const third = tryClaimOnce(path, hB, meB, Date.now, dead);
+  const third = tryClaimOnce(path, hB, meB, dead);
   eq('io: a dead same-side holder is broken and the claim succeeds', [third.ok, third.broke.length, /holder pid 4001 is gone/.test(third.broke[0] ?? '')], [true, 1, true]);
   eq('io: the new holder owns the file', readLock(path)?.holder?.nonce, 'B');
   // An other-side holder (pid not checkable) whose heartbeat stopped.
   releaseLock(path, 'B');
   const hW = holder({ pid: 9, side: 'win32', nonce: 'W', startedAt: new Date().toISOString() });
-  tryClaimOnce(path, hW, { pid: 9, side: 'win32', host: 'box' }, Date.now, alive);
-  eq('io: other-side holder with a live heartbeat is honoured', tryClaimOnce(path, hA, meA, Date.now, dead).ok, false);
-  const old = new Date(Date.now() - HEARTBEAT_STALE_MS - 5000);
-  utimesSync(path, old, old);
-  const fourth = tryClaimOnce(path, hA, meA, Date.now, dead);
+  tryClaimOnce(path, hW, { pid: 9, side: 'win32', host: 'box' }, alive);
+  eq('io: other-side holder with a live heartbeat is honoured', tryClaimOnce(path, hA, meA, dead).ok, false);
+  back(path, HEARTBEAT_STALE_MS + 5000);
+  const fourth = tryClaimOnce(path, hA, meA, dead);
   eq('io: other-side holder with a stopped heartbeat is broken', [fourth.ok, /no heartbeat/.test(fourth.broke[0] ?? '')], [true, true]);
-  // breakStaleLock never removes a fresh lock that replaced the judged one.
-  const judged = readFileSync(path, 'utf8');
-  writeFileSync(path, JSON.stringify(hB));
-  eq('io: breaking a lock that was replaced in between keeps the replacement', [breakStaleLock(path, judged), readLock(path)?.holder?.nonce], [false, 'B']);
-  eq('io: breaking the judged lock removes it', [breakStaleLock(path, readFileSync(path, 'utf8')), existsSync(path)], [true, false]);
+
+  // Heartbeat: rewrites in place; tolerates one missing tick; re-creates its own; never takes another claim's file.
+  const beat = { missed: 0 };
+  back(path, 60_000);
+  eq('heartbeat: the holder refreshes the mtime (filesystem clock)', [heartbeat(path, hA, beat), fsNow(dir) - (readLock(path)?.mtimeMs ?? 0) < 5000], ['ok', true]);
+  eq('heartbeat: a file holding another claim is lost', heartbeat(path, hB, { missed: 0 }), 'lost');
+  releaseLock(path, 'A');
+  eq('heartbeat: a missing file is tolerated once (no re-create yet)', [heartbeat(path, hA, beat), existsSync(path)], ['missing', false]);
+  eq('heartbeat: missing again -> re-created with its own holder', [heartbeat(path, hA, beat), readLock(path)?.holder?.nonce], ['recreated', 'A']);
+  releaseLock(path, 'A');
+  const beat2 = { missed: 0 };
+  heartbeat(path, hA, beat2);
+  writeFileSync(path, JSON.stringify(hZ));
+  eq('heartbeat: missing, then another claim appears -> lost, file untouched', [heartbeat(path, hA, beat2), readLock(path)?.holder?.nonce], ['lost', 'Z']);
+  releaseLock(path, 'Z');
+
+  // Clock skew: staleness never uses the process clock. A checker whose clock runs an hour ahead still honours a
+  // fresh lock, and a holder whose clock runs an hour behind still leaves a fresh heartbeat.
+  const realNow = Date.now;
+  tryClaimOnce(path, hW, { pid: 9, side: 'win32', host: 'box' }, alive);
+  Date.now = () => realNow() + 3600_000;
+  let skewAhead: ReturnType<typeof tryClaimOnce>;
+  try { skewAhead = tryClaimOnce(path, hA, meA, dead); } finally { Date.now = realNow; }
+  eq('skew: a checker an hour ahead does not break a fresh other-side lock', [skewAhead.ok, skewAhead.broke.length], [false, 0]);
+  Date.now = () => realNow() - 3600_000;
+  try { heartbeat(path, hW, { missed: 0 }); } finally { Date.now = realNow; }
+  eq('skew: a holder an hour behind still leaves a fresh heartbeat', fsNow(dir) - (readLock(path)?.mtimeMs ?? 0) < 5000, true);
+  releaseLock(path, 'W');
+
+  // Breaking: guarded, re-checked, never removes a live lock (three contenders, a hook between the steps).
+  const fsClock = () => fsNow(dir);
+  const staleFor = (me: Self, pidAlive: (pid: number) => boolean) => (cur: { holder: Holder | null; mtimeMs: number }) => staleReason(cur.holder, cur.mtimeMs, fsClock(), me, pidAlive);
+  // Y judged a stale lock; before Y breaks it, its holder lets go and X takes the account fresh. Then, between Y's
+  // steps, Z tries to claim. X must keep the account and Z must be refused.
+  writeFileSync(path, JSON.stringify(holder({ pid: 9, side: 'win32', nonce: 'X', startedAt: new Date().toISOString() })));
+  let zDuring: ReturnType<typeof tryClaimOnce> | null = null;
+  const yBroke = breakStaleLock(path, staleFor(meB, dead), fsClock, () => { zDuring = tryClaimOnce(path, hZ, meZ, dead); });
+  eq('race: Y does not break X\'s fresh lock', yBroke, null);
+  eq('race: Z, arriving between Y\'s steps, is refused', (zDuring as ReturnType<typeof tryClaimOnce> | null)?.ok, false);
+  eq('race: X still holds the account', readLock(path)?.holder?.nonce, 'X');
+  // A really stale lock: Y holds the guard; Z's own break attempt in between does nothing; Y breaks it once.
+  back(path, HEARTBEAT_STALE_MS + 5000);
+  let zBreak: string | null = 'not run';
+  let presentDuring = false;
+  const yBroke2 = breakStaleLock(path, staleFor(meB, dead), fsClock, () => { zBreak = breakStaleLock(path, staleFor(meZ, dead), fsClock); presentDuring = existsSync(path); });
+  eq('race: a second breaker cannot get the guard and removes nothing', [zBreak, presentDuring], [null, true]);
+  eq('race: the guard holder breaks the stale lock', [/no heartbeat/.test(yBroke2 ?? ''), existsSync(path)], [true, false]);
+  // An abandoned guard (a breaker died mid-break) is removed after GUARD_ABANDONED_MS, then the break goes through.
+  writeFileSync(path, JSON.stringify(hW)); back(path, HEARTBEAT_STALE_MS + 5000);
+  writeFileSync(`${path}.breaking`, '1'); back(`${path}.breaking`, GUARD_ABANDONED_MS + 5000);
+  const firstTry = breakStaleLock(path, staleFor(meB, dead), fsClock);
+  const secondTry = breakStaleLock(path, staleFor(meB, dead), fsClock);
+  eq('race: an abandoned guard is cleared, then the stale lock is broken', [firstTry, existsSync(`${path}.breaking`), /no heartbeat/.test(secondTry ?? ''), existsSync(path)], [null, false, true, false]);
+  writeFileSync(`${path}.breaking`, '1');
+  writeFileSync(path, JSON.stringify(hW)); back(path, HEARTBEAT_STALE_MS + 5000);
+  eq('race: a young guard is respected', [breakStaleLock(path, staleFor(meB, dead), fsClock), existsSync(path), existsSync(`${path}.breaking`)], [null, true, true]);
+  rmSync(`${path}.breaking`); releaseLock(path, 'W');
+  eq('io: no tombstones, guards or clock probes are left behind', readdirSync(dir).filter((f) => /\.broken-|\.breaking|\.clock-/.test(f)), []);
 
   // In-process claims: reentrant, released on the last release.
   __resetForTests();
@@ -164,6 +226,14 @@ try {
     + `console.log('LOGGED-IN');\n`);
   const r = spawnSync(process.execPath, ['--import', 'tsx', refuser], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, AC_ACCOUNT_WAIT: '' } });
   eq('xproc: claimAccountOrExit on a held account exits 75 with one stderr line, before any login', [r.status, r.status === ACCOUNT_LOCKED_EXIT, r.stderr.trim().split('\n').length, r.stderr.includes(`pid ${proc.pid}`), r.stdout.includes('LOGGED-IN')], [75, true, 1, true, false]);
+  // An uncreatable lock directory: one line naming it and exit 73, no stack trace.
+  writeFileSync(join(dir, 'not-a-dir'), '');
+  const badDir = join(dir, 'not-a-dir', 'locks');
+  const noDir = join(dir, 'nodir.mts');
+  writeFileSync(noDir, `import { claimAccountOrExit } from ${JSON.stringify(gs)};\n`
+    + `await claimAccountOrExit({ url: 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=other&password=x', dir: ${JSON.stringify(badDir)} });\n`);
+  const nd = spawnSync(process.execPath, ['--import', 'tsx', noDir], { encoding: 'utf8', timeout: 120_000 });
+  eq('dir: an uncreatable lock directory exits 73 with one line naming it', [nd.status, nd.stderr.trim().split('\n').length, nd.stderr.includes(badDir), /at \S+:\d+/.test(nd.stderr)], [73, 1, true, false]);
   proc.kill('SIGKILL');
   await new Promise((res) => proc.once('exit', res));
   const logs: string[] = [];

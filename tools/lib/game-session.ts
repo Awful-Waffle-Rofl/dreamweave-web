@@ -34,6 +34,13 @@
  * (ACCOUNT_LOCKED_EXIT) instead of logging in and dropping the first. The claim
  * is released when the browser disconnects or the process exits.
  *
+ * Exit codes this helper can end a tool with (tools/lib/account-lock.ts):
+ *   75  the account is held by another tool (one `account-lock:` line names it)
+ *   78  the account is not Developer / Admin but the tool needs admin commands
+ *       (one `account-setup:` line with the console command to run once)
+ *   73  the lock directory cannot be created (one `account-lock:` line names it)
+ *   64  AC_ACCOUNT_WAIT is not a number of seconds
+ *
  * URL login (`?bridge=&account=&password=`) only works on the Vite dev server
  * or a VITE_ACJS_URL_OVERRIDES=1 build (packages/renderer/src/config/
  * urlOverrides.ts). A deployed page ignores it, even with `?debug`: drive it
@@ -47,8 +54,9 @@ import { cameraZoomToJs } from './camera-pins.js';
 import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { pageTimeOf, sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
 import {
-  ACCOUNT_LOCKED_EXIT, ACCOUNT_SETUP_EXIT, AccountLockedError, PERF_ACCOUNT, PERF_CHARACTER, STAFF_CHECK_JS,
-  accountOf, claimAccount, defaultAccount, parseWaitSec, perfSetupProblem, serverTargetOf, targetOfHost,
+  ACCOUNT_LOCK_DIR_EXIT, ACCOUNT_LOCKED_EXIT, ACCOUNT_SETUP_EXIT, ACCOUNT_USAGE_EXIT, AccountLockDirError, AccountLockedError,
+  PERF_ACCOUNT, PERF_CHARACTER, STAFF_CHECK_JS, accountOf, claimAccount, defaultAccount, parseWaitSec, serverTargetOf,
+  staffSetupProblem, staffUnknownLine, targetOfHost,
   type AccountClaim, type AccountRole,
 } from './account-lock.ts';
 export { PERF_ACCOUNT, PERF_CHARACTER, type AccountRole } from './account-lock.ts';
@@ -117,16 +125,16 @@ export async function claimAccountOrExit(login: { url?: string; account?: string
   if (!account) return null; // the URL names no account (a launcher login supplies it separately)
   const target = login.target ?? (login.url ? serverTargetOf(login.url) : 'unknown');
   const wait = parseWaitSec(process.env.AC_ACCOUNT_WAIT);
-  if (wait.error) { console.error(`account-lock: ${wait.error}`); await closeOwn(); process.exit(2); }
+  if (wait.error) { console.error(`account-lock: ${wait.error}`); await closeOwn(); process.exit(ACCOUNT_USAGE_EXIT); }
   try {
     const claim = await claimAccount({ account, target, tool: toolName(), waitSec: wait.sec, dir: login.dir });
     browser?.once('disconnected', () => claim.release());
     return claim;
   } catch (e) {
-    if (!(e instanceof AccountLockedError)) throw e;
+    if (!(e instanceof AccountLockedError) && !(e instanceof AccountLockDirError)) throw e;
     console.error(e.message);
     await closeOwn();
-    process.exit(ACCOUNT_LOCKED_EXIT);
+    process.exit(e instanceof AccountLockedError ? ACCOUNT_LOCKED_EXIT : ACCOUNT_LOCK_DIR_EXIT);
   }
 }
 
@@ -139,14 +147,20 @@ function claimOnGoto(page: Page, browser: Browser, attached: boolean): void {
   }) as Page['goto'];
 }
 
+/** The page's staff reading for the logged-in character: true / false, or null when the build cannot say. */
+export async function readStaff(page: Page): Promise<boolean | null> {
+  return await page.evaluate(STAFF_CHECK_JS).catch(() => null) as boolean | null;
+}
+
 /**
- * Perf role only, on the perf default account: refuse to run on an account without its one-time setup
- * (perfSetupProblem), with the exact console command. Exits ACCOUNT_SETUP_EXIT. Call once in the world.
+ * For a tool that needs admin commands (@telepoi, @teleloc, @ci, @create): refuse to run on an account that is a plain
+ * player, with the exact console command (staffSetupProblem), and exit ACCOUNT_SETUP_EXIT. When the page cannot say,
+ * print one "could not check" line and continue. Any account, not only the perf default. Call once in the world.
  */
-export async function assertPerfAccountReady(page: Page, account: string, browser?: Browser): Promise<void> {
-  if (account.toLowerCase() !== PERF_ACCOUNT) return;
-  const staff = await page.evaluate(STAFF_CHECK_JS).catch(() => null) as boolean | null;
-  const problem = perfSetupProblem(account, staff);
+export async function assertStaffAccount(page: Page, account: string, browser?: Browser): Promise<void> {
+  const staff = await readStaff(page);
+  if (staff === null) { console.error(staffUnknownLine(account)); return; }
+  const problem = staffSetupProblem(account, staff);
   if (!problem) return;
   console.error(problem);
   await browser?.close().catch(() => {});
@@ -432,8 +446,10 @@ export interface EnterOptions extends SessionOptions, WaitOptions {
   settleMs?: number;
   /** Create a character with this name if the account has none. */
   createCharacter?: string;
-  /** 'perf': default to PERF_ACCOUNT (gameUrl role), create PERF_CHARACTER on it when it has none, and check its setup. */
+  /** 'perf': default to PERF_ACCOUNT (gameUrl role), and create PERF_CHARACTER on it when it has none. */
   role?: AccountRole;
+  /** The tool sends admin commands: after world entry, refuse a plain-player account (assertStaffAccount, exit 78). */
+  needsStaff?: boolean;
 }
 
 /** What importDreamWeaveFilesIfRequested did. */
@@ -522,7 +538,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
     throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${url})`);
   }
   const ms = Date.now() - t0;
-  if (opts.role === 'perf') await assertPerfAccountReady(page, opts.launcher?.account ?? accountOf(url) ?? '', browser);
+  if (opts.needsStaff) await assertStaffAccount(page, opts.launcher?.account ?? accountOf(url) ?? '', browser);
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
   return { browser, page, url, ms };
 }
