@@ -44,7 +44,7 @@ import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { DungeonCollision, collisionKey, type CollisionKey } from './DungeonCollision.js';
 import { addObjectCollision, type ObjectPhysicsModel } from './ObjectCollision.js';
-import { LandblockLoadScheduler, DEFAULT_LANDBLOCK_BUDGET_MS, type LoadViewer } from './LandblockLoadScheduler.js';
+import { LandblockLoadScheduler, DEFAULT_LANDBLOCK_BUDGET_MS, type LoadPolicy, type LoadViewer } from './LandblockLoadScheduler.js';
 import { objectUnloadRadius, objectRingRadius, OBJECT_PREFETCH_RINGS } from './LandscapeDrawDistance.js';
 import {
   collectBuildingStabCells, collectWalkableCells, buildBuildingGates, collectDrawingPortalPolys,
@@ -208,6 +208,8 @@ interface ObjectBlock {
   /** Cell indices built on PVS demand (not stab cells) — retired by retireSurfaceCells. */
   demandCells: Set<number>;
   numCells: number;
+  /** Statics + buildings this block placed (the per-block share of totalModelsPlaced; debug census only). */
+  modelsPlaced: number;
 }
 
 const GATE_IDENTITY_QUAT = { w: 1, x: 0, y: 0, z: 0 };
@@ -369,15 +371,15 @@ export class LandblockObjectStreamer {
   }
 
   /** PERF.3/PERF.5 — what the streamer holds right now (scene census / tests). */
-  census(): { blocks: number; shownBlocks: number; cellMeshes: number; cellMeshesBuilt: number; demandCells: number; collisionKeys: number } {
-    let shownBlocks = 0, cellMeshes = 0, demandCells = 0, collisionKeys = 0;
+  census(): { blocks: number; shownBlocks: number; shownModels: number; cellMeshes: number; cellMeshesBuilt: number; demandCells: number; collisionKeys: number } {
+    let shownBlocks = 0, shownModels = 0, cellMeshes = 0, demandCells = 0, collisionKeys = 0;
     for (const b of this.blocks.values()) {
-      if (b.shown) shownBlocks++;
+      if (b.shown) { shownBlocks++; shownModels += b.modelsPlaced; }
       cellMeshes += b.cells?.meshes.size ?? 0;
       demandCells += b.demandCells.size;
       collisionKeys += b.collisionKeys.length;
     }
-    return { blocks: this.blocks.size, shownBlocks, cellMeshes, cellMeshesBuilt: this._cellMeshesBuilt, demandCells, collisionKeys };
+    return { blocks: this.blocks.size, shownBlocks, shownModels, cellMeshes, cellMeshesBuilt: this._cellMeshesBuilt, demandCells, collisionKeys };
   }
 
   /** CORE.17.h.g.a — a new Render.LandscapeDrawDistance (the object ring stays inside it). */
@@ -582,13 +584,13 @@ export class LandblockObjectStreamer {
    * @ 00506cd0 → update_block), so the ring follows the player's block here,
    * not only on main.ts's 96 m terrain-refresh cadence.
    */
-  pump(playerBlockX: number, playerBlockY: number, viewer?: LoadViewer | null): void {
+  pump(playerBlockX: number, playerBlockY: number, viewer?: LoadViewer | null, policy?: LoadPolicy): void {
     if (!this.center || this.center.x !== playerBlockX || this.center.y !== playerBlockY) {
       this.recenter(playerBlockX, playerBlockY);
     }
     // BUG.scenery-pop-in-order — budgeted loads go nearest-and-ahead first
     // from the player's exact position and facing (blockLoadScore).
-    this.scheduler.pump(playerBlockX, playerBlockY, viewer);
+    this.scheduler.pump(playerBlockX, playerBlockY, viewer, policy);
   }
 
   private recenter(cx: number, cy: number): void {
@@ -828,7 +830,7 @@ export class LandblockObjectStreamer {
       key: blockKey, bx: blockX, by: blockY, shown: false,
       objects: [], suppressed: new Set(), raycastMeshes: [],
       staticEntries: [], buildingEntries: [], sceneryEntries: null,
-      collisionKeys: [], cells: null, demandCells: new Set(), numCells: 0,
+      collisionKeys: [], cells: null, demandCells: new Set(), numCells: 0, modelsPlaced: 0,
     };
 
     // A block without a LandblockInfo (CLandBlock::lbi_exists == 0) still
@@ -945,6 +947,7 @@ export class LandblockObjectStreamer {
         this.placeScriptedObject(block, obj);
       }
       this._totalModelsPlaced++;
+      block.modelsPlaced++;
 
       // A landblock stab is a static CPhysicsObj: its collision is ACE
       // PhysicsObj.FindObjCollisions' rule (ObjectCollision.ts) — part BSPs
@@ -1124,6 +1127,7 @@ export class LandblockObjectStreamer {
       const enterBbox = bbox.clone().expandByVector(new THREE.Vector3(1.5, 0, 1.5));
       this.buildingShells.push({ blockKey, bbox, enterBbox, wasInside: false });
       this._totalModelsPlaced++;
+      block.modelsPlaced++;
       yield;
     }
   }
