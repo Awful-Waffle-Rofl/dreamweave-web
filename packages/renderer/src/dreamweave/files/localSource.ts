@@ -16,7 +16,7 @@
 import { DAT_FILE_NAMES, DATS_LOCK_NAME, OPFS_DATS_DIR, REQUIRED_ROLES, type DatRole } from './pins.js';
 import { LOCAL_FILES_BUSY_TEXT, LocalGameFileError } from './localGameFileError.js';
 import { readDatState, type DatStateV1 } from './state.js';
-import { resolveActiveSource, type ActiveSource, type FolderSource } from './datSource.js';
+import { folderProblemText, resolveActiveSource, type ActiveSource, type FolderSource } from './datSource.js';
 
 export { LocalGameFileError } from './localGameFileError.js';
 
@@ -109,7 +109,11 @@ export async function readLocalDat(role: DatRole, root?: LocalDatDir, locks: Sha
   const read = async (): Promise<ArrayBuffer> => {
     const state = await readDatState(root as never);
     const refusal = localDatRefusal(role, state);
-    if (refusal) throw new LocalGameFileError(refusal);
+    if (refusal) {
+      // A folder is bound but not usable, and OPFS has no copy: say which folder and why, not only "not complete".
+      const problem = active?.kind === 'opfs' ? active.folder : null;
+      throw new LocalGameFileError(problem ? `${refusal}; ${folderProblemText(problem)}` : refusal);
+    }
     let bytes: ArrayBuffer;
     try {
       const file = await (await (await datsDir(root)).getFileHandle(DAT_FILE_NAMES[role])).getFile();

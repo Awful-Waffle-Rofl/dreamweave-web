@@ -75,7 +75,7 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
       sweep: () => client.sweep(),
       readState: () => client.readState(),
       verifyFiles: deps.verifyFiles ?? ((state) => damagedLocalFiles(state)),
-      folderReady: deps.folderReady ?? (() => folderFilesReady()),
+      folderReady: deps.folderReady ?? (() => folderFilesReady({ warn: true })),
       showFirstRun: async () => {
         if (useFrontDoor) {
           const d = mount();

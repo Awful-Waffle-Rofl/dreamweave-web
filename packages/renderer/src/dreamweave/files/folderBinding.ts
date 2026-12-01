@@ -38,7 +38,8 @@ export interface FolderDirHandle {
   readonly kind?: 'directory';
   readonly name: string;
   queryPermission?(d: { mode: 'read' | 'readwrite' }): Promise<'granted' | 'prompt' | 'denied'>;
-  getFileHandle(name: string, opts?: { create?: boolean }): Promise<{ getFile(): Promise<FolderFile> }>;
+  /** Read lookup only: no `create` option, so the read surface (all an install folder offers) cannot make a file. */
+  getFileHandle(name: string): Promise<{ getFile(): Promise<FolderFile> }>;
 }
 
 /** A game file as read from the folder (a File). */
@@ -92,6 +93,20 @@ export const DREAMWEAVE_FILES_DB_NAME = 'dreamweave-files';
 export const DREAMWEAVE_FILES_DB_VERSION = 1;
 export const FOLDER_BINDING_STORE = 'folder-binding';
 export const FOLDER_BINDING_KEY = 'active';
+/**
+ * The longest a binding read or write (database open included) may take. Every boot reads the binding, so an
+ * IndexedDB open that never answers (blocked by another connection, a stuck browser profile) must not hang the boot:
+ * after this long the read answers "no binding" and the files come from OPFS as before.
+ */
+export const FOLDER_BINDING_TIMEOUT_MS = 2_500;
+
+/** `p`, or a rejection after `ms` (setTimeout, so fake timers drive it in tests). */
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
 
 export interface FolderBindingBackend {
   get(key: string): Promise<unknown>;
@@ -121,16 +136,24 @@ export function indexedDbFolderBackend(factory: IDBFactory | undefined = (global
   const open = (): Promise<IDBDatabase> => {
     if (!factory) return Promise.reject(new Error('this browser has no IndexedDB'));
     db ??= new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false;
+      const fail = (e: unknown): void => { if (settled) return; settled = true; clearTimeout(timer); reject(e); };
+      // Unlike the account store, a blocked or slow open is given up: the boot reads this every time (FOLDER_BINDING_TIMEOUT_MS).
+      const timer = setTimeout(() => fail(new Error('IndexedDB open timed out')), FOLDER_BINDING_TIMEOUT_MS);
       const r = factory.open(DREAMWEAVE_FILES_DB_NAME, DREAMWEAVE_FILES_DB_VERSION);
       r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(FOLDER_BINDING_STORE)) r.result.createObjectStore(FOLDER_BINDING_STORE); };
       r.onsuccess = () => {
         const d = r.result;
+        // Opened after it was given up: nobody holds this connection, so close it (the next call opens again).
+        if (settled) { d.close(); return; }
+        settled = true;
+        clearTimeout(timer);
         d.onversionchange = () => { d.close(); db = null; };
         d.onclose = () => { db = null; };
         resolve(d);
       };
-      r.onerror = () => reject(r.error ?? new Error('IndexedDB open failed'));
-      r.onblocked = () => undefined;
+      r.onerror = () => fail(r.error ?? new Error('IndexedDB open failed'));
+      r.onblocked = () => fail(new Error('IndexedDB open blocked by another connection'));
     }).catch((e) => { db = null; throw e; });
     return db;
   };
@@ -181,9 +204,9 @@ const store = (): FolderBindingBackend => (backend ??= indexedDbFolderBackend())
 /** Test hook (and step 3's session-only binding): route the store to another backend (null = IndexedDB on next use). */
 export function setFolderBindingBackend(b: FolderBindingBackend | null): void { backend = b; }
 
-/** The bound folder, or null (none, unreadable, no IndexedDB, or not a v1 record). Never throws. */
+/** The bound folder, or null (none, unreadable, no IndexedDB, too slow, or not a v1 record). Never throws. */
 export async function getFolderBinding(): Promise<FolderBindingV1 | null> {
-  try { return parseFolderBinding(await store().get(FOLDER_BINDING_KEY)); } catch { return null; }
+  try { return parseFolderBinding(await withTimeout(store().get(FOLDER_BINDING_KEY), FOLDER_BINDING_TIMEOUT_MS, 'reading the folder binding')); } catch { return null; }
 }
 
 export async function setFolderBinding(b: FolderBindingV1): Promise<void> {
@@ -203,7 +226,7 @@ export async function updateFolderFiles(handle: FolderDirHandle, files: Partial<
     const cur = await getFolderBinding();
     if (!cur) return false;
     if (cur.handle !== handle && !(await sameEntry(cur.handle, handle))) return false;
-    await store().put(FOLDER_BINDING_KEY, { ...cur, files: { ...cur.files, ...files } });
+    await withTimeout(store().put(FOLDER_BINDING_KEY, { ...cur, files: { ...cur.files, ...files } }), FOLDER_BINDING_TIMEOUT_MS, 'storing the folder binding');
     return true;
   } catch {
     return false;

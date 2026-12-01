@@ -8,10 +8,10 @@
  *
  * The check (quickCheck) runs every boot, so it never hashes a whole file:
  * - tier i: the file's size and lastModified equal the binding's record: trusted with no read at all.
- * - tier ii: no record, or lastModified moved: the DAT header (datHeader.ts) and the sample fingerprint
- *   (sampleFingerprint.ts, about 1 MiB) are read. A sample equal to DAT_SAMPLE_PINS at the pinned size is pinned;
- *   any other valid file is accepted unpinned (as an unpinned import is). The new record is stored for next time.
- * - a size different from the record fails: the file in the folder is not the one that was checked.
+ * - tier ii: no record, or size or lastModified moved: the DAT header (datHeader.ts, whose fileSize must equal the
+ *   size on disk, so a truncated file fails here) and the sample fingerprint (sampleFingerprint.ts, about 1 MiB) are
+ *   read. A sample equal to DAT_SAMPLE_PINS is pinned; any other valid file is accepted unpinned (as an unpinned
+ *   import is). The new record is stored for next time.
  *
  * Permission is only QUERIED here. Asking for it (requestPermission) needs a user gesture and belongs to the folder UI;
  * a folder whose permission is 'prompt' or 'denied' is reported as such, and the files come from OPFS meanwhile.
@@ -25,7 +25,7 @@ import {
   type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord, type FolderMode,
 } from './folderBinding.js';
 import { LocalGameFileError } from './localGameFileError.js';
-import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, DAT_SAMPLE_PINS, REQUIRED_ROLES, type DatRole } from './pins.js';
+import { ALL_ROLES, DAT_FILE_NAMES, DAT_SAMPLE_PINS, REQUIRED_ROLES, type DatRole } from './pins.js';
 import { sampleFingerprint } from './sampleFingerprint.js';
 
 export type FolderPermission = 'granted' | 'prompt' | 'denied';
@@ -36,8 +36,6 @@ export type RoleCheck =
   | { role: DatRole; status: 'ok'; tier: 1 | 2; pinned: boolean; record: FolderFileRecord }
   /** No such file in the folder (or the folder itself is gone). */
   | { role: DatRole; status: 'missing' }
-  /** Its size is not the size the binding recorded: not the file that was checked. */
-  | { role: DatRole; status: 'changed'; error: string }
   /** Its header is not this role's end-of-retail DAT. */
   | { role: DatRole; status: 'invalid'; error: string }
   /** It could not be opened or read (locked by another program, permission lost, disk error). */
@@ -54,10 +52,13 @@ export interface QuickCheckResult {
 const errText = (e: unknown): string => (e as Error)?.message || String(e);
 const errName = (e: unknown): string => (e as { name?: string })?.name ?? '';
 
-/** The pin decision for a file in a folder: its sample equals DAT_SAMPLE_PINS AND its size is the pinned size. */
-function samplePinned(role: DatRole, size: number, sample: string): boolean {
-  const pin = DAT_SAMPLE_PINS[role];
-  return pin !== null && sample === pin && DAT_PINS[role]?.size === size;
+/**
+ * The pin decision for a file in a folder: its sample equals the role's sample pin. No separate size test: the
+ * fingerprint hashes the size as its prefix, so a file of another size cannot match. A role with no pin (null) is never pinned.
+ */
+export function samplePinned(role: DatRole, sample: string, pins: Readonly<Record<DatRole, string | null>> = DAT_SAMPLE_PINS): boolean {
+  const pin = pins[role];
+  return pin !== null && sample === pin;
 }
 
 async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFileRecord | undefined): Promise<RoleCheck> {
@@ -70,16 +71,13 @@ async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFile
     if (errName(e) === 'TypeMismatchError') return { role, status: 'invalid', error: `${name} is a folder, not a file` };
     return { role, status: 'unreadable', error: `${name} could not be opened: ${errText(e)}` };
   }
-  if (rec && rec.size !== file.size) {
-    return { role, status: 'changed', error: `${name} is ${file.size} bytes but was ${rec.size} bytes when it was checked` };
-  }
-  if (rec && rec.lastModified === file.lastModified) return { role, status: 'ok', tier: 1, pinned: rec.pinned, record: rec };
+  if (rec && rec.size === file.size && rec.lastModified === file.lastModified) return { role, status: 'ok', tier: 1, pinned: rec.pinned, record: rec };
   try {
     const head = new Uint8Array(await file.slice(0, DAT_HEADER_PROBE_BYTES).arrayBuffer());
     const h = validateDatHeader(head, file.size, role);
     if (!h.ok) return { role, status: 'invalid', error: `${name}: ${h.error}` };
     const sample = await sampleFingerprint(file);
-    const record: FolderFileRecord = { size: file.size, lastModified: file.lastModified, sample, pinned: samplePinned(role, file.size, sample) };
+    const record: FolderFileRecord = { size: file.size, lastModified: file.lastModified, sample, pinned: samplePinned(role, sample) };
     return { role, status: 'ok', tier: 2, pinned: record.pinned, record };
   } catch (e) {
     return { role, status: 'unreadable', error: `${name} could not be read: ${errText(e)}` };
@@ -109,13 +107,30 @@ export async function folderPermission(handle: FolderDirHandle): Promise<FolderP
 /** Why a bound folder is not the active source (the files then come from OPFS). */
 export type FolderProblem =
   /** The browser needs the player to allow the folder again (a click: the folder UI's "Reconnect"). */
-  | { status: 'prompt'; mode: FolderMode }
+  | { status: 'prompt'; mode: FolderMode; folderName: string }
   /** The player (or the browser's policy) refused the folder. */
-  | { status: 'denied'; mode: FolderMode }
-  /** Permission is fine but a required file is missing, changed, invalid or unreadable. */
-  | { status: 'files'; mode: FolderMode; check: QuickCheckResult }
+  | { status: 'denied'; mode: FolderMode; folderName: string }
+  /** Permission is fine but a required file is missing, invalid or unreadable. */
+  | { status: 'files'; mode: FolderMode; folderName: string; check: QuickCheckResult }
   /** The permission query itself failed. */
-  | { status: 'error'; mode: FolderMode; error: string };
+  | { status: 'error'; mode: FolderMode; folderName: string; error: string };
+
+/** One line saying why a bound folder is not used (console, telemetry and LocalGameFileError detail). */
+export function folderProblemText(p: FolderProblem): string {
+  const why = ((): string => {
+    switch (p.status) {
+      case 'prompt': return 'the browser needs permission to read it again';
+      case 'denied': return 'the browser was refused permission to read it';
+      case 'error': return `its permission could not be checked (${p.error})`;
+      case 'files': return REQUIRED_ROLES.map((r) => p.check.roles[r]).filter((c) => c.status !== 'ok').map((c) => {
+        if (c.status === 'missing') return `${DAT_FILE_NAMES[c.role]} is missing`;
+        if (c.status === 'unreadable') return `${c.error} (another program may have it open)`;
+        return c.status === 'invalid' ? c.error : '';
+      }).join('; ');
+    }
+  })();
+  return `the game folder "${p.folderName}" is not used: ${why}`;
+}
 
 /** The files come from OPFS, as before folders existed. `folder` says why a bound folder is not used (null: none bound). */
 export interface OpfsSource {
@@ -219,13 +234,14 @@ export async function resolveActiveSource(deps: ResolveDeps = {}): Promise<Activ
   try { binding = await (deps.getBinding ?? getFolderBinding)(); } catch { binding = null; }
   if (!binding) return { kind: 'opfs', folder: null };
   const mode = binding.mode;
+  const folderName = binding.handle.name;
   let permission: FolderPermission;
   try { permission = await folderPermission(binding.handle); } catch (e) {
-    return { kind: 'opfs', folder: { status: 'error', mode, error: errText(e) } };
+    return { kind: 'opfs', folder: { status: 'error', mode, folderName, error: errText(e) } };
   }
-  if (permission !== 'granted') return { kind: 'opfs', folder: { status: permission, mode } };
+  if (permission !== 'granted') return { kind: 'opfs', folder: { status: permission, mode, folderName } };
   const check = await quickCheck(binding);
-  if (!check.ok) return { kind: 'opfs', folder: { status: 'files', mode, check } };
+  if (!check.ok) return { kind: 'opfs', folder: { status: 'files', mode, folderName, check } };
   if (Object.keys(check.refreshed).length) {
     // Best effort: a failed store only means the next boot checks at tier ii again.
     try { await (deps.saveFiles ?? updateFolderFiles)(binding.handle, check.refreshed); } catch { /* next boot re-checks */ }
@@ -233,7 +249,14 @@ export async function resolveActiveSource(deps: ResolveDeps = {}): Promise<Activ
   return folderSource(binding, check);
 }
 
-/** Whether a usable folder is the active source (the boot gate's and the front door's readiness question). Never throws. */
-export async function folderFilesReady(deps: ResolveDeps = {}): Promise<boolean> {
-  try { return (await resolveActiveSource(deps)).kind === 'folder'; } catch { return false; }
+/**
+ * Whether a usable folder is the active source (the boot gate's and the front door's readiness question). Never throws.
+ * `warn`: log one console line when a folder is bound but not used (the boot gate; the front door's poll does not, it repeats).
+ */
+export async function folderFilesReady(deps: ResolveDeps & { warn?: boolean } = {}): Promise<boolean> {
+  try {
+    const s = await resolveActiveSource(deps);
+    if (s.kind === 'opfs' && s.folder && deps.warn) console.warn(`[DreamWeave] ${folderProblemText(s.folder)}; reading the game files from browser storage`);
+    return s.kind === 'folder';
+  } catch { return false; }
 }

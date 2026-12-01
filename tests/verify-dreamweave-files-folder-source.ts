@@ -5,7 +5,10 @@
  * - No binding: every reader takes the OPFS path exactly as before.
  * - Permission granted / prompt / denied (and a failing query) are distinct results; only granted reads the folder.
  * - quickCheck tiers: a matching record reads nothing; a moved lastModified re-reads header + sample (tier ii);
- *   a changed size fails; a missing file, a bad header and an unreadable file each fail as themselves.
+ *   so does a changed size (a truncated file fails the header); a missing file, a bad header and an unreadable file
+ *   each fail as themselves.
+ * - A binding read that never answers gives up after FOLDER_BINDING_TIMEOUT_MS: the boot goes on from OPFS.
+ * - A bound folder that is not usable is named, with the reason, in the refusal when OPFS has no copy either.
  * - A read error while the boot reads the file is a LocalGameFileError; so is a file that changed after its check.
  * - An install folder's source has no write method at all.
  * - The readers are routed: readLocalDat, the boot gate, the front door's ready poll and the select doll's portal.dat.
@@ -14,25 +17,25 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  getFolderBinding, memoryFolderBackend, parseFolderBinding, parseFolderSidecar, serializeFolderSidecar, setFolderBinding,
+  FOLDER_BINDING_TIMEOUT_MS, getFolderBinding, indexedDbFolderBackend, memoryFolderBackend, parseFolderBinding, parseFolderSidecar, serializeFolderSidecar, setFolderBinding,
   setFolderBindingBackend, updateFolderFiles, FOLDER_BINDING_KEY, SIDECAR_FILE_NAME,
   type FolderBindingV1, type FolderDirHandle, type FolderFileRecord, type FolderSidecarV1,
 } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
-import { folderFilesReady, quickCheck, resolveActiveSource, type ActiveSource, type FolderSource } from '../packages/renderer/src/dreamweave/files/datSource.js';
+import { folderFilesReady, quickCheck, resolveActiveSource, samplePinned, type FolderSource } from '../packages/renderer/src/dreamweave/files/datSource.js';
 import { LocalGameFileError, readLocalDat, type LocalDatDir, type SharedLockManager } from '../packages/renderer/src/dreamweave/files/localSource.js';
 import { runBootGate } from '../packages/renderer/src/dreamweave/files/bootGate.js';
 import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bootEntry.js';
 import { createLocalPortal } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
 import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
-import { DAT_FILE_NAMES, DAT_PINS, DAT_SAMPLE_PINS, OPFS_DATS_DIR, STATE_FILE_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { DAT_FILE_NAMES, DAT_PINS, DAT_SAMPLE_PINS, DATS_LOCK_NAME, OPFS_DATS_DIR, STATE_FILE_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { emptyState, serializeDatState, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { sampleFingerprint } from '../packages/renderer/src/dreamweave/files/sampleFingerprint.js';
 import { DAT_HEADER_PROBE_BYTES } from '../packages/renderer/src/dreamweave/files/datHeader.js';
 import { syntheticDat } from './_harness/dreamweave-files-fixtures.js';
 import { DAT_PATHS } from './_harness/dat.js';
 
-afterEach(() => setFolderBindingBackend(null));
+afterEach(() => { setFolderBindingBackend(null); vi.useRealTimers(); vi.restoreAllMocks(); });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // -- a fake folder --
@@ -126,6 +129,15 @@ const localOnlyState = (size: number): DatStateV1 => ({
 
 const noLocks: SharedLockManager | null = null;
 
+/** An OPFS root with the directory but no state.json and no files (OPFS does not vouch for anything). */
+function emptyOpfs(): LocalDatDir {
+  const dir = (depth: number): LocalDatDir => ({
+    async getDirectoryHandle(name) { if (name !== OPFS_DATS_DIR[depth]) throw domErr('NotFoundError'); return dir(depth + 1); },
+    async getFileHandle() { throw domErr('NotFoundError'); },
+  });
+  return dir(0);
+}
+
 describe('no binding: every reader behaves as before', () => {
   it('resolveActiveSource is OPFS with no folder; folderFilesReady is false', async () => {
     setFolderBindingBackend(memoryFolderBackend());
@@ -155,7 +167,7 @@ describe('permission states are distinct results', () => {
     it(`${p}: the files come from OPFS, the folder is reported as ${p}, and no file in it is opened`, async () => {
       const f = fakeFolder(requiredEntries(), p);
       await bound(bindingOf(f.handle));
-      expect(await resolveActiveSource()).toEqual({ kind: 'opfs', folder: { status: p, mode: 'install' } });
+      expect(await resolveActiveSource()).toEqual({ kind: 'opfs', folder: { status: p, mode: 'install', folderName: 'Asheron\'s Call' } });
       expect(f.log.opened).toEqual([]);
       expect(f.log.permissionModes).toEqual(['read']); // queried only: requestPermission needs a gesture (step 3)
       expect(await folderFilesReady()).toBe(false);
@@ -165,7 +177,7 @@ describe('permission states are distinct results', () => {
   it('a permission query that throws is its own result', async () => {
     const f = fakeFolder(requiredEntries(), new Error('the handle is no longer valid'));
     await bound(bindingOf(f.handle));
-    expect(await resolveActiveSource()).toEqual({ kind: 'opfs', folder: { status: 'error', mode: 'install', error: 'the handle is no longer valid' } });
+    expect(await resolveActiveSource()).toEqual({ kind: 'opfs', folder: { status: 'error', mode: 'install', folderName: 'Asheron\'s Call', error: 'the handle is no longer valid' } });
   });
 
   it('granted: the folder is the active source', async () => {
@@ -219,16 +231,26 @@ describe('quickCheck tiers', () => {
     expect((backend.data.get(FOLDER_BINDING_KEY) as FolderBindingV1).files.cell!.lastModified).toBe(1_700_000_005_000);
   });
 
-  it('size changed against the record: fails (OPFS is used, the folder reports the file as changed)', async () => {
+  it('size changed against the record (same lastModified): falls to tier ii, usable, unpinned, and the record is refreshed', async () => {
+    const f = fakeFolder(requiredEntries(), 'granted');
+    const backend = await bound(bindingOf(f.handle));
+    await resolveActiveSource();
+    const grown = syntheticDat('portal', SIZES.portal + 1024, 11); // a valid header for its own size
+    f.entries[DAT_FILE_NAMES.portal] = { bytes: grown, lastModified: 1_700_000_000_000 };
+    const s = await resolveActiveSource();
+    if (s.kind !== 'folder') throw new Error(`expected the folder, got ${JSON.stringify(s)}`);
+    expect(s.check.roles.portal).toMatchObject({ status: 'ok', tier: 2, pinned: false });
+    expect(s.check.refreshed.portal).toMatchObject({ size: SIZES.portal + 1024, pinned: false });
+    expect((backend.data.get(FOLDER_BINDING_KEY) as FolderBindingV1).files.portal!.size).toBe(SIZES.portal + 1024);
+  });
+
+  it('a truncated file (size below its header\'s) is invalid at tier ii, never trusted', async () => {
     const f = fakeFolder(requiredEntries(), 'granted');
     await bound(bindingOf(f.handle));
     await resolveActiveSource();
-    f.entries[DAT_FILE_NAMES.portal] = { bytes: syntheticDat('portal', SIZES.portal + 1024, 11), lastModified: 1_700_000_009_000 };
-    const s = await resolveActiveSource();
-    expect(s.kind).toBe('opfs');
-    const problem = (s as Extract<ActiveSource, { kind: 'opfs' }>).folder;
-    expect(problem?.status).toBe('files');
-    expect(problem?.status === 'files' && problem.check.roles.portal).toMatchObject({ status: 'changed' });
+    f.entries[DAT_FILE_NAMES.portal] = { bytes: f.entries[DAT_FILE_NAMES.portal].bytes.slice(0, SIZES.portal - 4096), lastModified: 1_700_000_000_000 };
+    const r = await quickCheck((await getFolderBinding())!);
+    expect(r.roles.portal).toMatchObject({ status: 'invalid', error: expect.stringContaining('truncated') });
   });
 
   it('NotFoundError for a required file: missing, not usable; a missing highres alone is fine', async () => {
@@ -419,6 +441,117 @@ describe('the readers are routed through the resolver', () => {
     const portal = createLocalPortal({ root: opfs.root as never, locks, source: async () => ({ kind: 'opfs', folder: null }) });
     expect((await portal.ensureRoots([0x02000001])).size).toBe(0);
     expect(opfs.log.touched).toBeGreaterThan(0); // state.json was read from OPFS
+  });
+});
+
+describe('samplePinned', () => {
+  const pins = { portal: 'a'.repeat(64), cell: 'b'.repeat(64), local: 'c'.repeat(64), highres: null };
+  it('a matching sample is pinned, any other is not, and a role with no pin never is', () => {
+    expect(samplePinned('portal', 'a'.repeat(64), pins)).toBe(true);
+    expect(samplePinned('portal', 'b'.repeat(64), pins)).toBe(false);
+    expect(samplePinned('highres', 'a'.repeat(64), pins)).toBe(false);
+    expect(samplePinned('local', DAT_SAMPLE_PINS.local!)).toBe(true); // the real table by default
+    expect(samplePinned('highres', DAT_SAMPLE_PINS.local!)).toBe(false);
+  });
+});
+
+describe('a binding read that never answers does not hang the boot', () => {
+  const hung = () => ({ get: () => new Promise<unknown>(() => undefined), put: () => new Promise<void>(() => undefined), delete: async () => undefined });
+
+  it(`resolveActiveSource answers OPFS once FOLDER_BINDING_TIMEOUT_MS (${FOLDER_BINDING_TIMEOUT_MS} ms) passes`, async () => {
+    vi.useFakeTimers();
+    setFolderBindingBackend(hung());
+    let out: unknown = 'pending';
+    void resolveActiveSource().then((s) => { out = s; });
+    await vi.advanceTimersByTimeAsync(FOLDER_BINDING_TIMEOUT_MS - 1);
+    expect(out).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(out).toEqual({ kind: 'opfs', folder: null });
+  });
+
+  it('readLocalDat then reads OPFS, asking the lock exactly once with the same arguments as before folders existed', async () => {
+    vi.useFakeTimers();
+    setFolderBindingBackend(hung());
+    const bytes = new Uint8Array([9, 8, 7]);
+    const opfs = fakeOpfs(localOnlyState(bytes.length), { [DAT_FILE_NAMES.local]: bytes });
+    const request = vi.fn(async (_n: string, _o: unknown, cb: (l: unknown) => Promise<ArrayBuffer>) => cb(null));
+    let got: ArrayBuffer | null = null;
+    void readLocalDat('local', opfs.root, { request } as unknown as SharedLockManager).then((b) => { got = b; });
+    await vi.advanceTimersByTimeAsync(FOLDER_BINDING_TIMEOUT_MS + 100);
+    expect(got).not.toBeNull();
+    expect(new Uint8Array(got!)).toEqual(bytes);
+    expect(request).toHaveBeenCalledTimes(1);
+    const [name, o, cb] = request.mock.calls[0];
+    expect(name).toBe(DATS_LOCK_NAME);
+    expect(Object.keys(o as object).sort()).toEqual(['mode', 'signal']);
+    expect((o as { mode: string }).mode).toBe('shared');
+    expect((o as { signal: unknown }).signal).toBeInstanceOf(AbortSignal); // origin/main: lockWaitSignal(opts), the 30 s wait
+    expect(typeof cb).toBe('function');
+  });
+});
+
+describe('the IndexedDB open itself gives up', () => {
+  /** An IDBFactory whose open request never fires on its own; the test fires its handlers. */
+  const fakeFactory = () => {
+    const reqs: Array<Record<string, unknown>> = [];
+    return { reqs, factory: { open: () => { const r: Record<string, unknown> = {}; reqs.push(r); return r; } } as unknown as IDBFactory };
+  };
+
+  it('an open that never answers rejects after FOLDER_BINDING_TIMEOUT_MS', async () => {
+    vi.useFakeTimers();
+    const { factory } = fakeFactory();
+    const p = indexedDbFolderBackend(factory).get(FOLDER_BINDING_KEY);
+    const seen = p.then(() => 'resolved', (e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(FOLDER_BINDING_TIMEOUT_MS);
+    expect(await seen).toBe('IndexedDB open timed out');
+  });
+
+  it('a blocked open rejects at once, and the next call opens again', async () => {
+    const { factory, reqs } = fakeFactory();
+    const backend = indexedDbFolderBackend(factory);
+    const p = backend.get(FOLDER_BINDING_KEY);
+    (reqs[0].onblocked as () => void)();
+    await expect(p).rejects.toThrow(/blocked/);
+    void backend.get(FOLDER_BINDING_KEY).catch(() => undefined);
+    await tick();
+    expect(reqs).toHaveLength(2);
+  });
+});
+
+describe('a bound folder that is not usable is not silent', () => {
+
+  it('prompt + no OPFS copy: the refusal names the folder and says permission is needed again', async () => {
+    const f = fakeFolder(requiredEntries(), 'prompt');
+    await bound(bindingOf(f.handle));
+    const err = await readLocalDat('portal', emptyOpfs(), noLocks).catch((e) => e);
+    expect(err).toBeInstanceOf(LocalGameFileError);
+    expect(err.message).toBe('client_portal.dat is not a complete game file; the game folder "Asheron\'s Call" is not used: the browser needs permission to read it again');
+  });
+
+  it('a missing and a locked file are each named', async () => {
+    const e: Record<string, Entry | Error> = requiredEntries();
+    delete e[DAT_FILE_NAMES.cell];
+    (e[DAT_FILE_NAMES.local] as Entry).readError = domErr('NotReadableError', 'locked');
+    await bound(bindingOf(fakeFolder(e, 'granted').handle));
+    const err = await readLocalDat('portal', emptyOpfs(), noLocks).catch((x) => x);
+    expect(err.message).toMatch(/the game folder "Asheron's Call" is not used: client_cell_1\.dat is missing; client_local_English\.dat could not be read: locked \(another program may have it open\)$/);
+  });
+
+  it('no binding: the refusal text is byte-identical to before folders existed', async () => {
+    setFolderBindingBackend(memoryFolderBackend());
+    const err = await readLocalDat('portal', emptyOpfs(), noLocks).catch((e) => e);
+    expect(err.message).toBe('client_portal.dat is not a complete game file');
+  });
+
+  it('the boot gate logs one line naming the folder and the reason', async () => {
+    await bound(bindingOf(fakeFolder(requiredEntries(), 'denied').handle));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect(await folderFilesReady({ warn: true })).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('the game folder "Asheron\'s Call" is not used: the browser was refused permission to read it');
+    warn.mockClear();
+    expect(await folderFilesReady()).toBe(false); // the front door's repeating poll stays quiet
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
