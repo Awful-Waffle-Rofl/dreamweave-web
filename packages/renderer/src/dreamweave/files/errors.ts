@@ -21,6 +21,24 @@ export class MegaPermanentError extends Error {
 
 export const isMegaPermanentError = (e: unknown): e is MegaPermanentError => (e as { name?: string })?.name === 'MegaPermanentError';
 
+/**
+ * Why a download into a folder the player chose (Mode B) cannot go on. The worker never asks for permission itself
+ * (that needs a click on the page); it reports this and stops, keeping every finished file and the partial download.
+ * - 'folder-permission': the browser has not granted 'readwrite' on the folder (or took it back mid-download). The page
+ *   asks again (handle.requestPermission({ mode: 'readwrite' }) from a click) and starts again.
+ * - 'folder-has-browser-copy': this browser already holds a finished copy of one of the files (OPFS). Moving that copy
+ *   into a folder is the separate "Move to a folder" step; the download does not touch it.
+ * - 'folder-binding': every file is in the folder, but this browser could not remember the folder (IndexedDB failed).
+ *   Starting again re-checks the folder (no download) and retries.
+ */
+export type FolderTargetErrorCode = 'folder-permission' | 'folder-has-browser-copy' | 'folder-binding';
+
+export class FolderTargetError extends Error {
+  constructor(readonly code: FolderTargetErrorCode, message: string) { super(message); this.name = 'FolderTargetError'; }
+}
+
+export const isFolderTargetError = (e: unknown): e is FolderTargetError => (e as { name?: string })?.name === 'FolderTargetError';
+
 /** The DOMException/Error name behind a storage failure, for the message ("QuotaExceededError"). */
 export function storageCauseName(e: unknown): string {
   if (isStorageWriteError(e)) return e.shortWrite ? 'short write' : storageCauseName(e.cause);
@@ -40,11 +58,11 @@ const RESTART_HINT = 'Start the download again; it continues where it stopped.';
  * only when space really ran out (QuotaExceededError or a short write); any
  * other cause gets a generic storage message. The cause name is kept for support.
  */
-export function storageFailureMessage(fileName: string, e: unknown): string {
+export function storageFailureMessage(fileName: string, e: unknown, where = 'this browser\'s storage'): string {
   const cause = storageCauseName(e);
   return isOutOfSpace(e)
     ? `Ran out of storage space while writing ${fileName} (${cause}). Free up disk space. ${RESTART_HINT}`
-    : `Could not write ${fileName} to this browser's storage (${cause}). ${RESTART_HINT}`;
+    : `Could not write ${fileName} to ${where} (${cause}). ${RESTART_HINT}`;
 }
 
 /** Run a storage write and turn any failure (other than an abort) into a StorageWriteError. */
@@ -52,7 +70,7 @@ export async function guardWrite<T>(fileName: string, op: () => Promise<T>): Pro
   try {
     return await op();
   } catch (e) {
-    if ((e as { name?: string })?.name === 'AbortError' || isStorageWriteError(e)) throw e;
+    if ((e as { name?: string })?.name === 'AbortError' || isStorageWriteError(e) || isFolderTargetError(e)) throw e;
     throw new StorageWriteError(fileName, e);
   }
 }
