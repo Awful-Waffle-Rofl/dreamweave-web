@@ -1,0 +1,264 @@
+{
+ "mode": "block",
+ "url": "http://localhost:3140/?ace&bridge=ws://localhost:9090&account=testacjs&password=...",
+ "snaps": [
+  {
+   "label": "after login",
+   "defined": true,
+   "state": "retired",
+   "frames": 0,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 1 (Arwic) blocked",
+   "defined": true,
+   "state": "retired",
+   "frames": 0,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 2 (Cragstone) blocked",
+   "defined": true,
+   "state": "retired",
+   "frames": 0,
+   "swaps": []
+  }
+ ],
+ "windows": [
+  {
+   "start": 14850.099999964237,
+   "ps": "retired",
+   "swapsStart": 0,
+   "psEnd": "retired",
+   "swapsEnd": 0,
+   "end": 20491.19999998808,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5641
+  },
+  {
+   "start": 31077.19999998808,
+   "ps": "retired",
+   "swapsStart": 0,
+   "psEnd": "retired",
+   "swapsEnd": 0,
+   "end": 36816.19999998808,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5739
+  },
+  {
+   "start": 41328.59999996424,
+   "ps": "retired",
+   "swapsStart": 0,
+   "psEnd": "retired",
+   "swapsEnd": 0,
+   "end": 47041.69999998808,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5713
+  }
+ ],
+ "rec": [
+  {
+   "t": 12963.299999952316,
+   "st": 0,
+   "ov": false,
+   "ps": "undefined",
+   "sw": -1,
+   "fl": -1
+  },
+  {
+   "t": 14705.099999964237,
+   "st": 4,
+   "ov": false,
+   "ps": "undefined",
+   "sw": -1,
+   "fl": -1
+  },
+  {
+   "t": 14850.099999964237,
+   "st": 4,
+   "ov": true,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 19491.5,
+   "st": 5,
+   "ov": true,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 20491.19999998808,
+   "st": 6,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 21491.399999976158,
+   "st": 0,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 31007.69999998808,
+   "st": 4,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 31077.19999998808,
+   "st": 4,
+   "ov": true,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 35808.19999998808,
+   "st": 5,
+   "ov": true,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 36816.19999998808,
+   "st": 6,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 37822.39999997616,
+   "st": 0,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 41218.19999998808,
+   "st": 4,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 41328.59999996424,
+   "st": 4,
+   "ov": true,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 46041.799999952316,
+   "st": 5,
+   "ov": true,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 47041.69999998808,
+   "st": 6,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 48058.39999997616,
+   "st": 0,
+   "ov": false,
+   "ps": "retired",
+   "sw": 0,
+   "fl": 0
+  }
+ ],
+ "ptState": "retired",
+ "ptSwaps": [],
+ "ptFrames": 0,
+ "consoleLines": [
+  {
+   "t": 1796134966376,
+   "type": "warning",
+   "text": "[AC] weenie-combat-styles.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — bow/crossbow routing will fall back to RightHand"
+  },
+  {
+   "t": 1796134966377,
+   "type": "warning",
+   "text": "[AC] weenie-attack-types.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — weapon swings will use thrust/slash defaults"
+  },
+  {
+   "t": 1796134966379,
+   "type": "warning",
+   "text": "[AC] weenie-weapon-time.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — melee swing speed will use the unarmed default"
+  },
+  {
+   "t": 1796134978543,
+   "type": "log",
+   "text": "[AC] network connection: worker"
+  },
+  {
+   "t": 1796134978581,
+   "type": "warning",
+   "text": "[AC] portal tunnel worker failed (worker error: undefined); the tunnel draws on the main thread"
+  },
+  {
+   "t": 1796134980341,
+   "type": "warning",
+   "text": "[AC] portal tunnel worker could not start (worker error: undefined); the tunnel draws on the main thread from now on"
+  },
+  {
+   "t": 1796134997711,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7c6a9074 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134999521,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796135005865,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0051 from stance 0x3d0003"
+  }
+ ],
+ "shots": [
+  "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\16bd3c9d-a34a-4b41-b618-b0e32d67da13\\scratchpad\\out\\v4-block-tele1.png",
+  "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\16bd3c9d-a34a-4b41-b618-b0e32d67da13\\scratchpad\\out\\v4-block-tele2.png"
+ ],
+ "workerReqs": [
+  {
+   "ev": "request",
+   "url": "http://localhost:3140/src/dreamweave/perf/portalTunnel.worker.ts?worker_file&type=module"
+  },
+  {
+   "ev": "route-abort",
+   "url": "http://localhost:3140/src/dreamweave/perf/portalTunnel.worker.ts?worker_file&type=module"
+  },
+  {
+   "ev": "failed",
+   "url": "http://localhost:3140/src/dreamweave/perf/portalTunnel.worker.ts?worker_file&type=module",
+   "err": "net::ERR_ABORTED"
+  }
+ ]
+}

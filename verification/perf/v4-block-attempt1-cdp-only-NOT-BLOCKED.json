@@ -1,0 +1,244 @@
+{
+ "mode": "block",
+ "url": "http://localhost:3140/?ace&bridge=ws://localhost:9090&account=testacjs&password=...",
+ "snaps": [
+  {
+   "label": "after login",
+   "defined": true,
+   "state": "ready",
+   "frames": 340,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 1 (Arwic) blocked",
+   "defined": true,
+   "state": "ready",
+   "frames": 685,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 2 (Cragstone) blocked",
+   "defined": true,
+   "state": "ready",
+   "frames": 1031,
+   "swaps": []
+  }
+ ],
+ "windows": [
+  {
+   "start": 16972.19999998808,
+   "ps": "ready",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 22605.69999998808,
+   "workerFrames": 336,
+   "mainFrames": 0,
+   "workerMaxGapMs": 66.6,
+   "durMs": 5634
+  },
+  {
+   "start": 32656.19999998808,
+   "ps": "ready",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 38385.19999998808,
+   "workerFrames": 345,
+   "mainFrames": 0,
+   "workerMaxGapMs": 33.3,
+   "durMs": 5729
+  },
+  {
+   "start": 42947.30000001192,
+   "ps": "ready",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 48656.30000001192,
+   "workerFrames": 346,
+   "mainFrames": 0,
+   "workerMaxGapMs": 16.8,
+   "durMs": 5709
+  }
+ ],
+ "rec": [
+  {
+   "t": 15004.699999988079,
+   "st": 0,
+   "ov": false,
+   "ps": "undefined",
+   "sw": -1,
+   "fl": -1
+  },
+  {
+   "t": 16827.19999998808,
+   "st": 4,
+   "ov": false,
+   "ps": "undefined",
+   "sw": -1,
+   "fl": -1
+  },
+  {
+   "t": 16972.19999998808,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 21605.69999998808,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 269
+  },
+  {
+   "t": 22605.69999998808,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 340
+  },
+  {
+   "t": 23607.30000001192,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 340
+  },
+  {
+   "t": 32592.19999998808,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 340
+  },
+  {
+   "t": 32656.19999998808,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 340
+  },
+  {
+   "t": 37372.5,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 611
+  },
+  {
+   "t": 38385.19999998808,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 685
+  },
+  {
+   "t": 39394.69999998808,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 685
+  },
+  {
+   "t": 42848.89999997616,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 685
+  },
+  {
+   "t": 42947.30000001192,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 685
+  },
+  {
+   "t": 47656.10000002384,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 959
+  },
+  {
+   "t": 48656.30000001192,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 1031
+  },
+  {
+   "t": 49672.89999997616,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 1031
+  }
+ ],
+ "ptState": "ready",
+ "ptSwaps": [],
+ "ptFrames": 1031,
+ "consoleLines": [
+  {
+   "t": 1796134888265,
+   "type": "warning",
+   "text": "[AC] weenie-combat-styles.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — bow/crossbow routing will fall back to RightHand"
+  },
+  {
+   "t": 1796134888265,
+   "type": "warning",
+   "text": "[AC] weenie-attack-types.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — weapon swings will use thrust/slash defaults"
+  },
+  {
+   "t": 1796134888266,
+   "type": "warning",
+   "text": "[AC] weenie-weapon-time.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — melee swing speed will use the unarmed default"
+  },
+  {
+   "t": 1796134902655,
+   "type": "log",
+   "text": "[AC] network connection: worker"
+  },
+  {
+   "t": 1796134904595,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4051 name=\"Holtburg Meeting Hall Portal\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134904602,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4080 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134921475,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7c6a9074 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134926101,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  }
+ ],
+ "shots": [
+  "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\16bd3c9d-a34a-4b41-b618-b0e32d67da13\\scratchpad\\out\\v4-block-tele1.png",
+  "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\16bd3c9d-a34a-4b41-b618-b0e32d67da13\\scratchpad\\out\\v4-block-tele2.png"
+ ]
+}

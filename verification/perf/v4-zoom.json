@@ -1,0 +1,729 @@
+{
+ "mode": "zoom",
+ "url": "http://localhost:3140/?ace&bridge=ws://localhost:9090&account=testacjs&password=...",
+ "snaps": [
+  {
+   "label": "after login",
+   "defined": true,
+   "state": "ready",
+   "frames": 343,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 1 (Arwic) dsf=1.25",
+   "defined": true,
+   "state": "ready",
+   "frames": 343,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 2 (Cragstone) dsf=1.5",
+   "defined": true,
+   "state": "ready",
+   "frames": 343,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 3 (Holtburg) dsf=1.75",
+   "defined": true,
+   "state": "ready",
+   "frames": 343,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 4 (Arwic) dsf=1",
+   "defined": true,
+   "state": "ready",
+   "frames": 343,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 5 (Cragstone) dsf=2",
+   "defined": true,
+   "state": "ready",
+   "frames": 343,
+   "swaps": []
+  },
+  {
+   "label": "after teleport 6 (Holtburg) no scale change (dsf stays 2.0)",
+   "defined": true,
+   "state": "ready",
+   "frames": 689,
+   "swaps": []
+  }
+ ],
+ "windows": [
+  {
+   "start": 14158.5,
+   "ps": "ready",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 19800.899999976158,
+   "workerFrames": 340,
+   "mainFrames": 0,
+   "workerMaxGapMs": 50.1,
+   "durMs": 5642
+  },
+  {
+   "start": 30894.099999964237,
+   "ps": "priming",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 36615.89999997616,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5722
+  },
+  {
+   "start": 42510.19999998808,
+   "ps": "priming",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 48201.19999998808,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5691
+  },
+  {
+   "start": 53945.299999952316,
+   "ps": "priming",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 59685.89999997616,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5741
+  },
+  {
+   "start": 65532.59999996424,
+   "ps": "priming",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 71246.79999995232,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5714
+  },
+  {
+   "start": 77181.5,
+   "ps": "priming",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 82885.09999996424,
+   "workerFrames": 0,
+   "mainFrames": 0,
+   "workerMaxGapMs": 0,
+   "durMs": 5704
+  },
+  {
+   "start": 87058.19999998808,
+   "ps": "ready",
+   "swapsStart": 0,
+   "psEnd": "ready",
+   "swapsEnd": 0,
+   "end": 92802.09999996424,
+   "workerFrames": 346,
+   "mainFrames": 0,
+   "workerMaxGapMs": 16.8,
+   "durMs": 5744
+  }
+ ],
+ "rec": [
+  {
+   "t": 2831.899999976158,
+   "st": 0,
+   "ov": false,
+   "ps": "undefined",
+   "sw": -1,
+   "fl": -1
+  },
+  {
+   "t": 13981.599999964237,
+   "st": 4,
+   "ov": false,
+   "ps": "undefined",
+   "sw": -1,
+   "fl": -1
+  },
+  {
+   "t": 14158.5,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 0
+  },
+  {
+   "t": 18800.5,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 276
+  },
+  {
+   "t": 19800.899999976158,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 20817.5,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 30772.19999998808,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 30894.099999964237,
+   "st": 4,
+   "ov": true,
+   "ps": "priming",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 31117.399999976158,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 35600.799999952316,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 36615.89999997616,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 37623.799999952316,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 42354.69999998808,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 42510.19999998808,
+   "st": 4,
+   "ov": true,
+   "ps": "priming",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 42734.299999952316,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 47201,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 48201.19999998808,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 49217.799999952316,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 53843.299999952316,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 53945.299999952316,
+   "st": 4,
+   "ov": true,
+   "ps": "priming",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 54167.89999997616,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 58684.59999996424,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 59685.89999997616,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 60692.299999952316,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 65445.299999952316,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 65532.59999996424,
+   "st": 4,
+   "ov": true,
+   "ps": "priming",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 65751.5,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 70251.5,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 71246.79999995232,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 72273.69999998808,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 77047.59999996424,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 77181.5,
+   "st": 4,
+   "ov": true,
+   "ps": "priming",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 77401.59999996424,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 81885,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 82885.09999996424,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 83901.79999995232,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 87041.19999998808,
+   "st": 4,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 87058.19999998808,
+   "st": 4,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 343
+  },
+  {
+   "t": 91802,
+   "st": 5,
+   "ov": true,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 616
+  },
+  {
+   "t": 92802.09999996424,
+   "st": 6,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 689
+  },
+  {
+   "t": 93818.59999996424,
+   "st": 0,
+   "ov": false,
+   "ps": "ready",
+   "sw": 0,
+   "fl": 689
+  }
+ ],
+ "ptState": "ready",
+ "ptSwaps": [],
+ "ptFrames": 689,
+ "consoleLines": [
+  {
+   "t": 1796134685521,
+   "type": "warning",
+   "text": "[AC] weenie-combat-styles.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — bow/crossbow routing will fall back to RightHand"
+  },
+  {
+   "t": 1796134685523,
+   "type": "warning",
+   "text": "[AC] weenie-attack-types.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — weapon swings will use thrust/slash defaults"
+  },
+  {
+   "t": 1796134685524,
+   "type": "warning",
+   "text": "[AC] weenie-weapon-time.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — melee swing speed will use the unarmed default"
+  },
+  {
+   "t": 1796134701333,
+   "type": "log",
+   "text": "[AC] network connection: worker"
+  },
+  {
+   "t": 1796134701911,
+   "type": "error",
+   "text": "[AC] CharacterError: code=0x1 (1) = Logon: Cannot have two accounts logged on at the same time."
+  },
+  {
+   "t": 1796134701911,
+   "type": "error",
+   "text": "[AC] CharacterError context: aceCharGuid was sent, raw payload hex: 01 00 00 00"
+  },
+  {
+   "t": 1796134701913,
+   "type": "error",
+   "text": "[AC] ACE error: Server: Cannot have two accounts logged on at the same time."
+  },
+  {
+   "t": 1796134706131,
+   "type": "error",
+   "text": "[AC] CharacterError: code=0xd (13) = EnterGameCharacterInWorld: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134706131,
+   "type": "error",
+   "text": "[AC] CharacterError context: aceCharGuid was sent, raw payload hex: 0d 00 00 00"
+  },
+  {
+   "t": 1796134706131,
+   "type": "error",
+   "text": "[AC] ACE error: Server: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134709141,
+   "type": "error",
+   "text": "[AC] CharacterError: code=0xd (13) = EnterGameCharacterInWorld: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134709141,
+   "type": "error",
+   "text": "[AC] CharacterError context: aceCharGuid was sent, raw payload hex: 0d 00 00 00"
+  },
+  {
+   "t": 1796134709141,
+   "type": "error",
+   "text": "[AC] ACE error: Server: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134712299,
+   "type": "error",
+   "text": "[AC] CharacterError: code=0x1 (1) = Logon: Cannot have two accounts logged on at the same time."
+  },
+  {
+   "t": 1796134712299,
+   "type": "error",
+   "text": "[AC] CharacterError context: aceCharGuid was sent, raw payload hex: 01 00 00 00"
+  },
+  {
+   "t": 1796134712780,
+   "type": "error",
+   "text": "[AC] ACE error: Server: Cannot have two accounts logged on at the same time."
+  },
+  {
+   "t": 1796134761552,
+   "type": "warning",
+   "text": "[AC] weenie-combat-styles.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — bow/crossbow routing will fall back to RightHand"
+  },
+  {
+   "t": 1796134761555,
+   "type": "warning",
+   "text": "[AC] weenie-attack-types.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — weapon swings will use thrust/slash defaults"
+  },
+  {
+   "t": 1796134761555,
+   "type": "warning",
+   "text": "[AC] weenie-weapon-time.json not loaded (Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON) — melee swing speed will use the unarmed default"
+  },
+  {
+   "t": 1796134763835,
+   "type": "log",
+   "text": "[AC] network connection: worker"
+  },
+  {
+   "t": 1796134764400,
+   "type": "error",
+   "text": "[AC] CharacterError: code=0x1 (1) = Logon: Cannot have two accounts logged on at the same time."
+  },
+  {
+   "t": 1796134764401,
+   "type": "error",
+   "text": "[AC] CharacterError context: aceCharGuid was sent, raw payload hex: 01 00 00 00"
+  },
+  {
+   "t": 1796134764402,
+   "type": "error",
+   "text": "[AC] ACE error: Server: Cannot have two accounts logged on at the same time."
+  },
+  {
+   "t": 1796134768592,
+   "type": "error",
+   "text": "[AC] ACE error: Server: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134768592,
+   "type": "error",
+   "text": "[AC] CharacterError: code=0xd (13) = EnterGameCharacterInWorld: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134768592,
+   "type": "error",
+   "text": "[AC] CharacterError context: aceCharGuid was sent, raw payload hex: 0d 00 00 00"
+  },
+  {
+   "t": 1796134771609,
+   "type": "error",
+   "text": "[AC] CharacterError: code=0xd (13) = EnterGameCharacterInWorld: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134771609,
+   "type": "error",
+   "text": "[AC] CharacterError context: aceCharGuid was sent, raw payload hex: 0d 00 00 00"
+  },
+  {
+   "t": 1796134771609,
+   "type": "error",
+   "text": "[AC] ACE error: Server: One of your characters is still in the world. Please try again in a few minutes."
+  },
+  {
+   "t": 1796134775138,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4051 name=\"Holtburg Meeting Hall Portal\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134775146,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4080 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134777953,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134792870,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7c6a9074 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134797812,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134800615,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0051 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134800889,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134801764,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0054 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134802638,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0054 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134815850,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4051 name=\"Holtburg Meeting Hall Portal\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134815854,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4080 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134815932,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0051 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134827514,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134827581,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7c6a9074 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134829837,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0051 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134832831,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134834300,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134835934,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0053 from stance 0x3d0003"
+  },
+  {
+   "t": 1796134849048,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4051 name=\"Holtburg Meeting Hall Portal\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134849053,
+   "type": "log",
+   "text": "[AC] objectCreate event: guid=0x7a9b4080 name=\"Portal to Town Network\" hasPos=true aceCharGuid=0x50000011"
+  },
+  {
+   "t": 1796134850448,
+   "type": "warning",
+   "text": "[Motion] No animation found for action 0x3d0051 from stance 0x3d0003"
+  }
+ ],
+ "shots": [
+  "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\16bd3c9d-a34a-4b41-b618-b0e32d67da13\\scratchpad\\out\\v4-zoom-tele1.png"
+ ]
+}
