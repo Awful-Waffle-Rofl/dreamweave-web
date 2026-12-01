@@ -35,6 +35,8 @@ export interface GfxSettingsDeps {
   storage?: Storage | null;
   /** True when the browser renders in software. Read on every call. Default: never. */
   isSoftware?: () => boolean;
+  /** The page URL for the Phase 0 gate (gfxUiEnabled). Default: location.href. Read once, at creation. */
+  url?: string | URL | null;
 }
 
 interface Stored { chosen: GfxPreset; overrides: Partial<GfxEffects> }
@@ -73,9 +75,15 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
 
   let stored: Stored;
   try { stored = parseStored(storage?.getItem(GFX_STORAGE_KEY)); } catch { stored = CLASSIC_STORED(); }
-  let chosen: GfxPreset = stored.chosen;
+  // What storage holds, and what persist() writes. Kept apart from the live values so a `persist: false`
+  // change never leaks into a later persisted write of the other half.
+  let savedChosen: GfxPreset = stored.chosen;
+  let savedOverrides: Partial<GfxEffects> = { ...stored.overrides };
+  // Phase 0 gate: without the URL parameter a stored preset is not applied (storage itself stays as it is).
+  const gateOpen = gfxUiEnabled(deps.url === undefined ? defaultUrl() : deps.url);
+  let chosen: GfxPreset = gateOpen ? stored.chosen : 'classic';
   let active: GfxPreset = chosen;
-  let overrides: Partial<GfxEffects> = { ...stored.overrides };
+  let overrides: Partial<GfxEffects> = gateOpen ? { ...stored.overrides } : {};
   const listeners = new Set<(s: GfxState) => void>();
 
   const snapshot = (): GfxState => {
@@ -86,7 +94,7 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
   const keyOf = (s: GfxState): string => `${s.chosen}|${s.active}|${EFFECT_KEYS.map((k) => (s.effects[k] ? 1 : 0)).join('')}`;
 
   const persist = (): void => {
-    try { storage?.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen, overrides })); } catch { /* storage blocked: this page only */ }
+    try { storage?.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen: savedChosen, overrides: savedOverrides })); } catch { /* storage blocked: this page only */ }
   };
   /** Run a mutation; notify only if the visible state changed. */
   const change = (mutate: () => void): boolean => {
@@ -107,7 +115,7 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
     setPreset(p, opts) {
       if (pinned() || !GFX_PRESET_ORDER.includes(p)) return;
       change(() => { chosen = p; active = p; });
-      if (opts?.persist !== false) persist();
+      if (opts?.persist !== false) { savedChosen = p; persist(); }
     },
     setEffects(patch, opts) {
       if (pinned()) return;
@@ -116,7 +124,7 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
         for (const k of EFFECT_KEYS) { const v = patch[k]; if (typeof v === 'boolean') next[k] = v; }
         overrides = next;
       });
-      if (opts?.persist !== false) persist();
+      if (opts?.persist !== false) { savedOverrides = { ...overrides }; persist(); }
     },
     shed() {
       if (pinned()) return false;
@@ -134,8 +142,20 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
   };
 }
 
-/** Phase 0 gate: the options row shows only when the page URL carries a `gfx` query parameter. */
+function defaultUrl(): string | null {
+  try { return typeof location === 'undefined' ? null : location.href; } catch { return null; }
+}
+
+/**
+ * THE Phase 0 gate, in one place. While true, Enhanced Graphics exists only on a page whose URL carries a
+ * `gfx` query parameter: the Options row is hidden without it, and a stored non-classic preset is not applied
+ * (so a player who once used ?gfx keeps no invisible pipeline). Phase 1 flips this to false to remove the gate.
+ */
+export const GFX_PHASE0_URL_GATE = true;
+
+/** Whether the gate is open for this URL (always, once GFX_PHASE0_URL_GATE is false). */
 export function gfxUiEnabled(url: string | URL | null | undefined): boolean {
+  if (!GFX_PHASE0_URL_GATE) return true;
   if (!url) return false;
   try { return new URL(String(url), 'http://x.invalid/').searchParams.has('gfx'); } catch { return false; }
 }
