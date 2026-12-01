@@ -125,12 +125,15 @@ function toolName(): string {
 
 /**
  * Claim (server target, account) before logging in. On a held account this prints the one-line refusal, closes
- * `browser` if one is open (not an attached, user-started one: `attached`), and exits ACCOUNT_LOCKED_EXIT. With `browser`,
+ * `browser` if one is open (an attached one only loses the page this tool opened: closeOwnPageWithBrowser), and exits ACCOUNT_LOCKED_EXIT. With `browser`,
  * the claim is released when it disconnects.
  * Tools that launch their own browser (not openSession) call this with the URL they are about to open.
  */
 export async function claimAccountOrExit(login: { url?: string; account?: string; target?: string; /** Lock directory (self-test only; default per side). */ dir?: string }, browser?: Browser, attached = false): Promise<AccountClaim | null> {
-  const closeOwn = async (): Promise<void> => { if (browser && !attached) await browser.close().catch(() => {}); };
+  // Close it even when attached: openSession wires an attached browser's close() to close the page this tool opened and then
+  // disconnect (closeOwnPageWithBrowser), so the user's browser stays up but the half-started client does not keep rendering.
+  void attached;
+  const closeOwn = async (): Promise<void> => { if (browser) await browser.close().catch(() => {}); };
   const account = (login.account ?? (login.url ? accountOf(login.url) : null))?.toLowerCase();
   if (!account) return null; // the URL names no account (a launcher login supplies it separately)
   const target = login.target ?? (login.url ? serverTargetOf(login.url) : 'unknown');

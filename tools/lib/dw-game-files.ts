@@ -127,13 +127,15 @@ export function browserFilePaths(chosen: ReadonlyArray<{ fileName: string }>, br
 }
 
 /**
- * The directory in the browser's spelling. `AC_DW_FILES_DIR_BROWSER` wins; otherwise on Linux (WSL) `toWindows` (wslpath -w) maps the host
- * directory; elsewhere the host directory is already what the browser sees. `toWindows` returning null is an error naming the override. Pure.
+ * The directory in the browser's spelling. `AC_DW_FILES_DIR_BROWSER` wins; otherwise under WSL (platform linux and `WSL_DISTRO_NAME` set) `toWindows`
+ * (wslpath -w) maps the host directory; elsewhere (Windows, macOS, native Linux) the host directory is already what the browser sees. `toWindows` returning null is an error naming the override. Pure.
  */
 export function browserDirFor(hostDir: string, env: Readonly<Record<string, string | undefined>>, platform: string, toWindows: (p: string) => string | null): string {
   const explicit = env.AC_DW_FILES_DIR_BROWSER;
   if (explicit) return explicit;
   if (platform !== 'linux') return hostDir;
+  // Native Linux (no WSL): the browser runs on the same filesystem, so the host path is what it opens.
+  if (!env.WSL_DISTRO_NAME) return hostDir;
   const mapped = toWindows(hostDir);
   if (!mapped) throw new Error(`cannot map ${hostDir} to a path the attached browser can open (wslpath -w failed). Set AC_DW_FILES_DIR_BROWSER to the directory as the browser sees it (a /mnt/c copy is the safe choice: C:\\...).`);
   return mapped;
