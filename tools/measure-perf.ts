@@ -115,7 +115,7 @@ import {
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
-import { tagError } from './lib/perf-measure-lib.js';
+import { tagArg } from './lib/perf-measure-lib.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -126,9 +126,9 @@ const VIEW = { width: 1568, height: 775 };
 const HEADED = process.argv.includes('--headed');
 // --tag NAME - names the result file (perf-<utc>-<NAME>.json) and is written as `tag`, so an interleaved A/B run's files are told
 // apart by build, not mapped by timestamp (tools/perf-compare.ts).
-const tagIdx = process.argv.indexOf('--tag');
-const TAG = tagIdx > -1 ? process.argv[tagIdx + 1] : undefined;
-if (tagError(TAG)) { console.error(`[perf] ${tagError(TAG)}`); process.exit(1); }
+const tagged = tagArg(process.argv.slice(2));
+if (tagged.error) { console.error(`[perf] ${tagged.error}`); process.exit(2); }
+const TAG = tagged.tag;
 const GPU = process.argv.includes('--gpu');
 // --draw-distance N — seed the Options "Landscape Draw Distance" (an integer
 // 1..25: retail's SetMidRadius takes any positive radius and the menu's top

@@ -75,7 +75,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { CONTENT_SIZE_JS, CONTENT_SIZE_RECORDER_JS, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, tagError, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { CONTENT_SIZE_JS, CONTENT_SIZE_RECORDER_JS, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
@@ -89,8 +89,9 @@ const THROTTLE = Number(arg('throttle') ?? 1);
 const DRAW_DISTANCE = arg('draw-distance') ? Number(arg('draw-distance')) : null;
 const PIN_ADAPT = args.includes('--pin-adapt');
 const EVAL = arg('eval');
-const TAG = arg('tag');
-if (tagError(TAG)) { console.error(`[hitch-probe] ${tagError(TAG)}`); process.exit(2); }
+const tagged = tagArg(args);
+if (tagged.error) { console.error(`[hitch-probe] ${tagged.error}`); process.exit(2); }
+const TAG = tagged.tag;
 const SETTLE_MS = Number(arg('settle-ms') ?? 20000);
 /** Wait after Profiler.start, before the first phase, so the profiler's own start cost is not measured as a hitch (0 disables). */
 const PROFILER_SETTLE_MS = Number(arg('profiler-settle-ms') ?? 2000);
@@ -160,7 +161,7 @@ async function timed(name: string, fn: () => Promise<void>): Promise<void> {
  * Per-stop arrive data (additive JSON `arrive`): the renderer warm-up stats sampled before the teleport command and after the stop settles,
  * the page-clock window of the phase (portal state durations are derived from it after the run) and the compile trace frames at the end.
  */
-interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null; afterProbeMs: number | null; timeline: WarmTimelineRecord[] | null; contentAfter: ContentSize | null }
+interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null; afterProbeMs: number | null; timeline: WarmTimelineDump | null; contentAfter: ContentSize | null }
 const arriveCaptures: ArriveCapture[] = [];
 async function captureArrive(stop: string, run: () => Promise<void>): Promise<void> {
   const warmBefore = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
@@ -182,7 +183,7 @@ async function sampleArriveAfter(): Promise<void> {
   const probe = await page.evaluate(STALL_PROBE_JS) as { compileTrace: Array<{ at: number }> | null } | null;
   c.compileFrames = probe?.compileTrace ?? null;
   // PERF.p1-warm-timeline (null without debug globals): the warm-up timeline ring (last 512 working ticks) and the content size now.
-  c.timeline = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineRecord[] | null;
+  c.timeline = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineDump | null;
   c.contentAfter = await page.evaluate(CONTENT_SIZE_JS) as ContentSize | null;
   c.afterProbeMs = (await page.evaluate('performance.now()') as number) - p0;
 }
@@ -379,7 +380,7 @@ const arrive = arriveCaptures.map((c, i) => {
   const sd = stateDurations(stateFr, w.start, w.end);
   const before = numericStats(c.warmBefore?.stats), after = numericStats(c.warmAfter?.stats);
   const ct = compileTraceInWindow(c.compileFrames, w.start, w.end);
-  const tl = timelineInWindow(c.timeline, w.start, w.end);
+  const tl = timelineInWindow(c.timeline?.records ?? null, w.start, w.end);
   const s4 = firstStateStart(stateFr.filter((f) => f.t >= w.start && f.t <= w.end), 4);
   return {
     stop: c.stop, phase: c.phase, windowStart: Math.round(w.start), windowEnd: Math.round(w.end), windowMs: Math.round(sd.windowMs),
@@ -392,14 +393,14 @@ const arrive = arriveCaptures.map((c, i) => {
     // Additive (PERF.p1-warm-timeline; null without debug globals): contentSize at the stop (state-4 start, state 0, and after the settle),
     // the warm-up timeline sliced to this arrive window by clock time, and its summary.
     contentSize: { ...(contentSizeInWindow(contentSamples, w.start, w.end) ?? { atState4: null, atState0: null }), after: c.contentAfter },
-    warmTimelineSummary: tl ? warmTimelineSummary(tl, s4, { ringFull: (c.timeline?.length ?? 0) >= 512, windowStart: w.start }) : null,
+    warmTimelineSummary: tl ? warmTimelineSummary(tl, s4, { dropped: timelineDropped(c.timeline), windowStart: w.start }) : null,
     warmTimeline: tl,
   };
 });
 for (const a of arrive) if (a.endState !== null) console.warn(`[hitch-probe] WARNING: ${a.phase} ended with portal state ${a.endState} still open: its stateDurationsMs[${a.endState}] is truncated at the window end, not the real duration (raise --settle-ms).`);
 const report = long.map((e) => {
   const { incl, self } = attribute([e]);
-  return { phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), renderStart: Math.round(e.renderStart), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), ...longFrameStates(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
+  return { phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), renderStart: Math.round(e.renderStart), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), ...longFrameStates(stateRecords, e.start, e.start + e.dur), contentRead: overlapsContentRead(contentSamples, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
 });
 if (RUN_SECS === 0) {
   for (const r of report) {

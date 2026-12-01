@@ -2,7 +2,11 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, contentSizeInWindow, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
 
 let fail = 0;
@@ -299,48 +303,82 @@ eq('warmupDelta max-type: an unchanged mark is null, never 0 or a subtraction', 
 eq('warmupDelta max-type: matches case-insensitively; a mark that appeared only in `after` reports it', warmupDelta({}, { peakMAXdepth: 7, other: 1 }), { peakMAXdepth: 7, other: 1 });
 
 // --- PERF.p1-warm-timeline: timeline slicing / summary, content size, comparison ---
-const ms0 = { traverseCollect: 0, initTextures: 0, compileAsyncCall: 0, sweepPass: 0, textureDrain: 0, catchUpScan: 0, catchUpWalk: 0, catchUpCompile: 0, variantBatch: 0, sliceStep: 0, precompile: 0, playWarm: 0, programSignature: 0, variantFor: 0 };
-const rec = (t: number, covered: boolean, ms: Partial<typeof ms0>, why: string[] = [], warmStart: WarmTimelineRecord['warmStart'] = null): WarmTimelineRecord => ({ t, covered, phaseBefore: 'idle', phaseAfter: 'idle', why, ms: { ...ms0, ...ms }, warmStart });
+const ms0 = { traverseCollect: 0, initTextures: 0, queueVariants: 0, compileAsyncCall: 0, sweepPass: 0, textureDrain: 0, catchUpScan: 0, catchUpWalk: 0, catchUpCompile: 0, variantBatch: 0, sliceStep: 0, precompile: 0, playWarm: 0, programSignature: 0, variantFor: 0 };
+const rec = (t: number, covered: boolean, ms: Partial<typeof ms0>, tickMs: number, why: string[] = [], warmStart: WarmTimelineRecord['warmStart'] = null): WarmTimelineRecord => ({ t, covered, phaseBefore: 'idle', phaseAfter: 'idle', why, tickMs, ms: { ...ms0, ...ms }, warmStart });
 const scene = { drawables: 900, materials: 300, serverObjects: 120, textures: 250, sinceCoverMs: 1500, sinceVersionMs: 260 };
 const tlRecs = [
-  rec(900, true, { catchUpScan: 2 }),
-  rec(1000, true, { traverseCollect: 40, initTextures: 120, compileAsyncCall: 300, programSignature: 3, variantFor: 1 }, ['quiet'], { ...scene }),
-  rec(1100, true, { variantBatch: 7, programSignature: 1 }),
-  rec(1200, true, { sweepPass: 5 }),
-  rec(1300, false, { playWarm: 0.5 }, ['noteAdded']),
-  rec(5000, true, { traverseCollect: 10 }, ['quiet', 'reWarm'], { ...scene, drawables: 950 }),
+  rec(900, true, { catchUpScan: 2 }, 3),
+  rec(1000, true, { traverseCollect: 40, initTextures: 120, queueVariants: 6, compileAsyncCall: 300, programSignature: 3, variantFor: 2 }, 470, ['quiet'], { ...scene }),
+  rec(1100, true, { variantBatch: 7, programSignature: 1 }, 7.5),
+  rec(1200, true, { sweepPass: 5 }, 5),
+  rec(1300, false, { playWarm: 0.5 }, 1.5, ['noteAdded']),
+  rec(5000, true, { traverseCollect: 10 }, 10, ['quiet', 'reWarm'], { ...scene, drawables: 950 }),
 ];
 eq('timelineInWindow: inclusive bounds, null passes through', [timelineInWindow(tlRecs, 1000, 1200)!.map((r) => r.t), timelineInWindow(null, 0, 1)], [[1000, 1100, 1200], null]);
 const sum = warmTimelineSummary(timelineInWindow(tlRecs, 950, 1400)!, 400);
-eq('summary: covered ms by step, nested steps (programSignature / variantFor) kept out of the totals', [sum.coveredMsByStep, sum.coveredMs, sum.nestedMs], [{ traverseCollect: 40, initTextures: 120, compileAsyncCall: 300, variantBatch: 7, sweepPass: 5 }, 472, { programSignature: 4, variantFor: 1 }]);
-eq('summary: uncovered warm ms is its own total', [sum.uncoveredMsByStep, sum.uncoveredMs], [{ playWarm: 0.5 }, 0.5]);
+eq('summary: covered ms by top-level step (queueVariants included), breakdown kept out of the totals', [sum.coveredMsByStep, sum.coveredMs, sum.breakdownMs], [{ traverseCollect: 40, initTextures: 120, queueVariants: 6, compileAsyncCall: 300, variantBatch: 7, sweepPass: 5 }, 478, { programSignature: 4, variantFor: 2 }]);
+eq('summary: unattributed = tickMs - top-level steps, covered and uncovered', [sum.coveredUnattributedMs, sum.uncoveredMs, sum.uncoveredUnattributedMs, sum.uncoveredMsByStep], [4.5, 0.5, 1, { playWarm: 0.5 }]);
+eq('summary: records without tickMs (an older page) give unattributed null, not a guess', warmTimelineSummary([{ ...rec(1, true, { sweepPass: 1 }, 0), tickMs: undefined }], 0).coveredUnattributedMs, null);
 eq('summary: first warm start, its delay after state 4 began, why, scene', sum.firstWarmStart, { t: 1000, delayAfterState4Ms: 600, why: ['quiet'], sinceCoverMs: 1500, sinceVersionMs: 260, scene: { drawables: 900, materials: 300, serverObjects: 120, textures: 250 } });
-eq('summary: the first warm start AT OR AFTER state 4 is the one reported', warmTimelineSummary(tlRecs, 2000).firstWarmStart?.t, 5000);
+const late4 = warmTimelineSummary(tlRecs, 2000);
+eq('summary: first start AT OR AFTER state 4 reported, the earliest (before state 4) separately with a negative delay', [late4.firstWarmStart?.t, late4.firstWarmStart?.delayAfterState4Ms, late4.earliestWarmStart?.t, late4.earliestWarmStart?.delayAfterState4Ms], [5000, 3000, 1000, -1000]);
 eq('summary: no state 4 -> the first start, delay null', [warmTimelineSummary(tlRecs, null).firstWarmStart?.t, warmTimelineSummary(tlRecs, null).firstWarmStart?.delayAfterState4Ms], [1000, null]);
-eq('summary: ring full and the window starts before the first record -> mayBeTruncated', [warmTimelineSummary(tlRecs, null, { ringFull: true, windowStart: 0 }).mayBeTruncated, warmTimelineSummary(tlRecs, null, { ringFull: false, windowStart: 0 }).mayBeTruncated, warmTimelineSummary(tlRecs, null, { ringFull: true, windowStart: 950 }).mayBeTruncated], [true, false, false]);
-eq('summary: no warm start -> null', warmTimelineSummary([rec(1, true, { sweepPass: 1 })], 0).firstWarmStart, null);
+eq('timelineDropped: committed beyond capacity; null when the page did not say', [timelineDropped({ records: [], committed: 600, capacity: 512, faults: 0 }), timelineDropped({ records: [], committed: 3, capacity: 512, faults: 0 }), timelineDropped({ records: [], committed: null, capacity: null, faults: null }), timelineDropped(null)], [88, 0, null, null]);
+eq('summary truncation: dropped and the window starts before its first record -> true; nothing dropped -> false; unknown -> null', [warmTimelineSummary(tlRecs, null, { dropped: 5, windowStart: 0 }).mayBeTruncated, warmTimelineSummary(tlRecs, null, { dropped: 0, windowStart: 0 }).mayBeTruncated, warmTimelineSummary(tlRecs, null, { dropped: 5, windowStart: 950 }).mayBeTruncated, warmTimelineSummary(tlRecs, null, {}).mayBeTruncated], [true, false, false, null]);
+eq('summary truncation: dropped and ZERO records in the window -> truncated (not "clean")', [warmTimelineSummary([], null, { dropped: 5, windowStart: 0 }).mayBeTruncated, warmTimelineSummary([], null, { dropped: 5, windowStart: 0 }).dropped], [true, 5]);
+eq('summary: no warm start -> null', [warmTimelineSummary([rec(1, true, { sweepPass: 1 }, 1)], 0).firstWarmStart, warmTimelineSummary([rec(1, true, { sweepPass: 1 }, 1)], 0).earliestWarmStart], [null, null]);
 eq('firstStateStart: the first entry into the state at or after `from`', [firstStateStart([{ t: 10, st: 3 }, { t: 20, st: 4 }, { t: 30, st: 4 }, { t: 40, st: 0 }, { t: 50, st: 4 }], 4), firstStateStart([{ t: 10, st: 3 }, { t: 20, st: 4 }, { t: 30, st: 4 }, { t: 40, st: 0 }, { t: 50, st: 4 }], 4, 25), firstStateStart([{ t: 1, st: 0 }], 4)], [20, 50, null]);
 const css = [{ t: 100, st: 4, size: { serverObjects: 10 } }, { t: 300, st: 0, size: { serverObjects: 40 } }, { t: 900, st: 4, size: { serverObjects: 41 } }];
 eq('contentSizeInWindow: first state-4 and the state-0 after it, per window', [contentSizeInWindow(css, 0, 500)?.atState4?.t, contentSizeInWindow(css, 0, 500)?.atState0?.t, contentSizeInWindow(css, 800, 1000)?.atState0, contentSizeInWindow(null, 0, 1)], [100, 300, null, null]);
 eq('contentSizeInWindow: a state-0 sample from BEFORE the window\'s state 4 (the previous tunnel\'s end) is not the arrival\'s', contentSizeInWindow([{ t: 50, st: 0, size: { serverObjects: 1 } }, ...css], 0, 500)?.atState0?.t, 300);
-const lh = (server: number, worst: number, warmStart = 1000) => ({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: worst, worstRafMs: worst, coverSplit: { loaf: { visible: { n: 1, worstMs: worst }, covered: { n: 2, worstMs: 50 } } },
-  contentSize: { atState4: { size: { serverObjects: 5, sceneObjects: 50 } }, atState0: { size: { serverObjects: server, sceneObjects: 3000, landblockModelsPlaced: 700, textures: 500, geometries: 400, programs: 60 } } },
-  warmTimelineSummary: { ...warmTimelineSummary(tlRecs.map((r) => (r.warmStart ? { ...r, t: warmStart } : r)), 400) }, firstDrawUploads: { totals: { textures: 3, geometries: 4, renderMs: 9 } } });
+const reads = [{ t: 0, st: 4, readStart: 1000, readMs: 30, size: null }, { t: 0, st: 0, size: null }];
+eq('overlapsContentRead: a frame overlapping a read (edges inclusive), not one beside it, not a sample without a read time', [overlapsContentRead(reads, 990, 1001), overlapsContentRead(reads, 1029, 1100), overlapsContentRead(reads, 1030, 1100), overlapsContentRead(reads, 900, 1000), overlapsContentRead(reads, 1031, 1100), overlapsContentRead(reads, 900, 999), overlapsContentRead(null, 0, 1e9)], [true, true, true, true, false, false, false]);
+const lh = (server: number, worst: number, extra: { textures?: number; scene?: number } = {}) => ({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: worst, worstRafMs: worst, coverSplit: { loaf: { visible: { n: 1, worstMs: worst }, covered: { n: 2, worstMs: 50 } } }, longFramesOverlappingContentRead: 1,
+  contentSize: { atState4: { size: { serverObjects: 5, sceneObjects: 50 } }, atState0: { size: { serverObjects: server, sceneObjects: extra.scene ?? 3000, landblockModelsPlaced: 700, textures: extra.textures ?? 500, geometries: 400, programs: 60 } } },
+  warmTimelineSummary: warmTimelineSummary(tlRecs, 400), firstDrawUploads: { totals: { frames: 4, textures: 3, geometries: 4, netTextures: 1, netGeometries: 4, renderMs: 10 } } });
 const m1 = loginHitchMeasures(lh(100, 300));
-eq('loginHitchMeasures: content keys first-class, cost measures read', [m1['content.serverObjects@state0'], m1['content.warmStart.drawables'], m1.worstLoafMs, m1['warm.coveredMs'], m1['warm.startDelayAfterState4Ms'], m1['firstDraw.textures'], m1['warm.covered.initTextures']], [100, 900, 300, 484, 600, 3, 120]);
-eq('loginHitchMeasures: an old file (no timeline, no content) gives nulls, never zeros', [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: 5 })['content.serverObjects@state0'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['warm.coveredMs']], [null, null]);
+eq('loginHitchMeasures: content, outcome and cost keys', [m1['content.serverObjects@state0'], m1['content.warmStart.drawables'], m1['outcome.textures@state0'], 'content.textures@state0' in m1, m1.worstLoafMs, m1['warm.coveredMs'], m1['warm.coveredUnattributedMs'], m1['warm.covered.queueVariants'], m1['warm.breakdown.variantFor'], m1['warm.startDelayAfterState4Ms'], m1['warm.earliestStartDelayAfterState4Ms'], m1['firstDraw.renderMsPerFrame'], m1['firstDraw.netTextures'], m1['longFrames.overlappingContentRead']], [100, 900, 500, false, 300, 490, 5.5, 6, 2, 600, 600, 2.5, 1, 1]);
+eq('loginHitchMeasures: an old file (no timeline, no content) gives nulls, never zeros', [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: 5 })['content.serverObjects@state0'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['warm.coveredMs'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['warm.breakdown.variantFor']], [null, null, null]);
 eq('median: odd, even, empty', [median([3, 1, 2]), median([4, 1, 3, 2]), median([])], [2, 2.5, null]);
 const same = compareRuns([loginHitchMeasures(lh(100, 300)), loginHitchMeasures(lh(104, 320))], [loginHitchMeasures(lh(98, 200)), loginHitchMeasures(lh(101, 220))]);
-eq('compareRuns: content within 10% -> comparable, content rows first, medians and delta', [same.comparable, same.reason, same.rows[0].content, same.rows.find((r) => r.measure === 'worstLoafMs')!.a, same.rows.find((r) => r.measure === 'worstLoafMs')!.b, same.rows.find((r) => r.measure === 'worstLoafMs')!.delta], [true, null, true, 310, 210, 100]);
-eq('compareRuns: every content row precedes every cost row', same.rows.findIndex((r) => !r.content) > same.rows.map((r) => r.content).lastIndexOf(true), true);
+eq('compareRuns: every run within 10% -> comparable, medians and delta', [same.comparable, same.reason, same.warnings, same.rows.find((r) => r.measure === 'worstLoafMs')!.a, same.rows.find((r) => r.measure === 'worstLoafMs')!.b, same.rows.find((r) => r.measure === 'worstLoafMs')!.delta], [true, null, [], 310, 210, 100]);
+eq('compareRuns: rows ordered content, then outcome, then cost', ((k) => k.join('') === [...k].sort((x, y) => ['content', 'outcome', 'cost'].indexOf(x) - ['content', 'outcome', 'cost'].indexOf(y)).join('') && k[0] === 'content' && k.includes('outcome'))(same.rows.map((r) => r.kind)), true);
 const differ = compareRuns([loginHitchMeasures(lh(3333, 300))], [loginHitchMeasures(lh(796, 200))]);
-eq('compareRuns: content differs > 10% -> "content differs, not comparable", naming the measure', [differ.comparable, /^content differs, not comparable/.test(differ.reason ?? ''), /content\.serverObjects@state0 3333 vs 796/.test(differ.reason ?? '')], [false, true, true]);
-eq('compareRuns: exactly 10% is still comparable; 11% is not', [compareRuns([{ 'content.x': 100 }], [{ 'content.x': 90 }]).comparable, compareRuns([{ 'content.x': 100 }], [{ 'content.x': 89 }]).comparable], [true, false]);
-eq('compareRuns: no content measured on both sides -> not comparable', [compareRuns([{ worst: 1 }], [{ worst: 2 }]).comparable, compareRuns([{ 'content.x': 1 }], [{ 'content.x': null }]).comparable], [false, false]);
-const hp = { arrive: [{ stop: 'holtburg', stateDurationsMs: { '4': 1800 }, contentSize: { atState0: { size: { serverObjects: 70, sceneObjects: 900 } }, after: { serverObjects: 75 } }, warmTimelineSummary: sum }, { stop: 'holtburg', stateDurationsMs: { '4': 900 }, contentSize: { atState0: null, after: { serverObjects: 60 } }, warmTimelineSummary: null }] };
-const hm = hitchArriveMeasures(hp);
-eq('hitchArriveMeasures: per stop (repeat stops numbered), content falls back to the after sample', [hm['content.holtburg.serverObjects'], hm['holtburg.state4Ms'], hm['holtburg.warm.coveredMs'], hm['content.holtburg#2.serverObjects'], hm['holtburg#2.warm.coveredMs']], [70, 1800, 472, 60, null]);
-eq('resultMeasures: kind by file shape', [resultMeasures(lh(1, 1))?.kind, resultMeasures(hp)?.kind, resultMeasures({ summaries: [] })], ['login-hitch', 'hitch', null]);
+eq('compareRuns: content differs > 10% -> "content differs, not comparable", naming the measure', [differ.comparable, /^content differs, not comparable/.test(differ.reason ?? ''), /content\.serverObjects@state0 ranges 796\.\.3333/.test(differ.reason ?? '')], [false, true, true]);
+eq('compareRuns F5a: a bad pair hidden by the medians (100 and 5000 vs 2500 and 2600) is not comparable', compareRuns([{ 'content.s': 100 }, { 'content.s': 5000 }], [{ 'content.s': 2500 }, { 'content.s': 2600 }]).comparable, false);
+eq('compareRuns F5a: a spread WITHIN one side alone also refuses', compareRuns([{ 'content.s': 100 }, { 'content.s': 150 }], [{ 'content.s': 120 }, { 'content.s': 125 }]).comparable, false);
+eq('compareRuns: the 10% denominator is the larger value (A=90 B=100 comparable both ways; 89 not)', [compareRuns([{ 'content.x': 90 }], [{ 'content.x': 100 }]).comparable, compareRuns([{ 'content.x': 100 }], [{ 'content.x': 90 }]).comparable, compareRuns([{ 'content.x': 89 }], [{ 'content.x': 100 }]).comparable], [true, true, false]);
+eq('compareRuns F5b: unequal run counts warn with n (and still compare)', ((c) => [c.comparable, c.warnings])(compareRuns([{ 'content.x': 100 }, { 'content.x': 100 }], [{ 'content.x': 100 }])), [true, ['unequal run counts: n=2 vs n=1']]);
+eq('compareRuns F5c: a content row measured on one side only, or missing in one run, is not comparable', [compareRuns([{ 'content.x': 1, 'content.y': 5 }], [{ 'content.x': 1, 'content.y': null }]).comparable, compareRuns([{ 'content.x': 1 }, { 'content.x': null }], [{ 'content.x': 1 }]).comparable, compareRuns([{ 'content.x': 1, 'content.y': 5 }], [{ 'content.x': 1 }]).comparable], [false, false, false]);
+eq('compareRuns F5d: outcomes (textures / geometries / programs at state 0) differing 50% do not gate', compareRuns([loginHitchMeasures(lh(100, 300, { textures: 2000 }))], [loginHitchMeasures(lh(100, 300, { textures: 1000 }))]).comparable, true);
+eq('compareRuns F5d: but sceneObjects is content and does gate', compareRuns([loginHitchMeasures(lh(100, 300, { scene: 4000 }))], [loginHitchMeasures(lh(100, 300, { scene: 3000 }))]).comparable, false);
+eq('compareRuns: no content measured -> not comparable', [compareRuns([{ worst: 1 }], [{ worst: 2 }]).comparable, compareRuns([{ 'content.x': null }], [{ 'content.x': null }]).comparable], [false, false]);
+const hp = (at0: Record<string, number> | null, after: Record<string, number>) => ({ arrive: [{ stop: 'holtburg', stateDurationsMs: { '4': 1800 }, contentSize: { atState0: at0 ? { size: at0 } : null, after }, warmTimelineSummary: sum }, { stop: 'holtburg', stateDurationsMs: { '4': 900 }, contentSize: { atState0: null, after: { serverObjects: 60 } }, warmTimelineSummary: null }] });
+const hm = hitchArriveMeasures(hp({ serverObjects: 70, sceneObjects: 900 }, { serverObjects: 75 }));
+eq('hitchArriveMeasures: per stop (repeat stops numbered), the content source in the key', [hm['content.holtburg.serverObjects@state0'], hm['holtburg.state4Ms'], hm['holtburg.warm.coveredMs'], hm['holtburg.warm.covered.queueVariants'], hm['content.holtburg#2.serverObjects@after'], hm['holtburg#2.warm.coveredMs'], 'content.holtburg.serverObjects@after' in hm], [70, 1800, 478, 6, 60, null, false]);
+eq('compareRuns F5e: a state-0 sample on one side is never compared with a post-settle read on the other', compareRuns([hitchArriveMeasures(hp({ serverObjects: 70, sceneObjects: 900, landblockModelsPlaced: 5 }, { serverObjects: 70 }))], [hitchArriveMeasures(hp(null, { serverObjects: 70, sceneObjects: 900, landblockModelsPlaced: 5 }))]).comparable, false);
+eq('resultMeasures: kind by file shape', [resultMeasures(lh(1, 1))?.kind, resultMeasures(hp(null, {}))?.kind, resultMeasures({ summaries: [] })], ['login-hitch', 'hitch', null]);
 eq('parseSides: NAME= starts a side; following files join it', parseSides(['cost=a.json', 'b.json', 'base=c.json', 'd.json']), [{ name: 'cost', files: ['a.json', 'b.json'] }, { name: 'base', files: ['c.json', 'd.json'] }]);
+const fakeDir = (d: string) => (d === 'verification/perf' ? ['login-hitch-2-cost-x.json', 'login-hitch-1-cost-x.json', 'login-hitch-1-base-x.json', 'other.txt'] : []);
+eq('expandGlob: * and ? in the file name, sorted; a plain path passes through; no match is empty', [expandGlob('verification/perf/login-hitch-*-cost-?.json', fakeDir), expandGlob('a/b.json', fakeDir), expandGlob('verification/perf/*.csv', fakeDir), expandGlob('verification/perf/login-hitch-1.base-x.json', fakeDir)], [['verification/perf/login-hitch-1-cost-x.json', 'verification/perf/login-hitch-2-cost-x.json'], ['a/b.json'], [], ['verification/perf/login-hitch-1.base-x.json']]);
+eq('expandGlob: a dot in the pattern is literal; a wildcard in a directory part throws', [expandGlob('verification/perf/login-hitch-2.cost-x.*', fakeDir).length, (() => { try { expandGlob('verif*/x.json', fakeDir); return 'no throw'; } catch { return 'throws'; } })()], [0, 'throws']);
 eq('tagError: undefined ok, safe tag ok, path or space refused', [tagError(undefined), tagError('cost-1'), tagError('../x') !== null, tagError('a b') !== null, tagError('') !== null], [null, null, true, true, true]);
+eq('tagArg: a following flag is never taken as the tag; a missing value is an error', [tagArg(['--tag', 'cost-1', '--secs', '10']), tagArg(['--tag', '--secs', '10']).error !== undefined, tagArg(['--tag']).error !== undefined, tagArg(['--secs', '10']), tagArg(['--tag', 'a/b']).error !== undefined], [{ tag: 'cost-1' }, true, true, {}, true]);
+// perf-compare end to end (F4): a glob glued to NAME=, a pattern matching nothing, an unparseable file. Exit codes 0 / 3 / 2.
+{
+  const d = mkdtempSync(join(tmpdir(), 'perf-compare-selftest-'));
+  try {
+    for (const [n, server] of [['c1', 100], ['c2', 104], ['b1', 98], ['b2', 101], ['x1', 3333]] as const) writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify(lh(server, 300)));
+    writeFileSync(join(d, 'login-hitch-bad.json'), '{ not json');
+    const run = (...a: string[]) => spawnSync(process.execPath, [...process.execArgv, 'tools/perf-compare.ts', ...a], { encoding: 'utf8' });
+    const ok = run(`cost=${d}/login-hitch-c*.json`, `base=${d}/login-hitch-b?.json`);
+    eq('perf-compare: globs glued to NAME= are expanded by the tool; comparable -> exit 0, n per side printed', [ok.status, /cost \(n=2\)/.test(ok.stdout), /base \(n=2\)/.test(ok.stdout)], [0, true, true]);
+    const differs = run(`cost=${d}/login-hitch-x1.json`, `base=${d}/login-hitch-b1.json`);
+    eq('perf-compare: content differs -> exit 3 and the sentence', [differs.status, /content differs, not comparable/.test(differs.stdout)], [3, true]);
+    const none = run(`cost=${d}/nothing-*.json`, `base=${d}/login-hitch-b1.json`);
+    eq('perf-compare: a pattern matching no file -> exit 2, one line', [none.status, /no file matches/.test(none.stderr), none.stderr.trim().split('\n').length], [2, true, 1]);
+    const bad = run(`cost=${d}/login-hitch-bad.json`, `base=${d}/login-hitch-b1.json`);
+    eq('perf-compare: an unparseable file -> exit 2, one line', [bad.status, /cannot read or parse/.test(bad.stderr), bad.stderr.trim().split('\n').length], [2, true, 1]);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
 process.exit(fail ? 1 : 0);
