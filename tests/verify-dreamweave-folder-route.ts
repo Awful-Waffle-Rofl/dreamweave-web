@@ -17,7 +17,7 @@ import {
   getFolderBinding, memoryFolderBackend, setFolderBinding, setFolderBindingBackend, setSessionFolderBinding,
   type FolderBindingV1, type FolderDirHandle,
 } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
-import { resolveActiveSource, type ActiveSource } from '../packages/renderer/src/dreamweave/files/datSource.js';
+import { CASE_SCAN_MAX_ENTRIES, resolveActiveSource, type ActiveSource } from '../packages/renderer/src/dreamweave/files/datSource.js';
 import {
   FOLDER_COPY, allowAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, folderProblemLine, type FolderRouteDeps,
 } from '../packages/renderer/src/dreamweave/files/folderRoute.js';
@@ -25,9 +25,10 @@ import { runBootGate } from '../packages/renderer/src/dreamweave/files/bootGate.
 import { FIRST_RUN_COPY, showFirstRunScreen } from '../packages/renderer/src/dreamweave/files/firstRun.js';
 import { GameFilesClient } from '../packages/renderer/src/dreamweave/files/GameFilesClient.js';
 import { pickFromFolderList, type FolderPick } from '../packages/renderer/src/dreamweave/frontdoor/folderPicker.js';
+import { createFrontDoor, instantClock } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createFilesPanel } from '../packages/renderer/src/dreamweave/frontdoor/filesPanel.js';
-import { START_COPY } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
+import { START_COPY, TODO_COPY } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { DAT_FILE_NAMES, DAT_PINS, REQUIRED_ROLES, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { emptyState, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
@@ -368,5 +369,57 @@ describe('the folder picker reports the directory that directly holds the files'
     const r = await pickGameFolder({ showDirectoryPicker: async () => root });
     expect(r).toMatchObject({ kind: 'files', folderName: 'Game', highres: null });
     expect((r as Extract<FolderPick, { kind: 'files' }>).dir).toBe(game);
+  });
+});
+
+describe('review fixes', () => {
+  it('the mounted front door wires needFiles to the folder route: reconnect notice with Allow access', async () => {
+    const { route } = prompting();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 900 });
+    const doc = win.document as Document;
+    const door = createFrontDoor({
+      doc, clock: instantClock(),
+      account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async () => ({ kind: 'listed', accountName: 'a', slotCount: 11, characters: [] }) as never, save: async () => undefined, getStored: async () => null },
+      files: { client: clientLike, pick: async () => [], route },
+      prefill: async () => null,
+    });
+    door.needFiles();
+    await ticks();
+    expect(door.state().files).toMatchObject({ kind: 'choose', folder: { phase: 'reconnect' } });
+    expect([...doc.querySelectorAll('button')].some((b) => b.textContent === START_COPY.allowButton && !b.closest('[hidden]'))).toBe(true);
+  });
+
+  it('player-facing folder errors point at Copy files, never at a button that no longer exists', () => {
+    for (const k of ['folderMissing', 'folderTooBig', 'folderDuplicate', 'folderFailed'] as const) {
+      expect(TODO_COPY[k]).toContain('Copy files');
+      expect(TODO_COPY[k]).not.toContain('Choose files');
+    }
+  });
+
+  it('unreadable files map by error name: locked, permission, anything else', async () => {
+    const reason = async (err: Error) => {
+      const e = required(); e[DAT_FILE_NAMES.portal] = { ...e[DAT_FILE_NAMES.portal], readError: err };
+      return ((await bindPickedFolder(picked(fakeDir(e).handle), { save: async () => undefined })) as { text: string }).text;
+    };
+    expect(await reason(domErr('NotReadableError'))).toBe(folderProblemLine('Game', 'client_portal.dat is in use by another program'));
+    expect(await reason(domErr('NotAllowedError'))).toBe(folderProblemLine('Game', FOLDER_COPY.reasonAccess));
+    expect(await reason(domErr('SecurityError'))).toBe(folderProblemLine('Game', FOLDER_COPY.reasonAccess));
+    expect(await reason(new Error('disk on fire'))).toBe(folderProblemLine('Game', 'client_portal.dat could not be read'));
+  });
+
+  it('the case-insensitive scan stops at the entry cap and treats it as a miss', async () => {
+    const { handle } = fakeDir({});
+    const pulled = { n: 0 };
+    handle.values = async function* () {
+      for (let i = 0; i < CASE_SCAN_MAX_ENTRIES * 3; i++) {
+        pulled.n++;
+        yield { kind: 'file', name: i === CASE_SCAN_MAX_ENTRIES + 5 ? DAT_FILE_NAMES.portal.toUpperCase() : `x${i}`, getFile: async () => fileOf(dat('portal')) as never };
+      }
+    };
+    const { quickCheck } = await import('../packages/renderer/src/dreamweave/files/datSource.js');
+    const c = await quickCheck({ handle, files: {} });
+    expect(c.roles.portal.status).toBe('missing');
+    expect(pulled.n).toBeLessThanOrEqual(4 * (CASE_SCAN_MAX_ENTRIES + 1)); // one bounded scan per role (3 required + highres)
   });
 });

@@ -13,5 +13,6 @@ export const FOLDER_COPY = {
   reasonAccess: 'your browser did not allow access',
   reasonMissing: '{file} is missing',
   reasonLocked: '{file} is in use by another program',
+  reasonUnreadable: '{file} could not be read',
   reasonInvalid: '{file} is not a valid game file',
 } as const;

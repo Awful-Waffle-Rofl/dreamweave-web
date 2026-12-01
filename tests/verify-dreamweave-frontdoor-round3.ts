@@ -295,8 +295,8 @@ describe('Play at the top of the character list', () => {
 });
 
 describe('Choose game folder (the Start screen and the Game files screen)', () => {
-  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!;
-  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFiles)!;
+  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!;
+  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.copyFilesButton)!;
 
   it('offers the folder first and the individual files as the secondary option', async () => {
     const r = await rig();
@@ -351,7 +351,7 @@ describe('Choose game folder (the Start screen and the Game files screen)', () =
     const r = await rig({ pickFolder: async () => picked(three), route });
     await r.signIn();
     filesEntry(r).click();
-    r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!.click();
+    r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!.click();
     await ticks();
     expect(r.client.start).not.toHaveBeenCalled();
     expect(route.saved).toHaveLength(1);
@@ -457,8 +457,8 @@ describe('unreadable subfolders and duplicates', () => {
 });
 
 describe('the panel: scanning, errors, folder input', () => {
-  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!;
-  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFiles)!;
+  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!;
+  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.copyFilesButton)!;
 
   it('while scanning both choose buttons are disabled and a "looking" line shows; both clear afterwards', async () => {
     let release!: (p: FolderPick) => void;
@@ -488,7 +488,7 @@ describe('the panel: scanning, errors, folder input', () => {
       const r = await rig({ pickFolder: async () => pick });
       await r.signIn();
       filesEntry(r).click();
-      r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!.click();
+      r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!.click();
       await ticks();
       expect(r.q('.dwfd-files-screen').textContent).toContain(expected);
       expect(r.client.start).not.toHaveBeenCalled();

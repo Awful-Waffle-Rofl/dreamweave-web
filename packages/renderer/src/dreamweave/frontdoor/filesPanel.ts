@@ -39,8 +39,8 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     folderInput.type = 'file'; folderInput.style.display = 'none';
     folderInput.setAttribute('webkitdirectory', '');
     folderInput.addEventListener('change', () => { const f = [...(folderInput.files ?? [])]; folderInput.value = ''; void files.folderListed(f); });
-    const folder = button(doc, C.chooseFolder, { kind: 'secondary', onClick: () => { void files.chooseFolder(() => folderInput.click()); } });
-    const choose = button(doc, C.chooseFiles, { kind: 'ghost', onClick: () => { void files.chooseFiles(() => input.click()); } });
+    const folder = button(doc, C.chooseFolderButton, { kind: 'secondary', onClick: () => { void files.chooseFolder(() => folderInput.click()); } });
+    const choose = button(doc, C.copyFilesButton, { kind: 'ghost', onClick: () => { void files.chooseFiles(() => input.click()); } });
     const scanning = h(doc, 'p', 'dwfd-scanning', TODO_COPY.folderScanning);
     scanning.setAttribute('role', 'status');
     scanning.hidden = true;

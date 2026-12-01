@@ -26,7 +26,7 @@ import { DAT_FILE_NAMES, REQUIRED_ROLES } from './pins.js';
 
 export { FOLDER_COPY };
 
-const fill = (t: string, vars: Record<string, string>): string => t.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);
+import { fill } from '../frontdoor/copy.js';
 
 /** Whether this browser can remember a folder between visits (it has a directory picker, hence storable handles). */
 export function canRememberFolder(win: unknown = globalThis): boolean {
@@ -44,7 +44,11 @@ function reasonFromCheck(check: QuickCheckResult): string {
     const c = check.roles[role];
     const file = DAT_FILE_NAMES[role];
     if (c.status === 'missing') return fill(FOLDER_COPY.reasonMissing, { file });
-    if (c.status === 'unreadable') return fill(FOLDER_COPY.reasonLocked, { file });
+    if (c.status === 'unreadable') {
+      if (c.errorName === 'NotReadableError') return fill(FOLDER_COPY.reasonLocked, { file });
+      if (c.errorName === 'NotAllowedError' || c.errorName === 'SecurityError') return FOLDER_COPY.reasonAccess;
+      return fill(FOLDER_COPY.reasonUnreadable, { file });
+    }
     if (c.status === 'invalid') return fill(FOLDER_COPY.reasonInvalid, { file });
   }
   return FOLDER_COPY.reasonAccess;
