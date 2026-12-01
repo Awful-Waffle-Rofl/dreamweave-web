@@ -65,9 +65,11 @@ describe('overrides', () => {
     expect(on(c.get().effects)).toEqual([]);
     c.setPreset('low');
     expect(c.get().effects.bloom).toBe(true);
-    c.shed();
+    expect(c.shed()).toBe(false);     // shed floor is low: a shed never reaches classic
+    expect(c.get().effects.bloom).toBe(true);
+    c.setPreset('classic');
     expect(on(c.get().effects)).toEqual([]);
-    c.restore();
+    c.setPreset('low');
     expect(c.get().effects.bloom).toBe(true);
   });
   it('persist unless persist is false', () => {
@@ -81,18 +83,18 @@ describe('overrides', () => {
 });
 
 describe('shed and restore', () => {
-  it('step along the order within [classic, chosen] and report whether they moved', () => {
+  it('step along the order within [low, chosen] and report whether they moved', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
     c.setPreset('high', { persist: false });
     expect(c.restore()).toBe(false);
     const seen: GfxPreset[] = [];
     while (c.shed()) seen.push(c.get().active);
-    expect(seen).toEqual(['medium', 'low', 'classic']);
+    expect(seen).toEqual(['medium', 'low']);
     expect(c.shed()).toBe(false);
     expect(c.get().chosen).toBe('high');
     const back: GfxPreset[] = [];
     while (c.restore()) back.push(c.get().active);
-    expect(back).toEqual(['low', 'medium', 'high']);
+    expect(back).toEqual(['medium', 'high']);
     expect(c.restore()).toBe(false);
   });
   it('never persist, and setPreset resets active to the new choice', () => {
@@ -190,11 +192,13 @@ describe('subscribe', () => {
     c.setPreset('low'); expect(n).toBe(1);
     c.setEffects({ hemi: true }); expect(n).toBe(1); // already on in Low
     c.setEffects({ hemi: false }); expect(n).toBe(2);
-    c.shed(); expect(n).toBe(3);
-    c.shed(); expect(n).toBe(3);      // already classic
-    c.restore(); expect(n).toBe(4);
+    c.shed(); expect(n).toBe(2);      // shed floor is low: nothing to shed from low
+    c.setPreset('medium'); expect(n).toBe(3);
+    c.shed(); expect(n).toBe(4);
+    c.shed(); expect(n).toBe(4);      // already at the floor
+    c.restore(); expect(n).toBe(5);
     off();
-    c.setPreset('high'); expect(n).toBe(4);
+    c.setPreset('high'); expect(n).toBe(5);
   });
   it('hands the new state to the listener', () => {
     const c = createGfxSettings({ storage: new MemStorage() });

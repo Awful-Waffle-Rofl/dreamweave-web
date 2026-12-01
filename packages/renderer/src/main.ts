@@ -143,6 +143,8 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
+import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
@@ -1526,6 +1528,7 @@ async function main() {
   preworldReporter.bootStage('capability');
   const capReporter = preworldReporter;
   const capErrors = errorReporter;
+  let dwSoftwareGpu = false; // DreamWeave Enhanced Graphics: software rendering pins Classic (set by the probe below)
   await runCapabilityGate({
     probe: () => probeCapabilities(window),
     probed: (env, issues) => {
@@ -1534,6 +1537,7 @@ async function main() {
       // (caps: software_gpu), never shown: some players have no GPU to turn on.
       setRenderAdaptConfig(renderAdaptFor(env));
       capReporter.capabilityIssues([...issues.map(p => p.id), ...(env.softwareGpu ? ['software_gpu'] : [])]);
+      dwSoftwareGpu = env.softwareGpu === true;
     },
     showing: (env, issues) => {
       console.warn(`[AC] browser capability: ${issues.map(p => `${p.id}${p.hard ? ' (blocking)' : ''}`).join(', ')}`);
@@ -22366,6 +22370,13 @@ async function main() {
     useObject: (guid: number) => { if (sendUseAction) sendUseAction(guid); },
     identifyObject: (guid: number) => { if (sendIdentifyAction) sendIdentifyAction(guid); },
   });
+  // DreamWeave Enhanced Graphics (dreamweave/gfx/install.ts): after __ac exists, so __ac.gfx survives.
+  if (isDreamWeave()) {
+    const gfxSoftware = () => dwSoftwareGpu;
+    const gfx = createGfxSettings({ isSoftware: gfxSoftware });
+    (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
+    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag() });
+  }
 
   // VISUAL.72 — restore the persisted Field of View to the main camera on load.
   // The Config-tab slider persists optionsSettings.fieldOfView; without this a

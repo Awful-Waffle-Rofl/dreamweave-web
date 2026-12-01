@@ -120,8 +120,10 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
     },
     shed() {
       if (pinned()) return false;
+      // Floor is 'low', never 'classic': Low costs next to nothing, and dropping to Classic would
+      // re-key every retail material's program (a compile hitch) on a machine already struggling.
       const i = GFX_PRESET_ORDER.indexOf(active);
-      if (i <= 0) return false;
+      if (i <= GFX_PRESET_ORDER.indexOf('low')) return false;
       return change(() => { active = GFX_PRESET_ORDER[i - 1]; });
     },
     restore() {

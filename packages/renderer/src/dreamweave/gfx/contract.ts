@@ -16,7 +16,7 @@
 
 export type GfxPreset = 'classic' | 'low' | 'medium' | 'high';
 
-/** Lowest to highest. A shed steps one entry left; a restore steps back toward the chosen preset. */
+/** Lowest to highest. A shed steps one entry left (floor 'low'); a restore steps back toward the chosen preset. */
 export const GFX_PRESET_ORDER: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
 
 export interface GfxEffects {
@@ -60,7 +60,7 @@ export interface GfxController {
   setPreset(p: GfxPreset, opts?: { persist?: boolean }): void;
   /** Per-effect overrides on top of the chosen preset's defaults. Persists unless `persist: false`. */
   setEffects(patch: Partial<GfxEffects>, opts?: { persist?: boolean }): void;
-  /** Frame-time controller: step `active` one preset lower. Returns false if already at 'classic'. */
+  /** Frame-time controller: step `active` one preset lower, never below 'low'. Returns false at the floor. */
   shed(): boolean;
   /** Frame-time controller: step `active` one preset back toward `chosen`. Returns false if already there. */
   restore(): boolean;
