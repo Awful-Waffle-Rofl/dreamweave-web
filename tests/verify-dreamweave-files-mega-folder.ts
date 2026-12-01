@@ -438,6 +438,55 @@ describe('MegaDownload into a folder: failures leave nothing half done', () => {
     expect(store.get(work(spoolNameFor(NAMES.portal)))).toBeUndefined();
   });
 
+  it('adoption records the file that was hashed: a swap after the first read is not vouched for', async () => {
+    const { a, store } = setup();
+    const folder = fakeFolder({ [NAMES.portal]: { bytes: a.dats.portal, lastModified: 100 } });
+    const swapped = syntheticDat('portal', a.dats.portal.length, 999);
+    let swappedIn = false;
+    // The swap lands after the hash has opened its snapshot and read the first slice.
+    folder.ctl.hooks = { failRead: (name) => { if (name === NAMES.portal && !swappedIn) { swappedIn = true; folder.entries.set(NAMES.portal, { bytes: swapped, lastModified: 200 }); } return null; } };
+    const { d, bindings } = deps(a, store, fakeMega(a.cipher));
+    const r = await new MegaDownload(d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.ok).toBe(true);
+    expect(swappedIn).toBe(true);
+    const expectedSample = await sampleFingerprint({ size: a.dats.portal.length, slice: (x, y) => ({ arrayBuffer: async () => a.dats.portal.slice(x, y).buffer as ArrayBuffer }) });
+    expect(lastSidecar(folder).files.portal).toMatchObject({ lastModified: 100, sample: expectedSample });
+    expect(bindings[0].files.portal).toMatchObject({ lastModified: 100, sample: expectedSample });
+    // The next check sees the swapped file (lastModified 200, other bytes): not vouched, and refused as the player's.
+    folder.ctl.hooks = {};
+    const mega2 = fakeMega(a.cipher);
+    const r2 = await new MegaDownload(deps(a, store, mega2).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r2.errorCode).toBe('folder-has-game-files');
+    expect(mega2.requests).toEqual([]);
+  });
+
+  it('a cancel while an adoption hash runs stops it after at most one more slice, cancelled, no network', async () => {
+    // Portal over two 4 MiB slices, so there is a slice after the first to skip.
+    const { a, store } = setup({ cell: 1_300_000, local: 300_000, portal: 9_000_000 });
+    const folder = fakeFolder({ [NAMES.portal]: { bytes: a.dats.portal, lastModified: 100 } });
+    const kill = new AbortController();
+    let reads = 0;
+    folder.ctl.hooks = { failRead: (name) => { if (name === NAMES.portal) { reads++; if (reads === 1) kill.abort(); } return null; } };
+    const mega = fakeMega(a.cipher);
+    const r = await new MegaDownload(deps(a, store, mega).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(kill.signal);
+    expect(r.status).toBe('cancelled');
+    expect(reads).toBeLessThanOrEqual(2);
+    expect(mega.requests).toEqual([]);
+    expect(folder.entries.has(SIDECAR_FILE_NAME)).toBe(false);
+  });
+
+  it('a read error while an adoption hash runs is a typed folder-io error naming the file and folder', async () => {
+    const { a, store } = setup();
+    const folder = fakeFolder({ [NAMES.portal]: { bytes: a.dats.portal, lastModified: 100 } });
+    folder.ctl.hooks = { failRead: (name) => (name === NAMES.portal ? domErr('NotReadableError', 'locked') : null) };
+    const mega = fakeMega(a.cipher);
+    const r = await new MegaDownload(deps(a, store, mega).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
+    expect(r.errorCode).toBe('folder-io');
+    expect(r.error).toMatch(/client_portal\.dat in the folder "DreamWeave Files" could not be read \(NotReadableError: locked\)/);
+    expect(mega.requests).toEqual([]);
+    expect(folder.entries.get(NAMES.portal)!.lastModified).toBe(100);
+  });
+
   it('control: an unvouched file of the pinned size but other bytes is still the player\'s file and is refused', async () => {
     const { a, store } = setup();
     const other = syntheticDat('portal', a.dats.portal.length, 999);

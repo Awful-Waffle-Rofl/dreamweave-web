@@ -216,7 +216,7 @@ export class MegaDownload {
     try {
       this.setStatus('checking');
       if (this.folder) await assertFolderWritable(this.folder.handle);
-      await this.prepare(storagePersisted);
+      await this.prepare(storagePersisted, ctl.signal);
       if (this.folder && this.works.length > 0) {
         await this.startHeartbeat();
         heartbeat = setInterval(() => { void this.beat(); }, this.deps.heartbeatMs ?? SIDECAR_HEARTBEAT_MS);
@@ -266,14 +266,14 @@ export class MegaDownload {
   }
 
   /** Load state, decide what is left, restore resume progress, check free space. */
-  private async prepare(storagePersisted: boolean | null | undefined): Promise<void> {
+  private async prepare(storagePersisted: boolean | null | undefined, signal: AbortSignal): Promise<void> {
     const { store } = this.deps;
     const keeper = this.keeper = await StateKeeper.load(store, this.archive.pins);
     const state = keeper.state;
     if (storagePersisted !== undefined) state.storagePersisted = storagePersisted;
     let presentBytes = 0;
     let needBytes = 0;
-    if (this.folder) await this.prepareFolder();
+    if (this.folder) await this.prepareFolder(signal);
     for (const pin of this.archive.entries) {
       const prev = state.files[pin.role];
       if (this.folder && this.vouched.has(pin.role)) {
@@ -619,7 +619,7 @@ export class MegaDownload {
    *   session's own, left by a run that could not clear it, does not count): 'folder-busy';
    * - a non-empty game file in the folder that the sidecar does not vouch for, unless `overwrite`: 'folder-has-game-files'.
    */
-  private async prepareFolder(): Promise<void> {
+  private async prepareFolder(signal: AbortSignal): Promise<void> {
     const { store } = this.deps;
     const state = this.keeper!.state;
     const folder = this.folder!;
@@ -644,8 +644,9 @@ export class MegaDownload {
       if (!f || f.size === 0) continue;
       // The pinned file itself (ours, when a run stopped between its commit and its sidecar entry, or an identical
       // copy the player put there): hash it here, no network, and adopt it. Anything else is the player's file.
-      if (f.size === pin.uncompressedSize && matchesPin(pin.role, f.size, await this.hashFolderFile(pin.name, f), this.archive.pins)) {
-        await this.folderEntry(pin, f.size, this.archive.pins[pin.role]!.sha256);
+      if (f.size === pin.uncompressedSize && matchesPin(pin.role, f.size, await this.hashFolderFile(pin.name, f, signal), this.archive.pins)) {
+        // The snapshot that was hashed, never a fresh look: a file swapped in after the hash must not be vouched for.
+        await this.folderEntry(pin, f.size, this.archive.pins[pin.role]!.sha256, f);
         this.vouched.add(pin.role);
         recovered = true;
         continue;
@@ -728,12 +729,13 @@ export class MegaDownload {
    * Put `pin`'s file, as the folder shows it now, into the in-memory sidecar with `sha` (already verified against the
    * pin by the caller) and its sample fingerprint. The caller saves the sidecar.
    */
-  private async folderEntry(pin: ArchiveEntryPin, expectedSize: number, sha: string): Promise<void> {
+  private async folderEntry(pin: ArchiveEntryPin, expectedSize: number, sha: string, snapshot?: FolderFile): Promise<void> {
     const where = this.folder!.handle.name;
     let file: FolderFile | null;
     let sample: string;
     try {
-      file = await this.folder!.file(pin.name);
+      // `snapshot`: the File whose bytes produced `sha`; size, lastModified and sample come from it, not from the folder now.
+      file = snapshot ?? await this.folder!.file(pin.name);
       if (!file || file.size !== expectedSize) throw new Error(`it is ${file ? `${file.size} bytes, not ${expectedSize}` : 'not there'}`);
       sample = await sampleFingerprint(file);
     } catch (e) {
@@ -742,18 +744,23 @@ export class MegaDownload {
     this.sidecar!.files[pin.role] = { name: pin.name, size: file.size, lastModified: file.lastModified, sha256: sha, sample, pinned: true };
   }
 
-  /** SHA-256 (lower-case hex) of a file in the folder, read in INFLATE_CHUNK slices. A read failure is 'folder-io'. */
-  private async hashFolderFile(name: string, file: FolderFile): Promise<string> {
+  /**
+   * SHA-256 (lower-case hex) of a file in the folder, read in INFLATE_CHUNK slices. A read failure is 'folder-io'; a
+   * cancel stops it between slices (AbortedError).
+   */
+  private async hashFolderFile(name: string, file: FolderFile, signal: AbortSignal): Promise<string> {
     const h = new Sha256();
-    try {
-      for (let at = 0; at < file.size; at += INFLATE_CHUNK) {
-        const end = Math.min(file.size, at + INFLATE_CHUNK);
-        const b = new Uint8Array(await file.slice(at, end).arrayBuffer());
+    for (let at = 0; at < file.size; at += INFLATE_CHUNK) {
+      if (signal.aborted) throw new AbortedError();
+      const end = Math.min(file.size, at + INFLATE_CHUNK);
+      let b: Uint8Array;
+      try {
+        b = new Uint8Array(await file.slice(at, end).arrayBuffer());
         if (b.byteLength !== end - at) throw new Error(`short read at ${at}: ${b.byteLength} of ${end - at} bytes`);
-        h.update(b);
+      } catch (e) {
+        throw folderIoError(name, this.folder!.handle.name, e);
       }
-    } catch (e) {
-      throw folderIoError(name, this.folder!.handle.name, e);
+      h.update(b);
     }
     return h.digestHex();
   }
