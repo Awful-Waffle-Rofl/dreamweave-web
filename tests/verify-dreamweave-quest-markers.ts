@@ -13,6 +13,7 @@ import {
   QUEST_MARKER_GAP, QUEST_MARKER_MAX, QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject,
 } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestMarkerOverlay, questGlyphSpec } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
+import { GatedEventQueue } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import { nametagHeight } from '../packages/renderer/src/scene/Nametags.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -24,17 +25,19 @@ for (const line of readFileSync(resolve(__dirname, 'fixtures/dreamweave-quest-st
 const NOW = 1795000000;
 const msgEvent = (opcode: number, payload: Uint8Array) => ({ type: 'message', data: { type: 'direct', opcode, payload } });
 
-function feed(nowMs = NOW * 1000) {
+function feed(nowMs = NOW * 1000, subscribe = true) {
   const store = new QuestStatusStore(() => nowMs);
   const sent: Uint8Array[] = [];
   const logs: string[] = [];
   const f = new QuestStatusFeed({ store, send: (b) => { sent.push(b); }, log: (t) => logs.push(t) });
+  if (subscribe) f.subscribeOnce();
+  sent.length = 0;
   return { store, f, sent, logs };
 }
 
 describe('quest status feed: subscribe', () => {
   it('sends opcode + version 1 + flags 0, once per session, again after a reset', () => {
-    const { f, sent } = feed();
+    const { f, sent } = feed(NOW * 1000, false);
     expect(Array.from(buildSubscribeMessage())).toEqual([0x03, 0x00, 0x57, 0x44, 1, 0, 0, 0, 0, 0, 0, 0]);
     expect(f.subscribeOnce()).toBe(true);
     expect(new DataView(sent[0].buffer).getUint32(0, true)).toBe(QUEST_STATUS_SUBSCRIBE);
@@ -45,13 +48,23 @@ describe('quest status feed: subscribe', () => {
     expect(f.subscribeOnce()).toBe(true);
     expect(sent.length).toBe(2);
   });
-  it('a disconnect re-arms the subscribe', () => {
-    const { f, sent } = feed();
-    f.subscribeOnce();
+  it('a disconnect re-arms the subscribe and clears the store', () => {
+    const { f, sent, store } = feed();
+    f.onConnectionEvent(msgEvent(QUEST_STATUS_UPDATE, GOLDEN.snapshot));
     f.onConnectionEvent({ type: 'disconnected' });
     expect(f.isSubscribed).toBe(false);
+    expect(store.size).toBe(0);
     f.subscribeOnce();
-    expect(sent.length).toBe(2);
+    expect(sent.length).toBe(1);
+  });
+  it('serverTimeout and error are transient: the store and the subscription survive them', () => {
+    const { f, store } = feed();
+    f.onConnectionEvent(msgEvent(QUEST_STATUS_UPDATE, GOLDEN.snapshot));
+    for (const type of ['serverTimeout', 'error']) {
+      f.onConnectionEvent({ type });
+      expect(store.size).toBe(3);
+      expect(f.isSubscribed).toBe(true);
+    }
   });
   it('a send that throws leaves it unsubscribed and logs', () => {
     const store = new QuestStatusStore(() => 0);
@@ -83,6 +96,37 @@ describe('quest status feed: receive', () => {
     expect(store.size).toBe(3);
     expect(logs.length).toBe(1);
     expect(logs[0]).toContain('version');
+  });
+  it('ignores an update while not subscribed (and logs nothing)', () => {
+    const { f, store, logs } = feed(NOW * 1000, false);
+    expect(f.onConnectionEvent(msgEvent(QUEST_STATUS_UPDATE, GOLDEN.snapshot))).toBe(true);
+    expect(f.onConnectionEvent(msgEvent(QUEST_STATUS_UPDATE, new Uint8Array(3)))).toBe(true);
+    expect(store.size).toBe(0);
+    expect(logs.length).toBe(0);
+  });
+  it('through a held session-event queue, [Delete(g), Update(g)] dispatches in order and the entry survives', async () => {
+    const { f, store } = feed();
+    type Ev = { type: string; guid?: number; data?: unknown };
+    const order: string[] = [];
+    let release!: () => void;
+    const hold = new Promise<void>((r) => { release = r; });
+    const q = new GatedEventQueue<Ev>({
+      gateFor: (e) => (e.type === 'arrival' ? hold : null),
+      dispatch: (e) => {
+        order.push(e.type);
+        if (e.type === 'delete') f.forgetObject(e.guid!);
+        else f.onConnectionEvent(e);
+      },
+    });
+    q.push({ type: 'arrival' });
+    q.push({ type: 'delete', guid: 0x50000001 });
+    q.push(msgEvent(QUEST_STATUS_UPDATE, GOLDEN.snapshot));
+    expect(q.queuedCount).toBe(3);
+    expect(store.size).toBe(0);
+    release();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(order).toEqual(['arrival', 'delete', 'message']);
+    expect(store.markerFor(0x50000001, NOW * 1000)).toBe(QuestStatus.Available);
   });
   it('ignores other opcodes, non-direct messages and other events', () => {
     const { f, store } = feed();
@@ -186,9 +230,23 @@ describe('QuestMarkerOverlay', () => {
     expect(scene.children).not.toContain(o.group);
     expect(o.glyphDraws).toBe(3);
   });
-  it('a glyph that cannot be drawn gives no marker', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), () => null);
-    o.setMarkers([choice(1, 1)]);
+  it('a glyph that cannot be drawn gives no marker and is not retried every tick', () => {
+    let calls = 0;
+    const o = new QuestMarkerOverlay(new THREE.Scene(), () => { calls++; return null; });
+    for (let i = 0; i < 5; i++) o.setMarkers([choice(1, 1)]);
     expect(o.count).toBe(0);
+    expect(calls).toBe(1);
+  });
+  it('dispose frees the shared glyph textures and materials and empties the scene', () => {
+    const scene = new THREE.Scene();
+    const textures: THREE.Texture[] = [];
+    const o = new QuestMarkerOverlay(scene, () => { const t = new THREE.Texture(); textures.push(t); return t; });
+    o.setMarkers([choice(1, 1), choice(2, 3)]);
+    const disposed: THREE.Texture[] = [];
+    for (const t of textures) t.addEventListener('dispose', () => disposed.push(t));
+    o.dispose();
+    expect(disposed.length).toBe(2);
+    expect(o.count).toBe(0);
+    expect(scene.children).not.toContain(o.group);
   });
 });

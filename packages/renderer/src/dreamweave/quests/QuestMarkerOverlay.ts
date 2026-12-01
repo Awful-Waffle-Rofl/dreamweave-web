@@ -60,6 +60,8 @@ export class QuestMarkerOverlay {
   private markers = new Map<number, Marker>();
   private pool: THREE.Sprite[] = [];
   private materials = new Map<QuestStatus, THREE.SpriteMaterial>();
+  /** Statuses whose glyph failed to draw: not retried every selection tick. */
+  private failed = new Set<QuestStatus>();
   /** Glyph textures drawn since construction (tests: at most one per status). */
   glyphDraws = 0;
 
@@ -73,8 +75,9 @@ export class QuestMarkerOverlay {
   private material(status: QuestStatus): THREE.SpriteMaterial | null {
     let m = this.materials.get(status);
     if (m) return m;
+    if (this.failed.has(status)) return null;
     const texture = this.glyphs(status);
-    if (!texture) return null;
+    if (!texture) { this.failed.add(status); return null; }
     this.glyphDraws++;
     m = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: true, depthWrite: false, fog: false });
     this.materials.set(status, m);
@@ -142,6 +145,7 @@ export class QuestMarkerOverlay {
     this.clear();
     for (const m of this.materials.values()) { m.map?.dispose(); m.dispose(); }
     this.materials.clear();
+    this.failed.clear();
     this.pool = [];
   }
 }

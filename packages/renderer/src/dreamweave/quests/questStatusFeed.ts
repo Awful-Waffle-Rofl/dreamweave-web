@@ -4,7 +4,8 @@
  *
  *  - subscribeOnce(): sends QuestStatusSubscribe (opcode + buildSubscribe(1)) once per session; reset() re-arms it
  *    (a disconnect or a teardown), so a reconnect or a relog subscribes again.
- *  - onConnectionEvent(): a generic 'message' event with the 0x44570004 opcode is parsed and applied. A parse
+ *  - onConnectionEvent(): feed it messages IN SESSION ORDER (main.ts calls it from the gated session-event handler,
+ *    the same queue as DeleteObject, so a held Delete cannot run after a newer Update); a generic 'message' event with the 0x44570004 opcode is parsed and applied. A parse
  *    error keeps the state and is logged once per session. A disconnect resets.
  *  - forgetObject(): DeleteObject drops the guid.
  */
@@ -28,7 +29,8 @@ export function buildSubscribeMessage(version = QUEST_STATUS_VERSION): Uint8Arra
 }
 
 /** Connection events that end the session's feed (the next session subscribes again). */
-const SESSION_END_EVENTS = new Set(['disconnected', 'serverTimeout', 'error']);
+// Only 'disconnected': serverTimeout and error are transient (the session carries on after a stall).
+const SESSION_END_EVENTS = new Set(['disconnected']);
 
 export class QuestStatusFeed {
   private subscribed = false;
@@ -57,6 +59,7 @@ export class QuestStatusFeed {
     if (e.type !== 'message') return false;
     const m = e.data as { type?: string; opcode?: number; payload?: Uint8Array } | undefined;
     if (!m || m.type !== 'direct' || m.opcode !== QUEST_STATUS_UPDATE) return false;
+    if (!this.subscribed) return true; // an update we did not ask for (or from before a reset) is ignored
     const r = parseQuestStatusUpdate(m.payload as Uint8Array);
     if (r.ok) this.deps.store.apply(r.msg);
     else if (!this.errorLogged) {

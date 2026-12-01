@@ -201,7 +201,7 @@ import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
-import { chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
+import { QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
@@ -6648,7 +6648,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
+    if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
@@ -9523,7 +9523,8 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
-  aceConnection.on((e) => { if (isDreamWeave()) questStatusFeed.onConnectionEvent(e as { type: string; data?: unknown }); });
+  // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
   const loginCompleteNotifier = new LoginCompleteNotifier({
     send: () => {
       loginCompleteOutstanding = false;
@@ -20116,6 +20117,7 @@ async function main() {
           // Route non-GameEvent messages through the handler
           // (GameEvents are handled by the dedicated 'gameEvent' path above)
           const gameMsg = event.data as GameMessage;
+          if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
           if (gameMsg && gameMsg.type !== 'event') {
             serverMessageHandler.handleMessage(gameMsg);
           }
@@ -21001,18 +21003,21 @@ async function main() {
       questMarkersOn = isDreamWeave() && gameStarted && !!serverObjectManager && questStatusStore.size > 0
         && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value;
       if (!questMarkersOn || !serverObjectManager) { questMarkers.clear(); questMarkersOn = false; return; }
+      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
+      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
+      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const objects = new Map<number, QuestMarkerObject>();
+      const r2 = QUEST_MARKER_RANGE * QUEST_MARKER_RANGE;
       for (const guid of questStatusStore.guids()) {
         const o = serverObjectManager.getObject(guid);
         if (!o?.mesh?.visible || o.wielderId) continue;
         const p = o.mesh.getWorldPosition(nametagTmp);
+        const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
+        if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
         const tag = nametags.spritesOf(guid);
         const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
         objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
       }
-      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
-      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
-      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       questMarkers.setMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()));
       questMarkers.follow(nametagPos);
     }
