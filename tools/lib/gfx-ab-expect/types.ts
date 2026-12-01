@@ -15,10 +15,9 @@ export type GfxEffectName = keyof GfxEffects;
  * branch forced on (debug handle `__ac.gfxDebug`): the raw path with no step contributing must still equal Classic.
  * `fx:lights-static` is `fx:lights` with weapon lights off (`__ac.gfxDebug.weaponLights`): the outdoor static lamps alone.
  * Debug switches go through `__ac.gfxDebug.set(name, on)`. `fx:direct` is `fx:none` with `forceDirect`: the direct-light share compiled
- * and on, no step contributing (it must equal Classic). `fx:shadows-opaque` is `fx:shadows` with `shadowAlphaCasters` off, and
- * `fx:pixel` is `fx:smoothing` with `smoothNormals` off (per-pixel lighting on the retail normals).
+ * and on, no step contributing (it must equal Classic). `fx:shadows-opaque` is `fx:shadows` with `shadowAlphaCasters` off.
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:pixel';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque';
 
 /** A capture: a variant, or Classic captured again after every other variant of the scene ran. */
 export type GfxCapture = GfxVariant | 'classic@end';
