@@ -91,12 +91,12 @@ eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec(
 eq('fx:lights-static: fx:lights with weaponLights off; no other variant touches it', [variantSpec('fx:lights-static').preset, on(variantSpec('fx:lights-static').effects), variantSpec('fx:lights-static').debug, ['classic', 'medium', 'fx:lights', 'fx:raw'].map((c) => 'weaponLights' in variantSpec(c).debug)], ['high', ['lights'], { weaponLights: false }, [false, false, false, false]]);
 eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx:direct').preset, on(variantSpec('fx:direct').effects), variantSpec('fx:direct').debug], ['high', [], { forceDirect: true }]);
 eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
-eq('fx:pixel: high, ONLY smoothing on, debug smoothNormals off', [variantSpec('fx:pixel').preset, on(variantSpec('fx:pixel').effects), variantSpec('fx:pixel').debug], ['high', ['smoothing'], { smoothNormals: false }]);
+eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:pixel'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off, weapon lights, alpha casters and smoothing on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, smoothNormals: true });
-eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:pixel']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:pixel']);
-eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque', 'fx:pixel'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8, 8, 8, 8, 8]);
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true });
+eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
+eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8, 8, 8, 8]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
 throws('an unknown capture', () => variantSpec('ultra'));
@@ -188,7 +188,7 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   throwsInPage('without gfxDebug.set a switch with no older function (forceDirect) throws', () => p.run(variantJs(variantSpec('fx:direct'))));
   eq('...and nothing was changed before it threw (no silent measurement of the wrong thing)', p.calls, []);
   throwsInPage('without gfxDebug.set, shadowAlphaCasters throws', () => fakePage({}).run(variantJs(variantSpec('fx:shadows-opaque'))));
-  throwsInPage('smoothNormals with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:pixel'))));
+  throwsInPage('shadowAlphaCasters with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:shadows-opaque'))));
   throwsInPage('fx:raw with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:raw'))));
   const msg = (() => { try { fakePage({}).run(variantJs(variantSpec('fx:direct'))); return ''; } catch (e) { return String((e as Error).message); } })();
   eq('the error names the missing switch', /forceDirect/.test(msg) && /gfxDebug\.set is missing/.test(msg), true);
@@ -217,7 +217,7 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
 {
   const p = fakePage(setDbg([]));
   throwsInPage('a switch with no known default is refused', () => p.run(variantJs({ ...variantSpec('classic'), debug: { bogusSwitch: true } })));
-  const w = p.run(warmVariantJs(variantSpec('fx:pixel'))) as { active: string; warmMs: number };
+  const w = p.run(warmVariantJs(variantSpec('fx:shadows-opaque'))) as { active: string; warmMs: number };
   eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
   eq('the warm render comes after the switch, not before', p.calls.indexOf('render') > p.calls.indexOf('preset:high'), true);
 }
