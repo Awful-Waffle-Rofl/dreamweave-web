@@ -89,6 +89,8 @@ export interface RigOptions {
   /** The recording is incomplete (the host must not post assets). */
   incomplete?: boolean;
   anim?: Animation | null;
+  /** The fake Worker's postMessage throws for this message type (e.g. 'assets': a DataCloneError). */
+  postThrowsOn?: MainToWorker['type'];
   /** The worker's build throws this message (e.g. no WebGL2 in a worker): the core posts 'assets threw: ...'. */
   buildThrows?: string;
   /** The placeholder canvas (default: a plain object); a DOM test passes a real element. */
@@ -196,7 +198,9 @@ export class TunnelRig {
       close: () => { side.closed = true; },
     });
     const worker = {
-      postMessage: (msg: MainToWorker, transfer?: Transferable[]) => { side.inbox.push({ msg, transfer }); side.core.handle(msg); },
+      postMessage: (msg: MainToWorker, transfer?: Transferable[]) => {
+        if (msg.type === this.opts.postThrowsOn) throw new Error(`test: postMessage(${msg.type}) threw`);
+        side.inbox.push({ msg, transfer }); side.core.handle(msg); },
       get onmessage() { return onmessage; },
       set onmessage(fn) { onmessage = fn; },
       onerror: null as ((e: ErrorEvent) => void) | null,

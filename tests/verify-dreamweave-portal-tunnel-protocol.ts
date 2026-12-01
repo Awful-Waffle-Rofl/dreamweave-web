@@ -857,6 +857,60 @@ describe('worker tunnel fallback hardening (on by default)', () => {
     });
   });
 
+  /** After one counted replacement: MAX - 1 more counted failures replace, the next retires. */
+  function expectOneReplacementUsed(tool: Tooling): void {
+    for (let i = 2; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) {
+      failWorker();
+      expect(mount(), `failure ${i}`).toBeInstanceOf(PortalSpaceRenderer);
+      expect(tool.state(), `after failure ${i}`).not.toBe('retired');
+    }
+    expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
+    failWorker();
+    mount().dispose();
+    expect(tool.state()).toBe('retired');
+    expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
+  }
+
+  it('a messageerror before ready is a counted failure, not fatal: replaced, and it uses exactly one', () => {
+    withWindow((win) => {
+      setup({ incomplete: true });
+      const tool = toolingOf(win)!;
+      workerOf(rig.side).onmessageerror({} as MessageEvent);
+      expect(portalTunnelHost()!.failureReason).toBe('messageerror');
+      expect(portalTunnelHost()!.everReady).toBe(false);
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(rig.sides).toHaveLength(2); // replaced
+      expect(tool.state()).not.toBe('retired');
+      expectOneReplacementUsed(tool);
+    });
+  });
+
+  it('an asset miss before ready is a counted failure, not fatal: replaced, and it uses exactly one', () => {
+    withWindow((win) => {
+      setup({ incomplete: true });
+      const tool = toolingOf(win)!;
+      workerOf(rig.side).onmessage({ data: { type: 'failed', reason: 'asset miss: get 0x06001234' } } as MessageEvent<WorkerToMain>);
+      expect(portalTunnelHost()!.status).toBe('failed');
+      expect(portalTunnelHost()!.everReady).toBe(false);
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(rig.sides).toHaveLength(2); // replaced
+      expect(tool.state()).not.toBe('retired');
+      expectOneReplacementUsed(tool);
+    });
+  });
+
+  it('posting the assets throws during construction (e.g. a DataCloneError): the worker is terminated, prime returns false, main-thread tunnel', () => {
+    rig = new TunnelRig({ anim: ANIM, postThrowsOn: 'assets' });
+    setPortalTunnelEnvForTest(rig.env());
+    expect(primePortalTunnelWorker({ portalDb: {} as never, highResDb: () => null })).toBe(false);
+    expect(rig.sides).toHaveLength(1);
+    expect(rig.side.terminated).toBe(true);
+    expect(portalTunnelHost()).toBeNull();
+    const t = createPortalSpaceTunnel(800, 600, null, null, 75, { snapshot: () => tele.snapshot(), pinned: () => false });
+    expect(t).toBeInstanceOf(PortalSpaceRenderer);
+    t.dispose();
+  });
+
   it('an incomplete recording (streamed DATs not landed) is retried, never failed or retired', () => {
     withWindow((win) => {
       setup({ incomplete: true });

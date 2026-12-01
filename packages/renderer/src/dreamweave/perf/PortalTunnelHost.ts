@@ -117,12 +117,12 @@ export class PortalTunnelHost {
         type: 'init', canvas: offscreen, mainTimeOrigin: deps.timeOrigin, cssW: w, cssH: h, dpr: this.dpr,
         state: { context: this.contextState, sampler: this.sampler },
       }, [offscreen]);
+      this.tryAssets();
     } catch (e) {
       // No host will own this worker: stop it now rather than leave it running.
       this.worker.terminate();
       throw e;
     }
-    this.tryAssets();
   }
 
   get status(): TunnelHostStatus { return this.statusValue; }
