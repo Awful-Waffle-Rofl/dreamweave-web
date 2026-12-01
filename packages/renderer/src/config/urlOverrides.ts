@@ -20,7 +20,7 @@
  * itself gated here: acDebug and the debug hooks install only in dev, or with
  * `?debug` on a URL-overrides build (utils/debugTools.ts; Jake, 2026-10-11).
  * Harmless params (`?era`, `?rawDats`, `?nocache`, `?networker=0`,
- * `?portalworker=1` (DreamWeave: the worker-drawn portal tunnel,
+ * `?portalworker=0` (DreamWeave: turns off the worker-drawn portal tunnel,
  * dreamweave/perf/portalTunnelFactory.ts), and `?account=` as a launcher
  * pre-fill) work everywhere.
  */

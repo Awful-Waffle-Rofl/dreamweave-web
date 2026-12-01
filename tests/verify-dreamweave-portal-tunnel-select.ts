@@ -2,11 +2,13 @@
  * DreamWeave perf: which renderer draws a portal tunnel
  * (dreamweave/perf/portalTunnelFactory.ts selectPortalTunnelPath).
  *
- * The worker path is OFF by default: only `?portalworker=1`, in the DreamWeave
- * edition, with Worker and transferControlToOffscreen, a worker that reported
- * ready and a live context, draws a tunnel off the main thread. Anything else
- * is today's `new PortalSpaceRenderer(...)` with today's five arguments, and
- * with the switch absent no worker is ever created.
+ * The worker path is ON by default in the DreamWeave edition: unless the page
+ * URL says `?portalworker=0`, a DreamWeave page with Worker and
+ * transferControlToOffscreen, a worker that reported ready and a live context
+ * draws a tunnel off the main thread. Anything else (the off switch, the
+ * upstream edition, a missing capability) is the main thread's
+ * `new PortalSpaceRenderer(...)` with the same five arguments, and no worker
+ * is ever created.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
@@ -14,6 +16,7 @@ import {
   setPortalTunnelEnvForTest, type PortalTunnelPathInputs,
 } from '../packages/renderer/src/dreamweave/perf/portalTunnelFactory.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { setDebugGlobalsEnabledForTest } from '../packages/renderer/src/utils/debugGlobals.js';
 
 const ctorCalls: unknown[][] = [];
 vi.mock('../packages/renderer/src/effects/PortalSpaceRenderer.js', async (importOriginal) => {
@@ -67,6 +70,7 @@ const PORTAL_STUB = { getFileData: () => null, hasFile: () => false, listFileIds
 
 afterEach(() => {
   setPortalTunnelEnvForTest(null);
+  setDebugGlobalsEnabledForTest(null);
   resetEdition();
   Object.assign(g, saved);
   ctorCalls.length = 0;
@@ -85,7 +89,7 @@ describe('selectPortalTunnelPath: the worker only when every condition holds', (
   });
 
   it.each([
-    ['switch off (the default)', { switchOn: false }],
+    ['switch off (?portalworker=0)', { switchOn: false }],
     ['not the DreamWeave edition', { dreamWeave: false }],
     ['no Worker', { hasWorker: false }],
     ['no OffscreenCanvas transfer', { hasOffscreen: false }],
@@ -96,27 +100,64 @@ describe('selectPortalTunnelPath: the worker only when every condition holds', (
     expect(selectPortalTunnelPath({ ...GOOD, ...change })).toBe('main');
   });
 
-  it('the switch is exactly ?portalworker=1', () => {
-    expect(portalWorkerSwitchOn('')).toBe(false);
-    expect(portalWorkerSwitchOn('?portalworker=0')).toBe(false);
-    expect(portalWorkerSwitchOn('?portalworker=')).toBe(false);
-    expect(portalWorkerSwitchOn('?portalworker')).toBe(false);
-    expect(portalWorkerSwitchOn('?portalworker=true')).toBe(false);
+  it('the switch is on unless the URL says exactly ?portalworker=0', () => {
+    expect(portalWorkerSwitchOn('')).toBe(true); // absent: the default
+    expect(portalWorkerSwitchOn('?era=eor&debug')).toBe(true);
     expect(portalWorkerSwitchOn('?portalworker=1')).toBe(true);
     expect(portalWorkerSwitchOn('?era=eor&portalworker=1&debug')).toBe(true);
+    // Any other value is the default.
+    expect(portalWorkerSwitchOn('?portalworker=')).toBe(true);
+    expect(portalWorkerSwitchOn('?portalworker')).toBe(true);
+    expect(portalWorkerSwitchOn('?portalworker=true')).toBe(true);
+    expect(portalWorkerSwitchOn('?portalworker=00')).toBe(true);
+    // The off switch.
+    expect(portalWorkerSwitchOn('?portalworker=0')).toBe(false);
+    expect(portalWorkerSwitchOn('?era=eor&portalworker=0&debug')).toBe(false);
   });
 });
 
-describe('the page as it is, through the real default host dependencies', () => {
-  const rows: Array<[string, { search: string; dreamWeave: boolean; worker: boolean; offscreen: boolean }]> = [];
-  for (let mask = 0; mask < 16; mask++) {
-    const p = { search: mask & 1 ? '?portalworker=1' : '', dreamWeave: !!(mask & 2), worker: !!(mask & 4), offscreen: !!(mask & 8) };
-    if (mask === 15) continue; // the positive control below
-    rows.push([JSON.stringify(p), p]);
-  }
-  rows.push(['?portalworker=0, everything else present', { search: '?portalworker=0', dreamWeave: true, worker: true, offscreen: true }]);
+type Page = { search: string; dreamWeave: boolean; worker: boolean; offscreen: boolean };
 
-  it.each(rows)('%s: no worker, no canvas transfer, and today\'s renderer from today\'s arguments', (_n, p) => {
+/** The URL cases: absent, the off switch, the explicit on, and some other value (the default). */
+const SEARCHES = ['', '?portalworker=0', '?portalworker=1', '?portalworker=yes'] as const;
+
+/** The required behaviour: a worker iff the URL is not the off switch, the edition is DreamWeave, and the browser can run it. */
+function wantsWorker(p: Page): boolean {
+  return p.search !== '?portalworker=0' && p.dreamWeave && p.worker && p.offscreen;
+}
+
+const ALL_PAGES: Page[] = [];
+for (const search of SEARCHES) {
+  for (let mask = 0; mask < 8; mask++) ALL_PAGES.push({ search, dreamWeave: !!(mask & 1), worker: !!(mask & 2), offscreen: !!(mask & 4) });
+}
+
+describe('the page as it is, through the real default host dependencies', () => {
+  it('truth table: 4 URL cases x 2 editions x Worker x offscreen -> worker only where required', () => {
+    const got = ALL_PAGES.map((p) => {
+      page(p);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let primed: boolean;
+      try {
+        primed = primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null });
+      } finally {
+        warn.mockRestore();
+      }
+      const row = { page: p, primed, workers: made.workers.length };
+      setPortalTunnelEnvForTest(null);
+      resetEdition();
+      made.workers.length = 0;
+      made.transfers = 0;
+      made.canvases = 0;
+      return row;
+    });
+    expect(got).toEqual(ALL_PAGES.map((p) => ({ page: p, primed: wantsWorker(p), workers: wantsWorker(p) ? 1 : 0 })));
+    // The table is not vacuous: both editions, both outcomes.
+    expect(got.filter((r) => r.primed).map((r) => r.page.search)).toEqual(['', '?portalworker=1', '?portalworker=yes']);
+  });
+
+  const offRows: Array<[string, Page]> = ALL_PAGES.filter((p) => !wantsWorker(p)).map((p) => [JSON.stringify(p), p]);
+
+  it.each(offRows)('%s: no worker, no canvas transfer, and the main-thread renderer from the same arguments', (_n, p) => {
     page(p);
     expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(false);
     expect(portalTunnelHost()).toBeNull();
@@ -131,26 +172,94 @@ describe('the page as it is, through the real default host dependencies', () => 
     expect(made.canvases).toBe(0);
   });
 
-  it('positive control: switch on, DreamWeave, Worker and offscreen present -> one worker, one transfer, init from the page', () => {
-    page({ search: '?portalworker=1', dreamWeave: true, worker: true, offscreen: true });
+  it.each(['', '?portalworker=1', '?portalworker=yes'])(
+    'search %j, DreamWeave, Worker and offscreen present -> one worker, one transfer, init from the page',
+    (search) => {
+      page({ search, dreamWeave: true, worker: true, offscreen: true });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(true);
+        expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(true); // idempotent
+      } finally {
+        warn.mockRestore();
+      }
+      expect(made.workers).toHaveLength(1);
+      expect(made.transfers).toBe(1);
+      expect(made.canvases).toBe(1);
+      const w = made.workers[0];
+      expect(w.url).toMatch(/portalTunnel\.worker\.ts$/);
+      expect(w.opts).toEqual({ type: 'module', name: 'acjs-portal-tunnel' });
+      expect(w.posted.map((x) => x.msg.type)).toEqual(['init']); // the stub DAT has no tunnel: no assets
+      expect(w.posted[0].transfer).toEqual([{ offscreen: true }]);
+      expect(w.posted[0].msg).toMatchObject({ cssW: 1568, cssH: 775, dpr: 1.25, mainTimeOrigin: performance.timeOrigin });
+      // Not ready yet: the tunnel is still the main thread's renderer.
+      const t = createPortalSpaceTunnel(1568, 775, null, null, undefined, { snapshot: () => { throw new Error('not read'); }, pinned: () => false });
+      expect(t.constructor.name).toBe('RecordingPortalSpaceRenderer');
+    },
+  );
+});
+
+describe('window.__ac.portalTunnel (debug globals on)', () => {
+  const tooling = (): unknown => (g.window as { __ac?: { portalTunnel?: unknown } }).__ac?.portalTunnel;
+
+  it.each([
+    ['absent (the default): exposed', '', true],
+    ['?portalworker=1: exposed', '?portalworker=1', true],
+    ['?portalworker=0 (the off switch): undefined', '?portalworker=0', false],
+  ] as const)('%s', (_n, search, exposed) => {
+    page({ search, dreamWeave: true, worker: true, offscreen: true });
+    setDebugGlobalsEnabledForTest(true);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(true);
-      expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(true); // idempotent
+      primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null });
     } finally {
       warn.mockRestore();
     }
-    expect(made.workers).toHaveLength(1);
-    expect(made.transfers).toBe(1);
-    expect(made.canvases).toBe(1);
-    const w = made.workers[0];
-    expect(w.url).toMatch(/portalTunnel\.worker\.ts$/);
-    expect(w.opts).toEqual({ type: 'module', name: 'acjs-portal-tunnel' });
-    expect(w.posted.map((x) => x.msg.type)).toEqual(['init']); // the stub DAT has no tunnel: no assets
-    expect(w.posted[0].transfer).toEqual([{ offscreen: true }]);
-    expect(w.posted[0].msg).toMatchObject({ cssW: 1568, cssH: 775, dpr: 1.25, mainTimeOrigin: performance.timeOrigin });
-    // Not ready yet: the tunnel is still today's renderer.
-    const t = createPortalSpaceTunnel(1568, 775, null, null, undefined, { snapshot: () => { throw new Error('not read'); }, pinned: () => false });
-    expect(t.constructor.name).toBe('RecordingPortalSpaceRenderer');
+    if (exposed) expect(tooling()).toMatchObject({ frames: [], swaps: [] });
+    else expect(tooling()).toBeUndefined();
+  });
+
+  it('upstream edition: not exposed and no worker, even with ?portalworker=1', () => {
+    page({ search: '?portalworker=1', dreamWeave: false, worker: true, offscreen: true });
+    setDebugGlobalsEnabledForTest(true);
+    expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(false);
+    expect(tooling()).toBeUndefined();
+    expect(made.workers).toHaveLength(0);
+  });
+});
+
+describe('a browser that cannot run the worker, now that the path is the default', () => {
+  it.each([
+    ['no Worker', { worker: false, offscreen: true }],
+    ['no transferControlToOffscreen', { worker: true, offscreen: false }],
+    ['neither', { worker: false, offscreen: false }],
+  ] as const)('%s, DreamWeave, no URL param: falls back to the main thread with no worker and no warning', (_n, caps) => {
+    page({ search: '', dreamWeave: true, ...caps });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(false);
+      const t = createPortalSpaceTunnel(1568, 775, null, null, 80, { snapshot: () => { throw new Error('not read'); }, pinned: () => false });
+      expect(t.constructor.name).toBe('RecordingPortalSpaceRenderer');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(made.workers).toHaveLength(0);
+    expect(made.canvases).toBe(0);
+  });
+
+  it('a Worker constructor that throws (e.g. a blocked worker): prime returns false, one warning, main-thread tunnel', () => {
+    page({ search: '', dreamWeave: true, worker: true, offscreen: true });
+    g.Worker = class { constructor() { throw new Error('blocked'); } };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(primePortalTunnelWorker({ portalDb: PORTAL_STUB, highResDb: () => null })).toBe(false);
+      expect(portalTunnelHost()).toBeNull();
+      const t = createPortalSpaceTunnel(1568, 775, null, null, 80, { snapshot: () => { throw new Error('not read'); }, pinned: () => false });
+      expect(t.constructor.name).toBe('RecordingPortalSpaceRenderer');
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

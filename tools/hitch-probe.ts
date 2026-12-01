@@ -261,7 +261,8 @@ const frames0 = await page.evaluate('window.__frames') as Array<{ phase: string;
 const fps = await page.evaluate('window.__fp') as Array<{ phase: string; ms: number[] }>;
 const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: number; x: number; z: number }>;
 const stateFr = await page.evaluate('window.__fr') as RafRecord[];
-// window.__ac.portalTunnel.frames: written by the worker tunnel PR; null until it exists.
+// window.__ac.portalTunnel.frames: the worker tunnel's frames (on by default in the DreamWeave edition); null when it is off.
+// To measure the main-thread tunnel, put portalworker=0 in AC_URL; an AC_URL without it measures the worker.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 await browser.close();

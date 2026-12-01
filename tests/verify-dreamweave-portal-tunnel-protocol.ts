@@ -500,10 +500,10 @@ describe('worker tunnel tooling hook: window.__ac.portalTunnel.frames', () => {
     });
   });
 
-  it('with the switch off it is not created', () => {
+  it('with ?portalworker=0 (the off switch) it is not created', () => {
     withWindow((win) => {
       rig = new TunnelRig({ anim: ANIM });
-      rig.search = '';
+      rig.search = '?portalworker=0';
       setPortalTunnelEnvForTest(rig.env());
       expect(primePortalTunnelWorker({ portalDb: {} as never, highResDb: () => null })).toBe(false);
       const t = createPortalSpaceTunnel(800, 600, null, null, 75, { snapshot: () => tele.snapshot(), pinned: () => false });

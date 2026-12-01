@@ -4,14 +4,17 @@
  * The tunnel shown while logging in or teleporting is drawn from the main
  * thread's requestAnimationFrame, so every main-thread stall while the world
  * loads froze it (worst gap 433-450 ms unthrottled, about 1.9 s at a 4x CPU
- * throttle). With `?portalworker=1` a Web Worker draws it on an
+ * throttle). In the DreamWeave edition a Web Worker draws it on an
  * OffscreenCanvas from the same DAT bytes with the same code, so a stall of
  * the main thread's JavaScript no longer stops it. It does not hide a
  * synchronous shader compile or a very large texture upload.
  *
- * OFF BY DEFAULT: the worker path runs only with `?portalworker=1`. Without
- * it nothing is primed, no worker exists, and every tunnel is today's
- * `new PortalSpaceRenderer(...)` with today's arguments.
+ * ON BY DEFAULT in the DreamWeave edition; `?portalworker=0` turns it off
+ * (a kill switch read from the page URL on every build, not only where URL
+ * overrides are honoured). With it off, in the upstream edition, or on a
+ * browser without Worker or transferControlToOffscreen, nothing is primed, no
+ * worker exists, and every tunnel is the main thread's
+ * `new PortalSpaceRenderer(...)` with the same arguments as before.
  *
  * selectPortalTunnelPath is the one decision, made once per tunnel at mount.
  */
@@ -33,7 +36,7 @@ export type { PortalSpaceTunnel, PortalTunnelGameHooks } from './PortalTunnelPro
 
 /** Every condition the worker path needs; any false one means today's main-thread renderer. */
 export interface PortalTunnelPathInputs {
-  /** `?portalworker=1` on the page URL. */
+  /** The page URL does not say `?portalworker=0` (portalWorkerSwitchOn). */
   switchOn: boolean;
   /** isDreamWeave(). */
   dreamWeave: boolean;
@@ -52,9 +55,9 @@ export function selectPortalTunnelPath(i: PortalTunnelPathInputs): 'worker' | 'm
   return i.switchOn && i.dreamWeave && i.hasWorker && i.hasOffscreen && i.workerReady && !i.contextLost ? 'worker' : 'main';
 }
 
-/** `?portalworker=1`: anything else (absent, 0, empty) is off. */
+/** On unless the page URL says `?portalworker=0` (absent, 1 or any other value is on). */
 export function portalWorkerSwitchOn(search: string): boolean {
-  return new URLSearchParams(search).get('portalworker') === '1';
+  return new URLSearchParams(search).get('portalworker') !== '0';
 }
 
 /** The page facts the selection and the worker read; tests replace them (setPortalTunnelEnvForTest). */
@@ -124,7 +127,8 @@ export interface PortalTunnelSwap { t: number; why: TunnelSwapReason }
 export type PortalTunnelState = 'priming' | 'ready' | 'failed' | 'lost' | 'retired' | `incomplete: ${string}`;
 
 /**
- * window.__ac.portalTunnel, created only with the switch on (at prime):
+ * window.__ac.portalTunnel, created only when a worker is primed (switch on,
+ * DreamWeave, Worker and offscreen present) and debug globals are enabled:
  * frames the worker presented (tools/lib/perf-measure-lib.ts reads only
  * `frames`), every swap to the main thread, and the state now.
  */

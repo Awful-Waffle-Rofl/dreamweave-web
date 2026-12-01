@@ -97,7 +97,8 @@ export class TunnelRig {
   workerNow = 0;
   dpr = 1;
   ambient = 1.25;
-  search = '?portalworker=1';
+  /** The page URL's search: none, as a player's page has (the worker path is on by default). */
+  search = '';
   dreamWeave = true;
   sides: FakeWorkerSide[] = [];
   canvases: Array<{ transfers: number; dataset: Record<string, string>; style: { cssText: string }; parentNode: unknown }> = [];
