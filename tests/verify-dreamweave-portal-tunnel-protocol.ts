@@ -104,6 +104,13 @@ function tick(t: PortalSpaceTunnel, ms: number): void {
 
 const types = (msgs: Array<{ msg: MainToWorker }>): string[] => msgs.map((m) => m.msg.type);
 
+/** The current worker as the rig's fake Worker object (its event handlers). */
+const workerOf = (side: TunnelRig['side']): { onerror: (e: ErrorEvent) => void; onmessageerror: (e: MessageEvent) => void } =>
+  (side as unknown as { worker: { onerror: (e: ErrorEvent) => void; onmessageerror: (e: MessageEvent) => void } }).worker;
+
+/** A failure that counts toward the replacement cap: the proxy's watchdog found the current worker silent. */
+function failWorker(): void { portalTunnelHost()!.silent(); }
+
 beforeEach(() => { mainNowMs = 10_000; vi.spyOn(console, 'warn').mockImplementation(() => {}); });
 afterEach(() => { setPortalTunnelEnvForTest(null); setDebugGlobalsEnabledForTest(null); vi.restoreAllMocks(); });
 
@@ -519,9 +526,9 @@ describe('worker tunnel tooling hook: window.__ac.portalTunnel.frames', () => {
       const tool = toolingOf(win)!;
       mount().dispose();
       expect(tool.state()).toBe('ready');
-      for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) { rig.dpr = 1 + i / 4; mount().dispose(); mount().dispose(); }
+      for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) { failWorker(); mount().dispose(); mount().dispose(); }
       expect(tool.state()).toBe('ready');
-      rig.dpr = 3;
+      failWorker();
       mount().dispose();
       expect(tool.state()).toBe('retired');
     });
@@ -550,24 +557,24 @@ describe('worker tunnel replacement cap', () => {
     setup();
     expect(mount()).toBeInstanceOf(PortalTunnelProxy);
     for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) {
-      rig.dpr = 1 + i / 4;
-      expect(mount(), `flip ${i}`).toBeInstanceOf(PortalSpaceRenderer);
-      expect(mount(), `after flip ${i}`).toBeInstanceOf(PortalTunnelProxy);
+      failWorker();
+      expect(mount(), `failure ${i}`).toBeInstanceOf(PortalSpaceRenderer);
+      expect(mount(), `after failure ${i}`).toBeInstanceOf(PortalTunnelProxy);
     }
     expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
-    rig.dpr = 3;
+    failWorker();
     const fourth = mount();
     expect(fourth).toBeInstanceOf(PortalSpaceRenderer);
     fourth.dispose();
     expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1); // no new worker
     expect(rig.side.inbox.at(-1)!.msg.type).toBe('dispose'); // the stale one is released, not left drawing
-    rig.dpr = 1 + PORTAL_TUNNEL_MAX_REPLACEMENTS / 4; // even back at its ratio, it stays off
-    expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+    expect(mount()).toBeInstanceOf(PortalSpaceRenderer); // it stays off
+    expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
   });
 
   it('a worker that fails at the cap is released too', () => {
     setup();
-    for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) { rig.dpr = 1 + i / 4; mount().dispose(); }
+    for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) { failWorker(); mount().dispose(); }
     const last = rig.side;
     last.core.handle({ type: 'prefs', sampler: {} as never }); // fine
     last.misses.push({ id: 0x06000001, op: 'get' });
@@ -764,5 +771,98 @@ describe('streamed arrivals retry an incomplete recording, throttled', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('worker tunnel fallback hardening (on by default)', () => {
+  it('a replacement that cannot start retires the worker path: state() is retired, the next mount is the main thread', () => {
+    withWindow((win) => {
+      setup();
+      const tool = toolingOf(win)!;
+      expect(mount()).toBeInstanceOf(PortalTunnelProxy);
+      failWorker();
+      rig.makeWorkerThrows = true;
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(tool.state()).toBe('retired');
+      rig.makeWorkerThrows = false;
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(tool.state()).toBe('retired');
+      expect(rig.sides).toHaveLength(1); // no worker was started after the throw
+    });
+  });
+
+  it('a Worker error event (the script did not load) retires at once, without using the replacements', () => {
+    withWindow((win) => {
+      setup();
+      const tool = toolingOf(win)!;
+      workerOf(rig.side).onerror({ message: 'test: script failed to load' } as ErrorEvent);
+      expect(portalTunnelHost()!.failureReason).toBe('worker error: test: script failed to load');
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(tool.state()).toBe('retired');
+      expect(rig.side.inbox.at(-1)!.msg.type).toBe('dispose'); // released
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(rig.sides).toHaveLength(1);
+    });
+  });
+
+  it('a transient failure (silent) still replaces the worker, as before', () => {
+    withWindow((win) => {
+      setup();
+      const tool = toolingOf(win)!;
+      failWorker();
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(rig.sides).toHaveLength(2);
+      expect(tool.state()).toBe('ready');
+      expect(mount()).toBeInstanceOf(PortalTunnelProxy);
+    });
+  });
+
+  it('a lost context does not retire or replace: the tunnel draws on the main thread until it is restored', () => {
+    withWindow((win) => {
+      setup();
+      const tool = toolingOf(win)!;
+      rig.side.core.onContextLost();
+      expect(tool.state()).toBe('lost');
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(rig.sides).toHaveLength(1);
+      rig.side.core.onContextRestored();
+      expect(tool.state()).toBe('ready');
+      expect(mount()).toBeInstanceOf(PortalTunnelProxy);
+    });
+  });
+
+  it('pixel-ratio-only changes do not count toward the cap: 5 changes and the worker path is still alive', () => {
+    withWindow((win) => {
+      setup();
+      const tool = toolingOf(win)!;
+      for (let i = 1; i <= 5; i++) {
+        rig.dpr = 1 + i / 4;
+        expect(mount(), `zoom ${i}: this mount draws on the main thread`).toBeInstanceOf(PortalSpaceRenderer);
+        expect(rig.side.inbox[0].msg, `zoom ${i}: a worker at the new ratio`).toMatchObject({ type: 'init', dpr: 1 + i / 4 });
+        expect(mount(), `after zoom ${i}`).toBeInstanceOf(PortalTunnelProxy);
+      }
+      expect(rig.sides).toHaveLength(6);
+      expect(tool.state()).toBe('ready');
+      // The cap is still whole: three counted failures replace, the fourth retires.
+      for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) {
+        failWorker();
+        expect(mount(), `failure ${i}`).toBeInstanceOf(PortalSpaceRenderer);
+        expect(mount(), `after failure ${i}`).toBeInstanceOf(PortalTunnelProxy);
+      }
+      failWorker();
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(tool.state()).toBe('retired');
+      expect(rig.sides).toHaveLength(6 + PORTAL_TUNNEL_MAX_REPLACEMENTS);
+    });
+  });
+
+  it('4 real failures with no zoom retire as before', () => {
+    withWindow((win) => {
+      setup();
+      const tool = toolingOf(win)!;
+      for (let i = 1; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS + 1; i++) { failWorker(); mount().dispose(); mount().dispose(); }
+      expect(tool.state()).toBe('retired');
+      expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
+    });
   });
 });

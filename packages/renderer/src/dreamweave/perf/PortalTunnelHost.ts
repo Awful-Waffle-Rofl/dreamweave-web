@@ -65,6 +65,12 @@ export type TunnelSwapReason = 'watchdog' | 'lost' | 'failed' | 'miss';
 /** The failure reason the proxy's watchdog reports (PortalTunnelHost.silent). */
 export const SILENT_REASON = 'silent: no stats';
 
+/** The prefix of the failure reason for the Worker's own error event (a script that failed to load or threw uncaught). */
+export const WORKER_ERROR_PREFIX = 'worker error';
+
+/** How the page differs from what a worker was started for: nothing, only the pixel ratio, or the context-level state. */
+export type TunnelPageMismatch = 'none' | 'dpr' | 'state';
+
 export class PortalTunnelHost {
   readonly canvas: HTMLCanvasElement & TunnelCanvasLike;
   private readonly worker: TunnelWorkerLike;
@@ -87,15 +93,21 @@ export class PortalTunnelHost {
     this.dpr = deps.dpr();
     this.canvas = deps.makeCanvas();
     this.worker = deps.makeWorker();
-    this.worker.onmessage = (e) => this.onMessage(e.data);
-    this.worker.onerror = (e) => this.markFailed(`worker error: ${e.message}`);
-    this.worker.onmessageerror = () => this.markFailed('messageerror');
-    const offscreen = this.canvas.transferControlToOffscreen();
-    const { w, h } = deps.cssSize();
-    this.worker.postMessage({
-      type: 'init', canvas: offscreen, mainTimeOrigin: deps.timeOrigin, cssW: w, cssH: h, dpr: this.dpr,
-      state: { context: this.contextState, sampler: this.sampler },
-    }, [offscreen]);
+    try {
+      this.worker.onmessage = (e) => this.onMessage(e.data);
+      this.worker.onerror = (e) => this.markFailed(`${WORKER_ERROR_PREFIX}: ${e.message}`);
+      this.worker.onmessageerror = () => this.markFailed('messageerror');
+      const offscreen = this.canvas.transferControlToOffscreen();
+      const { w, h } = deps.cssSize();
+      this.worker.postMessage({
+        type: 'init', canvas: offscreen, mainTimeOrigin: deps.timeOrigin, cssW: w, cssH: h, dpr: this.dpr,
+        state: { context: this.contextState, sampler: this.sampler },
+      }, [offscreen]);
+    } catch (e) {
+      // No host will own this worker: stop it now rather than leave it running.
+      this.worker.terminate();
+      throw e;
+    }
     this.tryAssets();
   }
 
@@ -147,7 +159,13 @@ export class PortalTunnelHost {
 
   /** Whether this worker can still serve the page as it is now (same context state and pixel ratio). */
   matchesPage(): boolean {
-    return this.deps.dpr() === this.dpr && sameState(captureContextState(), this.contextState);
+    return this.pageMismatch() === 'none';
+  }
+
+  /** Which part of the page no longer matches this worker ('state' wins when both changed). */
+  pageMismatch(): TunnelPageMismatch {
+    if (!sameState(captureContextState(), this.contextState)) return 'state';
+    return this.deps.dpr() === this.dpr ? 'none' : 'dpr';
   }
 
   /** Post the sampler preferences if they changed since the worker last had them (applied there in place). */

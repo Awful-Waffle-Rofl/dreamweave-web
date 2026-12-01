@@ -100,6 +100,8 @@ export class TunnelRig {
   /** The page URL's search: none, as a player's page has (the worker path is on by default). */
   search = '';
   dreamWeave = true;
+  /** The next makeWorker() throws (a replacement that cannot start). */
+  makeWorkerThrows = false;
   sides: FakeWorkerSide[] = [];
   canvases: Array<{ transfers: number; dataset: Record<string, string>; style: { cssText: string }; parentNode: unknown }> = [];
   fallbacks: FakeFallback[] = [];
@@ -211,7 +213,10 @@ export class TunnelRig {
       hasWorker: () => true,
       hasOffscreen: () => true,
       hostDeps: (_record, onFrames) => ({
-        makeWorker: () => (this.makeSide() as unknown as { worker: never }).worker,
+        makeWorker: () => {
+          if (this.makeWorkerThrows) throw new Error('test: makeWorker threw');
+          return (this.makeSide() as unknown as { worker: never }).worker;
+        },
         makeCanvas: () => {
           if (this.opts.makeCanvas) {
             const el = this.opts.makeCanvas();

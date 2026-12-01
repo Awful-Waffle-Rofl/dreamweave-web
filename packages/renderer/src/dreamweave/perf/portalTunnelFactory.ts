@@ -9,9 +9,9 @@
  * the main thread's JavaScript no longer stops it. It does not hide a
  * synchronous shader compile or a very large texture upload.
  *
- * ON BY DEFAULT in the DreamWeave edition; `?portalworker=0` turns it off
- * (a kill switch read from the page URL on every build, not only where URL
- * overrides are honoured). With it off, in the upstream edition, or on a
+ * ON BY DEFAULT in the DreamWeave edition; `?portalworker=0` (or `false`,
+ * `off`, `no`, any case) turns it off: a kill switch read from the page URL on
+ * every build, not only where URL overrides are honoured. With it off, in the upstream edition, or on a
  * browser without Worker or transferControlToOffscreen, nothing is primed, no
  * worker exists, and every tunnel is the main thread's
  * `new PortalSpaceRenderer(...)` with the same arguments as before.
@@ -27,7 +27,7 @@ import type { ContextHealth } from '../../ui/ContextHealth.js';
 import { debugBag } from '../../utils/debugGlobals.js';
 import { isDreamWeave } from '../edition.js';
 import { recordPortalTunnelAssets } from './PortalTunnelAssets.js';
-import { PortalTunnelHost, type TunnelHostDeps, type TunnelSwapReason } from './PortalTunnelHost.js';
+import { PortalTunnelHost, WORKER_ERROR_PREFIX, type TunnelHostDeps, type TunnelSwapReason } from './PortalTunnelHost.js';
 import {
   PortalTunnelProxy, type PortalSpaceTunnel, type PortalTunnelGameHooks, type PortalTunnelMountArgs, type PortalTunnelProxyDeps,
 } from './PortalTunnelProxy.js';
@@ -36,7 +36,7 @@ export type { PortalSpaceTunnel, PortalTunnelGameHooks } from './PortalTunnelPro
 
 /** Every condition the worker path needs; any false one means today's main-thread renderer. */
 export interface PortalTunnelPathInputs {
-  /** The page URL does not say `?portalworker=0` (portalWorkerSwitchOn). */
+  /** The page URL does not turn it off (portalWorkerSwitchOn). */
   switchOn: boolean;
   /** isDreamWeave(). */
   dreamWeave: boolean;
@@ -55,9 +55,13 @@ export function selectPortalTunnelPath(i: PortalTunnelPathInputs): 'worker' | 'm
   return i.switchOn && i.dreamWeave && i.hasWorker && i.hasOffscreen && i.workerReady && !i.contextLost ? 'worker' : 'main';
 }
 
-/** On unless the page URL says `?portalworker=0` (absent, 1 or any other value is on). */
+/** The values of `?portalworker=` that turn the worker path off (compared lower-cased). */
+const PORTAL_WORKER_OFF = new Set(['0', 'false', 'off', 'no']);
+
+/** On unless the page URL says `?portalworker=` 0, false, off or no (any case); absent or any other value is on. */
 export function portalWorkerSwitchOn(search: string): boolean {
-  return new URLSearchParams(search).get('portalworker') !== '0';
+  const v = new URLSearchParams(search).get('portalworker');
+  return v === null || !PORTAL_WORKER_OFF.has(v.toLowerCase());
 }
 
 /** The page facts the selection and the worker read; tests replace them (setPortalTunnelEnvForTest). */
@@ -140,7 +144,12 @@ export interface PortalTunnelTooling {
 
 /** How many presented frames window.__ac.portalTunnel.frames keeps (the newest). */
 export const PORTAL_TUNNEL_FRAMES_KEPT = 4000;
-/** A worker that failed or no longer fits the page is replaced at most this many times a session. */
+/**
+ * A worker that failed or no longer fits the page's context-level state is
+ * replaced at most this many times a session. A pixel-ratio-only change
+ * (browser zoom, another monitor) replaces it without counting; a Worker
+ * error event (the script did not load, or threw uncaught) retires at once.
+ */
 export const PORTAL_TUNNEL_MAX_REPLACEMENTS = 3;
 /** Streamed arrivals retry an incomplete recording at most this often (ms); a trailing retry catches the last batch. */
 export const PORTAL_TUNNEL_RECORD_RETRY_MS = 1000;
@@ -245,28 +254,41 @@ function retryAssets(s: Session): void {
  * Decide, once per mount, whether the session's worker can serve it:
  * 'ok' as it is; 'replaced' when it failed or no longer fits the page (pixel
  * ratio, context-level state) and a new worker was started (not ready until it
- * answers, so this mount draws on the main thread); 'retired' past the
- * replacement cap, when the stale or failed worker is released and every
- * later tunnel draws on the main thread.
+ * answers, so this mount draws on the main thread); 'retired' when the stale
+ * or failed worker is released and every later tunnel draws on the main
+ * thread: past the replacement cap, after a Worker error event, or when a
+ * replacement could not be started.
  */
 function refreshSession(s: Session): 'ok' | 'replaced' | 'retired' {
   if (s.retired) return 'retired';
   const h = s.host;
-  const stale = h.status === 'failed' || (h.status !== 'disposed' && !h.lost && !h.matchesPage());
-  if (!stale) return 'ok';
+  const failed = h.status === 'failed';
+  const mismatch = failed || h.status === 'disposed' || h.lost ? 'none' : h.pageMismatch();
+  if (!failed && mismatch === 'none') return 'ok';
   h.dispose();
-  if (s.replacements >= PORTAL_TUNNEL_MAX_REPLACEMENTS) {
-    s.retired = true;
-    console.warn(`[AC] portal tunnel worker replaced ${s.replacements} times this session; the tunnel draws on the main thread from now on`);
-    return 'retired';
+  if (failed && (h.failureReason ?? '').startsWith(WORKER_ERROR_PREFIX)) {
+    return retire(s, `portal tunnel worker could not run (${h.failureReason}); the tunnel draws on the main thread from now on`);
   }
-  s.replacements++;
+  // A pixel-ratio-only change (zoom, another monitor) is not a failure: replace without counting it.
+  const counts = mismatch !== 'dpr';
+  if (counts && s.replacements >= PORTAL_TUNNEL_MAX_REPLACEMENTS) {
+    return retire(s, `portal tunnel worker replaced ${s.replacements} times this session; the tunnel draws on the main thread from now on`);
+  }
+  if (counts) s.replacements++;
   try {
     s.host = newHost(s);
   } catch (e) {
     console.warn('[AC] portal tunnel worker could not restart', e);
+    return retire(s, 'portal tunnel worker could not restart; the tunnel draws on the main thread from now on');
   }
   return 'replaced';
+}
+
+/** Turn the worker path off for the rest of the session (the host is already released). */
+function retire(s: Session, why: string): 'retired' {
+  s.retired = true;
+  console.warn(`[AC] ${why}`);
+  return 'retired';
 }
 
 /** The primed worker's host (tests and probes). */
