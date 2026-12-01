@@ -295,7 +295,9 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
   /** What the `{ effect }` steps compile by (setCompiled). */
   let chosen: Readonly<GfxEffects> = NO_EFFECTS;
   const isCompiled = (s: RetailShaderStep): boolean => s.compile === 'always' || chosen[s.compile.effect] === true;
-  const compiled = (): RetailShaderStep[] => steps.filter(isCompiled);
+  /** The compiled steps in splice order, rebuilt only by add, remove and setCompiled (updateScaffold runs per frame). */
+  let compiledCache: readonly RetailShaderStep[] | null = null;
+  const compiled = (): readonly RetailShaderStep[] => (compiledCache ??= steps.filter(isCompiled));
 
   const extension: RetailShaderExtension = (shader, kind) => {
     if (kind === 'sky') return;
@@ -328,8 +330,12 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
     add(step) {
       if (!GFX_ID_PATTERN.test(step.id)) throw new Error(`shaderRegistry: bad step id '${step.id}'`);
       if (steps.some((s) => s.id === step.id)) throw new Error(`shaderRegistry: duplicate step id '${step.id}'`);
-      if (step.compile !== 'always' && !(typeof step.compile === 'object' && step.compile !== null && step.compile.effect in NO_EFFECTS)) {
+      if (step.compile !== 'always' && !(typeof step.compile === 'object' && step.compile !== null && Object.hasOwn(NO_EFFECTS, step.compile.effect))) {
         throw new Error(`shaderRegistry: step '${step.id}' compile must be 'always' or { effect } naming a GfxEffects key`);
+      }
+      if (step.needsDirect && !step.usesDirect) {
+        // needsDirect turns on a share this step never compiled: it would never apply. Say so at registration.
+        throw new Error(`shaderRegistry: step '${step.id}' has needsDirect without usesDirect`);
       }
       const taken = new Set<string>(Object.keys(scaffold));
       for (const s of steps) for (const n of Object.keys(s.uniforms ?? {})) taken.add(n);
@@ -340,11 +346,12 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       seq.set(step, registered++);
       steps.push(step);
       steps.sort((a, b) => a.order - b.order || seq.get(a)! - seq.get(b)!);
-      return () => { const i = steps.indexOf(step); if (i >= 0) steps.splice(i, 1); };
+      compiledCache = null;
+      return () => { const i = steps.indexOf(step); if (i >= 0) { steps.splice(i, 1); compiledCache = null; } };
     },
     get ids() { return steps.map((s) => s.id); },
     get compiledIds() { return compiled().map((s) => s.id); },
-    setCompiled(effects) { chosen = Object.freeze({ ...effects }); },
+    setCompiled(effects) { chosen = Object.freeze({ ...effects }); compiledCache = null; },
     cacheKey() {
       const ids = compiled().map((s) => s.id);
       const base = ids.length ? `${SCAFFOLD_CACHE_KEY}:${ids.join('.')}` : SCAFFOLD_CACHE_KEY;
@@ -357,7 +364,7 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       let ceiling: number = SCAFFOLD_DEFAULTS.dwCeiling;
       for (const s of compiled()) {
         if (s.needsRawLight?.(ctx)) raw = true;
-        if (s.usesDirect && s.needsDirect?.(ctx)) direct = true;
+        if (s.needsDirect?.(ctx)) direct = true; // add() refuses needsDirect without usesDirect
         const c = s.lightCeiling?.(ctx);
         if (c !== undefined && c > ceiling) ceiling = c;
       }

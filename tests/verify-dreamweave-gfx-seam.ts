@@ -44,7 +44,7 @@ import { ModelRenderer, modelMeshHooks } from '../packages/renderer/src/models/M
 import { prepareSurfaceMesh, surfaceMeshHooks, CLIP_LIST_KEY, type MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
-import { captureGfxGolden, WAVE_B_FEATURES, type GfxGolden } from './_harness/gfxGolden.ts';
+import { captureGfxGolden, stringifyGfxGolden, WAVE_B_FEATURES, type GfxGolden } from './_harness/gfxGolden.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -768,18 +768,19 @@ describe('Wave B seam: the world env', () => {
 });
 
 describe('Wave B seam: gfx-ab expectation tables', () => {
-  it('base: every scene gets classic vs classic, fx:none, fx:raw and classic@end, all identical; waveb appends the phase tables', () => {
+  it('base: every scene gets classic vs classic, fx:none, fx:raw, fx:direct and classic@end, all identical; waveb appends the phase tables', () => {
     expect(BASE_TABLE.rows.map((r) => [r.scene, r.a, r.b, r.expect])).toEqual([
       ['*', 'classic', 'classic', 'identical'],
       ['*', 'classic', 'fx:none', 'identical'],
       ['*', 'classic', 'fx:raw', 'identical'],
+      ['*', 'classic', 'fx:direct', 'identical'],
       ['*', 'classic', 'classic@end', 'identical'],
     ]);
     // waveb = base first, then each phase's own rows, each tagged with its table.
     const w = resolveExpect('waveb');
-    expect(w.rows.slice(0, 4).map((r) => r.table)).toEqual(['base', 'base', 'base', 'base']);
+    expect(w.rows.slice(0, 5).map((r) => r.table)).toEqual(['base', 'base', 'base', 'base', 'base']);
     const phaseRows = [...LOOK_TABLE.rows, ...POST_TABLE.rows, ...LIGHTS_TABLE.rows].length;
-    expect(w.rows.length).toBe(4 + phaseRows);
+    expect(w.rows.length).toBe(5 + phaseRows);
   });
 
   it('the fx:raw debug handle forces the raw branch through updateScaffold, and install exposes it on the debug bag only', () => {
@@ -833,6 +834,13 @@ describe('Wave C seam: the Medium golden (byte-identical to e99b3b1)', () => {
       'object|d3d', 'object|software1999', 'sky|d3d', 'sky|software1999',
     ]);
     expect(GOLDEN.extensionKey).toBe('gfx1:hemi.hdr.lights');
+  });
+
+  it('the fixture file is pure ASCII and is exactly stringifyGfxGolden of its contents', () => {
+    const text = readFileSync(join(__dirname, 'fixtures', 'gfx-wave-b-medium-golden.json'), 'utf8');
+    expect(/[^\x00-\x7f]/.test(text)).toBe(false);
+    expect(stringifyGfxGolden(GOLDEN)).toBe(text);
+    expect(Object.values(GOLDEN.patchFragment).some((f) => /[^\x00-\x7f]/.test(f)) || Object.values(GOLDEN.patchVertex).some((v) => /[^\x00-\x7f]/.test(v))).toBe(true); // escapes decode back
   });
 
   it('Wave B\'s steps only, Medium chosen: every program (vertex, fragment, uniforms, key) and patchLambertVertex/Fragment equal the fixture', () => {
@@ -1269,5 +1277,108 @@ describe('Wave C seam: upstream hooks (null by default; called once per sub-mesh
     vi.spyOn(console, 'error').mockImplementation(() => {});
     surfaceMeshHooks.prepared = () => { throw new Error('hook'); };
     expect(orders()).toEqual(plain);
+  });
+});
+
+// ---------------------------------------------------------------- review follow-ups (F3, F5, F6)
+
+/** three's include resolution (WebGLProgram's resolveIncludes), applied recursively. */
+function resolveChunks(src: string): string {
+  return src.replace(/^[ \t]*#include +<([\w.]+)>/gm, (_m, name: string) => {
+    const chunk = (THREE.ShaderChunk as Record<string, string>)[name];
+    if (chunk === undefined) throw new Error(`no ShaderChunk ${name}`);
+    return resolveChunks(chunk);
+  });
+}
+
+/** A small GLSL preprocessor: #if/#ifdef/#ifndef/#elif/#else/#endif, #define/#undef, defined(). Returns the active lines and the final defines. */
+function preprocess(src: string, defines: Record<string, string>): { lines: string[]; defs: Map<string, string> } {
+  const defs = new Map(Object.entries(defines));
+  const frames: Array<{ cond: boolean; taken: boolean }> = [];
+  const live = () => frames.every((f) => f.cond);
+  const evalCond = (expr: string): boolean => {
+    let e = expr.replace(/\/\/.*$/, '').replace(/defined\s*\(\s*(\w+)\s*\)|defined\s+(\w+)/g, (_m, a?: string, b?: string) => (defs.has((a ?? b)!) ? '1' : '0'));
+    for (let i = 0; i < 4; i++) e = e.replace(/\b[A-Za-z_]\w*\b/g, (id) => (defs.has(id) ? `(${defs.get(id) || '1'})` : '0'));
+    return Boolean(new Function(`return (${e});`)());
+  };
+  const lines: string[] = [];
+  for (const raw of src.split('\n')) {
+    const t = raw.trim();
+    let m: RegExpMatchArray | null;
+    if ((m = t.match(/^#\s*(ifdef|ifndef)\s+(\w+)/))) { const d = defs.has(m[2]); const c = m[1] === 'ifdef' ? d : !d; frames.push({ cond: c, taken: c }); }
+    else if ((m = t.match(/^#\s*if\s+(.*)$/))) { const c = live() ? evalCond(m[1]) : false; frames.push({ cond: c, taken: c }); }
+    else if ((m = t.match(/^#\s*elif\s+(.*)$/))) { const f = frames.at(-1)!; if (f.taken) f.cond = false; else { f.cond = evalCond(m[1]); f.taken = f.cond; } }
+    else if (/^#\s*else\b/.test(t)) { const f = frames.at(-1)!; f.cond = !f.taken; f.taken = true; }
+    else if (/^#\s*endif\b/.test(t)) frames.pop();
+    else if (!live()) continue;
+    else if ((m = t.match(/^#\s*define\s+(\w+)(?:\s+(.*))?$/))) defs.set(m[1], (m[2] ?? '').trim());
+    else if ((m = t.match(/^#\s*undef\s+(\w+)/))) defs.delete(m[1]);
+    else lines.push(raw);
+  }
+  expect(frames).toEqual([]);
+  return { lines, defs };
+}
+
+describe('Wave C seam: review follow-ups', () => {
+  it('F3: DW_FACE_SIGN undoes three\'s back-face flip exactly on double-sided, non-flat landscape and AC_CULL_NONE programs; DW_VERTEX_DIRECT takes the back varying exactly where DW_VERTEX_RAW does', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('probe', 1, { usesDirect: true }));
+    const fs = extended(reg, 'object').fragmentShader;
+    const FLIP = '( gl_FrontFacing ? 1.0 : - 1.0 )';
+    const rows: string[] = [];
+    for (const ds of [false, true]) for (const flat of [false, true]) for (const land of [false, true]) for (const cull of [false, true]) {
+      const d: Record<string, string> = {};
+      if (ds) d.DOUBLE_SIDED = ''; if (flat) d.FLAT_SHADED = ''; if (land) d.AC_LANDSCAPE = ''; if (cull) d.AC_CULL_NONE = '';
+      const { defs } = preprocess(fs, d);
+      const back = ds && !land && !cull; // GLSL_BACK_LIGHT
+      const wantSign = ds && !flat && (land || cull) ? FLIP : '1.0';
+      const got = [defs.get('DW_FACE_SIGN'), defs.get('DW_VERTEX_DIRECT')!.includes('vDwDirectBack'), defs.get('DW_VERTEX_RAW')!.includes('vDwRawBack')];
+      if (JSON.stringify(got) !== JSON.stringify([wantSign, back, back])) rows.push(`${JSON.stringify(d)} -> ${JSON.stringify(got)}`);
+    }
+    expect(rows).toEqual([]);
+  });
+
+  it('F5: the worst-case expanded program (double-sided lit object, High, share compiled) declares at most 13 varying rows, leaving 2 of WebGL2\'s 15 for Phases 4 and 5', () => {
+    const reg = createRetailShaderRegistry();
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, registry: reg });
+    reg.debugForceDirect = true;
+    const { vertexShader } = extended(reg, 'object');
+    inst.uninstall();
+    const defines = {
+      DOUBLE_SIDED: '', USE_MAP: '', MAP_UV: 'uv', USE_FOG: '', USE_INSTANCING: '',
+      NUM_DIR_LIGHTS: '1', NUM_POINT_LIGHTS: '1', NUM_SPOT_LIGHTS: '0', NUM_RECT_AREA_LIGHTS: '0', NUM_HEMI_LIGHTS: '0',
+      NUM_DIR_LIGHT_SHADOWS: '0', NUM_POINT_LIGHT_SHADOWS: '0', NUM_SPOT_LIGHT_SHADOWS: '0', NUM_SPOT_LIGHT_MAPS: '0', NUM_CLIPPING_PLANES: '0',
+    };
+    const { lines } = preprocess(resolveChunks(vertexShader), defines);
+    const ROWS: Record<string, number> = { float: 1, vec2: 1, vec3: 1, vec4: 1, mat3: 3, mat4: 4 };
+    const varyings = lines.map((l) => l.match(/^\s*varying\s+(?:(?:highp|mediump|lowp)\s+)?(\w+)\s+(\w+)/)).filter((m) => m !== null).map((m) => [m![2], m![1]]);
+    const rows = varyings.reduce((n, [, t]) => n + (ROWS[t] ?? 4), 0);
+    const names = varyings.map(([n]) => n);
+    for (const n of ['vViewPosition', 'vNormal', 'vMapUv', 'vFogDepth', 'vAcLight', 'vAcLightBack', 'vDwRaw', 'vDwRawBack', 'vDwDirect', 'vDwDirectBack']) expect(names).toContain(n);
+    console.info(`[F5] worst-case object varyings: ${rows} rows (${names.join(', ')})`);
+    expect(new Set(names).size).toBe(names.length);
+    expect(rows).toBeLessThanOrEqual(13);
+  });
+
+  it('F6: add() refuses needsDirect without usesDirect', () => {
+    const reg = createRetailShaderRegistry();
+    expect(() => reg.add(step('bad', 1, { needsDirect: () => true }))).toThrow(/needsDirect without usesDirect/);
+    expect(() => reg.add(step('bad2', 1, { needsDirect: () => true, usesDirect: false }))).toThrow(/needsDirect without usesDirect/);
+    expect(reg.ids).toEqual([]);
+    reg.add(step('ok', 1, { needsDirect: () => true, usesDirect: true }));
+    expect(reg.ids).toEqual(['ok']);
+  });
+
+  it('F8: the compiled list follows add, remove and setCompiled', () => {
+    const reg = createRetailShaderRegistry();
+    const rm = reg.add(step('shadows', STEP_ORDER.shadows, { compile: { effect: 'shadows' } }));
+    expect(reg.compiledIds).toEqual([]);
+    reg.setCompiled(HIGH);
+    expect(reg.compiledIds).toEqual(['shadows']);
+    reg.add(step('hemi', STEP_ORDER.hemi));
+    expect(reg.compiledIds).toEqual(['hemi', 'shadows']);
+    rm();
+    expect(reg.compiledIds).toEqual(['hemi']);
+    expect(() => reg.add(step('x', 1, { compile: { effect: 'toString' as never } }))).toThrow(/compile must be/); // own keys only
   });
 });

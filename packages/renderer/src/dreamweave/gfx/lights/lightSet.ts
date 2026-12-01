@@ -183,8 +183,9 @@ const LIGHTS_FRAGMENT_LOOP = `
 export const LIGHTS_FRAGMENT_LIGHT = `\t\tvec3 dwLN = normalize( normal );${LIGHTS_FRAGMENT_LOOP}`;
 /**
  * Where the direct share compiles (Wave C, High): the same loop on the seam's shading normal `dwPN`, so it
- * follows Phase 5's smoothed normal. Same value as `normalize( normal )` except on back faces of AC_CULL_NONE
- * materials (the portal tunnel), where `dwPN` keeps retail's front-normal side.
+ * follows Phase 5's smoothed normal. Same value as `normalize( normal )` except on back faces of landscape and
+ * AC_CULL_NONE materials (double-sided terrain, the portal tunnel), where `dwPN` keeps retail's front-normal side
+ * (DW_FACE_SIGN, shaderRegistry.ts).
  */
 export const LIGHTS_FRAGMENT_LIGHT_DIRECT = `\t\tvec3 dwLN = dwPN;${LIGHTS_FRAGMENT_LOOP}`;
 

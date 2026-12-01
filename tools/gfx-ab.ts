@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  APPLY_VARIANT_JS, DEBUG_DEFAULTS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  APPLY_VARIANT_JS, DEBUG_DEFAULTS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   rowsForScene, runScenes, variantJs, variantSpec, warmVariantJs,
   type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
@@ -76,7 +76,7 @@ const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Arra
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}
     return { stats, w, h };
   } catch (e) { return { err: String(e && e.message || e) }; }
-  finally { try { applyVariant(gfx, ${JSON.stringify(variantSpec('classic'))}, defaults); } catch (_) {} } // Classic, every effect off, every debug switch back at its default
+  finally { ${RESTORE_CLASSIC_JS} } // Classic, every effect off, every debug switch back at its default; the two are separate tries
 })()`;
 
 /** One kept capture as a PNG data URL (readPixels is bottom-up; the canvas is flipped to match what the screen shows). */
