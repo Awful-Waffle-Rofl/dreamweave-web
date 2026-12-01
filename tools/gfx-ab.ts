@@ -3,7 +3,7 @@
  *   1. same-frame pixel A/B against Classic: render + read pixels with classic, switch preset, render + read again in ONE page task,
  *      so nothing else moves between the reads (the method of tools/perf-render-ab.ts); max / mean channel difference and the share of
  *      pixels over a tolerance. A classic-vs-classic control row is the harness noise floor.
- *   2. frame cost: GPU time (EXT_disjoint_timer_query_webgl2 when present), CPU time inside the world renderer.render(), and the rAF
+ *   2. frame cost: GPU time (EXT_disjoint_timer_query_webgl2 when present), CPU time inside the whole SceneManager.render() (world draw plus every pipeline pass), and the rAF
  *      interval; median and p95; presets interleaved over rounds to cancel drift; optional CDP CPU throttle and pinned render scale.
  * `--expect-identical` is the Phase 0 acceptance gate: no effect exists yet, so every preset must match Classic.
  *
@@ -15,7 +15,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
-import { adminCommand, enterWorld, REPO, sessionArgs, waitFor } from './lib/game-session.ts';
+import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
   SCENES, UsageError, USAGE, abRow, costSummary, overallVerdict, parseArgs, pixelDiffStats, renderMarkdown,
   type CostSample, type Options, type Report, type SceneReport, type PixelDiffStats,
@@ -25,8 +25,9 @@ import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract
 // tsx's keepNames wraps named functions in __name(); page code built from function source needs the shim.
 (globalThis as unknown as { __name: (f: unknown) => unknown }).__name = (f) => f;
 
-const GFX_MISSING = 'window.__ac.gfx is missing: this build has no Enhanced Graphics controller (GfxController, packages/renderer/src/dreamweave/gfx/contract.ts). '
-  + 'Run this tool against a build that includes the Phase 0 pipeline/settings tracks.';
+const GFX_MISSING = 'window.__ac.gfx is missing. Either this build has no Enhanced Graphics controller (GfxController, packages/renderer/src/dreamweave/gfx/contract.ts: '
+  + 'run against a build with the Phase 0 pipeline/settings tracks), or the page did not expose the debug globals: window.__ac only exists behind the '
+  + 'debug-globals gate (`?debug` on a URL-overrides build, or the Vite dev server).';
 
 /** Hide every element but the world canvas (the spike's trick); the world canvas is whatever sceneManager.renderer draws into. */
 const HIDE_HUD_JS = `(() => {
@@ -76,18 +77,21 @@ const abJs = (preset: string, control: boolean): string => `(() => {
  * counter. window.__gfxab.run(n) resolves with per-frame arrays once n frames have passed and the queries have drained.
  */
 const INSTALL_RECORDER_JS = `(() => {
-  const ac = window.__ac; const sm = ac.sceneManager; const r = sm.renderer; const gl = r.getContext();
+  const ac = window.__ac; const sm = ac.sceneManager; const gl = sm.renderer.getContext();
   if (window.__gfxab) return true;
   const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
-  const st = { on: false, cur: -1, cpu: [], gpu: [], pending: [], depth: 0, orig: r.render };
-  const orig = r.render;
-  r.render = function (scene, cam) {
-    if (!st.on || st.depth > 0 || scene !== sm.scene) return orig.call(this, scene, cam);
+  const st = { on: false, cur: -1, cpu: [], gpu: [], pending: [], depth: 0 };
+  // Time the WHOLE sm.render() (scene pass plus every pipeline pass: composite, AO, bloom ...), not renderer.render, so effect cost counts.
+  // One TIME_ELAPSED query may be active at a time, so a nested sm.render() (depth > 0) is just passed through.
+  const hadOwn = Object.prototype.hasOwnProperty.call(sm, 'render');
+  const orig = sm.render;
+  sm.render = function (...args) {
+    if (!st.on || st.depth > 0) return orig.apply(this, args);
     st.depth++;
     let q = null;
     if (ext) { try { q = gl.createQuery(); gl.beginQuery(ext.TIME_ELAPSED_EXT, q); } catch (_) { q = null; } }
     const t0 = performance.now();
-    try { return orig.call(this, scene, cam); }
+    try { return orig.apply(this, args); }
     finally {
       const dt = performance.now() - t0;
       if (q) { try { gl.endQuery(ext.TIME_ELAPSED_EXT); st.pending.push({ q, f: st.cur }); } catch (_) {} }
@@ -95,7 +99,7 @@ const INSTALL_RECORDER_JS = `(() => {
       st.depth--;
     }
   };
-  const drain = (force) => {
+  const drain = () => {
     if (!ext) return;
     const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
     st.pending = st.pending.filter((p) => {
@@ -106,7 +110,7 @@ const INSTALL_RECORDER_JS = `(() => {
   };
   window.__gfxab = {
     hasTimer: !!ext,
-    restore() { r.render = orig; },
+    restore() { if (hadOwn) sm.render = orig; else delete sm.render; },
     run(n) {
       return new Promise((resolve) => {
         st.cpu = []; st.gpu = []; st.pending = []; st.cur = -1; st.on = true;
@@ -275,6 +279,6 @@ async function main(): Promise<number> {
 
 main().then((code) => process.exit(code), (e) => {
   if (e instanceof UsageError) { console.error(`gfx-ab: ${e.message}\n\n${USAGE}`); process.exit(2); }
-  console.error(e instanceof Error ? e.stack ?? e.message : e);
+  console.error(redactSecrets(e instanceof Error ? e.stack ?? e.message : String(e)));
   process.exit(1);
 });

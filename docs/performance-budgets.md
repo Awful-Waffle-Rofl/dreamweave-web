@@ -613,7 +613,7 @@ table to stdout. The report's `origin` is the page origin only; `AC_URL` carries
   (default 2/255), or when the control itself fails. Without the flag the verdict is printed but never changes the exit code.
 - **Frame cost.** Per scene and preset, `--frames` frames (default 300) spread over `--rounds` interleaved rounds (default 3, every preset
   once per round), reported as median / p95: GPU ms (`EXT_disjoint_timer_query_webgl2`; `n/a` when the browser lacks it), CPU ms inside the
-  world `renderer.render()` (summed when a frame renders more than once), and the rAF interval (vsync-bound, so a floor, not a cost: read the
+  whole `SceneManager.render()`, so pipeline passes count (summed when a frame renders more than once), and the rAF interval (vsync-bound, so a floor, not a cost: read the
   first two columns for a regression). GPU time is per frame, summed over the world renders of that frame.
 - **`--throttle <n>`** applies the CDP CPU throttle to the frame-cost phase only (see "The standing 4x CPU-throttled number"); it is reset
   to 1 on exit and on error.

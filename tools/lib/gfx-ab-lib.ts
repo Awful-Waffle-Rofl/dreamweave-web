@@ -238,7 +238,7 @@ export function summarize(values: readonly number[]): Summary | null {
 export interface CostSample {
   /** requestAnimationFrame interval, ms (vsync-bound: a floor, not the cost). */
   frameMs: number[];
-  /** Sum of the world renderer.render() CPU time in each frame, ms. */
+  /** Sum of the SceneManager.render() CPU time (world draw plus every pipeline pass) in each frame, ms. */
   renderCpuMs: number[];
   /** GPU time of the world renders per frame, ms (empty when the timer extension is missing). */
   gpuMs: number[];
