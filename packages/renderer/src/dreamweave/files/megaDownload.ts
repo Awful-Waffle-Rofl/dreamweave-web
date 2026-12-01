@@ -636,11 +636,29 @@ export class MegaDownload {
     const s = await readFolderSidecar(folder.handle, this.archive.pins);
     this.sidecar = { v: 1, updatedAt: new Date(this.wallNow()).toISOString(), files: { ...(s?.files ?? {}) } };
     const strays: string[] = [];
+    let recovered = false;
     for (const pin of this.archive.entries) {
       if (await this.folderHas(pin)) { this.vouched.add(pin.role); continue; }
       // An empty file is never the player's data (it is what an interrupted download of ours can leave behind).
       const f = await folder.file(pin.name);
-      if (f && f.size > 0) strays.push(pin.name);
+      if (!f || f.size === 0) continue;
+      // The pinned file itself (ours, when a run stopped between its commit and its sidecar entry, or an identical
+      // copy the player put there): hash it here, no network, and adopt it. Anything else is the player's file.
+      if (f.size === pin.uncompressedSize && matchesPin(pin.role, f.size, await this.hashFolderFile(pin.name, f), this.archive.pins)) {
+        await this.folderEntry(pin, f.size, this.archive.pins[pin.role]!.sha256);
+        this.vouched.add(pin.role);
+        recovered = true;
+        continue;
+      }
+      strays.push(pin.name);
+    }
+    if (recovered) {
+      try {
+        await this.saveSidecar();
+      } catch (e) {
+        if (isStorageWriteError(e)) throw new FatalDownloadError(storageFailureMessage(SIDECAR_FILE_NAME, e, `the folder "${folder.handle.name}"`));
+        throw e;
+      }
     }
     if (strays.length && !this.overwrite) {
       throw new FolderTargetError('folder-has-game-files', `The folder "${folder.handle.name}" already has ${strays.join(', ')}, which DreamWeave did not download there. They are left as they are: use them as your game files, or choose to replace them.`);
@@ -697,23 +715,47 @@ export class MegaDownload {
 
   /** After `w`'s file committed in the folder: record it (full hash, size, lastModified, sample) in the sidecar. */
   private async recordFolderFile(w: Work, sha: string): Promise<void> {
-    const where = this.folder!.handle.name;
-    let file: FolderFile | null;
-    let sample: string;
-    try {
-      file = await this.folder!.file(w.pin.name);
-      if (!file || file.size !== w.written) throw new Error(`it is ${file ? `${file.size} bytes, not ${w.written}` : 'not there'} after it was written`);
-      sample = await sampleFingerprint(file);
-    } catch (e) {
-      throw isFolderTargetError(e) ? e : folderIoError(w.pin.name, where, e);
-    }
-    this.sidecar!.files[w.pin.role] = { name: w.pin.name, size: file.size, lastModified: file.lastModified, sha256: sha, sample, pinned: true };
+    await this.folderEntry(w.pin, w.written, sha);
     try {
       await this.saveSidecar();
     } catch (e) {
       if (isStorageWriteError(e)) throw await this.storageFailed(w, e, SIDECAR_FILE_NAME);
       throw e;
     }
+  }
+
+  /**
+   * Put `pin`'s file, as the folder shows it now, into the in-memory sidecar with `sha` (already verified against the
+   * pin by the caller) and its sample fingerprint. The caller saves the sidecar.
+   */
+  private async folderEntry(pin: ArchiveEntryPin, expectedSize: number, sha: string): Promise<void> {
+    const where = this.folder!.handle.name;
+    let file: FolderFile | null;
+    let sample: string;
+    try {
+      file = await this.folder!.file(pin.name);
+      if (!file || file.size !== expectedSize) throw new Error(`it is ${file ? `${file.size} bytes, not ${expectedSize}` : 'not there'}`);
+      sample = await sampleFingerprint(file);
+    } catch (e) {
+      throw isFolderTargetError(e) ? e : folderIoError(pin.name, where, e);
+    }
+    this.sidecar!.files[pin.role] = { name: pin.name, size: file.size, lastModified: file.lastModified, sha256: sha, sample, pinned: true };
+  }
+
+  /** SHA-256 (lower-case hex) of a file in the folder, read in INFLATE_CHUNK slices. A read failure is 'folder-io'. */
+  private async hashFolderFile(name: string, file: FolderFile): Promise<string> {
+    const h = new Sha256();
+    try {
+      for (let at = 0; at < file.size; at += INFLATE_CHUNK) {
+        const end = Math.min(file.size, at + INFLATE_CHUNK);
+        const b = new Uint8Array(await file.slice(at, end).arrayBuffer());
+        if (b.byteLength !== end - at) throw new Error(`short read at ${at}: ${b.byteLength} of ${end - at} bytes`);
+        h.update(b);
+      }
+    } catch (e) {
+      throw folderIoError(name, this.folder!.handle.name, e);
+    }
+    return h.digestHex();
   }
 
   /** Every file is in the folder: bind it (mode 'dreamweave'), so the boot reads the files from it (datSource.ts). */

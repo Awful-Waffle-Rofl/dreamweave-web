@@ -108,6 +108,9 @@ function permissionError(folderName: string, cause?: unknown): FolderTargetError
 
 /** A file in the folder could not be read (not a refusal, not absent): FolderTargetError('folder-io'), naming both. */
 export function folderIoError(name: string, folderName: string, cause: unknown): FolderTargetError {
+  if (errName(cause) === 'TypeMismatchError') {
+    return new FolderTargetError('folder-io', `The folder "${folderName}" has a folder named ${name}, where the game file goes. Rename or remove it, then start again; the download continues.`);
+  }
   return new FolderTargetError('folder-io', `${name} in the folder "${folderName}" could not be read (${errName(cause) || 'Error'}: ${errText(cause)}). Close any program using it and start again; the download continues.`);
 }
 
