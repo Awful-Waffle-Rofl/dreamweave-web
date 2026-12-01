@@ -24,6 +24,8 @@ import { PreviewFigures, type CharacterLook } from '../packages/renderer/src/dre
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { buildChargenSet, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 const GOLDEN = readFileSync(resolve(__dirname, 'fixtures/dreamweave-character-summaries-v1-golden.json'), 'utf8');
 
@@ -56,6 +58,85 @@ describe('look ids are read the way the ObjDesc wire reads them', () => {
     expect(look.anim_parts.map((a) => a.model)).toEqual([0x010004b9, 0x01000477]);
     expect(look.held?.[0]?.palette).toBe(0x04000bef);
     expect(look.held?.[0]?.sub_palettes[0]?.id).toBe(0x04000472);
+  });
+});
+
+describe('the doll registers its parts with a level-0 degrade system (no DAT)', () => {
+  const BASE = 0x010004b9;
+  const DETAIL = 0x01001797;
+  const chain: DegradeChain = {
+    infoId: 0x110007a0,
+    degrades: [
+      { gfxObjId: DETAIL, degradeMode: 1, minDist: 0, idealDist: 8, maxDist: 8 },
+      { gfxObjId: BASE, degradeMode: 1, minDist: 2, idealDist: 10, maxDist: 10 },
+    ],
+    levelIds: [DETAIL, BASE],
+    sortCenter: new THREE.Vector3(),
+  };
+  const noFetch: FetchFn = async () => new Response('', { status: 404 });
+  const basePart = () => {
+    const part = new THREE.Group();
+    const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    m.name = 'base';
+    part.add(m);
+    return part;
+  };
+  const detail = () => {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    return g;
+  };
+
+  it('pinned at level 0, and wired into the doll\'s setup builds', () => {
+    const figures = new PreviewFigures(new ChargenSetFetcher({ fetch: noFetch }));
+    expect(figures.lod.forceLevel).toBe(0);
+    expect((figures.setups as unknown as { degradeLod: unknown }).degradeLod).toBe(figures.lod);
+    const built = new THREE.Group();
+    vi.spyOn(figures.setups, 'createSetupMeshWithOverrides').mockReturnValue(built);
+    const look: CharacterLook = { setup: 0x0200004e, motion: 0, palette: 0, sub_palettes: [], texture_changes: [], anim_parts: [] };
+    const b = figures.buildLook(look);
+    // The player's own figure: never degraded, never re-oriented by a distance pass.
+    expect(b.group?.userData[DegradeLod.NO_DEGRADE_KEY]).toBe(true);
+    figures.dispose();
+  });
+
+  it('releaseExcept retires the degrade entries of figures that left the screen', () => {
+    const figures = new PreviewFigures(new ChargenSetFetcher({ fetch: noFetch }));
+    figures.lod.setChain(BASE, chain);
+    const scene = new THREE.Scene();
+    const shown = new THREE.Group();
+    const gone = new THREE.Group();
+    const a = basePart(); shown.add(a); scene.add(shown);
+    const b = basePart(); gone.add(b);
+    figures.lod.attachPart(a, BASE, detail, shown);
+    figures.lod.attachPart(b, BASE, detail, gone);
+    expect(figures.lod.partCount).toBe(2);
+    figures.releaseExcept([shown]);
+    expect(figures.lod.partCount).toBe(1);
+    figures.dispose();
+    expect(figures.lod.partCount).toBe(0);
+  });
+
+  it('a part whose level-0 GfxObj missed falls back to its own base instead of drawing nothing', () => {
+    const lod = new DegradeLod(null);
+    lod.setChain(BASE, chain);
+    const part = basePart();
+    lod.attachPart(part, BASE, () => { noteDatMiss(); return null; });
+    expect(part.getObjectByName('base')!.visible).toBe(false);
+    lod.fallBackToBase();
+    expect(part.getObjectByName('base')!.visible).toBe(true);
+    expect(lod.partCount).toBe(0);
+    lod.dispose();
+  });
+
+  it('a disposed degrade system no longer hears DAT arrivals', async () => {
+    const lod = new DegradeLod(null);
+    lod.setChain(BASE, chain);
+    lod.attachPart(basePart(), BASE, () => { noteDatMiss(); return null; });
+    lod.dispose();
+    noteDatMissResolved();
+    await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS * 3));
+    expect((lod as unknown as { retryUnresolved: boolean }).retryUnresolved).toBe(false);
   });
 });
 

@@ -323,6 +323,7 @@ export class PreviewFigures {
     this.fetcher.resident.takeMisses();
     const sex = this.sex(heritage, gender);
     const group = this.builder.buildCharacterModel(heritage as Heritage, gender as Gender, appearance, sex ? appearanceSetupId(sex, appearance) : 0);
+    this.ownFigure(group);
     return settle(group, this.fetcher.resident.takeMisses());
   }
 
@@ -388,7 +389,18 @@ export class PreviewFigures {
 
   /** One held item's mesh (tests override it): the world's wielded-item builder over this stack. */
   protected buildHeldMesh(item: HeldItemLook): THREE.Object3D | null {
-    return buildWieldedItemMesh(this.setups, heldVisual(item), item.placement, (id) => this.appearance.loadPaletteColors(id));
+    const mesh = buildWieldedItemMesh(this.setups, heldVisual(item), item.placement, (id) => this.appearance.loadPaletteColors(id));
+    this.lod.fallBackToBase();
+    return mesh;
+  }
+
+  /**
+   * A doll figure is the player's own: its parts are never degraded (retail's player_iid rule, DegradeLod), so no
+   * distance pass ever re-picks or re-orients them. A part whose level-0 GfxObj missed draws its base instead of nothing.
+   */
+  private ownFigure(group: THREE.Object3D | null): void {
+    if (group) group.userData[DegradeLod.NO_DEGRADE_KEY] = true;
+    this.lod.fallBackToBase();
   }
 
   /** prepareLook's second half: drop what neither source has, fetch the rest from the set. */
@@ -447,6 +459,7 @@ export class PreviewFigures {
       const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
       const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
       if (group) group.name = 'player_character';
+      this.ownFigure(group);
       return settle(group, this.fetcher.resident.takeMisses());
     });
   }
@@ -481,5 +494,6 @@ export class PreviewFigures {
     this.setups.clear();
     this.clothing.clear();
     this.appearance.clear();
+    this.lod.dispose();
   }
 }
