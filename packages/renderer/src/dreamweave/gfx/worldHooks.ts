@@ -1,7 +1,8 @@
 /**
  * Enhanced Graphics (Wave B seam): world events the streamer reports in the DreamWeave edition
  * (main.ts forwards LandblockObjectStreamer's `staticPlaced` / `blockUnloaded` deps here). Called
- * whatever the preset, so they must stay cheap. Phase 3 (lights) fills `gfxWorldHooks.impl`.
+ * whatever the preset, so they must stay cheap. Phase 3 (lights) fills `gfxWorldHooks.impl`
+ * with its static light index.
  *
  * The forwarders never throw: they run inside the streamer's load generator, where a throw would lose
  * the block for the session, so an error is logged once and swallowed.
@@ -11,6 +12,7 @@
  * statics with no later `blockUnloaded`. A rebuild reports `blockUnloaded` and then its statics again.
  */
 import type * as THREE from 'three';
+import { staticLightIndex } from './lights/staticLights.js';
 
 export interface GfxWorldHookImpl {
   /** A landblock static with a Setup id was placed at `world` (read-only: copy it to keep it). */
@@ -27,11 +29,11 @@ function report(where: string, err: unknown): void {
 }
 
 export const gfxWorldHooks = {
-  /** What the forwarders call (stubs until Phase 3). */
-  impl: {
-    staticPlaced() {},
-    blockUnloaded() {},
-  } as GfxWorldHookImpl,
+  /**
+   * What the forwarders call: Phase 3's outdoor static light index (lights/staticLights.ts), which dedupes
+   * by block and keeps statics reported before install pending until it has the Setup lookup.
+   */
+  impl: staticLightIndex as GfxWorldHookImpl,
   staticPlaced(blockKey: number, setupId: number, world: THREE.Matrix4): void {
     try { gfxWorldHooks.impl.staticPlaced(blockKey, setupId, world); } catch (err) { report('staticPlaced', err); }
   },
