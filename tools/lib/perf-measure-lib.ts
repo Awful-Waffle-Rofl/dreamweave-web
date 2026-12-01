@@ -966,8 +966,28 @@ export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { b
 
 /** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
 export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
+/**
+ * The server-message drain AFTER startGame, over long frames (tools/hitch-causes.ts, perf-login-hitch files). Frames are walked in start
+ * order: in the frame that holds startGame, onSessionEvent minus startGame (startGame is nested in it); in every LATER frame, the whole
+ * onSessionEvent (the queued drain carrying on). `unknown` is set when an onSessionEvent frame comes before any startGame frame: its
+ * share cannot be placed, so the row prints `?`. An estimate: each input is the top-14 inclusive entry of its frame.
+ */
+export function afterStartGame(frames: Array<{ start: number; onSessionEventMs: number; startGameMs: number }>): { sum: number; worst: number; unknown: boolean } {
+  let seen = false, sum = 0, worst = 0, unknown = false;
+  for (const f of [...frames].sort((a, b) => a.start - b.start)) {
+    let ms = 0;
+    if (f.startGameMs > 0) { seen = true; ms = f.onSessionEventMs >= f.startGameMs ? f.onSessionEventMs - f.startGameMs : 0; }
+    else if (f.onSessionEventMs > 0) { if (seen) ms = f.onSessionEventMs; else unknown = true; }
+    sum += ms; worst = Math.max(worst, ms);
+  }
+  return { sum, worst, unknown };
+}
+
 /** A content difference smaller than this many objects is snapshot noise (one object spawning a frame earlier), never a difference. */
 export const CONTENT_ABS_FLOOR = 5;
+/** A block COUNT is not snapshot noise: one block short of the 9-block ring is a real difference, so the shown-block rows use a floor of 1. */
+export const BLOCK_COUNT_ABS_FLOOR = 1;
+export const absFloorOf = (measure: string): number => (/shownBlocks@(?:state5|settled)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
 
 /** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
 export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
@@ -1026,9 +1046,9 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
   for (const r of rows) {
     if (r.kind !== 'content' || r.spread === null) continue;
     if (r.excludedBy) { excluded.push(`${r.measure}: not measured by ${r.excludedBy} (excluded from the content gate)`); continue; }
-    if (r.missing || ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR)) problemRows.push(r.measure);
+    if (r.missing || ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= absFloorOf(r.measure))) problemRows.push(r.measure);
     if (r.missing) problems.push(`${r.measure} measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs`);
-    else if ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
+    else if ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= absFloorOf(r.measure)) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
   }
   const fullyMeasured = (k: string) => { const r = rows.find((x) => x.measure === k)!; return r.aValues.length === a.length && r.bValues.length === b.length; };
   const missingRequired: string[] = gate === 'arrival'

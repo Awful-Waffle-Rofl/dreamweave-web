@@ -188,6 +188,11 @@ export interface UrlOptions {
   params?: Array<[string, string]>;
 }
 
+/** paramArgs for the tools: a bad `--param` prints one line and exits 2, the tools' usage convention. */
+function paramArgsOrExit(): Array<[string, string]> {
+  try { return paramArgs(); } catch (e) { console.error(`[game-session] ${(e as Error).message}`); return process.exit(2); }
+}
+
 /** Params `--param` may not set: they pick the server, the account and the page, and the account lock keys on them. */
 const PROTECTED_PARAMS = new Set(['ace', 'bridge', 'account', 'password', 'autoenter']);
 
@@ -231,7 +236,7 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (!autoenter && !/[?&]autoenter=/.test(url)) url += `${sep()}autoenter=false`;
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
   // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
-  for (const [k, v] of opts.params ?? paramArgs()) {
+  for (const [k, v] of opts.params ?? paramArgsOrExit()) {
     url = url.replace(new RegExp(`([?&])${k.replace(/[.]/g, '\\.')}=[^&#]*(&|$)`, 'g'), (_m, p1: string, p2: string) => (p2 ? p1 : '')).replace(/[?&]$/, '');
     url += `${sep()}${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
   }

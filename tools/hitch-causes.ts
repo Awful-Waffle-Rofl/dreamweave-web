@@ -10,7 +10,7 @@
  * Files with different analysis bases (phaseAttribution / profileMapping) are refused unless --allow-mixed.
  */
 import { readFileSync } from 'node:fs';
-import { analysisBasis, basisMismatch } from './lib/perf-measure-lib.ts';
+import { afterStartGame, analysisBasis, basisMismatch } from './lib/perf-measure-lib.ts';
 import { basename } from 'node:path';
 
 const CAUSES: Array<[string, RegExp]> = [
@@ -46,10 +46,11 @@ const CAUSES: Array<[string, RegExp]> = [
  * the drain carries on with every other queued event). onSessionEvent includes startGame, so its inclusive time minus startGame's is
  * what ran after it. The inputs are each the max inclusive ms over the listed functions, so this is an estimate: 0 when either is absent.
  */
+/** Aggregate (hitch-probe summary) form: no frame order is available, so this is within-one-frame only. */
 function afterStartGameMs(sessionEventMs: number, startGameMs: number): number {
   return sessionEventMs > 0 && startGameMs > 0 && sessionEventMs >= startGameMs ? sessionEventMs - startGameMs : 0;
 }
-const AFTER_START_GAME = 'arrival: onSessionEvent after startGame (onSessionEvent minus startGame)';
+const AFTER_START_GAME = 'arrival: onSessionEvent after startGame (estimate)';
 const ALLOW_MIXED = process.argv.includes('--allow-mixed');
 const args = process.argv.slice(2).filter((a) => a !== '--allow-mixed');
 const phaseArg = args.includes('--phase') ? args[args.indexOf('--phase') + 1] : null;
@@ -72,15 +73,20 @@ function loginHitchTable(f: string, j: { longLoaf: LoginLongFrame[] }): void {
     if (frames.length === 0) continue;
     // Per frame the cause's inclusive ms is the max over its matching functions (as above); across frames it is summed, and the worst frame is kept.
     const tot = new Map<string, { sum: number; worst: number }>();
+    let unknownAfter = false;
     const bump = (name: string, ms: number) => { const t = tot.get(name) ?? { sum: 0, worst: 0 }; t.sum += ms; t.worst = Math.max(t.worst, ms); tot.set(name, t); };
+    const walk: Array<{ start: number; onSessionEventMs: number; startGameMs: number }> = [];
     for (const e of frames) {
       const incl = parse(e.incl ?? []);
       const per = (re: RegExp) => Math.max(0, ...incl.filter((x) => re.test(x.fn)).map((x) => x.ms));
       for (const [name, re] of CAUSES) bump(name, per(re));
-      bump(AFTER_START_GAME, afterStartGameMs(per(/^onSessionEvent /), per(/^startGame /)));
+      walk.push({ start: e.start, onSessionEventMs: per(/^onSessionEvent /), startGameMs: per(/^startGame /) });
     }
+    const after = afterStartGame(walk);
+    tot.set(AFTER_START_GAME, { sum: after.sum, worst: after.worst });
+    if (after.unknown) unknownAfter = true;
     console.log(`\n${basename(f)}  ${label} long frames: ${frames.length}, worst ${Math.max(...frames.map((e) => e.dur))} ms  (inclusive ms per cause: sum over frames / worst single frame; each frame's incl list is its top 14)`);
-    for (const [name, t] of [...tot.entries()].sort((a, b) => b[1].sum - a[1].sum)) console.log(`  ${String(t.sum || '-').padStart(6)} ms sum  ${String(t.worst || '-').padStart(6)} ms worst  ${name}`);
+    for (const [name, t] of [...tot.entries()].sort((a, b) => b[1].sum - a[1].sum)) console.log(`  ${(name === AFTER_START_GAME && unknownAfter ? (t.sum ? `${t.sum}?` : '?') : String(t.sum || '-')).padStart(6)} ms sum  ${String(t.worst || '-').padStart(6)} ms worst  ${name}`);
   }
 }
 for (const f of files) {

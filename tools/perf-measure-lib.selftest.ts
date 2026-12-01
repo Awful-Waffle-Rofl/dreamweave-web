@@ -3,7 +3,7 @@
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
-import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample } from './lib/perf-measure-lib.ts';
+import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
 import { gameUrl, paramArgs } from './lib/game-session.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
 import { spawnSync } from 'node:child_process';
@@ -629,5 +629,33 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('paramArgs: repeatable, in order; the value keeps any later =', paramArgs(['--gpu', '--param', 'a=1', '--tag', 't', '--param', 'b=c=d']), [['a', '1'], ['b', 'c=d']]);
   const bad = (a: string[]) => { try { paramArgs(a); return null; } catch (e) { return (e as Error).message; } };
   eq('paramArgs: no =, no value, an unsafe key and a protected key throw', [bad(['--param', 'abc']) !== null, bad(['--param']) !== null, bad(['--param', 'a&b=1']) !== null, /not allowed/.test(bad(['--param', 'account=x']) ?? ''), /not allowed/.test(bad(['--param', 'Bridge=ws://x']) ?? '')], [true, true, true, true, true]);
+}
+{
+  // Review fix 1: a block COUNT short of the ring is a real difference (floor 1), object counts keep the floor of 5.
+  const row = (b: number) => ({ 'content.shownBlocks@state5': b, 'content.shownModels@state5': 300, 'content.serverObjects@settled': 120, 'content.sceneObjects@settled': 3000, 'content.landblockModelsPlaced@settled': 700, 'content.shownBlocks@settled': b });
+  const g = (c: number) => compareRuns([row(c)], [row(9)], 0.1, ['cost', 'base'], 'arrival');
+  eq('arrival gate: shownBlocks 9 vs 8 -> not comparable, naming the state-5 row', [g(8).comparable, g(8).problemRows.includes('content.shownBlocks@state5')], [false, true]);
+  eq('arrival gate: shownBlocks 9 vs 6 -> not comparable, naming the state-5 row', [g(6).comparable, g(6).problemRows.includes('content.shownBlocks@state5')], [false, true]);
+  eq('arrival gate: shownBlocks 9 vs 9 -> comparable (control)', g(9).comparable, true);
+  eq('absFloorOf: 1 for shownBlocks at state 5 / settled (with or without a stop), 5 for object rows', [absFloorOf('content.shownBlocks@state5'), absFloorOf('content.arwic.shownBlocks@settled'), absFloorOf('content.shownModels@state5'), absFloorOf('content.serverObjects@settled')], [1, 1, 5, 5]);
+  const mo = compareRuns([{ ...row(9), 'content.serverObjects@settled': 124 }], [row(9)], 0.1, ['cost', 'base'], 'arrival');
+  eq('arrival gate: an object row 4 apart (under the floor of 5) is still noise', mo.comparable, true);
+}
+{
+  // Review fix 2: onSessionEvent after startGame across frames.
+  eq('afterStartGame: frame 1 startGame 700 / onSessionEvent 880, frame 2 onSessionEvent 200 -> 380 (worst 200)', afterStartGame([{ start: 10, onSessionEventMs: 880, startGameMs: 700 }, { start: 20, onSessionEventMs: 200, startGameMs: 0 }]), { sum: 380, worst: 200, unknown: false });
+  eq('afterStartGame: frames are walked in start order, not array order', afterStartGame([{ start: 20, onSessionEventMs: 200, startGameMs: 0 }, { start: 10, onSessionEventMs: 880, startGameMs: 700 }]).sum, 380);
+  eq('afterStartGame: onSessionEvent before any startGame is unknown, not counted', afterStartGame([{ start: 5, onSessionEventMs: 150, startGameMs: 0 }, { start: 10, onSessionEventMs: 880, startGameMs: 700 }]), { sum: 180, worst: 180, unknown: true });
+  eq('afterStartGame: no startGame at all -> sum 0, unknown', afterStartGame([{ start: 5, onSessionEventMs: 150, startGameMs: 0 }]), { sum: 0, worst: 0, unknown: true });
+}
+{
+  const dir = mkdtempSync(join(tmpdir(), 'param-selftest-'));
+  let bad;
+  try {
+    // A script file inside tools/ would be committed; a temp file importing by absolute path is not.
+    writeFileSync(join(dir, 'p.ts'), `import { gameUrl } from '${join(process.cwd(), 'tools/lib/game-session.ts').replace(/\\/g, '/')}';\ngameUrl({ env: {}, platform: 'linux' });\n`);
+    bad = spawnSync(process.execPath, [...process.execArgv, join(dir, 'p.ts'), '--param', 'account=x'], { encoding: 'utf8' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  eq('a bad --param in a tool prints one line and exits 2 (no stack)', [bad.status, bad.stderr.trim().split('\n').length, /--param account is not allowed/.test(bad.stderr)], [2, 1, true]);
 }
 process.exit(fail ? 1 : 0);

@@ -97,10 +97,15 @@ const navsAtStart = navs;
 const entered = await waitForWorld(page, { reloadEveryMs: 0, timeoutMs: 360_000, ...(ACCOUNT === PERF_ACCOUNT ? { onPoll: createCharacterIfNeeded(PERF_CHARACTER) } : {}) });
 await page.waitForTimeout(8000);
 // The 'settled' content sample (the arrival gate) is taken SETTLED_OFFSET_MS after state 0 begins. A run whose tunnel ended late in the
-// 8 s above would stop before it fires: wait for it, bounded, and only when it is missing (a run that already has it waits no longer).
-for (let waited = 0; waited < SETTLED_WAIT_MS; waited += 250) {
-  if (await page.evaluate("(window.__cs || []).some((s) => s.which === 'settled')").catch(() => true)) break;
-  await page.waitForTimeout(250);
+// 8 s above would stop before it fires: wait for it, bounded, but only when the arrival reached state 4 or 5 and the sample is still missing
+// (a run that already has it, or never reached the arrival, waits no longer). The wait is recorded as settledWaitMs.
+let settledWaitMs = 0;
+const csHas = (which: string) => page.evaluate(`(window.__cs || []).some((s) => s.which === '${which}')`).catch(() => true) as Promise<boolean>;
+if (!(await csHas('settled')) && ((await csHas('state4-first')) || (await csHas('state5-first')))) {
+  for (; settledWaitMs < SETTLED_WAIT_MS; settledWaitMs += 250) {
+    if (await csHas('settled')) break;
+    await page.waitForTimeout(250);
+  }
 }
 if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
 type PN = { id: number; children?: number[]; callFrame: { functionName: string; url: string; lineNumber: number } };
@@ -230,8 +235,10 @@ const out = {
   firstDrawUploads,
   // The arrival controller's own report (PR 3 of the arrival world-load design fills it); null on every build before it.
   arrival: null,
+  // How long past the fixed post-login wait the run waited for the settled content sample (0 = it was already there).
+  settledWaitMs,
 };
-console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })), warmTimeline: out.warmTimeline ? `${out.warmTimeline.length} records` : null, contentSize: out.contentSize ? { atState4: out.contentSize.atState4, atState0: out.contentSize.atState0 } : null, firstDrawUploads: out.firstDrawUploads?.totals ?? null }, null, 1));
+console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })), warmTimeline: out.warmTimeline ? `${out.warmTimeline.length} records` : null, contentSize: out.contentSize ? { atState4: out.contentSize.atState4, atState0: out.contentSize.atState0, atState5: out.contentSize.atState5, settled: out.contentSize.settled } : null, firstDrawUploads: out.firstDrawUploads?.totals ?? null }, null, 1));
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/login-hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
