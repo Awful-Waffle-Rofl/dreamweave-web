@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import { Window } from 'happy-dom';
 import {
-  createPointerDragShim, dragShimSwitchOn, isShimDragEvent, isShimDragActive, type PointerDragShim,
+  createPointerDragShim, installDragShim, dragShimSwitchOn, isShimDragEvent, isShimDragActive, type PointerDragShim,
 } from '../packages/renderer/src/dreamweave/input/PointerDragShim.js';
 import { bindHeldInputRelease } from '../packages/renderer/src/input/HeldInputRelease.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
@@ -28,7 +28,7 @@ function rig(opts: { onDragStart?: (e: DragEvent) => void; overMs?: number } = {
   const doc = w.document as Document;
   const mk = (id: string): HTMLElement => { const e = doc.createElement('div'); e.id = id; doc.body.appendChild(e); return e; };
   const src = mk('src'); const a = mk('a'); const b = mk('b');
-  src.draggable = true;
+  src.setAttribute('draggable', 'true');
   const log: string[] = [];
   const pos: { el: Element | null } = { el: null };
   src.addEventListener('dragstart', (e) => {
@@ -46,7 +46,7 @@ function rig(opts: { onDragStart?: (e: DragEvent) => void; overMs?: number } = {
   a.addEventListener('dragover', (e) => { e.preventDefault(); (e as DragEvent).dataTransfer!.dropEffect = 'move'; });
   // b never accepts.
   const shim = createPointerDragShim({ window: w, elementFromPoint: () => pos.el, isTrusted: (e) => !isShimDragEvent(e), overIntervalMs: opts.overMs ?? 50 });
-  const ptr = (type: string, x: number, y: number): Event => new w.PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1 });
+  const ptr = (type: string, x: number, y: number): Event => new w.PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, buttons: type === 'pointerup' ? 0 : 1 });
   return {
     w, doc, shim, pos, a, b, src, log,
     nativeDragstart(target = src, x = 5, y = 5) {
@@ -75,6 +75,19 @@ describe('dragShimSwitchOn', () => {
 });
 
 describe('start', () => {
+  it('only app-owned drags: a Text node, a non-draggable element and a draggable=false element stay native', () => {
+    r = rig();
+    const p = r.doc.createElement('p'); r.doc.body.appendChild(p);
+    const off = r.doc.createElement('div'); off.setAttribute('draggable', 'false'); r.doc.body.appendChild(off);
+    const text = r.doc.createTextNode('words'); p.appendChild(text);
+    for (const t of [text, p, off]) {
+      const ev = new r.w.DragEvent('dragstart', { bubbles: true, cancelable: true });
+      expect(() => t.dispatchEvent(ev)).not.toThrow();
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(isShimDragActive()).toBe(false);
+  });
+
   it('cancels the native dragstart and replays one synthetic dragstart on the same source', () => {
     r = rig();
     const native = r.nativeDragstart();
@@ -91,12 +104,20 @@ describe('start', () => {
     expect(r.log).toEqual(['src:dragstart']);
   });
 
-  it('flag off (no shim created): the native dragstart is not canceled', () => {
-    const w = new Window() as W;
-    const el = w.document.createElement('div'); w.document.body.appendChild(el);
-    const ev = new w.DragEvent('dragstart', { bubbles: true, cancelable: true });
-    el.dispatchEvent(ev);
-    expect(ev.defaultPrevented).toBe(false);
+  it('installDragShim: flag off, or not DreamWeave, installs nothing; flag on installs', () => {
+    const tryIt = (search: string, dw: boolean): boolean => {
+      const w = new Window() as W;
+      const el = w.document.createElement('div'); el.setAttribute('draggable', 'true'); w.document.body.appendChild(el);
+      const shim = installDragShim(w, search, dw, { isTrusted: () => true });
+      const ev = new w.DragEvent('dragstart', { bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      shim?.dispose();
+      return ev.defaultPrevented;
+    };
+    expect(tryIt('', true)).toBe(false);
+    expect(tryIt('?dragshim=0', true)).toBe(false);
+    expect(tryIt('?dragshim=1', false)).toBe(false);
+    expect(tryIt('?dragshim=1', true)).toBe(true);
   });
 
   it('an untrusted (real-isTrusted false) dragstart is left alone by the default listener', () => {
@@ -166,6 +187,53 @@ describe('sequencing', () => {
 });
 
 describe('cancel', () => {
+  it('pointercancel right after the drag begins (Chrome fires one as a drag starts) does not abort it', () => {
+    r = rig();
+    r.nativeDragstart();
+    r.w.dispatchEvent(new r.w.PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }));
+    expect(isShimDragActive()).toBe(true);
+    r.move(1, 1, r.a); r.up(1, 1);
+    expect(r.log).toContain('a:drop:item-7');
+  });
+  it('pointercancel after a move cancels: no drop, one dragend', () => {
+    r = rig();
+    r.nativeDragstart(); r.move(1, 1, r.a);
+    r.log.length = 0;
+    r.w.dispatchEvent(new r.w.PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }));
+    expect(r.log).toEqual(['a:leave', 'src:dragend:none']);
+    expect(isShimDragActive()).toBe(false);
+  });
+  it('a second dragstart mid-drag finishes the first drag (one dragend for it) and starts its own', () => {
+    r = rig();
+    r.nativeDragstart(); r.move(1, 1, r.a);
+    r.log.length = 0;
+    r.nativeDragstart();
+    expect(r.log).toEqual(['a:leave', 'src:dragend:none', 'src:dragstart']);
+    expect(isShimDragActive()).toBe(true);
+    r.up(1, 1);
+    expect(r.log.filter((l) => l.startsWith('src:dragend'))).toHaveLength(2);
+  });
+  it('a source detached before the first move still ends with one dragend, on the document', () => {
+    r = rig();
+    r.nativeDragstart();
+    r.src.remove();
+    r.pos.el = null; // the pointer is over nothing the page owns
+    r.log.length = 0;
+    r.up(1, 1);
+    expect(r.log.filter((l) => l === 'doc:dragend')).toHaveLength(1);
+  });
+  it('the primary button released while another is held (no pointerup is sent) ends it as a drop, once', () => {
+    r = rig();
+    r.nativeDragstart();
+    r.pos.el = r.a;
+    r.log.length = 0;
+    r.a.dispatchEvent(new r.w.PointerEvent('pointermove', { bubbles: true, clientX: 2, clientY: 2, pointerId: 1, buttons: 4 }));
+    expect(r.log).toEqual(['a:enter', 'a:drop:item-7', 'src:dragend:move']);
+    expect(isShimDragActive()).toBe(false);
+    const clicks = { n: 0 }; r.w.addEventListener('click', () => { clicks.n++; });
+    r.a.dispatchEvent(new r.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(clicks.n).toBe(0);
+  });
   it('Escape: no drop, dragend with dropEffect none, listeners gone', () => {
     r = rig();
     r.nativeDragstart(); r.move(1, 1, r.a);
@@ -222,7 +290,41 @@ describe('the click after the release', () => {
   });
 });
 
+describe('Escape arm lifetime', () => {
+  it('after Escape, a fresh press/release/click is not eaten', () => {
+    r = rig();
+    const c = { n: 0 }; r.w.addEventListener('click', () => { c.n++; });
+    r.nativeDragstart();
+    r.w.dispatchEvent(new r.w.KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }));
+    // The original button release never came (say, it happened outside the window); the next gesture is fresh.
+    r.a.dispatchEvent(new r.w.PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }));
+    r.up(1, 1);
+    r.a.dispatchEvent(new r.w.MouseEvent('click', { bubbles: true, cancelable: true })); // the click follows the release in the same task
+    expect(c.n).toBe(1);
+  });
+  it('dispose removes a pending arm', () => {
+    r = rig();
+    const c = { n: 0 }; r.w.addEventListener('click', () => { c.n++; });
+    r.nativeDragstart();
+    r.w.dispatchEvent(new r.w.KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }));
+    r.shim.dispose();
+    r.up(1, 1);
+    r.a.dispatchEvent(new r.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(c.n).toBe(1);
+  });
+});
+
 describe('drag image', () => {
+  it('a source that removes itself inside dragstart still gets a ghost sized from before the removal', () => {
+    r = rig({ onDragStart: (e) => { (e.target as Element).remove(); } });
+    r.src.getBoundingClientRect = () => !r.src.isConnected ? ({ left: 0, top: 0, width: 0, height: 0 }) as DOMRect : ({ left: 10, top: 20, width: 40, height: 30, right: 50, bottom: 50, x: 10, y: 20, toJSON() {} }) as DOMRect;
+    r.nativeDragstart(r.src, 30, 35);
+    const ghost = r.doc.querySelector('#src') as HTMLElement;
+    expect(ghost).not.toBeNull();
+    expect(ghost.style.width).toBe('40px');
+    expect(ghost.style.left).toBe('10px');
+    expect(ghost.style.top).toBe('20px');
+  });
   it('copies the canvas synchronously, so the caller removing it on the next tick leaves the ghost', () => {
     let canvas!: HTMLCanvasElement;
     r = rig({
@@ -325,7 +427,7 @@ describe('GameUI window drag listeners under the shim', () => {
     const w = H.win as W;
     const calls: string[] = [];
     H.ui.noteIconDrag = (k: string) => { calls.push(k); };
-    const src = w.document.createElement('div'); src.draggable = true; w.document.body.appendChild(src);
+    const src = w.document.createElement('div'); src.setAttribute('draggable', 'true'); w.document.body.appendChild(src);
     const target = w.document.createElement('div'); w.document.body.appendChild(target);
     let starts = 0;
     src.addEventListener('dragstart', () => { starts++; });
@@ -342,5 +444,51 @@ describe('GameUI window drag listeners under the shim', () => {
     expect(starts).toBe(1);
     expect(calls).toEqual(['start', 'drop', 'end']);
     shim.dispose();
+  });
+
+  /** Drive a shim drag carrying a spell (or any) payload on the mounted GameUI's real document listeners. */
+  function spellDrag(): { w: W; shim: PointerDragShim; el: { v: Element | null }; src: Element; backdrop: HTMLElement; target: Element } {
+    const w = H.win as W;
+    H.ui.installSpellBarDragScroll();
+    H.ui.hudDragInProgress(); // builds the hud tooltip machine and its document listeners
+    const backdrop = w.document.createElement('div'); w.document.body.appendChild(backdrop);
+    H.ui.spellcastBackgroundEls = [backdrop];
+    const src = w.document.createElement('div'); src.setAttribute('draggable', 'true'); w.document.body.appendChild(src);
+    src.addEventListener('dragstart', (e: DragEvent) => { e.dataTransfer!.setData('text/spell-id', '42'); });
+    const target = w.document.createElement('div'); w.document.body.appendChild(target);
+    const el = { v: src as Element | null };
+    const shim = createPointerDragShim({ window: w, elementFromPoint: () => el.v, isTrusted: (e) => !isShimDragEvent(e) });
+    src.dispatchEvent(new w.DragEvent('dragstart', { bubbles: true, cancelable: true }));
+    return { w, shim, el, src, backdrop, target };
+  }
+
+  it('a mouse move mid-shim-drag does not end the spell drag (backdrop keeps the pointer) or the hud drag', () => {
+    const d = spellDrag();
+    expect(d.backdrop.style.pointerEvents).toBe('auto');
+    expect(H.ui.hudDragInProgress()).toBe(true);
+    d.el.v = d.target;
+    d.target.dispatchEvent(new d.w.PointerEvent('pointermove', { bubbles: true, clientX: 2, clientY: 2, pointerId: 1, buttons: 1 }));
+    d.target.dispatchEvent(new d.w.MouseEvent('mousemove', { bubbles: true }));
+    d.target.dispatchEvent(new d.w.PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }));
+    expect(d.backdrop.style.pointerEvents).toBe('auto');
+    expect(H.ui.hudDragInProgress()).toBe(true);
+    d.target.dispatchEvent(new d.w.PointerEvent('pointerup', { bubbles: true, clientX: 2, clientY: 2, pointerId: 1 }));
+    expect(d.backdrop.style.pointerEvents).toBe('');
+    expect(H.ui.hudDragInProgress()).toBe(false);
+    d.shim.dispose();
+  });
+
+  it('a lost native dragend is still ended by the next mouse move (no shim drag active)', () => {
+    const w = H.win as W;
+    H.ui.installSpellBarDragScroll();
+    H.ui.hudDragInProgress();
+    const backdrop = w.document.createElement('div'); w.document.body.appendChild(backdrop);
+    H.ui.spellcastBackgroundEls = [backdrop];
+    const src = w.document.createElement('div'); w.document.body.appendChild(src);
+    src.addEventListener('dragstart', (e: DragEvent) => { e.dataTransfer!.setData('text/spell-id', '42'); });
+    src.dispatchEvent(new w.DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new w.DataTransfer() }));
+    backdrop.style.pointerEvents = 'auto';
+    src.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true }));
+    expect(H.ui.hudDragInProgress()).toBe(false);
   });
 });

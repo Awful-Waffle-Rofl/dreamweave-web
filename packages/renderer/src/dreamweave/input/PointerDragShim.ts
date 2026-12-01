@@ -74,7 +74,7 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
   interface Drag {
     dt: DataTransfer; source: Element; x: number; y: number; mods: Mods;
     over: Element | null; accepted: boolean; timer: ReturnType<typeof setInterval> | 0;
-    ghost: Ghost | null; captured: boolean; ended: boolean;
+    ghost: Ghost | null; captured: boolean; ended: boolean; moved: boolean;
   }
   let drag: Drag | null = null;
 
@@ -103,7 +103,8 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
     d.ghost.el.style.top = `${d.y - d.ghost.hy}px`;
   };
 
-  const makeGhost = (copy: HTMLElement, hx: number, hy: number): Ghost => {
+  const makeGhost = (copy: HTMLElement, hx: number, hy: number): Ghost | null => {
+    if (!copy.style) return null;
     copy.style.cssText += `;position:fixed;pointer-events:none;z-index:${GHOST_Z};margin:0;left:0;top:0;`;
     return { el: copy, hx, hy };
   };
@@ -146,10 +147,19 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
     setTimeout(() => { win.removeEventListener('click', eat, true); if (eatClick === eat) eatClick = null; }, 0);
   };
 
+  /** The Escape path's pending "eat the release's click": ends at the release, the next press, a new drag or dispose. */
+  let escapeArm: (() => void) | null = null;
+  function disarmEscape(): void {
+    if (!escapeArm) return;
+    win.removeEventListener('pointerup', escapeArm, true);
+    win.removeEventListener('pointerdown', disarmEscape, true);
+    escapeArm = null;
+  }
+
   const removeDragListeners = (): void => {
     win.removeEventListener('pointermove', onMove, true);
     win.removeEventListener('pointerup', onUp, true);
-    win.removeEventListener('pointercancel', onAbort, true);
+    win.removeEventListener('pointercancel', onPointerCancel, true);
     win.removeEventListener('keydown', onKey, true);
     win.removeEventListener('blur', onAbort);
   };
@@ -175,9 +185,7 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
   };
 
   let lastPointerId = 0;
-  function onMove(e: Event): void {
-    const d = drag; const p = e as PointerEvent;
-    if (!d) return;
+  function track(d: Drag, p: PointerEvent): void {
     d.x = p.clientX; d.y = p.clientY; readMods(d, p);
     lastPointerId = p.pointerId ?? lastPointerId;
     if (!d.captured) {
@@ -186,15 +194,26 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
       try { (d.source as Element).setPointerCapture?.(lastPointerId); } catch { d.captured = false; }
     }
     placeGhost(d);
+  }
+  function onMove(e: Event): void {
+    const d = drag; const p = e as PointerEvent;
+    if (!d) return;
+    track(d, p);
+    d.moved = true;
     tick();
+    // Releasing the primary button while another is held sends no pointerup (Pointer Events): end it as one.
+    if (typeof p.buttons === 'number' && (p.buttons & 1) === 0) { armClickEater(); finish(d, true); }
   }
   function onUp(e: Event): void {
     const d = drag;
     if (!d) return;
-    onMove(e);
+    track(d, e as PointerEvent);
+    tick();
     armClickEater();
     finish(d, true);
   }
+  /** pointercancel: Chrome/Edge may fire one as the drag starts (PanelPressGuard), so only one after a move counts. */
+  function onPointerCancel(): void { if (drag && drag.moved) finish(drag, false); }
   function onAbort(): void { if (drag) finish(drag, false); }
   function onKey(e: Event): void {
     const k = e as KeyboardEvent;
@@ -203,12 +222,16 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
     const d = drag;
     finish(d, false);
     // The button is still down: its release will click, which a cancelled native drag never delivers either.
-    const arm = (): void => { win.removeEventListener('pointerup', arm, true); armClickEater(); };
+    disarmEscape();
+    const arm = (): void => { disarmEscape(); armClickEater(); };
+    escapeArm = arm;
     win.addEventListener('pointerup', arm, true);
+    win.addEventListener('pointerdown', disarmEscape, true);
   }
 
   const begin = (native: DragEvent): boolean => {
     if (drag) finish(drag, false);
+    disarmEscape();
     native.preventDefault();
     native.stopImmediatePropagation();
     const source = native.target as Element | null;
@@ -217,20 +240,23 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
     const d: Drag = {
       dt, source, x: native.clientX, y: native.clientY,
       mods: { ctrlKey: native.ctrlKey, shiftKey: native.shiftKey, altKey: native.altKey, metaKey: native.metaKey, button: native.button ?? 0, buttons: native.buttons ?? 1 },
-      over: null, accepted: false, timer: 0, ghost: null, captured: false, ended: false,
+      over: null, accepted: false, timer: 0, ghost: null, captured: false, ended: false, moved: false,
     };
     let image: Ghost | null = null;
     dt.setDragImage = (el: Element, hx: number, hy: number): void => {
       const copy = copyImage(el);
-      if (copy) image = makeGhost(copy, hx, hy);
+      const g = copy ? makeGhost(copy, hx, hy) : null;
+      if (g) image = g;
     };
+    // Measured first: salvage and house payment remove their source inside dragstart.
+    const rect = typeof source.getBoundingClientRect === 'function' ? source.getBoundingClientRect() : null;
     const start = fire(d, source, 'dragstart');
     if (start.defaultPrevented) return false;
     if (!image) {
       // Native fallback: a snapshot of the source, held where it was grabbed.
       const copy = copyImage(source);
       if (copy) {
-        const r = typeof source.getBoundingClientRect === 'function' ? source.getBoundingClientRect() : null;
+        const r = rect;
         copy.style.opacity = '0.7';
         if (r) { copy.style.width = `${r.width}px`; copy.style.height = `${r.height}px`; }
         image = makeGhost(copy, r ? d.x - r.left : 0, r ? d.y - r.top : 0);
@@ -240,7 +266,7 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
     if (image) { d.ghost = image; doc.body.appendChild(image.el); placeGhost(d); }
     win.addEventListener('pointermove', onMove, true);
     win.addEventListener('pointerup', onUp, true);
-    win.addEventListener('pointercancel', onAbort, true);
+    win.addEventListener('pointercancel', onPointerCancel, true);
     win.addEventListener('keydown', onKey, true);
     win.addEventListener('blur', onAbort);
     tick();
@@ -250,6 +276,9 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
 
   const onDragStart = (e: Event): void => {
     if (!(env.isTrusted ? env.isTrusted(e) : e.isTrusted) || dispatched.has(e)) return;
+    // Only app-owned drags: text selections, images and links (no draggable attribute) stay native.
+    const t = e.target;
+    if (!(t instanceof win.HTMLElement) || t.getAttribute('draggable') !== 'true') return;
     begin(e as DragEvent);
   };
   win.addEventListener('dragstart', onDragStart, true);
@@ -259,7 +288,22 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
     cancel: () => { if (drag) finish(drag, false); },
     dispose: () => {
       if (drag) finish(drag, false);
+      disarmEscape();
       win.removeEventListener('dragstart', onDragStart, true);
     },
   };
+}
+
+/**
+ * The ONE install point (main.ts): the shim exists only for `?dragshim=1` in the DreamWeave edition. Anything
+ * else installs nothing, so the page's drags are exactly what they were.
+ */
+export function installDragShim(
+  win: Window & typeof globalThis,
+  search: string,
+  dreamWeave: boolean,
+  extra: Partial<Omit<PointerDragShimEnv, 'window'>> = {},
+): PointerDragShim | null {
+  if (!dreamWeave || !dragShimSwitchOn(search)) return null;
+  return createPointerDragShim({ window: win, ...extra });
 }
