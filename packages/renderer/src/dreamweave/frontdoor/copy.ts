@@ -7,6 +7,7 @@
  *
  * Templates use {name} holes, filled with `fill`.
  */
+import { FOLDER_COPY } from '../files/folderCopy.js';
 
 export const fill = (template: string, vars: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
@@ -74,10 +75,9 @@ export const START_COPY = {
   consent: 'I\'m OK downloading the original game files from mega.nz',
   startDownload: 'Start download',
   ownHeading: 'I already have Asheron\'s Call',
-  // TODO(owner copy): the folder-first wording.
-  ownText: 'Choose your Asheron\'s Call folder. We look for client_portal.dat, client_cell_1.dat and client_local_English.dat in it, and read nothing else.',
-  chooseFolder: 'Choose game folder',
-  chooseFiles: 'Choose files instead',
+  ...FOLDER_COPY, // ownText, ownTextNoMemory, chooseFolderButton, copyFilesButton, reconnect*, allowButton, otherFolderButton, folderProblemText, reasons
+  chooseFolder: FOLDER_COPY.chooseFolderButton,
+  chooseFiles: FOLDER_COPY.copyFilesButton,
   filesProgressLabel: 'Game files',
   rowLanguage: 'Language file',
   rowWorld: 'World map',
