@@ -79,6 +79,12 @@ export interface RetailShaderStep {
   /** Fragment GLSL that may add to `dwL`; `normal` and `vViewPosition` are in scope. */
   readonly fragmentLight?: string;
   /**
+   * Used INSTEAD of `fragmentLight` in a program where the direct share compiles (so `dwPN`, `dwDirL` and
+   * `dwShadow` are in scope). Absent: `fragmentLight` everywhere. Lets a Wave B step read `dwPN` on High
+   * while its Low and Medium text stays byte-identical.
+   */
+  readonly fragmentLightDirect?: string;
+  /**
    * Vertex GLSL spliced ONCE, after the front block (never in the back block); writes only its own varyings.
    * `transformedNormal`, `mvPosition` and the front block's results (`vDwRaw`) are in scope.
    */
@@ -242,7 +248,8 @@ varying vec3 ${DIRECT_VARYING};
 }
 
 function fragmentLight(steps: readonly RetailShaderStep[], direct: boolean): string {
-  const code = steps.filter((s) => s.fragmentLight).map((s) => `\t\t{ ${marker(s.id)}\n${s.fragmentLight}\n\t\t}`).join('\n');
+  const glsl = (s: RetailShaderStep): string | undefined => (direct && s.fragmentLightDirect !== undefined ? s.fragmentLightDirect : s.fragmentLight);
+  const code = steps.filter((s) => glsl(s)).map((s) => `\t\t{ ${marker(s.id)}\n${glsl(s)}\n\t\t}`).join('\n');
   const directDecl = direct ? `
 		vec3 dwPN = normalize( normal ) * DW_FACE_SIGN;
 		vec3 dwDirL = DW_VERTEX_DIRECT;

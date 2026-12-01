@@ -36,6 +36,7 @@ import { installSmooth } from '../packages/renderer/src/dreamweave/gfx/smooth/in
 import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import { installLights } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
+import { createLightsStep } from '../packages/renderer/src/dreamweave/gfx/lights/lightSet.js';
 import {
   GLSL_AC_POINT_LIGHT_FN, GLSL_POINT_LIGHT_STRUCT, GLSL_RETAIL_POINT_LIGHT, patchLambertVertex,
 } from '../packages/renderer/src/models/RetailLighting.js';
@@ -1049,10 +1050,33 @@ describe('Wave C seam: GLSL placement', () => {
     expect(vs.indexOf('/* dw:once */', vs.indexOf('vDwRaw = clamp'))).toBeLessThan(o);
   });
 
-  it('dwPN is declared once, only with the share; Phase 3\'s step does not read it in Step 0 (see the open question on lightSet.ts)', () => {
+  it('dwPN is declared once, only with the share, and Phase 3\'s lights read it there (plain normal otherwise)', () => {
+    const lights = () => createLightsStep(() => 0);
     const reg = createRetailShaderRegistry();
+    reg.add(lights());
+    for (const kind of LIT_KINDS) {
+      const fs = extended(reg, kind).fragmentShader;
+      expect([kind, count(fs, 'dwPN'), count(fs, 'vec3 dwLN = normalize( normal );')]).toEqual([kind, 0, 1]);
+    }
     reg.add(step('probe', 1, { usesDirect: true }));
-    for (const kind of LIT_KINDS) expect([kind, count(extended(reg, kind).fragmentShader, 'vec3 dwPN =')]).toEqual([kind, 1]);
+    for (const kind of LIT_KINDS) {
+      const fs = extended(reg, kind).fragmentShader;
+      expect([kind, count(fs, 'vec3 dwPN ='), count(fs, 'vec3 dwLN = dwPN;'), count(fs, 'normalize( normal ) );')]).toEqual([kind, 1, 1, 0]);
+      expect(fs.indexOf('vec3 dwPN =')).toBeLessThan(fs.indexOf('vec3 dwLN = dwPN;'));
+      expect(fs.indexOf('/* dw:lights */')).toBeLessThan(fs.indexOf('vec3 dwLN = dwPN;'));
+    }
+  });
+
+  it('fragmentLightDirect replaces fragmentLight only where the share compiles', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('two', 2, { fragmentLight: '// PLAIN_F', fragmentLightDirect: '// DIRECT_F' }));
+    let fs = extended(reg, 'object').fragmentShader;
+    expect([count(fs, 'PLAIN_F'), count(fs, 'DIRECT_F')]).toEqual([1, 0]);
+    reg.add(step('share', 1, { usesDirect: true, kinds: ['object'] }));
+    fs = extended(reg, 'object').fragmentShader;
+    expect([count(fs, 'PLAIN_F'), count(fs, 'DIRECT_F')]).toEqual([0, 1]);
+    fs = extended(reg, 'envcell').fragmentShader; // no share in this kind
+    expect([count(fs, 'PLAIN_F'), count(fs, 'DIRECT_F')]).toEqual([1, 0]);
   });
 
   it('debugForceDirect compiles the share into every lit kind, keys it, and turns it on with raw light; reset turns it off', () => {
