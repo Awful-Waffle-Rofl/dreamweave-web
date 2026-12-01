@@ -16,12 +16,15 @@
  * of the largest and by 5 or more objects; the state-4 contentSize rows are not measured on both sides in every run; or a side has
  * no runs. Unequal run counts, and the same files on both sides, print a warning.
  *
- * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, or a file that could not be read or parsed (one line on
- * stderr); 3 not comparable (content differs). --json prints the comparison as JSON (same exit codes).
+ * Each content row also shows the matching state-4 duration (`state4Ms`, or `<stop>.state4Ms` for a hitch stop): content at state 0
+ * grows with how long the tunnel ran. When the gate refuses on state-0 rows only, a note says so and lists those durations; the
+ * gate itself is unchanged.
+ * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, a side whose files carry different --tag values (a glob
+ * that also caught `discard-` runs), or a file that could not be read or parsed (one line on stderr); 3 not comparable (content differs). --json prints the comparison as JSON (same exit codes).
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename } from 'node:path';
-import { compareRuns, expandGlob, parseSides, resultMeasures, type RunMeasures } from './lib/perf-measure-lib.ts';
+import { compareRuns, expandGlob, mixedTags, parseSides, resultMeasures, state0OnlyNote, state4RowFor, type RunMeasures } from './lib/perf-measure-lib.ts';
 
 const die = (msg: string): never => { console.error(`[perf-compare] ${msg}`); process.exit(2); };
 const JSON_OUT = process.argv.includes('--json');
@@ -34,6 +37,10 @@ for (const s of sides) {
     if (m.length === 0) die(`${s.name}: ${p}: no file matches`);
     return m;
   });
+}
+for (const s of sides) {
+  const mixed = mixedTags(s.files);
+  if (mixed) die(`${s.name}: its files carry different tags (${mixed.map((m) => `'${m.tag || '(none)'}' e.g. ${basename(m.file)}`).join(', ')}): narrow the pattern`);
 }
 const kinds = new Set<string>();
 const load = (files: string[]): RunMeasures[] => files.map((f) => {
@@ -49,7 +56,7 @@ const aRuns = load(a.files), bRuns = load(b.files);
 if (kinds.size > 1) die(`mixed result kinds (${[...kinds].join(', ')}): compare like with like`);
 const cmp = compareRuns(aRuns, bRuns, 0.10, [a.name, b.name]);
 if (JSON_OUT) {
-  console.log(JSON.stringify({ sides: sides.map((s) => ({ name: s.name, files: s.files })), ...cmp }, null, 1));
+  console.log(JSON.stringify({ sides: sides.map((s) => ({ name: s.name, files: s.files })), ...cmp, note: state0OnlyNote(cmp, [a.name, b.name]) }, null, 1));
   process.exit(cmp.comparable ? 0 : 3);
 }
 const fmt = (v: number | null) => (v === null ? '-' : Number.isInteger(v) ? String(v) : v.toFixed(1));
@@ -68,8 +75,15 @@ let last = '';
 for (const r of cmp.rows) {
   if (r.kind !== last) { last = r.kind; if (r.kind === 'cost' && !cmp.comparable) console.log(`\n!!!! ${cmp.reason}`); console.log(`\n${titles[r.kind]}`); }
   const rel = r.relDelta === null ? '' : ` (${(r.relDelta * 100).toFixed(0)}%)`;
+  const s4 = r.kind === 'content' && !r.excludedBy ? cmp.rows.find((x) => x.measure === state4RowFor(r.measure)) : undefined;
+  const s4txt = s4 ? `  [${s4.measure} ${a.name} ${s4.aValues.map(fmt).join(' ')} | ${b.name} ${s4.bValues.map(fmt).join(' ')}]` : '';
   const spread = r.excludedBy ? `  not measured by ${r.excludedBy} (excluded from the content gate)`
     : r.kind === 'content' && r.spread !== null && r.spread !== undefined ? `  spread ${(r.spread * 100).toFixed(0)}%${r.missing ? ' MISSING in some runs' : ''}` : '';
-  console.log(`${r.measure.padEnd(w)}  ${a.name} ${fmt(r.a).padStart(9)} [${r.aValues.map(fmt).join(' ')}]  ${b.name} ${fmt(r.b).padStart(9)} [${r.bValues.map(fmt).join(' ')}]  diff ${fmt(r.delta)}${rel}${spread}`);
+  console.log(`${r.measure.padEnd(w)}  ${a.name} ${fmt(r.a).padStart(9)} [${r.aValues.map(fmt).join(' ')}]  ${b.name} ${fmt(r.b).padStart(9)} [${r.bValues.map(fmt).join(' ')}]  diff ${fmt(r.delta)}${rel}${spread}${s4txt}`);
 }
-if (!cmp.comparable) { console.log(`\n${cmp.reason}`); process.exit(3); }
+if (!cmp.comparable) {
+  console.log(`\n${cmp.reason}`);
+  const note = state0OnlyNote(cmp, [a.name, b.name]);
+  if (note) console.log(note);
+  process.exit(3);
+}

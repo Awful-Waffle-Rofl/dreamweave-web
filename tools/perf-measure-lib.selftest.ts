@@ -2,8 +2,9 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { spawnSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -393,6 +394,50 @@ eq('expandGlob: * and ? in the file name, sorted; a plain path passes through; n
 eq('expandGlob: a dot in the pattern is literal; a wildcard in a directory part throws', [expandGlob('verification/perf/login-hitch-2.cost-x.*', fakeDir).length, (() => { try { expandGlob('verif*/x.json', fakeDir); return 'no throw'; } catch { return 'throws'; } })()], [0, 'throws']);
 eq('tagError: undefined ok, safe tag ok, path or space refused', [tagError(undefined), tagError('cost-1'), tagError('../x') !== null, tagError('a b') !== null, tagError('') !== null], [null, null, true, true, true]);
 eq('tagArg: a following flag is never taken as the tag; a missing value is an error', [tagArg(['--tag', 'cost-1', '--secs', '10']), tagArg(['--tag', '--secs', '10']).error !== undefined, tagArg(['--tag']).error !== undefined, tagArg(['--secs', '10']), tagArg(['--tag', 'a/b']).error !== undefined], [{ tag: 'cost-1' }, true, true, {}, true]);
+// --- verify3 follow-ups: state-4 durations beside content, state-0-only note, per-stop first-draw, tags, --restore-loc ---
+eq('firstStateDurationMs: the first run of the state; null when never entered or still open', [firstStateDurationMs([{ t: 0, st: 0 }, { t: 100, st: 4 }, { t: 2300, st: 5 }, { t: 2400, st: 4 }, { t: 2500, st: 0 }], 4), firstStateDurationMs([{ t: 0, st: 0 }], 4), firstStateDurationMs([{ t: 0, st: 4 }], 4)], [2200, null, null]);
+eq('loginHitchMeasures: state4Ms from the state sequence', loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', stateSequence: [{ t: 10, st: 3 }, { t: 20, st: 4 }, { t: 3020, st: 5 }] }).state4Ms, 3000);
+eq('firstDrawInWindow: totals over the frames in the window only; null passes through', [firstDrawInWindow({ frames: [{ t: 5, textures: 9, geometries: 9, renderMs: 9 }, { t: 10, textures: 2, geometries: 1, netTextures: -1, netGeometries: 1, renderMs: 4.25 }, { t: 20, textures: 3, geometries: 0, renderMs: 1 }] }, 10, 20), firstDrawInWindow(null, 0, 1)], [{ frames: 2, textures: 5, geometries: 1, netTextures: 2, netGeometries: 1, renderMs: 5.3 }, null]);
+eq('state4RowFor: a hitch stop row maps to <stop>.state4Ms, a login row to state4Ms', [state4RowFor('content.arwic.serverObjects@state0'), state4RowFor('content.arwic#2.sceneObjects@after'), state4RowFor('content.serverObjects@state0'), state4RowFor('content.warmStart.drawables')], ['arwic.state4Ms', 'arwic#2.state4Ms', 'state4Ms', 'state4Ms']);
+{
+  const stop = (server0: number, s4: number) => hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': s4 }, contentSize: { atState4: { size: { serverObjects: 80, sceneObjects: 900, landblockModelsPlaced: 40 } }, atState0: { size: { serverObjects: server0, sceneObjects: 1200, landblockModelsPlaced: 40 } } }, warmTimelineSummary: null, firstDrawUploads: { frames: 3, textures: 7, geometries: 2, netTextures: 7, netGeometries: 2, renderMs: 12 }, longFramesOverlappingContentRead: 1 }] });
+  const refused = compareRuns([stop(129, 5600), stop(129, 6100)], [stop(89, 2300), stop(121, 3100)], 0.1, ['cost', 'base']);
+  const note = state0OnlyNote(refused, ['cost', 'base']);
+  eq('state0OnlyNote: a refusal on state-0 rows only (state-4 rows agree) says so and names the state-4 durations; the gate still refuses', [refused.comparable, refused.problemRows, /refused on state-0 rows only/.test(note ?? ''), /arwic\.state4Ms cost \[5600 6100\] base \[2300 3100\]/.test(note ?? '')], [false, ['content.arwic.serverObjects@state0'], true, true]);
+  const s4differs = compareRuns([{ ...stop(129, 5600), 'content.arwic.serverObjects@state4': 120 }], [stop(89, 2300)]);
+  eq('state0OnlyNote: no note when a non-state-0 row also refused, or when comparable', [state0OnlyNote(s4differs), state0OnlyNote(compareRuns([stop(100, 3000)], [stop(101, 3000)]))], [null, null]);
+  const m = stop(100, 3000);
+  eq('hitchArriveMeasures: per-stop firstDraw and long frames overlapping a content read', [m['arwic.firstDraw.frames'], m['arwic.firstDraw.textures'], m['arwic.firstDraw.renderMs'], m['arwic.longFrames.overlappingContentRead']], [3, 7, 12, 1]);
+}
+eq('fileTag: the tag in a result file name, "" untagged, null for other names', [fileTag('verification/perf/hitch-2026-12-01T01-02-03-456Z-cost-t4.json'), fileTag('C:\\perf\\login-hitch-2026-12-01T01-02-03-456Z-discard-cost-t4.json'), fileTag('perf-2026-12-01T01-02-03-456Z.json'), fileTag('notes.json')], ['cost-t4', 'discard-cost-t4', '', null]);
+eq('mixedTags: one tag -> null; a discard- run caught by the glob -> both tags named', [mixedTags(['hitch-2026-12-01T01-02-03-456Z-cost-t4.json', 'hitch-2026-12-01T01-09-03-456Z-cost-t4.json']), mixedTags(['hitch-2026-12-01T01-02-03-456Z-cost-t4.json', 'hitch-2026-12-01T01-09-03-456Z-discard-cost-t4.json'])?.map((x) => x.tag)], [null, ['cost-t4', 'discard-cost-t4']]);
+eq('restoreLocArg: the @teleloc argument form; refuses a flag or a malformed value; absent -> {}', [restoreLocArg(['--restore-loc', '0xA9B3001D [84 100.6 103] 0 0 0 1']), restoreLocArg(['--restore-loc', '--tag']).error !== undefined, restoreLocArg(['--restore-loc', '0xA9B3001D 84 100 103']).error !== undefined, restoreLocArg(['--restore-loc', '0xA9B3001D [84 100.6 103] 0 0 0 1; @smite all']).error !== undefined, restoreLocArg([])], [{ loc: '0xA9B3001D [84 100.6 103] 0 0 0 1' }, true, true, true, {}]);
+// --- page script assembly: EVALUATE each tool's scripts in a stub window and check every recorder installed (verify3 bug) ---
+function stubWindow() {
+  const raf: Array<(t: number) => void> = [];
+  const observed: string[] = [];
+  class PerformanceObserver { constructor(_cb: unknown) {} observe(o: { type: string }) { observed.push(o.type); } }
+  const win: Record<string, unknown> = {};
+  const ctx = { window: win, requestAnimationFrame: (f: (t: number) => void) => { raf.push(f); return raf.length; }, PerformanceObserver, performance: { now: () => 0 } };
+  return { win, raf, observed, ctx };
+}
+{
+  const st = stubWindow();
+  let err: string | null = null;
+  try { runInNewContext(loginHitchInitScript(), st.ctx); } catch (e) { err = (e as Error).message; }
+  eq('login-hitch init script: evaluates without throwing', err, null);
+  eq('login-hitch init script: every recorder installed (long-frame observers, portal state, content size)', [st.observed.sort(), Array.isArray(st.win.__loaf), Array.isArray(st.win.__lt), st.win.__frRec, Array.isArray(st.win.__fr), st.win.__csRec, Array.isArray(st.win.__cs), st.raf.length], [['long-animation-frame', 'longtask'], true, true, true, true, true, true, 2]);
+  let tickErr: string | null = null;
+  try { for (const f of st.raf.splice(0)) f(16); for (const f of st.raf.splice(0)) f(33); } catch (e) { tickErr = (e as Error).message; }
+  eq('login-hitch init script: the recorders survive two frames with no game UI yet', [tickErr, (st.win.__fr as unknown[]).length], [null, 1]);
+}
+{
+  const st = stubWindow();
+  const errs: string[] = [];
+  for (const js of HITCH_PROBE_PAGE_SCRIPTS) { try { runInNewContext(js, st.ctx); } catch (e) { errs.push((e as Error).message); } }
+  eq('hitch-probe page scripts: each evaluates, and both recorders installed', [errs, st.win.__frRec, st.win.__csRec, st.raf.length], [[], true, true, 2]);
+}
+eq('joinScripts: two IIFEs joined never call each other (the second still runs)', ((st) => { runInNewContext(joinScripts('(() => { window.a = 1; })()', '(() => { window.b = 2; })()'), st.ctx); return [st.win.a, st.win.b]; })(stubWindow()), [1, 2]);
 // perf-compare end to end (F4): a glob glued to NAME=, a pattern matching nothing, an unparseable file. Exit codes 0 / 3 / 2.
 {
   const d = mkdtempSync(join(tmpdir(), 'perf-compare-selftest-'));
@@ -410,6 +455,10 @@ eq('tagArg: a following flag is never taken as the tag; a missing value is an er
     eq('perf-compare: cost with the timeline vs base without -> exit 0, the exclusion printed', [cb.status, /content\.warmStart\.drawables: not measured by base \(excluded from the content gate\)/.test(cb.stdout)], [0, true]);
     const self = run(`cost=${d}/login-hitch-b?.json`, `base=${d}/login-hitch-b?.json`);
     eq('perf-compare G3: the same files on both sides print a warning', [self.status, /WARNING: cost and base name the same files/.test(self.stdout)], [0, true]);
+    writeFileSync(join(d, 'login-hitch-2026-12-01T01-02-03-456Z-cost-t4.json'), JSON.stringify(lh(100, 300)));
+    writeFileSync(join(d, 'login-hitch-2026-12-01T01-09-03-456Z-discard-cost-t4.json'), JSON.stringify(lh(100, 300)));
+    const tags = run(`cost=${d}/login-hitch-*-cost-t4.json`, `base=${d}/login-hitch-b1.json`);
+    eq('perf-compare: a side whose glob caught a discard- run -> exit 2 naming both tags', [tags.status, /different tags/.test(tags.stderr), /'cost-t4'/.test(tags.stderr), /'discard-cost-t4'/.test(tags.stderr)], [2, true, true, true]);
     const none = run(`cost=${d}/nothing-*.json`, `base=${d}/login-hitch-b1.json`);
     eq('perf-compare: a pattern matching no file -> exit 2, one line', [none.status, /no file matches/.test(none.stderr), none.stderr.trim().split('\n').length], [2, true, 1]);
     const bad = run(`cost=${d}/login-hitch-bad.json`, `base=${d}/login-hitch-b1.json`);

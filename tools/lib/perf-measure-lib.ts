@@ -808,6 +808,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   out['content.warmStart.materials'] = scene ? scene.materials : null;
   out['content.warmStart.textures'] = scene ? scene.textures : null;
   for (const k of ['textures', 'geometries', 'programs']) out[`outcome.${k}@state0`] = num(at0?.[k]);
+  out.state4Ms = firstStateDurationMs((j.stateSequence ?? []) as Array<{ t: number; st: unknown }>, 4);
   out.worstLoafMs = num(j.worstLoafMs);
   out.worstRafMs = num(j.worstRafMs);
   const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
@@ -843,7 +844,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
  */
 export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; after?: ContentSize | null }; warmTimelineSummary?: WarmTimelineSummary | null }>;
+  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; after?: ContentSize | null }; warmTimelineSummary?: WarmTimelineSummary | null; firstDrawUploads?: FirstDrawWindow | null; longFramesOverlappingContentRead?: number | null }>;
   const seen = new Map<string, number>();
   for (const a of arrive) {
     const n = seen.get(a.stop) ?? 0; seen.set(a.stop, n + 1);
@@ -862,6 +863,11 @@ export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
     out[`${key}.warm.startDelayAfterState4Ms`] = ws?.firstWarmStart?.delayAfterState4Ms ?? null;
     out[`${key}.warm.earliestStartDelayAfterState4Ms`] = ws?.earliestWarmStart?.delayAfterState4Ms ?? null;
     out[`${key}.warm.covered.queueVariants`] = ws ? (ws.coveredMsByStep.queueVariants ?? 0) : null;
+    out[`${key}.firstDraw.frames`] = num(a.firstDrawUploads?.frames);
+    out[`${key}.firstDraw.textures`] = num(a.firstDrawUploads?.textures);
+    out[`${key}.firstDraw.geometries`] = num(a.firstDrawUploads?.geometries);
+    out[`${key}.firstDraw.renderMs`] = num(a.firstDrawUploads?.renderMs);
+    out[`${key}.longFrames.overlappingContentRead`] = num(a.longFramesOverlappingContentRead);
   }
   return out;
 }
@@ -890,7 +896,7 @@ export interface CompareRow {
   /** Content rows: the side whose build does not measure it at all (absent from every one of its runs): excluded from the gate. */
   excludedBy?: string;
 }
-export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; rows: CompareRow[] }
+export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; problemRows: string[]; rows: CompareRow[] }
 
 /** Worst visible long frame (world on screen before and after, as coverSplit's `visible`) that overlaps no content-size read; 0 if none. */
 export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { before: ShownPlane; after: ShownPlane }; contentRead?: boolean }>): number {
@@ -949,10 +955,12 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
     return row;
   });
   const problems: string[] = [];
+  const problemRows: string[] = [];
   const excluded: string[] = [];
   for (const r of rows) {
     if (r.kind !== 'content' || r.spread === null) continue;
     if (r.excludedBy) { excluded.push(`${r.measure}: not measured by ${r.excludedBy} (excluded from the content gate)`); continue; }
+    if (r.missing || ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR)) problemRows.push(r.measure);
     if (r.missing) problems.push(`${r.measure} measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs`);
     else if ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
   }
@@ -964,7 +972,7 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
   else if (problems.length) reason = `content differs, not comparable (${problems.join('; ')})`;
   const warnings: string[] = [];
   if (a.length !== b.length) warnings.push(`unequal run counts: n=${a.length} vs n=${b.length}`);
-  return { comparable: reason === null, reason, warnings, excluded, rows };
+  return { comparable: reason === null, reason, warnings, excluded, problemRows, rows };
 }
 
 /** A minimal glob for one path: `*` and `?` in the LAST path segment only (directory parts are literal). Sorted matches. */
@@ -1004,4 +1012,101 @@ export function tagArg(args: string[]): { tag?: string; error?: string } {
   if (v === undefined || v.startsWith('--')) return { error: `--tag needs a name (got ${v === undefined ? 'nothing' : JSON.stringify(v)}).` };
   const e = tagError(v);
   return e ? { error: e } : { tag: v };
+}
+
+// --- page script assembly (PERF.p1-warm-timeline verify3: a missing `;` between two IIFEs made the second one call the first's
+// result, so the content-size recorder never installed and every login JSON had contentSize null) ---
+
+/** Long Animation Frame and long-task observers into window.__loaf / window.__lt (perf-login-hitch). */
+export const LONG_FRAME_OBSERVERS_JS = `(() => {
+  window.__loaf = []; window.__fr = []; window.__lt = [];
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ start: e.startTime, dur: e.duration, block: e.blockingDuration,
+    scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), dur: s.duration })) }); })
+    .observe({ type: 'long-animation-frame', buffered: true });
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ start: e.startTime, dur: e.duration }); }).observe({ type: 'longtask', buffered: true });
+})();`;
+
+/** Join page scripts into one: each is terminated by `;`, so an IIFE never calls the previous one's result. */
+export function joinScripts(...scripts: string[]): string {
+  return scripts.map((s) => `${s.trim().replace(/;+$/, '')};`).join('\n');
+}
+
+/** perf-login-hitch's init script (addInitScript): long-frame observers, the per-rAF portal state, the content-size samples. */
+export function loginHitchInitScript(): string {
+  return joinScripts(LONG_FRAME_OBSERVERS_JS, PORTAL_RECORDER_JS, CONTENT_SIZE_RECORDER_JS);
+}
+
+/** hitch-probe's page scripts, evaluated one by one on the running page (each its own evaluate: no concatenation). */
+export const HITCH_PROBE_PAGE_SCRIPTS: readonly string[] = [PORTAL_RECORDER_JS, CONTENT_SIZE_RECORDER_JS];
+
+/** How long the first run of portal state `state` lasted in a state sequence ({ t, st } changes, page ms), or null (never entered, or still open). */
+export function firstStateDurationMs(seq: Array<{ t: number; st: unknown }>, state: number): number | null {
+  const s = [...seq].sort((x, y) => x.t - y.t);
+  const i = s.findIndex((r) => r.st === state);
+  if (i < 0) return null;
+  const j = s.findIndex((r, k) => k > i && r.st !== state);
+  return j < 0 ? null : Math.round(s[j].t - s[i].t);
+}
+
+/** First-draw uploads inside a window (FIRST_DRAW_UPLOADS_JS frames, page clock): totals over the frames whose t falls in it. */
+export interface FirstDrawWindow { frames: number; textures: number; geometries: number; netTextures: number; netGeometries: number; renderMs: number }
+export function firstDrawInWindow(dump: { frames: Array<{ t: number; textures: number; geometries: number; netTextures?: number; netGeometries?: number; renderMs: number }> } | null, start: number, end: number): FirstDrawWindow | null {
+  if (!dump) return null;
+  const out: FirstDrawWindow = { frames: 0, textures: 0, geometries: 0, netTextures: 0, netGeometries: 0, renderMs: 0 };
+  for (const f of dump.frames) {
+    if (f.t < start || f.t > end) continue;
+    out.frames++; out.textures += f.textures; out.geometries += f.geometries;
+    out.netTextures += f.netTextures ?? f.textures; out.netGeometries += f.netGeometries ?? f.geometries; out.renderMs += f.renderMs;
+  }
+  out.renderMs = Math.round(out.renderMs * 10) / 10;
+  return out;
+}
+
+/** The state-4 duration row that goes with a content row: `<stop>.state4Ms` for a hitch stop, `state4Ms` for a login. */
+export function state4RowFor(contentMeasure: string): string {
+  const m = /^content\.(.+)\.(?:serverObjects|sceneObjects|landblockModelsPlaced)@/.exec(contentMeasure);
+  return m && !m[1].startsWith('warmStart') ? `${m[1]}.state4Ms` : 'state4Ms';
+}
+
+/**
+ * When the gate refused on state-0 rows ONLY (the state-4 rows agree), a note saying so with the state-4 durations: content at
+ * state 0 grows with how long the tunnel ran, so a run whose state 4 lasted much longer ends with more objects. The gate is not
+ * loosened; this only says where to look. null when the refusal involves any other row, or when it did not refuse.
+ */
+export function state0OnlyNote(cmp: CompareResult, names: [string, string] = ['A', 'B']): string | null {
+  if (cmp.comparable || cmp.problemRows.length === 0 || !cmp.problemRows.every((r) => r.endsWith('@state0'))) return null;
+  const rows = [...new Set(cmp.problemRows.map(state4RowFor))].map((k) => cmp.rows.find((r) => r.measure === k)).filter((r): r is CompareRow => !!r);
+  const durations = rows.map((r) => `${r.measure} ${names[0]} [${r.aValues.join(' ')}] ${names[1]} [${r.bValues.join(' ')}]`).join('; ');
+  return `refused on state-0 rows only (the state-4 rows agree): content at state 0 follows how long the tunnel ran; state-4 durations ms: ${durations || 'not recorded'}`;
+}
+
+/**
+ * The --tag a result file's name carries (`<tool>-<utc>[-<tag>].json`, the names perf-login-hitch / hitch-probe / measure-perf write):
+ * the tag, '' for an untagged file, or null when the name is not in that form.
+ */
+export function fileTag(path: string): string | null {
+  const base = path.split(/[\\/]/).pop() ?? path;
+  const m = /^(?:login-hitch|hitch|perf)-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z(?:-(.+))?\.json$/.exec(base);
+  return m ? (m[1] ?? '') : null;
+}
+
+/** A side whose files carry more than one tag (e.g. a glob that also caught `discard-` runs): the tags and a file of each, else null. */
+export function mixedTags(files: string[]): Array<{ tag: string; file: string }> | null {
+  const seen = new Map<string, string>();
+  for (const f of files) { const t = fileTag(f); if (t !== null && !seen.has(t)) seen.set(t, f); }
+  return seen.size > 1 ? [...seen].map(([tag, file]) => ({ tag, file })) : null;
+}
+
+/** How long perf-login-hitch waits after `--restore-loc`'s teleport before closing (the arrival, then the server's position save on logout). */
+export const RESTORE_SETTLE_MS = 6000;
+
+/** `--restore-loc '<cell> [x y z] qw qx qy qz'` (the @teleloc argument form): { loc } or { error }; {} when absent. */
+export function restoreLocArg(args: string[]): { loc?: string; error?: string } {
+  const i = args.indexOf('--restore-loc');
+  if (i < 0) return {};
+  const v = args[i + 1];
+  if (v === undefined || v.startsWith('--')) return { error: `--restore-loc needs '<cell> [x y z] qw qx qy qz' (got ${v === undefined ? 'nothing' : JSON.stringify(v)}).` };
+  const n = '-?\\d+(?:\\.\\d+)?';
+  const re = new RegExp(`^0x[0-9A-Fa-f]{8} \\[${n} ${n} ${n}\\] ${n} ${n} ${n} ${n}$`);
+  return re.test(v.trim()) ? { loc: v.trim() } : { error: `--restore-loc must look like '0xA9B3001D [84 100.6 103] 0 0 0 1' (got ${JSON.stringify(v)}).` };
 }
