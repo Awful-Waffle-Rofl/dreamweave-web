@@ -31,12 +31,14 @@ export type DownloadFolderNotice = { folderName: string; useFiles: boolean };
 
 /**
  * "Move to a folder" on the ready card (files/moveRoute.ts decides when it is offered): `offer` (the button, with the last
- * failure's line), `moving` (the progress line), `moved` (done; "Remove browser copy" is offered). Absent: not offered.
+ * failure's line), `moving` (the progress line and "Cancel move"), `moved` (done; "Remove browser copy" is offered),
+ * `removed` (the browser copy is gone: only copyRemoved shows). Absent: not offered.
  */
 export type MoveView =
   | { phase: 'offer'; error?: string }
-  | { phase: 'moving'; line: string }
-  | { phase: 'moved'; text: string; removing?: boolean; error?: string };
+  | { phase: 'moving'; line: string; cancelling?: boolean }
+  | { phase: 'moved'; text: string; folderName: string; removing?: boolean; error?: string }
+  | { phase: 'removed'; text: string };
 
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */

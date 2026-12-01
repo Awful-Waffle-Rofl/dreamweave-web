@@ -17,7 +17,7 @@ import {
   type FolderRouteDeps, type FolderScreen,
 } from '../files/folderRoute.js';
 import type { FolderTargetHandle } from '../files/outputTarget.js';
-import { moveOffered, moveProgressLine, pickMoveFolder, removeCopy, startMove, type MoveRouteDeps } from '../files/moveRoute.js';
+import { cancelMove, moveOffered, moveProgressLine, pickMoveFolder, removeCopy, startMove, type MoveRouteDeps } from '../files/moveRoute.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
 import { TODO_COPY, fill } from './copy.js';
@@ -141,14 +141,22 @@ export class FilesFlow {
           this.setMove({ phase: 'moving', line: moveProgressLine({ bytesDone: 0, bytesTotal: 0 }) });
           this.unsub = client.onProgress((pr) => {
             const f = this.store.get().files;
-            if (pr.source === 'move' && f.kind === 'ready' && f.move?.phase === 'moving') this.setMove({ phase: 'moving', line: moveProgressLine(pr) });
+            if (pr.source === 'move' && f.kind === 'ready' && f.move?.phase === 'moving') this.setMove({ ...f.move, line: moveProgressLine(pr) });
           });
         },
       });
-      if (out.kind === 'moved') this.setMove({ phase: 'moved', text: out.text });
+      if (out.kind === 'moved') this.setMove({ phase: 'moved', text: out.text, folderName: out.folderName });
       else if (out.kind === 'cancelled') this.setMove({ phase: 'offer' });
       else this.setMove({ phase: 'offer', error: out.text });
     } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+  }
+
+  /** "Cancel move": the running move stops (moveRoute.cancelMove); its result then brings the Move button back. */
+  async cancelMove(): Promise<void> {
+    const f = this.store.get().files;
+    if (f.kind !== 'ready' || f.move?.phase !== 'moving' || f.move.cancelling) return;
+    this.setMove({ ...f.move, cancelling: true });
+    await cancelMove(this.deps.client());
   }
 
   /** "Remove browser copy", after a move: deletes the browser's own copy only when the folder vouches for it. */
@@ -157,10 +165,11 @@ export class FilesFlow {
     if (this.busy || f.kind !== 'ready' || f.move?.phase !== 'moved') return;
     const moved = f.move;
     this.busy = true;
-    this.setMove({ phase: 'moved', text: moved.text, removing: true });
+    this.setMove({ ...moved, removing: true, error: undefined });
     try {
-      const error = await removeCopy(this.deps.client()).catch((e: unknown) => (e as Error)?.message ?? String(e));
-      this.setMove(error === null ? undefined : { phase: 'moved', text: moved.text, error });
+      const out = await removeCopy(this.deps.client(), moved.folderName)
+        .catch((e: unknown) => ({ kind: 'kept' as const, text: (e as Error)?.message ?? String(e) }));
+      this.setMove(out.kind === 'removed' ? { phase: 'removed', text: out.text } : { phase: 'moved', text: moved.text, folderName: moved.folderName, error: out.text });
     } finally { this.busy = false; }
   }
 

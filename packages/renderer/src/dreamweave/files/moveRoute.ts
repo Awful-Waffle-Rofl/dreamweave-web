@@ -56,7 +56,7 @@ const MB = 1024 * 1024;
 export const fmtSize = (n: number): string => (n >= 1000 * MB ? `${(n / (1024 * MB)).toFixed(1)} GB` : `${Math.round(n / MB)} MB`);
 
 export type MoveOutcome =
-  | { kind: 'moved'; /** moveDone, with the size the browser copy would free. */ text: string; result: MoveResult }
+  | { kind: 'moved'; /** moveDone, with the size the browser copy would free. */ text: string; folderName: string; result: MoveResult }
   /** The player's cancel: back to the offer, nothing to say. */
   | { kind: 'cancelled' }
   /** Not moved: the line to show (the download's copy for the folder codes; the engine's message otherwise). */
@@ -76,7 +76,7 @@ export async function startMove(
   if (busy) return { kind: 'problem', text: fill(FOLDER_COPY.folderBusy, { name: handle.name }), folderName: handle.name, result: null };
   o.onStarting?.();
   const r = await client.moveToFolder({ handle });
-  if (r.ok) return { kind: 'moved', text: fill(FOLDER_COPY.moveDone, { size: fmtSize(r.browserCopyBytes) }), result: r };
+  if (r.ok) return { kind: 'moved', text: fill(FOLDER_COPY.moveDone, { size: fmtSize(r.browserCopyBytes) }), folderName: handle.name, result: r };
   if (r.status === 'cancelled') return { kind: 'cancelled' };
   // The folder codes say what the download says; the move's own (no-browser-copy, browser-copy-mismatch) and any other
   // failure show the engine's message.
@@ -86,8 +86,16 @@ export async function startMove(
   return { kind: 'problem', text: asDownload?.text ?? r.error ?? TODO_COPY.filesFailed, folderName: handle.name, result: r };
 }
 
-/** "Remove browser copy": null when it was removed, else the line to show (nothing was deleted). */
-export async function removeCopy(client: Pick<MoveClient, 'removeBrowserCopy'>): Promise<string | null> {
+/**
+ * "Remove browser copy": `removed` carries copyRemoved for the folder the files now come from; `kept` carries the
+ * reason nothing was deleted.
+ */
+export async function removeCopy(client: Pick<MoveClient, 'removeBrowserCopy'>, folderName: string): Promise<{ kind: 'removed' | 'kept'; text: string }> {
   const r = await client.removeBrowserCopy();
-  return r.ok ? null : r.error ?? TODO_COPY.filesFailed;
+  return r.ok ? { kind: 'removed', text: fill(FOLDER_COPY.copyRemoved, { name: folderName }) } : { kind: 'kept', text: r.error ?? TODO_COPY.filesFailed };
+}
+
+/** "Cancel move": stop the running move. It stops between slices, and the engine aborts the file it was writing. */
+export async function cancelMove(client: Pick<GameFilesClient, 'cancel'>): Promise<void> {
+  await client.cancel();
 }

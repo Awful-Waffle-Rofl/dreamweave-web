@@ -53,13 +53,17 @@ function fakeClient(log: string[], o: { state?: DatStateV1 | null; moves?: MoveR
   let listener: ((p: AcquisitionProgress) => void) | null = null;
   let releaseMove: (() => void) | null = null;
   const holdMove = { on: false };
+  let cancelled = false;
   const client = {
-    start: vi.fn(), cancel: vi.fn(),
+    start: vi.fn(),
+    // The worker's cancel: the held move then ends as cancelled.
+    cancel: vi.fn(async () => { log.push('cancel'); cancelled = true; releaseMove?.(); return { ok: true }; }),
     readState: vi.fn(async () => { log.push('readState'); return o.state === undefined ? complete() : o.state; }),
     onProgress: (cb: (p: AcquisitionProgress) => void) => { listener = cb; return () => { listener = null; }; },
     moveToFolder: vi.fn(async (_x: { handle: FolderTargetHandle }) => {
       log.push('move');
       if (holdMove.on) await new Promise<void>((r) => { releaseMove = r; });
+      if (cancelled) { cancelled = false; return { ...refusedMove(undefined), status: 'cancelled', error: 'The move was stopped.' }; }
       return o.moves?.shift() ?? moved();
     }),
     removeBrowserCopy: vi.fn(async () => { log.push('remove'); return o.removes?.shift() ?? { ok: true, removed: [] }; }),
@@ -173,15 +177,21 @@ describe('the front door: Move to a folder', () => {
     expect(r.store.get().files.kind).toBe('ready');
   });
 
-  it('Remove browser copy calls removeBrowserCopy; done, the card goes away', async () => {
+  it('Remove browser copy calls removeBrowserCopy; done, copyRemoved naming the folder stands in place of the section', async () => {
     const r = await readyPanel({ win: pickerWin([], [handle()]) });
     r.btn(FOLDER_COPY.moveButton).click();
     await ticks();
     r.btn(FOLDER_COPY.removeCopyButton).click();
     await ticks();
     expect(r.client.removeBrowserCopy).toHaveBeenCalledTimes(1);
-    expect(r.section().hidden).toBe(true);
-    expect(r.store.get().files).toEqual({ kind: 'ready', persistWarning: false });
+    expect(FOLDER_COPY.copyRemoved).toBe('Browser copy removed. This browser now reads the game files from "{name}".');
+    const line = 'Browser copy removed. This browser now reads the game files from "Shared Files".';
+    expect(r.store.get().files).toEqual({ kind: 'ready', persistWarning: false, move: { phase: 'removed', text: line } });
+    expect(r.shown(r.section())).toBe(true);
+    expect(r.section().querySelector('.dwfd-move-line')!.textContent).toBe(line);
+    // Only that line: no heading, no text, no buttons.
+    expect(r.shown(r.section().querySelector('h3'))).toBe(false);
+    expect([...r.section().querySelectorAll('button, p:not(.dwfd-move-line)')].filter((e) => r.shown(e))).toEqual([]);
   });
 
   it('Remove browser copy refused: the reason shows, the card stays, nothing else happens', async () => {
@@ -245,6 +255,24 @@ describe('the front door: Move to a folder', () => {
     await ticks();
     expect(r.store.get().files).toEqual(before);
     expect(r.client.moveToFolder).not.toHaveBeenCalled();
+  });
+
+  it('Cancel move shows only while moving, calls client.cancel(), and the Move button returns', async () => {
+    expect(FOLDER_COPY.cancelMoveButton).toBe('Cancel move');
+    const r = await readyPanel({ win: pickerWin([], [handle()]) });
+    expect(r.shown(r.btn(FOLDER_COPY.cancelMoveButton))).toBe(false);
+    r.holdMove.on = true;
+    r.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    expect(r.shown(r.btn(FOLDER_COPY.cancelMoveButton))).toBe(true);
+    r.btn(FOLDER_COPY.cancelMoveButton).click();
+    expect(r.btn(FOLDER_COPY.cancelMoveButton).disabled).toBe(true); // one cancel per click
+    await ticks();
+    expect(r.client.cancel).toHaveBeenCalledTimes(1);
+    expect(r.store.get().files).toMatchObject({ kind: 'ready', move: { phase: 'offer' } });
+    expect(r.shown(r.btn(FOLDER_COPY.moveButton))).toBe(true);
+    expect(r.shown(r.btn(FOLDER_COPY.cancelMoveButton))).toBe(false);
+    expect(r.shown(r.btn(FOLDER_COPY.removeCopyButton))).toBe(false);
   });
 
   it('a cancelled move goes back to the offer without a line', async () => {
