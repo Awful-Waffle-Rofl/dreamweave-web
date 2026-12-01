@@ -2,16 +2,18 @@
  * Self-test for tools/lib/account-lock.ts (pure functions, file IO against a throwaway directory, and two
  * child processes; no browser, no server).
  * Usage: NODE_OPTIONS=--max-old-space-size=3072 npx tsx tools/account-lock.selftest.ts   (exit 1 on a failed check)
+ * Mutation-check it in a copy, never the worktree: cp -r tools tsconfig.json package.json <scratch>/ && ln -s "$PWD/node_modules" "$PWD/packages" <scratch>/,
+ * edit <scratch>/tools/lib/account-lock.ts, run the line above from <scratch> (an unmutated control run there must pass first).
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ACCOUNT_LOCKED_EXIT, ACCOUNT_USAGE_EXIT, AccountLockedError, GUARD_ABANDONED_MS, HEARTBEAT_STALE_MS, PERF_ACCOUNT, PERF_CHARACTER, UNREADABLE_GRACE_MS,
+  ACCOUNT_LOCKED_EXIT, ACCOUNT_USAGE_EXIT, AccountLockDirError, AccountLockedError, CLOCK_PROBE_SWEEP_MS, GUARD_ABANDONED_MS, HEARTBEAT_STALE_MS, MAX_AGE_MS, PERF_ACCOUNT, PERF_CHARACTER, UNREADABLE_GRACE_MS,
   __resetForTests, accountOf, breakStaleLock, claimAccount, decideClaim, defaultAccount, formatHolder, fsNow, heartbeat, lockDirErrorLine, lockDirFor,
   lockFileName, parseHolder, parseWaitSec, readLock, refusalLine, releaseLock, serverTargetOf, sharedDefaultAccount, sideOf, staffSetupProblem,
-  staffUnknownLine, staleReason, targetOfHost, tryClaimOnce, type Holder, type Self,
+  staffUnknownLine, staleReason, sweepClockProbes, targetOfHost, tryClaimOnce, type Holder, type Self,
 } from './lib/account-lock.ts';
 import { gameUrl } from './lib/game-session.ts';
 import { ACCOUNT as RETAIL_AB_ACCOUNT } from './retail-ab-scenes.ts';
@@ -92,7 +94,11 @@ eq('format: pid, side, tool, start', formatHolder(holder({ startedAt: '2026-12-0
 eq('stale: fresh live holder is honoured', staleReason(holder(), NOW - 1000, NOW, self, alive), null);
 eq('stale: heartbeat too old', /no heartbeat/.test(staleReason(holder(), NOW - HEARTBEAT_STALE_MS - 1000, NOW, self, alive) ?? ''), true);
 eq('stale: heartbeat just inside the bound is honoured', staleReason(holder(), NOW - HEARTBEAT_STALE_MS + 1000, NOW, self, alive), null);
-eq('stale: the holder\'s own start time is never compared (clock skew)', staleReason(holder({ startedAt: '2001-01-01T00:00:00Z' }), NOW, NOW, self, alive), null);
+const old25h = new Date(NOW - 25 * 3600_000).toISOString();
+eq('stale: same side, fresh heartbeat, started 25 h ago -> stale (wedged / orphaned tool)', /held for 25\.0 h on this side/.test(staleReason(holder({ startedAt: old25h }), NOW, NOW, self, alive, NOW) ?? ''), true);
+eq('stale: other side, same 25 h start -> held (its clock is not ours)', staleReason(holder({ side: 'win32', startedAt: old25h }), NOW, NOW, self, alive, NOW), null);
+eq('stale: same side, started just inside the bound -> held', staleReason(holder({ startedAt: new Date(NOW - MAX_AGE_MS + 60_000).toISOString() }), NOW, NOW, self, alive, NOW), null);
+eq('decide: the 25 h same-side holder is stale', decideClaim({ holder: holder({ startedAt: old25h }), mtimeMs: NOW }, self, NOW, alive, NOW).kind, 'stale');
 eq('stale: same side, pid gone', staleReason(holder(), NOW, NOW, self, dead), 'holder pid 2000 is gone');
 eq('stale: other side, pid not checkable -> heartbeat only', staleReason(holder({ side: 'win32' }), NOW, NOW, self, dead), null);
 eq('stale: another WSL distro -> heartbeat only (pid spaces differ)', staleReason(holder({ side: 'wsl:Debian' }), NOW, NOW, self, dead), null);
@@ -191,8 +197,26 @@ try {
   writeFileSync(`${path}.breaking`, '1');
   writeFileSync(path, JSON.stringify(hW)); back(path, HEARTBEAT_STALE_MS + 5000);
   eq('race: a young guard is respected', [breakStaleLock(path, staleFor(meB, dead), fsClock), existsSync(path), existsSync(`${path}.breaking`)], [null, true, true]);
+  rmSync(`${path}.breaking`);
+  // An abandoned guard replaced by a live breaker between the judgement and the unlink is left alone (nonce re-read).
+  writeFileSync(`${path}.breaking`, 'old:G1'); back(`${path}.breaking`, GUARD_ABANDONED_MS + 5000);
+  const replaced = breakStaleLock(path, staleFor(meB, dead), fsClock, (step) => { if (step === 'guard-judged-abandoned') writeFileSync(`${path}.breaking`, 'live:G2'); });
+  eq('race: a guard replaced after it was judged abandoned is kept (nonce re-read)', [replaced, existsSync(`${path}.breaking`) ? readFileSync(`${path}.breaking`, 'utf8') : null, existsSync(path)], [null, 'live:G2', true]);
   rmSync(`${path}.breaking`); releaseLock(path, 'W');
+  // Leftover clock probes are swept by the directory's own clock.
+  writeFileSync(join(dir, '.clock-old'), ''); back(join(dir, '.clock-old'), CLOCK_PROBE_SWEEP_MS + 60_000);
+  writeFileSync(join(dir, '.clock-young'), '');
+  eq('sweep: an old clock probe is removed, a young one kept', [sweepClockProbes(dir, fsNow(dir)), existsSync(join(dir, '.clock-old')), existsSync(join(dir, '.clock-young'))], [1, false, true]);
+  rmSync(join(dir, '.clock-young'));
   eq('io: no tombstones, guards or clock probes are left behind', readdirSync(dir).filter((f) => /\.broken-|\.breaking|\.clock-/.test(f)), []);
+
+  // Only mkdir / clock-probe failures are "cannot create the lock directory": a lock path that is a directory fails the
+  // read with its own error, not AccountLockDirError (which game-session would report as exit 73).
+  const oddDir = join(dir, 'odd'); mkdirSync(join(oddDir, lockFileName('local', 'odd')), { recursive: true });
+  let oddErr: unknown = null;
+  try { (await claimAccount({ account: 'odd', target: 'local', tool: 't', dir: oddDir, log: () => {} })).release(); } catch (e) { oddErr = e; }
+  eq('claim: a non-directory error keeps its own message (not exit 73)', [!!oddErr, oddErr instanceof AccountLockDirError, /EISDIR|illegal operation/i.test(String((oddErr as Error)?.message))], [true, false, true]);
+  rmSync(oddDir, { recursive: true, force: true });
 
   // In-process claims: reentrant, released on the last release.
   __resetForTests();

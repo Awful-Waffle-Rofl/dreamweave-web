@@ -13,11 +13,16 @@
  * place every HEARTBEAT_EVERY_MS, so its mtime is stamped by the FILESYSTEM's clock, never the holder's.
  * A lock is stale when its mtime is older than HEARTBEAT_STALE_MS by the filesystem's clock (fsNow: the
  * mtime of a probe file the checker writes in the same directory, so WSL / Windows clock skew does not
- * count), or when its holder ran on exactly this side of this host and that pid is gone.
+ * count), or when its holder ran on exactly this side of this host and that pid is gone, or when its holder ran on
+ * exactly this side of this host and started more than MAX_AGE_MS ago even with a fresh heartbeat (a wedged or
+ * orphaned tool must not hold an account forever; on the same side the two clocks are the same clock). A holder on
+ * another side (Windows vs WSL, another distro or host) is judged by its heartbeat alone.
  *
  * Breaking a stale lock (breakStaleLock) takes `<lock>.breaking` exclusively first; only that winner re-reads
- * the lock, re-checks it is still stale, and unlinks it. A guard older than GUARD_ABANDONED_MS is abandoned
- * and removed. Nothing is renamed aside, so no tombstone files are produced.
+ * the lock, re-checks it is still stale, and unlinks it. Each guard carries a nonce; a guard older than
+ * GUARD_ABANDONED_MS is abandoned, and is removed only if a re-read finds the same nonce. Nothing is renamed aside,
+ * so no tombstone files are produced. Clock probe files (`.clock-*`) older than CLOCK_PROBE_SWEEP_MS by the
+ * directory's own clock are swept whenever a claim enters the directory.
  *
  * Where the lock lives (lockDirFor): Windows uses C:\ProgramData\dreamweave-web\account-locks and WSL uses
  * /mnt/c/ProgramData/dreamweave-web/account-locks, the same directory seen from both sides, so a WSL tool and
@@ -28,7 +33,7 @@
  * The pure functions here are self-tested by tools/account-lock.selftest.ts. The IO functions take the
  * directory explicitly, so the self-test runs them against a throwaway directory.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join, posix, win32 } from 'node:path';
@@ -190,7 +195,7 @@ export interface Holder {
   tool: string;
   account: string;
   target: string;
-  /** ISO start time on the holder's clock: for display only, never compared. */
+  /** ISO start time on the holder's clock: compared (MAX_AGE_MS) only by a checker on exactly the same side and host. */
   startedAt: string;
 }
 
@@ -203,6 +208,10 @@ export const HEARTBEAT_STALE_MS = 5 * 60_000;
 export const UNREADABLE_GRACE_MS = 10_000;
 /** A `.breaking` guard older than this belongs to a breaker that died mid-break. */
 export const GUARD_ABANDONED_MS = 30_000;
+/** A claim held longer than this by a holder on exactly this side of this host is stale, heartbeat or not. */
+export const MAX_AGE_MS = 24 * 3600_000;
+/** Leftover `.clock-*` probe files older than this (directory clock) are swept. */
+export const CLOCK_PROBE_SWEEP_MS = 10 * 60_000;
 /** AC_ACCOUNT_WAIT is capped here. */
 export const MAX_WAIT_SEC = 600;
 
@@ -226,13 +235,17 @@ export function formatHolder(h: Holder): string {
 /**
  * Why an existing lock is stale, or null when it must be honoured. `heartbeatMs` is the lock file's mtime and
  * `fsNowMs` the same filesystem's current time (fsNow), so the two come from one clock. `pidAlive` is only asked
- * about a holder on exactly this side of this host.
+ * about a holder on exactly this side of this host, and only such a holder's startedAt is compared with `procNowMs`
+ * (this process's clock, the same clock the holder stamped it with).
  */
-export function staleReason(holder: Holder | null, heartbeatMs: number, fsNowMs: number, self: Self, pidAlive: (pid: number) => boolean): string | null {
+export function staleReason(holder: Holder | null, heartbeatMs: number, fsNowMs: number, self: Self, pidAlive: (pid: number) => boolean, procNowMs: number = Date.now()): string | null {
   const beatAge = fsNowMs - heartbeatMs;
   if (!holder) return beatAge > UNREADABLE_GRACE_MS ? `unreadable lock file, last written ${Math.round(beatAge / 1000)} s ago` : null;
   if (beatAge > HEARTBEAT_STALE_MS) return `no heartbeat for ${Math.round(beatAge / 1000)} s (bound ${HEARTBEAT_STALE_MS / 1000} s)`;
-  if (holder.side === self.side && holder.host === self.host && holder.pid !== self.pid && !pidAlive(holder.pid)) return `holder pid ${holder.pid} is gone`;
+  const sameSide = holder.side === self.side && holder.host === self.host;
+  if (sameSide && holder.pid !== self.pid && !pidAlive(holder.pid)) return `holder pid ${holder.pid} is gone`;
+  const age = procNowMs - Date.parse(holder.startedAt);
+  if (sameSide && Number.isFinite(age) && age > MAX_AGE_MS) return `held for ${(age / 3600_000).toFixed(1)} h on this side (bound ${MAX_AGE_MS / 3600_000} h)`;
   return null;
 }
 
@@ -242,9 +255,9 @@ export type ClaimDecision =
   | { kind: 'held'; holder: Holder | null };
 
 /** What to do about the lock file found on disk (null = none). */
-export function decideClaim(existing: { holder: Holder | null; mtimeMs: number } | null, self: Self, fsNowMs: number, pidAlive: (pid: number) => boolean): ClaimDecision {
+export function decideClaim(existing: { holder: Holder | null; mtimeMs: number } | null, self: Self, fsNowMs: number, pidAlive: (pid: number) => boolean, procNowMs: number = Date.now()): ClaimDecision {
   if (!existing) return { kind: 'free' };
-  const reason = staleReason(existing.holder, existing.mtimeMs, fsNowMs, self, pidAlive);
+  const reason = staleReason(existing.holder, existing.mtimeMs, fsNowMs, self, pidAlive, procNowMs);
   return reason ? { kind: 'stale', reason } : { kind: 'held', holder: existing.holder };
 }
 
@@ -294,7 +307,7 @@ export function fsNow(dir: string): number {
 }
 
 /** Steps of breakStaleLock a self-test can hook into. */
-export type BreakStep = 'guarded';
+export type BreakStep = 'guarded' | 'guard-judged-abandoned';
 
 /**
  * Break a stale lock safely against any number of contenders. Takes `<lock>.breaking` exclusively; only that winner
@@ -307,11 +320,19 @@ export function breakStaleLock(path: string, stillStale: (cur: { holder: Holder 
   let fd: number;
   try { fd = openSync(guard, 'wx'); } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    try { if (clock() - statSync(guard).mtimeMs > GUARD_ABANDONED_MS) unlinkSync(guard); } catch { /* gone or busy: retry later */ }
+    try {
+      const seen = readFileSync(guard, 'utf8');
+      if (clock() - statSync(guard).mtimeMs > GUARD_ABANDONED_MS) {
+        hook?.('guard-judged-abandoned');
+        // Only the guard judged abandoned: a breaker that replaced it in between has a new nonce.
+        if (readFileSync(guard, 'utf8') === seen) unlinkSync(guard);
+      }
+    } catch { /* gone or busy: retry later */ }
     return null;
   }
+  const mine = `${process.pid}:${randomUUID()}`;
   try {
-    try { writeSync(fd, `${process.pid}`); } finally { closeSync(fd); }
+    try { writeSync(fd, mine); } finally { closeSync(fd); }
     hook?.('guarded');
     const cur = readLock(path);
     if (!cur) return 'already gone';
@@ -320,8 +341,19 @@ export function breakStaleLock(path: string, stillStale: (cur: { holder: Holder 
     try { unlinkSync(path); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return null; }
     return reason;
   } finally {
-    try { unlinkSync(guard); } catch { /* ignore */ }
+    try { if (readFileSync(guard, 'utf8') === mine) unlinkSync(guard); } catch { /* ignore */ }
   }
+}
+
+/** Remove `.clock-*` probe files older than CLOCK_PROBE_SWEEP_MS by the directory's own clock (`fsNowMs`). Returns how many. */
+export function sweepClockProbes(dir: string, fsNowMs: number): number {
+  let n = 0;
+  for (const f of readdirSync(dir)) {
+    if (!f.startsWith('.clock-')) continue;
+    const p = join(dir, f);
+    try { if (fsNowMs - statSync(p).mtimeMs > CLOCK_PROBE_SWEEP_MS) { unlinkSync(p); n++; } } catch { /* gone or busy */ }
+  }
+  return n;
 }
 
 export type TryClaimResult =
@@ -341,7 +373,7 @@ export function tryClaimOnce(path: string, holder: Holder, self: Self, pidAlive:
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
     }
     const existing = readLock(path);
-    const d = decideClaim(existing, self, clock(), pidAlive);
+    const d = decideClaim(existing, self, clock(), pidAlive, Date.now());
     if (d.kind === 'free') continue;
     if (d.kind === 'held') return { ok: false, holder: d.holder, broke };
     const was = existing?.holder ? formatHolder(existing.holder) : 'unknown holder';
@@ -475,6 +507,10 @@ export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
   if (held) { held.count++; return handle(held); }
   try { mkdirSync(dir, { recursive: true }); } catch (e) { throw new AccountLockDirError(lockDirErrorLine(dir, e as NodeJS.ErrnoException)); }
   const lockDir = dir;
+  // Only a failed mkdir or clock-probe write is "cannot create the lock directory" (exit 73); any other error from a
+  // claim attempt keeps its own message.
+  const clock = (): number => { try { return fsNow(lockDir); } catch (e) { throw new AccountLockDirError(lockDirErrorLine(lockDir, e as NodeJS.ErrnoException)); } };
+  try { sweepClockProbes(lockDir, clock()); } catch (e) { if (e instanceof AccountLockDirError) throw e; /* a sweep failure is not fatal */ }
   const self: Self = { pid: process.pid, side: thisSide(), host: hostname() };
   const holder: Holder = {
     v: 1, nonce: randomUUID(), pid: self.pid, side: self.side, host: self.host,
@@ -485,7 +521,7 @@ export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
   let announced = false;
   for (;;) {
     let r: TryClaimResult;
-    try { r = tryClaimOnce(path, holder, self, pidAliveHere, () => fsNow(lockDir)); } catch (e) { throw new AccountLockDirError(lockDirErrorLine(lockDir, e as NodeJS.ErrnoException)); }
+    r = tryClaimOnce(path, holder, self, pidAliveHere, clock);
     for (const line of r.broke) log(line);
     if (r.ok) break;
     if (Date.now() >= deadline) throw new AccountLockedError(refusalLine(opts.account, opts.target, r.holder, path), r.holder);
@@ -495,7 +531,9 @@ export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
   installHooks();
   const beat = { missed: 0 };
   const h: Held = { holder, path, count: 1, timer: setInterval(() => {
-    const res = heartbeat(path, holder, beat);
+    // Never let an I/O error here (EBUSY / EPERM from a scanner on /mnt/c) kill the tool: retry next tick.
+    let res: HeartbeatResult;
+    try { res = heartbeat(path, holder, beat); } catch { return; }
     if (res === 'recreated') log(`account-lock: the lock on '${opts.account}' had vanished; re-created it`);
     if (res === 'lost') { log(`account-lock: the lock on '${opts.account}' now belongs to another claim; another tool may log in on it`); clearInterval(h.timer); }
   }, HEARTBEAT_EVERY_MS) };
