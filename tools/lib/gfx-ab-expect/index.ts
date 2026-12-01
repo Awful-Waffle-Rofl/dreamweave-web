@@ -1,6 +1,7 @@
 /**
- * gfx-ab expectation tables, combined. `waveb` is the Wave B acceptance: the base rows plus every
- * phase's rows and scenes.
+ * gfx-ab expectation tables, combined. `base` is the rows every scene gets (the seam and the capture itself);
+ * `waveb` is the Wave B acceptance: the base rows plus every phase's rows and scenes. `--expect identical`
+ * (every preset equals Classic) is built in tools/lib/gfx-ab-lib.ts, not here.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import { BASE_TABLE } from './base.ts';
@@ -12,6 +13,7 @@ import type { GfxExpectRow, GfxExpectTable } from './types.ts';
 export type { GfxCapture, GfxEffectName, GfxExpectation, GfxExpectRow, GfxExpectTable, GfxSceneSel, GfxVariant } from './types.ts';
 
 export const EXPECT_TABLES = {
+  base: [BASE_TABLE],
   waveb: [BASE_TABLE, LOOK_TABLE, POST_TABLE, LIGHTS_TABLE],
 } as const satisfies Record<string, readonly GfxExpectTable[]>;
 

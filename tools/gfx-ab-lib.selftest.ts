@@ -4,9 +4,13 @@
  */
 import { runInNewContext } from 'node:vm';
 import { redactSecrets } from './lib/game-session.ts';
+import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
+import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
+import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  UsageError, abRow, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, renderMarkdown, summarize,
-  type Report, type SceneReport,
+  UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantSpec,
+  type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
 
 let fail = 0;
@@ -69,31 +73,79 @@ const cs = costSummary([{ frameMs: [16, 17], renderCpuMs: [2, 3], gpuMs: [1] }, 
 eq('costSummary pools rounds', [cs.frames, cs.gpuTimer, cs.frameMs?.median, cs.renderCpuMs?.n, cs.gpuMs?.n], [3, true, 17, 3, 1]);
 eq('no GPU samples -> gpuTimer false, gpuMs null', (({ gpuTimer, gpuMs }) => [gpuTimer, gpuMs])(costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [] }])), [false, null]);
 
+// --- variantSpec: the preset and the FULL 8-flag vector ---
+const on = (e: object): string[] => Object.entries(e).filter(([, v]) => v === true).map(([k]) => k);
+eq('classic: preset classic, every effect off', [variantSpec('classic').preset, on(variantSpec('classic').effects)], ['classic', []]);
+eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));
+eq('low: its three effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso']]);
+eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights']);
+eq('high: all eight', on(variantSpec('high').effects).length, 8);
+eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
+eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
+eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8]);
+eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
+throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
+throws('an unknown capture', () => variantSpec('ultra'));
+eq('every row of every committed table names valid captures', Object.keys(EXPECT_TABLES).map((n) => planFor(n, ['classic', 'low', 'medium', 'high']).rows.every((r) => { variantSpec(r.a); variantSpec(r.b); return true; })), Object.keys(EXPECT_TABLES).map(() => true));
+
+// --- captureOrder: classic first, classic@end last, each once ---
+const row = (a: string, b: string, expect: PlanRow['expect'] = 'identical', extra: Partial<PlanRow> = {}): PlanRow => ({ table: 't', scene: '*', a: a as PlanRow['a'], b: b as PlanRow['b'], expect, ...extra });
+eq('captureOrder', captureOrder([row('classic', 'fx:ao'), row('classic', 'classic'), row('classic', 'classic@end'), row('classic', 'fx:none'), row('fx:ao', 'fx:none')]), ['classic', 'fx:ao', 'fx:none', 'classic@end']);
+eq('captureOrder: classic@end listed first still runs last', captureOrder([row('classic', 'classic@end'), row('classic', 'low')]), ['classic', 'low', 'classic@end']);
+throws('captureOrder rejects an unknown capture', () => captureOrder([row('classic', 'fx:nope')]));
+eq('rowsForScene: * and the named scene only', rowsForScene([row('classic', 'low'), { ...row('classic', 'high'), scene: 'dungeon' }, { ...row('classic', 'medium'), scene: 'other' }], 'dungeon').map((r) => r.b), ['low', 'high']);
+eq('captureFileStem', [captureFileStem('fx:ao'), captureFileStem('classic@end')], ['fx-ao', 'classic-end']);
+
+// --- rowVerdict ---
+const crit3 = { maxDiff: 2, pctWithin: 99.9 };
+eq('identical row: 0 over passes, 50 of 100 over fails', [rowVerdict(row('classic', 'low'), big(0, 100), crit3).pass, rowVerdict(row('classic', 'low'), big(50, 100), crit3).pass], [true, false]);
+eq('differs without minPctOver: any pixel over', [rowVerdict(row('classic', 'low', 'differs'), big(0, 100), crit3).pass, rowVerdict(row('classic', 'low', 'differs'), big(1, 100), crit3).pass], [false, true]);
+eq('differs with minPctOver 5: 4 of 100 fails, 5 of 100 passes', [4, 5].map((n) => rowVerdict(row('classic', 'low', 'differs', { minPctOver: 5 }), big(n, 100), crit3).pass), [false, true]);
+eq('differs: no pixels never passes', rowVerdict(row('classic', 'low', 'differs'), pixelDiffStats(new Uint8Array(0), new Uint8Array(0)), crit3).pass, false);
+eq('any row always passes and is labelled informational', [rowVerdict(row('classic', 'low', 'any'), big(100, 100), crit3).pass, /informational/.test(rowVerdict(row('classic', 'low', 'any'), big(100, 100), crit3).reason)], [true, true]);
+eq('the diff under the tolerance does not count as over (differs)', rowVerdict(row('classic', 'low', 'differs'), pixelDiffStats(px(5, [0, 0, 0]), px(5, [2, 2, 2])), crit3).pass, false);
+
+// --- planFor / runScenes ---
+eq('no --expect: a control row plus one informational row per non-classic preset', planFor(null, ['classic', 'low', 'high']).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'low', 'any'], ['classic', 'high', 'any']]);
+eq('identical: every preset must match', planFor('identical', ['classic', 'medium']).rows.map((r) => [r.b, r.expect]), [['classic', 'identical'], ['medium', 'identical']]);
+eq('base: the three base rows, classic as A', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'classic@end', 'identical']]);
+eq('runScenes starts with the three stock scenes', runScenes('waveb').slice(0, 3).map((x) => x.name), ['holtburg-noon', 'holtburg-midnight', 'dungeon']);
+
 // --- overallVerdict / report ---
-const crit2 = { maxDiff: 2, pctWithin: 99.9 };
-const good = abRow(big(0, 100), crit2); const bad = abRow(big(50, 100), crit2);
-const sc = (control: typeof good, ab: Record<string, typeof good>): SceneReport => ({ name: 's', teleport: 't', timeOfDay: 0.5, control, ab, cost: {} });
-eq('all presets match: pass', overallVerdict([sc(good, { low: good, high: good })], true).pass, true);
-const v = overallVerdict([sc(good, { low: good, high: bad })], true);
-eq('one preset differs: fail, names it', [v.pass, v.failures.length, /s: high differs/.test(v.failures[0])], [false, 1, true]);
-const vc = overallVerdict([sc(bad, { low: good })], true);
-eq('a failing control fails the run even when every preset passes', [vc.pass, /control/.test(vc.failures[0])], [false, true]);
+const res = (a: string, b: string, pass: boolean, expect: RowResult['expect'] = 'identical'): RowResult => ({ table: 't', a: a as RowResult['a'], b: b as RowResult['b'], expect, maxDiff: pass ? 0 : 9, meanAbsDiff: 0, pctOver: pass ? 0 : 50, tol: 2, pixels: 100, pass, reason: pass ? 'ok' : 'differs a lot' });
+const sc = (rows: RowResult[]): SceneReport => ({ name: 's', teleport: 't', timeOfDay: 0.5, rows, cost: {} });
+eq('all rows pass', overallVerdict([sc([res('classic', 'classic', true), res('classic', 'low', true)])], 'base').pass, true);
+const v = overallVerdict([sc([res('classic', 'classic', true), res('classic', 'high', false)])], 'base');
+eq('one row fails: fail, names it', [v.pass, v.failures.length, /s: classic vs high expected identical/.test(v.failures[0])], [false, 1, true]);
+const vc = overallVerdict([sc([res('classic', 'classic', false), res('classic', 'low', true)])], 'base');
+eq('a failing control fails the run and says the harness is unstable', [vc.pass, /control/.test(vc.failures[0])], [false, true]);
 const report: Report = {
-  tool: 'gfx-ab', schema: 1, label: 'x', utc: 'u', origin: 'http://h', renderer: 'GPU', viewport: { width: 1, height: 1 }, devicePixelRatio: 1,
-  options: { frames: 300, rounds: 3, presets: ['classic', 'low'], throttle: null, scale: null, expectIdentical: true, identicalMaxDiff: 2, identicalPct: 99.9, hudHidden: true },
+  tool: 'gfx-ab', schema: 2, label: 'x', utc: 'u', origin: 'http://h', renderer: 'GPU', viewport: { width: 1, height: 1 }, devicePixelRatio: 1,
+  options: { frames: 300, rounds: 3, presets: ['classic', 'low'], throttle: null, scale: null, expect: 'base', identicalMaxDiff: 2, identicalPct: 99.9, hudHidden: true, png: false },
   pinnedPixelRatio: null,
-  scenes: [{ ...sc(good, { low: bad }), cost: { low: costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1.5] }]) } }],
+  scenes: [{ ...sc([res('classic', 'low', false), res('classic', 'fx:ao', true, 'any')]), cost: { low: costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1.5] }]) } }],
   verdict: vc,
 };
 const md = renderMarkdown(report);
-eq('markdown carries the DIFFERS row and the cost row', [/\| s \| low \| 9 .*DIFFERS/.test(md), /\| s \| low \| 1 \| 1\.50 \/ 1\.50 \|/.test(md), /Verdict: FAIL/.test(md)], [true, true, true]);
+eq('markdown carries the FAIL row, the info row and the cost row', [/\| s \| t \| classic \| low \| identical \| 9 .*FAIL/.test(md), /\| fx:ao \| any .*info/.test(md), /\| s \| low \| 1 \| 1\.50 \/ 1\.50 \|/.test(md), /Verdict: FAIL \(--expect base\)/.test(md)], [true, true, true, true]);
+
+// --- browser paths: what an ATTACHED browser (not co-located) is handed ---
+eq('isWindowsPath', ['C:\\x', 'c:/x', '\\\\wsl.localhost\\Ubuntu\\x', '/mnt/c/x', 'x'].map(isWindowsPath), [true, true, true, false, false]);
+eq('joinBrowserPath: Windows keeps backslashes and trims a trailing one', [joinBrowserPath('C:\\dw', 'a.dat'), joinBrowserPath('C:\\dw\\', 'a.dat'), joinBrowserPath('\\\\wsl.localhost\\Ubuntu\\home\\d', 'a.dat')], ['C:\\dw\\a.dat', 'C:\\dw\\a.dat', '\\\\wsl.localhost\\Ubuntu\\home\\d\\a.dat']);
+eq('joinBrowserPath: POSIX uses slashes', [joinBrowserPath('/data/dw', 'a.dat'), joinBrowserPath('/data/dw/', 'a.dat')], ['/data/dw/a.dat', '/data/dw/a.dat']);
+const plan = planGameFileImport(['client_portal.dat', 'CLIENT_CELL_1.DAT', 'client_local_English.dat', 'README.txt']);
+eq('browserFilePaths keeps the on-disk file name spelling, one per chosen file', browserFilePaths(plan.chosen, 'C:\\dw'), plan.chosen.map((c) => `C:\\dw\\${c.fileName}`));
+eq('browserDirFor: the explicit override wins', browserDirFor('/home/d/dats', { AC_DW_FILES_DIR_BROWSER: 'D:\\x' }, 'linux', () => 'IGNORED'), 'D:\\x');
+eq('browserDirFor: Linux maps through wslpath', browserDirFor('/home/d/dats', {}, 'linux', (p) => `\\\\wsl.localhost\\Ubuntu${p.replace(/\//g, '\\')}`), '\\\\wsl.localhost\\Ubuntu\\home\\d\\dats');
+eq('browserDirFor: off Linux the host path already is the browser path', browserDirFor('C:\\dats', {}, 'win32', () => { throw new Error('must not be called'); }), 'C:\\dats');
+throws('browserDirFor: an unmappable path names the override', () => browserDirFor('/home/d/dats', {}, 'linux', () => null));
 
 // --- parseArgs ---
 const d = parseArgs([], '2026-12-01T10:20:30.456Z');
-eq('defaults', [d.frames, d.rounds, d.presets, d.scenes.length, d.expectIdentical, d.identicalMaxDiff, d.identicalPct, d.gpu], [300, 3, ['classic', 'low', 'medium', 'high'], 3, false, 2, 99.9, true]);
+eq('defaults', [d.frames, d.rounds, d.presets, d.scenes.length, d.expect, d.png, d.identicalMaxDiff, d.identicalPct, d.gpu], [300, 3, ['classic', 'low', 'medium', 'high'], 3, null, false, 2, 99.9, true]);
 eq('label default has no colon or dot', /^gfx-ab-[0-9TZ-]+$/.test(d.label), true);
 const o = parseArgs(['--presets', 'high,low', '--frames', '90', '--throttle', '4', '--scale', '0.5', '--expect-identical', '--viewport', '800x600', '--scenes', 'dungeon', '--attach', '--no-gpu']);
-eq('parsed flags', [o.presets, o.frames, o.throttle, o.scale, o.expectIdentical, o.viewport, o.scenes, o.gpu], [['classic', 'low', 'high'], 90, 4, 0.5, true, { width: 800, height: 600 }, ['dungeon'], false]);
+eq('parsed flags', [o.presets, o.frames, o.throttle, o.scale, o.expect, o.viewport, o.scenes, o.gpu], [['classic', 'low', 'high'], 90, 4, 0.5, 'identical', { width: 800, height: 600 }, ['dungeon'], false]);
 throws('unknown flag', () => parseArgs(['--bogus']), UsageError);
 throws('unknown preset', () => parseArgs(['--presets', 'ultra']), UsageError);
 throws('flag without value', () => parseArgs(['--frames']), UsageError);
@@ -101,6 +153,11 @@ throws('non-integer frames', () => parseArgs(['--frames', '12.5']), UsageError);
 throws('scale out of range', () => parseArgs(['--scale', '2']), UsageError);
 throws('bad label', () => parseArgs(['--label', '../x']), UsageError);
 throws('expect-identical with skip-ab', () => parseArgs(['--expect-identical', '--skip-ab']), UsageError);
+eq('--expect base --png', ((x) => [x.expect, x.png])(parseArgs(['--expect', 'base', '--png'])), ['base', true]);
+eq('--expect waveb: scenes include the stock three', parseArgs(['--expect', 'waveb']).scenes.slice(0, 3), ['holtburg-noon', 'holtburg-midnight', 'dungeon']);
+throws('unknown --expect table', () => parseArgs(['--expect', 'nope']), UsageError);
+throws('--expect and --expect-identical disagree', () => parseArgs(['--expect', 'base', '--expect-identical']), UsageError);
+throws('--png with --skip-ab', () => parseArgs(['--png', '--skip-ab']), UsageError);
 eq('--help', parseArgs(['--help']).help, true);
 
 // --- redactSecrets: the game URL carries the account password ---
