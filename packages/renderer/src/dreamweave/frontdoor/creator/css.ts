@@ -32,6 +32,8 @@ ${R}[data-fit="fit"] .dwfc-root{display:flex;flex-direction:column}
 ${R}[data-fit="fit"] .dwfc{flex:1 0 auto;min-height:${FIT_FLOOR}px;align-items:stretch;flex-wrap:nowrap}
 ${R}[data-compact="1"] .dwfc{min-height:${FIT_FLOOR_COMPACT}px}
 ${R}[data-fit="fit"] .dwfc-col{min-height:0}
+/* Stacked, the page scrolls anyway: the Look column keeps its natural per-tab height (no tab sizers). */
+${R}:not([data-fit="fit"]) .dwfc-looksizers{display:none}
 ${R}[data-fit="fit"] .dwfc-look,${R}[data-fit="fit"] .dwfc-play{overflow-y:auto;overflow-x:hidden}
 /* The play column scrolls as a last resort, so its tips and blurbs open downward (overflow would clip them upward). */
 ${R}[data-fit="fit"] .dwfc-play .dwfd-tipbox,${R}[data-fit="fit"] .dwfc-play .dwfc-blurb-box{bottom:auto;top:calc(100% + 10px)}

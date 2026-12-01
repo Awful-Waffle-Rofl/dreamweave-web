@@ -1049,11 +1049,22 @@ describe('review fixes (#15)', () => {
     const live = (): Element => r.doc.querySelector('.dwfc-lookstack > .dwfc-rows')!;
     const shapes = new Map<string, string>();
     for (const t of tabs) { fk(r, t).click(); shapes.set(t, shape(live())); }
-    for (const t of tabs) {
-      fk(r, t).click();
-      const ghosts = [...sizers.children].map(shape).sort();
-      expect(ghosts).toEqual(tabs.filter((x) => x !== t).map((x) => shapes.get(x)!).sort());
-    }
+    const check = (): void => {
+      const ts = [...r.doc.querySelectorAll<HTMLElement>('.dwfc-tab')].map((t) => t.dataset.fk!);
+      const want = new Map<string, string>();
+      for (const t of ts) { fk(r, t).click(); want.set(t, shape(live())); }
+      for (const t of ts) {
+        fk(r, t).click();
+        const ghosts = [...r.doc.querySelector('.dwfc-looksizers')!.children].map(shape).sort();
+        expect(ghosts, t).toEqual(ts.filter((x) => x !== t).map((x) => want.get(x)!).sort());
+      }
+    };
+    expect([...shapes.keys()]).toEqual(tabs);
+    check();
+    // A heritage change rebuilds the rows (Gear swaps Face/Hair for Colors): the sizers follow it.
+    const other = [...r.doc.querySelectorAll<HTMLElement>('[data-fk^="her:"]')].find((b) => b.getAttribute('aria-pressed') !== 'true' && b.dataset.fk !== 'her:1')!;
+    other.click();
+    check();
   });
 
   it('a character made mid-create is listed only for the account that made it, not for a later sign-in as another', async () => {
