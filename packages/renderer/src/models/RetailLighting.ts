@@ -793,12 +793,21 @@ export function patchLambertFragment(fragmentShader: string, kind: RetailLightin
 export type RetailShaderExtension = (shader: THREE.WebGLProgramParametersWithUniforms, kind: RetailLightingKind) => void;
 let retailShaderExtension: RetailShaderExtension | null = null;
 let retailShaderExtensionKey = '';
-/** Every patched material (weakly), so a change of extension can re-run their program lookup. */
+/**
+ * Every patched material (weakly), so a change of extension can re-run their program lookup. Off
+ * unless enableRetailExtensionTracking() ran (DreamWeave, before the first material): upstream pays
+ * nothing. Untracked materials keep their current program until their own next needsUpdate; their
+ * cache key still follows the extension, so no two programs are ever shared across it.
+ */
 const patchedRefs = new Set<WeakRef<THREE.Material>>();
 const trackedPatched = new WeakSet<THREE.Material>();
 const patchedGone = new FinalizationRegistry<WeakRef<THREE.Material>>((ref) => { patchedRefs.delete(ref); });
+let extensionTracking = false;
+export function enableRetailExtensionTracking(): void { extensionTracking = true; }
+/** Materials tracked for a change of extension (tests). */
+export function retailExtensionTrackedCount(): number { return patchedRefs.size; }
 function trackPatched(m: THREE.Material): void {
-  if (trackedPatched.has(m)) return;
+  if (!extensionTracking || trackedPatched.has(m)) return;
   trackedPatched.add(m);
   const ref = new WeakRef(m);
   patchedRefs.add(ref);

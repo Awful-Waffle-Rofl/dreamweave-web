@@ -44,21 +44,26 @@ function runPaced(s: Sim, ms: number, model: Model): void {
 }
 
 describe('DynamicResolution gfx shed: no hook, no change', () => {
-  it('hooks that always decline give the exact trace of no hooks (fill-bound, CPU-bound, load then fast)', () => {
-    const models: Model[] = [
-      (r) => ({ cpu: 5, gpu: 20 + 40 * r * r }),
-      () => ({ cpu: 40, gpu: 8 }),
-      (_r, _d, _l, t) => (t < 3000 ? { cpu: 3, gpu: 120 } : { cpu: 3, gpu: 6 }),
-    ];
-    for (const m of models) {
-      const a = sim({ hooks: 'none', distanceSteps: 2 });
-      const b = sim({ hooks: 'decline', distanceSteps: 2 });
-      runPaced(a, 3 * 60_000, m);
-      runPaced(b, 3 * 60_000, m);
-      expect(b.changes).toEqual(a.changes);
-      expect(a.changes.length).toBeGreaterThan(0);
-    }
-  });
+  /**
+   * Golden traces [t ms, ratio, distance steps] (3 decimals) from origin/main's DynamicResolution.ts before the
+   * shed hook existed (b050384, unchanged on origin/main 09cce32), same models, same sim: no hooks and hooks that
+   * always decline must both reproduce them exactly.
+   */
+  const GOLDEN: Array<[string, Model, Array<[number, number, number]>]> = [
+    ['fill-bound', (r) => ({ cpu: 5, gpu: 20 + 40 * r * r }), [[2066.667, 0.7, 0], [5016.667, 0.55, 0]]],
+    ['CPU-bound', () => ({ cpu: 40, gpu: 8 }), [[2050, 1, 1], [5000, 1, 2], [7950, 0.8, 2], [10900, 1, 2], [71850, 0.8, 2], [74800, 1, 2], [135750, 0.8, 2], [138700, 1, 2]]],
+    ['load then fast', (_r, _d, _l, t) => (t < 3000 ? { cpu: 3, gpu: 120 } : { cpu: 3, gpu: 6 }), [[2266.667, 0.5, 0], [7266.667, 0.65, 0], [10266.667, 0.85, 0], [13283.333, 1, 0]]],
+  ];
+  const round3 = (ch: Array<[number, number, number]>) => ch.map(([t, r, d]) => [Math.round(t * 1000) / 1000, Math.round(r * 1000) / 1000, d]);
+  for (const [name, model, golden] of GOLDEN) {
+    it(`${name}: no hooks, and hooks that always decline, reproduce the pre-hook trace`, () => {
+      for (const hooks of ['none', 'decline'] as const) {
+        const s = sim({ hooks, distanceSteps: 2 });
+        runPaced(s, 3 * 60_000, model);
+        expect(round3(s.changes)).toEqual(golden);
+      }
+    });
+  }
 });
 
 describe('DynamicResolution gfx shed: graphics go before pixels', () => {

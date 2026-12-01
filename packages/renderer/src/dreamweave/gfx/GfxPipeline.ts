@@ -7,9 +7,18 @@
  * to the canvas through one full-screen draw. With no passes registered (Phase 0) the composite is a
  * passthrough. Classic never reaches this file: install.ts removes the frame hook altogether.
  *
- * Scene target, exactly the approved spike's form (gfx-spike EnhancedGraphics.ts, ensureTargets):
- * HalfFloat, 4x MSAA, a depth-stencil DepthTexture, and `texture.colorSpace = SRGBColorSpace` with
- * `isXRRenderTarget = true`. three.js honours a target's colour space (and the renderer's tone
+ * Scene target: the approved spike's form (gfx-spike EnhancedGraphics.ts, ensureTargets), a
+ * depth-stencil DepthTexture and `texture.colorSpace = SRGBColorSpace` with `isXRRenderTarget = true`,
+ * with two refinements measured on the GPU (RTX 4080, 0x8602 dungeon, 2026-12-01):
+ *  - STORAGE: 8-bit RGBA8 unless an enabled pass declares `hdr`. The canvas is 8-bit and rounds after
+ *    every blended layer; a HalfFloat target keeps the extra precision, so where many blended layers
+ *    stack (the dungeon floor glow) Classic drawn into HalfFloat came out 1-3/255 off on 0.6-1.3% of
+ *    pixels, while the same draw into RGBA8 was bit-exact (max diff 0, twice). `internalFormat` is
+ *    pinned to 'RGBA8': an sRGB-tagged 8-bit target would otherwise get SRGB8_ALPHA8 and encode twice.
+ *    HalfFloat (the spike's storage) is for passes that need values above 1 (HDR bloom, grade).
+ *  - MSAA follows the canvas: 4 samples when the context is antialiased, none when it is not
+ *    (contextAntialias() off). Without it, edge pixels differ.
+ * three.js honours a target's colour space (and the renderer's tone
  * mapping) only for the canvas or an XR target, so the scene target stores DISPLAY-encoded values,
  * byte for byte what the canvas would receive, and every world program keeps the cache key it has
  * in Classic (setProgram's outputColorSpace check). Several world shaders (fog applied after the
@@ -24,15 +33,19 @@
  * RenderStats.getRendererInfo keep reporting the world draw exactly as in Classic. The post draws'
  * own cost is kept separately in `postStats` (calls and triangles of the last frame).
  *
- * Resize: dynamic resolution changes the drawing-buffer size often. Targets are reallocated only
- * once a new size has held for REALLOC_DEBOUNCE_MS; meanwhile the frame renders into the existing
- * targets (stretched by the composite), and a size that returns to the current one reallocates
- * nothing. The very first allocation is immediate.
+ * Composite: an exact texel copy (texelFetch at the fragment's own pixel), never a filtered sample,
+ * so the copy does not depend on interpolated texture coordinates landing on texel centres. It needs
+ * the scene target at exactly the drawing-buffer size, which is why:
+ *
+ * Resize: the scene target always matches the drawing buffer. A size change reallocates at once:
+ * a stale size would also put the indoor view's scissor rectangles (canvas pixels times the pixel
+ * ratio) in the wrong place. Dynamic resolution moves the size often, so the previous target is kept
+ * as a spare for REALLOC_DEBOUNCE_MS and taken back without a reallocation if the size returns.
  */
 import * as THREE from 'three';
 import type { GfxEffects, GfxState } from './contract.js';
 
-/** A new drawing-buffer size must hold this long before the targets are reallocated (ms). */
+/** How long the previous size's scene target is kept for reuse after a resize (ms). */
 export const REALLOC_DEBOUNCE_MS = 500;
 
 /** What an effect pass gets each frame. */
@@ -58,6 +71,11 @@ export interface GfxPass {
   readonly order: number;
   /** Whether the pass runs this frame (usually one effect flag). */
   enabled(effects: Readonly<GfxEffects>): boolean;
+  /**
+   * The pass needs a HalfFloat scene target (it reads or produces values above 1). While no enabled pass
+   * does, the scene target is 8-bit, which reproduces Classic exactly (see the header).
+   */
+  readonly hdr?: boolean;
   render(ctx: GfxPassContext, input: THREE.Texture, output: THREE.WebGLRenderTarget): void;
   /** The pipeline's targets were (re)allocated at this size. */
   resize?(width: number, height: number): void;
@@ -76,21 +94,27 @@ export interface GfxPipelineOptions {
   now?: () => number;
 }
 
-const COMPOSITE_VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 0.0, 1.0 ); }';
+const COMPOSITE_VERT = 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }';
+/** Exact copy of the input's texel at this pixel (see the header): no filtering, no encode. */
 const COMPOSITE_FRAG = `
 precision highp float;
 uniform sampler2D tColor;
-varying vec2 vUv;
+out highp vec4 pc_fragColor;
 void main() {
-	gl_FragColor = vec4( texture2D( tColor, vUv ).rgb, 1.0 );
+	pc_fragColor = vec4( texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 ).rgb, 1.0 );
 }`;
 
-/** One triangle that covers clip space (uv 0..1 over the visible square). */
+/** One triangle that covers clip space. */
 function fullScreenGeometry(): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute([-1, 3, 0, -1, -1, 0, 3, -1, 0], 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 2, 0, 0, 2, 0], 2));
   return g;
+}
+
+/** The canvas's multisampling: 4 when the context is antialiased (three's MSAA target maximum used by the spike), else 0. */
+function canvasSamples(renderer: THREE.WebGLRenderer): number {
+  const attrs = (renderer as { getContext?: () => WebGL2RenderingContext }).getContext?.()?.getContextAttributes?.();
+  return attrs && attrs.antialias === false ? 0 : 4;
 }
 
 interface RenderCounts { calls: number; triangles: number; points: number; lines: number; frame: number }
@@ -118,8 +142,8 @@ export class GfxPipeline {
   private quad: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
   private readonly quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly size = new THREE.Vector2();
-  /** A size seen that differs from the targets' and when it was first seen. */
-  private pending: { w: number; h: number; since: number } | null = null;
+  /** The previous size's scene target, kept for reuse until `until`. */
+  private spare: { rt: THREE.WebGLRenderTarget; until: number } | null = null;
   private readonly active: GfxPass[] = [];
 
   /** The last frame's post draws (not in renderer.info). */
@@ -174,7 +198,12 @@ export class GfxPipeline {
     const prevAutoReset = info.autoReset;
     let world: RenderCounts | null = null;
     try {
-      const sceneRT = this.ensureTargets(renderer);
+      const effects = this.getState().effects;
+      const active = this.active;
+      active.length = 0;
+      let hdr = false;
+      for (const p of this.passes) if (p.enabled(effects)) { active.push(p); if (p.hdr) hdr = true; }
+      const sceneRT = this.ensureTargets(renderer, hdr);
       renderer.setRenderTarget(sceneRT);
       renderer.clear(true, true, true);
       draw();
@@ -182,10 +211,6 @@ export class GfxPipeline {
       info.autoReset = false;
       renderer.autoClear = true;
 
-      const effects = this.getState().effects;
-      const active = this.active;
-      active.length = 0;
-      for (const p of this.passes) if (p.enabled(effects)) active.push(p);
       let input: THREE.Texture = sceneRT.texture;
       if (active.length) {
         const ctx: GfxPassContext = {
@@ -217,26 +242,35 @@ export class GfxPipeline {
     }
   }
 
-  /** The scene target for this frame's drawing-buffer size, reallocating only after the size has held. */
-  private ensureTargets(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  /** The scene target at exactly this frame's drawing-buffer size and storage (the previous one kept as a spare). */
+  private ensureTargets(renderer: THREE.WebGLRenderer, hdr: boolean): THREE.WebGLRenderTarget {
     renderer.getDrawingBufferSize(this.size);
     const w = Math.max(1, Math.floor(this.size.x)), h = Math.max(1, Math.floor(this.size.y));
+    const type = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    const fits = (rt: THREE.WebGLRenderTarget) => rt.width === w && rt.height === h && rt.texture.type === type;
     const cur = this.sceneRT;
-    if (cur) {
-      if (cur.width === w && cur.height === h) { this.pending = null; return cur; }
-      const now = this.now();
-      if (!this.pending || this.pending.w !== w || this.pending.h !== h) this.pending = { w, h, since: now };
-      if (now - this.pending.since < REALLOC_DEBOUNCE_MS) return cur;
+    const now = this.now();
+    if (cur && fits(cur)) {
+      if (this.spare && now >= this.spare.until) { this.spare.rt.dispose(); this.spare = null; }
+      return cur;
     }
-    this.pending = null;
-    this.freeTargets();
+    const spare = this.spare;
+    this.spare = null;
+    if (cur) this.spare = { rt: cur, until: now + REALLOC_DEBOUNCE_MS };
+    if (spare && fits(spare.rt)) {
+      this.sceneRT = spare.rt;
+      for (const p of this.passes) p.resize?.(w, h);
+      return spare.rt;
+    }
+    spare?.rt.dispose();
     const depth = new THREE.DepthTexture(w, h, THREE.UnsignedInt248Type);
     depth.format = THREE.DepthStencilFormat;
     const rt = new THREE.WebGLRenderTarget(w, h, {
-      type: THREE.HalfFloatType, samples: 4, depthBuffer: true, stencilBuffer: true, depthTexture: depth,
+      type, samples: canvasSamples(renderer), depthBuffer: true, stencilBuffer: true, depthTexture: depth,
     });
     // Display-encoded storage, like the canvas (see the header): sky and fog depend on it.
     rt.texture.colorSpace = THREE.SRGBColorSpace;
+    if (!hdr) rt.texture.internalFormat = 'RGBA8';
     (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
     this.sceneRT = rt;
     for (const p of this.passes) p.resize?.(w, h);
@@ -255,6 +289,7 @@ export class GfxPipeline {
   private ensureQuad(): THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> {
     if (!this.quad) {
       const material = new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3,
         vertexShader: COMPOSITE_VERT, fragmentShader: COMPOSITE_FRAG, uniforms: { tColor: { value: null } },
         depthTest: false, depthWrite: false,
       });
@@ -268,6 +303,8 @@ export class GfxPipeline {
   private freeTargets(): void {
     this.sceneRT?.dispose();
     this.sceneRT = null;
+    this.spare?.rt.dispose();
+    this.spare = null;
     if (this.passRT) { this.passRT[0].dispose(); this.passRT[1].dispose(); }
     this.passRT = null;
   }
@@ -275,7 +312,6 @@ export class GfxPipeline {
   /** Free every GPU resource (back to Classic). Passes stay registered and free their own. */
   dispose(): void {
     this.freeTargets();
-    this.pending = null;
     if (this.quad) { this.quad.geometry.dispose(); this.quad.material.dispose(); }
     this.quad = null;
     for (const p of this.passes) p.dispose?.();
