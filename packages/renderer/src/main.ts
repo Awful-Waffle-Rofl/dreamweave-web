@@ -259,6 +259,7 @@ import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './u
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
+import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
 import { ACFontRenderer } from './ui/ACFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
@@ -20830,7 +20831,9 @@ async function main() {
     cameraController.setMouseLook(false);
     mouseLookKeyHeld = false;
     if (altCameraHeld) { altCameraHeld = false; syncActiveInputMaps(); }
-  });
+  }, isShimDragEvent);
+  // Pointer drag shim (on by default in DreamWeave; `?dragshim=0` is the kill switch): item drags run from pointer input, so the keyboard stays live mid-drag.
+  installDragShim(window, window.location.search, isDreamWeave());
 
   // ── Jump power bar ─────────────────────────────────────────────
   // CORE.16 — the retail floaty power bar (gmFloatyPowerBarUI, layout
@@ -21010,8 +21013,14 @@ async function main() {
   }
 
   // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
-  // times a second like the nametags, then each frame only the chosen sprites follow their objects.
+  // times a second like the nametags, then each frame only the chosen markers follow their objects.
   const questMarkers = new QuestMarkerOverlay(sceneManager.scene);
+  {
+    // Compile the matcap and outline programs with the other warmed ones, not mid-frame at the first marker.
+    const warm = questMarkers.warmupObject();
+    sceneManager.scene.add(warm);
+    rendererWarmup?.precompile(warm);
+  }
   let questMarkersAt = 0;
   let questMarkersOn = false;
   function updateQuestMarkers(now: number): void {
@@ -21036,9 +21045,9 @@ async function main() {
         objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
       }
       questMarkers.setMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()));
-      questMarkers.follow(nametagPos);
+      questMarkers.follow(nametagPos, sceneManager.camera, now);
     }
-    if (questMarkersOn) questMarkers.follow(nametagPos);
+    if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera, now);
   }
 
   /**
