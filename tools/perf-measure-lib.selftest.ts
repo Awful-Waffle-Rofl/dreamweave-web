@@ -535,16 +535,18 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     gameUI: { get portalSpaceState() { return state; }, portalSpaceCovering: true, worldHiddenByPortalSpace: true },
     get contentSize() { return { serverObjects: 7, sceneObjects: 70, landblockModelsPlaced: 12, ...world }; },
     rendererWarmup: { phaseName: 'compiling' },
+    arrival: { active: true, ringCount: 9, syncCount: 2, pendingCount: 1, flushFired: false, flushCount: 0, holdMs: null },
   };
   runInNewContext(CONTENT_SIZE_RECORDER_JS, st.ctx);
   const frame = (t: number, s: number | null) => { state = s; for (const f of st.raf.splice(0)) f(t); };
   frame(0, null); frame(16, 3); frame(1000, 4); frame(1016, 4); frame(6000, 5);
   (win.__ac as { rendererWarmup: { phaseName: string } }).rendererWarmup.phaseName = 'idle';
   frame(6016, 5); frame(7000, 0); frame(7016, 0); frame(7032, 0); frame(9999, 0); frame(10000, 0); frame(10016, 0);
-  const cs = win.__cs as Array<{ t: number; st: number; which: string; warmPhase: string | null; size: Record<string, number> | null }>;
+  const cs = win.__cs as Array<{ t: number; st: number; which: string; warmPhase: string | null; size: Record<string, number> | null; arrival?: Record<string, number> | null }>;
   eq('recorder: state4-first, state5-first, state0-second and settled, once each, in order', cs.map((x) => x.which), ['state4-first', 'state5-first', 'state0-second', 'settled']);
   eq('recorder: the state-5 sample is the FIRST frame of state 5 and carries shownBlocks / shownModels and the warm phase then', [cs[1].t, cs[1].size?.shownBlocks, cs[1].size?.shownModels, cs[1].warmPhase], [6000, 9, 120, 'compiling']);
   eq('recorder: the settled sample is the first frame SETTLED_OFFSET_MS after state 0 began (not before)', [SETTLED_OFFSET_MS, cs[3].t, cs[3].st], [3000, 10000, 0]);
+  eq('recorder: every sample carries window.__ac.arrival (a copy), null when the page has none', [cs[1].arrival?.syncCount, cs[1].arrival === (win.__ac as { arrival: unknown }).arrival], [2, false]);
   frame(10032, 0);
   eq('recorder: no second settled sample in the same state 0', (win.__cs as unknown[]).length, 4);
 }
@@ -574,7 +576,15 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   const m = loginHitchMeasures(arr({ s3: 800, s4ms: 4400 }));
   eq('loginHitchMeasures: state5 and settled content rows', [m['content.shownBlocks@state5'], m['content.shownModels@state5'], m['content.serverObjects@state5'], m['content.serverObjects@settled'], m['content.sceneObjects@settled'], m['content.shownModels@settled']], [9, 300, 5, 120, 3100, 300]);
   eq('loginHitchMeasures: state3Ms, tunnelTotalMs (state 3 + state 4), warm.activeAtState5', [m.state3Ms, m.state4Ms, m.tunnelTotalMs, m['warm.activeAtState5'], loginHitchMeasures(arr({ phase: 'slicing' }))['warm.activeAtState5']], [800, 4400, 5200, 0, 1]);
-  eq('loginHitchMeasures: arrival.* are null when the file has none, and read when it has them', [m['arrival.holdMs'], m['arrival.flushed'], loginHitchMeasures(arr({ arrival: { holdMs: 3100, flushed: true, syncBlocks: 2, flushBlocks: 0 } }))['arrival.holdMs'], loginHitchMeasures(arr({ arrival: { holdMs: 3100, flushed: true } }))['arrival.flushed']], [null, null, 3100, 1]);
+  eq('loginHitchMeasures: arrival.* are null when the file has none', [m['arrival.holdMs'], m['arrival.flushFired'], m['arrival.syncCount'], m['arrival.ringCount']], [null, null, null, null]);
+  const rd = { active: true, ringCount: 9, syncCount: 2, pendingCount: 0, flushFired: true, flushCount: 3, holdMs: 4510 };
+  const mr = loginHitchMeasures(arr({ arrival: rd }));
+  eq('loginHitchMeasures: an arrival object (the controller\'s own names) yields arrival.flushFired = 1 and arrival.syncCount = N', [mr['arrival.flushFired'], mr['arrival.syncCount'], mr['arrival.active'], mr['arrival.ringCount'], mr['arrival.pendingCount'], mr['arrival.flushCount'], mr['arrival.holdMs']], [1, 2, 1, 9, 0, 3, 4510]);
+  eq('loginHitchMeasures: flushFired false -> 0 (not null)', loginHitchMeasures(arr({ arrival: { ...rd, flushFired: false } }))['arrival.flushFired'], 0);
+  const fromSample = loginHitchMeasures({ ...arr({}), contentSize: { ...arr({}).contentSize, atState5: { ...arr({}).contentSize.atState5, arrival: rd } } });
+  eq('loginHitchMeasures: with no top-level arrival, the state-5 sample\'s reading is used', [fromSample['arrival.syncCount'], fromSample['arrival.flushFired']], [2, 1]);
+  const hmA = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '3': 700, '4': 4000 }, contentSize: { atState4: null, atState0: null, atState5: { size: { shownBlocks: 9 }, warmPhase: 'idle', arrival: rd }, settled: null } }] });
+  eq('hitchArriveMeasures: per-stop arrival.* come from the state-5 sample', [hmA['arwic.arrival.syncCount'], hmA['arwic.arrival.flushFired'], hmA['arwic.arrival.holdMs']], [2, 1, 4510]);
   eq('loginHitchMeasures: an old file (no state-5 / settled sample) gives nulls', [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['content.shownBlocks@state5'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['content.serverObjects@settled'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['warm.activeAtState5'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' }).tunnelTotalMs], [null, null, null, null]);
   const run = (o: Parameters<typeof arr>[0]) => loginHitchMeasures(arr(o));
   const gate = (a: ReturnType<typeof run>[], b: ReturnType<typeof run>[], g: CompareGate) => compareRuns(a, b, 0.1, ['cost', 'base'], g);
