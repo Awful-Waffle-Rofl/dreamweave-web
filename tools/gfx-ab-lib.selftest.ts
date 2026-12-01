@@ -3,7 +3,7 @@
  * Usage: npx tsx tools/gfx-ab-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { runInNewContext } from 'node:vm';
-import { redactSecrets } from './lib/game-session.ts';
+import { closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -166,6 +166,41 @@ eq('--help', parseArgs(['--help']).help, true);
 const red = redactSecrets('never entered world (http://h/?ace&account=a&password=SECRET&cb=1) at http://h/?password=S2');
 eq('password masked in a URL and an error text', [red.includes('SECRET'), red.includes('S2'), red.includes('account=a'), red.includes('cb=1')], [false, false, true, true]);
 eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
+
+// --- attached browser: the page the tool opened is closed with the browser (and on a signal), once ---
+{
+  const calls: string[] = [];
+  const mk = () => {
+    let closed = false;
+    const page = { async close() { calls.push('page'); closed = true; }, isClosed: () => closed };
+    const browser = { async close() { calls.push('browser'); } };
+    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
+    const exits: number[] = [];
+    const host: SignalHost = {
+      once: (sig, fn) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; handlers[sig].push(w); }, removeListener: (sig, fn) => { handlers[sig] = handlers[sig].filter((x) => (x as { orig?: () => void }).orig !== fn); },
+      listenerCount: (sig) => handlers[sig].length, exit: (c) => { exits.push(c); },
+    };
+    return { page, browser, handlers, exits, host };
+  };
+  const a = mk(); closeOwnPageWithBrowser(a.browser, a.page, a.host);
+  void a.browser.close();
+  await new Promise((r) => setTimeout(r, 5));
+  eq('browser.close closes the opened page first, then the browser', calls.splice(0), ['page', 'browser']);
+  eq('close removes the signal handlers', [a.handlers.SIGINT.length, a.handlers.SIGTERM.length], [0, 0]);
+  const b = mk(); closeOwnPageWithBrowser(b.browser, b.page, b.host);
+  b.handlers.SIGINT.forEach((fn) => fn());
+  await new Promise((r) => setTimeout(r, 5));
+  eq('SIGINT closes the page and exits 130 when nothing else owns the exit', [calls.splice(0), b.exits], [['page'], [130]]);
+  const c = mk(); closeOwnPageWithBrowser(c.browser, c.page, c.host);
+  c.handlers.SIGTERM.push(() => {}); // the tool's own handler stays registered: it owns the exit
+  c.handlers.SIGTERM[0]();
+  await new Promise((r) => setTimeout(r, 5));
+  eq('with another handler present the page is closed but the exit is left to it', [calls.splice(0), c.exits], [['page'], []]);
+  const d = mk(); closeOwnPageWithBrowser(d.browser, d.page, d.host);
+  await d.page.close(); calls.splice(0);
+  await d.browser.close();
+  eq('an already-closed page is not closed again', calls.splice(0), ['browser']);
+}
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

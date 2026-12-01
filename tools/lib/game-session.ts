@@ -272,6 +272,30 @@ export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCS
   });
 }
 
+/** The slice of a Browser / Page / process that closeOwnPageWithBrowser touches (so a selftest can fake it). */
+export interface ClosablePage { close(opts?: { runBeforeUnload?: boolean }): Promise<unknown>; isClosed?(): boolean }
+export interface ClosableBrowser { close(): Promise<unknown> }
+export interface SignalHost { once(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; removeListener(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; listenerCount(sig: 'SIGINT' | 'SIGTERM'): number; exit(code: number): unknown }
+
+/**
+ * A CDP-attached browser belongs to someone else: browser.close() only disconnects, so the page this tool opened would keep rendering
+ * (a whole game client on the shared GPU; ten of them hung the measuring Edge). Make browser.close() close that page first, and close it on
+ * SIGINT / SIGTERM too (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
+ */
+export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost): () => void {
+  const origClose = browser.close.bind(browser);
+  const closePage = async (): Promise<void> => { if (!(page.isClosed?.() ?? false)) await page.close({ runBeforeUnload: false }).catch(() => {}); };
+  browser.close = async () => { off(); await closePage(); return origClose(); };
+  const sigs = ['SIGINT', 'SIGTERM'] as const;
+  const handlers = sigs.map((sig) => {
+    const fn = (): void => { void closePage().finally(() => { if (host.listenerCount(sig) === 0) host.exit(130); }); };
+    host.once(sig, fn);
+    return [sig, fn] as const;
+  });
+  function off(): void { for (const [sig, fn] of handlers) host.removeListener(sig, fn); }
+  return () => { off(); browser.close = origClose; };
+}
+
 /**
  * A browser + a fresh page wired the way every script wants it: long default
  * timeout, JS dialogs dismissed, optional console forwarding. With `attach`,
@@ -284,6 +308,7 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
     browser = await chromium.connectOverCDP(opts.attach);
     const ctx = browser.contexts()[0] ?? (await browser.newContext());
     page = await ctx.newPage();
+    closeOwnPageWithBrowser(browser, page);
     if (opts.viewport) await page.setViewportSize(opts.viewport);
   } else {
     browser = await launchBrowser(opts);
