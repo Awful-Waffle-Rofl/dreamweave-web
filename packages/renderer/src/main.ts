@@ -144,6 +144,8 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
+import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
+import { gfxWorldHooks } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
@@ -2688,6 +2690,11 @@ async function main() {
     // below re-radii it); PERF.5 — objects draw only on its retail
     // full-detail ring (LandscapeDrawDistance.objectRingRadius).
     loadRadius: initialLandscapeDrawDistance,
+    // DreamWeave Enhanced Graphics: statics and unloads reach dreamweave/gfx/worldHooks.ts.
+    ...(isDreamWeave() ? {
+      staticPlaced: (blockKey: number, setupId: number, world: THREE.Matrix4) => gfxWorldHooks.staticPlaced(blockKey, setupId, world),
+      blockUnloaded: (blockKey: number) => gfxWorldHooks.blockUnloaded(blockKey),
+    } : {}),
   });
   // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
   // behind the portal-space cover (scene/RendererWarmup.ts).
@@ -22386,7 +22393,11 @@ async function main() {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
-    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag() });
+    const env = createGfxWorldEnv({
+      skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
+      playerRoot: () => playerModel, equipment: () => playerState.equipment,
+    });
+    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
   }
 
   // VISUAL.72 — restore the persisted Field of View to the main camera on load.

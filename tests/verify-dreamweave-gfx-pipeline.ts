@@ -338,6 +338,12 @@ describe('Enhanced Graphics P0: telemetry keeps the world draw', () => {
     expect(quad.material.fragmentShader).toContain('texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 )');
     expect(quad.material.fragmentShader).not.toMatch(/texture2?D?\s*\(/);
     expect(quad.material.toneMapped).toBe(false);
+    // Wave B seam: the composite also reads the scene target (tScene) for the light-source restore, which
+    // stays off on an 8-bit target, so with no stage the copied colour reaches the canvas unchanged.
+    expect(quad.material.uniforms.tScene.value).toBe(quad.material.uniforms.tColor.value);
+    expect(quad.material.uniforms.dwSourceRestore.value).toBe(0);
+    expect(quad.material.fragmentShader).toContain('if ( dwSourceRestore > 0.5 )');
+    expect(quad.material.fragmentShader).toContain('if ( wSrc > 0.0 ) c = mix(');
   });
 });
 
