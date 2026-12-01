@@ -4,12 +4,19 @@
  * The logic is files/firstRun.ts's, without its UI: consent gate (no worker command, so no game-file or dat request,
  * until the box is ticked AND "Start download" is pressed), the mega download and the player's own files through
  * GameFilesClient, cancel, and the "another tab holds the files" poll. Own files need no consent (nothing is fetched).
+ * Where the browser has a directory picker, "Start download" first asks for the folder to save the files in
+ * (files/folderRoute.ts, the same module the first-run screen uses); "Download into this browser instead" is the
+ * browser download as before.
  * Progress and results become `FilesState` in the store; the views only render it.
  */
 import { DATS_LOCK_NAME } from '../files/pins.js';
 import { bootReadiness } from '../files/state.js';
 import { folderFilesReady } from '../files/datSource.js';
-import { allowAccess as requestFolderAccess, bindPickedFolder, detectFolderScreen, type FolderRouteDeps, type FolderScreen } from '../files/folderRoute.js';
+import {
+  allowAccess as requestFolderAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, pickDownloadFolder, startFolderDownload, useFolderFiles,
+  type FolderRouteDeps, type FolderScreen,
+} from '../files/folderRoute.js';
+import type { FolderTargetHandle } from '../files/outputTarget.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
 import { TODO_COPY, fill } from './copy.js';
@@ -33,6 +40,8 @@ export interface FilesFlowDeps {
   folderReady?: () => Promise<boolean>;
   /** Test seams of the folder route (files/folderRoute.ts): resolve, check and save a bound folder. */
   route?: FolderRouteDeps;
+  /** The window whose showDirectoryPicker "Start download" opens (default globalThis). Test seam. */
+  win?: unknown;
 }
 
 const ROLE_ORDER: readonly FileRole[] = ['local', 'cell', 'portal'];
@@ -66,6 +75,8 @@ export class FilesFlow {
   private unsub: (() => void) | null = null;
   /** The reconnect screen's folder: what "Allow access" asks permission for. */
   private reconnect: Extract<FolderScreen, { kind: 'reconnect' }> | null = null;
+  /** The folder the last download into a folder stopped on: what "Use these files" binds. */
+  private downloadFolder: FolderTargetHandle | null = null;
 
   constructor(private readonly store: Store, private readonly deps: FilesFlowDeps) {}
 
@@ -134,10 +145,39 @@ export class FilesFlow {
     this.set({ kind: 'choose', consent: false, error: null });
   }
 
-  /** "Start download": needs the consent box. The ONLY place a mega start is sent. */
-  async startDownload(): Promise<void> {
+  /** Whether "Start download" saves into a folder the player picks (the browser has a directory picker). */
+  savesToFolder(): boolean { return canRememberFolder(this.deps.win ?? globalThis); }
+
+  private canDownload(): boolean {
     const f = this.store.get().files;
-    if (this.busy || f.kind !== 'choose' || !f.consent) return;
+    return !this.busy && f.kind === 'choose' && f.consent;
+  }
+
+  /**
+   * "Start download" (also "Choose a different folder" after a folder refusal): needs the consent box. Where the browser
+   * has a directory picker it opens FIRST, inside the click (nothing is awaited before it), and the download goes into
+   * the chosen folder; elsewhere this is the browser download. The picker being cancelled changes nothing.
+   */
+  async startDownload(): Promise<void> {
+    if (!this.canDownload()) return;
+    const picking = pickDownloadFolder(this.deps.win ?? globalThis);
+    if (!picking) { await this.runDownload(); return; }
+    this.busy = true;
+    const p = await picking;
+    this.busy = false;
+    if (p.kind === 'cancelled') return;
+    const f = this.store.get().files;
+    if (p.kind === 'failed') { if (f.kind === 'choose') this.set({ kind: 'choose', consent: f.consent, error: p.text, ...(f.folder ? { folder: f.folder } : {}) }); return; }
+    await this.runFolderDownload(p.handle);
+  }
+
+  /** "Download into this browser instead": the browser download, as before folders. Needs the consent box. */
+  async startBrowserDownload(): Promise<void> {
+    if (this.canDownload()) await this.runDownload();
+  }
+
+  /** The ONLY place a mega start into the browser is sent. */
+  private async runDownload(): Promise<void> {
     this.busy = true;
     this.stopPoll();
     this.set(startingDownload('mega'));
@@ -147,6 +187,46 @@ export class FilesFlow {
       const r = await client.start({ source: 'mega', consent: true });
       this.finish(r, r.status === 'cancelled' ? null : r.error ?? null);
     } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+  }
+
+  /** The download into the folder the player picked (folderRoute.startFolderDownload). A folder refusal keeps the consent. */
+  private async runFolderDownload(handle: FolderTargetHandle): Promise<void> {
+    this.busy = true;
+    this.stopPoll();
+    const client = this.deps.client();
+    try {
+      const out = await startFolderDownload(client, handle, {
+        deps: this.deps.route,
+        onStarting: () => {
+          this.set(startingDownload('mega'));
+          this.unsub = client.onProgress((p) => { if (this.store.get().files.kind === 'downloading') this.set(downloadingFrom(p)); });
+        },
+      });
+      if (out.kind === 'result') { this.finish(out.result, out.result.status === 'cancelled' ? null : out.result.error ?? null); return; }
+      this.downloadFolder = handle;
+      const f = this.store.get().files;
+      this.set({
+        kind: 'choose', consent: true, error: out.notice.text, download: { folderName: out.notice.folderName, useFiles: out.notice.useFiles },
+        ...(f.kind === 'choose' && f.folder ? { folder: f.folder } : {}),
+      });
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+  }
+
+  /**
+   * "Use these files": the folder chosen for the download already has game files, so read them in place through the
+   * install route (folderRoute.useFolderFiles: quickCheck, then an 'install' binding). Nothing is downloaded.
+   */
+  async useDownloadFolderFiles(): Promise<void> {
+    const handle = this.downloadFolder;
+    const f = this.store.get().files;
+    if (!handle || this.busy || f.kind !== 'choose' || !f.download?.useFiles) return;
+    this.busy = true;
+    try {
+      const outcome = await useFolderFiles(handle, this.deps.route);
+      if (outcome.kind === 'bound') { this.downloadFolder = null; this.reconnect = null; this.becomeReady(false); return; }
+      const now = this.store.get().files;
+      this.set({ kind: 'choose', consent: now.kind === 'choose' ? now.consent : false, error: null, folder: { phase: 'problem', folderName: outcome.folderName, text: outcome.text } });
+    } finally { this.busy = false; }
   }
 
   /** "Choose files": the native picker, or `fallback` (open the page's file input) when the browser has none. */

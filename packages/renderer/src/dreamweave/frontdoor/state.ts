@@ -22,9 +22,16 @@ export interface FileRow { role: FileRole; state: FileRowState }
  */
 export type FolderNotice = { phase: 'reconnect'; folderName: string; busy?: boolean } | { phase: 'problem'; folderName: string; text: string };
 
+/**
+ * A download into a folder that stopped for a folder reason (files/folderRoute.ts folderDownloadNotice); its line is the
+ * choose state's `error`. `useFiles`: the folder already has game files, so "Use these files" and "Choose a different
+ * folder" are offered.
+ */
+export type DownloadFolderNotice = { folderName: string; useFiles: boolean };
+
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
-  | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice }
+  | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice; download?: DownloadFolderNotice }
   | { kind: 'downloading'; source: 'mega' | 'local'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
   | { kind: 'ready'; persistWarning: boolean };
 

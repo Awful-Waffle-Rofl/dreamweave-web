@@ -29,7 +29,20 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     const err = h(doc, 'div');
     dl.append(
       h(doc, 'div', 'dwfd-option-head', h(doc, 'h3', '', C.downloadHeading), h(doc, 'span', 'dwfd-badge', C.recommended)),
-      h(doc, 'p', '', C.downloadText), consent.label, start);
+      h(doc, 'p', '', C.downloadText));
+    // A browser with a directory picker saves the download into a folder (files/folderRoute.ts); the browser download
+    // stays one click away. The flow (filesFlow.ts) opens the picker; this only asks whether there is one.
+    const toFolder = files.savesToFolder();
+    const browserDl = button(doc, C.browserDownloadButton, { kind: 'ghost', disabled: true, onClick: () => { void files.startBrowserDownload(); } });
+    if (toFolder) dl.append(h(doc, 'p', 'dwfd-download-folder-text', C.downloadFolderText));
+    dl.append(consent.label, toFolder ? h(doc, 'div', 'dwfd-own-actions', start, browserDl) : start);
+    // A download into a folder that stopped for a folder reason: its line, and for a folder that already has game
+    // files, "Use these files" (read them in place) or "Choose a different folder" (pick again, then download).
+    const dlNotice = h(doc, 'div', 'dwfd-download-notice');
+    const useFiles = button(doc, C.useTheseFilesButton, { kind: 'secondary', onClick: () => { void files.useDownloadFolderFiles(); } });
+    const otherDl = button(doc, C.otherFolderButton, { kind: 'ghost', onClick: () => { void files.startDownload(); } });
+    const dlActions = h(doc, 'div', 'dwfd-own-actions', useFiles, otherDl);
+    dl.append(dlNotice);
     const own = h(doc, 'div', 'dwfd-option');
     const input = h(doc, 'input');
     input.type = 'file'; input.multiple = true; input.accept = '.dat'; input.style.display = 'none';
@@ -59,13 +72,14 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     return (f) => {
       if (f.kind !== 'choose') return;
       if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
-      start.disabled = !f.consent;
+      start.disabled = browserDl.disabled = otherDl.disabled = !f.consent;
+      dlNotice.replaceChildren(...(f.download && f.error ? [message(doc, 'error', f.error), ...(f.download.useFiles ? [dlActions] : [])] : []));
       folder.disabled = choose.disabled = !!f.scanning;
       reconnect.hidden = f.folder?.phase !== 'reconnect';
       if (f.folder?.phase === 'reconnect') { reconnectText.textContent = fill(C.reconnectText, { name: f.folder.folderName }); allow.disabled = !!f.folder.busy; }
       problem.replaceChildren(...(f.folder?.phase === 'problem' ? [message(doc, 'error', f.folder.text)] : []));
       scanning.hidden = !f.scanning;
-      err.replaceChildren(...(f.error ? [message(doc, 'error', f.error)] : []));
+      err.replaceChildren(...(f.error && !f.download ? [message(doc, 'error', f.error)] : []));
     };
   }
 
