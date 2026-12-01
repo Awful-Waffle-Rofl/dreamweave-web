@@ -37,8 +37,18 @@ export type DownloadFolderNotice = { folderName: string; useFiles: boolean };
 export type MoveView =
   | { phase: 'offer'; error?: string }
   | { phase: 'moving'; line: string; cancelling?: boolean }
-  | { phase: 'moved'; text: string; folderName: string; removing?: boolean; error?: string }
+  | { phase: 'moved'; text: string; folderName: string; error?: string }
+  /** "Remove browser copy" is hashing the folder's files first (removeChecking line, "Cancel move" stops it). */
+  | { phase: 'verifying'; line: string; text: string; folderName: string; cancelling?: boolean }
   | { phase: 'removed'; text: string };
+
+/**
+ * Whether Play may hand off now: the files are ready AND no move or removal check is running (the worker holds the
+ * files' lock then, so a boot would wait on it and fail). A Play pressed meanwhile waits (PlayState 'waiting').
+ */
+export function filesPlayable(f: FilesState): boolean {
+  return f.kind === 'ready' && f.move?.phase !== 'moving' && f.move?.phase !== 'verifying';
+}
 
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */

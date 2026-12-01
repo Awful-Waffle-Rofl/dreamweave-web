@@ -54,6 +54,34 @@ export interface FolderSessionDeps {
 /** Bytes read per slice when a file in the folder is hashed. */
 export const FOLDER_HASH_SLICE = 4 * 1024 * 1024;
 
+/**
+ * SHA-256 (lower-case hex) of a file in a folder, read in slices (default FOLDER_HASH_SLICE). A read failure is
+ * FolderTargetError 'folder-io' naming the file and folder; a cancel stops it between slices (AbortedError). `onBytes`
+ * sees each slice's length after it is hashed; `gate` pauses between slices.
+ */
+export async function hashFolderFile(
+  name: string, file: FolderFile, folderName: string, signal: AbortSignal,
+  o: { sliceBytes?: number; onBytes?: (n: number) => void; gate?: { wait(signal?: AbortSignal): Promise<void> } } = {},
+): Promise<string> {
+  const slice = o.sliceBytes ?? FOLDER_HASH_SLICE;
+  const h = new Sha256();
+  for (let at = 0; at < file.size; at += slice) {
+    if (signal.aborted) throw new AbortedError();
+    await o.gate?.wait(signal);
+    const end = Math.min(file.size, at + slice);
+    let b: Uint8Array;
+    try {
+      b = new Uint8Array(await file.slice(at, end).arrayBuffer());
+      if (b.byteLength !== end - at) throw new Error(`short read at ${at}: ${b.byteLength} of ${end - at} bytes`);
+    } catch (e) {
+      throw folderIoError(name, folderName, e);
+    }
+    h.update(b);
+    o.onBytes?.(b.byteLength);
+  }
+  return h.digestHex();
+}
+
 export class FolderSession {
   private sidecar: FolderSidecarV1 | null = null;
   private sidecarChain: Promise<void> = Promise.resolve();
@@ -180,21 +208,8 @@ export class FolderSession {
    * SHA-256 (lower-case hex) of a file in the folder, read in FOLDER_HASH_SLICE slices. A read failure is 'folder-io'; a
    * cancel stops it between slices (AbortedError).
    */
-  async hashFile(name: string, file: FolderFile, signal: AbortSignal): Promise<string> {
-    const h = new Sha256();
-    for (let at = 0; at < file.size; at += FOLDER_HASH_SLICE) {
-      if (signal.aborted) throw new AbortedError();
-      const end = Math.min(file.size, at + FOLDER_HASH_SLICE);
-      let b: Uint8Array;
-      try {
-        b = new Uint8Array(await file.slice(at, end).arrayBuffer());
-        if (b.byteLength !== end - at) throw new Error(`short read at ${at}: ${b.byteLength} of ${end - at} bytes`);
-      } catch (e) {
-        throw folderIoError(name, this.folder.handle.name, e);
-      }
-      h.update(b);
-    }
-    return h.digestHex();
+  hashFile(name: string, file: FolderFile, signal: AbortSignal): Promise<string> {
+    return hashFolderFile(name, file, this.folder.handle.name, signal);
   }
 
   /** Every file is in the folder: bind it (mode 'dreamweave'), so the boot reads the files from it (datSource.ts). */

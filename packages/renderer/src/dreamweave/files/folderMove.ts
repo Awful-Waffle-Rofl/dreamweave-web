@@ -17,8 +17,8 @@
 import { FatalDownloadError, isFolderTargetError, isOutOfSpace, isStorageWriteError, storageCauseName } from './errors.js';
 import { assertFolderWritable, folderOutputTarget, type FolderTargetHandle, type OutputSink } from './outputTarget.js';
 import { SIDECAR_FILE_NAME, SIDECAR_HEARTBEAT_MS, type FolderBindingV1 } from './folderBinding.js';
-import { FolderSession, type FolderFileSpec } from './folderSession.js';
-import { vouchesForBrowserCopy, type FolderVouch } from './datSource.js';
+import { FolderSession, hashFolderFile, type FolderFileSpec } from './folderSession.js';
+import { vouchesForBrowserCopy, type ExpectedFile, type FolderVouch } from './datSource.js';
 import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, OPFS_DATS_DIR, REQUIRED_ROLES, type DatRole } from './pins.js';
 import { Sha256 } from './sha256.js';
 import { StateKeeper } from './stateKeeper.js';
@@ -242,30 +242,84 @@ export function moveBrowserCopyToFolder(handle: FolderTargetHandle, deps: MoveDe
 }
 
 export interface RemoveCopyDeps {
-  /** Default datSource.vouchesForBrowserCopy. */
-  vouch?: () => Promise<FolderVouch>;
+  /** Default datSource.vouchesForBrowserCopy (with `pins`). */
+  vouch?: (expected: Partial<Record<DatRole, ExpectedFile>>) => Promise<FolderVouch>;
   pins?: PinTable;
+  /** Stops the hashing between slices: nothing is deleted. */
+  signal?: AbortSignal;
+  gate?: PauseGate;
+  /** Progress of the hashing (source 'move', status 'verifying'). */
+  onProgress?: (p: AcquisitionProgress) => void;
+  /** Bytes read per hash slice (default 4 MiB). */
+  sliceBytes?: number;
 }
 
 /**
  * "Remove browser copy": delete this browser's game files (OPFS dreamweave/dats/v1) and their state.json entries, ONLY
- * when the bound folder vouches for every required file (datSource.vouchesForBrowserCopy). Otherwise nothing is deleted
- * and the result says why (errorCode 'not-vouched'). state.json is saved first, so a stop half way never leaves a record
- * that claims a deleted file. The caller holds the exclusive Web Lock.
+ * for the roles the bound folder holds as THIS browser's files, and only after proving it:
+ * 1. datSource.vouchesForBrowserCopy: a usable DreamWeave folder whose sidecar describes its files as they are now, with
+ *    the same size and sha256 as this browser's state.json (every required role must pass);
+ * 2. each of those files, read through the checked source, hashes in full to state.json's sha256 at state.json's size.
+ * Any failure deletes nothing (errorCode 'not-vouched'); a cancel during the hashing deletes nothing (cancelled). A role
+ * the folder does not vouch for (a highres file the folder lacks) stays in OPFS and in state.json. state.json is saved
+ * before any file is removed, so a stop half way never leaves a record that claims a deleted file. The caller holds the
+ * exclusive Web Lock.
  */
 export async function removeBrowserCopy(store: GameFileStore, deps: RemoveCopyDeps = {}): Promise<RemoveCopyResult> {
-  let v: FolderVouch;
-  try { v = await (deps.vouch ?? (() => vouchesForBrowserCopy({ pins: deps.pins })))(); } catch (e) { v = { ok: false, reason: (e as Error)?.message ?? String(e) }; }
-  if (!v.ok) {
-    return { ok: false, errorCode: 'not-vouched', error: `The browser copy was kept: ${v.reason}.` };
-  }
-  const keeper = await StateKeeper.load(store, deps.pins ?? DAT_PINS);
-  const removed: string[] = [];
+  const pins = deps.pins ?? DAT_PINS;
+  const signal = deps.signal ?? new AbortController().signal;
+  const kept = (reason: string): RemoveCopyResult => ({ ok: false, errorCode: 'not-vouched', error: `The browser copy was kept: ${reason}.` });
+  const keeper = await StateKeeper.load(store, pins);
+  const expected: Partial<Record<DatRole, ExpectedFile>> = {};
   for (const role of ALL_ROLES) {
+    const f = keeper.state.files[role];
+    if (f?.complete && f.sha256) expected[role] = { size: f.size, sha256: f.sha256 };
+  }
+  let v: FolderVouch;
+  try { v = await (deps.vouch ?? ((e) => vouchesForBrowserCopy(e, { pins })))(expected); } catch (e) { v = { ok: false, reason: (e as Error)?.message ?? String(e) }; }
+  if (!v.ok) return kept(v.reason);
+  const vouch = v;
+  if (REQUIRED_ROLES.some((r) => !vouch.roles.includes(r))) return kept('the folder does not hold every game file');
+
+  // Prove each file by its full hash before anything is deleted.
+  const perFile: FileProgress[] = vouch.roles.map((role) => ({ role, name: DAT_FILE_NAMES[role], phase: 'pending', bytesDone: 0, bytesTotal: expected[role]!.size, written: 0, writtenTotal: 0 }));
+  const emit = (status: AcquisitionStatus): void => {
+    const bytesDone = perFile.reduce((n, f) => n + f.bytesDone, 0);
+    const bytesTotal = perFile.reduce((n, f) => n + f.bytesTotal, 0);
+    try {
+      deps.onProgress?.({ source: 'move', status, bytesDone, bytesTotal, perFile: perFile.map((f) => ({ ...f })), rateBps: 0, etaSeconds: null, networkBytes: 0, resumedBytes: 0 });
+    } catch { /* a listener's bug must not stop the check */ }
+  };
+  emit('verifying');
+  for (const item of perFile) {
+    const exp = expected[item.role]!;
+    item.phase = 'copying';
+    let sha: string;
+    try {
+      const file = await vouch.fileFor(item.role);
+      if (file.size !== exp.size) return kept(`${item.name} in the folder "${vouch.folderName}" is ${file.size} bytes, not ${exp.size}`);
+      sha = await hashFolderFile(item.name, file, vouch.folderName, signal, {
+        sliceBytes: deps.sliceBytes, gate: deps.gate,
+        onBytes: (n) => { item.bytesDone += n; emit('verifying'); },
+      });
+    } catch (e) {
+      if (isAbort(e) && signal.aborted) {
+        emit('cancelled');
+        return { ok: false, cancelled: true, error: 'The check was stopped. The browser copy was kept.' };
+      }
+      return kept((e as Error)?.message ?? String(e));
+    }
+    if (sha !== exp.sha256) return kept(`${item.name} in the folder "${vouch.folderName}" does not match this browser's copy (SHA-256 ${sha})`);
+    item.phase = 'done';
+  }
+  if (signal.aborted) return { ok: false, cancelled: true, error: 'The check was stopped. The browser copy was kept.' };
+
+  const removed: string[] = [];
+  for (const role of vouch.roles) {
     if (keeper.state.files[role]) { delete keeper.state.files[role]; removed.push(DAT_FILE_NAMES[role]); }
   }
   await keeper.save();
-  for (const role of ALL_ROLES) await store.remove(OPFS_DATS_DIR, DAT_FILE_NAMES[role]);
+  for (const role of vouch.roles) await store.remove(OPFS_DATS_DIR, DAT_FILE_NAMES[role]);
+  emit('complete');
   return { ok: true, removed };
 }
-

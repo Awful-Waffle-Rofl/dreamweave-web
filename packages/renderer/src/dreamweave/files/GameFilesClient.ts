@@ -67,7 +67,7 @@ export async function pickGameFiles(win: unknown = globalThis): Promise<File[] |
 export const WORKER_STOPPED_MESSAGE = 'The download helper stopped. Try again; progress is kept.';
 
 type PendingKind = 'job' | 'move' | 'command' | 'state';
-const ACTIVE: readonly AcquisitionStatus[] = ['checking', 'downloading', 'importing', 'moving', 'paused'];
+const ACTIVE: readonly AcquisitionStatus[] = ['checking', 'downloading', 'importing', 'moving', 'verifying', 'paused'];
 
 export class GameFilesClient {
   private worker: WorkerLike | null = null;
@@ -172,8 +172,10 @@ export class GameFilesClient {
 
   /**
    * "Remove browser copy": delete this browser's game files, only when the bound folder vouches for every required
-   * file (datSource.vouchesForBrowserCopy); otherwise nothing is deleted (errorCode 'not-vouched'). Refused (busy) while
-   * any job runs or another tab holds the files.
+   * file (datSource.vouchesForBrowserCopy) AND every file to be deleted hashes, in the folder, to this browser's
+   * state.json sha256; otherwise nothing is deleted (errorCode 'not-vouched'). The hashing reports progress (source
+   * 'move', status 'verifying'); cancel() stops it (cancelled, nothing deleted). Refused (busy) while any job runs or
+   * another tab holds the files.
    */
   removeBrowserCopy(): Promise<RemoveCopyResult> {
     return this.call<RemoveCopyResult>('command', (id) => ({ type: 'remove-browser-copy', id }));

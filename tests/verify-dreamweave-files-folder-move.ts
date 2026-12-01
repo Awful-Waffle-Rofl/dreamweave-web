@@ -11,7 +11,8 @@
  * - The worker runs both under the exclusive Web Lock; the client posts the handle as is.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { moveBrowserCopyToFolder, removeBrowserCopy, type MoveDeps } from '../packages/renderer/src/dreamweave/files/folderMove.js';
+import { moveBrowserCopyToFolder, removeBrowserCopy, type MoveDeps, type RemoveCopyDeps } from '../packages/renderer/src/dreamweave/files/folderMove.js';
+import { sampleFingerprint } from '../packages/renderer/src/dreamweave/files/sampleFingerprint.js';
 import { DAT_FILE_NAMES, OPFS_DATS_DIR, STATE_FILE_NAME, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { parseDatState, serializeDatState, type DatFileStateV1, type DatStateV1, type PinTable } from '../packages/renderer/src/dreamweave/files/state.js';
 import {
@@ -77,6 +78,31 @@ const sidecarOf = (f: ReturnType<typeof fakeWritableFolder>, pins: PinTable): Fo
   return p.sidecar;
 };
 const run = (s: ReturnType<typeof setup>, signal = new AbortController().signal) => moveBrowserCopyToFolder(s.folder.handle, s.deps, signal);
+/** A vouch that says yes for `roles`, reading the files from the fake folder (the hash check still runs over them). */
+const folderVouch = (s: ReturnType<typeof setup>, roles: DatRole[] = [...REQ]): RemoveCopyDeps['vouch'] => async () => ({
+  ok: true, folderName: 'DreamWeave Files', roles,
+  fileFor: async (r: DatRole) => (await s.folder.handle.getFileHandle(DAT_FILE_NAMES[r])).getFile() as never,
+});
+/** Put another file in this browser's copy for `role` (OPFS bytes and its state.json record). */
+function replaceBrowserFile(s: ReturnType<typeof setup>, role: DatRole, bytes: Uint8Array, source: 'mega' | 'local' = 'local') {
+  const st = parseDatState(new TextDecoder().decode(s.store.get(datKey(STATE_FILE_NAME))!), s.pins);
+  if (!st.ok) throw new Error(st.error);
+  const sha = sha256Hex(bytes);
+  const pin = s.pins[role];
+  const pinned = !!pin && pin.size === bytes.length && pin.sha256 === sha;
+  st.state.files[role] = { name: DAT_FILE_NAMES[role], size: bytes.length, sha256: sha, pinned, source: pinned ? 'mega' : source, complete: true, resume: null, error: null };
+  s.store.set(datKey(DAT_FILE_NAMES[role]), bytes);
+  s.store.set(datKey(STATE_FILE_NAME), new TextEncoder().encode(serializeDatState(st.state)));
+}
+/** A move through the real binding store (memory backend), so the real vouch (datSource) can be used after it. */
+async function movedForReal(o: Parameters<typeof browserCopy>[0] = {}) {
+  setFolderBindingBackend(memoryFolderBackend());
+  const s = setup(o);
+  s.deps.saveBinding = undefined;
+  const r = await run(s);
+  if (!r.ok) throw new Error(r.error);
+  return s;
+}
 
 describe('moveToFolder: success', () => {
   it('streams every browser file into the folder, records it in the sidecar, binds the folder, and keeps the browser copy', async () => {
@@ -264,7 +290,8 @@ describe('removeBrowserCopy', () => {
     const no = await removeBrowserCopy(s.store, { vouch: async () => ({ ok: false, reason: 'no game folder is bound' }), pins: s.pins });
     expect(no).toEqual({ ok: false, errorCode: 'not-vouched', error: 'The browser copy was kept: no game folder is bound.' });
     expect(snapshot(s.store)).toEqual(before);
-    const yes = await removeBrowserCopy(s.store, { vouch: async () => ({ ok: true, folderName: 'DreamWeave Files' }), pins: s.pins });
+    expect((await run(s)).ok).toBe(true);
+    const yes = await removeBrowserCopy(s.store, { vouch: folderVouch(s), pins: s.pins });
     expect(yes.ok).toBe(true);
     expect([...yes.removed!].sort()).toEqual(REQ.map((r) => DAT_FILE_NAMES[r]).sort());
     for (const r of REQ) expect(s.store.get(datKey(DAT_FILE_NAMES[r]))).toBeUndefined();
@@ -283,7 +310,8 @@ describe('removeBrowserCopy', () => {
     expect(before.error).toMatch(/no game folder is bound/);
     expect((await run(s)).ok).toBe(true);
     expect((await getFolderBinding())?.mode).toBe('dreamweave');
-    expect(await vouchesForBrowserCopy({ pins: s.pins })).toEqual({ ok: true, folderName: 'DreamWeave Files' });
+    const expected = Object.fromEntries(REQ.map((r) => [r, { size: SIZES[r], sha256: sha256Hex(s.dats[r]) }]));
+    expect(await vouchesForBrowserCopy(expected, { pins: s.pins })).toMatchObject({ ok: true, folderName: 'DreamWeave Files', roles: ['portal', 'cell', 'local'] });
     // Control: a file touched after the move (same bytes, new lastModified) is no longer the one the sidecar describes.
     const cell = s.folder.entries.get(DAT_FILE_NAMES.cell)!;
     s.folder.entries.set(DAT_FILE_NAMES.cell, { bytes: cell.bytes, lastModified: cell.lastModified + 5 });
@@ -311,6 +339,75 @@ describe('removeBrowserCopy', () => {
   });
 });
 
+describe('removeBrowserCopy: proof before anything is deleted (review fixes)', () => {
+  it('a folder file corrupted at the same size and lastModified (tier 1 trusts it) fails the full hash: kept, OPFS intact', async () => {
+    const s = await movedForReal();
+    const cell = s.folder.entries.get(DAT_FILE_NAMES.cell)!;
+    const bad = cell.bytes.slice();
+    bad[bad.length - 3] ^= 0x01;
+    s.folder.entries.set(DAT_FILE_NAMES.cell, { bytes: bad, lastModified: cell.lastModified }); // same size, same mtime
+    const before = snapshot(s.store);
+    const r = await removeBrowserCopy(s.store, { pins: s.pins, sliceBytes: SLICE });
+    expect(r).toMatchObject({ ok: false, errorCode: 'not-vouched' });
+    expect(r.error).toMatch(/client_cell_1\.dat in the folder "DreamWeave Files" does not match this browser's copy \(SHA-256 /);
+    expect(snapshot(s.store)).toEqual(before);
+  });
+
+  it('a folder moved from ANOTHER browser does not stand in for this browser\'s different file: kept, nothing deleted', async () => {
+    // Browser A moved its own (unpinned) language file there; this browser holds a different one.
+    const s = await movedForReal({ unpinnedLocal: true });
+    replaceBrowserFile(s, 'local', syntheticDat('local', SIZES.local, 5));
+    const before = snapshot(s.store);
+    const r = await removeBrowserCopy(s.store, { pins: s.pins });
+    expect(r).toMatchObject({ ok: false, errorCode: 'not-vouched' });
+    expect(r.error).toMatch(/client_local_English\.dat in the folder "DreamWeave Files" is not this browser's copy of it/);
+    expect(snapshot(s.store)).toEqual(before);
+  });
+
+  it('a highres file the folder lacks stays in OPFS and state.json; the vouched files are removed', async () => {
+    const s = await movedForReal();
+    const highres = syntheticDat('highres', 200_000, 3);
+    replaceBrowserFile(s, 'highres', highres); // finished in this browser after the move: the folder has none
+    const r = await removeBrowserCopy(s.store, { pins: s.pins });
+    expect(r.ok).toBe(true);
+    expect([...r.removed!].sort()).toEqual(REQ.map((x) => DAT_FILE_NAMES[x]).sort());
+    for (const x of REQ) expect(s.store.get(datKey(DAT_FILE_NAMES[x]))).toBeUndefined();
+    expect(s.store.get(datKey(DAT_FILE_NAMES.highres))).toEqual(highres);
+    const st = parseDatState(new TextDecoder().decode(s.store.get(datKey(STATE_FILE_NAME))!), s.pins);
+    expect(st.ok && Object.keys(st.state.files)).toEqual(['highres']);
+  });
+
+  it('the sample is compared at tier 2 too: no binding record, same size and mtime, other sampled bytes -> not vouched', async () => {
+    const s = await movedForReal();
+    const b = (await getFolderBinding())!;
+    await setFolderBinding({ ...b, files: {} }); // no record: quickCheck reads the header and the sample now (tier 2)
+    const cell = s.folder.entries.get(DAT_FILE_NAMES.cell)!;
+    const bad = cell.bytes.slice();
+    bad[Math.floor(bad.length / 2)] ^= 0xff;
+    // Precondition: the change is inside a sampled slice.
+    const asFile = (x: Uint8Array) => ({ size: x.length, lastModified: 1, slice: (a: number, z: number) => ({ arrayBuffer: async () => x.slice(a, z).buffer as ArrayBuffer }), arrayBuffer: async () => x.slice().buffer as ArrayBuffer });
+    expect(await sampleFingerprint(asFile(bad))).not.toBe(await sampleFingerprint(asFile(cell.bytes)));
+    s.folder.entries.set(DAT_FILE_NAMES.cell, { bytes: bad, lastModified: cell.lastModified });
+    const expected = Object.fromEntries(REQ.map((r) => [r, { size: SIZES[r], sha256: sha256Hex(s.dats[r]) }]));
+    const v = await vouchesForBrowserCopy(expected, { pins: s.pins });
+    expect(v).toEqual({ ok: false, reason: 'client_cell_1.dat in the folder "DreamWeave Files" is not the file its dreamweave-files.json entry describes' });
+  });
+
+  it('the hashing reports progress (source move, status verifying) and a cancel deletes nothing', async () => {
+    const s = await movedForReal();
+    const before = snapshot(s.store);
+    const ctl = new AbortController();
+    const progress: AcquisitionProgress[] = [];
+    const r = await removeBrowserCopy(s.store, { pins: s.pins, sliceBytes: SLICE, signal: ctl.signal, onProgress: (p) => { progress.push(p); if (p.bytesDone >= 2 * SLICE) ctl.abort(); } });
+    expect(r).toEqual({ ok: false, cancelled: true, error: 'The check was stopped. The browser copy was kept.' });
+    expect(snapshot(s.store)).toEqual(before);
+    const verifying = progress.filter((p) => p.status === 'verifying');
+    expect(verifying.every((p) => p.source === 'move')).toBe(true);
+    expect(verifying.at(-1)!.bytesDone).toBeLessThanOrEqual(3 * SLICE); // stopped at a slice boundary
+    expect(verifying[0].bytesTotal).toBe(SIZES.portal + SIZES.cell + SIZES.local);
+  });
+});
+
 describe('the worker: move and remove under the exclusive Web Lock', () => {
   function core(s: ReturnType<typeof setup>, lockHeldElsewhere: boolean, vouched = true) {
     const out: FromWorker[] = [];
@@ -319,7 +416,7 @@ describe('the worker: move and remove under the exclusive Web Lock', () => {
       openStore: async () => s.store, fetch: async () => new Response(null, { status: 500 }), estimate: async () => null,
       locks, readState: async () => null, post: (m) => out.push(m),
       move: { pins: s.pins, sliceBytes: SLICE, folderWriteBatchBytes: SLICE, progressIntervalMs: 0, saveBinding: async (b) => { s.bindings.push(b); } },
-      removeCopy: { pins: s.pins, vouch: async () => (vouched ? { ok: true, folderName: 'x' } : { ok: false, reason: 'not vouched' }) },
+      removeCopy: { pins: s.pins, vouch: vouched ? folderVouch(s) : async () => ({ ok: false, reason: 'not vouched' }) },
     });
     return { handle, out };
   }
@@ -362,15 +459,39 @@ describe('the worker: move and remove under the exclusive Web Lock', () => {
     expect(s.store.get(datKey(DAT_FILE_NAMES.cell))).toBeDefined();
   });
 
+  it('cancel stops remove-browser-copy during its hash check: cancelled, nothing deleted', async () => {
+    const s = setup();
+    expect((await run(s)).ok).toBe(true);
+    const before = snapshot(s.store);
+    const out: FromWorker[] = [];
+    const locks: LockManagerLike = { request: (_n, _o, cb) => cb({}) };
+    let cancelSent = false;
+    const handle = createWorkerCore({
+      openStore: async () => s.store, fetch: async () => new Response(null, { status: 500 }), estimate: async () => null,
+      locks, readState: async () => null,
+      post: (m) => {
+        out.push(m);
+        if (!cancelSent && m.type === 'progress' && m.progress.status === 'verifying' && m.progress.bytesDone > 0) { cancelSent = true; void handle({ type: 'cancel', id: 9, discard: false }); }
+      },
+      removeCopy: { pins: s.pins, sliceBytes: SLICE, vouch: folderVouch(s) },
+    });
+    await handle({ type: 'remove-browser-copy', id: 1 });
+    expect(cancelSent).toBe(true);
+    expect(out.find((m) => m.type === 'command' && m.id === 1)).toMatchObject({ result: { ok: false, cancelled: true } });
+    expect(snapshot(s.store)).toEqual(before);
+  });
+
   it('remove-browser-copy deletes only when vouched', async () => {
     const s = setup();
+    expect((await run(s)).ok).toBe(true);
     const refused = core(s, false, false);
     await refused.handle({ type: 'remove-browser-copy', id: 1 });
-    expect(refused.out[0]).toMatchObject({ type: 'command', id: 1, result: { ok: false, errorCode: 'not-vouched' } });
+    expect(refused.out.find((m) => m.type === 'command')).toMatchObject({ type: 'command', id: 1, result: { ok: false, errorCode: 'not-vouched' } });
     expect(s.store.get(datKey(DAT_FILE_NAMES.portal))).toBeDefined();
     const allowed = core(s, false, true);
     await allowed.handle({ type: 'remove-browser-copy', id: 2 });
-    expect(allowed.out[0]).toMatchObject({ type: 'command', id: 2, result: { ok: true } });
+    expect(allowed.out.find((m) => m.type === 'command')).toMatchObject({ type: 'command', id: 2, result: { ok: true } });
+    expect(allowed.out.some((m) => m.type === 'progress' && m.progress.status === 'verifying')).toBe(true);
     expect(s.store.get(datKey(DAT_FILE_NAMES.portal))).toBeUndefined();
   });
 });

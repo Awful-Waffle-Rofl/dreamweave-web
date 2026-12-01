@@ -10,6 +10,7 @@ export type AcquisitionStatus =
   | 'downloading'
   | 'importing' // copying the player's own files
   | 'moving' // copying this browser's files into a folder (folderMove.ts)
+  | 'verifying' // hashing the folder's files before the browser copy is removed (folderMove.removeBrowserCopy)
   | 'paused'
   | 'complete'
   | 'error'
@@ -139,8 +140,13 @@ export interface MoveResult {
 
 /** Result of GameFilesClient.removeBrowserCopy. */
 export interface RemoveCopyResult extends CommandResult {
-  /** 'not-vouched': no usable DreamWeave folder whose sidecar vouches for every required game file; nothing was deleted. */
+  /**
+   * 'not-vouched': the folder does not stand in for this browser's copy (no usable DreamWeave folder, its sidecar does
+   * not describe the files there, they are not this browser's files, or a full hash disagreed); nothing was deleted.
+   */
   errorCode?: 'not-vouched';
+  /** The player cancelled the check; nothing was deleted. */
+  cancelled?: true;
 }
 
 export interface LocalImportResult extends AcquisitionResult {

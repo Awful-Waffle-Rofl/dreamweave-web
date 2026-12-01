@@ -86,16 +86,24 @@ export async function startMove(
   return { kind: 'problem', text: asDownload?.text ?? r.error ?? TODO_COPY.filesFailed, folderName: handle.name, result: r };
 }
 
-/**
- * "Remove browser copy": `removed` carries copyRemoved for the folder the files now come from; `kept` carries the
- * reason nothing was deleted.
- */
-export async function removeCopy(client: Pick<MoveClient, 'removeBrowserCopy'>, folderName: string): Promise<{ kind: 'removed' | 'kept'; text: string }> {
-  const r = await client.removeBrowserCopy();
-  return r.ok ? { kind: 'removed', text: fill(FOLDER_COPY.copyRemoved, { name: folderName }) } : { kind: 'kept', text: r.error ?? TODO_COPY.filesFailed };
+/** "Checking the folder before removing the browser copy: {percent}%." */
+export function removeCheckingLine(p: Pick<AcquisitionProgress, 'bytesDone' | 'bytesTotal'>): string {
+  const pct = p.bytesTotal > 0 ? Math.min(100, Math.floor((p.bytesDone / p.bytesTotal) * 100)) : 0;
+  return fill(FOLDER_COPY.removeChecking, { percent: pct });
 }
 
-/** "Cancel move": stop the running move. It stops between slices, and the engine aborts the file it was writing. */
+/**
+ * "Remove browser copy" (the engine hashes the folder's files first): `removed` carries copyRemoved for the folder the
+ * files now come from; `kept` carries the reason nothing was deleted; `cancelled`: the player stopped the check.
+ */
+export async function removeCopy(client: Pick<MoveClient, 'removeBrowserCopy'>, folderName: string): Promise<{ kind: 'removed' | 'kept' | 'cancelled'; text: string }> {
+  const r = await client.removeBrowserCopy();
+  if (r.ok) return { kind: 'removed', text: fill(FOLDER_COPY.copyRemoved, { name: folderName }) };
+  if (r.cancelled) return { kind: 'cancelled', text: '' };
+  return { kind: 'kept', text: r.error ?? TODO_COPY.filesFailed };
+}
+
+/** "Cancel move": stop the running move or removal check. Both stop between slices; nothing half done is left. */
 export async function cancelMove(client: Pick<GameFilesClient, 'cancel'>): Promise<void> {
   await client.cancel();
 }

@@ -136,14 +136,14 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
       move.hidden = !m;
       moveText.hidden = moveBtn.hidden = m?.phase !== 'offer';
       moveLine.hidden = m?.phase === 'offer' || !m;
-      moveLine.textContent = m?.phase === 'moving' ? m.line : m?.phase === 'moved' || m?.phase === 'removed' ? m.text : '';
+      moveLine.textContent = m?.phase === 'moving' || m?.phase === 'verifying' ? m.line : m?.phase === 'moved' || m?.phase === 'removed' ? m.text : '';
       // Removed: copyRemoved stands in place of the section (no heading, no buttons).
       moveHeading.hidden = m?.phase === 'removed';
-      cancelMoveBtn.hidden = m?.phase !== 'moving';
-      cancelMoveBtn.disabled = m?.phase === 'moving' && !!m.cancelling;
+      const running = m?.phase === 'moving' || m?.phase === 'verifying';
+      cancelMoveBtn.hidden = !running;
+      cancelMoveBtn.disabled = running && !!m.cancelling;
       removeBtn.hidden = m?.phase !== 'moved';
-      removeBtn.disabled = m?.phase === 'moved' && !!m.removing;
-      reset.disabled = m?.phase === 'moving';
+      reset.disabled = running;
       const error = m && (m.phase === 'offer' || m.phase === 'moved') ? m.error : undefined;
       moveErr.replaceChildren(...(error ? [message(doc, 'error', error)] : []));
     };

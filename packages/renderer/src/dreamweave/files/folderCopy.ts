@@ -34,4 +34,5 @@ export const FOLDER_COPY = {
   moveFolderFailed: 'Your browser could not open that folder. Choose another folder.',
   cancelMoveButton: 'Cancel move',
   copyRemoved: 'Browser copy removed. This browser now reads the game files from "{name}".',
+  removeChecking: 'Checking the folder before removing the browser copy: {percent}%.',
 } as const;

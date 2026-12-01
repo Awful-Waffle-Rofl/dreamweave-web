@@ -111,14 +111,24 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         return;
       }
       case 'remove-browser-copy': {
+        // A job of its own (it hashes the folder's files first), so cancel stops it and nothing else runs meanwhile.
         let result: RemoveCopyResult;
-        if (job) result = { ok: false, busy: true, error: BUSY_MESSAGE };
+        const refused = (): RemoveCopyResult => ({ ok: false, busy: true, error: BUSY_MESSAGE });
+        if (job) result = refused();
         else {
+          const abort = new AbortController();
+          const gate = new PauseGate();
+          let finished!: () => void;
+          job = { abort, mega: null, gate, done: new Promise((r) => { finished = r; }) };
           try {
             const s = await getStore();
-            result = await exclusive<RemoveCopyResult>(() => removeBrowserCopy(s, deps.removeCopy), () => ({ ok: false, busy: true, error: BUSY_MESSAGE }));
+            const onProgress = (progress: AcquisitionProgress) => deps.post({ type: 'progress', progress });
+            result = await exclusive<RemoveCopyResult>(() => removeBrowserCopy(s, { ...deps.removeCopy, signal: abort.signal, gate, onProgress }), refused);
           } catch (e) {
             result = { ok: false, error: (e as Error)?.message ?? String(e) };
+          } finally {
+            job = null;
+            finished();
           }
         }
         deps.post({ type: 'command', id: msg.id, result });

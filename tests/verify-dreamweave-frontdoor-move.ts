@@ -20,7 +20,9 @@ import type { AcquisitionProgress, MoveResult, RemoveCopyResult } from '../packa
 import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createFilesPanel } from '../packages/renderer/src/dreamweave/frontdoor/filesPanel.js';
 import { START_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
-import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
+import { createStore, filesPlayable } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
+import { createFrontDoor, instantClock } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import type { ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -54,10 +56,12 @@ function fakeClient(log: string[], o: { state?: DatStateV1 | null; moves?: MoveR
   let releaseMove: (() => void) | null = null;
   const holdMove = { on: false };
   let cancelled = false;
+  let releaseRemove: (() => void) | null = null;
+  const holdRemove = { on: false };
   const client = {
     start: vi.fn(),
     // The worker's cancel: the held move then ends as cancelled.
-    cancel: vi.fn(async () => { log.push('cancel'); cancelled = true; releaseMove?.(); return { ok: true }; }),
+    cancel: vi.fn(async () => { log.push('cancel'); cancelled = true; releaseMove?.(); releaseRemove?.(); return { ok: true }; }),
     readState: vi.fn(async () => { log.push('readState'); return o.state === undefined ? complete() : o.state; }),
     onProgress: (cb: (p: AcquisitionProgress) => void) => { listener = cb; return () => { listener = null; }; },
     moveToFolder: vi.fn(async (_x: { handle: FolderTargetHandle }) => {
@@ -66,10 +70,15 @@ function fakeClient(log: string[], o: { state?: DatStateV1 | null; moves?: MoveR
       if (cancelled) { cancelled = false; return { ...refusedMove(undefined), status: 'cancelled', error: 'The move was stopped.' }; }
       return o.moves?.shift() ?? moved();
     }),
-    removeBrowserCopy: vi.fn(async () => { log.push('remove'); return o.removes?.shift() ?? { ok: true, removed: [] }; }),
+    removeBrowserCopy: vi.fn(async (): Promise<RemoveCopyResult> => {
+      log.push('remove');
+      if (holdRemove.on) await new Promise<void>((r) => { releaseRemove = r; });
+      if (cancelled) { cancelled = false; return { ok: false, cancelled: true, error: 'The check was stopped. The browser copy was kept.' }; }
+      return o.removes?.shift() ?? { ok: true, removed: [] };
+    }),
   };
-  const progress = (bytesDone: number, bytesTotal: number) => listener?.({ source: 'move', status: 'moving', bytesDone, bytesTotal, perFile: [], rateBps: 0, etaSeconds: null, networkBytes: 0, resumedBytes: 0 });
-  return { client, progress, holdMove, release: () => releaseMove?.() };
+  const progress = (bytesDone: number, bytesTotal: number, status: AcquisitionProgress['status'] = 'moving') => listener?.({ source: 'move', status, bytesDone, bytesTotal, perFile: [], rateBps: 0, etaSeconds: null, networkBytes: 0, resumedBytes: 0 });
+  return { client, progress, holdMove, holdRemove, release: () => { releaseMove?.(); releaseRemove?.(); } };
 }
 
 async function readyPanel(o: { win?: unknown; state?: DatStateV1 | null; resolve?: ActiveSource; moves?: MoveResult[]; removes?: RemoveCopyResult[]; busy?: boolean; log?: string[] } = {}) {
@@ -281,5 +290,91 @@ describe('the front door: Move to a folder', () => {
     await ticks();
     expect(r.store.get().files).toMatchObject({ kind: 'ready', move: { phase: 'offer' } });
     expect(r.section().textContent).not.toContain('The move was stopped.');
+  });
+});
+
+describe('the front door: the check before Remove browser copy (review fix)', () => {
+  it('shows removeChecking with its percent; Cancel move stops it and Remove browser copy returns, nothing removed', async () => {
+    expect(FOLDER_COPY.removeChecking).toBe('Checking the folder before removing the browser copy: {percent}%.');
+    const r = await readyPanel({ win: pickerWin([], [handle()]) });
+    r.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    r.holdRemove.on = true;
+    r.btn(FOLDER_COPY.removeCopyButton).click();
+    await ticks();
+    expect(r.store.get().files).toMatchObject({ move: { phase: 'verifying' } });
+    expect(r.section().querySelector('.dwfd-move-line')!.textContent).toBe('Checking the folder before removing the browser copy: 0%.');
+    r.progress(1, 2, 'verifying');
+    expect(r.section().querySelector('.dwfd-move-line')!.textContent).toBe('Checking the folder before removing the browser copy: 50%.');
+    expect(r.shown(r.btn(FOLDER_COPY.removeCopyButton))).toBe(false);
+    expect(r.shown(r.btn(FOLDER_COPY.cancelMoveButton))).toBe(true);
+    r.btn(FOLDER_COPY.cancelMoveButton).click();
+    await ticks();
+    expect(r.client.cancel).toHaveBeenCalledTimes(1);
+    expect(r.store.get().files).toMatchObject({ move: { phase: 'moved' } });
+    expect((r.store.get().files as { move: { error?: string } }).move.error).toBeUndefined();
+    expect(r.shown(r.btn(FOLDER_COPY.removeCopyButton))).toBe(true);
+    expect(r.shown(r.btn(FOLDER_COPY.cancelMoveButton))).toBe(false);
+  });
+});
+
+describe('the front door: Play waits while a move or its removal check runs (review fix)', () => {
+  const listed: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 0x50000001, name: 'Aerin Vale', deleted: false }], summaries: null };
+
+  async function door(phase: 'moving' | 'verifying') {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const doc = win.document as Document;
+    const fc = fakeClient([]);
+    const plays: number[] = [];
+    const d = createFrontDoor({
+      doc, clock: instantClock(),
+      account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async () => listed, save: async () => undefined, getStored: async () => null },
+      files: { client: () => fc.client as unknown as FilesClientLike, pick: async () => [], win: pickerWin([], [handle()]), move: { resolve: async () => opfs, inProgress: async () => false } },
+      onPlay: (slot) => { plays.push(slot.guid); },
+    });
+    await ticks(2);
+    d.markFilesReady();
+    await ticks();
+    const moveBtn = () => [...doc.querySelectorAll<HTMLButtonElement>('.dwfd-move button')].find((b) => b.textContent === FOLDER_COPY.moveButton)!;
+    if (phase === 'moving') {
+      fc.holdMove.on = true;
+      moveBtn().click();
+    } else {
+      moveBtn().click();
+      await ticks();
+      fc.holdRemove.on = true;
+      [...doc.querySelectorAll<HTMLButtonElement>('.dwfd-move button')].find((b) => b.textContent === FOLDER_COPY.removeCopyButton)!.click();
+    }
+    await ticks();
+    expect(d.state().files).toMatchObject({ kind: 'ready', move: { phase } });
+    // Sign in and press Play while it runs.
+    const set = (id: string, v: string): void => { const i = doc.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new win.Event('input', { bubbles: true })); };
+    set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
+    doc.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+    await ticks(12);
+    return { d, doc, fc, plays };
+  }
+
+  for (const phase of ['moving', 'verifying'] as const) {
+    it(`Play during ${phase === 'moving' ? 'a move' : 'the removal check'} waits, and hands off once it ends`, async () => {
+      const r = await door(phase);
+      r.doc.querySelector<HTMLButtonElement>('.dwfs-play')!.click();
+      await ticks(4);
+      expect(r.plays).toEqual([]);
+      expect(r.d.state().play).toEqual({ guid: 0x50000001, phase: 'waiting' });
+      r.fc.release();
+      await ticks(8);
+      expect(r.plays).toEqual([0x50000001]);
+    });
+  }
+
+  it('filesPlayable: ready without a running move or check only', () => {
+    expect(filesPlayable({ kind: 'ready', persistWarning: false })).toBe(true);
+    expect(filesPlayable({ kind: 'ready', persistWarning: false, move: { phase: 'offer' } })).toBe(true);
+    expect(filesPlayable({ kind: 'ready', persistWarning: false, move: { phase: 'moved', text: '', folderName: '' } })).toBe(true);
+    expect(filesPlayable({ kind: 'ready', persistWarning: false, move: { phase: 'moving', line: '' } })).toBe(false);
+    expect(filesPlayable({ kind: 'ready', persistWarning: false, move: { phase: 'verifying', line: '', text: '', folderName: '' } })).toBe(false);
+    expect(filesPlayable({ kind: 'choose', consent: false, error: null })).toBe(false);
   });
 });
