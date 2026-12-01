@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -438,6 +438,32 @@ function stubWindow() {
   eq('hitch-probe page scripts: each evaluates, and both recorders installed', [errs, st.win.__frRec, st.win.__csRec, st.raf.length], [[], true, true, 2]);
 }
 eq('joinScripts: two IIFEs joined never call each other (the second still runs)', ((st) => { runInNewContext(joinScripts('(() => { window.a = 1; })()', '(() => { window.b = 2; })()'), st.ctx); return [st.win.a, st.win.b]; })(stubWindow()), [1, 2]);
+// Session guard (PERF.p1-tools-session-end): the exact strings the client logs (packages/renderer/src/main.ts), then the classification.
+eq('session events: the client lines map to their kinds', [
+  sessionEventKind('[AC] Sent LoginComplete (teleport animation finished)'),
+  sessionEventKind('[AC] World state torn down'),
+  sessionEventKind('[AC:NET] Session ended (server_silent) - connection diagnostics: {}'),
+  sessionEventKind('[AC:NET] Session ended (socket_closed 1006) - connection diagnostics: {}'),
+  sessionEventKind('[AC] AccountBoot: Your account has been booted'),
+  sessionEventKind('[AC:NET] No server data for 12 s (server_silent) - connection diagnostics: {}'),
+], ['login-complete', 'world-torn-down', 'session-ended', 'session-ended', 'account-boot', 'no-server-data']);
+eq('session events: unrelated lines are not events', [sessionEventKind('[AC] Gameplay UI up (at the game start)'), sessionEventKind('Sent LoginComplete'), sessionEventKind('[hitch-probe] World state torn down')], [null, null, null]);
+{
+  const W = { startWallMs: 10_000, endWallMs: 100_000 };
+  const ev = (wallMs: number, kind: SessionEvent['kind'], text: string = kind): SessionEvent => ({ wallMs, t: null, kind, text });
+  // The default-on check 1 run (2026-12-01): LoginComplete at login, a takeover tears the world down 6 s into the first arrive.
+  eq('classifySession: a clean run (LoginCompletes and a no-server-data warning only) is valid', classifySession([ev(5_000, 'login-complete'), ev(20_000, 'login-complete'), ev(30_000, 'no-server-data'), ev(60_000, 'login-complete')], W), null);
+  const mid = classifySession([ev(5_000, 'login-complete'), ev(45_772, 'world-torn-down', '[AC] World state torn down')], W);
+  eq('classifySession: a teardown mid-arrive -> invalid, naming the kind and when', [mid !== null, /^world-torn-down at \+35\.8 s into the measurement/.test(mid?.reason ?? '')], [true, true]);
+  eq('classifySession: a session end or account boot inside the window -> invalid', [classifySession([ev(50_000, 'session-ended')], W)?.reason.startsWith('session-ended'), classifySession([ev(50_000, 'account-boot')], W)?.reason.startsWith('account-boot')], [true, true]);
+  eq('classifySession: a LoginComplete timeout -> invalid, naming the command', classifySession([ev(5_000, 'login-complete')], W, ['@telepoi Cragstone']), { reason: 'LoginComplete wait timed out after @telepoi Cragstone' });
+  eq('classifySession: a teardown after the last sample (browser close, --restore-loc) is still valid', classifySession([ev(100_001, 'world-torn-down'), ev(130_000, 'session-ended')], W), null);
+  eq('classifySession: a teardown before the window (a login retry) is still valid', classifySession([ev(9_999, 'world-torn-down'), ev(12_000, 'login-complete')], W), null);
+  eq('classifySession: the window edges count (inclusive)', [classifySession([ev(10_000, 'world-torn-down')], W) !== null, classifySession([ev(100_000, 'world-torn-down')], W) !== null], [true, true]);
+  eq('classifySession: the first fatal event is the reason, timeouts or not', classifySession([ev(70_000, 'session-ended'), ev(40_000, 'world-torn-down')], W, ['@telepoi Arwic'])?.reason.startsWith('world-torn-down at +30.0 s'), true);
+}
+eq('invalidReasonOf: marked, unmarked, null, empty reason', [invalidReasonOf({ invalid: { reason: 'x' } }), invalidReasonOf({}), invalidReasonOf({ invalid: null }), invalidReasonOf({ invalid: {} })], ['x', null, null, 'invalid (no reason given)']);
+eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INVALID_RUN_EXIT !== 1, INVALID_RUN_EXIT !== 2, INVALID_RUN_EXIT], [true, true, 4]);
 // perf-compare end to end (F4): a glob glued to NAME=, a pattern matching nothing, an unparseable file. Exit codes 0 / 3 / 2.
 {
   const d = mkdtempSync(join(tmpdir(), 'perf-compare-selftest-'));
@@ -461,6 +487,11 @@ eq('joinScripts: two IIFEs joined never call each other (the second still runs)'
     eq('perf-compare: a side whose glob caught a discard- run -> exit 2 naming both tags', [tags.status, /different tags/.test(tags.stderr), /'cost-t4'/.test(tags.stderr), /'discard-cost-t4'/.test(tags.stderr)], [2, true, true, true]);
     const none = run(`cost=${d}/nothing-*.json`, `base=${d}/login-hitch-b1.json`);
     eq('perf-compare: a pattern matching no file -> exit 2, one line', [none.status, /no file matches/.test(none.stderr), none.stderr.trim().split('\n').length], [2, true, 1]);
+    writeFileSync(join(d, 'login-hitch-inv.json'), JSON.stringify({ ...lh(100, 300), invalid: { reason: 'world-torn-down at +6.0 s into the measurement' } }));
+    const inv = run(`cost=${d}/login-hitch-c1.json`, `base=${d}/login-hitch-inv.json`);
+    eq('perf-compare: a file marked invalid -> exit 2, one line naming the file and the reason', [inv.status, /login-hitch-inv\.json: marked invalid by its tool \(world-torn-down at \+6\.0 s/.test(inv.stderr), inv.stderr.trim().split('\n').length], [2, true, 1]);
+    const invOk = run(`cost=${d}/login-hitch-c1.json`, `base=${d}/login-hitch-b1.json`);
+    eq('perf-compare: the same pair without the invalid file still compares (control)', invOk.status, 0);
     const bad = run(`cost=${d}/login-hitch-bad.json`, `base=${d}/login-hitch-b1.json`);
     eq('perf-compare: an unparseable file -> exit 2, one line', [bad.status, /cannot read or parse/.test(bad.stderr), bad.stderr.trim().split('\n').length], [2, true, 1]);
   } finally { rmSync(d, { recursive: true, force: true }); }

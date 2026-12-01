@@ -69,15 +69,22 @@
  *  - `--throttle` / `--throttle-arrive` only work in run mode (the CPU throttle is applied only there); in session mode they exit 2 with a usage
  *    error naming the run-mode flags instead of recording unthrottled numbers labelled Nx.
  *  - Each report entry also carries `renderStart` (the long frame's renderStart on the page clock).
+ *  - Session guard (PERF.p1-tools-session-end): `startedAt` is the run's START wall-clock time (ISO; the file name carries the END
+ *    time). `sessionEvents` lists the page console lines about the session (LoginComplete, world teardown, session end, account boot;
+ *    sessionEventKind in tools/lib/perf-measure-lib.ts) with `wallMs` and page time `t`; `measureWindow` { start, end } (ISO) is the span
+ *    they are judged in. A run whose world was torn down, whose session ended or was booted inside that window, or whose LoginComplete
+ *    wait timed out is written with `invalid: { reason }`, prints one `INVALID RUN:` line and exits 4 (exit 2 stays the usage error).
+ *    Another client logging into the same account does exactly this. tools/perf-compare.ts refuses a file marked invalid.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Page } from 'playwright';
-import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
+const STARTED_AT = new Date().toISOString();
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
 const STOPS = (arg('stops') ?? 'Arwic').split(',');
@@ -109,6 +116,9 @@ const targetErr = localTargetError(gameUrl());
 if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
 const { browser, page } = await enterWorld({ gpu: args.includes('--gpu') });
 const cdp = await page.context().newCDPSession(page);
+const session = watchSessionEvents(page);
+/** Teleport commands whose LoginComplete wait ran out (the run is then invalid). */
+const loginCompleteTimeouts: string[] = [];
 
 async function settleTeleport(p: Page, cmd: string, settleMs = 4000): Promise<void> {
   let done = false;
@@ -117,11 +127,13 @@ async function settleTeleport(p: Page, cmd: string, settleMs = 4000): Promise<vo
   await adminCommand(p, cmd);
   for (let i = 0; i < 120 && !done; i++) await p.waitForTimeout(500);
   p.off('console', f);
+  if (!done) loginCompleteTimeouts.push(cmd);
   await p.waitForTimeout(settleMs);
 }
 
 // The per-rAF portal state (window.__fr, shared with tools/perf-login-hitch.ts) and the content-size samples (window.__cs), one evaluate each.
 for (const js of HITCH_PROBE_PAGE_SCRIPTS) await page.evaluate(js);
+const measureStartWall = Date.now();
 await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__phase = 'start'; window.__phaseChanges = [{ name: 'start', t: performance.now() }]; window.__frames = []; window.__fp = []; window.__pos = [];
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ phase: window.__phase, start: e.startTime, dur: e.duration, block: e.blockingDuration,
     renderStart: e.renderStart, style: e.styleAndLayoutStart,
@@ -260,6 +272,7 @@ type ProfileNode = { id: number; parent?: number; children?: number[]; callFrame
 await cdp.send('Performance.enable');
 const navStartSec = await cdp.send('Performance.getMetrics').then((r) => (r as { metrics: Array<{ name: string; value: number }> }).metrics.find((m) => m.name === 'NavigationStart')?.value ?? null).catch(() => null);
 const stopBefore = await page.evaluate('performance.now()') as number;
+const measureEndWall = Date.now();
 const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: ProfileNode[]; samples: number[]; timeDeltas: number[] } };
 const stopAfter = await page.evaluate('performance.now()') as number;
 const progs = await page.evaluate('window.__progs') as Array<{ phase: string; t: number; op: string; id: number; name: string; key: string }>;
@@ -274,6 +287,8 @@ const contentSamples = await page.evaluate('window.__cs || null') as ContentSize
 // window.__ac.portalTunnel.frames: written by the worker tunnel PR; null until it exists.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
+const sessionEvents = await session.finish(page);
+const invalid = classifySession(sessionEvents, { startWallMs: measureStartWall, endWallMs: measureEndWall }, loginCompleteTimeouts);
 await browser.close();
 
 // Long frames and long tasks by the phase in force when they STARTED (phaseAtStart); `phase` stays the delivery-time phase.
@@ -429,5 +444,9 @@ for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify({ phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ startedAt: STARTED_AT, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
 console.log('wrote', file);
+if (invalid) {
+  console.error(`[hitch-probe] INVALID RUN: ${invalid.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`);
+  process.exit(INVALID_RUN_EXIT);
+}
