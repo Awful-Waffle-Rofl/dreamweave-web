@@ -3,6 +3,7 @@
  * Usage: npx tsx tools/gfx-ab-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { runInNewContext } from 'node:vm';
+import { redactSecrets } from './lib/game-session.ts';
 import {
   UsageError, abRow, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, renderMarkdown, summarize,
   type Report, type SceneReport,
@@ -101,6 +102,11 @@ throws('scale out of range', () => parseArgs(['--scale', '2']), UsageError);
 throws('bad label', () => parseArgs(['--label', '../x']), UsageError);
 throws('expect-identical with skip-ab', () => parseArgs(['--expect-identical', '--skip-ab']), UsageError);
 eq('--help', parseArgs(['--help']).help, true);
+
+// --- redactSecrets: the game URL carries the account password ---
+const red = redactSecrets('never entered world (http://h/?ace&account=a&password=SECRET&cb=1) at http://h/?password=S2');
+eq('password masked in a URL and an error text', [red.includes('SECRET'), red.includes('S2'), red.includes('account=a'), red.includes('cb=1')], [false, false, true, true]);
+eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');
