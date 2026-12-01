@@ -278,21 +278,35 @@ export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCS
 /** The slice of a Browser / Page / process that closeOwnPageWithBrowser touches (so a selftest can fake it). */
 export interface ClosablePage { close(opts?: { runBeforeUnload?: boolean }): Promise<unknown>; isClosed?(): boolean }
 export interface ClosableBrowser { close(): Promise<unknown> }
-export interface SignalHost { once(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; removeListener(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; listenerCount(sig: 'SIGINT' | 'SIGTERM'): number; exit(code: number): unknown }
+export interface SignalHost { once(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; /** Node's process has it: the listener runs BEFORE those already registered. */ prependOnceListener?(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; removeListener(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; listenerCount(sig: 'SIGINT' | 'SIGTERM'): number; exit(code: number): unknown }
 
 /**
  * A CDP-attached browser belongs to someone else: browser.close() only disconnects, so the page this tool opened would keep rendering
  * (a whole game client on the shared GPU; ten of them hung the measuring Edge). Make browser.close() close that page first, and close it on
  * SIGINT / SIGTERM too (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
+ *
+ * Signal order matters. A tool (gfx-ab) registers its own `process.once` cleanup BEFORE it opens the session, and a `once` listener removes
+ * itself when it starts. This handler is therefore PREPENDED: it runs first, while the tool's handler is still registered, sees
+ * listenerCount > 0 and leaves the exit to the tool (so its cleanup, e.g. resetting the CPU throttle, finishes before the tool exits). With no
+ * tool handler it exits 130 itself. The page close is raced against `closeTimeoutMs` (default 3 s): when the CDP link is dead page.close()
+ * never settles, and the process must still end on the first Ctrl-C.
  */
-export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost): () => void {
+export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost, closeTimeoutMs = 3000): () => void {
   const origClose = browser.close.bind(browser);
   const closePage = async (): Promise<void> => { if (!(page.isClosed?.() ?? false)) await page.close({ runBeforeUnload: false }).catch(() => {}); };
+  const closePageBounded = async (): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([closePage(), new Promise<void>((r) => { timer = setTimeout(r, closeTimeoutMs); })]);
+    if (timer) clearTimeout(timer);
+  };
   browser.close = async () => { off(); await closePage(); return origClose(); };
   const sigs = ['SIGINT', 'SIGTERM'] as const;
   const handlers = sigs.map((sig) => {
-    const fn = (): void => { void closePage().finally(() => { if (host.listenerCount(sig) === 0) host.exit(130); }); };
-    host.once(sig, fn);
+    const fn = (): void => {
+      const toolOwnsExit = host.listenerCount(sig) > 0; // read now: this listener has already removed itself, the tool's has not run yet
+      void closePageBounded().finally(() => { if (!toolOwnsExit) host.exit(130); });
+    };
+    (host.prependOnceListener ?? host.once).call(host, sig, fn);
     return [sig, fn] as const;
   });
   function off(): void { for (const [sig, fn] of handlers) host.removeListener(sig, fn); }

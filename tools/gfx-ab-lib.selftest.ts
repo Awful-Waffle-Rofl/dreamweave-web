@@ -179,6 +179,7 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
     const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
     const exits: number[] = [];
     const host: SignalHost = {
+      prependOnceListener: (sig, fn) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; handlers[sig].unshift(w); },
       once: (sig, fn) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; handlers[sig].push(w); }, removeListener: (sig, fn) => { handlers[sig] = handlers[sig].filter((x) => (x as { orig?: () => void }).orig !== fn); },
       listenerCount: (sig) => handlers[sig].length, exit: (c) => { exits.push(c); },
     };
@@ -202,6 +203,35 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   await d.page.close(); calls.splice(0);
   await d.browser.close();
   eq('an already-closed page is not closed again', calls.splice(0), ['browser']);
+}
+
+// --- a dead CDP link: page.close never settles, yet the first signal must still end the process; and a tool's own handler keeps the exit ---
+{
+  const mk = (closeNeverSettles: boolean) => {
+    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
+    const exits: number[] = [];
+    const mkW = (sig: string, fn: () => void) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; return w; };
+    const host: SignalHost = {
+      once: (sig, fn) => { handlers[sig].push(mkW(sig, fn)); }, prependOnceListener: (sig, fn) => { handlers[sig].unshift(mkW(sig, fn)); },
+      removeListener: (sig, fn) => { handlers[sig] = handlers[sig].filter((x) => (x as { orig?: () => void }).orig !== fn); },
+      listenerCount: (sig) => handlers[sig].length, exit: (c) => { exits.push(c); },
+    };
+    const emit = (sig: string) => [...handlers[sig]].forEach((w) => w()); // Node copies the listener list, then calls each
+    const page = { close: () => (closeNeverSettles ? new Promise<void>(() => {}) : Promise.resolve()), isClosed: () => false };
+    return { host, exits, emit, page, browser: { async close() {} } };
+  };
+  const h = mk(true); closeOwnPageWithBrowser(h.browser, h.page, h.host, 40);
+  h.emit('SIGINT');
+  await new Promise((r) => setTimeout(r, 20));
+  eq('dead CDP link: not exited before the timeout', h.exits, []);
+  await new Promise((r) => setTimeout(r, 80));
+  eq('dead CDP link: page.close never settles, exit 130 once the timeout passed', h.exits, [130]);
+  const t = mk(false); const toolRan: string[] = [];
+  t.host.once('SIGINT', () => { toolRan.push('tool-cleanup'); }); // the tool registers first, as gfx-ab does
+  closeOwnPageWithBrowser(t.browser, t.page, t.host, 40);
+  t.emit('SIGINT');
+  await new Promise((r) => setTimeout(r, 60));
+  eq('a tool handler registered BEFORE the helper still owns the exit: the helper does not exit', [toolRan, t.exits], [['tool-cleanup'], []]);
 }
 
 // --- failure branches that end the process: the page must be closed (awaited) BEFORE process.exit ---
