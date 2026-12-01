@@ -158,7 +158,7 @@ function defaultUrl(): string | null {
  * `gfx` query parameter: the Options row is hidden without it, and a stored non-classic preset is not applied
  * (so a player who once used ?gfx keeps no invisible pipeline). Phase 1 flips this to false to remove the gate.
  */
-export const GFX_PHASE0_URL_GATE = true;
+export const GFX_PHASE0_URL_GATE = false; // lifted 2026-12-01 after the owner's Wave B look sign-off
 
 /** Whether the gate is open for this URL (always, once GFX_PHASE0_URL_GATE is false). */
 export function gfxUiEnabled(url: string | URL | null | undefined): boolean {
