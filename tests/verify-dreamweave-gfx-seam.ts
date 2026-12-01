@@ -116,8 +116,8 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
     expect(shader.uniforms.dwRawLight).toBeUndefined();
   });
 
-  it('with no phase installed, install registers no step, pass or stage: only the scaffold hook', () => {
-    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {} });
+  it('with no phase installed (features: []), install registers no step, pass or stage: only the scaffold hook', () => {
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [] });
     expect(inst.shader.ids).toEqual([]);
     expect(inst.shader.cacheKey()).toBe(SCAFFOLD_CACHE_KEY);
     expect(inst.pipeline.passIds).toEqual([]);
@@ -126,9 +126,9 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
     inst.uninstall();
   });
 
-  it('a High frame with the stub phases leaves the scaffold at its defaults and the composite restore off', () => {
+  it('a High frame with no phases (features: []) leaves the scaffold at its defaults and the composite restore off', () => {
     const h = host();
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('high'), setShaderExtension: () => {} });
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('high'), setShaderExtension: () => {}, features: [] });
     const r = fakeRenderer();
     const quad = captureQuad(r);
     h.frameHook!(asRenderer(r), () => r.render(h.scene, h.camera));
@@ -728,15 +728,16 @@ describe('Wave B seam: the world env', () => {
 });
 
 describe('Wave B seam: gfx-ab expectation tables', () => {
-  it('base: every scene gets classic vs classic, fx:none and classic@end, all identical; the phase tables start empty', () => {
+  it('base: every scene gets classic vs classic, fx:none and classic@end, all identical; waveb appends the phase tables', () => {
     expect(BASE_TABLE.rows.map((r) => [r.scene, r.a, r.b, r.expect])).toEqual([
       ['*', 'classic', 'classic', 'identical'],
       ['*', 'classic', 'fx:none', 'identical'],
       ['*', 'classic', 'classic@end', 'identical'],
     ]);
-    for (const t of [LOOK_TABLE, POST_TABLE, LIGHTS_TABLE]) expect(t.rows).toEqual([]);
+    // waveb = base first, then each phase's own rows, each tagged with its table.
     const w = resolveExpect('waveb');
-    expect(w.rows.map((r) => r.table)).toEqual(['base', 'base', 'base']);
-    expect(w.scenes).toEqual([]);
+    expect(w.rows.slice(0, 3).map((r) => r.table)).toEqual(['base', 'base', 'base']);
+    const phaseRows = [...LOOK_TABLE.rows, ...POST_TABLE.rows, ...LIGHTS_TABLE.rows].length;
+    expect(w.rows.length).toBe(3 + phaseRows);
   });
 });
