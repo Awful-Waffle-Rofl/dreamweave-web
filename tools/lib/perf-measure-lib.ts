@@ -1163,11 +1163,48 @@ export function classifySession(events: readonly SessionEvent[], window: { start
   return null;
 }
 
-/** A result file's `invalid.reason`, or null when the file is not marked invalid (perf-compare refuses a marked file). */
+/**
+ * A result file's `invalid.reason`, or null when the file is not marked invalid (perf-compare refuses a marked file).
+ * Only absent, null and false are unmarked: any other value (true, a string, a number, an object without a reason) is
+ * a mark, reported as 'invalid (no reason given)' when it carries no reason string.
+ */
 export function invalidReasonOf(j: Record<string, unknown>): string | null {
-  const inv = j.invalid as { reason?: unknown } | null | undefined;
-  if (!inv || typeof inv !== 'object') return null;
-  return typeof inv.reason === 'string' && inv.reason ? inv.reason : 'invalid (no reason given)';
+  const inv = j.invalid;
+  if (inv === undefined || inv === null || inv === false) return null;
+  const reason = typeof inv === 'object' ? (inv as { reason?: unknown }).reason : undefined;
+  return typeof reason === 'string' && reason ? reason : 'invalid (no reason given)';
+}
+
+/**
+ * The window session events are judged in: from the measurement start to the moment the CPU profile stopped (the
+ * last sample). The page reads that follow (dumps, probes) are not part of it, so a teardown during them cannot
+ * invalidate a run whose samples were all taken.
+ */
+export function measureWindowOf(marks: { startWall: number; profilerStopWall: number; readsDoneWall?: number }): { startWallMs: number; endWallMs: number } {
+  return { startWallMs: marks.startWall, endWallMs: marks.profilerStopWall };
+}
+
+/**
+ * Where a teleport's LoginComplete wait stands, from the session events that arrived since the command was sent
+ * (`sinceWallMs`): 'fatal' as soon as a teardown, session end or boot arrived (stop waiting: the session is gone),
+ * else 'done' once LoginComplete arrived, else 'waiting'.
+ */
+export function teleportWaitState(events: readonly SessionEvent[], sinceWallMs: number): 'fatal' | 'done' | 'waiting' {
+  const recent = events.filter((e) => e.wallMs >= sinceWallMs);
+  if (recent.some((e) => SESSION_FATAL.has(e.kind))) return 'fatal';
+  return recent.some((e) => e.kind === 'login-complete') ? 'done' : 'waiting';
+}
+
+/** The first fatal session event (teardown, session end, boot) at or after `sinceWallMs`, or null. */
+export function firstFatalSince(events: readonly SessionEvent[], sinceWallMs: number): SessionEvent | null {
+  return events.find((e) => e.wallMs >= sinceWallMs && SESSION_FATAL.has(e.kind)) ?? null;
+}
+
+/** An event's page time on the final document's clock, or null when it would be negative (it came from an earlier document). */
+export function pageTimeOf(wallMs: number, timeOrigin: number | null): number | null {
+  if (timeOrigin === null) return null;
+  const t = Math.round(wallMs - timeOrigin);
+  return t < 0 ? null : t;
 }
 
 /** The exit code perf-login-hitch and hitch-probe use for a run marked invalid (its JSON is still written). */

@@ -34,7 +34,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cameraZoomToJs } from './camera-pins.js';
 import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
-import { sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
+import { pageTimeOf, sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
 
 /** Repo root (tools/lib/ → ../..). */
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -168,7 +168,8 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
 /**
  * Record the page's session events (perf-measure-lib.ts sessionEventKind: LoginComplete, world teardown, session end,
  * account boot) as they arrive, stamped with node's wall clock. Survives navigations (a node-side listener).
- * `finish(page)` maps them onto the current document's page clock (performance.timeOrigin) and stops listening.
+ * `finish(page)` maps them onto the current document's page clock (performance.timeOrigin; null for an event from an
+ * earlier document, whose time would be negative) and stops listening.
  */
 export function watchSessionEvents(page: Page): { events: SessionEvent[]; finish: (p?: Page) => Promise<SessionEvent[]> } {
   const events: SessionEvent[] = [];
@@ -181,7 +182,7 @@ export function watchSessionEvents(page: Page): { events: SessionEvent[]; finish
   const finish = async (p: Page = page): Promise<SessionEvent[]> => {
     page.off('console', onConsole);
     const origin = await p.evaluate('performance.timeOrigin').catch(() => null) as number | null;
-    for (const e of events) e.t = origin === null ? null : Math.round(e.wallMs - origin);
+    for (const e of events) e.t = pageTimeOf(e.wallMs, origin);
     return events;
   };
   return { events, finish };

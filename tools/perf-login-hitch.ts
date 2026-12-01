@@ -40,7 +40,7 @@
  * Session guard (PERF.p1-tools-session-end): `startedAt` is the run's START wall-clock time (ISO; the file name carries the END time).
  * `sessionEvents` lists the page console lines about the session (LoginComplete, world teardown, session end, account boot;
  * sessionEventKind in tools/lib/perf-measure-lib.ts) with `wallMs` and page time `t` (the final document's clock, as above);
- * `measureWindow` { start, end } (ISO) is the profiler start to the last sample. A run whose world was torn down, whose session ended
+ * `measureWindow` { start, end } (ISO) is the profiler start to the profiler stop (the last sample; the dump reads after it do not count). A run whose world was torn down, whose session ended
  * or was booted inside that window, or that never got in (waitForWorld waits for LoginComplete) is written with `invalid: { reason }`,
  * prints one `INVALID RUN:` line and exits 4 (exit 2 stays the usage error). Another client logging into the same account does exactly
  * this. tools/perf-compare.ts refuses a file marked invalid. The --restore-loc teleport is after the window, so it never invalidates a run.
@@ -49,7 +49,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, classifySession, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const STARTED_AT = new Date().toISOString();
@@ -94,6 +94,8 @@ const navStartSec = await cdp.send('Performance.getMetrics').then((r) => (r as {
 const stopBefore = await page.evaluate('performance.now()') as number;
 const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: PN[]; samples: number[]; timeDeltas: number[] } };
 const stopAfter = await page.evaluate('performance.now()') as number;
+// The window ends with the last sample: a teardown during the dump reads below cannot invalidate the run (measureWindowOf).
+const profilerStopWall = Date.now();
 const loafAll = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
 const frAll = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
 const ltAll = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
@@ -113,7 +115,7 @@ const warmDump = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineDump | nul
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
 const firstDrawUploads = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as { totals: Record<string, number>; frames: unknown[] } | null;
 const endT = await page.evaluate('performance.now()') as number;
-const measureEndWall = Date.now();
+const readsDoneWall = Date.now();
 let restoreSent = false;
 if (restore.loc && entered) {
   await adminCommand(page, `@teleloc ${restore.loc}`).then(() => { restoreSent = true; }).catch((e) => console.warn(`[perf-login-hitch] --restore-loc failed: ${(e as Error).message}`));
@@ -121,7 +123,9 @@ if (restore.loc && entered) {
 }
 const sessionEvents = await session.finish(page);
 const loginCompleteTimeouts = entered ? [] : ['the login (waitForWorld)'];
-const invalid = classifySession(sessionEvents, { startWallMs: measureStartWall, endWallMs: measureEndWall }, loginCompleteTimeouts);
+const measureWindow = measureWindowOf({ startWall: measureStartWall, profilerStopWall, readsDoneWall });
+const measureEndWall = measureWindow.endWallMs;
+const invalid = classifySession(sessionEvents, measureWindow, loginCompleteTimeouts);
 await browser.close();
 
 const parent = new Map<number, number>();

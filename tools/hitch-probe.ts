@@ -74,6 +74,8 @@
  *    sessionEventKind in tools/lib/perf-measure-lib.ts) with `wallMs` and page time `t`; `measureWindow` { start, end } (ISO) is the span
  *    they are judged in. A run whose world was torn down, whose session ended or was booted inside that window, or whose LoginComplete
  *    wait timed out is written with `invalid: { reason }`, prints one `INVALID RUN:` line and exits 4 (exit 2 stays the usage error).
+ *    A lost session also ends the run at once: the LoginComplete wait stops, the remaining stops are skipped, and the JSON is
+ *    written from what was recorded. The window ends when the CPU profile stops (the page reads after it do not count).
  *    Another client logging into the same account does exactly this. tools/perf-compare.ts refuses a file marked invalid.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -81,7 +83,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
 const STARTED_AT = new Date().toISOString();
@@ -119,15 +121,21 @@ const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 /** Teleport commands whose LoginComplete wait ran out (the run is then invalid). */
 const loginCompleteTimeouts: string[] = [];
+/** Set when a fatal session event (teardown, session end, boot) arrived: the remaining stops are not run. */
+let sessionLost = false;
 
+/**
+ * Send the teleport and wait (up to 60 s) for its LoginComplete (sessionEventKind 'login-complete', via the session
+ * recorder), then settle. Stops waiting at once when the session is lost (teleportWaitState 'fatal'): no settle, and
+ * the caller ends the run.
+ */
 async function settleTeleport(p: Page, cmd: string, settleMs = 4000): Promise<void> {
-  let done = false;
-  const f = (m: { text(): string }) => { if (/Sent LoginComplete/.test(m.text())) done = true; };
-  p.on('console', f);
+  const since = Date.now();
   await adminCommand(p, cmd);
-  for (let i = 0; i < 120 && !done; i++) await p.waitForTimeout(500);
-  p.off('console', f);
-  if (!done) loginCompleteTimeouts.push(cmd);
+  let st = teleportWaitState(session.events, since);
+  for (let i = 0; i < 120 && st === 'waiting'; i++) { await p.waitForTimeout(500); st = teleportWaitState(session.events, since); }
+  if (st === 'fatal') { sessionLost = true; return; }
+  if (st !== 'done') loginCompleteTimeouts.push(cmd);
   await p.waitForTimeout(settleMs);
 }
 
@@ -212,14 +220,20 @@ const profilerStartMs = t1Page - t0Page;
 if (PROFILER_SETTLE_MS > 0) await page.waitForTimeout(PROFILER_SETTLE_MS); // still phase 'start'; throttling is applied later, per stop
 
 for (const stop of STOPS) {
+  // A session lost during the previous stop's steady / run / session phases: stop here too.
+  if (firstFatalSince(session.events, measureStartWall)) { sessionLost = true; break; }
   if (RUN_SECS > 0) {
     if (DRAW_DISTANCE !== null) await page.evaluate(`window.__ac.setLandscapeDrawDistance(${DRAW_DISTANCE})`);
     if (EVAL) await page.evaluate(EVAL);
     if (THROTTLE > 1 && THROTTLE_ARRIVE) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
     await captureArrive(stop, () => timed(`${stop}:arrive`, async () => {
       await settleTeleport(page, START ?? '@telepoi ' + stop, 2000);
-      await page.waitForTimeout(SETTLE_MS);
+      if (!sessionLost) await page.waitForTimeout(SETTLE_MS);
     }));
+    if (sessionLost) {
+      if (THROTTLE > 1 && THROTTLE_ARRIVE) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
+      break;
+    }
     await phase(`${stop}:settled`);
     await sampleArriveAfter();
     await page.mouse.click(780, 250);
@@ -248,6 +262,7 @@ for (const stop of STOPS) {
     continue;
   }
   await captureArrive(stop, async () => { await phase(`${stop}:arrive`); await settleTeleport(page, '@telepoi ' + stop); });
+  if (sessionLost) break;
   await phase(`${stop}:running`);
   await sampleArriveAfter();
   await page.mouse.click(780, 250);
@@ -272,8 +287,8 @@ type ProfileNode = { id: number; parent?: number; children?: number[]; callFrame
 await cdp.send('Performance.enable');
 const navStartSec = await cdp.send('Performance.getMetrics').then((r) => (r as { metrics: Array<{ name: string; value: number }> }).metrics.find((m) => m.name === 'NavigationStart')?.value ?? null).catch(() => null);
 const stopBefore = await page.evaluate('performance.now()') as number;
-const measureEndWall = Date.now();
 const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: ProfileNode[]; samples: number[]; timeDeltas: number[] } };
+const profilerStopWall = Date.now();
 const stopAfter = await page.evaluate('performance.now()') as number;
 const progs = await page.evaluate('window.__progs') as Array<{ phase: string; t: number; op: string; id: number; name: string; key: string }>;
 const loaf0 = await page.evaluate('window.__loaf') as Array<{ phase: string; renderStart: number; start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
@@ -288,7 +303,10 @@ const contentSamples = await page.evaluate('window.__cs || null') as ContentSize
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 const sessionEvents = await session.finish(page);
-const invalid = classifySession(sessionEvents, { startWallMs: measureStartWall, endWallMs: measureEndWall }, loginCompleteTimeouts);
+const measureWindow = measureWindowOf({ startWall: measureStartWall, profilerStopWall });
+const measureEndWall = measureWindow.endWallMs;
+const invalid = classifySession(sessionEvents, measureWindow, loginCompleteTimeouts);
+if (sessionLost) console.warn('[hitch-probe] the session was lost: the remaining stops were not run');
 await browser.close();
 
 // Long frames and long tasks by the phase in force when they STARTED (phaseAtStart); `phase` stays the delivery-time phase.
