@@ -9,8 +9,10 @@
  * place; `records()` copies them out in time order (the only allocation).
  * A tick is written into a scratch slot and swapped into the ring only when
  * it commits, so a tick that is dropped never touches a committed record.
- * Every public method swallows its own exceptions (counted in `faults`): the
- * recorder can never break or mask the warm it observes.
+ * Every recording method (begin, step, end, commit, noteRequestWarm,
+ * setCovered, why, compileAsync, signature, variantFor, textureUpload,
+ * warmStart) swallows its own exceptions (counted in `faults`): the recorder
+ * can never break or mask the warm it observes.
  *
  * Step times are measured with performance.now(), never with the warm's own
  * (injectable) clock: reading that clock here would advance a stepping fake
@@ -135,11 +137,14 @@ export class WarmupTimeline {
     s.warmStart = false;
   }
 
-  noteRequestWarm(): void { this.requested = true; }
+  noteRequestWarm(): void { try { this.noteRequestWarmImpl(); } catch { this.faults++; } }
+  private noteRequestWarmImpl(): void { this.requested = true; }
 
-  setCovered(v: boolean): void { this.cur.covered = v; }
+  setCovered(v: boolean): void { try { this.setCoveredImpl(v); } catch { this.faults++; } }
+  private setCoveredImpl(v: boolean): void { this.cur.covered = v; }
 
-  why(bit: number): void { this.cur.why |= bit; }
+  why(bit: number): void { try { this.whyImpl(bit); } catch { this.faults++; } }
+  private whyImpl(bit: number): void { this.cur.why |= bit; }
 
   /** Add `ms` to a step; any step that ran counts as work. */
   step(name: StepName, ms: number): void {
@@ -151,12 +156,20 @@ export class WarmupTimeline {
     this.worked = true;
   }
 
-  compileAsync(objects: number): void { this.cur.compileAsyncCalls++; this.cur.compileAsyncObjects += objects; this.worked = true; }
-  signature(ms: number): void { this.cur.ms[STEP_INDEX.programSignature] += ms; this.cur.programSignatureCalls++; }
-  variantFor(ms: number): void { this.cur.ms[STEP_INDEX.variantFor] += ms; this.cur.variantForCalls++; }
-  textureUpload(): void { this.cur.textureUploads++; }
+  compileAsync(objects: number): void { try { this.compileAsyncImpl(objects); } catch { this.faults++; } }
+  private compileAsyncImpl(objects: number): void { this.cur.compileAsyncCalls++; this.cur.compileAsyncObjects += objects; this.worked = true; }
+  signature(ms: number): void { try { this.signatureImpl(ms); } catch { this.faults++; } }
+  private signatureImpl(ms: number): void { this.cur.ms[STEP_INDEX.programSignature] += ms; this.cur.programSignatureCalls++; }
+  variantFor(ms: number): void { try { this.variantForImpl(ms); } catch { this.faults++; } }
+  private variantForImpl(ms: number): void { this.cur.ms[STEP_INDEX.variantFor] += ms; this.cur.variantForCalls++; }
+  textureUpload(): void { try { this.textureUploadImpl(); } catch { this.faults++; } }
+  private textureUploadImpl(): void { this.cur.textureUploads++; }
 
   warmStart(size: SceneSize, sinceCoverMs: number | null, sinceVersionMs: number): void {
+    try { this.warmStartImpl(size, sinceCoverMs, sinceVersionMs); } catch { this.faults++; }
+  }
+
+  private warmStartImpl(size: SceneSize, sinceCoverMs: number | null, sinceVersionMs: number): void {
     const s = this.cur;
     s.warmStart = true; s.drawables = size.drawables; s.materials = size.materials; s.serverObjects = size.serverObjects; s.textures = size.textures;
     s.sinceCoverMs = sinceCoverMs ?? NaN; s.sinceVersionMs = sinceVersionMs;

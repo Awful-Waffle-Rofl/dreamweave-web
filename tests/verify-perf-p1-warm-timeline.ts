@@ -208,13 +208,23 @@ describe('PERF.p1-warm-timeline - the ring', () => {
     expect(slotsOf(tl)).toEqual(owned);
   });
 
-  it('a throwing recorder never breaks or masks the warm (faults are counted)', async () => {
+  it('a throwing recorder never breaks or masks the warm (faults are counted), whichever recording method throws', async () => {
     const proto = WarmupTimeline.prototype as unknown as Record<string, () => void>;
     const off = observable(await loginLike({ gate: false }));
-    for (const m of ['beginImpl', 'stepImpl', 'endImpl', 'commitImpl']) vi.spyOn(proto, m as never).mockImplementation(() => { throw new Error(`recorder ${m}`); });
-    const h = await loginLike({ gate: true });
-    expect(observable(h)).toEqual(off);
-    expect(h.warm.timelineStats()!.faults).toBeGreaterThan(10);
+    const impls = ['beginImpl', 'stepImpl', 'endImpl', 'commitImpl', 'noteRequestWarmImpl', 'setCoveredImpl', 'whyImpl', 'compileAsyncImpl',
+      'signatureImpl', 'variantForImpl', 'textureUploadImpl', 'warmStartImpl'];
+    // Every public recording method has its Impl (a new public method without one is not covered here).
+    const publics = Object.getOwnPropertyNames(WarmupTimeline.prototype).filter(n => n !== 'constructor' && !n.endsWith('Impl') && n !== 'records' && n !== 'committed');
+    expect(publics.map(n => `${n}Impl`).sort()).toEqual([...impls].sort());
+    // Two runs: a throwing endImpl keeps every tick from reaching commit, so commitImpl is injected in the run where end works.
+    for (const group of [impls.filter(m => m !== 'endImpl'), ['endImpl']]) {
+      const spies = group.map(m => vi.spyOn(proto, m as never).mockImplementation(() => { throw new Error(`recorder ${m}`); }));
+      const h = await loginLike({ gate: true });
+      expect(observable(h)).toEqual(off);
+      expect(h.warm.timelineStats()!.faults).toBeGreaterThan(5);
+      for (const [i, sp] of spies.entries()) expect(sp, group[i]).toHaveBeenCalled(); // every injected fault was reached
+      vi.restoreAllMocks();
+    }
   });
 
   it('the server-object key is ObjectTranslucency\'s, and ancestry tells server, cell and static apart', () => {
