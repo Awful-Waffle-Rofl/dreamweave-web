@@ -3,7 +3,7 @@
  * Usage: npx tsx tools/gfx-ab-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { runInNewContext } from 'node:vm';
-import { redactSecrets } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -138,10 +138,11 @@ eq('joinBrowserPath: Windows keeps backslashes and trims a trailing one', [joinB
 eq('joinBrowserPath: POSIX uses slashes', [joinBrowserPath('/data/dw', 'a.dat'), joinBrowserPath('/data/dw/', 'a.dat')], ['/data/dw/a.dat', '/data/dw/a.dat']);
 const plan = planGameFileImport(['client_portal.dat', 'CLIENT_CELL_1.DAT', 'client_local_English.dat', 'README.txt']);
 eq('browserFilePaths keeps the on-disk file name spelling, one per chosen file', browserFilePaths(plan.chosen, 'C:\\dw'), plan.chosen.map((c) => `C:\\dw\\${c.fileName}`));
-eq('browserDirFor: the explicit override wins', browserDirFor('/home/d/dats', { AC_DW_FILES_DIR_BROWSER: 'D:\\x' }, 'linux', () => 'IGNORED'), 'D:\\x');
-eq('browserDirFor: Linux maps through wslpath', browserDirFor('/home/d/dats', {}, 'linux', (p) => `\\\\wsl.localhost\\Ubuntu${p.replace(/\//g, '\\')}`), '\\\\wsl.localhost\\Ubuntu\\home\\d\\dats');
+eq('browserDirFor: the explicit override wins', browserDirFor('/home/d/dats', { AC_DW_FILES_DIR_BROWSER: 'D:\\x', WSL_DISTRO_NAME: 'Ubuntu' }, 'linux', () => 'IGNORED'), 'D:\\x');
+eq('browserDirFor: Linux maps through wslpath', browserDirFor('/home/d/dats', { WSL_DISTRO_NAME: 'Ubuntu' }, 'linux', (p) => `\\\\wsl.localhost\\Ubuntu${p.replace(/\//g, '\\')}`), '\\\\wsl.localhost\\Ubuntu\\home\\d\\dats');
 eq('browserDirFor: off Linux the host path already is the browser path', browserDirFor('C:\\dats', {}, 'win32', () => { throw new Error('must not be called'); }), 'C:\\dats');
-throws('browserDirFor: an unmappable path names the override', () => browserDirFor('/home/d/dats', {}, 'linux', () => null));
+throws('browserDirFor: an unmappable path names the override', () => browserDirFor('/home/d/dats', { WSL_DISTRO_NAME: 'Ubuntu' }, 'linux', () => null))
+eq('browserDirFor: native Linux (no WSL_DISTRO_NAME) keeps the host path and never calls wslpath', browserDirFor('/home/d/dats', {}, 'linux', () => { throw new Error('must not be called'); }), '/home/d/dats');;
 
 // --- parseArgs ---
 const d = parseArgs([], '2026-12-01T10:20:30.456Z');
@@ -167,6 +168,68 @@ eq('--help', parseArgs(['--help']).help, true);
 const red = redactSecrets('never entered world (http://h/?ace&account=a&password=SECRET&cb=1) at http://h/?password=S2');
 eq('password masked in a URL and an error text', [red.includes('SECRET'), red.includes('S2'), red.includes('account=a'), red.includes('cb=1')], [false, false, true, true]);
 eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
+
+// --- attached browser: the page the tool opened is closed with the browser (and on a signal), once ---
+{
+  const calls: string[] = [];
+  const mk = () => {
+    let closed = false;
+    const page = { async close() { calls.push('page'); closed = true; }, isClosed: () => closed };
+    const browser = { async close() { calls.push('browser'); } };
+    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
+    const exits: number[] = [];
+    const host: SignalHost = {
+      once: (sig, fn) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; handlers[sig].push(w); }, removeListener: (sig, fn) => { handlers[sig] = handlers[sig].filter((x) => (x as { orig?: () => void }).orig !== fn); },
+      listenerCount: (sig) => handlers[sig].length, exit: (c) => { exits.push(c); },
+    };
+    return { page, browser, handlers, exits, host };
+  };
+  const a = mk(); closeOwnPageWithBrowser(a.browser, a.page, a.host);
+  void a.browser.close();
+  await new Promise((r) => setTimeout(r, 5));
+  eq('browser.close closes the opened page first, then the browser', calls.splice(0), ['page', 'browser']);
+  eq('close removes the signal handlers', [a.handlers.SIGINT.length, a.handlers.SIGTERM.length], [0, 0]);
+  const b = mk(); closeOwnPageWithBrowser(b.browser, b.page, b.host);
+  b.handlers.SIGINT.forEach((fn) => fn());
+  await new Promise((r) => setTimeout(r, 5));
+  eq('SIGINT closes the page and exits 130 when nothing else owns the exit', [calls.splice(0), b.exits], [['page'], [130]]);
+  const c = mk(); closeOwnPageWithBrowser(c.browser, c.page, c.host);
+  c.handlers.SIGTERM.push(() => {}); // the tool's own handler stays registered: it owns the exit
+  c.handlers.SIGTERM[0]();
+  await new Promise((r) => setTimeout(r, 5));
+  eq('with another handler present the page is closed but the exit is left to it', [calls.splice(0), c.exits], [['page'], []]);
+  const d = mk(); closeOwnPageWithBrowser(d.browser, d.page, d.host);
+  await d.page.close(); calls.splice(0);
+  await d.browser.close();
+  eq('an already-closed page is not closed again', calls.splice(0), ['browser']);
+}
+
+// --- failure branches that end the process: the page must be closed (awaited) BEFORE process.exit ---
+{
+  const order: string[] = [];
+  const page = { async close() { await new Promise((r) => setTimeout(r, 10)); order.push('page-closed'); }, isClosed: () => false, evaluate: async () => false };
+  const browser = { async close() { order.push('browser-closed'); }, once() {} };
+  const noSig: SignalHost = { once() {}, removeListener() {}, listenerCount: () => 0, exit() {} };
+  const wire = () => closeOwnPageWithBrowser(browser, page, noSig);
+  const realExit = process.exit; const realErr = console.error;
+  const trapExit = async (fn: () => Promise<unknown>): Promise<number | null> => {
+    let code: number | null = null;
+    (process as { exit: unknown }).exit = (c: number) => { order.push('exit'); code = c; throw new Error('exit-trapped'); };
+    console.error = () => {};
+    try { await fn(); } catch (e) { if ((e as Error).message !== 'exit-trapped') throw e; } finally { process.exit = realExit; console.error = realErr; }
+    return code;
+  };
+  const undo = wire();
+  const code78 = await trapExit(() => assertStaffAccount(page as never, 'someacct', browser as never));
+  eq('assertStaffAccount (not staff): page closed, then browser, THEN exit 78', [code78, order.splice(0)], [78, ['page-closed', 'browser-closed', 'exit']]);
+  undo();
+  const undo2 = wire();
+  const saved = process.env.AC_ACCOUNT_WAIT; process.env.AC_ACCOUNT_WAIT = 'not-a-number';
+  const code64 = await trapExit(() => claimAccountOrExit({ url: 'http://h/?account=a' }, browser as never, true));
+  if (saved === undefined) delete process.env.AC_ACCOUNT_WAIT; else process.env.AC_ACCOUNT_WAIT = saved;
+  eq('claimAccountOrExit refusing for an ATTACHED browser also closes the page before exit', [code64, order.splice(0)], [64, ['page-closed', 'browser-closed', 'exit']]);
+  undo2();
+}
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

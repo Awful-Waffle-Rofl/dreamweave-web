@@ -125,12 +125,15 @@ function toolName(): string {
 
 /**
  * Claim (server target, account) before logging in. On a held account this prints the one-line refusal, closes
- * `browser` if one is open (not an attached, user-started one: `attached`), and exits ACCOUNT_LOCKED_EXIT. With `browser`,
+ * `browser` if one is open (an attached one only loses the page this tool opened: closeOwnPageWithBrowser), and exits ACCOUNT_LOCKED_EXIT. With `browser`,
  * the claim is released when it disconnects.
  * Tools that launch their own browser (not openSession) call this with the URL they are about to open.
  */
 export async function claimAccountOrExit(login: { url?: string; account?: string; target?: string; /** Lock directory (self-test only; default per side). */ dir?: string }, browser?: Browser, attached = false): Promise<AccountClaim | null> {
-  const closeOwn = async (): Promise<void> => { if (browser && !attached) await browser.close().catch(() => {}); };
+  // Close it even when attached: openSession wires an attached browser's close() to close the page this tool opened and then
+  // disconnect (closeOwnPageWithBrowser), so the user's browser stays up but the half-started client does not keep rendering.
+  void attached;
+  const closeOwn = async (): Promise<void> => { if (browser) await browser.close().catch(() => {}); };
   const account = (login.account ?? (login.url ? accountOf(login.url) : null))?.toLowerCase();
   if (!account) return null; // the URL names no account (a launcher login supplies it separately)
   const target = login.target ?? (login.url ? serverTargetOf(login.url) : 'unknown');
@@ -272,6 +275,30 @@ export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCS
   });
 }
 
+/** The slice of a Browser / Page / process that closeOwnPageWithBrowser touches (so a selftest can fake it). */
+export interface ClosablePage { close(opts?: { runBeforeUnload?: boolean }): Promise<unknown>; isClosed?(): boolean }
+export interface ClosableBrowser { close(): Promise<unknown> }
+export interface SignalHost { once(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; removeListener(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; listenerCount(sig: 'SIGINT' | 'SIGTERM'): number; exit(code: number): unknown }
+
+/**
+ * A CDP-attached browser belongs to someone else: browser.close() only disconnects, so the page this tool opened would keep rendering
+ * (a whole game client on the shared GPU; ten of them hung the measuring Edge). Make browser.close() close that page first, and close it on
+ * SIGINT / SIGTERM too (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
+ */
+export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost): () => void {
+  const origClose = browser.close.bind(browser);
+  const closePage = async (): Promise<void> => { if (!(page.isClosed?.() ?? false)) await page.close({ runBeforeUnload: false }).catch(() => {}); };
+  browser.close = async () => { off(); await closePage(); return origClose(); };
+  const sigs = ['SIGINT', 'SIGTERM'] as const;
+  const handlers = sigs.map((sig) => {
+    const fn = (): void => { void closePage().finally(() => { if (host.listenerCount(sig) === 0) host.exit(130); }); };
+    host.once(sig, fn);
+    return [sig, fn] as const;
+  });
+  function off(): void { for (const [sig, fn] of handlers) host.removeListener(sig, fn); }
+  return () => { off(); browser.close = origClose; };
+}
+
 /**
  * A browser + a fresh page wired the way every script wants it: long default
  * timeout, JS dialogs dismissed, optional console forwarding. With `attach`,
@@ -284,6 +311,7 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
     browser = await chromium.connectOverCDP(opts.attach);
     const ctx = browser.contexts()[0] ?? (await browser.newContext());
     page = await ctx.newPage();
+    closeOwnPageWithBrowser(browser, page);
     if (opts.viewport) await page.setViewportSize(opts.viewport);
   } else {
     browser = await launchBrowser(opts);
