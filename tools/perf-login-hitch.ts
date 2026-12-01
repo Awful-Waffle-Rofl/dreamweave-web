@@ -37,7 +37,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { CONTENT_SIZE_RECORDER_JS, FIRST_DRAW_UPLOADS_JS, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { CONTENT_SIZE_RECORDER_JS, FIRST_DRAW_UPLOADS_JS, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
@@ -175,6 +175,8 @@ const out = {
   // longFramesOverlappingContentRead: long LoAF frames that include a content-size read (a full scene walk the measurement itself adds);
   // each long frame carries `contentRead`. The state-0 read is on the SECOND frame of state 0 (see CONTENT_SIZE_RECORDER_JS).
   longFramesOverlappingContentRead: longLoaf.filter((e) => e.contentRead).length,
+  // The worst visible long frame (coverSplit's `visible`) that includes no content-size read: compare it next to coverSplit.loaf.visible.worstMs.
+  worstVisibleLoafMsExcludingReadFrames: worstVisibleExcludingReads(longLoaf),
   warmTimelineSummary: warmTimeline ? warmTimelineSummary(warmTimeline, state4Start, { dropped: timelineDropped(warmDump), windowStart: t0Page }) : null,
   warmTimeline,
   warmTimelineRing: warmDump ? { committed: warmDump.committed, capacity: warmDump.capacity, faults: warmDump.faults, dropped: timelineDropped(warmDump) } : null,

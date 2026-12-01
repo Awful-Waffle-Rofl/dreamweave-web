@@ -8,12 +8,13 @@
  * the next `NAME=`; `*` and `?` in a file NAME are expanded by the tool itself (a shell does not expand a glob glued to `cost=`).
  * Rows: content (what was in the world: the comparability gate), outcome (textures / geometries / programs alive at state 0, which
  * the warm-up produced: shown, never gated), cost. For each it prints both sides' medians and every value.
- * The gate looks at every run. A content row absent from EVERY run of one side is a row that build does not measure (the warm-start
- * scene on a build without the warm-up timeline): it is excluded from the gate and printed as `not measured by <side> (excluded from
- * the content gate)`. Otherwise "content differs, not comparable" is printed, and no cost difference below is real, when: a content
- * row is missing from SOME runs of a side; any content row's largest and smallest value over ALL runs of both sides differ by more
- * than 10% of the largest; or the state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are not measured on
- * both sides in every run. Unequal run counts print a warning.
+ * The gate looks at every run. Only the warm-start scene rows (content.*warmStart.*, which a build without the warm-up timeline
+ * cannot produce) may be absent from EVERY run of one side: they are then excluded and printed as `not measured by <side> (excluded
+ * from the content gate)`. Otherwise "content differs, not comparable" is printed, and no cost difference below is real, when: any
+ * other content row is missing from any run (a state-0 sample that never fired; a hitch stop whose end sample is `@state0` on one
+ * side and `@after` on the other); a content row's largest and smallest value over ALL runs of both sides differ by more than 10%
+ * of the largest and by 5 or more objects; the state-4 contentSize rows are not measured on both sides in every run; or a side has
+ * no runs. Unequal run counts, and the same files on both sides, print a warning.
  *
  * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, or a file that could not be read or parsed (one line on
  * stderr); 3 not comparable (content differs). --json prints the comparison as JSON (same exit codes).
@@ -54,6 +55,7 @@ if (JSON_OUT) {
 const fmt = (v: number | null) => (v === null ? '-' : Number.isInteger(v) ? String(v) : v.toFixed(1));
 console.log(`${a.name} (n=${a.files.length}): ${a.files.map((f) => basename(f)).join(', ')}`);
 console.log(`${b.name} (n=${b.files.length}): ${b.files.map((f) => basename(f)).join(', ')}`);
+if (a.files.length === b.files.length && [...a.files].sort().every((f, i) => f === [...b.files].sort()[i])) cmp.warnings.push(`${a.name} and ${b.name} name the same files: this compares a build with itself`);
 for (const w of cmp.warnings) console.log(`WARNING: ${w}`);
 for (const x of cmp.excluded) console.log(x);
 const w = Math.max(28, ...cmp.rows.map((r) => r.measure.length));
