@@ -124,7 +124,14 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
         for (const k of EFFECT_KEYS) { const v = patch[k]; if (typeof v === 'boolean') next[k] = v; }
         overrides = next;
       });
-      if (opts?.persist !== false) { savedOverrides = { ...overrides }; persist(); }
+      if (opts?.persist !== false) {
+        // Saved side plus this call's clean patch only: never the live overrides, which may hold
+        // earlier persist:false values (or start empty behind the Phase 0 URL gate).
+        const saved = { ...savedOverrides };
+        for (const k of EFFECT_KEYS) { const v = patch[k]; if (typeof v === 'boolean') saved[k] = v; }
+        savedOverrides = saved;
+        persist();
+      }
     },
     shed() {
       if (pinned()) return false;

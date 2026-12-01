@@ -117,6 +117,19 @@ describe('shed and restore', () => {
 });
 
 describe('persistence', () => {
+  it('does not leak a persist:false effects override into a later persisted setEffects', () => {
+    const st = new MemStorage();
+    const c = createGfxSettings({ storage: st, url: GFX_URL });
+    c.setEffects({ bloom: true }, { persist: false });
+    c.setEffects({ ao: false });
+    expect(stored(st).overrides).toEqual({ ao: false });
+  });
+  it('keeps stored overrides when a closed-gate page persists another effect', () => {
+    const st = new MemStorage();
+    createGfxSettings({ storage: st, url: GFX_URL }).setEffects({ bloom: false });
+    createGfxSettings({ storage: st, url: 'http://x/' }).setEffects({ ao: false });
+    expect(stored(st).overrides).toEqual({ bloom: false, ao: false });
+  });
   it('round-trips chosen and overrides', () => {
     const s = new MemStorage();
     const a = createGfxSettings({ storage: s, url: GFX_URL });
@@ -198,7 +211,7 @@ describe('Phase 0 URL gate on a stored preset (F7)', () => {
     const s = seeded();
     const c = createGfxSettings({ storage: s, url: 'https://dw.example/play' });
     c.setEffects({ bloom: false });
-    expect(stored(s)).toEqual({ chosen: 'high', overrides: { bloom: false } });
+    expect(stored(s)).toEqual({ chosen: 'high', overrides: { ao: false, bloom: false } });
   });
 });
 
