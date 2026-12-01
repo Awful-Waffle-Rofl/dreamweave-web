@@ -19,11 +19,13 @@ export const QUEST_MARKER_STYLE: QuestMarkerStyle = 'gloss';
 /** How far the outline shell grows every part of the glyph, per style (metres at scale 1). */
 export const OUTLINE_PAD: Readonly<Record<QuestMarkerStyle, number>> = { gloss: 0.012, toon: 0.02 };
 
-const TUBE_TUBULAR = 40;
-const TUBE_RADIAL = 10;
-const SPHERE_W = 14;
-const SPHERE_H = 10;
-const LATHE_SEGMENTS = 16;
+/**
+ * Tessellation: the body at full detail, the outline shell at about half (it is only seen as a thin rim). Even the
+ * coarse shell's polygon sides stay outside the body (cos(180/n) * (r + pad) > r for every ring here).
+ */
+export interface GlyphDetail { tubular: number; radial: number; sphereW: number; sphereH: number; lathe: number }
+export const FULL_DETAIL: GlyphDetail = { tubular: 40, radial: 10, sphereW: 14, sphereH: 10, lathe: 16 };
+export const COARSE_DETAIL: GlyphDetail = { tubular: 20, radial: 6, sphereW: 8, sphereH: 6, lathe: 10 };
 
 // The "?" curve: from upper-left round over the top to the bottom of the bowl, then down the stem.
 const ASK_CX = 0;
@@ -37,8 +39,8 @@ export function askHookEnd(): THREE.Vector3 {
   return new THREE.Vector3(ASK_CX + Math.cos(ASK_A0) * ASK_R, ASK_CY + Math.sin(ASK_A0) * ASK_R, 0);
 }
 
-function sphere(r: number, x: number, y: number): THREE.BufferGeometry {
-  const g = new THREE.SphereGeometry(r, SPHERE_W, SPHERE_H);
+function sphere(r: number, x: number, y: number, d: GlyphDetail): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(r, d.sphereW, d.sphereH);
   g.translate(x, y, 0);
   return g;
 }
@@ -52,7 +54,7 @@ function merged(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
 }
 
 /** "!": a bar that widens toward the top, plus a dot. `pad` grows every part (the outline shell). */
-export function bangGeometry(pad: number): THREE.BufferGeometry {
+export function bangGeometry(pad: number, d: GlyphDetail = FULL_DETAIL): THREE.BufferGeometry {
   const prof: THREE.Vector2[] = [];
   const r0 = 0.040 + pad, r1 = 0.068 + pad, y0 = 0.165 - pad, y1 = 0.455 + pad;
   prof.push(new THREE.Vector2(0, y0));
@@ -64,11 +66,11 @@ export function bangGeometry(pad: number): THREE.BufferGeometry {
     const a = (i / 10) * Math.PI / 2;
     prof.push(new THREE.Vector2(Math.cos(a) * r1, y1 - r1 + Math.sin(a) * r1));
   }
-  return merged([new THREE.LatheGeometry(prof, LATHE_SEGMENTS), sphere(0.058 + pad, 0, 0.065)]);
+  return merged([new THREE.LatheGeometry(prof, d.lathe), sphere(0.058 + pad, 0, 0.065, d)]);
 }
 
 /** "?": a tube along a hook curve with round ends, plus a dot. */
-export function askGeometry(pad: number): THREE.BufferGeometry {
+export function askGeometry(pad: number, d: GlyphDetail = FULL_DETAIL): THREE.BufferGeometry {
   const pts: THREE.Vector3[] = [];
   for (let i = 0; i <= 40; i++) {
     const a = ASK_A0 + (ASK_A1 - ASK_A0) * (i / 40);
@@ -80,8 +82,8 @@ export function askGeometry(pad: number): THREE.BufferGeometry {
   const r = 0.046 + pad;
   const s = curve.getPoint(0), e = curve.getPoint(1);
   return merged([
-    new THREE.TubeGeometry(curve, TUBE_TUBULAR, r, TUBE_RADIAL, false),
-    sphere(r, s.x, s.y), sphere(r, e.x, e.y), sphere(0.058 + pad, 0, 0.065),
+    new THREE.TubeGeometry(curve, d.tubular, r, d.radial, false),
+    sphere(r, s.x, s.y, d), sphere(r, e.x, e.y, d), sphere(0.058 + pad, 0, 0.065, d),
   ]);
 }
 
@@ -111,11 +113,16 @@ export function paintMatcap(g: CanvasRenderingContext2D, s: number, hex: string,
 /** A matcap texture in `hex`, or null when it cannot be drawn (no document, or no 2D context). */
 export function matcap(hex: string, style: QuestMarkerStyle = QUEST_MARKER_STYLE): THREE.Texture | null {
   if (typeof document === 'undefined') return null;
+  const size = 256;
   const cv = document.createElement('canvas');
-  cv.width = cv.height = 256;
+  cv.width = cv.height = size;
   const g = cv.getContext('2d');
   if (!g) return null;
-  paintMatcap(g, 256, hex, style);
+  // three's matcap shader samples by VIEW-space normal and the world mirror is projection-only (WorldMirror.ts),
+  // so a highlight painted upper left would show upper right in game: paint the matcap flipped on X.
+  g.translate(size, 0);
+  g.scale(-1, 1);
+  paintMatcap(g, size, hex, style);
   const t = new THREE.CanvasTexture(cv);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;

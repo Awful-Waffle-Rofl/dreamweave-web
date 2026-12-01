@@ -13,7 +13,7 @@ import {
   QUEST_MARKER_COLORS, QUEST_MARKER_GAP, QUEST_MARKER_MAX, QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject,
 } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestMarkerOverlay, questMarkerLook } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
-import { OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, askHookEnd, bangGeometry } from '../packages/renderer/src/dreamweave/quests/questGlyphMesh.js';
+import { OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, askHookEnd, bangGeometry, matcap } from '../packages/renderer/src/dreamweave/quests/questGlyphMesh.js';
 import { installMirrorAwareCulling, mirrorCameraX, type MirrorCullingRenderer } from '../packages/renderer/src/scene/WorldMirror.js';
 import { GatedEventQueue } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import { nametagHeight } from '../packages/renderer/src/scene/Nametags.js';
@@ -237,8 +237,7 @@ describe('QuestMarkerOverlay', () => {
     expect((out1.material as THREE.MeshBasicMaterial).side).toBe(THREE.BackSide);
     expect(o.matcapDraws).toBe(3);
     expect(b1.raycast).not.toBe(THREE.Mesh.prototype.raycast);
-    expect(b1.renderOrder).toBe(12);
-    expect(out1.renderOrder).toBe(12);
+    expect(out1.geometry.index!.count).toBeLessThan(b1.geometry.index!.count / 1.5); // coarser outline shell
   });
 
   it('pools: a removed marker group is reused, and clear removes the group from the scene', () => {
@@ -291,22 +290,49 @@ describe('QuestMarkerOverlay', () => {
     expect(m.position.y).toBeCloseTo(0.03 * Math.sin(0.777 * 2.0 + phase), 9);
   });
 
-  it('dispose frees the shared geometry, materials and matcaps and empties the scene', () => {
+  it('dispose frees all 8 shared resources, empties the scene, and setMarkers afterwards rebuilds fresh ones', () => {
     const scene = new THREE.Scene();
     const textures: THREE.Texture[] = [];
     const o = new QuestMarkerOverlay(scene, () => { const t = new THREE.Texture(); textures.push(t); return t; }, still);
     o.setMarkers([choice(1, 1), choice(2, 3)]);
     const [out, body] = meshesOf(o.markerOf(1)!);
-    const bang = bodyOf(o, 2);
-    const freed: unknown[] = [];
-    for (const t of textures) t.addEventListener('dispose', () => freed.push(t));
-    for (const x of [out.geometry, body.geometry, bang.geometry, body.material, bang.material, out.material] as (THREE.BufferGeometry | THREE.Material)[]) {
-      x.addEventListener('dispose', () => freed.push(x));
-    }
+    const [outBang, bang] = meshesOf(o.markerOf(2)!);
+    const resources = [
+      body.geometry, out.geometry, bang.geometry, outBang.geometry, // 2 kinds x (body, outline)
+      body.material, bang.material, out.material, // 2 body materials + the shared outline material
+      textures[0], textures[1],
+    ] as (THREE.BufferGeometry | THREE.Material | THREE.Texture)[];
+    expect(new Set(resources).size).toBe(9); // 4 geometries + 3 materials + 2 matcaps (the issue said 8: it is 9)
+    const freed = new Set<unknown>();
+    for (const x of resources) x.addEventListener('dispose', () => freed.add(x));
     o.dispose();
-    expect(freed.length).toBe(2 + 6); // 2 matcaps, plus the 3 geometries, 2 body materials and outline material watched above
+    expect(freed.size).toBe(resources.length);
     expect(o.count).toBe(0);
     expect(scene.children).not.toContain(o.group);
+    o.setMarkers([choice(1, 1)]);
+    expect(scene.children).toContain(o.group);
+    const [out2, body2] = meshesOf(o.markerOf(1)!);
+    expect(body2.geometry).not.toBe(body.geometry);
+    expect(body2.material).not.toBe(body.material);
+    expect(out2.material).not.toBe(out.material);
+    expect(freed.has(body2.geometry) || freed.has(body2.material)).toBe(false);
+  });
+
+  it('warmupObject: one far-away marker built from the shared geometry and materials, removed by dispose', () => {
+    const scene = new THREE.Scene();
+    const o = new QuestMarkerOverlay(scene, mk, still);
+    const warm = o.warmupObject();
+    expect(o.warmupObject()).toBe(warm);
+    scene.add(warm);
+    o.setMarkers([choice(1, 1)]);
+    const [wOut, wBody] = meshesOf(warm);
+    const [out, body] = meshesOf(o.markerOf(1)!);
+    expect(wBody.material).toBe(body.material);
+    expect(wBody.geometry).toBe(body.geometry);
+    expect(wOut.material).toBe(out.material);
+    expect(warm.position.y).toBeLessThan(-1000);
+    o.dispose();
+    expect(warm.parent).toBeNull();
   });
 
   it('a matcap that cannot be drawn still shows: a flat material in the status colour', () => {
@@ -320,6 +346,44 @@ describe('QuestMarkerOverlay', () => {
     expect(mat.color.getHex()).toBe(new THREE.Color(QUEST_MARKER_COLORS.available).getHex());
     expect((bodyOf(o, 2).material as THREE.MeshBasicMaterial).color.getHex()).toBe(new THREE.Color(QUEST_MARKER_COLORS.turnIn).getHex());
     expect(mat.fog).toBe(false);
+  });
+
+  it('reduced motion is re-read on each setMarkers tick', () => {
+    let reduced = true;
+    const o = new QuestMarkerOverlay(new THREE.Scene(), mk, () => reduced);
+    o.setMarkers([choice(7, 1)]);
+    const inner = o.markerOf(7)!.children[0];
+    const cam = camera(0, 0, 5);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam, 777);
+    expect(inner.position.y).toBe(0);
+    reduced = false;
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam, 777);
+    expect(inner.position.y).toBe(0); // not until the next tick
+    o.setMarkers([choice(7, 1)]);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam, 777);
+    expect(inner.position.y).not.toBe(0);
+  });
+
+  it('matcap(): flips the canvas on X before any paint call (view-space normals are not mirrored by the camera)', () => {
+    const calls: string[] = [];
+    const ctx: unknown = new Proxy({}, {
+      get: (_t, name: string) => (...args: unknown[]) => { calls.push(`${name}(${args.join(',')})`); return ctx; },
+      set: (_t, name: string) => { calls.push(`set ${name}`); return true; },
+    });
+    const g = globalThis as { document?: unknown };
+    const prev = g.document;
+    g.document = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) };
+    try {
+      const tex = matcap('#F2C94C', 'gloss');
+      expect(tex).not.toBeNull();
+      expect(tex!.colorSpace).toBe(THREE.SRGBColorSpace);
+      expect(calls.slice(0, 2)).toEqual(['translate(256,0)', 'scale(-1,1)']);
+      expect(calls.length).toBeGreaterThan(5); // the painter did run after the flip
+      g.document = { createElement: () => ({ getContext: () => null }) };
+      expect(matcap('#F2C94C', 'gloss')).toBeNull();
+    } finally {
+      g.document = prev;
+    }
   });
 
   it('the shipped style is gloss and the outline shell is a thin pad', () => {
@@ -400,6 +464,36 @@ describe('quest markers through the mirrored world camera', () => {
         expect(screenCCW).toBe(!frontCW); // GL front face = CCW unless frontFace(CW) was set
       }
       expect(facing).toBeGreaterThan(20);
+    });
+  }
+
+  for (const [name, build] of [['"?"', askGeometry], ['"!"', bangGeometry]] as const) {
+    it(`culling: the BackSide outline of the ${name} never draws the true front faces`, () => {
+      const { cam, o } = setup();
+      const geo = build(OUTLINE_PAD[QUEST_MARKER_STYLE]);
+      const mesh = new THREE.Mesh(geo);
+      o.markerOf(1)!.children[0].add(mesh);
+      mesh.updateMatrixWorld(true);
+      const frontCW = frontFaceCWReachingGl(cam, mesh);
+      const pos = geo.attributes.position, idx = geo.index!;
+      const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+      let facing = 0, away = 0;
+      for (let i = 0; i < idx.count; i += 3) {
+        a.fromBufferAttribute(pos, idx.getX(i)).applyMatrix4(mesh.matrixWorld);
+        b.fromBufferAttribute(pos, idx.getX(i + 1)).applyMatrix4(mesh.matrixWorld);
+        c.fromBufferAttribute(pos, idx.getX(i + 2)).applyMatrix4(mesh.matrixWorld);
+        const n = b.clone().sub(a).cross(c.clone().sub(a));
+        if (mesh.matrixWorld.determinant() < 0) n.negate();
+        if (n.lengthSq() < 1e-12) continue; // degenerate (pole) triangle: no winding to test
+        const towardCamera = n.dot(cam.position.clone().sub(a)) > 0;
+        const sa = a.clone().project(cam), sb = b.clone().project(cam), sc = c.clone().project(cam);
+        const screenCCW = (sb.x - sa.x) * (sc.y - sa.y) - (sb.y - sa.y) * (sc.x - sa.x) > 0;
+        const isGlFront = screenCCW === !frontCW;
+        // BackSide draws only GL back faces: a camera-facing (true front) triangle must be a GL front, so skipped.
+        if (towardCamera) { facing++; expect(isGlFront).toBe(true); } else { away++; expect(isGlFront).toBe(false); }
+      }
+      expect(facing).toBeGreaterThan(20);
+      expect(away).toBeGreaterThan(20);
     });
   }
 

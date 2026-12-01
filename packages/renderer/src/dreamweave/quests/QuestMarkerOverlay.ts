@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { QuestStatus } from './questStatus.js';
 import { QUEST_MARKER_COLORS, QUEST_MARKER_MAX, QUEST_MARKER_SIZE, type QuestMarkerChoice } from './questMarkers.js';
 import {
-  GLYPH_HEIGHT, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, bangGeometry, matcap,
+  COARSE_DETAIL, GLYPH_HEIGHT, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, bangGeometry, matcap,
 } from './questGlyphMesh.js';
 
 export type QuestGlyphKind = 'ask' | 'bang';
@@ -58,7 +58,8 @@ export class QuestMarkerOverlay {
   private outlineGeo = new Map<QuestGlyphKind, THREE.BufferGeometry>();
   private bodyMat = new Map<QuestStatus, THREE.Material>();
   private outlineMat: THREE.MeshBasicMaterial | null = null;
-  private reduced: boolean | null = null;
+  private reduced = false;
+  private warm: THREE.Object3D | null = null;
   /** Matcap textures drawn since construction (tests: at most one per status). */
   matcapDraws = 0;
 
@@ -79,7 +80,7 @@ export class QuestMarkerOverlay {
     if (!body || !outline) {
       const build = kind === 'ask' ? askGeometry : bangGeometry;
       body = build(0);
-      outline = build(OUTLINE_PAD[QUEST_MARKER_STYLE]);
+      outline = build(OUTLINE_PAD[QUEST_MARKER_STYLE], COARSE_DETAIL);
       this.bodyGeo.set(kind, body);
       this.outlineGeo.set(kind, outline);
     }
@@ -115,7 +116,7 @@ export class QuestMarkerOverlay {
     const outline = new THREE.Mesh();
     const body = new THREE.Mesh();
     for (const m of [outline, body]) {
-      m.renderOrder = 12;
+      // No renderOrder: both meshes are opaque and depth-tested, so draw order does not matter.
       m.raycast = () => {}; // never under the mouse
       inner.add(m);
     }
@@ -131,6 +132,7 @@ export class QuestMarkerOverlay {
 
   /** The markers to show (chooseQuestMarkers). Objects no longer listed lose theirs. */
   setMarkers(choices: readonly QuestMarkerChoice[]): void {
+    this.reduced = this.reducedMotion(); // re-read on the 250 ms tick, so a changed OS preference is picked up
     const keep = new Set<number>();
     for (const c of choices) {
       const look = questMarkerLook(c.status);
@@ -166,7 +168,7 @@ export class QuestMarkerOverlay {
    */
   follow(posOf: (guid: number) => { x: number; y: number; z: number } | null, camera: THREE.Camera, nowMs: number): void {
     const t = nowMs / 1000;
-    const still = this.reduced ??= this.reducedMotion();
+    const still = this.reduced;
     const k = QUEST_MARKER_SIZE / GLYPH_HEIGHT;
     const cp = camera.position;
     for (const [guid, m] of this.markers) {
@@ -180,6 +182,27 @@ export class QuestMarkerOverlay {
     }
   }
 
+  /**
+   * A throwaway marker far below the world that uses the SHARED geometry and materials, for RendererWarmup.precompile:
+   * MeshMatcapMaterial and the BackSide outline are new programs, and without it the first marker would compile
+   * them mid-frame. The caller adds the returned group to the scene; dispose() removes it.
+   */
+  warmupObject(): THREE.Object3D {
+    if (!this.warm) {
+      const m = this.makeMarker();
+      const look = questMarkerLook(QuestStatus.Available)!;
+      const geo = this.geometry(look.kind);
+      m.body.geometry = geo.body;
+      m.outline.geometry = geo.outline;
+      m.body.material = this.material(QuestStatus.Available, look.css);
+      m.outline.material = this.outlineMaterial();
+      m.root.position.set(0, -1e5, 0);
+      m.root.name = 'quest-marker-warmup';
+      this.warm = m.root;
+    }
+    return this.warm;
+  }
+
   /** Every marker gone (the shared geometry and materials stay). */
   clear(): void {
     if (!this.markers.size && !this.group.parent) return;
@@ -188,6 +211,8 @@ export class QuestMarkerOverlay {
 
   dispose(): void {
     this.clear();
+    this.warm?.removeFromParent();
+    this.warm = null;
     for (const g of this.bodyGeo.values()) g.dispose();
     for (const g of this.outlineGeo.values()) g.dispose();
     this.bodyGeo.clear();
