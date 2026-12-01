@@ -9,6 +9,16 @@ import { LruMap } from '../utils/LruMap.js';
 import { DRAWING_SPHERE_KEY } from './RetailLighting.js';
 
 /**
+ * DreamWeave hook point (Enhanced Graphics Phase 5): called once per sub-mesh geometry createMesh builds,
+ * after its attributes are set. Null upstream and in Classic. It must be O(1) (no synchronous per-model
+ * work); a throw is logged once and swallowed, so a bad hook never loses a model.
+ */
+export const modelMeshHooks: {
+  geometry: ((geometry: THREE.BufferGeometry, gfxObjId: number, data: GfxObjGeometry) => void) | null;
+} = { geometry: null };
+let modelMeshHookLogged = false;
+
+/**
  * ModelRenderer — converts GfxObj meshes into Three.js objects.
  * Loads GfxObj from portal.dat, builds BufferGeometry, assigns materials,
  * and creates renderable THREE.Mesh or THREE.Group objects.
@@ -139,6 +149,11 @@ export class ModelRenderer {
       bufferGeom.setAttribute('normal', new THREE.BufferAttribute(geomData.normals, 3));
       bufferGeom.setAttribute('uv', new THREE.BufferAttribute(geomData.uvs, 2));
       bufferGeom.setIndex(new THREE.BufferAttribute(new Uint16Array(indices), 1));
+      if (modelMeshHooks.geometry) {
+        try { modelMeshHooks.geometry(bufferGeom, gfxObjId, geomData); } catch (err) {
+          if (!modelMeshHookLogged) { modelMeshHookLogged = true; console.error('[gfx] model mesh hook failed (further failures not logged)', err); }
+        }
+      }
 
       const material = this.materialFactory.getMaterial(surfaceId, undefined, textureOverrides, paletteColors, !bothFaces, clampUV);
       const mesh = new THREE.Mesh(bufferGeom, material);

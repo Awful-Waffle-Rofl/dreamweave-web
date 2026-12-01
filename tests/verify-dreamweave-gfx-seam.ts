@@ -26,6 +26,26 @@ import { LOOK_TABLE } from '../tools/lib/gfx-ab-expect/look.ts';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
 import { LIGHTS_TABLE } from '../tools/lib/gfx-ab-expect/lights.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
+import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
+import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
+import { SMOOTH_TABLE } from '../tools/lib/gfx-ab-expect/smooth.ts';
+import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
+import { installShadows } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { installSmooth } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
+import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
+import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
+import { installLights } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
+import {
+  GLSL_AC_POINT_LIGHT_FN, GLSL_POINT_LIGHT_STRUCT, GLSL_RETAIL_POINT_LIGHT, patchLambertVertex,
+} from '../packages/renderer/src/models/RetailLighting.js';
+import { ModelRenderer, modelMeshHooks } from '../packages/renderer/src/models/ModelRenderer.js';
+import { prepareSurfaceMesh, surfaceMeshHooks, CLIP_LIST_KEY, type MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
+import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
+import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
+import { captureGfxGolden, WAVE_B_FEATURES, type GfxGolden } from './_harness/gfxGolden.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 afterEach(() => { setRetailShaderExtension(null); vi.restoreAllMocks(); });
 
@@ -67,7 +87,7 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
 
   it('a fresh registry starts at the defaults, which select the retail branch; with no step updateScaffold keeps them', () => {
     const reg = createRetailShaderRegistry();
-    expect(SCAFFOLD_DEFAULTS).toEqual({ dwRawLight: 0, dwCeiling: 1 });
+    expect(SCAFFOLD_DEFAULTS).toEqual({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0 });
     expect(reg.scaffold.dwRawLight.value).toBe(0);
     expect(reg.scaffold.dwCeiling.value).toBe(1);
     reg.updateScaffold(frameCtx(presetEffects('high')));
@@ -396,7 +416,7 @@ function captureQuad(r: FakeRenderer): () => THREE.Mesh<THREE.BufferGeometry, TH
 function pipeline(effects: () => Readonly<GfxEffects> = () => NO_EFFECTS, env: GfxWorldEnv = NULL_ENV) {
   return new GfxPipeline({
     scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(),
-    state: () => ({ chosen: 'high', active: 'high', effects: effects() }), env: () => env,
+    state: () => ({ chosen: 'high', active: 'high', effects: effects(), chosenEffects: effects() }), env: () => env,
   });
 }
 
@@ -596,15 +616,15 @@ describe('Wave B seam: composite stages', () => {
 
 function fakeController(chosen: GfxPreset = 'classic'): GfxController & { subs: number; setActive(p: GfxPreset): void } {
   const fx = (p: GfxPreset) => (p === 'classic' ? NO_EFFECTS : presetEffects(p));
-  let state: GfxState = { chosen, active: chosen, effects: fx(chosen) };
+  let state: GfxState = { chosen, active: chosen, effects: fx(chosen), chosenEffects: fx(chosen) };
   const subs = new Set<(s: GfxState) => void>();
   const set = (s: GfxState) => { state = s; for (const f of [...subs]) f(state); };
   return {
     get subs() { return subs.size; },
     get: () => state,
     subscribe: (f) => { subs.add(f); return () => { subs.delete(f); }; },
-    setPreset: (p) => set({ chosen: p, active: p, effects: fx(p) }),
-    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch } }),
+    setPreset: (p) => set({ chosen: p, active: p, effects: fx(p), chosenEffects: fx(p) }),
+    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch }, chosenEffects: { ...state.chosenEffects, ...patch } }),
     setActive: (p) => set({ ...state, active: p, effects: fx(p) }),
     shed: () => false,
     restore: () => false,
@@ -616,8 +636,8 @@ function host(): GfxSceneHost & { scene: THREE.Scene } {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are the three phase installers, each called once with the runtime', () => {
-    expect(GFX_FEATURES).toHaveLength(3);
+  it('the default features are the five phase installers, each called once with the runtime', () => {
+    expect(GFX_FEATURES).toHaveLength(5);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), setShaderExtension: () => {}, features });
     for (const f of features) { expect(f).toHaveBeenCalledTimes(1); expect(f).toHaveBeenCalledWith(inst.runtime); }
@@ -783,5 +803,447 @@ describe('Wave B seam: gfx-ab expectation tables', () => {
     expect(drawn()).toEqual({ dwRawLight: 0, dwCeiling: 1 });
     inst.uninstall();
     expect(bag[GFX_DEBUG_TOOLS]).toBeUndefined();
+  });
+});
+
+// ================================================================ Wave C seam (gfx-wave-c-plan.md 4.1, section 6 "Seam")
+
+/** Captured at e99b3b1 by tests/_harness/gfxGolden.ts (see its header). */
+const GOLDEN = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'gfx-wave-b-medium-golden.json'), 'utf8')) as GfxGolden;
+const LIT_KINDS = ['landscape', 'object', 'envcell', 'cellobject'] as const;
+
+/** Compare two goldens entry by entry, so a failure names the program that moved. */
+function expectGolden(got: GfxGolden, want: GfxGolden): void {
+  expect(got.extensionKey).toBe(want.extensionKey);
+  expect(Object.keys(got.medium).sort()).toEqual(Object.keys(want.medium).sort());
+  for (const k of Object.keys(want.medium)) {
+    const g = got.medium[k], w = want.medium[k];
+    expect({ k, vs: g.vertexShader === w.vertexShader, fs: g.fragmentShader === w.fragmentShader }).toEqual({ k, vs: true, fs: true });
+    expect([k, g.uniforms, g.cacheKey]).toEqual([k, w.uniforms, w.cacheKey]);
+  }
+  for (const k of Object.keys(want.patchVertex)) expect([k, got.patchVertex[k] === want.patchVertex[k]]).toEqual([k, true]);
+  for (const k of Object.keys(want.patchFragment)) expect([k, got.patchFragment[k] === want.patchFragment[k]]).toEqual([k, true]);
+}
+
+describe('Wave C seam: the Medium golden (byte-identical to e99b3b1)', () => {
+  it('the fixture covers every kind and point rule, and Medium compiles Wave B\'s steps', () => {
+    expect(Object.keys(GOLDEN.medium).sort()).toEqual([
+      'cellobject|d3d', 'cellobject|software1999', 'envcell|d3d', 'envcell|software1999', 'landscape|d3d', 'landscape|software1999',
+      'object|d3d', 'object|software1999', 'sky|d3d', 'sky|software1999',
+    ]);
+    expect(GOLDEN.extensionKey).toBe('gfx1:hemi.hdr.lights');
+  });
+
+  it('Wave B\'s steps only, Medium chosen: every program (vertex, fragment, uniforms, key) and patchLambertVertex/Fragment equal the fixture', () => {
+    expectGolden(captureGfxGolden(WAVE_B_FEATURES, 'medium'), GOLDEN);
+  });
+
+  it('every shipped feature (Wave C stubs included), Medium chosen: still the fixture', () => {
+    expectGolden(captureGfxGolden(GFX_FEATURES, 'medium'), GOLDEN);
+  });
+
+  it('Low and High with Wave B\'s steps only compile the same text as Medium (every Wave B step is compile: always)', () => {
+    for (const p of ['low', 'high'] as const) expectGolden(captureGfxGolden(WAVE_B_FEATURES, p), GOLDEN);
+  });
+
+  it('the exported point-light GLSL is the retail vertex stage\'s own text (one struct, one term, in order)', () => {
+    expect(GLSL_RETAIL_POINT_LIGHT).toBe(GLSL_POINT_LIGHT_STRUCT + GLSL_AC_POINT_LIGHT_FN);
+    expect(GLSL_POINT_LIGHT_STRUCT).toMatch(/^\tstruct PointLight \{[\s\S]*\t\};\n$/);
+    expect(GLSL_AC_POINT_LIGHT_FN).toMatch(/^\tvec3 acPointLight\( const in PointLight light, const in vec3 p, const in vec3 n \) \{/);
+    for (const kind of LIT_KINDS) {
+      const vs = patchLambertVertex(THREE.ShaderLib.lambert.vertexShader, kind, 'd3d');
+      expect([kind, count(vs, GLSL_POINT_LIGHT_STRUCT), count(vs, GLSL_AC_POINT_LIGHT_FN)]).toEqual([kind, 1, 1]);
+      expect(vs.indexOf(GLSL_POINT_LIGHT_STRUCT)).toBeLessThan(vs.indexOf(GLSL_AC_POINT_LIGHT_FN));
+    }
+  });
+});
+
+const HIGH = presetEffects('high');
+const MEDIUM = presetEffects('medium');
+
+/** Extend one kind's program with `reg` and return its sources and uniforms. */
+function extended(reg: ReturnType<typeof createRetailShaderRegistry>, kind: RetailLightingKind) {
+  setRetailShaderExtension(reg.extension(), reg.cacheKey());
+  return compile(kind).shader;
+}
+
+describe('Wave C seam: the compile set', () => {
+  it('a { effect } step compiles only while the chosen effects have it; always steps always; the key lists compiled ids only', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('hemi', STEP_ORDER.hemi));
+    reg.add(step('shadows', STEP_ORDER.shadows, { compile: { effect: 'shadows' }, fragmentLight: '// SHADOW_PROBE' }));
+    reg.add(step('smooth', STEP_ORDER.smooth, { compile: { effect: 'smoothing' }, fragmentLight: '// SMOOTH_PROBE' }));
+    expect(reg.ids).toEqual(['hemi', 'smooth', 'shadows']);
+    expect(reg.compiledIds).toEqual(['hemi']); // starts at NO_EFFECTS
+    expect(reg.cacheKey()).toBe('gfx1:hemi');
+    expect(extended(reg, 'object').fragmentShader).not.toContain('_PROBE');
+    reg.setCompiled(MEDIUM);
+    expect(reg.compiledIds).toEqual(['hemi']);
+    expect(extended(reg, 'object').fragmentShader).not.toContain('_PROBE');
+    reg.setCompiled({ ...MEDIUM, shadows: true });
+    expect(reg.compiledIds).toEqual(['hemi', 'shadows']);
+    expect(reg.cacheKey()).toBe('gfx1:hemi.shadows');
+    let fs = extended(reg, 'object').fragmentShader;
+    expect([count(fs, 'SHADOW_PROBE'), count(fs, 'SMOOTH_PROBE')]).toEqual([1, 0]);
+    reg.setCompiled(HIGH);
+    expect(reg.cacheKey()).toBe('gfx1:hemi.smooth.shadows');
+    fs = extended(reg, 'object').fragmentShader;
+    expect([count(fs, 'SHADOW_PROBE'), count(fs, 'SMOOTH_PROBE')]).toEqual([1, 1]);
+    reg.setCompiled(NO_EFFECTS);
+    expect(reg.cacheKey()).toBe('gfx1:hemi');
+  });
+
+  it('a non-compiled step neither drives the scaffold nor is copied into setCompiled\'s caller\'s object', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('shadows', STEP_ORDER.shadows, { compile: { effect: 'shadows' }, usesDirect: true, needsRawLight: () => true, needsDirect: () => true, lightCeiling: () => 2 }));
+    const chosen = { ...MEDIUM };
+    reg.setCompiled(chosen);
+    reg.updateScaffold(frameCtx(HIGH));
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value, reg.scaffold.dwCeiling.value]).toEqual([0, 0, 1]);
+    chosen.shadows = true; // the registry keeps its own copy
+    reg.updateScaffold(frameCtx(HIGH));
+    expect(reg.scaffold.dwDirectOn.value).toBe(0);
+    reg.setCompiled(HIGH);
+    reg.updateScaffold(frameCtx(HIGH));
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value, reg.scaffold.dwCeiling.value]).toEqual([1, 1, 2]);
+  });
+
+  it('a compile mode that is neither always nor a GfxEffects key throws', () => {
+    const reg = createRetailShaderRegistry();
+    expect(() => reg.add(step('a', 1, { compile: { effect: 'sunbeams' as never } }))).toThrow(/compile must be/);
+    expect(() => reg.add(step('b', 1, { compile: 'sometimes' as never }))).toThrow(/compile must be/);
+    expect(reg.ids).toEqual([]);
+  });
+
+  it('install: a shed keeps the key (no re-key); an override that changes the chosen effects re-keys once; one that does not, never', () => {
+    const ctrl = fakeController('high');
+    const setExt = vi.fn();
+    const inst = installEnhancedGraphics({
+      sceneManager: host(), controller: ctrl, setShaderExtension: setExt,
+      features: [(rt) => {
+        rt.shader.add(step('hemi', STEP_ORDER.hemi));
+        rt.shader.add(step('shadows', STEP_ORDER.shadows, { compile: { effect: 'shadows' } }));
+      }],
+    });
+    expect(setExt.mock.calls).toEqual([[inst.shader.extension(), 'gfx1:hemi.shadows']]);
+    ctrl.setActive('medium'); // a shed: active and effects move, chosenEffects does not
+    ctrl.setActive('low');
+    expect(ctrl.get().effects.shadows).toBe(false);
+    expect(setExt).toHaveBeenCalledTimes(1);
+    ctrl.setEffects({ shadows: false });
+    expect(setExt).toHaveBeenCalledTimes(2);
+    expect(setExt).toHaveBeenLastCalledWith(inst.shader.extension(), 'gfx1:hemi');
+    ctrl.setEffects({ hemi: false }); // an always step: nothing to compile differently
+    expect(setExt).toHaveBeenCalledTimes(2);
+    ctrl.setEffects({ shadows: true });
+    expect(setExt).toHaveBeenLastCalledWith(inst.shader.extension(), 'gfx1:hemi.shadows');
+    expect(setExt).toHaveBeenCalledTimes(3);
+    inst.uninstall();
+    expect(setExt).toHaveBeenLastCalledWith(null);
+  });
+
+  it('install: Classic compiles nothing chosen; a step registered for a chosen effect while attached re-keys, one for an unchosen effect does not', () => {
+    const ctrl = fakeController('medium');
+    const setExt = vi.fn();
+    let rt: GfxRuntime | null = null;
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: ctrl, setShaderExtension: setExt, features: [(r) => { rt = r; }] });
+    expect(setExt).toHaveBeenCalledTimes(1);
+    const rm = rt!.shader.add(step('shadows', STEP_ORDER.shadows, { compile: { effect: 'shadows' } }));
+    expect(setExt).toHaveBeenCalledTimes(1); // medium: not compiled, same key
+    rm();
+    expect(setExt).toHaveBeenCalledTimes(1);
+    rt!.shader.add(step('hemi', STEP_ORDER.hemi, { compile: { effect: 'hemi' } }));
+    expect(setExt).toHaveBeenLastCalledWith(inst.shader.extension(), 'gfx1:hemi');
+    ctrl.setPreset('classic');
+    expect(inst.shader.compiledIds).toEqual([]);
+    inst.uninstall();
+  });
+});
+
+describe('Wave C seam: GLSL placement', () => {
+  const DIRECT_TOKENS = ['dwDirect', 'vDwDirect', 'dwDirL', 'dwShadow', 'dwPN', 'DW_FACE_SIGN', 'DW_VERTEX_DIRECT', 'dwDirectOn'];
+
+  it('the direct share is absent (not one token, no uniform) unless a compiled step of the kind usesDirect', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('plain', 1, { vertexSum: '// V', fragmentLight: '// F' }));
+    reg.add(step('outside', 2, { kinds: ['landscape', 'object'], usesDirect: true, compile: { effect: 'shadows' } }));
+    reg.setCompiled(MEDIUM); // 'outside' not compiled
+    for (const kind of LIT_KINDS) {
+      const sh = extended(reg, kind);
+      for (const t of DIRECT_TOKENS) expect([kind, t, sh.vertexShader.includes(t) || sh.fragmentShader.includes(t)]).toEqual([kind, t, false]);
+      expect('dwDirectOn' in sh.uniforms).toBe(false);
+    }
+    reg.setCompiled(HIGH); // compiled: only its kinds get the share
+    for (const kind of LIT_KINDS) {
+      const sh = extended(reg, kind);
+      const want = kind === 'landscape' || kind === 'object';
+      expect([kind, sh.fragmentShader.includes('dwDirL'), 'dwDirectOn' in sh.uniforms]).toEqual([kind, want, want]);
+      if (want) expect(sh.uniforms.dwDirectOn).toBe(reg.scaffold.dwDirectOn);
+    }
+  });
+
+  it('with the share: dwDirect is taken before the steps and vDwDirect{,Back} written after, on both sides', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('probe', 1, { usesDirect: true, vertexSum: '\t\tdwSum += dwDirect * 0.0; // PROBE_V' }));
+    const vs = extended(reg, 'object').vertexShader;
+    const front = vs.indexOf(VERTEX_FRONT_ANCHOR), back = vs.indexOf(VERTEX_BACK_ANCHOR);
+    const frontBlock = vs.slice(front, back), backBlock = vs.slice(back, vs.indexOf('#endif', back));
+    for (const [block, varying] of [[frontBlock, 'vDwDirect'], [backBlock, 'vDwDirectBack']] as const) {
+      const decl = block.indexOf('vec3 dwDirect = dwSum - dwAmb;');
+      const probe = block.indexOf('PROBE_V');
+      const write = block.indexOf(`${varying} = clamp( dwSum, 0.0, DW_CEIL ) - clamp( dwSum - dwDirect, 0.0, DW_CEIL );`);
+      expect([varying, decl >= 0, probe > decl, write > probe]).toEqual([varying, true, true, true]);
+      expect(block.indexOf('vec3 dwAmb')).toBeLessThan(decl);
+    }
+    expect(count(vs, 'vec3 dwDirect = dwSum - dwAmb;')).toBe(2);
+    // The varyings are declared once, the back one inside the back-light guard.
+    expect(count(vs, 'varying vec3 vDwDirect;')).toBe(1);
+    expect(count(vs, 'varying vec3 vDwDirectBack;')).toBe(1);
+  });
+
+  it('with the share: the fragment declares dwPN, dwDirL and dwShadow once before the steps and applies the share after them (exactly zero when untouched)', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('probe', 1, { usesDirect: true, fragmentLight: '\t\tdwL += vec3( 0.0 ); // PROBE_F' }));
+    reg.add(step('later', 500, { fragmentLight: '\t\tdwL += vec3( 0.0 ); // LATER_F' }));
+    const fs = extended(reg, 'object').fragmentShader;
+    const lines = [
+      'vec3 dwL = DW_VERTEX_RAW;',
+      'vec3 dwPN = normalize( normal ) * DW_FACE_SIGN;',
+      'vec3 dwDirL = DW_VERTEX_DIRECT;',
+      'float dwShadow = 1.0;',
+      'PROBE_F',
+      'LATER_F',
+      'if ( dwDirectOn > 0.5 ) dwL += dwDirL * dwShadow - DW_VERTEX_DIRECT;',
+      'acLight = clamp( dwL + totalEmissiveRadiance, 0.0, DW_CEIL );',
+    ];
+    const at = lines.map((l) => { expect([l, count(fs, l)]).toEqual([l, 1]); return fs.indexOf(l); });
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(fs.indexOf('if ( dwRawLight > 0.5 )')).toBeLessThan(at[0]);
+    expect(at.at(-1)).toBeLessThan(fs.indexOf('} else {'));
+    // Untouched: dwDirL is the varying and dwShadow 1, and x * 1 - x is exactly 0 in IEEE arithmetic.
+    for (const x of [0, 1e-30, 0.1, 0.3333333, 1, 1.2999, 65504]) expect(Math.fround(Math.fround(x) * 1) - Math.fround(x)).toBe(0);
+  });
+
+  it('DW_VERTEX_DIRECT mirrors DW_VERTEX_RAW\'s side choice, and DW_FACE_SIGN undoes three\'s back-face flip only where retail keeps the front light', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('probe', 1, { usesDirect: true }));
+    const fs = extended(reg, 'object').fragmentShader;
+    expect(fs).toContain('#define DW_VERTEX_DIRECT ( gl_FrontFacing ? vDwDirect : vDwDirectBack )');
+    expect(fs).toContain('#define DW_VERTEX_DIRECT vDwDirect\n');
+    expect(fs).toContain('#define DW_VERTEX_RAW ( gl_FrontFacing ? vDwRaw : vDwRawBack )');
+    const sign = fs.match(/#if (defined\( DOUBLE_SIDED \) && !defined\( FLAT_SHADED \) && !\(.*\))\n\t#define DW_FACE_SIGN \( gl_FrontFacing \? 1\.0 : - 1\.0 \)\n#else\n\t#define DW_FACE_SIGN 1\.0\n#endif/);
+    expect(sign).not.toBeNull();
+    // The negated condition is exactly the back-light rule (the landscape and AC_CULL_NONE keep the front light).
+    expect(sign![1]).toContain('!( defined( DOUBLE_SIDED ) && !defined( AC_LANDSCAPE ) && !defined( AC_CULL_NONE ) )');
+  });
+
+  it('vertexOnce is spliced exactly once, after the front block and never in the back block; with no step it is absent', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('once', 1, { vertexOnce: '\t\t// ONCE_PROBE', vertexSum: '\t\t// SUM_PROBE' }));
+    const vs = extended(reg, 'object').vertexShader;
+    expect(count(vs, 'ONCE_PROBE')).toBe(1);
+    expect(count(vs, 'SUM_PROBE')).toBe(2);
+    const o = vs.indexOf('ONCE_PROBE');
+    expect(vs.indexOf('vDwRaw = clamp( dwSum, 0.0, DW_CEIL );')).toBeLessThan(o);
+    expect(o).toBeLessThan(vs.indexOf(VERTEX_BACK_ANCHOR));
+    expect(vs.indexOf('/* dw:once */', vs.indexOf('vDwRaw = clamp'))).toBeLessThan(o);
+  });
+
+  it('dwPN is declared once, only with the share; Phase 3\'s step does not read it in Step 0 (see the open question on lightSet.ts)', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('probe', 1, { usesDirect: true }));
+    for (const kind of LIT_KINDS) expect([kind, count(extended(reg, kind).fragmentShader, 'vec3 dwPN =')]).toEqual([kind, 1]);
+  });
+
+  it('debugForceDirect compiles the share into every lit kind, keys it, and turns it on with raw light; reset turns it off', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(step('hemi', 1));
+    reg.debugForceDirect = true;
+    expect(reg.cacheKey()).toBe('gfx1:hemi|direct');
+    for (const kind of LIT_KINDS) expect([kind, extended(reg, kind).fragmentShader.includes('dwDirL')]).toEqual([kind, true]);
+    reg.updateScaffold(frameCtx());
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value]).toEqual([1, 1]);
+    reg.resetScaffold();
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value]).toEqual([0, 0]);
+    reg.debugForceDirect = false;
+    expect(reg.cacheKey()).toBe('gfx1:hemi');
+    reg.updateScaffold(frameCtx());
+    expect(reg.scaffold.dwDirectOn.value).toBe(0);
+  });
+
+  it('needsDirect turns dwDirectOn on and implies raw light; dwDirectOn is a taken uniform name', () => {
+    const reg = createRetailShaderRegistry();
+    let on = false;
+    reg.add(step('d', 1, { usesDirect: true, needsDirect: () => on }));
+    reg.updateScaffold(frameCtx());
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value]).toEqual([0, 0]);
+    on = true;
+    reg.updateScaffold(frameCtx());
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value]).toEqual([1, 1]);
+    expect(() => reg.add(step('x', 1, { uniforms: { dwDirectOn: { value: 0 } } }))).toThrow(/already taken/);
+  });
+
+  it('step order: smooth runs before hdr and lights (Phase 3 reads the smoothed normal), shadows after lights', () => {
+    expect(STEP_ORDER).toEqual({ hemi: 100, smooth: 150, hdr: 200, lights: 300, shadows: 400 });
+  });
+});
+
+describe('Wave C seam: debug tools and runtime switches', () => {
+  it('set returns true for a registered switch and false for an unknown one (never throws); info has scaffold and shader, and shadows only once registered', () => {
+    const bag: Record<string, unknown> = {};
+    const flips: boolean[] = [];
+    let rt: GfxRuntime | null = null;
+    const inst = installEnhancedGraphics({
+      sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, debugBag: bag,
+      features: [(r) => { rt = r; r.debugSwitch('shadowAlphaCasters', (on) => flips.push(on)); }],
+    });
+    const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+    expect(dbg.set('shadowAlphaCasters', false)).toBe(true);
+    expect(dbg.set('shadowAlphaCasters', true)).toBe(true);
+    expect(flips).toEqual([false, true]);
+    expect(dbg.set('noSuchSwitch', true)).toBe(false);
+    expect(() => dbg.set('', true)).not.toThrow();
+    const info = dbg.info();
+    expect(Object.keys(info).sort()).toEqual(['scaffold', 'shader']);
+    expect(info.shadows).toBeUndefined();
+    expect(info.scaffold).toEqual({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0 });
+    const rm = rt!.debugInfo('shadows', () => ({ near: { calls: 3, triangles: 12 } }));
+    expect(dbg.info().shadows).toEqual({ near: { calls: 3, triangles: 12 } });
+    rm();
+    expect(dbg.info().shadows).toBeUndefined();
+    inst.uninstall();
+  });
+
+  it('the built-in switches drive the existing handles: forceRawLight, weaponLights, forceDirect (re-keying while attached)', () => {
+    expect([...GFX_DEBUG_SWITCHES]).toEqual(['forceDirect', 'forceRawLight', 'weaponLights']);
+    const bag: Record<string, unknown> = {};
+    const setExt = vi.fn();
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: setExt, debugBag: bag, features: [] });
+    const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+    expect(dbg.set('forceRawLight', true)).toBe(true);
+    expect(inst.shader.debugForceRawLight).toBe(true);
+    dbg.forceRawLight(false);
+    expect(inst.shader.debugForceRawLight).toBe(false);
+    expect(setExt).toHaveBeenCalledTimes(1);
+    expect(dbg.set('forceDirect', true)).toBe(true);
+    expect(setExt).toHaveBeenLastCalledWith(inst.shader.extension(), 'gfx1|direct');
+    dbg.forceDirect(true); // same key: no re-key
+    expect(setExt).toHaveBeenCalledTimes(2);
+    dbg.forceDirect(false);
+    expect(setExt).toHaveBeenLastCalledWith(inst.shader.extension(), 'gfx1');
+    expect((dbg.info().shader as { forceDirect: boolean }).forceDirect).toBe(false);
+    expect(dbg.set('weaponLights', false)).toBe(true);
+    inst.uninstall(); // puts weapon lights back on
+  });
+
+  it('GfxDebugRegistry: bad or duplicate names throw; a throwing report reads as its error', () => {
+    const d = new GfxDebugRegistry();
+    for (const bad of ['', 'Shadow', '1x', 'a-b', 'x'.repeat(33)]) expect(() => d.addSwitch(bad, () => {})).toThrow(/bad switch name/);
+    d.addSwitch('a', () => {});
+    expect(() => d.addSwitch('a', () => {})).toThrow(/duplicate switch/);
+    d.addInfo('a', () => { throw new Error('boom'); });
+    expect(() => d.addInfo('a', () => 1)).toThrow(/duplicate info/);
+    expect(d.info()).toEqual({ a: { error: 'boom' } });
+    expect(d.switchNames).toEqual(['a']);
+  });
+
+  it('the Wave C stubs register nothing; GFX_FEATURES is Wave B then shadows then smooth', () => {
+    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSmooth]);
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
+    expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold']]);
+    inst.uninstall();
+  });
+
+  it('wavec is base + look + post + lights + shadows + smooth; the Wave C tables start empty', () => {
+    expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'look', 'post', 'lights', 'shadows', 'smooth']);
+    expect([SHADOWS_TABLE.rows, SMOOTH_TABLE.rows]).toEqual([[], []]);
+    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length);
+  });
+});
+
+// ---------------------------------------------------------------- upstream hooks
+
+/** A synthetic GfxObj: two triangles on two surfaces (one double-sided), so createMesh builds two sub-meshes. */
+function hookGfx(): GfxObj {
+  const vertices = new Map<number, unknown>();
+  [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(([x, y], i) => vertices.set(i, {
+    origin: { x, y, z: 0 }, normal: { x: 0, y: 0, z: 1 }, uvs: [{ u: 0.1 * i, v: 0.2 }],
+  }));
+  const poly = (vi: number[], posSurface: number, sidesType: number) => ({ vertexIndices: vi, posUVIndices: [0, 0, 0], negUVIndices: [], posSurface, negSurface: 0, sidesType, stippling: 0 });
+  const polys = [poly([0, 1, 2], 0, 0), poly([1, 3, 2], 1, 1)];
+  return {
+    surfaces: [0x08000001, 0x08000002], vertexArray: { vertices }, polygons: polys, polygonMap: new Map(),
+    physicsPolygons: new Map(polys.map((p, i) => [i, p])), drawingBSP: null,
+  } as unknown as GfxObj;
+}
+
+function hookRenderer(): ModelRenderer {
+  const factory = {
+    getMaterial: () => new THREE.MeshLambertMaterial(),
+    getSurface: () => null,
+  } as unknown as MaterialFactory;
+  const mr = new ModelRenderer({ getFileData: () => null } as unknown as DatDatabase, factory);
+  mr.loadGfxObj = () => hookGfx();
+  return mr;
+}
+
+/** What a built group looks like, as data. */
+function shapeOf(g: THREE.Group) {
+  return g.children.map((c) => {
+    const m = c as THREE.Mesh;
+    return { attrs: Object.keys(m.geometry.attributes).sort(), index: Array.from(m.geometry.index!.array), renderOrder: m.renderOrder, userData: { ...m.geometry.userData } };
+  });
+}
+
+describe('Wave C seam: upstream hooks (null by default; called once per sub-mesh when set)', () => {
+  afterEach(() => { modelMeshHooks.geometry = null; surfaceMeshHooks.prepared = null; });
+
+  it('both hooks start null', () => {
+    expect(modelMeshHooks.geometry).toBeNull();
+    expect(surfaceMeshHooks.prepared).toBeNull();
+  });
+
+  it('createMesh: null hooks build the plain mesh; set, the geometry hook sees each sub-mesh\'s geometry once with the id and data, after its attributes', () => {
+    const plain = shapeOf(hookRenderer().createMesh(0x01000001)!);
+    expect(plain).toHaveLength(2);
+    expect(plain.every((p) => p.attrs.join() === 'normal,position,uv')).toBe(true);
+    const seen: Array<[THREE.BufferGeometry, number, string[]]> = [];
+    const prepared: THREE.Mesh[] = [];
+    modelMeshHooks.geometry = (geo, id, data) => { seen.push([geo, id, Object.keys(geo.attributes).sort()]); expect(data.indices.length).toBeGreaterThan(0); };
+    surfaceMeshHooks.prepared = (mesh) => prepared.push(mesh);
+    const g = hookRenderer().createMesh(0x01000001)!;
+    expect(shapeOf(g)).toEqual(plain); // a hook that adds nothing changes nothing
+    const meshes = g.children as THREE.Mesh[];
+    expect(seen.map((s) => s[0])).toEqual(meshes.map((m) => m.geometry));
+    expect(seen.every((s) => s[1] === 0x01000001 && s[2].join() === 'normal,position,uv')).toBe(true);
+    expect(prepared).toEqual(meshes);
+  });
+
+  it('a throwing geometry hook is logged once and never loses the model', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    modelMeshHooks.geometry = () => { throw new Error('hook'); };
+    const plain = (() => { const h = modelMeshHooks.geometry; modelMeshHooks.geometry = null; const s = shapeOf(hookRenderer().createMesh(1)!); modelMeshHooks.geometry = h; return s; })();
+    expect(shapeOf(hookRenderer().createMesh(1)!)).toEqual(plain);
+    hookRenderer().createMesh(1);
+    expect(err.mock.calls.filter((c) => String(c[0]).includes('model mesh hook')).length).toBe(1); // two models, four throws, one log
+  });
+
+  it('prepareSurfaceMesh: render order unchanged with the hook null or set; the hook is called once per mesh, after the order is set; a throw is swallowed', () => {
+    const clip = new THREE.MeshLambertMaterial();
+    clip.userData[CLIP_LIST_KEY] = true;
+    const mk = (m: THREE.Material) => new THREE.Mesh(new THREE.BufferGeometry(), m);
+    const orders = (): number[] => {
+      const a = mk(new THREE.MeshLambertMaterial()), b = mk(clip), c = mk(new THREE.MeshLambertMaterial());
+      prepareSurfaceMesh(a); prepareSurfaceMesh(b, 5); prepareSurfaceMesh(c, 7);
+      return [a.renderOrder, b.renderOrder, c.renderOrder];
+    };
+    const plain = orders();
+    const seen: number[] = [];
+    surfaceMeshHooks.prepared = (mesh) => seen.push(mesh.renderOrder);
+    expect(orders()).toEqual(plain);
+    expect(seen).toEqual(plain);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    surfaceMeshHooks.prepared = () => { throw new Error('hook'); };
+    expect(orders()).toEqual(plain);
   });
 });
