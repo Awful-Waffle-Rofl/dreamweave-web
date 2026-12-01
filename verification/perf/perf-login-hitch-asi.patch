@@ -1,0 +1,13 @@
+﻿diff --git a/tools/perf-login-hitch.ts b/tools/perf-login-hitch.ts
+index deaf7a2..2eb0b6e 100644
+--- a/tools/perf-login-hitch.ts
++++ b/tools/perf-login-hitch.ts
+@@ -59,7 +59,7 @@ const INIT = `(() => {
+     .observe({ type: 'long-animation-frame', buffered: true });
+   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ start: e.startTime, dur: e.duration }); }).observe({ type: 'longtask', buffered: true });
+ })();
+-${PORTAL_RECORDER_JS}
++${PORTAL_RECORDER_JS};
+ ${CONTENT_SIZE_RECORDER_JS}`;
+ 
+ const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT });
