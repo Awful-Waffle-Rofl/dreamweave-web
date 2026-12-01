@@ -1,13 +1,41 @@
 /**
  * Enhanced Graphics (Wave B seam): world events the streamer reports in the DreamWeave edition
- * (main.ts forwards LandblockObjectStreamer's `staticPlaced` / `blockUnloaded` deps here). Stubs:
- * Phase 3 (lights) fills them. Called whatever the preset, so they must stay cheap.
+ * (main.ts forwards LandblockObjectStreamer's `staticPlaced` / `blockUnloaded` deps here). Called
+ * whatever the preset, so they must stay cheap. Phase 3 (lights) fills `gfxWorldHooks.impl`.
+ *
+ * The forwarders never throw: they run inside the streamer's load generator, where a throw would lose
+ * the block for the session, so an error is logged once and swallowed.
+ *
+ * Consumers must dedupe by `blockKey`: a load can abort after some `staticPlaced` calls (a streaming
+ * miss, a build error) and be rebuilt, so `staticPlaced` may repeat for a block, and a block may report
+ * statics with no later `blockUnloaded`. A rebuild reports `blockUnloaded` and then its statics again.
  */
 import type * as THREE from 'three';
 
-export const gfxWorldHooks = {
+export interface GfxWorldHookImpl {
   /** A landblock static with a Setup id was placed at `world` (read-only: copy it to keep it). */
-  staticPlaced(_blockKey: number, _setupId: number, _world: THREE.Matrix4): void {},
+  staticPlaced(blockKey: number, setupId: number, world: THREE.Matrix4): void;
   /** Every object of the block is gone (unload or rebuild). */
-  blockUnloaded(_blockKey: number): void {},
+  blockUnloaded(blockKey: number): void;
+}
+
+let logged = false;
+function report(where: string, err: unknown): void {
+  if (logged) return;
+  logged = true;
+  console.error(`[gfx] world hook ${where} failed (further failures not logged)`, err);
+}
+
+export const gfxWorldHooks = {
+  /** What the forwarders call (stubs until Phase 3). */
+  impl: {
+    staticPlaced() {},
+    blockUnloaded() {},
+  } as GfxWorldHookImpl,
+  staticPlaced(blockKey: number, setupId: number, world: THREE.Matrix4): void {
+    try { gfxWorldHooks.impl.staticPlaced(blockKey, setupId, world); } catch (err) { report('staticPlaced', err); }
+  },
+  blockUnloaded(blockKey: number): void {
+    try { gfxWorldHooks.impl.blockUnloaded(blockKey); } catch (err) { report('blockUnloaded', err); }
+  },
 };

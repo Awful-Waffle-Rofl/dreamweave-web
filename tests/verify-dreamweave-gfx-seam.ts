@@ -190,6 +190,7 @@ describe('Wave B seam: the shader registry', () => {
   });
 
   it('a missing anchor leaves the program untouched (fragment line, front varying, back varying or main)', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const reg = createRetailShaderRegistry();
     reg.add(step('probe', 1, { vertexSum: 'dwSum += vec3( 1.0 );', fragmentLight: 'dwL += vec3( 1.0 );', uniforms: { dwProbe: { value: 1 } } }));
     const ext = reg.extension();
@@ -213,6 +214,43 @@ describe('Wave B seam: the shader registry', () => {
     ext(s as never, 'object');
     expect(s.fragmentShader).not.toBe(plainSrc.fragmentShader);
     expect(Object.keys(s.uniforms)).toEqual(['dwRawLight', 'dwCeiling', 'dwProbe']);
+  });
+
+  it('a missing anchor warns once, naming it', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const ext = createRetailShaderRegistry().extension();
+    const plainSrc = compile('object').shader;
+    const damaged = () => ({ uniforms: {}, vertexShader: plainSrc.vertexShader, fragmentShader: plainSrc.fragmentShader.replace(RETAIL_LIGHT_LINE, '// gone-moved-anchor') });
+    ext(damaged() as never, 'object');
+    ext(damaged() as never, 'object');
+    const calls = warn.mock.calls.filter((c) => String(c[0]).includes(RETAIL_LIGHT_LINE));
+    expect(calls).toHaveLength(1);
+    expect(String(calls[0][0])).toContain('fragment:');
+  });
+
+  it('a second extension run leaves the shader unchanged', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const reg = createRetailShaderRegistry();
+    reg.add(step('probe', 1, { vertexSum: 'dwSum += vec3( 0.0 );', fragmentLight: 'dwL += vec3( 0.0 );', uniforms: { dwProbe: { value: 1 } } }));
+    const ext = reg.extension();
+    const plainSrc = compile('object').shader;
+    const s = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: plainSrc.vertexShader, fragmentShader: plainSrc.fragmentShader };
+    ext(s as never, 'object');
+    const once1 = { vs: s.vertexShader, fs: s.fragmentShader, u: Object.keys(s.uniforms) };
+    ext(s as never, 'object');
+    expect({ vs: s.vertexShader, fs: s.fragmentShader, u: Object.keys(s.uniforms) }).toEqual(once1);
+  });
+
+  it('step GLSL containing replacement patterns ($&, $1, $$) is inserted literally', () => {
+    const reg = createRetailShaderRegistry();
+    const v = '// V $& $1 $$ $` $\' end', f = '// F $& $1 $$ end', pv = '// PV $& end', pf = '// PF $& end';
+    reg.add(step('probe', 1, { vertexSum: v, fragmentLight: f, vertexPars: pv, fragmentPars: pf }));
+    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+    const { vertexShader: vs, fragmentShader: fs } = compile('object').shader;
+    expect(count(vs, v)).toBe(2);
+    expect(count(vs, pv)).toBe(1);
+    expect(count(fs, f)).toBe(1);
+    expect(count(fs, pf)).toBe(1);
   });
 
   it('a step\'s vertex code is spliced on both sides (front after vAcLight, back inside retail\'s AC_BACK_LIGHT block), its fragment code once', () => {
@@ -362,6 +400,39 @@ describe('Wave B seam: frame hooks', () => {
     expect(p.frameHookIds).toEqual(['a', 'b']);
   });
 
+  it('after A throws: B\'s after still runs, the renderer is restored, and A\'s error is rethrown', () => {
+    const p = pipeline();
+    const r = fakeRenderer();
+    const outer = new THREE.WebGLRenderTarget(4, 4);
+    r.target = outer;
+    const bAfter = vi.fn();
+    p.addFrameHook({ id: 'b', after: bAfter });
+    p.addFrameHook({ id: 'a', after: () => { throw new Error('a.after'); } }); // runs first (reverse order)
+    p.addFrameHook({ id: 'c', after: () => { throw new Error('c.after'); } });
+    expect(() => p.renderFrame(asRenderer(r), () => {})).toThrow('c.after'); // the first error, from c (last registered, first after)
+    expect(bAfter).toHaveBeenCalledTimes(1);
+    expect(r.target).toBe(outer);
+  });
+
+  it('before B throws: B is logged once, C\'s before and after never run, A and B unwind, and the world still draws and composites once', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const p = pipeline();
+    const r = fakeRenderer();
+    const log: string[] = [];
+    p.addFrameHook({ id: 'a', before: () => log.push('a.before'), after: () => log.push('a.after') });
+    p.addFrameHook({ id: 'b', before: () => { throw new Error('b'); }, after: () => log.push('b.after') });
+    p.addFrameHook({ id: 'c', before: () => log.push('c.before'), after: () => log.push('c.after') });
+    const quad = captureQuad(r);
+    let draws = 0;
+    p.renderFrame(asRenderer(r), () => { draws++; });
+    expect(draws).toBe(1);
+    expect(quad()).not.toBeNull();
+    expect(log).toEqual(['a.before', 'b.after', 'a.after']);
+    p.renderFrame(asRenderer(r), () => { draws++; });
+    expect(draws).toBe(2);
+    expect(err).toHaveBeenCalledTimes(1); // once per hook id
+  });
+
   it('after runs, and the renderer is restored, when the draw throws', () => {
     const p = pipeline();
     const r = fakeRenderer();
@@ -398,11 +469,13 @@ describe('Wave B seam: frame hooks', () => {
 });
 
 describe('Wave B seam: composite stages', () => {
-  it('no stage: the copied colour is only written by the restore, which is gated on dwSourceRestore and wSrc', () => {
+  it('no stage: the copied colour is only written by the restore, which is gated on dwSourceRestore and wSrc; tScene is fetched only under the gate', () => {
     const fs = compositeFragment([]);
     expect(fs).toContain('vec3 c = texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 ).rgb;');
     expect(fs).toContain('float wSrc = 0.0;');
-    expect(fs).toContain('if ( dwSourceRestore > 0.5 ) wSrc = smoothstep( 1.32, 1.6, max( max( s0.r, s0.g ), s0.b ) );');
+    expect(fs).toContain('if ( dwSourceRestore > 0.5 ) { s0 = texelFetch( tScene, ivec2( gl_FragCoord.xy ), 0 ).rgb; wSrc = smoothstep( 1.32, 1.6, max( max( s0.r, s0.g ), s0.b ) ); }');
+    expect(count(fs, 'texelFetch( tScene')).toBe(1);
+    expect(fs).not.toContain('dwUv');
     expect(fs).toContain('if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );');
     expect(fs).toContain('pc_fragColor = vec4( c, 1.0 );');
     // `c =` appears exactly in the copy and the gated restore.
@@ -424,8 +497,10 @@ describe('Wave B seam: composite stages', () => {
     expect(at('grade')).toBeLessThan(at('gradeb'));
     expect(at('gradeb')).toBeLessThan(at('late'));
     expect(fs.indexOf('if ( dwStage_grade > 0.5 ) {')).toBeLessThan(at('grade'));
-    // Every stage runs before the restore.
+    // Every stage runs before the restore; with stages, s0 and dwUv are set before the first body.
     expect(at('late')).toBeLessThan(fs.indexOf('if ( wSrc > 0.0 )'));
+    expect(fs.indexOf('vec3 s0 = texelFetch( tScene')).toBeLessThan(at('grade'));
+    expect(fs.indexOf('vec2 dwUv = ')).toBeLessThan(at('grade'));
   });
 
   it('enabled() decides each stage\'s uniform per frame, with the env; adding a stage rebuilds the composite once', () => {
@@ -466,6 +541,7 @@ describe('Wave B seam: composite stages', () => {
     expect(() => p.addCompositeStage(stage('b', 2, { uniforms: { dwGExposure: { value: 1 } } }))).toThrow(/already taken/);
     expect(() => p.addCompositeStage(stage('c', 2, { uniforms: { dwSourceRestore: { value: 1 } } }))).toThrow(/already taken/);
     expect(() => p.addCompositeStage(stage('d', 2, { uniforms: { dwStage_grade: { value: 1 } } }))).toThrow(/already taken/);
+    expect(() => p.addCompositeStage(stage('e', 2, { uniforms: { dwUv: { value: 1 } } }))).toThrow(/already taken/);
     expect(p.stageIds).toEqual(['grade']);
     const r = fakeRenderer();
     const quad = captureQuad(r);
@@ -573,7 +649,9 @@ describe('Wave B seam: install, the runtime and onEffects', () => {
       sceneManager: h, controller: ctrl, setShaderExtension: () => {},
       features: [(rt) => { rt.onEffects((e) => { if (e === NO_EFFECTS || !e.hemi) throw new Error('boom'); }); rt.onEffects(other); }],
     });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(() => ctrl.setPreset('classic')).toThrow('boom');
+    expect(err).toHaveBeenCalledWith('[gfx] effects listener failed', expect.any(Error));
     expect(other).toHaveBeenLastCalledWith(NO_EFFECTS, NULL_ENV);
     expect(h.frameHook).toBeNull();
     expect(inst.attached).toBe(false);

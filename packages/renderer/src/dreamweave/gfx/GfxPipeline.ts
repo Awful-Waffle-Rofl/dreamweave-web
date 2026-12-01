@@ -152,18 +152,28 @@ export interface GfxPipelineOptions {
 const COMPOSITE_VERT = 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }';
 
 /** The composite's own uniforms; a stage may not reuse these names. */
-const COMPOSITE_RESERVED = ['tColor', 'tScene', 'dwSourceRestore'];
+const COMPOSITE_RESERVED = ['tColor', 'tScene', 'dwSourceRestore', 'dwUv'];
 const stageUniform = (id: string): string => `dwStage_${id}`;
 const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+
+const SCENE_FETCH = 'texelFetch( tScene, ivec2( gl_FragCoord.xy ), 0 ).rgb';
+const SOURCE_WEIGHT = `smoothstep( ${glslFloat(DW_SOURCE_RAMP[0])}, ${glslFloat(DW_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) )`;
 
 /**
  * The composite: an exact copy of the input's texel at this pixel (see the header; no filtering, no
  * encode), then each stage behind its enable uniform, then the light-source restore behind
  * dwSourceRestore. With no stage enabled and dwSourceRestore 0, `c` is never written after the copy.
+ * With no stage registered, the scene is fetched only when the restore is on (stages read `s0` and
+ * `dwUv`, so with stages they are always set).
  */
 export function compositeFragment(stages: readonly GfxCompositeStage[]): string {
   const pars = stages.map((s) => `uniform float ${stageUniform(s.id)};\n${s.pars ?? ''}`).join('\n');
   const bodies = stages.map((s) => `\tif ( ${stageUniform(s.id)} > 0.5 ) {\n${s.body}\n\t}`).join('\n');
+  const sceneLines = stages.length
+    ? [`\tvec3 s0 = ${SCENE_FETCH};`, '\tvec2 dwUv = gl_FragCoord.xy / vec2( textureSize( tColor, 0 ) );',
+      '\tfloat wSrc = 0.0;', `\tif ( dwSourceRestore > 0.5 ) wSrc = ${SOURCE_WEIGHT};`]
+    : ['\tvec3 s0 = c;', '\tfloat wSrc = 0.0;',
+      `\tif ( dwSourceRestore > 0.5 ) { s0 = ${SCENE_FETCH}; wSrc = ${SOURCE_WEIGHT}; }`];
   return `
 precision highp float;
 uniform sampler2D tColor;
@@ -173,10 +183,7 @@ ${pars}
 out highp vec4 pc_fragColor;
 void main() {
 	vec3 c = texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 ).rgb;
-	vec3 s0 = texelFetch( tScene, ivec2( gl_FragCoord.xy ), 0 ).rgb;
-	vec2 dwUv = gl_FragCoord.xy / vec2( textureSize( tColor, 0 ) );
-	float wSrc = 0.0;
-	if ( dwSourceRestore > 0.5 ) wSrc = smoothstep( ${glslFloat(DW_SOURCE_RAMP[0])}, ${glslFloat(DW_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) );
+${sceneLines.join('\n')}
 ${bodies}
 	if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );
 	pc_fragColor = vec4( c, 1.0 );
@@ -270,6 +277,15 @@ export class GfxPipeline {
     return () => { const i = this.hooks.indexOf(hook); if (i >= 0) this.hooks.splice(i, 1); };
   }
 
+  /** Hook ids whose `before` already threw (logged once each). */
+  private readonly hookErrorsLogged = new Set<string>();
+
+  private reportHookError(id: string, where: string, err: unknown): void {
+    if (this.hookErrorsLogged.has(id)) return;
+    this.hookErrorsLogged.add(id);
+    console.error(`[gfx] frame hook '${id}' ${where} failed`, err);
+  }
+
   /** The registered frame hooks in run order (tests, debug). */
   get frameHookIds(): string[] { return this.hooks.map((h) => h.id); }
 
@@ -332,8 +348,14 @@ export class GfxPipeline {
       renderer, scene: this.getScene(), camera: this.getCamera(), effects, env, frame: ++this.frameNo,
     };
     const hooks = this.hooks.slice();
+    let entered = 0;
     try {
-      for (const h of hooks) h.before?.(frameCtx);
+      // A throwing `before` must not blank the world: it is logged (once per hook id), the remaining
+      // hooks are skipped this frame, and the frame still draws and composites.
+      for (const h of hooks) {
+        entered++;
+        try { h.before?.(frameCtx); } catch (err) { this.reportHookError(h.id, 'before', err); break; }
+      }
       const active = this.active;
       active.length = 0;
       let hdr = false;
@@ -375,7 +397,12 @@ export class GfxPipeline {
       renderer.render(quad, this.quadCamera);
     } finally {
       try {
-        for (let i = hooks.length - 1; i >= 0; i--) hooks[i].after?.(frameCtx);
+        // Only hooks whose `before` was entered, latest first; every one runs, the first error is rethrown.
+        let first: { err: unknown } | null = null;
+        for (let i = entered - 1; i >= 0; i--) {
+          try { hooks[i].after?.(frameCtx); } catch (err) { first ??= { err }; }
+        }
+        if (first) throw first.err;
       } finally {
         if (world) {
           this.postStats.calls = info.render.calls - world.calls;

@@ -152,10 +152,22 @@ const once = (s: string, anchor: string): boolean => {
   return i >= 0 && s.indexOf(anchor, i + 1) < 0;
 };
 
+/** The first anchor that is not present exactly once, or null. */
+function missingAnchor(vs: string, fs: string): string | null {
+  if (!once(vs, VERTEX_FRONT_ANCHOR)) return `vertex: ${VERTEX_FRONT_ANCHOR}`;
+  if (!once(vs, VERTEX_BACK_ANCHOR)) return `vertex: ${VERTEX_BACK_ANCHOR}`;
+  if (!once(vs, MAIN_ANCHOR)) return `vertex: ${MAIN_ANCHOR}`;
+  if (!once(fs, RETAIL_LIGHT_LINE)) return `fragment: ${RETAIL_LIGHT_LINE}`;
+  if (!once(fs, MAIN_ANCHOR)) return `fragment: ${MAIN_ANCHOR}`;
+  return null;
+}
+
 export function createRetailShaderRegistry(): RetailShaderRegistry {
   const steps: RetailShaderStep[] = [];
   const seq = new WeakMap<RetailShaderStep, number>();
   let registered = 0;
+  /** Anchors already reported missing (one warning each per registry, and main.ts makes one). */
+  const warnedAnchors = new Set<string>();
   const scaffold = {
     dwRawLight: { value: SCAFFOLD_DEFAULTS.dwRawLight as number },
     dwCeiling: { value: SCAFFOLD_DEFAULTS.dwCeiling as number },
@@ -164,18 +176,25 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
   const extension: RetailShaderExtension = (shader, kind) => {
     if (kind === 'sky') return;
     const vs = shader.vertexShader, fs = shader.fragmentShader;
-    if (!once(vs, VERTEX_FRONT_ANCHOR) || !once(vs, VERTEX_BACK_ANCHOR) || !once(vs, MAIN_ANCHOR)
-      || !once(fs, RETAIL_LIGHT_LINE) || !once(fs, MAIN_ANCHOR)) return; // an anchor moved: stay retail
+    const missing = missingAnchor(vs, fs);
+    if (missing) { // an anchor moved (or the program was already extended): stay retail
+      if (!warnedAnchors.has(missing)) {
+        warnedAnchors.add(missing);
+        console.warn(`[gfx] retail shader anchor not found once, Enhanced lighting skipped: ${missing}`);
+      }
+      return;
+    }
     const mine = steps.filter((s) => s.kinds.includes(kind));
     Object.assign(shader.uniforms, scaffold);
     for (const s of mine) Object.assign(shader.uniforms, s.uniforms);
+    // Function replacers: step GLSL is inserted literally (a `$&` or `$1` in it is not a pattern).
     shader.vertexShader = vs
-      .replace(MAIN_ANCHOR, `${vertexPars(mine)}${MAIN_ANCHOR}`)
-      .replace(VERTEX_FRONT_ANCHOR, `${VERTEX_FRONT_ANCHOR}${vertexBlock(mine, false)}`)
-      .replace(VERTEX_BACK_ANCHOR, `${VERTEX_BACK_ANCHOR}${vertexBlock(mine, true)}`);
+      .replace(MAIN_ANCHOR, () => `${vertexPars(mine)}${MAIN_ANCHOR}`)
+      .replace(VERTEX_FRONT_ANCHOR, () => `${VERTEX_FRONT_ANCHOR}${vertexBlock(mine, false)}`)
+      .replace(VERTEX_BACK_ANCHOR, () => `${VERTEX_BACK_ANCHOR}${vertexBlock(mine, true)}`);
     shader.fragmentShader = fs
-      .replace(MAIN_ANCHOR, `${fragmentPars(mine, kind)}${MAIN_ANCHOR}`)
-      .replace(RETAIL_LIGHT_LINE, fragmentLight(mine));
+      .replace(MAIN_ANCHOR, () => `${fragmentPars(mine, kind)}${MAIN_ANCHOR}`)
+      .replace(RETAIL_LIGHT_LINE, () => fragmentLight(mine));
   };
 
   const reg: RetailShaderRegistry = {

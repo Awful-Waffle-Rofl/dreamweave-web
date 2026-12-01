@@ -54,7 +54,7 @@ export class GfxEffectsFanout {
     const env = this.env();
     let first: unknown = null;
     for (const fn of [...this.listeners]) {
-      try { fn(this.last, env); } catch (err) { first ??= err; }
+      try { fn(this.last, env); } catch (err) { console.error('[gfx] effects listener failed', err); first ??= err; }
     }
     if (first !== null) throw first;
   }
