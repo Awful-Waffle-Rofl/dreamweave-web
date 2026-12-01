@@ -20826,7 +20826,7 @@ async function main() {
     mouseLookKeyHeld = false;
     if (altCameraHeld) { altCameraHeld = false; syncActiveInputMaps(); }
   }, isShimDragEvent);
-  // `?dragshim=1` (default off): item drags run from pointer input, so the keyboard stays live mid-drag.
+  // Pointer drag shim (on by default in DreamWeave; `?dragshim=0` is the kill switch): item drags run from pointer input, so the keyboard stays live mid-drag.
   installDragShim(window, window.location.search, isDreamWeave());
 
   // ── Jump power bar ─────────────────────────────────────────────

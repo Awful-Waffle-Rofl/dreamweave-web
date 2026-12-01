@@ -1,5 +1,5 @@
 /**
- * The DreamWeave pointer drag shim (?dragshim=1): item drags that never start a native drag, so the keyboard
+ * The DreamWeave pointer drag shim (on by default, ?dragshim=0 disables): item drags that never start a native drag, so the keyboard
  * stays live mid-drag. BEHAVIORAL: real happy-dom events and listeners; the "pointer under the cursor" is the
  * shim's elementFromPoint seam (happy-dom has no layout), and "a trusted native dragstart" is the isTrusted seam.
  */
@@ -67,10 +67,10 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { r?.shim.dispose(); vi.useRealTimers(); });
 
 describe('dragShimSwitchOn', () => {
-  it('only ?dragshim=1 is on', () => {
-    expect(dragShimSwitchOn('?dragshim=1')).toBe(true);
-    expect(dragShimSwitchOn('?x=2&dragshim=1')).toBe(true);
-    for (const s of ['', '?', '?dragshim=0', '?dragshim=', '?dragshim=true', '?dragshim', '?other=1']) expect(dragShimSwitchOn(s)).toBe(false);
+  it('on unless ?dragshim=0 (the kill switch)', () => {
+    for (const s of ['', '?', '?dragshim=1', '?x=2&dragshim=1', '?dragshim=', '?dragshim=true', '?dragshim', '?other=1']) expect(dragShimSwitchOn(s)).toBe(true);
+    expect(dragShimSwitchOn('?dragshim=0')).toBe(false);
+    expect(dragShimSwitchOn('?x=2&dragshim=0')).toBe(false);
   });
 });
 
@@ -104,7 +104,7 @@ describe('start', () => {
     expect(r.log).toEqual(['src:dragstart']);
   });
 
-  it('installDragShim: flag off, or not DreamWeave, installs nothing; flag on installs', () => {
+  it('installDragShim: kill switch, or not DreamWeave, installs nothing; otherwise installs', () => {
     const tryIt = (search: string, dw: boolean): boolean => {
       const w = new Window() as W;
       const el = w.document.createElement('div'); el.setAttribute('draggable', 'true'); w.document.body.appendChild(el);
@@ -114,10 +114,11 @@ describe('start', () => {
       shim?.dispose();
       return ev.defaultPrevented;
     };
-    expect(tryIt('', true)).toBe(false);
-    expect(tryIt('?dragshim=0', true)).toBe(false);
-    expect(tryIt('?dragshim=1', false)).toBe(false);
+    expect(tryIt('', true)).toBe(true);
     expect(tryIt('?dragshim=1', true)).toBe(true);
+    expect(tryIt('?dragshim=0', true)).toBe(false);
+    expect(tryIt('', false)).toBe(false);
+    expect(tryIt('?dragshim=1', false)).toBe(false);
   });
 
   it('an untrusted (real-isTrusted false) dragstart is left alone by the default listener', () => {

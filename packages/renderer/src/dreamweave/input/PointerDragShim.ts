@@ -1,5 +1,5 @@
 /**
- * DreamWeave input: the pointer drag shim (flag `?dragshim=1`, default off).
+ * DreamWeave input: the pointer drag shim (on by default in the DreamWeave edition; `?dragshim=0` turns it off).
  *
  * Every item drag in the client is a native HTML drag (`draggable = true`, `dragstart`, `dataTransfer`). The
  * HTML drag-and-drop processing model suppresses device input for the whole operation (see
@@ -18,9 +18,9 @@
  * native and are untouched.
  */
 
-/** `?dragshim=1`: anything else (absent, 0, empty) is off. */
+/** On unless the URL has `?dragshim=0` (the kill switch); absent, empty or any other value is on. */
 export function dragShimSwitchOn(search: string): boolean {
-  return new URLSearchParams(search).get('dragshim') === '1';
+  return new URLSearchParams(search).get('dragshim') !== '0';
 }
 
 const dispatched = new WeakSet<Event>();
@@ -295,8 +295,8 @@ export function createPointerDragShim(env: PointerDragShimEnv): PointerDragShim 
 }
 
 /**
- * The ONE install point (main.ts): the shim exists only for `?dragshim=1` in the DreamWeave edition. Anything
- * else installs nothing, so the page's drags are exactly what they were.
+ * The ONE install point (main.ts): the shim exists only in the DreamWeave edition, and `?dragshim=0` turns it
+ * off. Anything else installs nothing, so the page's drags are exactly what they were.
  */
 export function installDragShim(
   win: Window & typeof globalThis,
