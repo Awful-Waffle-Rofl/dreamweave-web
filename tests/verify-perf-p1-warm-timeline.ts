@@ -11,7 +11,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, CATCH_UP_SCAN_TICKS, QUIET_MS, MAX_WAIT_MS } from '../packages/renderer/src/scene/RendererWarmup.js';
-import { WarmupTimeline, ancestryKind, SERVER_OBJECT_KEY, STEPS, type TimelineRecord } from '../packages/renderer/src/scene/WarmupTimeline.js';
+import { WarmupTimeline, ancestryKind, SERVER_OBJECT_KEY, STEPS, TOP_STEPS, type TimelineRecord } from '../packages/renderer/src/scene/WarmupTimeline.js';
 import { CompileTrace } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { FirstDrawUploads } from '../packages/renderer/src/telemetry/FirstDrawUploads.js';
 import { setDebugGlobalsEnabledForTest, exposeDebugGlobal } from '../packages/renderer/src/utils/debugGlobals.js';
@@ -162,30 +162,59 @@ function observable(h: ReturnType<typeof setup>) {
 }
 
 function sumTop(r: TimelineRecord): number {
-  // programSignature and variantFor run inside traverse / catch-up / variant steps: not added again.
+  // programSignature and variantFor are a breakdown of queueVariants / variantBatch: not added again.
   let s = 0;
-  for (const k of STEPS) if (k !== 'programSignature' && k !== 'variantFor') s += r.ms[k];
+  for (const k of TOP_STEPS) s += r.ms[k];
   return s;
 }
 
 describe('PERF.p1-warm-timeline - the ring', () => {
+  const tick = (tl: WarmupTimeline, t: number, before: string, after: string, work?: number) => {
+    tl.begin(t, true, before);
+    if (work !== undefined) tl.step('catchUpScan', work);
+    if (tl.end(after, 1)) tl.commit(work ?? 0, 0, 0, 0, 0, 0);
+  };
   it('keeps only ticks that did work or changed phase, and wraps oldest-first', () => {
-    const q = { pendingExtras: 0, pendingAdded: 0, sceneAdded: 0, signatureWaiters: 0, asyncPending: 0, pendingTextures: 0 };
     const tl = new WarmupTimeline(4);
-    tl.begin(1, true, 'idle'); tl.end('idle', q); // nothing: dropped
+    tick(tl, 1, 'idle', 'idle'); // nothing: dropped
     expect(tl.records()).toEqual([]);
-    tl.begin(2, true, 'idle'); tl.end('compiling', q); // phase change: kept
-    for (let t = 3; t <= 8; t++) { tl.begin(t, true, 'compiling'); tl.step('catchUpScan', t); tl.end('compiling', { ...q, pendingExtras: t }); }
+    tick(tl, 2, 'idle', 'compiling'); // phase change: kept
+    for (let t = 3; t <= 8; t++) tick(tl, t, 'compiling', 'compiling', t);
     const recs = tl.records();
     expect(tl.committed).toBe(7);
     expect(recs.map(r => r.t)).toEqual([5, 6, 7, 8]);
     expect(recs.map(r => r.ms.catchUpScan)).toEqual([5, 6, 7, 8]); // each slot reset, not accumulated across reuse
     expect(recs.map(r => r.queues.pendingExtras)).toEqual([5, 6, 7, 8]);
+    expect(recs.map(r => r.tickMs)).toEqual([1, 1, 1, 1]);
     tl.noteRequestWarm();
-    tl.begin(9, true, 'compiling'); tl.end('idle', q);
+    tick(tl, 9, 'compiling', 'compiling');
     expect(tl.records().map(r => r.t)).toEqual([6, 7, 8, 9]);
     expect(tl.records()[3].why).toEqual(['requestWarm']);
     expect(tl.records()[3].ms.catchUpScan).toBe(0);
+  });
+
+  it('an idle tick after the ring has wrapped leaves every committed record intact (the tick is written outside the ring)', () => {
+    const tl = new WarmupTimeline(4);
+    for (let t = 1; t <= 6; t++) tick(tl, t, 'compiling', 'compiling', t);
+    const before = tl.records();
+    expect(before.map(r => r.t)).toEqual([3, 4, 5, 6]);
+    for (let t = 7; t <= 10; t++) tick(tl, t, 'compiling', 'compiling'); // no work, no phase change: dropped
+    expect(tl.records()).toEqual(before);
+    expect(tl.committed).toBe(6);
+    // Preallocated: the ring and its scratch slot are the same objects however many ticks run (no slot allocated per tick).
+    const slotsOf = (x: WarmupTimeline) => { const i = x as unknown as { slots: object[]; cur: object }; return new Set([...i.slots, i.cur]); };
+    const owned = slotsOf(tl);
+    for (let t = 11; t <= 40; t++) tick(tl, t, 'compiling', 'compiling', 1);
+    expect(slotsOf(tl)).toEqual(owned);
+  });
+
+  it('a throwing recorder never breaks or masks the warm (faults are counted)', async () => {
+    const proto = WarmupTimeline.prototype as unknown as Record<string, () => void>;
+    const off = observable(await loginLike({ gate: false }));
+    for (const m of ['beginImpl', 'stepImpl', 'endImpl', 'commitImpl']) vi.spyOn(proto, m as never).mockImplementation(() => { throw new Error(`recorder ${m}`); });
+    const h = await loginLike({ gate: true });
+    expect(observable(h)).toEqual(off);
+    expect(h.warm.timelineStats()!.faults).toBeGreaterThan(10);
   });
 
   it('the server-object key is ObjectTranslucency\'s, and ancestry tells server, cell and static apart', () => {
@@ -303,6 +332,30 @@ describe('PERF.p1-warm-timeline - a login-like arrival (KHR path)', () => {
     expect(start.warmStart!.sinceVersionMs).toBeLessThan(QUIET_MS);
   });
 
+  it('a slow variantFor is attributed: the top-level steps cover the tick, leaving little unattributed', async () => {
+    const h = setup({ gate: true });
+    const inner = (h.warm as unknown as { opts: { variantFor: (o: THREE.Object3D, m: THREE.Material) => THREE.Material | null } }).opts;
+    const fast = inner.variantFor;
+    inner.variantFor = (o, m) => { const end = performance.now() + 3; while (performance.now() < end) { /* a slow fade copy */ } return fast(o, m); };
+    for (let i = 0; i < 6; i++) { h.frame(); await h.settle(); }
+    const rand = creature('rand2', [surface({ color: 0x123456, side: THREE.FrontSide }), surface({ color: 0x654321, side: THREE.DoubleSide, map: tex() })]);
+    h.scene.add(rand);
+    h.scene.updateMatrixWorld(true);
+    for (let i = 0; i < CATCH_UP_SCAN_TICKS + 2; i++) { h.frame(); await h.settle(); }
+    const recs = h.warm.timeline()!;
+    const slow = recs.filter(r => r.variantForCalls > 0);
+    expect(slow.length).toBeGreaterThanOrEqual(2); // the cover warm's traversal, and the catch-up of rand2
+    for (const r of slow) {
+      const top = sumTop(r);
+      expect(r.ms.queueVariants).toBeGreaterThanOrEqual(r.ms.variantFor);
+      expect(r.ms.variantFor).toBeGreaterThanOrEqual(3 * r.variantForCalls - 0.5);
+      expect(top).toBeLessThanOrEqual(r.tickMs + 0.01);
+      expect(r.tickMs - top).toBeLessThan(Math.max(2, 0.15 * r.tickMs)); // unattributed
+    }
+    const st = h.warm.timelineStats()!;
+    expect(st).toEqual({ committed: recs.length, capacity: 512, faults: 0 });
+  });
+
   it('the sliced path records its slice steps and warm starts', async () => {
     const h = await loginLike({ gate: true, sliced: true });
     const recs = h.warm.timeline()!;
@@ -333,13 +386,17 @@ describe('PERF.p1-warm-timeline - CompileTrace details and first-draw uploads', 
     expect('ancestry' in none).toBe(false);
   });
 
-  it('first-draw uploads keep only frames whose counters rose, with totals', () => {
+  it('first-draw uploads keep the frames whose counters moved, with created (lower bound) and signed net', () => {
     const u = new FirstDrawUploads(2);
     u.frame(1, 0, false, { textures: 5, geometries: 3 }, { textures: 5, geometries: 3 }, 1);
     u.frame(2, 0, false, { textures: 5, geometries: 3 }, { textures: 9, geometries: 4 }, 7);
     u.frame(3, 0, false, { textures: 9, geometries: 4 }, { textures: 10, geometries: 4 }, 2);
-    u.frame(4, 0, false, { textures: 10, geometries: 4 }, { textures: 10, geometries: 6 }, 3);
+    u.frame(4, 0, false, { textures: 10, geometries: 4 }, { textures: 8, geometries: 6 }, 3); // 2 disposed, 2 geometries created
     expect(u.frames.map(f => f.t)).toEqual([3, 4]);
-    expect(u.totals).toEqual({ frames: 3, textures: 5, geometries: 3, renderMs: 12 });
+    expect(u.frames[1]).toMatchObject({ textures: 0, netTextures: -2, geometries: 2, netGeometries: 2 });
+    expect(u.totals).toEqual({ frames: 3, textures: 5, geometries: 3, netTextures: 3, netGeometries: 3, renderMs: 12 });
+    u.frame(5, 0, false, { textures: 8, geometries: 6 }, { textures: 7, geometries: 6 }, 4); // a dispose alone is still a counted frame
+    expect(u.frames.map(f => f.netTextures)).toEqual([-2, -1]);
+    expect(u.totals.frames).toBe(4);
   });
 });

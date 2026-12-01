@@ -687,6 +687,11 @@ export class RendererWarmup {
     return this.tl ? this.tl.records() : null;
   }
 
+  /** The timeline's committed count (committed - capacity were dropped by the ring), capacity and swallowed recorder faults; null without debug globals. */
+  timelineStats(): { committed: number; capacity: number; faults: number } | null {
+    return this.tl ? { committed: this.tl.committed, capacity: this.tl.capacity, faults: this.tl.faults } : null;
+  }
+
   /** Call once per frame, before the regular scene render. */
   tick(nowMs: number): void {
     const tl = this.tl;
@@ -695,13 +700,14 @@ export class RendererWarmup {
       return;
     }
     tl.begin(nowMs, false, this.phase);
+    const t0 = performance.now();
     try {
       this.tickInner(nowMs);
     } finally {
-      tl.end(this.phase, {
-        pendingExtras: this.pendingExtras.length, pendingAdded: this.pendingAdded.size, sceneAdded: this.sceneAdded.size,
-        signatureWaiters: this.signatureWaiters.size, asyncPending: this.asyncPending, pendingTextures: this.pendingTextures.length,
-      });
+      if (tl.end(this.phase, performance.now() - t0)) {
+        tl.commit(this.pendingExtras.length, this.pendingAdded.size, this.sceneAdded.size,
+          this.signatureWaiters.size, this.asyncPending, this.pendingTextures.length);
+      }
     }
   }
 
@@ -809,7 +815,8 @@ export class RendererWarmup {
     const drawables: THREE.Object3D[] = [];
     this.initTextures(this.scene, drawables, this.tl ? nowMs : null);
     // The faded variants (variantFor) of what the scene draws, compiled over the next covered frames.
-    this.queueVariants(drawables);
+    if (this.tl) this.timed('queueVariants', () => this.queueVariants(drawables));
+    else this.queueVariants(drawables);
     this.catchUpMs = nowMs; // the traversal just made is the first whole-scene scan
     this.ticksSinceScan = 0; // and the scan period counts from it too
 
@@ -887,7 +894,8 @@ export class RendererWarmup {
       return;
     }
     for (const [kind, rep] of job.takeNewKinds()) if (!this.uploadKindsLinked.has(kind)) this.pendingExtras.push({ upload: rep });
-    this.queueVariants(job.takeNewObjects());
+    if (this.tl) this.timed('queueVariants', () => this.queueVariants(job.takeNewObjects()));
+    else this.queueVariants(job.takeNewObjects());
     if (this.pendingExtras.length > 0) {
       if (!ranJob) {
         if (this.tl) this.timed('variantBatch', () => this.stepExtras());
@@ -1122,7 +1130,8 @@ export class RendererWarmup {
       this.texturesQueued.add(t);
       this.pendingTextures.push(t);
     }
-    this.queueVariants(fresh);
+    if (tl) this.timed('queueVariants', () => this.queueVariants(fresh));
+    else this.queueVariants(fresh);
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
     this.catchUpRoot.items = fresh;

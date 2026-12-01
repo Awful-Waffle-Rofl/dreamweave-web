@@ -7,6 +7,10 @@
  * and holds null otherwise: one branch per instrumented step, no allocation).
  * A fixed ring of TIMELINE_CAPACITY records, preallocated and overwritten in
  * place; `records()` copies them out in time order (the only allocation).
+ * A tick is written into a scratch slot and swapped into the ring only when
+ * it commits, so a tick that is dropped never touches a committed record.
+ * Every public method swallows its own exceptions (counted in `faults`): the
+ * recorder can never break or mask the warm it observes.
  *
  * Step times are measured with performance.now(), never with the warm's own
  * (injectable) clock: reading that clock here would advance a stepping fake
@@ -40,9 +44,17 @@ export const WHY = {
 export type WhyName = keyof typeof WHY;
 const WHY_NAMES = Object.keys(WHY) as WhyName[];
 
-/** Step times (ms, performance.now) - each is 0 when the step did not run. */
-export const STEPS = ['traverseCollect', 'initTextures', 'compileAsyncCall', 'sweepPass', 'textureDrain', 'catchUpScan',
-  'catchUpWalk', 'catchUpCompile', 'variantBatch', 'sliceStep', 'precompile', 'playWarm', 'programSignature', 'variantFor'] as const;
+/**
+ * Step times (ms, performance.now) - each is 0 when the step did not run.
+ * The top-level steps do not overlap; `tickMs` minus their sum is the tick's
+ * unattributed time. programSignature and variantFor are a BREAKDOWN, timed
+ * inside queueVariants (and inside variantBatch when a dropped signature's
+ * waiters are queued again): never add them to the top-level sum.
+ */
+export const TOP_STEPS = ['traverseCollect', 'initTextures', 'queueVariants', 'compileAsyncCall', 'sweepPass', 'textureDrain', 'catchUpScan',
+  'catchUpWalk', 'catchUpCompile', 'variantBatch', 'sliceStep', 'precompile', 'playWarm'] as const;
+export const BREAKDOWN_STEPS = ['programSignature', 'variantFor'] as const;
+export const STEPS = [...TOP_STEPS, ...BREAKDOWN_STEPS] as const;
 export type StepName = typeof STEPS[number];
 
 export interface SceneSize { drawables: number; materials: number; serverObjects: number; textures: number }
@@ -54,6 +66,8 @@ export interface TimelineRecord {
   phaseBefore: string;
   phaseAfter: string;
   why: WhyName[];
+  /** The whole tick (performance.now around RendererWarmup.tick's work). */
+  tickMs: number;
   ms: Record<StepName, number>;
   /** compileAsync calls (scene, catch-up, variant batch) and the objects they were handed. */
   compileAsyncCalls: number;
@@ -67,7 +81,7 @@ export interface TimelineRecord {
 }
 
 interface Slot {
-  t: number; covered: boolean; phaseBefore: string; phaseAfter: string; why: number; ms: Float64Array;
+  t: number; covered: boolean; phaseBefore: string; phaseAfter: string; why: number; tickMs: number; ms: Float64Array;
   compileAsyncCalls: number; compileAsyncObjects: number; programSignatureCalls: number; variantForCalls: number; textureUploads: number;
   pendingExtras: number; pendingAdded: number; sceneAdded: number; signatureWaiters: number; asyncPending: number; pendingTextures: number;
   warmStart: boolean; drawables: number; materials: number; serverObjects: number; textures: number; sinceCoverMs: number; sinceVersionMs: number;
@@ -75,7 +89,7 @@ interface Slot {
 
 function newSlot(): Slot {
   return {
-    t: 0, covered: false, phaseBefore: '', phaseAfter: '', why: 0, ms: new Float64Array(STEPS.length),
+    t: 0, covered: false, phaseBefore: '', phaseAfter: '', why: 0, tickMs: 0, ms: new Float64Array(STEPS.length),
     compileAsyncCalls: 0, compileAsyncObjects: 0, programSignatureCalls: 0, variantForCalls: 0, textureUploads: 0,
     pendingExtras: 0, pendingAdded: 0, sceneAdded: 0, signatureWaiters: 0, asyncPending: 0, pendingTextures: 0,
     warmStart: false, drawables: 0, materials: 0, serverObjects: 0, textures: 0, sinceCoverMs: NaN, sinceVersionMs: 0,
@@ -86,29 +100,36 @@ const STEP_INDEX = Object.fromEntries(STEPS.map((s, i) => [s, i])) as Record<Ste
 
 export class WarmupTimeline {
   private readonly slots: Slot[];
-  /** Next slot to write (the current tick's). */
+  /** The slot the next committed tick goes to (the oldest record once the ring has wrapped). */
   private head = 0;
-  /** Records committed so far (capped at the capacity in records()). */
+  /** Records committed so far (the ring keeps the last `capacity`). */
   private count = 0;
+  /** The tick being recorded: a slot outside the ring, swapped in on commit. */
   private cur: Slot;
   /** Whether the current tick did work. */
   private worked = false;
   /** requestWarm() since the previous tick. */
   private requested = false;
+  /** Exceptions the recorder swallowed (never thrown into the warm). */
+  faults = 0;
 
   constructor(readonly capacity = TIMELINE_CAPACITY) {
     this.slots = Array.from({ length: capacity }, newSlot);
-    this.cur = this.slots[0];
+    this.cur = newSlot();
   }
 
-  /** Start the record for one tick (reuses the slot in place). */
+  /** Start the record for one tick (in the scratch slot). */
   begin(t: number, covered: boolean, phase: string): void {
-    const s = this.slots[this.head];
-    this.cur = s;
+    try { this.beginImpl(t, covered, phase); } catch { this.faults++; }
+  }
+
+  private beginImpl(t: number, covered: boolean, phase: string): void {
+    const s = this.cur;
     this.worked = this.requested; // a requestWarm is kept even when this tick does nothing yet
     s.t = t; s.covered = covered; s.phaseBefore = phase; s.phaseAfter = phase;
     s.why = this.requested ? WHY.requestWarm : 0;
     this.requested = false;
+    s.tickMs = 0;
     s.ms.fill(0);
     s.compileAsyncCalls = 0; s.compileAsyncObjects = 0; s.programSignatureCalls = 0; s.variantForCalls = 0; s.textureUploads = 0;
     s.warmStart = false;
@@ -122,6 +143,10 @@ export class WarmupTimeline {
 
   /** Add `ms` to a step; any step that ran counts as work. */
   step(name: StepName, ms: number): void {
+    try { this.stepImpl(name, ms); } catch { this.faults++; }
+  }
+
+  private stepImpl(name: StepName, ms: number): void {
     this.cur.ms[STEP_INDEX[name]] += ms;
     this.worked = true;
   }
@@ -138,13 +163,30 @@ export class WarmupTimeline {
     this.worked = true;
   }
 
-  /** Close the tick: kept only if it did work, changed phase, or follows a requestWarm. */
-  end(phase: string, q: { pendingExtras: number; pendingAdded: number; sceneAdded: number; signatureWaiters: number; asyncPending: number; pendingTextures: number }): void {
+  /** Close the tick: whether it is kept (it did work, changed phase, or follows a requestWarm). The caller then calls commit(). */
+  end(phase: string, tickMs: number): boolean {
+    try { return this.endImpl(phase, tickMs); } catch { this.faults++; return false; }
+  }
+
+  private endImpl(phase: string, tickMs: number): boolean {
     const s = this.cur;
     s.phaseAfter = phase;
-    if (!this.worked && s.phaseBefore === phase) return;
-    s.pendingExtras = q.pendingExtras; s.pendingAdded = q.pendingAdded; s.sceneAdded = q.sceneAdded;
-    s.signatureWaiters = q.signatureWaiters; s.asyncPending = q.asyncPending; s.pendingTextures = q.pendingTextures;
+    s.tickMs = tickMs;
+    return this.worked || s.phaseBefore !== phase;
+  }
+
+  /** Keep the tick end() accepted, with the queue lengths at its end (positional: no object per tick). */
+  commit(pendingExtras: number, pendingAdded: number, sceneAdded: number, signatureWaiters: number, asyncPending: number, pendingTextures: number): void {
+    try { this.commitImpl(pendingExtras, pendingAdded, sceneAdded, signatureWaiters, asyncPending, pendingTextures); } catch { this.faults++; }
+  }
+
+  private commitImpl(pendingExtras: number, pendingAdded: number, sceneAdded: number, signatureWaiters: number, asyncPending: number, pendingTextures: number): void {
+    const s = this.cur;
+    s.pendingExtras = pendingExtras; s.pendingAdded = pendingAdded; s.sceneAdded = sceneAdded;
+    s.signatureWaiters = signatureWaiters; s.asyncPending = asyncPending; s.pendingTextures = pendingTextures;
+    // Swap the scratch slot into the ring; the slot it replaces (the oldest record) becomes the next scratch.
+    this.cur = this.slots[this.head];
+    this.slots[this.head] = s;
     this.head = (this.head + 1) % this.capacity;
     this.count++;
   }
@@ -159,7 +201,7 @@ export class WarmupTimeline {
       STEPS.forEach((name, k) => { ms[name] = s.ms[k]; });
       out.push({
         t: s.t, covered: s.covered, phaseBefore: s.phaseBefore, phaseAfter: s.phaseAfter,
-        why: WHY_NAMES.filter(w => (s.why & WHY[w]) !== 0), ms,
+        why: WHY_NAMES.filter(w => (s.why & WHY[w]) !== 0), tickMs: s.tickMs, ms,
         compileAsyncCalls: s.compileAsyncCalls, compileAsyncObjects: s.compileAsyncObjects,
         programSignatureCalls: s.programSignatureCalls, variantForCalls: s.variantForCalls, textureUploads: s.textureUploads,
         queues: { pendingExtras: s.pendingExtras, pendingAdded: s.pendingAdded, sceneAdded: s.sceneAdded, signatureWaiters: s.signatureWaiters, asyncPending: s.asyncPending, pendingTextures: s.pendingTextures },
@@ -169,7 +211,7 @@ export class WarmupTimeline {
     return out;
   }
 
-  /** Records ever committed (the ring keeps the last `capacity`). */
+  /** Records ever committed (the ring keeps the last `capacity`; committed - capacity were dropped). */
   get committed(): number { return this.count; }
 }
 
