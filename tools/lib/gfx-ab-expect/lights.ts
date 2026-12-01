@@ -14,8 +14,8 @@ export const LIGHTS_TABLE: GfxExpectTable = {
       note: 'the lamp post at the right of the view casts a pool at night (minPctOver is a first guess: set it from the first GPU run)',
     },
     {
-      scene: 'dungeon', b: 'fx:lights', expect: 'identical',
-      note: 'sealed: no outdoor static light, and the perf character is unarmed, so no light is uploaded and the retail line runs',
+      scene: 'dungeon', b: 'fx:lights', expect: 'differs', minPctOver: 1,
+      note: 'the measuring character wields the Flaming Battle Axe (UiEffects Fire), so its weapon light glows in the dungeon; outdoor lamps never light cells (unit-tested: sealed adds no statics, cell kinds skip w = 0)',
     },
     {
       scene: 'holtburg-noon', b: 'fx:lights', expect: 'any',
