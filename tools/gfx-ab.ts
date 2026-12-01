@@ -108,6 +108,10 @@ const pngJs = (name: string): string => `(() => {
  * Installs the frame recorder: wraps renderer.render (world scene only, never nested) with CPU timing and a GPU timer query, and runs a rAF
  * counter. window.__gfxab.run(n) resolves with per-frame arrays once n frames have passed and the queries have drained.
  */
+/** The saturated-GPU measurement per capture and round: batches of back-to-back renders (see CostSample.busyGpuMs). */
+const BUSY_BATCHES = 5;
+const BUSY_RENDERS = 60;
+
 const INSTALL_RECORDER_JS = `(() => {
   const ac = window.__ac; const sm = ac.sceneManager; const gl = sm.renderer.getContext();
   if (window.__gfxab) return true;
@@ -142,6 +146,26 @@ const INSTALL_RECORDER_JS = `(() => {
   };
   window.__gfxab = {
     hasTimer: !!ext,
+    // Saturated GPU time: n back-to-back sm.render() calls (no rAF, so no vsync wait) under ONE timer query, per render. Returns
+    // null without the timer or on a disjoint result. Resolves once the query lands.
+    busy(n) {
+      if (!ext) return Promise.resolve(null);
+      for (let i = 0; i < 10; i++) orig.call(sm);
+      const q = gl.createQuery(); gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+      for (let i = 0; i < n; i++) orig.call(sm);
+      gl.endQuery(ext.TIME_ELAPSED_EXT);
+      return new Promise((resolve) => {
+        const poll = (left) => {
+          if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) {
+            const ok = !gl.getParameter(ext.GPU_DISJOINT_EXT);
+            const ms = ok ? gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6 / n : null;
+            gl.deleteQuery(q); resolve(ms);
+          } else if (left <= 0) { gl.deleteQuery(q); resolve(null); }
+          else requestAnimationFrame(() => poll(left - 1));
+        };
+        requestAnimationFrame(() => poll(300));
+      });
+    },
     restore() { if (hadOwn) sm.render = orig; else delete sm.render; },
     run(n) {
       return new Promise((resolve) => {
@@ -213,6 +237,11 @@ async function main(): Promise<number> {
     if (page && throttled) {
       try { const cdp = await page.context().newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); } catch { /* browser gone */ }
     }
+    // With --attach, browser.close() only disconnects: the page this run opened would stay open in the user's browser as a full,
+    // unthrottled game client, logging into the same account and rendering on the same GPU as every later run (10 were found
+    // open after a day of runs, hanging the browser and skewing every frame-cost number). Close it explicitly.
+    if (page) await page.close().catch(() => {});
+    page = null;
     if (browser) await browser.close().catch(() => {});
     browser = null;
   };
@@ -285,20 +314,27 @@ async function main(): Promise<number> {
           throttled = true;
         }
         const perRound = Math.ceil(opts.frames / opts.rounds);
-        const samples: Record<string, CostSample[]> = Object.fromEntries(opts.presets.map((p) => [p, [] as CostSample[]]));
+        const costCaps: string[] = opts.costVariants ?? opts.presets;
+        const samples: Record<string, CostSample[]> = Object.fromEntries(costCaps.map((p) => [p, [] as CostSample[]]));
         for (let round = 0; round < opts.rounds; round++) {
-          for (const p of opts.presets) {
+          for (const p of costCaps) {
             // The preset AND its full effect vector: an earlier capture left overrides in force that a bare setPreset would keep.
-            const act = (await page.evaluate(variantJs(variantSpec(p)))) as GfxPreset;
-            if (act !== p) throw new Error(`${sc.name}: preset ${p} did not become active (active is ${act})`);
+            const spec = variantSpec(p);
+            const act = (await page.evaluate(variantJs(spec))) as GfxPreset;
+            if (act !== spec.preset) throw new Error(`${sc.name}: ${p}: preset ${spec.preset} did not become active (active is ${act})`);
             await page.waitForTimeout(1500); // pipeline / program warm-up after a switch
             const s = (await page.evaluate(`window.__gfxab.run(${perRound})`)) as CostSample & { unresolved: number };
-            samples[p].push(s);
+            const busy: number[] = [];
+            for (let b = 0; b < BUSY_BATCHES; b++) {
+              const ms = (await page.evaluate(`window.__gfxab.busy(${BUSY_RENDERS})`)) as number | null;
+              if (ms !== null) busy.push(ms);
+            }
+            samples[p].push({ ...s, busyGpuMs: busy });
           }
           log(`${sc.name}: cost round ${round + 1}/${opts.rounds}`);
         }
         await page.evaluate(variantJs(variantSpec('classic')));
-        for (const p of opts.presets) rep.cost[p] = costSummary(samples[p]);
+        for (const p of costCaps) rep.cost[p] = costSummary(samples[p]);
         if (throttled) {
           const cdp = await page.context().newCDPSession(page);
           await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });

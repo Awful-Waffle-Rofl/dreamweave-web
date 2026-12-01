@@ -71,6 +71,7 @@ eq('summarize empty', summarize([]), null);
 // --- costSummary pools rounds, notes timer presence ---
 const cs = costSummary([{ frameMs: [16, 17], renderCpuMs: [2, 3], gpuMs: [1] }, { frameMs: [18], renderCpuMs: [4], gpuMs: [] }]);
 eq('costSummary pools rounds', [cs.frames, cs.gpuTimer, cs.frameMs?.median, cs.renderCpuMs?.n, cs.gpuMs?.n], [3, true, 17, 3, 1]);
+eq('busyGpuMs pools rounds; absent in older samples', [costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], busyGpuMs: [0.5, 0.7] }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs?.n, costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs], [2, null]);
 eq('no GPU samples -> gpuTimer false, gpuMs null', (({ gpuTimer, gpuMs }) => [gpuTimer, gpuMs])(costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [] }])), [false, null]);
 
 // --- variantSpec: the preset and the FULL 8-flag vector ---

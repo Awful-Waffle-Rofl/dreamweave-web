@@ -33,6 +33,8 @@ export interface Options {
   frames: number;
   rounds: number;
   presets: GfxPreset[];
+  /** Captures the frame-cost phase measures (presets or fx: variants); null = `presets`. Classic always first. */
+  costVariants: string[] | null;
   scenes: string[];
   /** Expectation table name ('base', 'waveb', 'identical'), or null: informational, nothing is judged. */
   expect: string | null;
@@ -73,6 +75,8 @@ Options:
   --presets <a,b,...>       subset of classic,low,medium,high for the frame-cost phase and the informational / identical rows
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
+  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw
+                            (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
   --viewport <WxH>          browser viewport (default the repo's 1568x775)
@@ -99,7 +103,7 @@ const num = (flag: string, v: string | undefined, min: number, max: number, int 
 export function parseArgs(argv: string[], nowIso: string = new Date().toISOString()): Options {
   const o: Options = {
     label: `gfx-ab-${nowIso.replace(/[:.]/g, '-').replace(/Z$/, 'Z')}`,
-    frames: 300, rounds: 3, presets: [...ALL_PRESETS], scenes: SCENES.map((s) => s.name),
+    frames: 300, rounds: 3, presets: [...ALL_PRESETS], costVariants: null, scenes: SCENES.map((s) => s.name),
     expect: null, png: false, identicalMaxDiff: 2, identicalPct: 99.9,
     throttle: null, scale: null, viewport: null, settleMs: 8000,
     keepHud: false, skipAb: false, skipCost: false, gpu: true, help: false,
@@ -145,6 +149,16 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
         const bad = list.filter((p) => !(ALL_PRESETS as readonly string[]).includes(p));
         if (bad.length || !list.length) throw new UsageError(`--presets: unknown preset '${bad.join(',')}' (known: ${ALL_PRESETS.join(',')})`);
         o.presets = ALL_PRESETS.filter((p) => p === 'classic' || list.includes(p));
+        break;
+      }
+      case '--cost-variants': {
+        const list = val().split(',').map((s) => s.trim()).filter(Boolean);
+        if (!list.length) throw new UsageError('--cost-variants needs at least one capture');
+        for (const c of list) {
+          if (c === 'classic@end') throw new UsageError('--cost-variants: classic@end is an A/B capture only');
+          try { variantSpec(c); } catch (e) { throw new UsageError(`--cost-variants: ${(e as Error).message}`); }
+        }
+        o.costVariants = ['classic', ...list.filter((c) => c !== 'classic')];
         break;
       }
       case '--scenes': {
@@ -385,6 +399,12 @@ export interface CostSample {
   renderCpuMs: number[];
   /** GPU time of the world renders per frame, ms (empty when the timer extension is missing). */
   gpuMs: number[];
+  /**
+   * Saturated GPU time per render, ms: a batch of back-to-back renders (no vsync wait) under one timer query, divided by the batch
+   * size. The GPU stays busy, so its clock stays up: in a light scene the per-frame `gpuMs` mostly measures the clock the GPU idled
+   * down to, and swings 3x between runs for the same work. Absent in older reports.
+   */
+  busyGpuMs?: number[];
 }
 
 export interface CostSummary {
@@ -393,6 +413,8 @@ export interface CostSummary {
   frameMs: Summary | null;
   renderCpuMs: Summary | null;
   gpuMs: Summary | null;
+  /** See CostSample.busyGpuMs; null when not measured. */
+  busyGpuMs?: Summary | null;
 }
 
 export function costSummary(rounds: readonly CostSample[]): CostSummary {
@@ -405,6 +427,7 @@ export function costSummary(rounds: readonly CostSample[]): CostSummary {
     frameMs: summarize(frameMs),
     renderCpuMs: summarize(cat((r) => r.renderCpuMs)),
     gpuMs: summarize(gpu),
+    busyGpuMs: summarize(cat((r) => r.busyGpuMs ?? [])),
   };
 }
 
@@ -478,9 +501,9 @@ export function renderMarkdown(r: Report): string {
   const cost = r.scenes.some((s) => Object.keys(s.cost).length > 0);
   if (cost) {
     out.push('', '## Frame cost (median / p95, ms)', '');
-    out.push('| scene | preset | frames | GPU | render CPU | frame interval |', '|---|---|---:|---:|---:|---:|');
-    const pair = (s: Summary | null) => (s ? `${f(s.median)} / ${f(s.p95)}` : '-');
-    for (const s of r.scenes) for (const [p, c] of Object.entries(s.cost)) out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |`);
+    out.push('| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |', '|---|---|---:|---:|---:|---:|---:|');
+    const pair = (s: Summary | null | undefined) => (s ? `${f(s.median)} / ${f(s.p95)}` : '-');
+    for (const s of r.scenes) for (const [p, c] of Object.entries(s.cost)) out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |`);
   }
   out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);
   for (const x of r.verdict.failures) out.push(`- ${x}`);

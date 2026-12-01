@@ -49,6 +49,13 @@
  * only while the scene target is HDR (`dwSourceRestore`); with no stage enabled and an 8-bit target the
  * colour is never touched, so the composite stays an exact copy.
  *
+ * MSAA resolves (Wave B, measured 2026-12-01): three resolves a multisampled target into its textures at the end of EVERY
+ * renderer.render() call, colour plus depth plus stencil by default (stencil is slow on D3D, three's own note in
+ * WebGLTextures.updateMultisampleRenderTarget). The indoor view draws a dungeon in several render() calls (one per cell-pass group), so
+ * the full resolve ran several times a frame: about 3 ms of saturated GPU time in the 0x8602 dungeon on an RTX 4080 against 0.56 ms
+ * for the whole Classic frame. While the world draws, the scene target resolves colour only; nothing reads its stencil, and its depth
+ * is resolved once afterwards, only when a pass will run (AO reads it). The colour resolve is unchanged, so the picture is too.
+ *
  * Frame hooks (Wave B seam): `before` runs first in every Enhanced frame (the shader scaffold's uniforms,
  * then the phases' per-frame state), `after` runs in the frame's finally, latest-registered first.
  */
@@ -234,6 +241,8 @@ export class GfxPipeline {
   private passRT: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] | null = null;
   private quad: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
   private readonly quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  /** Rendered once after the world draw only for three's resolve of the multisampled scene target (depth for the passes). */
+  private readonly resolveOnly = new THREE.Group();
   private readonly size = new THREE.Vector2();
   /** The previous size's scene target, kept for reuse until `until`. */
   private spare: { rt: THREE.WebGLRenderTarget; until: number } | null = null;
@@ -370,9 +379,19 @@ export class GfxPipeline {
       const sceneRT = this.ensureTargets(renderer, hdr);
       renderer.setRenderTarget(sceneRT);
       renderer.clear(true, true, true);
+      // Colour-only resolves while the world draws (see the header, "MSAA resolves"): three resolves after EVERY render() call.
+      sceneRT.resolveDepthBuffer = false;
+      sceneRT.resolveStencilBuffer = false;
       draw();
       world = readCounts(info.render);
       info.autoReset = false;
+      // Passes may read the scene depth (AO): resolve it once, now, through an empty render (no clear, nothing drawn).
+      if (active.length && sceneRT.samples > 0) {
+        sceneRT.resolveDepthBuffer = true;
+        renderer.setRenderTarget(sceneRT);
+        renderer.autoClear = false;
+        renderer.render(this.resolveOnly, this.quadCamera);
+      }
       renderer.autoClear = true;
 
       let input: THREE.Texture = sceneRT.texture;
