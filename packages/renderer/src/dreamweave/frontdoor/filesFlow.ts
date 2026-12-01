@@ -17,14 +17,15 @@ import {
   type FolderRouteDeps, type FolderScreen,
 } from '../files/folderRoute.js';
 import type { FolderTargetHandle } from '../files/outputTarget.js';
+import { moveOffered, moveProgressLine, pickMoveFolder, removeCopy, startMove, type MoveRouteDeps } from '../files/moveRoute.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
 import { TODO_COPY, fill } from './copy.js';
 import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPicker.js';
-import type { FileRole, FileRow, FileRowState, FilesState, Store } from './state.js';
+import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } from './state.js';
 
 /** What the controller needs from GameFilesClient (the real one satisfies it; tests pass a fake). */
-export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'readState' | 'onProgress'>;
+export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
 
 export interface FilesFlowDeps {
   client: () => FilesClientLike;
@@ -40,8 +41,10 @@ export interface FilesFlowDeps {
   folderReady?: () => Promise<boolean>;
   /** Test seams of the folder route (files/folderRoute.ts): resolve, check and save a bound folder. */
   route?: FolderRouteDeps;
-  /** The window whose showDirectoryPicker "Start download" opens (default globalThis). Test seam. */
+  /** The window whose showDirectoryPicker "Start download" and "Move to a folder" open (default globalThis). Test seam. */
   win?: unknown;
+  /** Test seams of "Move to a folder" (files/moveRoute.ts). */
+  move?: MoveRouteDeps;
 }
 
 const ROLE_ORDER: readonly FileRole[] = ['local', 'cell', 'portal'];
@@ -92,6 +95,73 @@ export class FilesFlow {
     this.stopPoll();
     this.set({ kind: 'ready', persistWarning });
     for (const w of this.waiters.splice(0)) w();
+    void this.checkMoveOffer();
+  }
+
+  // -- "Move to a folder" (front door only; files/moveRoute.ts) ----------------
+
+  private setMove(move: MoveView | undefined): void {
+    const f = this.store.get().files;
+    if (f.kind !== 'ready') return;
+    const { move: _old, ...rest } = f;
+    this.set(move ? { ...rest, move } : rest);
+  }
+
+  /** On the ready card: offer the move when this browser holds the files and no usable folder is bound. */
+  private async checkMoveOffer(): Promise<void> {
+    const offered = await moveOffered(this.deps.client(), this.deps.win ?? globalThis, this.deps.move);
+    const f = this.store.get().files;
+    if (offered && f.kind === 'ready' && !f.move) this.setMove({ phase: 'offer' });
+  }
+
+  /**
+   * "Move to a folder": the directory picker opens FIRST, inside the click (nothing is awaited before it); a cancelled
+   * picker changes nothing. Then the move (moveRoute.startMove), its progress, and its outcome.
+   */
+  async moveToFolder(): Promise<void> {
+    const f = this.store.get().files;
+    if (this.busy || f.kind !== 'ready' || f.move?.phase !== 'offer') return;
+    const picking = pickMoveFolder(this.deps.win ?? globalThis);
+    if (!picking) return;
+    this.busy = true;
+    let p;
+    try { p = await picking; } finally { this.busy = false; }
+    if (p.kind === 'cancelled') return;
+    if (p.kind === 'failed') { this.setMove({ phase: 'offer', error: p.text }); return; }
+    await this.runMove(p.handle);
+  }
+
+  private async runMove(handle: FolderTargetHandle): Promise<void> {
+    this.busy = true;
+    const client = this.deps.client();
+    try {
+      const out = await startMove(client, handle, {
+        deps: this.deps.move,
+        onStarting: () => {
+          this.setMove({ phase: 'moving', line: moveProgressLine({ bytesDone: 0, bytesTotal: 0 }) });
+          this.unsub = client.onProgress((pr) => {
+            const f = this.store.get().files;
+            if (pr.source === 'move' && f.kind === 'ready' && f.move?.phase === 'moving') this.setMove({ phase: 'moving', line: moveProgressLine(pr) });
+          });
+        },
+      });
+      if (out.kind === 'moved') this.setMove({ phase: 'moved', text: out.text });
+      else if (out.kind === 'cancelled') this.setMove({ phase: 'offer' });
+      else this.setMove({ phase: 'offer', error: out.text });
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+  }
+
+  /** "Remove browser copy", after a move: deletes the browser's own copy only when the folder vouches for it. */
+  async removeBrowserCopy(): Promise<void> {
+    const f = this.store.get().files;
+    if (this.busy || f.kind !== 'ready' || f.move?.phase !== 'moved') return;
+    const moved = f.move;
+    this.busy = true;
+    this.setMove({ phase: 'moved', text: moved.text, removing: true });
+    try {
+      const error = await removeCopy(this.deps.client()).catch((e: unknown) => (e as Error)?.message ?? String(e));
+      this.setMove(error === null ? undefined : { phase: 'moved', text: moved.text, error });
+    } finally { this.busy = false; }
   }
 
   /**

@@ -23,11 +23,13 @@ export const FOLDER_COPY = {
   folderBusy: 'Another browser is already downloading into "{name}". Wait for it to finish, then try again.',
   folderNoWrite: 'Your browser did not allow saving to "{name}".',
   folderHasBrowserCopy: 'This browser already has the game files.',
-  // "Move to a folder" (GameFilesClient.moveToFolder / removeBrowserCopy). Not placed on a screen yet (owner decision pending).
+  downloadFolderFailed: 'Your browser could not open that folder. Choose another folder, or use Download into this browser instead.',
+  // "Move to a folder" (files/moveRoute.ts): the front door's files panel only, in a browser with a directory picker.
   moveHeading: 'Share with other browsers',
   moveText: 'Move the game files from this browser into a folder, so other browsers on this PC can use them.',
   moveButton: 'Move to a folder',
   moveProgress: 'Moving game files: {percent}%.',
   moveDone: 'Game files moved. This browser still keeps its own copy; you can remove it to free {size}.',
   removeCopyButton: 'Remove browser copy',
+  moveFolderFailed: 'Your browser could not open that folder. Choose another folder.',
 } as const;

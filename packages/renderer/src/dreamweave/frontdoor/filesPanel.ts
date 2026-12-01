@@ -113,13 +113,33 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     wrap.style.gap = '14px';
     const warn = h(doc, 'div');
     const reset = button(doc, C.useDifferent, { kind: 'ghost', onClick: () => files.reset() });
+    // "Move to a folder" (files/moveRoute.ts decides when): offer, progress, then "Remove browser copy".
+    const move = h(doc, 'div', 'dwfd-move');
+    const moveText = h(doc, 'p', '', C.moveText);
+    const moveBtn = button(doc, C.moveButton, { kind: 'secondary', onClick: () => { void files.moveToFolder(); } });
+    const moveLine = h(doc, 'p', 'dwfd-move-line');
+    moveLine.setAttribute('role', 'status');
+    const moveErr = h(doc, 'div');
+    const removeBtn = button(doc, C.removeCopyButton, { kind: 'ghost', onClick: () => { void files.removeBrowserCopy(); } });
+    move.append(h(doc, 'h3', '', C.moveHeading), moveText, moveBtn, moveLine, moveErr, removeBtn);
+    move.hidden = true;
     wrap.append(
       h(doc, 'div', 'dwfd-ready', ICONS.check(doc, 28), h(doc, 'div', '', h(doc, 'div', 'dwfd-ready-title', C.filesReadyTitle), h(doc, 'div', 'dwfd-ready-body', C.filesReadyBody))),
-      warn, reset);
+      warn, move, reset);
     filesHost.replaceChildren(wrap);
     return (f) => {
       if (f.kind !== 'ready') return;
       warn.replaceChildren(...(f.persistWarning ? [message(doc, 'info', TODO_COPY.persistRefused)] : []));
+      const m = f.move;
+      move.hidden = !m;
+      moveText.hidden = moveBtn.hidden = m?.phase !== 'offer';
+      moveLine.hidden = m?.phase === 'offer' || !m;
+      moveLine.textContent = m?.phase === 'moving' ? m.line : m?.phase === 'moved' ? m.text : '';
+      removeBtn.hidden = m?.phase !== 'moved';
+      removeBtn.disabled = m?.phase === 'moved' && !!m.removing;
+      reset.disabled = m?.phase === 'moving';
+      const error = m && m.phase !== 'moving' ? m.error : undefined;
+      moveErr.replaceChildren(...(error ? [message(doc, 'error', error)] : []));
     };
   }
 

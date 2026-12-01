@@ -29,11 +29,20 @@ export type FolderNotice = { phase: 'reconnect'; folderName: string; busy?: bool
  */
 export type DownloadFolderNotice = { folderName: string; useFiles: boolean };
 
+/**
+ * "Move to a folder" on the ready card (files/moveRoute.ts decides when it is offered): `offer` (the button, with the last
+ * failure's line), `moving` (the progress line), `moved` (done; "Remove browser copy" is offered). Absent: not offered.
+ */
+export type MoveView =
+  | { phase: 'offer'; error?: string }
+  | { phase: 'moving'; line: string }
+  | { phase: 'moved'; text: string; removing?: boolean; error?: string };
+
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
   | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice; download?: DownloadFolderNotice }
   | { kind: 'downloading'; source: 'mega' | 'local' | 'move'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
-  | { kind: 'ready'; persistWarning: boolean };
+  | { kind: 'ready'; persistWarning: boolean; move?: MoveView };
 
 /** What the account card shows under the Continue button. */
 export type AccountResult =

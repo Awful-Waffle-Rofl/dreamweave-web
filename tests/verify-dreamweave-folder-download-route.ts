@@ -99,9 +99,12 @@ describe('folderRoute: the download route', () => {
 
   it('pickDownloadFolder: the player cancelling is `cancelled`; a picker that cannot open is `failed` with words', async () => {
     expect(await pickDownloadFolder(pickerWin([], [domErr('AbortError')]))).toEqual({ kind: 'cancelled' });
-    expect(await pickDownloadFolder(pickerWin([], [domErr('SecurityError')]))).toEqual({ kind: 'failed', text: TODO_COPY.folderFailed });
+    expect(await pickDownloadFolder(pickerWin([], [domErr('SecurityError')]))).toEqual({ kind: 'failed', text: FOLDER_COPY.downloadFolderFailed });
     const throwing = { showDirectoryPicker: () => { throw domErr('SecurityError'); } };
-    expect(await pickDownloadFolder(throwing)).toEqual({ kind: 'failed', text: TODO_COPY.folderFailed });
+    expect(await pickDownloadFolder(throwing)).toEqual({ kind: 'failed', text: FOLDER_COPY.downloadFolderFailed });
+    // The bind route's words point at Copy files; the download's must not.
+    expect(FOLDER_COPY.downloadFolderFailed).toBe('Your browser could not open that folder. Choose another folder, or use Download into this browser instead.');
+    expect(FOLDER_COPY.downloadFolderFailed).not.toBe(TODO_COPY.folderFailed);
   });
 
   it('the copy is verbatim', () => {
@@ -245,6 +248,16 @@ describe('the front door: Start download saves into a folder', () => {
     await ticks();
     expect(fd.start).not.toHaveBeenCalled();
     expect(fd.store.get().files).toEqual(before);
+  });
+
+  it('a picker that cannot open says so in the download\'s words (never "Copy files"), and starts nothing', async () => {
+    const fd = await frontDoor({ win: pickerWin([], [domErr('SecurityError')]) });
+    fd.btn(START_COPY.startDownload)!.click();
+    await ticks();
+    expect(fd.start).not.toHaveBeenCalled();
+    expect(fd.store.get().files).toMatchObject({ kind: 'choose', error: FOLDER_COPY.downloadFolderFailed });
+    expect(fd.panel.el.textContent).toContain(FOLDER_COPY.downloadFolderFailed);
+    expect(fd.panel.el.textContent).not.toContain('Copy files instead');
   });
 
   it('a busy folder shows the busy line and never starts', async () => {
@@ -393,6 +406,21 @@ describe('the first-run screen: Start download saves into a folder', () => {
     s.q<HTMLButtonElement>('.first-run-start').click();
     await ticks();
     expect(s.start).toHaveBeenCalledWith({ source: 'mega', consent: true });
+  });
+
+  it('a picker that cannot open says so in the download\'s words (never "Copy files"), and starts nothing', async () => {
+    const s = await firstRun({ picker: [domErr('SecurityError')] });
+    s.consent();
+    s.q<HTMLButtonElement>('.first-run-start').click();
+    await ticks();
+    expect(s.start).not.toHaveBeenCalled();
+    expect(s.q('.first-run-errors').textContent).toBe(FOLDER_COPY.downloadFolderFailed);
+  });
+
+  it('there is no "Move to a folder" on the first-run screen (front door only)', async () => {
+    const s = await firstRun({ picker: [] });
+    expect(s.doc.body.textContent).not.toContain(FOLDER_COPY.moveButton);
+    expect(s.doc.body.textContent).not.toContain(FOLDER_COPY.moveHeading);
   });
 
   it('a busy folder shows the busy line and never starts; the screen stays up', async () => {

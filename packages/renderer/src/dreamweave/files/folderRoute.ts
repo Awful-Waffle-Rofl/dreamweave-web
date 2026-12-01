@@ -198,13 +198,22 @@ const errName = (e: unknown): string => (e as { name?: string })?.name ?? '';
  * then goes into the browser as before.
  */
 export function pickDownloadFolder(win: unknown = globalThis): Promise<DownloadFolderPick> | null {
+  return pickWritableFolder(win, FOLDER_COPY.downloadFolderFailed);
+}
+
+/**
+ * The directory picker for a folder DreamWeave writes into (the download, and "Move to a folder"): readwrite, starting
+ * in Documents, invoked synchronously (call it straight from the click). null when there is no directory picker.
+ * `failedText`: what a picker that could not open says (each route words its own way out).
+ */
+export function pickWritableFolder(win: unknown, failedText: string): Promise<DownloadFolderPick> | null {
   const picker = (win as { showDirectoryPicker?: (o: unknown) => Promise<unknown> } | null)?.showDirectoryPicker;
   if (typeof picker !== 'function') return null;
   let opened: Promise<unknown>;
   try { opened = Promise.resolve(picker.call(win, { mode: 'readwrite', startIn: 'documents' })); } catch (e) { opened = Promise.reject(e); }
   return opened.then(
     (h): DownloadFolderPick => ({ kind: 'picked', handle: h as FolderTargetHandle }),
-    (e): DownloadFolderPick => (errName(e) === 'AbortError' ? { kind: 'cancelled' } : { kind: 'failed', text: TODO_COPY.folderFailed }),
+    (e): DownloadFolderPick => (errName(e) === 'AbortError' ? { kind: 'cancelled' } : { kind: 'failed', text: failedText }),
   );
 }
 
