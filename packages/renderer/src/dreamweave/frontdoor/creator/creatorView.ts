@@ -27,7 +27,7 @@ import { heritageDisplayName } from '../../select/summaries.js';
 import type { FrontDoorState } from '../state.js';
 import type { ViewHandle } from '../frontDoor.js';
 import { installCreatorStyle } from './css.js';
-import { fitCompact, fitMode } from './fit.js';
+import { creatorFitCompact, creatorFitMode } from './fit.js';
 import {
   applyLook, lookRows, lookTabs, lookTarget, popoverText, skillGroups, skillRow, swatchRef, type LookTab, type SkillRowVm,
 } from './model.js';
@@ -105,7 +105,7 @@ export function createCreatorView(deps: CreatorViewDeps): ViewHandle {
   notice.style.flex = 'none';
   notice.style.margin = '0 0 12px';
   const wrap = h(doc, 'div', 'dwfc-wrap', notice, view.el);
-  wrap.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0';
+  wrap.style.cssText = 'display:flex;flex-direction:column;flex:1 0 auto';
   view.el.style.height = 'auto';
   view.el.style.flex = '1 1 auto';
   view.el.style.minHeight = '0';
@@ -198,8 +198,8 @@ class CreatorView {
     const w = this.win();
     const root = this.rootEl();
     if (!w || !root) return;
-    root.dataset.fit = fitMode(w.innerWidth, w.innerHeight);
-    root.dataset.compact = fitCompact(w.innerWidth, w.innerHeight) ? '1' : '0';
+    root.dataset.fit = creatorFitMode(w.innerWidth);
+    root.dataset.compact = creatorFitCompact(w.innerWidth, w.innerHeight) ? '1' : '0';
   }
 
   private warn = (m: string): void => (this.deps.warn ?? ((x: string) => console.warn(x)))(m);

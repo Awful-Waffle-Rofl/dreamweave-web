@@ -87,7 +87,7 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
 |---|---|
 | `creator/creatorView.ts` | The view: draws a `Creator` (onboarding/creatorState.ts) and routes clicks into it |
 | `creator/model.ts` | View-model: skill groups and rows, look rows, the step / swatch targets. No rule lives here |
-| `creator/fit.ts` | `fitMode(width, height)`: `fit` from 1100 x 640 up, else `stack`. The view sets `data-fit` on the door root |
+| `creator/fit.ts` | `fitMode(width, height)`: `fit` from 1100 x 640 up, else `stack` (the select screen). The creator uses `creatorFitMode(width)`: `fit` from 1100 wide at any height, its grid filling the window but never shorter than `FIT_FLOOR` (840, compact 730: the tallest Look tab), so switching Look tabs never changes its height and a short window scrolls the page; compact below 935 high (`creatorFitCompact`). The view sets `data-fit` on the door root |
 | `creator/startArea.ts` | Holtburg by NAME from the catalog; the heritage's first primary area (and a warning) when it is excluded or missing |
 | `creator/create.ts` | Create: one `createCharacterHeadless` session with the signed-in account's credentials. A `name` failure carries `reason: 'in_use' | 'refused'` |
 | `creator/names.ts` | The suggested character name: heritage-flavoured syllable lists over `crypto.getRandomValues`, always passing `nameAcceptable` |

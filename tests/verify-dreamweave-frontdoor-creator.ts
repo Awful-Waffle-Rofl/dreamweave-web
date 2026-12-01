@@ -34,7 +34,7 @@ import { chargenBaseUrl } from '../packages/renderer/src/dreamweave/frontdoor/in
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { CREATOR_FD_COPY as C, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { SKILL_COPY, SKILL_COPY_TODO } from '../packages/renderer/src/dreamweave/frontdoor/skillCopy.js';
-import { FIT_MIN_HEIGHT, FIT_MIN_WIDTH, fitCompact, fitMode } from '../packages/renderer/src/dreamweave/frontdoor/creator/fit.js';
+import { CREATOR_COMPACT_BELOW_HEIGHT, FIT_FLOOR, FIT_FLOOR_COMPACT, FIT_MIN_HEIGHT, FIT_MIN_WIDTH, creatorFitCompact, creatorFitMode, fitCompact, fitMode } from '../packages/renderer/src/dreamweave/frontdoor/creator/fit.js';
 import { startAreaFor, townIndex } from '../packages/renderer/src/dreamweave/frontdoor/creator/startArea.js';
 import { createForSession, type CreateResult } from '../packages/renderer/src/dreamweave/frontdoor/creator/create.js';
 import { applyLook, lookRows, lookTabs, skillGroups } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
@@ -224,6 +224,15 @@ describe('fit to viewport', () => {
     expect(fitCompact(1920, 940)).toBe(false);
     expect(fitCompact(1920, 760)).toBe(false);
     expect(fitCompact(900, 700)).toBe(false); // stacked: the page scrolls, nothing to tighten
+  });
+  it('the creator fits at any height from 1100 wide; the floor, not stacking, handles short windows', () => {
+    expect(creatorFitMode(1100)).toBe('fit');
+    expect(creatorFitMode(1099)).toBe('stack');
+    expect([FIT_FLOOR, FIT_FLOOR_COMPACT, CREATOR_COMPACT_BELOW_HEIGHT]).toEqual([840, 730, 935]);
+    expect(creatorFitCompact(1400, 500)).toBe(true); // short window: compact grid at its floor, the page scrolls
+    expect(creatorFitCompact(1400, 934)).toBe(true);
+    expect(creatorFitCompact(1400, 935)).toBe(false);
+    expect(creatorFitCompact(1000, 700)).toBe(false); // stacked
   });
 });
 

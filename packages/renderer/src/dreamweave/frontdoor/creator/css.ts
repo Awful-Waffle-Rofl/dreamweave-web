@@ -4,6 +4,7 @@
  * which the view sets from `fitMode` (fit.ts), not off media queries, so the logic is one tested function.
  */
 import { FRONT_DOOR_ROOT_ID } from '../kit.js';
+import { FIT_FLOOR, FIT_FLOOR_COMPACT } from './fit.js';
 
 export const CREATOR_STYLE_ID = 'dreamweave-front-door-creator-style';
 const R = `#${FRONT_DOOR_ROOT_ID}[data-view="creator"]`;
@@ -13,10 +14,13 @@ export function creatorCss(): string {
 ${R}{background:#0a111f}
 ${R} .dwfd-waves{display:none}
 ${R} .dwfd-main{max-width:1600px;padding:16px clamp(16px,3vw,40px) 40px}
-${R}[data-fit="fit"]{overflow:hidden}
-${R}[data-fit="fit"] .dwfd-page{height:100%;min-height:0;display:flex;flex-direction:column}
+/* Fit: the page is at least the window's height and the three columns fill it; the grid never gets shorter than
+   FIT_FLOOR (the tallest Look tab), so switching tabs never changes its height and no Look section is cut off. A window
+   shorter than that scrolls the whole page instead of squeezing the columns. */
+${R}[data-fit="fit"]{overflow-x:hidden;overflow-y:auto}
+${R}[data-fit="fit"] .dwfd-page{min-height:100%;display:flex;flex-direction:column}
 ${R}[data-fit="fit"] .dwfd-page>div{flex:none}
-${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:border-box;padding-bottom:20px}
+${R}[data-fit="fit"] .dwfd-main{flex:1 0 auto;display:flex;flex-direction:column;width:100%;box-sizing:border-box;padding-bottom:20px}
 
 .dwfc{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
 .dwfc-col{min-width:0;box-sizing:border-box}
@@ -24,8 +28,10 @@ ${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:bo
 .dwfc-look{flex:1 1 300px}
 .dwfc-mid{flex:1.15 1 340px;display:flex;flex-direction:column;gap:12px}
 .dwfc-play{flex:1.1 1 360px}
-${R}[data-fit="fit"] .dwfc{height:100%;align-items:stretch;flex-wrap:nowrap}
-${R}[data-fit="fit"] .dwfc-col{min-height:0;max-height:100%}
+${R}[data-fit="fit"] .dwfc-root{display:flex;flex-direction:column}
+${R}[data-fit="fit"] .dwfc{flex:1 0 auto;min-height:${FIT_FLOOR}px;align-items:stretch;flex-wrap:nowrap}
+${R}[data-compact="1"] .dwfc{min-height:${FIT_FLOOR_COMPACT}px}
+${R}[data-fit="fit"] .dwfc-col{min-height:0}
 ${R}[data-fit="fit"] .dwfc-look,${R}[data-fit="fit"] .dwfc-play{overflow-y:auto;overflow-x:hidden}
 /* The play column scrolls as a last resort, so its tips and blurbs open downward (overflow would clip them upward). */
 ${R}[data-fit="fit"] .dwfc-play .dwfd-tipbox,${R}[data-fit="fit"] .dwfc-play .dwfc-blurb-box{bottom:auto;top:calc(100% + 10px)}
@@ -47,7 +53,8 @@ ${R}[data-compact="1"] .dwfc-mid{gap:8px}
 ${R}[data-fit="fit"] .dwfc-doll{flex:1 1 0;min-height:0}
 ${R}[data-fit="fit"] .dwfc-skills{flex:1 1 0;min-height:110px;display:flex;flex-direction:column}
 ${R}[data-fit="fit"] .dwfc-skillwrap{flex:1 1 0;min-height:0}
-${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
+/* The skill list takes the space left in its column and never sizes the grid (absolute: no intrinsic height). */
+${R}[data-fit="fit"] .dwfc-list{max-height:none;position:absolute;inset:0}
 
 .dwfc-look,.dwfc-play,.dwfc-list{scrollbar-width:thin;scrollbar-color:var(--dw-border-strong) transparent}
 .dwfc-h2{margin:0;font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--dw-gold-light)}
