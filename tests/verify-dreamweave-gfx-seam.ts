@@ -766,14 +766,21 @@ describe('Wave B seam: gfx-ab expectation tables', () => {
     reg.updateScaffold(frameCtx());
     expect(reg.scaffold.dwRawLight.value).toBe(0);
     const bag: Record<string, unknown> = {};
-    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, registry: reg, features: [], debugBag: bag });
+    const h = host();
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('high'), setShaderExtension: () => {}, registry: reg, features: [], debugBag: bag });
     const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+    const r = fakeRenderer();
+    // What the world draw sees (the scaffold is back at its defaults after every frame).
+    const drawn = (): { dwRawLight: number; dwCeiling: number } => {
+      let seen = { dwRawLight: -1, dwCeiling: -1 };
+      h.frameHook!(asRenderer(r), () => { seen = dbg.scaffold(); });
+      return seen;
+    };
     dbg.forceRawLight(true);
-    reg.updateScaffold(frameCtx());
-    expect(dbg.scaffold()).toEqual({ dwRawLight: 1, dwCeiling: 1 });
+    expect(drawn()).toEqual({ dwRawLight: 1, dwCeiling: 1 });
+    expect(dbg.scaffold()).toEqual({ dwRawLight: 0, dwCeiling: 1 }); // inert after the frame
     dbg.forceRawLight(false);
-    reg.updateScaffold(frameCtx());
-    expect(dbg.scaffold()).toEqual({ dwRawLight: 0, dwCeiling: 1 });
+    expect(drawn()).toEqual({ dwRawLight: 0, dwCeiling: 1 });
     inst.uninstall();
     expect(bag[GFX_DEBUG_TOOLS]).toBeUndefined();
   });
