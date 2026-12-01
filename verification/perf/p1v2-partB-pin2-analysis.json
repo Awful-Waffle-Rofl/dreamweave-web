@@ -1,0 +1,62 @@
+﻿[
+ {
+  "x": 0,
+  "onVsOff": {
+   "pxDiff": 0,
+   "pxDiffOver8": 0,
+   "total": 1215200,
+   "meanAbs": 0
+  },
+  "centerLum": 17.7
+ },
+ {
+  "x": 0.5,
+  "onVsOff": {
+   "pxDiff": 1,
+   "pxDiffOver8": 0,
+   "total": 1215200,
+   "meanAbs": 0
+  },
+  "centerLum": 16.9
+ },
+ {
+  "x": 1,
+  "onVsOff": {
+   "pxDiff": 0,
+   "pxDiffOver8": 0,
+   "total": 1215200,
+   "meanAbs": 0
+  },
+  "centerLum": 18.6
+ },
+ {
+  "x": 2,
+  "onVsOff": {
+   "pxDiff": 0,
+   "pxDiffOver8": 0,
+   "total": 1215200,
+   "meanAbs": 0
+  },
+  "centerLum": 17.4
+ },
+ {
+  "x": 3.5,
+  "onVsOff": {
+   "pxDiff": 0,
+   "pxDiffOver8": 0,
+   "total": 1215200,
+   "meanAbs": 0
+  },
+  "centerLum": 17.3
+ },
+ {
+  "poseCheck": "on 0 vs 3.5",
+  "pxDiffOver8": 636102,
+  "meanAbs": 12.567
+ },
+ {
+  "poseCheck": "off 0 vs 3.5",
+  "pxDiffOver8": 636102,
+  "meanAbs": 12.567
+ }
+]

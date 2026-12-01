@@ -1,0 +1,943 @@
+{
+ "tool": "tools/perf-login-hitch.ts",
+ "args": [
+  "--gpu",
+  "--tag",
+  "B-off-login"
+ ],
+ "profileMapping": "navstart",
+ "profileClockOffsetMs": 433185781.791,
+ "endTimeInBracket": true,
+ "profileSamplesClamped": 0,
+ "startBracket": {
+  "t0Page": 12147.399999976158,
+  "t1Page": 12451.399999976158
+ },
+ "stopBracket": {
+  "before": 31097.19999998808,
+  "after": 31123.899999976158
+ },
+ "profilerStartMs": 304,
+ "profileStartAnchorDeltaMs": -151.5,
+ "throttle": 1,
+ "minMs": 50,
+ "gpu": true,
+ "entered": true,
+ "dwImport": "imported",
+ "navigationsAfterProfilerStart": 0,
+ "windowMs": 19099,
+ "tunnelFrames": 373,
+ "totalFrames": 1043,
+ "loafSummary": {
+  "n": 8,
+  "tunnel": 5,
+  "other": 3,
+  "in": 1,
+  "out": 0,
+  "inside": 4
+ },
+ "rafSummary": {
+  "n": 8,
+  "tunnel": 5,
+  "other": 3,
+  "in": 0,
+  "out": 0,
+  "inside": 5
+ },
+ "worstLoafMs": 550,
+ "worstRafMs": 533,
+ "longTasksGE100": 3,
+ "stateSequence": [
+  {
+   "t": 12402,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 12685,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 14318,
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 19569,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 20569,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 21569,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  }
+ ],
+ "longLoaf": [
+  {
+   "start": 12552,
+   "dur": 79,
+   "block": 14,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "scripts": [
+    "64ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "30 ms  toRGBA src/file-types/Texture.ts:59",
+    "7 ms  (anon) src/main.ts:1841",
+    "6 ms  readBytes src/DatReader.ts:65",
+    "6 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "5 ms  buildTerrainBlendOverlays src/terrain/TerrainRenderer.ts:232",
+    "4 ms  buildRoadOverlays src/terrain/TerrainRenderer.ts:186",
+    "1 ms  getBaseFileData src/DatDatabase.ts:357",
+    "1 ms  copy deps/three.js:3885"
+   ],
+   "incl": [
+    "63 ms  (anon) src/main.ts:1841",
+    "63 ms  worldInit src/main.ts:1834",
+    "63 ms  main src/main.ts:1100",
+    "44 ms  getRGBA src/models/TextureManager.ts:273",
+    "36 ms  buildTerrainMaterials src/terrain/TerrainRenderer.ts:163",
+    "35 ms  getTexture src/models/TextureManager.ts:186",
+    "30 ms  toRGBA src/file-types/Texture.ts:59",
+    "11 ms  buildTerrainBlendOverlays src/terrain/TerrainRenderer.ts:232",
+    "7 ms  buildRoadOverlays src/terrain/TerrainRenderer.ts:186",
+    "7 ms  getBaseFileData src/DatDatabase.ts:357",
+    "7 ms  getFileData src/DatDatabase.ts:341",
+    "7 ms  readTextureFile src/models/TextureManager.ts:79",
+    "6 ms  readBytes src/DatReader.ts:65",
+    "6 ms  read src/file-types/Texture.ts:40"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 43,
+    "idle": 15,
+    "game: terrain": 9,
+    "game: (root)": 7,
+    "game: models": 3,
+    "three.js: scene graph": 1
+   }
+  },
+  {
+   "start": 12669,
+   "dur": 287,
+   "block": 222,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "world"
+   },
+   "scripts": [
+    "265ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "94 ms  toDataURL :0",
+    "26 ms  toRGBA src/file-types/Texture.ts:59",
+    "21 ms  computeSpellHash src/file-types/SpellTable.ts:127",
+    "10 ms  putImageData :0",
+    "8 ms  getImageData :0",
+    "6 ms  getJPEGDataURL src/file-types/Texture.ts:225",
+    "6 ms  readBytes src/DatReader.ts:65",
+    "5 ms  readSectorChainInMemory src/DatDatabase.ts:241"
+   ],
+   "incl": [
+    "260 ms  main src/main.ts:1100",
+    "174 ms  GameUI src/ui/GameUI.ts:3105",
+    "172 ms  loadDATAssets src/ui/GameUI.ts:3349",
+    "137 ms  chargenArt src/ui/GameUI.ts:3364",
+    "135 ms  loadChargenTextures src/ui/GameUI.ts:3546",
+    "135 ms  preloadTextures src/ui/GameUI.ts:3357",
+    "109 ms  getIconDataURL src/models/TextureManager.ts:379",
+    "108 ms  rgbaToDataURL src/models/TextureManager.ts:442",
+    "94 ms  toDataURL :0",
+    "52 ms  renderCharacterSelect src/ui/GameUI.ts:6422",
+    "52 ms  showConnectingScreen src/ui/GameUI.ts:5656",
+    "51 ms  renderCharacterSelectFresh src/ui/GameUI.ts:6428",
+    "42 ms  getIconRGBA src/models/TextureManager.ts:363",
+    "41 ms  getDirectRGBA src/models/TextureManager.ts:332"
+   ],
+   "area": {
+    "native": 124,
+    "game: @ac/dat-parser": 81,
+    "game: ui": 20,
+    "idle": 14,
+    "game: models": 12,
+    "three.js: other": 9,
+    "browser (program)": 6,
+    "game: effects": 6,
+    "game: (root)": 5,
+    "gc": 4,
+    "three.js: scene graph": 2,
+    "game: session": 1,
+    "game: scene": 1
+   }
+  },
+  {
+   "start": 14302,
+   "dur": 550,
+   "block": 479,
+   "before": false,
+   "after": true,
+   "tunnel": true,
+   "transition": "in",
+   "covered": {
+    "before": false,
+    "after": true
+   },
+   "shows": {
+    "before": "world",
+    "after": "tunnel"
+   },
+   "scripts": [
+    "436ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "49ms user-callback FrameRequestCallback animate src/main.ts",
+    "40ms user-callback FrameRequestCallback tick src/ui/GameUI.ts"
+   ],
+   "self": [
+    "87 ms  decompressDxt5Block src/file-types/DxtUtil.ts:143",
+    "25 ms  init src/audio/AudioManager.ts:26",
+    "19 ms  getProgramInfoLog :0",
+    "19 ms  (garbage collector) :0",
+    "18 ms  decompressDxt1Block src/file-types/DxtUtil.ts:11",
+    "14 ms  decompressDxt5 src/file-types/DxtUtil.ts:237",
+    "9 ms  buildGfxObjGeometry src/models/GfxObjMesh.ts:11",
+    "9 ms  toRGBA src/file-types/Texture.ts:59"
+   ],
+   "incl": [
+    "428 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "427 ms  onSessionEvent src/main.ts:14822",
+    "427 ms  (anon) src/main.ts:15392",
+    "427 ms  time src/telemetry/MainThreadCost.ts:143",
+    "427 ms  dispatch src/main.ts:15392",
+    "427 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "427 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "427 ms  receive src/network/NetWorkerClient.ts:53",
+    "403 ms  startGame src/main.ts:4107",
+    "259 ms  trackedSteps src/world/LandblockObjectStreamer.ts:228",
+    "258 ms  loadSteps src/world/LandblockObjectStreamer.ts:587",
+    "252 ms  loadNow src/world/LandblockObjectStreamer.ts:211",
+    "252 ms  loadAround src/world/LandblockObjectStreamer.ts:342",
+    "173 ms  createMesh src/models/ModelRenderer.ts:51"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 180,
+    "game: ui": 64,
+    "native": 54,
+    "game: models": 41,
+    "three.js: other": 36,
+    "game: world": 33,
+    "game: terrain": 31,
+    "game: audio": 27,
+    "gc": 19,
+    "game: @ac/shared": 13,
+    "game: (root)": 11,
+    "idle": 9,
+    "three.js: scene graph": 9,
+    "game: effects": 6,
+    "game: network": 5,
+    "browser (program)": 4,
+    "game: scene": 3,
+    "three.js: draw submission": 1,
+    "game: telemetry": 1,
+    "game: animation": 1
+   }
+  },
+  {
+   "start": 14854,
+   "dur": 141,
+   "block": 3,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "scripts": [
+    "7ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "6ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "12ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "6ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "8ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "38ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "28 ms  toRGBAWithPalette src/file-types/Texture.ts:267",
+    "7 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "7 ms  (garbage collector) :0",
+    "7 ms  decompressDxt1Block src/file-types/DxtUtil.ts:11",
+    "5 ms  hashPaletteColors src/models/TextureManager.ts:10",
+    "5 ms  onSessionEvent src/main.ts:14822",
+    "4 ms  readBytes src/DatReader.ts:65",
+    "4 ms  createMesh src/models/ModelRenderer.ts:51"
+   ],
+   "incl": [
+    "92 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "91 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "91 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "91 ms  receive src/network/NetWorkerClient.ts:53",
+    "89 ms  time src/telemetry/MainThreadCost.ts:143",
+    "89 ms  dispatch src/main.ts:15392",
+    "88 ms  onSessionEvent src/main.ts:14822",
+    "88 ms  (anon) src/main.ts:15392",
+    "83 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "82 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "80 ms  handleObjectCreateOrUpdateInner src/main.ts:7313",
+    "80 ms  handleObjectCreateOrUpdate src/main.ts:7292",
+    "80 ms  onObjectCreate src/main.ts:7556",
+    "77 ms  createObject src/world/ServerObjectManager.ts:680"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 62,
+    "game: models": 25,
+    "game: (root)": 10,
+    "three.js: scene graph": 8,
+    "game: world": 8,
+    "gc": 7,
+    "three.js: other": 4,
+    "game: network": 2,
+    "game: @ac/shared": 2,
+    "game: @ac/network": 2,
+    "game: ui": 2,
+    "other": 1,
+    "game: terrain": 1,
+    "game: effects": 1,
+    "game: telemetry": 1,
+    "browser (program)": 1,
+    "idle": 1,
+    "game: animation": 1,
+    "game: utils": 1
+   }
+  },
+  {
+   "start": 15290,
+   "dur": 332,
+   "block": 270,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "scripts": [
+    "319ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "145 ms  texSubImage2D :0",
+    "42 ms  getParameters deps/three.js:36479",
+    "12 ms  patchLambertFragment src/models/RetailLighting.ts:340",
+    "10 ms  cloneUniforms deps/three.js:21082",
+    "9 ms  shaderSource :0",
+    "8 ms  (garbage collector) :0",
+    "8 ms  getProgram deps/three.js:42725",
+    "6 ms  patchSamplerBias src/models/TextureSamplerPrefs.ts:174"
+   ],
+   "incl": [
+    "312 ms  frameStep src/main.ts:15921",
+    "312 ms  animate src/main.ts:15833",
+    "306 ms  startCoverWarm src/scene/RendererWarmup.ts:563",
+    "306 ms  tick src/scene/RendererWarmup.ts:503",
+    "159 ms  initTextures src/scene/RendererWarmup.ts:936",
+    "154 ms  uploadTexture deps/three.js:39181",
+    "154 ms  setTexture2D deps/three.js:39003",
+    "154 ms  WebGLRenderer.initTexture deps/three.js:43422",
+    "145 ms  texSubImage2D :0",
+    "145 ms  texSubImage2D deps/three.js:38500",
+    "145 ms  updateTexture deps/three.js:39134",
+    "140 ms  traverse deps/three.js:7273",
+    "137 ms  WebGLRenderer.compileAsync deps/three.js:42404",
+    "136 ms  WebGLRenderer.compile deps/three.js:42351"
+   ],
+   "area": {
+    "native": 159,
+    "three.js: draw submission": 55,
+    "three.js: other": 43,
+    "game: models": 31,
+    "game: scene": 16,
+    "idle": 12,
+    "gc": 8,
+    "three.js: scene graph": 3,
+    "game: (root)": 2,
+    "game: telemetry": 1,
+    "game: world": 1,
+    "game: ui": 1
+   }
+  },
+  {
+   "start": 15622,
+   "dur": 58,
+   "block": 0,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "scripts": [
+    "11ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "6ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "6ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "9ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "5 ms  updateMatrixWorld deps/three.js:7337",
+    "4 ms  compose deps/three.js:6066",
+    "3 ms  selectDegradeLevel src/models/DegradeLod.ts:38",
+    "3 ms  queryBox src/world/CollisionGrid.ts:53",
+    "3 ms  update src/animation/AnimationPlayer.ts:156",
+    "3 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "3 ms  overridesUpdate src/scene/HiddenSubtreeMatrixSkip.ts:6",
+    "3 ms  traverse deps/three.js:7273"
+   ],
+   "incl": [
+    "54 ms  frameStep src/main.ts:15921",
+    "46 ms  (anon) src/main.ts:15826",
+    "46 ms  worker.onmessage src/scene/BackgroundTicker.ts:36",
+    "17 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "17 ms  skipDraw src/scene/SceneManager.ts:317",
+    "10 ms  animate src/main.ts:15833",
+    "10 ms  updateMatrixWorld deps/three.js:7337",
+    "10 ms  tick src/scene/RendererWarmup.ts:503",
+    "6 ms  updateMatrix deps/three.js:7314",
+    "5 ms  updateAnimations src/world/ServerObjectManager.ts:2251",
+    "5 ms  WebGLRenderer.compile deps/three.js:42351",
+    "5 ms  WebGLRenderer.compileAsync deps/three.js:42404",
+    "5 ms  catchUpCover src/scene/RendererWarmup.ts:799",
+    "4 ms  update src/world/RemotePhysics.ts:626"
+   ],
+   "area": {
+    "three.js: scene graph": 17,
+    "game: scene": 9,
+    "game: models": 6,
+    "three.js: other": 5,
+    "game: animation": 4,
+    "game: effects": 3,
+    "game: world": 3,
+    "game: network": 2,
+    "game: ui": 2,
+    "game: (root)": 2,
+    "three.js: raycast": 1,
+    "game: player": 1,
+    "native": 1,
+    "game: terrain": 1,
+    "idle": 1
+   }
+  },
+  {
+   "start": 16974,
+   "dur": 75,
+   "block": 13,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "scripts": [
+    "62ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "26 ms  getProgramInfoLog :0",
+    "5 ms  getParameters deps/three.js:36479",
+    "3 ms  onFirstUse deps/three.js:36301",
+    "3 ms  bufferData :0",
+    "2 ms  createBuffer :0",
+    "2 ms  setup deps/three.js:33044",
+    "2 ms  getShaderInfoLog :0",
+    "2 ms  getUniformLocation :0"
+   ],
+   "incl": [
+    "63 ms  frameStep src/main.ts:15921",
+    "63 ms  animate src/main.ts:15833",
+    "58 ms  renderSweepPass src/scene/RendererWarmup.ts:957",
+    "58 ms  tick src/scene/RendererWarmup.ts:503",
+    "58 ms  WebGLRenderer.render deps/three.js:42448",
+    "50 ms  renderObjects deps/three.js:42692",
+    "50 ms  renderScene deps/three.js:42612",
+    "50 ms  renderObject deps/three.js:42706",
+    "49 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "49 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "49 ms  wrapped src/telemetry/MainThreadCost.ts:310",
+    "42 ms  setProgram deps/three.js:42832",
+    "33 ms  onFirstUse deps/three.js:36301",
+    "33 ms  WebGLProgram.getUniforms deps/three.js:36348"
+   ],
+   "area": {
+    "native": 36,
+    "three.js: draw submission": 12,
+    "idle": 10,
+    "three.js: other": 9,
+    "three.js: scene graph": 4,
+    "game: @ac/shared": 2,
+    "game: scene": 1,
+    "game: models": 1
+   }
+  },
+  {
+   "start": 22512,
+   "dur": 50,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "scripts": [
+    "43ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "35 ms  getImageData :0",
+    "1 ms  setProgram deps/three.js:42832",
+    "1 ms  projectObject deps/three.js:42552",
+    "1 ms  needsUpdate deps/three.js:33120",
+    "1 ms  applySurfaceCellVisibility src/world/buildingCells.ts:123",
+    "1 ms  queryBox src/world/CollisionGrid.ts:53",
+    "1 ms  setTexture2D deps/three.js:39003",
+    "1 ms  get src/scene/HiddenSubtreeMatrixSkip.ts:28"
+   ],
+   "incl": [
+    "43 ms  frameStep src/main.ts:15921",
+    "43 ms  animate src/main.ts:15833",
+    "41 ms  render src/scene/SceneManager.ts:288",
+    "35 ms  getImageData :0",
+    "35 ms  sampleCanvasLuma src/scene/CanvasLuma.ts:2",
+    "35 ms  flushLuma src/scene/SceneManager.ts:234",
+    "6 ms  WebGLRenderer.render deps/three.js:42448",
+    "4 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "4 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "4 ms  wrapped src/telemetry/MainThreadCost.ts:310",
+    "4 ms  renderObject deps/three.js:42706",
+    "4 ms  renderObjects deps/three.js:42692",
+    "4 ms  renderScene deps/three.js:42612",
+    "3 ms  setProgram deps/three.js:42832"
+   ],
+   "area": {
+    "native": 35,
+    "idle": 6,
+    "three.js: other": 3,
+    "game: world": 2,
+    "three.js: draw submission": 1,
+    "three.js: scene graph": 1,
+    "browser (program)": 1,
+    "game: scene": 1
+   }
+  }
+ ],
+ "longRaf": [
+  {
+   "t": 12402,
+   "d": 250,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 12618,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 12952,
+   "d": 267,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 14852,
+   "d": 533,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 14985,
+   "d": 133,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 15035,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 15619,
+   "d": 317,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 17035,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "st": 4,
+   "cover": true,
+   "hid": true
+  }
+ ],
+ "tunnelCadence": {
+  "main": {
+   "frames": 373,
+   "maxGapMs": 533.3,
+   "gapsOver50": 3,
+   "gapsOver100": 3,
+   "p95GapMs": 16.8,
+   "source": "main-raf",
+   "spans": 1,
+   "spanEdges": [
+    {
+     "start": 14318.4,
+     "end": 21551.9,
+     "entryGapMs": 16.6,
+     "exitGapMs": 16.6
+    }
+   ],
+   "maxEntryGapMs": 16.6,
+   "maxExitGapMs": 16.6
+  },
+  "portalTunnel": null
+ },
+ "coveredCadence": {
+  "main": {
+   "frames": 313,
+   "maxGapMs": 533.3,
+   "gapsOver50": 3,
+   "gapsOver100": 3,
+   "p95GapMs": 16.8,
+   "source": "main-raf",
+   "spans": 1,
+   "spanEdges": [
+    {
+     "start": 14318.4,
+     "end": 20551.8,
+     "entryGapMs": 16.6,
+     "exitGapMs": 16.7
+    }
+   ],
+   "maxEntryGapMs": 16.6,
+   "maxExitGapMs": 16.7
+  },
+  "portalTunnel": null
+ },
+ "coverSplit": {
+  "loaf": {
+   "n": 8,
+   "covered": {
+    "n": 4,
+    "over100": 2,
+    "over250": 1,
+    "worstMs": 332
+   },
+   "visible": {
+    "n": 1,
+    "over100": 0,
+    "over250": 0,
+    "worstMs": 50
+   },
+   "edge": {
+    "n": 1,
+    "over100": 1,
+    "over250": 1,
+    "worstMs": 550
+   },
+   "unknown": {
+    "n": 2,
+    "over100": 1,
+    "over250": 1,
+    "worstMs": 287
+   }
+  },
+  "raf": {
+   "n": 8,
+   "covered": {
+    "n": 5,
+    "over100": 3,
+    "over250": 2,
+    "worstMs": 533
+   },
+   "visible": {
+    "n": 1,
+    "over100": 1,
+    "over250": 1,
+    "worstMs": 267
+   },
+   "edge": {
+    "n": 0,
+    "over100": 0,
+    "over250": 0,
+    "worstMs": 0
+   },
+   "unknown": {
+    "n": 2,
+    "over100": 1,
+    "over250": 0,
+    "worstMs": 250
+   }
+  }
+ },
+ "compileTraceFrames": [
+  {
+   "at": 12947.199999988079,
+   "workMs": 12.199999988079071,
+   "warmupMs": 9.300000011920929,
+   "renderMs": 1,
+   "covered": false,
+   "worldHidden": false,
+   "tunnelState": 0,
+   "warm": "idle",
+   "programs": [
+    "MeshLambertMaterial:672030d2",
+    "MeshLambertMaterial:17472912",
+    "MeshLambertMaterial:ec849506"
+   ]
+  },
+  {
+   "at": 15621.199999988079,
+   "workMs": 319.30000001192093,
+   "warmupMs": 314.39999997615814,
+   "renderMs": 2.5,
+   "covered": true,
+   "worldHidden": true,
+   "tunnelState": 4,
+   "warm": "compiling",
+   "programs": [
+    "ShaderMaterial:c96efd36",
+    "MeshLambertMaterial:af15e4f4",
+    "MeshLambertMaterial:6fd73fcb",
+    "MeshLambertMaterial:c0d8be4d",
+    "MeshBasicMaterial:44cc370b",
+    "MeshBasicMaterial:b41f44a9",
+    "MeshLambertMaterial:a10c874c",
+    "MeshLambertMaterial:fe22de8f",
+    "MeshLambertMaterial:31b4f80a",
+    "MeshLambertMaterial:33dce981",
+    "MeshLambertMaterial:42fec1f8",
+    "MeshLambertMaterial:91ad83df",
+    "MeshLambertMaterial:6a16081e",
+    "MeshLambertMaterial:28b7d67a",
+    "MeshLambertMaterial:cc1ea02f",
+    "MeshLambertMaterial:a4e44a72",
+    "MeshLambertMaterial:74885458",
+    "MeshLambertMaterial:1dfc8f4f",
+    "MeshLambertMaterial:c20d5659",
+    "MeshLambertMaterial:782d1d8a",
+    "MeshLambertMaterial:c3b5b8e3",
+    "MeshLambertMaterial:36d903c5",
+    "MeshLambertMaterial:c1a460fe",
+    "MeshLambertMaterial:62922b7b",
+    "MeshLambertMaterial:210ce9f5",
+    "MeshLambertMaterial:845569ed",
+    "MeshLambertMaterial:19d1f554",
+    "MeshLambertMaterial:a86f8368",
+    "MeshLambertMaterial:99fc8a83",
+    "MeshLambertMaterial:a019a33a"
+   ]
+  },
+  {
+   "at": 15634.300000011921,
+   "workMs": 11.5,
+   "warmupMs": 4.699999988079071,
+   "renderMs": 2.200000047683716,
+   "covered": true,
+   "worldHidden": true,
+   "tunnelState": 4,
+   "warm": "compiling",
+   "programs": [
+    "MeshLambertMaterial:639ace8e",
+    "MeshLambertMaterial:595d401b",
+    "MeshLambertMaterial:fd803a7a"
+   ]
+  }
+ ],
+ "rendererWarmup": {
+  "phase": "idle",
+  "stats": {
+   "coverWarms": 1,
+   "sweepRenders": 5,
+   "texturesInitialized": 615,
+   "playCompiles": 0,
+   "playUploadRenders": 0,
+   "precompiles": 1,
+   "sliceSteps": 0,
+   "slicedBatches": 0,
+   "slicedLinks": 0,
+   "sliceMaxStepMs": 0,
+   "sliceRefreshes": 0,
+   "uploadKindsLinked": 0,
+   "variantsCompiled": 4,
+   "catchUpCompiles": 1,
+   "catchUpObjects": 7,
+   "catchUpScans": 20,
+   "variantBatches": 1,
+   "compileErrors": 0,
+   "variantQueueMax": 4,
+   "variantsSkippedBySignature": 936,
+   "catchUpMsTotal": 37,
+   "catchUpScanMsTotal": 35.499999940395355,
+   "variantMsTotal": 4.5,
+   "texturesDrained": 3
+  }
+ },
+ "parallelShaderCompile": true
+}

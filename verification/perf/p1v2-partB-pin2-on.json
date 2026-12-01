@@ -1,0 +1,42 @@
+[
+ {
+  "x": 0,
+  "f": "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\ead5c1b3-796b-4bea-b092-e02fda9e214b\\scratchpad\\partB\\pin2-on-0.png",
+  "st": 3,
+  "workerFramesSince": 65,
+  "swaps": 0,
+  "state": "ready"
+ },
+ {
+  "x": 0.5,
+  "f": "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\ead5c1b3-796b-4bea-b092-e02fda9e214b\\scratchpad\\partB\\pin2-on-0.5.png",
+  "st": 3,
+  "workerFramesSince": 72,
+  "swaps": 0,
+  "state": "ready"
+ },
+ {
+  "x": 1,
+  "f": "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\ead5c1b3-796b-4bea-b092-e02fda9e214b\\scratchpad\\partB\\pin2-on-1.png",
+  "st": 3,
+  "workerFramesSince": 79,
+  "swaps": 0,
+  "state": "ready"
+ },
+ {
+  "x": 2,
+  "f": "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\ead5c1b3-796b-4bea-b092-e02fda9e214b\\scratchpad\\partB\\pin2-on-2.png",
+  "st": 3,
+  "workerFramesSince": 58,
+  "swaps": 0,
+  "state": "ready"
+ },
+ {
+  "x": 3.5,
+  "f": "C:\\Users\\danie\\AppData\\Local\\Temp\\claude\\35cd3d1de4bb2966\\ead5c1b3-796b-4bea-b092-e02fda9e214b\\scratchpad\\partB\\pin2-on-3.5.png",
+  "st": 3,
+  "workerFramesSince": 65,
+  "swaps": 0,
+  "state": "ready"
+ }
+]
