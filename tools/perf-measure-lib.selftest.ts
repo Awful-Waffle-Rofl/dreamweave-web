@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, contentSizeInWindow, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
 
 let fail = 0;
@@ -297,4 +297,50 @@ eq('durations: a mid-window gap with zero records holds the last known state acr
 eq('warmupDelta max-type: a mark that rose reports `after`', warmupDelta({ variantQueueMax: 10, compiled: 5 }, { variantQueueMax: 40, compiled: 9 }), { variantQueueMax: 40, compiled: 4 });
 eq('warmupDelta max-type: an unchanged mark is null, never 0 or a subtraction', warmupDelta({ variantQueueMax: 40 }, { variantQueueMax: 40 }), { variantQueueMax: null });
 eq('warmupDelta max-type: matches case-insensitively; a mark that appeared only in `after` reports it', warmupDelta({}, { peakMAXdepth: 7, other: 1 }), { peakMAXdepth: 7, other: 1 });
+
+// --- PERF.p1-warm-timeline: timeline slicing / summary, content size, comparison ---
+const ms0 = { traverseCollect: 0, initTextures: 0, compileAsyncCall: 0, sweepPass: 0, textureDrain: 0, catchUpScan: 0, catchUpWalk: 0, catchUpCompile: 0, variantBatch: 0, sliceStep: 0, precompile: 0, playWarm: 0, programSignature: 0, variantFor: 0 };
+const rec = (t: number, covered: boolean, ms: Partial<typeof ms0>, why: string[] = [], warmStart: WarmTimelineRecord['warmStart'] = null): WarmTimelineRecord => ({ t, covered, phaseBefore: 'idle', phaseAfter: 'idle', why, ms: { ...ms0, ...ms }, warmStart });
+const scene = { drawables: 900, materials: 300, serverObjects: 120, textures: 250, sinceCoverMs: 1500, sinceVersionMs: 260 };
+const tlRecs = [
+  rec(900, true, { catchUpScan: 2 }),
+  rec(1000, true, { traverseCollect: 40, initTextures: 120, compileAsyncCall: 300, programSignature: 3, variantFor: 1 }, ['quiet'], { ...scene }),
+  rec(1100, true, { variantBatch: 7, programSignature: 1 }),
+  rec(1200, true, { sweepPass: 5 }),
+  rec(1300, false, { playWarm: 0.5 }, ['noteAdded']),
+  rec(5000, true, { traverseCollect: 10 }, ['quiet', 'reWarm'], { ...scene, drawables: 950 }),
+];
+eq('timelineInWindow: inclusive bounds, null passes through', [timelineInWindow(tlRecs, 1000, 1200)!.map((r) => r.t), timelineInWindow(null, 0, 1)], [[1000, 1100, 1200], null]);
+const sum = warmTimelineSummary(timelineInWindow(tlRecs, 950, 1400)!, 400);
+eq('summary: covered ms by step, nested steps (programSignature / variantFor) kept out of the totals', [sum.coveredMsByStep, sum.coveredMs, sum.nestedMs], [{ traverseCollect: 40, initTextures: 120, compileAsyncCall: 300, variantBatch: 7, sweepPass: 5 }, 472, { programSignature: 4, variantFor: 1 }]);
+eq('summary: uncovered warm ms is its own total', [sum.uncoveredMsByStep, sum.uncoveredMs], [{ playWarm: 0.5 }, 0.5]);
+eq('summary: first warm start, its delay after state 4 began, why, scene', sum.firstWarmStart, { t: 1000, delayAfterState4Ms: 600, why: ['quiet'], sinceCoverMs: 1500, sinceVersionMs: 260, scene: { drawables: 900, materials: 300, serverObjects: 120, textures: 250 } });
+eq('summary: the first warm start AT OR AFTER state 4 is the one reported', warmTimelineSummary(tlRecs, 2000).firstWarmStart?.t, 5000);
+eq('summary: no state 4 -> the first start, delay null', [warmTimelineSummary(tlRecs, null).firstWarmStart?.t, warmTimelineSummary(tlRecs, null).firstWarmStart?.delayAfterState4Ms], [1000, null]);
+eq('summary: ring full and the window starts before the first record -> mayBeTruncated', [warmTimelineSummary(tlRecs, null, { ringFull: true, windowStart: 0 }).mayBeTruncated, warmTimelineSummary(tlRecs, null, { ringFull: false, windowStart: 0 }).mayBeTruncated, warmTimelineSummary(tlRecs, null, { ringFull: true, windowStart: 950 }).mayBeTruncated], [true, false, false]);
+eq('summary: no warm start -> null', warmTimelineSummary([rec(1, true, { sweepPass: 1 })], 0).firstWarmStart, null);
+eq('firstStateStart: the first entry into the state at or after `from`', [firstStateStart([{ t: 10, st: 3 }, { t: 20, st: 4 }, { t: 30, st: 4 }, { t: 40, st: 0 }, { t: 50, st: 4 }], 4), firstStateStart([{ t: 10, st: 3 }, { t: 20, st: 4 }, { t: 30, st: 4 }, { t: 40, st: 0 }, { t: 50, st: 4 }], 4, 25), firstStateStart([{ t: 1, st: 0 }], 4)], [20, 50, null]);
+const css = [{ t: 100, st: 4, size: { serverObjects: 10 } }, { t: 300, st: 0, size: { serverObjects: 40 } }, { t: 900, st: 4, size: { serverObjects: 41 } }];
+eq('contentSizeInWindow: first state-4 and the state-0 after it, per window', [contentSizeInWindow(css, 0, 500)?.atState4?.t, contentSizeInWindow(css, 0, 500)?.atState0?.t, contentSizeInWindow(css, 800, 1000)?.atState0, contentSizeInWindow(null, 0, 1)], [100, 300, null, null]);
+eq('contentSizeInWindow: a state-0 sample from BEFORE the window\'s state 4 (the previous tunnel\'s end) is not the arrival\'s', contentSizeInWindow([{ t: 50, st: 0, size: { serverObjects: 1 } }, ...css], 0, 500)?.atState0?.t, 300);
+const lh = (server: number, worst: number, warmStart = 1000) => ({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: worst, worstRafMs: worst, coverSplit: { loaf: { visible: { n: 1, worstMs: worst }, covered: { n: 2, worstMs: 50 } } },
+  contentSize: { atState4: { size: { serverObjects: 5, sceneObjects: 50 } }, atState0: { size: { serverObjects: server, sceneObjects: 3000, landblockModelsPlaced: 700, textures: 500, geometries: 400, programs: 60 } } },
+  warmTimelineSummary: { ...warmTimelineSummary(tlRecs.map((r) => (r.warmStart ? { ...r, t: warmStart } : r)), 400) }, firstDrawUploads: { totals: { textures: 3, geometries: 4, renderMs: 9 } } });
+const m1 = loginHitchMeasures(lh(100, 300));
+eq('loginHitchMeasures: content keys first-class, cost measures read', [m1['content.serverObjects@state0'], m1['content.warmStart.drawables'], m1.worstLoafMs, m1['warm.coveredMs'], m1['warm.startDelayAfterState4Ms'], m1['firstDraw.textures'], m1['warm.covered.initTextures']], [100, 900, 300, 484, 600, 3, 120]);
+eq('loginHitchMeasures: an old file (no timeline, no content) gives nulls, never zeros', [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: 5 })['content.serverObjects@state0'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['warm.coveredMs']], [null, null]);
+eq('median: odd, even, empty', [median([3, 1, 2]), median([4, 1, 3, 2]), median([])], [2, 2.5, null]);
+const same = compareRuns([loginHitchMeasures(lh(100, 300)), loginHitchMeasures(lh(104, 320))], [loginHitchMeasures(lh(98, 200)), loginHitchMeasures(lh(101, 220))]);
+eq('compareRuns: content within 10% -> comparable, content rows first, medians and delta', [same.comparable, same.reason, same.rows[0].content, same.rows.find((r) => r.measure === 'worstLoafMs')!.a, same.rows.find((r) => r.measure === 'worstLoafMs')!.b, same.rows.find((r) => r.measure === 'worstLoafMs')!.delta], [true, null, true, 310, 210, 100]);
+eq('compareRuns: every content row precedes every cost row', same.rows.findIndex((r) => !r.content) > same.rows.map((r) => r.content).lastIndexOf(true), true);
+const differ = compareRuns([loginHitchMeasures(lh(3333, 300))], [loginHitchMeasures(lh(796, 200))]);
+eq('compareRuns: content differs > 10% -> "content differs, not comparable", naming the measure', [differ.comparable, /^content differs, not comparable/.test(differ.reason ?? ''), /content\.serverObjects@state0 3333 vs 796/.test(differ.reason ?? '')], [false, true, true]);
+eq('compareRuns: exactly 10% is still comparable; 11% is not', [compareRuns([{ 'content.x': 100 }], [{ 'content.x': 90 }]).comparable, compareRuns([{ 'content.x': 100 }], [{ 'content.x': 89 }]).comparable], [true, false]);
+eq('compareRuns: no content measured on both sides -> not comparable', [compareRuns([{ worst: 1 }], [{ worst: 2 }]).comparable, compareRuns([{ 'content.x': 1 }], [{ 'content.x': null }]).comparable], [false, false]);
+const hp = { arrive: [{ stop: 'holtburg', stateDurationsMs: { '4': 1800 }, contentSize: { atState0: { size: { serverObjects: 70, sceneObjects: 900 } }, after: { serverObjects: 75 } }, warmTimelineSummary: sum }, { stop: 'holtburg', stateDurationsMs: { '4': 900 }, contentSize: { atState0: null, after: { serverObjects: 60 } }, warmTimelineSummary: null }] };
+const hm = hitchArriveMeasures(hp);
+eq('hitchArriveMeasures: per stop (repeat stops numbered), content falls back to the after sample', [hm['content.holtburg.serverObjects'], hm['holtburg.state4Ms'], hm['holtburg.warm.coveredMs'], hm['content.holtburg#2.serverObjects'], hm['holtburg#2.warm.coveredMs']], [70, 1800, 472, 60, null]);
+eq('resultMeasures: kind by file shape', [resultMeasures(lh(1, 1))?.kind, resultMeasures(hp)?.kind, resultMeasures({ summaries: [] })], ['login-hitch', 'hitch', null]);
+eq('parseSides: NAME= starts a side; following files join it', parseSides(['cost=a.json', 'b.json', 'base=c.json', 'd.json']), [{ name: 'cost', files: ['a.json', 'b.json'] }, { name: 'base', files: ['c.json', 'd.json'] }]);
+eq('tagError: undefined ok, safe tag ok, path or space refused', [tagError(undefined), tagError('cost-1'), tagError('../x') !== null, tagError('a b') !== null, tagError('') !== null], [null, null, true, true, true]);
 process.exit(fail ? 1 : 0);

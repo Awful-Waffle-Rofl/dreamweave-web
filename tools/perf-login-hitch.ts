@@ -37,6 +37,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
+import { CONTENT_SIZE_RECORDER_JS, FIRST_DRAW_UPLOADS_JS, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, tagError, warmTimelineSummary, type ContentSizeSample, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
@@ -44,6 +45,7 @@ const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? a
 const MIN_MS = Number(arg('min-ms') ?? 50);
 const THROTTLE = Number(arg('throttle') ?? 1);
 const TAG = arg('tag');
+if (tagError(TAG)) { console.error(`[perf-login-hitch] ${tagError(TAG)}`); process.exit(2); }
 refuseAttach('perf-login-hitch', args);
 const sess = sessionArgs(args);
 const TARGET_URL = gameUrl({ cb: 'loginhitch' });
@@ -56,7 +58,8 @@ const INIT = `(() => {
     .observe({ type: 'long-animation-frame', buffered: true });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ start: e.startTime, dur: e.duration }); }).observe({ type: 'longtask', buffered: true });
 })();
-${PORTAL_RECORDER_JS}`;
+${PORTAL_RECORDER_JS}
+${CONTENT_SIZE_RECORDER_JS}`;
 
 const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT });
 let navs = 0;
@@ -94,6 +97,10 @@ const lt = ltAll.filter((e) => e.start >= keepFrom);
 const stall = await page.evaluate(STALL_PROBE_JS) as { compileTrace: unknown[] | null; warmupStats: Record<string, number> | null; warmupPhase: string | null; parallelShaderCompile: boolean | null } | null;
 // window.__ac.portalTunnel.frames: written by the worker tunnel PR; null until it exists.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
+// PERF.p1-warm-timeline (additive; null on a build or page without debug globals): the warm-up timeline, content size, first-draw uploads.
+const warmTimelineAll = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineRecord[] | null;
+const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
+const firstDrawUploads = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as { totals: Record<string, number>; frames: unknown[] } | null;
 const endT = await page.evaluate('performance.now()') as number;
 await browser.close();
 
@@ -127,6 +134,9 @@ const records: StateRecord[] = fr.map(stateRecordOf); // tunnel = isTunnelVisibl
 const stateSeq: Array<{ t: number; st: unknown; cover: boolean | null; hid: boolean | null }> = [];
 for (const f of fr) { const l = stateSeq[stateSeq.length - 1]; if (!l || l.st !== f.st || l.cover !== f.cover || l.hid !== f.hid) stateSeq.push({ t: Math.round(f.t), st: f.st, cover: f.cover, hid: f.hid }); }
 
+const warmTimeline = warmTimelineAll ? warmTimelineAll.filter((r) => r.t >= keepFrom) : null;
+const state4Start = firstStateStart(fr, 4, keepFrom === -Infinity ? -Infinity : keepFrom);
+const contentWin = contentSizeInWindow(contentSamples, keepFrom, Infinity);
 const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
   start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block),
   ...tagLongFrame(records, e.start, e.start + e.dur),
@@ -154,8 +164,17 @@ const out = {
   compileTraceFrames: stall?.compileTrace ?? null,
   rendererWarmup: stall ? { phase: stall.warmupPhase, stats: stall.warmupStats } : null,
   parallelShaderCompile: stall?.parallelShaderCompile ?? null,
+  // Additive (PERF.p1-warm-timeline). contentSize = window.__ac.contentSize at the first frame of state 4 and of state 0 after it;
+  // warmTimeline = window.__ac.rendererWarmup.timeline() (the ring keeps the last 512 ticks that did work; t = the frame's rAF time);
+  // warmTimelineSummary: covered / uncovered warm ms by step, the first warm start's delay after state 4 began and its why, the scene
+  // it traversed; firstDrawUploads = textures / geometries the world's own draw uploaded first. All null without debug globals.
+  contentSize: contentWin ? { ...contentWin, samples: contentSamples } : null,
+  state4StartMs: state4Start === null ? null : Math.round(state4Start),
+  warmTimelineSummary: warmTimeline ? warmTimelineSummary(warmTimeline, state4Start, { ringFull: (warmTimelineAll?.length ?? 0) >= 512, windowStart: t0Page }) : null,
+  warmTimeline,
+  firstDrawUploads,
 };
-console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })) }, null, 1));
+console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })), warmTimeline: out.warmTimeline ? `${out.warmTimeline.length} records` : null, contentSize: out.contentSize ? { atState4: out.contentSize.atState4, atState0: out.contentSize.atState0 } : null, firstDrawUploads: out.firstDrawUploads?.totals ?? null }, null, 1));
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/login-hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
