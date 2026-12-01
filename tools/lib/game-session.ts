@@ -14,7 +14,11 @@
  *   AC_BRIDGE     bridge URL, default ws://localhost:9090
  *   AC_ACCOUNT    default testacjs2 on macOS (Jake plays testacjs there — a
  *                 probe on his account kicks his session and can teleport his
- *                 character), testacjs elsewhere (the cloud container)
+ *                 character), testacjs elsewhere (the cloud container). The
+ *                 perf / measurement tools pass role 'perf' and default to
+ *                 their own account, PERF_ACCOUNT (tools/lib/account-lock.ts).
+ *   AC_ACCOUNT_WAIT  seconds to wait for an account another tool holds
+ *                 (default 0 = refuse at once; at most 600)
  *   AC_PASSWORD   default = the account name
  *   AC_AUTOENTER  'false' → land on character select instead of the world
  *   AC_GPU        '1' → launch on the real GPU instead of SwiftShader (--gpu)
@@ -22,6 +26,13 @@
  *   AC_DW_FILES_DIR  (DreamWeave edition only, opt-in) a directory holding the operator's OWN local game files; when set, enterWorld /
  *                 enterCharSelect feed them to the first-run screen's file input (importDreamWeaveFilesIfRequested). Unset = nothing changes.
  *   AC_DW_IMPORT_TIMEOUT_MS  how long that import may take (default 1800000 = 30 min; the files are about 1.3 GB)
+ *
+ * Account lock: before a tool logs in, it claims (server, account) through
+ * tools/lib/account-lock.ts (enterWorld / enterCharSelect, and any page.goto on
+ * a page from openSession whose URL names an account). A second tool asking for
+ * a held account prints one line naming the holder and exits 75
+ * (ACCOUNT_LOCKED_EXIT) instead of logging in and dropping the first. The claim
+ * is released when the browser disconnects or the process exits.
  *
  * URL login (`?bridge=&account=&password=`) only works on the Vite dev server
  * or a VITE_ACJS_URL_OVERRIDES=1 build (packages/renderer/src/config/
@@ -35,6 +46,12 @@ import { fileURLToPath } from 'node:url';
 import { cameraZoomToJs } from './camera-pins.js';
 import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { pageTimeOf, sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
+import {
+  ACCOUNT_LOCKED_EXIT, ACCOUNT_SETUP_EXIT, AccountLockedError, PERF_ACCOUNT, PERF_CHARACTER, STAFF_CHECK_JS,
+  accountOf, claimAccount, defaultAccount, parseWaitSec, perfSetupProblem, serverTargetOf, targetOfHost,
+  type AccountClaim, type AccountRole,
+} from './account-lock.ts';
+export { PERF_ACCOUNT, PERF_CHARACTER, type AccountRole } from './account-lock.ts';
 
 /** Repo root (tools/lib/ → ../..). */
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -79,6 +96,63 @@ export interface SessionOptions {
   initScript?: string;
 }
 
+// -- Account lock (tools/lib/account-lock.ts) --------------------------------
+
+/** The running tool, for the lock's holder line: its script relative to the repo. */
+function toolName(): string {
+  const script = process.argv[1] ?? 'unknown';
+  const rel = script.startsWith(REPO) ? script.slice(REPO.length + 1) : script;
+  return rel.replace(/\\/g, '/');
+}
+
+/**
+ * Claim (server target, account) before logging in. On a held account this prints the one-line refusal, closes
+ * `browser` if one is open (not an attached, user-started one: `attached`), and exits ACCOUNT_LOCKED_EXIT. With `browser`,
+ * the claim is released when it disconnects.
+ * Tools that launch their own browser (not openSession) call this with the URL they are about to open.
+ */
+export async function claimAccountOrExit(login: { url?: string; account?: string; target?: string; /** Lock directory (self-test only; default per side). */ dir?: string }, browser?: Browser, attached = false): Promise<AccountClaim | null> {
+  const closeOwn = async (): Promise<void> => { if (browser && !attached) await browser.close().catch(() => {}); };
+  const account = (login.account ?? (login.url ? accountOf(login.url) : null))?.toLowerCase();
+  if (!account) return null; // the URL names no account (a launcher login supplies it separately)
+  const target = login.target ?? (login.url ? serverTargetOf(login.url) : 'unknown');
+  const wait = parseWaitSec(process.env.AC_ACCOUNT_WAIT);
+  if (wait.error) { console.error(`account-lock: ${wait.error}`); await closeOwn(); process.exit(2); }
+  try {
+    const claim = await claimAccount({ account, target, tool: toolName(), waitSec: wait.sec, dir: login.dir });
+    browser?.once('disconnected', () => claim.release());
+    return claim;
+  } catch (e) {
+    if (!(e instanceof AccountLockedError)) throw e;
+    console.error(e.message);
+    await closeOwn();
+    process.exit(ACCOUNT_LOCKED_EXIT);
+  }
+}
+
+/** Every page.goto on this page claims the account its URL names first (claimAccountOrExit). */
+function claimOnGoto(page: Page, browser: Browser, attached: boolean): void {
+  const goto = page.goto.bind(page);
+  page.goto = (async (url: string, options?: Parameters<Page['goto']>[1]) => {
+    await claimAccountOrExit({ url }, browser, attached);
+    return goto(url, options);
+  }) as Page['goto'];
+}
+
+/**
+ * Perf role only, on the perf default account: refuse to run on an account without its one-time setup
+ * (perfSetupProblem), with the exact console command. Exits ACCOUNT_SETUP_EXIT. Call once in the world.
+ */
+export async function assertPerfAccountReady(page: Page, account: string, browser?: Browser): Promise<void> {
+  if (account.toLowerCase() !== PERF_ACCOUNT) return;
+  const staff = await page.evaluate(STAFF_CHECK_JS).catch(() => null) as boolean | null;
+  const problem = perfSetupProblem(account, staff);
+  if (!problem) return;
+  console.error(problem);
+  await browser?.close().catch(() => {});
+  process.exit(ACCOUNT_SETUP_EXIT);
+}
+
 export interface UrlOptions {
   /** false → `autoenter=false` (land on character select). */
   autoenter?: boolean;
@@ -87,6 +161,8 @@ export interface UrlOptions {
   env?: NodeJS.ProcessEnv;
   /** Defaults to process.platform; decides the default account (see header). */
   platform?: NodeJS.Platform;
+  /** 'perf' = the perf / measurement tools' own default account (PERF_ACCOUNT) when AC_ACCOUNT is unset. */
+  role?: AccountRole;
 }
 
 /**
@@ -101,7 +177,7 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (!url) {
     const base = env.AC_BASE ?? 'http://localhost:3000/';
     const bridge = env.AC_BRIDGE ?? 'ws://localhost:9090';
-    const account = env.AC_ACCOUNT ?? ((opts.platform ?? process.platform) === 'darwin' ? 'testacjs2' : 'testacjs');
+    const account = defaultAccount({ role: opts.role, env, platform: opts.platform ?? process.platform });
     const password = env.AC_PASSWORD ?? account;
     url = `${base}?ace&bridge=${bridge}&account=${encodeURIComponent(account)}&password=${encodeURIComponent(password)}`;
   }
@@ -154,6 +230,7 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
     browser = await launchBrowser(opts);
     page = await browser.newPage({ viewport: opts.viewport ?? DEFAULT_VIEWPORT, ...(opts.bypassCSP ? { bypassCSP: true } : {}) });
   }
+  claimOnGoto(page, browser, !!opts.attach);
   if (opts.initScript) await page.addInitScript(opts.initScript);
   page.setDefaultTimeout(opts.timeoutMs ?? 120_000);
   page.on('dialog', (d) => void d.dismiss());
@@ -355,6 +432,8 @@ export interface EnterOptions extends SessionOptions, WaitOptions {
   settleMs?: number;
   /** Create a character with this name if the account has none. */
   createCharacter?: string;
+  /** 'perf': default to PERF_ACCOUNT (gameUrl role), create PERF_CHARACTER on it when it has none, and check its setup. */
+  role?: AccountRole;
 }
 
 /** What importDreamWeaveFilesIfRequested did. */
@@ -413,8 +492,12 @@ export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?:
 
 /** Launch, log in and wait for world entry. Throws if the world never comes up. */
 export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string; ms: number }> {
+  const url = opts.url ?? gameUrl({ cb: opts.cb, role: opts.role });
+  // Claim before launching: a refused tool never opens a browser. A launcher login names its account separately.
+  const claim = await claimAccountOrExit(opts.launcher ? { account: opts.launcher.account, target: targetOfHost(opts.launcher.bridge) } : { url });
   const { browser, page } = await openSession(opts);
-  const url = opts.url ?? gameUrl({ cb: opts.cb });
+  if (claim) browser.once('disconnected', () => claim.release());
+  if (opts.role === 'perf' && opts.createCharacter === undefined && accountOf(url) === PERF_ACCOUNT) opts = { ...opts, createCharacter: PERF_CHARACTER };
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
@@ -439,14 +522,17 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
     throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${url})`);
   }
   const ms = Date.now() - t0;
+  if (opts.role === 'perf') await assertPerfAccountReady(page, opts.launcher?.account ?? accountOf(url) ?? '', browser);
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
   return { browser, page, url, ms };
 }
 
 /** Launch with autoenter=false and wait for character select. */
 export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string }> {
+  const url = opts.url ?? gameUrl({ cb: opts.cb, autoenter: false, role: opts.role });
+  const claim = await claimAccountOrExit({ url });
   const { browser, page } = await openSession(opts);
-  const url = opts.url ?? gameUrl({ cb: opts.cb, autoenter: false });
+  if (claim) browser.once('disconnected', () => claim.release());
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90_000 });
   await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   if (!(await waitForCharSelect(page, { ...opts, url }))) {

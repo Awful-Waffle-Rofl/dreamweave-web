@@ -14,9 +14,11 @@
  * a C far above A+B's union signals a real leak.
  */
 import { chromium, type Page } from 'playwright';
+import { claimAccountOrExit, gameUrl } from './lib/game-session.ts';
 import { existsSync, writeFileSync } from 'node:fs';
 
-const URL = 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf2leak';
+// The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (claimAccountOrExit).
+const URL = gameUrl({ role: 'perf', cb: 'perf2leak' });
 const OUT = process.env.PERF2_OUT ?? '/tmp/perf2-leak-probe.json';
 
 async function inWorld(page: Page): Promise<boolean> {
@@ -114,6 +116,7 @@ async function sweep(page: Page): Promise<void> {
 
 async function main() {
   const REMOTE_CHROMIUM = '/opt/pw-browsers/chromium';
+  await claimAccountOrExit({ url: URL });
   const browser = await chromium.launch({
     headless: true,
     args: ['--enable-unsafe-swiftshader'],

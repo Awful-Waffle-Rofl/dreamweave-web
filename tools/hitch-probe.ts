@@ -114,9 +114,10 @@ if (throttleErr) { console.error(`[hitch-probe] ${throttleErr}`); process.exit(2
 const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 
 // This tool documents remote (production) runs, so a non-local target is a warning, not a refusal.
-const targetErr = localTargetError(gameUrl());
+const targetErr = localTargetError(gameUrl({ role: 'perf' }));
 if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
-const { browser, page } = await enterWorld({ gpu: args.includes('--gpu') });
+// The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (tools/lib/account-lock.ts).
+const { browser, page } = await enterWorld({ gpu: args.includes('--gpu'), role: 'perf' });
 const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 /** Teleport commands whose LoginComplete wait ran out (the run is then invalid). */

@@ -6,7 +6,7 @@
  *
  * Exits 3 when arrival (LoginComplete) was not seen. Refuses --attach and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * Usage: npx tsx tools/perf-park.ts --cmd "@teleloc 0x005E029C [29.9 -70.2 -18] 1 0 0 0" [--gpu] [--settle-ms 20000]
- * Local stack only; AC_ACCOUNT default testacjs (needs admin).
+ * Local stack only; AC_ACCOUNT default PERF_ACCOUNT (tools/lib/account-lock.ts; needs Developer or Admin).
  */
 import { adminCommand, enterWorld, gameUrl, sessionArgs } from './lib/game-session.ts';
 import { assertLocalTarget, refuseAttach } from './lib/perf-measure-lib.ts';
@@ -17,9 +17,9 @@ refuseAttach('perf-park', args);
 const CMD = arg('cmd');
 if (!CMD) { console.error('--cmd required'); process.exit(1); }
 const SETTLE = Number(arg('settle-ms') ?? 20000);
-const TARGET_URL = gameUrl();
+const TARGET_URL = gameUrl({ role: 'perf' });
 assertLocalTarget('perf-park', TARGET_URL);
-const { browser, page } = await enterWorld({ gpu: sessionArgs(args).gpu, url: TARGET_URL, timeoutMs: 420000 });
+const { browser, page } = await enterWorld({ gpu: sessionArgs(args).gpu, url: TARGET_URL, timeoutMs: 420000, role: 'perf' });
 let done = false;
 page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, CMD);

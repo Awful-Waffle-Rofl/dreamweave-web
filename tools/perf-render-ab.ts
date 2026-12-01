@@ -19,7 +19,7 @@
  */
 import { adminCommand, enterWorld } from './lib/game-session.ts';
 const TELE = process.env.TELE;
-const { browser, page } = await enterWorld({ gpu: true, createCharacter: process.env.CHAR, timeoutMs: 420000 });
+const { browser, page } = await enterWorld({ gpu: true, createCharacter: process.env.CHAR, timeoutMs: 420000, role: 'perf' });
 console.log('ENTERED', await page.evaluate('location.search'));
 if (TELE) { await adminCommand(page, TELE); }
 await page.waitForTimeout(25000);

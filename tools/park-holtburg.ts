@@ -1,12 +1,14 @@
 /**
- * Park the testacjs character at the Holtburg POI — the perf-baseline
+ * Park the perf account's character (PERF_ACCOUNT, tools/lib/account-lock.ts) at the Holtburg POI - the perf-baseline
  * location (0xA9B4 32532,34567). Run before measure-perf: its running
  * phase moves the character, so ratchet comparisons need a re-park.
  */
 import { chromium, type Page } from 'playwright';
+import { claimAccountOrExit, gameUrl } from './lib/game-session.ts';
 import { existsSync } from 'node:fs';
 
-const URL = 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=park';
+// The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (claimAccountOrExit).
+const URL = gameUrl({ role: 'perf', cb: 'park' });
 
 async function inWorld(page: Page): Promise<boolean> {
   return page.evaluate(`(() => {
@@ -16,6 +18,7 @@ async function inWorld(page: Page): Promise<boolean> {
 }
 
 async function main() {
+  await claimAccountOrExit({ url: URL });
   const browser = await chromium.launch({
     headless: true,
     args: ['--enable-unsafe-swiftshader'],

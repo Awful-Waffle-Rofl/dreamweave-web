@@ -31,9 +31,9 @@ const THROTTLE = args.includes('--throttle') ? Number(args[args.indexOf('--throt
 const YAW = args.includes('--yaw') ? Number(args[args.indexOf('--yaw') + 1]) : null;
 const IDLE = args.includes('--idle');
 refuseAttach('perf-profile-full', args);
-const TARGET_URL = gameUrl();
+const TARGET_URL = gameUrl({ role: 'perf' });
 assertLocalTarget('perf-profile-full', TARGET_URL);
-const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader'), url: TARGET_URL });
+const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader'), url: TARGET_URL, role: 'perf' });
 let done = false; page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi Holtburg'); for (let i = 0; i < 90 && !done; i++) await page.waitForTimeout(500); await page.waitForTimeout(5000);
 const cdp = await page.context().newCDPSession(page);

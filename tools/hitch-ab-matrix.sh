@@ -5,13 +5,13 @@
 # browser at a time (sequential). Compare afterwards with tools/hitch-ab.ts A=…-base-* B=…-fix-*.
 #
 # Usage: BASE_URL=http://localhost:3132/ FIX_URL=http://localhost:3131/ BRIDGE=ws://localhost:9131 \
-#          ACCOUNT=testacjs3 ROUNDS=3 THROTTLES='10 6' ROUTES='academy holtburg' TAG=myfix \
+#          ACCOUNT=perfacjs ROUNDS=3 THROTTLES='10 6' ROUTES='academy holtburg' TAG=myfix \
 #          zsh tools/hitch-ab-matrix.sh
 set -u
 cd "$(dirname "$0")/.."
 : "${BASE_URL:?base build URL}" "${FIX_URL:?branch build URL}"
 BRIDGE=${BRIDGE:-ws://localhost:9090}
-ACCOUNT=${ACCOUNT:-testacjs3}
+ACCOUNT=${ACCOUNT:-perfacjs}  # the perf tools' own account (PERF_ACCOUNT in tools/lib/account-lock.ts)
 ROUNDS=${ROUNDS:-3}
 THROTTLES=${THROTTLES:-10}
 ROUTES=${ROUTES:-academy holtburg}
