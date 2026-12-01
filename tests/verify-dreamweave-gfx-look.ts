@@ -241,9 +241,13 @@ describe('Phase 1: installed through the runtime', () => {
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('low'), setShaderExtension: () => {}, features: [installLook] });
     const r = fakeRenderer();
     let target: THREE.WebGLRenderTarget | null = null;
-    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => { target = r.target; });
-    expect(inst.shader.scaffold.dwRawLight.value).toBe(1);
-    expect(inst.shader.scaffold.dwCeiling.value).toBe(DW_LIGHT_CEILING_HDR);
+    let drawn: number[] = [];
+    // The scaffold values the GPU uses are the ones in force during the world draw (inert after it).
+    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => {
+      target = r.target;
+      drawn = [inst.shader.scaffold.dwRawLight.value, inst.shader.scaffold.dwCeiling.value];
+    });
+    expect(drawn).toEqual([1, DW_LIGHT_CEILING_HDR]);
     const u = r.quad!.material.uniforms;
     expect(u.dwStage_grade.value).toBe(1);
     expect(u.dwSourceRestore.value).toBe(1);
@@ -254,13 +258,24 @@ describe('Phase 1: installed through the runtime', () => {
     inst.uninstall();
   });
 
+  it('after a Low frame the scaffold is inert (raw light 0, ceiling 1): a retail-lit draw outside the world frame takes the retail line', () => {
+    const h = host();
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('low'), setShaderExtension: () => {}, features: [installLook] });
+    const r = fakeRenderer();
+    let drawn: number[] = [];
+    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => { drawn = [inst.shader.scaffold.dwRawLight.value, inst.shader.scaffold.dwCeiling.value]; });
+    expect(drawn).toEqual([1, DW_LIGHT_CEILING_HDR]);
+    expect([inst.shader.scaffold.dwRawLight.value, inst.shader.scaffold.dwCeiling.value]).toEqual([0, 1]);
+    inst.uninstall();
+  });
+
   it('a Low frame underground: no raw light, ceiling 1, dwHemi 0 (hemi is Classic there); grade still runs', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('low'), setShaderExtension: () => {}, features: [installLook], env: sealed(true) });
     const r = fakeRenderer();
-    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => {});
-    expect(inst.shader.scaffold.dwRawLight.value).toBe(0);
-    expect(inst.shader.scaffold.dwCeiling.value).toBe(1);
+    let drawn: number[] = [];
+    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => { drawn = [inst.shader.scaffold.dwRawLight.value, inst.shader.scaffold.dwCeiling.value]; });
+    expect(drawn).toEqual([0, 1]);
     setRetailShaderExtension(inst.shader.extension(), inst.shader.cacheKey());
     expect(compile('envcell').uniforms.dwHemi.value).toBe(0);
     expect(r.quad!.material.uniforms.dwStage_grade.value).toBe(1);
@@ -273,9 +288,11 @@ describe('Phase 1: installed through the runtime', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: () => {}, features: [installLook] });
     const r = fakeRenderer();
-    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => {});
-    expect(inst.shader.scaffold.dwRawLight.value).toBe(1);
-    expect(inst.shader.scaffold.dwCeiling.value).toBe(1);
+    let drawn: number[] = [];
+    h.frameHook!(r as unknown as THREE.WebGLRenderer, () => {
+      drawn = [inst.shader.scaffold.dwRawLight.value, inst.shader.scaffold.dwCeiling.value];
+    });
+    expect(drawn).toEqual([1, 1]);
     expect(r.quad?.material.uniforms.dwStage_grade?.value ?? 0).toBe(0);
     inst.uninstall();
   });

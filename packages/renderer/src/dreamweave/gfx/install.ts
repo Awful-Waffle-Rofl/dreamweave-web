@@ -87,8 +87,11 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const fanout = new GfxEffectsFanout(env);
   let attached = false;
 
-  // The scaffold's uniforms come first in every Enhanced frame, before any phase's hook.
-  pipeline.addFrameHook({ id: 'scaffold', before: (ctx) => registry.updateScaffold(ctx) });
+  // The scaffold's uniforms come first in every Enhanced frame, before any phase's hook. After the frame
+  // they go back to the defaults: they are shared by every Enhanced retail program, and a retail-lit draw
+  // outside this frame (the main-thread portal-space renderer while the world draw is skipped) must take
+  // the retail line, not this frame's raw branch and ceiling.
+  pipeline.addFrameHook({ id: 'scaffold', before: (ctx) => registry.updateScaffold(ctx), after: () => registry.resetScaffold() });
 
   const runtime: GfxRuntime = {
     pipeline,
