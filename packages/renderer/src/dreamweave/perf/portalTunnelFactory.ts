@@ -27,7 +27,7 @@ import type { ContextHealth } from '../../ui/ContextHealth.js';
 import { debugBag } from '../../utils/debugGlobals.js';
 import { isDreamWeave } from '../edition.js';
 import { recordPortalTunnelAssets } from './PortalTunnelAssets.js';
-import { PortalTunnelHost, WORKER_ERROR_PREFIX, type TunnelHostDeps, type TunnelSwapReason } from './PortalTunnelHost.js';
+import { PortalTunnelHost, type TunnelHostDeps, type TunnelSwapReason } from './PortalTunnelHost.js';
 import {
   PortalTunnelProxy, type PortalSpaceTunnel, type PortalTunnelGameHooks, type PortalTunnelMountArgs, type PortalTunnelProxyDeps,
 } from './PortalTunnelProxy.js';
@@ -147,8 +147,10 @@ export const PORTAL_TUNNEL_FRAMES_KEPT = 4000;
 /**
  * A worker that failed or no longer fits the page's context-level state is
  * replaced at most this many times a session. A pixel-ratio-only change
- * (browser zoom, another monitor) replaces it without counting; a Worker
- * error event (the script did not load, or threw uncaught) retires at once.
+ * (browser zoom, another monitor) replaces it without counting. A worker
+ * that failed before it ever reported ready, from its error event or an
+ * init / assets failure (isFatalBeforeReady), retires at once; a worker that
+ * was ready and then failed is a counted failure.
  */
 export const PORTAL_TUNNEL_MAX_REPLACEMENTS = 3;
 /** Streamed arrivals retry an incomplete recording at most this often (ms); a trailing retry catches the last batch. */
@@ -256,8 +258,9 @@ function retryAssets(s: Session): void {
  * ratio, context-level state) and a new worker was started (not ready until it
  * answers, so this mount draws on the main thread); 'retired' when the stale
  * or failed worker is released and every later tunnel draws on the main
- * thread: past the replacement cap, after a Worker error event, or when a
- * replacement could not be started.
+ * thread: past the replacement cap, after a failure before the worker ever
+ * reported ready (PortalTunnelHost.failedFatally), or when a replacement
+ * could not be started.
  */
 function refreshSession(s: Session): 'ok' | 'replaced' | 'retired' {
   if (s.retired) return 'retired';
@@ -265,9 +268,10 @@ function refreshSession(s: Session): 'ok' | 'replaced' | 'retired' {
   const failed = h.status === 'failed';
   const mismatch = failed || h.status === 'disposed' || h.lost ? 'none' : h.pageMismatch();
   if (!failed && mismatch === 'none') return 'ok';
+  const fatal = h.failedFatally; // read before dispose(), which leaves 'failed'
   h.dispose();
-  if (failed && (h.failureReason ?? '').startsWith(WORKER_ERROR_PREFIX)) {
-    return retire(s, `portal tunnel worker could not run (${h.failureReason}); the tunnel draws on the main thread from now on`);
+  if (fatal) {
+    return retire(s, `portal tunnel worker could not start (${h.failureReason}); the tunnel draws on the main thread from now on`);
   }
   // A pixel-ratio-only change (zoom, another monitor) is not a failure: replace without counting it.
   const counts = mismatch !== 'dpr';

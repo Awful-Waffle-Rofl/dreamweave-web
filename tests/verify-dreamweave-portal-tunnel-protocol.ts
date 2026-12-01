@@ -25,7 +25,7 @@ import {
   PORTAL_TUNNEL_FRAMES_KEPT, PORTAL_TUNNEL_MAX_REPLACEMENTS, PORTAL_TUNNEL_RECORD_RETRY_MS, type PortalSpaceTunnel,
 } from '../packages/renderer/src/dreamweave/perf/portalTunnelFactory.js';
 import { PortalTunnelProxy, WATCHDOG_FRAMES, WATCHDOG_MS, WATCHDOG_SWAP_MS } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProxy.js';
-import { TUNNEL_STATS_INTERVAL_MS, type MainToWorker } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProtocol.js';
+import { TUNNEL_STATS_INTERVAL_MS, type MainToWorker, type WorkerToMain } from '../packages/renderer/src/dreamweave/perf/PortalTunnelProtocol.js';
 import { setDebugGlobalsEnabledForTest } from '../packages/renderer/src/utils/debugGlobals.js';
 import { noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { normalizeTunnelFrames, PORTAL_TUNNEL_FRAMES_JS } from '../tools/lib/perf-measure-lib.js';
@@ -105,8 +105,12 @@ function tick(t: PortalSpaceTunnel, ms: number): void {
 const types = (msgs: Array<{ msg: MainToWorker }>): string[] => msgs.map((m) => m.msg.type);
 
 /** The current worker as the rig's fake Worker object (its event handlers). */
-const workerOf = (side: TunnelRig['side']): { onerror: (e: ErrorEvent) => void; onmessageerror: (e: MessageEvent) => void } =>
-  (side as unknown as { worker: { onerror: (e: ErrorEvent) => void; onmessageerror: (e: MessageEvent) => void } }).worker;
+type FakeWorkerHandlers = {
+  onerror: (e: ErrorEvent) => void;
+  onmessageerror: (e: MessageEvent) => void;
+  onmessage: (e: MessageEvent<WorkerToMain>) => void;
+};
+const workerOf = (side: TunnelRig['side']): FakeWorkerHandlers => (side as unknown as { worker: FakeWorkerHandlers }).worker;
 
 /** A failure that counts toward the replacement cap: the proxy's watchdog found the current worker silent. */
 function failWorker(): void { portalTunnelHost()!.silent(); }
@@ -791,10 +795,11 @@ describe('worker tunnel fallback hardening (on by default)', () => {
     });
   });
 
-  it('a Worker error event (the script did not load) retires at once, without using the replacements', () => {
+  it('a Worker error event before the worker ever reported ready (the script did not load) retires at once', () => {
     withWindow((win) => {
-      setup();
+      setup({ incomplete: true }); // no assets posted: the worker has not reported ready
       const tool = toolingOf(win)!;
+      expect(portalTunnelHost()!.everReady).toBe(false);
       workerOf(rig.side).onerror({ message: 'test: script failed to load' } as ErrorEvent);
       expect(portalTunnelHost()!.failureReason).toBe('worker error: test: script failed to load');
       expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
@@ -802,6 +807,71 @@ describe('worker tunnel fallback hardening (on by default)', () => {
       expect(rig.side.inbox.at(-1)!.msg.type).toBe('dispose'); // released
       expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
       expect(rig.sides).toHaveLength(1);
+    });
+  });
+
+  it('an assets failure the worker posts before ready (no WebGL2 in a worker) retires at once', () => {
+    withWindow((win) => {
+      setup({ buildThrows: 'test: no WebGL2 in a worker' });
+      const tool = toolingOf(win)!;
+      expect(rig.side.outbox.at(-1)).toEqual({ type: 'failed', reason: 'assets threw: test: no WebGL2 in a worker' });
+      expect(portalTunnelHost()!.status).toBe('failed');
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(tool.state()).toBe('retired');
+      expect(rig.sides).toHaveLength(1);
+    });
+  });
+
+  it('an init failure the worker posts before ready retires at once', () => {
+    withWindow((win) => {
+      setup({ incomplete: true });
+      const tool = toolingOf(win)!;
+      workerOf(rig.side).onmessage({ data: { type: 'failed', reason: 'init threw: test' } } as MessageEvent<WorkerToMain>);
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(tool.state()).toBe('retired');
+      expect(rig.sides).toHaveLength(1);
+    });
+  });
+
+  it('a Worker error event after the worker was ready (e.g. uncaught while drawing) is a counted failure: replaced, and it uses exactly one', () => {
+    withWindow((win) => {
+      setup();
+      const tool = toolingOf(win)!;
+      expect(mount()).toBeInstanceOf(PortalTunnelProxy);
+      expect(portalTunnelHost()!.everReady).toBe(true);
+      workerOf(rig.side).onerror({ message: 'test: uncaught while drawing' } as ErrorEvent);
+      expect(mount()).toBeInstanceOf(PortalSpaceRenderer);
+      expect(rig.sides).toHaveLength(2); // replaced
+      expect(tool.state()).toBe('ready');
+      expect(mount()).toBeInstanceOf(PortalTunnelProxy);
+      // It used one replacement: MAX - 1 more counted failures replace, the next retires.
+      for (let i = 2; i <= PORTAL_TUNNEL_MAX_REPLACEMENTS; i++) {
+        failWorker();
+        expect(mount(), `failure ${i}`).toBeInstanceOf(PortalSpaceRenderer);
+        expect(tool.state(), `after failure ${i}`).toBe('ready');
+      }
+      failWorker();
+      mount().dispose();
+      expect(tool.state()).toBe('retired');
+      expect(rig.sides).toHaveLength(PORTAL_TUNNEL_MAX_REPLACEMENTS + 1);
+    });
+  });
+
+  it('an incomplete recording (streamed DATs not landed) is retried, never failed or retired', () => {
+    withWindow((win) => {
+      setup({ incomplete: true });
+      const tool = toolingOf(win)!;
+      for (let i = 0; i < PORTAL_TUNNEL_MAX_REPLACEMENTS + 2; i++) {
+        expect(mount(), `mount ${i}`).toBeInstanceOf(PortalSpaceRenderer);
+        expect(tool.state()).toBe('incomplete: test: incomplete');
+        portalTunnelHost()!.tryAssets(); // a streamed arrival's retry, still incomplete
+      }
+      expect(portalTunnelHost()!.status).toBe('priming');
+      expect(rig.sides).toHaveLength(1); // no replacement either
+      rig.incomplete = false;
+      portalTunnelHost()!.tryAssets();
+      expect(tool.state()).toBe('ready');
+      expect(mount()).toBeInstanceOf(PortalTunnelProxy);
     });
   });
 

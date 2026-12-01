@@ -89,6 +89,8 @@ export interface RigOptions {
   /** The recording is incomplete (the host must not post assets). */
   incomplete?: boolean;
   anim?: Animation | null;
+  /** The worker's build throws this message (e.g. no WebGL2 in a worker): the core posts 'assets threw: ...'. */
+  buildThrows?: string;
   /** The placeholder canvas (default: a plain object); a DOM test passes a real element. */
   makeCanvas?: () => { transferControlToOffscreen(): OffscreenCanvas; dataset: DOMStringMap };
 }
@@ -186,6 +188,7 @@ export class TunnelRig {
       applySampler: (s) => { side.samplers.push(s); },
       setObjectAmbientScale: (a) => { side.ambient = a; },
       build: () => {
+        if (this.opts.buildThrows) throw new Error(this.opts.buildThrows);
         side.target = new FakeTarget(() => side.ambient, () => this.opts.onRender?.(side));
         return { target: side.target, misses: () => side.misses };
       },
