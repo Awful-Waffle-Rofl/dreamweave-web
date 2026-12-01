@@ -21,9 +21,11 @@
  */
 import { DAT_HEADER_PROBE_BYTES, validateDatHeader } from './datHeader.js';
 import {
-  getFolderBinding, updateFolderFiles,
-  type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord, type FolderMode,
+  SIDECAR_FILE_NAME, getFolderBinding, updateFolderFiles,
+  type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord, type FolderMode, type FolderSidecarV1,
 } from './folderBinding.js';
+import { readFolderSidecar } from './outputTarget.js';
+import type { PinTable } from './state.js';
 import { LocalGameFileError } from './localGameFileError.js';
 import { ALL_ROLES, DAT_FILE_NAMES, DAT_SAMPLE_PINS, REQUIRED_ROLES, type DatRole } from './pins.js';
 import { sampleFingerprint } from './sampleFingerprint.js';
@@ -300,4 +302,36 @@ export async function folderFilesReady(deps: ResolveDeps & { warn?: boolean } = 
     if (s.kind === 'opfs' && s.folder && deps.warn) console.warn(`[DreamWeave] ${folderProblemText(s.folder)}; reading the game files from browser storage`);
     return s.kind === 'folder';
   } catch { return false; }
+}
+
+/** Whether the bound folder can stand in for this browser's own copy of the game files (vouchesForBrowserCopy). */
+export type FolderVouch = { ok: true; folderName: string } | { ok: false; reason: string };
+
+/**
+ * Whether the bound folder vouches for every required game file, so this browser's own copy (OPFS) may be deleted
+ * ("Remove browser copy"). True only when ALL of these hold:
+ * - the folder is the active source (resolveActiveSource: read permission granted, every required file passes quickCheck);
+ * - it is a DreamWeave folder (mode 'dreamweave'): an install folder carries no sidecar, and is the player's, not ours;
+ * - its sidecar (dreamweave-files.json) has an entry for every required role whose size, lastModified and sample equal
+ *   the file as quickCheck saw it now, i.e. the full SHA-256 a download or a move computed still describes that file.
+ * Never throws; `reason` says which condition failed.
+ */
+export async function vouchesForBrowserCopy(
+  deps: ResolveDeps & { readSidecar?: (h: FolderDirHandle, pins?: PinTable) => Promise<FolderSidecarV1 | null>; pins?: PinTable } = {},
+): Promise<FolderVouch> {
+  let s: ActiveSource;
+  try { s = await resolveActiveSource(deps); } catch (e) { return { ok: false, reason: errText(e) }; }
+  if (s.kind !== 'folder') return { ok: false, reason: s.folder ? folderProblemText(s.folder) : 'no game folder is bound' };
+  if (s.mode !== 'dreamweave') return { ok: false, reason: `the game folder "${s.folderName}" is an Asheron's Call install, not a DreamWeave folder` };
+  let side: FolderSidecarV1 | null;
+  try { side = await (deps.readSidecar ?? readFolderSidecar)(s.writableDir() as unknown as FolderDirHandle, deps.pins); } catch { side = null; }
+  if (!side) return { ok: false, reason: `the folder "${s.folderName}" has no readable ${SIDECAR_FILE_NAME}` };
+  for (const role of REQUIRED_ROLES) {
+    const c = s.check.roles[role];
+    const e = side.files[role];
+    if (c.status !== 'ok' || !e || e.size !== c.record.size || e.lastModified !== c.record.lastModified || e.sample !== c.record.sample) {
+      return { ok: false, reason: `${DAT_FILE_NAMES[role]} in the folder "${s.folderName}" is not the file its ${SIDECAR_FILE_NAME} entry describes` };
+    }
+  }
+  return { ok: true, folderName: s.folderName };
 }

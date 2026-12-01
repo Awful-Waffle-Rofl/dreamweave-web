@@ -32,7 +32,7 @@ export type DownloadFolderNotice = { folderName: string; useFiles: boolean };
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
   | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice; download?: DownloadFolderNotice }
-  | { kind: 'downloading'; source: 'mega' | 'local'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
+  | { kind: 'downloading'; source: 'mega' | 'local' | 'move'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
   | { kind: 'ready'; persistWarning: boolean };
 
 /** What the account card shows under the Continue button. */

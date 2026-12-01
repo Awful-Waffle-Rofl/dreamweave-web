@@ -9,6 +9,7 @@ export type AcquisitionStatus =
   | 'checking' // storage precheck, reading state, resolving the mega link
   | 'downloading'
   | 'importing' // copying the player's own files
+  | 'moving' // copying this browser's files into a folder (folderMove.ts)
   | 'paused'
   | 'complete'
   | 'error'
@@ -30,7 +31,8 @@ export interface FileProgress {
 }
 
 export interface AcquisitionProgress {
-  source: 'mega' | 'local';
+  /** mega: the download; local: the player's own files; move: this browser's copy into a folder (moveToFolder). */
+  source: 'mega' | 'local' | 'move';
   status: AcquisitionStatus;
   /** Sum over files of bytesDone / bytesTotal (network bytes for mega, copied bytes for local). */
   bytesDone: number;
@@ -106,6 +108,39 @@ export interface LocalFileOutcome {
   error?: string;
   pinned?: boolean;
   sha256?: string;
+}
+
+/**
+ * Why "Move to a folder" stopped, for the page to act on: the folder refusals of the download (errors.ts; never
+ * 'folder-has-browser-copy'), plus
+ * - 'no-browser-copy': this browser does not hold a finished copy of every required game file, so there is nothing to move;
+ * - 'browser-copy-mismatch': a file read back from this browser's storage did not hash to its state.json record. It was
+ *   not committed into the folder (nothing is left under its name) and the browser copy is left as it is.
+ */
+export type MoveErrorCode = Exclude<FolderTargetErrorCode, 'folder-has-browser-copy'> | 'no-browser-copy' | 'browser-copy-mismatch';
+
+/** Result of GameFilesClient.moveToFolder. */
+export interface MoveResult {
+  ok: boolean;
+  status: AcquisitionStatus;
+  /** A message for the player when not ok. */
+  error?: string;
+  errorCode?: MoveErrorCode;
+  /** Refused because another job holds the files (this tab or another). */
+  busy?: true;
+  perFile: FileProgress[];
+  /** Roles copied into the folder by this run. */
+  moved: DatRole[];
+  /** Roles the folder already held (vouched by its sidecar, or the identical file adopted by its hash): not copied. */
+  kept: DatRole[];
+  /** Bytes of the browser copy (still kept in this browser after a move): what "Remove browser copy" would free. */
+  browserCopyBytes: number;
+}
+
+/** Result of GameFilesClient.removeBrowserCopy. */
+export interface RemoveCopyResult extends CommandResult {
+  /** 'not-vouched': no usable DreamWeave folder whose sidecar vouches for every required game file; nothing was deleted. */
+  errorCode?: 'not-vouched';
 }
 
 export interface LocalImportResult extends AcquisitionResult {
