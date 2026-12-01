@@ -23,7 +23,12 @@
  * Attribution = CPU-profile self / inclusive time inside each LoAF window (same method as
  * hitch-probe's attribute()).
  *
- * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name]
+ * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name] [--restore-loc '<teleloc args>']
+ * --restore-loc (PERF.p1-warm-timeline): after the measurement, sends `@teleloc <args>` (the test account is an admin on the local
+ * stack) and waits RESTORE_SETTLE_MS before closing, so the character logs out - and the NEXT run logs in - at the same spot, e.g.
+ *   --restore-loc '0xA9B3001D [84 100.6 103] 0 0 0 1'
+ * The teleport happens after every sample is taken, so it never lands in the measured window. Place the character there once by hand
+ * before the first run. The JSON records `restoreLoc` (the args, and whether the command was sent).
  * Writes verification/perf/login-hitch-<utc>[-tag].json. Local stack only; AC_ACCOUNT default testacjs.
  * Profile samples are mapped to page time with the exact clock offset (page ms = profile us / 1000 - NavigationStart * 1000, CDP
  * Performance.getMetrics read just before Profiler.stop): `profileMapping: 'navstart'`, `profileClockOffsetMs`, `endTimeInBracket: true`.
@@ -35,10 +40,10 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
+import { REPO, adminCommand, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { CONTENT_SIZE_RECORDER_JS, FIRST_DRAW_UPLOADS_JS, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
+import { FIRST_DRAW_UPLOADS_JS, RESTORE_SETTLE_MS, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -47,20 +52,15 @@ const THROTTLE = Number(arg('throttle') ?? 1);
 const tagged = tagArg(args);
 if (tagged.error) { console.error(`[perf-login-hitch] ${tagged.error}`); process.exit(2); }
 const TAG = tagged.tag;
+const restore = restoreLocArg(args);
+if (restore.error) { console.error(`[perf-login-hitch] ${restore.error}`); process.exit(2); }
 refuseAttach('perf-login-hitch', args);
 const sess = sessionArgs(args);
 const TARGET_URL = gameUrl({ cb: 'loginhitch' });
 assertLocalTarget('perf-login-hitch', TARGET_URL);
 
-const INIT = `(() => {
-  window.__loaf = []; window.__fr = []; window.__lt = [];
-  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ start: e.startTime, dur: e.duration, block: e.blockingDuration,
-    scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), dur: s.duration })) }); })
-    .observe({ type: 'long-animation-frame', buffered: true });
-  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ start: e.startTime, dur: e.duration }); }).observe({ type: 'longtask', buffered: true });
-})();
-${PORTAL_RECORDER_JS}
-${CONTENT_SIZE_RECORDER_JS}`;
+// Long Animation Frames, long tasks, the per-rAF portal state and the content-size samples: joined with `;` (loginHitchInitScript).
+const INIT = loginHitchInitScript();
 
 const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT });
 let navs = 0;
@@ -103,6 +103,11 @@ const warmDump = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineDump | nul
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
 const firstDrawUploads = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as { totals: Record<string, number>; frames: unknown[] } | null;
 const endT = await page.evaluate('performance.now()') as number;
+let restoreSent = false;
+if (restore.loc && entered) {
+  await adminCommand(page, `@teleloc ${restore.loc}`).then(() => { restoreSent = true; }).catch((e) => console.warn(`[perf-login-hitch] --restore-loc failed: ${(e as Error).message}`));
+  if (restoreSent) await page.waitForTimeout(RESTORE_SETTLE_MS);
+}
 await browser.close();
 
 const parent = new Map<number, number>();
@@ -166,6 +171,7 @@ const out = {
   compileTraceFrames: stall?.compileTrace ?? null,
   rendererWarmup: stall ? { phase: stall.warmupPhase, stats: stall.warmupStats } : null,
   parallelShaderCompile: stall?.parallelShaderCompile ?? null,
+  restoreLoc: restore.loc ? { loc: restore.loc, sent: restoreSent } : null,
   // Additive (PERF.p1-warm-timeline). contentSize = window.__ac.contentSize at the first frame of state 4 and of state 0 after it;
   // warmTimeline = window.__ac.rendererWarmup.timeline() (the ring keeps the last 512 ticks that did work; t = the frame's rAF time);
   // warmTimelineSummary: covered / uncovered warm ms by step, the first warm start's delay after state 4 began and its why, the scene

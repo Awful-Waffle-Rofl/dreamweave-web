@@ -75,8 +75,8 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { CONTENT_SIZE_JS, CONTENT_SIZE_RECORDER_JS, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
+import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -120,8 +120,8 @@ async function settleTeleport(p: Page, cmd: string, settleMs = 4000): Promise<vo
   await p.waitForTimeout(settleMs);
 }
 
-await page.evaluate(PORTAL_RECORDER_JS); // per-rAF portal state (window.__fr), shared with tools/perf-login-hitch.ts
-await page.evaluate(CONTENT_SIZE_RECORDER_JS); // PERF.p1-warm-timeline: contentSize at each state-4 start and state-0 (window.__cs)
+// The per-rAF portal state (window.__fr, shared with tools/perf-login-hitch.ts) and the content-size samples (window.__cs), one evaluate each.
+for (const js of HITCH_PROBE_PAGE_SCRIPTS) await page.evaluate(js);
 await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__phase = 'start'; window.__phaseChanges = [{ name: 'start', t: performance.now() }]; window.__frames = []; window.__fp = []; window.__pos = [];
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ phase: window.__phase, start: e.startTime, dur: e.duration, block: e.blockingDuration,
     renderStart: e.renderStart, style: e.styleAndLayoutStart,
@@ -161,14 +161,15 @@ async function timed(name: string, fn: () => Promise<void>): Promise<void> {
  * Per-stop arrive data (additive JSON `arrive`): the renderer warm-up stats sampled before the teleport command and after the stop settles,
  * the page-clock window of the phase (portal state durations are derived from it after the run) and the compile trace frames at the end.
  */
-interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null; afterProbeMs: number | null; timeline: WarmTimelineDump | null; contentAfter: ContentSize | null }
+type FirstDrawDump = { frames: Array<{ t: number; textures: number; geometries: number; netTextures?: number; netGeometries?: number; renderMs: number }> };
+interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null; afterProbeMs: number | null; timeline: WarmTimelineDump | null; contentAfter: ContentSize | null; firstDraw: FirstDrawDump | null }
 const arriveCaptures: ArriveCapture[] = [];
 async function captureArrive(stop: string, run: () => Promise<void>): Promise<void> {
   const warmBefore = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
   const t0 = await page.evaluate('performance.now()') as number;
   await run();
   const t1 = await page.evaluate('performance.now()') as number;
-  arriveCaptures.push({ stop, phase: `${stop}:arrive`, t0, t1, warmBefore, warmAfter: null, compileFrames: null, afterProbeMs: null, timeline: null, contentAfter: null });
+  arriveCaptures.push({ stop, phase: `${stop}:arrive`, t0, t1, warmBefore, warmAfter: null, compileFrames: null, afterProbeMs: null, timeline: null, contentAfter: null, firstDraw: null });
 }
 /**
  * The after-samples (warm stats, compile trace: three evaluates, the last copying up to 80 frames) run AFTER the caller's next phase() call, so
@@ -185,6 +186,7 @@ async function sampleArriveAfter(): Promise<void> {
   // PERF.p1-warm-timeline (null without debug globals): the warm-up timeline ring (last 512 working ticks) and the content size now.
   c.timeline = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineDump | null;
   c.contentAfter = await page.evaluate(CONTENT_SIZE_JS) as ContentSize | null;
+  c.firstDraw = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as FirstDrawDump | null;
   c.afterProbeMs = (await page.evaluate('performance.now()') as number) - p0;
 }
 const setYaw = (deg: number) => page.evaluate(`window.acDebug.setPlayerYaw(${(deg * Math.PI) / 180})`);
@@ -395,6 +397,9 @@ const arrive = arriveCaptures.map((c, i) => {
     contentSize: { ...(contentSizeInWindow(contentSamples, w.start, w.end) ?? { atState4: null, atState0: null }), after: c.contentAfter },
     warmTimelineSummary: tl ? warmTimelineSummary(tl, s4, { dropped: timelineDropped(c.timeline), windowStart: w.start }) : null,
     warmTimeline: tl,
+    // First-draw uploads inside this stop's window, and the long frames in it that include a content-size read (as perf-login-hitch).
+    firstDrawUploads: firstDrawInWindow(c.firstDraw, w.start, w.end),
+    longFramesOverlappingContentRead: long.filter((e) => e.start >= w.start && e.start <= w.end && overlapsContentRead(contentSamples, e.start, e.start + e.dur)).length,
   };
 });
 for (const a of arrive) if (a.endState !== null) console.warn(`[hitch-probe] WARNING: ${a.phase} ended with portal state ${a.endState} still open: its stateDurationsMs[${a.endState}] is truncated at the window end, not the real duration (raise --settle-ms).`);
