@@ -26,6 +26,7 @@ import {
   SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_END_M, SH_FAR_EVERY, SH_FREE_AFTER_MS, SH_MAP_SIZE, SH_NEAR_SPLIT_M,
   SH_NORMAL_OFFSET_TEXELS, SH_PULLBACK_M, SH_SUN_STEP_DEG,
 } from './constants.js';
+import { withoutNearOnly } from './casters.js';
 import {
   fitCascade, lightBasis, newCascadeFit, quantizeSunDir, shadowsActive, shadowStrength, sliceSphere,
   type CascadeFit, type LightBasis, type SliceSphere,
@@ -268,7 +269,7 @@ export class ShadowFrame {
     const p = this.pending;
     if (!p) return;
     this.drawCascade(this.near, p);
-    if (p.far) this.drawCascade(this.far, p);
+    if (p.far) withoutNearOnly(() => this.drawCascade(this.far, p));
   }
 
   private drawCascade(c: Cascade, p: NonNullable<ShadowFrame['pending']>): void {

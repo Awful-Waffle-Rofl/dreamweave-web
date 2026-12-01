@@ -8,13 +8,13 @@ import {
   fitCascade, lightBasis, newCascadeFit, quantizeSunDir, shadowsActive, shadowStrength, sliceSphere,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/cascade.js';
 import {
-  casterClassOf, casterSwitches, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass,
+  casterClassOf, casterSwitches, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
 import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
 import {
-  SH_FAR_END_M, SH_FAR_EVERY, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG,
+  SH_FAR_END_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
@@ -206,6 +206,27 @@ describe('Phase 4: the caster rule', () => {
     expect(flagCaster(small)).toBe('opaque');
   });
 
+  it('lever b: a caster between SH_MIN_CASTER_RADIUS_M and SH_FAR_MIN_CASTER_RADIUS_M casts near only; the far pass leaves it out and restores it', () => {
+    expect([SH_MIN_CASTER_RADIUS_M, SH_FAR_MIN_CASTER_RADIUS_M]).toEqual([0.5, 1.0]);
+    const mid = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object')); // radius 0.87
+    const big = new THREE.Mesh(box(), mat('object'));
+    const scene = new THREE.Scene();
+    scene.add(mid, big);
+    flagCaster(mid); flagCaster(big);
+    expect([mid.castShadow, big.castShadow, nearOnlyCasters.has(mid), nearOnlyCasters.has(big)]).toEqual([true, true, true, false]);
+    const r = stubRenderer();
+    const seen: Array<[string, boolean, boolean]> = [];
+    const render = r.shadowMap.render;
+    r.shadowMap.render = (lights, sc, cam) => { seen.push([lights[0]?.name ?? '', mid.castShadow, big.castShadow]); render(lights, sc, cam); };
+    const phase = createShadowsPhase();
+    runFrame(phase, r, ctxFor(r, 1, { scene }));
+    expect(seen.filter((x) => x[0] !== '')).toEqual([['dwShadow.near', true, true], ['dwShadow.far', false, true]]);
+    expect(mid.castShadow).toBe(true); // restored after the far pass
+    scene.remove(mid);
+    for (let f = 2; f <= 5; f++) runFrame(phase, r, ctxFor(r, f, { scene })); // frame 5 is a far frame: it prunes the detached mesh
+    expect(nearOnlyCasters.has(mid)).toBe(false);
+  });
+
   it('flagScene flags every mesh under the root once', () => {
     const root = new THREE.Group();
     const a = new THREE.Mesh(box(), mat('object'));
@@ -301,7 +322,7 @@ const SHADOWS_ON: GfxEffects = { ...NO_EFFECTS, shadows: true };
 
 function worldScene(): THREE.Scene {
   const s = new THREE.Scene();
-  const caster = new THREE.Mesh(new THREE.BoxGeometry(), mat('object'));
+  const caster = new THREE.Mesh(box(), mat('object'));
   flagCaster(caster);
   s.add(caster);
   return s;
@@ -369,8 +390,8 @@ describe('Phase 4: the pass with a stub renderer (draw calls render() three time
     ]);
   });
 
-  it('the default far cadence is SH_FAR_EVERY (lever 1: every 3rd frame)', () => {
-    expect(SH_FAR_EVERY).toBe(3);
+  it('the default far cadence is SH_FAR_EVERY (S1 lever 1 and tuning lever a: every 4th frame)', () => {
+    expect(SH_FAR_EVERY).toBe(4);
     const r = stubRenderer();
     const phase = createShadowsPhase();
     const camera = new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
@@ -381,7 +402,7 @@ describe('Phase 4: the pass with a stub renderer (draw calls render() three time
       runFrame(phase, r, ctxFor(r, f, { camera, scene }));
       far.push(r.shadowCalls.some((c) => c.lights.includes('dwShadow.far')));
     }
-    expect(far).toEqual([true, false, false, true, false, false, true]);
+    expect(far).toEqual([true, false, false, false, true, false, false]);
   });
 
   it('a sun-step change renders the far cascade at once', () => {

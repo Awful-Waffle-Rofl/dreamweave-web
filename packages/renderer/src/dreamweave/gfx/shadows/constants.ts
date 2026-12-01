@@ -19,15 +19,21 @@ export const SH_MAP_SIZE = Object.freeze({ near: 2048, far: 1024 });
 
 /**
  * The far cascade renders on every Nth frame (and on the first frame after enabling, a map reallocation or a
- * sun-step change). Lever 1 of the S1 cost probe raises this to 3.
+ * sun-step change). Lever 1 of the S1 cost probe raised it from 2 to 3; tuning lever (a) to 4.
  */
-export const SH_FAR_EVERY = 3;
+export const SH_FAR_EVERY = 4;
 
 /**
  * Lever 2 of the S1 cost probe: casters whose bounding radius (m) is below this never cast. 0 = off (no
  * bounding sphere is computed at creation).
  */
 export const SH_MIN_CASTER_RADIUS_M = 0.5;
+
+/**
+ * Tuning lever (b): casters whose bounding radius (m) is below this still cast in the near cascade but are left out
+ * of the far one (toggled off for the far pass only). At or below SH_MIN_CASTER_RADIUS_M it does nothing.
+ */
+export const SH_FAR_MIN_CASTER_RADIUS_M = 1.0;
 
 /** The shadow basis follows the sun in steps of this many degrees (azimuth and elevation), so edges do not crawl. */
 export const SH_SUN_STEP_DEG = 0.25;

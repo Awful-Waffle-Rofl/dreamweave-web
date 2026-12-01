@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import { CULL_NONE_DEFINE, retailLightingKindOf } from '../../../models/RetailLighting.js';
-import { SH_MIN_CASTER_RADIUS_M } from './constants.js';
+import { SH_FAR_MIN_CASTER_RADIUS_M, SH_MIN_CASTER_RADIUS_M } from './constants.js';
 
 /** Debug switches (`__ac.gfxDebug.set('shadowAlphaCasters', on)`): off draws clip-map casters as solid quads (gfx-ab `fx:shadows-opaque`). */
 export const casterSwitches = { alphaCasters: true };
@@ -64,15 +64,36 @@ function clipShadowHook(
 /** Exported for tests: the hook a clip-map caster carries. */
 export const CLIP_SHADOW_HOOK = clipShadowHook;
 
+/**
+ * Casters that cast in the near cascade only (radius below SH_FAR_MIN_CASTER_RADIUS_M, tuning lever b). The far
+ * pass turns them off around its draw (`withoutNearOnly`); a detached mesh is dropped from the set there.
+ */
+export const nearOnlyCasters = new Set<THREE.Mesh>();
+
+/** Run `draw` with every near-only caster's castShadow off, restoring it after (whatever throws). Prunes detached meshes. */
+export function withoutNearOnly(draw: () => void): void {
+  const off: THREE.Mesh[] = [];
+  for (const m of nearOnlyCasters) {
+    if (m.parent === null || !m.castShadow) { if (m.parent === null) nearOnlyCasters.delete(m); continue; }
+    m.castShadow = false;
+    off.push(m);
+  }
+  try { draw(); } finally { for (const m of off) m.castShadow = true; }
+}
+
 /** Apply the caster rule to one mesh. Returns its class. Never computes anything per vertex unless lever 2 is set. */
 export function flagCaster(mesh: THREE.Mesh): CasterClass {
   let cls = meshCasterClass(mesh);
-  if (cls !== null && SH_MIN_CASTER_RADIUS_M > 0) {
+  let radius = Infinity;
+  if (cls !== null && (SH_MIN_CASTER_RADIUS_M > 0 || SH_FAR_MIN_CASTER_RADIUS_M > 0)) {
     const g = mesh.geometry;
     if (g && !g.boundingSphere) g.computeBoundingSphere();
     const s = Math.max(Math.abs(mesh.scale.x), Math.abs(mesh.scale.y), Math.abs(mesh.scale.z));
-    if (g?.boundingSphere && g.boundingSphere.radius * s < SH_MIN_CASTER_RADIUS_M) cls = null;
+    if (g?.boundingSphere) radius = g.boundingSphere.radius * s;
+    if (radius < SH_MIN_CASTER_RADIUS_M) cls = null;
   }
+  if (cls !== null && radius < SH_FAR_MIN_CASTER_RADIUS_M) nearOnlyCasters.add(mesh);
+  else nearOnlyCasters.delete(mesh);
   mesh.castShadow = cls !== null;
   if (cls !== null) {
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];

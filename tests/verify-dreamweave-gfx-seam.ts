@@ -1179,17 +1179,20 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('the Wave C stubs register nothing; GFX_FEATURES is Wave B then shadows then smooth', () => {
+  it('the smooth stub registers nothing; GFX_FEATURES is Wave B then shadows then smooth', () => {
     expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSmooth]);
-    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
-    expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold']]);
-    inst.uninstall();
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installSmooth] });
+    try {
+      expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold']]);
+    } finally {
+      inst.uninstall(); // a failed assertion must not leak a phase's upstream hook into later tests
+    }
   });
 
-  it('wavec is base + look + post + lights + shadows + smooth; the Wave C tables start empty', () => {
+  it('wavec is base + look + post + lights + shadows + smooth; the smooth table starts empty', () => {
     expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'look', 'post', 'lights', 'shadows', 'smooth']);
-    expect([SHADOWS_TABLE.rows, SMOOTH_TABLE.rows]).toEqual([[], []]);
-    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length);
+    expect(SMOOTH_TABLE.rows).toEqual([]);
+    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length + SHADOWS_TABLE.rows.length);
   });
 });
 
