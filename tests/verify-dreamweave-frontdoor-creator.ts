@@ -68,6 +68,9 @@ function seeded(seed: number) {
 
 afterEach(() => { resetReturnWiring(); resetEdition(); vi.restoreAllMocks(); swatchImpl = fixtureColor; swatchFail = 0; });
 
+
+/** The live Look rows; the invisible same-cell copies of the other tabs (.dwfc-looksizers) are excluded. */
+const LIVE_ROWS = '.dwfc-lookstack > .dwfc-rows';
 // -------------------------------------------------------------------------
 describe('creatorState additions', () => {
   it('switchPreset applies the new preset\'s attributes, skills and template and keeps heritage, body, look and name', () => {
@@ -422,7 +425,7 @@ describe('the look column', () => {
     const body = all(r, '[aria-label="Body type"] .dwfc-chip');
     expect(body.map((b) => b.textContent)).toEqual(['Female', 'Male']);
     expect(all(r, '[role="tab"]').map((t) => t.textContent)).toEqual(['Face', 'Hair', 'Clothes']);
-    expect(all(r, '.dwfc-row-label').map((t) => t.textContent)).toEqual(['Eyes', 'Nose', 'Mouth', 'Skin']);
+    expect(all(r, `${LIVE_ROWS} .dwfc-row-label`).map((t) => t.textContent)).toEqual(['Eyes', 'Nose', 'Mouth', 'Skin']);
   });
 
   it('heritage and body clicks go through creatorState and redraw the rows for that heritage', async () => {
@@ -433,7 +436,7 @@ describe('the look column', () => {
     const c = catalogOf(richRaw());
     const sho = c.rules.heritages.find((h) => h.id === 3)!.genders.find((g) => g.id === 1)!;
     // the skin row's swatch count is the heritage's skin_shades
-    const skin = all(r, '.dwfc-row').find((x) => x.querySelector('.dwfc-row-label')!.textContent === 'Skin')!;
+    const skin = all(r, `${LIVE_ROWS} > .dwfc-row`).find((x) => x.querySelector('.dwfc-row-label')!.textContent === 'Skin')!;
     expect(skin.querySelectorAll('.dwfc-sw')).toHaveLength(sho.counts.skin_shades);
     fk(r, 'sex:1').click();
     expect(fk(r, 'sex:1').getAttribute('aria-pressed')).toBe('true');
@@ -442,7 +445,7 @@ describe('the look column', () => {
   it('Clothes: Headgear, Shirt, Trousers and Footwear each get their own swatch row, and the last row has no divider', async () => {
     const r = await creatorRig();
     fk(r, 'tab:clothes').click();
-    const rows = all(r, '.dwfc-row');
+    const rows = all(r, `${LIVE_ROWS} > .dwfc-row`);
     expect(rows.map((x) => x.querySelector('.dwfc-row-label')!.textContent)).toEqual(['Headgear', 'Shirt', 'Trousers', 'Footwear']);
     const groups = rows.map((x) => x.querySelector('[role="group"]')?.getAttribute('aria-label') ?? null);
     expect(groups.slice(1)).toEqual([C.swatchShirt, C.swatchTrousers, C.swatchFootwear]);
@@ -455,7 +458,7 @@ describe('the look column', () => {
   it('a swatch pick and a stepper change the appearance and the shown value', async () => {
     const r = await creatorRig();
     fk(r, 'tab:clothes').click();
-    const value = (label: string) => all(r, '.dwfc-row').find((x) => x.querySelector('.dwfc-row-label')!.textContent === label)!.querySelector('.dwfc-row-value')!.textContent;
+    const value = (label: string) => all(r, `${LIVE_ROWS} > .dwfc-row`).find((x) => x.querySelector('.dwfc-row-label')!.textContent === label)!.querySelector('.dwfc-row-value')!.textContent;
     const before = value('Shirt');
     fk(r, 'look:clothes:shirt:1').click();
     expect(value('Shirt')).not.toBe(before);
@@ -1013,6 +1016,44 @@ describe('review fixes (#15)', () => {
     expect(root(a).dataset.compact).toBe('1');
     const b = await creatorRig({ size: { w: 1920, h: 940 } });
     expect(root(b).dataset.compact).toBe('0');
+  });
+
+  it('a short window still fits (compact, at the floor) instead of stacking; compact starts below 935', async () => {
+    const short = await creatorRig({ size: { w: 1400, h: 500 } });
+    expect([root(short).dataset.fit, root(short).dataset.compact]).toEqual(['fit', '1']);
+    const mid = await creatorRig({ size: { w: 1400, h: 900 } });
+    expect(root(mid).dataset.compact).toBe('1');
+    const tall = await creatorRig({ size: { w: 1100, h: 1000 } });
+    expect(root(tall).dataset.compact).toBe('0');
+  });
+
+  it('the grid carries the height floor and the skill list never sizes it', async () => {
+    const big = await creatorRig({ size: { w: 1920, h: 940 } });
+    expect(big.win.getComputedStyle(big.doc.querySelector('.dwfc')!).minHeight).toBe('840px');
+    const list = big.win.getComputedStyle(big.doc.querySelector('.dwfc-list')!);
+    expect(list.position).toBe('absolute');
+    const small = await creatorRig({ size: { w: 1400, h: 700 } });
+    expect(small.win.getComputedStyle(small.doc.querySelector('.dwfc')!).minHeight).toBe('730px');
+  });
+
+  it('every other Look tab is laid out invisibly beside the live one, with the same rows and swatch counts', async () => {
+    const r = await creatorRig();
+    const sizers = r.doc.querySelector<HTMLElement>('.dwfc-looksizers')!;
+    expect(sizers.getAttribute('aria-hidden')).toBe('true');
+    expect(sizers.hasAttribute('inert')).toBe(true);
+    expect(sizers.querySelector('button, [data-fk]')).toBeNull();
+    const tabs = [...r.doc.querySelectorAll<HTMLElement>('.dwfc-tab')].map((t) => t.dataset.fk!);
+    expect(sizers.children.length).toBe(tabs.length - 1);
+    const shape = (el: Element): string => [...el.querySelectorAll(':scope > .dwfc-row')]
+      .map((row) => `${row.querySelector('.dwfc-row-label')!.textContent}:${row.querySelectorAll('.dwfc-step').length}:${row.querySelectorAll('.dwfc-sw').length}`).join('|');
+    const live = (): Element => r.doc.querySelector('.dwfc-lookstack > .dwfc-rows')!;
+    const shapes = new Map<string, string>();
+    for (const t of tabs) { fk(r, t).click(); shapes.set(t, shape(live())); }
+    for (const t of tabs) {
+      fk(r, t).click();
+      const ghosts = [...sizers.children].map(shape).sort();
+      expect(ghosts).toEqual(tabs.filter((x) => x !== t).map((x) => shapes.get(x)!).sort());
+    }
   });
 
   it('a character made mid-create is listed only for the account that made it, not for a later sign-in as another', async () => {
@@ -1700,7 +1741,7 @@ describe('round 4: the Gear Knight look list', () => {
     fk(r, 'her:6').click();
     await ticks();
     expect(all(r, '[role="tab"]').map((t) => t.textContent)).toEqual(['Colors']);
-    const rows = all(r, '.dwfc-row');
+    const rows = all(r, `${LIVE_ROWS} > .dwfc-row`);
     expect(rows.map((x) => x.querySelector('.dwfc-row-label')!.textContent)).toEqual(['Primary color', 'Secondary color', 'Tertiary color']);
     expect(rows.map((x) => x.querySelectorAll('.dwfc-step').length)).toEqual([2, 2, 0]);
     expect(all(r, '[aria-label="Tertiary color"] .dwfc-sw')).toHaveLength(9);
@@ -1713,6 +1754,6 @@ describe('round 4: the Gear Knight look list', () => {
     fk(r, 'her:1').click();
     await ticks();
     expect(all(r, '[role="tab"]').map((t) => t.textContent)).toEqual(['Face', 'Hair', 'Clothes']);
-    expect(all(r, '.dwfc-row-label').map((t) => t.textContent)).toEqual(['Eyes', 'Nose', 'Mouth', 'Skin']);
+    expect(all(r, `${LIVE_ROWS} .dwfc-row-label`).map((t) => t.textContent)).toEqual(['Eyes', 'Nose', 'Mouth', 'Skin']);
   });
 });

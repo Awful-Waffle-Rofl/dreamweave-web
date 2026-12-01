@@ -1,7 +1,7 @@
 /**
  * The creator's styles (Creator1.dc.html, translated 1:1 to classes). Installed once by the creator view, on top of
  * the kit's tokens; the kit's own stylesheet is untouched. The fit rules key off `data-fit` on the front door root,
- * which the view sets from `fitMode` (fit.ts), not off media queries, so the logic is one tested function.
+ * which the view sets from `creatorFitMode` / `creatorFitCompact` (fit.ts), not off media queries, so the logic is one tested function.
  */
 import { FRONT_DOOR_ROOT_ID } from '../kit.js';
 import { FIT_FLOOR, FIT_FLOOR_COMPACT } from './fit.js';
@@ -77,6 +77,12 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;position:absolute;inset:0}
 .dwfc-tab{height:36px;border:0;border-radius:8px;font:inherit;font-size:14px;cursor:pointer;background:transparent;color:var(--dw-text-4)}
 .dwfc-tab[aria-selected="true"]{background:var(--dw-border);color:var(--dw-text);font-weight:600}
 .dwfc-rows{display:flex;flex-direction:column;gap:14px}
+/* The live rows and the hidden sizers (the other tabs' rows) share one cell: the cell is as tall as the tallest tab. */
+.dwfc-lookstack{display:grid}
+.dwfc-lookstack>*{grid-area:1/1;min-width:0}
+.dwfc-looksizers{visibility:hidden;pointer-events:none;display:grid}
+.dwfc-looksizers>*{grid-area:1/1}
+.dwfc-looksizers .dwfc-sw,.dwfc-looksizers .dwfc-step{box-sizing:border-box} /* buttons are border-box; the span stand-ins must match them */
 .dwfc-row{display:flex;flex-direction:column;gap:8px}
 .dwfc-row[data-divider="1"]{padding-bottom:12px;border-bottom:1px solid var(--dw-bar-border)}
 .dwfc-row-main{display:flex;align-items:center;gap:8px}

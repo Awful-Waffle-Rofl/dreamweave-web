@@ -20,13 +20,15 @@ export function creatorFitMode(width: number): FitMode {
 
 /**
  * The creator grid's minimum height in CSS px: the Look column's full height on its tallest tab (Clothes), measured in
- * a browser on 2026-11-30 (835 normal, 725 compact) plus a little room. If a tab ever grows past it, the grid grows
- * with it (the Look column sizes the row), so this only keeps tab switches from changing the height.
+ * a browser on 2026-11-30 at 1577 px wide (835 normal, 725 compact) plus a little room. It keeps the grid's height
+ * steady across heritages in wide windows. Tab switches never change the height regardless: the Look column lays every
+ * tab out in one cell (creatorView renderLookSizers). Where the Look content is taller than the floor (narrow fit
+ * widths, about 1100-1130 px, where swatches and heritage chips wrap), the Look column sizes the row and the grid grows.
  */
 export const FIT_FLOOR = 840;
 export const FIT_FLOOR_COMPACT = 730;
 
-/** Below this window height the fit layout tightens its rows and gaps so the columns still fit without scrolling. */
+/** The select screen's compact threshold (the creator uses CREATOR_COMPACT_BELOW_HEIGHT). */
 export const COMPACT_BELOW_HEIGHT = 760;
 
 export function fitCompact(width: number, height: number): boolean {

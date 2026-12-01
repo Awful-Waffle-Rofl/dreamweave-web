@@ -172,7 +172,7 @@ bonus, last played and Play.
 | `select/model.ts` | `buildCards`: the CharacterList slots joined to the summaries by guid, ordered and formatted (select/summaries.ts's `sortSummaries`, `formatDetailLine`, `formatLastPlayed`, `formatOfflineBonus`); `pickSelection`, `slotsFull` |
 | `select/remember.ts` | The last character played per account, in localStorage under `dreamweave.frontdoor.lastcharacter.v1:<account>` (the account record has no field for it), every access guarded |
 | `select/selectView.ts` | The view; `createPreview` is the preview kit's `createLookPreview` |
-| `select/css.ts` | Styles, with the same `data-fit` rule as the creator (no page scroll from 1100 x 640 up; only the card list scrolls) |
+| `select/css.ts` | Styles, keyed off `data-fit` from `fitMode` (no page scroll from 1100 x 640 up; only the card list scrolls). The creator has its own rule, `creatorFitMode` |
 | `dev/select.html` | Dev page over fake services and the golden summaries fixture: `?summaries=0`, `?many=1`, `?full=1`, `?preview=0`, `?files=choose`, `?pick=<name>`, `?play=1`, `?probe=1` |
 
 - **Data.** Continue calls the headless list with `withSummaries: true`; the answer's `summaries` land on the session
