@@ -241,9 +241,10 @@ describe('Phase 5: gfx-ab rows', () => {
       ['town-network', 'classic', 'fx:smoothing', 'differs'],
       ['town-network', 'medium', 'high', 'differs'],
       ['town-network', 'classic', 'fx:ao', 'differs'],
+      ['town-network-wall', 'medium', 'high', 'any'],
       ['holtburg-noon', 'medium', 'high', 'any'],
     ]);
-    expect(SMOOTH_TABLE.scenes!.map((sc) => sc.name)).toEqual(['town-network']);
+    expect(SMOOTH_TABLE.scenes!.map((sc) => sc.name)).toEqual(['town-network', 'town-network-wall']);
     for (const r of SMOOTH_TABLE.rows) if (r.expect === 'differs') expect(r.minPctOver).toBeGreaterThan(0);
   });
 });

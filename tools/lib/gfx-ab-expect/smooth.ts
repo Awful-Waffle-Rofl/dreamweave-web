@@ -16,9 +16,18 @@ export const TOWN_NETWORK_HUB: SceneDef = {
   name: 'town-network', teleport: '@teleloc 0x00070157 [78 -82 0.01] 0.9239 0 0 0.3827', timeOfDay: 0.5,
 };
 
+/**
+ * The hub's west passage, looking west (review F1): the passage walls have the west room's ceiling lights about 5 m
+ * behind their planes, and the hub torch at [54.1 -66.4] about 1.95 m behind. A light that deep must give no more
+ * than retail (no light through the wall), where the first soft-pool cut held it at the grazing value.
+ */
+export const TOWN_NETWORK_WALL: SceneDef = {
+  name: 'town-network-wall', teleport: '@teleloc 0x00070133 [58 -70 0.01] 0.7071 0 0 0.7071', timeOfDay: 0.5,
+};
+
 export const SMOOTH_TABLE: GfxExpectTable = {
   id: 'smooth',
-  scenes: [TOWN_NETWORK_HUB],
+  scenes: [TOWN_NETWORK_HUB, TOWN_NETWORK_WALL],
   rows: [
     {
       scene: 'holtburg-noon', b: 'fx:smoothing', expect: 'differs', minPctOver: 5,
@@ -47,6 +56,10 @@ export const SMOOTH_TABLE: GfxExpectTable = {
     {
       scene: 'town-network', b: 'fx:ao', expect: 'differs', minPctOver: 3,
       note: 'AO in the hub (creases, the fountain base, the player\'s feet): measured 7.80% (fix1-after; 21.44% before the range-check fix, the halo behind the player). The table that owns the scene carries the row',
+    },
+    {
+      scene: 'town-network-wall', a: 'medium', b: 'high', expect: 'any',
+      note: 'lights in the next room behind the passage walls (review F1): look review only',
     },
     {
       scene: 'holtburg-noon', a: 'medium', b: 'high', expect: 'any',
