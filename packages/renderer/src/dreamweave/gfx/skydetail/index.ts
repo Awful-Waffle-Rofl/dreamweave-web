@@ -33,6 +33,7 @@ import type { GfxFeatureInstaller } from '../runtime.js';
 import { fnv1a, MOON_BAKE_PARAMS, type MoonBakeParams } from './moonBake.js';
 import { defaultMoonBakeDeps, runMoonBake, type MoonBakeDeps } from './moonBakeRunner.js';
 import { patchSkyFragment, type SkyPatchKind } from './shader.js';
+import { forgetPrograms } from '../programs.js';
 
 export const SKYDETAIL_HOOK_ID = 'skydetail';
 /** gfx-ab `fx:skydetail-probe`: every fragment of a patched dome or moon disc draws flat magenta (alpha kept). */
@@ -196,8 +197,13 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     let probe = 0;
     const patched = new Map<THREE.Material, Patched>();
     const scaled = new Map<THREE.Mesh, Scaled>();
-    /** Keyed by the source texture's image object (TextureManager's decoded RGBA), so each disc is baked once. */
-    const bakes = new WeakMap<object, BakeEntry>();
+    /**
+     * Bakes by CONTENT (gfxId, size, source-byte hash), so a TextureManager re-decode of the same disc (a new image
+     * object with the same bytes) reuses the bake instead of adding another 1 MB; `byImage` is the per-frame fast
+     * path from an image (or, for a map without a usable image, the texture) to its entry.
+     */
+    const bakesByContent = new Map<string, BakeEntry>();
+    const byImage = new WeakMap<object, BakeEntry>();
     const liveBakes = new Set<BakeEntry>();
     const pending = new Set<Promise<void>>();
     const centre = new THREE.Vector3();
@@ -212,7 +218,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       m.map = p.map;
       p.uniforms.dwSkyOn.value = 0;
       p.uniforms.dwSkyProbe.value = 0;
-      m.needsUpdate = true;
+      forgetPrograms(m);
     };
 
     const restoreMesh = (s: Scaled): void => {
@@ -281,8 +287,12 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     };
 
     const startBake = (key: object, gfxId: number, params: MoonBakeParams, src: { width: number; height: number; data: Uint8Array }): BakeEntry => {
+      const content = `${gfxId}:${src.width}x${src.height}:${fnv1a(src.data)}`;
+      const known = bakesByContent.get(content);
+      if (known) { byImage.set(key, known); return known; }
       const e: BakeEntry = { gfxId, state: 'pending', width: 0, height: 0, bytes: null, texture: null, ms: 0, fnv: 0, error: null };
-      bakes.set(key, e);
+      bakesByContent.set(content, e);
+      byImage.set(key, e);
       liveBakes.add(e);
       const t0 = now();
       let pr: Promise<void>;
@@ -320,9 +330,24 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     /** The disc's baked map, starting the bake on first sight; null until it is ready (the retail map draws meanwhile). */
     const bakedMapFor = (moon: SkyMoon, p: Patched): THREE.Texture | null => {
       const src = p.map;
-      const img = src?.image as { width?: number; height?: number; data?: unknown } | null | undefined;
-      if (!src || !img || !(img.data instanceof Uint8Array || img.data instanceof Uint8ClampedArray) || !img.width || !img.height) return null;
-      const e = bakes.get(img) ?? startBake(img, moon.gfxId, moon.params, img as { width: number; height: number; data: Uint8Array });
+      if (!src) return null;
+      const img = src.image as { width?: number; height?: number; data?: unknown } | null | undefined;
+      const hit = byImage.get(img ?? src);
+      if (hit) return hit.state === 'ready' ? textureOf(hit, src) : null;
+      const usable = !!img && (img.data instanceof Uint8Array || img.data instanceof Uint8ClampedArray) && !!img.width && !!img.height
+        && (img.data as Uint8Array).length >= img.width * img.height * 4;
+      if (!usable) {
+        // Not an RGBA8 image (not TextureManager's decode): say so in the report, once, and keep the retail map.
+        const e: BakeEntry = {
+          gfxId: moon.gfxId, state: 'failed', width: 0, height: 0, bytes: null, texture: null, ms: 0, fnv: 0,
+          error: `skydetail: moon 0x${moon.gfxId.toString(16).padStart(8, '0')} disc map has no RGBA8 image; drawn retail`,
+        };
+        byImage.set(img ?? src, e);
+        liveBakes.add(e);
+        lastError = e.error;
+        return null;
+      }
+      const e = startBake(img!, moon.gfxId, moon.params, img as { width: number; height: number; data: Uint8Array });
       return e.state === 'ready' ? textureOf(e, src) : null;
     };
 

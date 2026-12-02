@@ -266,6 +266,27 @@ function compile(m: THREE.Material) {
   return shader;
 }
 
+/**
+ * three.js's per-material program cache (WebGLRenderer getProgram, three.module.js ~18260-18290): one program per
+ * cache key; onBeforeCompile runs and the uniform set is installed only on a MISS, so the set in use is the last
+ * miss's; the material's `dispose` event forgets all of it. Returns a draw(m) giving the uniform set in use.
+ */
+function programSim(): (m: THREE.Material) => Record<string, THREE.IUniform> {
+  const state = new WeakMap<THREE.Material, { programs: Set<string>; active: Record<string, THREE.IUniform> | null }>();
+  return (m) => {
+    let st = state.get(m);
+    if (!st) {
+      st = { programs: new Set(), active: null };
+      state.set(m, st);
+      const onDispose = (): void => { m.removeEventListener('dispose', onDispose); state.delete(m); };
+      m.addEventListener('dispose', onDispose);
+    }
+    const key = m.customProgramCacheKey();
+    if (!st.programs.has(key)) { st.active = compile(m).uniforms; st.programs.add(key); }
+    return st.active!;
+  };
+}
+
 function snapshot(m: SkyMat) {
   return {
     onBeforeCompile: m.onBeforeCompile,
@@ -525,38 +546,89 @@ describe('skydetail: material lifecycle', () => {
     r.inst.uninstall();
   });
 
-  it('re-enabling reuses the cached program: the uniforms it compiled with are the ones the stand-down and probe still drive', async () => {
-    const cache = new Map<string, Record<string, THREE.IUniform>>();
-    const compileCached = (m: THREE.Material): Record<string, THREE.IUniform> => {
-      const key = m.customProgramCacheKey();
-      let u = cache.get(key);
-      if (!u) { u = compile(m).uniforms; cache.set(key, u); }
-      return u;
-    };
+  it('first compile patched -> Classic -> on again: the program in use carries the patch uniforms (the program-cache trap)', async () => {
+    // The day-group case: before() patches fresh materials before their first draw, so their FIRST program is the patched one.
+    const draw = programSim();
     const r = rig('low');
     r.frame();
     const dome = r.dome.mats[0];
     const disc = r.moon.disc.material as SkyMat;
-    const heldDome = compileCached(dome);
-    const heldDisc = compileCached(disc);
-    expect(heldDome.dwSkyOn).toBe(skyUniformsOf(dome).dwSkyOn);
+    expect(draw(dome).dwSkyOn).toBe(skyUniformsOf(dome).dwSkyOn); // miss 1: patched
+    draw(disc);
     r.ctrl.setPreset('classic');
-    compileCached(dome);
+    expect(draw(dome).dwSkyOn).toBeUndefined(); // miss 2: retail
+    draw(disc);
     r.ctrl.setPreset('low');
     r.frame();
-    expect(compileCached(dome)).toBe(heldDome);
-    expect(compileCached(disc)).toBe(heldDisc);
+    // Without the restore dropping the programs this is a HIT on the first patched program, and three keeps miss 2's
+    // (retail) uniform set: dwSkyOn would never reach the GPU.
+    for (const m of [dome, disc]) {
+      const active = draw(m);
+      expect(active.dwSkyOn).toBe(skyUniformsOf(m).dwSkyOn);
+      expect(active.dwSkyProbe).toBe(skyUniformsOf(m).dwSkyProbe);
+    }
+    expect(draw(dome).dwSkyTexel).toBe(skyUniformsOf(dome).dwSkyTexel);
+    await r.feature().idle();
+    r.inst.uninstall();
+  });
+
+  it('the stand-down and the probe drive the uniforms of the program in use, across off -> on', async () => {
+    const draw = programSim();
+    const r = rig('low');
+    r.frame();
+    const dome = r.dome.mats[0];
+    const disc = r.moon.disc.material as SkyMat;
+    draw(dome); draw(disc);
+    r.ctrl.setPreset('classic');
+    draw(dome); draw(disc);
+    r.ctrl.setPreset('low');
+    r.frame();
+    const d = draw(dome), c = draw(disc);
     r.env.sealed = true;
     r.frame();
-    expect([heldDome.dwSkyOn.value, heldDisc.dwSkyOn.value]).toEqual([0, 0]);
+    expect([d.dwSkyOn.value, c.dwSkyOn.value]).toEqual([0, 0]);
     r.env.sealed = false;
     r.frame();
-    expect([heldDome.dwSkyOn.value, heldDisc.dwSkyOn.value]).toEqual([1, 1]);
+    expect([d.dwSkyOn.value, c.dwSkyOn.value]).toEqual([1, 1]);
     r.debug.set(SKYDETAIL_DEBUG_PROBE, true);
-    expect([heldDome.dwSkyProbe.value, heldDisc.dwSkyProbe.value]).toEqual([1, 1]);
+    expect([d.dwSkyProbe.value, c.dwSkyProbe.value]).toEqual([1, 1]);
     r.debug.set(SKYDETAIL_DEBUG_PROBE, false);
-    expect([heldDome.dwSkyProbe.value, heldDisc.dwSkyProbe.value]).toEqual([0, 0]);
+    expect([d.dwSkyProbe.value, c.dwSkyProbe.value]).toEqual([0, 0]);
     await r.feature().idle();
+    r.inst.uninstall();
+  });
+
+  it('a disc map without an RGBA8 image is reported (bakes + error) and drawn retail, while the moon still scales', () => {
+    const r = rig('low');
+    const disc = r.moon.disc.material as SkyMat;
+    const bad = new THREE.DataTexture(new Float32Array(32 * 32 * 4) as never, 32, 32);
+    disc.map = bad;
+    r.frame();
+    r.frame();
+    const info = r.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null; bakes: Array<{ state: string; error: string | null }>; pending: boolean };
+    expect(info.error).toMatch(/0x01001f6a disc map has no RGBA8 image/);
+    expect(info.bakes).toEqual([expect.objectContaining({ state: 'failed', error: info.error })]);
+    expect(info.pending).toBe(false);
+    expect(disc.map).toBe(bad);
+    expect(r.feature().scaled).toContain(r.moon.disc);
+    r.inst.uninstall();
+  });
+
+  it('a re-decoded disc (a new image object, same bytes) reuses the bake: one entry, no second 1 MB', async () => {
+    const r = rig('low');
+    r.frame();
+    await r.feature().idle();
+    r.frame();
+    const disc = r.moon.disc.material as SkyMat;
+    const baked = disc.map;
+    r.ctrl.setPreset('classic');
+    const orig = disc.map;
+    const img = orig.image as { width: number; height: number; data: Uint8Array };
+    disc.map = dataTex(img.width, img.height, new Uint8Array(img.data)); // TextureManager decoded it again
+    r.ctrl.setPreset('low');
+    r.frame();
+    expect(disc.map.image.data).toBe(baked.image.data);
+    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { bakes: unknown[] }).bakes).toHaveLength(1);
     r.inst.uninstall();
   });
 
