@@ -1,0 +1,5455 @@
+{
+ "tool": "tools/perf-login-hitch.ts",
+ "startedAt": "2026-12-02T04:36:45.609Z",
+ "invalid": null,
+ "measureWindow": {
+  "start": "2026-12-02T04:36:46.367Z",
+  "end": "2026-12-02T04:37:12.793Z"
+ },
+ "sessionEvents": [
+  {
+   "wallMs": 1796186224350,
+   "t": 18515,
+   "kind": "login-complete",
+   "text": "[AC] Sent LoginComplete (teleport animation finished)"
+  }
+ ],
+ "args": [
+  "--gpu",
+  "--tag",
+  "off-l4",
+  "--throttle",
+  "4"
+ ],
+ "profileMapping": "navstart",
+ "profileClockOffsetMs": 535391821.049,
+ "endTimeInBracket": true,
+ "profileSamplesClamped": 0,
+ "startBracket": {
+  "t0Page": 532.1999999880791,
+  "t1Page": 681.8999999761581
+ },
+ "stopBracket": {
+  "before": 26926.100000023842,
+  "after": 26958.600000023842
+ },
+ "profilerStartMs": 149.7,
+ "profileStartAnchorDeltaMs": -73.3,
+ "throttle": 4,
+ "minMs": 50,
+ "gpu": true,
+ "entered": true,
+ "dwImport": "disabled",
+ "navigationsAfterProfilerStart": 0,
+ "windowMs": 26477,
+ "tunnelFrames": 37,
+ "totalFrames": 737,
+ "loafSummary": {
+  "n": 45,
+  "tunnel": 14,
+  "other": 31,
+  "in": 1,
+  "out": 0,
+  "inside": 13
+ },
+ "rafSummary": {
+  "n": 83,
+  "tunnel": 22,
+  "other": 61,
+  "in": 0,
+  "out": 1,
+  "inside": 21
+ },
+ "worstLoafMs": 1719,
+ "worstRafMs": 1700,
+ "longTasksGE100": 17,
+ "stateSequence": [
+  {
+   "t": 79,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 9995,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 12679,
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 16212,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 17512,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18529,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  }
+ ],
+ "longLoaf": [
+  {
+   "start": 96,
+   "dur": 76,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [],
+   "self": [],
+   "incl": [],
+   "area": {}
+  },
+  {
+   "start": 0,
+   "dur": 75,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [],
+   "self": [],
+   "incl": [],
+   "area": {}
+  },
+  {
+   "start": 446,
+   "dur": 66,
+   "block": 2,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "6ms module-script http://localhost:3151/src/main.ts  src/main.ts",
+    "50ms module-script http://localhost:3151/src/main.ts  src/main.ts"
+   ],
+   "self": [],
+   "incl": [],
+   "area": {}
+  },
+  {
+   "start": 532,
+   "dur": 148,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [],
+   "self": [],
+   "incl": [],
+   "area": {
+    "browser (program)": 1
+   }
+  },
+  {
+   "start": 772,
+   "dur": 220,
+   "block": 147,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "190ms resolve-promise Response.arrayBuffer.then  src/RangedDat.ts"
+   ],
+   "self": [
+    "61 ms  toDataURL :0",
+    "24 ms  toRGBA src/file-types/Texture.ts:59",
+    "13 ms  rgbaToDataURL src/models/TextureManager.ts:442",
+    "12 ms  buildSheet src/ui/ACFontRenderer.ts:118",
+    "11 ms  readBytes src/DatReader.ts:65",
+    "7 ms  initDatSplash src/main.ts:640",
+    "5 ms  tinted src/ui/ACFontRenderer.ts:202",
+    "4 ms  loadImg src/main.ts:670"
+   ],
+   "incl": [
+    "160 ms  initRangedDatSplash src/main.ts:872",
+    "158 ms  initDatSplash src/main.ts:640",
+    "97 ms  getIconDataURL src/models/TextureManager.ts:379",
+    "78 ms  rgbaToDataURL src/models/TextureManager.ts:442",
+    "73 ms  loadImg src/main.ts:670",
+    "61 ms  toDataURL :0",
+    "36 ms  getIconRGBA src/models/TextureManager.ts:363",
+    "36 ms  loadSplashFont src/main.ts:641",
+    "35 ms  getDirectRGBA src/models/TextureManager.ts:332",
+    "24 ms  toRGBA src/file-types/Texture.ts:59",
+    "13 ms  buildSheet src/ui/ACFontRenderer.ts:118",
+    "11 ms  readBytes src/DatReader.ts:65",
+    "11 ms  read src/file-types/Texture.ts:40",
+    "11 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383"
+   ],
+   "area": {
+    "native": 67,
+    "game: @ac/dat-parser": 41,
+    "browser (program)": 30,
+    "game: ui": 29,
+    "game: models": 18,
+    "game: (root)": 18,
+    "idle": 17,
+    "game: dat": 1
+   }
+  },
+  {
+   "start": 2168,
+   "dur": 71,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "44ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "7ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "28 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "2 ms  replaceChildren :0",
+    "1 ms  renderSplashLabel src/main.ts:897",
+    "1 ms  createElement :0",
+    "1 ms  drawMeter src/main.ts:610",
+    "1 ms  onPatchEvent src/main.ts:947"
+   ],
+   "incl": [
+    "33 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "5 ms  onPatchEvent src/main.ts:947",
+    "5 ms  onProgress src/main.ts:988",
+    "4 ms  renderSplashLabel src/main.ts:897",
+    "4 ms  applyPatchEvents src/main.ts:957",
+    "3 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "2 ms  replaceChildren :0",
+    "1 ms  createElement :0",
+    "1 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "1 ms  drawMeter src/main.ts:610",
+    "1 ms  animateMeters src/main.ts:626"
+   ],
+   "area": {
+    "browser (program)": 31,
+    "game: dat": 28,
+    "idle": 6,
+    "game: (root)": 3,
+    "native": 3
+   }
+  },
+  {
+   "start": 3204,
+   "dur": 117,
+   "block": 12,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "59ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "29ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "59 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "9 ms  (garbage collector) :0",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  getContext :0"
+   ],
+   "incl": [
+    "61 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "9 ms  (garbage collector) :0",
+    "2 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "2 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "2 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "2 ms  renderSplashLabel src/main.ts:897",
+    "2 ms  applyPatchEvents src/main.ts:957",
+    "2 ms  onPatchEvent src/main.ts:947",
+    "2 ms  onProgress src/main.ts:988",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  getContext :0",
+    "1 ms  proto.getContext src/ui/CanvasBacking.ts:5"
+   ],
+   "area": {
+    "game: dat": 59,
+    "browser (program)": 44,
+    "gc": 9,
+    "idle": 3,
+    "game: ui": 1,
+    "native": 1
+   }
+  },
+  {
+   "start": 3628,
+   "dur": 77,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "11ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "41ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "9ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "37 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "1 ms  onPatchEvent src/main.ts:947",
+    "1 ms  getContext :0",
+    "1 ms  renderPatchLabel src/ui/PatchScreen.ts:395"
+   ],
+   "incl": [
+    "40 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "3 ms  onPatchEvent src/main.ts:947",
+    "3 ms  onProgress src/main.ts:988",
+    "2 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "2 ms  renderSplashLabel src/main.ts:897",
+    "2 ms  applyPatchEvents src/main.ts:957",
+    "1 ms  getContext :0",
+    "1 ms  proto.getContext src/ui/CanvasBacking.ts:5",
+    "1 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  renderPatchText src/ui/PatchScreen.ts:268"
+   ],
+   "area": {
+    "game: dat": 37,
+    "browser (program)": 34,
+    "idle": 4,
+    "game: (root)": 1,
+    "native": 1,
+    "game: ui": 1
+   }
+  },
+  {
+   "start": 3980,
+   "dur": 63,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "19ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "15ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "10ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "28 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  formatLanguageUInt src/ui/PatchScreen.ts:153",
+    "1 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "1 ms  createElement :0"
+   ],
+   "incl": [
+    "32 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "4 ms  applyPatchEvents src/main.ts:957",
+    "4 ms  onPatchEvent src/main.ts:947",
+    "4 ms  onProgress src/main.ts:988",
+    "3 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "3 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "3 ms  renderSplashLabel src/main.ts:897",
+    "2 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  formatLanguageUInt src/ui/PatchScreen.ts:153",
+    "1 ms  patchProgressText src/ui/PatchScreen.ts:176",
+    "1 ms  onEvent src/ui/PatchScreen.ts:187",
+    "1 ms  createElement :0"
+   ],
+   "area": {
+    "game: dat": 28,
+    "browser (program)": 24,
+    "idle": 6,
+    "game: ui": 3,
+    "native": 1
+   }
+  },
+  {
+   "start": 4168,
+   "dur": 69,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "44ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "10ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "37 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  getContext :0"
+   ],
+   "incl": [
+    "39 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "2 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "2 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "2 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "2 ms  renderSplashLabel src/main.ts:897",
+    "2 ms  applyPatchEvents src/main.ts:957",
+    "2 ms  onPatchEvent src/main.ts:947",
+    "2 ms  onProgress src/main.ts:988",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  getContext :0",
+    "1 ms  proto.getContext src/ui/CanvasBacking.ts:5"
+   ],
+   "area": {
+    "game: dat": 37,
+    "browser (program)": 26,
+    "idle": 4,
+    "game: ui": 1,
+    "native": 1
+   }
+  },
+  {
+   "start": 5329,
+   "dur": 55,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "39ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "29 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "10 ms  (garbage collector) :0",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  proto.getContext src/ui/CanvasBacking.ts:5"
+   ],
+   "incl": [
+    "30 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "10 ms  (garbage collector) :0",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "1 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "1 ms  renderSplashLabel src/main.ts:897",
+    "1 ms  applyPatchEvents src/main.ts:957",
+    "1 ms  onPatchEvent src/main.ts:947",
+    "1 ms  onProgress src/main.ts:988",
+    "1 ms  proto.getContext src/ui/CanvasBacking.ts:5",
+    "1 ms  animateMeters src/main.ts:626"
+   ],
+   "area": {
+    "game: dat": 29,
+    "browser (program)": 13,
+    "gc": 10,
+    "game: ui": 2
+   }
+  },
+  {
+   "start": 5417,
+   "dur": 85,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "7ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "5 ms  readResponseBytes src/dat/readResponseBytes.ts:1"
+   ],
+   "incl": [
+    "5 ms  readResponseBytes src/dat/readResponseBytes.ts:1"
+   ],
+   "area": {
+    "browser (program)": 80,
+    "game: dat": 5
+   }
+  },
+  {
+   "start": 5710,
+   "dur": 63,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "28ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "12ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "6ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "33 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "1 ms  formatLanguageUInt src/ui/PatchScreen.ts:153",
+    "1 ms  getContext :0",
+    "1 ms  createElement :0"
+   ],
+   "incl": [
+    "36 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "3 ms  applyPatchEvents src/main.ts:957",
+    "3 ms  onPatchEvent src/main.ts:947",
+    "3 ms  onProgress src/main.ts:988",
+    "2 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "2 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "2 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "2 ms  renderSplashLabel src/main.ts:897",
+    "1 ms  formatLanguageUInt src/ui/PatchScreen.ts:153",
+    "1 ms  patchProgressText src/ui/PatchScreen.ts:176",
+    "1 ms  onEvent src/ui/PatchScreen.ts:187",
+    "1 ms  getContext :0",
+    "1 ms  proto.getContext src/ui/CanvasBacking.ts:5",
+    "1 ms  createElement :0"
+   ],
+   "area": {
+    "game: dat": 33,
+    "browser (program)": 27,
+    "native": 2,
+    "game: ui": 1,
+    "idle": 1
+   }
+  },
+  {
+   "start": 5917,
+   "dur": 418,
+   "block": 367,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "416ms resolve-promise FileSystemFileHandle.createWritable.then  src/dat/DatCache.ts"
+   ],
+   "self": [
+    "416 ms  writeEntry src/dat/DatCache.ts:184",
+    "1 ms  animateMeters src/main.ts:626"
+   ],
+   "incl": [
+    "416 ms  writeEntry src/dat/DatCache.ts:184",
+    "1 ms  animateMeters src/main.ts:626"
+   ],
+   "area": {
+    "game: dat": 416,
+    "game: (root)": 1
+   }
+  },
+  {
+   "start": 6336,
+   "dur": 106,
+   "block": 56,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "105ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "50 ms  readDirectory src/DatDatabase.ts:301",
+    "27 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "15 ms  readUInt32 src/DatReader.ts:44",
+    "8 ms  (garbage collector) :0",
+    "2 ms  main src/main.ts:1112",
+    "1 ms  onSource src/main.ts:997",
+    "1 ms  fetch :0",
+    "1 ms  DatDatabase src/DatDatabase.ts:35"
+   ],
+   "incl": [
+    "95 ms  main src/main.ts:1112",
+    "93 ms  DatDatabase src/DatDatabase.ts:49",
+    "92 ms  readDirectory src/DatDatabase.ts:301",
+    "27 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "27 ms  readSectorChain src/DatDatabase.ts:237",
+    "15 ms  readUInt32 src/DatReader.ts:44",
+    "8 ms  (garbage collector) :0",
+    "2 ms  loadDatWithCache src/dat/DatCache.ts:20",
+    "1 ms  onSource src/main.ts:997",
+    "1 ms  fetch :0",
+    "1 ms  fetchHeadMeta src/dat/DatCache.ts:114",
+    "1 ms  DatDatabase src/DatDatabase.ts:35"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 93,
+    "gc": 8,
+    "game: (root)": 3,
+    "browser (program)": 1,
+    "native": 1
+   }
+  },
+  {
+   "start": 6684,
+   "dur": 105,
+   "block": 39,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "84ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "37 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "9 ms  (garbage collector) :0",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  patchProgressText src/ui/PatchScreen.ts:176",
+    "1 ms  animateMeters src/main.ts:626",
+    "1 ms  getContext :0"
+   ],
+   "incl": [
+    "40 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "9 ms  (garbage collector) :0",
+    "3 ms  applyPatchEvents src/main.ts:957",
+    "3 ms  onPatchEvent src/main.ts:947",
+    "3 ms  onProgress src/main.ts:988",
+    "2 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "2 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "2 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "2 ms  renderSplashLabel src/main.ts:897",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  patchProgressText src/ui/PatchScreen.ts:176",
+    "1 ms  onEvent src/ui/PatchScreen.ts:187",
+    "1 ms  animateMeters src/main.ts:626",
+    "1 ms  getContext :0"
+   ],
+   "area": {
+    "browser (program)": 53,
+    "game: dat": 37,
+    "gc": 9,
+    "idle": 2,
+    "game: ui": 2,
+    "game: (root)": 1,
+    "native": 1
+   }
+  },
+  {
+   "start": 6830,
+   "dur": 67,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "44ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "11ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "29 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "2 ms  evaluate :296",
+    "1 ms  replaceChildren :0",
+    "1 ms  getElementById :0",
+    "1 ms  patchProgressText src/ui/PatchScreen.ts:176",
+    "1 ms  onPatchEvent src/main.ts:947"
+   ],
+   "incl": [
+    "33 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "4 ms  onPatchEvent src/main.ts:947",
+    "4 ms  onProgress src/main.ts:988",
+    "3 ms  applyPatchEvents src/main.ts:957",
+    "2 ms  renderSplashLabel src/main.ts:897",
+    "2 ms  evaluate :296",
+    "2 ms  (anon) :1",
+    "1 ms  replaceChildren :0",
+    "1 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "1 ms  getElementById :0",
+    "1 ms  patchProgressText src/ui/PatchScreen.ts:176",
+    "1 ms  onEvent src/ui/PatchScreen.ts:187"
+   ],
+   "area": {
+    "browser (program)": 30,
+    "game: dat": 29,
+    "native": 4,
+    "idle": 2,
+    "game: ui": 1,
+    "game: (root)": 1
+   }
+  },
+  {
+   "start": 6899,
+   "dur": 103,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "24ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "15ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts",
+    "15ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "33 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "1 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  applyPatchEvents src/main.ts:957"
+   ],
+   "incl": [
+    "35 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "2 ms  applyPatchEvents src/main.ts:957",
+    "2 ms  onPatchEvent src/main.ts:947",
+    "2 ms  onProgress src/main.ts:988",
+    "1 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "1 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "1 ms  renderSplashLabel src/main.ts:897"
+   ],
+   "area": {
+    "browser (program)": 65,
+    "game: dat": 33,
+    "idle": 3,
+    "game: ui": 1,
+    "game: (root)": 1
+   }
+  },
+  {
+   "start": 7419,
+   "dur": 64,
+   "block": 8,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "55ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "31 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "1 ms  formatLanguageUInt src/ui/PatchScreen.ts:153",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  onPatchEvent src/main.ts:947"
+   ],
+   "incl": [
+    "34 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "3 ms  onPatchEvent src/main.ts:947",
+    "3 ms  onProgress src/main.ts:988",
+    "2 ms  applyPatchEvents src/main.ts:957",
+    "1 ms  formatLanguageUInt src/ui/PatchScreen.ts:153",
+    "1 ms  patchProgressText src/ui/PatchScreen.ts:176",
+    "1 ms  onEvent src/ui/PatchScreen.ts:187",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "1 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "1 ms  renderSplashLabel src/main.ts:897"
+   ],
+   "area": {
+    "game: dat": 31,
+    "browser (program)": 24,
+    "idle": 5,
+    "game: ui": 2,
+    "game: (root)": 1
+   }
+  },
+  {
+   "start": 7500,
+   "dur": 57,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "31ms resolve-promise ReadableStreamDefaultReader.read.then  src/dat/readResponseBytes.ts"
+   ],
+   "self": [
+    "26 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  onPatchEvent src/main.ts:947"
+   ],
+   "incl": [
+    "28 ms  readResponseBytes src/dat/readResponseBytes.ts:1",
+    "2 ms  onPatchEvent src/main.ts:947",
+    "1 ms  renderToCanvas src/ui/ACFontRenderer.ts:354",
+    "1 ms  renderTextToCanvas src/ui/ACFontRenderer.ts:383",
+    "1 ms  renderPatchText src/ui/PatchScreen.ts:268",
+    "1 ms  renderPatchLabel src/ui/PatchScreen.ts:395",
+    "1 ms  renderSplashLabel src/main.ts:897",
+    "1 ms  applyPatchEvents src/main.ts:957",
+    "1 ms  onProgress src/main.ts:988"
+   ],
+   "area": {
+    "game: dat": 26,
+    "browser (program)": 25,
+    "idle": 4,
+    "game: ui": 1,
+    "game: (root)": 1
+   }
+  },
+  {
+   "start": 8067,
+   "dur": 159,
+   "block": 107,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "155ms resolve-promise FileSystemFileHandle.createWritable.then  src/dat/DatCache.ts"
+   ],
+   "self": [
+    "156 ms  writeEntry src/dat/DatCache.ts:184"
+   ],
+   "incl": [
+    "156 ms  writeEntry src/dat/DatCache.ts:184"
+   ],
+   "area": {
+    "game: dat": 156,
+    "browser (program)": 4
+   }
+  },
+  {
+   "start": 8274,
+   "dur": 90,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [],
+   "self": [
+    "1 ms  writeEntry src/dat/DatCache.ts:184"
+   ],
+   "incl": [
+    "1 ms  writeEntry src/dat/DatCache.ts:184"
+   ],
+   "area": {
+    "browser (program)": 90,
+    "game: dat": 1
+   }
+  },
+  {
+   "start": 8366,
+   "dur": 963,
+   "block": 913,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "961ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "656 ms  readDirectory src/DatDatabase.ts:301",
+    "204 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "35 ms  (garbage collector) :0",
+    "24 ms  readUInt32 src/DatReader.ts:44",
+    "9 ms  main src/main.ts:1112",
+    "4 ms  decodeWindows1252 src/encoding/Windows1252.ts:78",
+    "4 ms  registerStringTable src/file-types/LayoutDesc.ts:59",
+    "4 ms  readUInt16 src/DatReader.ts:34"
+   ],
+   "incl": [
+    "927 ms  main src/main.ts:1112",
+    "887 ms  DatDatabase src/DatDatabase.ts:49",
+    "886 ms  readDirectory src/DatDatabase.ts:301",
+    "205 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "205 ms  readSectorChain src/DatDatabase.ts:237",
+    "35 ms  (garbage collector) :0",
+    "24 ms  readUInt32 src/DatReader.ts:44",
+    "6 ms  readString src/DatReader.ts:99",
+    "6 ms  read src/file-types/TabooTable.ts:5",
+    "5 ms  readUnicodeString src/DatReader.ts:153",
+    "5 ms  readStringTableEntry src/file-types/LayoutDesc.ts:487",
+    "5 ms  parseStringTable src/file-types/LayoutDesc.ts:512",
+    "5 ms  read src/file-types/ContractTable.ts:58",
+    "4 ms  readObfuscatedString src/DatReader.ts:145"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 914,
+    "gc": 35,
+    "game: (root)": 9,
+    "game: @ac/shared": 4,
+    "browser (program)": 1
+   }
+  },
+  {
+   "start": 9380,
+   "dur": 154,
+   "block": 104,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "153ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "73 ms  computeSpellHash src/file-types/SpellTable.ts:127",
+    "15 ms  readSpellBase src/file-types/SpellTable.ts:31",
+    "14 ms  (garbage collector) :0",
+    "11 ms  decryptFormula src/file-types/SpellTable.ts:141",
+    "10 ms  readUInt32 src/DatReader.ts:44",
+    "6 ms  decodeWindows1252 src/encoding/Windows1252.ts:78",
+    "5 ms  SpellTable src/file-types/SpellTable.ts:180",
+    "4 ms  readBytes src/DatReader.ts:65"
+   ],
+   "incl": [
+    "139 ms  main src/main.ts:1112",
+    "129 ms  SpellTable src/file-types/SpellTable.ts:180",
+    "121 ms  readSpellBase src/file-types/SpellTable.ts:31",
+    "84 ms  decryptFormula src/file-types/SpellTable.ts:141",
+    "73 ms  computeSpellHash src/file-types/SpellTable.ts:127",
+    "14 ms  (garbage collector) :0",
+    "12 ms  readObfuscatedString src/DatReader.ts:145",
+    "10 ms  readUInt32 src/DatReader.ts:44",
+    "6 ms  decodeWindows1252 src/encoding/Windows1252.ts:78",
+    "5 ms  RegionDesc src/file-types/RegionDesc.ts:294",
+    "4 ms  readBytes src/DatReader.ts:65",
+    "2 ms  readSpellSet src/file-types/SpellTable.ts:151",
+    "2 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "2 ms  readSectorChain src/DatDatabase.ts:237"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 132,
+    "gc": 14,
+    "game: @ac/shared": 6,
+    "game: (root)": 1,
+    "browser (program)": 1
+   }
+  },
+  {
+   "start": 9581,
+   "dur": 53,
+   "block": 0,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "45ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "6 ms  getExtension :0",
+    "5 ms  getContext :0",
+    "3 ms  getParameter :0",
+    "3 ms  initGLContext deps/chunk-GB642ZPA.js:41970",
+    "2 ms  main src/main.ts:1112",
+    "2 ms  updateProjectionMatrix deps/chunk-GB642ZPA.js:24809",
+    "2 ms  WebGLRenderer.setSize deps/chunk-GB642ZPA.js:42040",
+    "2 ms  initRenderer src/scene/SceneManager.ts:113"
+   ],
+   "incl": [
+    "45 ms  main src/main.ts:1112",
+    "27 ms  initRenderer src/scene/SceneManager.ts:113",
+    "22 ms  WebGLRenderer deps/chunk-GB642ZPA.js:41813",
+    "15 ms  initGLContext deps/chunk-GB642ZPA.js:41970",
+    "6 ms  getExtension :0",
+    "6 ms  getExtension deps/chunk-GB642ZPA.js:34580",
+    "6 ms  proto.getContext src/ui/CanvasBacking.ts:5",
+    "6 ms  getContext deps/chunk-GB642ZPA.js:41928",
+    "5 ms  init deps/chunk-GB642ZPA.js:34592",
+    "5 ms  getContext :0",
+    "4 ms  SceneManager src/scene/SceneManager.ts:88",
+    "3 ms  getParameter :0",
+    "3 ms  WebGLState deps/chunk-GB642ZPA.js:37934",
+    "2 ms  updateProjectionMatrix deps/chunk-GB642ZPA.js:24809"
+   ],
+   "area": {
+    "native": 15,
+    "other deps": 14,
+    "idle": 4,
+    "game: scene": 4,
+    "game: ui": 4,
+    "browser (program)": 3,
+    "game: (root)": 2,
+    "game: telemetry": 2,
+    "game: models": 2,
+    "game: animation": 1,
+    "game: input": 1,
+    "game: terrain": 1
+   }
+  },
+  {
+   "start": 9680,
+   "dur": 265,
+   "block": 215,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "scripts": [
+    "264ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "124 ms  toRGBA src/file-types/Texture.ts:59",
+    "29 ms  (anon) src/main.ts:1857",
+    "24 ms  readBytes src/DatReader.ts:65",
+    "23 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "17 ms  buildTerrainBlendOverlays src/terrain/TerrainRenderer.ts:232",
+    "14 ms  buildRoadOverlays src/terrain/TerrainRenderer.ts:186",
+    "4 ms  (garbage collector) :0",
+    "3 ms  getRGBA src/models/TextureManager.ts:273"
+   ],
+   "incl": [
+    "259 ms  main src/main.ts:1112",
+    "254 ms  (anon) src/main.ts:1857",
+    "254 ms  worldInit src/main.ts:1850",
+    "179 ms  getRGBA src/models/TextureManager.ts:273",
+    "150 ms  buildTerrainMaterials src/terrain/TerrainRenderer.ts:163",
+    "144 ms  getTexture src/models/TextureManager.ts:186",
+    "124 ms  toRGBA src/file-types/Texture.ts:59",
+    "43 ms  buildTerrainBlendOverlays src/terrain/TerrainRenderer.ts:232",
+    "26 ms  buildRoadOverlays src/terrain/TerrainRenderer.ts:186",
+    "24 ms  readSectorChain src/DatDatabase.ts:237",
+    "24 ms  getBaseFileData src/DatDatabase.ts:357",
+    "24 ms  getFileData src/DatDatabase.ts:341",
+    "24 ms  readTextureFile src/models/TextureManager.ts:79",
+    "24 ms  readBytes src/DatReader.ts:65"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 177,
+    "game: terrain": 34,
+    "game: (root)": 30,
+    "other deps": 8,
+    "game: models": 7,
+    "gc": 4,
+    "game: scene": 3,
+    "browser (program)": 2
+   }
+  },
+  {
+   "start": 9981,
+   "dur": 1265,
+   "block": 1199,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "world"
+   },
+   "contentRead": false,
+   "scripts": [
+    "1225ms user-callback TimerHandler:setTimeout  "
+   ],
+   "self": [
+    "414 ms  toDataURL :0",
+    "107 ms  toRGBA src/file-types/Texture.ts:59",
+    "75 ms  computeSpellHash src/file-types/SpellTable.ts:127",
+    "59 ms  rgbaToDataURL src/models/TextureManager.ts:442",
+    "37 ms  sheetHasInk src/ui/ACFontRenderer.ts:32",
+    "33 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "31 ms  buildSheet src/ui/ACFontRenderer.ts:118",
+    "31 ms  (garbage collector) :0"
+   ],
+   "incl": [
+    "1194 ms  main src/main.ts:1112",
+    "766 ms  GameUI src/ui/GameUI.ts:3107",
+    "758 ms  loadDATAssets src/ui/GameUI.ts:3351",
+    "608 ms  chargenArt src/ui/GameUI.ts:3366",
+    "595 ms  preloadTextures src/ui/GameUI.ts:3359",
+    "594 ms  loadChargenTextures src/ui/GameUI.ts:3548",
+    "508 ms  getIconDataURL src/models/TextureManager.ts:379",
+    "500 ms  rgbaToDataURL src/models/TextureManager.ts:442",
+    "414 ms  toDataURL :0",
+    "236 ms  showConnectingScreen src/ui/GameUI.ts:5658",
+    "234 ms  renderCharacterSelect src/ui/GameUI.ts:6424",
+    "233 ms  renderCharacterSelectFresh src/ui/GameUI.ts:6430",
+    "158 ms  runDatAssetStep src/ui/GameUI.ts:3400",
+    "158 ms  loadDatAsset src/ui/GameUI.ts:3384"
+   ],
+   "area": {
+    "native": 461,
+    "game: @ac/dat-parser": 317,
+    "game: ui": 180,
+    "game: models": 80,
+    "other deps": 67,
+    "game: (root)": 33,
+    "gc": 31,
+    "game: effects": 25,
+    "browser (program)": 23,
+    "idle": 16,
+    "game: scene": 8,
+    "other": 8,
+    "game: @ac/shared": 5,
+    "game: telemetry": 3,
+    "game: session": 2,
+    "game: network": 2,
+    "game: input": 1,
+    "game: world": 1,
+    "game: player": 1
+   }
+  },
+  {
+   "start": 12050,
+   "dur": 99,
+   "block": 35,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "scripts": [
+    "75ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts"
+   ],
+   "self": [
+    "14 ms  renderCharacterSelectFresh src/ui/GameUI.ts:6430",
+    "11 ms  applyMediaNow src/ui/LayoutRenderer.ts:1348",
+    "9 ms  toRGBA src/file-types/Texture.ts:59",
+    "7 ms  buildSheet src/ui/ACFontRenderer.ts:118",
+    "6 ms  sheetHasInk src/ui/ACFontRenderer.ts:32",
+    "5 ms  toDataURL :0",
+    "3 ms  onSessionEvent src/main.ts:14868",
+    "3 ms  tinted src/ui/ACFontRenderer.ts:202"
+   ],
+   "incl": [
+    "77 ms  onSessionEvent src/main.ts:14868",
+    "77 ms  (anon) src/main.ts:15439",
+    "77 ms  time src/telemetry/MainThreadCost.ts:143",
+    "77 ms  dispatch src/main.ts:15439",
+    "77 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "77 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "77 ms  receive src/network/NetWorkerClient.ts:53",
+    "77 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "67 ms  showCharacterSelect src/ui/GameUI.ts:5564",
+    "66 ms  renderCharacterSelectFresh src/ui/GameUI.ts:6430",
+    "66 ms  renderCharacterSelect src/ui/GameUI.ts:6424",
+    "31 ms  renderDatText src/ui/GameUI.ts:5205",
+    "31 ms  (anon) src/ui/GameUI.ts:5097",
+    "31 ms  replaceACTextElements src/ui/GameUI.ts:5096"
+   ],
+   "area": {
+    "game: ui": 51,
+    "idle": 12,
+    "game: @ac/dat-parser": 11,
+    "browser (program)": 9,
+    "native": 8,
+    "game: (root)": 4,
+    "game: telemetry": 3,
+    "game: network": 1
+   }
+  },
+  {
+   "start": 12668,
+   "dur": 1719,
+   "block": 1614,
+   "before": false,
+   "after": true,
+   "tunnel": true,
+   "transition": "in",
+   "covered": {
+    "before": false,
+    "after": true
+   },
+   "shows": {
+    "before": "world",
+    "after": "tunnel"
+   },
+   "contentRead": true,
+   "scripts": [
+    "22ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "1422ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "147ms user-callback FrameRequestCallback animate src/main.ts",
+    "86ms user-callback FrameRequestCallback tick src/ui/GameUI.ts"
+   ],
+   "self": [
+    "116 ms  writeBlock src/file-types/DxtUtil.ts:39",
+    "32 ms  buildGfxObjGeometry src/models/GfxObjMesh.ts:11",
+    "31 ms  chatWasAtBottom src/ui/GameUI.ts:12534",
+    "29 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "29 ms  _Object3D deps/chunk-GB642ZPA.js:6681",
+    "28 ms  init src/audio/AudioManager.ts:26",
+    "26 ms  toRGBAWithPalette src/file-types/Texture.ts:264",
+    "26 ms  sheetHasInk src/ui/ACFontRenderer.ts:32"
+   ],
+   "incl": [
+    "1427 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "1426 ms  time src/telemetry/MainThreadCost.ts:143",
+    "1426 ms  dispatch src/main.ts:15439",
+    "1426 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "1426 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "1426 ms  receive src/network/NetWorkerClient.ts:53",
+    "1425 ms  (anon) src/main.ts:15439",
+    "1424 ms  onSessionEvent src/main.ts:14868",
+    "1329 ms  startGame src/main.ts:4134",
+    "776 ms  trackedSteps src/world/LandblockObjectStreamer.ts:231",
+    "774 ms  loadSteps src/world/LandblockObjectStreamer.ts:590",
+    "774 ms  arrive src/dreamweave/world/ArrivalRing.ts:76",
+    "774 ms  arrivalLoad src/main.ts:2022",
+    "773 ms  loadAround src/world/LandblockObjectStreamer.ts:345"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 388,
+    "game: ui": 280,
+    "other deps": 248,
+    "game: models": 174,
+    "game: terrain": 160,
+    "game: world": 134,
+    "native": 90,
+    "game: (root)": 58,
+    "game: audio": 36,
+    "game: @ac/shared": 27,
+    "game: effects": 26,
+    "gc": 24,
+    "game: scene": 19,
+    "game: network": 14,
+    "game: telemetry": 11,
+    "idle": 10,
+    "browser (program)": 4,
+    "game: player": 4,
+    "other": 3,
+    "game: animation": 2,
+    "game: agent": 1,
+    "game: controllers": 1,
+    "game: era": 1,
+    "game: utils": 1,
+    "game: input": 1,
+    "game: @ac/network": 1
+   }
+  },
+  {
+   "start": 14392,
+   "dur": 779,
+   "block": 661,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "9ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "13ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "40ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "660ms user-callback FrameRequestCallback animate src/main.ts",
+    "7ms user-callback FrameRequestCallback tick src/ui/GameUI.ts"
+   ],
+   "self": [
+    "83 ms  texSubImage2D :0",
+    "70 ms  getParameters deps/chunk-GB642ZPA.js:36479",
+    "39 ms  cloneUniforms deps/chunk-GB642ZPA.js:21082",
+    "32 ms  shaderSource :0",
+    "32 ms  getProgram deps/chunk-GB642ZPA.js:42725",
+    "30 ms  patchLambertFragment src/models/RetailLighting.ts:344",
+    "22 ms  replaceLightNums deps/chunk-GB642ZPA.js:35900",
+    "22 ms  patchSamplerBias src/models/TextureSamplerPrefs.ts:174"
+   ],
+   "incl": [
+    "645 ms  frameStep src/main.ts:16006",
+    "645 ms  animate src/main.ts:15881",
+    "560 ms  startCoverWarm src/scene/RendererWarmup.ts:631",
+    "560 ms  tickInner src/scene/RendererWarmup.ts:555",
+    "560 ms  tick src/scene/RendererWarmup.ts:523",
+    "414 ms  traverse deps/chunk-GB642ZPA.js:7273",
+    "404 ms  WebGLRenderer.compileAsync deps/chunk-GB642ZPA.js:42404",
+    "401 ms  WebGLRenderer.compile deps/chunk-GB642ZPA.js:42351",
+    "398 ms  (anon) deps/chunk-GB642ZPA.js:42382",
+    "393 ms  prepareMaterial deps/chunk-GB642ZPA.js:42336",
+    "391 ms  getProgram deps/chunk-GB642ZPA.js:42725",
+    "117 ms  initTextures src/scene/RendererWarmup.ts:1054",
+    "102 ms  WebGLRenderer.initTexture deps/chunk-GB642ZPA.js:43422",
+    "101 ms  setTexture2D deps/chunk-GB642ZPA.js:39003"
+   ],
+   "area": {
+    "other deps": 318,
+    "native": 130,
+    "game: models": 105,
+    "game: scene": 46,
+    "game: @ac/dat-parser": 38,
+    "game: world": 28,
+    "game: (root)": 25,
+    "game: effects": 19,
+    "gc": 19,
+    "game: network": 8,
+    "game: ui": 8,
+    "browser (program)": 7,
+    "game: telemetry": 7,
+    "game: @ac/network": 5,
+    "game: terrain": 4,
+    "game: @ac/shared": 3,
+    "game: animation": 3,
+    "idle": 2,
+    "other": 1
+   }
+  },
+  {
+   "start": 15173,
+   "dur": 283,
+   "block": 139,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "30ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "32ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "29ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "29ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "151ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "35 ms  toRGBAWithPalette src/file-types/Texture.ts:264",
+    "16 ms  writeBlock src/file-types/DxtUtil.ts:39",
+    "12 ms  patchLambertFragment src/models/RetailLighting.ts:344",
+    "12 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "8 ms  cloneUniforms deps/chunk-GB642ZPA.js:21082",
+    "6 ms  getParameters deps/chunk-GB642ZPA.js:36479",
+    "5 ms  (garbage collector) :0",
+    "5 ms  readBytes src/DatReader.ts:65"
+   ],
+   "incl": [
+    "147 ms  frameStep src/main.ts:16006",
+    "147 ms  animate src/main.ts:15881",
+    "128 ms  createMesh src/models/ModelRenderer.ts:51",
+    "125 ms  receive src/network/NetWorkerClient.ts:53",
+    "125 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "124 ms  onSessionEvent src/main.ts:14868",
+    "124 ms  (anon) src/main.ts:15439",
+    "124 ms  time src/telemetry/MainThreadCost.ts:143",
+    "124 ms  dispatch src/main.ts:15439",
+    "124 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "124 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "122 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "122 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "120 ms  onObjectCreate src/main.ts:7601"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 93,
+    "other deps": 69,
+    "game: models": 53,
+    "game: scene": 17,
+    "game: world": 14,
+    "game: (root)": 9,
+    "gc": 5,
+    "browser (program)": 3,
+    "native": 3,
+    "game: telemetry": 3,
+    "game: @ac/shared": 3,
+    "game: effects": 2,
+    "game: terrain": 2,
+    "game: animation": 2,
+    "game: @ac/network": 1,
+    "game: utils": 1,
+    "game: ui": 1,
+    "game: dreamweave": 1
+   }
+  },
+  {
+   "start": 15458,
+   "dur": 261,
+   "block": 116,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "28ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "31ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "34ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "29ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "129ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "49 ms  toRGBAWithPalette src/file-types/Texture.ts:264",
+    "12 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "9 ms  patchLambertFragment src/models/RetailLighting.ts:344",
+    "7 ms  _Object3D deps/chunk-GB642ZPA.js:6681",
+    "7 ms  hashPaletteColors src/models/TextureManager.ts:10",
+    "6 ms  getProgram deps/chunk-GB642ZPA.js:42725",
+    "6 ms  patchSamplerBias src/models/TextureSamplerPrefs.ts:174",
+    "5 ms  readBytes src/DatReader.ts:65"
+   ],
+   "incl": [
+    "129 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "128 ms  onSessionEvent src/main.ts:14868",
+    "128 ms  (anon) src/main.ts:15439",
+    "128 ms  time src/telemetry/MainThreadCost.ts:143",
+    "128 ms  dispatch src/main.ts:15439",
+    "128 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "128 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "128 ms  receive src/network/NetWorkerClient.ts:53",
+    "127 ms  animate src/main.ts:15881",
+    "125 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "125 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "125 ms  frameStep src/main.ts:16006",
+    "124 ms  createObject src/world/ServerObjectManager.ts:680",
+    "124 ms  handleObjectCreateOrUpdateInner src/main.ts:7358"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 80,
+    "game: models": 59,
+    "other deps": 58,
+    "game: world": 22,
+    "game: scene": 12,
+    "game: (root)": 6,
+    "game: effects": 5,
+    "game: terrain": 4,
+    "gc": 4,
+    "game: ui": 2,
+    "game: animation": 2,
+    "game: utils": 2,
+    "game: telemetry": 1,
+    "game: @ac/shared": 1,
+    "game: @ac/network": 1,
+    "game: network": 1,
+    "browser (program)": 1
+   }
+  },
+  {
+   "start": 15721,
+   "dur": 247,
+   "block": 125,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "20ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "24ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "20ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "28ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "143ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "28 ms  toRGBAWithPalette src/file-types/Texture.ts:264",
+    "10 ms  cloneUniforms deps/chunk-GB642ZPA.js:21082",
+    "10 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "9 ms  _Object3D deps/chunk-GB642ZPA.js:6681",
+    "8 ms  patchLambertFragment src/models/RetailLighting.ts:344",
+    "8 ms  readBytes src/DatReader.ts:65",
+    "7 ms  getProgram deps/chunk-GB642ZPA.js:42725",
+    "6 ms  (garbage collector) :0"
+   ],
+   "incl": [
+    "138 ms  animate src/main.ts:15881",
+    "137 ms  frameStep src/main.ts:16006",
+    "98 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "97 ms  time src/telemetry/MainThreadCost.ts:143",
+    "97 ms  dispatch src/main.ts:15439",
+    "97 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "97 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "97 ms  receive src/network/NetWorkerClient.ts:53",
+    "96 ms  onSessionEvent src/main.ts:14868",
+    "96 ms  (anon) src/main.ts:15439",
+    "93 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "93 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "92 ms  createObject src/world/ServerObjectManager.ts:680",
+    "92 ms  handleObjectCreateOrUpdateInner src/main.ts:7358"
+   ],
+   "area": {
+    "other deps": 71,
+    "game: @ac/dat-parser": 61,
+    "game: models": 53,
+    "game: world": 19,
+    "game: scene": 12,
+    "gc": 6,
+    "game: (root)": 6,
+    "game: effects": 5,
+    "game: utils": 3,
+    "game: terrain": 3,
+    "game: audio": 2,
+    "game: network": 2,
+    "native": 1,
+    "browser (program)": 1,
+    "game: @ac/shared": 1,
+    "game: telemetry": 1
+   }
+  },
+  {
+   "start": 15970,
+   "dur": 252,
+   "block": 118,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "22ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "21ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "16ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "17ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "15ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "141ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "33 ms  toRGBAWithPalette src/file-types/Texture.ts:264",
+    "18 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "10 ms  cloneUniforms deps/chunk-GB642ZPA.js:21082",
+    "9 ms  getParameters deps/chunk-GB642ZPA.js:36479",
+    "8 ms  patchLambertFragment src/models/RetailLighting.ts:344",
+    "8 ms  createMesh src/models/ModelRenderer.ts:51",
+    "6 ms  (garbage collector) :0",
+    "6 ms  patchLambertVertex src/models/RetailLighting.ts:337"
+   ],
+   "incl": [
+    "136 ms  frameStep src/main.ts:16006",
+    "136 ms  animate src/main.ts:15881",
+    "106 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "105 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "105 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "105 ms  receive src/network/NetWorkerClient.ts:53",
+    "104 ms  time src/telemetry/MainThreadCost.ts:143",
+    "104 ms  dispatch src/main.ts:15439",
+    "103 ms  onSessionEvent src/main.ts:14868",
+    "103 ms  (anon) src/main.ts:15439",
+    "100 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "100 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "99 ms  createMesh src/models/ModelRenderer.ts:51",
+    "98 ms  handleObjectCreateOrUpdate src/main.ts:7337"
+   ],
+   "area": {
+    "game: @ac/dat-parser": 73,
+    "other deps": 68,
+    "game: models": 48,
+    "game: scene": 9,
+    "game: world": 8,
+    "native": 6,
+    "gc": 6,
+    "game: (root)": 6,
+    "game: effects": 6,
+    "game: animation": 4,
+    "game: ui": 4,
+    "game: terrain": 3,
+    "game: utils": 3,
+    "game: @ac/shared": 2,
+    "game: network": 1,
+    "other": 1,
+    "game: @ac/network": 1,
+    "browser (program)": 1,
+    "game: audio": 1,
+    "game: telemetry": 1
+   }
+  },
+  {
+   "start": 16224,
+   "dur": 381,
+   "block": 233,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": true,
+   "scripts": [
+    "8ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "6ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "6ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "18ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "23ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "7ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "24ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "251ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "28 ms  toRGBAWithPalette src/file-types/Texture.ts:264",
+    "15 ms  getParameters deps/chunk-GB642ZPA.js:36479",
+    "10 ms  traverse deps/chunk-GB642ZPA.js:7273",
+    "10 ms  getProgram deps/chunk-GB642ZPA.js:42725",
+    "10 ms  getProgramInfoLog :0",
+    "9 ms  readBytes src/DatReader.ts:65",
+    "9 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "9 ms  bufferData :0"
+   ],
+   "incl": [
+    "246 ms  frameStep src/main.ts:16006",
+    "246 ms  animate src/main.ts:15881",
+    "137 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "136 ms  drawWorld src/scene/SceneManager.ts:294",
+    "136 ms  render src/scene/SceneManager.ts:298",
+    "122 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "118 ms  receive src/network/NetWorkerClient.ts:53",
+    "117 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "116 ms  time src/telemetry/MainThreadCost.ts:143",
+    "116 ms  dispatch src/main.ts:15439",
+    "116 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "113 ms  onSessionEvent src/main.ts:14868",
+    "113 ms  (anon) src/main.ts:15439",
+    "111 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42"
+   ],
+   "area": {
+    "other deps": 150,
+    "game: @ac/dat-parser": 70,
+    "native": 48,
+    "game: models": 39,
+    "game: world": 18,
+    "game: scene": 16,
+    "game: (root)": 7,
+    "game: telemetry": 5,
+    "gc": 5,
+    "game: network": 5,
+    "game: effects": 4,
+    "game: utils": 3,
+    "game: @ac/shared": 2,
+    "browser (program)": 2,
+    "game: @ac/network": 2,
+    "game: terrain": 1,
+    "game: ui": 1,
+    "game: animation": 1,
+    "other": 1
+   }
+  },
+  {
+   "start": 16607,
+   "dur": 164,
+   "block": 74,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "117ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "7 ms  texSubImage2D :0",
+    "6 ms  compose deps/chunk-GB642ZPA.js:6066",
+    "5 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "5 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "4 ms  multiplyMatrices deps/chunk-GB642ZPA.js:5617",
+    "4 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "3 ms  refreshMaterialUniforms deps/chunk-GB642ZPA.js:40756",
+    "2 ms  updateMatrixWorld deps/chunk-GB642ZPA.js:7337"
+   ],
+   "incl": [
+    "117 ms  frameStep src/main.ts:16006",
+    "117 ms  animate src/main.ts:15881",
+    "79 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "59 ms  timed src/scene/RendererWarmup.ts:547",
+    "59 ms  tickInner src/scene/RendererWarmup.ts:555",
+    "59 ms  tick src/scene/RendererWarmup.ts:523",
+    "50 ms  renderSweepPass src/scene/RendererWarmup.ts:1092",
+    "50 ms  (anon) src/scene/RendererWarmup.ts:613",
+    "49 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "47 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "47 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "43 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "43 ms  wrapped src/telemetry/MainThreadCost.ts:312",
+    "42 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252"
+   ],
+   "area": {
+    "other deps": 74,
+    "browser (program)": 33,
+    "native": 14,
+    "game: scene": 10,
+    "game: world": 8,
+    "game: ui": 7,
+    "game: models": 4,
+    "game: effects": 3,
+    "game: @ac/dat-parser": 2,
+    "idle": 2,
+    "game: audio": 2,
+    "game: terrain": 1,
+    "game: network": 1,
+    "game: (root)": 1,
+    "game: animation": 1
+   }
+  },
+  {
+   "start": 16772,
+   "dur": 92,
+   "block": 40,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "87ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "6 ms  updateMatrixWorld deps/chunk-GB642ZPA.js:7337",
+    "5 ms  multiplyMatrices deps/chunk-GB642ZPA.js:5617",
+    "3 ms  frameStep src/main.ts:16006",
+    "3 ms  texSubImage2D :0",
+    "3 ms  compose deps/chunk-GB642ZPA.js:6066",
+    "3 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "3 ms  bindVertexArray :0",
+    "2 ms  setProgram deps/chunk-GB642ZPA.js:42832"
+   ],
+   "incl": [
+    "88 ms  frameStep src/main.ts:16006",
+    "88 ms  animate src/main.ts:15881",
+    "48 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "37 ms  timed src/scene/RendererWarmup.ts:547",
+    "37 ms  tickInner src/scene/RendererWarmup.ts:555",
+    "37 ms  tick src/scene/RendererWarmup.ts:523",
+    "28 ms  renderSweepPass src/scene/RendererWarmup.ts:1092",
+    "28 ms  (anon) src/scene/RendererWarmup.ts:613",
+    "24 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "23 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "23 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "21 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "21 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "21 ms  wrapped src/telemetry/MainThreadCost.ts:312"
+   ],
+   "area": {
+    "other deps": 48,
+    "native": 11,
+    "game: (root)": 6,
+    "game: effects": 5,
+    "game: models": 4,
+    "game: world": 4,
+    "game: scene": 3,
+    "game: animation": 3,
+    "game: ui": 2,
+    "browser (program)": 2,
+    "game: @ac/shared": 1,
+    "game: audio": 1,
+    "game: terrain": 1
+   }
+  },
+  {
+   "start": 16866,
+   "dur": 142,
+   "block": 91,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "137ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "11 ms  getParameters deps/chunk-GB642ZPA.js:36479",
+    "8 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "6 ms  compose deps/chunk-GB642ZPA.js:6066",
+    "5 ms  (garbage collector) :0",
+    "4 ms  bufferData :0",
+    "4 ms  texSubImage2D :0",
+    "4 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "4 ms  getRGB deps/chunk-GB642ZPA.js:8389"
+   ],
+   "incl": [
+    "132 ms  animate src/main.ts:15881",
+    "131 ms  frameStep src/main.ts:16006",
+    "91 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "88 ms  tickInner src/scene/RendererWarmup.ts:555",
+    "88 ms  tick src/scene/RendererWarmup.ts:523",
+    "66 ms  renderSweepPass src/scene/RendererWarmup.ts:1092",
+    "66 ms  (anon) src/scene/RendererWarmup.ts:613",
+    "66 ms  timed src/scene/RendererWarmup.ts:547",
+    "59 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "58 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "55 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "54 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "54 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "54 ms  wrapped src/telemetry/MainThreadCost.ts:312"
+   ],
+   "area": {
+    "other deps": 86,
+    "native": 17,
+    "game: scene": 11,
+    "game: models": 5,
+    "gc": 5,
+    "game: (root)": 4,
+    "browser (program)": 3,
+    "game: effects": 2,
+    "game: animation": 2,
+    "game: world": 2,
+    "game: audio": 1,
+    "game: player": 1,
+    "game: ui": 1,
+    "game: terrain": 1
+   }
+  },
+  {
+   "start": 17009,
+   "dur": 113,
+   "block": 63,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "scripts": [
+    "110ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "10 ms  texSubImage2D :0",
+    "4 ms  updateMatrixWorld deps/chunk-GB642ZPA.js:7337",
+    "4 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "4 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "4 ms  markUniformsLightsNeedsUpdate deps/chunk-GB642ZPA.js:43058",
+    "3 ms  multiplyMatrices deps/chunk-GB642ZPA.js:5617",
+    "3 ms  bufferData :0",
+    "3 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252"
+   ],
+   "incl": [
+    "110 ms  animate src/main.ts:15881",
+    "109 ms  frameStep src/main.ts:16006",
+    "83 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "64 ms  timed src/scene/RendererWarmup.ts:547",
+    "64 ms  tickInner src/scene/RendererWarmup.ts:555",
+    "64 ms  tick src/scene/RendererWarmup.ts:523",
+    "56 ms  renderSweepPass src/scene/RendererWarmup.ts:1092",
+    "56 ms  (anon) src/scene/RendererWarmup.ts:613",
+    "53 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "52 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "51 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "47 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "47 ms  wrapped src/telemetry/MainThreadCost.ts:312",
+    "46 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252"
+   ],
+   "area": {
+    "other deps": 63,
+    "native": 21,
+    "game: scene": 8,
+    "game: models": 4,
+    "game: world": 4,
+    "game: effects": 3,
+    "game: animation": 3,
+    "game: (root)": 2,
+    "game: ui": 2,
+    "game: terrain": 1,
+    "browser (program)": 1,
+    "idle": 1,
+    "game: @ac/dat-parser": 1
+   }
+  },
+  {
+   "start": 17123,
+   "dur": 70,
+   "block": 20,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": false
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "world"
+   },
+   "contentRead": false,
+   "scripts": [
+    "68ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "5 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "3 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "3 ms  compose deps/chunk-GB642ZPA.js:6066",
+    "3 ms  updateMatrix deps/chunk-GB642ZPA.js:7314",
+    "3 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "2 ms  upload deps/chunk-GB642ZPA.js:35762",
+    "2 ms  bindTexture :0",
+    "2 ms  update deps/chunk-GB642ZPA.js:32099"
+   ],
+   "incl": [
+    "68 ms  frameStep src/main.ts:16006",
+    "68 ms  animate src/main.ts:15881",
+    "46 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "28 ms  timed src/scene/RendererWarmup.ts:547",
+    "28 ms  tickInner src/scene/RendererWarmup.ts:555",
+    "28 ms  tick src/scene/RendererWarmup.ts:523",
+    "25 ms  renderSweepPass src/scene/RendererWarmup.ts:1092",
+    "25 ms  (anon) src/scene/RendererWarmup.ts:613",
+    "23 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "22 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "22 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "21 ms  drawWorld src/scene/SceneManager.ts:294",
+    "21 ms  render src/scene/SceneManager.ts:298",
+    "21 ms  wrapped src/telemetry/MainThreadCost.ts:312"
+   ],
+   "area": {
+    "other deps": 43,
+    "game: scene": 6,
+    "game: world": 5,
+    "native": 4,
+    "game: effects": 3,
+    "game: animation": 2,
+    "game: ui": 2,
+    "game: telemetry": 1,
+    "game: models": 1,
+    "browser (program)": 1,
+    "game: terrain": 1
+   }
+  },
+  {
+   "start": 17195,
+   "dur": 318,
+   "block": 267,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": false
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "world"
+   },
+   "contentRead": false,
+   "scripts": [
+    "310ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "109 ms  getParameters deps/chunk-GB642ZPA.js:36479",
+    "27 ms  getProgram deps/chunk-GB642ZPA.js:42725",
+    "21 ms  traverse deps/chunk-GB642ZPA.js:7273",
+    "19 ms  getProgramCacheKey deps/chunk-GB642ZPA.js:36704",
+    "17 ms  programSignature src/scene/RendererWarmup.ts:74",
+    "11 ms  queueVariants src/scene/RendererWarmup.ts:808",
+    "10 ms  get deps/chunk-GB642ZPA.js:36936",
+    "10 ms  collectMaterialTextures src/scene/RendererWarmup.ts:16"
+   ],
+   "incl": [
+    "308 ms  frameStep src/main.ts:16006",
+    "308 ms  animate src/main.ts:15881",
+    "267 ms  startCoverWarm src/scene/RendererWarmup.ts:631",
+    "267 ms  tickInner src/scene/RendererWarmup.ts:555",
+    "267 ms  tick src/scene/RendererWarmup.ts:523",
+    "223 ms  traverse deps/chunk-GB642ZPA.js:7273",
+    "201 ms  WebGLRenderer.compileAsync deps/chunk-GB642ZPA.js:42404",
+    "198 ms  WebGLRenderer.compile deps/chunk-GB642ZPA.js:42351",
+    "188 ms  (anon) deps/chunk-GB642ZPA.js:42382",
+    "186 ms  prepareMaterial deps/chunk-GB642ZPA.js:42336",
+    "178 ms  getProgram deps/chunk-GB642ZPA.js:42725",
+    "114 ms  getParameters deps/chunk-GB642ZPA.js:36479",
+    "37 ms  queueVariants src/scene/RendererWarmup.ts:808",
+    "37 ms  (anon) src/scene/RendererWarmup.ts:640"
+   ],
+   "area": {
+    "other deps": 236,
+    "game: scene": 52,
+    "native": 7,
+    "game: models": 5,
+    "game: world": 5,
+    "browser (program)": 3,
+    "game: effects": 3,
+    "game: animation": 3,
+    "game: ui": 2,
+    "gc": 2,
+    "game: terrain": 1
+   }
+  },
+  {
+   "start": 17514,
+   "dur": 73,
+   "block": 23,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "scripts": [
+    "71ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "6 ms  traverse deps/chunk-GB642ZPA.js:7273",
+    "3 ms  (garbage collector) :0",
+    "3 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "3 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "2 ms  bindVertexArray :0",
+    "2 ms  set deps/chunk-GB642ZPA.js:1584",
+    "2 ms  markUniformsLightsNeedsUpdate deps/chunk-GB642ZPA.js:43058",
+    "2 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49"
+   ],
+   "incl": [
+    "68 ms  frameStep src/main.ts:16006",
+    "68 ms  animate src/main.ts:15881",
+    "41 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "41 ms  drawWorld src/scene/SceneManager.ts:294",
+    "41 ms  render src/scene/SceneManager.ts:298",
+    "26 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "23 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "23 ms  wrapped src/telemetry/MainThreadCost.ts:312",
+    "23 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "23 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "22 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "10 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "8 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "7 ms  traverse deps/chunk-GB642ZPA.js:7273"
+   ],
+   "area": {
+    "other deps": 42,
+    "native": 5,
+    "game: scene": 5,
+    "game: effects": 3,
+    "gc": 3,
+    "game: world": 3,
+    "game: models": 3,
+    "game: @ac/shared": 3,
+    "game: (root)": 2,
+    "browser (program)": 1,
+    "game: terrain": 1,
+    "game: telemetry": 1,
+    "game: ui": 1
+   }
+  },
+  {
+   "start": 18531,
+   "dur": 60,
+   "block": 7,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "scripts": [
+    "52ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "4 ms  updateMatrixWorld deps/chunk-GB642ZPA.js:7337",
+    "2 ms  markUniformsLightsNeedsUpdate deps/chunk-GB642ZPA.js:43058",
+    "2 ms  cloneUniforms deps/chunk-GB642ZPA.js:21082",
+    "2 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "1 ms  bufferData :0",
+    "1 ms  bindVertexArray :0",
+    "1 ms  saveCache deps/chunk-GB642ZPA.js:33144",
+    "1 ms  partScaleZ src/models/DegradeLod.ts:236"
+   ],
+   "incl": [
+    "52 ms  frameStep src/main.ts:16006",
+    "52 ms  animate src/main.ts:15881",
+    "34 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "34 ms  drawWorld src/scene/SceneManager.ts:294",
+    "34 ms  render src/scene/SceneManager.ts:298",
+    "21 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "20 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "20 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "20 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "20 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "20 ms  wrapped src/telemetry/MainThreadCost.ts:312",
+    "16 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "6 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "6 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42"
+   ],
+   "area": {
+    "other deps": 31,
+    "native": 8,
+    "game: models": 5,
+    "game: ui": 3,
+    "game: scene": 3,
+    "browser (program)": 2,
+    "game: effects": 2,
+    "game: network": 2,
+    "game: world": 1,
+    "game: terrain": 1,
+    "game: @ac/shared": 1,
+    "game: animation": 1,
+    "game: (root)": 1
+   }
+  },
+  {
+   "start": 18593,
+   "dur": 76,
+   "block": 25,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": true,
+   "scripts": [
+    "69ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "31 ms  sampleCanvasLuma src/scene/CanvasLuma.ts:2",
+    "5 ms  traverse deps/chunk-GB642ZPA.js:7273",
+    "2 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "2 ms  bindTexture :0",
+    "2 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "1 ms  updateOwn src/scene/HiddenSubtreeMatrixSkip.ts:9",
+    "1 ms  distanceTo deps/chunk-GB642ZPA.js:2719",
+    "1 ms  copy deps/chunk-GB642ZPA.js:4249"
+   ],
+   "incl": [
+    "69 ms  frameStep src/main.ts:16006",
+    "69 ms  animate src/main.ts:15881",
+    "54 ms  render src/scene/SceneManager.ts:298",
+    "32 ms  flushLuma src/scene/SceneManager.ts:238",
+    "31 ms  sampleCanvasLuma src/scene/CanvasLuma.ts:2",
+    "22 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "22 ms  drawWorld src/scene/SceneManager.ts:294",
+    "12 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "12 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "12 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "10 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "10 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "10 ms  wrapped src/telemetry/MainThreadCost.ts:312",
+    "8 ms  setProgram deps/chunk-GB642ZPA.js:42832"
+   ],
+   "area": {
+    "game: scene": 36,
+    "other deps": 25,
+    "game: models": 5,
+    "game: (root)": 3,
+    "native": 2,
+    "game: world": 2,
+    "game: telemetry": 2,
+    "game: animation": 1
+   }
+  },
+  {
+   "start": 18888,
+   "dur": 52,
+   "block": 1,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "scripts": [
+    "49ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "5 ms  onBeforeRender deps/chunk-GB642ZPA.js:12292",
+    "3 ms  bindVertexArray :0",
+    "3 ms  compose deps/chunk-GB642ZPA.js:6066",
+    "2 ms  bindTexture deps/chunk-GB642ZPA.js:38455",
+    "2 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "2 ms  get outputColorSpace deps/chunk-GB642ZPA.js:43463",
+    "2 ms  multiplyMatrices deps/chunk-GB642ZPA.js:5617",
+    "1 ms  selectDegradeLevel src/models/DegradeLod.ts:38"
+   ],
+   "incl": [
+    "49 ms  frameStep src/main.ts:16006",
+    "49 ms  animate src/main.ts:15881",
+    "34 ms  WebGLRenderer.render deps/chunk-GB642ZPA.js:42448",
+    "34 ms  drawWorld src/scene/SceneManager.ts:294",
+    "34 ms  render src/scene/SceneManager.ts:298",
+    "22 ms  renderScene deps/chunk-GB642ZPA.js:42612",
+    "21 ms  renderObject deps/chunk-GB642ZPA.js:42706",
+    "21 ms  renderObjects deps/chunk-GB642ZPA.js:42692",
+    "14 ms  wrapped src/telemetry/MainThreadCost.ts:312",
+    "13 ms  WebGLRenderer.renderBufferDirect deps/chunk-GB642ZPA.js:42252",
+    "13 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "9 ms  setProgram deps/chunk-GB642ZPA.js:42832",
+    "6 ms  projectObject deps/chunk-GB642ZPA.js:42552",
+    "6 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49"
+   ],
+   "area": {
+    "other deps": 28,
+    "native": 5,
+    "game: world": 4,
+    "game: models": 3,
+    "game: scene": 3,
+    "browser (program)": 2,
+    "game: effects": 1,
+    "game: @ac/shared": 1,
+    "game: animation": 1,
+    "game: telemetry": 1,
+    "game: terrain": 1
+   }
+  }
+ ],
+ "longRaf": [
+  {
+   "t": 162,
+   "d": 83,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 679,
+   "d": 133,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 995,
+   "d": 217,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 2512,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 3312,
+   "d": 117,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 3695,
+   "d": 83,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 3895,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 4229,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 4445,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 5379,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 5495,
+   "d": 67,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 5762,
+   "d": 67,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 6329,
+   "d": 400,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 6429,
+   "d": 100,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 6779,
+   "d": 83,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 6895,
+   "d": 67,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 6995,
+   "d": 100,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 7046,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 7479,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 7545,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 8212,
+   "d": 133,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 8362,
+   "d": 83,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 9329,
+   "d": 967,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 9529,
+   "d": 133,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 9945,
+   "d": 250,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "unknown",
+    "after": "unknown"
+   },
+   "contentRead": false,
+   "st": null,
+   "cover": null,
+   "hid": null
+  },
+  {
+   "t": 11246,
+   "d": 1250,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 12146,
+   "d": 83,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 14379,
+   "d": 1700,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": true,
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 15162,
+   "d": 783,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 15446,
+   "d": 283,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 15712,
+   "d": 267,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 15962,
+   "d": 250,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 4,
+   "cover": true,
+   "hid": true
+  },
+  {
+   "t": 16212,
+   "d": 250,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 16596,
+   "d": 383,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": true,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 16762,
+   "d": 167,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 16862,
+   "d": 100,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 16996,
+   "d": 133,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 17112,
+   "d": 117,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 17179,
+   "d": 67,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": true
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "tunnel"
+   },
+   "contentRead": false,
+   "st": 5,
+   "cover": true,
+   "hid": false
+  },
+  {
+   "t": 17512,
+   "d": 333,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": true,
+    "after": false
+   },
+   "shows": {
+    "before": "tunnel",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 17579,
+   "d": 67,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 17629,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 17762,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 17912,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18029,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18212,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18429,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18479,
+   "d": 50,
+   "before": true,
+   "after": true,
+   "tunnel": true,
+   "transition": "inside",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 6,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18529,
+   "d": 50,
+   "before": true,
+   "after": false,
+   "tunnel": true,
+   "transition": "out",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18579,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18662,
+   "d": 83,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": true,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18746,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18829,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18879,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18929,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 18979,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 19312,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 19479,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 19596,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 19762,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 20312,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 20446,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 20529,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 20746,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 21596,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": true,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 21796,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 21912,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 21962,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 22296,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 23196,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 23279,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 23362,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 23462,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 23912,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 24196,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 24896,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 24979,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 25696,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 26312,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 26396,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 26679,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 26729,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  },
+  {
+   "t": 26879,
+   "d": 50,
+   "before": false,
+   "after": false,
+   "tunnel": false,
+   "transition": "none",
+   "covered": {
+    "before": false,
+    "after": false
+   },
+   "shows": {
+    "before": "world",
+    "after": "world"
+   },
+   "contentRead": false,
+   "st": 0,
+   "cover": false,
+   "hid": false
+  }
+ ],
+ "tunnelCadence": {
+  "main": {
+   "frames": 37,
+   "maxGapMs": 1700,
+   "gapsOver50": 17,
+   "gapsOver100": 11,
+   "p95GapMs": 783.3,
+   "source": "main-raf",
+   "spans": 1,
+   "spanEdges": [
+    {
+     "start": 12678.9,
+     "end": 18478.9,
+     "entryGapMs": 16.8,
+     "exitGapMs": 50
+    }
+   ],
+   "maxEntryGapMs": 16.8,
+   "maxExitGapMs": 50
+  },
+  "portalTunnel": null
+ },
+ "coveredCadence": {
+  "main": {
+   "frames": 13,
+   "maxGapMs": 1700,
+   "gapsOver50": 12,
+   "gapsOver100": 10,
+   "p95GapMs": 1700,
+   "source": "main-raf",
+   "spans": 1,
+   "spanEdges": [
+    {
+     "start": 12678.9,
+     "end": 17178.9,
+     "entryGapMs": 16.8,
+     "exitGapMs": 333.3
+    }
+   ],
+   "maxEntryGapMs": 16.8,
+   "maxExitGapMs": 333.3
+  },
+  "portalTunnel": null
+ },
+ "coverSplit": {
+  "loaf": {
+   "n": 45,
+   "covered": {
+    "n": 10,
+    "over100": 9,
+    "over250": 5,
+    "worstMs": 779
+   },
+   "visible": {
+    "n": 5,
+    "over100": 0,
+    "over250": 0,
+    "worstMs": 99
+   },
+   "edge": {
+    "n": 3,
+    "over100": 2,
+    "over250": 2,
+    "worstMs": 1719
+   },
+   "unknown": {
+    "n": 27,
+    "over100": 12,
+    "over250": 4,
+    "worstMs": 1265
+   }
+  },
+  "raf": {
+   "n": 83,
+   "covered": {
+    "n": 12,
+    "over100": 10,
+    "over250": 5,
+    "worstMs": 1700
+   },
+   "visible": {
+    "n": 45,
+    "over100": 1,
+    "over250": 1,
+    "worstMs": 1250
+   },
+   "edge": {
+    "n": 1,
+    "over100": 1,
+    "over250": 1,
+    "worstMs": 333
+   },
+   "unknown": {
+    "n": 25,
+    "over100": 8,
+    "over250": 2,
+    "worstMs": 967
+   }
+  }
+ },
+ "compileTraceFrames": [
+  {
+   "at": 11218,
+   "workMs": 72.80000001192093,
+   "warmupMs": 56.40000003576279,
+   "renderMs": 4.5,
+   "covered": false,
+   "worldHidden": false,
+   "tunnelState": 0,
+   "warm": "idle",
+   "programs": [
+    "MeshLambertMaterial:672030d2",
+    "MeshLambertMaterial:17472912",
+    "MeshLambertMaterial:ec849506",
+    "MeshBasicMaterial:f107d84f",
+    "MeshMatcapMaterial:3e14a463"
+   ]
+  },
+  {
+   "at": 15160.600000023842,
+   "workMs": 659.5,
+   "warmupMs": 575.1999999880791,
+   "renderMs": 7.800000011920929,
+   "covered": true,
+   "worldHidden": true,
+   "tunnelState": 4,
+   "warm": "compiling",
+   "programs": [
+    "ShaderMaterial:c96efd36",
+    "MeshLambertMaterial:af15e4f4",
+    "MeshLambertMaterial:6fd73fcb",
+    "MeshLambertMaterial:c0d8be4d",
+    "MeshLambertMaterial:c7326c00",
+    "MeshBasicMaterial:44cc370b",
+    "MeshBasicMaterial:b41f44a9",
+    "MeshLambertMaterial:a10c874c",
+    "MeshLambertMaterial:fe22de8f",
+    "MeshLambertMaterial:a86f8368",
+    "MeshLambertMaterial:c20d5659",
+    "MeshLambertMaterial:a4e44a72",
+    "MeshLambertMaterial:c3b5b8e3",
+    "MeshLambertMaterial:91ad83df",
+    "MeshLambertMaterial:6a16081e",
+    "MeshLambertMaterial:1dfc8f4f",
+    "MeshLambertMaterial:28b7d67a",
+    "MeshLambertMaterial:42fec1f8",
+    "MeshLambertMaterial:19d1f554",
+    "MeshLambertMaterial:33dce981",
+    "MeshLambertMaterial:31b4f80a",
+    "MeshLambertMaterial:cc1ea02f",
+    "MeshLambertMaterial:210ce9f5",
+    "MeshLambertMaterial:74885458",
+    "MeshLambertMaterial:06fee8d8",
+    "MeshLambertMaterial:782d1d8a",
+    "MeshLambertMaterial:99fc8a83",
+    "MeshLambertMaterial:a019a33a",
+    "MeshLambertMaterial:62922b7b",
+    "MeshLambertMaterial:c1a460fe"
+   ]
+  },
+  {
+   "at": 15451,
+   "workMs": 151,
+   "warmupMs": 71.79999995231628,
+   "renderMs": 5.100000023841858,
+   "covered": true,
+   "worldHidden": true,
+   "tunnelState": 4,
+   "warm": "compiling",
+   "programs": [
+    "MeshLambertMaterial:639ace8e",
+    "MeshLambertMaterial:fd803a7a",
+    "MeshLambertMaterial:595d401b"
+   ]
+  },
+  {
+   "at": 16217.800000011921,
+   "workMs": 141.5,
+   "warmupMs": 76.5,
+   "renderMs": 5.600000023841858,
+   "covered": true,
+   "worldHidden": true,
+   "tunnelState": 4,
+   "warm": "compiling",
+   "programs": [
+    "MeshLambertMaterial:6cdfb6b8",
+    "MeshLambertMaterial:a41b6a59"
+   ]
+  },
+  {
+   "at": 16603.19999998808,
+   "workMs": 251.89999997615814,
+   "warmupMs": 50.69999998807907,
+   "renderMs": 138,
+   "covered": true,
+   "worldHidden": false,
+   "tunnelState": 5,
+   "warm": "compiling",
+   "programs": []
+  },
+  {
+   "at": 17506.30000001192,
+   "workMs": 309.80000001192093,
+   "warmupMs": 269.2000000476837,
+   "renderMs": 25.69999998807907,
+   "covered": true,
+   "worldHidden": false,
+   "tunnelState": 5,
+   "warm": "compiling",
+   "programs": []
+  }
+ ],
+ "rendererWarmup": {
+  "phase": "idle",
+  "stats": {
+   "coverWarms": 2,
+   "sweepRenders": 5,
+   "texturesInitialized": 1685,
+   "playCompiles": 0,
+   "playUploadRenders": 0,
+   "precompiles": 2,
+   "sliceSteps": 0,
+   "slicedBatches": 0,
+   "slicedLinks": 0,
+   "sliceMaxStepMs": 0,
+   "sliceRefreshes": 0,
+   "uploadKindsLinked": 0,
+   "variantsCompiled": 5,
+   "catchUpCompiles": 6,
+   "catchUpObjects": 1902,
+   "catchUpScans": 1,
+   "variantBatches": 2,
+   "compileErrors": 0,
+   "variantQueueMax": 4,
+   "variantsSkippedBySignature": 1669,
+   "catchUpMsTotal": 316,
+   "catchUpScanMsTotal": 8.800000011920929,
+   "variantMsTotal": 19.5,
+   "texturesDrained": 461
+  }
+ },
+ "parallelShaderCompile": true,
+ "restoreLoc": null,
+ "contentSize": {
+  "atState4": {
+   "t": 12678.9,
+   "st": 4,
+   "which": "state4-first",
+   "readStart": 14145.699999988079,
+   "readMs": 2.400000035762787,
+   "size": {
+    "shownBlocks": 9,
+    "shownModels": 218,
+    "sceneChildren": 1118,
+    "sceneObjects": 2620,
+    "serverObjects": 0,
+    "landblockModelsPlaced": 218,
+    "textures": 12,
+    "geometries": 0,
+    "programs": 5
+   },
+   "warmPhase": "idle",
+   "arrival": {
+    "active": false,
+    "ringCount": 0,
+    "syncCount": 0,
+    "pendingCount": 0,
+    "flushFired": false,
+    "flushCount": 0,
+    "holdMs": null,
+    "continueDelayMs": null
+   }
+  },
+  "atState0": {
+   "t": 18578.9,
+   "st": 0,
+   "which": "state0-second",
+   "readStart": 18593.80000001192,
+   "readMs": 5.099999964237213,
+   "size": {
+    "shownBlocks": 9,
+    "shownModels": 218,
+    "sceneChildren": 1436,
+    "sceneObjects": 6974,
+    "serverObjects": 40,
+    "landblockModelsPlaced": 419,
+    "textures": 807,
+    "geometries": 762,
+    "programs": 40
+   },
+   "warmPhase": "idle",
+   "arrival": {
+    "active": false,
+    "ringCount": 0,
+    "syncCount": 0,
+    "pendingCount": 0,
+    "flushFired": false,
+    "flushCount": 0,
+    "holdMs": null,
+    "continueDelayMs": null
+   }
+  },
+  "atState5": {
+   "t": 16212.2,
+   "st": 5,
+   "which": "state5-first",
+   "readStart": 16346.800000011921,
+   "readMs": 4.5,
+   "size": {
+    "shownBlocks": 9,
+    "shownModels": 218,
+    "sceneChildren": 1413,
+    "sceneObjects": 6545,
+    "serverObjects": 40,
+    "landblockModelsPlaced": 373,
+    "textures": 393,
+    "geometries": 0,
+    "programs": 40
+   },
+   "warmPhase": "compiling",
+   "arrival": {
+    "active": false,
+    "ringCount": 0,
+    "syncCount": 0,
+    "pendingCount": 0,
+    "flushFired": false,
+    "flushCount": 0,
+    "holdMs": null,
+    "continueDelayMs": null
+   }
+  },
+  "settled": {
+   "t": 21545.6,
+   "st": 0,
+   "which": "settled",
+   "readStart": 21559.399999976158,
+   "readMs": 4.800000011920929,
+   "size": {
+    "shownBlocks": 9,
+    "shownModels": 218,
+    "sceneChildren": 1422,
+    "sceneObjects": 7023,
+    "serverObjects": 40,
+    "landblockModelsPlaced": 419,
+    "textures": 807,
+    "geometries": 753,
+    "programs": 40
+   },
+   "warmPhase": "idle",
+   "arrival": {
+    "active": false,
+    "ringCount": 0,
+    "syncCount": 0,
+    "pendingCount": 0,
+    "flushFired": false,
+    "flushCount": 0,
+    "holdMs": null,
+    "continueDelayMs": null
+   }
+  },
+  "samples": [
+   {
+    "t": 12678.9,
+    "st": 4,
+    "which": "state4-first",
+    "readStart": 14145.699999988079,
+    "readMs": 2.400000035762787,
+    "size": {
+     "shownBlocks": 9,
+     "shownModels": 218,
+     "sceneChildren": 1118,
+     "sceneObjects": 2620,
+     "serverObjects": 0,
+     "landblockModelsPlaced": 218,
+     "textures": 12,
+     "geometries": 0,
+     "programs": 5
+    },
+    "warmPhase": "idle",
+    "arrival": {
+     "active": false,
+     "ringCount": 0,
+     "syncCount": 0,
+     "pendingCount": 0,
+     "flushFired": false,
+     "flushCount": 0,
+     "holdMs": null,
+     "continueDelayMs": null
+    }
+   },
+   {
+    "t": 16212.2,
+    "st": 5,
+    "which": "state5-first",
+    "readStart": 16346.800000011921,
+    "readMs": 4.5,
+    "size": {
+     "shownBlocks": 9,
+     "shownModels": 218,
+     "sceneChildren": 1413,
+     "sceneObjects": 6545,
+     "serverObjects": 40,
+     "landblockModelsPlaced": 373,
+     "textures": 393,
+     "geometries": 0,
+     "programs": 40
+    },
+    "warmPhase": "compiling",
+    "arrival": {
+     "active": false,
+     "ringCount": 0,
+     "syncCount": 0,
+     "pendingCount": 0,
+     "flushFired": false,
+     "flushCount": 0,
+     "holdMs": null,
+     "continueDelayMs": null
+    }
+   },
+   {
+    "t": 18578.9,
+    "st": 0,
+    "which": "state0-second",
+    "readStart": 18593.80000001192,
+    "readMs": 5.099999964237213,
+    "size": {
+     "shownBlocks": 9,
+     "shownModels": 218,
+     "sceneChildren": 1436,
+     "sceneObjects": 6974,
+     "serverObjects": 40,
+     "landblockModelsPlaced": 419,
+     "textures": 807,
+     "geometries": 762,
+     "programs": 40
+    },
+    "warmPhase": "idle",
+    "arrival": {
+     "active": false,
+     "ringCount": 0,
+     "syncCount": 0,
+     "pendingCount": 0,
+     "flushFired": false,
+     "flushCount": 0,
+     "holdMs": null,
+     "continueDelayMs": null
+    }
+   },
+   {
+    "t": 21545.6,
+    "st": 0,
+    "which": "settled",
+    "readStart": 21559.399999976158,
+    "readMs": 4.800000011920929,
+    "size": {
+     "shownBlocks": 9,
+     "shownModels": 218,
+     "sceneChildren": 1422,
+     "sceneObjects": 7023,
+     "serverObjects": 40,
+     "landblockModelsPlaced": 419,
+     "textures": 807,
+     "geometries": 753,
+     "programs": 40
+    },
+    "warmPhase": "idle",
+    "arrival": {
+     "active": false,
+     "ringCount": 0,
+     "syncCount": 0,
+     "pendingCount": 0,
+     "flushFired": false,
+     "flushCount": 0,
+     "holdMs": null,
+     "continueDelayMs": null
+    }
+   }
+  ]
+ },
+ "state4StartMs": 12679,
+ "longFramesOverlappingContentRead": 3,
+ "worstVisibleLoafMsExcludingReadFrames": 99,
+ "warmTimelineSummary": {
+  "records": 15,
+  "coveredMsByStep": {
+   "traverseCollect": 38.7,
+   "initTextures": 105.8,
+   "queueVariants": 95.4,
+   "compileAsyncCall": 623.8,
+   "textureDrain": 29,
+   "catchUpWalk": 17.2,
+   "catchUpCompile": 266.7,
+   "variantBatch": 19.3,
+   "sweepPass": 229.8,
+   "catchUpScan": 8.8
+  },
+  "coveredMs": 1434.5,
+  "coveredUnattributedMs": 5.2,
+  "uncoveredMsByStep": {
+   "precompile": 54.6
+  },
+  "uncoveredMs": 54.6,
+  "uncoveredUnattributedMs": 1,
+  "breakdownMs": {
+   "programSignature": 56.6,
+   "variantFor": 11.4
+  },
+  "warmStarts": 2,
+  "firstWarmStart": {
+   "t": 14379,
+   "delayAfterState4Ms": 1700,
+   "why": [
+    "versionMoved",
+    "waitedOut"
+   ],
+   "sinceCoverMs": 1700,
+   "sinceVersionMs": 0,
+   "scene": {
+    "drawables": 2246,
+    "materials": 1274,
+    "serverObjects": 9,
+    "textures": 398
+   }
+  },
+  "earliestWarmStart": {
+   "t": 14379,
+   "delayAfterState4Ms": 1700,
+   "why": [
+    "versionMoved",
+    "waitedOut"
+   ],
+   "sinceCoverMs": 1700,
+   "sinceVersionMs": 0,
+   "scene": {
+    "drawables": 2246,
+    "materials": 1274,
+    "serverObjects": 9,
+    "textures": 398
+   }
+  },
+  "dropped": 0,
+  "mayBeTruncated": false
+ },
+ "warmTimeline": [
+  {
+   "t": 11145.199999988079,
+   "covered": false,
+   "phaseBefore": "idle",
+   "phaseAfter": "idle",
+   "why": [
+    "versionMoved"
+   ],
+   "tickMs": 55.5,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 54.60000002384186,
+    "playWarm": 0,
+    "programSignature": 0,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 0,
+   "compileAsyncObjects": 0,
+   "programSignatureCalls": 0,
+   "variantForCalls": 0,
+   "textureUploads": 0,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 0
+   },
+   "warmStart": null
+  },
+  {
+   "t": 12678.9,
+   "covered": true,
+   "phaseBefore": "idle",
+   "phaseAfter": "idle",
+   "why": [
+    "versionMoved",
+    "requestWarm"
+   ],
+   "tickMs": 0.19999998807907104,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 0,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 0,
+   "compileAsyncObjects": 0,
+   "programSignatureCalls": 0,
+   "variantForCalls": 0,
+   "textureUploads": 0,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 0
+   },
+   "warmStart": null
+  },
+  {
+   "t": 14378.9,
+   "covered": true,
+   "phaseBefore": "idle",
+   "phaseAfter": "compiling",
+   "why": [
+    "versionMoved",
+    "waitedOut"
+   ],
+   "tickMs": 575.1999999880791,
+   "ms": {
+    "traverseCollect": 12.5,
+    "initTextures": 104,
+    "queueVariants": 37.60000002384186,
+    "compileAsyncCall": 419.80000001192093,
+    "sweepPass": 0,
+    "textureDrain": 0,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 21.90000009536743,
+    "variantFor": 6.600000202655792
+   },
+   "compileAsyncCalls": 1,
+   "compileAsyncObjects": 2246,
+   "programSignatureCalls": 2475,
+   "variantForCalls": 2331,
+   "textureUploads": 398,
+   "queues": {
+    "pendingExtras": 4,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 4,
+    "asyncPending": 0,
+    "pendingTextures": 0
+   },
+   "warmStart": {
+    "drawables": 2246,
+    "materials": 1274,
+    "serverObjects": 9,
+    "textures": 398,
+    "sinceCoverMs": 1700,
+    "sinceVersionMs": 0
+   }
+  },
+  {
+   "t": 15162.2,
+   "covered": true,
+   "phaseBefore": "compiling",
+   "phaseAfter": "compiling",
+   "why": [
+    "versionMoved",
+    "tickGate",
+    "childaddedMerge",
+    "noteAdded"
+   ],
+   "tickMs": 71.79999995231628,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 4.899999976158142,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0.3999999761581421,
+    "catchUpScan": 0,
+    "catchUpWalk": 3.400000035762787,
+    "catchUpCompile": 48.80000001192093,
+    "variantBatch": 12.600000023841858,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 3.3999999165534973,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 2,
+   "compileAsyncObjects": 302,
+   "programSignatureCalls": 300,
+   "variantForCalls": 18,
+   "textureUploads": 1,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 2,
+    "pendingTextures": 77
+   },
+   "warmStart": null
+  },
+  {
+   "t": 15445.6,
+   "covered": true,
+   "phaseBefore": "compiling",
+   "phaseAfter": "compiling",
+   "why": [
+    "versionMoved",
+    "tickGate",
+    "childaddedMerge",
+    "noteAdded"
+   ],
+   "tickMs": 53,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 5.400000035762787,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0.10000002384185791,
+    "catchUpScan": 0,
+    "catchUpWalk": 3.400000035762787,
+    "catchUpCompile": 43.799999952316284,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 3.299999952316284,
+    "variantFor": 0.19999998807907104
+   },
+   "compileAsyncCalls": 1,
+   "compileAsyncObjects": 376,
+   "programSignatureCalls": 339,
+   "variantForCalls": 66,
+   "textureUploads": 1,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 3,
+    "pendingTextures": 180
+   },
+   "warmStart": null
+  },
+  {
+   "t": 15712.2,
+   "covered": true,
+   "phaseBefore": "compiling",
+   "phaseAfter": "compiling",
+   "why": [
+    "versionMoved",
+    "tickGate",
+    "childaddedMerge",
+    "noteAdded"
+   ],
+   "tickMs": 63.5,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 3.5,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0.19999998807907104,
+    "catchUpScan": 0,
+    "catchUpWalk": 3.199999988079071,
+    "catchUpCompile": 56.60000002384186,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 2.100000023841858,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 1,
+   "compileAsyncObjects": 331,
+   "programSignatureCalls": 278,
+   "variantForCalls": 1,
+   "textureUploads": 1,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 3,
+    "pendingTextures": 249
+   },
+   "warmStart": null
+  },
+  {
+   "t": 15962.3,
+   "covered": true,
+   "phaseBefore": "compiling",
+   "phaseAfter": "compiling",
+   "why": [
+    "versionMoved",
+    "tickGate",
+    "childaddedMerge",
+    "noteAdded"
+   ],
+   "tickMs": 76.39999997615814,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 3.599999964237213,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0.3999999761581421,
+    "catchUpScan": 0,
+    "catchUpWalk": 3.800000011920929,
+    "catchUpCompile": 61.60000002384186,
+    "variantBatch": 6.699999988079071,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 2.2999998927116394,
+    "variantFor": 0.10000002384185791
+   },
+   "compileAsyncCalls": 2,
+   "compileAsyncObjects": 439,
+   "programSignatureCalls": 366,
+   "variantForCalls": 35,
+   "textureUploads": 1,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 4,
+    "pendingTextures": 358
+   },
+   "warmStart": null
+  },
+  {
+   "t": 16212.2,
+   "covered": true,
+   "phaseBefore": "compiling",
+   "phaseAfter": "compiling",
+   "why": [
+    "versionMoved",
+    "tickGate",
+    "childaddedMerge",
+    "noteAdded"
+   ],
+   "tickMs": 50.69999998807907,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 2.800000011920929,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0.30000001192092896,
+    "catchUpScan": 0,
+    "catchUpWalk": 3.399999976158142,
+    "catchUpCompile": 44.19999998807907,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 2.0000000596046448,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 1,
+   "compileAsyncObjects": 395,
+   "programSignatureCalls": 289,
+   "variantForCalls": 0,
+   "textureUploads": 1,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 5,
+    "pendingTextures": 450
+   },
+   "warmStart": null
+  },
+  {
+   "t": 16595.6,
+   "covered": true,
+   "phaseBefore": "sweeping",
+   "phaseAfter": "sweeping",
+   "why": [
+    "tickGate"
+   ],
+   "tickMs": 58.39999997615814,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0,
+    "compileAsyncCall": 0,
+    "sweepPass": 50.09999996423721,
+    "textureDrain": 8,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 0,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 0,
+   "compileAsyncObjects": 0,
+   "programSignatureCalls": 0,
+   "variantForCalls": 0,
+   "textureUploads": 114,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 336
+   },
+   "warmStart": null
+  },
+  {
+   "t": 16762.2,
+   "covered": true,
+   "phaseBefore": "sweeping",
+   "phaseAfter": "sweeping",
+   "why": [
+    "tickGate"
+   ],
+   "tickMs": 36.30000001192093,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0,
+    "compileAsyncCall": 0,
+    "sweepPass": 28,
+    "textureDrain": 8.199999988079071,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 0,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 0,
+   "compileAsyncObjects": 0,
+   "programSignatureCalls": 0,
+   "variantForCalls": 0,
+   "textureUploads": 35,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 301
+   },
+   "warmStart": null
+  },
+  {
+   "t": 16862.2,
+   "covered": true,
+   "phaseBefore": "sweeping",
+   "phaseAfter": "sweeping",
+   "why": [
+    "scan"
+   ],
+   "tickMs": 93.40000003576279,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0.800000011920929,
+    "compileAsyncCall": 0,
+    "sweepPass": 71.19999998807907,
+    "textureDrain": 0.40000003576278687,
+    "catchUpScan": 8.800000011920929,
+    "catchUpWalk": 0,
+    "catchUpCompile": 11.699999988079071,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 0.40000003576278687,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 1,
+   "compileAsyncObjects": 64,
+   "programSignatureCalls": 46,
+   "variantForCalls": 0,
+   "textureUploads": 1,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 1,
+    "pendingTextures": 306
+   },
+   "warmStart": null
+  },
+  {
+   "t": 16995.5,
+   "covered": true,
+   "phaseBefore": "sweeping",
+   "phaseAfter": "sweeping",
+   "why": [],
+   "tickMs": 63.69999998807907,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0,
+    "compileAsyncCall": 0,
+    "sweepPass": 55.60000002384186,
+    "textureDrain": 8.099999964237213,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 0,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 0,
+   "compileAsyncObjects": 0,
+   "programSignatureCalls": 0,
+   "variantForCalls": 0,
+   "textureUploads": 95,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 211
+   },
+   "warmStart": null
+  },
+  {
+   "t": 17112.3,
+   "covered": true,
+   "phaseBefore": "sweeping",
+   "phaseAfter": "idle",
+   "why": [
+    "tickGate"
+   ],
+   "tickMs": 28,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0,
+    "compileAsyncCall": 0,
+    "sweepPass": 24.900000035762787,
+    "textureDrain": 2.899999976158142,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 0,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 0,
+   "compileAsyncObjects": 0,
+   "programSignatureCalls": 0,
+   "variantForCalls": 0,
+   "textureUploads": 211,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 0
+   },
+   "warmStart": null
+  },
+  {
+   "t": 17178.9,
+   "covered": true,
+   "phaseBefore": "idle",
+   "phaseAfter": "compiling",
+   "why": [
+    "quiet",
+    "reWarm",
+    "tickGate"
+   ],
+   "tickMs": 269.10000002384186,
+   "ms": {
+    "traverseCollect": 26.19999998807907,
+    "initTextures": 1.800000011920929,
+    "queueVariants": 36.80000001192093,
+    "compileAsyncCall": 204,
+    "sweepPass": 0,
+    "textureDrain": 0,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 21.199999570846558,
+    "variantFor": 4.500000178813934
+   },
+   "compileAsyncCalls": 1,
+   "compileAsyncObjects": 4175,
+   "programSignatureCalls": 2402,
+   "variantForCalls": 2375,
+   "textureUploads": 813,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 0
+   },
+   "warmStart": {
+    "drawables": 4175,
+    "materials": 2876,
+    "serverObjects": 41,
+    "textures": 813,
+    "sinceCoverMs": 4500.000000000002,
+    "sinceVersionMs": 966.7000000000007
+   }
+  },
+  {
+   "t": 17512.2,
+   "covered": false,
+   "phaseBefore": "sweeping",
+   "phaseAfter": "idle",
+   "why": [],
+   "tickMs": 0.10000002384185791,
+   "ms": {
+    "traverseCollect": 0,
+    "initTextures": 0,
+    "queueVariants": 0,
+    "compileAsyncCall": 0,
+    "sweepPass": 0,
+    "textureDrain": 0,
+    "catchUpScan": 0,
+    "catchUpWalk": 0,
+    "catchUpCompile": 0,
+    "variantBatch": 0,
+    "sliceStep": 0,
+    "precompile": 0,
+    "playWarm": 0,
+    "programSignature": 0,
+    "variantFor": 0
+   },
+   "compileAsyncCalls": 0,
+   "compileAsyncObjects": 0,
+   "programSignatureCalls": 0,
+   "variantForCalls": 0,
+   "textureUploads": 0,
+   "queues": {
+    "pendingExtras": 0,
+    "pendingAdded": 0,
+    "sceneAdded": 0,
+    "signatureWaiters": 0,
+    "asyncPending": 0,
+    "pendingTextures": 0
+   },
+   "warmStart": null
+  }
+ ],
+ "warmTimelineRing": {
+  "committed": 15,
+  "capacity": 512,
+  "faults": 0,
+  "dropped": 0
+ },
+ "firstDrawUploads": {
+  "totals": {
+   "frames": 7,
+   "textures": 3,
+   "geometries": 374,
+   "netTextures": 3,
+   "netGeometries": 374,
+   "renderMs": 314.9000000357628
+  },
+  "frames": [
+   {
+    "t": 16212.2,
+    "tunnelState": 5,
+    "covered": true,
+    "textures": 3,
+    "geometries": 289,
+    "netTextures": 3,
+    "netGeometries": 289,
+    "renderMs": 137.5
+   },
+   {
+    "t": 17112.3,
+    "tunnelState": 5,
+    "covered": true,
+    "textures": 0,
+    "geometries": 1,
+    "netTextures": 0,
+    "netGeometries": 1,
+    "renderMs": 21.599999964237213
+   },
+   {
+    "t": 17512.2,
+    "tunnelState": 6,
+    "covered": false,
+    "textures": 0,
+    "geometries": 37,
+    "netTextures": 0,
+    "netGeometries": 37,
+    "renderMs": 41
+   },
+   {
+    "t": 18528.9,
+    "tunnelState": 0,
+    "covered": false,
+    "textures": 0,
+    "geometries": 42,
+    "netTextures": 0,
+    "netGeometries": 42,
+    "renderMs": 34.89999997615814
+   },
+   {
+    "t": 19145.6,
+    "tunnelState": 0,
+    "covered": false,
+    "textures": 0,
+    "geometries": 2,
+    "netTextures": 0,
+    "netGeometries": 2,
+    "renderMs": 24.900000035762787
+   },
+   {
+    "t": 19212.3,
+    "tunnelState": 0,
+    "covered": false,
+    "textures": 0,
+    "geometries": 1,
+    "netTextures": 0,
+    "netGeometries": 1,
+    "renderMs": 29.700000047683716
+   },
+   {
+    "t": 19345.6,
+    "tunnelState": 0,
+    "covered": false,
+    "textures": 0,
+    "geometries": 2,
+    "netTextures": 0,
+    "netGeometries": 2,
+    "renderMs": 25.30000001192093
+   }
+  ]
+ },
+ "arrival": {
+  "active": false,
+  "ringCount": 0,
+  "syncCount": 0,
+  "pendingCount": 0,
+  "flushFired": false,
+  "flushCount": 0,
+  "holdMs": null,
+  "continueDelayMs": null
+ },
+ "arrivalAtSettled": {
+  "active": false,
+  "ringCount": 0,
+  "syncCount": 0,
+  "pendingCount": 0,
+  "flushFired": false,
+  "flushCount": 0,
+  "holdMs": null,
+  "continueDelayMs": null
+ },
+ "settledWaitMs": 0
+}
