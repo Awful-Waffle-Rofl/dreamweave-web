@@ -89,6 +89,32 @@ describe('gfx switch indicator', () => {
     expect(overlay(doc)).toBeNull();
   });
 
+  it('waits two frames before applying and holds two after (the values the frame-order reasoning needs)', () => {
+    expect(FRAMES_BEFORE_APPLY).toBe(2);
+    expect(FRAMES_AFTER_APPLY).toBe(2);
+  });
+
+  it('a repaint that throws still hides the overlay', async () => {
+    const doc = await newDoc();
+    const f = fakeFrames();
+    const schedule = createGfxSwitchScheduler({ doc, raf: f.raf });
+    schedule(() => {}, () => { throw new Error('repaint'); });
+    expect(() => f.frames(FRAMES_BEFORE_APPLY)).toThrow('repaint');
+    f.frames(FRAMES_AFTER_APPLY);
+    expect(overlay(doc)).toBeNull();
+  });
+
+  it('reports whether a change is pending', async () => {
+    const doc = await newDoc();
+    const f = fakeFrames();
+    const schedule = createGfxSwitchScheduler({ doc, raf: f.raf });
+    expect(schedule.pending).toBe(false);
+    schedule(() => {});
+    expect(schedule.pending).toBe(true);
+    f.frames(FRAMES_BEFORE_APPLY);
+    expect(schedule.pending).toBe(false);
+  });
+
   it('a change that throws still repaints and still hides the overlay', async () => {
     const doc = await newDoc();
     const f = fakeFrames();
@@ -129,6 +155,23 @@ describe('gfx switch indicator', () => {
     expect(c.get().chosen).toBe('high');
     expect(repaints).toBe(1);
     f.frames(FRAMES_AFTER_APPLY);
+    expect(overlay(doc)).toBeNull();
+  });
+
+  it('through the Options row: High then back to Classic before High lands ends on Classic (last pick wins)', async () => {
+    const doc = await newDoc();
+    const f = fakeFrames();
+    const picks: Array<(v: string) => void> = [];
+    const host: GfxRowHost = { addDropdownRow: (_c, _l, _cur, _o, pick) => { if (pick) picks.push(pick); }, rerender: () => {} };
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } } as unknown as Storage;
+    const c = createGfxSettings({ storage });
+    const box = doc.createElement('div');
+    addGfxOptionsRow(host, box, c, { url: null, software: false, schedule: createGfxSwitchScheduler({ doc, raf: f.raf }) });
+    picks[0]('High');
+    picks[0]('Classic');
+    f.frames(FRAMES_BEFORE_APPLY + FRAMES_AFTER_APPLY);
+    expect(c.get().chosen).toBe('classic');
     expect(overlay(doc)).toBeNull();
   });
 });

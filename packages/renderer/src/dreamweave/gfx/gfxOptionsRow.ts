@@ -70,8 +70,11 @@ export function addGfxOptionsRow(
   const m = gfxRowModel(controller, opts);
   if (!m) return false;
   const pick = (v: string): void => {
-    if (!m.changes(v)) { host.rerender(); return; }
-    (opts.schedule ?? defaultScheduler(container.ownerDocument))(() => m.select(v), () => host.rerender());
+    const schedule = opts.schedule ?? defaultScheduler(container.ownerDocument);
+    // A pick of the current preset while another pick waits still goes through, so it replaces that one
+    // (last pick wins); select() re-checks at apply time and does nothing for the current preset.
+    if (!m.changes(v) && !schedule.pending) { host.rerender(); return; }
+    schedule(() => m.select(v), () => host.rerender());
   };
   host.addDropdownRow(container, m.label, m.current, m.options, m.options ? pick : undefined);
   if (m.disabledReason) {

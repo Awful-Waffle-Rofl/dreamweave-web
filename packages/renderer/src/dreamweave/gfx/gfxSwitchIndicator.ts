@@ -35,12 +35,14 @@ export interface GfxSwitchDeps {
 }
 
 /** Apply `change` behind the overlay. `done` runs right after `change` (GameUI repaints the Options row there). */
-export type GfxSwitchScheduler = (change: () => void, done?: () => void) => void;
+export interface GfxSwitchScheduler {
+  (change: () => void, done?: () => void): void;
+  /** Whether a change is waiting for its frames (picked but not yet applied). */
+  readonly pending: boolean;
+}
 
 export function createGfxSwitchScheduler(deps: GfxSwitchDeps): GfxSwitchScheduler {
   let pending: { change: () => void; done?: () => void } | null = null;
-  /** Bumped on every pick and every apply, so an older wait can tell it is stale. */
-  let generation = 0;
 
   const raf = (cb: () => void): void => {
     const r = deps.raf ?? deps.doc?.defaultView?.requestAnimationFrame?.bind(deps.doc.defaultView);
@@ -52,7 +54,7 @@ export function createGfxSwitchScheduler(deps: GfxSwitchDeps): GfxSwitchSchedule
     raf(() => afterFrames(n - 1, cb));
   };
 
-  return (change, done) => {
+  const schedule = (change: () => void, done?: () => void): void => {
     const doc = deps.doc;
     if (!doc || !doc.body) {
       change();
@@ -66,18 +68,17 @@ export function createGfxSwitchScheduler(deps: GfxSwitchDeps): GfxSwitchSchedule
     afterFrames(FRAMES_BEFORE_APPLY, () => {
       const job = pending;
       pending = null;
-      const mine = ++generation;
+      // Hide first in line, so a throwing change or repaint cannot strand the overlay. A pick made while
+      // this one compiles is still pending when the hide runs (its apply is two frames behind), and keeps it.
+      afterFrames(FRAMES_AFTER_APPLY, () => { if (pending === null) hideIndicator(doc); });
       try {
         job?.change();
       } finally {
         job?.done?.();
-        afterFrames(FRAMES_AFTER_APPLY, () => {
-          // A pick made while this one compiled owns the overlay now.
-          if (mine === generation && pending === null) hideIndicator(doc);
-        });
       }
     });
   };
+  return Object.defineProperty(schedule, 'pending', { get: () => pending !== null }) as GfxSwitchScheduler;
 }
 
 function showIndicator(doc: Document): void {
