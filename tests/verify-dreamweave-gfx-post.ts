@@ -620,7 +620,51 @@ describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and
     expect(fs.split(HIGH_PASS_SKY_MASK).length - 1).toBe(1);
     expect(fs.split(HIGH_PASS_CAP).length - 1).toBe(1);
     for (const u of ['uniform sampler2D dwBDepth;', 'uniform float dwBSky;', 'uniform float dwBSkyMax;']) expect(fs.indexOf(u)).toBeLessThan(fs.indexOf(HIGH_PASS_SKY_MASK));
-    for (const term of ['texture2D( dwBDepth, vUv ).r >= 1.0', '<= dwBSkyMax', 'dwBSky > 0.5']) expect(HIGH_PASS_SKY_MASK).toContain(term);
+  });
+
+  /**
+   * The mask's condition as the GPU evaluates it: HIGH_PASS_SKY_MASK's own `if ( ... )` text, translated token for token into
+   * JavaScript (vec3 -> array, dot / min -> their GLSL meaning, the depth read -> the texel's depth), so a flipped comparison in the
+   * shipped string changes what this returns. `min` propagates NaN, as IEEE min does on drivers that do not pick the number.
+   */
+  function maskCondition(): (rgb: [number, number, number], depth: number, sky: number, skyMax: number) => boolean {
+    const m = /^if \( (.*) \) texel = vec4\( 0\.0 \);$/.exec(HIGH_PASS_SKY_MASK);
+    expect(m).not.toBeNull();
+    const js = m![1]
+      .replace(/texture2D\( dwBDepth, vUv \)\.r/g, 'depth')
+      .replace(/texel\.rgb/g, 'rgb')
+      .replace(/vec3\( ([^()]*?) \)/g, (_x, a: string) => (a.includes(',') ? `[${a}]` : `[${a}, ${a}, ${a}]`));
+    expect(js).not.toMatch(/vec3|texture2D|texel/);
+    const fn = new Function('rgb', 'depth', 'dwBSky', 'dwBSkyMax', 'dot', 'min', `return ${js};`);
+    const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const min = (a: number[], b: number[]) => a.map((v, i) => (Number.isNaN(v) || Number.isNaN(b[i]) ? NaN : Math.min(v, b[i])));
+    return (rgb, depth, sky, skyMax) => fn(rgb, depth, sky, skyMax, dot, min) as boolean;
+  }
+
+  it('the mask condition over (luminance, depth, switch): sky no brighter than the pass\'s ceiling is masked, everything else passes, a NaN texel at depth 1.0 is masked', () => {
+    const { hp } = bloomFrame();
+    const cond = maskCondition();
+    const skyMax = hp.uniforms.dwBSkyMax as number;
+    const on = hp.uniforms.dwBSky as number;
+    expect([skyMax, on]).toEqual([BLOOM_SKY_CEILING, 1]);
+    // a texel of luminance L in the shader's (and three's) Rec. 709 weights: the shader's weights are BLOOM_LUMA
+    const lumaOf = (rgb: number[]) => rgb[0] * BLOOM_LUMA[0] + rgb[1] * BLOOM_LUMA[1] + rgb[2] * BLOOM_LUMA[2];
+    const ofLuma = (L: number): [number, number, number] => [L * 1.2, L * 0.9, L * 1.1].map((v) => v / lumaOf([1.2, 0.9, 1.1])) as [number, number, number];
+    expect(lumaOf(ofLuma(1.7))).toBeCloseTo(1.7, 12);
+    const cases: Array<[string, [number, number, number], number, number, boolean]> = [
+      ['sky below the ceiling', ofLuma(1.0), 1.0, on, true],
+      ['sky at the ceiling', ofLuma(skyMax), 1.0, on, true],
+      ['a source brighter than the ceiling against the sky', ofLuma(skyMax * 1.5), 1.0, on, false],
+      ['a dim texel with geometry (depth < 1)', ofLuma(1.0), 0.999, on, false],
+      ['a bright texel with geometry', ofLuma(skyMax * 1.5), 0.5, on, false],
+      ['the switch off (no depth bound)', ofLuma(1.0), 1.0, 0, false],
+      ['a NaN texel at depth 1.0', [NaN, 0.5, 0.5], 1.0, on, true],
+      ['a NaN texel with geometry', [NaN, 0.5, 0.5], 0.5, on, false],
+      ['an infinite channel at depth 1.0 (clamped to the largest half float, far above the ceiling)', [Infinity, 0, 0], 1.0, on, false],
+    ];
+    for (const [name, rgb, depth, sky, masked] of cases) expect([name, cond(rgb, depth, sky, skyMax)]).toEqual([name, masked]);
+    // the ceiling switch off (65504): every finite depth-1.0 texel is masked
+    expect(cond(ofLuma(skyMax * 1.5), 1.0, on, 65504)).toBe(true);
   });
 
   it('the ceiling lies above the bloom threshold and above the input cap (a source brighter than the sky keeps its halo against it)', () => {
