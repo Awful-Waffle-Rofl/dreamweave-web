@@ -19,7 +19,7 @@ import type { InventoryItem, EquippedItem, SpellDefinition, NameFilterRules, Tab
 import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, spellbookOrder, spellbookNameOrder, spellbookSchoolBit, toggleSpellbookFilter, spellbookDeleteConfirmText, spellbookFilterOptions, spellbookPageSplit, type SpellbookFilterOptions } from './spellbookFilter.js';
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
-import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE } from '../effects/PortalSpaceModel.js';
+import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE, worldViewDistanceRatio } from '../effects/PortalSpaceModel.js';
 import { portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
 import { createPortalSpaceTunnel, type PortalSpaceTunnel } from '../dreamweave/perf/portalTunnelFactory.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
@@ -6854,8 +6854,9 @@ export class GameUI {
       this.portalSpaceRenderer.render();
     }
     // Outside the tunnel the override moves the WORLD view (SmartBox::
-    // SetOverrideFovDistance): the world fade-in zoom.
-    this.uiHost?.setViewDistanceRatio?.(!f.tunnelVisible ? f.viewDistanceRatio : null);
+    // SetOverrideFovDistance): the world fade-in zoom. Under the fade-out the
+    // world already draws at the zoom's start (worldViewDistanceRatio).
+    this.uiHost?.setViewDistanceRatio?.(worldViewDistanceRatio(f));
     if (f.tunnelHidden) {
       this.unmountPortalSpaceTunnel();
       this.playUISound(Sound.UI_ExitPortal);
