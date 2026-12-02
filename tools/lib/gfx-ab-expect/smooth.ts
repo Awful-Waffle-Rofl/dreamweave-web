@@ -30,11 +30,27 @@ export const SMOOTH_TABLE: GfxExpectTable = {
     },
     {
       scene: 'dungeon', b: 'fx:smoothing', expect: 'differs', minPctOver: 30,
-      note: 'the dungeon pool lights per pixel (P-b) (measured 59.76%; the gate spike measured 30.75% over 8/255 between Medium and High)',
+      note: 'the dungeon pool lights per pixel (P-b) (measured 59.76%; 56.95% with the soft pool, fix1-after; the gate spike measured 30.75% over 8/255 between Medium and High)',
     },
     {
       scene: 'dungeon', a: 'medium', b: 'high', expect: 'differs', minPctOver: 20,
-      note: 'High adds the per-pixel pool over Medium in a sealed dungeon (shadows never draw there) (measured 44.49%)',
+      note: 'High adds the per-pixel pool over Medium in a sealed dungeon (shadows never draw there) (measured 44.49%; 53.89% with the soft pool, fix1-after)',
+    },
+    {
+      scene: 'town-network', b: 'fx:smoothing', expect: 'differs', minPctOver: 35,
+      note: 'the soft per-pixel pools of the hub torches and of the lights behind its walls (measured 72.61%, fix1-after)',
+    },
+    {
+      scene: 'town-network', a: 'medium', b: 'high', expect: 'differs', minPctOver: 35,
+      note: 'High adds the soft per-pixel pool over Medium in the hub (measured 71.64%, fix1-after)',
+    },
+    {
+      scene: 'town-network', b: 'fx:ao', expect: 'differs', minPctOver: 3,
+      note: 'AO in the hub (creases, the fountain base, the player\'s feet): measured 7.80% (fix1-after; 21.44% before the range-check fix, the halo behind the player). The table that owns the scene carries the row',
+    },
+    {
+      scene: 'holtburg-noon', a: 'medium', b: 'high', expect: 'any',
+      note: 'the player standing in the noon sun on High (shadows, the sun per pixel and AO): look review only',
     },
   ],
 };

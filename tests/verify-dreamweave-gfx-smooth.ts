@@ -230,14 +230,19 @@ describe('Phase 5: the 1999 point rule', () => {
 });
 
 describe('Phase 5: gfx-ab rows', () => {
-  it('noon and the dungeon must differ from Classic, midnight is reported only, and Medium vs High differs in the dungeon', () => {
+  it('noon, the dungeon and the Town Network hub must differ from Classic, midnight is reported only, Medium vs High differs indoors, and noon High is captured for review', () => {
     const rows = SMOOTH_TABLE.rows.map((r) => [r.scene, r.a ?? 'classic', r.b, r.expect]);
     expect(rows).toEqual([
       ['holtburg-noon', 'classic', 'fx:smoothing', 'differs'],
       ['holtburg-midnight', 'classic', 'fx:smoothing', 'any'],
       ['dungeon', 'classic', 'fx:smoothing', 'differs'],
       ['dungeon', 'medium', 'high', 'differs'],
+      ['town-network', 'classic', 'fx:smoothing', 'differs'],
+      ['town-network', 'medium', 'high', 'differs'],
+      ['town-network', 'classic', 'fx:ao', 'differs'],
+      ['holtburg-noon', 'medium', 'high', 'any'],
     ]);
+    expect(SMOOTH_TABLE.scenes!.map((sc) => sc.name)).toEqual(['town-network']);
     for (const r of SMOOTH_TABLE.rows) if (r.expect === 'differs') expect(r.minPctOver).toBeGreaterThan(0);
   });
 });
