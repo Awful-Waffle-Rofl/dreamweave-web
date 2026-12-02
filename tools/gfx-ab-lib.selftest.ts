@@ -139,7 +139,8 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   eq('MIRROR_INFO_JS: reason, rendered and pending compiles; null without debug tools, water or a mirror', [
     mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: { reason: 'reused', rendered: false, pendingCompiles: 0, H: 2, sharedMaterials: 9 } } }) } } }),
     mi({ __ac: {} }), mi({ __ac: { gfxDebug: { info: () => ({}) } } }), mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: null } }) } } }),
-  ], [{ reason: 'reused', rendered: false, pendingCompiles: 0 }, null, null, null]);
+    mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0, projectedFraction: 0.05, visibleFraction: 0.002 } } }) } } }),
+  ], [{ reason: 'reused', rendered: false, pendingCompiles: 0 }, null, null, null, { reason: 'occluded', rendered: false, pendingCompiles: 0, projectedFraction: 0.05, visibleFraction: 0.002 }]);
   const calls: unknown[] = [];
   const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z, set(a: number, b: number, c: number) { this.x = a; this.y = b; this.z = c; }, clone() { return v3(this.x, this.y, this.z); }, copy(o: { x: number; y: number; z: number }) { this.set(o.x, o.y, o.z); } });
   const cam = {
@@ -536,7 +537,10 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const good = overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'rendered', rendered: true, pendingCompiles: 0 } }, { task: 0, name: 'high', mirror: { reason: 'indoor', rendered: false, pendingCompiles: 0 } }, { task: 0, name: 'classic', mirror: null }])], 'water');
   eq('verdict: a mirror that rendered, or skipped for a real reason, or none at all, passes', good.pass, true);
   const mdM = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'rendered', rendered: true, pendingCompiles: 0 } }, { task: 0, name: 'classic', mirror: null }])] });
-  eq('markdown: the in-task mirror table lists each capture with a mirror, and only those', [mdM.includes('## Water mirror inside the capture task'), mdM.includes('| river | 1 | fx:watermirror | rendered | true | 0 |'), mdM.includes('| river | 0 | classic |')], [true, true, false]);
+  eq('markdown: the in-task mirror table lists each capture with a mirror, and only those', [mdM.includes('## Water mirror inside the capture task'), mdM.includes('| river | 1 | fx:watermirror | rendered | true | 0 | - |'), mdM.includes('| river | 0 | classic |')], [true, true, false]);
+  const mdG = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0, projectedFraction: 0.0466, visibleFraction: 0.0018 } }])] });
+  eq('markdown: a gated build shows the water on screen at H, projected / visible, in percent', mdG.includes('| occluded | false | 0 | 4.66 / 0.18 |'), true);
+  eq('verdict: a mirror the visibility gate skipped (occluded, too-little) is a real skip, not a harness failure', overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0 } }, { task: 1, name: 'fx:watermirror-fullrate', mirror: { reason: 'too-little', rendered: false, pendingCompiles: 0 } }])], 'water').pass, true);
 
   const cs = (cpu: number[], busy: number[]) => costSummary([{ frameMs: [16], renderCpuMs: cpu, gpuMs: [1], busyGpuMs: busy }]);
   // Shipped High (plain fx:watermirror) alternates full and cheap frames: the median reads the cheap one, the mean the average.

@@ -1,0 +1,102 @@
+/**
+ * The water mirror's visibility gate on the REAL terrain of the gfx-ab water scenes (DAT-gated: skipped where the
+ * end-of-retail DATs are absent, as in CI; run locally with ACJS_DAT_DIR). The synthetic equivalents in
+ * verify-dreamweave-gfx-water-mirror.ts always run; this pins the decision on the actual landblocks.
+ *
+ * Measured live (gfx-ab water-live2): at holtburg-noon the mirror rendered for +4.7 ms render CPU while water changed
+ * 0.067% of the frame. A terrain ray-march of the same view (no buildings) puts the water at H in sight on 0.27% of the
+ * screen there, 15.0% at holtburg-river-noon and 29.3% at coast-noon. The cameras follow the scenes: a fixed `look`
+ * where the scene has one, else the default chase boom (2.75 m behind the feet, pivot 1.5 m plus 0.825 m up, aimed at
+ * the pivot); 1568 x 775, the retail 90 degree vertical field of view, far 4000.
+ */
+import { existsSync } from 'node:fs';
+import * as THREE from 'three';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { WaterField, idOf } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
+import { fieldSize } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
+import { scoreWaterHeights } from '../packages/renderer/src/dreamweave/gfx/water/mirrorMath.js';
+import { WaterVisibilityEstimator } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
+import { WATER_MIRROR_VISIBLE_OFF, WATER_MIRROR_VISIBLE_ON } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
+import { WATER_MIRROR_SCORE_MIN_D_M } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
+
+const W = 1568, H = 775, R = 4;
+interface Scene { lb: number; x: number; y: number; z: number; quat: [number, number, number, number]; look?: { az: number; alt: number; hfov: number } }
+// tools/lib/gfx-ab-lib.ts SCENES and tools/lib/gfx-ab-expect/water.ts (the telelocs and looks).
+const HOLTBURG_NOON: Scene = { lb: 0xa9b4, x: 84.3, y: 5.0, z: 94, quat: [0.9969, 0, 0, -0.0785] };
+const RIVER_NOON: Scene = { lb: 0xadb4, x: 140, y: 66, z: 31.5, quat: [0.8290, 0, 0, 0.5592], look: { az: 292, alt: -4, hfov: 80 } };
+const COAST_NOON: Scene = { lb: 0xe8d2, x: 6, y: 66, z: 1, quat: [0.9914, 0, 0, 0.1305], look: { az: 345, alt: 0, hfov: 100 } };
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('water mirror visibility gate on the real gfx-ab scenes', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let read: (sc: Scene) => { field: WaterField; camera: THREE.PerspectiveCamera };
+
+  beforeAll(async () => {
+    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
+    const { RegionDesc, CellLandblock } = await import('@ac/dat-parser');
+    const { LandblockMesh } = await import('../packages/renderer/src/terrain/LandblockMesh.js');
+    const portal = openDat(DAT_PATHS.portal), cell = openDat(DAT_PATHS.cell);
+    const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const table: number[] = (region as any).landDefs?.landHeightTable ?? (region as any).landHeightTable;
+    read = (sc) => {
+      const pbx = sc.lb >> 8, pby = sc.lb & 0xff;
+      const field = new WaterField(fieldSize(R));
+      for (let bx = pbx - R; bx <= pbx + R; bx++) for (let by = pby - R; by <= pby + R; by++) {
+        const data = cell.getFileData(idOf(bx, by));
+        if (!data) continue;
+        const lb = CellLandblock.read(new DatReader(data));
+        field.addBlock(idOf(bx, by), new LandblockMesh({ heights: lb.heights, terrain: lb.terrain, landHeightTable: table } as never) as never);
+      }
+      const feet = new THREE.Vector3(pbx * 192 + sc.x, sc.z, pby * 192 + sc.y);
+      const th = 2 * Math.atan2(sc.quat[3], sc.quat[0]);
+      const head = new THREE.Vector3(-Math.sin(th), 0, Math.cos(th));
+      const pos = feet.clone().addScaledVector(head, -2.75);
+      pos.y += 1.5 + 0.825;
+      let dir: THREE.Vector3, vfov = 90;
+      if (sc.look) {
+        const D = Math.PI / 180, a = sc.look.az * D, b = sc.look.alt * D;
+        dir = new THREE.Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b));
+        vfov = (2 * Math.atan(Math.tan((sc.look.hfov * D) / 2) * H / W)) / D;
+      } else dir = feet.clone().add(new THREE.Vector3(0, 1.5, 0)).sub(pos).normalize();
+      const camera = new THREE.PerspectiveCamera(vfov, W / H, 0.1, 4000);
+      camera.position.copy(pos);
+      camera.lookAt(pos.clone().add(dir));
+      camera.updateMatrixWorld(true);
+      return { field, camera };
+    };
+  });
+
+  const gate = (sc: Scene, stop?: number) => {
+    const { field, camera } = read(sc);
+    const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(pv);
+    const sums = field.summaries();
+    const best = scoreWaterHeights(sums, camera.position, (b) => frustum.intersectsBox(b), WATER_MIRROR_SCORE_MIN_D_M)[0];
+    const out = { projected: 0, visible: 0, samples: 0, clear: 0 };
+    if (!best) return { h: null, ...out }; // no water in view at all: the mirror reports nowater
+    new WaterVisibilityEstimator().estimate(sums, best.height, pv, camera.position, field, out, stop);
+    return { h: best.height, ...out };
+  };
+
+  it('holtburg-noon: the river is on screen if nothing hid it, but the hills hide it, so the mirror stays off', () => {
+    const g = gate(HOLTBURG_NOON);
+    expect(g.h).toBeCloseTo(28, 1);
+    expect(g.projected).toBeGreaterThan(WATER_MIRROR_VISIBLE_ON);
+    expect(g.visible).toBeLessThan(WATER_MIRROR_VISIBLE_OFF); // under the off threshold too: stays off even if it was on
+  });
+
+  it('holtburg-noon at every heading: off', () => {
+    for (let az = 0; az < 360; az += 30) {
+      const g = gate({ ...HOLTBURG_NOON, look: { az, alt: -5, hfov: 2 * Math.atan(Math.tan(Math.PI / 4) * W / H) * 180 / Math.PI } });
+      expect(g.visible, `az ${az}`).toBeLessThan(WATER_MIRROR_VISIBLE_OFF);
+    }
+  });
+
+  it('holtburg-river-noon and coast-noon: on, with wide margins, with and without the early stop', () => {
+    for (const sc of [RIVER_NOON, COAST_NOON]) {
+      expect(gate(sc).visible).toBeGreaterThan(5 * WATER_MIRROR_VISIBLE_ON);
+      expect(gate(sc, 2 * WATER_MIRROR_VISIBLE_ON).visible).toBeGreaterThan(5 * WATER_MIRROR_VISIBLE_ON);
+    }
+  });
+});

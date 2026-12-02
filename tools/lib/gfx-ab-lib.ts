@@ -413,8 +413,11 @@ export const WARM_PENDING_JS = `(() => {
   return !(m && typeof m === 'object' && m.pendingCompiles > 0);
 })()`;
 
-/** Page expression: the water mirror's report (`gfxDebug.info().water.mirror`), or null (no debug tools, no water, mirror not built). */
-export const MIRROR_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const w = d.info().water; return w && w.mirror ? { reason: w.mirror.reason, rendered: w.mirror.rendered, pendingCompiles: w.mirror.pendingCompiles } : null; })()`;
+/**
+ * Page expression: the water mirror's report (`gfxDebug.info().water.mirror`), or null (no debug tools, no water, mirror not built).
+ * A build with the visibility gate also gives the water's screen share at H (projected, and visible over the terrain; 0..1).
+ */
+export const MIRROR_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const w = d.info().water; if (!w || !w.mirror) return null; const m = w.mirror; const r = { reason: m.reason, rendered: m.rendered, pendingCompiles: m.pendingCompiles }; if (typeof m.visibleFraction === 'number') { r.projectedFraction = m.projectedFraction; r.visibleFraction = m.visibleFraction; } return r; })()`;
 
 /** A table row with its defaults applied. */
 export interface PlanRow { table: string; scene: GfxSceneSel; a: GfxCapture; b: GfxCapture; expect: GfxExpectation; minPctOver?: number; note?: string }
@@ -759,7 +762,7 @@ export interface SceneReport {
 export interface CaptureMirrorState {
   task: number;
   name: GfxCapture;
-  mirror: { reason: string; rendered: boolean; pendingCompiles: number } | null;
+  mirror: { reason: string; rendered: boolean; pendingCompiles: number; projectedFraction?: number; visibleFraction?: number } | null;
 }
 
 export interface Report {
@@ -850,8 +853,12 @@ export function renderMarkdown(r: Report): string {
   const mirrors = r.scenes.flatMap((s) => (s.captures ?? []).filter((c) => c.mirror !== null).map((c) => ({ scene: s.name, ...c })));
   if (mirrors.length > 0) {
     out.push('', '## Water mirror inside the capture task', '');
-    out.push('| scene | task | capture | reason | rendered | pending compiles |', '|---|---:|---|---|---|---:|');
-    for (const m of mirrors) out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} |`);
+    out.push('| scene | task | capture | reason | rendered | pending compiles | water on screen % (projected / visible) |', '|---|---:|---|---|---|---:|---|');
+    const pct = (x: number | undefined) => (x === undefined ? '-' : f(100 * x, 2));
+    for (const m of mirrors) {
+      const share = m.mirror!.visibleFraction === undefined ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
+      out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} | ${share} |`);
+    }
   }
   out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);
   for (const x of r.verdict.failures) out.push(`- ${x}`);

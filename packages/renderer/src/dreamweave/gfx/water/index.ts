@@ -72,6 +72,9 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): Gfx
         retailOnly: (fn) => rt.shader.retailOnly(fn),
         dummy: WATER_MIRROR_DUMMY,
         levers,
+        // The visibility gate's terrain: the field's own blocks (every loaded block, land included). The version moves on
+        // every block change and on a reallocation (a new WaterField restarts its count).
+        terrain: { sampler: () => f.field, version: () => f.generation * 0x100000000 + f.field.version },
       });
     };
     const destroy = (): void => {

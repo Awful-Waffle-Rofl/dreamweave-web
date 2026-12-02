@@ -8,6 +8,7 @@ import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/en
 import { FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, encodeShore, fieldSize, fieldTexelIndex, fieldUv, isWaterType } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { WaterField, idOf, summarize } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
 import { createWaterFieldTextures } from '../packages/renderer/src/dreamweave/gfx/water/fieldTexture.js';
+import { TerrainCollision } from '../packages/shared/src/index.js';
 
 const LAND = 0x01, RUN = 0x10, LAKE = 0x11;
 
@@ -538,3 +539,60 @@ describe('differential fuzz: incremental adds and removes over aliasing ids equa
     });
   }
 });
+
+describe('terrain lookups for the mirror visibility gate', () => {
+  /** A rough block: a different height on every vertex (with one 36 m cliff corner), water in its south-west quarter. */
+  const H = (vx: number, vz: number): number => (vx === 806 && vz === 805 ? 36 : ((vx * 7 + vz * 13) % 11) * 1.5);
+  const T = (vx: number, vz: number): number => (vx % 8 < 4 && vz % 8 < 4 ? LAKE : LAND);
+  const make = () => { const f = new WaterField(fieldSize(1)); for (const [bx, by] of [[100, 100], [101, 100]]) f.addBlock(idOf(bx, by), makeBlock(bx, by, T, H)); return f; };
+  const grid = (bx: number, by: number): number[] => { const out: number[] = []; for (let c = 0; c <= 8; c++) for (let r = 0; r <= 8; r++) out.push(H(bx * 8 + c, by * 8 + r)); return out; };
+
+  it('heightAt is the rendered surface: TerrainCollision.sampleHeight (the retail triangle split), never a bilinear blend', () => {
+    const f = make();
+    let worstBilinear = 0;
+    for (let i = 0; i < 400; i++) {
+      // Deterministic points over both blocks (a fixed irrational stride), including inside the cliff-corner cell.
+      const lx = (i * 37.71) % 192, lz = (i * 61.13) % 192, bx = i % 2 ? 101 : 100;
+      const x = bx * 192 + lx, z = 100 * 192 + lz;
+      const want = TerrainCollision.sampleHeight(grid(bx, 100), lx, lz, bx, 100);
+      expect(f.heightAt(x, z)).toBeCloseTo(want, 4);
+      const col = Math.floor(lx / 24), row = Math.floor(lz / 24), fx = lx / 24 - col, fz = lz / 24 - row, g = grid(bx, 100);
+      const bil = (g[col * 9 + row] * (1 - fx) + g[(col + 1) * 9 + row] * fx) * (1 - fz) + (g[col * 9 + row + 1] * (1 - fx) + g[(col + 1) * 9 + row + 1] * fx) * fz;
+      worstBilinear = Math.max(worstBilinear, Math.abs(bil - want));
+    }
+    expect(worstBilinear).toBeGreaterThan(2); // the fixture can tell the two apart (the cliff corner)
+    expect(f.heightAt(102 * 192 + 5, 100 * 192 + 5)).toBeNull(); // no block there
+  });
+
+  it('terrainAbove agrees with heightAt, including above a block\'s highest vertex and where nothing is loaded', () => {
+    const f = make();
+    for (let i = 0; i < 200; i++) {
+      const x = 100 * 192 + ((i * 29.3) % 384), z = 100 * 192 + ((i * 47.9) % 192), h = f.heightAt(x, z)!;
+      expect([f.terrainAbove(x, z, h - 0.01), f.terrainAbove(x, z, h + 0.01)]).toEqual([true, false]);
+    }
+    expect(f.terrainAbove(100 * 192 + 50, 100 * 192 + 50, 1000)).toBe(false);
+    expect(f.terrainAbove(102 * 192 + 5, 100 * 192 + 5, -1000)).toBe(false);
+  });
+
+  it('waterHeightAt is the cell\'s water height exactly as summarize scores it, and null on a dry cell', () => {
+    const f = make();
+    const sum = summarize(idOf(100, 100), makeBlock(100, 100, T, H));
+    for (let c = 0; c < 8; c++) for (let r = 0; r < 8; r++) {
+      const x = 100 * 192 + c * 24 + 12, z = 100 * 192 + r * 24 + 12, w = f.waterHeightAt(x, z);
+      if (c < 4 && r < 4) expect(sum.heights.some((e) => Math.abs(e.height - w!) <= 0.01 && x >= e.min.x && x <= e.max.x && z >= e.min.z && z <= e.max.z)).toBe(true);
+      else expect(w).toBeNull();
+    }
+  });
+
+  it('version moves on every add, replace and remove, and not otherwise', () => {
+    const f = new WaterField(fieldSize(1));
+    const v0 = f.version;
+    f.addBlock(idOf(100, 100), makeBlock(100, 100, T, H));
+    f.addBlock(idOf(100, 100), makeBlock(100, 100, T, () => 3)); // replaced
+    f.removeBlock(idOf(100, 100));
+    f.removeBlock(idOf(100, 100)); // not there: no change
+    while (f.step()) { /* drain */ }
+    expect(f.version - v0).toBe(3);
+  });
+});
+
