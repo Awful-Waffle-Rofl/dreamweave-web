@@ -1,6 +1,6 @@
 # Enhanced water: design and build plan
 
-Status: awaiting owner approval (2026-12-02). Options report with renders: https://claude.ai/artifact/JoQTUXBhUGr9USYQG1PSqX
+Status: APPROVED by the owner 2026-12-02 (see section 8 for the rulings). Options report with renders: https://claude.ai/artifact/JoQTUXBhUGr9USYQG1PSqX
 
 Owner decisions (fixed): build all three tiers. Low = water texture flow plus a subtle sky tint by view angle. Medium = Low plus ripple normals, sun glint, Fresnel sky reflection, shoreline foam on the bank edge, and a depth tint from distance to shore. High = Medium plus a planar mirror that draws terrain and buildings only, skipped when no water is in view, and removed by the frame-time shed. Classic stays pixel-identical. Nothing new is downloaded or hosted; no client files change.
 
@@ -267,7 +267,7 @@ Roads are never patched.
 |---|---:|---:|---:|---|
 | Low over Classic | +0.1 | +0.1 | +0.1 | +0.0 |
 | Medium over Low | +0.3 | +0.3 | +0.0 | +0.0 |
-| High mirror over Medium | +0.5 | +0.5 | +1.0 cap | +0.0 (skipped) |
+| High mirror over Medium | +0.5 | +0.5 | +0.5 cap | +0.0 (skipped) |
 
 Also report the mirror's own `cpuMs`, calls and triangles, and `warmMs` after a switch to High (at most 1.3x Medium, as in Wave C).
 
@@ -316,14 +316,17 @@ Also report the mirror's own `cpuMs`, calls and triangles, and `warmMs` after a 
   - the mirror stops at doorways (indoor view uses sky fallback).
 - **Restore safety:** `forgetPrograms` on terrain materials calls `dispose()`. It is safe only while terrain materials have no dispose listener.
 
-## 8. Owner decisions needed
+## 8. Owner rulings (2026-12-02)
 
-1. **Running-water direction.**
-   - Fixed world rule (recommended): consistent and stable, and the river slows to still where it turns across the rule.
-   - Toward the nearest sea or lake: more natural and more code, and it can flip when that water unloads.
-2. **High mirror render-CPU cap at the river scene:** +1.0 ms. If it is over, the levers in order are:
+1. **Running water flows toward the nearest sea or lake.**
+   - The field adds a breadth-first distance, measured through water vertices only, from every still-water vertex (types 0x11-0x14) across the loaded blocks.
+   - On running-water (0x10) vertices, the flow axis is the downhill direction of that distance, i.e. toward the nearest still water by path through the river.
+   - If no still water is reachable in the loaded area, the speed is 0 (drift only).
+   - The direction may flip when the target water unloads; the owner accepted that.
+   - Track 1F owns this and replaces the fixed-rule sign in 3.2.
+2. **High mirror render-CPU cap: +0.5 ms at river-noon** (tighter than the proposed 1.0). The budget row in section 5 becomes +0.5 ms. If it is over, apply the levers in order:
    1. a quarter-resolution target;
    2. re-render every 2nd frame;
    3. terrain only.
-
-Water at heights other than the mirror plane keeps the Medium sky reflection on High.
+   Report which lever was needed.
+3. Water at heights other than the mirror plane keeps the Medium sky reflection on High.
