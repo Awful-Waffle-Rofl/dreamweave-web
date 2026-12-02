@@ -16,12 +16,13 @@
  */
 import { surfaceMaterialHooks } from '../../../models/MaterialFactory.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
-import { cutoutA2cActive, cutoutA2cState, syncCutoutA2c } from './a2c.js';
+import { cutoutA2cActive, cutoutA2cState, resetCutoutA2cState, syncCutoutA2c } from './a2c.js';
 
 /** The hook this feature sets (exported for tests). */
 export const CUTOUT_A2C_HOOK = syncCutoutA2c;
 
 export const installFoliage: GfxFeatureInstaller = (rt) => {
+  resetCutoutA2cState(); // debug switches back at their defaults: an earlier install's foliageAA=0 must not carry over
   surfaceMaterialHooks.sync = CUTOUT_A2C_HOOK;
   rt.onEffects((e) => { cutoutA2cState.effect = e.foliage === true; });
   rt.debugSwitch('foliageAA', (on) => { cutoutA2cState.debugOn = on; });

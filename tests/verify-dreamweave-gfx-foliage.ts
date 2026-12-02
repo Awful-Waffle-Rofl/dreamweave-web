@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import {
-  A2C_SAVED_BLEND_DST_KEY, applyCutoutA2c, cutoutA2cEligible, cutoutA2cState, cutoutA2cWanted, drawTargetMultisampled,
+  A2C_OWNED_KEY, A2C_SAVED_BLEND_DST_KEY, applyCutoutA2c, cutoutA2cEligible, cutoutA2cState, cutoutA2cWanted, drawTargetMultisampled,
   groupMaterial, shadowAlphaTestFor, syncCutoutA2c, type CutoutA2cState,
 } from '../packages/renderer/src/dreamweave/gfx/foliage/a2c.js';
 import { CUTOUT_A2C_HOOK, installFoliage } from '../packages/renderer/src/dreamweave/gfx/foliage/index.js';
@@ -23,6 +23,9 @@ import {
   ALPHA_TEST_REF_256, ALPHA_TEST_REF_DDS, applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialHooks, surfaceMaterialState,
 } from '../packages/renderer/src/models/MaterialFactory.js';
 import { fadedMaterialVariant, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { FOLIAGE_TABLE, HOLTBURG_NOON_SOUTHEAST } from '../tools/lib/gfx-ab-expect/foliage.ts';
+import { EXPECT_TABLES, resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
+import { SCENES } from '../tools/lib/gfx-ab-lib.ts';
 
 const CLIP = SurfaceType.Base1Image | SurfaceType.Base1ClipMap;
 
@@ -186,6 +189,29 @@ describe('cut-out edges: the per-material sync', () => {
     expect(m.blendDst).toBe(THREE.OneMinusSrcAlphaFactor);
   });
 
+  it('a material this effect never touched returns before the render-target lookup, effect on or off', () => {
+    let lookups = 0;
+    const r = renderer(true);
+    const counted = { ...r, getRenderTarget() { lookups++; return null; } } as unknown as THREE.WebGLRenderer;
+    syncCutoutA2c(surf(SurfaceType.Base1Image), counted, state());
+    syncCutoutA2c(surf(CLIP), counted, state({ effect: false }));
+    expect(lookups).toBe(0);
+    syncCutoutA2c(surf(CLIP), counted, state()); // a clip surface with the effect on does look
+    expect(lookups).toBeGreaterThan(0);
+  });
+
+  it('alphaToCoverage set by someone else on a non-clip material survives the sync, effect on or off', () => {
+    const m = surf(SurfaceType.Base1Image);
+    m.alphaToCoverage = true;
+    const v = m.version;
+    syncCutoutA2c(m, renderer(true), state());
+    syncCutoutA2c(m, renderer(true), state({ effect: false }));
+    expect([m.alphaToCoverage, m.version, m.userData[A2C_OWNED_KEY]]).toEqual([true, v, undefined]);
+    // Even through applyCutoutA2c directly: only a flag this effect set is cleared.
+    applyCutoutA2c(m, false, false);
+    expect(m.alphaToCoverage).toBe(true);
+  });
+
   it('applyCutoutA2c never swaps the factor of a material that is not custom-blended', () => {
     const m = new THREE.MeshBasicMaterial();
     applyCutoutA2c(m, true, false);
@@ -294,6 +320,22 @@ describe('cut-out edges: the feature', () => {
     expect(cutoutA2cState.effect).toBe(false);
   });
 
+  it('a reinstall starts from the default debug switches (foliageAA=0 does not carry over)', () => {
+    const bag: Record<string, unknown> = {};
+    const first = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('medium'), setShaderExtension: () => {}, features: [installFoliage], debugBag: bag });
+    (bag[GFX_DEBUG_TOOLS] as GfxDebugTools).set('foliageAA', false);
+    (bag[GFX_DEBUG_TOOLS] as GfxDebugTools).set('foliageAABlend', true);
+    cutoutA2cState.canvasMultisampled = false;
+    first.uninstall();
+    expect(cutoutA2cState.debugOn).toBe(false);
+    const second = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('medium'), setShaderExtension: () => {}, features: [installFoliage] });
+    try {
+      expect([cutoutA2cState.debugOn, cutoutA2cState.keepRetailBlend, cutoutA2cState.canvasMultisampled, cutoutA2cState.effect]).toEqual([true, false, true, true]);
+    } finally {
+      second.uninstall();
+    }
+  });
+
   it('debug switches foliageAA and foliageAABlend, and the foliage report', () => {
     const bag: Record<string, unknown> = {};
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('medium'), setShaderExtension: () => {}, features: [installFoliage], debugBag: bag });
@@ -371,5 +413,18 @@ describe('cut-out edges: the retail programs carry three\'s alphatest chunk', ()
       inst.uninstall();
     }
     expect([classic, enhanced]).toEqual([[true, true], [true, true]]);
+  });
+});
+
+describe('cut-out edges: the gfx-ab scene', () => {
+  it('the judged rows look southeast from the stock Holtburg noon drop point, in a scene of their own', () => {
+    const noon = SCENES.find((x) => x.name === 'holtburg-noon')!;
+    expect([HOLTBURG_NOON_SOUTHEAST.teleport, HOLTBURG_NOON_SOUTHEAST.timeOfDay]).toEqual([noon.teleport, noon.timeOfDay]);
+    expect(HOLTBURG_NOON_SOUTHEAST.look).toEqual({ az: 135, alt: 0, hfov: 80 });
+    expect(noon.look).toBeUndefined(); // the shared scene, and so every other table's capture, keeps the game's own view
+    expect(FOLIAGE_TABLE.scenes).toEqual([HOLTBURG_NOON_SOUTHEAST]);
+    expect(FOLIAGE_TABLE.rows.filter((r) => r.expect === 'differs').map((r) => r.scene)).toEqual(['holtburg-noon-southeast', 'holtburg-noon-southeast']);
+    expect(EXPECT_TABLES.foliage.map((t) => t.id)).toEqual(['base', 'foliage']);
+    expect(resolveExpect('wavec').scenes.map((x) => x.name)).toContain('holtburg-noon-southeast');
   });
 });

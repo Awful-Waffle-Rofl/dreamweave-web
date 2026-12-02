@@ -78,7 +78,7 @@ eq('costSummary pools rounds', [cs.frames, cs.gpuTimer, cs.frameMs?.median, cs.r
 eq('busyGpuMs pools rounds; absent in older samples', [costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], busyGpuMs: [0.5, 0.7] }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs?.n, costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs], [2, null]);
 eq('no GPU samples -> gpuTimer false, gpuMs null', (({ gpuTimer, gpuMs }) => [gpuTimer, gpuMs])(costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [] }])), [false, null]);
 
-// --- variantSpec: the preset and the FULL 8-flag vector ---
+// --- variantSpec: the preset and the FULL 10-flag vector ---
 const on = (e: object): string[] => Object.entries(e).filter(([, v]) => v === true).map(([k]) => k);
 eq('classic: preset classic, every effect off', [variantSpec('classic').preset, on(variantSpec('classic').effects)], ['classic', []]);
 eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));

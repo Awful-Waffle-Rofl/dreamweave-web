@@ -31,6 +31,8 @@ import { CLIP_LIST_KEY, CULL_NONE_DEFINE } from '../../../models/RetailLighting.
 
 /** userData key: the blendDst a material had before this effect set ZeroFactor (restored when it turns off). */
 export const A2C_SAVED_BLEND_DST_KEY = 'dwA2cBlendDst';
+/** userData key: this effect turned the material's alphaToCoverage on (only such a flag is ever cleared here). */
+export const A2C_OWNED_KEY = 'dwA2c';
 
 /** The effect's live state (the feature writes it; the per-draw sync reads it). */
 export interface CutoutA2cState {
@@ -44,7 +46,15 @@ export interface CutoutA2cState {
   canvasMultisampled: boolean;
 }
 
-export const cutoutA2cState: CutoutA2cState = { effect: false, debugOn: true, keepRetailBlend: false, canvasMultisampled: true };
+/** The state at install: effect off, debug switches at their defaults, the canvas assumed multisampled. */
+export const CUTOUT_A2C_DEFAULTS: Readonly<CutoutA2cState> = Object.freeze({ effect: false, debugOn: true, keepRetailBlend: false, canvasMultisampled: true });
+
+export const cutoutA2cState: CutoutA2cState = { ...CUTOUT_A2C_DEFAULTS };
+
+/** Put the live state back to CUTOUT_A2C_DEFAULTS (installFoliage: a reinstall does not inherit an old debug switch). */
+export function resetCutoutA2cState(s: CutoutA2cState = cutoutA2cState): void {
+  Object.assign(s, CUTOUT_A2C_DEFAULTS);
+}
 
 /** Whether the effect is on at all (effect in force and the debug switch not off). */
 export function cutoutA2cActive(s: Readonly<CutoutA2cState>): boolean {
@@ -92,10 +102,22 @@ export function cutoutA2cWanted(m: THREE.Material, s: Readonly<CutoutA2cState>, 
  */
 export function applyCutoutA2c(m: THREE.Material, want: boolean, keepRetailBlend: boolean): boolean {
   let changed = false;
-  if (m.alphaToCoverage !== want) {
-    m.alphaToCoverage = want;
-    m.needsUpdate = true;
-    changed = true;
+  const owned = m.userData?.[A2C_OWNED_KEY] === true;
+  if (want) {
+    if (!m.alphaToCoverage) {
+      m.alphaToCoverage = true;
+      m.needsUpdate = true;
+      changed = true;
+    }
+    if (!owned) m.userData[A2C_OWNED_KEY] = true;
+  } else if (owned) {
+    // Only a flag this effect set is cleared: a material something else gave alphaToCoverage keeps it.
+    if (m.alphaToCoverage) {
+      m.alphaToCoverage = false;
+      m.needsUpdate = true;
+      changed = true;
+    }
+    delete m.userData[A2C_OWNED_KEY];
   }
   const saved = m.userData?.[A2C_SAVED_BLEND_DST_KEY] as THREE.BlendingDstFactor | undefined;
   if (want && !keepRetailBlend && m.blending === THREE.CustomBlending) {
@@ -113,12 +135,14 @@ export function applyCutoutA2c(m: THREE.Material, want: boolean, keepRetailBlend
 }
 
 /**
- * The per-draw (and creation-time, `renderer` null) sync. Cheap when off: a material that never had the effect
- * returns at the first test.
+ * The per-draw (and creation-time, `renderer` null) sync. A material this effect never touched returns at the first
+ * test, on or off: not clip-tagged (or, with the effect off, any material) and carrying neither of this effect's keys.
  */
 export function syncCutoutA2c(m: THREE.Material, renderer: THREE.WebGLRenderer | null, s: CutoutA2cState = cutoutA2cState): void {
+  const ud = m.userData;
+  const ours = ud?.[A2C_OWNED_KEY] === true || ud?.[A2C_SAVED_BLEND_DST_KEY] !== undefined;
+  if (!ours && (ud?.[CLIP_LIST_KEY] !== true || !cutoutA2cActive(s))) return;
   const on = cutoutA2cActive(s);
-  if (!on && !m.alphaToCoverage && m.userData?.[A2C_SAVED_BLEND_DST_KEY] === undefined) return;
   let ms = s.canvasMultisampled;
   if (renderer) {
     ms = drawTargetMultisampled(renderer, s.canvasMultisampled);
