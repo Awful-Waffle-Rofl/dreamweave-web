@@ -8,7 +8,7 @@
  *   shadow edges do not shimmer.
  */
 import * as THREE from 'three';
-import { SH_FULL_INTENSITY, SH_STRENGTH, SH_SUN_Y_FADE } from './constants.js';
+import { SH_FULL_INTENSITY, SH_STRENGTH, SH_STRENGTH_FLOOR, SH_SUN_Y_FADE } from './constants.js';
 
 /** A frustum slice's bounding sphere: its centre lies on the view axis `centerDepth` ahead of the camera. */
 export interface SliceSphere { readonly centerDepth: number; readonly radius: number }
@@ -30,11 +30,11 @@ export function sliceSphere(fovDeg: number, aspect: number, near: number, far: n
 
 /**
  * The sun direction (unit, toward the sun) snapped to `stepDeg` in azimuth and elevation. Written to `out`.
- * Returns the step index pair as a string key (the cascade re-renders when it changes).
+ * Returns the step pair as one number (the cascade re-renders when it changes; no string per frame).
  */
-export function quantizeSunDir(dir: THREE.Vector3, stepDeg: number, out: THREE.Vector3): string {
+export function quantizeSunDir(dir: THREE.Vector3, stepDeg: number, out: THREE.Vector3): number {
   const len = dir.length();
-  if (!(len > 0)) { out.set(0, 1, 0); return 'up'; }
+  if (!(len > 0)) { out.set(0, 1, 0); return -1; }
   const y = Math.max(-1, Math.min(1, dir.y / len));
   const step = (stepDeg * Math.PI) / 180;
   const ei = Math.round(Math.asin(y) / step);
@@ -42,7 +42,8 @@ export function quantizeSunDir(dir: THREE.Vector3, stepDeg: number, out: THREE.V
   const el = ei * step, az = ai * step;
   const c = Math.cos(el);
   out.set(Math.sin(az) * c, Math.sin(el), Math.cos(az) * c);
-  return `${ai}:${ei}`;
+  // |ai| and |ei| stay far below 2^20 for any step >= 0.001 degrees: the pair packs into one exact integer.
+  return (ai + 0x100000) * 0x200000 + (ei + 0x100000);
 }
 
 /** The orthonormal light basis: `z` toward the sun, `u` the shadow camera's up, `r` = u x z (Matrix4.lookAt's x axis). */
@@ -106,11 +107,13 @@ const smoothstep = (a: number, b: number, x: number): number => {
 
 /**
  * The shadow strength (gfx-wave-c-plan.md 3.1, "Gating and the dusk fade"): SH_STRENGTH, faded in with the
- * sun's elevation (`sunY`, the y of its unit direction) and its intensity. 0 at night.
+ * sun's elevation (`sunY`, the y of its unit direction) and its intensity. 0 at night, and 0 below
+ * SH_STRENGTH_FLOOR (the gate is then off: no caster pass for an invisible shadow).
  */
 export function shadowStrength(sunY: number, intensity: number): number {
   if (!(intensity > 0)) return 0;
-  return SH_STRENGTH * smoothstep(SH_SUN_Y_FADE[0], SH_SUN_Y_FADE[1], sunY) * Math.min(1, intensity / SH_FULL_INTENSITY);
+  const s = SH_STRENGTH * smoothstep(SH_SUN_Y_FADE[0], SH_SUN_Y_FADE[1], sunY) * Math.min(1, intensity / SH_FULL_INTENSITY);
+  return s < SH_STRENGTH_FLOOR ? 0 : s;
 }
 
 /** Whether shadows run this frame: the effect is on, the viewer is outdoors, and the strength is above 0. */
