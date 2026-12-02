@@ -55,16 +55,52 @@ describe('buildLandblockLod fullResNormals', () => {
         expect(n[(x * svc + y) * 3 + k]).toBeCloseTo(full[((x * stride) * 9 + y * stride) * 3 + k], 6);
     }
   });
-  it('a transition edge vertex keeps its coarse normal', () => {
-    const lb = synth();
-    const base = buildLandblockLod(lb, lod(4, D.NORTH_OF_VIEWER)).geometry.normals;
-    const opt = buildLandblockLod(lb, lod(4, D.NORTH_OF_VIEWER), { fullResNormals: true }).geometry.normals;
-    for (let x = 0; x <= 4; x++) {
-      const v = x * 5 + 4; // north edge (y = side)
-      for (let k = 0; k < 3; k++) expect(opt[v * 3 + k]).toBe(base[v * 3 + k]);
+  // Which vertices transAdjust moves, measured from the geometry itself (default path, same lod).
+  function movedVertices(lb: LandblockData, side: 4 | 2, dir: BlockDirection): Set<number> {
+    const svc = side + 1, stride = 8 / side;
+    const adj = buildLandblockLod(lb, lod(side, dir)).geometry.positions;
+    const moved = new Set<number>();
+    for (let x = 0; x < svc; x++) for (let y = 0; y < svc; y++) {
+      const raw = lb.heights[x * stride * 9 + y * stride];
+      const h = lb.landHeightTable ? lb.landHeightTable[raw] : raw * 2;
+      if (adj[(x * svc + y) * 3 + 1] !== h) moved.add(x * svc + y);
     }
-    const i = (2 * 5 + 2) * 3; // an interior vertex does change
-    expect([opt[i], opt[i + 1], opt[i + 2]]).not.toEqual([base[i], base[i + 1], base[i + 2]]);
+    return moved;
+  }
+  function expectOnlyMovedKeepCoarse(side: 4 | 2, dir: BlockDirection, lb: LandblockData = synth()): Set<number> {
+    const svc = side + 1, stride = 8 / side;
+    const full = fullResGridNormals(lb);
+    const base = buildLandblockLod(lb, lod(side, dir)).geometry.normals;
+    const opt = buildLandblockLod(lb, lod(side, dir), { fullResNormals: true }).geometry.normals;
+    const moved = movedVertices(lb, side, dir);
+    for (let x = 0; x < svc; x++) for (let y = 0; y < svc; y++) {
+      const v = x * svc + y;
+      for (let k = 0; k < 3; k++) {
+        if (moved.has(v)) expect(opt[v * 3 + k]).toBe(base[v * 3 + k]);
+        else expect(opt[v * 3 + k]).toBeCloseTo(full[(x * stride * 9 + y * stride) * 3 + k], 6);
+      }
+    }
+    return moved;
+  }
+  it('a pure north 4-cell block: moved vertices (far edge and near edge) keep coarse, even edge vertices take full-res', () => {
+    const lb = synth();
+    lb.heights[2 * 9 + 0] = 60; // a spike on the south row so the near-edge clamp lowers vertex (1, 0)
+    const moved = expectOnlyMovedKeepCoarse(4, D.NORTH_OF_VIEWER, lb);
+    expect(moved.has(1 * 5 + 4)).toBe(true); // far edge odd vertex (y = 4)
+    expect(moved.has(1 * 5 + 0)).toBe(true); // near edge odd vertex (y = 0), clamped
+    expect(moved.has(2 * 5 + 4)).toBe(false); // far edge even vertex, never moved
+    expect(moved.has(2 * 5 + 0)).toBe(false); // near edge even vertex, never moved
+  });
+  it('a diagonal 4-cell block moves no near-edge vertex', () => {
+    const moved = expectOnlyMovedKeepCoarse(4, D.NORTHWEST_OF_VIEWER);
+    for (let i = 0; i <= 4; i++) {
+      expect(moved.has(i * 5 + 0)).toBe(false); // south edge
+      expect(moved.has(4 * 5 + i)).toBe(false); // east edge
+    }
+    expect(moved.has(1 * 5 + 4) || moved.has(0 * 5 + 1)).toBe(true); // the far edges did move
+  });
+  it('a 2-cell east block keeps only the moved vertex coarse', () => {
+    expectOnlyMovedKeepCoarse(2, D.EAST_OF_VIEWER);
   });
   it('fullResGridNormals matches the full-resolution mesh normals', () => {
     const lb = synth();

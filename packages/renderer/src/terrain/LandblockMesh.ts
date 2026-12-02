@@ -486,8 +486,10 @@ export function buildLandblockLod(
   // read before transAdjust moves any edge height.
   const fullNormals = opts?.fullResNormals && side < 8 ? fullResGridNormals(landblock) : null;
 
-  const transitional = lod.dir !== BlockDirection.IN_VIEWER_BLOCK && side > 1 && side < 8;
-  if (transitional) {
+  // transAdjust moves only some edge vertices; snapshot the heights so those
+  // (and only those) keep their coarse normal below.
+  const heightsBefore = fullNormals ? positions.filter((_, i) => i % 3 === 1) : null;
+  if (lod.dir !== BlockDirection.IN_VIEWER_BLOCK && side > 1 && side < 8) {
     transAdjust(positions, side, lod.dir, heightAt);
   }
 
@@ -517,8 +519,8 @@ export function buildLandblockLod(
   if (fullNormals) {
     for (let x = 0; x < svc; x++) {
       for (let y = 0; y < svc; y++) {
-        // A transition edge keeps its coarse normal so the seam stays retail.
-        if (transitional && isTransitionEdgeVertex(x, y, side, lod.dir)) continue;
+        // A vertex transAdjust moved keeps its coarse normal so the seam stays retail.
+        if (positions[(x * svc + y) * 3 + 1] !== heightsBefore![x * svc + y]) continue;
         const v = (x * svc + y) * 3;
         const f = ((x * stride) * 9 + y * stride) * 3;
         normals[v] = fullNormals[f]; normals[v + 1] = fullNormals[f + 1]; normals[v + 2] = fullNormals[f + 2];
@@ -552,23 +554,6 @@ export function buildLandblockLod(
     }
   }
   return { ...lod, geometry, cellTerrainTypes, cellRoadMasks, cellCornerTerrainTypes, cellCornerRoadBits };
-}
-
-/**
- * Whether vertex (x, y) lies on an edge transAdjust may move: the far edge(s)
- * the direction names, plus (4-cell, pure N/S/E/W) the near edge.
- */
-function isTransitionEdgeVertex(x: number, y: number, side: number, dir: BlockDirection): boolean {
-  const D = BlockDirection;
-  const n = dir === D.NORTHWEST_OF_VIEWER || dir === D.NORTH_OF_VIEWER || dir === D.NORTHEAST_OF_VIEWER;
-  const w = dir === D.NORTHWEST_OF_VIEWER || dir === D.WEST_OF_VIEWER || dir === D.SOUTHWEST_OF_VIEWER;
-  const s = dir === D.SOUTHWEST_OF_VIEWER || dir === D.SOUTH_OF_VIEWER || dir === D.SOUTHEAST_OF_VIEWER;
-  const e = dir === D.SOUTHEAST_OF_VIEWER || dir === D.EAST_OF_VIEWER || dir === D.NORTHEAST_OF_VIEWER;
-  if ((n && y === side) || (w && x === 0) || (s && y === 0) || (e && x === side)) return true;
-  if (side !== 4) return false;
-  // The near edge of a 4-cell block is the one opposite the named direction.
-  return (dir === D.NORTH_OF_VIEWER && y === 0) || (dir === D.SOUTH_OF_VIEWER && y === side)
-    || (dir === D.EAST_OF_VIEWER && x === 0) || (dir === D.WEST_OF_VIEWER && x === side);
 }
 
 /**
