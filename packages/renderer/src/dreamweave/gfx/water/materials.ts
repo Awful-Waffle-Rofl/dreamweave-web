@@ -12,7 +12,8 @@
  * - Role 3 (land overlays) draws foam only, a Medium term, so it is patched only at tiers 2 and 3: at Low its program
  *   would equal retail's.
  *
- * Each patched program gets every shared uniform (uniforms.ts singletons) plus its own `dwWaTint`, in every tier, so a
+ * Each patched program gets every shared uniform (uniforms.ts singletons) plus its own `dwWaTint` and `dwWaFoam` (1 on
+ * fine role 2 and role 3 materials, 0 on coarse ones: foam is fine-only), in every tier, so a
  * later program-cache hit on any of the material's programs still finds every name it reads.
  *
  * If an anchor is not present exactly once (a retail or three.js change), patchWaterFragment throws inside the
@@ -29,7 +30,7 @@ import { WATER_ROLE, waterCacheSuffix, waterLevel, type WaterLevel } from './con
 import { patchWaterFragment, type WaterPatchOptions, type WaterPatchRole, type WaterPatchTier } from './patch.js';
 import { waterMaterials, type WaterMaterialRecord, type WaterMaterialRegistry } from './registry.js';
 import {
-  waterTintUniformOf, waterUniforms, waterUniformsOff, writeWaterFrameUniforms, type WaterSharedUniforms,
+  waterFoamUniformOf, waterTintUniformOf, waterUniforms, waterUniformsOff, writeWaterFrameUniforms, type WaterSharedUniforms,
 } from './uniforms.js';
 
 type CompileHook = THREE.Material['onBeforeCompile'];
@@ -111,6 +112,8 @@ export function createWaterPatchLifecycle(
     const opts: WaterPatchOptions = { role: rec.role, tier, running: rec.running };
     const suffix = waterCacheSuffix(rec.role, tier, rec.running);
     const tint = waterTintUniformOf(m, rec.terrainType);
+    const foam = waterFoamUniformOf(m);
+    foam.value = rec.role !== WATER_ROLE.waterBase && !rec.coarse ? 1 : 0;
     const p: Patched = {
       material: m, onBeforeCompile: m.onBeforeCompile, ownCompile: own('onBeforeCompile'),
       customProgramCacheKey: m.customProgramCacheKey, ownKey: own('customProgramCacheKey'),
@@ -124,6 +127,7 @@ export function createWaterPatchLifecycle(
         shader.fragmentShader = patchWaterFragment(shader.fragmentShader, opts);
         Object.assign(shader.uniforms, shared);
         shader.uniforms.dwWaTint = tint;
+        shader.uniforms.dwWaFoam = foam;
         p.entry.status = 'patched';
         p.entry.error = null;
       } catch (err) {

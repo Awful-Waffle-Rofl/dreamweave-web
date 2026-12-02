@@ -81,13 +81,13 @@ describe('water contract: roles', () => {
 });
 
 describe('water contract: uniforms', () => {
-  it('every name starts with dwWa and has a GLSL type; dwWaTint is the only per-material one', () => {
+  it('every name starts with dwWa and has a GLSL type; dwWaTint and dwWaFoam are the per-material ones', () => {
     for (const [name, type] of Object.entries(WATER_UNIFORMS)) {
       expect(name.startsWith('dwWa')).toBe(true);
       expect(['float', 'vec2', 'vec3', 'vec4', 'mat4', 'sampler2D']).toContain(type);
     }
-    expect(Object.keys(WATER_UNIFORMS)).toHaveLength(18);
-    expect(WATER_MATERIAL_UNIFORMS).toEqual(['dwWaTint']);
+    expect(Object.keys(WATER_UNIFORMS)).toHaveLength(19);
+    expect(WATER_MATERIAL_UNIFORMS).toEqual(['dwWaTint', 'dwWaFoam']);
     expect(waterUniformDecl('dwWaFieldXf')).toBe('uniform vec4 dwWaFieldXf;');
     expect(waterUniformDecl('dwWaMirrorMat')).toBe('uniform mat4 dwWaMirrorMat;');
   });

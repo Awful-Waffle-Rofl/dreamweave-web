@@ -30,9 +30,10 @@ import {
 import { createWaterPatchFeature, createWaterPatchLifecycle, patchesAt } from '../packages/renderer/src/dreamweave/gfx/water/materials.js';
 import {
   positiveMod, setWaterFieldSource, WATER_CELLS_DUMMY, WATER_FIELD_DUMMY, WATER_MIRROR_DUMMY, WATER_TINTS,
-  waterFieldSource, waterTintUniformOf, waterUniforms, writeWaterFrameUniforms,
+  waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, writeWaterFrameUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
-import { createWaterInstaller } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { createWaterInstaller, WATER_MIRROR_SWITCHES, type WaterFeature } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { glslFunction } from './_harness/glslEval.ts';
 import { createStubRenderer } from './_harness/stubGl.ts';
 
@@ -271,10 +272,31 @@ describe('water patch: lifecycle', () => {
     for (const u of cycles) {
       for (const n of names) {
         expect(u[n], n).toBeDefined();
-        expect(u[n], n).toBe(n === 'dwWaTint' ? waterTintUniformOf(ov, 0x11) : waterUniforms[n as Exclude<WaterUniformName, 'dwWaTint'>]);
+        const want = n === 'dwWaTint' ? waterTintUniformOf(ov, 0x11) : n === 'dwWaFoam' ? waterFoamUniformOf(ov)
+          : waterUniforms[n as Exclude<WaterUniformName, 'dwWaTint' | 'dwWaFoam'>];
+        expect(u[n], n).toBe(want);
       }
     }
     expect(waterTintUniformOf(ov, 0x11).value.toArray()).toEqual([...WATER_TINTS.fresh]);
+  });
+
+  it('dwWaFoam is 1 on fine role 2 and role 3 materials and 0 on coarse ones and on role 1; the GLSL gates both foam terms by it', () => {
+    const mats = [
+      terrainMaterial(SEA_BASE), terrainMaterial(FRESH_OVERLAY), terrainMaterial({ ...FRESH_OVERLAY, coarse: true }),
+      terrainMaterial(LAND_OVERLAY), terrainMaterial({ terrainType: 0x11, role: 'base', coarse: true }),
+    ];
+    const life = createWaterPatchLifecycle();
+    life.setCompiled(2);
+    const us = mats.map((m) => compile(m).uniforms);
+    expect(us.map((u) => (u.dwWaFoam as { value: number }).value)).toEqual([0, 1, 0, 1, 0]);
+    us.forEach((u, i) => expect(u.dwWaFoam).toBe(waterFoamUniformOf(mats[i])));
+    const fs0 = compile(terrainMaterial(SEA_BASE, false)).fragmentShader;
+    for (const role of [2, 3] as const) {
+      const fs = patchWaterFragment(fs0, { role, tier: 2, running: false });
+      const lines = fs.split('\n').filter((l) => /float fw = dwWaFoamWeight\(/.test(l));
+      expect(lines.length).toBe(2); // one per role branch; the preprocessor keeps one
+      expect(lines.every((l) => l.trim().endsWith('* dwWaFoam;'))).toBe(true);
+    }
   });
 
   it('a material recorded later is patched on the next before', () => {
@@ -541,5 +563,76 @@ describe('water installer', () => {
       expect(snapshot(sea)).toEqual(before);
     } finally { inst.uninstall(); }
     expect(snapshot(sea)).toEqual(before);
+  });
+});
+
+// ---------------------------------------------------------------- integration wiring (Step 3a)
+
+/** A landblock whose every corner and cell is still fresh water at height 10. */
+function lakeBlock(): GfxTerrainBlock {
+  const positions = new Float32Array(81 * 3);
+  for (let col = 0; col < 9; col++) for (let row = 0; row < 9; row++) positions.set([col * 24, 10, row * 24], (col * 9 + row) * 3);
+  return { cellTerrainTypes: new Array(64).fill(0x11), cellCornerTerrainTypes: new Array(256).fill(0x11), geometry: { positions } };
+}
+
+describe('water installer: the field, the patch and the mirror wired together', () => {
+  function wiredRig() {
+    const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost;
+    const ctrl = fakeController('classic');
+    const env = { ...NULL_ENV, radius: 1, blocks: new Map<number, GfxTerrainBlock>([[0x7f7fffff, lakeBlock()]]),
+      terrainBlocks: () => env.blocks, terrainLoadRadius: () => env.radius } as GfxWorldEnv & { radius: number; blocks: Map<number, GfxTerrainBlock> };
+    let hook: GfxFrameHook | null = null;
+    let feature: WaterFeature | null = null;
+    const installer = createWaterInstaller((f) => { feature = f; });
+    const capture: GfxFeatureInstaller = (rt) => installer({
+      ...rt,
+      pipeline: { ...rt.pipeline, addFrameHook: (h) => { hook = h; return rt.pipeline.addFrameHook(h); } },
+    });
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
+    return { ctrl, env, inst, hook: () => hook!, feature: () => feature!, debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools };
+  }
+
+  it('binds the field only while water is compiled, drains it in before, and follows a texture reallocation', () => {
+    const r = wiredRig();
+    try {
+      expect(waterFieldSource()).toBeNull();
+      r.ctrl.setPreset('medium');
+      expect(waterFieldSource()).not.toBeNull();
+      r.hook().before!(frameCtx(r.env));
+      const f = r.feature().field;
+      expect(f.field.blockCount()).toBe(1);
+      expect([waterUniforms.dwWaField.value, waterUniforms.dwWaCells.value]).toEqual([f.vertexTexture, f.cellTexture]);
+      const first = f.vertexTexture, gen = f.generation;
+      r.env.radius = 2; // a load-radius change reallocates the textures
+      r.hook().before!(frameCtx(r.env));
+      expect(f.generation).toBe(gen + 1);
+      expect(f.vertexTexture).not.toBe(first);
+      expect(waterUniforms.dwWaField.value).toBe(f.vertexTexture);
+      expect(waterUniforms.dwWaFieldXf.value.z).toBe(1 / f.size);
+      const info = r.debug.info()[WATER_DEBUG_INFO] as Record<string, unknown>;
+      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'level', 'mirror', 'patched', 'probe', 'suffixes']);
+      expect(info.field).toMatchObject({ blocks: 1, size: f.size, generation: gen + 1 });
+      expect(info.mirror).toMatchObject({ rendered: false });
+      r.ctrl.setPreset('classic');
+      expect(waterFieldSource()).toBeNull();
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('the mirror writes the patch singletons: its after unbinds them to the shared dummy; the lever switches reach it', () => {
+    const r = wiredRig();
+    try {
+      r.ctrl.setPreset('high');
+      const m = r.feature().mirror;
+      expect(m.dummy).toBe(WATER_MIRROR_DUMMY);
+      waterUniforms.dwWaMirrorOn.value = 1;
+      waterUniforms.dwWaMirror.value = tex();
+      r.hook().after!(frameCtx(r.env));
+      expect([waterUniforms.dwWaMirrorOn.value, waterUniforms.dwWaMirror.value]).toEqual([0, WATER_MIRROR_DUMMY]);
+      expect(r.debug.set(WATER_MIRROR_SWITCHES.quarterRes, true)).toBe(true);
+      expect(r.debug.set(WATER_MIRROR_SWITCHES.halfRate, true)).toBe(true);
+      expect(r.debug.set(WATER_MIRROR_SWITCHES.terrainOnly, true)).toBe(true);
+      expect({ ...m.levers }).toEqual({ scale: 0.25, renderEvery: 2, buildings: false });
+    } finally { r.inst.uninstall(); }
   });
 });

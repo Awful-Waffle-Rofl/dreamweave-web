@@ -40,6 +40,8 @@ export interface WaterFieldTextures {
   drain(): number;
   /** True when nothing is queued: every loaded block is ingested and every job has finished. */
   readonly idle: boolean;
+  /** Block adds and removes still queued (not counting the field's own shore and flow jobs). */
+  readonly queued: number;
   /** The per-block summaries of the blocks ingested so far (for the mirror). */
   summaries(): WaterBlockSummary[];
   /** dwWaFieldXf for a camera at world (x, z): (camVertex.x, camVertex.y, 1 / N, FIELD_VERTEX_TEXEL_OFFSET), in JS doubles. */
@@ -113,6 +115,7 @@ export function createWaterFieldTextures(env: WaterFieldEnv, opts: WaterFieldTex
     get size() { return n; },
     get generation() { return generation; },
     get idle() { return queueHead >= queue.length && field.idle; },
+    get queued() { return queue.length - queueHead; },
     get field() { return field; },
     drain(): number {
       diff();

@@ -4,8 +4,8 @@
  *
  * The shared uniforms are module-level singletons: one object per name for every patched material, made once and
  * never recreated. three.js installs a program's uniform set only on a program-cache MISS (see programs.ts), so a
- * fresh object per patch would be written while the GPU went on reading the first one. `dwWaTint` is the one
- * per-material uniform (WeakMap, made on first use, the same object ever after).
+ * fresh object per patch would be written while the GPU went on reading the first one. `dwWaTint` and `dwWaFoam` are the
+ * per-material uniforms (WeakMaps, made on first use, the same objects ever after).
  *
  * Writers: this module writes every shared value except the mirror's (`dwWaMirror`, `dwWaMirrorMat`, `dwWaMirrorH`,
  * `dwWaMirrorOn`), which track 1M (water/mirror.ts) writes. Bind WATER_MIRROR_DUMMY whenever no mirror image is valid.
@@ -17,7 +17,7 @@ import * as THREE from 'three';
 import type { GfxSkyColors } from '../env.js';
 import { DW_LIGHT_CEILING_HDR } from '../uniforms.js';
 import {
-  FIELD_STILL, FIELD_VERTEX_TEXEL_OFFSET, RUNNING_WATER_TYPE, WATER_NOISE_PERIOD_M, WATER_UNIFORMS,
+  FIELD_STILL, FIELD_VERTEX_TEXEL_OFFSET, RUNNING_WATER_TYPE, WATER_MATERIAL_UNIFORMS, WATER_NOISE_PERIOD_M, WATER_UNIFORMS,
   type WaterLevel, type WaterUniformName,
 } from './contract.js';
 
@@ -48,7 +48,7 @@ export const WATER_MIRROR_DUMMY: THREE.DataTexture = dummy([0, 0, 0, 0]);
 
 // ------------------------------------------------------------------------------------------------ singletons
 
-/** The shared uniform objects, by name (every WATER_UNIFORMS name except the per-material `dwWaTint`). */
+/** The shared uniform objects, by name (every WATER_UNIFORMS name except the per-material WATER_MATERIAL_UNIFORMS). */
 export interface WaterSharedUniforms {
   dwWaTime: { value: number };
   dwWaLevel: { value: number };
@@ -94,9 +94,9 @@ export const waterUniforms: Readonly<WaterSharedUniforms> = Object.freeze({
   dwWaProbe: { value: 0 },
 });
 
-// Every contract name is here exactly once (dwWaTint is per material): a contract change fails loudly at load.
+// Every shared contract name has a singleton (the per-material ones do not): a contract change fails loudly at load.
 for (const name of Object.keys(WATER_UNIFORMS) as WaterUniformName[]) {
-  if (name === 'dwWaTint') continue;
+  if (WATER_MATERIAL_UNIFORMS.includes(name)) continue;
   if (!(name in waterUniforms)) throw new Error(`water/uniforms: contract uniform ${name} has no singleton`);
 }
 
@@ -126,6 +126,18 @@ export function waterTintUniformOf(material: THREE.Material, terrainType: number
     u = { value: new THREE.Vector3(...WATER_TINTS[waterTintPreset(terrainType)]) };
     tints.set(material, u);
   }
+  return u;
+}
+
+const foams = new WeakMap<THREE.Material, { value: number }>();
+
+/**
+ * A material's `dwWaFoam` object: made on first use, the same object ever after. Each patch sets its value: 1 on fine
+ * role 2 and role 3 materials, 0 on coarse ones (and on role 1, which draws no foam).
+ */
+export function waterFoamUniformOf(material: THREE.Material): { value: number } {
+  let u = foams.get(material);
+  if (!u) { u = { value: 0 }; foams.set(material, u); }
   return u;
 }
 

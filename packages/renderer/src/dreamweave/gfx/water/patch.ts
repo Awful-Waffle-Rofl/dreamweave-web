@@ -105,10 +105,7 @@ export const WATER_LOOK = Object.freeze({
   foamLattice: 192,
   foamScroll: 0.35,
   foamPulse: 0.9,
-  /**
-   * Foam fades out between these distances (m). The contract gives the patch no fine/coarse bit (fine and coarse water
-   * overlays share role 2 and one program), so this fade is what keeps foam off the distant coarse blocks.
-   */
+  /** Foam fades out between these distances (m); coarse materials draw none at all (`dwWaFoam` 0). */
   foamFade: Object.freeze([300, 450] as const),
 });
 
@@ -226,7 +223,7 @@ vec3 dwWaRipple( vec2 np, float dist ) {
 	float amp = ${f(L.rippleAmp)} * ( 1.0 - smoothstep( ${f(L.rippleFade[0])}, ${f(L.rippleFade[1])}, dist ) );
 	return normalize( vec3( - g.x * amp, 1.0, - g.y * amp ) );
 }
-float dwWaFoam( float w, vec2 np, float dist ) {
+float dwWaFoamWeight( float w, vec2 np, float dist ) {
 	float band = smoothstep( ${f(FOAM_LO)}, ${f(FOAM_MID)}, w ) * ( 1.0 - smoothstep( ${f(FOAM_MID)}, ${f(FOAM_HI)}, w ) );
 	vec3 fn = dwWaNoised( np * ${f(L.foamLattice)} + vec2( mod( dwWaTime * ${f(L.foamScroll)}, ${f(L.foamLattice)} ), 0.0 ), ${f(L.foamLattice)} );
 	float pulse = 0.5 + 0.5 * sin( dwWaTime * ${f(L.foamPulse)} + fn.x * 6.2832 );
@@ -244,7 +241,7 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	vec3 d = sRGBTransferOETF( vec4( outgoing, 1.0 ) ).rgb;
 	#if ${WATER_DEFINES.tier} >= 2
 	if ( dwWaLevel < 1.5 ) return;
-	float fw = dwWaFoam( 1.0 - alpha, np, dist ) * step( 0.75, dwWaCellAt( rel ) );
+	float fw = dwWaFoamWeight( 1.0 - alpha, np, dist ) * step( 0.75, dwWaCellAt( rel ) ) * dwWaFoam;
 	d = dwWaFoamRgb( d, alpha, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
 	alpha = dwWaFoamAlpha( alpha, fw );
 	#else
@@ -278,7 +275,7 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
 	vec3 dl2 = mix( d, refl, fr ) + pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
 	#if ${WATER_DEFINES.role} == 2
-	float fw = dwWaFoam( alpha, np, dist ) * ( 1.0 - step( 0.25, dwWaCellAt( rel ) ) );
+	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - step( 0.25, dwWaCellAt( rel ) ) ) * dwWaFoam;
 	dl2 = mix( dl2, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
 	#endif
 	d = mix( dl1, dl2, l2 );

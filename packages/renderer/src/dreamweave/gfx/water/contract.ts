@@ -71,7 +71,7 @@ export function waterCacheSuffix(role: Exclude<WaterRole, 0>, tier: Exclude<Wate
 
 /**
  * Every uniform the patch declares, with its GLSL type. Shared ones are module-level singletons (one object for every
- * patched material, never recreated); `dwWaTint` is per material. Values:
+ * patched material, never recreated); `dwWaTint` and `dwWaFoam` are per material. Values:
  * - dwWaTime: seconds, env.cloudTime() (held by freezeTimeOfDay, so gfx-ab is deterministic).
  * - dwWaLevel: the ACTIVE level (0-3, as a float). dwWaMirrorOn: 1 only while a mirror image for this frame is bound.
  * - dwWaField: the per-vertex field (RGBA8, linear, repeat; FIELD_* below). dwWaCells: the per-cell grid (R8, nearest, repeat).
@@ -85,6 +85,8 @@ export function waterCacheSuffix(role: Exclude<WaterRole, 0>, tier: Exclude<Wate
  * - dwWaCeil: the output clamp, DW_LIGHT_CEILING_HDR (1.3, below the composite restore's 1.32).
  * - dwWaProbe: 1 paints roles 1-2 flat magenta (gfx-ab `fx:water-probe`).
  * - dwWaTint: per material, the depth tint of its water preset (fresh, sea or running), linear RGB multiplier.
+ * - dwWaFoam: per material, 1 on FINE role 2 and role 3 materials, 0 on coarse ones (foam is fine-only; fine and
+ *   coarse share one program per role and tier, so the switch is a uniform).
  */
 export const WATER_UNIFORMS = Object.freeze({
   dwWaTime: 'float',
@@ -105,11 +107,12 @@ export const WATER_UNIFORMS = Object.freeze({
   dwWaCeil: 'float',
   dwWaProbe: 'float',
   dwWaTint: 'vec3',
+  dwWaFoam: 'float',
 } as const);
 export type WaterUniformName = keyof typeof WATER_UNIFORMS;
 export type WaterGlslType = (typeof WATER_UNIFORMS)[WaterUniformName];
-/** The one per-material uniform; every other name in WATER_UNIFORMS is a shared singleton. */
-export const WATER_MATERIAL_UNIFORMS: readonly WaterUniformName[] = Object.freeze(['dwWaTint'] as const);
+/** The per-material uniforms; every other name in WATER_UNIFORMS is a shared singleton. */
+export const WATER_MATERIAL_UNIFORMS: readonly WaterUniformName[] = Object.freeze(['dwWaTint', 'dwWaFoam'] as const);
 
 /** The GLSL declaration of one uniform, e.g. `uniform vec4 dwWaFieldXf;`. */
 export function waterUniformDecl(name: WaterUniformName): string {

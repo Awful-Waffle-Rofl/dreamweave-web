@@ -1720,12 +1720,15 @@ describe('Water seam: the world env sources', () => {
 });
 
 describe('Water seam: the installer', () => {
-  it('registers no step, pass or stage: one frame hook (water), one report (water), nothing else', () => {
+  it('registers no step, pass or stage: one frame hook (water), one report (water), the probe and three mirror lever switches', () => {
     const bag: Record<string, unknown> = {};
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installWater], debugBag: bag });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold', 'water']]);
-      expect(Object.keys((bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info()).sort()).toEqual(['scaffold', 'shader', 'water']);
+      const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+      expect(Object.keys(debug.info()).sort()).toEqual(['scaffold', 'shader', 'water']);
+      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorHalfRate', 'waterMirrorTerrainOnly', 'waterMirror'].map((n) => debug.set(n, false)))
+        .toEqual([true, true, true, true, false]);
     } finally { inst.uninstall(); }
   });
 });
