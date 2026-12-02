@@ -99,3 +99,13 @@ export const BASE_SKY_ZENITH: readonly [number, number, number] = [0.003, 0.004,
 /** t = clamp(alt / BASE_SKY_ALT_SPAN, 0, 1); colour = horizon + (zenith - horizon) * t ^ BASE_SKY_POWER. */
 export const BASE_SKY_ALT_SPAN = 60;
 export const BASE_SKY_POWER = 0.6;
+
+/**
+ * Window of a star WITHOUT a halo, in core sigmas (halo stars keep SPLAT_RADIUS_MUL halo widths). At 4 sigma the dropped tail of the
+ * brightest halo-less star (flux 0.25) over the darkest sky is under 0.5/255 in display (verify-dreamweave-sky-veil.ts pins it).
+ */
+export const SPLAT_CORE_RADIUS_MUL = 4;
+/** A star fragment adding less than this (display units, every channel) is discarded: it would not move an 8-bit pixel. */
+export const SPLAT_DISCARD_BELOW = 0.5 / 255;
+/** The point-size ceiling when the GPU's ALIASED_POINT_SIZE_RANGE cannot be read (WebGL2 guarantees at least 1; 64 is common). */
+export const POINT_SIZE_FALLBACK_MAX = 64;

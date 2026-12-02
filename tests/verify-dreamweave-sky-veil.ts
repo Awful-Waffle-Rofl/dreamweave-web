@@ -5,27 +5,28 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
-import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { BLOOM_THRESHOLD } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import {
-  FLUX_CUTOFF, REPLACED_GFX_IDS, SPLAT_MIN_SIGMA_DEV, VEIL_STAR_PEAK,
+  BASE_SKY_HORIZON, BASE_SKY_ZENITH, FLUX_CUTOFF, PAL, POINT_SIZE_FALLBACK_MAX, REPLACED_GFX_IDS, SPLAT_CORE_MUL, SPLAT_DISCARD_BELOW, SPLAT_GAIN,
+  SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, VEIL_STAR_PEAK,
 } from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
 import {
-  createSkyInstaller, installSky, SKY_DEBUG_INFO, SKY_DEBUG_SWITCH, SKY_HOOK_ID, type SkyFeature, type SkyInstallerDeps,
+  createSkyInstaller, installSky, readMaxPointSize, SKY_DEBUG_INFO, SKY_DEBUG_SWITCH, SKY_HOOK_ID, type SkyFeature, type SkyInstallerDeps,
 } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import {
-  createVeilCube, createVeilObjects, prepareStars, splatParams, splatSigma, starFlux, VEIL_ROOT_NAME, veilMatrixElements, type VeilStars,
+  createVeilCube, createVeilObjects, prepareStars, splatParams, splatSigma, starFlux, VEIL_ROOT_NAME, veilMatrixElements, veilStarAdd, veilTone, type VeilStars,
 } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import { buildCatalog } from '../packages/renderer/src/dreamweave/gfx/sky/catalog.js';
 import { bakeFaces } from '../packages/renderer/src/dreamweave/gfx/sky/clouds.js';
 import { bakeVeil } from '../packages/renderer/src/dreamweave/gfx/sky/veilBake.js';
 import { refToThree, rotateRef } from '../packages/renderer/src/dreamweave/gfx/sky/rotation.js';
 import { dirAzAlt } from '../packages/renderer/src/dreamweave/gfx/sky/skyMath.js';
-import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
+import { HOLTBURG_MIDNIGHT_SKY, SKY_SCENE_MIN_PCT, SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { BASE_TABLE } from '../tools/lib/gfx-ab-expect/base.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 
@@ -158,8 +159,20 @@ const veilRoots = (s: THREE.Object3D) => { let n = 0; s.traverse((o) => { if (o.
 // ---------------------------------------------------------------- constants, presets, features
 
 describe('Veil: constants and wiring', () => {
-  it('a star core stays below the bloom threshold', () => {
+  it('sky plus a star core never passes VEIL_STAR_PEAK, which is under the bloom threshold, whatever sky the star sits on', () => {
     expect(VEIL_STAR_PEAK).toBeLessThan(BLOOM_THRESHOLD);
+    // the brightest star of the catalog (The Anchor, m 0.6) at its centre, in the whitest colour the ramp has
+    const white = PAL[2].map((v) => v / 255);
+    const s = white.map((c) => c * starFlux(0.6) * SPLAT_CORE_MUL * SPLAT_GAIN * (1 + SPLAT_HALO_WEIGHT));
+    const luma = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    // linear sky under it: none, the base gradient's horizon and zenith, the brightest cloud glow (0.259) over the horizon
+    for (const g of [[0, 0, 0], [...BASE_SKY_HORIZON], [...BASE_SKY_ZENITH], BASE_SKY_HORIZON.map((v) => v + 0.259)]) {
+      const add = veilStarAdd(g, s)!;
+      const pixel = g.map((v, k) => veilTone(v) + add[k]); // the sphere wrote T(g); the star adds over it
+      for (const c of pixel) expect(c).toBeLessThanOrEqual(VEIL_STAR_PEAK + 1e-12);
+      expect(luma(pixel)).toBeLessThanOrEqual(VEIL_STAR_PEAK + 1e-12);
+      expect(Math.max(...pixel)).toBeGreaterThan(VEIL_STAR_PEAK - 1e-6); // the core does reach the cap (not a vacuous pass)
+    }
   });
 
   it('sky is an effect flag, off in Classic, on from Low', () => {
@@ -245,6 +258,28 @@ describe('Veil: lifecycle', () => {
     } finally { r.inst.uninstall(); }
   });
 
+  it('sky toggled off and on while the bake is still running reuses that bake (one worker)', async () => {
+    let release: (f: { faces: Uint8Array[]; stars: VeilStars }) => void = () => {};
+    let calls = 0;
+    const r = rig({ preset: 'low', bake: () => { calls++; return new Promise((res) => { release = res; }); } });
+    try {
+      frame(r);
+      r.ctrl.setEffects({ sky: false });
+      r.ctrl.setEffects({ sky: true });
+      frame(r);
+      r.ctrl.setPreset('classic');
+      r.ctrl.setPreset('low');
+      frame(r);
+      expect(calls).toBe(1);
+      const pending = r.feature().building;
+      release({ faces: tinyFaces(), stars: tinyStars() });
+      await pending;
+      expect(r.feature().state).toBe('ready');
+      expect(frame(r)).toEqual({ pivot: false, root: true });
+      expect(calls).toBe(1);
+    } finally { r.inst.uninstall(); }
+  });
+
   it('a build still baking when the player goes back to Classic is discarded when it lands', async () => {
     let release: (f: { faces: Uint8Array[]; stars: VeilStars }) => void = () => {};
     const r = rig({ preset: 'low', bake: () => new Promise((res) => { release = res; }) });
@@ -289,6 +324,7 @@ describe('Veil: the frame hook leaves the dome exactly as found', () => {
       expect(frame(r)).toEqual({ pivot: false, root: true });
       const o = r.feature().objects!;
       expect((o.root as THREE.Object3D & { isGroup?: boolean }).isGroup).toBeUndefined(); // a Group would set the group order (see veil.ts)
+      expect(o.root.renderOrder).toBe(0); // the Veil's order lives on its meshes, never on the root (live regression 2026-12-01)
       expect(o.sphere.renderOrder).toBe(-47);
       expect(o.points.renderOrder).toBe(-46.5);
       expect(o.sphere.material.uniforms.uVeilOpacity.value).toBe(0.6);
@@ -331,6 +367,25 @@ describe('Veil: the frame hook leaves the dome exactly as found', () => {
       expect(frame(r)).toEqual({ pivot: true, root: false });
       expect(r.feature().lastReason).toBe('no-sky');
       r.env.skyObjects = keep;
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('a day-group rebuild between frames: the new dome pivot is the one hidden and restored, the old one is never touched', async () => {
+    const r = rig({ preset: 'low' });
+    try {
+      await ready(r);
+      frame(r);
+      const old = r.sky.pivot;
+      r.sky.group.remove(old);
+      old.visible = true;
+      const fresh = skyGroup().pivot; // a new pivot for the same dome, as SkyboxRenderer builds on a day-group change
+      fresh.removeFromParent();
+      r.sky.group.add(fresh);
+      const ctx = r.ctx();
+      r.hook().before!(ctx);
+      expect([fresh.visible, old.visible, r.feature().objects!.root.visible]).toEqual([false, true, true]);
+      r.hook().after!(ctx);
+      expect([fresh.visible, old.visible, r.feature().objects!.root.visible]).toEqual([true, true, false]);
     } finally { r.inst.uninstall(); }
   });
 
@@ -407,6 +462,37 @@ describe('Veil: objects', () => {
     expect(at2.size).toBeGreaterThan(at1.size);
   });
 
+  it('a star without a halo has a 4-sigma window, a halo star the full halo window, both cut to the GPU point-size limit', () => {
+    const sigma = splatSigma(0.25);
+    expect(splatParams(sigma, 1, false).radius).toBe(Math.ceil(4 * sigma));
+    expect(splatParams(sigma, 1, true).radius).toBe(Math.ceil(2.4 * sigma * 3));
+    expect(splatParams(sigma, 1, false).size).toBeLessThan(splatParams(sigma, 1, true).size);
+    expect(splatParams(splatSigma(1.6), 40, true, 63).size).toBe(63);
+    expect(readMaxPointSize({ getContext: () => ({ ALIASED_POINT_SIZE_RANGE: 33901, getParameter: () => new Float32Array([1, 1024]) }) } as unknown as THREE.WebGLRenderer)).toBe(1024);
+    expect(readMaxPointSize({} as THREE.WebGLRenderer)).toBe(POINT_SIZE_FALLBACK_MAX);
+    expect(readMaxPointSize({ getContext: () => { throw new Error('lost'); } } as unknown as THREE.WebGLRenderer)).toBe(POINT_SIZE_FALLBACK_MAX);
+  });
+
+  it('the narrower window and the discard drop less than 1/255 from any pixel, for every catalog star over the darkest sky', () => {
+    const stars = prepareStars(buildCatalog());
+    const g = [...BASE_SKY_ZENITH]; // the darkest sky: the tone map is steepest there
+    let worst = 0;
+    for (const pr of [0.5, 1, 2, 3]) {
+      for (let i = 0; i < stars.count; i++) {
+        const halo = stars.halo[i] > 0.5;
+        const p = splatParams(stars.sigma[i], pr, halo);
+        const r = p.radius + 0.5; // the nearest pixel centre the square window leaves out
+        const v = Math.exp(-(r * r) / (2 * p.sigmaDev * p.sigmaDev)) + (halo ? SPLAT_HALO_WEIGHT * Math.exp(-(r * r) / (2 * p.halo * p.halo)) : 0);
+        for (let k = 0; k < 3; k++) worst = Math.max(worst, veilTone(g[k] + stars.color[i * 3 + k] * p.amp * v) - veilTone(g[k]));
+      }
+    }
+    expect(worst).toBeLessThan(1 / 255);
+    // the discard: a fragment is dropped only when every channel adds under SPLAT_DISCARD_BELOW (half a step)
+    expect(SPLAT_DISCARD_BELOW).toBeLessThanOrEqual(0.5 / 255);
+    expect(veilStarAdd(g, [1e-6, 1e-6, 1e-6])).toBeNull();
+    expect(veilStarAdd(g, [0.01, 0, 0])).not.toBeNull();
+  });
+
   it('prepareStars drops what the reference drops and keeps the rest in catalog order', () => {
     const cat = buildCatalog();
     const s = prepareStars(cat);
@@ -454,17 +540,21 @@ describe('Veil: the bake worker builds the stars too', () => {
 // ---------------------------------------------------------------- gfx-ab rows
 
 describe('Veil: gfx-ab rows', () => {
-  it('midnight differs, noon and the dungeon are Classic; `sky` is the base rows plus these; wavec carries them', () => {
+  it('the sky-facing midnight scene must differ (floor from the live mutation runs), stock midnight is report-only, noon and the dungeon are Classic', () => {
     expect(SKY_TABLE.rows.map((r) => [r.scene, r.a ?? 'classic', r.b, r.expect])).toEqual([
-      ['holtburg-midnight', 'classic', 'fx:sky', 'differs'],
+      ['holtburg-midnight-sky', 'classic', 'fx:sky', 'differs'],
+      ['holtburg-midnight-sky', 'fx:sky', 'fx:sky-probe', 'differs'],
+      ['holtburg-midnight', 'classic', 'fx:sky', 'any'],
       ['holtburg-noon', 'classic', 'fx:sky', 'identical'],
+      ['holtburg-noon', 'fx:sky', 'fx:sky-probe', 'identical'],
       ['dungeon', 'classic', 'fx:sky', 'identical'],
     ]);
-    expect(SKY_TABLE.rows[0].minPctOver).toBeGreaterThanOrEqual(5);
+    expect([SKY_TABLE.rows[0].minPctOver, SKY_TABLE.rows[1].minPctOver]).toEqual([SKY_SCENE_MIN_PCT, SKY_SCENE_MIN_PCT]);
+    expect(SKY_TABLE.scenes).toEqual([HOLTBURG_MIDNIGHT_SKY]);
+    expect(HOLTBURG_MIDNIGHT_SKY.look).toEqual({ az: 140, alt: 28, hfov: 80 });
+    expect(HOLTBURG_MIDNIGHT_SKY.timeOfDay).toBeLessThan(0.1);
     expect(EXPECT_TABLES.sky).toEqual([BASE_TABLE, SKY_TABLE]);
     expect(EXPECT_TABLES.wavec.at(-1)).toBe(SKY_TABLE);
   });
 });
 
-// keep the type import used
-export type { GfxEffects };

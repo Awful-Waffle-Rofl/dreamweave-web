@@ -17,8 +17,9 @@
  */
 import * as THREE from 'three';
 import {
-  BASE_SKY_ALT_SPAN, BASE_SKY_HORIZON, BASE_SKY_POWER, BASE_SKY_ZENITH, GLOW_ENCODE_GAMMA, GLOW_ENCODE_MAX, SPLAT_HALO_MUL,
-  SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, SPLAT_RADIUS_MUL, TONE_GAIN, TONE_GAMMA, VEIL_CULL_ALT_DEG, VEIL_STAR_PEAK,
+  BASE_SKY_ALT_SPAN, BASE_SKY_HORIZON, BASE_SKY_POWER, BASE_SKY_ZENITH, GLOW_ENCODE_GAMMA, GLOW_ENCODE_MAX, POINT_SIZE_FALLBACK_MAX,
+  SPLAT_CORE_RADIUS_MUL, SPLAT_DISCARD_BELOW, SPLAT_HALO_MUL, SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, SPLAT_RADIUS_MUL, TONE_GAIN,
+  TONE_GAMMA, VEIL_CULL_ALT_DEG, VEIL_STAR_PEAK,
 } from './constants.js';
 import { celestialMatrix, refToThree } from './rotation.js';
 import type { VeilStars } from './stars.js';
@@ -45,17 +46,40 @@ export function veilMatrix(timeOfDay: number, out: THREE.Matrix3 = new THREE.Mat
 }
 
 /**
- * The GPU splat for one star at a pixel ratio (the vertex shader computes exactly this; exported for tests).
- * sigmaDev = max(SPLAT_MIN_SIGMA_DEV, sigma * pixelRatio); amp = (sigma * pixelRatio / sigmaDev)^2 (1 unless floored);
- * the window reaches SPLAT_RADIUS_MUL halo widths, size = 2 * radius + 1 device pixels.
+ * The GPU splat for one star at a pixel ratio. A JS MIRROR of the points vertex shader below (keep the two in step; the tests
+ * exercise this one). sigmaDev = max(SPLAT_MIN_SIGMA_DEV, sigma * pixelRatio); amp = (sigma * pixelRatio / sigmaDev)^2 (1 unless
+ * floored); the window reaches SPLAT_RADIUS_MUL halo widths for a halo star and SPLAT_CORE_RADIUS_MUL core sigmas otherwise;
+ * size = 2 * radius + 1 device pixels, cut to the GPU's largest point size (the window is cut with it).
  */
-export function splatParams(sigmaCss: number, pixelRatio: number): { sigmaDev: number; amp: number; halo: number; radius: number; size: number } {
+export function splatParams(sigmaCss: number, pixelRatio: number, hasHalo = true, maxPointSize = Infinity): { sigmaDev: number; amp: number; halo: number; radius: number; size: number } {
   const ref = sigmaCss * pixelRatio;
   const sigmaDev = Math.max(SPLAT_MIN_SIGMA_DEV, ref);
   const amp = (ref / sigmaDev) * (ref / sigmaDev);
   const halo = SPLAT_HALO_MUL * sigmaDev;
-  const radius = Math.ceil(halo * SPLAT_RADIUS_MUL);
-  return { sigmaDev, amp, halo, radius, size: 2 * radius + 1 };
+  const radius = hasHalo ? Math.ceil(halo * SPLAT_RADIUS_MUL) : Math.ceil(sigmaDev * SPLAT_CORE_RADIUS_MUL);
+  return { sigmaDev, amp, halo, radius, size: Math.min(2 * radius + 1, maxPointSize) };
+}
+
+/** The reference tone map T, per channel (JS mirror of dwVeilTone). */
+export function veilTone(v: number): number {
+  return Math.pow(Math.min(1, 1 - Math.exp(-v * TONE_GAIN)), 1 / TONE_GAMMA);
+}
+
+/**
+ * What one star fragment adds over the sky beneath it, per channel (JS mirror of the points fragment shader): the TOTAL
+ * T(g + s) is capped at VEIL_STAR_PEAK, so sky plus star never passes it (the bloom threshold is above it), and the add is
+ * never negative. `g` is the linear sky at the star, `s` the star's linear contribution at this fragment. Returns null where
+ * the fragment is discarded (every channel adds under SPLAT_DISCARD_BELOW).
+ */
+export function veilStarAdd(g: readonly number[], s: readonly number[]): [number, number, number] | null {
+  const out: [number, number, number] = [0, 0, 0];
+  let keep = false;
+  for (let k = 0; k < 3; k++) {
+    const base = veilTone(g[k]);
+    out[k] = Math.max(Math.min(veilTone(g[k] + s[k]), VEIL_STAR_PEAK) - base, 0);
+    if (out[k] >= SPLAT_DISCARD_BELOW) keep = true;
+  }
+  return keep ? out : null;
 }
 
 /** A GLSL float literal. */
@@ -87,9 +111,11 @@ precision highp float;
 uniform samplerCube uVeilCube;
 uniform mat3 uVeilRot;
 uniform float uVeilOpacity;
+uniform float uVeilProbe;
 varying vec3 vDir;
 ${VEIL_GLSL_COMMON}
 void main() {
+  if (uVeilProbe > 0.5) { gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0); return; } // gfx-ab fx:sky-probe (debug switch veilProbe)
   vec3 w = normalize(vDir);
   vec3 ref = w * uVeilRot;
   vec3 c = dwVeilBase(dwVeilAltDeg(w)) + dwVeilDecode(texture(uVeilCube, ref).rgb);
@@ -101,11 +127,13 @@ precision highp float;
 uniform samplerCube uVeilCube;
 uniform mat3 uVeilRot;
 uniform float uVeilPixelRatio;
+uniform float uVeilMaxPointSize;
 attribute vec3 aColor;
 attribute float aSigma;
 attribute float aHalo;
 varying vec3 vColor;
 varying vec3 vG;
+varying vec3 vBase;
 varying float vSize;
 varying float vSig2;
 varying float vHalo2;
@@ -118,13 +146,14 @@ void main() {
   float sig = max(${f(SPLAT_MIN_SIGMA_DEV)}, ref);
   float amp = (ref / sig) * (ref / sig);
   float halo = ${f(SPLAT_HALO_MUL)} * sig;
-  float radius = ceil(halo * ${f(SPLAT_RADIUS_MUL)});
-  vSize = 2.0 * radius + 1.0;
+  float radius = aHalo > 0.5 ? ceil(halo * ${f(SPLAT_RADIUS_MUL)}) : ceil(sig * ${f(SPLAT_CORE_RADIUS_MUL)});
+  vSize = min(2.0 * radius + 1.0, uVeilMaxPointSize);
   vSig2 = 2.0 * sig * sig;
   vHalo2 = 2.0 * halo * halo;
   vHaloOn = aHalo;
   vColor = aColor * amp;
   vG = dwVeilBase(alt) + dwVeilDecode(textureLod(uVeilCube, position, 0.0).rgb);
+  vBase = dwVeilTone(vG);
   vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * w, 1.0);
   gl_Position = alt < ${f(VEIL_CULL_ALT_DEG)} ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(clip.xy, 0.0, clip.w);
   gl_PointSize = alt < ${f(VEIL_CULL_ALT_DEG)} ? 0.0 : vSize;
@@ -135,6 +164,7 @@ precision highp float;
 uniform float uVeilOpacity;
 varying vec3 vColor;
 varying vec3 vG;
+varying vec3 vBase;
 varying float vSize;
 varying float vSig2;
 varying float vHalo2;
@@ -144,8 +174,10 @@ void main() {
   vec2 off = (gl_PointCoord - 0.5) * vSize;
   float r2 = dot(off, off);
   float v = exp(-r2 / vSig2) + vHaloOn * ${f(SPLAT_HALO_WEIGHT)} * exp(-r2 / vHalo2);
-  vec3 d = dwVeilTone(vG + vColor * v) - dwVeilTone(vG);
-  gl_FragColor = vec4(min(d, vec3(${f(VEIL_STAR_PEAK)})) * uVeilOpacity, 0.0);
+  // Cap the TOTAL (sky + star) at the peak, then add only what the star brings: a core never reaches the bloom threshold.
+  vec3 d = max(min(dwVeilTone(vG + vColor * v), vec3(${f(VEIL_STAR_PEAK)})) - vBase, vec3(0.0));
+  if (max(d.r, max(d.g, d.b)) < ${f(SPLAT_DISCARD_BELOW)}) discard;
+  gl_FragColor = vec4(d * uVeilOpacity, 0.0);
 }`;
 
 /** Upload the six baked faces (CubeFace order, row 0 = t 0) as an RGBA8 cube indexed by REF direction. */
@@ -182,7 +214,7 @@ export interface VeilObjects {
   readonly cube: THREE.CubeTexture;
   readonly starCount: number;
   /** Set the per-frame state: time of day, the dome's opacity and draw order, the pixel ratio. */
-  update(p: { timeOfDay: number; opacity: number; renderOrder: number; pixelRatio: number }): void;
+  update(p: { timeOfDay: number; opacity: number; renderOrder: number; pixelRatio: number; probe?: boolean; maxPointSize?: number }): void;
   /** Free the GPU resources (the caller removes root from its parent first). */
   dispose(): void;
 }
@@ -193,12 +225,14 @@ export function createVeilObjects(stars: VeilStars, faces: readonly Uint8Array[]
   const rot = { value: new THREE.Matrix3() };
   const opacity = { value: 1 };
   const pixelRatio = { value: 1 };
+  const probe = { value: 0 };
+  const maxPointSize = { value: POINT_SIZE_FALLBACK_MAX };
   const cubeU = { value: cube };
 
   const sphereMat = new THREE.ShaderMaterial({
     name: 'dw_veil_sky',
     vertexShader: SPHERE_VERT, fragmentShader: SPHERE_FRAG,
-    uniforms: { uVeilCube: cubeU, uVeilRot: rot, uVeilOpacity: opacity },
+    uniforms: { uVeilCube: cubeU, uVeilRot: rot, uVeilOpacity: opacity, uVeilProbe: probe },
     transparent: false, depthTest: false, depthWrite: false, fog: false, lights: false, toneMapped: false,
     side: THREE.BackSide,
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
@@ -216,7 +250,7 @@ export function createVeilObjects(stars: VeilStars, faces: readonly Uint8Array[]
   const pointsMat = new THREE.ShaderMaterial({
     name: 'dw_veil_stars',
     vertexShader: POINTS_VERT, fragmentShader: POINTS_FRAG,
-    uniforms: { uVeilCube: cubeU, uVeilRot: rot, uVeilOpacity: opacity, uVeilPixelRatio: pixelRatio },
+    uniforms: { uVeilCube: cubeU, uVeilRot: rot, uVeilOpacity: opacity, uVeilPixelRatio: pixelRatio, uVeilMaxPointSize: maxPointSize },
     transparent: false, depthTest: false, depthWrite: false, fog: false, lights: false, toneMapped: false,
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
     blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
@@ -236,6 +270,8 @@ export function createVeilObjects(stars: VeilStars, faces: readonly Uint8Array[]
       veilMatrix(p.timeOfDay, rot.value);
       opacity.value = p.opacity;
       pixelRatio.value = p.pixelRatio;
+      probe.value = p.probe ? 1 : 0;
+      if (p.maxPointSize !== undefined) maxPointSize.value = p.maxPointSize;
       sphere.renderOrder = p.renderOrder;
       points.renderOrder = p.renderOrder + 0.5;
     },
