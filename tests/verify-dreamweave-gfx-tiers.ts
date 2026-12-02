@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GFX_PRESET_ORDER, type GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { loadTierMeta, saveTierMeta, TIER_META_KEY, type TierMeta } from '../packages/renderer/src/dreamweave/gfx/tierMeta.js';
 import {
   deriveTier, detectionEligible, detectTier, tierRowValues, TIER_ROWS, untouchedValues,
   type TierRowKey,
@@ -76,5 +77,50 @@ describe('graphics quality tiers', () => {
     expect(u.adaptiveDegrade).toContain(true);
     expect(u.landscapeDrawDistance).toContain(8);
     expect(u.landscapeDrawDistance).toContain(3);
+    expect(u.landscapeDrawDistance).toEqual([8, 3]);
+    expect(u.adaptiveDegrade).toEqual([false, true]);
+    expect(u.textureFiltering).toEqual([]);
+  });
+
+  it('deriveTier is custom for an empty settings dict', () => {
+    expect(deriveTier({}, 'high', ALL)).toBe('custom');
+  });
+});
+
+describe('tier meta store', () => {
+  const memory = (): Storage => {
+    const m = new Map<string, string>();
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v); } } as unknown as Storage;
+  };
+  const fresh: TierMeta = { v: 1, detectedTier: null, detectedAt: null, slowPromptShown: false, pendingChatNotice: null };
+  const throwing = (): Storage => ({
+    getItem: () => { throw new Error('blocked'); },
+    setItem: () => { throw new Error('blocked'); },
+  } as unknown as Storage);
+
+  it('round-trips', () => {
+    const s = memory();
+    const m: TierMeta = { v: 1, detectedTier: 'medium', detectedAt: 1234, slowPromptShown: true, pendingChatNotice: 'low' };
+    saveTierMeta(() => s, m);
+    expect(loadTierMeta(() => s)).toEqual(m);
+  });
+
+  it('absent, corrupt or wrong-version storage gives the fresh meta', () => {
+    const s = memory();
+    expect(loadTierMeta(() => s)).toEqual(fresh);
+    s.setItem(TIER_META_KEY, '{not json');
+    expect(loadTierMeta(() => s)).toEqual(fresh);
+    s.setItem(TIER_META_KEY, JSON.stringify({ v: 2, detectedTier: 'high' }));
+    expect(loadTierMeta(() => s)).toEqual(fresh);
+    s.setItem(TIER_META_KEY, JSON.stringify({ v: 1, detectedTier: 'bogus', detectedAt: 'x', slowPromptShown: 'y', pendingChatNotice: 7 }));
+    expect(loadTierMeta(() => s)).toEqual(fresh);
+  });
+
+  it('blocked storage loads fresh and saves without throwing', () => {
+    expect(loadTierMeta(() => throwing())).toEqual(fresh);
+    expect(loadTierMeta(() => null)).toEqual(fresh);
+    expect(() => saveTierMeta(() => throwing(), fresh)).not.toThrow();
+    expect(() => saveTierMeta(() => null, fresh)).not.toThrow();
+    expect(() => saveTierMeta(() => { throw new Error('x'); }, fresh)).not.toThrow();
   });
 });
