@@ -47,10 +47,14 @@ export const UIState = {
   Disabled: 0xd,
 } as const;
 
-/** One unit of LayoutRenderer.prewarmLayout: a texture's data URL warmed (ok = it decoded), or tinted sheets built. */
+/**
+ * One unit of LayoutRenderer.prewarmLayout. The generator yields the step BEFORE its work, so the caller can
+ * size its slice by the step's kind; calling `run()` does the work: a texture's data URL warmed (true when it
+ * decoded), or the tinted sheets built (how many).
+ */
 export type LayoutPrewarmStep =
-  | { kind: 'texture'; id: number; ok: boolean }
-  | { kind: 'sheet'; built: number };
+  | { kind: 'texture'; id: number; run: () => boolean }
+  | { kind: 'sheet'; run: () => number };
 
 /** Callback for element click events. */
 export type LayoutClickHandler = (elementId: number, element: HTMLElement) => void;
@@ -642,9 +646,16 @@ export class LayoutRenderer {
     for (const root of roots) walk(root);
 
     for (const file of files) {
-      yield { kind: 'texture', id: file, ok: this.uiTextureLoader.getTextureDataURL(file) !== null };
+      yield { kind: 'texture', id: file, run: () => this.uiTextureLoader.getTextureDataURL(file) !== null };
     }
     for (const { desc, stateId } of [...restingText, ...stateText]) {
+      yield { kind: 'sheet', run: () => this.prewarmLabelSheets(desc, stateId, fontSheetLimit, seen) };
+    }
+  }
+
+  /** prewarmLayout's sheet step: the tinted sheet(s) one label (desc in `stateId`) draws from; the count built. */
+  private prewarmLabelSheets(desc: ElementDesc, stateId: number, fontSheetLimit: number, seen: Set<string>): number {
+    {
       const stateProps = statePropsOf(desc, stateId);
       const style = textStyleFromDesc(desc, stateId);
       const resting = restingStateOf(desc);
@@ -652,13 +663,13 @@ export class LayoutRenderer {
       const color = cssFromArgb(stateColorArgb !== undefined ? stateColorArgb : style.colorArgb);
       const outline = outlineColorFromProps(desc.properties, stateProps);
       const renderer = this.rendererForFont(style.font);
-      if (!renderer) continue;
+      if (!renderer) return 0;
       // A font that is not ready draws with the UI font in paintTextNow; that is not a sheet this font will use.
-      if (style.font !== DEFAULT_TEXT_FONT_DID && this.fontResolver && renderer === this.fontRenderer) continue;
+      if (style.font !== DEFAULT_TEXT_FONT_DID && this.fontResolver && renderer === this.fontRenderer) return 0;
       const key = `${style.font}|${color}|${outline ?? ''}`;
-      if (seen.has(key)) continue;
+      if (seen.has(key)) return 0;
       seen.add(key);
-      yield { kind: 'sheet', built: renderer.prewarmTint(color, outline, fontSheetLimit) };
+      return renderer.prewarmTint(color, outline, fontSheetLimit);
     }
   }
 

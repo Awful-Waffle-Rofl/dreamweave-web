@@ -11,7 +11,7 @@
  * Rules: runs only while the character-select screen is shown, in idle-time slices of at most 8 ms of work,
  * stops at once when select is left or Play is pressed (the tunnel opens while currentScreen is still
  * character-select), and runs at most once per page. A slice takes another step only when the last step's
- * class (intl, layout, texture, sheet), at its decaying average cost, still fits in the budget left (and in the
+ * class (intl, layout, texture, sheet; announced before the step runs), at its decaying average cost, still fits in the budget left (and in the
  * idle deadline); a step that is itself longer than the budget runs alone, and `maxSliceMs` records the worst slice.
  *
  * ON BY DEFAULT in the DreamWeave edition (HUD_PREWARM_DREAMWEAVE_DEFAULT): it changes no pixel. `?hudprewarm=0`
@@ -19,6 +19,7 @@
  * edition defaults to off.
  */
 import { isDreamWeave } from '../edition.js';
+import { TeleportAnimState } from '../../effects/PortalSpaceModel.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import type { LayoutDescData } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import type { LayoutPrewarmStep } from '../../ui/LayoutRenderer.js';
@@ -142,7 +143,8 @@ export class HudPrewarm {
   maxSliceMs = 0;
   /** Running cost estimate per step class, ms (a decaying average, so one slow step does not pin every later slice). */
   private readonly estimate: Partial<Record<StepClass, number>> = {};
-  private lastClass: StepClass | null = null;
+  /** The class the run announced for the step its next call does (null before the first call). */
+  private pending: StepClass | null = null;
   private started = false;
   private cancel: (() => void) | null = null;
   private units: Generator<StepClass, void, void> | null = null;
@@ -210,21 +212,28 @@ export class HudPrewarm {
     const t0 = this.deps.now();
     let finished = false;
     try {
-      for (let first = true; ; first = false) {
-        // Another step only when the last step's class, at its running estimate, still fits in what is left of
-        // the budget (the first step of a slice always runs, so a step longer than the budget cannot stall the run).
-        if (!first) {
-          const guess = this.lastClass ? (this.estimate[this.lastClass] ?? 0) : 0;
+      let worked = false;
+      for (;;) {
+        // `pending` is the class the run announced for the step it will do on this call (null before the first).
+        // A step after the first one of a slice runs only when its class, at its running estimate, fits in the
+        // budget left; a class never measured counts as the whole budget, so it runs first in a slice and its
+        // cost is learned alone. The first step of a slice always runs, so a step longer than the budget
+        // cannot stall the run.
+        const pending = this.pending;
+        if (worked && pending !== null) {
+          const guess = this.estimate[pending] ?? budget;
           if (this.deps.now() - t0 + guess > budget || this.deps.inputPending?.() || this.deps.blocked?.()) break;
         }
         const u0 = this.deps.now();
         const r: IteratorResult<StepClass, void> = this.units.next();
         const cost = this.deps.now() - u0;
-        if (r.done) { finished = true; break; }
-        const cls = r.value;
-        const prev = this.estimate[cls];
-        this.estimate[cls] = prev === undefined ? cost : 0.7 * prev + 0.3 * cost;
-        this.lastClass = cls;
+        if (pending !== null) {
+          const prev = this.estimate[pending];
+          this.estimate[pending] = prev === undefined ? cost : 0.7 * prev + 0.3 * cost;
+          worked = true;
+        }
+        if (r.done) { finished = true; this.pending = null; break; }
+        this.pending = r.value;
       }
     } catch (e) {
       console.warn('[AC] HUD prewarm failed:', e);
@@ -241,30 +250,34 @@ export class HudPrewarm {
     this.cancel = this.deps.schedule((d) => this.slice(d));
   }
 
-  /** One unit of work per yield, in priority order. */
+  /**
+   * One unit of work per call, in priority order. Each step is ANNOUNCED (its class is yielded) before its work
+   * is done, so the slice can size itself by what the step is about to cost.
+   */
   private *run(layouts: HudPrewarmLayouts): Generator<StepClass, void, void> {
-    (this.deps.warmIntl ?? (() => { (0).toLocaleString(); }))();
     yield 'intl';
+    (this.deps.warmIntl ?? (() => { (0).toLocaleString(); }))();
     const limit = this.deps.sheetLimit ?? HUD_PREWARM_SHEET_LIMIT;
     let first = true;
     const seen = new Set<string>();   // (font, colour, outline) tuples already warmed, across every layout
     for (const { layoutId, rootElementId } of this.deps.targets ?? HUD_PREWARM_TARGETS) {
+      yield 'layout';
       const layout = layouts.getResolvedLayout(layoutId);
       if (!layout) {
         // The first layout missing means the language dat is not usable: quit quietly.
         if (first) { this.state = 'skipped'; return; }
-        yield 'layout';
         continue;
       }
       first = false;
       this.layoutIds.add(layoutId);
-      yield 'layout';
       const steps = layouts.prewarmLayout(layout, rootElementId, limit, seen);
-      for (let s = steps.next(); !s.done; s = steps.next()) {
+      let s = steps.next();   // the subtree walk happens here, inside the 'layout' step
+      while (!s.done) {
         const step = s.value;
-        if (step.kind === 'texture') { if (step.ok) this.textureIds.add(step.id); }
-        else this.fontSheets += step.built;
         yield step.kind;
+        if (step.kind === 'texture') { if (step.run()) this.textureIds.add(step.id); }
+        else this.fontSheets += step.run();
+        s = steps.next();
       }
     }
   }
@@ -284,11 +297,21 @@ export function idleSchedule(run: (deadline?: { timeRemaining(): number }) => vo
   return () => clearTimeout(id);
 }
 
-/** main.ts's one call: the real switch (URL, edition, URL-override gate), real clock and scheduler. */
-export function installHudPrewarm(layouts: HudPrewarmLayouts | null, screens: HudPrewarmScreens, blocked?: () => boolean): HudPrewarm {
+/** The slice of GameUI the install reads. */
+export interface HudPrewarmGame {
+  readonly ui: HudPrewarmScreens;
+  readonly portalSpaceState: TeleportAnimState;
+}
+
+/**
+ * main.ts's one call: the real switch (URL, edition, URL-override gate), real clock and scheduler. The prewarm
+ * is blocked for good once the portal-space tunnel opens (Play pressed: currentScreen stays character-select
+ * until showGame). `over` replaces parts of the deps (tests).
+ */
+export function installHudPrewarm(layouts: HudPrewarmLayouts | null, game: HudPrewarmGame, over: Partial<HudPrewarmDeps> = {}): HudPrewarm {
   const prewarm = new HudPrewarm({
     layouts,
-    screens,
+    screens: game.ui,
     on: hudPrewarmOn({
       search: typeof location !== 'undefined' ? location.search : '',
       dreamWeave: isDreamWeave(),
@@ -296,9 +319,10 @@ export function installHudPrewarm(layouts: HudPrewarmLayouts | null, screens: Hu
     }),
     now: () => performance.now(),
     schedule: idleSchedule,
-    blocked,
     inputPending: () => (globalThis as { navigator?: { scheduling?: { isInputPending?: () => boolean } } })
       .navigator?.scheduling?.isInputPending?.() === true,
+    blocked: () => game.portalSpaceState !== TeleportAnimState.Off,
+    ...over,
   });
   prewarm.attach();
   return prewarm;

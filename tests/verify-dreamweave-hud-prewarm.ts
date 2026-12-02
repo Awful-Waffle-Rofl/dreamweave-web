@@ -15,13 +15,14 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import {
-  HudPrewarm, hudPrewarmOn, HUD_PREWARM_DREAMWEAVE_DEFAULT, HUD_PREWARM_SLICE_MS, HUD_PREWARM_TARGETS,
+  HudPrewarm, hudPrewarmOn, installHudPrewarm, HUD_PREWARM_DREAMWEAVE_DEFAULT, HUD_PREWARM_SLICE_MS, HUD_PREWARM_TARGETS,
   type HudPrewarmLayouts, type HudPrewarmScreens, type HudPrewarmDeps,
 } from '../packages/renderer/src/dreamweave/perf/HudPrewarm.js';
 import { ACFont } from '../packages/dat-parser/src/file-types/ACFont.ts';
 import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.ts';
 import { UITextureLoader } from '../packages/renderer/src/ui/UITextureLoader.ts';
 import { LayoutRenderer, restingStateOf, type LayoutPrewarmStep } from '../packages/renderer/src/ui/LayoutRenderer.ts';
+import { TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { MediaType, type LayoutDescData, type ElementDesc, type StateDesc, type BaseProperty } from '@ac/dat-parser/file-types/LayoutDesc.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -61,6 +62,8 @@ function rig(o: {
   targets?: number; textures?: number; sheets?: number; stepMs?: number; resolveMs?: number; sliceMs?: number;
   inputPendingAfter?: number; intlMs?: number; idleMs?: number; blocked?: () => boolean;
   throwIn?: 'intl' | 'layout' | 'resolve';
+  /** Cost (ms) of the i-th texture step of a layout, and of a sheet step; default `stepMs`. */
+  textureMs?: (i: number) => number; sheetMs?: number;
 } = {}): Rig {
   const clock = { t: 0 };
   const screens = new FakeScreens(o.screen ?? 'character-select');
@@ -78,14 +81,16 @@ function rig(o: {
     prewarmLayout(layout) {
       if (o.throwIn === 'layout') throw new Error('walk boom');
       let i = 0;
-      const total = (o.textures ?? 3) + (o.sheets ?? 1);
+      const nTex = o.textures ?? 3;
+      const total = nTex + (o.sheets ?? 1);
       const base = layout.id * 1000;
       return {
         next(): IteratorResult<LayoutPrewarmStep> {
           if (i >= total) return { done: true, value: undefined };
-          clock.t += stepMs;
           const n = i++;
-          const step: LayoutPrewarmStep = n < (o.textures ?? 3) ? { kind: 'texture', id: base + n, ok: true } : { kind: 'sheet', built: 1 };
+          const step: LayoutPrewarmStep = n < nTex
+            ? { kind: 'texture', id: base + n, run: () => { clock.t += o.textureMs ? o.textureMs(n) : stepMs; return true; } }
+            : { kind: 'sheet', run: () => { clock.t += o.sheetMs ?? stepMs; return 1; } };
           return { done: false, value: step };
         },
       };
@@ -207,6 +212,53 @@ describe('HudPrewarm - slice sizing, failure, Play', () => {
     let worstAfter = 0;
     while (r2.queue.length > 0) { const t0 = r2.clock.t; r2.flushOne(); worstAfter = Math.max(worstAfter, r2.clock.t - t0); }
     expect(worstAfter).toBeLessThanOrEqual(8.5);
+  });
+
+  it('R1: the step is announced before its work: 0.5 ms textures then a 30 ms sheet keep the worst slice at about 30 ms', () => {
+    const r = rig({ targets: 1, textures: 24, sheets: 1, stepMs: 0.5, sheetMs: 30 });
+    r.flushAll();
+    expect(r.prewarm.readings.state).toBe('done');
+    expect(r.prewarm.readings.fontSheets).toBe(1);
+    expect(r.prewarm.maxSliceMs).toBeLessThanOrEqual(30.5);
+  });
+
+  it('R2: the estimate decays: a class whose first sample is 11 ms and next 50 are 0.5 ms finishes in 20 slices or fewer', () => {
+    const r = rig({ targets: 1, textures: 51, sheets: 0, stepMs: 0.5, textureMs: (i) => (i === 0 ? 11 : 0.5) });
+    r.flushAll();
+    expect(r.prewarm.readings.state).toBe('done');
+    expect(r.prewarm.readings.slices).toBeLessThanOrEqual(20);
+  });
+
+  it('R3: installHudPrewarm wires the portal-space state: a Tunnel state stops it at the next slice', () => {
+    const screens = new FakeScreens('character-select');
+    const game = { ui: screens, portalSpaceState: TeleportAnimState.Off };
+    let t = 0;
+    const queue: Array<() => void> = [];
+    const layouts: HudPrewarmLayouts = {
+      getResolvedLayout: (id) => ({ id, displayWidth: 1, displayHeight: 1, elements: new Map() } as LayoutDescData),
+      prewarmLayout: () => ({ next: () => ({ done: true, value: undefined }) }),
+    };
+    const p = installHudPrewarm(layouts, game, { on: true, now: () => (t += 1), schedule: (run) => { queue.push(() => run()); return () => {}; }, warmIntl: () => {} });
+    queue.shift()!();
+    expect(p.readings.state).toBe('running');
+    game.portalSpaceState = TeleportAnimState.Tunnel;
+    expect(screens.currentScreen).toBe('character-select');
+    queue.shift()?.();
+    expect(p.readings.state).toBe('stopped');
+    expect(queue).toHaveLength(0);
+  });
+
+  it('R3: with the tunnel never opening the same install runs to done', () => {
+    const screens = new FakeScreens('character-select');
+    let t = 0;
+    const queue: Array<() => void> = [];
+    const layouts: HudPrewarmLayouts = {
+      getResolvedLayout: (id) => ({ id, displayWidth: 1, displayHeight: 1, elements: new Map() } as LayoutDescData),
+      prewarmLayout: () => ({ next: () => ({ done: true, value: undefined }) }),
+    };
+    const p = installHudPrewarm(layouts, { ui: screens, portalSpaceState: TeleportAnimState.Off }, { on: true, now: () => (t += 0.1), schedule: (run) => { queue.push(() => run()); return () => {}; }, warmIntl: () => {} });
+    while (queue.length > 0) queue.shift()!();
+    expect(p.readings.state).toBe('done');
   });
 
   it('honours the idle deadline: a 2 ms deadline ends the slice after about 2 ms', () => {
@@ -632,7 +684,7 @@ describe('the caches the prewarm fills are the ones renderHUD hits', () => {
       for (let s2 = lr.prewarmLayout(lr.getResolvedLayout(L2)!, ROOT2); ; ) {
         const r = s2.next();
         if (r.done) break;
-        if (r.value.kind === 'sheet') built += r.value.built;
+        if (r.value.kind === 'sheet') built += r.value.run(); else r.value.run();
       }
       return built;
     };
@@ -677,7 +729,7 @@ describe('the caches the prewarm fills are the ones renderHUD hits', () => {
     (document as { createElement: unknown }).createElement = (t: string) => { created.push(t); return orig(t); };
     try {
       const steps = lr.prewarmLayout(resolved, ROOT);
-      for (let s = steps.next(); !s.done; s = steps.next()) { /* drain */ }
+      for (let s = steps.next(); !s.done; s = steps.next()) s.value.run();
     } finally {
       (document as { createElement: unknown }).createElement = orig;
     }

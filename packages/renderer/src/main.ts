@@ -7130,7 +7130,7 @@ async function main() {
   });
 
   // DreamWeave perf (HUD build split, PR 5): warm the HUD's caches while character select is up (null layouts = no dats yet: skipped).
-  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI.ui, () => gameUI.portalSpaceState !== TeleportAnimState.Off);
+  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI);
 
   // NO-DEAD-ENDS for older worlds (docs/ac1999-support-scope.md Phase 5):
   // the era fixes the features this page load's world lacks; their controls
