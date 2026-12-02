@@ -22555,6 +22555,8 @@ async function main() {
         sceneChildren: sceneManager.scene.children.length, sceneObjects,
         serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
         collisionKeys: lbCensus.collisionKeys, terrainMeshes: terrainRenderer.meshCount,
+        // Collision keys of the last arrival's ring blocks only (the exact check: prefetch blocks outside the ring load in timing order); null with no active ring.
+        ringCollisionKeys: (() => { const ring = arrivalRing.debugRingKeys; return ring && ring.size > 0 ? landblockObjects.collisionKeysIn(ring) : null; })(),
         textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,
       };
     },

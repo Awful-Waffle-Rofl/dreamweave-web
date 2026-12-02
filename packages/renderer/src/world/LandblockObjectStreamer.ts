@@ -374,6 +374,13 @@ export class LandblockObjectStreamer {
     return this.blocks.get(blockKey)?.collisionKeys;
   }
 
+  /** Collision keys registered by the given blocks (block keys as keyOf; a block not loaded counts 0). The arrival ring's exact check sums its ring only (window.__ac.contentSize.ringCollisionKeys). */
+  collisionKeysIn(blockKeys: Iterable<number>): number {
+    let n = 0;
+    for (const k of blockKeys) n += this.blocks.get(k)?.collisionKeys.length ?? 0;
+    return n;
+  }
+
   /** PERF.3/PERF.5 — what the streamer holds right now (scene census / tests). */
   census(): { blocks: number; shownBlocks: number; shownModels: number; cellMeshes: number; cellMeshesBuilt: number; demandCells: number; collisionKeys: number } {
     let shownBlocks = 0, shownModels = 0, cellMeshes = 0, demandCells = 0, collisionKeys = 0;

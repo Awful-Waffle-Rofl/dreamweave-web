@@ -301,6 +301,20 @@ describe('(c) ArrivalRing.begin', () => {
     ring.arrive(0, 0, 5, 5, 0);
     expect(ring.debugReadings.ringCount).toBe(4);
   });
+
+  it('debugRingKeys: the captured ring\'s block keys (the exact collision-key check\'s ring); null before an arrival and with the switch off', () => {
+    const st = fakeStreamer();
+    let enabled = true;
+    const ring = new ArrivalRing(st, () => enabled);
+    expect(ring.debugRingKeys).toBeNull();
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 1000);
+    const want = RING().map(k => { const [x, y] = k.split(',').map(Number); return (x << 8) | y; });
+    expect([...ring.debugRingKeys!].sort((a, b) => a - b)).toEqual(want.sort((a, b) => a - b));
+    expect(ring.debugRingKeys!.size).toBe(ring.debugReadings.ringCount);
+    enabled = false;
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 2000);
+    expect(ring.debugRingKeys).toBeNull();
+  });
 });
 
 describe('(d) the tunnel hold waits for the ring', () => {

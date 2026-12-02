@@ -1022,3 +1022,34 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
   });
 });
+
+describe('collisionKeysIn: the arrival ring\'s exact collision-key count (window.__ac.contentSize.ringCollisionKeys)', () => {
+  const key = (bx: number, by: number) => (bx << 8) | by;
+  /** A ring of two known blocks plus one loaded prefetch block outside it (loadRadius 2 builds the prefetch band). */
+  function ringHarness() {
+    const h = makeStreamer({ scenery: true, loadRadius: 2 });
+    h.streamer.streamAround(0x20, 0x30);
+    for (const [bx, by] of [[0x20, 0x30], [0x21, 0x30], [0x22, 0x30]]) h.streamer.loadNow(bx, by);
+    return h;
+  }
+
+  it('counts only the given blocks: a loaded prefetch block outside the ring adds nothing', () => {
+    const h = ringHarness();
+    const a = h.streamer.blockCollisionKeys(key(0x20, 0x30))!.length, b = h.streamer.blockCollisionKeys(key(0x21, 0x30))!.length, prefetch = h.streamer.blockCollisionKeys(key(0x22, 0x30))!.length;
+    expect(a).toBeGreaterThan(0);
+    expect(prefetch).toBeGreaterThan(0);
+    const ring = [key(0x20, 0x30), key(0x21, 0x30)];
+    expect(h.streamer.collisionKeysIn(ring)).toBe(a + b);
+    // The all-blocks census still includes the prefetch block: this is the number the exact check no longer reads.
+    expect(h.streamer.census().collisionKeys).toBe(a + b + prefetch);
+    expect(h.streamer.collisionKeysIn(ring)).toBeLessThan(h.streamer.census().collisionKeys);
+    expect(h.streamer.collisionKeysIn(new Set(ring))).toBe(a + b);
+  });
+
+  it('a ring block that is not loaded counts 0, and an empty ring counts 0', () => {
+    const h = ringHarness();
+    const a = h.streamer.blockCollisionKeys(key(0x20, 0x30))!.length;
+    expect(h.streamer.collisionKeysIn([key(0x20, 0x30), key(0x7f, 0x7f)])).toBe(a);
+    expect(h.streamer.collisionKeysIn([])).toBe(0);
+  });
+});
