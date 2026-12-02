@@ -17,12 +17,14 @@
  *   front faces.
  * - Fragment: RETAIL_LIGHT_LINE becomes a branch on `dwRawLight`. Above 0.5 it starts `dwL` from the raw
  *   varying, runs every step's `fragmentLight` and clamps to DW_CEIL (1.0 in cells, `dwCeiling` elsewhere),
- *   blended back to retail's 1.0 by the surface's emissive share while `dwLumClassic` is 1: a luminous surface
- *   (a flame, a portal swirl, lamp glass; emissive = the surface's luminosity) keeps Classic's clamp, so the HDR
+ *   except that while `dwLumClassic` is 1 any luminous surface (emissive above 0.001 in any channel: a flame, a
+ *   portal swirl, lamp glass; emissive = the surface's luminosity) clamps at retail's 1.0. The test is binary on
+ *   purpose: a ceiling blended by the emissive share left half-luminous layers between 1.0 and 1.15, and stacked,
+ *   they landed under the composite's restore ramp (DW_SOURCE_RAMP), where nothing puts Classic back. So the HDR
  *   ceiling only lifts lit surfaces. Without it every stacked, blended layer of a portal or a flame came out up
  *   to 1.3x Classic and the layers summed far above 1 in the HalfFloat target (GPU, 2026-12-01, gfx-ab
- *   `--expect portal`, scene portal-orange-noon: 49% of the swirl's pixels brighter than Classic by more than
- *   16/255 on High without this clamp, 10% with it). Otherwise it runs the retail line itself, character for character.
+ *   `--expect portal`, scene portal-orange-noon: 53% of the swirl's pixels brighter than Classic by more than
+ *   16/255 on High with neither half of the fix, 13.5% with this clamp alone, 1.4% with the bloom cap too). Otherwise it runs the retail line itself, character for character.
  *
  * Each frame `updateScaffold` sets `dwRawLight` to 1 when any step's `needsRawLight` says so and `dwCeiling`
  * to the largest `lightCeiling` (never below 1). With no step, or every step saying no, the uniforms keep
@@ -272,7 +274,7 @@ function fragmentLight(steps: readonly RetailShaderStep[], direct: boolean): str
 	if ( dwRawLight > 0.5 ) {
 		vec3 dwL = DW_VERTEX_RAW;${directDecl}
 ${code}${directApply}
-		float dwCeilE = mix( DW_CEIL, 1.0, dwLumClassic * clamp( max( max( totalEmissiveRadiance.r, totalEmissiveRadiance.g ), totalEmissiveRadiance.b ), 0.0, 1.0 ) );
+		float dwCeilE = mix( DW_CEIL, 1.0, dwLumClassic * step( 0.001, max( max( totalEmissiveRadiance.r, totalEmissiveRadiance.g ), totalEmissiveRadiance.b ) ) );
 		acLight = clamp( dwL + totalEmissiveRadiance, 0.0, dwCeilE );
 	} else {
 		${RETAIL_LIGHT_ASSIGN}

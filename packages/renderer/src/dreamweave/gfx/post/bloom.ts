@@ -7,12 +7,14 @@
  * the seam composite's light-source restore puts the scene's own colour back where the scene was brighter
  * than any lit surface, so flame cores read exactly Classic and only the halo around them comes from here.
  *
- * What the halo is made of IS capped: the high-pass filter reads `min( texel, BLOOM_INPUT_CAP )`, the HDR
- * ceiling of a lit surface. Stacked blended layers (a portal's swirl, a flame's particles) sum far above 1 in
- * the HalfFloat target, and three's high pass passes a texel above the threshold through at its full value, so
- * the halo's strength and reach grew with how many layers overlapped. Capped, a light source blooms no harder
- * than the brightest lit surface; its halo comes from its area. Debug switch `bloomInputCap` (on by default)
- * lifts the cap for gfx-ab A/B captures.
+ * What the halo is made of IS capped: the high-pass filter scales each texel down so its brightest channel is at
+ * most BLOOM_INPUT_CAP (DW_LIGHT_CEILING_HDR, 1.3: the most an outdoor lit surface reaches; bloom never runs in
+ * a sealed interior, where cells keep 1.0). Scaled, not clamped per channel, so a capped orange stays orange.
+ * Stacked blended layers (a portal's swirl, a flame's particles) sum far above 1 in the HalfFloat target, and
+ * three's high pass passes a texel above the threshold through at its full value, so the halo's strength and
+ * reach grew with how many layers overlapped. Capped, a light source blooms no harder than the brightest outdoor
+ * lit surface; its halo comes from its area. Debug switch `bloomInputCap` (on by default) lifts the cap for gfx-ab
+ * A/B captures.
  *
  * `hdr: true` (wave B invariant). Uniform names start with `dwB`.
  *
@@ -30,7 +32,7 @@ import { DW_LIGHT_CEILING_HDR, PASS_ORDER } from '../uniforms.js';
 export const BLOOM_STRENGTH = 0.22;
 export const BLOOM_RADIUS = 0.3;
 export const BLOOM_THRESHOLD = 0.92;
-/** The high-pass filter's input cap: a lit surface's HDR ceiling (see the header). */
+/** The high-pass filter's input cap on a texel's brightest channel: the outdoor lit-surface HDR ceiling (see the header). */
 export const BLOOM_INPUT_CAP = DW_LIGHT_CEILING_HDR;
 /** The cap while the debug switch is off: the largest half float, i.e. none. */
 const NO_CAP = 65504;
@@ -38,7 +40,16 @@ const NO_CAP = 65504;
 /** Anchors in three's LuminosityHighPassShader (three 0.186); if either moves, the filter is left as three ships it. */
 export const HIGH_PASS_TEXEL = 'vec4 texel = texture2D( tDiffuse, vUv );';
 export const HIGH_PASS_PARS = 'uniform sampler2D tDiffuse;';
-export const HIGH_PASS_TEXEL_CAPPED = 'vec4 texel = min( texture2D( tDiffuse, vUv ), vec4( dwBCap ) );';
+export const HIGH_PASS_TEXEL_CAPPED = 'vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb *= min( 1.0, dwBCap / max( max( texel.r, texel.g ), max( texel.b, 0.0001 ) ) );';
+
+/**
+ * The capped texel's colour, as HIGH_PASS_TEXEL_CAPPED computes it (a CPU model for tests and tools): scaled so the
+ * brightest channel is at most `cap`, which keeps the ratios between channels (the hue).
+ */
+export function capTexel(rgb: readonly [number, number, number], cap: number): [number, number, number] {
+  const k = Math.min(1, cap / Math.max(Math.max(rgb[0], rgb[1]), Math.max(rgb[2], 0.0001)));
+  return [rgb[0] * k, rgb[1] * k, rgb[2] * k];
+}
 
 const COPY_FRAG = `
 precision highp float;

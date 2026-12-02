@@ -6,10 +6,10 @@
 
 /**
  * The highest light a retail-lit surface may reach outside cells while an HDR step asks for it
- * (`lightCeiling`). Cells keep retail's 1.0 (see shaderRegistry.ts, DW_CEIL), and so do luminous
- * surfaces (flames, portal swirls, lamp glass): the scaffold blends the ceiling back to 1.0 by the
- * surface's emissive share (`dwLumClassic`). The bloom's high-pass input is capped here too
- * (post/bloom.ts BLOOM_INPUT_CAP).
+ * (`lightCeiling`). Cells keep retail's 1.0 (see shaderRegistry.ts, DW_CEIL). A luminous surface (any
+ * emissive: flames, portal swirls, lamp glass) has its light clamped at retail's 1.0 instead (`dwLumClassic`),
+ * though its blended layers can still stack above 1 in the HalfFloat target. The bloom scales its high-pass
+ * input down to this value too (post/bloom.ts BLOOM_INPUT_CAP).
  */
 export const DW_LIGHT_CEILING_HDR = 1.3;
 

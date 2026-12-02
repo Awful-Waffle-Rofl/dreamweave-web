@@ -52,8 +52,8 @@ afterEach(() => { setRetailShaderExtension(null); vi.restoreAllMocks(); });
 
 const KINDS: readonly RetailLightingKind[] = ['landscape', 'object', 'envcell', 'cellobject', 'sky'];
 
-/** The raw branch's ceiling: DW_CEIL blended back to retail's 1.0 by the emissive share (portal-glow fix). */
-const DW_LUM_CEIL_LINE = 'float dwCeilE = mix( DW_CEIL, 1.0, dwLumClassic * clamp( max( max( totalEmissiveRadiance.r, totalEmissiveRadiance.g ), totalEmissiveRadiance.b ), 0.0, 1.0 ) );';
+/** The raw branch's ceiling: retail's 1.0 for any luminous surface, DW_CEIL otherwise (portal-glow fix). */
+const DW_LUM_CEIL_LINE = 'float dwCeilE = mix( DW_CEIL, 1.0, dwLumClassic * step( 0.001, max( max( totalEmissiveRadiance.r, totalEmissiveRadiance.g ), totalEmissiveRadiance.b ) ) );';
 
 /** Compile a retail Lambert program's sources the way three.js would hand them to onBeforeCompile. */
 function compile(kind: RetailLightingKind) {
