@@ -13,6 +13,7 @@ import { AgentApi, parseMapCoords } from '../packages/renderer/src/agent/AgentAp
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { AutoPlayController, ROUTE_POLL_MS, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { PATROL_LATER_OPACITY, PATROL_MARKERS_SHOWN, PATROL_NEXT_OPACITY, PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts';
+import { routePointsToRender, type RouteRenderCtx } from '../packages/renderer/src/dreamweave/autoplay/routeRender.ts';
 import { outdoorPatrolPlan, patrolRing } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { FakeHost } from './_harness/agentFake.ts';
 
@@ -161,5 +162,55 @@ describe('AutoPlayController.onRouteProgress', () => {
     expect(f.calls).toEqual([]);
     await f.c.setFight(false);
     expect(f.calls).toEqual([]);
+  });
+});
+
+describe('routePointsToRender (the render-frame conversion main.ts uses)', () => {
+  const out3 = (): RoutePoint[] => [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }];
+  const ctx = (over: Partial<RouteRenderCtx> = {}): RouteRenderCtx => ({
+    inDungeon: false, lbX: 0, lbY: 0, offX: 0, offY: 0, groundY: () => null, feetY: 7, ...over,
+  });
+  const route: RoutePoint[] = Array.from({ length: 5 }, (_, i) => ({ x: 1000 + i, y: Number.NaN, z: 2000 + i }));
+
+  it('outdoors: global x, z unchanged; NaN height is the terrain height there; wraps from next', () => {
+    const out = out3();
+    const n = routePointsToRender(route, 4, ctx({ groundY: (x, z) => x / 100 + z / 1000 }), out);
+    expect(n).toBe(3);
+    expect(out.map((p) => [p.x, p.z])).toEqual([[1004, 2004], [1000, 2000], [1001, 2001]]);
+    expect(out[0].y).toBeCloseTo(1004 / 100 + 2004 / 1000, 9);
+  });
+
+  it('a dungeon: the landblock origin and the stream offset are subtracted; a finite route height is kept', () => {
+    const out = out3();
+    const pts: RoutePoint[] = [{ x: 5000, y: 3.5, z: 6000 }];
+    expect(routePointsToRender(pts, 0, ctx({ inDungeon: true, lbX: 4608, lbY: 5760, offX: 10, offY: -20 }), out)).toBe(1);
+    expect(out[0]).toEqual({ x: 5000 - 4608 - 10, y: 3.5, z: 6000 - 5760 + 20 });
+  });
+
+  it('a dungeon NaN height asks the dungeon floor resolver at the converted x, z; none answering falls back to the feet', () => {
+    const asked: Array<[number, number]> = [];
+    const out = out3();
+    const pts: RoutePoint[] = [{ x: 5000, y: Number.NaN, z: 6000 }, { x: 5001, y: Number.NaN, z: 6001 }];
+    routePointsToRender(pts, 0, ctx({ inDungeon: true, lbX: 4608, lbY: 5760, groundY: (x, z) => { asked.push([x, z]); return x === 392 ? -12 : null; } }), out);
+    expect(asked).toEqual([[392, 240], [393, 241]]);
+    expect(out[0].y).toBe(-12);
+    expect(out[1].y).toBe(7);
+  });
+
+  it('outdoors, no terrain loaded there (null) falls back to the feet height', () => {
+    const out = out3();
+    routePointsToRender(route, 0, ctx(), out);
+    expect(out.map((p) => p.y)).toEqual([7, 7, 7]);
+  });
+
+  it('output is always finite: a NaN ground or position leaves that point out; fewer points than slots write only those', () => {
+    const out = out3();
+    const n = routePointsToRender(route, 0, ctx({ groundY: (x) => (x === 1001 ? Number.NaN : 1) }), out);
+    expect(n).toBe(2);
+    expect(out.slice(0, n).every((p) => [p.x, p.y, p.z].every(Number.isFinite))).toBe(true);
+    expect(out.slice(0, n).map((p) => p.x)).toEqual([1000, 1002]);
+    expect(routePointsToRender([{ x: Number.NaN, y: 1, z: 1 }], 0, ctx(), out)).toBe(0);
+    expect(routePointsToRender([], 0, ctx(), out)).toBe(0);
+    expect(routePointsToRender(route.slice(0, 2), 1, ctx(), out)).toBe(2);
   });
 });

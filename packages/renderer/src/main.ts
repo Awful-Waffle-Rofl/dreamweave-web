@@ -208,6 +208,7 @@ import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
+import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
@@ -21123,16 +21124,11 @@ async function main() {
     const inDungeon = playerInDungeon;
     const lbX = ((dungeonLandblockId >>> 24) & 0xff) * 192, lbY = ((dungeonLandblockId >>> 16) & 0xff) * 192;
     const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : { localX: 0, localY: 0 };
-    const shown = Math.min(patrolScratch.length, n);
-    const start = ((Math.trunc(patrolNext) % n) + n) % n;
-    for (let i = 0; i < shown; i++) {
-      const p = patrolRoute[(start + i) % n];
-      const out = patrolScratch[i];
-      out.x = inDungeon ? p.x - lbX - off.localX : p.x;
-      out.z = inDungeon ? p.z - lbY - off.localY : p.z;
-      out.y = Number.isFinite(p.y) ? p.y : inDungeon ? playerFeetY : (terrainCollision.getHeightAt(out.x, out.z) ?? playerFeetY);
-    }
-    patrolMarkers.setPoints(shown === patrolScratch.length ? patrolScratch : patrolScratch.slice(0, shown), 0);
+    const count = routePointsToRender(patrolRoute, patrolNext, {
+      inDungeon, lbX, lbY, offX: off.localX, offY: off.localY, feetY: playerFeetY,
+      groundY: (x, z) => (inDungeon ? movementServices.dungeonGroundAt?.(x, z, playerFeetY + 1) ?? null : terrainCollision.getHeightAt(x, z)),
+    }, patrolScratch);
+    patrolMarkers.setPoints(count === patrolScratch.length ? patrolScratch : patrolScratch.slice(0, count), 0);
   }
   let questMarkersAt = 0;
   let questMarkersOn = false;
