@@ -158,6 +158,17 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
   `sandbox="allow-scripts allow-same-origin allow-forms allow-popups"`. If `/weblogin` fails, times out
   (5 s), or is turned off, the panel shows a short message and an "Open in browser tab" button.
 
+## Corrections from planning (2026-12-01)
+
+- Line of sight reuses the client's existing `ServerObjectManager.lineOfFire` (walls, dungeon cells,
+  outdoor statics and terrain), so no new collision code is needed.
+- "Dungeon" is the client's sealed-interior flag `playerInDungeon`, not "in an EnvCell": house
+  interiors are EnvCells, and Patrol started in a house uses the outdoor ring.
+- The client cannot tell it is inside a Thread (a Thread is a private instance of public landblocks and
+  the wire carries no instance id), so ACE gains a small Thread-zone message. Until the client has
+  heard it, the toggles refuse to start (fail closed).
+- Click-to-move does not exist in the client; mouse movement under mouse-look counts as movement.
+
 ## Left to the builder
 
 Icon art, exact layout and animation of the light, marker look, ring point spacing, dungeon tour
