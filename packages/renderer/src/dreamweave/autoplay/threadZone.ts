@@ -8,8 +8,8 @@
  * ClientConnection hands an unknown message over as { type: 'direct', opcode, payload } with the opcode consumed (as
  * for the quest status feed, quests/questStatus.ts), so `parseZoneUpdate` takes the body only.
  *
- * The state is 'unknown' at session start and after a disconnect: auto-play refuses to start until the server has
- * answered (fail closed). Pure apart from the injected `send` and `log`.
+ * The state is 'unknown' at session start, after a disconnect, and from a portal's start until the arrival's update
+ * (invalidate): auto-play refuses to start until the server has answered (fail closed). Pure apart from the injected `send` and `log`.
  */
 export const AUTO_PLAY_ZONE_SUBSCRIBE = 0x44570005;
 export const AUTO_PLAY_ZONE_UPDATE = 0x44570006;
@@ -86,6 +86,12 @@ export class ThreadZoneFeed {
     this.set(r.inThread ? 'inside' : 'outside');
     return true;
   }
+
+  /**
+   * A portal began: the zone said for the place left is stale until the server's update for the arrival (sent on every
+   * completed teleport while subscribed), so unknown until then. The subscription stays.
+   */
+  invalidate(): void { this.set('unknown'); }
 
   /** The session ended: unknown again, and the subscribe re-armed. */
   reset(): void {

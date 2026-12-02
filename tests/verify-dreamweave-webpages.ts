@@ -4,7 +4,7 @@ import { ChatMessageType } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
 import { LAUNCH_TIMEOUT_MS, WebLaunchCode, launchUrl, pageUrl } from '../packages/renderer/src/dreamweave/webpages/launchCode.js';
 import { createAutoPlayHud, AUTO_HUD_ROOT_ID } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
-import { WEB_PANEL_ROOT_ID, WEB_PANEL_SANDBOX, createWebPageIcon, openWebPagePanel } from '../packages/renderer/src/dreamweave/webpages/WebPagePanel.js';
+import { WEB_PANEL_ROOT_ID, WEB_PANEL_SANDBOX, closeWebPagePanel, createWebPageIcon, openWebPagePanel } from '../packages/renderer/src/dreamweave/webpages/WebPagePanel.js';
 
 // Copied byte-exact from ACE WebLaunchCommands.cs (WebLaunchCommandText).
 const DISABLED = '[WEB] Signing in to the website from the game is turned off on this server.';
@@ -163,6 +163,23 @@ describe('openWebPagePanel', () => {
     (doc.querySelector('.dwwp-close') as HTMLElement).dispatchEvent(new win.KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
     doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }));
     expect(seen).toEqual(['INPUT:Enter', 'INPUT:Escape']); // KeyW and Space on the button never reach the game
+  });
+  it('closeWebPagePanel (a logout or character switch) removes the open panel and its key listener; with none open it does nothing', async () => {
+    const { win, doc } = await dom();
+    const removed: string[] = [];
+    const realRemove = doc.removeEventListener.bind(doc);
+    doc.removeEventListener = ((t: string, ...r: unknown[]) => { removed.push(t); return (realRemove as (...a: unknown[]) => void)(t, ...r); }) as typeof doc.removeEventListener;
+    openWebPagePanel(doc, doc.body, { url: 'https://m.example/x', fallbackUrl: 'https://m.example/Browse' });
+    closeWebPagePanel();
+    expect(doc.getElementById(WEB_PANEL_ROOT_ID)).toBeNull();
+    expect(removed).toEqual(['keydown']);
+    // The listener is gone: game keys reach the page again.
+    const keys: string[] = [];
+    doc.addEventListener('keydown', (e) => keys.push((e as KeyboardEvent).code));
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }));
+    expect(keys).toEqual(['KeyW']);
+    closeWebPagePanel();
+    expect(removed).toEqual(['keydown']);
   });
   it('the failure variant shows the message and a button opening the plain URL', async () => {
     const { win, doc } = await dom();

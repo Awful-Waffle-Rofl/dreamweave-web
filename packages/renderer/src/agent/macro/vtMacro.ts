@@ -124,6 +124,8 @@ export class VtMacro {
   get forcing(): boolean { return this.forced !== null; }
   /** The target the last attack order went to (not sent again while that fight goes on). */
   private lastAttack: { guid: number; at: number } | null = null;
+  /** DreamWeave fork: a stop cancelled the attack order (stopMoving), so the next decision on the same target orders it again. */
+  forgetAttack(): void { this.lastAttack = null; }
   /** Magic-mode attempts the server turned back (ACE: no wand wielded), and when spells are left out until. */
   private magicTries: number[] = [];
   /** The era's recipes (loaded on the first craft), and when the last craft was sent (one at a time). */
@@ -1343,6 +1345,8 @@ export class VtMacro {
           for (let i = 0; i < 20 && !evs().length; i++) {
             const ev = await this.api.waitFor({ types: ['target-died', 'target-lost', 'death', 'vitals-low'] }, 500);
             if (ev.length || evs().length || this.held?.()) break;
+            // DreamWeave fork: the order was forgotten (forgetAttack, a stop that cancelled it): this wait is over.
+            if (this.lastAttack === null) break;
             if (this.belowMark(settings)) { end = { type: 'vitals-low' }; break; }
             if (this.keepTarget) {
               const o = this.api.look({ radius: Math.max(range, 60), max: 40 }).nearby.find((x) => x.guid === c.target);

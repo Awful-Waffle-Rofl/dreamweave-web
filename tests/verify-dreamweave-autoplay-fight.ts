@@ -26,7 +26,8 @@ import {
 import { AUTO_PROFILE_NAME, buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import { isPlayerTakeover } from '../packages/renderer/src/dreamweave/autoplay/takeover.ts';
 import { AUTO_COPY, engineReportCopy } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
-import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
+import { AutoPlayController, PORTAL_LINE_WAIT_MS, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
+import { AUTO_PLAY_ZONE_UPDATE, ThreadZoneFeed } from '../packages/renderer/src/dreamweave/autoplay/threadZone.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 const SWORD = 0x50000301;
@@ -454,7 +455,7 @@ describe('AutoPlayController', () => {
     expect(said).toEqual([AUTO_COPY.takeover]);
   });
 
-  it('a portal during the gather: never started, one teleport line', async () => {
+  it('a portal during the gather: never started, one teleport line once the arrival is outside', async () => {
     const d = deferred();
     const start = vi.spyOn(api.routine, 'start');
     const c = controller({ loadout: () => d.p });
@@ -465,6 +466,8 @@ describe('AutoPlayController', () => {
     await on;
     expect(start).not.toHaveBeenCalled();
     expect(c.state.fight).toBe(false);
+    expect(said).toEqual([]);
+    c.onThreadState('outside');
     expect(said).toEqual([AUTO_COPY.teleport]);
   });
 
@@ -578,6 +581,123 @@ describe('AutoPlayController', () => {
     expect(c.state.fight).toBe(true);
     c.tick({ teleporting: true });
     expect(c.state.fight).toBe(false);
+    // The line waits for the arrival's zone (Minor 2): outside, the portal line.
+    expect(said).toEqual([]);
+    c.onThreadState('unknown');
+    expect(said).toEqual([]);
+    c.onThreadState('outside');
+    c.onThreadState('outside');
     expect(said).toEqual([AUTO_COPY.teleport]);
+  });
+
+  // Final review Minor 2: a portal into a Thread says the Thread line, not the portal line (design: one line saying why).
+  describe('the portal line waits for the arrival\'s zone', () => {
+    let clock: number;
+    beforeEach(() => { clock = 1000; });
+    const timed = (over: Partial<AutoPlayDeps> = {}) => controller({ now: () => clock, ...over });
+
+    it('portal stop, then the inside update within the wait: only the Thread line', async () => {
+      const c = timed();
+      await c.setFight(true);
+      c.tick({ teleporting: true });
+      expect(c.state.fight).toBe(false);
+      expect(said).toEqual([]);
+      clock += PORTAL_LINE_WAIT_MS - 1;
+      c.tick({ teleporting: true });
+      c.onThreadState('inside');
+      expect(said).toEqual([AUTO_COPY.thread]);
+      clock += PORTAL_LINE_WAIT_MS;
+      c.tick({ teleporting: false });
+      expect(said).toEqual([AUTO_COPY.thread]);
+    });
+
+    it('the inside update first (a Thread stop), then the portal edge: only the Thread line', async () => {
+      const c = timed();
+      await c.setFight(true);
+      c.onThreadState('inside');
+      c.tick({ teleporting: true });
+      clock += PORTAL_LINE_WAIT_MS;
+      c.tick({ teleporting: false });
+      c.onThreadState('outside');
+      expect(said).toEqual([AUTO_COPY.thread]);
+    });
+
+    it('no update within the wait: the portal line at PORTAL_LINE_WAIT_MS; a late inside update says nothing more', async () => {
+      const c = timed();
+      await c.setFight(true);
+      c.tick({ teleporting: true });
+      clock += PORTAL_LINE_WAIT_MS - 1;
+      c.tick({ teleporting: false });
+      expect(said).toEqual([]);
+      clock += 1;
+      c.tick({ teleporting: false });
+      expect(said).toEqual([AUTO_COPY.teleport]);
+      c.onThreadState('inside');
+      expect(said).toEqual([AUTO_COPY.teleport]);
+    });
+
+    it('a turn-on while the line waits says it first, then the zone refusal', async () => {
+      const c = timed();
+      await c.setFight(true);
+      c.tick({ teleporting: true });
+      zone = 'unknown';
+      await c.setFight(true);
+      expect(said).toEqual([AUTO_COPY.teleport, AUTO_COPY.zoneUnknown]);
+      c.onThreadState('inside');
+      expect(said).toEqual([AUTO_COPY.teleport, AUTO_COPY.zoneUnknown]);
+    });
+
+    it('the session ends while the line waits (a logout fade is a portal edge): nothing is said', async () => {
+      const c = timed();
+      await c.setFight(true);
+      c.tick({ teleporting: true });
+      c.sessionEnded();
+      clock += PORTAL_LINE_WAIT_MS;
+      c.tick({ teleporting: false });
+      c.onThreadState('outside');
+      expect(said).toEqual([]);
+    });
+  });
+
+  // Final review Important 2: the zone said before a portal is stale until the arrival's update.
+  it('every portal edge, on or off, calls teleported; with the real feed a turn-on before the arrival\'s update is refused as unknown', async () => {
+    const feedSent: Uint8Array[] = [];
+    const feed = new ThreadZoneFeed({ send: (b) => { feedSent.push(b); }, log: () => {} });
+    const update = (flags: number) => {
+      const b = new Uint8Array(8);
+      new DataView(b.buffer).setUint32(0, 1, true);
+      new DataView(b.buffer).setUint32(4, flags, true);
+      return { type: 'message', data: { type: 'direct', opcode: AUTO_PLAY_ZONE_UPDATE, payload: b } };
+    };
+    let edges = 0;
+    const start = vi.spyOn(api.routine, 'start');
+    const c = controller({ threadState: () => feed.state, teleported: () => { edges++; feed.invalidate(); } });
+    feed.onChange = (st) => c.onThreadState(st);
+    feed.subscribeOnce();
+    feed.onConnectionEvent(update(0));
+    expect(feed.state).toBe('outside');
+    // Off: the portal still invalidates.
+    c.tick({ teleporting: false });
+    c.tick({ teleporting: true });
+    c.tick({ teleporting: true });
+    expect(edges).toBe(1);
+    expect(feed.state).toBe('unknown');
+    await c.setFight(true);
+    expect(start).not.toHaveBeenCalled();
+    expect(c.state.fight).toBe(false);
+    expect(said).toEqual([AUTO_COPY.zoneUnknown]);
+    // The arrival's update: outside again, and Fight turns on. The subscription was kept (no second subscribe).
+    c.tick({ teleporting: false });
+    feed.onConnectionEvent(update(0));
+    expect(feed.state).toBe('outside');
+    expect(feedSent).toHaveLength(1);
+    await c.setFight(true);
+    expect(c.state.fight).toBe(true);
+    expect(start).toHaveBeenCalledTimes(1);
+    // On: the next portal stops it and invalidates again.
+    c.tick({ teleporting: true });
+    expect(edges).toBe(2);
+    expect(feed.state).toBe('unknown');
+    expect(c.state.fight).toBe(false);
   });
 });

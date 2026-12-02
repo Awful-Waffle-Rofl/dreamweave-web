@@ -11,7 +11,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { autoPlayAllowed, resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
-import { automationChatHandled, guardStartAutoPlay, pluginSurfacesAllowed } from '../packages/renderer/src/dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, guardStartAutoPlay, pluginSurfacesAllowed } from '../packages/renderer/src/dreamweave/automationEntry.js';
 import { agentApiEnabled } from '../packages/renderer/src/agent/AgentApi.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 
@@ -53,6 +53,18 @@ describe('auto-play switch', () => {
     asked.length = 0;
     expect(automationChatHandled('/x', { available: true, ub: h('ub', false), automation: h('auto', false) })).toBe(false);
     expect(asked).toEqual(['ub', 'auto']);
+  });
+
+  it('agentChatConsoleLine: upstream logs [AC:Chat] whenever an agent runs (API exposed or not); DreamWeave only with the API exposed', () => {
+    setEdition(WEBAC);
+    expect(agentChatConsoleLine(false, true)).toBe(true); // the relay's and automation access's agents (startAgent(false))
+    expect(agentChatConsoleLine(true, true)).toBe(true);
+    expect(agentChatConsoleLine(true, false)).toBe(false);
+    expect(agentChatConsoleLine(false, false)).toBe(false);
+    setEdition(DW);
+    expect(agentChatConsoleLine(false, true)).toBe(false); // auto-play's headless routine
+    expect(agentChatConsoleLine(true, true)).toBe(true);
+    expect(agentChatConsoleLine(true, false)).toBe(false);
   });
 
   it('agentApiEnabled("?agent") stays false in DreamWeave with auto-play on (no window.__acAgent path)', () => {

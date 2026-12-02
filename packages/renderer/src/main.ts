@@ -148,7 +148,7 @@ import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
-import { automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -212,7 +212,7 @@ import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
-import { WEB_PAGE_FAILURE, createWebPageIcon, openWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
+import { WEB_PAGE_FAILURE, closeWebPagePanel, createWebPageIcon, openWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
@@ -6698,6 +6698,8 @@ async function main() {
     playerDescLevelKnown = false;
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
+    autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
+    if (isDreamWeave()) closeWebPagePanel(); // DreamWeave fork: the previous character's signed-in market page goes with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
@@ -9605,6 +9607,8 @@ async function main() {
         startAutoPlayRuntime();
         return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null, dungeon: () => autoPlayRuntime?.dungeonPlan() ?? null });
       },
+      // Every portal: the zone said before it is stale until the server's update for the arrival.
+      teleported: () => threadZoneFeed.invalidate(),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
     // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet /weblogin code (webLaunch).
@@ -19397,8 +19401,8 @@ async function main() {
           agentApi.pushChat(text, type, preset?.plugin);
           // The agent daemon keeps every line in <profile>.chat.log (tools/ac-agent/daemon.ts): what was said and shown.
           // Only while an agent runs (AGENT.idle-no-agent-work): a plain player's console stays the game's.
-          // DreamWeave: auto-play's routine counts as an agent running, but nothing reads the console then: only with the page API.
-          if (agentApiExposed && agentApi.agentRunning()) console.log(`[AC:Chat] ${text.replace(/\s+$/, '')}`);
+          // DreamWeave fork: auto-play's routine counts as an agent running, but nothing reads the console then (agentChatConsoleLine).
+          if (agentChatConsoleLine(agentApiExposed, agentApi.agentRunning())) console.log(`[AC:Chat] ${text.replace(/\s+$/, '')}`);
         }
         addSystemMessage(text, color, type, targetWindowId, speech, preset);
       };

@@ -14,8 +14,11 @@
  * settings are fixed at start), quietly.
  *
  * Turning off: both toggles off, the routine stopped, the filter cleared, and one `[Auto]` line for every reason but the
- * player's own switch and a logout. The engine's own stops (death, a fault, a logout) arrive through its lifecycle
- * listener, which this chains, never replaces. Of the engine's reports only the allowlisted ones (copy.ts
+ * player's own switch and a logout. A portal's line waits for the arrival's zone (PORTAL_LINE_WAIT_MS): a portal into a
+ * Thread says the Thread line, not the portal line. Every portal also tells the zone feed its answer is stale
+ * (deps.teleported), so a turn-on before the arrival's update is refused as unknown, never let through as outside.
+ * The engine's own stops (death, a fault, a logout) arrive through its lifecycle listener, which this chains, never
+ * replaces. Of the engine's reports only the allowlisted ones (copy.ts
  * ENGINE_REPORT_COPY) are said, each as its AUTO_COPY line once per run; they are held until the next tick, so nothing
  * the engine reports on its way to stopping goes out beside this controller's own line.
  */
@@ -51,8 +54,13 @@ export interface AutoPlayDeps {
    * outdoorPatrolPlan; the dungeon tour, dungeonTour.ts, with no hold), or why there is none (said as given). Unset: no Patrol.
    */
   patrolPlan?(): Promise<PatrolPlan | { refused: string }>;
-  /** A millisecond clock for the waypoint poll (Patrol's markers); unset: performance.now. */
+  /** A millisecond clock for the waypoint poll (Patrol's markers) and the portal line's wait; unset: performance.now. */
   now?(): number;
+  /**
+   * Every portal's rising edge, whether or not auto-play is on (main.ts: ThreadZoneFeed.invalidate). The zone said before
+   * the portal is stale until the server's update for the arrival comes, which can be held while a cold Thread loads.
+   */
+  teleported?(): void;
 }
 
 /** A Patrol route point for the ground markers: agent global metres (x east, z north); y is the height in metres, NaN when the ground's is wanted. */
@@ -60,6 +68,14 @@ export interface RoutePoint { x: number; y: number; z: number }
 
 /** How often the engine's route position is read for the markers. */
 export const ROUTE_POLL_MS = 250;
+
+/**
+ * How long a portal stop's line waits for the server's zone update for the arrival (design "Failures": one line saying
+ * why). Inside a Thread by then: the Thread line is said instead; outside: the portal line. ACE sends the update when the
+ * teleport completes, which a cold Thread landblock can hold up to 30 s (MaxPreMaterializeWait), so the wait covers
+ * that; past it (no update came) the portal line is said.
+ */
+export const PORTAL_LINE_WAIT_MS = 35_000;
 
 /** `noDrops`: every leg walked with no drop and no leap (RoutineEngine.routeNoDrops; the dungeon tour's). */
 export interface PatrolPlan { route: Route; hold: { x: number; y: number; meters: number } | null; noDrops?: boolean }
@@ -85,6 +101,8 @@ export class AutoPlayController {
   private wired: RoutineEngine | null = null;
   private wasTeleporting = false;
   private reported = new Set<AutoCopyKey>();
+  /** A portal stop's line, held until the arrival's zone is known (PORTAL_LINE_WAIT_MS): when it was stopped; null: none held. */
+  private portalLineSince: number | null = null;
   private pendingReports: AutoCopyKey[] = [];
 
   onChange: ((s: { fight: boolean; patrol: boolean }) => void) | null = null;
@@ -105,6 +123,7 @@ export class AutoPlayController {
   async setFight(on: boolean): Promise<void> {
     if (!on) { this.stop('player'); return; }
     if (this.fight) return;
+    this.flushPortalLine();
     if (!this.zoneAllows()) return;
     const gen = ++this.gen;
     this.setState(true, this.patrol);
@@ -123,6 +142,7 @@ export class AutoPlayController {
     if (this.patrol) return;
     const planFor = this.deps.patrolPlan;
     if (!planFor) return;
+    this.flushPortalLine();
     if (!this.zoneAllows()) return;
     const gen = ++this.gen;
     const wasFight = this.fight;
@@ -257,6 +277,8 @@ export class AutoPlayController {
     this.clearRoute();
     this.stopping = true;
     try { routine.stop('auto-play: restarting', 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
+    // The stop cancelled the attack order (stopMoving): the next run orders it again, not waiting out the old one.
+    try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
   }
 
   /** Both toggles off and the routine stopped; one chat line for every reason but 'player' and 'logout'. */
@@ -267,6 +289,7 @@ export class AutoPlayController {
     if (this.running && routine) {
       this.stopping = true;
       try { routine.stop(`auto-play off (${reason})`, 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
+      try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
     }
     this.running = false;
     this.clearRoute();
@@ -278,12 +301,33 @@ export class AutoPlayController {
     }
     this.pendingReports = [];
     this.setState(false, false);
+    // A portal's line waits for the arrival's zone (onThreadState, tick): entering a Thread says the Thread line instead.
+    if (reason === 'teleport') { this.portalLineSince = this.clock(); return; }
     const line = STOP_LINE[reason];
     if (line) this.deps.say(line);
   }
 
+  /** The session ended (main.ts teardownWorldState): a held portal line is dropped (a logout says nothing). */
+  sessionEnded(): void {
+    this.portalLineSince = null;
+  }
+
+  /** A held portal line is said now (a new turn-on, so its own refusal line does not come before it). */
+  private flushPortalLine(): void {
+    if (this.portalLineSince === null) return;
+    this.portalLineSince = null;
+    this.deps.say(AUTO_COPY.teleport);
+  }
+
+  private clock(): number { return (this.deps.now ?? (() => performance.now()))(); }
+
   /** The server's Thread zone; inside while on turns everything off. */
   onThreadState(s: ThreadZoneState): void {
+    if (this.portalLineSince !== null && s !== 'unknown') {
+      // The arrival's zone: the one line for a portal stop says where it led.
+      this.portalLineSince = null;
+      this.deps.say(s === 'inside' ? AUTO_COPY.thread : AUTO_COPY.teleport);
+    }
     if (s === 'inside' && (this.fight || this.patrol)) this.stop('thread');
   }
 
@@ -297,7 +341,9 @@ export class AutoPlayController {
     const rising = frame.teleporting && !this.wasTeleporting;
     this.wasTeleporting = frame.teleporting;
     this.pollRoute();
+    if (rising) { try { this.deps.teleported?.(); } catch { /* a listener never breaks the switch */ } }
     if (rising && (this.fight || this.patrol)) this.stop('teleport');
+    if (this.portalLineSince !== null && this.clock() - this.portalLineSince >= PORTAL_LINE_WAIT_MS) this.flushPortalLine();
     if (this.pendingReports.length) {
       const lines = this.pendingReports;
       this.pendingReports = [];

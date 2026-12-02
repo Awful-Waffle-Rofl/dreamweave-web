@@ -33,6 +33,11 @@ html ${r} button{cursor:pointer!important}
 /** One panel at a time: the open one's close(), run before another opens so its key listener goes too. */
 let closeCurrent: (() => void) | null = null;
 
+/** Closes the open panel, if any, and releases its key listener (main.ts teardownWorldState: a logout or character switch). */
+export function closeWebPagePanel(): void {
+  closeCurrent?.();
+}
+
 export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPagePanelOpts): { close(): void } {
   closeCurrent?.();
   doc.getElementById(WEB_PANEL_ROOT_ID)?.remove();

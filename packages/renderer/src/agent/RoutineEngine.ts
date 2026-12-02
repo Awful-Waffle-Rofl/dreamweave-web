@@ -567,6 +567,9 @@ export class RoutineEngine {
     return { ok: true, message: `running "${profile.name}" (starts in "${this.state}")` };
   }
 
+  /** DreamWeave fork: forget the macro's attack order (a stop cancelled it), so a new run orders it again at once. */
+  forgetMacroAttack(): void { this.vt?.forgetAttack(); }
+
   /** End the run. `reason`: why, for the usage report (the agent API by default; main.ts's player surfaces say 'player'). */
   stop(why = 'stopped', reason: RoutineStopReason = 'agent'): AgentResult {
     if (!this.profile) return { ok: false, message: 'no routine is running' };

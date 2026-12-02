@@ -92,6 +92,20 @@ describe('ThreadZoneFeed', () => {
     expect(sent).toHaveLength(2);
   });
 
+  it('invalidate (a portal began): unknown until the next update, the subscription kept', () => {
+    const { f, sent, states } = feed();
+    f.subscribeOnce();
+    f.onConnectionEvent(update(body(1, 0)));
+    f.invalidate();
+    expect(f.state).toBe('unknown');
+    expect(f.isSubscribed).toBe(true);
+    expect(f.subscribeOnce()).toBe(false);
+    f.onConnectionEvent(update(body(1, 0)));
+    expect(f.state).toBe('outside');
+    expect(states).toEqual(['outside', 'unknown', 'outside']);
+    expect(sent).toHaveLength(1);
+  });
+
   it('an update before subscribing, or another opcode, changes nothing', () => {
     const { f } = feed();
     expect(f.onConnectionEvent(update(body(1, 1)))).toBe(true);

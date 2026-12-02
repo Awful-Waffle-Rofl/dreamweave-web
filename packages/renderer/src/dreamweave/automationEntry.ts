@@ -7,7 +7,7 @@
  * no-op wrapper while `automationAllowed()` is true (upstream behaviour); `guardStartAutoPlay` follows the
  * separate auto-play switch (`autoPlayAllowed()`).
  */
-import { autoPlayAllowed, automationAllowed, bridgeEventAllowed } from './edition.js';
+import { autoPlayAllowed, automationAllowed, bridgeEventAllowed, isDreamWeave } from './edition.js';
 
 /** `startAgent`: builds the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync. Does nothing when off. */
 export function guardStartAgent<A extends unknown[]>(startAgent: (...args: A) => void): (...args: A) => void {
@@ -52,6 +52,16 @@ export function guardStartAutoPlay(start: (exposeApi: false) => void): () => voi
     if (!autoPlayAllowed()) return;
     start(false);
   };
+}
+
+/**
+ * main.ts's `[AC:Chat]` console line for each chat line while an agent runs (tools/ac-agent/daemon.ts and
+ * tools/ac1999-playthrough.ts read it). Upstream: whenever an agent runs, whether or not the page API is exposed (the
+ * relay's and automation access's agents start without it). DreamWeave: auto-play's routine counts as an agent running,
+ * but nothing reads the console then, so only with the page API exposed.
+ */
+export function agentChatConsoleLine(agentApiExposed: boolean, agentRunning: boolean): boolean {
+  return (!isDreamWeave() || agentApiExposed) && agentRunning;
 }
 
 /** The plugin chat commands' handlers, each answering whether it took the line. */

@@ -279,6 +279,63 @@ describe('Patrol on the real engine', () => {
     for (let t = 0; t < 6000; t += 100) { await step(100); closest = Math.min(closest, dist(me(), ring[far])); }
     expect(closest, api.routine.history().join('\n')).toBeLessThan(2.5);
   });
+
+  // Final review Important 1: a restart mid-fight (stop + start) must order a new attack; the old order was cancelled by
+  // the stop (stopMoving), and the macro's one-order-per-target memory would otherwise wait it out for up to 60 s.
+  const attacks = (g: number) => host.sent.filter((x) => x.startsWith(`attack ${g.toString(16)} `)).length;
+  // Each swing ends as the server's AttackDone would end it, so a new order is never held behind a pending one.
+  const fight = async (ms: number) => { for (let t = 0; t < ms; t += 100) { if (host.pending) { host.pending = false; api.pushAttackDone(); } await step(100); } };
+
+  it('Patrol turned on mid-fight: a new attack order on the same monster within 2 s', async () => {
+    const g = 0x80002005;
+    monster(g, 2, 0);
+    const c = controller();
+    await c.setFight(true);
+    await fight(3000);
+    const before = attacks(g);
+    expect(before, api.routine.history().join('\n')).toBeGreaterThan(0);
+    await c.setPatrol(true);
+    expect(c.state).toEqual({ fight: true, patrol: true });
+    await fight(2000);
+    expect(attacks(g), api.routine.history().join('\n')).toBeGreaterThan(before);
+  });
+
+  it('a takeover mid-fight, then Fight on again: a new attack order on the same monster within 2 s', async () => {
+    const g = 0x80002006;
+    monster(g, 2, 0);
+    const c = controller();
+    await c.setFight(true);
+    await fight(3000);
+    const before = attacks(g);
+    expect(before, api.routine.history().join('\n')).toBeGreaterThan(0);
+    c.onMovementSource('key_down');
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    await fight(1000);
+    await c.setFight(true);
+    await fight(2000);
+    expect(attacks(g), api.routine.history().join('\n')).toBeGreaterThan(before);
+  });
+
+  it('a takeover or Fight off while the patrol plan is pending: nothing starts, all off', async () => {
+    for (const off of ['takeover', 'fight-off'] as const) {
+      let resolve!: (p: ReturnType<typeof outdoorPatrolPlan>) => void;
+      const start = vi.spyOn(api.routine, 'start');
+      start.mockClear();
+      const c = controller({ patrolPlan: () => new Promise((r) => { resolve = r; }) });
+      const on = c.setPatrol(true);
+      expect(c.state).toEqual({ fight: true, patrol: true });
+      if (off === 'takeover') c.onMovementSource('key_down');
+      else await c.setFight(false);
+      resolve(outdoorPatrolPlan(anchor));
+      await on;
+      await step(500);
+      expect(start, off).not.toHaveBeenCalled();
+      expect(api.routine.loadedProfile, off).toBeNull();
+      expect(c.state, off).toEqual({ fight: false, patrol: false });
+      start.mockRestore();
+    }
+    expect(said).toEqual([AUTO_COPY.takeover]);
+  });
 });
 
 describe('ring route shape', () => {
