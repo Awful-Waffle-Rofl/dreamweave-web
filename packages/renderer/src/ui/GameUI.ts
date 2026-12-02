@@ -12329,6 +12329,9 @@ export class GameUI {
   /** renderHUD as steps: a `yield` only between its top-level sections, in source order (showGameSteps). */
   private *renderHUDSteps(): Generator<void, void, unknown> {
     this.hudContainer.innerHTML = '';
+    // The log just emptied out with the layer: until the flush step below finds the new one, lines queue
+    // (addSystemMessage) instead of landing in the old, detached log (a re-login, steps run across frames).
+    this.chatMessages = null;
 
     // ASSESS: every text canvas below is recreated blank, so the change-
     // detection caches must reset or updateHUD skips the first redraw —

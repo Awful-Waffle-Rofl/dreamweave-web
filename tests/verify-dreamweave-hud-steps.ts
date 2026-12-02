@@ -6,14 +6,16 @@
  * in source order; showGame() and renderHUD() drain them at once.
  *
  * (a) GOLDEN DOM: a structural dump of #game-hud after showGame(), captured
- *     from origin/main's code (4ce7f83, before the conversion) with the
- *     fixture below, pinned literally. The synchronous drain and the stepped
+ *     from origin/main's code (4ce7f83, before the conversion; re-captured
+ *     byte-identical at ce61a7b) with the fixture below, pinned literally. The synchronous drain and the stepped
  *     driver (HudFirstBuild, fake clock, several slices) must both equal it.
  * (b) Panel by panel: after the first slices the early panels are on screen
  *     and the later ones are not yet built (owner ruling: no hide-until-complete).
  * (c) The driver: the budget groups steps per slice (at least one step per
  *     slice), the deadline drains the rest, a reset mid-build stops it, and a
  *     throwing step still resolves.
+ * (e) A re-login: a system line raised between steps lands in the NEW log,
+ *     and the previous session's log node is never written to.
  * (d) GameplayUiShow.enterSteps: steps run by the caller, enter() drains.
  *
  * happy-dom, a layout-renderer double (no dats), no renderer.
@@ -29,7 +31,7 @@ import {
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver'] as const;
 
-/** #game-hud after showGame() on origin/main 4ce7f83 (this file's fixture; see the header). */
+/** #game-hud after showGame() on origin/main 4ce7f83 and ce61a7b (this file's fixture; see the header). */
 const GOLDEN_HUD = [
   'div#game-hud {position: fixed; top: 0px; left: 0px; width: 1024px; height: 768px; z-index: 500; pointer-events: none; display: block; transform-origin: left top;}',
   '  div#hud-vitals {position: absolute; top: 0px; left: 432px; width: 160px; height: 58px; pointer-events: auto; z-index: 10;}',
@@ -423,6 +425,28 @@ describe('HUD build split: the stepped showGame', () => {
     expect(hud.debugReadings.deadlineFired).toBe(true);
     expect(hud.debugReadings.endedAt).not.toBeNull();
     expect(hudDump()).toEqual(GOLDEN_HUD);
+  });
+  it('(e) a re-login: a system line raised between steps reaches the new log, never the old one', async () => {
+    const { ui, container } = makeUI();
+    ui.showGame(); // the first session's HUD
+    ui.addSystemMessage('first session line');
+    const oldLog = container.querySelector('#chat-messages') as HTMLElement;
+    expect(oldLog.textContent).toContain('first session line');
+    const oldHtml = oldLog.innerHTML;
+    const sched = new FakeScheduler();
+    sched.perRead = 25; // two steps per slice
+    const { hud } = driver(sched, () => ui.showGameSteps());
+    hud.gateFor(LOGIN);
+    sched.frame(); sched.frame(); // slice 1: the layer is emptied; the new chat log does not exist yet
+    expect(container.querySelector('#chat-messages')).toBeNull();
+    ui.addSystemMessage('mid-build line');
+    for (let i = 0; i < 20 && hud.debugReadings.endedAt === null; i++) sched.frame();
+    await settle();
+    const newLog = container.querySelector('#chat-messages') as HTMLElement;
+    expect(newLog).not.toBe(oldLog);
+    expect(newLog.textContent).toContain('mid-build line');
+    expect(oldLog.innerHTML).toBe(oldHtml); // the detached log was not written to
+    expect(oldLog.textContent).not.toContain('mid-build line');
   });
 });
 
