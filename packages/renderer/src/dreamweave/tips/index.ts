@@ -115,15 +115,22 @@ export class TipsHost {
     // Idempotent: a repeat call (a retry after a thrown pump) must not render a second card or fire onShown twice.
     if (this.noticeShowing || this.pendingNotice) return;
     this.pendingNotice = n;
-    this.pump();
+    // Queued means polled: pump may throw before it reaches syncPoll, so the poll is started here regardless.
+    try { this.pump(); } finally { this.syncPoll(); }
   }
 
   private pumpNotice(now: number, blocked: boolean): void {
     const p = this.pendingNotice;
     if (!p || this.noticeShowing) return;
     if (this.shownId !== null || blocked || this.view.anchorRect(p.anchor) === null) return;
+    try {
+      this.view.show({ title: p.title, body: p.body, anchor: p.anchor, hideDisable: true });
+    } catch (err) {
+      // The notice stays queued for the next pump; drop any half-built card.
+      try { this.view.hide(); } catch { /* nothing to hide */ }
+      throw err;
+    }
     this.pendingNotice = null;
-    this.view.show({ title: p.title, body: p.body, anchor: p.anchor, hideDisable: true });
     this.noticeShowing = true;
     try { p.onShown(); } catch (err) { console.error('[DreamWeave] notice onShown failed', err); }
   }
@@ -283,7 +290,7 @@ export function showTipsNotice(n: TipsNotice): boolean {
     try {
       h.showNotice(n);
     } catch (err) {
-      // A pump that threw leaves the notice queued, and the poll delivers it: only a host that is not there fails.
+      // A pump that threw leaves the notice queued, and the poll (started in showNotice) delivers it: only a host that is not there fails.
       console.error('[DreamWeave] tips notice failed', err);
     }
     return true;

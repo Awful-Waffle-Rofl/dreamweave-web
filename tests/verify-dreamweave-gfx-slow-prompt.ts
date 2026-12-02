@@ -402,6 +402,28 @@ describe('showNotice idempotence', () => {
     expect(f.card()).toBeNull();
     expect(shown).toBe(1);
   });
+  it('a view.show that throws once keeps the notice queued and polled; a later pump renders one card and fires onShown once', async () => {
+    const f = await hostFixture();
+    const doc = f.doc;
+    const real = doc.createElement.bind(doc);
+    let throwOnce = true;
+    doc.createElement = ((tag: string, o?: ElementCreationOptions) => {
+      if (throwOnce && tag === 'h2') { throwOnce = false; throw new Error('boom'); }
+      return real(tag, o);
+    }) as typeof doc.createElement;
+    let shown = 0;
+    expect(() => f.host.showNotice(notice(() => { shown++; }))).toThrow('boom');
+    expect(shown).toBe(0);
+    expect(f.card()).toBeNull();
+    expect(f.intervals.size).toBe(1);
+    f.tick();
+    expect(shown).toBe(1);
+    expect(f.doc.querySelectorAll(`#${TIPS_ROOT_ID} .dwtip-card`)).toHaveLength(1);
+    f.tick();
+    expect(shown).toBe(1);
+    f.host.dismiss();
+    expect(f.card()).toBeNull();
+  });
   it('showTipsNotice returns true once the notice is queued even if pump threw', async () => {
     const f = await hostFixture();
     f.host.pump = () => { throw new Error('boom'); };
