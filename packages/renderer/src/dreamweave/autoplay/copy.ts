@@ -11,7 +11,8 @@ export const AUTO_COPY = {
   noWeapon: '[Auto] Nothing to fight with: carry a weapon or caster you are trained in.',
   fault: '[Auto] Auto Fight stopped after an error.',
   nothingToAttack: '[Auto] Auto Fight has nothing to attack with: no usable weapon, spell or ammunition.',
-  patrolIndoors: '[Auto] Patrol works outdoors for now. Auto Fight works here.',
+  patrolTourIncomplete: '[Auto] Patrol is still reading this dungeon\'s map. Try again in a moment.',
+  patrolTourTooSmall: '[Auto] Patrol found no room to walk a route from here. Auto Fight works here.',
   patrolNoPosition: '[Auto] Patrol is waiting for your position. Try again in a moment.',
 } as const;
 

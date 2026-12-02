@@ -48,7 +48,7 @@ export interface AutoPlayDeps {
   maxEngageM?(input: LoadoutInput, loadout: Loadout): number;
   /**
    * Patrol's route and hold anchor from where the character stands now (main.ts: the ring outdoors, patrolRing.ts
-   * outdoorPatrolPlan; Task 6's tour in a dungeon), or why there is none (said as given). Unset: no Patrol.
+   * outdoorPatrolPlan; the dungeon tour, dungeonTour.ts, with no hold), or why there is none (said as given). Unset: no Patrol.
    */
   patrolPlan?(): Promise<PatrolPlan | { refused: string }>;
   /** A millisecond clock for the waypoint poll (Patrol's markers); unset: performance.now. */
@@ -204,10 +204,13 @@ export class AutoPlayController {
     this.routePoints = [];
     this.routeNext = -1;
     if (route) {
-      for (const pt of route.points) {
+      // A route's own heights (map units: metres / 240, the dungeon tour's) are the markers' heights; none: the ground's.
+      const zs = route.z?.length === route.points.length ? route.z : null;
+      route.points.forEach((pt, i) => {
         const g = parseMapCoords(pt);
-        if (g) this.routePoints.push({ x: g.x, y: Number.NaN, z: g.y });
-      }
+        const h = zs?.[i];
+        if (g) this.routePoints.push({ x: g.x, y: typeof h === 'number' && Number.isFinite(h) ? h * 240 : Number.NaN, z: g.y });
+      });
     }
     if (!this.routePoints.length) { this.clearRoute(); return; }
     this.routePolledAt = (this.deps.now ?? (() => performance.now()))();

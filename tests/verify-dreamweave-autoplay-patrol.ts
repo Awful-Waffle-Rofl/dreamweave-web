@@ -69,10 +69,11 @@ describe('patrolRing / ringRoute', () => {
 });
 
 describe('patrolPlanAt (main.ts: ring vs dungeon by the sealed-interior flag at turn-on)', () => {
-  it('outdoors (a house interior included): the ring at the position; a dungeon or no position: refused with its line', () => {
+  it('outdoors (a house interior included): the ring at the position; no position (or no dungeon tour yet): refused with its line', () => {
     const pos = { x: 21_000, y: 33_000 };
     expect(patrolPlanAt({ inDungeon: false, pos })).toEqual(outdoorPatrolPlan(pos));
-    expect(patrolPlanAt({ inDungeon: true, pos })).toEqual({ refused: AUTO_COPY.patrolIndoors });
+    // A dungeon is the tour's (verify-dreamweave-autoplay-tour.ts); with no tour to give yet, the no-position line.
+    expect(patrolPlanAt({ inDungeon: true, pos })).toEqual({ refused: AUTO_COPY.patrolNoPosition });
     expect(patrolPlanAt({ inDungeon: false, pos: null })).toEqual({ refused: AUTO_COPY.patrolNoPosition });
   });
 });

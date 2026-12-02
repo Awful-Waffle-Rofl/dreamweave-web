@@ -212,6 +212,7 @@ import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
+import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
@@ -8580,7 +8581,7 @@ async function main() {
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
-  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame } | null = null;
+  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlan> | null } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -9597,9 +9598,10 @@ async function main() {
       say: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
       maxEngageM: (_input, loadout) => (autoPlayRuntime ? loadoutEngageMaxM({ ...agentRangeInput(autoPlayRuntime.agent), ids: loadout.items.flatMap((i) => (i.id === undefined ? [] : [i.id])) }) : 10),
       // Ring vs dungeon by the sealed-interior flag at turn-on; the anchor is where the character stands (agent global metres).
+      // In a dungeon: the tour of the cells walkable from there (dungeonTour.ts), clear of its portals.
       patrolPlan: async () => {
         startAutoPlayRuntime();
-        return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null });
+        return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null, dungeon: () => autoPlayRuntime?.dungeonPlan() ?? null });
       },
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
@@ -19093,7 +19095,14 @@ async function main() {
         mastery: () => playerState.serverIntProps.get(362),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       };
-      autoPlayRuntime = { agent: agentApi, loadoutGame };
+      // Patrol in a dungeon (dreamweave/autoplay/dungeonTour.ts): the tour from the character's cell over this landblock's
+      // cell graph, kept clear of the portals standing in it.
+      const dungeonPlan = () => {
+        const s = agentHost.self();
+        if (!s) return null;
+        return dungeonPatrolPlan(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell));
+      };
+      autoPlayRuntime = { agent: agentApi, loadoutGame, dungeonPlan };
       // OBS.automation-usage — runs started / stopped / failing, whoever drove them (telemetry/AutomationReporter.ts).
       agentApi.routine.onLifecycle = (e) => automationReporter?.routine(e);
       // VirindiTank / UtilityBelt meta expressions over the client's own state (docs/vtank-parity-gaps.md §5).
