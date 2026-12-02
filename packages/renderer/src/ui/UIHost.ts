@@ -65,4 +65,11 @@ export interface UIHost {
   setTexturePrefs?(prefs: Record<string, unknown>): boolean;
   /** Render.LandscapeDrawDistance in landblocks (CORE.17.h.g.a). */
   setLandscapeDrawDistance?(blocks: number): boolean;
+  /**
+   * PERF.paperdoll-equip-relink - hold every shader program compiled since the world's last frame for the
+   * session (SceneManager.programRetention, scene/ProgramRetention.ts). An offscreen view calls it right after
+   * its draw and before it disposes its material copies: otherwise the copies' programs (the view's own light
+   * rig gives them keys no world material shares) are destroyed with them and relinked on the next draw.
+   */
+  retainPrograms?(): void;
 }

@@ -15206,6 +15206,10 @@ export class GameUI {
     renderer.setRenderTarget(renderTarget);
     renderer.clear();
     renderer.render(scene, camera);
+    // PERF.paperdoll-equip-relink - the doll's copies are disposed below, and its programs with them (no world
+    // material shares the CreatureMode rig's keys), so every redraw relinked them: 3 links and 12-19 ms per
+    // draw, about two draws per equip / unequip with the inventory open (RTX 4080, 2026-12-01). Keep them.
+    this.uiHost?.retainPrograms?.();
     renderer.setRenderTarget(currentTarget);
     renderer.setClearAlpha(currentClear);
 
