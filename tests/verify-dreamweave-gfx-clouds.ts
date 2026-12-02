@@ -16,10 +16,17 @@ import {
   CLOUD_NOISE_DRIFT, CLOUDS_CACHE_KEY, CLOUDS_DEBUG_INFO, CLOUDS_DEBUG_PROBE, CLOUDS_HOOK_ID, cloudMaterials, cloudUniformsOf, createCloudsInstaller, installClouds, type CloudsFeature,
 } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { buildCloudNoise, cloudNoiseAt, CLOUD_NOISE_SIZE, createCloudNoiseTexture } from '../packages/renderer/src/dreamweave/gfx/clouds/noise.js';
-import { bsplineWeights, CLOUD_PATCH_MARK, erodeAlpha, patchCloudFragment } from '../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
+import { bsplineWeights, CLOUD_NOISE_FREQ, CLOUD_PATCH_MARK, erodeAlpha, patchCloudFragment } from '../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
 import { CLOUDS_PROBE_MIN_PCT, CLOUDS_TABLE, HOLTBURG_NOON_CLOUDS } from '../tools/lib/gfx-ab-expect/clouds.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 import { variantSpec } from '../tools/lib/gfx-ab-lib.ts';
+import { existsSync } from 'node:fs';
+import { DatReader } from '../packages/dat-parser/src/DatReader.js';
+import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
+import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
+import { Surface } from '../packages/dat-parser/src/file-types/Surface.js';
+import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -415,5 +422,65 @@ describe('clouds: gfx-ab rows', () => {
     expect([probe.a, probe.expect, probe.minPctOver]).toEqual(['fx:clouds', 'differs', CLOUDS_PROBE_MIN_PCT]);
     expect(CLOUDS_TABLE.rows.find((x) => x.scene === 'dungeon' && x.b === 'fx:clouds')?.expect).toBe('identical');
     expect(variantSpec('fx:clouds-probe')).toEqual({ preset: 'high', effects: { ...NO_EFFECTS, clouds: true }, debug: { cloudsProbe: true } });
+  });
+});
+
+// ------------------------------------------------- cover on the real cloud maps (owner report 2026-12-02, "very dense")
+
+const PORTAL_DAT = DAT_PATHS.portal;
+
+/**
+ * Cover statistics of one cloud map, sampled 4 x 4 per texel over the whole tile: retail's bilinear read against the effect's
+ * read (cubic B-spline, then erosion by the shipped noise at CLOUD_NOISE_FREQ x the uv), both computed with the shipped functions.
+ */
+function coverStats(img: { width: number; height: number; data: Uint8Array }) {
+  const W = img.width, H = img.height, N = CLOUD_NOISE_SIZE, noise = buildCloudNoise();
+  const A = (x: number, y: number) => img.data[((((y % H) + H) % H) * W + (((x % W) + W) % W)) * 4 + 3] / 255;
+  const nz = (u: number, v: number) => { // bilinear, repeat, as the GPU samples the noise texture
+    const x = ((u * N - 0.5) % N + N) % N, y = ((v * N - 0.5) % N + N) % N, x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const s = (i: number, j: number) => noise[((j % N) * N + (i % N)) * 4] / 255;
+    return (s(x0, y0) * (1 - fx) + s(x0 + 1, y0) * fx) * (1 - fy) + (s(x0, y0 + 1) * (1 - fx) + s(x0 + 1, y0 + 1) * fx) * fy;
+  };
+  const S = 4;
+  const r = { retail: { mean: 0, cover: 0, clear: 0 }, clouds: { mean: 0, cover: 0, clear: 0 } };
+  let n = 0;
+  for (let y = 0; y < H * S; y++) for (let x = 0; x < W * S; x++) {
+    const u = (x + 0.5) / S - 0.5, v = (y + 0.5) / S - 0.5, ix = Math.floor(u), iy = Math.floor(v), fx = u - ix, fy = v - iy;
+    const a0 = (A(ix, iy) * (1 - fx) + A(ix + 1, iy) * fx) * (1 - fy) + (A(ix, iy + 1) * (1 - fx) + A(ix + 1, iy + 1) * fx) * fy;
+    const wx = bsplineWeights(fx), wy = bsplineWeights(fy);
+    let a1 = 0;
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) a1 += wx[i] * wy[j] * A(ix - 1 + i, iy - 1 + j);
+    a1 = erodeAlpha(a1, nz(((x + 0.5) / S / W) * CLOUD_NOISE_FREQ, ((y + 0.5) / S / H) * CLOUD_NOISE_FREQ));
+    for (const [k, a] of [['retail', a0], ['clouds', a1]] as const) { r[k].mean += a; r[k].cover += a > 0.5 ? 1 : 0; r[k].clear += a < 0.1 ? 1 : 0; }
+    n++;
+  }
+  for (const k of ['retail', 'clouds'] as const) { r[k].mean /= n; r[k].cover *= 100 / n; r[k].clear *= 100 / n; }
+  return r;
+}
+
+describe.skipIf(!existsSync(PORTAL_DAT))('clouds: cover on every EoL day group\'s cloud maps stays retail (DAT)', () => {
+  it('mean alpha within 0.005, dense share (alpha > 0.5) and clear share (alpha < 0.1) within 2 points, per cloud map', () => {
+    const db = openDat(PORTAL_DAT);
+    const region = new RegionDesc(new DatReader(db.getFileData(0x13000000)!));
+    const tm = new TextureManager(db);
+    const maps = new Map<number, { width: number; height: number; data: Uint8Array }>();
+    for (const g of region.skyInfo!.dayGroups) {
+      for (const o of g.skyObjects) {
+        if ((!o.texVelocityX && !o.texVelocityY) || (o.properties & 4) !== 0) continue; // a cloud layer: scrolls, not weather
+        const gfx = new GfxObj(new DatReader(db.getFileData(o.defaultGFXObjectId)!));
+        for (const sid of gfx.surfaces) {
+          const surf = Surface.read(new DatReader(db.getFileData(sid)!));
+          if (!surf.origTextureId || maps.has(surf.origTextureId)) continue;
+          maps.set(surf.origTextureId, tm.getRGBA(surf.origTextureId, surf.origPaletteId || undefined, (surf.type & 4) !== 0)!);
+        }
+      }
+    }
+    // the EoL portal.dat's cloud layers use six maps (Sunny, Clear, Cloudy and Rainy groups)
+    expect(maps.size).toBeGreaterThanOrEqual(5);
+    for (const [id, img] of maps) {
+      const s = coverStats(img);
+      const got = { id: id.toString(16), mean: Math.abs(s.clouds.mean - s.retail.mean) < 0.005, cover: Math.abs(s.clouds.cover - s.retail.cover) < 2, clear: Math.abs(s.clouds.clear - s.retail.clear) < 2 };
+      expect(got).toEqual({ id: id.toString(16), mean: true, cover: true, clear: true });
+    }
   });
 });
