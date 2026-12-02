@@ -715,10 +715,10 @@ describe('haze colour: installHaze wiring', () => {
     const sun = new THREE.DirectionalLight(0xffffff, 0.8); const ambient = new THREE.AmbientLight(0x404040, 0.5);
     scene.add(gradient, skyGroup, sun, ambient);
     const bg = new THREE.Color(0xc3c8dc);
-    const w = { tod: 0.5, group: 0, override: false, map: false, fog: true, sealed: false };
+    const w = { tod: 0.5, group: 0, override: false, trans: 0, map: false, fog: true, sealed: false };
     const env: GfxWorldEnv = {
       ...NULL_WORLD_ENV, camera: () => camera, skyObjects: () => skyGroup, skyGradient: () => gradient, sun: () => sun, skyAmbient: () => ambient,
-      skyBackground: () => bg, timeOfDay: () => w.tod, dayGroup: () => w.group, fogOverrideActive: () => w.override,
+      skyBackground: () => bg, timeOfDay: () => w.tod, dayGroup: () => w.group, fogOverrideActive: () => w.override, fogOverrideTransition: () => w.trans,
       mapView: () => w.map, distanceFogEnabled: () => w.fog, sealedInterior: () => w.sealed,
       fogHost: () => ({ setFogExtension: () => {} }),
     };
@@ -817,7 +817,8 @@ describe('haze colour: installHaze wiring', () => {
   });
 
   it.each([
-    ['an environs override', (w: { override: boolean }) => { w.override = true; }, 'override'],
+    ['an environs override at full blend (transition 1)', (w: { override: boolean; trans: number }) => { w.override = true; w.trans = 1; }, 'override'],
+    ['an environs override past full blend (transition 1.04)', (w: { override: boolean; trans: number }) => { w.override = true; w.trans = 1.04; }, 'override'],
     ['map view', (w: { map: boolean }) => { w.map = true; }, 'mapView'],
     ['distance fog off', (w: { fog: boolean }) => { w.fog = false; }, 'noFog'],
     ['a sealed interior', (w: { sealed: boolean }) => { w.sealed = true; }, 'sealed'],
@@ -876,5 +877,105 @@ describe('haze colour: installHaze wiring', () => {
 
   it('haze installs after the Veil, so its probe sees the Veil shown and the retail dome hidden', () => {
     expect(GFX_FEATURES.indexOf(installHaze)).toBeGreaterThan(GFX_FEATURES.indexOf(installSky));
+  });
+});
+
+describe('haze colour: review fixes (environs fade, gated probe, rendering camera)', () => {
+  type Hook = { id: string; before?: (c: unknown) => void; after?: (c: unknown) => void };
+  function rig2() {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const other = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    other.rotation.set(0, 1.2, 0);
+    const skyGroup = new THREE.Group();
+    scene.add(skyGroup);
+    const w = { tod: 0.5, override: false, trans: 0 };
+    const env: GfxWorldEnv = {
+      ...NULL_WORLD_ENV, camera: () => other, skyObjects: () => skyGroup, timeOfDay: () => w.tod,
+      fogOverrideActive: () => w.override, fogOverrideTransition: () => w.trans, fogHost: () => ({ setFogExtension: () => {} }),
+    };
+    const hooks: Hook[] = [];
+    const steps: Array<{ uniforms?: Record<string, THREE.IUniform> }> = [];
+    const switches: Record<string, (on: boolean) => void> = {};
+    const infos: Record<string, () => unknown> = {};
+    let listener: ((e: unknown, env: unknown) => void) | null = null;
+    const rt = {
+      pipeline: { addFrameHook: (h: Hook) => { hooks.push(h); return () => {}; } },
+      shader: { add: (st: { uniforms?: Record<string, THREE.IUniform> }) => { steps.push(st); return () => {}; } },
+      env: () => env, state: () => ({ active: 'low' }),
+      onEffects: (fn: (e: unknown, env: unknown) => void) => { listener = fn; return () => {}; },
+      debugInfo: (n: string, fn: () => unknown) => { infos[n] = fn; return () => {}; },
+      debugSwitch: (n: string, fn: (on: boolean) => void) => { switches[n] = fn; return () => {}; },
+    };
+    let t = 0;
+    createHazeInstaller(() => t)(rt as never);
+    const f = fakeRenderer();
+    const ctx = { renderer: f.r, scene, camera, env, effects: presetFx('low'), frame: 0 };
+    listener!(presetFx('low'), env);
+    const frame = (dt = 0.05): void => { t += dt; for (const h of hooks) h.before?.(ctx); };
+    const u = () => steps[0]!.uniforms!;
+    return { w, u, frame, f, infos, switches, camera, other };
+  }
+
+  it('dwHazeOn fades with the override blend: 1, 0.5 and 0 at transitions 0, 0.5 and 1', () => {
+    const r = rig2();
+    r.frame();
+    expect(r.u().dwHazeOn!.value).toBe(1);
+    r.w.override = true;
+    for (const [trans, want] of [[0, 1], [0.5, 0.5], [1, 0], [1.2, 0]] as const) {
+      r.w.trans = trans;
+      r.frame();
+      expect([trans, r.u().dwHazeOn!.value]).toEqual([trans, want]);
+    }
+    expect(r.infos.haze!()).toMatchObject({ colour: 'override' });
+    r.w.override = false; r.w.trans = 0; // clearing snaps back, as retail does
+    r.frame();
+    expect(r.u().dwHazeOn!.value).toBe(1);
+    expect(r.infos.haze!()).toMatchObject({ colour: 'on' });
+  });
+
+  it('the probe is not refreshed while an override is active, and the last cube is kept', () => {
+    const r = rig2();
+    r.frame();
+    const cube = r.u().dwHazeCube!.value;
+    const n = (r.infos.haze!() as { probeRefreshes: number }).probeRefreshes;
+    expect(n).toBe(1);
+    r.w.override = true; r.w.trans = 0.3;
+    for (let i = 0; i < 30; i++) { r.w.tod += 0.02; r.frame(0.1); }
+    expect((r.infos.haze!() as { probeRefreshes: number }).probeRefreshes).toBe(1);
+    expect(r.u().dwHazeCube!.value).toBe(cube);
+    r.w.override = false;
+    r.frame();
+    expect((r.infos.haze!() as { probeRefreshes: number }).probeRefreshes).toBe(2);
+  });
+
+  it('the magenta probe is gated by dwHazeOn: 0 under a full override even with the switch on', () => {
+    const r = rig2();
+    r.switches.hazeProbe!(true);
+    r.frame();
+    expect(r.u().dwHazeProbe!.value).toBe(1);
+    r.w.override = true; r.w.trans = 0.5;
+    r.frame();
+    expect(r.u().dwHazeProbe!.value).toBe(1);
+    r.w.trans = 1;
+    r.frame();
+    expect(r.u().dwHazeOn!.value).toBe(0);
+    expect(r.u().dwHazeProbe!.value).toBe(0);
+  });
+
+  it('uses the frame\'s rendering camera (ctx.camera), not env.camera()', () => {
+    const r = rig2();
+    r.camera.rotation.set(0, 0.4, 0);
+    r.frame();
+    const want = new THREE.Matrix3().setFromMatrix4(r.camera.matrixWorld);
+    r.other.updateMatrixWorld();
+    const notWant = new THREE.Matrix3().setFromMatrix4(r.other.matrixWorld);
+    const got = (r.u().dwViewToWorld!.value as THREE.Matrix3).elements.map((x) => +x.toFixed(6));
+    expect(got).toEqual(want.elements.map((x) => +x.toFixed(6)));
+    expect(got).not.toEqual(notWant.elements.map((x) => +x.toFixed(6)));
+  });
+
+  it('NULL_ENV reports no override transition', () => {
+    expect(NULL_WORLD_ENV.fogOverrideTransition()).toBe(0);
   });
 });

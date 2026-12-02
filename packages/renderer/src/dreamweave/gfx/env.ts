@@ -96,6 +96,8 @@ export interface GfxWorldEnv {
   skyBackground(): THREE.Color | null;
   /** An environs (EnvironChange) fog override is active (SkyboxRenderer.environOverrideState is set). */
   fogOverrideActive(): boolean;
+  /** The environs override's blend, 0 at its start to 1 and above at full (SkyboxRenderer.environOverrideTransition); 0 without one. */
+  fogOverrideTransition(): number;
   /** The active day group's DAT index (SkyboxRenderer.dayGroupIndex), -1 without one. */
   dayGroup(): number;
 }
@@ -132,6 +134,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   skyGradient: () => null,
   skyBackground: () => null,
   fogOverrideActive: () => false,
+  fogOverrideTransition: () => 0,
   dayGroup: () => -1,
 });
 
@@ -141,7 +144,7 @@ export interface GfxWorldEnvSources {
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
     setFogExtension?(ext: FogExtension | null): void; readonly skyObject?: THREE.Object3D | null;
-    readonly environOverrideState?: unknown; readonly dayGroupIndex?: number };
+    readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
   playerRoot: () => THREE.Object3D | null | undefined;
@@ -184,6 +187,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
       return bg && bg.isColor === true ? bg as THREE.Color : null;
     },
     fogOverrideActive: () => src.skybox.environOverrideState != null,
+    fogOverrideTransition: () => src.skybox.environOverrideTransition ?? 0,
     dayGroup: () => src.skybox.dayGroupIndex ?? -1,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,

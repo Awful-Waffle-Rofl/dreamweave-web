@@ -14,7 +14,7 @@
  * colorspace_fragment). With `dwHazeOn` 0 the mix returns `fogColor` exactly.
  *
  * `dwHazeProbe` (debug switch `hazeProbe`, gfx-ab) replaces the result with flat magenta, so a capture shows whether
- * this colour reaches the frame. At 0 the outer mix also returns its first argument exactly.
+ * this colour reaches the frame. index.ts raises it only while `dwHazeOn` is above 0 (the runtime path is live). At 0 the outer mix also returns its first argument exactly.
  *
  * No varying is added (13 of WebGL2's 15 are taken, smooth/index.ts): `vViewPosition` is already in the fragment stage
  * of every retail Lambert program (lights_lambert_pars_fragment, before main).
@@ -55,7 +55,11 @@ vec3 dwHazeDir() {
 ${HAZE_FOG_COLOR_DEFINE}
 `;
 
-/** A haze step and its own uniform objects (one per installer, so two installs never share state). */
+/**
+ * A haze step and fresh uniform objects. createHazeInstaller() makes one set per call; the shipped installHaze shares one
+ * set (DEFAULT_PARTS, exported as HAZE_STEP) across every install it performs, so two installations attached at the same
+ * time would share these uniforms. Tests that need isolation call createHazeInstaller() for their own set.
+ */
 export function createHazeStep(): { step: RetailShaderStep; uniforms: HazeUniforms } {
   const uniforms: HazeUniforms = {
     dwHazeCube: { value: null },

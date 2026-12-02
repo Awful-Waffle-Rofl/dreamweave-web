@@ -12,9 +12,12 @@
  * Colour (Task 6): one shader step (shader.ts, `compile: { effect: 'haze' }`) tints the fog toward the sky in the view
  * direction, read from a 16 px sky probe (probe.ts). In the same `before`, while the colour applies, the probe refreshes
  * at most once a second, and at once on a time-of-day jump or a day-group change; `dwViewToWorld` follows the camera.
- * The colour applies (`dwHazeOn` 1) only with the effect on, outdoors, fog on, not in map view, with no environs
- * override (its own fog colour must apply unchanged) and once the probe has rendered; `after` puts `dwHazeOn` and
- * `dwHazeProbe` back to 0, so a retail draw outside an Enhanced frame mixes toward `fogColor`. The probe draws the sky
+ * The colour applies (`dwHazeOn` 1) only with the effect on, outdoors, fog on, not in map view, and once the probe has
+ * rendered. An environs override fades it out with the override's own blend (`dwHazeOn` = 1 - transition, exactly 0 at
+ * transition 1 and above, so the override's fog colour then applies unchanged); while one is active the probe is not
+ * refreshed (the frame's sky is fogged then, the probe's never is) and the last cube is kept. Clearing an override
+ * snaps back, as retail does. `dwHazeProbe` (the `hazeProbe` switch) is gated by `dwHazeOn`, so magenta shows only
+ * where the colour path is live. `after` puts `dwHazeOn` and `dwHazeProbe` back to 0, so a retail draw outside an Enhanced frame mixes toward `fogColor`. The probe draws the sky
  * layers as this frame shows them, the Veil included, which is why GFX_FEATURES installs haze after the Veil (its
  * `before` shows the Veil and hides the retail dome). Debug switch `hazeProbe` makes the fog colour flat magenta.
  */
@@ -122,18 +125,21 @@ export function createHazeInstaller(
     const colour = (ctx: Partial<GfxFrameContext>, t: number, guard: HazeColourReason | null): void => {
       const env = rt.env();
       uniforms.dwHazeOn.value = 0;
-      uniforms.dwHazeProbe.value = wanted && probeSwitch ? 1 : 0;
-      const cam = env.camera();
+      uniforms.dwHazeProbe.value = 0;
+      // The camera this frame actually renders with (env.camera() is the scene manager's; they are the same today).
+      const cam = (ctx.camera as THREE.Camera | undefined) ?? null;
       const sky = env.skyObjects();
       const renderer = ctx.renderer;
-      const reason: HazeColourReason | null = guard ?? (env.fogOverrideActive() ? 'override' : !sky ? 'no-sky' : !cam ? 'no-camera' : !renderer ? 'no-renderer' : null);
+      const reason: HazeColourReason | null = guard ?? (!sky ? 'no-sky' : !cam ? 'no-camera' : !renderer ? 'no-renderer' : null);
       colourReason = reason ?? 'on';
       if (reason !== null || !cam || !renderer) return;
+      const override = env.fogOverrideActive();
+      const fade = override ? Math.max(0, 1 - env.fogOverrideTransition()) : 1;
       // The world draw updates the camera's matrixWorld (through its parents) a moment later; doing it now gives this frame's
       // rotation and position instead of the last frame's.
       cam.updateWorldMatrix(true, false);
       uniforms.dwViewToWorld.value.setFromMatrix4(cam.matrixWorld);
-      if (schedule.due(t, env.timeOfDay(), env.dayGroup())) {
+      if (!override && schedule.due(t, env.timeOfDay(), env.dayGroup())) {
         const p = (probe ??= new HazeProbe());
         cam.getWorldPosition(at);
         const layers = [env.skyGradient(), sky, ctx.scene ? veilRootIn(ctx.scene) : null];
@@ -141,7 +147,9 @@ export function createHazeInstaller(
         uniforms.dwHazeCube.value = p.texture;
         refreshes++;
       }
-      uniforms.dwHazeOn.value = uniforms.dwHazeCube.value ? 1 : 0;
+      uniforms.dwHazeOn.value = uniforms.dwHazeCube.value ? fade : 0;
+      if (fade < 1) colourReason = 'override';
+      uniforms.dwHazeProbe.value = wanted && probeSwitch && uniforms.dwHazeOn.value > 0 ? 1 : 0;
     };
 
     const before = (ctx: GfxFrameContext): void => {
