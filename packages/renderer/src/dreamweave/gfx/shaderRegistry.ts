@@ -17,7 +17,7 @@
  *   front faces.
  * - Fragment: RETAIL_LIGHT_LINE becomes a branch on `dwRawLight`. Above 0.5 it starts `dwL` from the raw
  *   varying, runs every step's `fragmentLight` and clamps to DW_CEIL (1.0 in cells, `dwCeiling` elsewhere),
- *   except that while `dwLumClassic` is 1 any luminous surface (emissive above 0.001 in any channel: a flame, a
+ *   except that while `dwLumClassic` is 1 any luminous surface (emissive at least 0.001 in any channel: a flame, a
  *   portal swirl, lamp glass; emissive = the surface's luminosity) clamps at retail's 1.0. The test is binary on
  *   purpose: a ceiling blended by the emissive share left half-luminous layers between 1.0 and 1.15, and stacked,
  *   they landed under the composite's restore ramp (DW_SOURCE_RAMP), where nothing puts Classic back. So the HDR

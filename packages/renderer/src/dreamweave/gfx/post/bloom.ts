@@ -44,19 +44,25 @@ const NO_CAP = 65504;
 /** Anchors in three's LuminosityHighPassShader (three 0.186); if either moves, the filter is left as three ships it. */
 export const HIGH_PASS_TEXEL = 'vec4 texel = texture2D( tDiffuse, vUv );';
 export const HIGH_PASS_PARS = 'uniform sampler2D tDiffuse;';
-export const HIGH_PASS_TEXEL_CAPPED = 'vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb *= min( 1.0, dwBCap / max( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );';
+/**
+ * The capped read. The first min clamps an infinite channel to the largest half float: otherwise its luminance is
+ * infinite, the scale 0, and inf * 0 a NaN that the blur would spread.
+ */
+export const HIGH_PASS_TEXEL_CAPPED = 'vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb = min( texel.rgb, vec3( 65504.0 ) ); texel.rgb *= min( 1.0, dwBCap / max( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );';
 
 /** Rec. 709 luminance weights: the high-pass shader's own `luminance()` (three's common chunk) and the cap's. */
 export const BLOOM_LUMA = [0.2126, 0.7152, 0.0722] as const;
 
 /**
  * The capped texel's colour, as HIGH_PASS_TEXEL_CAPPED computes it (a CPU model for tests and tools): scaled so its
- * luminance is at most `cap`, which keeps the ratios between channels (the hue).
+ * luminance is at most `cap`, which keeps the ratios between channels (the hue). An infinite channel is first
+ * clamped to the largest half float, as the shader does.
  */
 export function capTexel(rgb: readonly [number, number, number], cap: number): [number, number, number] {
-  const luma = rgb[0] * BLOOM_LUMA[0] + rgb[1] * BLOOM_LUMA[1] + rgb[2] * BLOOM_LUMA[2];
+  const c = rgb.map((v) => Math.min(v, NO_CAP)) as [number, number, number];
+  const luma = c[0] * BLOOM_LUMA[0] + c[1] * BLOOM_LUMA[1] + c[2] * BLOOM_LUMA[2];
   const k = Math.min(1, cap / Math.max(luma, 0.0001));
-  return [rgb[0] * k, rgb[1] * k, rgb[2] * k];
+  return [c[0] * k, c[1] * k, c[2] * k];
 }
 
 const COPY_FRAG = `
@@ -73,11 +79,16 @@ export interface BloomPass extends GfxPass {
 }
 
 /**
- * Caps the high-pass filter's input at `cap` (uniform `dwBCap`). Returns false, changing nothing, when three's
- * shader no longer has the anchors (each must appear exactly once).
+ * Caps the high-pass filter's input at `cap` (uniform `dwBCap`). Returns false, changing nothing, when the shader
+ * is already capped (the capped line still contains three's anchor, so a second pass would stack a second scale
+ * and redeclare `dwBCap`), or when three's shader no longer has the anchors (each must appear exactly once).
  */
 export function capHighPass(m: THREE.ShaderMaterial, cap: THREE.IUniform<number>): boolean {
   const fs = m.fragmentShader;
+  if (fs.includes('uniform float dwBCap;')) {
+    console.warn('[gfx] bloom high pass is already capped, the input cap is not applied twice');
+    return false;
+  }
   const once = (a: string): boolean => fs.indexOf(a) >= 0 && fs.indexOf(a) === fs.lastIndexOf(a);
   if (!once(HIGH_PASS_TEXEL) || !once(HIGH_PASS_PARS)) {
     console.warn('[gfx] bloom high-pass anchor not found once, the input cap is skipped');

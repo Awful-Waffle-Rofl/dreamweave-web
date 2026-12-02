@@ -260,7 +260,7 @@ describe('Phase 2: bloom allocation and constants', () => {
 
   it('portal-glow: the cap scales the texel to a luminance of at most the cap; a saturated source stays above the bloom threshold', () => {
     // the shader line is exactly the model's formula: scale = min( 1.0, cap / Rec. 709 luminance ), floor 0.0001
-    expect(HIGH_PASS_TEXEL_CAPPED).toBe('vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb *= min( 1.0, dwBCap / max( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );');
+    expect(HIGH_PASS_TEXEL_CAPPED).toBe('vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb = min( texel.rgb, vec3( 65504.0 ) ); texel.rgb *= min( 1.0, dwBCap / max( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );');
     expect([...BLOOM_LUMA]).toEqual([0.2126, 0.7152, 0.0722]);
     const luma = (c: readonly number[]): number => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
     const orange = [4, 1.5, 0.2] as const;
@@ -273,6 +273,10 @@ describe('Phase 2: bloom allocation and constants', () => {
     expect(capTexel([0.9, 0.5, 0.1], 1.3)).toEqual([0.9, 0.5, 0.1]); // under the cap: untouched
     expect(capTexel([0, 0, 0], 1.3)).toEqual([0, 0, 0]); // black: no division by zero
     expect(capTexel([4, 1.5, 0.2], 65504)).toEqual([4, 1.5, 0.2]); // switch off: no cap
+    // an infinite channel is clamped to the largest half float first: the result is finite, never NaN
+    const inf = capTexel([Infinity, 1, 0], 1.3);
+    expect(inf.every((v) => Number.isFinite(v))).toBe(true);
+    expect(luma(inf)).toBeCloseTo(1.3, 10);
   });
 
   it('portal-glow: the capped texel keeps the source hue (channel ratios), never clamps channels apart', () => {
@@ -302,6 +306,19 @@ describe('Phase 2: bloom allocation and constants', () => {
     expect(warn).toHaveBeenCalledTimes(3);
     const ok = new THREE.ShaderMaterial({ fragmentShader: `${HIGH_PASS_PARS}\nvoid main() { ${HIGH_PASS_TEXEL} }`, uniforms: {} });
     expect([capHighPass(ok, cap), ok.uniforms.dwBCap === cap, ok.fragmentShader.includes(HIGH_PASS_TEXEL_CAPPED)]).toEqual([true, true, true]);
+  });
+
+  it('capHighPass is idempotent: a second call on a capped shader changes nothing and returns false', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    warn.mockClear(); // an earlier test's spy on console.warn may still be counting
+    const cap = { value: 1.3 };
+    const m = new THREE.ShaderMaterial({ fragmentShader: `${HIGH_PASS_PARS}\nvoid main() { ${HIGH_PASS_TEXEL} }`, uniforms: {} });
+    expect(capHighPass(m, cap)).toBe(true);
+    const once = m.fragmentShader;
+    expect(capHighPass(m, { value: 2 })).toBe(false);
+    expect(m.fragmentShader).toBe(once);
+    expect([once.split('uniform float dwBCap;').length - 1, once.split('texel.rgb *=').length - 1, m.uniforms.dwBCap]).toEqual([1, 1, cap]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('resize creates the UnrealBloomPass with the tuned values; a second resize resizes it; dispose frees it', () => {
