@@ -464,6 +464,7 @@ export class SkyboxRenderer {
    * override blend at the same transition), plus what it did show. null when the last fog tick ran with no extension.
    * restoreRetailFog writes it back when no fog tick will run to do so (sealed interior, distance fog off).
    */
+  private worldFogOn = true;
   private lastRetailFog: { near: number; far: number; shownNear: number; shownFar: number } | null = null;
   /**
    * DECOMP.lighting-tick-cadence — retail Timer::cur_time (seconds of
@@ -1368,6 +1369,15 @@ export class SkyboxRenderer {
     return this.environOverride;
   }
 
+  /**
+   * The last fog tick found world fog in both bracketing keyframes (SkyDesc::GetWorldFog yields nothing when either has
+   * world_fog = 0, and the tick then leaves the fog as it was). True before any tick. The EoL portal.dat has no
+   * world_fog = 0 keyframe in any day group (232 keyframes surveyed, 2026-12-02); era DATs may.
+   */
+  get worldFogActive(): boolean {
+    return this.worldFogOn;
+  }
+
   /** LScape::m_override_transition (0 → ≥1 in 0.04 steps). */
   get environOverrideTransition(): number {
     return this.overrideTransition;
@@ -1652,7 +1662,8 @@ export class SkyboxRenderer {
   private fogTick(advanceTransition: boolean): void {
     if (!this.fogEnabled) return;
     const { prev, next, frac } = findTimeSlot(this.activeDayGroup!.skyTime, this.timeOfDay);
-    if (!prev.worldFog || !next.worldFog) return;
+    this.worldFogOn = !!prev.worldFog && !!next.worldFog;
+    if (!this.worldFogOn) return;
     lerpColor(this.tmpFogColor, argbToColor(prev.worldFogColor), argbToColor(next.worldFogColor), frac);
     let fogNear = lerp(prev.minWorldFog, next.minWorldFog, frac);
     let fogFar = lerp(prev.maxWorldFog, next.maxWorldFog, frac);

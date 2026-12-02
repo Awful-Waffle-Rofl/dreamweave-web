@@ -200,6 +200,21 @@ describe('SkyboxRenderer.restoreRetailFog', () => {
     expect(got.far).toBeCloseTo(want.far, 3);
   });
 
+  it('worldFogActive: true before any tick and with world fog; false after a tick whose keyframes have worldFog 0', () => {
+    const { sky } = hzMakeSky();
+    expect(sky.worldFogActive).toBe(true);
+    sky.update(0.016);
+    expect(sky.worldFogActive).toBe(true);
+    const desc = {
+      tickSize: 0.8, lightTickSize: 15,
+      dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: [{ ...HZ_NIGHT, worldFog: 0 }, { ...HZ_NOON, worldFog: 0 }, { ...HZ_NIGHT_END, worldFog: 0 }] }],
+    } as never;
+    const noFog = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
+    noFog.setFog(new THREE.Fog(0x000000, 1, 2));
+    noFog.update(0.016);
+    expect(noFog.worldFogActive).toBe(false);
+  });
+
   it('Classic control: a no-op when no extension was ever set', () => {
     const { sky, fog } = hzMakeSky();
     sky.restoreRetailFog(); // never ticked
@@ -990,11 +1005,11 @@ describe('haze colour: installHaze wiring', () => {
     const sun = new THREE.DirectionalLight(0xffffff, 0.8); const ambient = new THREE.AmbientLight(0x404040, 0.5);
     scene.add(gradient, skyGroup, sun, ambient);
     const bg = new THREE.Color(0xc3c8dc);
-    const w = { tod: 0.5, group: 0, override: false, trans: 0, map: false, fog: true, sealed: false };
+    const w = { tod: 0.5, group: 0, override: false, trans: 0, map: false, fog: true, sealed: false, worldFog: true };
     const env: GfxWorldEnv = {
       ...NULL_WORLD_ENV, camera: () => camera, skyObjects: () => skyGroup, skyGradient: () => gradient, sun: () => sun, skyAmbient: () => ambient,
       skyBackground: () => bg, timeOfDay: () => w.tod, dayGroup: () => w.group, fogOverrideActive: () => w.override, fogOverrideTransition: () => w.trans,
-      mapView: () => w.map, distanceFogEnabled: () => w.fog, sealedInterior: () => w.sealed,
+      mapView: () => w.map, distanceFogEnabled: () => w.fog, sealedInterior: () => w.sealed, worldFogActive: () => w.worldFog,
       fogHost: () => ({ setFogExtension: () => {} }),
     };
     const hooks: Hook[] = [];
@@ -1097,6 +1112,7 @@ describe('haze colour: installHaze wiring', () => {
     ['map view', (w: { map: boolean }) => { w.map = true; }, 'mapView'],
     ['distance fog off', (w: { fog: boolean }) => { w.fog = false; }, 'noFog'],
     ['a sealed interior', (w: { sealed: boolean }) => { w.sealed = true; }, 'sealed'],
+    ['keyframes without world fog (worldFog 0)', (w: { worldFog: boolean }) => { w.worldFog = false; }, 'noWorldFog'],
   ] as const)('%s turns dwHazeOn to 0 and renders no probe', (_name, set, reason) => {
     const r = colourRig();
     r.enable();

@@ -797,6 +797,17 @@ describe('Wave B seam: the world env', () => {
     expect(env.mapView()).toBe(true);
   });
 
+  it('worldFogActive: NULL_ENV and a sky without the field say true; otherwise the sky\'s value, read live', () => {
+    expect(NULL_ENV.worldFogActive()).toBe(true);
+    const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
+    expect(createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false } }).worldFogActive()).toBe(true);
+    const sky = { directionalLight: null, isSealedInterior: false, worldFogActive: false };
+    const env = createGfxWorldEnv({ ...base, skybox: sky });
+    expect(env.worldFogActive()).toBe(false);
+    sky.worldFogActive = true;
+    expect(env.worldFogActive()).toBe(true);
+  });
+
   it('fogHost passes restoreRetailFog through when the sky has it, and omits it when it does not', () => {
     let restored = 0;
     const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };

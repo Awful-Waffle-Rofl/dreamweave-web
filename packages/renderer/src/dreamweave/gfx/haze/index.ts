@@ -14,8 +14,8 @@
  * direction, read from a 16 px sky probe (probe.ts). In the same `before`, while the colour applies, the probe refreshes
  * at most once a second, and at once on a time-of-day jump or a day-group change. The lookup direction comes from the
  * rendering camera's own `viewMatrix` in the shader (shader.ts), so no camera state is copied here.
- * The colour applies (`dwHazeOn` 1) only with the effect on, outdoors, fog on, not in map view, and once the probe has
- * rendered. An environs override fades it out with the override's own blend (`dwHazeOn` = 1 - transition, exactly 0 at
+ * The colour applies (`dwHazeOn` 1) only with the effect on, outdoors, fog on, not in map view, while the sky's keyframes
+ * have world fog (env.worldFogActive), and once the probe has rendered. An environs override fades it out with the override's own blend (`dwHazeOn` = 1 - transition, exactly 0 at
  * transition 1 and above, so the override's fog colour then applies unchanged); while one is active the probe is not
  * refreshed (the frame's sky is fogged then, the probe's never is) and the last cube is kept. Clearing an override
  * snaps back, as retail does. `dwHazeProbe` (the `hazeProbe` switch) is gated by `dwHazeOn`, so magenta shows only
@@ -39,7 +39,7 @@ export const HAZE_DEBUG_INFO = 'haze';
 export const HAZE_DEBUG_SWITCH = 'hazeProbe';
 
 /** Why the colour does or does not apply this frame (debug report). */
-export type HazeColourReason = 'on' | 'off' | 'mapView' | 'noFog' | 'sealed' | 'override' | 'no-sky' | 'no-camera' | 'no-renderer';
+export type HazeColourReason = 'on' | 'off' | 'mapView' | 'noFog' | 'sealed' | 'noWorldFog' | 'override' | 'no-sky' | 'no-camera' | 'no-renderer';
 
 const RETAIL_FAR_M = 2400;
 const RETAIL_PLANE = 4000;
@@ -141,7 +141,9 @@ export function createHazeInstaller(
       const cam = (ctx.camera as THREE.Camera | undefined) ?? null;
       const sky = env.skyObjects();
       const renderer = ctx.renderer;
-      const reason: HazeColourReason | null = guard ?? (!sky ? 'no-sky' : !cam ? 'no-camera' : !renderer ? 'no-renderer' : null);
+      // A keyframe pair without world fog applies no fog this tick (the fog keeps its last values): no sky colour on it either.
+      const reason: HazeColourReason | null = guard
+        ?? (!env.worldFogActive() ? 'noWorldFog' : !sky ? 'no-sky' : !cam ? 'no-camera' : !renderer ? 'no-renderer' : null);
       colourReason = reason ?? 'on';
       if (reason !== null || !cam || !renderer) return;
       const override = env.fogOverrideActive();

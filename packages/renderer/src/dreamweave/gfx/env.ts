@@ -103,6 +103,8 @@ export interface GfxWorldEnv {
   fogOverrideTransition(): number;
   /** The active day group's DAT index (SkyboxRenderer.dayGroupIndex), -1 without one. */
   dayGroup(): number;
+  /** The sky's last fog tick applied world fog (SkyboxRenderer.worldFogActive: both keyframes have world_fog); true without a sky. */
+  worldFogActive(): boolean;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
@@ -139,6 +141,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   fogOverrideActive: () => false,
   fogOverrideTransition: () => 0,
   dayGroup: () => -1,
+  worldFogActive: () => true,
 });
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
@@ -147,7 +150,8 @@ export interface GfxWorldEnvSources {
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
     setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; readonly skyObject?: THREE.Object3D | null;
-    readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number };
+    readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
+    readonly worldFogActive?: boolean };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
   playerRoot: () => THREE.Object3D | null | undefined;
@@ -198,6 +202,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     fogOverrideActive: () => src.skybox.environOverrideState != null,
     fogOverrideTransition: () => src.skybox.environOverrideTransition ?? 0,
     dayGroup: () => src.skybox.dayGroupIndex ?? -1,
+    worldFogActive: () => src.skybox.worldFogActive ?? true,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
     ambient: () => src.skybox.ambient ?? null,
