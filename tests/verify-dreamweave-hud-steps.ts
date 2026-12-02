@@ -20,7 +20,7 @@
  * (h) A toolbar click between slices does not persist the half-built layout;
  *     a throwing step (a bare generator drain, as GameplayUiShow.enter())
  *     lifts that hold again.
- * (i) GameplayUiShow.reset() mid-build: no further step.
+ * (i) GameplayUiShow.reset() mid-build: no further step, the login released.
  * (e) A re-login: a system line raised between steps lands in the NEW log,
  *     and the previous session's log node is never written to.
  * (d) GameplayUiShow.enterSteps: steps run by the caller, enter() drains.
@@ -616,27 +616,31 @@ describe('HUD build split: the slice driver (c)', () => {
     expect(log).toEqual(['| frame 1', 'step1', 'step2', '| frame 2', 'dispatch-create', '| frame 3', '| frame 4', '| frame 5']);
   });
 
-  it('(i) GameplayUiShow.reset() mid-build (link-dead teardown before the gate clears): no further step', async () => {
+  it('(i) GameplayUiShow.reset() mid-build with no clear(): no further step, and the login is released', async () => {
     const sched = new FakeScheduler();
     const log: string[] = [];
     const gameplayUi = new GameplayUiShow(function* () { log.push('s1'); yield; log.push('s2'); yield; log.push('s3'); });
+    // eslint-disable-next-line prefer-const
+    let q: GatedEventQueue<typeof LOGIN>;
     const hud = new HudFirstBuild<typeof LOGIN>({
-      on: () => true, isLoginArrival: () => true, isShown: () => gameplayUi.isShown, stillWanted: () => true,
+      on: () => true, isLoginArrival: (e) => e === LOGIN, isShown: () => gameplayUi.isShown, stillWanted: () => q.isHolding,
       session: () => gameplayUi.sessionId, openTunnel: () => {}, build: () => gameplayUi.enterSteps(),
       now: () => { sched.t += HUD_SLICE_BUDGET_MS; return sched.t; }, // one step per slice
       requestFrame: sched.requestFrame, setTimer: sched.setTimer, log: () => {}, warn: () => {},
     });
-    const p = hud.gateFor(LOGIN)!;
+    q = new GatedEventQueue<typeof LOGIN>({
+      dispatch: () => log.push('dispatch-create'),
+      gateFor: (e) => hud.gateFor(e) ?? null,
+      afterRelease: () => { hud.endHold(); }, // as main.ts
+    });
+    q.push(LOGIN);
     sched.frame(); sched.frame();
     expect(log).toEqual(['s1']);
-    gameplayUi.reset();
+    gameplayUi.reset(); // a stalled session's teardown; no clear() follows
     sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2);
-    expect(log).toEqual(['s1']);
-    // Stopped, never resolved: the gate may hold another event by now; its clear() drops this hold.
-    let done = false;
-    void p.then(() => { done = true; });
     await settle();
-    expect(done).toBe(false);
+    expect(log).toEqual(['s1', 'dispatch-create']); // no further step; never stranded
+    expect(q.isHolding).toBe(false);
   });
 
   it('a throwing step still resolves, after the steps before it', async () => {
