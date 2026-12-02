@@ -6,10 +6,11 @@ import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { WATER_ROWS } from './lib/gfx-ab-expect/water.ts';
+import type { GfxCapture } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, COST_DELTAS, DEBUG_DEFAULTS, MIRROR_INFO_JS, WARM_PENDING_JS, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -94,8 +95,13 @@ eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx
 eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil, cloud, sky-detail and water probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed', 'fx:watermirror-halfrate', 'fx:watermirror-all-levers', 'fx:low-nowater'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the lever switches are the renderer\'s three names, each with a default of off', WATER_MIRROR_LEVER_SWITCHES.map((k) => DEBUG_DEFAULTS[k]), [false, false, false]);
+eq('fx:watermirror-halfrate: high, ONLY watermirror on, the half-rate lever on', [variantSpec('fx:watermirror-halfrate').preset, on(variantSpec('fx:watermirror-halfrate').effects), variantSpec('fx:watermirror-halfrate').debug], ['high', ['watermirror'], { waterMirrorHalfRate: true }]);
+eq('fx:watermirror-all-levers: high, ONLY watermirror on, all three levers on', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorHalfRate: true, waterMirrorTerrainOnly: true }]);
+eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
+eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil, cloud, sky-detail and water probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorHalfRate: false, waterMirrorTerrainOnly: false });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
@@ -127,6 +133,13 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   };
   eq('warm: a pending report holds the capture; it renders a frame each poll', page({ sky: { pending: true, state: 'baking' }, shader: {} }), { ready: false, renders: 1 });
   eq('warm: nothing pending (or no reports, or no debug tools) is ready', [page({ sky: { pending: false }, scaffold: { dwRawLight: 0 }, x: null }).ready, page({}).ready, page({}, false).ready], [true, true, true]);
+  eq('warm: a mirror compile in flight holds the capture (the mirror reports pendingCompiles, not pending)', page({ water: { mirror: { reason: 'compiling', pendingCompiles: 3, rendered: false } } }), { ready: false, renders: 1 });
+  eq('warm: a mirror with nothing in flight, or no mirror built, is ready', [page({ water: { mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready, page({ water: { mirror: null, field: null } }).ready], [true, true]);
+  const mi = (window: unknown) => runInNewContext(MIRROR_INFO_JS, { window });
+  eq('MIRROR_INFO_JS: reason, rendered and pending compiles; null without debug tools, water or a mirror', [
+    mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: { reason: 'reused', rendered: false, pendingCompiles: 0, H: 2, sharedMaterials: 9 } } }) } } }),
+    mi({ __ac: {} }), mi({ __ac: { gfxDebug: { info: () => ({}) } } }), mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: null } }) } } }),
+  ], [{ reason: 'reused', rendered: false, pendingCompiles: 0 }, null, null, null]);
   const calls: unknown[] = [];
   const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z, set(a: number, b: number, c: number) { this.x = a; this.y = b; this.z = c; }, clone() { return v3(this.x, this.y, this.z); }, copy(o: { x: number; y: number; z: number }) { this.set(o.x, o.y, o.z); } });
   const cam = {
@@ -192,7 +205,7 @@ const report: Report = {
   verdict: vc,
 };
 const md = renderMarkdown(report);
-eq('markdown carries the FAIL row, the info row and the cost row', [/\| s \| t \| classic \| low \| identical \| 9 .*FAIL/.test(md), /\| fx:ao \| any .*info/.test(md), /\| s \| low \| 1 \| 1\.50 \/ 1\.50 \|/.test(md), /Verdict: FAIL \(--expect base\)/.test(md)], [true, true, true, true]);
+eq('markdown carries the FAIL row, the info row and the cost row', [/\| s \| t \| classic \| low \| identical \| 9 .*FAIL/.test(md), /\| fx:ao \| any .*info/.test(md), /\| s \| low \| 1 \| 1\.50 \/ 1\.50 \/ 1\.50 \|/.test(md), /Verdict: FAIL \(--expect base\)/.test(md)], [true, true, true, true]);
 
 // --- the page-side applyVariant (shipped as source): debug switches through gfxDebug.set, fail loud, reset ---
 type Dbg = Record<string, unknown> | undefined;
@@ -293,7 +306,7 @@ eq('markdown: neither column when nothing measured them', [/warm render CPU/.tes
 const wOnly = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 40 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 4 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 6 }]);
 const mdWarm = renderMarkdown(costRep({ low: base0, 'fx:direct': wOnly }));
 const hdr = mdWarm.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';
-eq('markdown: warm column appears with warmMs; a capture without one shows -; no shadow column without shadowInfo', [/warm render CPU \| warm cold \(round 1\) \|$/.test(hdr) && !/shadow info/.test(hdr), /\| s \| low \|.* \| - \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | low')) ?? ''), /\| s \| fx:direct \|.*\| 6\.00 \/ 40\.00 \| 40\.00 \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | fx:direct')) ?? '')], [true, true, true]);
+eq('markdown: warm column appears with warmMs; a capture without one shows -; no shadow column without shadowInfo', [/warm render CPU \| warm cold \(round 1\) \|$/.test(hdr) && !/shadow info/.test(hdr), /\| s \| low \|.* \| - \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | low')) ?? ''), /\| s \| fx:direct \|.*\| 6\.00 \/ 16\.67 \/ 40\.00 \| 40\.00 \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | fx:direct')) ?? '')], [true, true, true]);
 const w2 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 3, shadowInfo: { a: 'x|y' } }]);
 const mdBoth = renderMarkdown(costRep({ 'fx:shadows': w2 }));
 const hdr2 = mdBoth.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';
@@ -485,6 +498,63 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
   eq('water: the plan keeps classic@end identical on every scene (base row)', plan.rows.filter((r) => r.b === 'classic@end').map((r) => [r.scene, r.expect]), [['*', 'identical']]);
   eq('water: captureOrder over the river scene lists the probe and the shed variant between classic and classic@end', (() => { const o = captureOrder(rowsForScene(plan.rows, 'holtburg-river-noon')); return [o[0], o[o.length - 1], o.includes('fx:water-probe'), o.includes('fx:high-shed')]; })(), ['classic', 'classic@end', true, true]);
+}
+
+// --- the water mirror: capture tasks, the in-task mirror state, the cost deltas ---
+{
+  eq('mirrorKey: null for every capture that draws no mirror (Medium water, a shed High, Classic)', ['classic', 'fx:water', 'fx:waterdetail', 'medium', 'fx:high-shed', 'fx:none'].map((c) => mirrorKey(c)), [null, null, null, null, null, null]);
+  eq('mirrorKey: the levers compile nothing, so every fx:watermirror variant shares one key', [mirrorKey('fx:watermirror-halfrate'), mirrorKey('fx:watermirror-all-levers'), mirrorKey('fx:watermirror+waterMirrorQuarterRes=1')].every((k) => k !== null && k === mirrorKey('fx:watermirror')), true);
+  eq('mirrorKey: High (another compiled set) and a non-lever switch each get their own key', [mirrorKey('high') !== mirrorKey('fx:watermirror'), mirrorKey('fx:watermirror+waterProbe=1') !== mirrorKey('fx:watermirror'), mirrorKey('high') !== null], [true, true, true]);
+  const row = (a: GfxCapture, b: GfxCapture): PlanRow => ({ table: 't', scene: '*', a, b, expect: 'any' });
+  const noMirror = [row('classic', 'classic'), row('classic', 'fx:ao'), row('fx:water', 'fx:waterdetail'), row('classic', 'classic@end')];
+  eq('captureTasks: no mirror capture is one task, exactly captureOrder, no lead', captureTasks(noMirror), [{ rows: [0, 1, 2, 3], order: captureOrder(noMirror), lead: [] }]);
+  const mixed = [row('classic', 'classic'), row('fx:waterdetail', 'fx:watermirror'), row('medium', 'fx:high-shed'), row('classic', 'high'), row('fx:waterdetail', 'fx:watermirror-halfrate'), row('classic', 'classic@end')];
+  const t = captureTasks(mixed);
+  eq('captureTasks: the plain rows first (classic first, classic@end last), then one task per mirror key with its lead first', t, [
+    { rows: [0, 2, 5], order: ['classic', 'medium', 'fx:high-shed', 'classic@end'], lead: [] },
+    { rows: [1, 4], order: ['fx:watermirror', 'fx:watermirror-halfrate', 'fx:waterdetail'], lead: ['fx:watermirror', 'fx:watermirror-halfrate'] },
+    { rows: [3], order: ['high', 'classic'], lead: ['high'] },
+  ]);
+  eq('captureTasks: every row lands in exactly one task', t.flatMap((x) => x.rows).sort((a, b) => a - b), mixed.map((_, i) => i));
+  eq('captureTasks: no task puts Classic (which destroys the mirror) before a lead capture', t.every((x) => x.lead.every((c) => x.order.indexOf(c) < Math.max(0, x.order.indexOf('classic')) || !x.order.includes('classic'))), true);
+  eq('captureTasks: a lead holds only captures of its key', t.every((x) => x.lead.every((c) => mirrorKey(c) === mirrorKey(x.lead[0]))), true);
+  eq('warmOrder: Classic never warmed, the lead last', t.map(warmOrder), [['medium', 'fx:high-shed'], ['fx:waterdetail', 'fx:watermirror', 'fx:watermirror-halfrate'], ['high']]);
+  const two = captureTasks([row('high', 'fx:watermirror')]);
+  eq('captureTasks: a row with two mirror keys stays with its first (the other then reports compiling)', two, [{ rows: [0], order: ['high', 'fx:watermirror'], lead: ['high'] }]);
+  const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
+  const river = rowsForScene(plan.rows, 'holtburg-river-noon');
+  const rt = captureTasks(river);
+  eq('water plan, river: the waterdetail-vs-watermirror row runs in a task led by fx:watermirror, the shed row in the plain task', [
+    rt.findIndex((x) => x.rows.some((i) => river[i].a === 'fx:waterdetail' && river[i].b === 'fx:watermirror')) > 0,
+    rt.find((x) => x.lead.includes('fx:watermirror'))?.order[0],
+    rt[0].lead.length, rt[0].rows.some((i) => river[i].b === 'fx:high-shed'), rt[0].order[0], rt[0].order[rt[0].order.length - 1],
+  ], [true, 'fx:watermirror', 0, true, 'classic', 'classic@end']);
+
+  const capRep = (captures: SceneReport['captures']): SceneReport => ({ name: 'river', teleport: 'x', timeOfDay: 0.5, rows: [], captures, cost: {} });
+  const bad = overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'compiling', rendered: false, pendingCompiles: 4 } }])], 'water');
+  eq('verdict: a capture whose mirror was still compiling inside the task fails the run, naming it', [bad.pass, bad.failures.length, /fx:watermirror \(capture task 1\) drew no mirror/.test(bad.failures[0] ?? '')], [false, 1, true]);
+  const good = overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'rendered', rendered: true, pendingCompiles: 0 } }, { task: 0, name: 'high', mirror: { reason: 'indoor', rendered: false, pendingCompiles: 0 } }, { task: 0, name: 'classic', mirror: null }])], 'water');
+  eq('verdict: a mirror that rendered, or skipped for a real reason, or none at all, passes', good.pass, true);
+  const mdM = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'rendered', rendered: true, pendingCompiles: 0 } }, { task: 0, name: 'classic', mirror: null }])] });
+  eq('markdown: the in-task mirror table lists each capture with a mirror, and only those', [mdM.includes('## Water mirror inside the capture task'), mdM.includes('| river | 1 | fx:watermirror | rendered | true | 0 |'), mdM.includes('| river | 0 | classic |')], [true, true, false]);
+
+  const cs = (cpu: number[], busy: number[]) => costSummary([{ frameMs: [16], renderCpuMs: cpu, gpuMs: [1], busyGpuMs: busy }]);
+  // The half-rate lever alternates full and cheap frames: the median reads the cheap one, the mean the average.
+  const costScene: SceneReport = { name: 'river', teleport: 'x', timeOfDay: 0.5, rows: [], cost: {
+    'fx:none': cs([1, 1, 1, 1], [0.5]), 'fx:water': cs([1.2, 1.2, 1.2, 1.2], [0.6]),
+    'fx:waterdetail': cs([2, 2, 2, 2], [1]), 'fx:watermirror': cs([3, 3, 3, 3], [2]), 'fx:watermirror-halfrate': cs([3, 2, 3, 2, 2], [1.5]),
+    low: cs([1.5, 1.5], [0.7]),
+  } };
+  const d = costDeltaRows([costScene]);
+  const by = (l: string) => d.find((x) => x.label === l);
+  eq('cost deltas: only pairs with both sides measured (no fx:low-nowater, no all-levers here)', d.map((x) => x.label), ['water Low alone', 'mirror', 'mirror half-rate']);
+  eq('cost deltas: B minus A, mean and median', [by('water Low alone')!.renderCpuMs!.mean.toFixed(3), by('mirror')!.renderCpuMs, by('mirror')!.busyGpuMs], ['0.200', { mean: 1, median: 1 }, { mean: 1, median: 1 }]);
+  eq('cost deltas: the half-rate lever, mean 0.4 against a median of 0', [by('mirror half-rate')!.renderCpuMs!.mean.toFixed(3), by('mirror half-rate')!.renderCpuMs!.median], ['0.400', 0]);
+  eq('cost deltas: Low with and without water is a pair', COST_DELTAS.some((x) => x.a === 'fx:low-nowater' && x.b === 'low'), true);
+  eq('cost deltas: every pair names valid captures', COST_DELTAS.every((x) => { variantSpec(x.a); variantSpec(x.b); return true; }), true);
+  const mdD = renderMarkdown({ ...report, scenes: [costScene] });
+  eq('markdown: a cost deltas section with mean / median per pair', [mdD.includes('## Cost deltas (B minus A, ms; mean / median)'), mdD.includes('| river | mirror half-rate | fx:waterdetail | fx:watermirror-halfrate | 0.400 / 0.000 |')], [true, true]);
+  eq('markdown: no deltas section when no pair was measured', renderMarkdown(costRep({ low: base0 })).includes('Cost deltas'), false);
 }
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
