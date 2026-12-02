@@ -39,9 +39,8 @@
  * flipped 2026-12-01 after GPU run 3: 4x frozen arrival frame -32%, no
  * deadline flush, full ring shown at state 5). `?arrivalslice=0` turns it off
  * on every build. With the switch off, or in the upstream edition without
- * `?arrivalslice=1`, `arrive`
- * calls loadAround exactly as before, the policy is undefined and the hold
- * is always false.
+ * `?arrivalslice=1`, `arrive` calls loadAround exactly as before, the policy
+ * is undefined and the hold is always false.
  */
 import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { isDreamWeave } from '../edition.js';

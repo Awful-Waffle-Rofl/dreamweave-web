@@ -579,7 +579,10 @@ describe('(h) the switch', () => {
     expect(on('', true, false, false)).toBe(false);
     expect(on('', true, false, true)).toBe(true);
     expect(on('', false, false, true)).toBe(false);
+    // A deployed build (no URL overrides) can still turn it off.
+    expect(on('?arrivalslice=0', true, false)).toBe(false);
     for (const v of ['0', 'false', 'OFF', 'no']) {
+      expect(on(`?arrivalslice=${v}`, true, false)).toBe(false);
       expect(on(`?arrivalslice=${v}`, true, true, true)).toBe(false);
       expect(on(`?arrivalslice=${v}`, false, true)).toBe(false);
     }
