@@ -24,7 +24,7 @@ Citations are relative to the repo at 3d647e7. `three:` means three 0.186.1 `src
 
 ## 1. Goals and non-goals
 
-**Goal.** Ship the three tiers above. Classic stays pixel-identical. Low and Medium programs for non-water materials do not change. Every new per-frame cost is named and measured.
+**Goal.** Ship the three tiers above. Classic stays pixel-identical. Programs for non-water materials do not change, except fine land blend overlays, which gain the shore-foam branch from Medium (it does no work off water cells). Every new per-frame cost is named and measured.
 
 **Non-goals:**
 - Transparency, refraction or a lake bed (retail has none, `main.ts:2903-2910`).
