@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { fitPlanarUv, followViewerFrame, wrapUnit } from '../packages/renderer/src/dreamweave/world/skyFollow.js';
+import { makeSkyEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 
 afterEach(() => { resetEdition(); });
 
@@ -162,6 +163,23 @@ describe('DreamWeave sky follow: positions are continuous across a landblock lin
     expect(b.y).toBe(0);
   });
 
+  it('the emitter frame source a Setup sky object\'s particles ride follows the viewer', () => {
+    DW();
+    const sky = skyWith([{ gfx: 0x02000714, velX: 0, velY: 0, properties: 0 }]);
+    const anchor = (sky as unknown as { setupSkyEntries: Array<{ anchor: THREE.Object3D }> }).setupSkyEntries[0].anchor;
+    const src = makeSkyEmitterFrameSource(anchor, anchor.userData.skyFrame, { x: 0, y: 0, z: 250 });
+    const origin = (): THREE.Vector3 => {
+      const pos = new THREE.Vector3(); const cell = new THREE.Vector3();
+      expect(src.getFrame(pos, new THREE.Quaternion())).toBe(true);
+      src.cellOrigin!(cell);
+      return pos.add(cell);
+    };
+    for (const x of [191.9, 192.1, 32532]) {
+      sky.updateSkyObjectPositions(new THREE.Vector3(x, 60, 500));
+      expect(origin().toArray()).toEqual([x, 0, 500]);
+    }
+  });
+
   it('followViewerFrame leaves a weather frame alone and centres the rest', () => {
     const f = { local: new THREE.Vector3(1, 2, 3), cell: new THREE.Vector3(4, 5, 6) };
     followViewerFrame(0x4, new THREE.Vector3(10, 20, 30), f);
@@ -200,6 +218,27 @@ describe('DreamWeave sky follow: the clouds stay fixed over the world', () => {
       }
     });
   }
+
+  it('the scroll and the parallax compose: after update(37.3) the offset is wrap(scroll + parallax), and a frozen clock leaves only the parallax', () => {
+    DW();
+    const sky = skyWith([CLOUD]);
+    const cam = new THREE.Vector3(32532, 94, 34461);
+    sky.updateSkyObjectPositions(cam);
+    // The parallax term from the dome's own fit (about u += x / 5000, v -= z / 5000, three axes; the fixture's UVs
+    // are rounded to 4 places, so use the fitted slopes, not the round number).
+    const fit = fitPlanarUv(domeGeometry())!;
+    const pu = fit.ux * cam.x + fit.uz * cam.z, pv = fit.vx * cam.x + fit.vz * cam.z;
+    const map = entries(sky)[0].litMaterials[0].material.map!;
+    sky.update(37.3);
+    expect(map.offset.x).toBeCloseTo(wrapUnit((37.3 * CLOUD.velX) % 1 + pu), 6);
+    expect(map.offset.y).toBeCloseTo(wrapUnit((37.3 * CLOUD.velY) % 1 + pv), 6);
+    sky.freezeTimeOfDay(0.5);
+    sky.update(5);
+    sky.update(5);
+    expect(map.offset.x).toBeCloseTo(wrapUnit(pu), 6);
+    expect(map.offset.y).toBeCloseTo(wrapUnit(pv), 6);
+    expect(sky.cloudTime).toBe(0);
+  });
 
   it('the offset handed to the GPU stays in [0, 1) far from the origin', () => {
     DW();

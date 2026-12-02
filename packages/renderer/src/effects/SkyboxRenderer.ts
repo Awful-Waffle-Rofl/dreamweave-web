@@ -7,7 +7,7 @@ import {
   applyRetailLighting, setSkyDiffuse, lightColourRule,
 } from '../models/RetailLighting.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
-import { applyCloudParallax, followViewerFrame } from '../dreamweave/world/skyFollow.js';
+import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
 
 /**
  * Helper: extract RGB from AC ARGB uint32 color → THREE.Color.
@@ -948,6 +948,11 @@ export class SkyboxRenderer {
     return this.ambientLight;
   }
 
+  /** Seconds of cloud scroll (held by freezeTimeOfDay); Enhanced cloud detail drifts its noise by it. */
+  get cloudTime(): number {
+    return this.cloudUvTime;
+  }
+
   get currentTimeOfDay(): number {
     return this.timeOfDay;
   }
@@ -1769,13 +1774,16 @@ export class SkyboxRenderer {
         for (const lit of entry.litMaterials) {
           const map = lit.material.map;
           if (!map) continue;
-          map.offset.x = (this.cloudUvTime * skyObj.texVelocityX) % 1.0;
-          map.offset.y = (this.cloudUvTime * skyObj.texVelocityY) % 1.0;
+          map.offset.x = cloudScroll(this.cloudUvTime, skyObj.texVelocityX);
+          map.offset.y = cloudScroll(this.cloudUvTime, skyObj.texVelocityY);
           map.wrapS = THREE.RepeatWrapping;
           map.wrapT = THREE.RepeatWrapping;
         }
       }
     }
+    // DreamWeave: the cloud layers' parallax on top of the scroll, for the
+    // last viewer (dreamweave/world/skyFollow.ts).
+    if (isDreamWeave()) applyCloudParallax(this.skyObjectEntries, this.cloudUvTime, this.skyViewer, SKY_OBJ_SCALE);
   }
 
   /**

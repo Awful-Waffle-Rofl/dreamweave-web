@@ -3,7 +3,7 @@
  * the fragment patch, and the feature's lifecycle on real retail sky materials (patched only while on, restored
  * exactly when off). Every assertion calls the shipped functions (no source text is read).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, GFX_FEATURES, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -13,7 +13,7 @@ import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dre
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import {
-  CLOUDS_CACHE_KEY, CLOUDS_DEBUG_INFO, CLOUDS_DEBUG_PROBE, CLOUDS_HOOK_ID, cloudMaterials, createCloudsInstaller, installClouds, type CloudsFeature,
+  CLOUD_NOISE_DRIFT, CLOUDS_CACHE_KEY, CLOUDS_DEBUG_INFO, CLOUDS_DEBUG_PROBE, CLOUDS_HOOK_ID, cloudMaterials, createCloudsInstaller, installClouds, type CloudsFeature,
 } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { buildCloudNoise, cloudNoiseAt, CLOUD_NOISE_SIZE, createCloudNoiseTexture } from '../packages/renderer/src/dreamweave/gfx/clouds/noise.js';
 import { bsplineWeights, CLOUD_PATCH_MARK, erodeAlpha, patchCloudFragment } from '../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
@@ -72,7 +72,7 @@ interface Rig {
   group: THREE.Group;
   cloud: ReturnType<typeof skyMaterial>;
   other: ReturnType<typeof skyMaterial>;
-  env: GfxWorldEnv & { sealed: boolean };
+  env: GfxWorldEnv & { sealed: boolean; cloudT: number };
   debug: GfxDebugTools;
   feature: () => CloudsFeature;
   frame(): void;
@@ -87,10 +87,10 @@ function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
   group.add(pivotWith(other, false), pivotWith(cloud, true));
   const sun = new THREE.DirectionalLight();
   sun.position.set(0, 200, 50);
-  const env = { ...NULL_ENV, sealed: false, skyObjects: () => group, sealedInterior: () => env.sealed, sun: () => sun } as Rig['env'];
+  const env = { ...NULL_ENV, sealed: false, cloudT: 0, skyObjects: () => group, sealedInterior: () => env.sealed, sun: () => sun, cloudTime: () => env.cloudT } as Rig['env'];
   let hook: GfxFrameHook | null = null;
   let feature: CloudsFeature | null = null;
-  const installer = createCloudsInstaller({ now: () => 12.5 }, (f) => { feature = f; });
+  const installer = createCloudsInstaller((f) => { feature = f; });
   const capture: GfxFeatureInstaller = (rt) => installer({
     ...rt,
     pipeline: {
@@ -314,6 +314,56 @@ describe('clouds: lifecycle', () => {
     r.frame();
     expect(u.dwCloudOn.value).toBe(1);
     r.inst.uninstall();
+  });
+
+  it('re-enabling reuses the cached program: the uniforms it compiled with are the ones the stand-down still drives', () => {
+    // three.js runs onBeforeCompile only on a program-cache miss (per material, by customProgramCacheKey); on a hit
+    // the material keeps the uniform objects of its first compile. Emulate that cache.
+    const cache = new Map<string, Record<string, THREE.IUniform>>();
+    const compileCached = (m: THREE.Material): Record<string, THREE.IUniform> => {
+      const key = m.customProgramCacheKey();
+      let u = cache.get(key);
+      if (!u) { u = compile(m).uniforms; cache.set(key, u); }
+      return u;
+    };
+    const r = rig('low');
+    r.frame();
+    const held = compileCached(r.cloud); // first compile: miss
+    expect(held.dwCloudOn.value).toBe(1);
+    r.ctrl.setPreset('classic');
+    compileCached(r.cloud); // the retail key
+    r.ctrl.setPreset('low');
+    r.frame();
+    expect(compileCached(r.cloud)).toBe(held); // a hit: the GPU keeps reading the first compile's uniforms
+    r.env.sealed = true;
+    r.frame();
+    expect(held.dwCloudOn.value).toBe(0);
+    r.env.sealed = false;
+    r.frame();
+    expect(held.dwCloudOn.value).toBe(1);
+    r.debug.set(CLOUDS_DEBUG_PROBE, true);
+    expect(held.dwCloudProbe.value).toBe(1);
+    r.debug.set(CLOUDS_DEBUG_PROBE, false);
+    r.inst.uninstall();
+  });
+
+  it('the noise drift follows the sky\'s cloud clock, not the wall clock (freezeTimeOfDay pins it)', () => {
+    const r = rig('low');
+    const spy = vi.spyOn(performance, 'now');
+    try {
+      r.env.cloudT = 40;
+      spy.mockReturnValue(1000);
+      r.frame();
+      const u = compile(r.cloud).uniforms;
+      const a = (u.dwCloudDrift.value as THREE.Vector2).clone();
+      spy.mockReturnValue(987654);
+      r.frame();
+      expect((u.dwCloudDrift.value as THREE.Vector2).toArray()).toEqual(a.toArray());
+      expect(a.x).toBeCloseTo((40 * CLOUD_NOISE_DRIFT[0]) % 1, 12);
+      r.env.cloudT = 41;
+      r.frame();
+      expect((u.dwCloudDrift.value as THREE.Vector2).x).not.toBeCloseTo(a.x, 6);
+    } finally { spy.mockRestore(); r.inst.uninstall(); }
   });
 
   it('the probe switch reaches the compiled uniform', () => {
