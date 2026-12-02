@@ -349,7 +349,7 @@ import { currentObjectAmbientScale, setCellLighting } from '../models/RetailLigh
 import { stripClonedObjectLights } from '../effects/ObjectLights.js';
 import { stripHeldCopies } from '../models/WieldedItemVisual.js';
 import { reconcileKeyedChildren, replaceIfChanged, type KeyedEl } from './InventoryPanelInPlace.js';
-import { gatePaperdollRedraw, wornLookSigs, type PaperdollLookState } from './PaperdollRedrawGate.js';
+import { PAPERDOLL_LOOK_SETTLE_MS, gatePaperdollRedraw, wornLookSigs, type PaperdollLookState } from './PaperdollRedrawGate.js';
 
 /** gmCGSkillsPage row template 0x2100004c:0x100002ff is 421x26. */
 export const CHARGEN_SKILL_ROW_HEIGHT = 26;
@@ -2231,6 +2231,13 @@ export class GameUI {
   private playerLookKey: string | null = null;
   /** The worn items the last ObjDescEvent saw (the player state's), until setInventoryData brings equippedItems up to date. */
   private paperdollEquipHint: readonly EquippedItem[] | null = null;
+  /**
+   * An ObjDescEvent whose look changed with no worn change yet ('unsettled'): settled by the next inventory sync
+   * that changes the worn list (setInventoryData), or as a non-equip look change after PAPERDOLL_LOOK_SETTLE_MS.
+   */
+  private paperdollLookPending: { lookKey: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** Unsubscribes the portrait from the Enhanced Graphics settings (setGfxController). */
+  private gfxPortraitUnsubscribe: (() => void) | null = null;
   /** PERF.inventory-equip-rebuild - the open inventory's cells for the in-place update (null = none / full build next). */
   private inventoryLive: InventoryLiveParts | null = null;
   /** Makes a cell key unique (a cell that is always rebuilt: a cooldown overlay, a pending item). */
@@ -14925,6 +14932,8 @@ export class GameUI {
     this.updateBurdenIndicator();
     // equippedItems is current now: the portrait gate reads it again.
     this.paperdollEquipHint = null;
+    // A look change waiting on the worn list (a cloak or a ring the client did not predict) settles here.
+    if (this.paperdollLookPending) this.settlePaperdollLook(false);
     if (this.inventoryVisible && (this.inventoryPanel || this.inventoryPanelHandle)) {
       // PERF.inventory-equip-rebuild - an equip, a pickup or a stack size rebuilds only the cells it changed.
       if (!this.updateInventoryPanelInPlace()) this.renderInventoryPanel();
@@ -18679,25 +18688,73 @@ export class GameUI {
    * rebuilt model (a running part blink carries on over the new look).
    */
   onPlayerObjDescChanged(event?: { lookKey: string; equipped: readonly EquippedItem[] }): void {
+    // A newer event, or a redraw for any other reason, replaces a look change still waiting to settle.
+    const pending = this.takePaperdollLookPending();
     if (event) {
       // PERF.inventory-equip-rebuild - an own ObjDescEvent (every wield and unwield brings one) redraws the
       // portrait only for an armor / clothing change or a look change that is not an equip (PaperdollRedrawGate).
-      this.playerLookKey = event.lookKey;
       this.paperdollEquipHint = event.equipped;
-      const drawn = this.paperdollDrawnModel === (this.uiHost?.playerModel ?? null) ? this.paperdollDrawn : null;
-      const gate = gatePaperdollRedraw(drawn, { ...wornLookSigs(event.equipped), lookKey: event.lookKey });
-      this.paperdollDrawn = gate.drawn;
-      if (!gate.redraw) {
-        // The kept portrait stands for this look (the same figure, or a cloak / jewelry change it does not show).
-        if (this.paperdollCanvasCache) this.paperdollCanvasCache.lookKey = event.lookKey;
-        return;
-      }
+      if (!this.gatePaperdollLook(event.lookKey, event.equipped, false)) return;
+    } else if (pending) {
+      // The redraw shows the figure as it is now: the waiting look.
+      this.playerLookKey = pending.lookKey;
     }
-    // The figure changed: a kept portrait is stale; a closed panel draws it again when it opens.
+    this.redrawPaperdollPortrait();
+  }
+
+  /** The figure changed: a kept portrait is stale; an open panel's portrait draws again, a closed one when it opens. */
+  private redrawPaperdollPortrait(): void {
     this.paperdollCanvasCache = null;
     const el = this.paperdollPortraitEl;
     if (!el?.isConnected || this.paperdollBlink) return;
     this.renderPaperdollToElement(el, 224, 214);
+  }
+
+  /**
+   * The ObjDescEvent gate for `lookKey` with `equipped` worn. True = redraw now. An unsettled verdict (the look
+   * changed, the worn list did not) waits for the inventory sync, unless `final` (the settle window ran out:
+   * nothing worn changed, so it was a non-equip look change).
+   */
+  private gatePaperdollLook(lookKey: string, equipped: readonly EquippedItem[], final: boolean): boolean {
+    const drawn = this.paperdollDrawnModel === (this.uiHost?.playerModel ?? null) ? this.paperdollDrawn : null;
+    const gate = gatePaperdollRedraw(drawn, { ...wornLookSigs(equipped), lookKey });
+    if (gate.verdict === 'unsettled' && !final) {
+      this.paperdollLookPending = { lookKey, timer: setTimeout(() => this.settlePaperdollLook(true), PAPERDOLL_LOOK_SETTLE_MS) };
+      return false;
+    }
+    this.playerLookKey = lookKey;
+    this.paperdollDrawn = gate.drawn;
+    if (gate.verdict === 'skip') {
+      // The kept portrait stands for this look (the same figure, or a cloak / jewelry change it does not show).
+      if (this.paperdollCanvasCache) this.paperdollCanvasCache.lookKey = lookKey;
+      return false;
+    }
+    return true;
+  }
+
+  /** The waiting look change, its timer stopped (null when none). */
+  private takePaperdollLookPending(): { lookKey: string } | null {
+    const p = this.paperdollLookPending;
+    if (!p) return null;
+    clearTimeout(p.timer);
+    this.paperdollLookPending = null;
+    return p;
+  }
+
+  /**
+   * Settle the waiting look change: on an inventory sync (`timedOut` false) only once the worn list changed (a
+   * cloak there skips, armor redraws); when the window ran out, as a non-equip look change (redraw).
+   */
+  private settlePaperdollLook(timedOut: boolean): void {
+    const p = this.paperdollLookPending;
+    if (!p) return;
+    const equipped = this.paperdollEquipHint ?? this.equippedItems;
+    if (!timedOut) {
+      const drawn = this.paperdollDrawnModel === (this.uiHost?.playerModel ?? null) ? this.paperdollDrawn : null;
+      if (gatePaperdollRedraw(drawn, { ...wornLookSigs(equipped), lookKey: p.lookKey }).verdict === 'unsettled') return;
+    }
+    this.takePaperdollLookPending();
+    if (this.gatePaperdollLook(p.lookKey, equipped, true)) this.redrawPaperdollPortrait();
   }
 
   /**
@@ -30743,6 +30800,11 @@ export class GameUI {
   private gfxSoftware: () => boolean = () => false;
   setGfxController(c: GfxController | null, isSoftware: () => boolean = () => false): void {
     this.gfxController = c; this.gfxSoftware = isSoftware;
+    // PERF.inventory-equip-rebuild - a preset or effect change can change the portrait's pixels (the anisotropy
+    // boost re-samples every registered texture: install/look's setAnisotropyBoost), so the kept portrait is
+    // dropped and the next panel build draws it again.
+    this.gfxPortraitUnsubscribe?.();
+    this.gfxPortraitUnsubscribe = c ? c.subscribe(() => { this.paperdollCanvasCache = null; }) : null;
   }
 
   /** LScape min_ambient for the era's brightness (main.ts → SkyboxRenderer.setLandscapeMinAmbient). */

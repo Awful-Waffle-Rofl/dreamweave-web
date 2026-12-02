@@ -58,28 +58,45 @@ export function appearanceLookKey(a: AppearanceLike): string {
   ]);
 }
 
+/** What an own ObjDescEvent means for the portrait (paperdollRedrawVerdict). */
+export type PaperdollVerdict = 'redraw' | 'skip' | 'unsettled';
+
 /**
- * True when an ObjDescEvent bringing `now` needs the portrait drawn again, given the look it was last drawn
- * with (`drawn`; null = never drawn or invalidated).
- *  - same ObjDesc content: the figure looks the same (a weapon, a ring, a sigil): no.
- *  - the worn armor / clothing changed: yes.
- *  - only other worn items changed (the cloak): no, by the owner's ruling.
- *  - no worn item changed: a look change that is not an equip (barber, Show Helm, dye): yes.
+ * How long a look change with no worn change waits for the inventory update that may explain it before it is
+ * taken for a non-equip look change and redrawn (GameUI.onPlayerObjDescChanged). ACE broadcasts the ObjDescEvent
+ * before the wield's own messages (Creature_Equipment.cs TryEquipObjectWithBroadcasting, then Player_Inventory.cs
+ * TryEquipObjectWithNetworking), and a wield the client did not predict (a ground wield, a server-side equip)
+ * reaches the equipment model only with them, then GameUI on the next frame's inventory sync: normally the same
+ * frame or the next. 400 ms covers several frames even at a 4x-throttled frame rate (about 100 ms a frame);
+ * the barber or Show Helm redraw lands at most that late.
  */
-export function paperdollNeedsRedraw(drawn: PaperdollLookState | null, now: PaperdollLookState): boolean {
-  if (!drawn) return true;
-  if (now.lookKey !== null && drawn.lookKey !== null && now.lookKey === drawn.lookKey) return false;
-  if (now.armorSig !== drawn.armorSig) return true;
-  if (now.otherSig !== drawn.otherSig) return false;
-  return true;
+export const PAPERDOLL_LOOK_SETTLE_MS = 400;
+
+/**
+ * What an ObjDescEvent bringing `now` means for the portrait last drawn with `drawn` (null = never drawn or
+ * invalidated):
+ *  - same ObjDesc content: the figure looks the same (a weapon, a ring, a sigil): skip.
+ *  - the worn armor / clothing changed: redraw.
+ *  - only other worn items changed (the cloak): skip, by the owner's ruling.
+ *  - no worn item changed: unsettled. Either a look change that is not an equip (barber, Show Helm, dye), which
+ *    redraws, or an equip whose inventory update has not reached the worn list yet (a cloak or a ring the client
+ *    did not predict), which must not. The caller waits for that update (PAPERDOLL_LOOK_SETTLE_MS at most).
+ */
+export function paperdollRedrawVerdict(drawn: PaperdollLookState | null, now: PaperdollLookState): PaperdollVerdict {
+  if (!drawn) return 'redraw';
+  if (now.lookKey !== null && drawn.lookKey !== null && now.lookKey === drawn.lookKey) return 'skip';
+  if (now.armorSig !== drawn.armorSig) return 'redraw';
+  if (now.otherSig !== drawn.otherSig) return 'skip';
+  return 'unsettled';
 }
 
 /**
- * paperdollNeedsRedraw, plus the state to keep: a skipped event's look is absorbed (the portrait stands for it,
+ * paperdollRedrawVerdict, plus the state to keep: a skipped event's look is absorbed (the portrait stands for it,
  * by the ruling), so a later non-equip look change is judged against it. Without that, the barber after a cloak
  * went on would read as "only other worn items changed" and be skipped.
  */
-export function gatePaperdollRedraw(drawn: PaperdollLookState | null, now: PaperdollLookState): { redraw: boolean; drawn: PaperdollLookState | null } {
-  if (paperdollNeedsRedraw(drawn, now)) return { redraw: true, drawn };
-  return { redraw: false, drawn: drawn && { armorSig: drawn.armorSig, otherSig: now.otherSig, lookKey: now.lookKey ?? drawn.lookKey } };
+export function gatePaperdollRedraw(drawn: PaperdollLookState | null, now: PaperdollLookState): { verdict: PaperdollVerdict; drawn: PaperdollLookState | null } {
+  const verdict = paperdollRedrawVerdict(drawn, now);
+  if (verdict !== 'skip') return { verdict, drawn };
+  return { verdict, drawn: drawn && { armorSig: drawn.armorSig, otherSig: now.otherSig, lookKey: now.lookKey ?? drawn.lookKey } };
 }

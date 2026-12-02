@@ -13,12 +13,12 @@
  *
  * Real GameUI in happy-dom, a stub layout renderer and a fake WebGL renderer that counts doll draws.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { reconcileKeyedChildren, replaceIfChanged } from '../packages/renderer/src/ui/InventoryPanelInPlace.js';
 import {
-  PAPERDOLL_ARMOR_MASK, appearanceLookKey, gatePaperdollRedraw, paperdollNeedsRedraw, wornLookSigs,
+  PAPERDOLL_ARMOR_MASK, PAPERDOLL_LOOK_SETTLE_MS, appearanceLookKey, gatePaperdollRedraw, paperdollRedrawVerdict, wornLookSigs,
 } from '../packages/renderer/src/ui/PaperdollRedrawGate.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -90,35 +90,35 @@ describe('PERF.inventory-equip-rebuild - PaperdollRedrawGate (owner ruling: armo
     expect(appearanceLookKey({ ...a, visualDescSequence: 3 } as never)).toBe(appearanceLookKey({ ...a, visualDescSequence: 4 } as never));
   });
   it('never drawn: draw', () => {
-    expect(paperdollNeedsRedraw(null, state(base, look(1)))).toBe(true);
+    expect(paperdollRedrawVerdict(null, state(base, look(1)))).toBe('redraw');
   });
   it('a weapon, a ring, a necklace or a sigil (the same ObjDesc): no redraw', () => {
     const drawn = state(base, look(1));
     for (const slot of [WEAPON, RING, NECK, 0x10000000]) {
-      expect(paperdollNeedsRedraw(drawn, state([...base, { id: 9, slot }], look(1)))).toBe(false);
+      expect(paperdollRedrawVerdict(drawn, state([...base, { id: 9, slot }], look(1)))).toBe('skip');
     }
   });
   it('armor or clothing put on or taken off: redraw', () => {
     const drawn = state(base, look(1));
-    expect(paperdollNeedsRedraw(drawn, state([...base, { id: 2, slot: 0x200 }], look(2)))).toBe(true);
-    expect(paperdollNeedsRedraw(drawn, state([], look(3)))).toBe(true);
+    expect(paperdollRedrawVerdict(drawn, state([...base, { id: 2, slot: 0x200 }], look(2)))).toBe('redraw');
+    expect(paperdollRedrawVerdict(drawn, state([], look(3)))).toBe('redraw');
     // A look key not known (null) still redraws on an armor change.
-    expect(paperdollNeedsRedraw(state(base, null), state([], null))).toBe(true);
+    expect(paperdollRedrawVerdict(state(base, null), state([], null))).toBe('redraw');
   });
   it('a cloak changes the ObjDesc but not the portrait (ruling): no redraw', () => {
-    expect(paperdollNeedsRedraw(state(base, look(1)), state([...base, { id: 7, slot: CLOAK }], look(4)))).toBe(false);
+    expect(paperdollRedrawVerdict(state(base, look(1)), state([...base, { id: 7, slot: CLOAK }], look(4)))).toBe('skip');
   });
-  it('a look change with no worn change (barber, Show Helm, dye): redraw', () => {
-    expect(paperdollNeedsRedraw(state(base, look(1)), state(base, look(5)))).toBe(true);
+  it('a look change with no worn change is unsettled: a barber, or an equip whose inventory update is still to come', () => {
+    expect(paperdollRedrawVerdict(state(base, look(1)), state(base, look(5)))).toBe('unsettled');
   });
-  it('the barber after a skipped cloak still redraws (the skipped look is absorbed)', () => {
+  it('the barber after a skipped cloak is judged as a look change (the skipped look is absorbed)', () => {
     let drawn: ReturnType<typeof state> | null = state(base, look(1));
     const cloak = [...base, { id: 7, slot: CLOAK }];
     let g = gatePaperdollRedraw(drawn, state(cloak, look(4)));
-    expect(g.redraw).toBe(false);
+    expect(g.verdict).toBe('skip');
     drawn = g.drawn;
     g = gatePaperdollRedraw(drawn, state(cloak, look(6)));
-    expect(g.redraw).toBe(true);
+    expect(g.verdict).toBe('unsettled'); // the caller settles it as a look change (no worn change follows)
   });
 });
 
@@ -272,9 +272,16 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
     // Boots off: armor.
     ui.onPlayerObjDescChanged({ lookKey: look(3), equipped: worn({ ...dirk, slot: WEAPON }, { ...ring, slot: RING }, { ...cloak, slot: CLOAK }) });
     expect(dollDraws).toBe(++draws);
-    // The barber: no worn change.
-    ui.onPlayerObjDescChanged({ lookKey: look(4), equipped: worn({ ...dirk, slot: WEAPON }, { ...ring, slot: RING }, { ...cloak, slot: CLOAK }) });
-    expect(dollDraws).toBe(++draws);
+    // The barber: no worn change. It waits for an inventory sync that never comes, then draws.
+    vi.useFakeTimers();
+    try {
+      ui.onPlayerObjDescChanged({ lookKey: look(4), equipped: worn({ ...dirk, slot: WEAPON }, { ...ring, slot: RING }, { ...cloak, slot: CLOAK }) });
+      expect(dollDraws).toBe(draws);
+      vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS);
+      expect(dollDraws).toBe(++draws);
+    } finally {
+      vi.useRealTimers();
+    }
     // Streamed files / a context restore (no event): always.
     ui.onPlayerObjDescChanged();
     expect(dollDraws).toBe(++draws);
@@ -290,5 +297,121 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
     expect(dollDraws).toBe(draws);
     ui.toggleInventory();
     expect(dollDraws).toBe(++draws);
+  });
+  /** The portrait drawn now, from the worn list `equipped` (an inventory sync, then a redraw that is not an event). */
+  const drawnWith = (equipped: Array<Record<string, unknown>>) => {
+    set(equipped);
+    ui.onPlayerObjDescChanged();
+    return dollDraws;
+  };
+
+  it('a cloak whose ObjDescEvent arrives before the worn list does (a wield the client did not predict) never redraws', () => {
+    vi.useFakeTimers();
+    try {
+      const draws = drawnWith([{ ...boots, slot: BOOTS }]);
+      // The event names the worn list as it still is (no cloak yet), with the cloak's new look.
+      ui.onPlayerObjDescChanged({ lookKey: 'cloak-on', equipped: [{ ...boots, slot: BOOTS }] });
+      expect(dollDraws).toBe(draws);
+      // An inventory sync with nothing worn changed does not settle it either.
+      set([{ ...boots, slot: BOOTS }]);
+      expect(dollDraws).toBe(draws);
+      // The wield's own inventory update: only a non-armor item changed, so the ruling's skip.
+      set([{ ...boots, slot: BOOTS }, { ...cloak, slot: CLOAK }]);
+      vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS * 3);
+      expect(dollDraws).toBe(draws);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('armor whose ObjDescEvent arrives first redraws at the inventory sync, without waiting out the window', () => {
+    vi.useFakeTimers();
+    try {
+      const draws = drawnWith([{ ...boots, slot: BOOTS }]);
+      ui.onPlayerObjDescChanged({ lookKey: 'boots-off', equipped: [{ ...boots, slot: BOOTS }] });
+      expect(dollDraws).toBe(draws);
+      set([]);
+      expect(dollDraws).toBe(draws + 1);
+      vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS * 3);
+      expect(dollDraws).toBe(draws + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('another figure (a relog) is a new look: the same look key and worn list draw it', () => {
+    const worn = [{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }] as never[];
+    const draws = drawnWith([{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }]);
+    ui.onPlayerObjDescChanged({ lookKey: 'relog-look', equipped: worn });
+    ui.onPlayerObjDescChanged({ lookKey: 'relog-look', equipped: worn });
+    expect(dollDraws).toBe(draws); // control: the same figure with the same look is not drawn again
+    ui.uiHost.playerModel = playerFigure();
+    ui.onPlayerObjDescChanged({ lookKey: 'relog-look', equipped: worn });
+    expect(dollDraws).toBe(draws + 1);
+  });
+
+  it('a press held inside the panel holds an inventory change until its release, then one full build applies it', async () => {
+    set([{ ...boots, slot: BOOTS }]);
+    const before = fresh;
+    const cell = cellOf(apple.id) as HTMLElement;
+    cell.dispatchEvent(new domWindow.Event('pointerdown', { bubbles: true }));
+    try {
+      set([{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }]);
+      expect(cellOf(dirk.id)).not.toBeNull(); // nothing applied yet
+      expect(fresh).toBe(before);
+    } finally {
+      domWindow.document.dispatchEvent(new domWindow.Event('pointerup', { bubbles: true }));
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fresh).toBe(before + 1);
+    expect(cellOf(dirk.id)).toBeNull();
+    set([{ ...boots, slot: BOOTS }]);
+  });
+
+  it('another client-rules object (the era) takes the full build', () => {
+    set([{ ...boots, slot: BOOTS }]);
+    const before = fresh;
+    const rules = ui.clientRules;
+    try {
+      ui.clientRules = { ...rules };
+      set([{ ...boots, slot: BOOTS }]);
+      expect(fresh).toBe(before + 1);
+    } finally {
+      ui.clientRules = rules;
+      set([{ ...boots, slot: BOOTS }]);
+    }
+  });
+
+  it('a drop on a cell kept through a reorder names its new index', () => {
+    set([{ ...boots, slot: BOOTS }], [dirk, apple, bread, boots, ring, cloak]);
+    const appleCell = cellOf(apple.id) as HTMLElement;
+    const before = fresh;
+    set([{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }], [dirk, apple, bread, boots, ring, cloak]);
+    expect(fresh).toBe(before);
+    expect(cellOf(apple.id)).toBe(appleCell); // kept, now first
+    const drops: Array<{ cellIndex?: number; cellItemId?: number }> = [];
+    ui.itemListDrop = (t: { cellIndex?: number; cellItemId?: number }) => { drops.push(t); };
+    try {
+      appleCell.dispatchEvent(new domWindow.Event('drop', { bubbles: true, cancelable: true }));
+    } finally {
+      delete ui.itemListDrop;
+    }
+    expect(drops).toEqual([expect.objectContaining({ cellItemId: apple.id, cellIndex: 0 })]);
+    set([{ ...boots, slot: BOOTS }]);
+  });
+  it('an Enhanced Graphics change drops the kept portrait: the next panel build draws it again', () => {
+    let notify: (() => void) | null = null;
+    ui.setGfxController({ get: () => ({}), subscribe: (fn: () => void) => { notify = fn; return () => { notify = null; }; } } as never);
+    try {
+      const draws = drawnWith([{ ...boots, slot: BOOTS }]);
+      ui.renderInventoryPanel();
+      expect(dollDraws).toBe(draws); // control: the kept portrait is shown again
+      notify!();
+      ui.renderInventoryPanel();
+      expect(dollDraws).toBe(draws + 1);
+    } finally {
+      ui.setGfxController(null);
+    }
+    expect(notify).toBeNull(); // unsubscribed
   });
 });
