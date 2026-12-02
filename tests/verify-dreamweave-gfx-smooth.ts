@@ -16,7 +16,7 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import {
-  createSmoothStep, installSmooth, pxPoolLight, PX_POOL_HOLD, SMOOTH_FRAGMENT, SMOOTH_FRAGMENT_PARS, SMOOTH_KINDS,
+  createSmoothStep, installSmooth, pxPoolLight, PX_POOL_HOLD, PX_POOL_SPREAD, SMOOTH_FRAGMENT, SMOOTH_FRAGMENT_PARS, SMOOTH_KINDS,
   SMOOTH_POOL_FN, SMOOTH_STEP_ID, type PxPoolLight,
 } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
 import {
@@ -313,17 +313,21 @@ describe('Phase 5: the soft pool term', () => {
     expect(nonZero).toBeGreaterThan(200);
   });
 
-  it('a torch over the floor: the rim is less than half as steep as the retail term\'s and nearly twice as wide, with no step', () => {
+  it('a torch over the floor spreads: it thins over several metres (no plateau and rim) and reaches well past retail\'s range (owner, 2026-12-02)', () => {
     const lp: Rgb = [0, 2.1, 0], L = staticLight(lp, TORCH_FALLOFF);
-    const step = 0.01, to = 6;
+    const step = 0.01, to = 10;
     const retail = profile((p) => retailStaticPointLight(p, UP, lp, WARM, 100, TORCH_FALLOFF)[0], to, step);
     const soft = profile((p) => pxPoolLight(L, p, UP)[0], to, step);
-    // Measured 2026-12-01: retail falls 90% -> 10% in 1.05 m at up to 1.23 per metre; the soft pool in 1.96 m at up to 0.50.
+    const lastLit = (v: number[]): number => { let i = v.length - 1; while (i >= 0 && !(v[i] > 0)) i--; return i * step; };
+    // Measured 2026-12-02: retail falls 90% -> 10% in 1.05 m (from 3.48 m) and is dark past 4.75 m; the spread pool falls
+    // over 4.84 m (from 1.53 m to 6.37 m) and is dark past 8.85 m. The first soft pool (#73) took 1.96 m.
     expect(fallWidth(retail, step)).toBeLessThan(1.2); // the control: retail's plateau ends in about a metre
-    expect(fallWidth(soft, step)).toBeGreaterThan(1.7 * fallWidth(retail, step));
-    expect(maxStep(soft)).toBeLessThan(0.45 * maxStep(retail));
+    expect(fallWidth(soft, step)).toBeGreaterThan(4 * fallWidth(retail, step));
+    expect(lastLit(soft)).toBeGreaterThan(1.6 * lastLit(retail));
+    expect(soft.findIndex((x) => x < 0.9 * soft[0]) * step).toBeLessThan(2); // no flat disc under the torch
+    expect(maxStep(soft)).toBeLessThan(0.2 * maxStep(retail));
     expect(maxStep(soft)).toBeLessThan(0.01); // 1 cm samples: continuous
-    expect(soft[0]).toBeGreaterThan(0.95 * WARM[0]); // under the torch it still reaches the light's colour
+    expect(soft[0]).toBeGreaterThan(0.85 * WARM[0]); // under the torch it still nearly reaches the light's colour
     expect(soft.at(-1)).toBe(0);
   });
 
@@ -393,9 +397,9 @@ describe('Phase 5: the soft pool term', () => {
     expect(pxPoolLight(dyn, FLOOR(0), DOWN, true)[0]).toBe(0);
   });
 
-  it('the range: zero at and beyond it, and fading to zero before it (no ring at the cut)', () => {
+  it('the reach (retail range x PX_POOL_SPREAD for a static light in front): zero at and beyond it, and fading to zero before it (no ring at the cut)', () => {
     const lp: Rgb = [0, 0, 0], N: Rgb = [-1, 0, 0];
-    const st = staticLight(lp, TORCH_FALLOFF), R = retailLightRange(TORCH_FALLOFF) * 1.3 / 1.5;
+    const st = staticLight(lp, TORCH_FALLOFF), R = retailLightRange(TORCH_FALLOFF) * 1.3 / 1.5 * PX_POOL_SPREAD;
     expect(pxPoolLight(st, [R, 0, 0], N)[0]).toBe(0);
     expect(pxPoolLight(st, [R - 0.01, 0, 0], N)[0]).toBeLessThan(1e-3);
     const hw: PxPoolLight = { position: lp, color: [2.25, 2.25, 2.25], distance: 15, decay: 1 };
@@ -411,9 +415,11 @@ describe('Phase 5: the soft pool term', () => {
     }
   });
 
-  it('the 1999 rule: static range = falloff, and a dynamic light is the 1999 wrap over max( d^2, 1 ) (no N.L / d)', () => {
-    const lp: Rgb = [0, 2, 0], st = staticLight(lp, TORCH_FALLOFF);
-    expect(pxPoolLight(st, FLOOR(Math.sqrt(16 - 4) + 0.01), UP, true)[0]).toBe(0); // d just past falloff 4
+  it('the 1999 rule: static reach = falloff x PX_POOL_SPREAD, and a dynamic light is the 1999 wrap over max( d^2, 1 ) (no N.L / d)', () => {
+    const lp: Rgb = [0, 2, 0], st = staticLight(lp, TORCH_FALLOFF), reach = 4 * PX_POOL_SPREAD;
+    expect(pxPoolLight(st, FLOOR(Math.sqrt(reach * reach - 4) + 0.01), UP, true)[0]).toBe(0); // d just past the reach
+    expect(pxPoolLight(st, FLOOR(Math.sqrt(reach * reach - 4) - 0.5), UP, true)[0]).toBeGreaterThan(0);
+    expect(pxPoolLight(st, FLOOR(Math.sqrt(reach * reach - 4) + 0.01), UP, false)[0]).toBeGreaterThan(0); // d3d reaches farther (falloff x 1.3)
     expect(pxPoolLight(st, FLOOR(3), UP, true)[0]).toBeGreaterThan(0);
     const dyn: PxPoolLight = { position: lp, color: [2.25, 2.25, 2.25], distance: retailLightRange(10), decay: 1 };
     for (const x of [0, 1, 3]) {
