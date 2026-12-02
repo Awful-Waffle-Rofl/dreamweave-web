@@ -76,6 +76,14 @@ export function isDreamWeave(): boolean { return state().edition === 'dreamweave
 export function automationAllowed(): boolean { return state().features.automation; }
 
 /**
+ * The auto-play switch (Auto Fight and Patrol, docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md): on
+ * exactly in the DreamWeave edition, off upstream (upstream has its own automation surface behind
+ * `automationAllowed()`). Separate from that switch on purpose: turning auto-play on never turns on the agent API,
+ * the relay or the plugin windows. A code constant per edition, never a config value.
+ */
+export function autoPlayAllowed(): boolean { return isDreamWeave(); }
+
+/**
  * Whether the client may send telemetry (the error, pre-world, world, automation, portal, objsend, move-limiter and
  * refusal reporters, and the web-origin reports). Off in the DreamWeave edition until an owner-approved backend exists.
  */

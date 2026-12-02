@@ -148,7 +148,7 @@ import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
-import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
+import { automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -15898,18 +15898,23 @@ async function main() {
       // AGENT.hosted-mcp-connector: /automation pair|unpair|claude connects Claude (its own allowlist, on the bridge).
       if (guardPairingChat(pairingChat)(message)) return; // DreamWeave fork: /automation pair|unpair|claude, off without automation
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
-      if (gameUI.automationAvailable && ubRuntime?.onChatSend(message)) return;
-      if (gameUI.automationAvailable && VT_COMMAND.test(message)) { gameUI.automationCommand(message); return; }
       // Mag-Tools' /mt, where the automation is (elsewhere /mt stays retail's unknown command).
-      if (gameUI.automationAvailable && magTools?.chat(message)) return;
-      if (gameUI.automationAvailable && goArrow?.chat(message)) return;
-      if (gameUI.automationAvailable && isAutomationCommand(message)) {
-        // /automation bar shows or hides Virindi Views' bar (automation/VvsBar.ts).
-        if (/\bpanel\s*$/i.test(message)) gameUI.toggleAutomationPanel();
-        else if (/\bbar\s*$/i.test(message)) gameUI.addSystemMessage(gameUI.toggleVvsBar(), chatColorFor(ChatMessageType.System), ChatMessageType.System);
-        else gameUI.toggleAutomationWindow();
-        return;
-      }
+      // DreamWeave fork: one routing function (dreamweave/automationEntry.ts) a test can call; none is asked when unavailable.
+      if (automationChatHandled(message, {
+        available: gameUI.automationAvailable,
+        ub: (m) => !!ubRuntime?.onChatSend(m),
+        vt: (m) => { if (!VT_COMMAND.test(m)) return false; gameUI.automationCommand(m); return true; },
+        mag: (m) => !!magTools?.chat(m),
+        goArrow: (m) => !!goArrow?.chat(m),
+        automation: (m) => {
+          if (!isAutomationCommand(m)) return false;
+          // /automation bar shows or hides Virindi Views' bar (automation/VvsBar.ts).
+          if (/\bpanel\s*$/i.test(m)) gameUI.toggleAutomationPanel();
+          else if (/\bbar\s*$/i.test(m)) gameUI.addSystemMessage(gameUI.toggleVvsBar(), chatColorFor(ChatMessageType.System), ChatMessageType.System);
+          else gameUI.toggleAutomationWindow();
+          return true;
+        },
+      })) return;
       retailCommands.onChatCommand(message, gameUI.commandSourceWindowId ?? MAIN_CHAT_WINDOW_ID);
     };
 
@@ -18305,7 +18310,12 @@ async function main() {
     }));
     // DreamWeave fork: guardStartAgent is the one automation switch for the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync, all built below.
     const startAgent = guardStartAgent(startAgentImpl);
-    function startAgentImpl(exposeApi: boolean): void {
+    function startAgentImpl(exposeApi: boolean): void { startAgentImplCore(exposeApi); }
+    // DreamWeave fork: the auto-play runtime (Auto Fight / Patrol): the same agent runtime, started headless (no
+    // window.__acAgent) and only under autoPlayAllowed(). Lazy: the auto-play toggle calls it on first use, so a player
+    // who never turns auto-play on pays nothing per frame. The plugin surfaces below stay unbuilt (pluginSurfacesAllowed).
+    const startAutoPlayRuntime = guardStartAutoPlay(() => startAgentImplCore(false));
+    function startAgentImplCore(exposeApi: boolean): void {
       if (exposeApi) agentApiExposed = true;
       if (agentStarted) return;
       agentStarted = true;
@@ -19090,6 +19100,10 @@ async function main() {
         },
       };
       const metaHost = vtankExprHost(agentApi, agentApi.routine, (text) => agentApi.routine.echo(text), metaGame);
+      // DreamWeave fork: the plugin surfaces (UB, UB maps and settings, Virindi Reporter, Mag-Tools, GoArrow, Splitpea) are
+      // built only under pluginSurfacesAllowed() (upstream's automationAllowed()); the auto-play runtime starts without them.
+      // Not re-indented, to keep this upstream block's diff minimal. BEGIN pluginSurfacesAllowed block.
+      if (pluginSurfacesAllowed()) {
       // UtilityBelt's /ub (docs/vtank-parity-gaps.md §11): every action through the agent API; what it lacks, here.
       const ubStore = new UbStore(() => (worldCharacterName ? { server: launcherWorldName ?? '', character: worldCharacterName } : null), () => { try { return globalThis.localStorage ?? null; } catch { return null; } });
       // UB's Dungeon Maps and Landscape Maps (ui/maps/UbMaps.ts): opt-in windows over the era's own DATs and world.
@@ -19262,6 +19276,7 @@ async function main() {
         carries: (cid) => { const w = spellComponentWcids.get(cid); return !!w && playerState.inventory.hasItem(w, 1); },
         storage: () => { try { return globalThis.localStorage ?? null; } catch { return null; } },
       }));
+      } // DreamWeave fork: END pluginSurfacesAllowed block.
       agentApi.routine.expressions = vtankExpressions(metaHost);
       relaySurface = agentApi.surface() as unknown as Record<string, unknown>;
       claudeStillActing = (claudeRoutine) => agentApi.hasTask || (claudeRoutine && agentApi.routine.status().running);
@@ -19299,7 +19314,8 @@ async function main() {
       // AGENT.automation-panel — the player's surface over the same engine: the Automation panel
       // (/automation, or the HUD strip while a routine runs). Reports print as System chat.
       // Dev / URL-override builds only (automationUiEnabled); the agent API itself runs everywhere.
-      enableAutomationUi = () => {
+      // DreamWeave fork: the VirindiTank automation source (the only setAutomationSource caller) only under pluginSurfacesAllowed().
+      if (pluginSurfacesAllowed()) enableAutomationUi = () => {
         // VTank's lines go through its Virindi Chat System presets (echo, meta updates, errors, warnings, logging).
         agentApi.routine.onReport = (text, category) => gameUI.addSystemMessage(`[Automation] ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System, 0, null, { plugin: 'VTank', category: vtVcsCategory(text, category) });
         // A rule's /vt … Chat Command runs as if typed (VirindiTank's own commands).
