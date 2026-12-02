@@ -14,10 +14,35 @@ import { join } from 'node:path';
 import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
 
 let fail = 0;
-const eq = (name: string, got: unknown, want: unknown) => {
-  const ok = JSON.stringify(got) === JSON.stringify(want);
-  if (!ok) { fail++; console.error(`FAIL ${name}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`); } else console.log(`ok   ${name}`);
+// Structural deep-equal. Unlike a JSON.stringify comparison it tells apart undefined, null and a missing key (own keys are compared),
+// arrays and objects, and NaN / Infinity / functions (a function equals only itself, never data). 0 and -0 are equal.
+const deepEqual = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') return Number.isNaN(a) && Number.isNaN(b);
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => deepEqual(x, b[i]));
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 };
+// JSON for readable failure output, but with the values JSON hides spelled out (undefined, NaN, Infinity, functions).
+const show = (v: unknown): string => JSON.stringify(v, (_k, x) => (x === undefined ? '<undefined>' : typeof x === 'function' ? `<function ${x.name || 'anonymous'}>` : typeof x === 'number' && !Number.isFinite(x) ? `<${x}>` : x)) ?? '<undefined>';
+const eq = (name: string, got: unknown, want: unknown) => {
+  const ok = deepEqual(got, want);
+  if (!ok) { fail++; console.error(`FAIL ${name}: got ${show(got)} want ${show(want)}`); } else console.log(`ok   ${name}`);
+};
+// The comparison itself: what JSON.stringify used to hide must now differ.
+{
+  const f = () => 1;
+  const cases: Array<[string, unknown, unknown, boolean]> = [
+    ['undefined vs null', undefined, null, false], ['a function vs null', f, null, false], ['a function vs a different function', f, () => 1, false], ['the same function', f, f, true],
+    ['{a: undefined} vs {} (own key vs missing)', { a: undefined }, {}, false], ['{a: undefined} vs {a: null}', { a: undefined }, { a: null }, false], ['{} vs {}', {}, {}, true],
+    ['[undefined] vs [null]', [undefined], [null], false], ['[f] vs [null]', [f], [null], false], ['NaN vs NaN', NaN, NaN, true], ['NaN vs null', NaN, null, false], ['Infinity vs null', Infinity, null, false],
+    ['[] vs {}', [], {}, false], ['[1] vs {0: 1}', [1], { 0: 1 }, false], ['0 vs -0', 0, -0, true], ['"1" vs 1', '1', 1, false], ['key order is irrelevant', { a: 1, b: [2] }, { b: [2], a: 1 }, true], ['array length', [1], [1, 2], false],
+  ];
+  for (const [n, a, b, want] of cases) eq(`eq distinguishes: ${n}`, deepEqual(a, b), want);
+}
 // Record at tick t = state AFTER the frame that ended at t.
 const recs = [{ t: 100, tunnel: false }, { t: 200, tunnel: false }, { t: 800, tunnel: true }, { t: 850, tunnel: true }, { t: 900, tunnel: false }];
 eq('frame that starts the tunnel is "in"', tagLongFrame(recs, 200, 800).transition, 'in');
