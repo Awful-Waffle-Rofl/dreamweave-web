@@ -20,7 +20,7 @@ import {
   AO_MAX_DIST, AO_RADIUS, AO_RANGE_FADE, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, aoRangeWeight, createAoPass, glslFloat,
 } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
 import {
-  BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, capHighPass, capTexel, createBloomPass,
+  BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, BLOOM_LUMA, capHighPass, capTexel, createBloomPass,
   type BloomPass,
 } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
@@ -238,7 +238,7 @@ describe('Phase 2: AO targets (half resolution, resize, dispose)', () => {
 });
 
 describe('Phase 2: bloom allocation and constants', () => {
-  it('portal-glow: the high pass scales its input to at most BLOOM_INPUT_CAP (the outdoor lit-surface ceiling), through one uniform the switch drives', () => {
+  it('portal-glow: the high pass scales its input to a luminance of at most BLOOM_INPUT_CAP (the outdoor lit-surface ceiling), through one uniform the switch drives', () => {
     expect(BLOOM_INPUT_CAP).toBe(DW_LIGHT_CEILING_HDR);
     expect(BLOOM_INPUT_CAP).toBe(1.3);
     const b = createBloomPass();
@@ -258,18 +258,29 @@ describe('Phase 2: bloom allocation and constants', () => {
     b.dispose!();
   });
 
-  it('portal-glow: the cap scales the texel (hue kept), never clamps channels apart; under the cap nothing changes', () => {
-    // the shader line is exactly the model's formula: scale = min( 1.0, cap / max channel ), floor 0.0001
-    expect(HIGH_PASS_TEXEL_CAPPED).toBe('vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb *= min( 1.0, dwBCap / max( max( texel.r, texel.g ), max( texel.b, 0.0001 ) ) );');
-    const ratio = (c: readonly number[]): number[] => [c[0] / c[0], c[1] / c[0], c[2] / c[0]];
+  it('portal-glow: the cap scales the texel to a luminance of at most the cap; a saturated source stays above the bloom threshold', () => {
+    // the shader line is exactly the model's formula: scale = min( 1.0, cap / Rec. 709 luminance ), floor 0.0001
+    expect(HIGH_PASS_TEXEL_CAPPED).toBe('vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb *= min( 1.0, dwBCap / max( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );');
+    expect([...BLOOM_LUMA]).toEqual([0.2126, 0.7152, 0.0722]);
+    const luma = (c: readonly number[]): number => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
     const orange = [4, 1.5, 0.2] as const;
     const capped = capTexel(orange, 1.3);
-    expect(Math.max(...capped)).toBeCloseTo(1.3, 10);
-    expect(ratio(capped).map((v) => +v.toFixed(10))).toEqual(ratio(orange).map((v) => +v.toFixed(10))); // same hue
-    expect(capped[1]).toBeLessThan(capped[0] * 0.5); // a per-channel min would give (1.3, 1.3, 0.2): yellow
+    // luminance cap: the capped luminance is the cap (a brightest-channel cap gives 0.63, a per-channel min 1.22)
+    expect(luma(capped)).toBeCloseTo(1.3, 10);
+    expect(luma(capped)).toBeGreaterThan(BLOOM_THRESHOLD); // still blooms: the soft halo survives
+    expect(capped[0]).toBeGreaterThan(1.3); // the dominant channel may exceed the cap
+    expect(capTexel([2, 2, 2], 1.3).map((v) => +v.toFixed(10))).toEqual([1.3, 1.3, 1.3]); // white: every channel at the cap
     expect(capTexel([0.9, 0.5, 0.1], 1.3)).toEqual([0.9, 0.5, 0.1]); // under the cap: untouched
     expect(capTexel([0, 0, 0], 1.3)).toEqual([0, 0, 0]); // black: no division by zero
-    expect(capTexel([2.6, 0, 0], 65504)).toEqual([2.6, 0, 0]); // switch off: no cap
+    expect(capTexel([4, 1.5, 0.2], 65504)).toEqual([4, 1.5, 0.2]); // switch off: no cap
+  });
+
+  it('portal-glow: the capped texel keeps the source hue (channel ratios), never clamps channels apart', () => {
+    const ratio = (c: readonly number[]): number[] => [1, c[1] / c[0], c[2] / c[0]].map((v) => +v.toFixed(10));
+    for (const src of [[4, 1.5, 0.2], [6, 0.5, 2], [1.4, 3, 0.9]] as const) {
+      // a per-channel min would turn (4, 1.5, 0.2) into (1.3, 1.3, 0.2): yellow, not orange
+      expect([src, ratio(capTexel(src, 1.3))]).toEqual([src, ratio(src)]);
+    }
   });
 
   it('portal-glow: the switch set before the bloom exists still applies once it is allocated', () => {

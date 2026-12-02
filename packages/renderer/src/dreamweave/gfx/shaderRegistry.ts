@@ -23,8 +23,9 @@
  *   they landed under the composite's restore ramp (DW_SOURCE_RAMP), where nothing puts Classic back. So the HDR
  *   ceiling only lifts lit surfaces. Without it every stacked, blended layer of a portal or a flame came out up
  *   to 1.3x Classic and the layers summed far above 1 in the HalfFloat target (GPU, 2026-12-01, gfx-ab
- *   `--expect portal`, scene portal-orange-noon: 53% of the swirl's pixels brighter than Classic by more than
- *   16/255 on High with neither half of the fix, 13.5% with this clamp alone, 1.4% with the bloom cap too). Otherwise it runs the retail line itself, character for character.
+ *   `--expect portal`, scene portal-orange-noon: 48% of the swirl's pixels brighter than Classic by more than
+ *   16/255 on High with neither half of the fix, 9% with this clamp alone, 8% with the bloom cap too; the rest is
+ *   the bloom's soft halo). Otherwise it runs the retail line itself, character for character.
  *
  * Each frame `updateScaffold` sets `dwRawLight` to 1 when any step's `needsRawLight` says so and `dwCeiling`
  * to the largest `lightCeiling` (never below 1). With no step, or every step saying no, the uniforms keep
