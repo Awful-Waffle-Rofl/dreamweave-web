@@ -156,6 +156,13 @@ describe('TeleportAnimation — gmSmartBoxUI::UseTime', () => {
     const zoomIn = a.update(6.5, 0);
     expect(worldViewDistanceRatio(zoomIn)).toBe(zoomIn.viewDistanceRatio);
     expect(worldViewDistanceRatio(a.update(7.0, 0))).toBeNull();
+    // The logoff's tunnel fade-in covers the world too: no override.
+    const logoff = new TeleportAnimation(() => 0.5);
+    logoff.begin(TeleportAnimState.WorldFadeOut, 0);
+    logoff.update(1.0, 0);
+    const shown = logoff.update(1.01, 0);
+    expect(shown.state).toBe(TeleportAnimState.TunnelFadeIn);
+    expect(worldViewDistanceRatio(shown)).toBeNull();
   });
 
   it('the logoff path zooms the WORLD out first, then fades the tunnel in', () => {

@@ -226,7 +226,8 @@ export function tunnelViewAt(s: TunnelViewSnapshot, now: number): TunnelView {
  * TRANSITION_VIEW_PLANE_DISTANCE): drawn at the game's own projection, it
  * showed for one frame between the tunnel and the zoom, a visible flash on
  * every exit whose world frame was presented before the teleport loop ran.
- * The ratio base is 1 (TeleportAnimation.begin captures gameVDist = 1).
+ * The ratio base is 1 (TeleportAnimation.begin captures gameVDist = 1); the
+ * tear-down pass's own ratio equals this to within floating-point rounding.
  */
 export function worldViewDistanceRatio(f: Pick<TeleportAnimFrame, 'state' | 'tunnelVisible' | 'viewDistanceRatio'>): number | null {
   if (!f.tunnelVisible) return f.viewDistanceRatio;
