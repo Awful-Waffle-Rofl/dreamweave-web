@@ -82,9 +82,9 @@ eq('no GPU samples -> gpuTimer false, gpuMs null', (({ gpuTimer, gpuMs }) => [gp
 const on = (e: object): string[] => Object.entries(e).filter(([, v]) => v === true).map(([k]) => k);
 eq('classic: preset classic, every effect off', [variantSpec('classic').preset, on(variantSpec('classic').effects)], ['classic', []]);
 eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));
-eq('low: its three effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso']]);
-eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights']);
-eq('high: all eight', on(variantSpec('high').effects).length, 8);
+eq('low: its four effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso', 'sky']]);
+eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky']);
+eq('high: all nine', on(variantSpec('high').effects).length, 9);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
 eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
@@ -96,7 +96,8 @@ eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shado
 eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
 eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true });
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
-eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8, 8, 8, 8]);
+eq('every variant carries all 9 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [9, 9, 9, 9, 9, 9, 9, 9, 9]);
+eq('fx:sky: high with only the Veil on, no debug switch', [variantSpec('fx:sky').preset, Object.entries(variantSpec('fx:sky').effects).filter(([, v]) => v).map(([k]) => k), variantSpec('fx:sky').debug], ['high', ['sky'], {}]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
 throws('an unknown capture', () => variantSpec('ultra'));

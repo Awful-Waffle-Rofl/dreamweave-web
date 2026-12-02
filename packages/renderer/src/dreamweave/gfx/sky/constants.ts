@@ -81,3 +81,21 @@ export const ANCHOR_ALT = 48;
 
 /** The retail star-dome GfxObj the Veil replaces. */
 export const REPLACED_GFX_IDS: readonly number[] = [0x010015EF];
+
+/** Splat footprint: the window reaches SPLAT_RADIUS_MUL halo widths (the reference's R = ceil(halo * 3)). */
+export const SPLAT_RADIUS_MUL = 3;
+/**
+ * Star sigma on the GPU is the reference's sigma (CSS px) times the pixel ratio, floored at this many device
+ * pixels so a star never drops below one visible point; under the floor the amplitude is scaled by
+ * (sigma * pixelRatio / sigma_dev)^2, which keeps the star's total flux.
+ */
+export const SPLAT_MIN_SIGMA_DEV = 0.5;
+/** Stars below this world altitude (degrees) are not drawn (the reference's altOf(d) < -1 cut). */
+export const VEIL_CULL_ALT_DEG = -1;
+
+/** The night base gradient under the clouds (the reference's baseSky): horizon and zenith colour, linear. */
+export const BASE_SKY_HORIZON: readonly [number, number, number] = [0.028, 0.038, 0.072];
+export const BASE_SKY_ZENITH: readonly [number, number, number] = [0.003, 0.004, 0.011];
+/** t = clamp(alt / BASE_SKY_ALT_SPAN, 0, 1); colour = horizon + (zenith - horizon) * t ^ BASE_SKY_POWER. */
+export const BASE_SKY_ALT_SPAN = 60;
+export const BASE_SKY_POWER = 0.6;
