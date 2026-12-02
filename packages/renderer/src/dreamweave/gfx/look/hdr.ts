@@ -5,7 +5,10 @@
  * keep retail's 1.0 whatever this says (shaderRegistry's DW_CEIL).
  *
  * The ceiling is DW_LIGHT_CEILING_HDR (1.3), below the composite's light-source ramp (DW_SOURCE_RAMP[0],
- * 1.32), so a lit surface is never restored as a flame; flames and light sources render exactly as Classic.
+ * 1.32), so a lit surface is never restored as a flame. The ceiling lifts LIT surfaces only: a luminous one
+ * (a flame's or a portal swirl's particles, lamp glass) keeps retail's 1.0 in the scaffold (shaderRegistry.ts,
+ * `dwCeilE`), so each blended layer of a light source is Classic's brightness, and where its layers stack
+ * above the ramp the composite's restore shows Classic's clipped colour.
  */
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { RetailShaderStep } from '../shaderRegistry.js';

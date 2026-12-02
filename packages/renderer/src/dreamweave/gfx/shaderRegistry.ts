@@ -16,8 +16,13 @@
  *   normal), then runs every step's `vertexSum` in order, so a step lights back faces exactly as it lights
  *   front faces.
  * - Fragment: RETAIL_LIGHT_LINE becomes a branch on `dwRawLight`. Above 0.5 it starts `dwL` from the raw
- *   varying, runs every step's `fragmentLight` and clamps to DW_CEIL (1.0 in cells, `dwCeiling` elsewhere).
- *   Otherwise it runs the retail line itself, character for character.
+ *   varying, runs every step's `fragmentLight` and clamps to DW_CEIL (1.0 in cells, `dwCeiling` elsewhere),
+ *   blended back to retail's 1.0 by the surface's emissive share while `dwLumClassic` is 1: a luminous surface
+ *   (a flame, a portal swirl, lamp glass; emissive = the surface's luminosity) keeps Classic's clamp, so the HDR
+ *   ceiling only lifts lit surfaces. Without it every stacked, blended layer of a portal or a flame came out up
+ *   to 1.3x Classic and the layers summed far above 1 in the HalfFloat target (GPU, 2026-12-01, gfx-ab
+ *   `--expect portal`, scene portal-orange-noon: 49% of the swirl's pixels brighter than Classic by more than
+ *   16/255 on High without this clamp, 10% with it). Otherwise it runs the retail line itself, character for character.
  *
  * Each frame `updateScaffold` sets `dwRawLight` to 1 when any step's `needsRawLight` says so and `dwCeiling`
  * to the largest `lightCeiling` (never below 1). With no step, or every step saying no, the uniforms keep
@@ -137,11 +142,17 @@ export interface RetailShaderRegistry {
    * the cache key: whoever sets it re-keys (install.ts's `forceDirect` does).
    */
   debugForceDirect: boolean;
+  /**
+   * Debug only (gfx-ab `+luminousClassicCeiling=0`, through `__ac.gfxDebug`): let luminous surfaces reach the
+   * HDR ceiling like lit ones (`dwLumClassic` 0), the look before the portal-glow fix. Read by updateScaffold.
+   */
+  debugLuminousHdr: boolean;
   /** The scaffold's own uniforms, shared by every Enhanced retail program (`dwDirectOn` only where the share compiles). */
   readonly scaffold: {
     readonly dwRawLight: THREE.IUniform<number>;
     readonly dwCeiling: THREE.IUniform<number>;
     readonly dwDirectOn: THREE.IUniform<number>;
+    readonly dwLumClassic: THREE.IUniform<number>;
   };
 }
 
@@ -211,6 +222,7 @@ ${directPars}${steps.map((s) => s.vertexPars ?? '').join('\n')}
 function fragmentPars(steps: readonly RetailShaderStep[], kind: GfxStepKind, direct: boolean): string {
   return `uniform float dwRawLight;
 uniform float dwCeiling;
+uniform float dwLumClassic;
 varying vec3 ${RAW_VARYING};
 #if ${GLSL_BACK_LIGHT}
 	varying vec3 ${RAW_VARYING_BACK};
@@ -260,7 +272,8 @@ function fragmentLight(steps: readonly RetailShaderStep[], direct: boolean): str
 	if ( dwRawLight > 0.5 ) {
 		vec3 dwL = DW_VERTEX_RAW;${directDecl}
 ${code}${directApply}
-		acLight = clamp( dwL + totalEmissiveRadiance, 0.0, DW_CEIL );
+		float dwCeilE = mix( DW_CEIL, 1.0, dwLumClassic * clamp( max( max( totalEmissiveRadiance.r, totalEmissiveRadiance.g ), totalEmissiveRadiance.b ), 0.0, 1.0 ) );
+		acLight = clamp( dwL + totalEmissiveRadiance, 0.0, dwCeilE );
 	} else {
 		${RETAIL_LIGHT_ASSIGN}
 	}`;
@@ -291,6 +304,7 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
     dwRawLight: { value: SCAFFOLD_DEFAULTS.dwRawLight as number },
     dwCeiling: { value: SCAFFOLD_DEFAULTS.dwCeiling as number },
     dwDirectOn: { value: SCAFFOLD_DEFAULTS.dwDirectOn as number },
+    dwLumClassic: { value: SCAFFOLD_DEFAULTS.dwLumClassic as number },
   };
   /** What the `{ effect }` steps compile by (setCompiled). */
   let chosen: Readonly<GfxEffects> = NO_EFFECTS;
@@ -314,6 +328,7 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
     const direct = reg.debugForceDirect || mine.some((s) => s.usesDirect === true);
     shader.uniforms.dwRawLight = scaffold.dwRawLight;
     shader.uniforms.dwCeiling = scaffold.dwCeiling;
+    shader.uniforms.dwLumClassic = scaffold.dwLumClassic;
     if (direct) shader.uniforms.dwDirectOn = scaffold.dwDirectOn;
     for (const s of mine) Object.assign(shader.uniforms, s.uniforms);
     // Function replacers: step GLSL is inserted literally (a `$&` or `$1` in it is not a pattern).
@@ -371,15 +386,18 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       scaffold.dwRawLight.value = raw || direct ? 1 : 0;
       scaffold.dwDirectOn.value = direct ? 1 : 0;
       scaffold.dwCeiling.value = ceiling;
+      scaffold.dwLumClassic.value = reg.debugLuminousHdr ? 0 : SCAFFOLD_DEFAULTS.dwLumClassic;
     },
     resetScaffold() {
       scaffold.dwRawLight.value = SCAFFOLD_DEFAULTS.dwRawLight;
       scaffold.dwCeiling.value = SCAFFOLD_DEFAULTS.dwCeiling;
       scaffold.dwDirectOn.value = SCAFFOLD_DEFAULTS.dwDirectOn;
+      scaffold.dwLumClassic.value = SCAFFOLD_DEFAULTS.dwLumClassic;
     },
     scaffold,
     debugForceRawLight: false,
     debugForceDirect: false,
+    debugLuminousHdr: false,
   };
   return reg;
 }

@@ -3,9 +3,16 @@
  * enabled while `effects.bloom && !env.sealedInterior()`.
  *
  * The pass copies its input into the pipeline's output and runs three's UnrealBloomPass additively over
- * that output (read and write buffer the same, as the spike did). It adds no clip of its own: the seam
- * composite's light-source restore puts the scene's own colour back where the scene was brighter than any
- * lit surface, so flame cores read exactly Classic and only the halo around them comes from here.
+ * that output (read and write buffer the same, as the spike did). The picture itself is not clipped here:
+ * the seam composite's light-source restore puts the scene's own colour back where the scene was brighter
+ * than any lit surface, so flame cores read exactly Classic and only the halo around them comes from here.
+ *
+ * What the halo is made of IS capped: the high-pass filter reads `min( texel, BLOOM_INPUT_CAP )`, the HDR
+ * ceiling of a lit surface. Stacked blended layers (a portal's swirl, a flame's particles) sum far above 1 in
+ * the HalfFloat target, and three's high pass passes a texel above the threshold through at its full value, so
+ * the halo's strength and reach grew with how many layers overlapped. Capped, a light source blooms no harder
+ * than the brightest lit surface; its halo comes from its area. Debug switch `bloomInputCap` (on by default)
+ * lifts the cap for gfx-ab A/B captures.
  *
  * `hdr: true` (wave B invariant). Uniform names start with `dwB`.
  *
@@ -18,11 +25,20 @@ import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { GfxPass } from '../GfxPipeline.js';
-import { PASS_ORDER } from '../uniforms.js';
+import { DW_LIGHT_CEILING_HDR, PASS_ORDER } from '../uniforms.js';
 
 export const BLOOM_STRENGTH = 0.22;
 export const BLOOM_RADIUS = 0.3;
 export const BLOOM_THRESHOLD = 0.92;
+/** The high-pass filter's input cap: a lit surface's HDR ceiling (see the header). */
+export const BLOOM_INPUT_CAP = DW_LIGHT_CEILING_HDR;
+/** The cap while the debug switch is off: the largest half float, i.e. none. */
+const NO_CAP = 65504;
+
+/** Anchors in three's LuminosityHighPassShader (three 0.186); if either moves, the filter is left as three ships it. */
+export const HIGH_PASS_TEXEL = 'vec4 texel = texture2D( tDiffuse, vUv );';
+export const HIGH_PASS_PARS = 'uniform sampler2D tDiffuse;';
+export const HIGH_PASS_TEXEL_CAPPED = 'vec4 texel = min( texture2D( tDiffuse, vUv ), vec4( dwBCap ) );';
 
 const COPY_FRAG = `
 precision highp float;
@@ -33,6 +49,27 @@ void main() { gl_FragColor = texture2D( dwBTex, vUv ); }`;
 export interface BloomPass extends GfxPass {
   /** The UnrealBloomPass, or null while none is allocated. */
   readonly bloom: UnrealBloomPass | null;
+  /** The `bloomInputCap` debug switch: false lifts the high-pass input cap (the look before the portal-glow fix). */
+  setDebugCap(on: boolean): void;
+}
+
+/**
+ * Caps the high-pass filter's input at `cap` (uniform `dwBCap`). Returns false, changing nothing, when three's
+ * shader no longer has the anchors (each must appear exactly once).
+ */
+export function capHighPass(m: THREE.ShaderMaterial, cap: THREE.IUniform<number>): boolean {
+  const fs = m.fragmentShader;
+  const once = (a: string): boolean => fs.indexOf(a) >= 0 && fs.indexOf(a) === fs.lastIndexOf(a);
+  if (!once(HIGH_PASS_TEXEL) || !once(HIGH_PASS_PARS)) {
+    console.warn('[gfx] bloom high-pass anchor not found once, the input cap is skipped');
+    return false;
+  }
+  m.uniforms.dwBCap = cap;
+  m.fragmentShader = fs
+    .replace(HIGH_PASS_PARS, () => `${HIGH_PASS_PARS}\nuniform float dwBCap;`)
+    .replace(HIGH_PASS_TEXEL, () => HIGH_PASS_TEXEL_CAPPED);
+  m.needsUpdate = true;
+  return true;
 }
 
 export function createBloomPass(): BloomPass {
@@ -44,10 +81,13 @@ export function createBloomPass(): BloomPass {
   let bloom: UnrealBloomPass | null = null;
   // Whether the pass was enabled the last time the pipeline asked (it asks every frame, before it calls `resize`).
   let wanted = false;
+  const capUniform: THREE.IUniform<number> = { value: BLOOM_INPUT_CAP };
 
   const alloc = (width: number, height: number): UnrealBloomPass => {
-    if (!bloom) bloom = new UnrealBloomPass(new THREE.Vector2(width, height), BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD);
-    else bloom.setSize(width, height);
+    if (!bloom) {
+      bloom = new UnrealBloomPass(new THREE.Vector2(width, height), BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD);
+      capHighPass(bloom.materialHighPassFilter, capUniform);
+    } else bloom.setSize(width, height);
     return bloom;
   };
 
@@ -57,6 +97,7 @@ export function createBloomPass(): BloomPass {
     hdr: true,
     enabled: (effects, env) => (wanted = effects.bloom && !env.sealedInterior()),
     get bloom() { return bloom; },
+    setDebugCap(on: boolean) { capUniform.value = on ? BLOOM_INPUT_CAP : NO_CAP; },
     // The bloom's mip chain is the costly allocation, so Low (and a sealed interior) never pays for it until
     // the pass first renders; one that holds a bloom follows the size.
     resize(width, height) { if (wanted || bloom) alloc(width, height); },
