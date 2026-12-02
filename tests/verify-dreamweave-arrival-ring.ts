@@ -190,8 +190,8 @@ describe('(c) ArrivalRing.begin', () => {
     expect(st.loadNowCalls).toEqual([`${B},${B}`]);
   });
 
-  it('MARGIN_M is the probe\'s outdoor overhang (9.77 m, rounded to 10) plus 2 m of body, and the edge is strict', () => {
-    expect(MARGIN_M).toBe(12);
+  it('MARGIN_M is the probe\'s outdoor overhang (9.77 m, rounded to 10) + 2 m of body + 24 m of one slow frame\'s movement, and the edge is strict', () => {
+    expect(MARGIN_M).toBe(10 + 2 + 24);
     const at = (dx: number) => { const st = fakeStreamer(); new ArrivalRing(st, () => true).arrive(B, B, B * 192 + dx, B * 192 + 96, 0); return st.loadNowCalls; };
     expect(at(MARGIN_M)).toEqual([`${B},${B}`]); // exactly MARGIN_M from the west neighbour: not closer
     expect(new Set(at(MARGIN_M - 0.01))).toEqual(new Set([`${B},${B}`, `${B - 1},${B}`]));
