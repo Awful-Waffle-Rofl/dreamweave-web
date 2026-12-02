@@ -643,15 +643,18 @@ describe('water installer: the field, the patch and the mirror wired together', 
       // Set before any mirror exists (Classic): applied when it is made.
       expect(r.debug.set(WATER_MIRROR_SWITCHES.quarterRes, true)).toBe(true);
       r.ctrl.setPreset('high');
-      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 1, buildings: true });
-      expect(r.debug.set(WATER_MIRROR_SWITCHES.halfRate, true)).toBe(true);
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 2, buildings: true }); // shipped: half rate
+      expect(r.debug.set(WATER_MIRROR_SWITCHES.fullRate, true)).toBe(true);
       expect(r.debug.set(WATER_MIRROR_SWITCHES.terrainOnly, true)).toBe(true);
-      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 2, buildings: false });
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 1, buildings: false });
       r.debug.set(WATER_MIRROR_SWITCHES.quarterRes, false);
       expect(r.feature().mirror!.levers.scale).toBe(WATER_MIRROR_SCALE);
       r.ctrl.setPreset('classic');
       r.ctrl.setPreset('high');
-      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_SCALE, renderEvery: 2, buildings: false });
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_SCALE, renderEvery: 1, buildings: false });
+      // Off again is the shipped half rate (what gfx-ab's reset to DEBUG_DEFAULTS writes).
+      r.debug.set(WATER_MIRROR_SWITCHES.fullRate, false);
+      expect(r.feature().mirror!.levers.renderEvery).toBe(2);
     } finally { r.inst.uninstall(); }
   });
 

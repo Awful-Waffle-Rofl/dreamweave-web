@@ -20,7 +20,9 @@
  * portal space and any draw outside the frame never sample the target. A throw anywhere leaves the uniforms off.
  *
  * Levers (owner ruling, section 8; for the +0.5 ms render-CPU cap): `WATER_MIRROR_LEVERS` holds the defaults, each
- * instance's `levers` can be changed at run time (gfx debug switches `waterMirrorQuarterRes`, `waterMirrorHalfRate`).
+ * instance's `levers` can be changed at run time (gfx debug switches `waterMirrorQuarterRes`, `waterMirrorFullRate`,
+ * `waterMirrorTerrainOnly`). Shipped High re-renders every 2nd frame (owner ruling 2026-12-02: about 1.5 ms accepted
+ * with half rate on by default); `waterMirrorFullRate` restores every frame for measurement.
  */
 import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';
@@ -43,15 +45,15 @@ export const WATER_MIRROR_QUARTER_SCALE = 0.25;
 
 /**
  * The render-CPU levers, in the owner's order: 1. `scale` (WATER_MIRROR_SCALE, or WATER_MIRROR_QUARTER_SCALE for the
- * quarter-res lever); 2. `renderEvery` (1 every frame, 2 for re-render every 2nd frame: the frame between reuses the
- * last image, reprojected through this frame's camera). Lever 3 (terrain only) is `buildings: false`.
+ * quarter-res lever); 2. `renderEvery` (2, the default: re-render every 2nd frame, the frame between reuses the last
+ * image, reprojected through this frame's camera; 1 renders every frame). Lever 3 (terrain only) is `buildings: false`.
  */
 export interface WaterMirrorLevers {
   scale: number;
   renderEvery: number;
   buildings: boolean;
 }
-export const WATER_MIRROR_LEVERS: Readonly<WaterMirrorLevers> = Object.freeze({ scale: WATER_MIRROR_SCALE, renderEvery: 1, buildings: true });
+export const WATER_MIRROR_LEVERS: Readonly<WaterMirrorLevers> = Object.freeze({ scale: WATER_MIRROR_SCALE, renderEvery: 2, buildings: true });
 
 /**
  * Below this H score nothing renders: one water cell at one landblock (192 m) away. Water that small or far keeps the
@@ -97,8 +99,8 @@ export interface MirrorReport {
   cpuMs: number;
   pendingCompiles: number;
   /**
-   * Distinct materials in the image bound now: set by each carrier render, CARRIED on a reused frame (the half-rate
-   * lever), 0 whenever no image is bound (any skip, a free, or a render that threw). Each is shared with the main scene, whose light state differs from
+   * Distinct materials in the image bound now: set by each carrier render, CARRIED on a reused frame (renderEvery 2,
+   * the default), 0 whenever no image is bound (any skip, a free, or a render that threw). Each is shared with the main scene, whose light state differs from
    * the carrier's, so in a frame that renders (`rendered` true) every one of them takes a program lookup in each of the
    * two renders (three WebGLRenderer.js:2428, lights.state.version differs per scene); a reused frame renders no carrier
    * and pays none. `cpuMs` times only the carrier render, so gfx-ab attributes the main-scene side of the cost as

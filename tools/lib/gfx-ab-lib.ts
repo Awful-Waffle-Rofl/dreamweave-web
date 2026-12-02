@@ -85,7 +85,7 @@ Options:
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
                             fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed,
-                            fx:watermirror-halfrate, fx:watermirror-all-levers, fx:low-nowater; any may add +<switch>=0|1
+                            fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater; any may add +<switch>=0|1
                             (a debug switch, e.g. high+bloomInputCap=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
@@ -226,14 +226,15 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
-  waterMirrorQuarterRes: false, waterMirrorHalfRate: false, waterMirrorTerrainOnly: false,
+  waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false,
 });
 
 /**
- * The High water mirror's render-CPU levers (water/index.ts WATER_MIRROR_SWITCHES). They change the mirror's target size, re-render rate
+ * The High water mirror's render-CPU levers (water/index.ts WATER_MIRROR_SWITCHES), each OFF in shipped High (which re-renders the
+ * mirror every 2nd frame; waterMirrorFullRate on renders every frame). They change the mirror's target size, re-render rate
  * and proxy set, never a compiled program, so they are left out of a capture's mirror key (captureTasks).
  */
-export const WATER_MIRROR_LEVER_SWITCHES: readonly string[] = Object.freeze(['waterMirrorQuarterRes', 'waterMirrorHalfRate', 'waterMirrorTerrainOnly']);
+export const WATER_MIRROR_LEVER_SWITCHES: readonly string[] = Object.freeze(['waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly']);
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
@@ -252,9 +253,10 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:water-probe     only water, debug waterProbe on (every patched water fragment draws flat magenta: the patch reaches the frame or not)
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
  *                      Its row against `medium` proves a shed High frame equals Medium (no mirror is drawn while shed)
- *   fx:watermirror-halfrate    fx:watermirror with the mirror's half-rate lever on (re-render every 2nd frame: compare MEANS, a median
- *                              of alternating cheap and full frames reads one or the other)
- *   fx:watermirror-all-levers  fx:watermirror with all three levers on (quarter resolution, half rate, terrain only)
+ *   fx:watermirror-fullrate    fx:watermirror with the full-rate switch on (the mirror re-renders every frame). Plain fx:watermirror
+ *                              is shipped High, which re-renders every 2nd frame: compare MEANS for it, a median of alternating
+ *                              cheap and full frames reads one or the other
+ *   fx:watermirror-all-levers  fx:watermirror with every cost lever: quarter resolution and terrain only, on the shipped half rate
  *   fx:low-nowater     the Low preset with water off (Low's effects minus water): `low` against it is Low's own water cost
  * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`.
  * Throws on anything else.
@@ -286,9 +288,9 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:skydetail-probe') return { preset: 'high', effects: { ...NO_EFFECTS, skydetail: true }, debug: { skydetailProbe: true } };
   if (c === 'fx:water-probe') return { preset: 'high', effects: { ...NO_EFFECTS, water: true }, debug: { waterProbe: true } };
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
-  if (c === 'fx:watermirror-halfrate') return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorHalfRate: true } };
+  if (c === 'fx:watermirror-fullrate') return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorFullRate: true } };
   if (c === 'fx:watermirror-all-levers') {
-    return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorQuarterRes: true, waterMirrorHalfRate: true, waterMirrorTerrainOnly: true } };
+    return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true } };
   }
   if (c === 'fx:low-nowater') return { preset: 'low', effects: { ...presetEffects('low'), water: false }, debug: {} };
   if (typeof c === 'string' && c.startsWith('fx:')) {
@@ -296,7 +298,7 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-halfrate, fx:watermirror-all-levers, fx:low-nowater or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater or classic@end)`);
 }
 
 /**
@@ -703,15 +705,16 @@ export function costSummary(rounds: readonly CostSample[]): CostSummary {
  * The cost pairs worth a difference column, when a run measured both sides (--cost-variants). Each reads B minus A.
  *   water Low alone      fx:water vs fx:none: Low water by itself (both on preset high, nothing else on)
  *   water in Low         low vs fx:low-nowater: what water adds to the Low preset, everything else equal
- *   mirror               fx:watermirror vs fx:waterdetail: the High mirror over Medium water
- *   mirror half-rate     fx:watermirror-halfrate vs fx:waterdetail (read the MEAN: frames alternate)
- *   mirror all levers    fx:watermirror-all-levers vs fx:waterdetail
+ *   mirror               fx:watermirror vs fx:waterdetail: shipped High's mirror over Medium water (read the MEAN: it re-renders
+ *                        every 2nd frame, so frames alternate)
+ *   mirror full-rate     fx:watermirror-fullrate vs fx:waterdetail: the mirror re-rendered every frame
+ *   mirror all levers    fx:watermirror-all-levers vs fx:waterdetail (half rate too: read the MEAN)
  */
 export const COST_DELTAS: ReadonlyArray<{ label: string; a: string; b: string }> = Object.freeze([
   { label: 'water Low alone', a: 'fx:none', b: 'fx:water' },
   { label: 'water in Low', a: 'fx:low-nowater', b: 'low' },
   { label: 'mirror', a: 'fx:waterdetail', b: 'fx:watermirror' },
-  { label: 'mirror half-rate', a: 'fx:waterdetail', b: 'fx:watermirror-halfrate' },
+  { label: 'mirror full-rate', a: 'fx:waterdetail', b: 'fx:watermirror-fullrate' },
   { label: 'mirror all levers', a: 'fx:waterdetail', b: 'fx:watermirror-all-levers' },
 ]);
 

@@ -3,7 +3,8 @@
  * GFX_FEATURES (install.ts) so its frame hook runs after every other phase.
  *
  * One frame hook (`water`), one debug report (`water`) and four debug switches (`waterProbe`, plus the mirror's
- * render-CPU levers `waterMirrorQuarterRes`, `waterMirrorHalfRate`, `waterMirrorTerrainOnly`). The hook's `before`:
+ * render-CPU levers `waterMirrorQuarterRes`, `waterMirrorFullRate`, `waterMirrorTerrainOnly`; each off is the shipped
+ * behaviour, so a reset to off never changes what players see). The hook's `before`:
  * 1. drains the field (track 1F, water/fieldTexture.ts; at most FIELD_DRAIN_BUDGET_MS per frame);
  * 2. patches late materials and writes the shared uniforms (track 1S, water/materials.ts, water/uniforms.ts), reading
  *    the field through setWaterFieldSource;
@@ -27,7 +28,7 @@ import { setWaterFieldSource, WATER_MIRROR_DUMMY, waterUniforms } from './unifor
 
 /** The mirror's lever switches (owner ruling, plan section 8: apply in this order when over budget). */
 export const WATER_MIRROR_SWITCHES = Object.freeze({
-  quarterRes: 'waterMirrorQuarterRes', halfRate: 'waterMirrorHalfRate', terrainOnly: 'waterMirrorTerrainOnly',
+  quarterRes: 'waterMirrorQuarterRes', fullRate: 'waterMirrorFullRate', terrainOnly: 'waterMirrorTerrainOnly',
 } as const);
 
 /** What the installer built, for tests. The field and the mirror exist only while water is compiled. */
@@ -103,7 +104,8 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): Gfx
 
     rt.debugSwitch(WATER_DEBUG_PROBE, (on) => patch.setProbe(on));
     rt.debugSwitch(WATER_MIRROR_SWITCHES.quarterRes, (on) => setLever({ scale: on ? WATER_MIRROR_QUARTER_SCALE : WATER_MIRROR_SCALE }));
-    rt.debugSwitch(WATER_MIRROR_SWITCHES.halfRate, (on) => setLever({ renderEvery: on ? 2 : 1 }));
+    // Shipped High re-renders the mirror every 2nd frame (owner ruling 2026-12-02); the switch measures the full-rate cost.
+    rt.debugSwitch(WATER_MIRROR_SWITCHES.fullRate, (on) => setLever({ renderEvery: on ? 1 : WATER_MIRROR_LEVERS.renderEvery }));
     rt.debugSwitch(WATER_MIRROR_SWITCHES.terrainOnly, (on) => setLever({ buildings: !on }));
 
     rt.debugInfo(WATER_DEBUG_INFO, () => ({

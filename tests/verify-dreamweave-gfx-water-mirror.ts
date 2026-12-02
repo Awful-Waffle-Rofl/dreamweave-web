@@ -16,7 +16,7 @@ import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/Gf
 import type { WaterBlockSummary } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import {
-  createMirrorDummy, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WaterMirror,
+  createMirrorDummy, WATER_MIRROR_LEVERS, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WaterMirror,
   type MirrorUniformSink,
 } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
 import {
@@ -259,14 +259,15 @@ const MEDIUM: GfxEffects = { ...NO_EFFECTS, water: true, waterdetail: true };
 /** River water at y = 0 ahead of a camera at y = 20 looking along +x. */
 const RIVER = [summary(0, [100, -20], [200, 20], 16)];
 
-function setup(o: { summaries?: WaterBlockSummary[]; renderEvery?: number; retail?: 'wrap' | 'drop' } = {}) {
+/** renderEvery defaults to 1 here (most tests count every frame); `shipped` builds the mirror with no levers at all. */
+function setup(o: { summaries?: WaterBlockSummary[]; renderEvery?: number; shipped?: boolean; retail?: 'wrap' | 'drop' } = {}) {
   const w = world();
   const r = stubRenderer();
   const uniforms: MirrorUniformSink = { mirror: { value: createMirrorDummy() }, mirrorMat: { value: new THREE.Matrix4() }, mirrorH: { value: 0 }, mirrorOn: { value: 0 } };
   let clock = 0;
   const mirror = new WaterMirror({
     uniforms, summaries: () => o.summaries ?? RIVER, now: () => clock,
-    levers: o.renderEvery ? { renderEvery: o.renderEvery } : undefined,
+    levers: o.shipped ? undefined : { renderEvery: o.renderEvery ?? 1 },
     retailOnly: <T>(fn: () => T): T => {
       if (o.retail === 'drop') return undefined as T;
       r.inRetail = true;
@@ -490,11 +491,24 @@ describe('water mirror pass: frame state', () => {
     expect(s.mirror.report().rendered).toBe(false); // the last frame reused: no carrier render, no lookups this frame
     s.mirror.before(s.ctx(f++, { effects: MEDIUM }));
     expect(s.mirror.report().sharedMaterials).toBe(0);
-    // and without the lever, every frame renders
-    const d = setup();
+    // and at renderEvery 1 (the full-rate switch), every frame renders
+    const d = setup({ renderEvery: 1 });
     let g = await warm(d);
     for (let i = 0; i < 4; i++, g++) { d.mirror.before(d.ctx(g)); d.mirror.after(); }
     expect(d.r.renders).toHaveLength(4);
+  });
+
+  it('a mirror built with no levers (shipped High) renders on alternate frames; full rate renders every frame', async () => {
+    expect(WATER_MIRROR_LEVERS.renderEvery).toBe(2);
+    const s = setup({ shipped: true });
+    expect(s.mirror.levers.renderEvery).toBe(2);
+    let f = await warm(s);
+    const rendered: boolean[] = [];
+    const step = (): void => { const n = s.r.renders.length; s.mirror.before(s.ctx(f++)); rendered.push(s.r.renders.length > n); s.mirror.after(); };
+    for (let i = 0; i < 4; i++) step();
+    s.mirror.levers.renderEvery = 1; // what waterMirrorFullRate on sets (water/index.ts)
+    for (let i = 0; i < 3; i++) step();
+    expect(rendered).toEqual([true, false, true, false, true, true, true]);
   });
 
   it('frees the target 5 s after the mirror turns off', async () => {
