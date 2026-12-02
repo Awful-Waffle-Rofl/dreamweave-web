@@ -208,6 +208,7 @@ import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController } from './dreamweave/autoplay/controller.js';
+import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
@@ -4202,6 +4203,8 @@ async function main() {
   });
   /** DreamWeave auto-play's switch (Auto Fight), built under autoPlayAllowed() beside the Thread-zone feed; null otherwise. */
   let autoPlay: AutoPlayController | null = null;
+  /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
+  let autoPlayHud: AutoPlayHud | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
   cameraController.onMovementEvent = () => {
@@ -9588,6 +9591,9 @@ async function main() {
       maxEngageM: (_input, loadout) => (autoPlayRuntime ? loadoutEngageMaxM({ ...agentRangeInput(autoPlayRuntime.agent), ids: loadout.items.flatMap((i) => (i.id === undefined ? [] : [i.id])) }) : 10),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
+    const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); } });
+    autoPlayHud = hud;
+    autoPlay.onChange = (st) => hud.render(st);
   }
   const loginCompleteNotifier = new LoginCompleteNotifier({
     send: () => {
@@ -22309,6 +22315,7 @@ async function main() {
     });
     // RELEASE.first-minute — counters only (WorldReporter.frame); the world counts as drawn once no portal space covers it.
     const frameWorkMs = performance.now() - workStart;
+    autoPlayHud?.setVisible(gameStarted && !gameUI.portalSpaceCovering);
     if (draw) worldReporter?.frame(now, gameStarted && !gameUI.portalSpaceCovering, frameWorkMs, framePhases.frameMs, framePhases.routineMs);
     // PERF.render-adapt — dynamic resolution measures only frames that drew the world in a visible tab;
     // the frame's CPU work tells it when the CPU, not the pixel count, sets the frame (PERF.render-adapt-cpu-bound).
