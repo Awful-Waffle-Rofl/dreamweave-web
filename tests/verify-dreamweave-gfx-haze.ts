@@ -460,7 +460,7 @@ import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js
 import { installSky, veilRootIn } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { VEIL_ROOT_NAME } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import {
-  HAZE_DIR_Y, HAZE_FOG_COLOR_DEFINE, HAZE_FRAGMENT_PARS, HAZE_K, HAZE_KINDS, HAZE_STEP_ID, createHazeStep,
+  HAZE_DIR_Y, HAZE_FOG_COLOR_DEFINE, HAZE_FRAGMENT_PARS, HAZE_K, HAZE_KINDS, HAZE_LUMA_CAP, HAZE_LUMA_W, HAZE_STEP_ID, createHazeStep, hazeFogColour,
 } from '../packages/renderer/src/dreamweave/gfx/haze/shader.js';
 import {
   HAZE_PROBE_PERIOD_S, HAZE_PROBE_SIZE, HAZE_PROBE_TOD_JUMP, HazeProbe, HazeProbeSchedule, HazeSkyView,
@@ -517,9 +517,33 @@ describe('haze colour: the shader step', () => {
 
   it('the define is the brief\'s mix toward the cube along the flattened view ray, inside the probe\'s outer mix', () => {
     expect(HAZE_FOG_COLOR_DEFINE).toContain('mix( fogColor, textureLod( dwHazeCube, dwHazeDir(), 0.0 ).rgb, dwHazeK * dwHazeOn )');
-    expect(HAZE_FOG_COLOR_DEFINE).toMatch(/^#define DW_FOG_COLOR mix\( mix\( fogColor, .*\), vec3\( 1\.0, 0\.0, 1\.0 \), dwHazeProbe \)$/);
+    expect(HAZE_FOG_COLOR_DEFINE).toMatch(/^#define DW_FOG_COLOR mix\( dwHazeCap\( fogColor, mix\( fogColor, .*\) \), vec3\( 1\.0, 0\.0, 1\.0 \), dwHazeProbe \)$/);
     expect(HAZE_FRAGMENT_PARS).toContain('vec3 dwHazeW = dwViewToWorld * normalize( - vViewPosition );');
     expect(HAZE_FRAGMENT_PARS).toContain('return normalize( vec3( dwHazeW.x, 0.05, dwHazeW.z ) );');
+  });
+
+  it('luminance guard: a bright probe texel against a dark fog colour stays at or under 1.15x the fog luminance', () => {
+    const luma = (c: readonly number[]): number => c[0] * HAZE_LUMA_W[0] + c[1] * HAZE_LUMA_W[1] + c[2] * HAZE_LUMA_W[2];
+    const fog = [23 / 255, 23 / 255, 35 / 255]; // the measured night fog colour at far-hill (0x171723)
+    const white = [245 / 255, 240 / 255, 247 / 255]; // the night probe texel the stars produced before the fix
+    const out = hazeFogColour(fog, white, HAZE_K, 1);
+    expect(HAZE_LUMA_CAP).toBe(1.15);
+    expect(luma(out)).toBeLessThanOrEqual(luma(fog) * HAZE_LUMA_CAP + 1e-12);
+    expect(luma(out)).toBeCloseTo(luma(fog) * HAZE_LUMA_CAP, 12); // scaled down to the cap, not to black
+    // The hue still moves toward the sky: the result is not the fog colour.
+    expect(out[0] / out[2]).not.toBeCloseTo(fog[0] / fog[2], 3);
+    // Off, or a darker sky: untouched. A sky of equal luminance passes through.
+    expect(hazeFogColour(fog, white, HAZE_K, 0)).toEqual(fog);
+    const dark = [10 / 255, 12 / 255, 30 / 255];
+    const m = [0, 1, 2].map((i) => fog[i] + (dark[i] - fog[i]) * HAZE_K);
+    expect(hazeFogColour(fog, dark, HAZE_K, 1)).toEqual(m);
+  });
+
+  it('luminance guard: the GLSL applies dwHazeCap with the same weights and cap', () => {
+    expect(HAZE_FRAGMENT_PARS).toContain('vec3 dwHazeCap( vec3 dwHazeFog, vec3 dwHazeMixed ) {');
+    expect(HAZE_FRAGMENT_PARS).toContain(`float dwHazeLumaCap = dot( dwHazeFog, vec3( 0.2126, 0.7152, 0.0722 ) ) * 1.15;`);
+    expect(HAZE_FRAGMENT_PARS).toContain('return dwHazeLuma > dwHazeLumaCap ? dwHazeMixed * ( dwHazeLumaCap / dwHazeLuma ) : dwHazeMixed;');
+    expect(HAZE_FRAGMENT_PARS.indexOf('vec3 dwHazeCap(')).toBeLessThan(HAZE_FRAGMENT_PARS.indexOf('#define DW_FOG_COLOR'));
   });
 
   it('(b) the registry compiles the step only when the chosen effects have haze: Low yes, NO_EFFECTS no', () => {
@@ -677,6 +701,40 @@ describe('haze colour: the probe', () => {
     expect([a.color.getHex(), a.intensity]).toEqual([0xe6e6ff, 0.35]);
     expect([d.color.getHex(), d.intensity, d.castShadow, a.castShadow]).toEqual([0xfad797, 0.8, false, false]);
     expect(d.position.toArray()).toEqual([0, 10, 5]); // sun position minus its target (origin)
+  });
+
+  it('the probe draws no point sprites (the Veil stars): hidden for the call, put back after, even when the call throws', () => {
+    const scene = new THREE.Scene();
+    const veil = new THREE.Object3D(); veil.name = VEIL_ROOT_NAME;
+    const sphere = new THREE.Mesh(); const stars = new THREE.Points(); const hiddenStars = new THREE.Points(); hiddenStars.visible = false;
+    veil.add(sphere, stars, hiddenStars); scene.add(veil);
+    const view = new HazeSkyView();
+    let during: boolean[] = [];
+    view.withSky({ layers: [veil], ambient: null, sun: null }, () => { during = [sphere.visible, stars.visible, hiddenStars.visible]; });
+    expect(during).toEqual([true, false, false]);
+    expect([sphere.visible, stars.visible, hiddenStars.visible]).toEqual([true, true, false]);
+    expect(() => view.withSky({ layers: [veil], ambient: null, sun: null }, () => { throw new Error('boom'); })).toThrow('boom');
+    expect([stars.visible, hiddenStars.visible]).toEqual([true, false]);
+  });
+
+  it('the real Veil objects: the probe draws the sphere with the frame\'s Veil state and only the stars are left out', async () => {
+    const { createVeilObjects } = await import('../packages/renderer/src/dreamweave/gfx/sky/veil.js');
+    const size = 2;
+    const faces = Array.from({ length: 6 }, () => new Uint8Array(size * size * 4));
+    const stars = { count: 1, dir: new Float32Array([0, 1, 0]), color: new Float32Array([1, 1, 1]), sigma: new Float32Array([1]), halo: new Float32Array([0]) };
+    const obj = createVeilObjects(stars, faces, size);
+    obj.update({ timeOfDay: 0.02, opacity: 0.8, renderOrder: 3, pixelRatio: 1 });
+    obj.root.visible = true; // as the Veil's frame hook leaves it for the rest of the frame
+    const view = new HazeSkyView();
+    const seen: Array<{ type: string; visible: boolean; opacity?: number }> = [];
+    view.withSky({ layers: [obj.root], ambient: null, sun: null }, (root) => {
+      root.traverseVisible((o) => {
+        const u = ((o as THREE.Mesh).material as THREE.ShaderMaterial | undefined)?.uniforms;
+        if ((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints) seen.push({ type: o.type, visible: true, opacity: u?.uVeilOpacity?.value as number | undefined });
+      });
+    });
+    expect(seen).toEqual([{ type: 'Mesh', visible: true, opacity: 0.8 }]);
+    obj.dispose();
   });
 
   it('(d) schedule: 10 frames in 0.5 s refresh once; a time-of-day jump or a day-group change refreshes at once', () => {

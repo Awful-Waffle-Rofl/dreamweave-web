@@ -13,6 +13,13 @@
  * behind it. The cube holds display-encoded bytes (probe.ts), the same space the fog mixes in (fog_fragment runs after
  * colorspace_fragment). With `dwHazeOn` 0 the mix returns `fogColor` exactly.
  *
+ * Luminance guard (2026-12-02): the mixed colour may change hue but never gets brighter than `HAZE_LUMA_CAP` times the
+ * fogColor's luminance (Rec. 709 weights on the display-encoded values the fog mixes in); a brighter result is scaled down to
+ * that luminance. The probe itself no longer draws point sprites (probe.ts), which was the bright source; this guard stays so
+ * any other bright probe texel (a moon, a sun disc at the horizon) cannot light the far terrain above its own fog. The
+ * frame-side horizon luminance was not measurable from the shader, so the controller's fixed rule applies. With `dwHazeOn`
+ * 0 the mix is fogColor, whose luminance is under its own cap, so it still returns fogColor exactly.
+ *
  * `dwHazeProbe` (debug switch `hazeProbe`, gfx-ab) replaces the result with flat magenta, so a capture shows whether
  * this colour reaches the frame. index.ts raises it only while `dwHazeOn` is above 0 (the runtime path is live). At 0 the outer mix also returns its first argument exactly.
  *
@@ -39,9 +46,35 @@ export interface HazeUniforms {
   readonly dwViewToWorld: THREE.IUniform<THREE.Matrix3>;
 }
 
-/** The fog colour define, verbatim from the brief plus the probe's outer mix. */
+/** The haze colour may not raise the fog colour's luminance above this multiple of it (controller rule, 2026-12-02). */
+export const HAZE_LUMA_CAP = 1.15;
+/** Rec. 709 luma weights. */
+export const HAZE_LUMA_W: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
+
+/** The fog colour define: the brief's mix toward the cube, through the luminance guard, inside the probe's outer mix. */
 export const HAZE_FOG_COLOR_DEFINE =
-  '#define DW_FOG_COLOR mix( mix( fogColor, textureLod( dwHazeCube, dwHazeDir(), 0.0 ).rgb, dwHazeK * dwHazeOn ), vec3( 1.0, 0.0, 1.0 ), dwHazeProbe )';
+  '#define DW_FOG_COLOR mix( dwHazeCap( fogColor, mix( fogColor, textureLod( dwHazeCube, dwHazeDir(), 0.0 ).rgb, dwHazeK * dwHazeOn ) ), vec3( 1.0, 0.0, 1.0 ), dwHazeProbe )';
+
+const lumaGlsl = `vec3( ${HAZE_LUMA_W.map((w) => w.toFixed(4)).join(', ')} )`;
+
+/**
+ * JS mirror of the GLSL (keep in step; the tests exercise this one): `mix(fog, sky, k * on)`, scaled down to at most
+ * HAZE_LUMA_CAP x the fog colour's luminance. Colours are display-encoded, 0..1.
+ */
+export function hazeFogColour(fog: readonly number[], sky: readonly number[], k: number, on: number): [number, number, number] {
+  const a = k * on;
+  const m: [number, number, number] = [0, 1, 2].map((i) => fog[i] + (sky[i] - fog[i]) * a) as [number, number, number];
+  return hazeCap(fog, m);
+}
+
+/** JS mirror of dwHazeCap. */
+export function hazeCap(fog: readonly number[], m: readonly number[]): [number, number, number] {
+  const luma = (c: readonly number[]): number => c[0] * HAZE_LUMA_W[0] + c[1] * HAZE_LUMA_W[1] + c[2] * HAZE_LUMA_W[2];
+  const cap = luma(fog) * HAZE_LUMA_CAP;
+  const lm = luma(m);
+  const s = lm > cap ? cap / lm : 1;
+  return [m[0] * s, m[1] * s, m[2] * s];
+}
 
 export const HAZE_FRAGMENT_PARS = `uniform samplerCube dwHazeCube;
 uniform float dwHazeK;
@@ -51,6 +84,11 @@ uniform mat3 dwViewToWorld;
 vec3 dwHazeDir() {
 	vec3 dwHazeW = dwViewToWorld * normalize( - vViewPosition );
 	return normalize( vec3( dwHazeW.x, ${HAZE_DIR_Y.toFixed(2)}, dwHazeW.z ) );
+}
+vec3 dwHazeCap( vec3 dwHazeFog, vec3 dwHazeMixed ) {
+	float dwHazeLumaCap = dot( dwHazeFog, ${lumaGlsl} ) * ${HAZE_LUMA_CAP.toFixed(2)};
+	float dwHazeLuma = dot( dwHazeMixed, ${lumaGlsl} );
+	return dwHazeLuma > dwHazeLumaCap ? dwHazeMixed * ( dwHazeLumaCap / dwHazeLuma ) : dwHazeMixed;
 }
 ${HAZE_FOG_COLOR_DEFINE}
 `;

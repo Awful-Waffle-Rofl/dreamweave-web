@@ -89,6 +89,13 @@ export interface HazeSkySources {
  * BORROWED for one call: they are listed in `children` without being reparented (their `parent` stays the scene),
  * so they draw with their scene matrices and sort together exactly as in the frame (one render list: the Veil and the
  * clouds keep their renderOrder relative to each other). `withSky` always takes them out again.
+ *
+ * Point sprites (`THREE.Points`, the Veil's stars) are hidden for the call and put back after. Their `gl_PointSize` is in
+ * frame device pixels (a few to tens of pixels), so in a 16 px cube face each star covers a large share of the face, and
+ * the stars' additive blend saturated the night probe to near white: measured 2026-12-02 at far-hill, night, High, the side
+ * faces' horizon rows read about (245, 240, 247) with the stars and about (27..40, 26..38, 46..54) without them, against a
+ * fog colour of (23, 23, 35). That lit the far terrain pale at night. At the frame's own scale a star is a few pixels of a
+ * wide sky and adds almost nothing to the horizon colour, so the probe leaves them out.
  */
 export class HazeSkyView {
   readonly root = new THREE.Object3D();
@@ -119,10 +126,13 @@ export class HazeSkyView {
     }
     const own = this.root.children.length;
     let n = 0;
+    const hidden: THREE.Object3D[] = [];
     try {
       for (const l of src.layers) if (l && !this.root.children.includes(l)) { this.root.children.push(l); n++; }
+      for (const l of src.layers) l?.traverse((o) => { if ((o as THREE.Points).isPoints === true && o.visible) { o.visible = false; hidden.push(o); } });
       fn(this.root);
     } finally {
+      for (const o of hidden) o.visible = true;
       this.root.children.length = own;
     }
     return n;
