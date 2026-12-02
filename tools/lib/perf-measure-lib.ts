@@ -227,7 +227,8 @@ export function loginCoverWindows(seq: Array<{ t: number; st: unknown }>): Arriv
 
 /**
  * The worst long frame that overlaps the arrival cover: any frame in coverSplit's `covered` OR `edge` bucket whose
- * [start, start + dur] interval touches a state-4 / state-5 window (edges inclusive). Why it exists: coverSplit puts a
+ * [start, start + dur] interval touches one of the given windows (edges inclusive; the arrival windows of states 4-5 for
+ * `loaf.arrivalWorstMs`, the login cover windows of states 3-5 for `loaf.loginCoverWorstMs`). Why it exists: coverSplit puts a
  * frame in `covered` only when the tunnel is up both before AND after it, so the frozen startGame frame that begins a
  * few ms before the state-4 record (world before, tunnel after) lands in `edge`, and `loaf.covered.worstMs` then
  * reports the next largest frame (the shader warm-up frame) instead. An A/B on the arrival work compared different
@@ -913,6 +914,7 @@ function arrivalTunnelMeasures(prefix: string, state3Ms: number | null, state4Ms
 
 /** The `hud.*` measures: window.__ac.hudBuild as read at state 5's first frame. mode is 0 off, 1 unsliced, 2 sliced (an unknown name gives null); booleans become 1 / 0; every row is null when the build or the file has none. */
 const HUD_MODE = { off: 0, unsliced: 1, sliced: 2 } as const;
+/** hud.endedBeforeState5 is derived from endedAt and is not in this list. */
 export const HUD_FIELDS = ['mode', 'steps', 'slices', 'maxSliceMs', 'buildMs', 'deadlineFired'] as const;
 function hudMeasures(hud: unknown): RunMeasures {
   const out: RunMeasures = {};
@@ -921,6 +923,8 @@ function hudMeasures(hud: unknown): RunMeasures {
     const v = h[k];
     out[`hud.${k}`] = k === 'mode' ? (typeof v === 'string' && Object.hasOwn(HUD_MODE, v) ? HUD_MODE[v as keyof typeof HUD_MODE] : null) : typeof v === 'boolean' ? (v ? 1 : 0) : num(v);
   }
+  // 1 when the build had ended by the snapshot (endedAt a finite number), 0 when hudBuild is present but endedAt is not (still running), null when hudBuild is absent.
+  out['hud.endedBeforeState5'] = hud && typeof hud === 'object' ? (Number.isFinite(h.endedAt) ? 1 : 0) : null;
   return out;
 }
 

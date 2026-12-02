@@ -758,6 +758,8 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('loginCover keeps the RECORD_LAG_MS allowance at the state-3 start (inclusive; one ms beyond is out)', [tl({ stateSequence: seq, longLoaf: [frame(0, 500 - RECORD_LAG_MS, 'world', 'tunnel')] })['loaf.loginCoverWorstMs'], tl({ stateSequence: seq, longLoaf: [frame(0, 500 - RECORD_LAG_MS - 1, 'world', 'tunnel')] })['loaf.loginCoverWorstMs']], [450, 0]);
   eq('a file with no state 3-5 window gives null (not 0), with or without longLoaf', [tl({ stateSequence: [{ t: 1, st: 0 }, { t: 2, st: 6 }], longLoaf: s3 })['loaf.loginCoverWorstMs'], tl({ stateSequence: [{ t: 1, st: 0 }, { t: 2, st: 6 }] })['loaf.loginCoverWorstMs'], tl({})['loaf.loginCoverWorstMs']], [null, null, null]);
   eq('a window with no qualifying frame gives 0', tl({ stateSequence: seq, longLoaf: [] })['loaf.loginCoverWorstMs'], 0);
+  const aborted = tl({ stateSequence: [{ t: 100, st: 0 }, { t: 500, st: 3 }, { t: 1000, st: 0 }], longLoaf: s3 });
+  eq('an aborted login (0 -> 3 -> 0) with a qualifying frame: loginCover = its duration, arrivalWorst null (no state 4-5 window)', [aborted['loaf.loginCoverWorstMs'], aborted['loaf.arrivalWorstMs']], [300, null]);
   const content = loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', contentSize: { atState4: { size: { serverObjects: 5, sceneObjects: 50, landblockModelsPlaced: 600 } }, atState0: { size: { serverObjects: 100 } }, atState5: { size: { shownBlocks: 9, shownModels: 300 } }, settled: { size: { serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700 } } } });
   for (const g of ['default', 'arrival'] as const) {
     const c = compareRuns([{ ...content, 'loaf.loginCoverWorstMs': 900 }], [{ ...content, 'loaf.loginCoverWorstMs': null }], 0.1, ['cost', 'base'], g);
@@ -773,9 +775,14 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   const m = loginHitchMeasures({ ...base, hudBuild: hud });
   eq('hud.*: mode (off 0, unsliced 1, sliced 2), counts and ms are read; booleans are 1 / 0', [m['hud.mode'], m['hud.steps'], m['hud.slices'], m['hud.maxSliceMs'], m['hud.buildMs'], m['hud.deadlineFired']], [2, 12, 4, 41.5, 160, 0]);
   eq('hud.*: deadlineFired true -> 1, mode unsliced / off', [loginHitchMeasures({ ...base, hudBuild: { ...hud, deadlineFired: true } })['hud.deadlineFired'], loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'unsliced' } })['hud.mode'], loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'off' } })['hud.mode']], [1, 1, 0]);
-  const keys = ['hud.mode', 'hud.steps', 'hud.slices', 'hud.maxSliceMs', 'hud.buildMs', 'hud.deadlineFired'];
+  const keys = ['hud.mode', 'hud.steps', 'hud.slices', 'hud.maxSliceMs', 'hud.buildMs', 'hud.deadlineFired', 'hud.endedBeforeState5'];
   eq('hud.*: every row is null when the file has no hudBuild (a build without it), never 0', keys.map((k) => loginHitchMeasures(base)[k]), keys.map(() => null));
   eq('hud.*: an unknown mode name or a non-object hudBuild gives null', [loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'weird' } })['hud.mode'], loginHitchMeasures({ ...base, hudBuild: 'x' })['hud.steps']], [null, null]);
+  eq('hud.endedBeforeState5: endedAt a number -> 1, endedAt null -> 0 (still running), hudBuild absent -> null', [m['hud.endedBeforeState5'], loginHitchMeasures({ ...base, hudBuild: { ...hud, endedAt: null } })['hud.endedBeforeState5'], loginHitchMeasures(base)['hud.endedBeforeState5']], [1, 0, null]);
+  eq('hud.endedBeforeState5: endedAt missing from a present hudBuild -> 0; a non-finite endedAt -> 0', [loginHitchMeasures({ ...base, hudBuild: { mode: 'off' } })['hud.endedBeforeState5'], loginHitchMeasures({ ...base, hudBuild: { ...hud, endedAt: 'x' } })['hud.endedBeforeState5']], [0, 0]);
+  // Compared as `=== null`, not through JSON: JSON.stringify turns a function into null, which would let an inherited Object.prototype member pass as a null row.
+  eq('hud.*: Object.prototype names are not modes (toString, constructor -> exactly null)', [loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'toString' } })['hud.mode'] === null, loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'constructor' } })['hud.mode'] === null], [true, true]);
+  eq('hud.*: a top-level hudBuild wins over the state-5 sample\'s copy', loginHitchMeasures({ ...base, hudBuild: { ...hud, steps: 12 }, contentSize: { ...base.contentSize, atState5: { size: {}, hudBuild: { ...hud, steps: 7 } } } })['hud.steps'], 12);
   const fromSample = loginHitchMeasures({ ...base, contentSize: { atState5: { size: {}, hudBuild: hud } } });
   eq('hud.*: with no top-level hudBuild, the state-5 sample\'s copy is used', [fromSample['hud.steps'], fromSample['hud.mode']], [12, 2]);
   const withH = { ...m }, without = loginHitchMeasures(base);
