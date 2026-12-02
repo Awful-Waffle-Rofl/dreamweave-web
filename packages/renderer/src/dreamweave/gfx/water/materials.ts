@@ -85,11 +85,26 @@ export function createWaterPatchLifecycle(
   shared: Readonly<WaterSharedUniforms> = waterUniforms,
 ): WaterPatchLifecycle {
   let compiled: WaterLevel = 0;
-  const patched = new Map<THREE.Material, Patched>();
-  /** Records already looked at (the registry only appends; a shorter list means a test reset it). */
-  let seenCount = 0;
-  let seenRecords: readonly WaterMaterialRecord[] | null = null;
+  /**
+   * Patched materials, held weakly like the registry: the entry is its material's WeakMap value, and the iteration list
+   * holds WeakRefs (pruned as it is read), so a material TerrainRenderer dropped is collected while still "patched".
+   */
+  let patched = new WeakMap<THREE.Material, Patched>();
+  let patchedList: WeakRef<Patched>[] = [];
+  /** The registry version last looked at: sync does nothing until a new record arrives. */
+  let seenVersion = -1;
   let lastError: string | null = null;
+
+  const live = (): Patched[] => {
+    const out: Patched[] = [];
+    let w = 0;
+    for (const ref of patchedList) {
+      const p = ref.deref();
+      if (p) { out.push(p); patchedList[w++] = ref; }
+    }
+    patchedList.length = w;
+    return out;
+  };
 
   const restore = (p: Patched): void => {
     const m = p.material;
@@ -101,13 +116,13 @@ export function createWaterPatchLifecycle(
   };
 
   const restoreAll = (): void => {
-    for (const p of patched.values()) restore(p);
-    patched.clear();
+    for (const p of live()) restore(p);
+    patched = new WeakMap();
+    patchedList = [];
   };
 
   const patch = (rec: WaterMaterialRecord & { role: WaterPatchRole }, tier: WaterPatchTier): void => {
     const m = rec.material;
-    if (patched.has(m)) return;
     const own = (k: string): boolean => Object.prototype.hasOwnProperty.call(m, k);
     const opts: WaterPatchOptions = { role: rec.role, tier, running: rec.running };
     const suffix = waterCacheSuffix(rec.role, tier, rec.running);
@@ -139,20 +154,19 @@ export function createWaterPatchLifecycle(
     m.customProgramCacheKey = function (this: THREE.Material) { return prevKey.call(this) + suffix; };
     m.needsUpdate = true;
     patched.set(m, p);
+    patchedList.push(new WeakRef(p));
   };
 
+  /** Patch every live record not patched yet, once per registry version (a frame with no new record costs one compare). */
   const patchNew = (): number => {
-    const recs = registry.records();
-    if (recs !== seenRecords && recs.length < seenCount) seenCount = 0; // reset (tests)
+    if (registry.version === seenVersion) return 0;
+    seenVersion = registry.version;
     let n = 0;
     if (compiled !== 0) {
-      for (let i = seenCount; i < recs.length; i++) {
-        const rec = recs[i];
-        if (patchesAt(rec, compiled)) { patch(rec as WaterMaterialRecord & { role: WaterPatchRole }, compiled); n++; }
+      for (const rec of registry.records()) {
+        if (!patched.has(rec.material) && patchesAt(rec, compiled)) { patch(rec as WaterMaterialRecord & { role: WaterPatchRole }, compiled); n++; }
       }
     }
-    seenCount = recs.length;
-    seenRecords = recs;
     return n;
   };
 
@@ -163,12 +177,11 @@ export function createWaterPatchLifecycle(
       if (level === compiled) return;
       restoreAll();
       compiled = level;
-      seenCount = 0;
-      seenRecords = null;
+      seenVersion = -1;
       patchNew();
     },
     sync: patchNew,
-    entries: () => [...patched.values()].map((p) => ({ ...p.entry })),
+    entries: () => live().map((p) => ({ ...p.entry })),
   };
 }
 

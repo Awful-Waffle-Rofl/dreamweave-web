@@ -376,3 +376,94 @@ describe('cost', () => {
     expect(per).toBeLessThan(5);
   });
 });
+
+describe('torus aliasing: teleports and a radius shrink keep every live block', () => {
+  // TerrainManager keeps a retained block's mesh object, so a retained block is NOT re-ingested by the diff (identity):
+  // the fixtures reuse one object per block id, or every change would re-ingest everything and hide the aliasing.
+  const cache = new Map<string, GfxTerrainBlock>();
+  const blocksOf = (bxs: [number, number], bys: [number, number], kind: string, typeAt: TypeAt): Map<number, GfxTerrainBlock> => {
+    const m = new Map<number, GfxTerrainBlock>();
+    for (let bx = bxs[0]; bx <= bxs[1]; bx++) for (let by = bys[0]; by <= bys[1]; by++) {
+      const k = `${kind}:${bx},${by}`;
+      let b = cache.get(k);
+      if (!b) { b = makeBlock(bx, by, typeAt); cache.set(k, b); }
+      m.set(idOf(bx, by), b);
+    }
+    return m;
+  };
+  // A checkerboard of whole blocks: (bx + by) even is lake, odd is land. Interior vertices (col, row 1..7) and all 64
+  // cells of a block are its own (edge vertices are shared with a neighbour of the other kind, so they are not checked).
+  const checker: TypeAt = (vx, vz) => ((Math.floor(vx / 8) + Math.floor(vz / 8)) % 2 === 0 ? LAKE : LAND);
+  const square = (cx: number, cy: number, r: number) => blocksOf([cx - r, cx + r], [cy - r, cy + r], 'checker', checker);
+
+  function rig(r: number, cx: number, cy: number) {
+    const env = { blocks: square(cx, cy, r), radius: r };
+    const ft = createWaterFieldTextures({ terrainBlocks: () => env.blocks, terrainLoadRadius: () => env.radius }, { budgetMs: 1e9, now: () => 0 });
+    const settle = (): void => { ft.drain(); for (let k = 0; k < 1e6 && !ft.idle; k++) ft.drain(); };
+    settle();
+    return { env, ft, settle };
+  }
+
+  /** Every live block's interior vertex R bytes and cell bytes are its own; returns the mismatches. */
+  function wrong(ft: ReturnType<typeof createWaterFieldTextures>, blocks: Map<number, GfxTerrainBlock>): string[] {
+    const bad: string[] = [];
+    for (const id of blocks.keys()) {
+      const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff;
+      const want = (bx + by) % 2 === 0 ? 255 : 0;
+      for (let c = 1; c < 8; c++) for (let r = 1; r < 8; r++) if (ft.field.waterByte(bx * 8 + c, by * 8 + r) !== want) bad.push(`v ${bx},${by} ${c},${r}`);
+      for (let c = 0; c < 8; c++) for (let r = 0; r < 8; r++) if (ft.field.cellByte(bx * 8 + c, by * 8 + r) !== want) bad.push(`c ${bx},${by} ${c},${r}`);
+    }
+    return bad;
+  }
+
+  for (const shift of [3, 7]) { // 7 = 2R + 3 at R = 2: the new grid lands exactly on the old one's torus texels
+    it(`a teleport by ${shift} blocks at R = 2`, () => {
+      const t = rig(2, 100, 100);
+      expect(wrong(t.ft, t.env.blocks)).toEqual([]);
+      t.env.blocks = square(100 + shift, 100, 2);
+      t.settle();
+      expect(t.ft.field.blockCount()).toBe(25);
+      expect(wrong(t.ft, t.env.blocks)).toEqual([]);
+    });
+  }
+
+  it('a diagonal teleport by 2R + 3 at R = 2, all water: no vertex loses its water flag', () => {
+    const lake: TypeAt = () => LAKE;
+    const env = { blocks: blocksOf([98, 102], [98, 102], 'lake', lake), radius: 2 };
+    const ft = createWaterFieldTextures({ terrainBlocks: () => env.blocks, terrainLoadRadius: () => env.radius }, { budgetMs: 1e9, now: () => 0 });
+    const settle = (): void => { ft.drain(); for (let k = 0; k < 1e6 && !ft.idle; k++) ft.drain(); };
+    settle();
+    env.blocks = blocksOf([105, 109], [105, 109], 'lake', lake);
+    settle();
+    let lost = 0;
+    for (let vx = 105 * 8; vx <= 110 * 8; vx++) for (let vz = 105 * 8; vz <= 110 * 8; vz++) if (ft.field.waterByte(vx, vz) !== 255) lost++;
+    expect(lost).toBe(0);
+  });
+
+  it('a radius shrink 3 -> 0 before the terrain unloads: the kept block survives its aliases leaving', () => {
+    const t = rig(3, 100, 100);
+    expect(wrong(t.ft, t.env.blocks)).toEqual([]);
+    t.env.radius = 0; // the torus is 3 blocks across while 7 are still loaded: 97, 100 and 103 share texels
+    t.settle();
+    t.env.blocks = square(100, 100, 0);
+    t.settle();
+    expect(t.ft.field.blockCount()).toBe(1);
+    expect(wrong(t.ft, t.env.blocks)).toEqual([]);
+  });
+
+  it('a radius shrink 3 -> 1, all water: every vertex of the kept 3x3, edges included, keeps its water flag', () => {
+    const lake: TypeAt = () => LAKE;
+    const env = { blocks: blocksOf([97, 103], [97, 103], 'lake', lake), radius: 3 };
+    const ft = createWaterFieldTextures({ terrainBlocks: () => env.blocks, terrainLoadRadius: () => env.radius }, { budgetMs: 1e9, now: () => 0 });
+    const settle = (): void => { ft.drain(); for (let k = 0; k < 1e6 && !ft.idle; k++) ft.drain(); };
+    settle();
+    env.radius = 1;
+    settle();
+    env.blocks = blocksOf([99, 101], [99, 101], 'lake', lake);
+    settle();
+    let lost = 0;
+    for (let vx = 99 * 8; vx <= 102 * 8; vx++) for (let vz = 99 * 8; vz <= 102 * 8; vz++) if (ft.field.waterByte(vx, vz) !== 255) lost++;
+    for (let cx = 99 * 8; cx < 102 * 8; cx++) for (let cz = 99 * 8; cz < 102 * 8; cz++) if (ft.field.cellByte(cx, cz) !== 255) lost++;
+    expect(lost).toBe(0);
+  });
+});

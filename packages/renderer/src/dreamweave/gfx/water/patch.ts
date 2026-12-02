@@ -233,21 +233,23 @@ float dwWaFoamWeight( float w, vec2 np, float dist ) {
 #endif
 void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	if ( dwWaLevel < 0.5 ) return;
+	#if ${WATER_DEFINES.role} == 3
+	#if ${WATER_DEFINES.tier} >= 2
+	if ( dwWaLevel < 1.5 || dwWaFoam < 0.5 ) return;
+	vec3 rel = dwWaRel();
+	if ( dwWaCellAt( rel ) > 0.75 ) {
+		vec2 np = ( rel.xz + dwWaNoiseOff ) / DW_WA_PERIOD;
+		float fw = dwWaFoamWeight( 1.0 - alpha, np, length( rel ) ) * dwWaFoam;
+		vec3 d = dwWaFoamRgb( sRGBTransferOETF( vec4( outgoing, 1.0 ) ).rgb, alpha, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
+		alpha = dwWaFoamAlpha( alpha, fw );
+		outgoing = acSRGBToLinear( dwWaClampOut( d, dwWaCeil ) );
+	}
+	#endif
+	#else
 	vec3 rel = dwWaRel();
 	float dist = length( rel );
 	vec3 V = - rel / max( dist, 0.0001 );
 	vec2 np = ( rel.xz + dwWaNoiseOff ) / DW_WA_PERIOD;
-	#if ${WATER_DEFINES.role} == 3
-	vec3 d = sRGBTransferOETF( vec4( outgoing, 1.0 ) ).rgb;
-	#if ${WATER_DEFINES.tier} >= 2
-	if ( dwWaLevel < 1.5 ) return;
-	float fw = dwWaFoamWeight( 1.0 - alpha, np, dist ) * step( 0.75, dwWaCellAt( rel ) ) * dwWaFoam;
-	d = dwWaFoamRgb( d, alpha, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
-	alpha = dwWaFoamAlpha( alpha, fw );
-	#else
-	return;
-	#endif
-	#else
 	float l2 = step( 1.5, dwWaLevel );
 	#if ${WATER_DEFINES.tier} >= 2
 	vec4 field = dwWaFieldAt( rel );
@@ -268,7 +270,9 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 			vec4 m = texture2D( dwWaMirror, mc.xy / mc.w );
 			float hm = 1.0 - smoothstep( ${f(L.mirrorHeightMatch[0])}, ${f(L.mirrorHeightMatch[1])}, abs( dwWaCamY + rel.y - dwWaMirrorH ) );
 			mw = m.a * hm * dwWaMirrorOn;
-			refl = mix( refl, m.rgb, mw );
+			// The image is cleared to (0, 0, 0, 0) and linearly filtered, so a silhouette texel is colour * coverage:
+			// un-premultiply, or every reflected edge gets a dark halo.
+			refl = mix( refl, m.rgb / max( m.a, 0.001 ), mw );
 		}
 	}
 	#endif
@@ -283,8 +287,8 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	d = dl1;
 	#endif
 	if ( dwWaProbe > 0.5 ) d = vec3( 1.0, 0.0, 1.0 );
-	#endif
 	outgoing = acSRGBToLinear( dwWaClampOut( d, dwWaCeil ) );
+	#endif
 }
 `;
 }

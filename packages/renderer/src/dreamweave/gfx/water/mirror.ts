@@ -25,7 +25,6 @@
 import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxReflectables } from '../env.js';
-import type { GfxRuntime } from '../runtime.js';
 import { WATER_ROLE, type WaterBlockSummary } from './contract.js';
 import {
   WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_MAX, WATER_MIRROR_MIN_CLEARANCE_M,
@@ -64,7 +63,7 @@ export const WATER_MIRROR_MIN_SCORE = 1 / (192 * 192);
 
 /**
  * Where the mirror writes its four uniforms (contract names `dwWaMirror`, `dwWaMirrorMat`, `dwWaMirrorH`,
- * `dwWaMirrorOn`). The patch track's shared singletons satisfy it; `createMirrorUniforms` makes a stand-alone set.
+ * `dwWaMirrorOn`). water/index.ts binds the patch's shared singletons (water/uniforms.ts waterUniforms).
  * `mirrorMat.value` is written in place (copy), never replaced.
  */
 export interface MirrorUniformSink {
@@ -97,6 +96,13 @@ export interface MirrorReport {
   triangles: number;
   cpuMs: number;
   pendingCompiles: number;
+  /**
+   * Distinct materials the last carrier render drew. Each is shared with the main scene, whose light state differs from
+   * the carrier's, so every one of them takes a program lookup in each of the two renders of a mirrored frame (three
+   * WebGLRenderer.js:2428, lights.state.version differs per scene); `cpuMs` times only the carrier render, so gfx-ab
+   * attributes the main-scene side of that cost through this count.
+   */
+  sharedMaterials: number;
 }
 
 export interface WaterMirrorOptions {
@@ -111,11 +117,6 @@ export interface WaterMirrorOptions {
   /** Milliseconds now (tests inject a clock): the free debounce and `cpuMs`. */
   now?: () => number;
   levers?: Partial<WaterMirrorLevers>;
-}
-
-/** A stand-alone uniform set (until the patch track's singletons are bound). */
-export function createMirrorUniforms(dummy: THREE.Texture = createMirrorDummy()): MirrorUniformSink {
-  return { mirror: { value: dummy }, mirrorMat: { value: new THREE.Matrix4() }, mirrorH: { value: 0 }, mirrorOn: { value: 0 } };
 }
 
 /** A 1x1 transparent RGBA8 texture. */
@@ -140,8 +141,12 @@ interface Proxy {
 const enum Gate { Pending = 1, Ready = 2, Failed = 3 }
 interface GateSlot { state: Gate; version: number }
 
-function materialsOf(m: THREE.Mesh): THREE.Material[] {
-  return Array.isArray(m.material) ? m.material : [m.material];
+/** One reused single-material list: no allocation per call. Callers finish with the list before the next call. */
+const oneMaterial: THREE.Material[] = [];
+function materialsOf(m: THREE.Mesh): readonly THREE.Material[] {
+  if (Array.isArray(m.material)) return m.material;
+  oneMaterial[0] = m.material;
+  return oneMaterial;
 }
 
 /** Visible through every ancestor, and attached to a scene. */
@@ -209,7 +214,8 @@ export class WaterMirror {
   private readonly frustum = new THREE.Frustum();
   private readonly pv = new THREE.Matrix4();
   private readonly camPos = new THREE.Vector3();
-  private readonly rep: MirrorReport = { rendered: false, reason: 'off', H: null, size: [0, 0], calls: 0, triangles: 0, cpuMs: 0, pendingCompiles: 0 };
+  private readonly rep: MirrorReport = { rendered: false, reason: 'off', H: null, size: [0, 0], calls: 0, triangles: 0, cpuMs: 0, pendingCompiles: 0, sharedMaterials: 0 };
+  private readonly drawnMaterials = new Set<THREE.Material>();
   /** Carrier renders so far (tests). */
   renders = 0;
 
@@ -246,7 +252,7 @@ export class WaterMirror {
     this.lastFrame = ctx.frame;
     this.off();
     const rep = this.rep;
-    rep.rendered = false; rep.calls = 0; rep.triangles = 0; rep.cpuMs = 0; rep.H = null;
+    rep.rendered = false; rep.calls = 0; rep.triangles = 0; rep.cpuMs = 0; rep.H = null; rep.sharedMaterials = 0;
     const on = ctx.effects.watermirror === true;
     this.tickFree(on);
     const reason = this.gate(ctx, on);
@@ -524,6 +530,11 @@ export class WaterMirror {
         this.rep.cpuMs = this.now() - t0;
         this.rep.calls = info.autoReset ? info.render.calls : info.render.calls - calls0;
         this.rep.triangles = info.autoReset ? info.render.triangles : info.render.triangles - tris0;
+        const drawn = this.drawnMaterials;
+        drawn.clear();
+        for (const p of this.proxies) if (p.proxy.visible) for (const mat of materialsOf(p.proxy)) drawn.add(mat);
+        this.rep.sharedMaterials = drawn.size;
+        drawn.clear(); // hold no material between frames
       } finally {
         renderer.setRenderTarget(prevTarget);
         renderer.autoClear = prevAutoClear;
@@ -544,24 +555,4 @@ export class WaterMirror {
     if (this.offSince === null) { this.offSince = t; return; }
     if ((this.target || this.proxies.length > 0) && t - this.offSince >= WATER_MIRROR_FREE_AFTER_MS) this.free();
   }
-}
-
-// ------------------------------------------------------------------------------------------------ installer
-
-/** Wire a mirror into a runtime: the frame hook `waterMirror` and the lever debug switches. Returns the mirror and the removal. */
-export function installWaterMirror(
-  rt: Pick<GfxRuntime, 'pipeline' | 'shader' | 'debugSwitch'>,
-  deps: { uniforms: MirrorUniformSink; summaries: WaterSummarySource; dummy?: THREE.Texture },
-): { mirror: WaterMirror; remove: () => void } {
-  const mirror = new WaterMirror({
-    uniforms: deps.uniforms, summaries: deps.summaries, dummy: deps.dummy ?? deps.uniforms.mirror.value,
-    retailOnly: (fn) => rt.shader.retailOnly(fn),
-  });
-  const removals = [
-    rt.pipeline.addFrameHook({ id: 'waterMirror', before: (ctx) => mirror.before(ctx), after: () => mirror.after() }),
-    rt.debugSwitch('waterMirrorQuarterRes', (on) => { mirror.levers.scale = on ? WATER_MIRROR_QUARTER_SCALE : WATER_MIRROR_SCALE; }),
-    rt.debugSwitch('waterMirrorHalfRate', (on) => { mirror.levers.renderEvery = on ? 2 : 1; }),
-    rt.debugSwitch('waterMirrorTerrainOnly', (on) => { mirror.levers.buildings = !on; }),
-  ];
-  return { mirror, remove: () => { for (const r of removals) r(); mirror.free(); } };
 }

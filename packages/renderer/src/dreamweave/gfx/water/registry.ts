@@ -23,20 +23,25 @@ export interface WaterMaterialRecord {
 export interface WaterMaterialRegistry {
   /** Bumps on every new record, so a reader can tell it has something new to look at. */
   readonly version: number;
-  /** Every record, in creation order. */
+  /** Every record whose material is still alive, in creation order (a fresh array; dead entries are pruned). */
   records(): readonly WaterMaterialRecord[];
   /** The record of a material, or undefined if it was never recorded. */
   get(material: THREE.Material): WaterMaterialRecord | undefined;
 }
 
-const byMaterial = new Map<THREE.Material, WaterMaterialRecord>();
-let ordered: WaterMaterialRecord[] = [];
+/**
+ * Held weakly: the registry never keeps a material alive (TerrainRenderer.clear() disposes and drops its materials). A
+ * record is the value of its material's WeakMap entry, so it lives exactly as long as the material; the creation-order
+ * list holds WeakRefs to the records and drops dead ones as it is read. No dispose listener is added (plan section 7).
+ */
+let byMaterial = new WeakMap<THREE.Material, WaterMaterialRecord>();
+let ordered: WeakRef<WaterMaterialRecord>[] = [];
 let version = 0;
 
 /**
  * TerrainRenderer.terrainMaterialHooks.created in DreamWeave builds. A material reported twice keeps its first record.
- * TerrainRenderer.clear() disposes its materials and builds new ones on reuse; the old records stay (a disposed
- * material is never drawn again), which is a few objects per clear.
+ * TerrainRenderer.clear() disposes its materials and builds new ones on reuse; the old records go when their materials
+ * are collected.
  */
 export function recordTerrainMaterial(material: THREE.Material, info: { terrainType: number; role: 'base' | 'blend'; coarse: boolean }): void {
   if (byMaterial.has(material)) return;
@@ -45,19 +50,28 @@ export function recordTerrainMaterial(material: THREE.Material, info: { terrainT
     role: waterRoleOf(info), running: info.terrainType === RUNNING_WATER_TYPE,
   });
   byMaterial.set(material, rec);
-  ordered = [...ordered, rec];
+  ordered.push(new WeakRef(rec));
   version++;
 }
 
 export const waterMaterials: WaterMaterialRegistry = {
   get version() { return version; },
-  records: () => ordered,
+  records: () => {
+    const out: WaterMaterialRecord[] = [];
+    let w = 0;
+    for (const ref of ordered) {
+      const rec = ref.deref();
+      if (rec) { out.push(rec); ordered[w++] = ref; }
+    }
+    ordered.length = w;
+    return out;
+  },
   get: (m) => byMaterial.get(m),
 };
 
 /** Tests only: forget every record. */
 export function resetWaterMaterialsForTests(): void {
-  byMaterial.clear();
+  byMaterial = new WeakMap();
   ordered = [];
   version++;
 }

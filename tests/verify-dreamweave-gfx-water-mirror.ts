@@ -16,7 +16,7 @@ import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/Gf
 import type { WaterBlockSummary } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import {
-  createMirrorUniforms, installWaterMirror, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WaterMirror,
+  createMirrorDummy, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WaterMirror,
   type MirrorUniformSink,
 } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
 import {
@@ -262,7 +262,7 @@ const RIVER = [summary(0, [100, -20], [200, 20], 16)];
 function setup(o: { summaries?: WaterBlockSummary[]; renderEvery?: number; retail?: 'wrap' | 'drop' } = {}) {
   const w = world();
   const r = stubRenderer();
-  const uniforms: MirrorUniformSink = createMirrorUniforms();
+  const uniforms: MirrorUniformSink = { mirror: { value: createMirrorDummy() }, mirrorMat: { value: new THREE.Matrix4() }, mirrorH: { value: 0 }, mirrorOn: { value: 0 } };
   let clock = 0;
   const mirror = new WaterMirror({
     uniforms, summaries: () => o.summaries ?? RIVER, now: () => clock,
@@ -401,6 +401,10 @@ describe('water mirror pass: frame state', () => {
     expect(s.r.alpha).toBe(0.5);
     expect([s.r.clearC.r, s.r.clearC.g, s.r.clearC.b]).toEqual([0.2, 0.3, 0.4]);
     expect(s.mirror.report()).toMatchObject({ rendered: true, reason: 'rendered', H: 0, size: [960, 540], calls: 3, triangles: 6 });
+    // Every drawn material is shared with the main scene: gfx-ab attributes the main-scene lookups through this count.
+    const drawn = new Set(s.mirror.proxyList.filter((p) => p.proxy.visible).map((p) => p.proxy.material as THREE.Material));
+    expect(drawn.size).toBeGreaterThan(0);
+    expect(s.mirror.report().sharedMaterials).toBe(drawn.size);
   });
 
   it('renders only through retailOnly: a retailOnly that never runs its callback draws nothing', async () => {
@@ -478,45 +482,5 @@ describe('water mirror pass: frame state', () => {
     s.tick(1);
     s.mirror.before(s.ctx(f++, { effects: MEDIUM }));
     expect(s.mirror.allocated).toBe(false);
-  });
-});
-
-describe('water mirror: installWaterMirror', () => {
-  it('adds the frame hook waterMirror (before and after reach the mirror) and the three lever switches', () => {
-    const hooks: Array<{ id: string; before?: (c: GfxFrameContext) => void; after?: (c: GfxFrameContext) => void }> = [];
-    const switches = new Map<string, (on: boolean) => void>();
-    let retail = 0;
-    const uniforms = createMirrorUniforms();
-    const rt = {
-      pipeline: { addFrameHook: (h: (typeof hooks)[number]) => { hooks.push(h); return () => { hooks.splice(hooks.indexOf(h), 1); }; } },
-      shader: { add: () => () => {}, retailOnly: <T>(fn: () => T): T => { retail++; return fn(); } },
-      debugSwitch: (name: string, fn: (on: boolean) => void) => { switches.set(name, fn); return () => { switches.delete(name); }; },
-    };
-    const { mirror, remove } = installWaterMirror(rt as never, { uniforms, summaries: () => RIVER });
-    expect(hooks.map((h) => h.id)).toEqual(['waterMirror']);
-    expect([...switches.keys()].sort()).toEqual(['waterMirrorHalfRate', 'waterMirrorQuarterRes', 'waterMirrorTerrainOnly']);
-    expect(mirror.dummy).toBe(uniforms.mirror.value); // the sink's own dummy is the one after() binds
-    switches.get('waterMirrorQuarterRes')!(true);
-    switches.get('waterMirrorHalfRate')!(true);
-    switches.get('waterMirrorTerrainOnly')!(true);
-    expect(mirror.levers).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 2, buildings: false });
-    switches.get('waterMirrorQuarterRes')!(false);
-    expect(mirror.levers.scale).toBe(WATER_MIRROR_SCALE);
-    // the hook drives the mirror: a High frame with water compiles through retailOnly; after() turns it off
-    const w = world();
-    const r = stubRenderer();
-    const ctx: GfxFrameContext = {
-      renderer: r as never, scene: w.scene, camera: mainCamera([0, 20, 0], [150, 0, 0]), effects: HIGH, frame: 1,
-      env: { ...NULL_ENV, sun: () => w.sun, ambient: () => w.ambient, reflectables: () => w.reflectables },
-    };
-    hooks[0].before!(ctx);
-    expect(retail).toBe(1);
-    expect(r.compiles.length).toBe(2); // terrain only (the lever above): landBase, landOverlay
-    uniforms.mirrorOn.value = 1;
-    hooks[0].after!(ctx);
-    expect(uniforms.mirrorOn.value).toBe(0);
-    remove();
-    expect(hooks).toHaveLength(0);
-    expect(switches.size).toBe(0);
   });
 });

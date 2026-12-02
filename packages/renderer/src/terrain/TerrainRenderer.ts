@@ -1204,7 +1204,7 @@ export class TerrainRenderer {
     return this.overlayPool;
   }
 
-  private lastPoolMeshes: THREE.Mesh[] = [];
+  private readonly lastPoolMeshes: THREE.Mesh[] = [];
   private poolMeshesVersion = 0;
 
   /**
@@ -1220,10 +1220,16 @@ export class TerrainRenderer {
    * read; a geometry rebuilt in place does not count. Lazy: comparing costs one poolMeshes() walk per read.
    */
   get poolVersion(): number {
-    const now = this.poolMeshes();
+    // No combined array and no closure per read: compare the two pools' lists against the last set in place.
+    const base = this.basePool.meshes, overlay = this.overlayPool.meshes;
     const last = this.lastPoolMeshes;
-    if (now.length !== last.length || now.some((m, i) => m !== last[i])) {
-      this.lastPoolMeshes = now;
+    let same = base.length + overlay.length === last.length;
+    for (let i = 0; same && i < base.length; i++) same = base[i] === last[i];
+    for (let i = 0; same && i < overlay.length; i++) same = overlay[i] === last[base.length + i];
+    if (!same) {
+      last.length = 0;
+      for (const m of base) last.push(m);
+      for (const m of overlay) last.push(m);
       this.poolMeshesVersion++;
     }
     return this.poolMeshesVersion;

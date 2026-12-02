@@ -91,11 +91,13 @@ export function createWaterFieldTextures(env: WaterFieldEnv, opts: WaterFieldTex
     const size = fieldSize(env.terrainLoadRadius());
     if (size !== n) reallocate(size);
     const live = env.terrainBlocks();
+    // Removes first, so a block that left frees its texels before a new block (possibly its torus alias) is written.
+    // WaterField's per-texel owners keep either order correct; this order just avoids a reclaim pass per removal.
+    for (const id of known.keys()) {
+      if (!live.has(id)) { queue.push({ kind: 'remove', id }); known.delete(id); }
+    }
     for (const [id, block] of live) {
       if (known.get(id) !== block) { queue.push({ kind: 'add', id, block }); known.set(id, block); }
-    }
-    for (const id of [...known.keys()]) {
-      if (!live.has(id)) { queue.push({ kind: 'remove', id }); known.delete(id); }
     }
   };
 

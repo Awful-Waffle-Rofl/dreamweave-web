@@ -59,14 +59,24 @@ export class WaterField {
   readonly cells: Uint8Array;
 
   private readonly cls: Uint8Array;
+  /**
+   * Per-texel owner: the id of the block that last wrote each vertex and cell texel, 0 for none (a block id always has
+   * 0xffff in its low bits, so it is never 0). Blocks (2R+3) apart alias on the torus, and the live set can briefly span
+   * more than the torus (a teleport, a radius shrink before the terrain unloads), so a block clears only the texels it
+   * owns, and a removal hands the freed texels to any loaded block that covers them (a neighbour sharing an edge, or an
+   * alias).
+   */
+  private readonly vOwner: Uint32Array;
+  private readonly cOwner: Uint32Array;
   private readonly blocks = new Map<number, { readonly block: GfxTerrainBlock; readonly summary: WaterBlockSummary }>();
   private readonly shoreQueue: number[] = [];
   private readonly shoreQueued = new Set<number>();
   private readonly win = new Float32Array(WIN * WIN);
 
-  // Flow job. 0 idle, 1 relaxing, 2 emitting.
+  // Flow job. 0 idle, 1 relaxing, 2 emitting, 3 seeding (the distance fill and the still-water seeds, in slices).
   private flowDirty = false;
-  private flowState: 0 | 1 | 2 = 0;
+  private flowState: 0 | 1 | 2 | 3 = 0;
+  private seedCursor = 0;
   private dist: Float32Array | null = null;
   private heapK: number[] = [];
   private heapV: number[] = [];
@@ -78,6 +88,8 @@ export class WaterField {
     for (let i = 0; i < n * n; i++) { this.vertex[i * 4 + 2] = FIELD_STILL; this.vertex[i * 4 + 3] = FIELD_STILL; }
     this.cells = new Uint8Array(n * n);
     this.cls = new Uint8Array(n * n);
+    this.vOwner = new Uint32Array(n * n);
+    this.cOwner = new Uint32Array(n * n);
   }
 
   hasBlock(id: number): boolean { return this.blocks.has(id); }
@@ -103,6 +115,7 @@ export class WaterField {
         const old = this.cls[i];
         if (old !== cls && (old >= CLS_RUNNING || cls >= CLS_RUNNING)) waterChanged = true;
         this.cls[i] = cls;
+        this.vOwner[i] = id;
         const o = i * 4;
         this.vertex[o] = cls >= CLS_RUNNING ? 255 : 0;
         this.vertex[o + 1] = 0;
@@ -112,7 +125,9 @@ export class WaterField {
     }
     for (let col = 0; col < BV; col++) {
       for (let row = 0; row < BV; row++) {
-        this.cells[this.idx(bx * BV + col, by * BV + row)] = isWaterType(block.cellTerrainTypes[col * BV + row]) ? 255 : 0;
+        const c = this.idx(bx * BV + col, by * BV + row);
+        this.cells[c] = isWaterType(block.cellTerrainTypes[col * BV + row]) ? 255 : 0;
+        this.cOwner[c] = id;
       }
     }
     this.blocks.set(id, { block, summary: summarize(id, block) });
@@ -121,47 +136,85 @@ export class WaterField {
     this.queueNeighbourShore(bx, by);
   }
 
-  /** Drop a block: clears its vertices and cells, restores the vertices a loaded neighbour shares, queues neighbours' shore. */
+  /**
+   * Drop a block: clears the vertex and cell texels it still owns, hands them to every loaded block that covers them (a
+   * neighbour sharing an edge or corner, or a block aliasing it on the torus), and queues the affected shores.
+   */
   removeBlock(id: number): void {
     if (!this.blocks.delete(id)) return;
     const bx = blockXOf(id), by = blockYOf(id);
     let waterChanged = false;
+    let freed = false;
     for (let col = 0; col <= BV; col++) {
       for (let row = 0; row <= BV; row++) {
         const i = this.idx(bx * BV + col, by * BV + row);
+        if (this.vOwner[i] !== id) continue;
+        freed = true;
         if (this.cls[i] >= CLS_RUNNING) waterChanged = true;
         this.cls[i] = CLS_NONE;
+        this.vOwner[i] = 0;
         const o = i * 4;
         this.vertex[o] = 0; this.vertex[o + 1] = 0; this.vertex[o + 2] = FIELD_STILL; this.vertex[o + 3] = FIELD_STILL;
       }
     }
-    for (let col = 0; col < BV; col++) for (let row = 0; row < BV; row++) this.cells[this.idx(bx * BV + col, by * BV + row)] = 0;
-    // A shared edge or corner vertex belongs to a loaded neighbour too: rewrite those neighbours' vertices.
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        if (dx === 0 && dz === 0) continue;
-        const nid = idOf(bx + dx, by + dz);
-        const nb = this.blocks.get(nid);
-        if (nb) this.reingestVertices(nid, nb.block);
+    for (let col = 0; col < BV; col++) {
+      for (let row = 0; row < BV; row++) {
+        const c = this.idx(bx * BV + col, by * BV + row);
+        if (this.cOwner[c] !== id) continue;
+        freed = true;
+        this.cells[c] = 0;
+        this.cOwner[c] = 0;
+      }
+    }
+    if (freed) {
+      // Every loaded block whose footprint touches this one's texels: on the torus, a block offset by -1, 0 or +1 blocks
+      // (mod the torus width) on both axes. That is the 8 neighbours plus any alias.
+      const nb = this.n / BV;
+      const near = (d: number): boolean => { const m = ((d % nb) + nb) % nb; return m <= 1 || m === nb - 1; };
+      for (const [oid, o] of this.blocks) {
+        if (!near(blockXOf(oid) - bx) || !near(blockYOf(oid) - by)) continue;
+        if (this.reclaim(oid, o.block)) waterChanged = true;
       }
     }
     if (waterChanged) this.flowDirty = true;
     this.queueNeighbourShore(bx, by);
   }
 
-  /** Rewrite only the class and R of a block's vertices (used to restore shared vertices after a neighbour is removed). */
-  private reingestVertices(id: number, block: GfxTerrainBlock): void {
+  /**
+   * Write a loaded block's vertices and cells into the texels nobody owns (freed by a removal), and queue its shore when
+   * it took any. Returns true when it wrote a water vertex (the flow must be recomputed).
+   */
+  private reclaim(id: number, block: GfxTerrainBlock): boolean {
     const bx = blockXOf(id), by = blockYOf(id);
+    let took = false, water = false;
     for (let col = 0; col <= BV; col++) {
       for (let row = 0; row <= BV; row++) {
         const i = this.idx(bx * BV + col, by * BV + row);
-        if (this.cls[i] !== CLS_NONE) continue;
+        if (this.vOwner[i] !== 0) continue;
         const t = vertexTerrainType(block, col, row);
         const cls = !isWaterType(t) ? CLS_LAND : t === RUNNING_WATER_TYPE ? CLS_RUNNING : CLS_STILL;
         this.cls[i] = cls;
-        this.vertex[i * 4] = cls >= CLS_RUNNING ? 255 : 0;
+        this.vOwner[i] = id;
+        const o = i * 4;
+        this.vertex[o] = cls >= CLS_RUNNING ? 255 : 0;
+        this.vertex[o + 1] = 0;
+        this.vertex[o + 2] = FIELD_STILL;
+        this.vertex[o + 3] = FIELD_STILL;
+        took = true;
+        if (cls >= CLS_RUNNING) water = true;
       }
     }
+    for (let col = 0; col < BV; col++) {
+      for (let row = 0; row < BV; row++) {
+        const c = this.idx(bx * BV + col, by * BV + row);
+        if (this.cOwner[c] !== 0) continue;
+        this.cells[c] = isWaterType(block.cellTerrainTypes[col * BV + row]) ? 255 : 0;
+        this.cOwner[c] = id;
+        took = true;
+      }
+    }
+    if (took && !this.shoreQueued.has(id)) { this.shoreQueued.add(id); this.shoreQueue.push(id); }
+    return water;
   }
 
   // ---------------------------------------------------------------------------------------------------- shore
@@ -231,6 +284,7 @@ export class WaterField {
     if (this.flowDirty) { this.flowDirty = false; this.startFlow(); return true; }
     if (this.flowState === 1) { this.relaxSlice(); return true; }
     if (this.flowState === 2) { this.emitSlice(); return true; }
+    if (this.flowState === 3) { this.seedSlice(); return true; }
     return false;
   }
 
@@ -243,16 +297,23 @@ export class WaterField {
 
   // ---------------------------------------------------------------------------------------------------- flow
 
+  /** Start (or restart) the flow job: the fill and seeding run as FLOW_EMIT_PER_STEP-texel slices (seedSlice). */
   private startFlow(): void {
-    const total = this.n * this.n;
-    const dist = this.dist ?? (this.dist = new Float32Array(total));
-    dist.fill(Infinity);
+    if (!this.dist) this.dist = new Float32Array(this.n * this.n);
     this.heapK.length = 0; this.heapV.length = 0;
-    for (let i = 0; i < total; i++) {
-      if (this.cls[i] === CLS_STILL) { dist[i] = 0; this.heapPush(0, i); }
-    }
+    this.seedCursor = 0;
     this.emitCursor = 0;
-    this.flowState = 1;
+    this.flowState = 3;
+  }
+
+  private seedSlice(): void {
+    const total = this.n * this.n, dist = this.dist as Float32Array, cls = this.cls;
+    const end = Math.min(total, this.seedCursor + FLOW_EMIT_PER_STEP);
+    for (let i = this.seedCursor; i < end; i++) {
+      if (cls[i] === CLS_STILL) { dist[i] = 0; this.heapPush(0, i); } else dist[i] = Infinity;
+    }
+    this.seedCursor = end;
+    if (end >= total) this.flowState = 1;
   }
 
   private relaxSlice(): void {

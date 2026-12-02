@@ -24,7 +24,7 @@ import {
 import { recordTerrainMaterial, resetWaterMaterialsForTests, waterMaterials } from '../packages/renderer/src/dreamweave/gfx/water/registry.js';
 import {
   countAnchor, GLSL_WA_CLAMP_OUT, GLSL_WA_FOAM_ALPHA, GLSL_WA_FOAM_RGB, landFoamComposite, patchWaterFragment,
-  WATER_MAP_ANCHOR, WATER_MAP_CALL, WATER_PARS_ANCHOR, WATER_SHADE_ANCHOR, WATER_SHADE_CALL, WaterAnchorError,
+  WATER_MAP_ANCHOR, WATER_MAP_CALL, waterFragmentPars, WATER_PARS_ANCHOR, WATER_SHADE_ANCHOR, WATER_SHADE_CALL, WaterAnchorError,
   waterAnchorsFor, waterClampOut, type WaterPatchOptions,
 } from '../packages/renderer/src/dreamweave/gfx/water/patch.js';
 import { createWaterPatchFeature, createWaterPatchLifecycle, patchesAt } from '../packages/renderer/src/dreamweave/gfx/water/materials.js';
@@ -33,6 +33,8 @@ import {
   waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, writeWaterFrameUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
 import { createWaterInstaller, WATER_MIRROR_SWITCHES, type WaterFeature } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { WATER_MIRROR_QUARTER_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
+import { WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { glslFunction } from './_harness/glslEval.ts';
 import { createStubRenderer } from './_harness/stubGl.ts';
@@ -429,7 +431,10 @@ describe('water patch: role 3 compositing and the output clamp', () => {
         const fs = patchWaterFragment(fs0, { role, tier, running: false });
         const body = fs.slice(fs.indexOf('void dwWaShade('), fs.indexOf(WATER_PARS_ANCHOR));
         const writes = [...body.matchAll(/\boutgoing\s*[*+\-/]?=/g)].map((m) => m.index!);
-        const last = body.indexOf('outgoing = acSRGBToLinear( dwWaClampOut( d, dwWaCeil ) );');
+        const CLAMPED = 'outgoing = acSRGBToLinear( dwWaClampOut( d, dwWaCeil ) );';
+        // Every plain assignment is the clamped one (the depth tint's `*=` runs before the display-space shading).
+        for (const m of body.matchAll(/\boutgoing\s*=[^;]*;/g)) expect(m[0]).toBe(CLAMPED);
+        const last = body.lastIndexOf(CLAMPED);
         expect(last).toBeGreaterThan(0);
         expect(Math.max(...writes)).toBe(last);
       }
@@ -600,7 +605,7 @@ describe('water installer: the field, the patch and the mirror wired together', 
       r.ctrl.setPreset('medium');
       expect(waterFieldSource()).not.toBeNull();
       r.hook().before!(frameCtx(r.env));
-      const f = r.feature().field;
+      const f = r.feature().field!;
       expect(f.field.blockCount()).toBe(1);
       expect([waterUniforms.dwWaField.value, waterUniforms.dwWaCells.value]).toEqual([f.vertexTexture, f.cellTexture]);
       const first = f.vertexTexture, gen = f.generation;
@@ -619,20 +624,198 @@ describe('water installer: the field, the patch and the mirror wired together', 
     } finally { r.inst.uninstall(); }
   });
 
-  it('the mirror writes the patch singletons: its after unbinds them to the shared dummy; the lever switches reach it', () => {
+  it('the mirror writes the patch singletons: its after unbinds them to the shared dummy', () => {
     const r = wiredRig();
     try {
       r.ctrl.setPreset('high');
-      const m = r.feature().mirror;
+      const m = r.feature().mirror!;
       expect(m.dummy).toBe(WATER_MIRROR_DUMMY);
       waterUniforms.dwWaMirrorOn.value = 1;
       waterUniforms.dwWaMirror.value = tex();
       r.hook().after!(frameCtx(r.env));
       expect([waterUniforms.dwWaMirrorOn.value, waterUniforms.dwWaMirror.value]).toEqual([0, WATER_MIRROR_DUMMY]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('the three lever switches reach the mirror, turn back off, and outlive a Classic round trip', () => {
+    const r = wiredRig();
+    try {
+      // Set before any mirror exists (Classic): applied when it is made.
       expect(r.debug.set(WATER_MIRROR_SWITCHES.quarterRes, true)).toBe(true);
+      r.ctrl.setPreset('high');
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 1, buildings: true });
       expect(r.debug.set(WATER_MIRROR_SWITCHES.halfRate, true)).toBe(true);
       expect(r.debug.set(WATER_MIRROR_SWITCHES.terrainOnly, true)).toBe(true);
-      expect({ ...m.levers }).toEqual({ scale: 0.25, renderEvery: 2, buildings: false });
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 2, buildings: false });
+      r.debug.set(WATER_MIRROR_SWITCHES.quarterRes, false);
+      expect(r.feature().mirror!.levers.scale).toBe(WATER_MIRROR_SCALE);
+      r.ctrl.setPreset('classic');
+      r.ctrl.setPreset('high');
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_SCALE, renderEvery: 2, buildings: false });
     } finally { r.inst.uninstall(); }
+  });
+
+  it('Classic allocates nothing: no field (no N-sized texture) and no mirror until water is compiled; both go at level 0 and on uninstall', () => {
+    const r = wiredRig();
+    let radiusReads = 0;
+    const read = r.env.terrainLoadRadius;
+    r.env.terrainLoadRadius = () => { radiusReads++; return read(); };
+    let uninstalled = false;
+    try {
+      r.hook().before!(frameCtx(r.env)); // a Classic-state frame (the pipeline never runs one, but it must stay cheap)
+      expect([r.feature().field, r.feature().mirror, radiusReads, waterFieldSource()]).toEqual([null, null, 0, null]);
+      expect((r.debug.info()[WATER_DEBUG_INFO] as Record<string, unknown>).field).toBeNull();
+      r.ctrl.setPreset('low');
+      const f = r.feature().field!;
+      expect(radiusReads).toBeGreaterThan(0); // the field sized itself from the env
+      const gone: string[] = [];
+      f.vertexTexture.addEventListener('dispose', () => gone.push('vertex'));
+      f.cellTexture.addEventListener('dispose', () => gone.push('cell'));
+      r.ctrl.setPreset('classic');
+      expect([r.feature().field, r.feature().mirror, waterFieldSource()]).toEqual([null, null, null]);
+      expect(gone.sort()).toEqual(['cell', 'vertex']);
+      r.ctrl.setPreset('high');
+      const f2 = r.feature().field!;
+      expect(f2).not.toBe(f);
+      const gone2: string[] = [];
+      f2.vertexTexture.addEventListener('dispose', () => gone2.push('vertex'));
+      r.inst.uninstall();
+      uninstalled = true;
+      expect([r.feature().field, r.feature().mirror, gone2]).toEqual([null, null, ['vertex']]);
+    } finally { if (!uninstalled) r.inst.uninstall(); }
+  });
+});
+
+// ---------------------------------------------------------------- Step 3b review findings
+
+describe('water patch: the program cache across patch cycles (per-material model)', () => {
+  /**
+   * three.js's per-material program cache (WebGLRenderer getProgram, three/src/renderers/WebGLRenderer.js:2187-2262):
+   * one program per cache key; onBeforeCompile runs and the uniform set is installed only on a MISS, so the set in use
+   * is the last miss's; the material's `dispose` event forgets all of it. draw(m) returns the uniform set in use.
+   */
+  function programSim(): (m: THREE.Material) => Record<string, THREE.IUniform> {
+    const state = new WeakMap<THREE.Material, { programs: Set<string>; active: Record<string, THREE.IUniform> | null }>();
+    return (m) => {
+      let st = state.get(m);
+      if (!st) {
+        st = { programs: new Set(), active: null };
+        state.set(m, st);
+        const onDispose = (): void => { m.removeEventListener('dispose', onDispose); state.delete(m); };
+        m.addEventListener('dispose', onDispose);
+      }
+      const key = m.customProgramCacheKey();
+      if (!st.programs.has(key)) { st.active = compile(m).uniforms; st.programs.add(key); }
+      return st.active!;
+    };
+  }
+  const live = (u: Record<string, THREE.IUniform>) => u.dwWaLevel === waterUniforms.dwWaLevel && u.dwWaTint !== undefined && u.dwWaFoam !== undefined;
+
+  it('first compile patched -> NO_EFFECTS -> patched again: the patched uniforms are live at every patched step', () => {
+    const draw = programSim();
+    const ov = terrainMaterial(FRESH_OVERLAY);
+    const f = createWaterPatchFeature();
+    f.onEffects(EFFECTS[2], EFFECTS[2]);
+    expect(live(draw(ov))).toBe(true); // the material's FIRST compile is patched
+    f.onEffects(NO_EFFECTS, NO_EFFECTS);
+    expect(live(draw(ov))).toBe(false); // retail
+    f.onEffects(EFFECTS[2], EFFECTS[2]);
+    expect(live(draw(ov))).toBe(true);
+    f.onEffects(EFFECTS[3], EFFECTS[3]);
+    expect(live(draw(ov))).toBe(true);
+    f.onEffects(EFFECTS[2], EFFECTS[2]); // back to a key compiled before
+    expect(live(draw(ov))).toBe(true);
+  });
+
+  it('a late-recorded material drawn retail first is patched live on the next before', () => {
+    const draw = programSim();
+    const f = createWaterPatchFeature();
+    f.onEffects(EFFECTS[2], EFFECTS[2]);
+    const late = terrainMaterial(SEA_BASE);
+    expect(live(draw(late))).toBe(false); // drawn before the frame hook saw it
+    f.before(frameCtx());
+    expect(live(draw(late))).toBe(true);
+    f.onEffects(NO_EFFECTS, NO_EFFECTS);
+    expect(live(draw(late))).toBe(false);
+    f.onEffects(EFFECTS[1], EFFECTS[1]);
+    expect(live(draw(late))).toBe(true);
+  });
+});
+
+describe('water patch: the registry and the lifecycle hold materials weakly', () => {
+  it('a dropped material leaves records() and the patched list once collected (no dispose listener)', async () => {
+    const v8 = await import('node:v8');
+    const vm = await import('node:vm');
+    v8.setFlagsFromString('--expose-gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    const keep = terrainMaterial(SEA_BASE);
+    const life = createWaterPatchLifecycle();
+    life.setCompiled(2);
+    (() => {
+      const dropped = terrainMaterial(FRESH_OVERLAY);
+      life.sync();
+      expect(dropped.hasEventListener('dispose', () => {})).toBe(false);
+    })();
+    expect(waterMaterials.records()).toHaveLength(2);
+    expect(life.entries()).toHaveLength(2);
+    // WeakRef targets are kept to the end of the job that made or read them: yield, then collect.
+    for (let i = 0; i < 5 && waterMaterials.records().length > 1; i++) { await new Promise((res) => setTimeout(res, 0)); gc(); }
+    expect(waterMaterials.records().map((r) => r.material)).toEqual([keep]);
+    expect(life.entries().map((e) => e.material)).toEqual([keep]);
+  });
+});
+
+describe('water patch: review fixes in the GLSL', () => {
+  it('role 3 samples the cell first and does every foam step (noise, OETF round trip, clamp) inside that one branch', () => {
+    const pars = waterFragmentPars();
+    const body = pars.slice(pars.indexOf('void dwWaShade('));
+    const role3 = body.slice(body.indexOf('#if DW_WA_ROLE == 3'), body.indexOf('\t#else\n\tvec3 rel = dwWaRel();'));
+    const branch = role3.indexOf('if ( dwWaCellAt( rel ) > 0.75 ) {');
+    expect(branch).toBeGreaterThan(0);
+    const close = role3.indexOf('\n\t}\n', branch);
+    for (const step of ['dwWaFoamWeight(', 'sRGBTransferOETF(', 'dwWaFoamAlpha(', 'dwWaClampOut(', 'length( rel )']) {
+      const at = role3.indexOf(step);
+      expect(at, step).toBeGreaterThan(branch);
+      expect(at, step).toBeLessThan(close);
+    }
+    // Before the branch: only the cheap gates and the offset.
+    expect(role3.slice(0, branch)).not.toMatch(/dwWaNoised|dwWaFoamWeight|sRGBTransferOETF|outgoing\s*=/);
+  });
+
+  it('the mirror colour is un-premultiplied by its coverage before the mix (no silhouette halo)', () => {
+    const pars = waterFragmentPars();
+    expect(countAnchor(pars, 'refl = mix( refl, m.rgb / max( m.a, 0.001 ), mw );')).toBe(1);
+    expect(pars).not.toContain('mix( refl, m.rgb, mw )');
+  });
+});
+
+describe('water mirror: program lookups of shared materials (stub GL)', () => {
+  it('a material drawn by the main scene and the carrier is looked up again in each render of a mirrored frame', () => {
+    // The carrier's lights differ from the main scene's, and each scene keeps its own lights.state.version, so a
+    // material shared by both takes the needsProgramChange path (three WebGLRenderer.js:2428) in each render.
+    const { renderer } = createStubRenderer(64, 64);
+    const main = new THREE.Scene();
+    main.add(new THREE.DirectionalLight(), new THREE.AmbientLight(), new THREE.PointLight());
+    const carrier = new THREE.Scene();
+    carrier.add(new THREE.DirectionalLight(), new THREE.AmbientLight());
+    const land = terrainMaterial(LAND_BASE, false);
+    const geo = new THREE.PlaneGeometry(4, 4);
+    main.add(new THREE.Mesh(geo, land));
+    carrier.add(new THREE.Mesh(geo, land));
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.set(0, 5, 10); cam.lookAt(0, 0, 0);
+    const key = land.customProgramCacheKey;
+    let lookups = 0;
+    land.customProgramCacheKey = function (this: THREE.Material) { lookups++; return key.call(this); };
+    const frame = (mirrored: boolean): number => {
+      lookups = 0;
+      if (mirrored) renderer.render(carrier, cam);
+      renderer.render(main, cam);
+      return lookups;
+    };
+    frame(true); frame(true); // warm: both programs compiled
+    expect([frame(false), frame(false)]).toEqual([0, 0]); // main scene alone: no lookup
+    const mirrored = [frame(true), frame(true), frame(true)];
+    expect(mirrored).toEqual([2, 2, 2]); // one lookup per render, every mirrored frame
   });
 });
