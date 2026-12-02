@@ -291,13 +291,37 @@ describe('installHaze', () => {
     const shown = r2.cad.last;
     expect(shown).toBe(6000);
     r2.flags.sealed = true;
+    r2.cad.check = true; r2.cad.minGap = Infinity;
     for (let i = 0; i < 40 && r2.ext() !== null; i++) r2.frames(0.1);
     expect(r2.ext()).toBeNull();
-    expect(r2.camera.far).toBeGreaterThanOrEqual(r2.cad.last + 192);
+    expect(farState.fogEndM).toBe(r2.cad.last);
     r2.frames(0.5);
-    expect(r2.camera.far).toBeGreaterThanOrEqual(r2.cad.last + 192);
+    expect(r2.cad.minGap).toBeGreaterThanOrEqual(0);
+    r2.cad.check = false;
     r2.frames(1.0);
     expect(r2.camera.far).toBe(4000);
+    expect(farState.fogEndM).toBe(2400);
+  });
+
+  it('a guard flipping back during the release hold keeps the plane past the fog still shown', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.cad.every = 8;
+    r.enable();
+    r.frames(3);
+    expect(r.cad.last).toBe(6000);
+    r.flags.sealed = true;
+    for (let i = 0; i < 40 && r.ext() !== null; i++) r.frames(0.1);
+    expect(r.ext()).toBeNull();
+    r.flags.sealed = false;
+    r.cad.check = true; r.cad.minGap = Infinity;
+    // until the next extension call (every 8th frame), the plane must stay past the 6000 still on screen
+    const shown = r.cad.last;
+    for (let i = 0; i < 7 && r.cad.last === shown; i++) {
+      r.frames(0.1);
+      if (r.cad.last === shown) expect(r.camera.far).toBeGreaterThanOrEqual(shown + 192);
+    }
+    expect(r.cad.minGap).toBeGreaterThanOrEqual(0);
   });
 
   it('fogEndM reports the value the fog shows (the last extension return), not the ease', async () => {
@@ -371,6 +395,7 @@ describe('installHaze', () => {
     r.frames(1.5);
     expect(r.ext()).toBeNull();
     expect(r.camera.far).toBe(4000);
+    r.frames(1.2);
     expect(farState.fogEndM).toBe(2400);
   });
 
