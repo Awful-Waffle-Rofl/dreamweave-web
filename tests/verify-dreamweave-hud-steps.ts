@@ -14,6 +14,11 @@
  * (c) The driver: the budget groups steps per slice (at least one step per
  *     slice), the deadline drains the rest, a reset mid-build stops it, and a
  *     throwing step still resolves.
+ * (f) The hold releases a frame AFTER the last slice (real GatedEventQueue).
+ * (g) A throwing step runs onBuildFailed: the chat log is picked up, queued
+ *     lines are flushed, and the recovery tail runs.
+ * (h) A toolbar click between slices does not persist the half-built layout.
+ * (i) GameplayUiShow.reset() mid-build: no further step.
  * (e) A re-login: a system line raised between steps lands in the NEW log,
  *     and the previous session's log node is never written to.
  * (d) GameplayUiShow.enterSteps: steps run by the caller, enter() drains.
@@ -23,6 +28,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import { GameplayUiShow } from '../packages/renderer/src/session/GameplayUiShow.js';
+import { GatedEventQueue } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import {
   HudFirstBuild, HUD_SLICE_BUDGET_MS, HUD_BUILD_DEADLINE_MS, type HudFirstDeps,
 } from '../packages/renderer/src/dreamweave/ui/HudFirstBuild.js';
@@ -397,6 +403,7 @@ describe('HUD build split: the stepped showGame', () => {
     expect(has('#hud-vitals')).toBe(true);
     expect(has('#hud-toolbar-window')).toBe(false);
     for (let i = 0; i < 20 && hud.debugReadings.endedAt === null; i++) sched.frame();
+    sched.frame(); // the release frame
     await settle();
     let done = false;
     void p.then(() => { done = true; });
@@ -448,6 +455,53 @@ describe('HUD build split: the stepped showGame', () => {
     expect(oldLog.innerHTML).toBe(oldHtml); // the detached log was not written to
     expect(oldLog.textContent).not.toContain('mid-build line');
   });
+
+  it('(g) a throwing step: onBuildFailed picks up the chat log, flushes queued lines, runs the tail', async () => {
+    const { ui, container } = makeUI();
+    ui.renderFloatyChatWindows = () => { throw new Error('floaty chat blew up'); }; // the step after the main chat's
+    const sched = new FakeScheduler();
+    const recovery: string[] = [];
+    const { hud, warnings } = driver(sched, () => ui.showGameSteps(), {
+      onBuildFailed: () => { ui.recoverChatLog(); recovery.push('tail'); },
+    });
+    const p = hud.gateFor(LOGIN)!;
+    sched.frame(); // tunnel
+    // One step per slice from here, so a line can be raised mid-build.
+    sched.perRead = HUD_SLICE_BUDGET_MS;
+    sched.frame(); sched.frame(); sched.frame();
+    ui.addSystemMessage('queued before the throw');
+    for (let i = 0; i < 10 && hud.debugReadings.endedAt === null; i++) sched.frame();
+    sched.frame(); // release
+    let done = false;
+    void p.then(() => { done = true; });
+    await settle();
+    expect(done).toBe(true);
+    expect(warnings.length).toBe(1);
+    expect(recovery).toEqual(['tail']);
+    const log = container.querySelector('#chat-messages') as HTMLElement;
+    expect(log).not.toBeNull();
+    expect(log.textContent).toContain('queued before the throw');
+    ui.addSystemMessage('after the recovery'); // the log reference is live again
+    expect(log.textContent).toContain('after the recovery');
+  });
+
+  it('(h) a toolbar click between slices leaves the stored UI state unchanged; restoreUIState lifts the hold', () => {
+    const { ui, container } = makeUI();
+    const saved = JSON.stringify({ inventoryVisible: true, magicVisible: false });
+    domWindow.localStorage.setItem('ac_ui_state', saved);
+    const steps = ui.showGameSteps();
+    let guard = 0;
+    while (!container.querySelector('#tb-inv') && guard++ < 20) steps.next();
+    const inv = container.querySelector('#tb-inv') as HTMLElement;
+    expect(inv).not.toBeNull();
+    inv.dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true }));
+    expect(domWindow.localStorage.getItem('ac_ui_state')).toBe(saved);
+    while (!steps.next().done) { /* the rest of the build */ }
+    expect(domWindow.localStorage.getItem('ac_ui_state')).toBe(saved);
+    ui.restoreUIState();
+    ui.persistUIState();
+    expect(domWindow.localStorage.getItem('ac_ui_state')).not.toBe(saved); // persisting works again
+  });
 });
 
 describe('HUD build split: the slice driver (c)', () => {
@@ -494,6 +548,7 @@ describe('HUD build split: the slice driver (c)', () => {
     expect(log.length).toBe(8);
     expect(hud.debugReadings.deadlineFired).toBe(true);
     expect(hud.debugReadings.slices).toBe(4);
+    sched.advance(1000); // the deadline releases on the next frame (here: its throttled fallback)
     let done = false;
     void p.then(() => { done = true; });
     await settle();
@@ -516,13 +571,56 @@ describe('HUD build split: the slice driver (c)', () => {
     expect(done).toBe(true);
   });
 
+  it('(f) with a real GatedEventQueue: the login dispatches a frame after the last slice, never in it', async () => {
+    const sched = new FakeScheduler();
+    const log: string[] = [];
+    function* build() { log.push('step1'); sched.t += 30; yield; log.push('step2'); sched.t += 30; }
+    // eslint-disable-next-line prefer-const
+    let q: GatedEventQueue<typeof LOGIN>;
+    const hud = new HudFirstBuild<typeof LOGIN>({
+      on: () => true, isLoginArrival: (e) => e === LOGIN, isShown: () => false, stillWanted: () => q.isHolding,
+      openTunnel: () => {}, build: () => build(), now: sched.now, requestFrame: sched.requestFrame, setTimer: sched.setTimer,
+      log: () => {}, warn: () => {},
+    });
+    q = new GatedEventQueue<typeof LOGIN>({ dispatch: () => log.push('dispatch-create'), gateFor: (e) => hud.gateFor(e) ?? null });
+    q.push(LOGIN);
+    for (let f = 1; f <= 5; f++) {
+      sched.frame();
+      await settle(); // the gate's release runs in microtasks after the frame's callbacks
+      log.push(`| frame ${f}`);
+    }
+    expect(log).toEqual(['| frame 1', 'step1', 'step2', '| frame 2', 'dispatch-create', '| frame 3', '| frame 4', '| frame 5']);
+  });
+
+  it('(i) GameplayUiShow.reset() mid-build (link-dead teardown before the gate clears): no further step', async () => {
+    const sched = new FakeScheduler();
+    const log: string[] = [];
+    const gameplayUi = new GameplayUiShow(function* () { log.push('s1'); yield; log.push('s2'); yield; log.push('s3'); });
+    const hud = new HudFirstBuild<typeof LOGIN>({
+      on: () => true, isLoginArrival: () => true, isShown: () => gameplayUi.isShown, stillWanted: () => true,
+      session: () => gameplayUi.sessionId, openTunnel: () => {}, build: () => gameplayUi.enterSteps(),
+      now: () => { sched.t += HUD_SLICE_BUDGET_MS; return sched.t; }, // one step per slice
+      requestFrame: sched.requestFrame, setTimer: sched.setTimer, log: () => {}, warn: () => {},
+    });
+    const p = hud.gateFor(LOGIN)!;
+    sched.frame(); sched.frame();
+    expect(log).toEqual(['s1']);
+    gameplayUi.reset();
+    sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2);
+    expect(log).toEqual(['s1']);
+    let done = false;
+    void p.then(() => { done = true; });
+    await settle();
+    expect(done).toBe(true);
+  });
+
   it('a throwing step still resolves, after the steps before it', async () => {
     const sched = new FakeScheduler();
     const log: string[] = [];
     function* throwsAtThree() { log.push('s1'); yield; log.push('s2'); yield; throw new Error('step 3 blew up'); }
     const d = driver(sched, () => throwsAtThree());
     const p = d.hud.gateFor(LOGIN)!;
-    sched.frame(); sched.frame();
+    sched.frame(); sched.frame(); sched.frame();
     let done = false;
     void p.then(() => { done = true; });
     await settle();

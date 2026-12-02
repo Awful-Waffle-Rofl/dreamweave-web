@@ -6560,7 +6560,32 @@ export class GameUI {
 
   showGame(): void {
     const steps = this.showGameSteps();
-    while (!steps.next().done) { /* every step, now */ }
+    try {
+      while (!steps.next().done) { /* every step, now */ }
+    } finally {
+      this.uiStatePersistHeld = false; // all in one task: nothing could click in between
+    }
+  }
+
+  /**
+   * DreamWeave HUD build split: true from the start of a showGameSteps build
+   * until restoreUIState (or showGame's own end). A toolbar click between two
+   * stepped build slices would otherwise persist the half-built layout (all
+   * panels closed) over the player's saved one before restoreUIState reads it.
+   */
+  private uiStatePersistHeld = false;
+
+  /**
+   * DreamWeave HUD build split: a stepped build threw. Pick up the main chat
+   * log if its step ran (the first step cleared the reference) and flush the
+   * lines queued meanwhile into it. Without a log they stay queued.
+   */
+  recoverChatLog(): void {
+    this.chatMessages ??= document.getElementById('chat-messages') as HTMLDivElement | null;
+    if (!this.chatMessages || this.pendingSystemMessages.length === 0) return;
+    const pending = this.pendingSystemMessages;
+    this.pendingSystemMessages = [];
+    for (const { text, color, type, targetWindowId, speech, preset } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null);
   }
 
   /**
@@ -6570,6 +6595,7 @@ export class GameUI {
    * runs them all at once.
    */
   *showGameSteps(): Generator<void, void, unknown> {
+    this.uiStatePersistHeld = true;
     this.cancelQueuedChargenOpen();
     this.uiManager.setScreen('game');
     this.screenContainer.style.display = 'none';
@@ -37784,6 +37810,7 @@ export class GameUI {
    *  from each toggle* method so player layout choices survive
    *  sessions without manual /saveui. */
   persistUIState(): void {
+    if (this.uiStatePersistHeld) return; // a stepped HUD build is still running (showGameSteps)
     try {
       localStorage.setItem(GameUI.UI_STATE_KEY, JSON.stringify(this.getUIState()));
     } catch { /* quota / disabled — drop silently */ }
@@ -37793,6 +37820,7 @@ export class GameUI {
    *  on startup so panels open to their last-session layout. Returns
    *  true if state was found and applied. */
   restoreUIState(): boolean {
+    this.uiStatePersistHeld = false; // the build is done: from here on, as before
     try {
       const raw = localStorage.getItem(GameUI.UI_STATE_KEY);
       if (!raw) return false;
