@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { createGfxSettings, GFX_SOFTWARE_REASON, presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { TIER_ROWS, tierRowValues, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
-import { addTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
+import { addTierButtons, gfxDefaultsStep, gfxResetStep, updateTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
 import { loadDomWindow } from './_harness/dom.js';
 
 class MemStorage implements Storage {
@@ -100,5 +100,38 @@ describe('tier buttons', () => {
     const f = await fixture({ recommend: 'low' });
     expect(f.btn('low').classList.contains('dw-gfx-tier-recommended')).toBe(true);
     expect(f.btn('high').classList.contains('dw-gfx-tier-recommended')).toBe(false);
+  });
+});
+
+describe('tier buttons: in-place update, Reset and Defaults', () => {
+  it('updateTierButtons shows Custom and unlights the tier after a covered slider moves', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.high }, chosen: 'high' });
+    expect(f.btn('high').getAttribute('aria-pressed')).toBe('true');
+    expect(f.box.querySelector('.dw-gfx-custom-caption')).toBeNull();
+    f.host.settings.adaptiveDegradeBias = 0.123;
+    updateTierButtons(f.group, f.host, f.controller);
+    expect(f.btn('high').getAttribute('aria-pressed')).toBe('false');
+    expect(f.box.querySelector('.dw-gfx-custom-caption')!.textContent).toBe('Custom');
+    f.host.settings.adaptiveDegradeBias = TIER_ROWS.high.adaptiveDegradeBias;
+    updateTierButtons(f.group, f.host, f.controller);
+    expect(f.btn('high').getAttribute('aria-pressed')).toBe('true');
+    expect(f.box.querySelector('.dw-gfx-custom-caption')).toBeNull();
+  });
+
+  it('Reset to a Low snapshot after clicking High leaves exactly the Low effects', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low' });
+    f.btn('high').click();
+    gfxResetStep(f.controller, 'low');
+    expect(f.controller.get().chosen).toBe('low');
+    expect({ ...f.controller.get().chosenEffects }).toEqual({ ...presetEffects('low') });
+  });
+
+  it('Defaults give the Low rows and the Low effects', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low' });
+    f.btn('high').click();
+    const rows = gfxDefaultsStep(f.controller, ALL_ROWS);
+    expect(rows).toEqual(tierRowValues('low', ALL_ROWS));
+    expect(f.controller.get().chosen).toBe('low');
+    expect({ ...f.controller.get().chosenEffects }).toEqual({ ...presetEffects('low') });
   });
 });

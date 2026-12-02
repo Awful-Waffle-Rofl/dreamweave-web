@@ -1,6 +1,6 @@
 /**
  * DreamWeave Enhanced Graphics: the settings store (GfxController).
- * No dats, no GameUI: the store takes an injected storage and software flag, and the row builder takes a fake host.
+ * No dats, no GameUI: the store takes an injected storage and software flag.
  */
 import { describe, expect, it } from 'vitest';
 import { GFX_PRESET_ORDER, NO_EFFECTS, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';

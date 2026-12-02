@@ -35,6 +35,47 @@ export function chooseTier(controller: GfxController, tier: GfxPreset): void {
   controller.setPreset(tier);
 }
 
+function paintTierButton(btn: HTMLElement, lit: boolean, recommended: boolean): void {
+  btn.className = 'dw-gfx-tier-btn' + (lit ? ' dw-gfx-tier-lit' : '') + (recommended ? ' dw-gfx-tier-recommended' : '');
+  btn.setAttribute('aria-pressed', lit ? 'true' : 'false');
+  Object.assign(btn.style, {
+    background: lit ? '#7a1a1a' : '#2a0c0c',
+    border: recommended ? '1px dashed #e8c766' : lit ? '1px solid #e8c766' : '1px solid #8a6d2b',
+  });
+}
+
+/** Recompute the lit button and the Custom caption in place (a slider moved a covered row). No repaint. */
+export function updateTierButtons(group: HTMLElement, host: TierButtonsHost, controller: GfxController): void {
+  const derived = deriveTier(host.settings, controller.get().chosen, host.visibleRows);
+  for (const b of group.querySelectorAll('button[data-tier]')) {
+    const el = b as HTMLElement;
+    paintTierButton(el, derived === el.getAttribute('data-tier'), el.classList.contains('dw-gfx-tier-recommended'));
+  }
+  const wrap = group.parentElement;
+  if (!wrap) return;
+  const existing = wrap.querySelector('.dw-gfx-custom-caption');
+  const software = !!group.dataset.dwSoftware;
+  if (derived === 'custom' && !software) {
+    if (existing) return;
+    const cap = group.ownerDocument.createElement('div');
+    cap.className = 'dw-gfx-custom-caption';
+    cap.textContent = GFX_CUSTOM_LABEL;
+    Object.assign(cap.style, { fontSize: '11px', opacity: '0.75', paddingTop: '2px', textAlign: 'right' });
+    group.after(cap);
+  } else existing?.remove();
+}
+
+/** Reset (Config page): restore the snapshot tier with no leftover overrides from tier clicks since. */
+export function gfxResetStep(controller: GfxController, snapshotChosen: GfxPreset): void {
+  chooseTier(controller, snapshotChosen);
+}
+
+/** Defaults (Config page): the Low tier. Returns the Low rows for the caller to apply. */
+export function gfxDefaultsStep(controller: GfxController, visible: ReadonlySet<TierRowKey>): Record<string, number | boolean> {
+  chooseTier(controller, 'low');
+  return tierRowValues('low', visible);
+}
+
 export function addTierButtons(
   host: TierButtonsHost, container: HTMLElement, controller: GfxController,
   opts: { software: boolean; recommend?: GfxPreset | null },
@@ -53,21 +94,16 @@ export function addTierButtons(
   Object.assign(group.style, { display: 'flex', gap: '4px', width: '100%' });
 
   for (const tier of GFX_PRESET_ORDER) {
-    const lit = derived === tier;
     const btn = doc.createElement('button');
     btn.type = 'button';
-    btn.className = 'dw-gfx-tier-btn' + (lit ? ' dw-gfx-tier-lit' : '') + (opts.recommend === tier ? ' dw-gfx-tier-recommended' : '');
     btn.setAttribute('data-tier', tier);
-    btn.setAttribute('aria-pressed', lit ? 'true' : 'false');
     btn.textContent = GFX_PRESET_LABELS[tier];
     btn.disabled = opts.software;
     Object.assign(btn.style, {
       flex: '1 1 0', minWidth: '0', height: '26px', padding: '0', cursor: opts.software ? 'default' : 'pointer',
-      color: '#fff', font: 'inherit', fontSize: '13px', textAlign: 'center',
-      background: lit ? '#7a1a1a' : '#2a0c0c',
-      border: opts.recommend === tier ? '1px dashed #e8c766' : lit ? '1px solid #e8c766' : '1px solid #8a6d2b',
-      opacity: opts.software ? '0.45' : '1',
+      color: '#fff', font: 'inherit', fontSize: '13px', textAlign: 'center', opacity: opts.software ? '0.45' : '1',
     });
+    paintTierButton(btn, derived === tier, opts.recommend === tier);
     btn.addEventListener('click', () => {
       if (opts.software) return;
       chooseTier(controller, tier);
@@ -79,13 +115,6 @@ export function addTierButtons(
   }
   wrap.appendChild(group);
 
-  if (derived === 'custom' && !opts.software) {
-    const cap = doc.createElement('div');
-    cap.className = 'dw-gfx-custom-caption';
-    cap.textContent = GFX_CUSTOM_LABEL;
-    Object.assign(cap.style, { fontSize: '11px', opacity: '0.75', paddingTop: '2px', textAlign: 'right' });
-    wrap.appendChild(cap);
-  }
   if (opts.software) {
     const note = doc.createElement('div');
     note.className = 'dw-gfx-disabled-reason';
@@ -94,5 +123,7 @@ export function addTierButtons(
     wrap.appendChild(note);
   }
   container.appendChild(wrap);
+  group.dataset.dwSoftware = opts.software ? '1' : '';
+  updateTierButtons(group, host, controller);
   return group;
 }

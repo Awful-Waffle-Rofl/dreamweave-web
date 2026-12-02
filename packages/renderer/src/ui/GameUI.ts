@@ -66,8 +66,8 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
-import { addTierButtons, chooseTier } from '../dreamweave/gfx/tierButtons.js';
-import { tierRowValues, visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
+import { addTierButtons, gfxDefaultsStep, gfxResetStep, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
+import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
@@ -30437,10 +30437,14 @@ export class GameUI {
         const tierRows = visibleTierRows(tierWorld);
         const landTierHost = this.uiHost?.landscapeDetailAvailable;
         if (typeof landTierHost === 'function' && !landTierHost.call(this.uiHost)) tierRows.delete('landscapeDetailTextures');
-        addTierButtons({
+        const tierHost: TierButtonsHost = {
           settings: this.optionsSettings, visibleRows: tierRows,
           applyRows: (patch) => this.applyOptionsBulk(patch), rerender: () => this.renderOptionsPanel(),
-        }, content, this.gfxController, { software: this.gfxSoftware() });
+        };
+        const tierCtl = this.gfxController;
+        const tierGroup = addTierButtons(tierHost, content, tierCtl, { software: this.gfxSoftware() });
+        // The sliders do not repaint the panel: recompute the lit tier in place after each value.
+        const refreshTiers = (): void => { tierHost.settings = this.optionsSettings; updateTierButtons(tierGroup, tierHost, tierCtl); };
         this.addConfigMenuRow(content, configString('landscapeTextureDetail'), 'landscapeTextureDetail',
           () => this.applyTexturePrefs());
         this.addConfigMenuRow(content, configString('environmentTextureDetail'), 'environmentTextureDetail',
@@ -30464,13 +30468,13 @@ export class GameUI {
         this.addSliderRow(content, configString('adaptiveDegradeBias'),
           this.optionsSettings.adaptiveDegradeBias as number, R.adaptiveDegradeBias.min, R.adaptiveDegradeBias.max,
           configString('speed'), configString('detail'), (v) => {
-            this.optionsSettings.adaptiveDegradeBias = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
+            this.optionsSettings.adaptiveDegradeBias = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
           }, 'adaptiveDegradeBias');
         if (tierRows.has('degradeDistance')) {
           this.addSliderRow(content, configString('degradeDistance'),
             this.optionsSettings.degradeDistance as number, R.degradeDistance.min, R.degradeDistance.max,
             configString('close'), configString('far'), (v) => {
-              this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
+              this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
             }, 'degradeDistance');
         }
         this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
@@ -30566,7 +30570,6 @@ export class GameUI {
             () => this.applyLandscapeDetailTexturing());
         }
         this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
-
       }
 
       // ── Input Options ──
@@ -30654,7 +30657,7 @@ export class GameUI {
         const changed = this.optionsTab === 'chat' ? this.chatOpacityOptionsChangedSince(this.optionsSnapshot) : [];
         this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsSnapshot));
         if (this.optionsTab === 'config' && this.gfxSnapshotChosen && this.gfxController) {
-          this.gfxController.setPreset(this.gfxSnapshotChosen);
+          gfxResetStep(this.gfxController, this.gfxSnapshotChosen);
           if (this.optionsPanelVisible) this.renderOptionsPanel();
         }
         this.markChatOpacityOptionsPresent(changed);
@@ -30670,8 +30673,7 @@ export class GameUI {
           const defRows = visibleTierRows(this.clientRules.world);
           const landDef = this.uiHost?.landscapeDetailAvailable;
           if (typeof landDef === 'function' && !landDef.call(this.uiHost)) defRows.delete('landscapeDetailTextures');
-          chooseTier(this.gfxController, 'low');
-          this.applyOptionsBulk(tierRowValues('low', defRows));
+          this.applyOptionsBulk(gfxDefaultsStep(this.gfxController, defRows));
         }
         // Retail restores only the visible page's options; the Chat page
         // owns the two sliders.
