@@ -21,6 +21,8 @@ import {
   createVeilCube, createVeilObjects, prepareStars, splatParams, splatSigma, starFlux, VEIL_ROOT_NAME, veilMatrixElements, type VeilStars,
 } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import { buildCatalog } from '../packages/renderer/src/dreamweave/gfx/sky/catalog.js';
+import { bakeFaces } from '../packages/renderer/src/dreamweave/gfx/sky/clouds.js';
+import { bakeVeil } from '../packages/renderer/src/dreamweave/gfx/sky/veilBake.js';
 import { refToThree, rotateRef } from '../packages/renderer/src/dreamweave/gfx/sky/rotation.js';
 import { dirAzAlt } from '../packages/renderer/src/dreamweave/gfx/sky/skyMath.js';
 import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
@@ -100,8 +102,7 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
   const r: Rig = {} as Rig;
   r.bakeCalls = 0;
   const installer = createSkyInstaller({
-    bake: opts.bake ?? (async () => { r.bakeCalls++; return tinyFaces(); }),
-    stars: tinyStars,
+    bake: opts.bake ?? (async () => { r.bakeCalls++; return { faces: tinyFaces(), stars: tinyStars() }; }),
     size: TINY,
   }, (f) => { feature = f; });
   const capture: GfxFeatureInstaller = (rt) => installer({
@@ -202,6 +203,7 @@ describe('Veil: lifecycle', () => {
       const seen = frame(r);
       expect(seen).toEqual({ pivot: false, root: true });
       expect(veilRoots(r.host.scene)).toBe(1);
+      expect((r.debug.info().sky as { pending: boolean }).pending).toBe(false);
       expect(objs.root.parent).toBe(r.host.scene);
       expect(objs.root.visible).toBe(false); // after() hid it again
       expect(r.sky.pivot.visible).toBe(true);
@@ -244,14 +246,15 @@ describe('Veil: lifecycle', () => {
   });
 
   it('a build still baking when the player goes back to Classic is discarded when it lands', async () => {
-    let release: (f: Uint8Array[]) => void = () => {};
+    let release: (f: { faces: Uint8Array[]; stars: VeilStars }) => void = () => {};
     const r = rig({ preset: 'low', bake: () => new Promise((res) => { release = res; }) });
     try {
       frame(r);
       expect(r.feature().state).toBe('baking');
+      expect((r.debug.info().sky as { pending: boolean }).pending).toBe(true); // gfx-ab waits on this
       const pending = r.feature().building;
       r.ctrl.setPreset('classic');
-      release(tinyFaces());
+      release({ faces: tinyFaces(), stars: tinyStars() });
       await pending;
       expect(r.feature().objects).toBeNull();
       expect(r.feature().state).toBe('idle');
@@ -414,6 +417,37 @@ describe('Veil: objects', () => {
     // the last star (the last figure's last point) is kept, with its direction
     const last = cat.count - 1;
     for (let k = 0; k < 3; k++) expect(s.dir[(s.count - 1) * 3 + k]).toBeCloseTo(cat.dir[last * 3 + k], 6);
+  });
+});
+
+describe('Veil: the bake worker builds the stars too', () => {
+  const fakeWorker = (reply: (req: { size: number; stars?: boolean }) => unknown) => ({
+    onmessage: null as null | ((e: { data: unknown }) => void), onerror: null, terminated: 0, req: null as unknown,
+    postMessage(m: { size: number; stars?: boolean }) { this.req = m; queueMicrotask(() => this.onmessage?.({ data: reply(m) })); },
+    terminate() { this.terminated++; },
+  });
+
+  it('asks the worker for the stars and takes its reply', async () => {
+    const stars = tinyStars(), faces = tinyFaces();
+    const w = fakeWorker(() => ({ faces, stars }));
+    const got = await bakeVeil(TINY, { makeWorker: () => w as unknown as Worker });
+    expect(w.req).toEqual({ size: TINY, stars: true });
+    expect(got.stars).toBe(stars);
+    expect(got.faces).toBe(faces);
+    expect(w.terminated).toBe(1);
+  });
+
+  it('falls back to the main thread (the same catalog output) with no worker, or a reply without stars', async () => {
+    const want = prepareStars(buildCatalog());
+    const fromNone = await bakeVeil(4, { makeWorker: () => null });
+    const w = fakeWorker(() => ({ faces: tinyFaces() }));
+    const fromOld = await bakeVeil(4, { makeWorker: () => w as unknown as Worker });
+    for (const got of [fromNone, fromOld]) {
+      expect(got.stars.count).toBe(want.count);
+      expect(Array.from(got.stars.dir)).toEqual(Array.from(want.dir));
+      expect(Array.from(got.stars.color)).toEqual(Array.from(want.color));
+      expect(Array.from(got.faces[3])).toEqual(Array.from(bakeFaces(4)[3]));
+    }
   });
 });
 

@@ -2,8 +2,8 @@
  * Enhanced Graphics: the Veil night sky (effect `sky`, on from Low). Registers through the GfxRuntime only:
  * one frame hook, one debug switch (`veil`) and one debug report (`sky`).
  *
- * - Build: the first Enhanced frame with `sky` on and a sky-object group present starts the build (catalog,
- *   worker cloud bake, then compileAsync of the two programs). Until it is ready the retail dome draws as before.
+ * - Build: the first Enhanced frame with `sky` on and a sky-object group present starts the build (the star
+ *   catalog and the cloud bake, both in the bake worker, then compileAsync of the two programs). Until it is ready the retail dome draws as before.
  *   The CPU results (star arrays and the six baked faces, about 7 MB) are kept for the page's lifetime once made,
  *   so a later build (Classic and back, or an override off and on) creates the objects in that same frame and the
  *   programs compile at its first draw. gfx-ab relies on this: it applies a variant and captures it in one task.
@@ -20,11 +20,11 @@ import type * as THREE from 'three';
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
-import { buildCatalog } from './catalog.js';
 import { CUBE_SIZE } from './constants.js';
 import { readDome } from './dome.js';
-import { bakeVeilCube } from './veilBake.js';
-import { createVeilObjects, prepareStars, type VeilObjects } from './veil.js';
+import type { VeilStars } from './stars.js';
+import { bakeVeil } from './veilBake.js';
+import { createVeilObjects, type VeilObjects } from './veil.js';
 
 export const SKY_HOOK_ID = 'sky';
 export const SKY_DEBUG_SWITCH = 'veil';
@@ -32,19 +32,16 @@ export const SKY_DEBUG_INFO = 'sky';
 
 /** Where the build's parts come from; tests replace them. */
 export interface SkyInstallerDeps {
-  /** The six RGBA8 faces (default: the worker bake). */
-  bake(size: number): Promise<Uint8Array[]>;
-  /** The star data (default: buildCatalog + prepareStars). */
-  stars(): ReturnType<typeof prepareStars>;
+  /** The six RGBA8 faces and the star data (default: bakeVeil, both made in the bake worker). */
+  bake(size: number): Promise<{ faces: Uint8Array[]; stars: VeilStars }>;
   /** The objects from both (default createVeilObjects). */
-  create(stars: ReturnType<typeof prepareStars>, faces: readonly Uint8Array[], size: number): VeilObjects;
+  create(stars: VeilStars, faces: readonly Uint8Array[], size: number): VeilObjects;
   /** Cube edge (default CUBE_SIZE). */
   size: number;
 }
 
 const DEFAULT_DEPS: SkyInstallerDeps = {
-  bake: (size) => bakeVeilCube(size),
-  stars: () => prepareStars(buildCatalog()),
+  bake: (size) => bakeVeil(size),
   create: createVeilObjects,
   size: CUBE_SIZE,
 };
@@ -77,7 +74,7 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
     let lastError: string | null = null;
     let bakeMs = 0;
     /** The CPU-side results of the first build (never freed: rebuilding them costs a worker bake). */
-    let cache: { stars: ReturnType<typeof prepareStars>; faces: Uint8Array[] } | null = null;
+    let cache: { stars: VeilStars; faces: Uint8Array[] } | null = null;
     /** The pivot `before` hid this frame and the visibility it had (null when before changed nothing). */
     let saved: { pivot: THREE.Object3D; visible: boolean } | null = null;
 
@@ -109,9 +106,7 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
       const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
       building = (async () => {
         try {
-          const faces = await deps.bake(deps.size);
-          // The catalog runs on the main thread (about 140 ms in Node), once per page, when the bake lands.
-          const stars = deps.stars();
+          const { faces, stars } = await deps.bake(deps.size);
           cache = { stars, faces }; // kept even when this build was discarded: the next one is then immediate
           if (gen !== generation) return;
           bakeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
@@ -180,7 +175,8 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
     });
     rt.debugSwitch(SKY_DEBUG_SWITCH, (on) => { switchOn = on; });
     rt.debugInfo(SKY_DEBUG_INFO, () => ({
-      wanted, switch: switchOn, state, lastReason, error: lastError,
+      // pending: a build is in flight; gfx-ab waits until no report says so before it captures (WARM_PENDING_JS).
+      wanted, switch: switchOn, state, pending: state === 'baking' || state === 'compiling', lastReason, error: lastError,
       stars: objects?.starCount ?? null, bakeMs: Math.round(bakeMs), inScene: objects?.root.parent != null,
     }));
 
