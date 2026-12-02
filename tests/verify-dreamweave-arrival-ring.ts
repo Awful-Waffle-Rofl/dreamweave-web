@@ -24,6 +24,7 @@ import {
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang } from '../tools/probe-block-overhang.js';
+import { GROUND_INTERIOR_BLOCKS } from '../packages/renderer/src/dreamweave/world/groundInteriorBlocks.js';
 import { LandblockObjectStreamer, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 
 const GOLDEN_ORDER = [
@@ -214,6 +215,44 @@ describe('(c) ArrivalRing.begin', () => {
     const near96 = [[bx - 1, by], [bx + 1, by], [bx, by - 1], [bx, by + 1], [bx - 1, by + 1], [bx + 1, by + 1], [bx - 1, by - 1], [bx + 1, by - 1]]
       .filter(([x, y]) => distanceToBlock(x, y, bx * 192 + lx, by * 192 + ly) < 96);
     expect(near96).toEqual([[bx - 1, by], [bx, by + 1]]);
+  });
+
+  it('a ring holding a GROUND_INTERIOR_BLOCKS block builds ALL of it at once: nothing pending, no hold, no policy', () => {
+    expect(GROUND_INTERIOR_BLOCKS.has(0xf784)).toBe(true);
+    const [bx, by] = [0xf7, 0x85]; // 0xF784 is the south neighbour
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(bx, by, bx * 192 + 96, by * 192 + 96, 0);
+    const want: string[] = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) want.push(`${bx + dx},${by + dy}`);
+    expect(new Set(st.loadNowCalls)).toEqual(new Set(want));
+    expect(st.loadNowCalls.length).toBe(9);
+    expect(ring.debugReadings).toMatchObject({ syncCount: 9, ringCount: 9, pendingCount: 0 });
+    expect(ring.holdTunnel(1)).toBe(false);
+    expect(ring.pumpPolicy(bx * 192 + 96, by * 192 + 96)).toBeUndefined();
+    // Even when a block did not come up shown (its files still streaming): nothing is held for it.
+    const st2 = fakeStreamer({ throwOn: new Set([`${bx + 1},${by + 1}`]) });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const ring2 = new ArrivalRing(st2, () => true);
+      ring2.arrive(bx, by, bx * 192 + 96, by * 192 + 96, 0);
+      expect(ring2.holdTunnel(1)).toBe(false);
+      expect(ring2.pumpPolicy(bx * 192 + 96, by * 192 + 96)).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a ring without one keeps the margin rule (one block further from 0xF784)', () => {
+    const [bx, by] = [0xf7, 0x86]; // ring 0xF6..0xF8 x 0x85..0x87: no listed block
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) expect(GROUND_INTERIOR_BLOCKS.has(((bx + dx) << 8) | (by + dy))).toBe(false);
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(bx, by, bx * 192 + 96, by * 192 + 96, 0);
+    expect(st.loadNowCalls).toEqual([`${bx},${by}`]);
+    expect(ring.holdTunnel(1)).toBe(true);
+    // And the test ring around B holds no listed block either.
+    for (const k of RING()) { const [x, y] = k.split(',').map(Number); expect(GROUND_INTERIOR_BLOCKS.has((x << 8) | y)).toBe(false); }
   });
 
   it('a map-edge arrival captures only in-map blocks', () => {

@@ -39,6 +39,7 @@
  */
 import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { isDreamWeave } from '../edition.js';
+import { GROUND_INTERIOR_BLOCKS } from './groundInteriorBlocks.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import type { LoadPolicy } from '../../world/LandblockLoadScheduler.js';
 
@@ -72,10 +73,11 @@ export const BODY_ALLOWANCE_M = 2;
  * = 48 m.
  * Interior cells reached from a building (rooms, basements, dungeons) reach
  * much farther in the ground plane (930 m) and are NOT covered by this
- * margin. Most of those past 10 m are buried, but the probe's height check
- * (2026-12-01) found 614 sources in 10 blocks at ground level (0xF784,
- * 0xCAEC, 0xF930, 0xF838, 0x7F66, 0x1A8E, 0x1A73, 0xF75B, 0xD2D4, 0x482D):
- * an open question, not yet handled by the sync rule.
+ * margin. An outdoor body collides with every env-cell source it overlaps
+ * (DungeonCollision.inScope: land scope sees every env cell), so the ones
+ * at ground level matter: the probe's height check (2026-12-01) found 614
+ * past 10 m in 10 blocks (GROUND_INTERIOR_BLOCKS). A ring containing one of
+ * those builds every block at once (begin), as loadAround did.
  */
 export const MARGIN_M = OVERHANG_ALLOWANCE_M + BODY_ALLOWANCE_M + ONE_FRAME_RUN_M;
 /** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
@@ -197,12 +199,19 @@ export class ArrivalRing {
     }
     this.ring = new Set(this.pending.keys());
     s.streamAround(bx, by);
+    // Safety fallback: a ring holding a block whose interior collision reaches past it at ground level
+    // (GROUND_INTERIOR_BLOCKS) builds every block now, as loadAround did; nothing is left pending, no hold.
+    const wholeRing = [...this.ring].some(k => GROUND_INTERIOR_BLOCKS.has(k));
     let syncCount = 0;
     for (const [x, y] of this.pending.values()) {
-      if ((x === bx && y === by) || distanceToBlock(x, y, worldX, worldZ) < MARGIN_M) {
+      if (wholeRing || (x === bx && y === by) || distanceToBlock(x, y, worldX, worldZ) < MARGIN_M) {
         this.safeLoadNow(x, y);
         syncCount++;
       }
+    }
+    if (wholeRing) {
+      this.pending.clear();
+      hold = false;
     }
     this.holding = hold;
     this.deadline = hold ? now + ARRIVAL_DEADLINE_MS : null;
