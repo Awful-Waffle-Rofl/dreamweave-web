@@ -4,10 +4,21 @@
  * (RTX 4080, 2026-12-01, label wcpixel-accept, pixels over the default 2/255 tolerance), so a real change keeps
  * passing and a step that compiles to nothing fails.
  */
+import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectTable } from './types.ts';
+
+/**
+ * The Town Network hub (landblock 0x0007, a sealed interior): DAT torches (intensity 100, falloff 4) on stands near
+ * red-brick walls, and ceiling lights (falloff 7) whose centres sit behind the hub walls, which drew the hard pools
+ * and dark discs of the owner's stage test (2026-12-01). The framing looks north-west across the fountain.
+ */
+export const TOWN_NETWORK_HUB: SceneDef = {
+  name: 'town-network', teleport: '@teleloc 0x00070157 [78 -82 0.01] 0.9239 0 0 0.3827', timeOfDay: 0.5,
+};
 
 export const SMOOTH_TABLE: GfxExpectTable = {
   id: 'smooth',
+  scenes: [TOWN_NETWORK_HUB],
   rows: [
     {
       scene: 'holtburg-noon', b: 'fx:smoothing', expect: 'differs', minPctOver: 5,
