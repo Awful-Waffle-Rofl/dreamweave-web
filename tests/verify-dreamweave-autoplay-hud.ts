@@ -56,6 +56,15 @@ describe('auto-play HUD', () => {
     expect(tray.hidden).toBe(true);
   });
 
+  it('a second tap on the icon closes the tray', async () => {
+    const { win, icon, tray, root } = await setup();
+    root.querySelector('.dwap-slot')!.dispatchEvent(new win.MouseEvent('mouseenter'));
+    icon.click();
+    expect(tray.hidden).toBe(false);
+    icon.click();
+    expect(tray.hidden).toBe(true);
+  });
+
   it('Fight calls setFight and render drives aria-pressed and the active light', async () => {
     const { hud, root, fight, setFight } = await setup();
     fight.click();

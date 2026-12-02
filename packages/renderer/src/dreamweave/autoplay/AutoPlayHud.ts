@@ -141,7 +141,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   const sync = (): void => open(hovering || pinned);
   slot.addEventListener('mouseenter', () => { hovering = true; sync(); });
   slot.addEventListener('mouseleave', () => { hovering = false; sync(); });
-  icon.addEventListener('click', () => { pinned = !pinned; sync(); icon.blur(); });
+  icon.addEventListener('click', () => { if (pinned) { pinned = false; hovering = false; } else { pinned = true; } sync(); icon.blur(); });
   const onOutside = (e: Event): void => {
     if (!pinned && !hovering) return;
     if (e.target instanceof (win?.Node ?? Node) && slot.contains(e.target as Node)) return;
