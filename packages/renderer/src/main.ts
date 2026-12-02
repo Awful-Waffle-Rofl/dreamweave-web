@@ -3232,6 +3232,8 @@ async function main() {
 
   /** PERF.render-adapt — the player's own Landscape Draw Distance (the ceiling of any adaptive step down). */
   let playerDrawDistance = initialLandscapeDrawDistance;
+  /** The last applied (adapted) draw distance, read by the gfx world env. */
+  let lastAppliedDrawDistance = initialLandscapeDrawDistance;
   sceneManager.dynamicResolution?.setMaxDistanceSteps(adaptiveDrawDistanceSteps(playerDrawDistance));
   sceneManager.onDrawDistanceSteps = (steps) => {
     applyLandscapeDrawDistance(adaptedDrawDistance(playerDrawDistance, steps));
@@ -3246,6 +3248,7 @@ async function main() {
 
   function applyLandscapeDrawDistance(blocks: number): boolean {
     const r = normalizeLandscapeDrawDistance(blocks);
+    lastAppliedDrawDistance = r;
     if (r === landblockObjects.loadRadius && r === terrainManager.getLoadRadius()) return false;
     terrainManager.setLoadRadius(r);
     landblockObjects.setLoadRadius(r);
@@ -22666,6 +22669,7 @@ async function main() {
       reflectables: createReflectablesSource(terrainRenderer, {
         meshes: pooledBuildingMeshes, get version() { return pooledBuildingVersion; },
       }),
+      sceneManager, effectiveDrawDistance: () => lastAppliedDrawDistance,
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.

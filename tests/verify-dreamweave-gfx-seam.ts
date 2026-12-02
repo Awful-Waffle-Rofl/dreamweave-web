@@ -765,6 +765,44 @@ describe('Wave B seam: the world env', () => {
       .toEqual([null, false, null, [], null, undefined]);
   });
 
+  it('NULL_ENV defaults for the far-haze accessors: no camera, draw distance 8, no fog host, fog on, not map view', () => {
+    expect([NULL_ENV.camera(), NULL_ENV.effectiveDrawDistance(), NULL_ENV.fogHost(), NULL_ENV.distanceFogEnabled(), NULL_ENV.mapView()])
+      .toEqual([null, 8, null, true, false]);
+  });
+
+  it('createGfxWorldEnv reads the camera, draw distance, fog host, fog and map-view state live', () => {
+    const cam = new THREE.PerspectiveCamera();
+    const host = { setFogExtension: (_e: unknown) => {} };
+    const scene = { fog: new THREE.Fog(0, 1, 2) as THREE.Fog | null };
+    const sm = { camera: cam, scene, isFogSystemDisabled: false };
+    let dd = 5;
+    const env = createGfxWorldEnv({
+      skybox: { directionalLight: null, isSealedInterior: false, ...host }, setupModels: { loadSetupModel: () => null },
+      serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+      sceneManager: sm, effectiveDrawDistance: () => dd,
+    });
+    expect(env.camera()).toBe(cam);
+    expect(env.effectiveDrawDistance()).toBe(5);
+    dd = 9;
+    expect(env.effectiveDrawDistance()).toBe(9);
+    expect(env.fogHost()).not.toBeNull();
+    expect(env.distanceFogEnabled()).toBe(true);
+    scene.fog = null;
+    expect(env.distanceFogEnabled()).toBe(false);
+    expect(env.mapView()).toBe(false);
+    sm.isFogSystemDisabled = true;
+    expect(env.mapView()).toBe(true);
+  });
+
+  it('createGfxWorldEnv without the far-haze sources falls back to the NULL_ENV defaults', () => {
+    const env = createGfxWorldEnv({
+      skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
+      serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+    });
+    expect([env.camera(), env.effectiveDrawDistance(), env.fogHost(), env.distanceFogEnabled(), env.mapView()])
+      .toEqual([null, 8, null, true, false]);
+  });
+
   it('createGfxWorldEnv reads main\'s objects live, including the ones created late', () => {
     const sun = new THREE.DirectionalLight();
     const sky = { directionalLight: sun, isSealedInterior: false };
