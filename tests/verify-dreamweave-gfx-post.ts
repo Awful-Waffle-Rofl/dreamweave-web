@@ -17,7 +17,7 @@ import type { GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime
 import { PASS_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import {
-  AO_MAX_DIST, AO_RADIUS, AO_RANGE_FADE, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, aoRangeWeight, createAoPass,
+  AO_MAX_DIST, AO_RADIUS, AO_RANGE_FADE, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, aoRangeWeight, createAoPass, glslFloat,
 } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
 import { BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, createBloomPass } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
@@ -351,7 +351,7 @@ describe('Phase 2: what the draws receive', () => {
   });
 
   it('the range check (aoRangeWeight is its TS reference): an occluder more than one radius away in depth counts for nothing', () => {
-    expect(SSAO_FRAG).toContain(`float range = 1.0 - smoothstep( ${AO_RANGE_FADE[0]} * r, ${AO_RANGE_FADE[1]}.0 * r, abs( p.z - sz ) );`);
+    expect(SSAO_FRAG).toContain(`float range = 1.0 - smoothstep( ${glslFloat(AO_RANGE_FADE[0])} * r, ${glslFloat(AO_RANGE_FADE[1])} * r, abs( p.z - sz ) );`);
     expect(AO_RANGE_FADE).toEqual([0.5, 1]);
     // Contact (feet on the floor, the floor-wall crease): full weight.
     expect(aoRangeWeight(AO_RADIUS, 0)).toBe(1);

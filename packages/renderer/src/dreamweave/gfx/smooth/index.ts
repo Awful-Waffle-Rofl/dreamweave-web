@@ -27,10 +27,11 @@
  * keeps the retail shape (the wrap, 1 / d^2, the range, the colour cap) and removes the three steps:
  * - a soft knee `1 - exp( - PX_POOL_KNEE * x )` in place of `min( 1, x )`;
  * - a smooth range window `( 1 - ( d / R )^2 )^2` in place of `1 - d / R` and its cut;
- * - the wrap of a light behind the surface's plane is held at its grazing value (cos clamped at 0), so such a light
- *   reaches the whole face evenly, as Gouraud showed it on large faces, never with a hole under it.
- * Hardware (dynamic) lights keep retail's `N.L / d` and fade out over the last quarter of their range instead of
- * the cut. The vertex stage is untouched: Classic, Low and Medium still evaluate the retail term per vertex.
+ * - a static light behind the face's plane: within PX_POOL_HOLD[0] of the plane it lights the face evenly at the
+ *   grazing wrap (never a hole under it), and it fades out by PX_POOL_HOLD[1], so it no longer leaks through walls
+ *   and floors from the next room (review F1, 2026-12-01).
+ * Hardware (dynamic) lights keep retail's `N.L / d` (0 on faces turned away) and fade out over the last quarter of
+ * their range instead of the cut; under the 1999 rule they keep its signed wrap. The vertex stage is untouched: Classic, Low and Medium still evaluate the retail term per vertex.
  *
  * The 1999 point rule: the uniform `dwPx1999` (set every frame from `pointLightRule.value`) selects the rule's range
  * (falloff, not falloff x 1.3) and its dynamic-light shape (the same wrap and 1 / d^2, no N.L / d), so the
@@ -61,8 +62,18 @@ export const SMOOTH_KINDS: readonly GfxStepKind[] = ['landscape', 'object', 'env
 export const PX_POOL_KNEE = 0.5;
 /** A hardware light fades out from this fraction of its range to its range (retail cuts at the range). */
 export const PX_POOL_FADE_START = 0.75;
+/**
+ * A static light behind the face's plane (metres from the plane, `depth = max( - N.L_unnormalised, 0 )`): up to
+ * PX_POOL_HOLD[0] it lights the face evenly at the grazing wrap (a sconce sunk into its wall, the back of a
+ * thin pillar), fading to nothing by PX_POOL_HOLD[1]. Retail leaks such a light through walls and floors (the
+ * pool list is the nearest statics, with no cell occlusion) as a ring around a black hole; per pixel that ring
+ * and hole are what the owner saw, so a light deeper than PX_POOL_HOLD[1] behind the plane adds nothing.
+ * The depth is constant over a flat face, so the fade never draws a shape on it.
+ */
+export const PX_POOL_HOLD = [0.5, 1.5] as const;
 
-const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+/** A number as a GLSL float literal (always with a decimal point). */
+export const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 /** The retail wrap `( cos + ( 2 LPR - 1 ) ) / ( 2 LPR )` (calc_point_light; the 1999 term's ( 0.5 d + N.D ) * 0.6666667 / d is the same). */
 const WRAP_BIAS = 2 * RETAIL_LIGHT_POINT_RANGE - 1;
 const WRAP_SCALE = 2 * RETAIL_LIGHT_POINT_RANGE;
@@ -77,20 +88,21 @@ const RANGE_1999 = 1 / RETAIL_LIGHT_RANGE_ADJUST;
 export const SMOOTH_POOL_FN = `	vec3 dwPxPool( const in PointLight light, const in vec3 p, const in vec3 n, const in float r99 ) {
 		vec3 lv = light.position - p;
 		float d = max( length( lv ), 1e-4 );
-		float c = max( dot( n, lv ) / d, 0.0 );
-		float wrap = ( c + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)};
+		float nl = dot( n, lv ) / d;
 		if ( light.decay < 0.0 ) {
+			float hold = 1.0 - smoothstep( ${glslFloat(PX_POOL_HOLD[0])}, ${glslFloat(PX_POOL_HOLD[1])}, max( - dot( n, lv ), 0.0 ) );
+			float wrap = ( max( nl, 0.0 ) + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)};
 			float I = - light.decay;
 			float R = light.distance * ( r99 > 0.5 ? ${glslFloat(RANGE_1999)} : ${glslFloat(STATIC_RANGE_D3D)} );
 			if ( d >= R ) return vec3( 0.0 );
 			float x = d / R;
 			float W = ( 1.0 - x * x ) * ( 1.0 - x * x );
-			return ( light.color / I ) * ( 1.0 - exp( - ${glslFloat(PX_POOL_KNEE)} * I * wrap * W / max( d * d, 1.0 ) ) );
+			return ( light.color / I ) * ( hold * ( 1.0 - exp( - ${glslFloat(PX_POOL_KNEE)} * I * wrap * W / max( d * d, 1.0 ) ) ) );
 		}
 		float R = r99 > 0.5 ? light.distance * ${glslFloat(RANGE_1999)} : light.distance;
 		if ( d >= R ) return vec3( 0.0 );
 		float fade = 1.0 - smoothstep( ${glslFloat(PX_POOL_FADE_START)} * R, R, d );
-		return light.color * fade * ( r99 > 0.5 ? wrap / max( d * d, 1.0 ) : c / d );
+		return light.color * fade * ( r99 > 0.5 ? max( ( nl + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)}, 0.0 ) / max( d * d, 1.0 ) : max( nl, 0.0 ) / d );
 	}
 `;
 
@@ -106,23 +118,25 @@ export interface PxPoolLight {
 export function pxPoolLight(light: PxPoolLight, p: readonly [number, number, number], n: readonly [number, number, number], rule1999 = false): [number, number, number] {
   const lv = [light.position[0] - p[0], light.position[1] - p[1], light.position[2] - p[2]];
   const d = Math.max(Math.hypot(lv[0], lv[1], lv[2]), 1e-4);
-  const c = Math.max((n[0] * lv[0] + n[1] * lv[1] + n[2] * lv[2]) / d, 0);
-  const wrap = (c + WRAP_BIAS) / WRAP_SCALE;
+  const dotNL = n[0] * lv[0] + n[1] * lv[1] + n[2] * lv[2];
+  const nl = dotNL / d;
   const zero: [number, number, number] = [0, 0, 0];
+  const smooth = (a: number, b: number, v: number): number => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
   if (light.decay < 0) {
+    const hold = 1 - smooth(PX_POOL_HOLD[0], PX_POOL_HOLD[1], Math.max(-dotNL, 0));
+    const wrap = (Math.max(nl, 0) + WRAP_BIAS) / WRAP_SCALE;
     const I = -light.decay;
     const R = light.distance * (rule1999 ? RANGE_1999 : STATIC_RANGE_D3D);
     if (d >= R) return zero;
     const x = d / R;
     const W = (1 - x * x) * (1 - x * x);
-    const f = 1 - Math.exp(-PX_POOL_KNEE * I * wrap * W / Math.max(d * d, 1));
+    const f = hold * (1 - Math.exp(-PX_POOL_KNEE * I * wrap * W / Math.max(d * d, 1)));
     return [light.color[0] / I * f, light.color[1] / I * f, light.color[2] / I * f];
   }
   const R = rule1999 ? light.distance * RANGE_1999 : light.distance;
   if (d >= R) return zero;
-  const t = Math.min(1, Math.max(0, (d - PX_POOL_FADE_START * R) / (R - PX_POOL_FADE_START * R)));
-  const fade = 1 - t * t * (3 - 2 * t);
-  const g = fade * (rule1999 ? wrap / Math.max(d * d, 1) : c / d);
+  const fade = 1 - smooth(PX_POOL_FADE_START * R, R, d);
+  const g = fade * (rule1999 ? Math.max((nl + WRAP_BIAS) / WRAP_SCALE, 0) / Math.max(d * d, 1) : Math.max(nl, 0) / d);
   return [light.color[0] * g, light.color[1] * g, light.color[2] * g];
 }
 

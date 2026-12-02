@@ -36,7 +36,8 @@ export function aoRangeWeight(radius: number, dz: number): number {
   return 1 - t * t * (3 - 2 * t);
 }
 
-const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+/** A number as a GLSL float literal (always with a decimal point). */
+export const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
 /** The AO and blur targets' size for a frame of this size: half, never below one pixel. */
 export function aoHalfSize(width: number, height: number): { width: number; height: number } {
