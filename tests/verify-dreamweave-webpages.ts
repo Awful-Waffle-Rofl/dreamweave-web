@@ -22,14 +22,14 @@ describe('WebLaunchCode', () => {
     const { w, sent } = make();
     const p = w.request();
     expect(sent).toEqual(['/weblogin']);
-    expect(w.onServerLine('[WEB] Launch code: AB12cd34 (single use, expires in 60 seconds)')).toBe(true);
+    expect(w.onServerLine('[WEB] Launch code: AB12cd34 (single use, expires in 60 seconds)', 5)).toBe(true);
     expect(await p).toEqual({ ok: true, code: 'AB12cd34' });
   });
 
   it.each([[DISABLED, 'off'], [UNAVAILABLE, 'unavailable'], [TOO_QUICK, 'too-quick']] as const)('maps %s', async (text, why) => {
     const { w } = make();
     const p = w.request();
-    expect(w.onServerLine(text)).toBe(true);
+    expect(w.onServerLine(text, 5)).toBe(true);
     expect(await p).toEqual({ ok: false, why });
   });
 
@@ -40,7 +40,7 @@ describe('WebLaunchCode', () => {
     expect(timers.map((t) => t.ms)).toEqual([5000]);
     timers[0]!.fn();
     expect(await p).toEqual({ ok: false, why: 'timeout' });
-    expect(w.onServerLine('[WEB] Launch code: late (single use, expires in 60 seconds)')).toBe(false);
+    expect(w.onServerLine('[WEB] Launch code: late (single use, expires in 60 seconds)', 5)).toBe(false);
   });
 
   it('reports send-failed when the line cannot be sent', async () => {
@@ -50,18 +50,36 @@ describe('WebLaunchCode', () => {
 
   it('does not swallow a [WEB] line with nothing pending, nor other chat', async () => {
     const { w } = make();
-    expect(w.onServerLine(DISABLED)).toBe(false);
+    expect(w.onServerLine(DISABLED, 5)).toBe(false);
     const p = w.request();
-    expect(w.onServerLine('hello')).toBe(false);
-    expect(w.onServerLine('[WEB] something else')).toBe(false);
-    w.onServerLine(DISABLED);
+    expect(w.onServerLine('hello', 5)).toBe(false);
+    expect(w.onServerLine('[WEB] something else', 5)).toBe(false);
+    w.onServerLine(DISABLED, 5);
     await p;
+  });
+
+  it('a second request while one is pending is busy and never shares the code', async () => {
+    const { w, sent } = make();
+    const first = w.request();
+    expect(await w.request()).toEqual({ ok: false, why: 'busy' });
+    expect(sent).toEqual(['/weblogin']);
+    w.onServerLine('[WEB] Launch code: ONLY1 (single use, expires in 60 seconds)', 5);
+    expect(await first).toEqual({ ok: true, code: 'ONLY1' });
+  });
+
+  it('a [WEB] line of another chat type (Tell) is neither accepted nor swallowed', async () => {
+    const { w, timers } = make();
+    const p = w.request();
+    expect(w.onServerLine('[WEB] Launch code: EVIL (single use, expires in 60 seconds)', 4)).toBe(false);
+    expect(w.onServerLine(DISABLED, 3)).toBe(false);
+    timers[0]!.fn();
+    expect(await p).toEqual({ ok: false, why: 'timeout' });
   });
 
   it('a late timer after a reply does nothing', async () => {
     const { w, timers } = make();
     const p = w.request();
-    w.onServerLine(UNAVAILABLE);
+    w.onServerLine(UNAVAILABLE, 5);
     timers[0]!.fn();
     expect(await p).toEqual({ ok: false, why: 'unavailable' });
   });
@@ -95,6 +113,28 @@ describe('openWebPagePanel', () => {
     (doc.querySelector('.dwwp-close') as HTMLElement).click();
     expect(doc.getElementById(WEB_PANEL_ROOT_ID)).toBeNull();
     h.close();
+  });
+  it('opens one panel at a time, focuses it, and Esc stops propagating', async () => {
+    const { win, doc } = await dom();
+    const o = { url: 'https://m.example/x', fallbackUrl: 'https://m.example/Browse' };
+    const removed: string[] = [];
+    const realRemove = doc.removeEventListener.bind(doc);
+    doc.removeEventListener = ((t: string, ...r: unknown[]) => { removed.push(t); return (realRemove as (...a: unknown[]) => void)(t, ...r); }) as typeof doc.removeEventListener;
+    openWebPagePanel(doc, doc.body, o);
+    openWebPagePanel(doc, doc.body, { ...o, url: 'https://m.example/y' });
+    expect(removed).toEqual(['keydown']); // the first panel's key listener was released on re-open
+    expect(doc.querySelectorAll(`#${WEB_PANEL_ROOT_ID}`).length).toBe(1);
+    expect((doc.querySelector(`#${WEB_PANEL_ROOT_ID} iframe`) as HTMLElement).getAttribute('src')).toBe('https://m.example/y');
+    expect(doc.activeElement).toBe(doc.querySelector('.dwwp-close'));
+    const seen = vi.fn();
+    doc.body.addEventListener('keydown', seen);
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(doc.getElementById(WEB_PANEL_ROOT_ID)).toBeNull();
+    expect(seen).not.toHaveBeenCalled();
+    // The first panel's listener is gone: a later Esc closes only the panel open then.
+    openWebPagePanel(doc, doc.body, o);
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(doc.getElementById(WEB_PANEL_ROOT_ID)).toBeNull();
   });
   it('the failure variant shows the message and a button opening the plain URL', async () => {
     const { win, doc } = await dom();

@@ -9,6 +9,8 @@
 
 export const LAUNCH_TIMEOUT_MS = 5000;
 
+/** ChatMessageType.System (packages/shared enums/ChatMessageType.ts). */
+const SYSTEM_CHAT_TYPE = 0x05;
 const PREFIX = '[WEB] ';
 const ISSUED_RE = /^\[WEB\] Launch code: (\S+) \(single use, expires in \d+ seconds\)$/;
 const DISABLED_TEXT = '[WEB] Signing in to the website from the game is turned off on this server.';
@@ -17,7 +19,7 @@ const TOO_QUICKLY_TEXT = '[WEB] You are requesting website sign-in codes too qui
 
 export type LaunchResult =
   | { ok: true; code: string }
-  | { ok: false; why: 'off' | 'unavailable' | 'too-quick' | 'timeout' | 'send-failed' };
+  | { ok: false; why: 'off' | 'unavailable' | 'too-quick' | 'timeout' | 'send-failed' | 'busy' };
 
 export interface WebLaunchCodeDeps {
   send(line: string): boolean;
@@ -31,7 +33,8 @@ export class WebLaunchCode {
   constructor(private readonly deps: WebLaunchCodeDeps) {}
 
   request(): Promise<LaunchResult> {
-    if (this.pending) return this.pending.promise;
+    // A single-use code goes to one consumer: a request while one is pending is refused, never shared.
+    if (this.pending) return Promise.resolve({ ok: false, why: 'busy' });
     let resolve!: (r: LaunchResult) => void;
     const promise = new Promise<LaunchResult>((res) => { resolve = res; });
     const entry = { resolve, promise };
@@ -50,9 +53,10 @@ export class WebLaunchCode {
   }
 
   /** True (swallow the line) only for a `[WEB] ` line while a request is pending. */
-  onServerLine(text: string): boolean {
+  onServerLine(text: string, chatType: number): boolean {
     const entry = this.pending;
-    if (!entry || !text.startsWith(PREFIX)) return false;
+    // ACE sends the reply as a System chat line (WebLaunchCommands.cs); the same text under any other type is not ours.
+    if (!entry || chatType !== SYSTEM_CHAT_TYPE || !text.startsWith(PREFIX)) return false;
     let r: LaunchResult | null = null;
     const m = ISSUED_RE.exec(text);
     if (m) r = { ok: true, code: m[1]! };

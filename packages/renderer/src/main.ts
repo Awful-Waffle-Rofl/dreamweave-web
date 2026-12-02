@@ -9614,6 +9614,7 @@ async function main() {
       const r = await webLaunch.request();
       const fallbackUrl = pageUrl(marketOrigin, page);
       if (r.ok) { openWebPagePanel(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
+      if (r.why === 'busy') return; // a sign-in request is already in flight: the second click does nothing
       openWebPagePanel(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
     };
     const extraIcons = marketOrigin ? [
@@ -11400,7 +11401,7 @@ async function main() {
         portalUseReporter?.serverChat(data.message, data.chatType);
         if (questTracker.onServerLine(data.message)) return;
         // The quiet /weblogin reply (the launch code) never reaches the chat.
-        if (webLaunch.onServerLine(data.message)) return;
+        if (webLaunch.onServerLine(data.message, data.chatType)) return;
         // SWEEP1999.messages HC-1 / HC-8 — TextboxString @ 0057d3a0 is an AddTextToScroll: type 0x1a
         // goes to the spew box (it showed nowhere before: the main window hides 0x1a). The 1999
         // client paints the raw channel from its own slot table instead, 0x1a a green chat line.

@@ -29,7 +29,11 @@ html ${r} button{cursor:pointer!important}
 `;
 }
 
+/** One panel at a time: the open one's close(), run before another opens so its key listener goes too. */
+let closeCurrent: (() => void) | null = null;
+
 export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPagePanelOpts): { close(): void } {
+  closeCurrent?.();
   doc.getElementById(WEB_PANEL_ROOT_ID)?.remove();
   if (!doc.getElementById(STYLE_ID)) {
     const style = doc.createElement('style');
@@ -41,6 +45,7 @@ export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPage
   root.id = WEB_PANEL_ROOT_ID;
   root.style.zIndex = zLayer(ZLayer.MODAL_CONTENT);
   root.setAttribute('role', 'dialog');
+  root.tabIndex = -1;
 
   const bar = doc.createElement('div');
   bar.className = 'dwwp-bar';
@@ -71,14 +76,18 @@ export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPage
     root.appendChild(msg);
   }
 
-  const onKey = (e: Event): void => { if ((e as KeyboardEvent).key === 'Escape') close(); };
+  const onKey = (e: Event): void => { if ((e as KeyboardEvent).key === 'Escape') { e.stopPropagation(); close(); } };
   function close(): void {
     doc.removeEventListener('keydown', onKey, true);
     root.remove();
+    if (closeCurrent === close) closeCurrent = null;
   }
   closeBtn.addEventListener('click', close);
   doc.addEventListener('keydown', onKey, true);
   host.appendChild(root);
+  closeCurrent = close;
+  // Focus the panel so game keys stop driving the character. Esc pressed inside the cross-origin frame never reaches us (known limit): use Close.
+  closeBtn.focus();
   return { close };
 }
 
