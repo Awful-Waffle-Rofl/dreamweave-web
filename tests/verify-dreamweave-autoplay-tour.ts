@@ -20,9 +20,8 @@ import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts'
 import {
   TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_SPACING_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonTour, portalSpots, tourRoute,
 } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
-import { PATROL_ROUTE_NAME, patrolPlanAt } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
+import { PATROL_ROUTE_NAME, outdoorPatrolPlan, patrolPlanAt } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
-import { outdoorPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
 const LB = 0x01d20000;
@@ -216,6 +215,8 @@ describe('tourRoute', () => {
     const plan = dungeonPatrolPlan(g, cellId(1), START, []);
     if ('refused' in plan) throw new Error(plan.refused);
     expect(plan.hold).toBeNull();
+    expect(plan.noDrops).toBe(true);
+    expect('noDrops' in outdoorPatrolPlan({ x: 1, y: 2 })).toBe(false);
     expect(plan.route).toEqual(tourRoute(dungeonTour(g, cellId(1), START, []) as Vec3[], cellId(1)));
     g.complete = false;
     expect(dungeonPatrolPlan(g, cellId(1), START, [])).toEqual({ refused: AUTO_COPY.patrolTourIncomplete });
@@ -332,22 +333,38 @@ describe('Patrol route legs never drop or leap (WalkOptions.noDrops, RoutineEngi
     vi.useFakeTimers();
     host = new FakeHost();
     api = new AgentApi(host);
-    const g = graph();
     host.me.cell = U; host.me.x = 2; host.me.y = 5; host.me.z = 10;
     host.cellSealed = () => true;
-    host.floorsAt = (_lb, x, y) => floorsAt(g, x, y);
-    // The fake's floor world (its jump kit: navFloor / navAirStep / jumpLaunch), from the same floors.
-    host.floors = (x, y) => floorsAt(g, x, y).map((f) => f.z);
     asked = [];
+    useGraph(graph());
+    // Something to walk to on L's floor, south of the hole.
+    host.add({ guid: TARGET, name: 'Bucket', itemType: 0x1, objectDescFlags: 0, cell: L, x: 5, y: -5, z: 7 });
+  });
+  afterEach(() => { api.routine.stop(); vi.restoreAllMocks(); vi.useRealTimers(); });
+  /** The fake's floors, floor lookup and doorway routes from `g` (its jump kit: navFloor / navAirStep / jumpLaunch). */
+  const useGraph = (g: CellGraph) => {
+    host.floorsAt = (_lb, x, y) => floorsAt(g, x, y);
+    host.floors = (x, y) => floorsAt(g, x, y).map((f) => f.z);
     host.route = ((fc: number, f: Vec3, tc: number, to: Vec3, opts: RouteOptions = {}) => {
       const r = findRoute(g, fc, f, tc, to, [], opts);
       asked.push({ opts: { ...opts }, drops: (r ?? []).filter((p) => p.drop !== undefined || p.leap !== undefined).length });
       return r;
     }) as never;
-    // Something to walk to on L's floor, south of the hole.
-    host.add({ guid: TARGET, name: 'Bucket', itemType: 0x1, objectDescFlags: 0, cell: L, x: 5, y: -5, z: 7 });
-  });
-  afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
+  };
+  /** The graph with the corridor cut (C1 and C2 no longer meet): the drop is the only way from U to L. */
+  const cutGraph = (): CellGraph => {
+    const g = graph();
+    g.doors.set(C1, g.doors.get(C1)!.filter((d) => d.b !== C2));
+    g.doors.set(C2, g.doors.get(C2)!.filter((d) => d.b !== C1));
+    return g;
+  };
+  /** Runs the page until `p` settles or `ms` pass; its result (null: still going). */
+  const settle = async <T,>(p: Promise<T>, ms: number): Promise<T | null> => {
+    let out: T | null = null;
+    void p.then((x) => { out = x; });
+    for (let t = 0; t < ms && out === null; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(0); }
+    return out;
+  };
   const firstPlan = async (opts: { noDrops?: boolean }) => {
     void api.walkTo(TARGET, { within: 1, timeoutMs: 5_000, ...opts });
     for (let i = 0; i < 5 && !asked.length; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
@@ -369,27 +386,62 @@ describe('Patrol route legs never drop or leap (WalkOptions.noDrops, RoutineEngi
     expect(a.drops).toBe(0);
   });
 
-  it('with noDrops and the drop the only way: no plan ever takes it (every route asked for has maxDrop 0)', async () => {
-    // Cut the corridor: C1 and C2 no longer meet.
-    const g = graph();
-    g.doors.set(C1, g.doors.get(C1)!.filter((d) => d.b !== C2));
-    g.doors.set(C2, g.doors.get(C2)!.filter((d) => d.b !== C1));
-    host.route = ((fc: number, f: Vec3, tc: number, to: Vec3, opts: RouteOptions = {}) => {
-      const r = findRoute(g, fc, f, tc, to, [], opts);
-      asked.push({ opts: { ...opts }, drops: (r ?? []).filter((p) => p.drop !== undefined || p.leap !== undefined).length });
-      return r;
-    }) as never;
-    await firstPlan({ noDrops: true });
-    for (let i = 0; i < 10; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
-    expect(asked.every((a) => a.opts.maxDrop === 0 && a.drops === 0), JSON.stringify(asked)).toBe(true);
-    // Positive control: without noDrops the same walk plans the drop.
-    asked.length = 0;
-    api.stopMoving();
-    await firstPlan({});
-    expect(asked.some((a) => a.drops > 0)).toBe(true);
+  it('with noDrops and no dropless way (no cut-off answer): the fallback searches carry no jumps; the walk fails up top, no jump or drop', async () => {
+    useGraph(cutGraph());
+    expect(host.routeCutOff).toBeUndefined();
+    const traces: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { traces.push(a.join(' ')); });
+    vi.spyOn(api as unknown as { wayOnFootM: () => number }, 'wayOnFootM').mockReturnValue(Infinity);
+    const r = await settle(api.walkTo(TARGET, { within: 1, timeoutMs: 60_000, noDrops: true }), 61_000);
+    expect(r, traces.join('\n')).not.toBeNull();
+    expect(r!.ok).toBe(false);
+    // Every doorway plan the walk made had no drop height and no leap. (The result's "m left by the doorway route" note
+    // measures the way with an ordinary plan after the walk has ended, AgentApi wayOnFootM: stubbed out here, so every
+    // plan recorded is the walk's own.)
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((a) => a.opts.maxDrop === 0 && (a.opts.jumpAcross ?? 0) === 0 && a.drops === 0), JSON.stringify(asked)).toBe(true);
+    expect(host.launches).toEqual([]);
+    expect(host.me.z).toBeCloseTo(10, 1);
+    expect(traces.some((l) => /jumps and drops included/.test(l))).toBe(false);
   });
 
-  it('the engine walks route legs with noDrops only while routeNoDrops is set; the controller sets it for Patrol only', async () => {
+  it('positive control: the same walk without noDrops goes down (a jump or drop) and gets there', async () => {
+    useGraph(cutGraph());
+    const r = await settle(api.walkTo(TARGET, { within: 1, timeoutMs: 60_000 }), 61_000);
+    expect(r).not.toBeNull();
+    expect(host.me.z).toBeCloseTo(7, 1);
+  });
+
+  it('the engine skips a dungeon tour point only a drop reaches, promptly (well inside the 90 s leg timeout), and walks on', async () => {
+    useGraph(cutGraph());
+    const SWORD = 0x50000301;
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [{ id: 44, name: 'Heavy Weapons', training: 'trained', base: 200, buffed: 200 }];
+    const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: 44 } }], skills: api.skillList() });
+    const { buildAutoProfile } = await import('../packages/renderer/src/dreamweave/autoplay/profile.ts');
+    const { generateLoadout } = await import('../packages/renderer/src/agent/macro/defaultLoadout.ts');
+    // Point 1 is on L's floor (only the drop reaches it); points 0 and 2 are up in U.
+    const route = tourRoute([{ x: 2, y: 5, z: 10 }, { x: 5, y: -5, z: 7 }, { x: 8, y: 8, z: 10 }], U);
+    const walks: Array<{ pt: string; ok: boolean; at: number }> = [];
+    const walk = api.walkTo.bind(api);
+    vi.spyOn(api, 'walkTo').mockImplementation(async (t, o = {}) => {
+      const r = await walk(t, o);
+      if (typeof t === 'string') walks.push({ pt: t, ok: r.ok, at: host.t });
+      return r;
+    });
+    api.routine.routeNoDrops = true;
+    const t0 = host.t;
+    expect(api.routine.start(buildAutoProfile(generateLoadout(input()), route), 'player').ok).toBe(true);
+    for (let i = 0; i < 900 && !walks.some((w) => w.pt === route.points[2]); i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(0); }
+    const one = walks.find((w) => w.pt === route.points[1]);
+    expect(one, api.routine.history().join('\n')).toBeDefined();
+    expect(one!.ok).toBe(false);
+    expect(one!.at - t0).toBeLessThan(60_000);
+    expect(walks.some((w) => w.pt === route.points[2]), api.routine.history().join('\n')).toBe(true);
+    expect(host.me.z).toBeCloseTo(10, 1);
+    expect(host.launches).toEqual([]);
+  });
+
+  it('the engine walks route legs with noDrops only while routeNoDrops is set; the controller sets it for the dungeon tour only', async () => {
     const legs: Array<{ noDrops?: boolean }> = [];
     const walk = api.walkTo.bind(api);
     vi.spyOn(api, 'walkTo').mockImplementation((t, o = {}) => { if (typeof t === 'string') legs.push({ ...(o.noDrops ? { noDrops: true } : {}) }); return walk(t, o); });
@@ -418,6 +470,15 @@ describe('Patrol route legs never drop or leap (WalkOptions.noDrops, RoutineEngi
     await c.setPatrol(true);
     c.stop('takeover');
     expect(api.routine.routeNoDrops).toBe(false);
+    // The outdoor ring: legs keep their jumps and drops (owner ruling: dungeon tour legs only).
+    const ring = new AutoPlayController({
+      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
+      engage: () => true, say: () => {}, patrolPlan: async () => outdoorPatrolPlan({ x: 1000, y: 1000 }), now: () => 0,
+    });
+    await ring.setPatrol(true);
+    expect(ring.state).toEqual({ fight: true, patrol: true });
+    expect(api.routine.routeNoDrops).toBe(false);
+    ring.stop('player');
     // Upstream (no controller): a route leg goes without it.
     legs.length = 0;
     api.routine.start({ ...(await import('../packages/renderer/src/dreamweave/autoplay/profile.ts')).buildAutoProfile(

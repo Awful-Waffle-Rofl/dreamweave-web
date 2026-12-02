@@ -45,8 +45,8 @@ export function outdoorPatrolPlan(anchor: { x: number; y: number }): { route: Ro
 export function patrolPlanAt(where: {
   inDungeon: boolean;
   pos: { x: number; y: number } | null;
-  dungeon?: () => { route: Route; hold: null } | { refused: string } | null;
-}): { route: Route; hold: { x: number; y: number; meters: number } | null } | { refused: string } {
+  dungeon?: () => { route: Route; hold: null; noDrops: true } | { refused: string } | null;
+}): { route: Route; hold: { x: number; y: number; meters: number } | null; noDrops?: boolean } | { refused: string } {
   if (where.inDungeon) return (where.pos ? where.dungeon?.() : null) ?? { refused: AUTO_COPY.patrolNoPosition };
   if (!where.pos) return { refused: AUTO_COPY.patrolNoPosition };
   return outdoorPatrolPlan(where.pos);

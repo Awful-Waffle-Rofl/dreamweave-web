@@ -628,7 +628,10 @@ export interface WalkOptions {
   drop?: boolean;
   /** A melee run-up: a drop that would leave a fellow in view on your floor stops at the edge unless `drop`. */
   dropLeavesFellows?: boolean;
-  /** DreamWeave fork (auto-play Patrol): the planned way takes no drop and no leap at all (maxDrop and jumpAcross 0). */
+  /**
+   * DreamWeave fork (auto-play dungeon Patrol): no drop and no leap at all: the doorway route is planned with maxDrop and
+   * jumpAcross 0, and the fallback searches (the search ladder, the wide search) carry no jumps.
+   */
   noDrops?: boolean;
   /**
    * Follow the target (a player): walk to within `within` of them, stand while they are that near, and set off
@@ -11465,7 +11468,9 @@ export class AgentApi {
     // contact (theirs and yours), not the walk's wider berth: a hop only has to clear them.
     const npcBodies = (): AvoidDisk[] => npcDisks().map((d) => ({ ...d, r: Math.max(0.1, d.r - AgentApi.NPC_CLEAR_M + AgentApi.NPC_BODY_M) }));
     const jumpAvoid = (): ReadonlyArray<AvoidDisk> => { const n = npcBodies(); return n.length ? [...portals(), ...n] : portals(); };
-    const jumpSearch = (): JumpSearch | null => { const js = this.jumpSearch(); return js ? { ...js, avoid: jumpAvoid, skipFrom: () => stayedFrom } : null; };
+    // noDrops (DreamWeave auto-play, dungeon Patrol legs): the fallback searches take no jump and no drop either.
+    const noJumps = !!opts.noDrops;
+    const jumpSearch = (): JumpSearch | null => { const js = noJumps ? null : this.jumpSearch(); return js ? { ...js, avoid: jumpAvoid, skipFrom: () => stayedFrom } : null; };
     // What a search's probe and flights see that can change during a walk (searchMemo): the doors' open state, the disks
     // kept clear (portals, NPCs, monsters, to half a metre), and the take-offs a jump already came back down on.
     const searchWorld = (): string => {

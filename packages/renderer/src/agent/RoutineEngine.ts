@@ -439,7 +439,7 @@ export class RoutineEngine {
    */
   resumeNearestAfterFight = false;
   /**
-   * DreamWeave fork (auto-play Patrol): every route leg is walked with WalkOptions.noDrops (no drop, no leap planned).
+   * DreamWeave fork (auto-play dungeon Patrol): every route leg is walked with WalkOptions.noDrops (no drop, no leap).
    * Owner-set like targetFilter; not reset by start().
    */
   routeNoDrops = false;

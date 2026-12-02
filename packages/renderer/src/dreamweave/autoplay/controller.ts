@@ -61,7 +61,8 @@ export interface RoutePoint { x: number; y: number; z: number }
 /** How often the engine's route position is read for the markers. */
 export const ROUTE_POLL_MS = 250;
 
-export interface PatrolPlan { route: Route; hold: { x: number; y: number; meters: number } | null }
+/** `noDrops`: every leg walked with no drop and no leap (RoutineEngine.routeNoDrops; the dungeon tour's). */
+export interface PatrolPlan { route: Route; hold: { x: number; y: number; meters: number } | null; noDrops?: boolean }
 
 /** The line each stop says; none for the player's own switch or a logout. */
 const STOP_LINE: Record<AutoStopReason, string | null> = {
@@ -191,7 +192,8 @@ export class AutoPlayController {
     this.pendingReports = [];
     routine.targetFilter = this.deps.engage;
     routine.resumeNearestAfterFight = !!plan;
-    routine.routeNoDrops = !!plan;
+    // Dungeon tour legs only (a route with heights): outdoors a drop is recoverable, and jumps get over fences and steps.
+    routine.routeNoDrops = !!plan?.noDrops;
     const r = routine.start(buildAutoProfile(loadout, plan?.route, maxEngageM === undefined ? {} : { maxEngageM }), 'player');
     if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return; }
     // After start (which releases any hold): the patrol radius round the anchor.

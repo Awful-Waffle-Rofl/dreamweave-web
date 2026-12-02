@@ -133,8 +133,8 @@ export function portalSpots(objects: Iterable<PortalCandidate>, landblock: numbe
  * or the refusal line for the player.
  */
 export function dungeonPatrolPlan(g: CellGraph, cell: number, start: Vec3, portals: Vec3[]):
-  { route: Route; hold: null } | { refused: string } {
+  { route: Route; hold: null; noDrops: true } | { refused: string } {
   const t = dungeonTour(g, cell, start, portals);
   if (!Array.isArray(t)) return { refused: t.refused === 'incomplete' ? AUTO_COPY.patrolTourIncomplete : AUTO_COPY.patrolTourTooSmall };
-  return { route: tourRoute(t, cell), hold: null };
+  return { route: tourRoute(t, cell), hold: null, noDrops: true };
 }
