@@ -276,6 +276,7 @@ const file = resolve(REPO, `verification/perf/login-hitch-${new Date().toISOStri
 writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
 console.log('wrote', file);
 if (invalid) {
-  console.error(`[perf-login-hitch] INVALID RUN: ${invalid.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`);
+  const advice = sessionInvalid ? 'rerun it on an account nothing else uses' : 'the park moved: re-park (@exitinstance, then the teleloc) and rerun';
+  console.error(`[perf-login-hitch] INVALID RUN: ${invalid.reason} (${file}; not a measurement, ${advice})`);
   process.exit(INVALID_RUN_EXIT);
 }

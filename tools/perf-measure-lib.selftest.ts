@@ -816,10 +816,10 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     for (const [name, a, b] of [['one side null', withH, without], ['readings differ widely', withH, far], ['one side lacks the keys', withH, Object.fromEntries(Object.entries(without).filter(([k]) => !k.startsWith('hud.')))]] as const) {
       const c = compareRuns([a], [b], 0.1, ['cost', 'base'], g);
       const rows = c.rows.filter((r) => r.measure.startsWith('hud.'));
-      eq(`hud.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === 'cost')], [true, true, true]);
+      eq(`hud.* rows stay ungated (${g} gate, ${name}): comparable, every row a cost (panel counts: outcome)`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === (/^hud\.panels/.test(r.measure) ? 'outcome' : 'cost'))], [true, true, true]);
     }
   }
-  eq('hud.* measureKind is cost', keys.map((k) => measureKind(k)), keys.map(() => 'cost'));
+  eq('hud.* measureKind is cost (panel counts: outcome)', keys.map((k) => measureKind(k)), keys.map((k) => (/^hud\.panels/.test(k) ? 'outcome' : 'cost')));
 }
 {
   // The recorder copies window.__ac.hudBuild into the state-5 sample; null when absent, throwing or not an object.
@@ -852,6 +852,7 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
 }
 // --- run-1 gaps: hudPrewarm.*, hud.panels*, loaf.state3WorstMs, tunnelTotalMs, --expect-models ---
 {
+  const req0 = { 'content.serverObjects@state4': 5, 'content.sceneObjects@state4': 50, 'content.landblockModelsPlaced@state4': 600 };
   const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
   const hp = { state: 'done', layouts: 14, textures: 60, fontSheets: 3, workMs: 212.5, slices: 9 };
   const keys = ['hudPrewarm.state', 'hudPrewarm.layouts', 'hudPrewarm.textures', 'hudPrewarm.fontSheets', 'hudPrewarm.workMs', 'hudPrewarm.slices'];
@@ -861,7 +862,9 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('hudPrewarm.*: absent is null on every row, never 0', keys.map((k) => tl({})[k]), keys.map(() => null));
   eq('hudPrewarm.*: null / array / string / number readings are null', [null, [], 'x', 7].map((v) => keys.map((k) => tl({ hudPrewarm: v })[k]).every((x) => x === null)), [true, true, true, true]);
   eq('hudPrewarm.*: malformed fields are null (unknown or Object.prototype state name, non-number, NaN as JSON null), others still read', [tl({ hudPrewarm: { ...hp, state: 'weird' } })['hudPrewarm.state'], tl({ hudPrewarm: { ...hp, state: 'toString' } })['hudPrewarm.state'], tl({ hudPrewarm: { ...hp, state: 2 } })['hudPrewarm.state'], tl({ hudPrewarm: { ...hp, layouts: '14' } })['hudPrewarm.layouts'], tl({ hudPrewarm: { ...hp, workMs: null } })['hudPrewarm.workMs'], tl({ hudPrewarm: { ...hp, state: 'weird' } })['hudPrewarm.slices']], [null, null, null, null, null, 9]);
-  eq('hudPrewarm.* are cost rows', keys.map((k) => measureKind(k)), keys.map(() => 'cost'));
+  eq('hudPrewarm.state is an outcome row (a state code, never a duration); the other hudPrewarm rows are costs', keys.map((k) => measureKind(k)), ['outcome', 'cost', 'cost', 'cost', 'cost', 'cost']);
+  const oc = compareRuns([{ ...req0, 'hudPrewarm.state': 2 }, { ...req0, 'hudPrewarm.state': 3 }], [{ ...req0, 'hudPrewarm.state': 2 }], 0.1, ['a', 'b']);
+  eq('hudPrewarm.state under compareRuns: comparable, listed as an outcome row, not a cost', [oc.comparable, oc.rows.find((r) => r.measure === 'hudPrewarm.state')?.kind], [true, 'outcome']);
 }
 {
   const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
@@ -873,7 +876,7 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('hud.panels*: an id missing from the object counts as missing; {} = all missing', [tl({ hudPresence: { 'chat-messages': true } })['hud.panelsMissing'], tl({ hudPresence: {} })['hud.panelsMissing'], tl({ hudPresence: {} })['hud.panelsPresent']], [5, 6, 0]);
   eq('hud.panels*: only exactly true is present (1, "true", null count as missing)', [tl({ hudPresence: { ...all, 'hud-vitals': 1, 'hud-radar': 'true', 'hud-chat': null } })['hud.panelsPresent']], [3]);
   eq('hud.panels*: absent / null / array / scalar reading is null on both rows, never 0', [undefined, null, [], 'x', 3].map((v) => [tl(v === undefined ? {} : { hudPresence: v })['hud.panelsPresent'], tl(v === undefined ? {} : { hudPresence: v })['hud.panelsMissing']]), [[null, null], [null, null], [null, null], [null, null], [null, null]]);
-  eq('hud.panels* are cost rows', ['hud.panelsPresent', 'hud.panelsMissing'].map((k) => measureKind(k)), ['cost', 'cost']);
+  eq('hud.panels* are outcome rows (counts of panels present, not durations)', ['hud.panelsPresent', 'hud.panelsMissing'].map((k) => measureKind(k)), ['outcome', 'outcome']);
   // The page script reports existence for exactly those ids.
   const seen: string[] = [];
   const got = runInNewContext(HUD_PRESENCE_JS, { document: { getElementById: (id: string) => { seen.push(id); return id === 'hud-radar' ? null : {}; } } });

@@ -1095,7 +1095,9 @@ export function median(xs: number[]): number | null {
 }
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
-export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') ? 'outcome' : 'cost');
+/** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing))$/;
+export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
 
 /** `default`: the state-4 rows gate (unchanged). `arrival`: the state-5 shown rows and the settled rows gate; every other content row is reported as an outcome. */
 export type CompareGate = 'default' | 'arrival';
