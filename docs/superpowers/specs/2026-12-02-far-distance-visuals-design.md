@@ -224,7 +224,7 @@ out of scope (my call).
    - **Frame time:** at most +0.5 ms GPU at draw distance 8 and at most +1 ms at 15.
    - **Classic:** gfx-ab `--expect far` passes.
    - **Look:** the owner's look review signs off before each PR leaves draft.
-7. **The haze colour applies to every fogged material.** It goes through the shared fog chunk that
+7. **The haze colour applies to every fogged material** (as built: the retail Lambert `landscape` and `object` kinds; interior `envcell`/`cellobject` and non-Lambert materials keep the keyframe fog colour - recorded 2026-12-02 after the PR 1 review). It goes through the shared fog chunk that
    `RetailFog` already patches, so objects and terrain match. The fog start scaling (150 m to about
    375 m on High) is intended: the near ground gets clearer on the higher tiers.
 8. **The ring computes its own normals** from its own region-height samples. It shares nothing with
