@@ -826,6 +826,25 @@ function trackPatched(m: THREE.Material): void {
   patchedRefs.add(ref);
   patchedGone.register(m, ref);
 }
+/**
+ * The uniform object of each tracked material's latest fresh compile. three.js keeps a material's compiled
+ * programs keyed by cache key and, on a hit, reuses the program WITHOUT the uniform object built for it:
+ * `materialProperties.uniforms` stays the object of the material's last fresh compile. So after an extension
+ * round trip (on -> off -> on) the extension's program would draw with the plain program's uniforms, and
+ * every uniform only the extension adds would never be uploaded (owner report 2026-12-01: High -> Classic ->
+ * High left the terrain untextured). Each fresh compile therefore also carries every uniform an earlier
+ * compile of the same material had and this one lacks, so whichever object three keeps serves every program
+ * the material holds. The carried entries are the same shared IUniform objects; a program ignores the
+ * uniforms it does not declare.
+ */
+const compiledUniforms = new WeakMap<THREE.Material, Record<string, THREE.IUniform>>();
+function carryCompiledUniforms(material: THREE.Material, uniforms: Record<string, THREE.IUniform>): void {
+  const prev = compiledUniforms.get(material);
+  if (prev && prev !== uniforms) {
+    for (const name of Object.keys(prev)) if (!(name in uniforms)) uniforms[name] = prev[name];
+  }
+  compiledUniforms.set(material, uniforms);
+}
 export function setRetailShaderExtension(fn: RetailShaderExtension | null, cacheKey = 'ext'): void {
   const key = fn ? `|dw:${cacheKey}` : '';
   if (fn === retailShaderExtension && key === retailShaderExtensionKey) return;
@@ -885,6 +904,7 @@ export function applyRetailLighting<T extends THREE.Material>(material: T, kind:
       shader.fragmentShader = patchLandscapeDetailFragment(shader.fragmentShader);
     }
     retailShaderExtension?.(shader, kind);
+    if (extensionTracking) carryCompiledUniforms(material, shader.uniforms);
   };
   const cacheKey = `${retailLightingCacheKey(kind)}|${SAMPLER_BIAS_CACHE_KEY}${pointLightCacheKey(points)}`
     + (detail ? `|${DETAIL_CACHE_KEY}:${detail}` : '')
