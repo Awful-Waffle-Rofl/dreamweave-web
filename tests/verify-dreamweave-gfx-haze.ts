@@ -3,6 +3,8 @@
  * loaded terrain actually reaches, the scaled fog start, the camera far plane, the eased fog end and the shared far state.
  */
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { FogEase, HAZE_FOG_TARGET_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
 
 describe('fog reach math', () => {
@@ -60,5 +62,100 @@ describe('fog reach math', () => {
   });
   it('farState starts with no ring and the retail Sunny fog end', () => {
     expect(farState).toEqual({ ringOuterM: null, fogEndM: 2400 });
+  });
+});
+
+// Task 3: the inert fog-extension hook on SkyboxRenderer. Unset = retail; the extension applies to the KEYFRAME
+// near/far before the environs-override blend, so an override at transition 1 wins unchanged.
+const HZ_NIGHT = {
+  begin: 0.0, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc,
+  ambBright: 0.40, ambColor: 0xffc864ff, minWorldFog: 0, maxWorldFog: 400,
+  worldFogColor: 0xff171728, worldFog: 1, skyObjReplace: [],
+};
+const HZ_NOON = {
+  begin: 0.5, dirBright: 0.80, dirHeading: 90, dirPitch: 90, dirColor: 0xfffad797,
+  ambBright: 0.35, ambColor: 0xffe6e6ff, minWorldFog: 150, maxWorldFog: 2400,
+  worldFogColor: 0xffc3c8dc, worldFog: 1, skyObjReplace: [],
+};
+const HZ_NIGHT_END = { ...HZ_NIGHT, begin: 0.999 };
+
+function hzMakeSky() {
+  const desc = {
+    tickSize: 0.8, lightTickSize: 15,
+    dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: [HZ_NIGHT, HZ_NOON, HZ_NIGHT_END] }],
+  } as never;
+  const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
+  const fog = new THREE.Fog(0x000000, 1, 2);
+  sky.setFog(fog);
+  sky.setSceneBackground(new THREE.Color(0, 0, 0));
+  return { sky, fog };
+}
+
+const HZ_OVR: EnvironOverride = {
+  fogColor: 0xff0a141e, fogMin: 5, fogMax: 100, ambientColor: 0xff010203, ambientLevel: 0.5,
+};
+const HZ_EXT = () => ({ near: 375, far: 6000 });
+
+/** Force the override transition, then run the first (fog-ticking) frame. */
+function hzTickAt(sky: SkyboxRenderer, transition: number): void {
+  (sky as unknown as { overrideTransition: number }).overrideTransition = transition;
+  sky.update(0.016);
+}
+
+describe('SkyboxRenderer fog extension hook', () => {
+  it('(a) unset is retail: the keyframe values, and null restores them', () => {
+    const base = hzMakeSky();
+    base.sky.update(0.016);
+    const retail = { near: base.fog.near, far: base.fog.far };
+    expect(retail.far).toBeLessThan(6000);
+    const { sky, fog } = hzMakeSky();
+    sky.setFogExtension(HZ_EXT);
+    sky.update(0.016);
+    expect(fog.far).toBe(6000);
+    sky.setFogExtension(null);
+    sky.update(1);
+    // The real clock drifts the keyframe lerp by ~1e-5 between two skies; the distances are retail, not the 6000 override.
+    expect(fog.near).toBeCloseTo(retail.near, 3);
+    expect(fog.far).toBeCloseTo(retail.far, 3);
+  });
+
+  it('(b) an extension with no override sets the fog distances', () => {
+    const { sky, fog } = hzMakeSky();
+    sky.setFogExtension(HZ_EXT);
+    sky.update(0.016);
+    expect(fog.near).toBe(375);
+    expect(fog.far).toBe(6000);
+  });
+
+  it('the extension receives the keyframe near/far', () => {
+    const base = hzMakeSky();
+    base.sky.update(0.016);
+    const { sky } = hzMakeSky();
+    let seen: { near: number; far: number } | null = null;
+    sky.setFogExtension((r) => { seen = { ...r }; return r; });
+    sky.update(0.016);
+    expect(seen).toEqual({ near: base.fog.near, far: base.fog.far });
+  });
+
+  it('(c) an override at transition 1 wins exactly', () => {
+    const { sky, fog } = hzMakeSky();
+    sky.setFogExtension(HZ_EXT);
+    sky.setEnvironOverride(HZ_OVR);
+    hzTickAt(sky, 1);
+    expect(fog.near).toBe(HZ_OVR.fogMin);
+    expect(fog.far).toBe(HZ_OVR.fogMax);
+  });
+
+  it('(d) at transition 0.5 the blend starts from the extended values', () => {
+    const { sky, fog } = hzMakeSky();
+    // The first frame's light tick steps the transition +0.04 before the fog tick reads it, so read the value the
+    // fog tick actually blends with from inside the extension call.
+    let t = -1;
+    sky.setFogExtension(() => { t = sky.environOverrideTransition; return HZ_EXT(); });
+    sky.setEnvironOverride(HZ_OVR);
+    hzTickAt(sky, 0.46);
+    expect(t).toBeCloseTo(0.5, 6);
+    expect(fog.far).toBe(6000 - (6000 - HZ_OVR.fogMax) * t);
+    expect(fog.near).toBe(375 - (375 - HZ_OVR.fogMin) * t);
   });
 });

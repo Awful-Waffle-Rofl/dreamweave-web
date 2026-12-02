@@ -85,6 +85,12 @@ export interface EnvironOverride {
   ambientLevel: number;
 }
 
+/**
+ * Optional fog-distance rewrite (Enhanced Graphics haze). Receives the
+ * keyframe near/far; an environs override still blends over its result.
+ */
+export type FogExtension = (retail: { near: number; far: number }) => { near: number; far: number };
+
 /** LScape::UseTime's `m_override_transition += ___real_3d23d70a` (0.04f) per tick. */
 export const ENVIRON_OVERRIDE_TRANSITION_STEP = Math.fround(0.04);
 
@@ -451,6 +457,8 @@ export class SkyboxRenderer {
   private environOverride: EnvironOverride | null = null;
   /** LScape::m_override_transition. */
   private overrideTransition = 0;
+  /** Null = retail fog distances. */
+  private fogExtension: FogExtension | null = null;
   /**
    * DECOMP.lighting-tick-cadence — retail Timer::cur_time (seconds of
    * update() time) and LScape's static next_tick / next_light_tick.
@@ -1327,6 +1335,11 @@ export class SkyboxRenderer {
     this.setFogOverrideActive(override !== null);
   }
 
+  /** Install or clear (null = retail) the fog-distance extension; takes effect on the next fog tick. */
+  setFogExtension(ext: FogExtension | null): void {
+    this.fogExtension = ext;
+  }
+
   /** The active EnvironChange override (null = none). */
   get environOverrideState(): Readonly<EnvironOverride> | null {
     return this.environOverride;
@@ -1620,6 +1633,11 @@ export class SkyboxRenderer {
     lerpColor(this.tmpFogColor, argbToColor(prev.worldFogColor), argbToColor(next.worldFogColor), frac);
     let fogNear = lerp(prev.minWorldFog, next.minWorldFog, frac);
     let fogFar = lerp(prev.maxWorldFog, next.maxWorldFog, frac);
+    if (this.fogExtension) {
+      const ext = this.fogExtension({ near: fogNear, far: fogFar });
+      fogNear = ext.near;
+      fogFar = ext.far;
+    }
     const ovr = this.environOverride;
     if (ovr) {
       if (this.overrideTransition >= 1) {
