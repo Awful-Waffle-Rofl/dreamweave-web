@@ -797,6 +797,16 @@ describe('Wave B seam: the world env', () => {
     expect(env.mapView()).toBe(true);
   });
 
+  it('fogHost passes restoreRetailFog through when the sky has it, and omits it when it does not', () => {
+    let restored = 0;
+    const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
+    const withIt = createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false, setFogExtension: () => {}, restoreRetailFog: () => { restored++; } } });
+    withIt.fogHost()!.restoreRetailFog!();
+    expect(restored).toBe(1);
+    const without = createGfxWorldEnv({ ...base, skybox: { directionalLight: null, isSealedInterior: false, setFogExtension: () => {} } });
+    expect(without.fogHost()!.restoreRetailFog).toBeUndefined();
+  });
+
   it('createGfxWorldEnv without the far-haze sources falls back to the NULL_ENV defaults', () => {
     const env = createGfxWorldEnv({
       skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },

@@ -104,14 +104,23 @@ export function createHazeInstaller(
       cam.updateProjectionMatrix();
     };
 
-    /** Clear the extension. Hard (Classic): plane 4000 now. Soft: hold the plane past what the fog still shows for RELEASE_HOLD_S. */
-    const release = (hard: boolean): void => {
-      rt.env().fogHost()?.setFogExtension(null);
+    /**
+     * Clear the extension. `now` (Classic, and a guard under which no fog tick runs: a sealed interior, distance fog off): the
+     * host puts the retail distances back on the fog at once (restoreRetailFog) and the plane drops to retail now. Otherwise
+     * (effect off, map view) the next fog tick re-applies retail, so the plane is held past what the fog still shows for
+     * RELEASE_HOLD_S.
+     */
+    const release = (now: boolean): void => {
+      const host = rt.env().fogHost();
+      host?.setFogExtension(null);
       engaged = false;
       fresh = false;
       ease.snap(retailFar);
       target = retailFar;
-      if (hard) { holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(RETAIL_PLANE); } else holdLeft = RELEASE_HOLD_S;
+      if (now) {
+        host?.restoreRetailFog?.();
+        holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(RETAIL_PLANE);
+      } else holdLeft = RELEASE_HOLD_S;
     };
 
     const dropProbe = (): void => {
@@ -165,7 +174,11 @@ export function createHazeInstaller(
       if (!host) return;
       if (!engaged && holdLeft > 0) {
         holdLeft -= dt;
-        if (holdLeft <= 0) { holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(RETAIL_PLANE); }
+        if (holdLeft <= 0) {
+          // A guard may have changed during the hold (map view, then a sealed cell): if no tick re-applied retail, put it back now.
+          host.restoreRetailFog?.();
+          holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(RETAIL_PLANE);
+        }
         else setPlane(farPlaneFor(applied));
       }
       if (guard === null) {
@@ -181,7 +194,13 @@ export function createHazeInstaller(
       }
       ease.step(dt);
       if (Math.abs(ease.value - target) < 1) ease.snap(target);
-      if (guard !== null && Math.abs(ease.value - retailFar) < 1) { release(false); setPlane(farPlaneFor(applied)); return; }
+      if (guard !== null && Math.abs(ease.value - retailFar) < 1) {
+        // No fog tick runs while sealed or with distance fog off, so nothing would ever re-apply retail: restore it now.
+        const noTick = guard === 'sealed' || guard === 'noFog';
+        release(noTick);
+        if (!noTick) setPlane(farPlaneFor(applied));
+        return;
+      }
       setPlane(farPlaneFor(Math.max(ease.value, applied)));
     };
 

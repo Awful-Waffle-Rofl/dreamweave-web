@@ -167,6 +167,60 @@ describe('SkyboxRenderer fog extension hook', () => {
   });
 });
 
+describe('SkyboxRenderer.restoreRetailFog', () => {
+  /** Outdoor tick, sealed, extension cleared, restore, then 50 sealed frames: what the fog shows at the end. */
+  const sealedStay = (ext: boolean, override: EnvironOverride | null = null, transition = 0) => {
+    const { sky, fog } = hzMakeSky();
+    sky.noteLandscapeLoaded();
+    if (ext) sky.setFogExtension(HZ_EXT);
+    if (override) sky.setEnvironOverride(override);
+    if (override) hzTickAt(sky, transition); else sky.update(0.016);
+    const shownOutdoors = fog.far;
+    sky.setSealedInterior(true);
+    sky.setFogExtension(null);
+    sky.restoreRetailFog();
+    for (let i = 0; i < 50; i++) sky.update(0.1);
+    return { near: fog.near, far: fog.far, colour: fog.color.getHex(), shownOutdoors };
+  };
+
+  it('sealed after an extended tick: the fog is what a sky that never had an extension shows, for the whole stay', () => {
+    const got = sealedStay(true), want = sealedStay(false);
+    expect(got.shownOutdoors).toBe(6000); // the extension did apply outdoors
+    expect(want.far).toBeLessThan(6000);
+    // The real clock drifts the keyframe lerp by ~1e-5 between two skies.
+    expect(got.near).toBeCloseTo(want.near, 3);
+    expect(got.far).toBeCloseTo(want.far, 3);
+    expect(got.colour).toBe(want.colour);
+  });
+
+  it('mid override blend: the restored fog is the retail keyframe through the same blend, at the same transition', () => {
+    const got = sealedStay(true, HZ_OVR, 0.46), want = sealedStay(false, HZ_OVR, 0.46);
+    expect(got.shownOutdoors).toBeGreaterThan(want.shownOutdoors);
+    expect(got.near).toBeCloseTo(want.near, 3);
+    expect(got.far).toBeCloseTo(want.far, 3);
+  });
+
+  it('Classic control: a no-op when no extension was ever set', () => {
+    const { sky, fog } = hzMakeSky();
+    sky.restoreRetailFog(); // never ticked
+    expect([fog.near, fog.far]).toEqual([1, 2]);
+    sky.update(0.016);
+    const ticked = [fog.near, fog.far];
+    sky.restoreRetailFog();
+    expect([fog.near, fog.far]).toEqual(ticked);
+  });
+
+  it('a no-op when something else wrote the fog distances after the extended tick', () => {
+    const { sky, fog } = hzMakeSky();
+    sky.setFogExtension(HZ_EXT);
+    sky.update(0.016);
+    fog.near = 0; fog.far = 1000; // e.g. the device-fog reset of a sealed login
+    sky.setFogExtension(null);
+    sky.restoreRetailFog();
+    expect([fog.near, fog.far]).toEqual([0, 1000]);
+  });
+});
+
 describe('installHaze', () => {
   type Ext = ((r: { near: number; far: number }) => { near: number; far: number }) | null;
   async function rig(opts: { tier?: 'low' | 'medium' | 'high'; dd?: number } = {}) {
@@ -178,9 +232,16 @@ describe('installHaze', () => {
     let projUpdates = 0;
     camera.updateProjectionMatrix = (() => { projUpdates++; }) as typeof camera.updateProjectionMatrix;
     const flags = { map: false, fog: true, sealed: false, tier: opts.tier ?? 'high' };
+    // SkyboxRenderer's contract: restoreRetailFog puts back what the last EXTENDED tick replaced (cad.last is what the fog shows).
+    let lastTickExtended = false;
+    let restores = 0;
+    const host = {
+      setFogExtension: (e: Ext) => { ext = e; },
+      restoreRetailFog: () => { restores++; if (lastTickExtended) { cad.last = retail.far; lastTickExtended = false; } },
+    };
     const env = {
       ...NULL_ENV, camera: () => camera, effectiveDrawDistance: () => opts.dd ?? 15,
-      fogHost: () => ({ setFogExtension: (e: Ext) => { ext = e; } }),
+      fogHost: () => host,
       distanceFogEnabled: () => flags.fog, mapView: () => flags.map, sealedInterior: () => flags.sealed,
     };
     let hook: { before?: (c: unknown) => void } | null = null;
@@ -203,12 +264,15 @@ describe('installHaze', () => {
     const frames = (seconds: number, step = 0.1): void => {
       for (let i = 0; i < Math.round(seconds / step); i++) {
         t += step; hook!.before!({});
-        if (ext && cad.n++ % cad.every === 0) cad.last = ext({ ...retail }).far;
+        // The sky's fog tick: none while sealed (LScape::UseTime skips it) or with distance fog off (m_fFogEnabled).
+        if (!flags.sealed && flags.fog && cad.n++ % cad.every === 0) {
+          if (ext) { cad.last = ext({ ...retail }).far; lastTickExtended = true; } else { cad.last = retail.far; lastTickExtended = false; }
+        }
         if (cad.check && ext) cad.minGap = Math.min(cad.minGap, camera.far - (cad.last + 192));
       }
     };
     return {
-      camera, flags, infos, frames, retail, cad, ext: () => ext, proj: () => projUpdates,
+      camera, flags, infos, frames, retail, cad, ext: () => ext, proj: () => projUpdates, restores: () => restores,
       enable: () => listener!(on, env), disable: () => listener!({ ...on, haze: false }, env), classic: () => listener!(NO_EFFECTS, env),
       prime: () => { t += 0.1; hook!.before!({}); },
     };
@@ -320,7 +384,7 @@ describe('installHaze', () => {
     r2.frames(3);
     const shown = r2.cad.last;
     expect(shown).toBe(6000);
-    r2.flags.sealed = true;
+    r2.flags.map = true; // the hold case: fog ticks still run, the next one re-applies retail
     r2.cad.check = true; r2.cad.minGap = Infinity;
     for (let i = 0; i < 40 && r2.ext() !== null; i++) r2.frames(0.1);
     expect(r2.ext()).toBeNull();
@@ -340,10 +404,10 @@ describe('installHaze', () => {
     r.enable();
     r.frames(3);
     expect(r.cad.last).toBe(6000);
-    r.flags.sealed = true;
+    r.flags.map = true; // the hold case (sealed and fog off restore at once instead)
     for (let i = 0; i < 40 && r.ext() !== null; i++) r.frames(0.1);
     expect(r.ext()).toBeNull();
-    r.flags.sealed = false;
+    r.flags.map = false;
     r.cad.check = true; r.cad.minGap = Infinity;
     // until the next extension call (every 8th frame), the plane must stay past the 6000 still on screen
     const shown = r.cad.last;
@@ -429,18 +493,101 @@ describe('installHaze', () => {
     expect(farState.fogEndM).toBe(2400);
   });
 
-  it.each([['(d) fog off', 'fog'], ['(e) sealed interior', 'sealed'], ['map view', 'map']] as const)('%s: eases back, clears the extension, far 4000', async (_n, key) => {
+  it('map view: eases back, clears the extension, far 4000', async () => {
     const r = await rig();
     farState.ringOuterM = 6384;
     r.enable();
     r.frames(1.5);
     expect(r.camera.far).toBe(6192);
-    if (key === 'fog') r.flags.fog = false; else if (key === 'sealed') r.flags.sealed = true; else r.flags.map = true;
+    r.flags.map = true;
     r.frames(0.5);
     expect(r.ext()).not.toBeNull();
     expect(r.camera.far).toBeLessThan(6192);
     r.frames(1.5);
     expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(4000);
+    expect(r.restores()).toBe(1); // at the hold's end: a no-op there, the next tick had already re-applied retail
+    expect(r.cad.last).toBe(2400);
+  });
+
+  it.each([['(d) fog off', 'fog'], ['(e) sealed interior', 'sealed']] as const)('%s: no fog tick runs, so the release restores retail at once; far 4000 with no hold', async (_n, key) => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    expect(r.camera.far).toBe(6192);
+    expect(r.cad.last).toBe(6000);
+    if (key === 'fog') r.flags.fog = false; else r.flags.sealed = true;
+    r.frames(0.5);
+    // Easing back: no tick runs, so the fog still shows 6000 and the plane stays past it.
+    expect(r.ext()).not.toBeNull();
+    expect(r.cad.last).toBe(6000);
+    expect(r.camera.far).toBe(6192);
+    for (let i = 0; i < 20 && r.ext() !== null; i++) r.frames(0.1);
+    // Released: the host restored retail and the plane dropped in the same frame (no RELEASE_HOLD_S).
+    expect(r.ext()).toBeNull();
+    expect(r.restores()).toBe(1);
+    expect(r.cad.last).toBe(2400);
+    expect(r.camera.far).toBe(4000);
+    expect(farState.fogEndM).toBe(2400);
+    r.frames(2);
+    expect(r.cad.last).toBe(2400);
+    expect(r.camera.far).toBe(4000);
+  });
+
+  it('DisableDistanceFog on, then off again (real SkyboxRenderer): the fog never pops down and back up', async () => {
+    const { createHazeInstaller: make } = await import('../packages/renderer/src/dreamweave/gfx/haze/index.js');
+    const { NO_EFFECTS } = await import('../packages/renderer/src/dreamweave/gfx/contract.js');
+    const { NULL_ENV } = await import('../packages/renderer/src/dreamweave/gfx/env.js');
+    farState.ringOuterM = 6384;
+    const { sky, fog } = hzMakeSky();
+    sky.noteLandscapeLoaded();
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const flags = { fog: true };
+    const env = {
+      ...NULL_ENV, camera: () => camera, effectiveDrawDistance: () => 15, distanceFogEnabled: () => flags.fog,
+      fogHost: () => ({ setFogExtension: (e: never) => sky.setFogExtension(e), restoreRetailFog: () => sky.restoreRetailFog() }),
+    };
+    let hook: { before?: (c: unknown) => void } | null = null;
+    let listener: ((e: unknown, env: unknown) => void) | null = null;
+    const rt = {
+      pipeline: { addFrameHook: (h: { before?: (c: unknown) => void }) => { hook = h; return () => {}; } },
+      env: () => env, state: () => ({ active: 'high' }),
+      onEffects: (fn: (e: unknown, env: unknown) => void) => { listener = fn; return () => {}; },
+      debugInfo: () => () => {}, shader: { add: () => () => {} }, debugSwitch: () => () => {},
+    };
+    let t = 0;
+    make(() => t)(rt as never);
+    listener!({ ...NO_EFFECTS, haze: true }, env);
+    const frame = (): number => { t += 0.1; hook!.before!({}); sky.update(0.1); return fog.far; };
+    sky.update(0.016);
+    const retailFar = fog.far;
+    for (let i = 0; i < 40; i++) frame();
+    const peak = fog.far;
+    expect(peak).toBeGreaterThan(retailFar + 100); // haze is out
+    // DisableDistanceFog: SceneManager nulls scene.fog (env.distanceFogEnabled false) and the sky skips its fog branch.
+    sky.setFogEnabled(false); flags.fog = false;
+    for (let i = 0; i < 40; i++) frame();
+    expect(fog.far).toBeCloseTo(retailFar, 3); // restored while hidden: no stale extended value waits on the fog object
+    // Re-enable: the fog comes back at retail and only eases out from there.
+    sky.setFogEnabled(true); flags.fog = true;
+    const seen = [fog.far];
+    for (let i = 0; i < 40; i++) seen.push(frame());
+    for (let i = 1; i < seen.length; i++) expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]! - 1e-3);
+    expect(seen[seen.length - 1]).toBeCloseTo(peak, 3);
+  });
+
+  it('Classic while sealed restores retail at once (the hard release)', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    r.flags.sealed = true;
+    r.frames(0.3);
+    expect(r.cad.last).toBe(6000);
+    r.classic();
+    expect(r.ext()).toBeNull();
+    expect(r.cad.last).toBe(2400);
     expect(r.camera.far).toBe(4000);
   });
 

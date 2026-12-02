@@ -460,6 +460,12 @@ export class SkyboxRenderer {
   /** Null = retail fog distances. */
   private fogExtension: FogExtension | null = null;
   /**
+   * What the last EXTENDED fog tick would have shown without the extension (the keyframe near/far through the same
+   * override blend at the same transition), plus what it did show. null when the last fog tick ran with no extension.
+   * restoreRetailFog writes it back when no fog tick will run to do so (sealed interior, distance fog off).
+   */
+  private lastRetailFog: { near: number; far: number; shownNear: number; shownFar: number } | null = null;
+  /**
    * DECOMP.lighting-tick-cadence — retail Timer::cur_time (seconds of
    * update() time) and LScape's static next_tick / next_light_tick.
    */
@@ -1340,6 +1346,23 @@ export class SkyboxRenderer {
     this.fogExtension = ext;
   }
 
+  /**
+   * Put the fog distances the last extended fog tick replaced back on the fog object now, without a tick: the values that
+   * tick computed for retail (same keyframe, same override blend and transition, which is not stepped again). For a
+   * caller that cleared the extension while no fog tick runs (a sealed interior skips the tick, DisableDistanceFog skips
+   * the fog branch), so the fog does not keep the extended distances. A no-op when no extended tick is on record (Classic
+   * never sets an extension) or when something else has written the fog distances since (a device-fog reset, an
+   * unextended tick).
+   */
+  restoreRetailFog(): void {
+    const s = this.lastRetailFog;
+    this.lastRetailFog = null;
+    if (!s || !this.fog) return;
+    if (this.fog.near !== s.shownNear || this.fog.far !== s.shownFar) return;
+    this.fog.near = s.near;
+    this.fog.far = s.far;
+  }
+
   /** The active EnvironChange override (null = none). */
   get environOverrideState(): Readonly<EnvironOverride> | null {
     return this.environOverride;
@@ -1633,6 +1656,10 @@ export class SkyboxRenderer {
     lerpColor(this.tmpFogColor, argbToColor(prev.worldFogColor), argbToColor(next.worldFogColor), frac);
     let fogNear = lerp(prev.minWorldFog, next.minWorldFog, frac);
     let fogFar = lerp(prev.maxWorldFog, next.maxWorldFog, frac);
+    // The retail result, kept alongside the extended one for restoreRetailFog.
+    let retailNear = fogNear;
+    let retailFar = fogFar;
+    const extended = this.fogExtension !== null;
     if (this.fogExtension) {
       const ext = this.fogExtension({ near: fogNear, far: fogFar });
       fogNear = ext.near;
@@ -1641,16 +1668,20 @@ export class SkyboxRenderer {
     const ovr = this.environOverride;
     if (ovr) {
       if (this.overrideTransition >= 1) {
-        fogNear = ovr.fogMin;
-        fogFar = ovr.fogMax;
+        fogNear = retailNear = ovr.fogMin;
+        fogFar = retailFar = ovr.fogMax;
         setRawBytes(this.tmpFogColor, ovr.fogColor);
       } else {
-        blendTowardOverride(this.tmpFogColor, ovr.fogColor, this.overrideTransition);
-        fogNear = fogNear - (fogNear - ovr.fogMin) * this.overrideTransition;
-        fogFar = fogFar - (fogFar - ovr.fogMax) * this.overrideTransition;
+        const tr = this.overrideTransition;
+        blendTowardOverride(this.tmpFogColor, ovr.fogColor, tr);
+        fogNear = fogNear - (fogNear - ovr.fogMin) * tr;
+        fogFar = fogFar - (fogFar - ovr.fogMax) * tr;
+        retailNear = retailNear - (retailNear - ovr.fogMin) * tr;
+        retailFar = retailFar - (retailFar - ovr.fogMax) * tr;
         if (advanceTransition) this.overrideTransition = Math.fround(this.overrideTransition + ENVIRON_OVERRIDE_TRANSITION_STEP);
       }
     }
+    this.lastRetailFog = extended ? { near: retailNear, far: retailFar, shownNear: fogNear, shownFar: fogFar } : null;
 
     // The fog colour bytes are what D3D8 blended into the frame (gamma
     // space). three.js converts fog.color from the working (linear) space to

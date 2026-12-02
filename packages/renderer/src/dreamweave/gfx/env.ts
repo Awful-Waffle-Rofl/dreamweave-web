@@ -82,8 +82,11 @@ export interface GfxWorldEnv {
   camera(): THREE.PerspectiveCamera | null;
   /** The adapted landscape draw distance in landblocks (what main passes to terrainManager.setLoadRadius). */
   effectiveDrawDistance(): number;
-  /** The fog host (SkyboxRenderer), or null before the sky exists. */
-  fogHost(): { setFogExtension(ext: FogExtension | null): void } | null;
+  /**
+   * The fog host (SkyboxRenderer), or null before the sky exists. `restoreRetailFog` (when the host has it) writes the
+   * retail distances the last extended fog tick replaced back on the fog object now, for when no fog tick will run.
+   */
+  fogHost(): { setFogExtension(ext: FogExtension | null): void; restoreRetailFog?(): void } | null;
   /** False while DisableDistanceFog (or the fog system) has nulled scene.fog. */
   distanceFogEnabled(): boolean;
   /** Map View is on (SceneManager.isFogSystemDisabled). */
@@ -143,7 +146,7 @@ export interface GfxWorldEnvSources {
   skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
-    setFogExtension?(ext: FogExtension | null): void; readonly skyObject?: THREE.Object3D | null;
+    setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; readonly skyObject?: THREE.Object3D | null;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
@@ -165,7 +168,10 @@ export interface GfxWorldEnvSources {
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
   // One wrapper for the env's lifetime: haze reads fogHost() every frame, so it must not allocate.
   const fogHost: ReturnType<GfxWorldEnv['fogHost']> = typeof src.skybox.setFogExtension === 'function'
-    ? { setFogExtension: (e) => src.skybox.setFogExtension!(e) } : null;
+    ? {
+      setFogExtension: (e) => src.skybox.setFogExtension!(e),
+      ...(typeof src.skybox.restoreRetailFog === 'function' ? { restoreRetailFog: () => src.skybox.restoreRetailFog!() } : {}),
+    } : null;
   return {
     sun: () => src.skybox.directionalLight ?? null,
     sealedInterior: () => src.skybox.isSealedInterior,
