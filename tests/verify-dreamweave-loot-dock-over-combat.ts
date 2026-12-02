@@ -1,7 +1,8 @@
 /**
- * DreamWeave: a corpse / chest opened while in combat mode must be lootable. The external-container
- * panel's dock host draws above the combat window in the DreamWeave edition, and still under the
- * floating panels. Upstream keeps retail's order (combat window over the dock).
+ * DreamWeave: a corpse / chest opened while in combat mode must be lootable. Every transaction-dock
+ * panel's host draws above the combat window in the DreamWeave edition, and still under the floating
+ * panels (owner ruling 2026-12-01: all dock panels). Upstream keeps retail's order (combat window over
+ * the dock).
  *
  * Behavioral: the real GameUI in happy-dom, reading the z-index the dock host actually receives.
  */
@@ -32,7 +33,7 @@ describe('DreamWeave: the loot dock draws over the combat window', () => {
         parent.appendChild(root);
         const elements = new Map<number, HTMLElement>();
         for (const id of IDS) { const el = domWindow.document.createElement('div'); root.appendChild(el); elements.set(id, el); }
-        return { root, elements, setText: () => {}, setInteractive: () => {}, setVisible: () => {}, setTexture: () => {}, onClick: () => {}, close: () => { root.remove(); }, destroy: () => { root.remove(); } };
+        return { root, elements, setText: () => {}, setInteractive: () => {}, setVisible: () => {}, setTexture: () => {}, setState: () => {}, setEnabled: () => {}, onClick: () => {}, close: () => { root.remove(); }, destroy: () => { root.remove(); } };
       },
       render: (layoutId: number, parent: HTMLElement) => ui.layoutRenderer.renderPanel(layoutId, parent),
     };
@@ -42,8 +43,8 @@ describe('DreamWeave: the loot dock draws over the combat window', () => {
   afterEach(() => { ui.hideContainerPanel(); resetEdition(); });
   afterAll(() => { restoreDomGlobals(DOM_GLOBALS, saved); });
 
-  const dockZ = (): number => {
-    const host = domWindow.document.querySelector('[data-dock-panel="container"]') as HTMLElement | null;
+  const dockZ = (panel = 'container'): number => {
+    const host = domWindow.document.querySelector(`[data-dock-panel="${panel}"]`) as HTMLElement | null;
     expect(host).not.toBeNull();
     return Number(host!.style.zIndex);
   };
@@ -54,6 +55,16 @@ describe('DreamWeave: the loot dock draws over the combat window', () => {
     const z = dockZ();
     expect(z).toBeGreaterThan(ZLayer.HUD_COMBAT_BAR);
     expect(z).toBeLessThan(ZLayer.PANEL_BASE);
+  });
+
+  it('DreamWeave edition: a non-container dock panel (salvage) is above the combat window too', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    ui.showSalvagePanel(0x80005678);
+    try {
+      const z = dockZ('salvage');
+      expect(z).toBeGreaterThan(ZLayer.HUD_COMBAT_BAR);
+      expect(z).toBeLessThan(ZLayer.PANEL_BASE);
+    } finally { ui.hideSalvagePanel(); }
   });
 
   it('upstream edition: the container dock keeps the retail tier, under the combat window', () => {

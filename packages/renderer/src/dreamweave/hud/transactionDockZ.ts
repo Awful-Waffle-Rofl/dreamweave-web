@@ -6,18 +6,16 @@
  * default places, so a player who opens a corpse while in melee, missile or magic combat mode got the
  * loot strip behind the combat bar and could not click its items (owner report, 2026-12-01).
  *
- * In the DreamWeave edition the external-container panel (corpses, chests, packs on the ground) draws
- * above the combat window instead. It stays under the floating panels (PANEL_BASE), so the inventory a
- * player drags loot into still covers it. Every other dock panel, and the upstream edition, keep the
- * retail tier.
+ * In the DreamWeave edition every dock panel (container, vendor, trade, salvage, slumlord) draws above
+ * the combat window instead (owner ruling 2026-12-01: all dock panels). The dock stays under the
+ * floating panels (PANEL_BASE), so the inventory a player drags items into still covers it. The
+ * upstream edition keeps the retail tier.
  */
 import { ZLayer } from '../../ui/ZIndexRegistry.js';
-import type { TransactionDockPanel } from '../../ui/TransactionDock.js';
 
 /** Above the combat window, below the floating panels. */
-export const DW_LOOT_DOCK_Z = ZLayer.HUD_COMBAT_BAR + 10;
+export const DW_DOCK_Z = ZLayer.HUD_COMBAT_BAR + 10;
 
-export function transactionDockZ(panel: TransactionDockPanel, dreamWeave: boolean): number {
-  if (dreamWeave && panel === 'container') return DW_LOOT_DOCK_Z;
-  return ZLayer.HUD_BOTTOM_BAR;
+export function transactionDockZ(dreamWeave: boolean): number {
+  return dreamWeave ? DW_DOCK_Z : ZLayer.HUD_BOTTOM_BAR;
 }

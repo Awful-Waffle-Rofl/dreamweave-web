@@ -35940,7 +35940,7 @@ export class GameUI {
       : { left: `${at.x}px`, top: `${at.y}px` });
     Object.assign(host.style, {
       position: 'absolute', width: `${at.w}px`, height: `${at.h}px`,
-      zIndex: String(zLayer(transactionDockZ(panel, isDreamWeave()))), pointerEvents: 'auto',
+      zIndex: String(zLayer(transactionDockZ(isDreamWeave()))), pointerEvents: 'auto',
     });
     return host;
   }
