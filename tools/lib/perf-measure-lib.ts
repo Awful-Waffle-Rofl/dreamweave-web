@@ -946,7 +946,13 @@ function hudMeasures(hud: unknown): RunMeasures {
   return out;
 }
 
-/** The `drain.*` measures: window.__ac.drain (the gate drain after a release; shape { mode, events, slices, maxSliceMs, totalMs, deadlineFired, startedAt, endedAt }) as read at state 5's first frame. Same rules as hud.*: mode names map like hud's, booleans become 1 / 0, every row is null when the build or the file has none. */
+/**
+ * The `drain.*` measures: window.__ac.drain (the gate drain after a release; shape { mode, events, slices, maxSliceMs, totalMs, deadlineFired, startedAt, endedAt })
+ * as read at state 5's first frame. Same rules as hud.*: booleans become 1 / 0, every row is null when the build or the file has none.
+ * mode is mapped through HUD_MODE's table: off = 0, sliced = 2; 1 (unsliced) is unused for the drain. Unknown names give null.
+ * A reading with mode 0, events 0 and startedAt null means "no backlog" (the drain was off, or nothing was queued at release): zeros there are
+ * real readings, not missing ones; only an absent or non-object drain gives null.
+ */
 export const DRAIN_FIELDS = ['mode', 'events', 'slices', 'maxSliceMs', 'totalMs', 'deadlineFired'] as const;
 /** drain.endedBeforeState5 is derived from endedAt (as hud.endedBeforeState5 is) and is not in DRAIN_FIELDS. */
 function drainMeasures(drain: unknown): RunMeasures {
@@ -1116,12 +1122,23 @@ export function median(xs: number[]): number | null {
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
 const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing)|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
-export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
+/**
+ * The exact rows: `content.[<stop>.]collisionKeys@state4` and `content.[<stop>.]terrainMeshes@state5`. They are named content.* (what was in
+ * the world) but are NOT part of the 10% content gate under any gate: a 10% band accepts a 760 vs 800 collision-key shortfall, which is
+ * exactly the regression collision-first must not cause. They are reported as outcomes and checked for exact equality instead
+ * (CompareResult.exactMismatch; perf-compare exits EXACT_MISMATCH_EXIT). collisionKeys is a COUNT, so equal counts do not prove identical
+ * key sets: the P4 golden test (key list equal to origin/main's loadNow) is the real proof, this row only catches a count that moved.
+ */
+export const EXACT_ROW = /^content\.(?:.+\.)?(?:collisionKeys@state4|terrainMeshes@state5)$/;
+/** perf-compare's exit code when the files are comparable but an exact row differs (3 is "not comparable"; if both, 3 wins and the exact block is still printed). */
+export const EXACT_MISMATCH_EXIT = 4;
+/** content: the 10% gate; outcome: reported, never gated (state-like rows, counts of things present, the exact rows); cost: everything else. */
+export const measureKind = (k: string): MeasureKind => (EXACT_ROW.test(k) ? 'outcome' : k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
 
 /** `default`: the state-4 rows gate (unchanged). `arrival`: the state-5 shown rows and the settled rows gate; every other content row is reported as an outcome. */
 export type CompareGate = 'default' | 'arrival';
 /** The content rows the arrival gate looks at: what is shown at state 5's first frame, and every row of the settled sample. */
-export const ARRIVAL_GATE_ROW = /^content\.(?:.+\.)?(?:(?:shownBlocks|shownModels|terrainMeshes)@state5|collisionKeys@state4|[A-Za-z]+@settled)$/;
+export const ARRIVAL_GATE_ROW = /^content\.(?:.+\.)?(?:(?:shownBlocks|shownModels)@state5|[A-Za-z]+@settled)$/;
 /** The arrival rows that must be measured on both sides in every run (else not comparable). */
 const ARRIVAL_REQUIRED = ['shownBlocks@state5', 'shownModels@state5', 'serverObjects@settled', 'sceneObjects@settled', 'landblockModelsPlaced@settled'] as const;
 const requiredArrivalOf = (k: string): string | null => {
@@ -1136,7 +1153,7 @@ export interface CompareRow {
   /** Content rows: the side whose build does not measure it at all (absent from every one of its runs): excluded from the gate. */
   excludedBy?: string;
 }
-export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; problemRows: string[]; rows: CompareRow[] }
+export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; problemRows: string[]; /** Each EXACT_ROW with more than one distinct value over all runs of both sides, or missing in some run (a row measured by neither side, or by only one whole side, is skipped). Independent of `comparable`. */ exactMismatch: string[]; rows: CompareRow[] }
 
 /** Worst visible long frame (world on screen before and after, as coverSplit's `visible`) that overlaps no content-size read; 0 if none. */
 export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { before: ShownPlane; after: ShownPlane }; contentRead?: boolean }>): number {
@@ -1145,8 +1162,8 @@ export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { b
   return worst;
 }
 
-/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it; collisionKeys and terrainMeshes are additive contentSize fields an older build does not have). */
-export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?(?:warmStart\.|collisionKeys@state4$|terrainMeshes@state5$)/;
+/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
+export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
 /**
  * The server-message drain AFTER startGame, over long frames (tools/hitch-causes.ts, perf-login-hitch files). Frames are walked in start
  * order: in the frame that holds startGame, onSessionEvent minus startGame (startGame is nested in it); in every LATER frame, the whole
@@ -1166,9 +1183,9 @@ export function afterStartGame(frames: Array<{ start: number; onSessionEventMs: 
 
 /** A content difference smaller than this many objects is snapshot noise (one object spawning a frame earlier), never a difference. */
 export const CONTENT_ABS_FLOOR = 5;
-/** A block COUNT is not snapshot noise: one block short of the 9-block ring is a real difference, so the shown-block rows and the terrain mesh count (terrainMeshes@state5) use a floor of 1. collisionKeys keeps the object floor of 5 (its exact-set check is the P4 golden test, not this gate). */
+/** A block COUNT is not snapshot noise: one block short of the 9-block ring is a real difference, so the shown-block rows use a floor of 1. */
 export const BLOCK_COUNT_ABS_FLOOR = 1;
-export const absFloorOf = (measure: string): number => (/(?:shownBlocks@(?:state5|settled)|terrainMeshes@state5)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
+export const absFloorOf = (measure: string): number => (/shownBlocks@(?:state5|settled)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
 
 /** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
 export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
@@ -1242,7 +1259,15 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
   else if (problems.length) reason = `content differs, not comparable (${problems.join('; ')})`;
   const warnings: string[] = [];
   if (a.length !== b.length) warnings.push(`unequal run counts: n=${a.length} vs n=${b.length}`);
-  return { comparable: reason === null, reason, warnings, excluded, problemRows, rows };
+  const exactMismatch: string[] = [];
+  for (const r of rows) {
+    if (!EXACT_ROW.test(r.measure)) continue;
+    if (r.aValues.length === 0 || r.bValues.length === 0) continue; // not measured by a whole side (an older build) or by neither: excluded, not a mismatch
+    const distinct = new Set([...r.aValues, ...r.bValues]);
+    const missing = r.aValues.length < a.length || r.bValues.length < b.length;
+    if (distinct.size > 1 || missing) exactMismatch.push(`${r.measure}: ${names[0]} [${r.aValues.join(' ')}] ${names[1]} [${r.bValues.join(' ')}]${missing ? ` (measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs)` : ''}`);
+  }
+  return { comparable: reason === null, reason, warnings, excluded, problemRows, exactMismatch, rows };
 }
 
 /** A minimal glob for one path: `*` and `?` in the LAST path segment only (directory parts are literal). Sorted matches. */

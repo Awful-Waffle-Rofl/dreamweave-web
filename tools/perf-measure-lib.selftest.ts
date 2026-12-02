@@ -3,12 +3,12 @@
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, state3Windows, HUD_PANEL_IDS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
-import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
+import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, EXACT_MISMATCH_EXIT, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
 import { gameUrl, paramArgs } from './lib/game-session.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
@@ -966,22 +966,48 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('content.collisionKeys@state4 and content.terrainMeshes@state5 are read', [loginHitchMeasures(file({ at4: { collisionKeys: 812 }, at5: { terrainMeshes: 49 } }))].map((m) => [m['content.collisionKeys@state4'], m['content.terrainMeshes@state5']])[0], [812, 49]);
   eq('content.*: absent (an older build) -> null, never 0', [loginHitchMeasures(file())].map((m) => [m['content.collisionKeys@state4'], m['content.terrainMeshes@state5']])[0], [null, null]);
   eq('content.*: malformed (string, NaN as null) -> null', [loginHitchMeasures(file({ at4: { collisionKeys: '812' as unknown as number }, at5: { terrainMeshes: null } }))].map((m) => [m['content.collisionKeys@state4'], m['content.terrainMeshes@state5']])[0], [null, null]);
-  eq('content.*: both are content rows by measureKind (they keep the every-run gate)', [measureKind('content.collisionKeys@state4'), measureKind('content.terrainMeshes@state5'), measureKind('content.arwic.collisionKeys@state4')], ['content', 'content', 'content']);
   const hmc = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: { size: { serverObjects: 1, collisionKeys: 300 } }, atState0: null, atState5: { size: { shownBlocks: 9, terrainMeshes: 49 }, warmPhase: 'idle' }, settled: null } }] });
   eq('hitchArriveMeasures: per-stop content.<stop>.collisionKeys@state4 and terrainMeshes@state5', [hmc['content.arwic.collisionKeys@state4'], hmc['content.arwic.terrainMeshes@state5']], [300, 49]);
-  // gate semantics: every run within 10% (and the floor), both gates
-  const rowsOf = (keys: number, meshes: number) => ({ ...loginHitchMeasures(file({ at4: { collisionKeys: keys }, at5: { terrainMeshes: meshes } })) });
-  const cmp = (a: RunMeasuresLike[], b: RunMeasuresLike[], g: CompareGate) => compareRuns(a, b, 0.1, ['on', 'off'], g);
+  // exact rows: never part of the 10% gate under any gate; checked for exact equality (CompareResult.exactMismatch)
+  const rowsOf = (keys: number | null, meshes: number | null) => ({ ...loginHitchMeasures(file({ at4: { collisionKeys: keys }, at5: { terrainMeshes: meshes } })) });
   type RunMeasuresLike = ReturnType<typeof rowsOf>;
+  const cmp = (a: RunMeasuresLike[], b: RunMeasuresLike[], g: CompareGate) => compareRuns(a, b, 0.1, ['on', 'off'], g);
+  const K = 'content.collisionKeys@state4', T = 'content.terrainMeshes@state5';
+  eq('exact rows: outcome under measureKind (also per stop)', [K, T, 'content.arwic.collisionKeys@state4', 'content.arwic.terrainMeshes@state5'].map((k) => measureKind(k)), ['outcome', 'outcome', 'outcome', 'outcome']);
+  eq('exact rows: neither is an ARRIVAL_GATE_ROW', [ARRIVAL_GATE_ROW.test(K), ARRIVAL_GATE_ROW.test(T)], [false, false]);
   for (const g of ['default', 'arrival'] as const) {
-    eq(`collisionKeys@state4 (${g} gate): 800 vs 700 in one run -> not comparable naming the row; 800 vs 790 -> comparable; 3 vs 0 (under the floor of 5) -> comparable`, [cmp([rowsOf(800, 49)], [rowsOf(700, 49)], g).problemRows.includes('content.collisionKeys@state4'), cmp([rowsOf(800, 49)], [rowsOf(790, 49)], g).comparable, cmp([rowsOf(3, 49)], [rowsOf(0, 49)], g).comparable], [true, true, true]);
-    eq(`collisionKeys@state4 (${g} gate): one run off by >10% among several fails the whole comparison`, cmp([rowsOf(800, 49), rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49), rowsOf(800, 49), rowsOf(600, 49)], g).comparable, false);
-    eq(`collisionKeys@state4 (${g} gate): measured on one side only -> excluded, not a failure (an older baseline build)`, [cmp([rowsOf(800, 49)], [{ ...rowsOf(800, 49), 'content.collisionKeys@state4': null }], g)].map((c) => [c.comparable, c.excluded.some((e) => e.startsWith('content.collisionKeys@state4'))])[0], [true, true]);
-    eq(`collisionKeys@state4 (${g} gate): missing from ONE run of a side that has it elsewhere -> not comparable`, cmp([rowsOf(800, 49), { ...rowsOf(800, 49), 'content.collisionKeys@state4': null }], [rowsOf(800, 49), rowsOf(800, 49)], g).comparable, false);
+    const c = cmp([rowsOf(800, 49)], [rowsOf(760, 40)], g);
+    eq(`exact rows (${g} gate): 760 vs 800 and 40 vs 49 are in exactMismatch, comparable stays true, both rows are outcomes, neither is a problem row`, [c.exactMismatch.some((m) => m.startsWith(`${K}:`)), c.exactMismatch.some((m) => m.startsWith(`${T}:`)), c.comparable, c.rows.find((r) => r.measure === K)?.kind, c.rows.find((r) => r.measure === T)?.kind, c.problemRows.length], [true, true, true, 'outcome', 'outcome', 0]);
+    eq(`exact rows (${g} gate): 800 vs 800 and 49 vs 49 -> empty list`, cmp([rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49)], g).exactMismatch, []);
+    eq(`exact rows (${g} gate): one differing run among several is a mismatch (not a median compare)`, cmp([rowsOf(800, 49), rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49), rowsOf(800, 49), rowsOf(799, 49)], g).exactMismatch.length, 1);
+    eq(`exact rows (${g} gate): null on one WHOLE side (an older baseline build) -> not a mismatch, comparable`, [cmp([rowsOf(800, 49)], [rowsOf(null, null)], g)].map((c) => [c.exactMismatch, c.comparable])[0], [[], true]);
+    eq(`exact rows (${g} gate): null on both whole sides -> not a mismatch`, cmp([rowsOf(null, null)], [rowsOf(null, null)], g).exactMismatch, []);
+    eq(`exact rows (${g} gate): missing from ONE run of a side that has it elsewhere -> mismatch naming the run counts`, [cmp([rowsOf(800, 49), rowsOf(null, 49)], [rowsOf(800, 49), rowsOf(800, 49)], g).exactMismatch].map((m) => [m.length, /1\/2 vs 2\/2 runs/.test(m[0] ?? '')])[0], [1, true]);
+    eq(`exact rows (${g} gate): missing from one run on side B (not A) is a mismatch too`, cmp([rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49), rowsOf(null, 49)], g).exactMismatch.length, 1);
+    eq(`exact rows (${g} gate): an exact-row difference never makes the files not comparable`, cmp([rowsOf(800, 49)], [rowsOf(1, 1)], g).comparable, true);
   }
-  eq('terrainMeshes@state5 (arrival gate): 9 vs 8 -> not comparable naming the row (floor 1: one mesh short of a small count is real); 49 vs 40 -> not comparable; 49 vs 48 (inside the 10% tolerance) and 49 vs 49 -> comparable', [cmp([rowsOf(800, 9)], [rowsOf(800, 8)], 'arrival').problemRows.includes('content.terrainMeshes@state5'), cmp([rowsOf(800, 49)], [rowsOf(800, 40)], 'arrival').comparable, cmp([rowsOf(800, 49)], [rowsOf(800, 48)], 'arrival').comparable, cmp([rowsOf(800, 49)], [rowsOf(800, 49)], 'arrival').comparable], [true, false, true, true]);
-  eq('terrainMeshes@state5 (arrival gate): measured on one side only -> excluded, comparable', cmp([rowsOf(800, 49)], [{ ...rowsOf(800, 49), 'content.terrainMeshes@state5': null }], 'arrival').comparable, true);
-  eq('terrainMeshes@state5 (default gate): reported as an outcome, never gates (state-5 rows never gate there)', [cmp([rowsOf(800, 49)], [rowsOf(800, 10)], 'default')].map((c) => [c.comparable, c.rows.find((r) => r.measure === 'content.terrainMeshes@state5')?.kind])[0], [true, 'outcome']);
-  eq('ARRIVAL_GATE_ROW and absFloorOf: the new rows gate in the arrival gate; terrainMeshes floor 1, collisionKeys floor 5', [ARRIVAL_GATE_ROW.test('content.collisionKeys@state4'), ARRIVAL_GATE_ROW.test('content.arwic.terrainMeshes@state5'), ARRIVAL_GATE_ROW.test('content.collisionKeys@state5'), absFloorOf('content.terrainMeshes@state5'), absFloorOf('content.collisionKeys@state4')], [true, true, false, 1, 5]);
+}
+{
+  // perf-compare end to end: exit 4 for an exact mismatch, 3 wins when also not comparable, --json carries exactMismatch
+  const d = mkdtempSync(join(tmpdir(), 'perf-compare-exact-selftest-'));
+  try {
+    const wr = (n: string, keys: number | null, meshes: number | null, s4 = 5) => writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], contentSize: { atState4: { size: { serverObjects: s4, sceneObjects: 50, landblockModelsPlaced: 600, collisionKeys: keys } }, atState0: { size: { serverObjects: 100 } }, atState5: { size: { shownBlocks: 9, shownModels: 300, serverObjects: 5, terrainMeshes: meshes } }, settled: { size: { serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: 9, shownModels: 300 } } } }));
+    wr('a', 800, 49); wr('b', 800, 49); wr('c', 760, 49); wr('e', 760, 49, 400);
+    const cli = (...a: string[]) => spawnSync(process.execPath, [...process.execArgv, 'tools/perf-compare.ts', ...a], { encoding: 'utf8' });
+    const same = cli(`on=${d}/login-hitch-a.json`, `off=${d}/login-hitch-b.json`);
+    eq('perf-compare: equal exact rows -> exit 0, no HARD FAIL block', [same.status, /HARD FAIL/.test(same.stdout)], [0, false]);
+    const mism = cli(`on=${d}/login-hitch-c.json`, `off=${d}/login-hitch-a.json`);
+    eq('perf-compare: collisionKeys 760 vs 800 -> exit 4 (EXACT_MISMATCH_EXIT), a HARD FAIL block naming the row', [mism.status, EXACT_MISMATCH_EXIT, /HARD FAIL/.test(mism.stdout), /collisionKeys@state4/.test(mism.stdout)], [4, 4, true, true]);
+    eq('perf-compare: the header documents exit 4', /4 comparable but an exact row/.test(readFileSync('tools/perf-compare.ts', 'utf8')), true);
+    const both = cli(`on=${d}/login-hitch-e.json`, `off=${d}/login-hitch-a.json`);
+    eq('perf-compare: not comparable AND an exact mismatch -> exit 3, the HARD FAIL block still printed', [both.status, /HARD FAIL/.test(both.stdout)], [3, true]);
+    const js = cli(`on=${d}/login-hitch-c.json`, `off=${d}/login-hitch-a.json`, '--json');
+    eq('perf-compare --json: exactMismatch is in the JSON and the exit is 4', [js.status, (JSON.parse(js.stdout) as { exactMismatch: string[] }).exactMismatch.length], [4, 1]);
+    const jsBoth = cli(`on=${d}/login-hitch-e.json`, `off=${d}/login-hitch-a.json`, '--json');
+    eq('perf-compare --json: not comparable AND an exact mismatch -> exit 3', jsBoth.status, 3);
+    wr('o', null, null);
+    const older = cli(`on=${d}/login-hitch-a.json`, `off=${d}/login-hitch-o.json`);
+    eq('perf-compare: one whole side lacks the exact rows (older build) -> exit 0', older.status, 0);
+  } finally { rmSync(d, { recursive: true, force: true }); }
 }
 process.exit(fail ? 1 : 0);
