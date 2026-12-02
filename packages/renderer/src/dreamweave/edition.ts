@@ -2,10 +2,11 @@
  * DreamWeave fork: the edition switch.
  *
  * One source tree builds both editions. The DreamWeave edition shows the DreamWeave world only, says
- * "DreamWeave" where upstream says "webAC", sends no telemetry, and has NO automation (owner ruling: automation
- * is always off in this edition; a later release turns it on with a code change, never with a config value).
- * `automationAllowed()` is the ONE switch behind every automation entry point; the code stays in the tree
- * behind it, so upstream merges stay easy.
+ * "DreamWeave" where upstream says "webAC", and sends no telemetry. In-game automation is allowed here except
+ * inside Threads (owner ruling 2026-12-01), but upstream's wider automation surface (agent/MCP, pairing,
+ * relay automation, routine sync, the plugin windows and their chat commands) stays off until a scoped release
+ * turns a piece on, with a code change, never with a config value. `automationAllowed()` is the switch behind
+ * that upstream surface; the code stays in the tree behind it, so upstream merges stay easy.
  *
  * Where the edition comes from, strongest first:
  *   1. The BUILD define VITE_ACJS_EDITION (the DreamWeave image and release build set it to `dreamweave`).

@@ -28,6 +28,7 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 
 - Buffs (items provide most of them), looting, salvage, vendoring.
 - Any settings screen, setup dialog, profile, target card, status panel, or "go to" travel.
+- Automation of any kind inside Threads.
 - Prompts, check-ins or attendance checks (owner: the player must never have to fight the automation).
 - Redesigning the Abilities or Market pages.
 - Exposing any of the upstream VTank / UtilityBelt / Mag-Tools / GoArrow surfaces, the agent API,
@@ -41,9 +42,12 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 
 ## Constraints
 
-- The fork's hard rule "No automation in the DreamWeave edition" (`CLAUDE.md:21`) and
-  `dreamweave/edition.ts:5-7` ("a code change, never a config value") must be amended to allow exactly
-  this MVP before any build work. The new switch is a code constant, like `automationAllowed()`.
+- Automation is banned inside Threads only (owner ruling 2026-12-01). Fight and Patrol refuse to turn on
+  inside a Thread and switch off on entering one, with one `[Auto]` chat line saying why. How the client
+  recognises a Thread (landblock/realm, a server property, or a server message) is the builder's first
+  recon item [?]; if the client cannot tell reliably, the server must say so (an ACE change).
+- The fork CLAUDE.md rule now reads "allowed except inside Threads" (amended 2026-12-01 on this branch).
+  The new switch is a code constant, like `automationAllowed()`.
 - `automationAllowed()` stays false. Everything upstream gates on it stays off.
 - Every automated action goes through the existing action path (same game messages the UI sends).
 - No server change is needed for fighting or patrolling. `web_launch_enabled` must be on for the
@@ -155,7 +159,7 @@ point spacing, code organisation, and test design (dat-backed tests for the dung
 
 ## Build order (each a PR)
 
-1. Doctrine: amend the fork CLAUDE.md and `edition.ts` comment for this MVP.
+1. Doctrine (done on this branch): fork CLAUDE.md and `edition.ts` comment amended.
 2. `autoPlayAllowed()` switch and headless runtime start, with tests that nothing upstream surfaces.
 3. Auto Fight profile + toggle (no UI polish yet) + takeover stop.
 4. Upper-left icons, hover toggles, circling light.
