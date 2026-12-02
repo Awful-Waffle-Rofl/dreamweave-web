@@ -488,8 +488,11 @@ import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js
 import { installSky, veilRootIn } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { VEIL_ROOT_NAME } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import {
-  HAZE_DIR_Y, HAZE_FOG_COLOR_DEFINE, HAZE_FRAGMENT_PARS, HAZE_K, HAZE_KINDS, HAZE_LUMA_CAP, HAZE_LUMA_W, HAZE_STEP_ID, createHazeStep, hazeFogColour,
+  HAZE_DIR_Y, HAZE_FOG_COLOR_DEFINE, HAZE_FRAGMENT_PARS, HAZE_K, HAZE_KINDS, HAZE_LUMA_CAP, HAZE_LUMA_W, HAZE_STEP_ID, createHazeStep, hazeFogColour, hazeLookupDir,
 } from '../packages/renderer/src/dreamweave/gfx/haze/shader.js';
+import { reflectCamera } from '../packages/renderer/src/dreamweave/gfx/water/mirrorMath.js';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import {
   HAZE_PROBE_PERIOD_S, HAZE_PROBE_SIZE, HAZE_PROBE_TOD_JUMP, HazeProbe, HazeProbeSchedule, HazeSkyView,
 } from '../packages/renderer/src/dreamweave/gfx/haze/probe.js';
@@ -526,11 +529,10 @@ describe('haze colour: the shader step', () => {
     expect(step.compile).toEqual({ effect: 'haze' });
     expect(step.order).toBe(STEP_ORDER.haze);
     expect(STEP_ORDER.haze).toBeGreaterThan(STEP_ORDER.shadows);
-    expect(Object.keys(uniforms).sort()).toEqual(['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe', 'dwViewToWorld']);
+    expect(Object.keys(uniforms).sort()).toEqual(['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe']);
     expect(uniforms.dwHazeK.value).toBe(0.6);
     expect(uniforms.dwHazeOn.value).toBe(0);
     expect(uniforms.dwHazeProbe.value).toBe(0);
-    expect(uniforms.dwViewToWorld.value).toBeInstanceOf(THREE.Matrix3);
   });
 
   it('adds no varying and no vertex code, only fragment pars (13 of 15 varyings are taken)', () => {
@@ -546,8 +548,47 @@ describe('haze colour: the shader step', () => {
   it('the define is the brief\'s mix toward the cube along the flattened view ray, inside the probe\'s outer mix', () => {
     expect(HAZE_FOG_COLOR_DEFINE).toContain('mix( fogColor, textureLod( dwHazeCube, dwHazeDir(), 0.0 ).rgb, dwHazeK * dwHazeOn )');
     expect(HAZE_FOG_COLOR_DEFINE).toMatch(/^#define DW_FOG_COLOR mix\( dwHazeCap\( fogColor, mix\( fogColor, .*\) \), vec3\( 1\.0, 0\.0, 1\.0 \), dwHazeProbe \)$/);
-    expect(HAZE_FRAGMENT_PARS).toContain('vec3 dwHazeW = dwViewToWorld * normalize( - vViewPosition );');
+    expect(HAZE_FRAGMENT_PARS).toContain('vec3 dwHazeW = transpose( mat3( viewMatrix ) ) * normalize( - vViewPosition );');
     expect(HAZE_FRAGMENT_PARS).toContain('return normalize( vec3( dwHazeW.x, 0.05, dwHazeW.z ) );');
+    // The lookup reads the rendering camera's own viewMatrix: no camera uniform is declared or kept.
+    expect(HAZE_FRAGMENT_PARS).not.toContain('dwViewToWorld');
+    expect(HAZE_FRAGMENT_PARS).not.toMatch(/uniform\s+mat[34]\s/);
+  });
+
+  it('three r186 declares viewMatrix in the fragment prefix of every non-raw program (what dwHazeDir reads)', () => {
+    const req = createRequire(import.meta.url);
+    const src = readFileSync(req.resolve('three/src/renderers/webgl/WebGLProgram.js'), 'utf8');
+    const nonRaw = src.slice(src.indexOf('} else {', src.indexOf('if ( parameters.isRawShaderMaterial ) {')));
+    const frag = nonRaw.slice(nonRaw.indexOf('prefixFragment = ['));
+    expect(frag.indexOf("'uniform mat4 viewMatrix;'")).toBeGreaterThan(0);
+    expect(frag.indexOf("'uniform mat4 viewMatrix;'")).toBeLessThan(frag.indexOf('].filter( filterEmptyLine )'));
+  });
+
+  it('the lookup follows whichever camera renders: the water mirror\'s reflected camera gets its own (mirrored) direction', () => {
+    const flat = (v: THREE.Vector3): THREE.Vector3 => { const n = v.clone().normalize(); return new THREE.Vector3(n.x, HAZE_DIR_Y, n.z).normalize(); };
+    const fix = (v: THREE.Vector3): number[] => v.toArray().map((x) => +x.toFixed(6));
+    const main = new THREE.PerspectiveCamera(60, 1.6, 0.1, 6000);
+    main.position.set(10, 8, 20);
+    main.rotation.set(-0.2, 0.6, 0, 'YXZ');
+    main.updateMatrixWorld(true);
+    const mirror = new THREE.PerspectiveCamera(60, 1.6, 0.1, 6000);
+    reflectCamera(main.matrixWorld, 0, mirror); // the water mirror's own camera placement (mirrorMath.ts)
+    const p = new THREE.Vector3(-700, 40, -900); // a far hill well off the view centre
+    // three's vViewPosition is the negated view-space position of the fragment.
+    const seen = (cam: THREE.Camera): THREE.Vector3 => hazeLookupDir(cam.matrixWorldInverse, p.clone().applyMatrix4(cam.matrixWorldInverse).negate());
+    const mainPos = new THREE.Vector3().setFromMatrixPosition(main.matrixWorld);
+    const mirrorPos = new THREE.Vector3().setFromMatrixPosition(mirror.matrixWorld);
+    expect(mirrorPos.y).toBeCloseTo(-8, 6);
+    // Each camera gets the world direction from ITSELF to the hill, flattened to the horizon band.
+    expect(fix(seen(main))).toEqual(fix(flat(p.clone().sub(mainPos))));
+    expect(fix(seen(mirror))).toEqual(fix(flat(p.clone().sub(mirrorPos))));
+    // The mirrored ray (reflected about y = 0) keeps its horizontal heading (only its pitch differs before flattening).
+    const heading = (v: THREE.Vector3): number => Math.atan2(v.x, v.z);
+    expect(heading(seen(mirror))).toBeCloseTo(heading(seen(main)), 9);
+    // The removed per-frame copy of the MAIN camera's rotation, applied in the mirror pass, swings the heading left-right.
+    const mirrorView = p.clone().applyMatrix4(mirror.matrixWorldInverse);
+    const old = flat(mirrorView.clone().normalize().applyMatrix3(new THREE.Matrix3().setFromMatrix4(main.matrixWorld)));
+    expect(old.angleTo(seen(mirror))).toBeGreaterThan(0.1);
   });
 
   it('luminance guard: a bright probe texel against a dark fog colour stays at or under 1.15x the fog luminance', () => {
@@ -596,7 +637,8 @@ describe('haze colour: the shader step', () => {
     reg.setCompiled(presetFx('low'));
     for (const kind of ['landscape', 'object'] as const) {
       const { fs: raw, uniforms } = extendedFragment(reg, kind);
-      expect(uniforms).toEqual(expect.arrayContaining(['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe', 'dwViewToWorld']));
+      expect(uniforms).toEqual(expect.arrayContaining(['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe']));
+      expect(uniforms).not.toContain('dwViewToWorld');
       const fs = resolveIncludes(raw);
       const def = fs.indexOf(HAZE_FOG_COLOR_DEFINE);
       const main = fs.indexOf('void main() {');
@@ -889,17 +931,17 @@ describe('haze colour: installHaze wiring', () => {
     expect(r.u().dwHazeProbe!.value).toBe(0);
   });
 
-  it('dwViewToWorld is the camera\'s world rotation this frame', () => {
+  it('a frame writes no camera state into the step\'s uniforms (the shader reads the rendering camera\'s viewMatrix)', () => {
     const r = colourRig();
     r.enable();
     r.camera.rotation.set(0, 0.7, 0);
     r.frame();
-    const want = new THREE.Matrix3().setFromMatrix4(r.camera.matrixWorld);
-    expect(r.u().dwViewToWorld!.value.elements.map((x: number) => +x.toFixed(6))).toEqual(want.elements.map((x) => +x.toFixed(6)));
-    // A view ray straight ahead (-Z in view space) maps to the camera's world forward.
-    const fwd = new THREE.Vector3(0, 0, -1).applyMatrix3(r.u().dwViewToWorld!.value as THREE.Matrix3);
-    expect(fwd.x).toBeCloseTo(-Math.sin(0.7), 6);
-    expect(fwd.z).toBeCloseTo(-Math.cos(0.7), 6);
+    expect(Object.keys(r.u()).sort()).toEqual(['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe']);
+    // A view ray straight ahead (-Z in view space) maps to the camera's world forward through its view matrix.
+    r.camera.updateMatrixWorld();
+    const fwd = hazeLookupDir(r.camera.matrixWorldInverse, new THREE.Vector3(0, 0, 10)); // vViewPosition of a fragment 10 m ahead
+    expect(fwd.x / Math.hypot(fwd.x, fwd.z)).toBeCloseTo(-Math.sin(0.7), 6);
+    expect(fwd.z / Math.hypot(fwd.x, fwd.z)).toBeCloseTo(-Math.cos(0.7), 6);
   });
 
   it.each([
@@ -1049,16 +1091,14 @@ describe('haze colour: review fixes (environs fade, gated probe, rendering camer
     expect(r.u().dwHazeProbe!.value).toBe(0);
   });
 
-  it('uses the frame\'s rendering camera (ctx.camera), not env.camera()', () => {
+  it('uses the frame\'s rendering camera (ctx.camera), not env.camera(): the probe renders from its position', () => {
     const r = rig2();
-    r.camera.rotation.set(0, 0.4, 0);
+    r.camera.position.set(30, 12, -40);
+    r.other.position.set(-500, 0, 500);
     r.frame();
-    const want = new THREE.Matrix3().setFromMatrix4(r.camera.matrixWorld);
-    r.other.updateMatrixWorld();
-    const notWant = new THREE.Matrix3().setFromMatrix4(r.other.matrixWorld);
-    const got = (r.u().dwViewToWorld!.value as THREE.Matrix3).elements.map((x) => +x.toFixed(6));
-    expect(got).toEqual(want.elements.map((x) => +x.toFixed(6)));
-    expect(got).not.toEqual(notWant.elements.map((x) => +x.toFixed(6)));
+    expect(r.f.calls.length).toBeGreaterThan(0);
+    const at = r.f.calls[0]!.camera.getWorldPosition(new THREE.Vector3());
+    expect(at.toArray()).toEqual([30, 12, -40]);
   });
 
   it('NULL_ENV reports no override transition', () => {

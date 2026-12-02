@@ -8,8 +8,7 @@
  * after onBeforeCompile), so the step's `#define` always precedes the chunk's `#ifndef` (tests pin the expanded order).
  *
  * The colour is `mix( fogColor, sky, dwHazeK * dwHazeOn )`, where `sky` is the probe cube (probe.ts) sampled along the
- * fragment's view ray turned into world space by `dwViewToWorld` (set per frame from the camera's matrixWorld) and
- * flattened to the horizon band (`HAZE_DIR_Y`), so a far hill takes the colour of the sky just above the horizon
+ * fragment's view ray turned into world space by `transpose( mat3( viewMatrix ) )` and flattened to the horizon band (`HAZE_DIR_Y`), so a far hill takes the colour of the sky just above the horizon
  * behind it. The cube holds display-encoded bytes (probe.ts), the same space the fog mixes in (fog_fragment runs after
  * colorspace_fragment). With `dwHazeOn` 0 the mix returns `fogColor` exactly.
  *
@@ -24,7 +23,10 @@
  * this colour reaches the frame. index.ts raises it only while `dwHazeOn` is above 0 (the runtime path is live). At 0 the outer mix also returns its first argument exactly.
  *
  * No varying is added (13 of WebGL2's 15 are taken, smooth/index.ts): `vViewPosition` is already in the fragment stage
- * of every retail Lambert program (lights_lambert_pars_fragment, before main).
+ * of every retail Lambert program (lights_lambert_pars_fragment, before main), and `viewMatrix` is declared in three's
+ * fragment prefix for every non-raw program (three r186 WebGLProgram.js, `uniform mat4 viewMatrix;`), set per program
+ * use from the rendering camera's matrixWorldInverse (WebGLRenderer.js setProgram). No camera uniform is kept here: a
+ * per-frame copy of the main camera's rotation was wrong inside the water mirror's pass, whose camera is reflected.
  */
 import * as THREE from 'three';
 import type { GfxStepKind, RetailShaderStep } from '../shaderRegistry.js';
@@ -43,7 +45,6 @@ export interface HazeUniforms {
   readonly dwHazeK: THREE.IUniform<number>;
   readonly dwHazeOn: THREE.IUniform<number>;
   readonly dwHazeProbe: THREE.IUniform<number>;
-  readonly dwViewToWorld: THREE.IUniform<THREE.Matrix3>;
 }
 
 /** The haze colour may not raise the fog colour's luminance above this multiple of it (controller rule, 2026-12-02). */
@@ -67,6 +68,18 @@ export function hazeFogColour(fog: readonly number[], sky: readonly number[], k:
   return hazeCap(fog, m);
 }
 
+/**
+ * JS mirror of dwHazeDir (keep in step): the world lookup direction for a fragment whose three `vViewPosition` (the NEGATED
+ * view-space position, -mvPosition.xyz) is `vViewPosition`, seen by a camera whose view matrix (world to view, three's
+ * `viewMatrix`) is `view`. The view matrix's rotation is orthonormal, so its
+ * transpose turns view space back into world space. Because `viewMatrix` is the RENDERING camera's, the direction is right
+ * for every pass that draws a haze program: the main view and the High water mirror's reflected camera alike.
+ */
+export function hazeLookupDir(view: THREE.Matrix4, vViewPosition: THREE.Vector3): THREE.Vector3 {
+  const w = vViewPosition.clone().negate().normalize().applyMatrix3(new THREE.Matrix3().setFromMatrix4(view).transpose());
+  return new THREE.Vector3(w.x, HAZE_DIR_Y, w.z).normalize();
+}
+
 /** JS mirror of dwHazeCap. */
 export function hazeCap(fog: readonly number[], m: readonly number[]): [number, number, number] {
   const luma = (c: readonly number[]): number => c[0] * HAZE_LUMA_W[0] + c[1] * HAZE_LUMA_W[1] + c[2] * HAZE_LUMA_W[2];
@@ -80,9 +93,8 @@ export const HAZE_FRAGMENT_PARS = `uniform samplerCube dwHazeCube;
 uniform float dwHazeK;
 uniform float dwHazeOn;
 uniform float dwHazeProbe;
-uniform mat3 dwViewToWorld;
 vec3 dwHazeDir() {
-	vec3 dwHazeW = dwViewToWorld * normalize( - vViewPosition );
+	vec3 dwHazeW = transpose( mat3( viewMatrix ) ) * normalize( - vViewPosition );
 	return normalize( vec3( dwHazeW.x, ${HAZE_DIR_Y.toFixed(2)}, dwHazeW.z ) );
 }
 vec3 dwHazeCap( vec3 dwHazeFog, vec3 dwHazeMixed ) {
@@ -104,7 +116,6 @@ export function createHazeStep(): { step: RetailShaderStep; uniforms: HazeUnifor
     dwHazeK: { value: HAZE_K },
     dwHazeOn: { value: 0 },
     dwHazeProbe: { value: 0 },
-    dwViewToWorld: { value: new THREE.Matrix3() },
   };
   const step: RetailShaderStep = {
     id: HAZE_STEP_ID,

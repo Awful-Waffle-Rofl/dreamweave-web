@@ -919,7 +919,9 @@ describe('Wave C seam: the Medium golden (e99b3b1 plus the portal-glow luminous 
     const got = captureGfxGolden(GFX_FEATURES, 'medium');
     expect(got.extensionKey).toBe(`${GOLDEN.extensionKey}.haze`);
     const pars = createHazeStep().step.fragmentPars!;
-    const hazeUniforms = ['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe', 'dwViewToWorld'];
+    const hazeUniforms = ['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe'];
+    // The view-to-world turn reads three's own viewMatrix (the rendering camera's), not a haze uniform.
+    expect(pars).toContain('transpose( mat3( viewMatrix ) ) * normalize( - vViewPosition )');
     expect(Object.keys(got.medium).sort()).toEqual(Object.keys(GOLDEN.medium).sort());
     for (const k of Object.keys(GOLDEN.medium)) {
       const g = got.medium[k], w = GOLDEN.medium[k];

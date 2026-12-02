@@ -12,7 +12,8 @@
  *
  * Colour (Task 6): one shader step (shader.ts, `compile: { effect: 'haze' }`) tints the fog toward the sky in the view
  * direction, read from a 16 px sky probe (probe.ts). In the same `before`, while the colour applies, the probe refreshes
- * at most once a second, and at once on a time-of-day jump or a day-group change; `dwViewToWorld` follows the camera.
+ * at most once a second, and at once on a time-of-day jump or a day-group change. The lookup direction comes from the
+ * rendering camera's own `viewMatrix` in the shader (shader.ts), so no camera state is copied here.
  * The colour applies (`dwHazeOn` 1) only with the effect on, outdoors, fog on, not in map view, and once the probe has
  * rendered. An environs override fades it out with the override's own blend (`dwHazeOn` = 1 - transition, exactly 0 at
  * transition 1 and above, so the override's fog colour then applies unchanged); while one is active the probe is not
@@ -136,10 +137,9 @@ export function createHazeInstaller(
       if (reason !== null || !cam || !renderer) return;
       const override = env.fogOverrideActive();
       const fade = override ? Math.max(0, 1 - env.fogOverrideTransition()) : 1;
-      // The world draw updates the camera's matrixWorld (through its parents) a moment later; doing it now gives this frame's
-      // rotation and position instead of the last frame's.
+      // The world draw updates the camera's matrixWorld (through its parents) a moment later; doing it now gives the probe
+      // this frame's position instead of the last frame's.
       cam.updateWorldMatrix(true, false);
-      uniforms.dwViewToWorld.value.setFromMatrix4(cam.matrixWorld);
       if (!override && schedule.due(t, env.timeOfDay(), env.dayGroup())) {
         const p = (probe ??= new HazeProbe());
         cam.getWorldPosition(at);
