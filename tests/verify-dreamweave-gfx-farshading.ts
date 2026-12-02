@@ -3,6 +3,15 @@
  * (dreamweave/gfx/farShading, Task 8). Default off: the no-opts output must stay byte-identical.
  */
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { NULL_ENV, createGfxWorldEnv, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { installFarShading } from '../packages/renderer/src/dreamweave/gfx/farshading/index.js';
+import { installWater } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
+import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import {
   BlockDirection, LandblockMesh, buildLandblockLod, fullResGridNormals, type LandblockData,
 } from '../packages/renderer/src/terrain/LandblockMesh.js';
@@ -121,5 +130,142 @@ describe('buildLandblockLod fullResNormals', () => {
     for (const side of [8, 4, 2, 1] as const) for (const o of [false, true])
       all.push(buildLandblockLod(lb, lod(side, D.WEST_OF_VIEWER), { fullResNormals: o }).geometry.normals);
     for (const arr of all) for (let i = 0; i < arr.length; i += 3) expect(Math.hypot(arr[i], arr[i + 1], arr[i + 2])).toBeCloseTo(1, 6);
+  });
+});
+
+describe('farShading flag by tier (Task 9)', () => {
+  it('is off in NO_EFFECTS and Classic, on at Low, Medium and High', () => {
+    expect(NO_EFFECTS.farShading).toBe(false);
+    expect(presetEffects('classic').farShading).toBe(false);
+    for (const p of ['low', 'medium', 'high'] as const) expect(presetEffects(p).farShading).toBe(true);
+  });
+  it('installs before water, which stays last', () => {
+    expect(GFX_FEATURES).toContain(installFarShading);
+    expect(GFX_FEATURES.at(-1)).toBe(installWater);
+  });
+});
+
+function ctrl(chosen: GfxPreset): GfxController {
+  const fx = (p: GfxPreset) => (p === 'classic' ? NO_EFFECTS : presetEffects(p));
+  let state: GfxState = { chosen, active: chosen, effects: fx(chosen), chosenEffects: fx(chosen) };
+  const subs = new Set<(s: GfxState) => void>();
+  const set = (s: GfxState) => { state = s; for (const f of [...subs]) f(state); };
+  return {
+    get: () => state,
+    subscribe: (f) => { subs.add(f); return () => { subs.delete(f); }; },
+    setPreset: (p) => set({ chosen: p, active: p, effects: fx(p), chosenEffects: fx(p) }),
+    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch }, chosenEffects: { ...state.chosenEffects, ...patch } }),
+    shed: () => false,
+    restore: () => false,
+  };
+}
+
+describe('installFarShading drives the terrain host', () => {
+  function rig(preset: GfxPreset, host: ReturnType<GfxWorldEnv['terrainHost']>) {
+    const c = ctrl(preset);
+    const bag: Record<string, unknown> = {};
+    const sm = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost;
+    const inst = installEnhancedGraphics({ sceneManager: sm, controller: c, env: { ...NULL_ENV, terrainHost: () => host }, features: [installFarShading], setShaderExtension: () => {}, debugBag: bag });
+    return { c, inst, bag };
+  }
+  it('Low turns it on, a switch to Classic turns it off, uninstall turns it off', () => {
+    const calls: boolean[] = [];
+    const { c, inst } = rig('low', { setFullResFarNormals: (on) => { calls.push(on); } });
+    expect(calls.at(-1)).toBe(true);
+    c.setPreset('classic');
+    expect(calls.at(-1)).toBe(false);
+    c.setPreset('medium');
+    expect(calls.at(-1)).toBe(true);
+    inst.uninstall();
+    expect(calls.at(-1)).toBe(false);
+  });
+  it('an override turning farShading off turns it off, with the terrain host read late', () => {
+    const calls: boolean[] = [];
+    const { c } = rig('high', { setFullResFarNormals: (on) => { calls.push(on); } });
+    c.setEffects({ farShading: false });
+    expect(calls.at(-1)).toBe(false);
+  });
+  it('a null host is tolerated and the debug report says so', () => {
+    const { c, bag } = rig('low', null);
+    c.setPreset('classic');
+    const info = (bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info();
+    expect(info.farShading).toEqual({ wanted: false, applied: false, host: false });
+  });
+  it('the late host is applied when it appears after the effect turned on', () => {
+    const calls: boolean[] = [];
+    let host: ReturnType<GfxWorldEnv['terrainHost']> = null;
+    const c = ctrl('low');
+    const sm = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost;
+    installEnhancedGraphics({ sceneManager: sm, controller: c, env: { ...NULL_ENV, terrainHost: () => host }, features: [installFarShading], setShaderExtension: () => {} });
+    host = { setFullResFarNormals: (on) => { calls.push(on); } };
+    c.setEffects({ foliage: false }); // any later change re-emits
+    expect(calls.at(-1)).toBe(true);
+  });
+});
+
+describe('createGfxWorldEnv terrainHost', () => {
+  const base = { skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
+  it('defaults to null and NULL_ENV is null', () => {
+    expect(NULL_ENV.terrainHost()).toBeNull();
+    expect(createGfxWorldEnv(base).terrainHost()).toBeNull();
+  });
+  it('returns the source host', () => {
+    const h = { setFullResFarNormals: () => {} };
+    expect(createGfxWorldEnv({ ...base, terrainHost: () => h }).terrainHost()).toBe(h);
+  });
+});
+
+describe('TerrainRenderer.setFullResFarNormals', () => {
+  const synthBlock = (id: number): LandblockData => {
+    const heights: number[] = [];
+    for (let x = 0; x < 9; x++) for (let y = 0; y < 9; y++) heights.push((x * 37 + y * 11 + x * y * 5) % 97);
+    return { heights, terrain: new Array(81).fill(1 << 2), landblockId: id };
+  };
+  function make() {
+    const blocks = new Map<number, LandblockMesh>();
+    for (let x = 0x3a; x <= 0x46; x++) for (let y = 0x3a; y <= 0x46; y++) {
+      const id = TerrainManager.blockToFileId(x, y);
+      blocks.set(id, new LandblockMesh(synthBlock(id)));
+    }
+    let first = true;
+    const manager = {
+      clear: () => {}, getLoadedMeshes: () => blocks, getMesh: (id: number) => blocks.get(id),
+      update: () => { const loaded = first ? [...blocks.keys()] : []; first = false; return { loaded, unloaded: [] as number[] }; },
+    } as unknown as TerrainManager;
+    const tr = new TerrainRenderer(new THREE.Scene(), manager);
+    const at = 0x40 * 192 + 96;
+    tr.update(at, at);
+    return { tr, id: (x: number, y: number) => TerrainManager.blockToFileId(x, y) };
+  }
+  const meshes = (tr: TerrainRenderer, ids: number[]) => ids.map((i) => tr.getMesh(i));
+
+  it('defaults off; toggling rebuilds reduced blocks only and not on an unchanged value', () => {
+    const { tr, id } = make();
+    expect(tr.fullResFarNormals).toBe(false);
+    const full = [id(0x40, 0x40), id(0x41, 0x41), id(0x3f, 0x3f)];
+    const reduced = [id(0x42, 0x40), id(0x44, 0x40), id(0x46, 0x40)];
+    const fullBefore = meshes(tr, full), redBefore = meshes(tr, reduced);
+    tr.setFullResFarNormals(false);
+    expect(meshes(tr, reduced)).toEqual(redBefore); // unchanged value: no rebuild
+    tr.setFullResFarNormals(true);
+    expect(tr.fullResFarNormals).toBe(true);
+    meshes(tr, full).forEach((m, i) => expect(m).toBe(fullBefore[i]));
+    meshes(tr, reduced).forEach((m, i) => expect(m).not.toBe(redBefore[i]));
+    const redOn = meshes(tr, reduced);
+    tr.setFullResFarNormals(true);
+    expect(meshes(tr, reduced)).toEqual(redOn);
+    tr.setFullResFarNormals(false);
+    meshes(tr, full).forEach((m, i) => expect(m).toBe(fullBefore[i]));
+    meshes(tr, reduced).forEach((m, i) => expect(m).not.toBe(redOn[i]));
+  });
+  it('the rebuilt reduced block carries the full-resolution normals', () => {
+    const { tr, id } = make();
+    const b = id(0x44, 0x40);
+    const lod = tr.getBlockLod(b)!;
+    const src = new LandblockMesh(synthBlock(b)).source;
+    const beforeN = Array.from(tr.getMesh(b)!.geometry.getAttribute('normal').array);
+    expect(beforeN).toEqual(Array.from(buildLandblockLod(src, lod).geometry.normals));
+    tr.setFullResFarNormals(true);
+    expect(Array.from(tr.getMesh(b)!.geometry.getAttribute('normal').array)).toEqual(Array.from(buildLandblockLod(src, lod, { fullResNormals: true }).geometry.normals));
   });
 });
