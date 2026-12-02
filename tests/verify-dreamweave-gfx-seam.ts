@@ -788,6 +788,7 @@ describe('Wave B seam: the world env', () => {
     dd = 9;
     expect(env.effectiveDrawDistance()).toBe(9);
     expect(env.fogHost()).not.toBeNull();
+    expect(env.fogHost()).toBe(env.fogHost()); // one cached wrapper: no allocation per call
     expect(env.distanceFogEnabled()).toBe(true);
     scene.fog = null;
     expect(env.distanceFogEnabled()).toBe(false);

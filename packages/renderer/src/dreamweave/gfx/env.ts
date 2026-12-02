@@ -163,6 +163,9 @@ export interface GfxWorldEnvSources {
 }
 
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
+  // One wrapper for the env's lifetime: haze reads fogHost() every frame, so it must not allocate.
+  const fogHost: ReturnType<GfxWorldEnv['fogHost']> = typeof src.skybox.setFogExtension === 'function'
+    ? { setFogExtension: (e) => src.skybox.setFogExtension!(e) } : null;
   return {
     sun: () => src.skybox.directionalLight ?? null,
     sealedInterior: () => src.skybox.isSealedInterior,
@@ -177,7 +180,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     weatherEnabled: () => src.skybox.isWeatherEnabled ?? true,
     camera: () => src.sceneManager?.camera ?? null,
     effectiveDrawDistance: () => src.effectiveDrawDistance?.() ?? 8,
-    fogHost: () => (typeof src.skybox.setFogExtension === 'function' ? { setFogExtension: (e) => src.skybox.setFogExtension!(e) } : null),
+    fogHost: () => fogHost,
     distanceFogEnabled: () => (src.sceneManager ? src.sceneManager.scene.fog != null : true),
     mapView: () => src.sceneManager?.isFogSystemDisabled ?? false,
     skyAmbient: () => src.skybox.ambient ?? null,
