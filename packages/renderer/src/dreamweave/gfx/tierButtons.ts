@@ -5,9 +5,13 @@
  *
  * The lit button is the derived tier (qualityTiers.deriveTier). When the player has moved any covered row off
  * the chosen tier's values, nothing is lit and a "Custom" caption shows.
+ *
+ * A change that recompiles programs goes through the switch indicator (gfxSwitchIndicator.ts): the overlay paints,
+ * then the preset change and the row writes land together, then the panel repaints once (`host.rerender`).
  */
-import { GFX_PRESET_ORDER, type GfxController, type GfxPreset } from './contract.js';
-import { GFX_SOFTWARE_REASON } from './GfxSettings.js';
+import { GFX_PRESET_ORDER, type GfxController, type GfxEffects, type GfxPreset } from './contract.js';
+import { GFX_SOFTWARE_REASON, presetEffects } from './GfxSettings.js';
+import { createGfxSwitchScheduler, type GfxSwitchScheduler } from './gfxSwitchIndicator.js';
 import { deriveTier, tierRowValues, type TierRowKey } from './qualityTiers.js';
 
 export const GFX_PRESET_LABELS: Readonly<Record<GfxPreset, string>> = {
@@ -20,9 +24,9 @@ export const GFX_CUSTOM_LABEL = 'Custom';
 export interface TierButtonsHost {
   settings: Record<string, boolean | number | string>;
   visibleRows: ReadonlySet<TierRowKey>;
-  /** GameUI's applyOptionsBulk: merges, runs every apply hook, saves, and repaints an open panel. */
+  /** GameUI's applyOptionsBulk without its own repaint: merges, runs every apply hook, saves. */
   applyRows(patch: Record<string, number | boolean>): void;
-  /** A repaint, for the path where no row was applied (no visible rows). */
+  /** The one repaint of the panel, run after the change has landed. */
   rerender(): void;
 }
 
@@ -32,6 +36,31 @@ export interface TierButtonsHost {
  */
 export function chooseTier(controller: GfxController, tier: GfxPreset): void {
   controller.setPreset(tier, { clearOverrides: true });
+}
+
+/** One switch scheduler per document, shared by tier clicks, Reset and Defaults so they share one overlay. */
+const schedulers = new WeakMap<Document, GfxSwitchScheduler>();
+export function gfxSwitchSchedulerFor(doc: Document): GfxSwitchScheduler {
+  let sch = schedulers.get(doc);
+  if (!sch) { sch = createGfxSwitchScheduler({ doc }); schedulers.set(doc, sch); }
+  return sch;
+}
+
+/** Whether choosing `tier` would change what compiles: another preset, or leftover per-effect overrides. */
+export function tierNeedsCompile(controller: GfxController, tier: GfxPreset): boolean {
+  const st = controller.get();
+  if (st.chosen !== tier) return true;
+  const want = presetEffects(tier);
+  return (Object.keys(want) as Array<keyof GfxEffects>).some((k) => st.chosenEffects[k] !== want[k]);
+}
+
+/**
+ * Run `change` (which ends by choosing `tier`) behind the overlay when it recompiles; otherwise at once.
+ * A change already waiting keeps the overlay, so a second action replaces it (last wins).
+ */
+export function runTierChange(controller: GfxController, tier: GfxPreset, schedule: GfxSwitchScheduler, change: () => void, done: () => void): void {
+  if (tierNeedsCompile(controller, tier) || schedule.pending) schedule(change, done);
+  else { change(); done(); }
 }
 
 function paintTierButton(btn: HTMLElement, lit: boolean, recommended: boolean): void {
@@ -77,7 +106,7 @@ export function gfxDefaultsStep(controller: GfxController, visible: ReadonlySet<
 
 export function addTierButtons(
   host: TierButtonsHost, container: HTMLElement, controller: GfxController,
-  opts: { software: boolean; recommend?: GfxPreset | null },
+  opts: { software: boolean; recommend?: GfxPreset | null; schedule?: GfxSwitchScheduler },
 ): HTMLElement {
   const doc = container.ownerDocument;
   const derived = deriveTier(host.settings, controller.get().chosen, host.visibleRows);
@@ -105,10 +134,14 @@ export function addTierButtons(
     paintTierButton(btn, derived === tier, opts.recommend === tier);
     btn.addEventListener('click', () => {
       if (opts.software) return;
-      chooseTier(controller, tier);
-      const patch = tierRowValues(tier, host.visibleRows);
-      // applyRows repaints an open panel itself; repaint here only when it had nothing to apply.
-      if (Object.keys(patch).length > 0) host.applyRows(patch); else host.rerender();
+      const schedule = opts.schedule ?? gfxSwitchSchedulerFor(doc);
+      // The tier already lit with its rows in place: nothing to do, nothing to show.
+      if (!schedule.pending && !tierNeedsCompile(controller, tier) && deriveTier(host.settings, controller.get().chosen, host.visibleRows) === tier) return;
+      runTierChange(controller, tier, schedule, () => {
+        chooseTier(controller, tier);
+        const patch = tierRowValues(tier, host.visibleRows);
+        if (Object.keys(patch).length > 0) host.applyRows(patch);
+      }, () => host.rerender());
     });
     group.appendChild(btn);
   }

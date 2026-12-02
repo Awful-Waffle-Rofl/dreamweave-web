@@ -19,8 +19,11 @@ export type GfxEffectName = keyof GfxEffects;
  * `fx:sky-probe` is `fx:sky` with `veilProbe` on: the Veil's sky sphere draws flat magenta, so a row against `fx:sky` proves the
  * Veil's own output reaches the frame (a hidden retail dome alone changes the frame too, and fools a row against Classic).
  * `fx:sky-probe-stars` is `fx:sky` with `veilProbeStars` on: every star fragment draws flat magenta (the stars reach the frame).
+ * `fx:foliage+foliageAA=0` is `fx:foliage` with the cut-out edges' switch off (it must equal Classic); `+foliageAABlend=1` keeps the
+ * retail blend under alpha-to-coverage.
+ * `fx:clouds-probe` is `fx:clouds` with `cloudsProbe` on: every fragment of a patched cloud layer draws flat magenta (the patch reaches the frame).
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe';
 
 /**
  * A capture: a variant, a variant with debug switches moved (`high+bloomInputCap=0`; the names are

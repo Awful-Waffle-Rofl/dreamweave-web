@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { createGfxSettings, GFX_SOFTWARE_REASON, presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { TIER_ROWS, tierRowValues, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
-import { addTierButtons, chooseTier, gfxDefaultsStep, gfxResetStep, updateTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
+import { createGfxSwitchScheduler, FRAMES_AFTER_APPLY, FRAMES_BEFORE_APPLY, GFX_SWITCH_INDICATOR_ID } from '../packages/renderer/src/dreamweave/gfx/gfxSwitchIndicator.js';
+import { addTierButtons, chooseTier, gfxDefaultsStep, gfxResetStep, runTierChange, updateTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
 import { loadDomWindow } from './_harness/dom.js';
 
 class MemStorage implements Storage {
@@ -29,18 +30,26 @@ async function fixture(opts: { settings?: Record<string, boolean | number | stri
   const controller = createGfxSettings({ storage: new MemStorage(), isSoftware: () => !!opts.software });
   if (opts.chosen) controller.setPreset(opts.chosen);
   const log = { applied: [] as Array<Record<string, number | boolean>>, rerenders: 0, renders: 0 };
+  // A fake frame queue drives the switch scheduler, so each test says exactly when the change lands.
+  let queue: Array<() => void> = [];
+  const frame = (): void => { const now = queue; queue = []; for (const cb of now) cb(); };
+  const frames = (n: number): void => { for (let i = 0; i < n; i++) frame(); };
+  const schedule = createGfxSwitchScheduler({ doc, raf: (cb) => { queue.push(cb); } });
+  const overlay = (): HTMLElement | null => doc.getElementById(GFX_SWITCH_INDICATOR_ID);
   const host: TierButtonsHost = {
     settings: { ...(opts.settings ?? {}) },
     visibleRows: opts.rows ?? ALL_ROWS,
-    // GameUI's applyOptionsBulk merges, then repaints an open panel: one render per click.
-    applyRows: (patch) => { log.applied.push(patch); Object.assign(host.settings, patch); log.renders++; },
+    // GameUI's applyOptionsBulk (repaint off) merges; the one repaint is rerender, after the change.
+    applyRows: (patch) => { log.applied.push(patch); Object.assign(host.settings, patch); },
     rerender: () => { log.rerenders++; log.renders++; },
   };
   const box = doc.createElement('div');
   doc.body.appendChild(box);
-  const group = addTierButtons(host, box, controller, { software: !!opts.software, recommend: opts.recommend });
+  const group = addTierButtons(host, box, controller, { software: !!opts.software, recommend: opts.recommend, schedule });
   const btn = (t: string) => group.querySelector(`button[data-tier="${t}"]`) as HTMLButtonElement;
-  return { box, group, controller, host, log, btn };
+  /** Click a tier and let every frame run, so the change has landed. */
+  const click = (t: string): void => { btn(t).click(); frames(FRAMES_BEFORE_APPLY + FRAMES_AFTER_APPLY); };
+  return { box, group, controller, host, log, btn, schedule, frames, overlay, click };
 }
 
 describe('tier buttons', () => {
@@ -68,23 +77,21 @@ describe('tier buttons', () => {
   it('a click sets the preset, applies only the visible rows, clears overrides, and renders the panel once', async () => {
     const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low', rows: NO_DETAIL_ROWS });
     f.controller.setEffects({ shadows: false });
-    f.btn('high').click();
+    f.click('high');
     expect(f.controller.get().chosen).toBe('high');
     expect(f.log.applied).toHaveLength(1);
     expect(f.log.applied[0]).toEqual(tierRowValues('high', NO_DETAIL_ROWS));
     expect('landscapeDetailTextures' in f.log.applied[0]).toBe(false);
-    expect(f.log.renders).toBe(1);
-    expect(f.log.rerenders).toBe(0);
+    expect(f.log.rerenders).toBe(1);
     // Overrides cleared: the effects are exactly the clicked tier's again (shadows was forced off over High).
     expect({ ...f.controller.get().chosenEffects }).toEqual({ ...presetEffects('high') });
   });
 
   it('a click with no visible rows repaints via rerender, once', async () => {
     const f = await fixture({ rows: new Set<TierRowKey>() });
-    f.btn('low').click();
+    f.click('low');
     expect(f.controller.get().chosen).toBe('low');
     expect(f.log.applied).toHaveLength(0);
-    expect(f.log.renders).toBe(1);
     expect(f.log.rerenders).toBe(1);
   });
 
@@ -92,7 +99,7 @@ describe('tier buttons', () => {
     const f = await fixture({ software: true });
     for (const b of f.group.querySelectorAll('button')) expect((b as HTMLButtonElement).disabled).toBe(true);
     expect(f.box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe(GFX_SOFTWARE_REASON);
-    f.btn('high').click();
+    f.click('high');
     expect(f.log.applied).toHaveLength(0);
   });
 
@@ -120,7 +127,7 @@ describe('tier buttons: in-place update, Reset and Defaults', () => {
 
   it('Reset to a Low snapshot after clicking High leaves exactly the Low effects', async () => {
     const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low' });
-    f.btn('high').click();
+    f.click('high');
     gfxResetStep(f.controller, 'low');
     expect(f.controller.get().chosen).toBe('low');
     expect({ ...f.controller.get().chosenEffects }).toEqual({ ...presetEffects('low') });
@@ -128,7 +135,7 @@ describe('tier buttons: in-place update, Reset and Defaults', () => {
 
   it('Defaults give the Low rows and the Low effects', async () => {
     const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low' });
-    f.btn('high').click();
+    f.click('high');
     const rows = gfxDefaultsStep(f.controller, ALL_ROWS);
     expect(rows).toEqual(tierRowValues('low', ALL_ROWS));
     expect(f.controller.get().chosen).toBe('low');
@@ -158,7 +165,7 @@ describe('a tier action leaves no pinned overrides, so the frame-time shed still
   it('a button click does the same', async () => {
     const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low' });
     f.controller.setEffects({ ao: true });
-    f.btn('high').click();
+    f.click('high');
     f.controller.shed();
     f.controller.shed();
     expect({ ...f.controller.get().effects }).toEqual({ ...presetEffects('low') });
@@ -175,5 +182,76 @@ describe('a tier action leaves no pinned overrides, so the frame-time shed still
     f.controller.shed();
     f.controller.shed();
     expect({ ...f.controller.get().effects }).toEqual({ ...presetEffects('low') });
+  });
+});
+
+describe('tier buttons: the switch indicator', () => {
+  it('a tier click shows the overlay first, then the preset and rows land together, then one repaint', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.classic }, chosen: 'classic' });
+    f.btn('high').click();
+    expect(f.overlay()).not.toBeNull();
+    expect(f.controller.get().chosen).toBe('classic');
+    expect(f.log.applied).toHaveLength(0);
+    f.frames(FRAMES_BEFORE_APPLY - 1);
+    expect(f.controller.get().chosen).toBe('classic');
+    f.frames(1);
+    expect(f.controller.get().chosen).toBe('high');
+    expect(f.log.applied).toEqual([tierRowValues('high', ALL_ROWS)]);
+    expect(f.log.rerenders).toBe(1);
+    expect(f.overlay()).not.toBeNull();
+    f.frames(FRAMES_AFTER_APPLY);
+    expect(f.overlay()).toBeNull();
+  });
+
+  it('clicking the lit tier with its rows in place does nothing and shows nothing', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.medium }, chosen: 'medium' });
+    f.btn('medium').click();
+    expect(f.overlay()).toBeNull();
+    expect(f.schedule.pending).toBe(false);
+    f.frames(FRAMES_BEFORE_APPLY + FRAMES_AFTER_APPLY);
+    expect(f.log.applied).toHaveLength(0);
+    expect(f.log.rerenders).toBe(0);
+  });
+
+  it('the chosen tier with a moved row (Custom) re-applies its rows at once, no overlay (nothing recompiles)', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.medium, landscapeDrawDistance: 25 }, chosen: 'medium' });
+    f.btn('medium').click();
+    expect(f.overlay()).toBeNull();
+    expect(f.log.applied).toEqual([tierRowValues('medium', ALL_ROWS)]);
+    expect(f.log.rerenders).toBe(1);
+  });
+
+  it('two clicks before the change lands: the last wins, one overlay, one repaint', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.classic }, chosen: 'classic' });
+    f.btn('high').click();
+    f.btn('low').click();
+    expect(f.box.ownerDocument.querySelectorAll(`#${GFX_SWITCH_INDICATOR_ID}`)).toHaveLength(1);
+    f.frames(FRAMES_BEFORE_APPLY + FRAMES_AFTER_APPLY);
+    expect(f.controller.get().chosen).toBe('low');
+    expect(f.log.applied).toEqual([tierRowValues('low', ALL_ROWS)]);
+    expect(f.log.rerenders).toBe(1);
+  });
+
+  it('a click on the current preset while another pick waits still goes through (last pick wins)', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.classic }, chosen: 'classic' });
+    f.btn('high').click();
+    f.btn('classic').click();
+    f.frames(FRAMES_BEFORE_APPLY + FRAMES_AFTER_APPLY);
+    expect(f.controller.get().chosen).toBe('classic');
+  });
+
+  it('runTierChange (Reset / Defaults): a recompiling change waits behind the overlay; a no-op change runs at once', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.high }, chosen: 'high' });
+    const order: string[] = [];
+    runTierChange(f.controller, 'low', f.schedule, () => { gfxResetStep(f.controller, 'low'); order.push('change'); }, () => order.push('done'));
+    expect(f.overlay()).not.toBeNull();
+    expect(order).toEqual([]);
+    f.frames(FRAMES_BEFORE_APPLY);
+    expect(order).toEqual(['change', 'done']);
+    expect(f.controller.get().chosen).toBe('low');
+    f.frames(FRAMES_AFTER_APPLY);
+    runTierChange(f.controller, 'low', f.schedule, () => order.push('change2'), () => order.push('done2'));
+    expect(order.slice(2)).toEqual(['change2', 'done2']);
+    expect(f.overlay()).toBeNull();
   });
 });

@@ -38,10 +38,14 @@ export interface GfxEffects {
   smoothing: boolean;
   /** The Veil night sky in place of the retail star dome (sky/index.ts). */
   sky: boolean;
+  /** Antialiased cut-out edges: alpha-to-coverage on alpha-tested surfaces, leaves and fences (foliage/a2c.ts). */
+  foliage: boolean;
+  /** Cloud detail on the retail cloud layers: smooth sampling, wispy edges, a faint sun glow (clouds/index.ts). */
+  clouds: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
-  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false,
+  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false,
 });
 
 export interface GfxState {

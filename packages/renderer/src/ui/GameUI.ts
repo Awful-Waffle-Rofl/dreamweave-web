@@ -66,7 +66,7 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
-import { addTierButtons, gfxDefaultsStep, gfxResetStep, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
+import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
@@ -30441,8 +30441,8 @@ export class GameUI {
         // A tier click (applyRows, or rerender when there was nothing to apply) ends the slow prompt's recommendation.
         const tierHost: TierButtonsHost = {
           settings: this.optionsSettings, visibleRows: tierRows,
-          applyRows: (patch) => { this.gfxRecommend = null; this.applyOptionsBulk(patch); },
-          rerender: () => { this.gfxRecommend = null; this.renderOptionsPanel(); },
+          applyRows: (patch) => { this.gfxRecommend = null; this.applyOptionsBulk(patch, false); },
+          rerender: () => { this.gfxRecommend = null; if (this.optionsPanelVisible) this.renderOptionsPanel(); },
         };
         const tierCtl = this.gfxController!;
         const tierGroup = addTierButtons(tierHost, content, tierCtl, { software: this.gfxSoftware(), recommend: this.gfxRecommend });
@@ -30658,10 +30658,17 @@ export class GameUI {
       { id: 0x100001fd, str: 13640884, fallback: 'Reset', action: () => {
         if (!this.optionsSnapshot) return;
         const changed = this.optionsTab === 'chat' ? this.chatOpacityOptionsChangedSince(this.optionsSnapshot) : [];
-        this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsSnapshot));
         if (this.optionsTab === 'config' && this.gfxSnapshotChosen && this.gfxController) {
-          gfxResetStep(this.gfxController, this.gfxSnapshotChosen);
-          if (this.optionsPanelVisible) this.renderOptionsPanel();
+          // DreamWeave: the rows and the tier land together behind the switch overlay, then one repaint.
+          const snap = this.optionsSnapshot;
+          const tier = this.gfxSnapshotChosen;
+          const ctl = this.gfxController;
+          runTierChange(ctl, tier, gfxSwitchSchedulerFor(document), () => {
+            this.applyOptionsBulk(this.pickVisiblePageOptions(snap), false);
+            gfxResetStep(ctl, tier);
+          }, () => { if (this.optionsPanelVisible) this.renderOptionsPanel(); });
+        } else {
+          this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsSnapshot));
         }
         this.markChatOpacityOptionsPresent(changed);
       } },
@@ -30670,13 +30677,19 @@ export class GameUI {
         // GetDefaultOptionValue @ 005d2a30, which is NOT the constructor word
         // for three rows (Show Helm / Show Cloak / Confirm Use of Rare Gems
         // come back OFF) — GameUI.CHARACTER_PAGE_DEFAULTS.
-        this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsPageDefaults()));
-        // DreamWeave: Defaults on the Config page is the Low tier (rows applied, then the preset).
+        // DreamWeave: Defaults on the Config page is the Low tier (page defaults, then the Low rows and preset,
+        // together behind the switch overlay, then one repaint).
         if (this.optionsTab === 'config' && this.gfxUiOn() && this.gfxController) {
           const defRows = visibleTierRows(this.clientRules.world);
           const landDef = this.uiHost?.landscapeDetailAvailable;
           if (typeof landDef === 'function' && !landDef.call(this.uiHost)) defRows.delete('landscapeDetailTextures');
-          this.applyOptionsBulk(gfxDefaultsStep(this.gfxController, defRows));
+          const ctl = this.gfxController;
+          runTierChange(ctl, 'low', gfxSwitchSchedulerFor(document), () => {
+            this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsPageDefaults()), false);
+            this.applyOptionsBulk(gfxDefaultsStep(ctl, defRows), false);
+          }, () => { if (this.optionsPanelVisible) this.renderOptionsPanel(); });
+        } else {
+          this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsPageDefaults()));
         }
         // Retail restores only the visible page's options; the Chat page
         // owns the two sliders.
@@ -30769,7 +30782,7 @@ export class GameUI {
     return defaults;
   }
 
-  private applyOptionsBulk(target: Record<string, boolean | number | string>): void {
+  private applyOptionsBulk(target: Record<string, boolean | number | string>, repaint = true): void {
     const prev = { ...this.optionsSettings };
     this.optionsSettings = { ...this.optionsSettings, ...target };
     for (const key of Object.keys(target)) {
@@ -30810,7 +30823,7 @@ export class GameUI {
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
     // unconditional render used to pop the panel up over the world.
-    if (this.optionsPanelVisible) this.renderOptionsPanel();
+    if (repaint && this.optionsPanelVisible) this.renderOptionsPanel();
   }
 
   /**
