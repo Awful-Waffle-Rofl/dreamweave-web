@@ -25,7 +25,7 @@ import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRendere
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import {
   ArrivalRing, ARRIVAL_DEADLINE_MS, TERRAIN_SLICE_BUDGET_MS, TERRAIN_SLICE_DREAMWEAVE_DEFAULT, terrainSliceOn,
-  createArrivalRing, type ArrivalRingStreamer, type ArrivalTerrain,
+  createArrivalRing, arrivalTerrainFrom, type ArrivalRingStreamer,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 
@@ -54,11 +54,19 @@ function scenario(throwOn?: number) {
   const all = new Map<number, LandblockMesh>();
   for (const id of ALL_IDS) all.set(id, new LandblockMesh(bumpy(id)));
   const live = new Map<number, LandblockMesh>();
+  /** Scripted results that replace the radius rule, one per update call (F5: empty sets while the viewer moves). */
+  const queued: Array<{ loaded: number[]; unloaded: number[] }> = [];
   const manager = {
     clear: () => {},
     getLoadedMeshes: () => live,
     getMesh: (id: number) => { if (id === throwOn) throw new Error(`terrain ${id} unreadable`); return live.get(id); },
     update: (wx: number, wz: number) => {
+      const q = queued.shift();
+      if (q) {
+        for (const id of q.unloaded) live.delete(id);
+        for (const id of q.loaded) live.set(id, all.get(id)!);
+        return q;
+      }
       const { blockX, blockY } = TerrainManager.worldToBlock(wx, wz);
       const needed = new Set<number>();
       for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) needed.add(fid(blockX + dx, blockY + dy));
@@ -72,7 +80,7 @@ function scenario(throwOn?: number) {
   const tr = new TerrainRenderer(new THREE.Scene(), manager);
   const flush = vi.spyOn(tr.baseTerrainPool, 'flush');
   const overlayFlush = vi.spyOn(tr.overlayMergePool, 'flush');
-  return { tr, flush, overlayFlush };
+  return { tr, flush, overlayFlush, queued };
 }
 
 function tris(mesh: THREE.Mesh): string[] {
@@ -187,6 +195,35 @@ describe('(c) later updates without deferVisuals', () => {
     expect(flush).not.toHaveBeenCalled();
     tr.finishDeferredVisuals();
     expect(state(tr)).toEqual(GOLDEN_S1);
+  });
+
+  it('the unloaded arm alone: an update that only unloads (same block, nothing loaded) finishes first', () => {
+    const { tr, queued } = scenario();
+    tr.update(at(0x40), at(0x40), { deferVisuals: true });
+    tr.pumpDeferredVisuals(5, stepClock());
+    const gone = fid(0x43, 0x43); // a corner block, still deferred (farthest from the viewer)
+    expect(tr.getMesh(gone)).toBeUndefined();
+    queued.push({ loaded: [], unloaded: [gone] });
+    tr.update(at(0x40), at(0x40));
+    expect(tr.pendingVisualCount).toBe(0);
+    expect(tr.meshCount).toBe(48);
+    expect(tr.getMesh(gone)).toBeUndefined();
+  });
+
+  it('the viewer arm alone: an update in a new block with nothing in or out finishes first, then re-LODs', () => {
+    const { tr, queued } = scenario();
+    tr.update(at(0x40), at(0x40), { deferVisuals: true });
+    tr.pumpDeferredVisuals(5, stepClock());
+    queued.push({ loaded: [], unloaded: [] });
+    tr.update(at(0x41), at(0x40));
+    expect(tr.pendingVisualCount).toBe(0);
+    expect(tr.meshCount).toBe(49);
+    // Control: the same blocks built synchronously, then the same empty move.
+    const sync = scenario();
+    sync.tr.update(at(0x40), at(0x40));
+    sync.queued.push({ loaded: [], unloaded: [] });
+    sync.tr.update(at(0x41), at(0x40));
+    expect(state(tr)).toEqual(state(sync.tr));
   });
 
   it('the draw-distance check (main.ts applyLandscapeDrawDistance) sees deferred terrain as terrain', () => {
@@ -317,10 +354,7 @@ describe('(e) ArrivalRing and the deferred terrain', () => {
     const ring = createArrivalRing(shownStreamer(), tr);
     // createArrivalRing's page switches are off here (default off, no URL): no deferral.
     expect(ring.terrainUpdateOptions()).toBeUndefined();
-    const on = new ArrivalRing(shownStreamer(), () => true, {
-      terrainSlice: () => true,
-      terrain: { pending: () => tr.pendingVisualCount > 0, pump: (ms) => tr.pumpDeferredVisuals(ms), finish: () => tr.finishDeferredVisuals() } satisfies ArrivalTerrain,
-    });
+    const on = new ArrivalRing(shownStreamer(), () => true, { terrainSlice: () => true, terrain: arrivalTerrainFrom(tr) });
     tr.update(at(0x40), at(0x40), on.terrainUpdateOptions());
     on.arrive(0x40, 0x40, at(0x40), at(0x40), 0);
     expect(on.holdTunnel(1)).toBe(true);
@@ -329,6 +363,30 @@ describe('(e) ArrivalRing and the deferred terrain', () => {
     expect(frames).toBeGreaterThan(0);
     expect(on.debugReadings.terrainFlushFired).toBe(false);
     expect(flush).toHaveBeenCalledTimes(1);
+    expect(state(tr)).toEqual(GOLDEN_S1);
+  });
+
+  it('end to end through arrivalTerrainFrom: the deadline flush finishes the real renderer\'s terrain', () => {
+    const { tr, flush } = scenario();
+    const on = new ArrivalRing(shownStreamer(), () => true, { terrainSlice: () => true, terrain: arrivalTerrainFrom(tr) });
+    tr.update(at(0x40), at(0x40), on.terrainUpdateOptions());
+    on.arrive(0x40, 0x40, at(0x40), at(0x40), 0);
+    on.continueBegan(0);
+    expect(on.holdTunnel(ARRIVAL_DEADLINE_MS - 1)).toBe(true);
+    expect(on.holdTunnel(ARRIVAL_DEADLINE_MS)).toBe(false);
+    expect(on.debugReadings.terrainFlushFired).toBe(true);
+    expect(tr.pendingVisualCount).toBe(0);
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(state(tr)).toEqual(GOLDEN_S1);
+  });
+
+  it('end to end through arrivalTerrainFrom: a whole-ring arrival (no hold) finishes the real renderer\'s terrain at once', () => {
+    const { tr } = scenario();
+    const on = new ArrivalRing(shownStreamer(), () => true, { terrainSlice: () => true, terrain: arrivalTerrainFrom(tr) });
+    tr.update(at(0x40), at(0x40), on.terrainUpdateOptions());
+    expect(tr.pendingVisualCount).toBe(50);
+    on.arrive(0xf7, 0x85, at(0xf7), at(0x85), 0); // 0xF784 (GROUND_INTERIOR_BLOCKS) in the ring: no hold
+    expect(tr.pendingVisualCount).toBe(0);
     expect(state(tr)).toEqual(GOLDEN_S1);
   });
 

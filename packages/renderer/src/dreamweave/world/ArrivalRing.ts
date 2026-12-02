@@ -576,12 +576,15 @@ export function createArrivalRing(streamer: ArrivalRingStreamer, terrain?: Defer
     firstPumpSkip: firstPumpSkipOn,
     collisionFirst: collisionFirstOn,
     terrainSlice: terrainSliceOn,
-    ...(terrain ? {
-      terrain: {
-        pending: () => terrain.pendingVisualCount > 0,
-        pump: (ms: number) => terrain.pumpDeferredVisuals(ms),
-        finish: () => terrain.finishDeferredVisuals(),
-      },
-    } : {}),
+    ...(terrain ? { terrain: arrivalTerrainFrom(terrain) } : {}),
   });
+}
+
+/** The ring's view of a TerrainRenderer's deferred visuals (createArrivalRing's adapter). */
+export function arrivalTerrainFrom(t: DeferredTerrainRenderer): ArrivalTerrain {
+  return {
+    pending: () => t.pendingVisualCount > 0,
+    pump: (ms: number) => t.pumpDeferredVisuals(ms),
+    finish: () => t.finishDeferredVisuals(),
+  };
 }
