@@ -25,7 +25,7 @@ import {
   FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterUniformDecl,
   type WaterLevel, type WaterRole, type WaterUniformName,
 } from './contract.js';
-import { WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX } from './constants.js';
+import { WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX, WATER_REFL_TINT } from './constants.js';
 
 // ------------------------------------------------------------------------------------------------ anchors
 
@@ -89,10 +89,10 @@ export const WATER_LOOK = Object.freeze({
   /** Running water: flow-map cycles per second (each phase shows one cycle). */
   flowRate: 0.35,
   /** Ripple octaves: lattice (cells per period) and scroll (lattice cells per second, x and z). */
-  rippleLattice: Object.freeze([96, 192] as const),
+  rippleLattice: Object.freeze([384, 768] as const),
   rippleScroll: Object.freeze([[0.9, 0.55], [-0.7, 1.1]] as const),
   /** Ripple slope scale, and the distance (m) over which ripples fade to flat (no shimmer far off). */
-  rippleAmp: 0.6,
+  rippleAmp: 0.15,
   rippleFade: Object.freeze([80, 500] as const),
   /** Schlick F0 of water. */
   fresnelF0: 0.02,
@@ -276,6 +276,8 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 		}
 	}
 	#endif
+	// Tint the reflected sky by the water's own hue: the sky inputs are fog-derived greys, and untinted they wash a dark sea to pale grey.
+	refl *= mix( vec3( 1.0 ), d / max( max( d.r, max( d.g, d.b ) ), 0.05 ), ${f(WATER_REFL_TINT)} * ( 1.0 - mw ) );
 	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
 	vec3 dl2 = mix( d, refl, fr ) + pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
 	#if ${WATER_DEFINES.role} == 2
