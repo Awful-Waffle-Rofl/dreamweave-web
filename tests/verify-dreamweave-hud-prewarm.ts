@@ -12,7 +12,7 @@
  * (f) ACFontRenderer.prewarmTint never grows a cache past its limit.
  * (g) The readings object has exactly the documented fields.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import {
   HudPrewarm, hudPrewarmOn, HUD_PREWARM_DREAMWEAVE_DEFAULT, HUD_PREWARM_SLICE_MS, HUD_PREWARM_TARGETS,
@@ -59,7 +59,8 @@ interface Rig {
 function rig(o: {
   on?: boolean; screen?: string; layouts?: 'none' | 'missing-first' | 'ok';
   targets?: number; textures?: number; sheets?: number; stepMs?: number; resolveMs?: number; sliceMs?: number;
-  inputPendingAfter?: number;
+  inputPendingAfter?: number; intlMs?: number; idleMs?: number; blocked?: () => boolean;
+  throwIn?: 'intl' | 'layout' | 'resolve';
 } = {}): Rig {
   const clock = { t: 0 };
   const screens = new FakeScreens(o.screen ?? 'character-select');
@@ -69,11 +70,13 @@ function rig(o: {
   const layouts: HudPrewarmLayouts | null = o.layouts === 'none' ? null : {
     getResolvedLayout(id) {
       r.resolveCalls.push(id);
+      if (o.throwIn === 'resolve') throw new Error('resolve boom');
       clock.t += o.resolveMs ?? 0;
       if (o.layouts === 'missing-first') return null;
       return { id, displayWidth: 800, displayHeight: 600, elements: new Map() } as LayoutDescData;
     },
     prewarmLayout(layout) {
+      if (o.throwIn === 'layout') throw new Error('walk boom');
       let i = 0;
       const total = (o.textures ?? 3) + (o.sheets ?? 1);
       const base = layout.id * 1000;
@@ -92,9 +95,10 @@ function rig(o: {
   const deps: HudPrewarmDeps = {
     layouts, screens, on: o.on ?? true, targets, sliceMs: o.sliceMs,
     now: () => clock.t,
-    schedule: (run) => { const e = { run, cancelled: false }; queue.push(e); r.scheduled++; return () => { e.cancelled = true; }; },
+    schedule: (run) => { const e = { run: () => run(o.idleMs === undefined ? undefined : { timeRemaining: () => o.idleMs as number }), cancelled: false }; queue.push(e); r.scheduled++; return () => { e.cancelled = true; }; },
+    blocked: o.blocked,
     inputPending: o.inputPendingAfter === undefined ? undefined : (() => clock.t >= (o.inputPendingAfter as number)),
-    warmIntl: () => { r.intl++; },
+    warmIntl: () => { if (o.throwIn === 'intl') throw new Error('intl boom'); r.intl++; clock.t += o.intlMs ?? 0; },
   };
   const prewarm = new HudPrewarm(deps);
   prewarm.attach();
@@ -185,6 +189,84 @@ describe('HudPrewarm - slices', () => {
   it('the readings object has exactly the documented fields', () => {
     const r = rig();
     expect(Object.keys(r.prewarm.readings).sort()).toEqual(['fontSheets', 'layouts', 'slices', 'state', 'textures', 'workMs']);
+  });
+});
+
+describe('HudPrewarm - slice sizing, failure, Play', () => {
+  it('one slow first step does not pin every later slice to one step (11 ms Intl, then 200 steps of 0.5 ms)', () => {
+    const r = rig({ intlMs: 11, targets: 1, textures: 200, sheets: 0, stepMs: 0.5 });
+    let worst = 0;
+    while (r.queue.length > 0) { const t0 = r.clock.t; r.flushOne(); worst = Math.max(worst, r.clock.t - t0); }
+    expect(r.prewarm.readings.state).toBe('done');
+    expect(r.prewarm.readings.slices).toBeLessThanOrEqual(20);
+    expect(r.prewarm.maxSliceMs).toBeCloseTo(11, 5);          // the Intl slice, alone
+    // every slice but the Intl one is at or under 8 ms plus one cheap step
+    expect(worst).toBe(11);
+    const r2 = rig({ intlMs: 11, targets: 1, textures: 200, sheets: 0, stepMs: 0.5 });
+    r2.flushOne();
+    let worstAfter = 0;
+    while (r2.queue.length > 0) { const t0 = r2.clock.t; r2.flushOne(); worstAfter = Math.max(worstAfter, r2.clock.t - t0); }
+    expect(worstAfter).toBeLessThanOrEqual(8.5);
+  });
+
+  it('honours the idle deadline: a 2 ms deadline ends the slice after about 2 ms', () => {
+    const r = rig({ targets: 1, textures: 40, sheets: 0, stepMs: 0.5, idleMs: 2 });
+    r.flushOne();
+    expect(r.clock.t).toBeLessThanOrEqual(2.5);
+    expect(r.prewarm.readings.state).toBe('running');
+  });
+
+  it.each(['intl', 'layout', 'resolve'] as const)('a throw inside a step (%s) is caught: warned, state failed, nothing rescheduled', (where) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const r = rig({ throwIn: where });
+      expect(() => r.flushAll()).not.toThrow();
+      expect(r.prewarm.readings.state).toBe('failed');
+      expect(r.queue).toHaveLength(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      r.screens.go('game');
+      r.screens.go('character-select');
+      expect(r.queue).toHaveLength(0);
+      expect(r.prewarm.readings.state).toBe('failed');
+    } finally { warn.mockRestore(); }
+  });
+
+  it('the tunnel opening (blocked) stops it: no step runs after, nothing rescheduled', () => {
+    let open = false;
+    const r = rig({ stepMs: 3, targets: 3, blocked: () => open });
+    r.flushOne();
+    expect(r.prewarm.readings.state).toBe('running');
+    open = true;                                   // Play pressed: the screen is still character-select
+    expect(r.screens.currentScreen).toBe('character-select');
+    const t = r.clock.t;
+    r.flushAll();
+    expect(r.clock.t).toBe(t);
+    expect(r.prewarm.readings.state).toBe('stopped');
+    expect(r.queue).toHaveLength(0);
+  });
+
+  it('the tunnel opening mid-slice ends that slice before the next step', () => {
+    let open = false;
+    const r = rig({ stepMs: 1, targets: 1, textures: 30, sheets: 0, blocked: () => open });
+    const orig = r.clock;
+    let steps = 0;
+    // flip the switch after a few steps by watching the clock
+    const blockedAt = 3;
+    Object.defineProperty(orig, 't', { get() { return this._t ?? 0; }, set(v) { this._t = v; if (v >= blockedAt) open = true; }, configurable: true });
+    r.flushOne();
+    steps = orig.t;
+    expect(steps).toBeLessThanOrEqual(blockedAt + 1);
+    expect(r.prewarm.readings.state).toBe('stopped');
+  });
+
+  it('an explicit stop() (the Play path) stops it at once', () => {
+    const r = rig({ stepMs: 3, targets: 3 });
+    r.flushOne();
+    r.prewarm.stop();
+    const t = r.clock.t;
+    r.flushAll();
+    expect(r.clock.t).toBe(t);
+    expect(r.prewarm.readings.state).toBe('stopped');
   });
 });
 
@@ -443,18 +525,13 @@ describe('the caches the prewarm fills are the ones renderHUD hits', () => {
     return p;
   }
 
-  /** What renderElement / applyState read for the layout's elements: element media, each state's media, children. */
-  function applyAllMedia(): HTMLElement[] {
-    const els: HTMLElement[] = [];
-    const visit = (e: ElementDesc): void => {
-      const el = document.createElement('div');
-      els.push(el);
-      lr.applyMediaToElement(el, e.media, 1);
-      for (const st of e.states.values()) lr.applyMediaToElement(el, st.media, 1);
-      for (const c of e.children.values()) visit(c);
-    };
-    visit(lr.getResolvedLayout(LAYOUT_ID)!.elements.get(ROOT)!);
-    return els;
+  /** What the login paints: a real render() of the target's subtree (the call renderHUD makes). */
+  function renderTarget(): HTMLElement {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const handle = lr.render(LAYOUT_ID, parent, { subtreeElementId: ROOT });
+    expect(handle).not.toBeNull();
+    return parent;
   }
 
   function paintLabels(): number {
@@ -479,26 +556,26 @@ describe('the caches the prewarm fills are the ones renderHUD hits', () => {
     expect(lr.getResolvedLayout(LAYOUT_ID)).toBe(lr.getResolvedLayout(LAYOUT_ID));
   });
 
-  it('textures: every file applyMediaNow reads is decoded by the prewarm, under the key it reads; applying the media decodes nothing', () => {
+  it('textures: a real render() after the prewarm decodes nothing new; the prewarm decoded exactly what login paints', () => {
     const p = runPrewarm();
-    const warmed = new Set(decodes.map(([id]) => id));
-    expect([...warmed].sort()).toEqual([0x06000101, 0x06000102, 0x06000103, 0x06000104, 0x06000106].sort());
-    // No palette: the same (id, undefined) request applyMediaNow makes for a plain element.
-    for (const [, pal] of decodes) expect(pal).toBeUndefined();
-    expect(p.readings.textures).toBe(5);
+    const warmed = [...new Set(decodes.map(([id]) => id))].sort();
+    // The resting look only: element media, the default state's media, the animation's first frame, the cursor.
+    // The hover state's art (0x06000103) is left for when it is shown.
+    expect(warmed).toEqual([0x06000101, 0x06000102, 0x06000104, 0x06000106]);
+    for (const [, pal] of decodes) expect(pal).toBeUndefined();   // the same (id, no palette) key render reads
+    expect(p.readings.textures).toBe(4);
     const decoded = decodes.length;
-    const els = applyAllMedia();
+    const parent = renderTarget();
     expect(decodes.length).toBe(decoded);
-    // ...and the media really landed on the elements (the URLs came out of the cache).
-    expect(els.some((e) => e.style.backgroundImage.includes('id=6000103'))).toBe(true);
-    expect(els.some((e) => e.style.backgroundImage.includes('id=6000104'))).toBe(true);
+    expect(parent.innerHTML).toContain('id=6000102');   // the render really drew the cached art
   });
 
-  it('textures: without the prewarm the same media decodes (the control that shows the check can fail)', () => {
+  it('textures: without the prewarm the same render decodes (the control that shows the check can fail)', () => {
     lr.getResolvedLayout(LAYOUT_ID);
     const before = decodes.length;
-    applyAllMedia();
+    renderTarget();
     expect(decodes.length).toBeGreaterThan(before);
+    expect(new Set(decodes.map(([id]) => id))).not.toContain(0x06000103);   // render itself never asks for the hover art
   });
 
   it('fonts: the tinted sheets a resting label and the hover recolour draw from are built; painting makes only the label canvas', () => {
@@ -520,6 +597,77 @@ describe('the caches the prewarm fills are the ones renderHUD hits', () => {
     const decoded = decodes.length;
     runPrewarm();
     expect(decodes.length).toBe(decoded);
+  });
+
+  describe('several fonts', () => {
+    const L2 = 0x21000998;
+    const ROOT2 = 0x10000200;
+    const SAME = 0xffaabbcc;
+    const OTHER = 0xff445566;
+    const fontEl = (id: number, did: number, color: number): ElementDesc => element(id, {
+      defaultState: 0,
+      properties: new Map([prop(23, { valueString: { tableId: 0x23000001, stringId: 1 } as never }), prop(26, { valueDataFile: did }), prop(27, { valueColor: color })]),
+    });
+    let ready1: ACFontRenderer; let ready2: ACFontRenderer; let notReady: ACFontRenderer;
+    let uiCalls: string[];
+    let two: LayoutDescData;
+    beforeEach(() => {
+      ready1 = fontRenderer(false); ready2 = fontRenderer(false); notReady = new ACFontRenderer(testFont(false));
+      const root = element(ROOT2, { children: new Map([
+        [ROOT2 + 1, fontEl(ROOT2 + 1, 0x40000001, SAME)],     // two fonts, one colour, no outline
+        [ROOT2 + 2, fontEl(ROOT2 + 2, 0x40000002, SAME)],
+        [ROOT2 + 3, fontEl(ROOT2 + 3, 0x40000003, OTHER)],    // a font that is not ready: draws with the UI font
+      ]) });
+      two = { id: L2, displayWidth: 800, displayHeight: 600, elements: new Map([[ROOT2, root]]) };
+      (lr as unknown as { layoutCache: Map<number, LayoutDescData> }).layoutCache.set(L2, two);
+      const byDid = new Map<number, ACFontRenderer>([[0x40000001, ready1], [0x40000002, ready2], [0x40000003, notReady]]);
+      lr.setFontResolver((did: number) => byDid.get(did) ?? null);
+      uiCalls = [];
+      const orig = font.prewarmTint.bind(font);
+      font.prewarmTint = (c, o, l) => { uiCalls.push(c); return orig(c, o, l); };
+    });
+
+    const drain = (): number => {
+      let built = 0;
+      for (let s2 = lr.prewarmLayout(lr.getResolvedLayout(L2)!, ROOT2); ; ) {
+        const r = s2.next();
+        if (r.done) break;
+        if (r.value.kind === 'sheet') built += r.value.built;
+      }
+      return built;
+    };
+
+    it('two fonts sharing a colour and outline are each tinted (the font is part of the dedup key)', () => {
+      expect(drain()).toBe(2);
+      canvasesMade = 0;
+      const resolved = lr.getResolvedLayout(L2)!;
+      for (const id of [ROOT2 + 1, ROOT2 + 2]) {
+        const desc = resolved.elements.get(ROOT2)!.children.get(id)!;
+        (lr as unknown as { renderTextInto(el: HTMLElement, t: string, c: undefined, d: ElementDesc, s: number): void })
+          .renderTextInto(document.createElement('div'), 'AB', undefined, desc, restingStateOf(desc));
+      }
+      expect(canvasesMade).toBe(2);   // two label canvases, no tint canvas for either font
+    });
+
+    it('a font that is not ready is skipped, not warmed as the UI font in that font\'s colour', () => {
+      drain();
+      expect(uiCalls).toEqual([]);
+    });
+
+    it('the dedup spans every target layout: a second target with the same fonts and colours tints nothing again', () => {
+      let tints = 0;
+      const orig = ready1.prewarmTint.bind(ready1);
+      ready1.prewarmTint = (c, o, l) => { tints++; return orig(c, o, l); };
+      let t = 0;
+      const queue: Array<() => void> = [];
+      new HudPrewarm({
+        layouts: lr, screens: new FakeScreens('character-select'), on: true,
+        targets: [{ layoutId: L2, rootElementId: ROOT2 }, { layoutId: L2, rootElementId: ROOT2 }],
+        now: () => (t += 0.01), schedule: (run) => { queue.push(() => run()); return () => {}; }, warmIntl: () => {},
+      }).attach();
+      while (queue.length > 0) queue.shift()!();
+      expect(tints).toBe(1);
+    });
   });
 
   it('prewarmLayout draws no DOM: no element is created while it runs', () => {

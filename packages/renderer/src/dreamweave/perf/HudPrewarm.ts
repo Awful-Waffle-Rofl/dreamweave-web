@@ -9,9 +9,10 @@
  * caches (it calls the same methods render does, so the keys are the ones renderHUD hits) and draws nothing.
  *
  * Rules: runs only while the character-select screen is shown, in idle-time slices of at most 8 ms of work,
- * stops at once when select is left, and runs at most once per page. A slice takes another step only when the
- * costliest step seen so far still fits in the budget left; a step that is itself longer than the budget (a font
- * or texture decode) runs alone, and `maxSliceMs` records the worst slice.
+ * stops at once when select is left or Play is pressed (the tunnel opens while currentScreen is still
+ * character-select), and runs at most once per page. A slice takes another step only when the last step's
+ * class (intl, layout, texture, sheet), at its decaying average cost, still fits in the budget left (and in the
+ * idle deadline); a step that is itself longer than the budget runs alone, and `maxSliceMs` records the worst slice.
  *
  * ON BY DEFAULT in the DreamWeave edition (HUD_PREWARM_DREAMWEAVE_DEFAULT): it changes no pixel. `?hudprewarm=0`
  * turns it off on every build; `?hudprewarm=1` turns it on only where URL overrides are honoured. The upstream
@@ -31,7 +32,10 @@ export const HUD_PREWARM_SLICE_MS = 8;
 /** Most tinted sheets the prewarm leaves in one font's cache (ACFontRenderer's LRU holds 48 per cache). */
 export const HUD_PREWARM_SHEET_LIMIT = 24;
 
-export type HudPrewarmState = 'idle' | 'running' | 'done' | 'stopped' | 'skipped';
+export type HudPrewarmState = 'idle' | 'running' | 'done' | 'stopped' | 'skipped' | 'failed';
+
+/** The kinds of step the run yields; each has its own running cost estimate. */
+type StepClass = 'intl' | 'layout' | 'texture' | 'sheet';
 
 /** `window.__ac.hudPrewarm`. */
 export interface HudPrewarmReadings {
@@ -95,7 +99,7 @@ export const HUD_PREWARM_TARGETS: readonly HudPrewarmTargetSpec[] = [
 /** The slice of LayoutRenderer the prewarm drives (fakes stand in for it in tests). */
 export interface HudPrewarmLayouts {
   getResolvedLayout(layoutId: number): LayoutDescData | null;
-  prewarmLayout(layout: LayoutDescData, rootElementId?: number, fontSheetLimit?: number): Iterator<LayoutPrewarmStep>;
+  prewarmLayout(layout: LayoutDescData, rootElementId?: number, fontSheetLimit?: number, seen?: Set<string>): Iterator<LayoutPrewarmStep>;
 }
 
 /** The slice of UIManager the prewarm reads. */
@@ -113,8 +117,10 @@ export interface HudPrewarmDeps {
   on: boolean;
   /** ms clock (performance.now). */
   now: () => number;
-  /** Schedule `run` for the next idle time; returns a cancel function. */
-  schedule: (run: () => void) => () => void;
+  /** Schedule `run` for the next idle time (handing it the idle deadline when there is one); returns a cancel function. */
+  schedule: (run: (deadline?: { timeRemaining(): number }) => void) => () => void;
+  /** True once the tunnel is open (the player pressed Play): the prewarm stops for good. */
+  blocked?: () => boolean;
   /** True while the browser has input waiting: the slice ends early. */
   inputPending?: () => boolean;
   /** The first-call Intl setup (default `(0).toLocaleString()`). */
@@ -134,11 +140,12 @@ export class HudPrewarm {
   private slices = 0;
   /** Longest single slice, ms (a step longer than the budget runs to its end). */
   maxSliceMs = 0;
-  /** Costliest single step so far, ms: the slice's guess at what the next one costs. */
-  private maxUnitMs = 0;
+  /** Running cost estimate per step class, ms (a decaying average, so one slow step does not pin every later slice). */
+  private readonly estimate: Partial<Record<StepClass, number>> = {};
+  private lastClass: StepClass | null = null;
   private started = false;
   private cancel: (() => void) | null = null;
-  private units: Generator<void, void, void> | null = null;
+  private units: Generator<StepClass, void, void> | null = null;
   private readonly onScreen = (screen: string | undefined): void => this.screenChanged(screen);
 
   constructor(deps: HudPrewarmDeps) {
@@ -180,10 +187,11 @@ export class HudPrewarm {
     if (!this.deps.layouts) { this.state = 'skipped'; return; }
     this.state = 'running';
     this.units = this.run(this.deps.layouts);
-    this.cancel = this.deps.schedule(() => this.slice());
+    this.cancel = this.deps.schedule((d) => this.slice(d));
   }
 
-  private stop(): void {
+  /** Stop for good (leaving select, the Play press, page teardown). */
+  stop(): void {
     if (this.state !== 'running') return;
     this.cancel?.();
     this.cancel = null;
@@ -192,75 +200,92 @@ export class HudPrewarm {
     this.state = 'stopped';
   }
 
-  private slice(): void {
+  private slice(deadline?: { timeRemaining(): number }): void {
     this.cancel = null;
     if (this.state !== 'running' || !this.units) return;
-    const sliceMs = this.deps.sliceMs ?? HUD_PREWARM_SLICE_MS;
+    if (this.deps.blocked?.()) { this.stop(); return; }
+    let budget = this.deps.sliceMs ?? HUD_PREWARM_SLICE_MS;
+    const remaining = deadline?.timeRemaining?.();
+    if (typeof remaining === 'number') budget = Math.min(budget, remaining);
     const t0 = this.deps.now();
     let finished = false;
-    for (let first = true; ; first = false) {
-      // Another step only when the costliest one seen so far still fits in what is left of the budget
-      // (the first step of a slice always runs, so a step longer than the budget cannot stall the run).
-      if (!first && (this.deps.now() - t0 + this.maxUnitMs > sliceMs || this.deps.inputPending?.())) break;
-      const u0 = this.deps.now();
-      const r = this.units.next();
-      const cost = this.deps.now() - u0;
-      if (cost > this.maxUnitMs) this.maxUnitMs = cost;
-      if (r.done) { finished = true; break; }
+    try {
+      for (let first = true; ; first = false) {
+        // Another step only when the last step's class, at its running estimate, still fits in what is left of
+        // the budget (the first step of a slice always runs, so a step longer than the budget cannot stall the run).
+        if (!first) {
+          const guess = this.lastClass ? (this.estimate[this.lastClass] ?? 0) : 0;
+          if (this.deps.now() - t0 + guess > budget || this.deps.inputPending?.() || this.deps.blocked?.()) break;
+        }
+        const u0 = this.deps.now();
+        const r: IteratorResult<StepClass, void> = this.units.next();
+        const cost = this.deps.now() - u0;
+        if (r.done) { finished = true; break; }
+        const cls = r.value;
+        const prev = this.estimate[cls];
+        this.estimate[cls] = prev === undefined ? cost : 0.7 * prev + 0.3 * cost;
+        this.lastClass = cls;
+      }
+    } catch (e) {
+      console.warn('[AC] HUD prewarm failed:', e);
+      this.state = 'failed';
+      this.units = null;
     }
     const spent = this.deps.now() - t0;
     this.workMs += spent;
     this.slices++;
     if (spent > this.maxSliceMs) this.maxSliceMs = spent;
-    if (this.state !== 'running') return;   // a step ended the run (skipped)
+    if (this.state === 'running' && this.deps.blocked?.()) { this.stop(); return; }
+    if (this.state !== 'running') return;   // skipped, failed or stopped during the slice
     if (finished) { this.state = 'done'; this.units = null; return; }
-    this.cancel = this.deps.schedule(() => this.slice());
+    this.cancel = this.deps.schedule((d) => this.slice(d));
   }
 
   /** One unit of work per yield, in priority order. */
-  private *run(layouts: HudPrewarmLayouts): Generator<void, void, void> {
+  private *run(layouts: HudPrewarmLayouts): Generator<StepClass, void, void> {
     (this.deps.warmIntl ?? (() => { (0).toLocaleString(); }))();
-    yield;
+    yield 'intl';
     const limit = this.deps.sheetLimit ?? HUD_PREWARM_SHEET_LIMIT;
     let first = true;
+    const seen = new Set<string>();   // (font, colour, outline) tuples already warmed, across every layout
     for (const { layoutId, rootElementId } of this.deps.targets ?? HUD_PREWARM_TARGETS) {
       const layout = layouts.getResolvedLayout(layoutId);
       if (!layout) {
         // The first layout missing means the language dat is not usable: quit quietly.
         if (first) { this.state = 'skipped'; return; }
-        yield;
+        yield 'layout';
         continue;
       }
       first = false;
       this.layoutIds.add(layoutId);
-      yield;
-      const steps = layouts.prewarmLayout(layout, rootElementId, limit);
+      yield 'layout';
+      const steps = layouts.prewarmLayout(layout, rootElementId, limit, seen);
       for (let s = steps.next(); !s.done; s = steps.next()) {
         const step = s.value;
         if (step.kind === 'texture') { if (step.ok) this.textureIds.add(step.id); }
         else this.fontSheets += step.built;
-        yield;
+        yield step.kind;
       }
     }
   }
 }
 
 /** The scheduler: requestIdleCallback with a setTimeout fallback. */
-export function idleSchedule(run: () => void): () => void {
+export function idleSchedule(run: (deadline?: { timeRemaining(): number }) => void): () => void {
   const w = globalThis as {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    requestIdleCallback?: (cb: (d: { timeRemaining(): number }) => void, opts?: { timeout: number }) => number;
     cancelIdleCallback?: (id: number) => void;
   };
   if (typeof w.requestIdleCallback === 'function') {
     const id = w.requestIdleCallback(run, { timeout: 1000 });
     return () => w.cancelIdleCallback?.(id);
   }
-  const id = setTimeout(run, 16);
+  const id = setTimeout(() => run(), 16);
   return () => clearTimeout(id);
 }
 
 /** main.ts's one call: the real switch (URL, edition, URL-override gate), real clock and scheduler. */
-export function installHudPrewarm(layouts: HudPrewarmLayouts | null, screens: HudPrewarmScreens): HudPrewarm {
+export function installHudPrewarm(layouts: HudPrewarmLayouts | null, screens: HudPrewarmScreens, blocked?: () => boolean): HudPrewarm {
   const prewarm = new HudPrewarm({
     layouts,
     screens,
@@ -271,6 +296,7 @@ export function installHudPrewarm(layouts: HudPrewarmLayouts | null, screens: Hu
     }),
     now: () => performance.now(),
     schedule: idleSchedule,
+    blocked,
     inputPending: () => (globalThis as { navigator?: { scheduling?: { isInputPending?: () => boolean } } })
       .navigator?.scheduling?.isInputPending?.() === true,
   });

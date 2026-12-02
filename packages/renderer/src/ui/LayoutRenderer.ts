@@ -594,12 +594,13 @@ export class LayoutRenderer {
   /**
    * DreamWeave perf (HUD prewarm, dreamweave/perf/HudPrewarm.ts): fill the caches that rendering `layout`'s
    * subtree (rooted at `rootElementId`, or the whole layout) would fill, one small unit per step so the caller
-   * can slice the work. Art: every media file `applyMediaNow` would read for an element or any of its states,
-   * through the same `getTextureDataURL(file)` call (so the same cache key). Text: the tinted sheets a
+   * can slice the work. Art: every media file `applyMediaNow` would read when `render` draws an element (its own
+   * media and its resting state's: the default state, else Normal), through the same `getTextureDataURL(file)`
+   * call (so the same cache key). Hover, pressed and disabled art is left to the moment it is shown. Text: the tinted sheets a
    * resting label of each text element (p23) draws from, plus the recolour of a state with its own p27, with
    * the font, colour and outline `paintTextNow` derives. Draws nothing and touches no DOM.
    */
-  *prewarmLayout(layout: LayoutDescData, rootElementId?: number, fontSheetLimit = 24): Generator<LayoutPrewarmStep, void, void> {
+  *prewarmLayout(layout: LayoutDescData, rootElementId?: number, fontSheetLimit = 24, seen = new Set<string>()): Generator<LayoutPrewarmStep, void, void> {
     const roots: ElementDesc[] = [];
     if (rootElementId === undefined) roots.push(...layout.elements.values());
     else {
@@ -628,8 +629,9 @@ export class LayoutRenderer {
     };
     const walk = (el: ElementDesc): void => {
       addMedia(el.media);
-      for (const st of el.states.values()) addMedia(st.media);
       const resting = restingStateOf(el);
+      const restingState = el.states.get(resting);
+      if (restingState) addMedia(restingState.media);
       const hasText = el.properties.has(23) || (el.defaultState ? el.states.get(el.defaultState)?.properties.has(23) === true : false);
       if (hasText) {
         restingText.push({ desc: el, stateId: resting });
@@ -642,7 +644,6 @@ export class LayoutRenderer {
     for (const file of files) {
       yield { kind: 'texture', id: file, ok: this.uiTextureLoader.getTextureDataURL(file) !== null };
     }
-    const seen = new Set<string>();
     for (const { desc, stateId } of [...restingText, ...stateText]) {
       const stateProps = statePropsOf(desc, stateId);
       const style = textStyleFromDesc(desc, stateId);
@@ -652,6 +653,8 @@ export class LayoutRenderer {
       const outline = outlineColorFromProps(desc.properties, stateProps);
       const renderer = this.rendererForFont(style.font);
       if (!renderer) continue;
+      // A font that is not ready draws with the UI font in paintTextNow; that is not a sheet this font will use.
+      if (style.font !== DEFAULT_TEXT_FONT_DID && this.fontResolver && renderer === this.fontRenderer) continue;
       const key = `${style.font}|${color}|${outline ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1880,6 +1883,7 @@ export class LayoutRenderer {
     // desc + the state the element is in. The caller's colour overrides the
     // desc's resting colour (our hand-built panels); a non-resting state's
     // own p27 overrides both.
+    // prewarmLayout (HUD prewarm) derives the font, colour and outline below the same way: change one, change both.
     const style = desc ? textStyleFromDesc(desc, stateId) : null;
     const stateColorArgb = stateId !== undefined && stateId !== resting ? textColorFromProps(stateProps) : undefined;
     const color = stateColorArgb !== undefined ? cssFromArgb(stateColorArgb)

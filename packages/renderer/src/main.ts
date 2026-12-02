@@ -7130,7 +7130,7 @@ async function main() {
   });
 
   // DreamWeave perf (HUD build split, PR 5): warm the HUD's caches while character select is up (null layouts = no dats yet: skipped).
-  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI.ui);
+  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI.ui, () => gameUI.portalSpaceState !== TeleportAnimState.Off);
 
   // NO-DEAD-ENDS for older worlds (docs/ac1999-support-scope.md Phase 5):
   // the era fixes the features this page load's world lacks; their controls
@@ -15441,6 +15441,7 @@ async function main() {
 
     // Override onEnterWorld to send to ACE server
     gameUI.callbacks.onEnterWorld = async (slot: CharacterSlot) => {
+      hudPrewarm.stop();   // Play pressed: character select is still the current screen until showGame
       // BUG.ac1999-in-world-enter-retry — one enter at a time, never from the
       // world: retail's EnterGame was refused while its Entering World dialog
       // was up. A second request (a later CharacterList's auto-enter, a second
