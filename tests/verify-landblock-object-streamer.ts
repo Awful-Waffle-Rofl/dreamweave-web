@@ -843,11 +843,65 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     // The phase-1 per-object meshes are in the scene but hidden.
     expect([...h.scene].length).toBeGreaterThan(0);
     expect([...h.scene].filter((o) => o.visible)).toEqual([]);
-    // A PVS demand cannot build the stab cells ahead of the job (they would be retired as demand cells).
-    expect(h.streamer.ensureSurfaceCells(BK, [0x100, 0x101, 0x102])).toBe(0);
+    // A PVS demand (main.ts updateIndoorView, which re-ensures only on a camera-cell change) builds the
+    // non-stab 0x102 now, but never the stab cells ahead of the job (they would be retired as demand cells).
+    expect(h.streamer.ensureSurfaceCells(BK, [0x100, 0x101, 0x102])).toBe(1);
+    expect(h.cellMeshCalls).toEqual([(0x20300000 | 0x102) >>> 0]);
+    expect(h.streamer.census().demandCells).toBe(1);
+    expect([...h.scene].filter((o) => o.visible)).toEqual([]);
     // A recentre (the per-frame pump / a block crossing) cannot show it half-built.
     h.streamer.streamAround(0x20, 0x30);
     expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
+  });
+
+  it('a PVS demand while pending: the non-stab cell is built and kept; the job then builds the stab cells, not as demand cells', () => {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
+    h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect([...cellsOf(h, BK)!.keys()].sort()).toEqual([0x100, 0x101, 0x102]);
+    expect(h.streamer.census()).toMatchObject({ cellMeshes: 3, demandCells: 1 });
+    // Leaving the block retires only the demand cell: the stab cells stay for the doorway view.
+    expect(h.streamer.retireSurfaceCells(-1)).toBe(1);
+    expect([...cellsOf(h, BK)!.keys()].sort()).toEqual([0x100, 0x101]);
+  });
+
+  it('a job that ends with the block in the prefetch band (the player moved on) leaves it built but hidden', () => {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    h.streamer.streamAround(0x22, 0x30); // two blocks east: outside objectRadius, inside the prefetch window
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
+    h.streamer.pump(0x22, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(h.cellMeshCalls).toHaveLength(2); // the job ran
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
+    expect(h.pools.statics.blocks.size + h.pools.buildings.blocks.size + h.pools.scenery.blocks.size).toBe(0);
+    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+    expect([...h.scene].filter((o) => o.visible)).toEqual([]);
+    // Walking back shows it whole.
+    h.streamer.streamAround(0x20, 0x30);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+  });
+
+  it('a fallback (per-object) building mesh is in the scene from phase 1 but invisible until the show step', () => {
+    const h = cfHarness({
+      instancer: {
+        hasModel: (id) => id === POOLED_STATIC, // the building cannot pool: per-object fallback mesh
+        getWorldBBox: (_id, m) => new THREE.Box3(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 8, 5)).applyMatrix4(m),
+      },
+    });
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    const bldg = h.streamer.loadedBuildingMeshes.get(BK)!;
+    expect(bldg).toHaveLength(1);
+    expect(h.scene.has(bldg[0])).toBe(true);
+    expect(bldg[0].visible).toBe(false);
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS); // the building's collision does not depend on its mesh
+    h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(bldg[0].visible).toBe(true);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
   });
 
   it('control: origin/main loadNow on the same block gives the golden keys (the fake block is the one captured)', () => {

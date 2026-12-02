@@ -684,11 +684,12 @@ export class LandblockObjectStreamer {
    */
   ensureSurfaceCells(blockKey: number, cellIndices: Iterable<number>): number {
     const block = this.blocks.get(blockKey);
-    // DreamWeave collision-first: its stab cells are still to come (the show step bumps the generation).
-    if (!block?.cells || block.visualsPending) return 0;
+    if (!block?.cells) return 0;
     let built = 0;
     for (const idx of cellIndices) {
       if (idx < 0x0100 || idx >= 0x0100 + block.numCells || block.cells.meshes.has(idx)) continue;
+      // DreamWeave collision-first: a pending block's stab cells come from its visual job, never as demand cells.
+      if (block.visualsPending && block.cells.stabSet.has(idx)) continue;
       const mesh = this.buildDemandCellMesh(block, idx);
       if (!mesh) continue;
       block.demandCells.add(idx);
