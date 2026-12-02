@@ -215,14 +215,21 @@ export function arrivalWindows(seq: Array<{ t: number; st: unknown }>): ArrivalW
  * reports the next largest frame (the shader warm-up frame) instead. An A/B on the arrival work compared different
  * frames run to run, and a 1.6 s freeze could vanish from the headline number. The window test keeps out edge frames
  * that are not part of the arrival (a frame that raises or lowers a cover unrelated to it); `visible` and `unknown`
- * frames are never counted. A cost measure only: no gate, no content row. 0 when no frame qualifies.
+ * frames are never counted. It counts BOTH the raising edge frame (world -> tunnel) and the lowering one (tunnel ->
+ * world, the reveal frame): that is intended, because the reveal frame is a real hitch the player sees. The window
+ * start is loosened by RECORD_LAG_MS because the recorder's state can land one record late, so the rising-edge frame
+ * may END just before the state-4 record. A cost measure only: no gate, no content row. 0 when no frame qualifies
+ * in the given windows (callers pass none when the run had no arrival cover and report null instead).
  */
+/** Allowance for the recorder's one-record-late state changes (PORTAL_RECORDER_JS caveat): how far before a window start a frame may end and still count. */
+export const RECORD_LAG_MS = 50;
+
 export function arrivalWorstMs(frames: Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, windows: ArrivalWindow[]): number {
   let worst = 0;
   for (const f of frames) {
     const { before, after } = f.shows;
     if (before === 'unknown' || after === 'unknown' || (before === 'world' && after === 'world')) continue;
-    if (windows.some((w) => f.start <= w.end && f.start + f.dur >= w.start)) worst = Math.max(worst, f.dur);
+    if (windows.some((w) => f.start <= w.end && f.start + f.dur >= w.start - RECORD_LAG_MS)) worst = Math.max(worst, f.dur);
   }
   return worst;
 }
@@ -910,7 +917,9 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   out['loaf.edge.worstMs'] = num(split?.edge?.worstMs);
   // Cost row, derived from longLoaf + stateSequence so result files written before it existed still give it. See arrivalWorstMs.
   const ll = j.longLoaf, sq = j.stateSequence;
-  out['loaf.arrivalWorstMs'] = Array.isArray(ll) && Array.isArray(sq) ? arrivalWorstMs(ll as Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, arrivalWindows(sq as Array<{ t: number; st: unknown }>)) : null;
+  const aw = Array.isArray(sq) ? arrivalWindows(sq as Array<{ t: number; st: unknown }>) : [];
+  // null = no state-4/5 window in the run (nothing to measure); 0 = a window existed and no frame qualified.
+  out['loaf.arrivalWorstMs'] = Array.isArray(ll) && aw.length > 0 ? arrivalWorstMs(ll as Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, aw) : null;
   out['longFrames.overlappingContentRead'] = num(j.longFramesOverlappingContentRead);
   out['warm.coveredMs'] = ws ? ws.coveredMs : null;
   out['warm.coveredUnattributedMs'] = ws ? ws.coveredUnattributedMs : null;
