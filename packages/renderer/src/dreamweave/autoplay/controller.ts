@@ -9,15 +9,15 @@
  *
  * Turning off: both toggles off, the routine stopped, the filter cleared, and one `[Auto]` line for every reason but the
  * player's own switch and a logout. The engine's own stops (death, a fault, a logout) arrive through its lifecycle
- * listener, which this chains, never replaces. The engine's Warnings and Errors reports are said once each per run;
- * they are held until the next tick, so a report the engine makes on its way to stopping (its death or fault notice)
- * gives way to this controller's own line.
+ * listener, which this chains, never replaces. Of the engine's reports only the allowlisted ones (copy.ts
+ * ENGINE_REPORT_COPY) are said, each as its AUTO_COPY line once per run; they are held until the next tick, so nothing
+ * the engine reports on its way to stopping goes out beside this controller's own line.
  */
 import { generateLoadout, type Loadout, type LoadoutInput } from '../../agent/macro/defaultLoadout.js';
 import type { RoutineEngine } from '../../agent/RoutineEngine.js';
 import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
-import { AUTO_COPY, AUTO_PREFIX } from './copy.js';
+import { AUTO_COPY, engineReportCopy, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
 import { isPlayerTakeover } from './takeover.js';
 import type { ThreadZoneState } from './threadZone.js';
@@ -60,8 +60,8 @@ export class AutoPlayController {
   private stopping = false;
   private wired: RoutineEngine | null = null;
   private wasTeleporting = false;
-  private reported = new Set<string>();
-  private pendingReports: string[] = [];
+  private reported = new Set<AutoCopyKey>();
+  private pendingReports: AutoCopyKey[] = [];
 
   onChange: ((s: { fight: boolean; patrol: boolean }) => void) | null = null;
 
@@ -142,7 +142,7 @@ export class AutoPlayController {
     if (this.pendingReports.length) {
       const lines = this.pendingReports;
       this.pendingReports = [];
-      for (const text of lines) this.deps.say(`${AUTO_PREFIX} ${text}`);
+      for (const key of lines) this.deps.say(AUTO_COPY[key]);
     }
   }
 
@@ -168,10 +168,12 @@ export class AutoPlayController {
     const report = routine.onReport;
     routine.onReport = (text, category) => {
       report?.(text, category);
-      if (!this.running || (category !== 'Warnings' && category !== 'Errors')) return;
-      if (this.reported.has(text)) return;
-      this.reported.add(text);
-      this.pendingReports.push(text);
+      if (!this.running) return;
+      // Only the allowlisted reports (copy.ts ENGINE_REPORT_COPY), each said as its own line once a run.
+      const key = engineReportCopy(text);
+      if (!key || this.reported.has(key)) return;
+      this.reported.add(key);
+      this.pendingReports.push(key);
     };
   }
 }

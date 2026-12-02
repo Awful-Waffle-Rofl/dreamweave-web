@@ -25,7 +25,7 @@ import {
 } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AUTO_PROFILE_NAME, buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import { isPlayerTakeover } from '../packages/renderer/src/dreamweave/autoplay/takeover.ts';
-import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
+import { AUTO_COPY, engineReportCopy } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
@@ -150,6 +150,16 @@ describe('buildAutoProfile', () => {
     expect(p.settings?.EnableNav).toBe(true);
     expect(p.routes).toEqual([route]);
     expect(p.navRoute).toBe('Patrol');
+  });
+});
+
+describe('engineReportCopy (the engine reports auto-play says)', () => {
+  it('only the combat-idle report maps to a line; the engine\'s other reports (as RoutineEngine words them) are dropped', () => {
+    expect(engineReportCopy('Combat: Drudge Skulker is within Monster Range, but the macro has nothing it can attack with (no weapon, attack spell or ammunition it can use), or its Monsters tab row has no attack column (A, R or S) on')).toBe('nothingToAttack');
+    expect(engineReportCopy('You died: stopped "DreamWeave Auto"')).toBeNull();
+    expect(engineReportCopy('Stopped "DreamWeave Auto": it hit an error (boom). Check the profile in the VirindiTank window, then start it again.')).toBeNull();
+    expect(engineReportCopy('No Ust in your inventory: items marked for salvage are kept until you carry one.')).toBeNull();
+    expect(engineReportCopy('Navigation: no walk reaches the points of "Patrol" (blocked)')).toBeNull();
   });
 });
 
@@ -283,6 +293,21 @@ describe('Auto Fight on the real engine', () => {
     c.tick({ teleporting: false });
     expect(said).toEqual([]);
     expect(api.routine.history().some((h) => /nothing it can attack with/.test(h))).toBe(false);
+  });
+
+  it('a caster with no attack spell and a monster in range: one nothing-to-attack line, not repeated; no other engine report is said', async () => {
+    host.inv = [{ guid: WAND, name: 'Training Wand', where: 'equipped', type: 'Caster', slot: 'Held', itemType: 0x8000 }] as never;
+    host.appraisalDatas.set(WAND, { int: { 45: 0x10 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(WAND);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(WAR, 'War Magic')];
+    host.spells = () => [{ id: 6, name: 'Heal Self I', school: 'Life', level: 1, self: true }];
+    monster(0x8000100b, 30);
+    const c = controller();
+    await c.setFight(true);
+    expect(c.state.fight).toBe(true);
+    for (let t = 0; t < 2 * (NAV_IDLE_MS + 3000); t += 500) { await step(500); c.tick({ teleporting: false }); }
+    expect(host.sent.some((x) => x.startsWith('cast ') || x.startsWith('attack ')), host.sent.join(',')).toBe(false);
+    expect(said, api.routine.history().join('\n')).toEqual([AUTO_COPY.nothingToAttack]);
   });
 
   it('an unknown line (lineOfFire null) is not attacked', async () => {
@@ -529,20 +554,6 @@ describe('AutoPlayController', () => {
     await c.setFight(true);
     await c.setFight(false);
     expect(seen).toEqual(['start', 'stop']);
-  });
-
-  it('two identical Warnings reports: one [Auto] line; other categories are not said', async () => {
-    const c = controller();
-    await c.setFight(true);
-    const report = (api.routine as unknown as { report(t: string, c?: string): void }).report.bind(api.routine);
-    report('Out of healing kits', 'Warnings');
-    report('Out of healing kits', 'Warnings');
-    report('Kept Pyreals (rule: Money)');
-    report('Out of mana', 'Errors');
-    c.tick({ teleporting: false });
-    report('Out of healing kits', 'Warnings');
-    c.tick({ teleporting: false });
-    expect(said).toEqual(['[Auto] Out of healing kits', '[Auto] Out of mana']);
   });
 
   it('a takeover while running: off, one line; turning mouse and agent input never stop it', async () => {

@@ -10,7 +10,21 @@ export const AUTO_COPY = {
   died: '[Auto] Auto Fight is off: you died.',
   noWeapon: '[Auto] Nothing to fight with: carry a weapon or caster you are trained in.',
   fault: '[Auto] Auto Fight stopped after an error.',
+  nothingToAttack: '[Auto] Auto Fight has nothing to attack with: no usable weapon, spell or ammunition.',
 } as const;
 
-/** The prefix the engine's own warnings are said with (once each per run). */
-export const AUTO_PREFIX = '[Auto]';
+export type AutoCopyKey = keyof typeof AUTO_COPY;
+
+/**
+ * The routine engine's own reports auto-play says, each as one of its own lines: an allowlist, matched on the engine's
+ * wording (its reports carry no id). Every other engine report is dropped: they name VirindiTank's windows and tabs.
+ *  - RoutineEngine watchCombatIdle: "Combat: <name> is within Monster Range, but the macro has nothing it can attack with ...".
+ */
+export const ENGINE_REPORT_COPY: ReadonlyArray<{ match: RegExp; key: AutoCopyKey }> = [
+  { match: /^Combat: .* has nothing it can attack with\b/, key: 'nothingToAttack' },
+];
+
+/** The AUTO_COPY key an engine report maps to, or null (dropped). */
+export function engineReportCopy(text: string): AutoCopyKey | null {
+  return ENGINE_REPORT_COPY.find((r) => r.match.test(text))?.key ?? null;
+}
