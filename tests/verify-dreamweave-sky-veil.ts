@@ -382,6 +382,17 @@ describe('Veil: the frame hook leaves the dome exactly as found', () => {
     } finally { r.inst.uninstall(); }
   });
 
+  it('a supersampled frame scales the stars\' pixel ratio by the frame\'s pixelScale, so their screen size is kept', async () => {
+    const r = rig({ preset: 'low' });
+    try {
+      await ready(r);
+      frame(r, { pixelScale: 1.5 });
+      expect(r.feature().objects!.points.material.uniforms.uVeilPixelRatio.value).toBe(3);
+      frame(r);
+      expect(r.feature().objects!.points.material.uniforms.uVeilPixelRatio.value).toBe(2);
+    } finally { r.inst.uninstall(); }
+  });
+
   const bails: Array<[string, (r: Rig) => void, boolean, string]> = [
     ['the dome is hidden (day)', (r) => { r.sky.pivot.visible = false; }, false, 'dome-hidden'],
     ['the dome is fogged (server fog override)', (r) => { r.sky.mat.fog = true; }, true, 'fogged'],

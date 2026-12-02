@@ -215,7 +215,7 @@ export interface VariantSpec {
 /** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false,
-  luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false,
+  luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, supersample15: false, supersample2: false,
 });
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;

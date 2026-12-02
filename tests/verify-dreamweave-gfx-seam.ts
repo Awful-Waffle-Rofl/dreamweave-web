@@ -1148,7 +1148,7 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(dbg.set('noSuchSwitch', true)).toBe(false);
     expect(() => dbg.set('', true)).not.toThrow();
     const info = dbg.info();
-    expect(Object.keys(info).sort()).toEqual(['scaffold', 'shader']);
+    expect(Object.keys(info).sort()).toEqual(['scaffold', 'shader', 'supersample']);
     expect(info.shadows).toBeUndefined();
     expect(info.scaffold).toEqual({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0, dwLumClassic: 1 });
     const rm = rt!.debugInfo('shadows', () => ({ near: { calls: 3, triangles: 12 } }));
@@ -1159,7 +1159,7 @@ describe('Wave C seam: debug tools and runtime switches', () => {
   });
 
   it('the built-in switches drive the existing handles: forceRawLight, weaponLights, forceDirect (re-keying while attached)', () => {
-    expect([...GFX_DEBUG_SWITCHES]).toEqual(['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling']);
+    expect([...GFX_DEBUG_SWITCHES]).toEqual(['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling', 'supersample15', 'supersample2']);
     const bag: Record<string, unknown> = {};
     const setExt = vi.fn();
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: setExt, debugBag: bag, features: [] });

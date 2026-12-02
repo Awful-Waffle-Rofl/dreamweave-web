@@ -18,6 +18,10 @@
  * Wave C: every controller state tells the registry which `{ effect }` steps compile (GfxState.chosenEffects,
  * the chosen preset plus overrides), and the programs are re-keyed only when the registry's cache key
  * actually changed. A shed changes `active`, never `chosenEffects`, so it never recompiles.
+ *
+ * Supersampling (prototype, supersample.ts): the pipeline asks this controller's supersampling store for its scale each
+ * frame, and the frame-time shed asks that store first (composeFrameShed): it sheds before any preset step and
+ * restores after the last one. Debug switches `supersample15` / `supersample2` (gfx-ab) set it without persisting.
  */
 import type * as THREE from 'three';
 import { setRetailShaderExtension, type RetailShaderExtension } from '../../models/RetailLighting.js';
@@ -34,6 +38,7 @@ import { installSky } from './sky/index.js';
 import { installClouds } from './clouds/index.js';
 import { installSmooth } from './smooth/index.js';
 import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderRegistry.js';
+import { composeFrameShed, resolutionIsFull, supersampleFor, type SupersampleControl, type SupersampleSetting } from './supersample.js';
 
 /** The parts of SceneManager install touches (structural, so tests pass a plain object). */
 export interface GfxSceneHost {
@@ -41,6 +46,8 @@ export interface GfxSceneHost {
   camera: THREE.Camera;
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null;
   frameShed: { shed(): boolean; restore(): boolean } | null;
+  /** SceneManager's dynamic resolution (null or absent: off, the buffer is at full size). Supersampling needs it at full. */
+  dynamicResolution?: { readonly scale: number } | null;
 }
 
 export interface GfxInstallDeps {
@@ -56,6 +63,8 @@ export interface GfxInstallDeps {
   registry?: RetailShaderRegistry;
   /** The effect phases (default GFX_FEATURES). */
   features?: readonly GfxFeatureInstaller[];
+  /** The supersampling store (default supersampleFor(controller)). */
+  supersample?: SupersampleControl;
 }
 
 export interface GfxInstallation {
@@ -96,7 +105,7 @@ export interface GfxDebugTools {
 }
 
 /** The switches install.ts itself registers on `gfxDebug.set`. */
-export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling'] as const;
+export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling', 'supersample15', 'supersample2'] as const;
 
 /** The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, cloud detail, the Veil night sky, then the cut-out edges. */
 export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSky, installFoliage];
@@ -106,8 +115,11 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const setExt = deps.setShaderExtension ?? setRetailShaderExtension;
   const worldEnv = deps.env ?? NULL_ENV;
   const env = (): GfxWorldEnv => worldEnv;
+  const ss = deps.supersample ?? supersampleFor(controller);
+  const resolutionFull = (): boolean => resolutionIsFull(host.dynamicResolution);
   const pipeline = deps.pipeline ?? new GfxPipeline({
     scene: () => host.scene, camera: () => host.camera, state: () => controller.get(), env,
+    supersample: () => ss.scale(resolutionFull()),
   });
   const registry = deps.registry ?? createRetailShaderRegistry();
   const hook = (renderer: THREE.WebGLRenderer, draw: () => void): void => pipeline.renderFrame(renderer, draw);
@@ -182,6 +194,17 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
     dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value, dwDirectOn: registry.scaffold.dwDirectOn.value,
     dwLumClassic: registry.scaffold.dwLumClassic.value,
   }));
+  // gfx-ab: supersampling without persisting. Off puts the saved setting back only if this switch's value is in force.
+  const ssSwitch = (value: SupersampleSetting) => (on: boolean): void => {
+    if (on) ss.set(value, { persist: false });
+    else if (ss.get() === value) ss.set(ss.saved(), { persist: false });
+  };
+  debug.addSwitch('supersample15', ssSwitch('1.5x'));
+  debug.addSwitch('supersample2', ssSwitch('2x'));
+  debug.addInfo('supersample', () => ({
+    setting: ss.get(), saved: ss.saved(), shedSteps: ss.shedSteps, resolutionFull: resolutionFull(),
+    asked: ss.scale(resolutionFull()), drawn: pipeline.supersampleScale, target: pipeline.targetSize,
+  }));
   debug.addInfo('shader', () => ({
     ids: registry.ids, compiled: registry.compiledIds, cacheKey: registry.cacheKey(), installedKey: installedKey || null,
     forceRawLight: registry.debugForceRawLight, forceDirect: registry.debugForceDirect,
@@ -198,7 +221,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
     info: () => debug.info(),
   };
 
-  host.frameShed = { shed: () => controller.shed(), restore: () => controller.restore() };
+  host.frameShed = composeFrameShed(ss, controller, resolutionFull);
   const unsubscribe = controller.subscribe(follow);
   follow(controller.get());
   if (deps.debugBag) {

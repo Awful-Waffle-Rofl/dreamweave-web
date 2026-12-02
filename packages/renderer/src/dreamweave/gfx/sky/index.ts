@@ -184,7 +184,7 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
       const obj = objects;
       if (maxPointSize === null) maxPointSize = readMaxPointSize(ctx.renderer);
       obj.update({
-        timeOfDay: env.timeOfDay(), opacity: dome.opacity, renderOrder: dome.renderOrder, pixelRatio: ctx.renderer.getPixelRatio(), probe: probeOn, probeStars: probeStarsOn, maxPointSize,
+        timeOfDay: env.timeOfDay(), opacity: dome.opacity, renderOrder: dome.renderOrder, pixelRatio: ctx.renderer.getPixelRatio() * (ctx.pixelScale ?? 1), probe: probeOn, probeStars: probeStarsOn, maxPointSize,
       });
       if (obj.root.parent !== ctx.scene) ctx.scene.add(obj.root);
       obj.root.visible = true;

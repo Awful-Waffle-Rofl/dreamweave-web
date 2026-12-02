@@ -8,10 +8,16 @@
  * A pick goes through the switch indicator (gfxSwitchIndicator.ts): the "Applying graphics settings" overlay
  * paints first, then the preset changes, because the change recompiles every retail program and can block
  * the page for seconds. Picking the preset already chosen changes nothing and shows nothing.
+ *
+ * A second row under it, "Supersampling" (supersample.ts, prototype): Off / 1.5x / 2x, applied at once (no recompile,
+ * only a larger scene target). Disabled with a reason while the chosen preset is Classic or the renderer is software.
  */
 import type { GfxController, GfxPreset } from './contract.js';
 import { GFX_SOFTWARE_REASON, gfxUiEnabled } from './GfxSettings.js';
 import { createGfxSwitchScheduler, type GfxSwitchScheduler } from './gfxSwitchIndicator.js';
+import {
+  SUPERSAMPLE_CLASSIC_REASON, SUPERSAMPLE_LABELS, SUPERSAMPLE_ROW_LABEL, SUPERSAMPLE_SETTINGS, supersampleFor, type SupersampleControl,
+} from './supersample.js';
 
 export const GFX_ROW_LABEL = 'Enhanced Graphics';
 
@@ -56,6 +62,29 @@ export function gfxRowModel(controller: GfxController, opts: { url: string | URL
   };
 }
 
+/** The Supersampling row's content, or null when the rows are hidden by the URL gate (lifted: never). */
+export function supersampleRowModel(
+  controller: GfxController, ss: SupersampleControl, opts: { url: string | URL | null | undefined; software: boolean },
+): GfxRowModel | null {
+  if (!gfxUiEnabled(opts.url)) return null;
+  const reason = opts.software ? GFX_SOFTWARE_REASON : controller.get().chosen === 'classic' ? SUPERSAMPLE_CLASSIC_REASON : null;
+  const settingFor = (choice: string) => SUPERSAMPLE_SETTINGS.find((k) => SUPERSAMPLE_LABELS[k] === choice);
+  return {
+    label: SUPERSAMPLE_ROW_LABEL,
+    current: SUPERSAMPLE_LABELS[ss.get()],
+    options: reason ? undefined : SUPERSAMPLE_SETTINGS.map((k) => SUPERSAMPLE_LABELS[k]),
+    disabledReason: reason,
+    select: (choice) => {
+      const k = settingFor(choice);
+      if (k && k !== ss.get()) ss.set(k);
+    },
+    changes: (choice) => {
+      const k = settingFor(choice);
+      return k !== undefined && k !== ss.get();
+    },
+  };
+}
+
 /** What GameUI lends the row: its own dropdown-row builder, a repaint, and where the controller says software. */
 export interface GfxRowHost {
   addDropdownRow(container: HTMLElement, label: string, current: string, options?: string[], onSelect?: (value: string) => void): void;
@@ -65,7 +94,7 @@ export interface GfxRowHost {
 /** Add the row (and the disabled reason line, if any) to `container`. Returns false when hidden. */
 export function addGfxOptionsRow(
   host: GfxRowHost, container: HTMLElement, controller: GfxController,
-  opts: { url: string | URL | null | undefined; software: boolean; schedule?: GfxSwitchScheduler },
+  opts: { url: string | URL | null | undefined; software: boolean; schedule?: GfxSwitchScheduler; supersample?: SupersampleControl },
 ): boolean {
   const m = gfxRowModel(controller, opts);
   if (!m) return false;
@@ -77,14 +106,22 @@ export function addGfxOptionsRow(
     schedule(() => m.select(v), () => host.rerender());
   };
   host.addDropdownRow(container, m.label, m.current, m.options, m.options ? pick : undefined);
-  if (m.disabledReason) {
-    const note = container.ownerDocument.createElement('div');
-    note.className = 'dw-gfx-disabled-reason';
-    note.textContent = m.disabledReason;
-    Object.assign(note.style, { width: '272px', maxWidth: '100%', padding: '0 0 2px 152px', boxSizing: 'border-box', fontSize: '11px', opacity: '0.75', flexShrink: '0' });
-    container.appendChild(note);
+  if (m.disabledReason) addReason(container, m.disabledReason);
+  const ssm = supersampleRowModel(controller, opts.supersample ?? supersampleFor(controller), opts);
+  if (ssm) {
+    const pickSs = (v: string): void => { ssm.select(v); host.rerender(); };
+    host.addDropdownRow(container, ssm.label, ssm.current, ssm.options, ssm.options ? pickSs : undefined);
+    if (ssm.disabledReason) addReason(container, ssm.disabledReason);
   }
   return true;
+}
+
+function addReason(container: HTMLElement, text: string): void {
+  const note = container.ownerDocument.createElement('div');
+  note.className = 'dw-gfx-disabled-reason';
+  note.textContent = text;
+  Object.assign(note.style, { width: '272px', maxWidth: '100%', padding: '0 0 2px 152px', boxSizing: 'border-box', fontSize: '11px', opacity: '0.75', flexShrink: '0' });
+  container.appendChild(note);
 }
 
 /** One scheduler per document, so picks made from repainted rows share one overlay and one pending change. */

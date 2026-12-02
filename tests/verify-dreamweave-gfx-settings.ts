@@ -286,7 +286,7 @@ describe('Options row', () => {
     expect(m.disabledReason).toBe(GFX_SOFTWARE_REASON);
     expect(m.current).toBe('Classic');
   });
-  it('builds into the host: one row, a pick repaints', async () => {
+  it('builds into the host: the preset row then the Supersampling row, a pick repaints', async () => {
     const win = await loadDomWindow({ innerWidth: 800, innerHeight: 600 });
     const doc = win.document as Document;
     const calls: Array<{ label: string; current: string; options?: string[]; pick?: (v: string) => void }> = [];
@@ -300,7 +300,10 @@ describe('Options row', () => {
     const scheduled: Array<() => void> = [];
     const schedule = Object.assign((change: () => void, done?: () => void) => { scheduled.push(() => { change(); done?.(); }); }, { pending: false });
     expect(addGfxOptionsRow(host, box, c, { url: URL_ON, software: false, schedule })).toBe(true);
-    expect(calls).toHaveLength(1);
+    expect(calls.map((x) => x.label)).toEqual(['Enhanced Graphics', 'Supersampling']);
+    // Supersampling is disabled while the chosen preset is Classic.
+    expect(calls[1].pick).toBeUndefined();
+    expect(box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe('Enhanced presets only');
     calls[0].pick!('High');
     expect(c.get().chosen).toBe('classic'); // waits behind the indicator
     expect(scheduled).toHaveLength(1);
@@ -310,11 +313,16 @@ describe('Options row', () => {
     calls[0].pick!('High'); // the current preset: nothing scheduled, a plain repaint
     expect(scheduled).toHaveLength(1);
     expect(repaints).toBe(2);
-    expect(box.querySelector('.dw-gfx-disabled-reason')).toBeNull();
-    addGfxOptionsRow(host, box, c, { url: URL_ON, software: true });
-    expect(calls[1].options).toBeUndefined();
-    expect(calls[1].pick).toBeUndefined();
-    expect(box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe(GFX_SOFTWARE_REASON);
+    const box2 = doc.createElement('div');
+    addGfxOptionsRow(host, box2, c, { url: URL_ON, software: false });
+    expect(box2.querySelector('.dw-gfx-disabled-reason')).toBeNull();
+    expect(calls[3].options).toEqual(['Off', '1.5x', '2x']);
+    const box3 = doc.createElement('div');
+    addGfxOptionsRow(host, box3, c, { url: URL_ON, software: true });
+    expect(calls[4].options).toBeUndefined();
+    expect(calls[4].pick).toBeUndefined();
+    expect(calls[5].pick).toBeUndefined();
+    expect([...box3.querySelectorAll('.dw-gfx-disabled-reason')].map((n) => n.textContent)).toEqual([GFX_SOFTWARE_REASON, GFX_SOFTWARE_REASON]);
   });
 });
 

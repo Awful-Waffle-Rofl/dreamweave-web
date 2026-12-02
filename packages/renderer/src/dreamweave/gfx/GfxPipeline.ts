@@ -58,11 +58,21 @@
  *
  * Frame hooks (Wave B seam): `before` runs first in every Enhanced frame (the shader scaffold's uniforms,
  * then the phases' per-frame state), `after` runs in the frame's finally, latest-registered first.
+ *
+ * Supersampling (prototype, supersample.ts): with a scale above 1 the scene target is `scale` x the drawing buffer
+ * (supersampleTargetSize), the world draws into it as usual, and one full-screen draw box-filters its colour down to
+ * a target at the drawing-buffer size (`downRT`, same storage). Passes and the composite then see that target as the
+ * scene colour and run at the drawing-buffer size (GfxPassContext.width / height); only `sceneTarget` (its depth, for
+ * AO) stays at the larger size. The renderer's pixel ratio is not touched, so three still scales `setScissor` and
+ * `setViewport` (CSS pixels) by the canvas's pixel ratio: during the world draw both are wrapped to scale by the
+ * target's own ratio as well (the indoor view's cell scissors), and put back afterwards. At scale 1 none of this
+ * runs and the frame is drawn exactly as before.
  */
 import * as THREE from 'three';
 import type { GfxEffects, GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { DW_SOURCE_RAMP, GFX_ID_PATTERN } from './uniforms.js';
+import { downsampleFragment, pipelineSupersampleScale, supersampleTargetSize } from './supersample.js';
 
 /** How long the previous size's scene target is kept for reuse after a resize (ms). */
 export const REALLOC_DEBOUNCE_MS = 500;
@@ -72,9 +82,12 @@ export interface GfxPassContext {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
-  /** The world's own frame: display-encoded colour plus its depth texture. Read-only for passes. */
+  /**
+   * The world's own frame: display-encoded colour plus its depth texture. Read-only for passes. Larger than
+   * width x height while supersampling (header); its colour then is NOT the pass input, read `input` instead.
+   */
   readonly sceneTarget: THREE.WebGLRenderTarget;
-  /** The size every pipeline target has this frame (pixels). */
+  /** The size every pipeline target but a supersampled scene target has this frame (pixels: the drawing buffer). */
   readonly width: number;
   readonly height: number;
   readonly effects: Readonly<GfxEffects>;
@@ -90,6 +103,8 @@ export interface GfxFrameContext {
   readonly env: GfxWorldEnv;
   /** Counts Enhanced frames from 1 (this pipeline's own counter). */
   readonly frame: number;
+  /** The supersampling scale this frame draws the world at (1 = none). Screen-size work in the world draw multiplies by it. */
+  readonly pixelScale?: number;
 }
 
 /** Per-frame work around the world draw. Hooks run in registration order; `after` in reverse. */
@@ -154,6 +169,8 @@ export interface GfxPipelineOptions {
   env?: () => GfxWorldEnv;
   /** Clock (ms); tests inject one. */
   now?: () => number;
+  /** The supersampling scale asked for this frame (supersample.ts; default 1, none). The pipeline caps it. */
+  supersample?: () => number;
 }
 
 const COMPOSITE_VERT = 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }';
@@ -220,6 +237,38 @@ function writeCounts(r: RenderCounts, c: RenderCounts): void {
   r.calls = c.calls; r.triangles = c.triangles; r.points = c.points; r.lines = c.lines; r.frame = c.frame;
 }
 
+/** The renderer's CSS-pixel rectangle setters (absent on test fakes). */
+interface RectRenderer {
+  setScissor?: (x: number | THREE.Vector4, y?: number, w?: number, h?: number) => void;
+  setViewport?: (x: number | THREE.Vector4, y?: number, w?: number, h?: number) => void;
+  getScissor?: (v: THREE.Vector4) => THREE.Vector4;
+  getViewport?: (v: THREE.Vector4) => THREE.Vector4;
+}
+
+/**
+ * While the world draws into a supersampled target: setScissor / setViewport scale their CSS rectangle by the
+ * target's ratio to the drawing buffer as well. Returns the undo (the original methods and rectangles back).
+ */
+function scaleRectSetters(renderer: THREE.WebGLRenderer, sx: number, sy: number): () => void {
+  const r = renderer as unknown as RectRenderer;
+  const os = r.setScissor, ov = r.setViewport;
+  if (typeof os !== 'function' || typeof ov !== 'function' || typeof r.getScissor !== 'function' || typeof r.getViewport !== 'function') return () => {};
+  const savedScissor = r.getScissor(new THREE.Vector4()).clone();
+  const savedViewport = r.getViewport(new THREE.Vector4()).clone();
+  const wrap = (orig: NonNullable<RectRenderer['setScissor']>) => (x: number | THREE.Vector4, y?: number, w?: number, h?: number): void => {
+    const v = typeof x === 'number' ? new THREE.Vector4(x, y ?? 0, w ?? 0, h ?? 0) : x;
+    orig.call(renderer, v.x * sx, v.y * sy, v.z * sx, v.w * sy);
+  };
+  r.setScissor = wrap(os);
+  r.setViewport = wrap(ov);
+  return () => {
+    r.setScissor = os;
+    r.setViewport = ov;
+    os.call(renderer, savedScissor);
+    ov.call(renderer, savedViewport);
+  };
+}
+
 export class GfxPipeline {
   private readonly passes: GfxPass[] = [];
   private registered = 0;
@@ -235,6 +284,15 @@ export class GfxPipeline {
   private readonly getState: () => GfxState;
   private readonly getEnv: () => GfxWorldEnv;
   private readonly now: () => number;
+  private readonly getSupersample: () => number;
+
+  /** The supersampled scene colour box-filtered to the drawing-buffer size (only while supersampling). */
+  private downRT: THREE.WebGLRenderTarget | null = null;
+  private downQuad: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
+  /** The drawing-buffer size of the current scene target (equal to its size unless supersampling). */
+  private outW = 0;
+  private outH = 0;
+  private lastScale = 1;
 
   private sceneRT: THREE.WebGLRenderTarget | null = null;
   /** Ping-pong outputs for the passes, allocated only once a pass runs. */
@@ -257,7 +315,11 @@ export class GfxPipeline {
     this.getState = opts.state;
     this.getEnv = opts.env ?? (() => NULL_ENV);
     this.now = opts.now ?? (() => performance.now());
+    this.getSupersample = opts.supersample ?? (() => 1);
   }
+
+  /** The supersampling scale the last frame drew at (1 = none). */
+  get supersampleScale(): number { return this.lastScale; }
 
   /** Register an effect pass. Returns its removal. */
   addPass(pass: GfxPass): () => void {
@@ -331,7 +393,7 @@ export class GfxPipeline {
   get stageIds(): string[] { return this.stages.map((s) => s.id); }
 
   /** Whether any GPU target is allocated. */
-  get allocated(): boolean { return this.sceneRT !== null || this.passRT !== null || this.quad !== null; }
+  get allocated(): boolean { return this.sceneRT !== null || this.passRT !== null || this.quad !== null || this.downRT !== null || this.downQuad !== null; }
 
   /** The scene target's size, or null when none is allocated. */
   get targetSize(): { width: number; height: number } | null {
@@ -353,9 +415,17 @@ export class GfxPipeline {
     let world: RenderCounts | null = null;
     const effects = this.getState().effects;
     const env = this.getEnv();
+    renderer.getDrawingBufferSize(this.size);
+    const outW = Math.max(1, Math.floor(this.size.x)), outH = Math.max(1, Math.floor(this.size.y));
+    let asked = 1;
+    try { asked = this.getSupersample(); } catch { asked = 1; }
+    const maxDim = (renderer as { capabilities?: { maxTextureSize?: number } }).capabilities?.maxTextureSize ?? Infinity;
+    const scale = pipelineSupersampleScale(asked, canvasSamples(renderer) > 0, outW, outH, undefined, maxDim);
+    this.lastScale = scale;
     const frameCtx: GfxFrameContext = {
-      renderer, scene: this.getScene(), camera: this.getCamera(), effects, env, frame: ++this.frameNo,
+      renderer, scene: this.getScene(), camera: this.getCamera(), effects, env, frame: ++this.frameNo, pixelScale: scale,
     };
+    let undoRects: (() => void) | null = null;
     const hooks = this.hooks.slice();
     let entered = 0;
     try {
@@ -376,13 +446,15 @@ export class GfxPipeline {
         u[stageUniform(s.id)].value = on ? 1 : 0;
         if (on && s.hdr) hdr = true;
       }
-      const sceneRT = this.ensureTargets(renderer, hdr);
+      const sceneRT = this.ensureTargets(renderer, hdr, outW, outH, scale);
+      const scaled = sceneRT.width !== outW || sceneRT.height !== outH;
       renderer.setRenderTarget(sceneRT);
       renderer.clear(true, true, true);
       // Colour-only resolves while the world draws (see the header, "MSAA resolves"): three resolves after EVERY render() call.
       sceneRT.resolveDepthBuffer = false;
       sceneRT.resolveStencilBuffer = false;
-      draw();
+      if (scaled) undoRects = scaleRectSetters(renderer, sceneRT.width / outW, sceneRT.height / outH);
+      try { draw(); } finally { undoRects?.(); undoRects = null; }
       world = readCounts(info.render);
       info.autoReset = false;
       // Passes may read the scene depth (AO): resolve it once, now, through an empty render (no clear, nothing drawn).
@@ -394,13 +466,28 @@ export class GfxPipeline {
       }
       renderer.autoClear = true;
 
-      let input: THREE.Texture = sceneRT.texture;
+      // Supersampling: box-filter the scene colour down to the drawing-buffer size; everything after runs there.
+      let sceneColor: THREE.Texture = sceneRT.texture;
+      if (scaled) {
+        const down = this.ensureDownTarget(outW, outH, sceneRT.texture.type);
+        const dq = this.ensureDownQuad();
+        dq.material.uniforms.dwSsSrc.value = sceneRT.texture;
+        dq.material.uniforms.dwSsDst.value.set(outW, outH);
+        renderer.setRenderTarget(down);
+        renderer.render(dq, this.quadCamera);
+        sceneColor = down.texture;
+      } else if (this.downRT) {
+        this.downRT.dispose();
+        this.downRT = null;
+      }
+
+      let input: THREE.Texture = sceneColor;
       if (active.length) {
         const ctx: GfxPassContext = {
           renderer, scene: frameCtx.scene, camera: frameCtx.camera, sceneTarget: sceneRT,
-          width: sceneRT.width, height: sceneRT.height, effects, env,
+          width: outW, height: outH, effects, env,
         };
-        const pp = this.ensurePassTargets(sceneRT.width, sceneRT.height);
+        const pp = this.ensurePassTargets(outW, outH);
         for (let i = 0; i < active.length; i++) {
           const out = pp[i & 1];
           active[i].render(ctx, input, out);
@@ -409,7 +496,7 @@ export class GfxPipeline {
       }
 
       u.tColor.value = input;
-      u.tScene.value = sceneRT.texture;
+      u.tScene.value = sceneColor;
       // The light-source restore only means something where the scene can exceed 1 (see the header).
       u.dwSourceRestore.value = sceneRT.texture.type === THREE.HalfFloatType ? 1 : 0;
       renderer.setRenderTarget(prevTarget);
@@ -436,16 +523,24 @@ export class GfxPipeline {
     }
   }
 
-  /** The scene target at exactly this frame's drawing-buffer size and storage (the previous one kept as a spare). */
-  private ensureTargets(renderer: THREE.WebGLRenderer, hdr: boolean): THREE.WebGLRenderTarget {
-    renderer.getDrawingBufferSize(this.size);
-    const w = Math.max(1, Math.floor(this.size.x)), h = Math.max(1, Math.floor(this.size.y));
+  /**
+   * The scene target at exactly this frame's drawing-buffer size (times the supersampling scale) and storage (the
+   * previous one kept as a spare). Passes are told the drawing-buffer size (`outW` x `outH`).
+   */
+  private ensureTargets(renderer: THREE.WebGLRenderer, hdr: boolean, outW: number, outH: number, scale: number): THREE.WebGLRenderTarget {
+    const { width: w, height: h } = supersampleTargetSize(outW, outH, scale);
     const type = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
     const fits = (rt: THREE.WebGLRenderTarget) => rt.width === w && rt.height === h && rt.texture.type === type;
     const cur = this.sceneRT;
     const now = this.now();
-    if (cur && fits(cur)) {
+    if (cur && fits(cur) && this.outW === outW && this.outH === outH) {
       if (this.spare && now >= this.spare.until) { this.spare.rt.dispose(); this.spare = null; }
+      return cur;
+    }
+    this.outW = outW;
+    this.outH = outH;
+    if (cur && fits(cur)) {
+      for (const p of this.passes) p.resize?.(outW, outH);
       return cur;
     }
     const spare = this.spare;
@@ -453,7 +548,7 @@ export class GfxPipeline {
     if (cur) this.spare = { rt: cur, until: now + REALLOC_DEBOUNCE_MS };
     if (spare && fits(spare.rt)) {
       this.sceneRT = spare.rt;
-      for (const p of this.passes) p.resize?.(w, h);
+      for (const p of this.passes) p.resize?.(outW, outH);
       return spare.rt;
     }
     spare?.rt.dispose();
@@ -467,8 +562,36 @@ export class GfxPipeline {
     if (!hdr) rt.texture.internalFormat = 'RGBA8';
     (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
     this.sceneRT = rt;
-    for (const p of this.passes) p.resize?.(w, h);
+    for (const p of this.passes) p.resize?.(outW, outH);
     return rt;
+  }
+
+  /** The downsample's output: drawing-buffer size, the scene target's storage, no MSAA, no depth. */
+  private ensureDownTarget(w: number, h: number, type: THREE.TextureDataType): THREE.WebGLRenderTarget {
+    const cur = this.downRT;
+    if (cur && cur.width === w && cur.height === h && cur.texture.type === type) return cur;
+    cur?.dispose();
+    const rt = new THREE.WebGLRenderTarget(w, h, { type, depthBuffer: false, stencilBuffer: false });
+    // Same display-encoded storage as the scene target (header): the composite and passes read it the same way.
+    rt.texture.colorSpace = THREE.SRGBColorSpace;
+    if (type !== THREE.HalfFloatType) rt.texture.internalFormat = 'RGBA8';
+    (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
+    this.downRT = rt;
+    return rt;
+  }
+
+  private ensureDownQuad(): THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> {
+    if (!this.downQuad) {
+      const material = new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3, vertexShader: COMPOSITE_VERT, fragmentShader: downsampleFragment(),
+        uniforms: { dwSsSrc: { value: null }, dwSsDst: { value: new THREE.Vector2(1, 1) } },
+        depthTest: false, depthWrite: false,
+      });
+      material.toneMapped = false;
+      this.downQuad = new THREE.Mesh(fullScreenGeometry(), material);
+      this.downQuad.frustumCulled = false;
+    }
+    return this.downQuad;
   }
 
   private ensurePassTargets(w: number, h: number): [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] {
@@ -514,6 +637,10 @@ export class GfxPipeline {
     this.spare = null;
     if (this.passRT) { this.passRT[0].dispose(); this.passRT[1].dispose(); }
     this.passRT = null;
+    this.downRT?.dispose();
+    this.downRT = null;
+    this.outW = 0;
+    this.outH = 0;
   }
 
   /** Free every GPU resource (back to Classic). Passes stay registered and free their own. */
@@ -521,6 +648,8 @@ export class GfxPipeline {
     this.freeTargets();
     if (this.quad) { this.quad.geometry.dispose(); this.quad.material.dispose(); }
     this.quad = null;
+    if (this.downQuad) { this.downQuad.geometry.dispose(); this.downQuad.material.dispose(); }
+    this.downQuad = null;
     for (const p of this.passes) p.dispose?.();
     this.postStats.calls = 0;
     this.postStats.triangles = 0;
