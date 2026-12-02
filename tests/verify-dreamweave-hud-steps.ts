@@ -17,7 +17,9 @@
  * (f) The hold releases a frame AFTER the last slice (real GatedEventQueue).
  * (g) A throwing step runs onBuildFailed: the chat log is picked up, queued
  *     lines are flushed, and the recovery tail runs.
- * (h) A toolbar click between slices does not persist the half-built layout.
+ * (h) A toolbar click between slices does not persist the half-built layout;
+ *     a throwing step (a bare generator drain, as GameplayUiShow.enter())
+ *     lifts that hold again.
  * (i) GameplayUiShow.reset() mid-build: no further step.
  * (e) A re-login: a system line raised between steps lands in the NEW log,
  *     and the previous session's log node is never written to.
@@ -485,6 +487,28 @@ describe('HUD build split: the stepped showGame', () => {
     expect(log.textContent).toContain('after the recovery');
   });
 
+  it('(h) a throwing step in a bare drain (GameplayUiShow.enter) lifts the layout-save hold', () => {
+    const { ui } = makeUI();
+    ui.renderFloatyChatWindows = () => { throw new Error('floaty chat blew up'); };
+    const steps = ui.showGameSteps();
+    expect(() => { while (!steps.next().done) { /* GameplayUiShow.enter's drain */ } }).toThrow('floaty chat blew up');
+    domWindow.localStorage.setItem('ac_ui_state', 'stale');
+    ui.persistUIState();
+    expect(domWindow.localStorage.getItem('ac_ui_state')).not.toBe('stale');
+  });
+
+  it('(h) endUiStatePersistHold (teardownWorldState) lifts the hold of a build abandoned mid-way', () => {
+    const { ui } = makeUI();
+    const steps = ui.showGameSteps();
+    steps.next(); steps.next(); // dropped here: never resumed
+    domWindow.localStorage.setItem('ac_ui_state', 'stale');
+    ui.persistUIState();
+    expect(domWindow.localStorage.getItem('ac_ui_state')).toBe('stale');
+    ui.endUiStatePersistHold();
+    ui.persistUIState();
+    expect(domWindow.localStorage.getItem('ac_ui_state')).not.toBe('stale');
+  });
+
   it('(h) a toolbar click between slices leaves the stored UI state unchanged; restoreUIState lifts the hold', () => {
     const { ui, container } = makeUI();
     const saved = JSON.stringify({ inventoryVisible: true, magicVisible: false });
@@ -608,10 +632,11 @@ describe('HUD build split: the slice driver (c)', () => {
     gameplayUi.reset();
     sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2);
     expect(log).toEqual(['s1']);
+    // Stopped, never resolved: the gate may hold another event by now; its clear() drops this hold.
     let done = false;
     void p.then(() => { done = true; });
     await settle();
-    expect(done).toBe(true);
+    expect(done).toBe(false);
   });
 
   it('a throwing step still resolves, after the steps before it', async () => {

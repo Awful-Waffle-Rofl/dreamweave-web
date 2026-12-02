@@ -6592,10 +6592,26 @@ export class GameUI {
    * showGame as steps (DreamWeave HUD build split): each `yield` sits between
    * two of its existing statements, in source order, so a driver
    * (dreamweave/ui/HudFirstBuild.ts) can run them across frames; showGame()
-   * runs them all at once.
+   * runs them all at once. The layout save is held from here until
+   * restoreUIState; a throw in any step lifts it again (and rethrows), so a
+   * failed build never leaves the player's layout unsaved for the session.
    */
   *showGameSteps(): Generator<void, void, unknown> {
     this.uiStatePersistHeld = true;
+    try {
+      yield* this.showGameStepsBody();
+    } catch (err) {
+      this.uiStatePersistHeld = false;
+      throw err;
+    }
+  }
+
+  /** DreamWeave HUD build split: lift the layout-save hold of a build abandoned mid-way (main.ts teardownWorldState). */
+  endUiStatePersistHold(): void {
+    this.uiStatePersistHeld = false;
+  }
+
+  private *showGameStepsBody(): Generator<void, void, unknown> {
     this.cancelQueuedChargenOpen();
     this.uiManager.setScreen('game');
     this.screenContainer.style.display = 'none';

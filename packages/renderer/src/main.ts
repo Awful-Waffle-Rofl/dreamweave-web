@@ -6864,6 +6864,7 @@ async function main() {
     // UI: panels, overlays (a session back at AuthConnected must not ship
     // GameActions — ACE only accepts them WorldConnected).
     gameUI.closeAllPanels();
+    gameUI.endUiStatePersistHold(); // a stepped HUD build dropped mid-way never reached restoreUIState
     portalSpaceHideTimer.cancel();
     gameUI.hidePortalSpace();
     tunnelOpenedByGate = false; // that tunnel is gone with the session
