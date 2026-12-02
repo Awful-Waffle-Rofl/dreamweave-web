@@ -155,10 +155,34 @@ export { CLIP_LIST_KEY };
 export const AUTO_ALPHA_REF_KEY = 'acAutoAlphaRef';
 /**
  * userData key on a material: its blend comes only from the surface's Translucent bit (no Alpha / InvAlpha /
- * Additive / Base1ClipMap, no part fade), so it draws a solid shape at `opacity` = 1 - translucency. Enhanced
- * shadows read it (shadows/casters.ts: such a surface casts at SH_MIN_TRANSLUCENT_CASTER_OPACITY or more).
+ * Additive / Base1ClipMap, no particle fade) and its texture has no cut-out texels, so it draws a solid shape at
+ * `opacity` = 1 - translucency. Enhanced shadows read it (shadows/casters.ts: such a surface casts at
+ * SH_MIN_TRANSLUCENT_CASTER_OPACITY or more). A part fade (ObjectTranslucency) is checked there, not here.
  */
 export const TRANSLUCENT_SURFACE_KEY = 'acTranslucentSurface';
+
+/** texture.userData key: the RGBA image has a texel with alpha below 128 (cached by textureHasCutouts). */
+const TEXTURE_CUTOUTS_KEY = 'acHasCutouts';
+
+/**
+ * Whether a texture draws see-through texels: any alpha below 128 in its RGBA image. A Translucent surface
+ * blends with SRCALPHA, so those texels are holes in the colour pass, while three's shadow depth pass (no
+ * alpha test) would draw them solid. An image that is not readable RGBA counts as having cut-outs. Scanned
+ * once per texture, and only for Translucent-only surfaces.
+ */
+export function textureHasCutouts(texture: THREE.Texture): boolean {
+  const cached = texture.userData?.[TEXTURE_CUTOUTS_KEY];
+  if (typeof cached === 'boolean') return cached;
+  const img = texture.image as { data?: unknown; width?: number; height?: number } | null;
+  let cut = true;
+  if (img && img.data instanceof Uint8Array && img.width && img.height && img.data.length >= img.width * img.height * 4) {
+    cut = false;
+    const d = img.data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 128) { cut = true; break; }
+  }
+  if (texture.userData) texture.userData[TEXTURE_CUTOUTS_KEY] = cut;
+  return cut;
+}
 
 /** The three.js material state SetSurface leaves for a surface. */
 export interface SurfaceMaterialState {
@@ -212,7 +236,8 @@ export function surfaceMaterialState(
     forceSinglePass: true,
     clipList: !materialHasAlpha && surfaceDelayList(type) === 'clip',
     translucentOnly: !materialHasAlpha && (type & SurfaceType.Translucent) !== 0
-      && (type & (SurfaceType.Alpha | SurfaceType.InvAlpha | SurfaceType.Additive | SurfaceType.Base1ClipMap)) === 0,
+      && (type & (SurfaceType.Alpha | SurfaceType.InvAlpha | SurfaceType.Additive | SurfaceType.Base1ClipMap)) === 0
+      && (texture === null || !textureHasCutouts(texture)),
   };
   // curr_alpha: (1 − translucency) × 255 for a Translucent surface (SetSurface :399158).
   if ((type & SurfaceType.Translucent) !== 0) out.opacity = 1 - translucency;

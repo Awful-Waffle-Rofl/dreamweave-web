@@ -27,6 +27,7 @@ import type { GfxController, GfxState } from '../packages/renderer/src/dreamweav
 import { applyRetailLighting, CULL_NONE_DEFINE, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialState, surfaceMeshHooks, TRANSLUCENT_SURFACE_KEY } from '../packages/renderer/src/models/MaterialFactory.js';
 import { SH_MIN_TRANSLUCENT_CASTER_OPACITY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
+import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 
@@ -177,11 +178,17 @@ describe('Phase 4: the caster rule', () => {
 
   it('a Translucent-only surface casts as opaque from 25% opacity; any other blend, or a part fade, never does', () => {
     expect(SH_MIN_TRANSLUCENT_CASTER_OPACITY).toBe(0.25);
-    const tex = new THREE.Texture();
+    // 2x2 RGBA images: one fully opaque, one with a single see-through texel.
+    const rgba = (lowAlpha: number | null): THREE.DataTexture => {
+      const d = new Uint8Array(16).fill(255);
+      if (lowAlpha !== null) d[7] = lowAlpha;
+      return new THREE.DataTexture(d, 2, 2, THREE.RGBAFormat);
+    };
+    const tex = rgba(null);
     // Built through the real surface path, so the tag the rule reads is the one the factory writes.
-    const surf = (type: number, translucency: number, fade = false): THREE.Material => {
+    const surf = (type: number, translucency: number, fade = false, t: THREE.Texture | null = tex): THREE.Material => {
       const m = new THREE.MeshLambertMaterial();
-      applySurfaceMaterialState(m, surfaceMaterialState(type, translucency, tex, fade));
+      applySurfaceMaterialState(m, surfaceMaterialState(type, translucency, t, fade));
       return applyRetailLighting(m, 'object');
     };
     const rows: Array<[string, THREE.Material, ReturnType<typeof casterClassOf>]> = [
@@ -195,7 +202,12 @@ describe('Phase 4: the caster rule', () => {
       ['Additive + Translucent 0x10012', surf(0x10012, 0.25), null],
       ['clip-map + Translucent 0x14', surf(0x14, 0.25), null],
       ['opaque 0x2 faded (part alpha)', surf(0x2, 0, true), null],
-      ['0x12 faded (part alpha)', surf(0x12, 0.25, true), null],
+      ['0x12 particle fade (materialHasAlpha)', surf(0x12, 0.25, true), null],
+      ['0x12 texel alpha 127 (cut-out)', surf(0x12, 0.25, false, rgba(127)), null],
+      ['0x12 texel alpha 128', surf(0x12, 0.25, false, rgba(128)), 'opaque'],
+      ['0x12 unreadable image', surf(0x12, 0.25, false, new THREE.Texture()), null],
+      ['solid-colour 0x11 t=0.5 (no texture)', surf(0x11, 0.5, false, null), 'opaque'],
+      ['tagged + AC_CULL_NONE', (() => { const m = surf(0x12, 0.25) as THREE.Material & { defines?: Record<string, unknown> }; m.defines = { ...(m.defines ?? {}), [CULL_NONE_DEFINE]: '' }; return m; })(), null],
     ];
     for (const [name, m, want] of rows) expect([name, casterClassOf(m)]).toEqual([name, want]);
 
@@ -205,6 +217,16 @@ describe('Phase 4: the caster rule', () => {
     expect(m.userData[TRANSLUCENT_SURFACE_KEY]).toBe(true);
     applySurfaceMaterialState(m, surfaceMaterialState(0x112, 0.25, tex));
     expect(m.userData[TRANSLUCENT_SURFACE_KEY]).toBeUndefined();
+
+    // A real part fade (ObjectTranslucency): the faded copy keeps the tag but no longer casts, even above 25%.
+    const part = new THREE.Group();
+    const faded = new THREE.Mesh(box(), surf(0x12, 0.25));
+    part.add(faded);
+    setPartTranslucency(part, 0.3); // opacity 0.75 * 0.7 = 0.525
+    const fm = faded.material as THREE.Material;
+    expect([fm.userData[TRANSLUCENT_SURFACE_KEY], fm.opacity > SH_MIN_TRANSLUCENT_CASTER_OPACITY, casterClassOf(fm)]).toEqual([true, true, null]);
+    setPartTranslucency(part, 0); // restored: casts again
+    expect(casterClassOf(faded.material as THREE.Material)).toBe('opaque');
 
     // And the mesh path: a crystal-shaped mesh is flagged, settles and casts with DoubleSide.
     const crystal = new THREE.Mesh(box(), surf(0x12, 0.25));
