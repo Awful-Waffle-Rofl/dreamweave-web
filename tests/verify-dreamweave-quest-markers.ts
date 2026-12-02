@@ -204,7 +204,6 @@ describe('chooseQuestMarkers', () => {
 describe('QuestMarkerOverlay', () => {
   const choice = (guid: number, status: QuestStatus, lift = 3) => ({ guid, status, lift, dist: 1 });
   const mk = () => new THREE.Texture();
-  const still = () => true;
   const meshesOf = (o: THREE.Object3D) => o.children[0].children as THREE.Mesh[]; // [outline, body]
   const bodyOf = (o: QuestMarkerOverlay, g: number) => meshesOf(o.markerOf(g)!)[1];
   const camera = (x = 0, y = 0, z = 5) => {
@@ -221,7 +220,7 @@ describe('QuestMarkerOverlay', () => {
   });
 
   it('shares one body material per status and one geometry pair per glyph kind', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk, still);
+    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
     o.setMarkers([choice(1, 1), choice(2, 1), choice(3, 2), choice(4, 3)]);
     const [out1, b1] = meshesOf(o.markerOf(1)!);
     const [out2, b2] = meshesOf(o.markerOf(2)!);
@@ -242,7 +241,7 @@ describe('QuestMarkerOverlay', () => {
 
   it('pools: a removed marker group is reused, and clear removes the group from the scene', () => {
     const scene = new THREE.Scene();
-    const o = new QuestMarkerOverlay(scene, mk, still);
+    const o = new QuestMarkerOverlay(scene, mk);
     expect(scene.children).not.toContain(o.group);
     o.setMarkers([choice(1, 1), choice(2, 1), choice(3, 3)]);
     expect(scene.children).toContain(o.group);
@@ -258,7 +257,7 @@ describe('QuestMarkerOverlay', () => {
   });
 
   it('a pooled marker reused for the other glyph kind takes that kind\'s geometry', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk, still);
+    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
     o.setMarkers([choice(1, 1)]);
     const askGeo = bodyOf(o, 1).geometry;
     o.setMarkers([choice(2, 3)]);
@@ -266,34 +265,31 @@ describe('QuestMarkerOverlay', () => {
   });
 
   it('follow: the root sits at the object plus lift, a null position hides it', () => {
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk, still);
+    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
     o.setMarkers([choice(1, 1), choice(2, 1), choice(3, 3)]);
-    o.follow((g) => (g === 3 ? null : { x: 10, y: 1, z: 20 }), camera(), 0);
+    o.follow((g) => (g === 3 ? null : { x: 10, y: 1, z: 20 }), camera());
     expect(o.markerOf(1)!.position.toArray()).toEqual([10, 4, 20]);
     expect(o.markerOf(1)!.visible).toBe(true);
     expect(o.markerOf(3)!.visible).toBe(false);
   });
 
-  it('follow: yaws toward the camera; sways and bobs unless motion is reduced', () => {
-    const at = (reduced: boolean, ms: number) => {
-      const o = new QuestMarkerOverlay(new THREE.Scene(), mk, () => reduced);
-      o.setMarkers([choice(7, 1)]);
-      o.follow(() => ({ x: 0, y: 0, z: 0 }), camera(5, 0, 0), ms); // camera due +X: face = atan2(5, 0) = pi/2
-      return o.markerOf(7)!.children[0];
-    };
-    const r = at(true, 777);
-    expect(r.rotation.y).toBeCloseTo(Math.PI / 2, 9);
-    expect(r.position.y).toBe(0);
-    const m = at(false, 777);
-    const phase = (7 * 0.618) % (2 * Math.PI);
-    expect(m.rotation.y).toBeCloseTo(Math.PI / 2 + 0.35 * Math.sin(0.777 * 1.3 + phase), 9);
-    expect(m.position.y).toBeCloseTo(0.03 * Math.sin(0.777 * 2.0 + phase), 9);
+  it('follow: yaws toward the camera and holds still (no sway, no bob)', () => {
+    const o = new QuestMarkerOverlay(new THREE.Scene(), mk);
+    o.setMarkers([choice(7, 1)]);
+    const cam = camera(5, 0, 0); // camera due +X: face = atan2(5, 0) = pi/2
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam);
+    const inner = o.markerOf(7)!.children[0];
+    expect(inner.rotation.y).toBeCloseTo(Math.PI / 2, 9);
+    expect(inner.position.y).toBe(0);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam); // a later frame: nothing moves
+    expect(inner.rotation.y).toBeCloseTo(Math.PI / 2, 9);
+    expect(inner.position.y).toBe(0);
   });
 
   it('dispose frees all 8 shared resources, empties the scene, and setMarkers afterwards rebuilds fresh ones', () => {
     const scene = new THREE.Scene();
     const textures: THREE.Texture[] = [];
-    const o = new QuestMarkerOverlay(scene, () => { const t = new THREE.Texture(); textures.push(t); return t; }, still);
+    const o = new QuestMarkerOverlay(scene, () => { const t = new THREE.Texture(); textures.push(t); return t; });
     o.setMarkers([choice(1, 1), choice(2, 3)]);
     const [out, body] = meshesOf(o.markerOf(1)!);
     const [outBang, bang] = meshesOf(o.markerOf(2)!);
@@ -320,7 +316,7 @@ describe('QuestMarkerOverlay', () => {
 
   it('warmupObject: one far-away marker built from the shared geometry and materials, removed by dispose', () => {
     const scene = new THREE.Scene();
-    const o = new QuestMarkerOverlay(scene, mk, still);
+    const o = new QuestMarkerOverlay(scene, mk);
     const warm = o.warmupObject();
     expect(o.warmupObject()).toBe(warm);
     scene.add(warm);
@@ -337,7 +333,7 @@ describe('QuestMarkerOverlay', () => {
 
   it('a matcap that cannot be drawn still shows: a flat material in the status colour', () => {
     let calls = 0;
-    const o = new QuestMarkerOverlay(new THREE.Scene(), () => { calls++; return null; }, still);
+    const o = new QuestMarkerOverlay(new THREE.Scene(), () => { calls++; return null; });
     for (let i = 0; i < 5; i++) o.setMarkers([choice(1, 1), choice(2, 3)]);
     expect(o.count).toBe(2);
     expect(calls).toBe(2); // once per status, not every tick
@@ -346,22 +342,6 @@ describe('QuestMarkerOverlay', () => {
     expect(mat.color.getHex()).toBe(new THREE.Color(QUEST_MARKER_COLORS.available).getHex());
     expect((bodyOf(o, 2).material as THREE.MeshBasicMaterial).color.getHex()).toBe(new THREE.Color(QUEST_MARKER_COLORS.turnIn).getHex());
     expect(mat.fog).toBe(false);
-  });
-
-  it('reduced motion is re-read on each setMarkers tick', () => {
-    let reduced = true;
-    const o = new QuestMarkerOverlay(new THREE.Scene(), mk, () => reduced);
-    o.setMarkers([choice(7, 1)]);
-    const inner = o.markerOf(7)!.children[0];
-    const cam = camera(0, 0, 5);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam, 777);
-    expect(inner.position.y).toBe(0);
-    reduced = false;
-    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam, 777);
-    expect(inner.position.y).toBe(0); // not until the next tick
-    o.setMarkers([choice(7, 1)]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam, 777);
-    expect(inner.position.y).not.toBe(0);
   });
 
   it('matcap(): flips the canvas on X before any paint call (view-space normals are not mirrored by the camera)', () => {
@@ -401,9 +381,9 @@ describe('quest markers through the mirrored world camera', () => {
     cam.position.set(0, 0, 5);
     cam.lookAt(0, 0, 0);
     cam.updateMatrixWorld(true);
-    const o = new QuestMarkerOverlay(new THREE.Scene(), () => new THREE.Texture(), () => true);
+    const o = new QuestMarkerOverlay(new THREE.Scene(), () => new THREE.Texture());
     o.setMarkers([{ guid: 1, status: QuestStatus.Available, lift: 0, dist: 1 }]);
-    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam, 0);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }), cam);
     o.markerOf(1)!.updateMatrixWorld(true);
     return { cam, o, inner: o.markerOf(1)!.children[0], body: o.markerOf(1)!.children[0].children[1] as THREE.Mesh };
   }
