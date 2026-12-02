@@ -1,0 +1,89 @@
+/**
+ * Enhanced Graphics far shading, optional full-resolution normals on reduced terrain LOD meshes
+ * (dreamweave/gfx/farShading, Task 8). Default off: the no-opts output must stay byte-identical.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  BlockDirection, LandblockMesh, buildLandblockLod, fullResGridNormals, type LandblockData,
+} from '../packages/renderer/src/terrain/LandblockMesh.js';
+
+function synth(): LandblockData {
+  const heights: number[] = [];
+  for (let x = 0; x < 9; x++) for (let y = 0; y < 9; y++) heights.push(((x * 7 + y * 13 + x * y * 3) % 23) + (x > 4 ? 5 : 0));
+  return { heights, landblockId: 0xa9b4ffff };
+}
+
+// Golden normals captured by running the PRE-CHANGE buildLandblockLod (this branch's base, d66a136) on synth().
+const GOLDEN_S4: number[] = [-0.31632113456726074, 0.94527268409729, 0.08000294864177704, -0.26261135935783386, 0.9284775257110596, -0.26261135935783386, -0.41404274106025696, 0.9101295471191406, 0.015256809070706367, -0.014399483799934387, 0.9995917677879333, 0.02467629313468933, 0.2780055105686188, 0.9531617760658264, -0.1191452220082283, -0.08173626661300659, 0.9455090165138245, 0.31516963243484497, -0.1108202338218689, 0.9839032292366028, -0.14019034802913666, -0.12431468814611435, 0.9820924997329712, -0.14156317710876465, -0.29177483916282654, 0.9442485570907593, 0.15251901745796204, -0.14941249787807465, 0.9746200442314148, 0.16670839488506317, -0.15021219849586487, 0.9886518716812134, 0.0019396300194784999, -0.20586466789245605, 0.9661961197853088, -0.15519294142723083, 0.11566387116909027, 0.9905385971069336, -0.07385893911123276, -0.09376697987318039, 0.9840245246887207, -0.1513388752937317, -0.2543957829475403, 0.9651939868927002, 0.06069021672010422, -0.19097915291786194, 0.9796670079231262, 0.06147820129990578, -0.21847324073314667, 0.96808922290802, 0.12277079373598099, -0.23141518235206604, 0.9613035917282104, -0.14947368204593658, 0.023405341431498528, 0.9991356730461121, -0.0343530997633934, 0.3370220363140106, 0.9353434443473816, 0.107464998960495, 0.3446277976036072, 0.9190074801445007, -0.19145989418029785, 0.036520447582006454, 0.998504102230072, -0.04069237783551216, -0.17257048189640045, 0.9848658442497253, 0.016085848212242126, 0.5014930367469788, 0.8442225456237793, 0.1891903430223465, 0.2745625972747803, 0.941357433795929, -0.1961161345243454];
+const GOLDEN_S2: number[] = [-0.1227647066116333, 0.9820491671562195, -0.14320695400238037, -0.15622764825820923, 0.9783331751823425, -0.13585692644119263, -0.18291322886943817, 0.9755372405052185, -0.12194215506315231, -0.15194281935691833, 0.9749411940574646, -0.16249020397663116, -0.17800338566303253, 0.9706761837005615, -0.16156280040740967, -0.09956609457731247, 0.9938644170761108, -0.0481681190431118, -0.21959112584590912, 0.9589110612869263, -0.17963650822639465, -0.10399555414915085, 0.9939637184143066, -0.03494289144873619, 0.17808693647384644, 0.9497969746589661, 0.25723668932914734];
+const GOLDEN_S1: number[] = [-0.07761707156896591, 0.9958810210227966, -0.04686805605888367, 0, 0.9922778606414795, -0.12403473258018494, -0.15430335700511932, 0.9875414371490479, 0.030860669910907745, -0.07761707156896591, 0.9958810210227966, -0.04686805605888367];
+const GOLDEN_S4N: number[] = [-0.31632113456726074, 0.94527268409729, 0.08000294864177704, -0.26261135935783386, 0.9284775257110596, -0.26261135935783386, -0.41404274106025696, 0.9101295471191406, 0.015256809070706367, -0.16961564123630524, 0.9770427346229553, -0.1289111226797104, -0.18291322886943817, 0.9755372405052185, -0.12194215506315231, -0.08173626661300659, 0.9455090165138245, 0.31516963243484497, -0.1108202338218689, 0.9839032292366028, -0.14019034802913666, -0.12431468814611435, 0.9820924997329712, -0.14156317710876465, -0.2300521284341812, 0.9731746315956116, 0.0026663357857614756, -0.17603641748428345, 0.9750249981880188, -0.1354159563779831, 0.13063257932662964, 0.991384744644165, -0.009561372920870781, -0.05799379199743271, 0.9533942937850952, -0.29610130190849304, 0.11566387116909027, 0.9905385971069336, -0.07385893911123276, -0.09376697987318039, 0.9840245246887207, -0.1513388752937317, -0.13593366742134094, 0.9904016852378845, -0.025029759854078293, -0.18529987335205078, 0.9083096981048584, -0.37501657009124756, -0.21711181104183197, 0.9616347551345825, -0.16769324243068695, -0.23141518235206604, 0.9613035917282104, -0.14947368204593658, 0.040284715592861176, 0.999186098575592, -0.002075802767649293, 0.3339741826057434, 0.9285599589347839, 0.16198031604290009, -0.49590542912483215, 0.8501236438751221, -0.17710909247398376, -0.2486119121313095, 0.9137961268424988, -0.32119885087013245, -0.17257048189640045, 0.9848658442497253, 0.016085848212242126, 0.4692181646823883, 0.8562237024307251, 0.21613715589046478, 0.18054243922233582, 0.962893009185791, -0.2006027102470398];
+const GOLDEN_S2E: number[] = [-0.1227647066116333, 0.9820491671562195, -0.14320695400238037, -0.15622764825820923, 0.9783331751823425, -0.13585692644119263, -0.18291322886943817, 0.9755372405052185, -0.12194215506315231, -0.15194281935691833, 0.9749411940574646, -0.16249020397663116, -0.10214988142251968, 0.9869473576545715, -0.12450020760297775, -0.038362231105566025, 0.9936230778694153, -0.10602585226297379, -0.10685157030820847, 0.992114245891571, -0.06551346927881241, 0.05497315898537636, 0.9978935122489929, -0.03444540128111839, 0.1842016726732254, 0.982408881187439, 0.030700277537107468];
+
+const D = BlockDirection;
+const lod = (side: 8 | 4 | 2 | 1, dir: BlockDirection = D.IN_VIEWER_BLOCK) => ({ sideCells: side, dir });
+
+describe('buildLandblockLod default normals (no-behaviour-change pin)', () => {
+  it.each([
+    ['side 4', 4, D.IN_VIEWER_BLOCK, GOLDEN_S4],
+    ['side 2', 2, D.IN_VIEWER_BLOCK, GOLDEN_S2],
+    ['side 1', 1, D.IN_VIEWER_BLOCK, GOLDEN_S1],
+    ['side 4 north transition', 4, D.NORTH_OF_VIEWER, GOLDEN_S4N],
+    ['side 2 east transition', 2, D.EAST_OF_VIEWER, GOLDEN_S2E],
+  ] as const)('%s equals the pre-change output exactly', (_n, side, dir, golden) => {
+    expect(Array.from(buildLandblockLod(synth(), lod(side, dir)).geometry.normals)).toEqual(golden);
+    expect(Array.from(buildLandblockLod(synth(), lod(side, dir), {}).geometry.normals)).toEqual(golden);
+    expect(Array.from(buildLandblockLod(synth(), lod(side, dir), { fullResNormals: false }).geometry.normals)).toEqual(golden);
+  });
+});
+
+describe('buildLandblockLod fullResNormals', () => {
+  it('side 2 vertex (1, 1) takes the full-grid normal at (4, 4)', () => {
+    const lb = synth();
+    const full = fullResGridNormals(lb);
+    const n = buildLandblockLod(lb, lod(2), { fullResNormals: true }).geometry.normals;
+    const v = 1 * 3 + 1;
+    for (let k = 0; k < 3; k++) expect(n[v * 3 + k]).toBeCloseTo(full[(4 * 9 + 4) * 3 + k], 6);
+  });
+  it('every coarse vertex takes the normal at (x * stride, y * stride)', () => {
+    const lb = synth();
+    const full = fullResGridNormals(lb);
+    for (const side of [4, 2, 1] as const) {
+      const stride = 8 / side, svc = side + 1;
+      const n = buildLandblockLod(lb, lod(side), { fullResNormals: true }).geometry.normals;
+      for (let x = 0; x < svc; x++) for (let y = 0; y < svc; y++) for (let k = 0; k < 3; k++)
+        expect(n[(x * svc + y) * 3 + k]).toBeCloseTo(full[((x * stride) * 9 + y * stride) * 3 + k], 6);
+    }
+  });
+  it('a transition edge vertex keeps its coarse normal', () => {
+    const lb = synth();
+    const base = buildLandblockLod(lb, lod(4, D.NORTH_OF_VIEWER)).geometry.normals;
+    const opt = buildLandblockLod(lb, lod(4, D.NORTH_OF_VIEWER), { fullResNormals: true }).geometry.normals;
+    for (let x = 0; x <= 4; x++) {
+      const v = x * 5 + 4; // north edge (y = side)
+      for (let k = 0; k < 3; k++) expect(opt[v * 3 + k]).toBe(base[v * 3 + k]);
+    }
+    const i = (2 * 5 + 2) * 3; // an interior vertex does change
+    expect([opt[i], opt[i + 1], opt[i + 2]]).not.toEqual([base[i], base[i + 1], base[i + 2]]);
+  });
+  it('fullResGridNormals matches the full-resolution mesh normals', () => {
+    const lb = synth();
+    const mesh = new LandblockMesh(lb).geometry.normals;
+    const full = fullResGridNormals(lb);
+    for (let i = 0; i < full.length; i++) expect(full[i]).toBeCloseTo(mesh[i], 6);
+  });
+  it('side 8 is identical with or without the option', () => {
+    const lb = synth();
+    const a = buildLandblockLod(lb, lod(8)).geometry.normals;
+    const b = buildLandblockLod(lb, lod(8), { fullResNormals: true }).geometry.normals;
+    expect(Array.from(b)).toEqual(Array.from(a));
+  });
+  it('every normal is unit length', () => {
+    const lb = synth();
+    expect(fullResGridNormals(lb).length).toBe(81 * 3);
+    const all = [fullResGridNormals(lb)];
+    for (const side of [8, 4, 2, 1] as const) for (const o of [false, true])
+      all.push(buildLandblockLod(lb, lod(side, D.WEST_OF_VIEWER), { fullResNormals: o }).geometry.normals);
+    for (const arr of all) for (let i = 0; i < arr.length; i += 3) expect(Math.hypot(arr[i], arr[i + 1], arr[i + 2])).toBeCloseTo(1, 6);
+  });
+});

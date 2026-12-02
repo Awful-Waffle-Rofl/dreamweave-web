@@ -457,7 +457,9 @@ export interface LandblockLodMesh extends BlockLod {
  * UVs are in CELL units (0..side across the block): a reduced block draws
  * one TexMerge surface per cell, built at the reduced size (TerrainRenderer).
  */
-export function buildLandblockLod(landblock: LandblockData, lod: BlockLod): LandblockLodMesh {
+export function buildLandblockLod(
+  landblock: LandblockData, lod: BlockLod, opts?: { fullResNormals?: boolean },
+): LandblockLodMesh {
   const side = lod.sideCells;
   const stride = 8 / side;
   const svc = side + 1;
@@ -480,7 +482,12 @@ export function buildLandblockLod(landblock: LandblockData, lod: BlockLod): Land
     }
   }
 
-  if (lod.dir !== BlockDirection.IN_VIEWER_BLOCK && side > 1 && side < 8) {
+  // Opt-in: each vertex takes the full-resolution normal at its grid point,
+  // read before transAdjust moves any edge height.
+  const fullNormals = opts?.fullResNormals && side < 8 ? fullResGridNormals(landblock) : null;
+
+  const transitional = lod.dir !== BlockDirection.IN_VIEWER_BLOCK && side > 1 && side < 8;
+  if (transitional) {
     transAdjust(positions, side, lod.dir, heightAt);
   }
 
@@ -507,6 +514,17 @@ export function buildLandblockLod(landblock: LandblockData, lod: BlockLod): Land
   }
 
   const normals = computeSmoothNormals(positions, indices);
+  if (fullNormals) {
+    for (let x = 0; x < svc; x++) {
+      for (let y = 0; y < svc; y++) {
+        // A transition edge keeps its coarse normal so the seam stays retail.
+        if (transitional && isTransitionEdgeVertex(x, y, side, lod.dir)) continue;
+        const v = (x * svc + y) * 3;
+        const f = ((x * stride) * 9 + y * stride) * 3;
+        normals[v] = fullNormals[f]; normals[v + 1] = fullNormals[f + 1]; normals[v + 2] = fullNormals[f + 2];
+      }
+    }
+  }
   const geometry = new LandblockGeometry(positions, normals, uvs, indices);
 
   // Per-cell texturing inputs from the corner vertices' terrain words.
@@ -534,6 +552,63 @@ export function buildLandblockLod(landblock: LandblockData, lod: BlockLod): Land
     }
   }
   return { ...lod, geometry, cellTerrainTypes, cellRoadMasks, cellCornerTerrainTypes, cellCornerRoadBits };
+}
+
+/**
+ * Whether vertex (x, y) lies on an edge transAdjust may move: the far edge(s)
+ * the direction names, plus (4-cell, pure N/S/E/W) the near edge.
+ */
+function isTransitionEdgeVertex(x: number, y: number, side: number, dir: BlockDirection): boolean {
+  const D = BlockDirection;
+  const n = dir === D.NORTHWEST_OF_VIEWER || dir === D.NORTH_OF_VIEWER || dir === D.NORTHEAST_OF_VIEWER;
+  const w = dir === D.NORTHWEST_OF_VIEWER || dir === D.WEST_OF_VIEWER || dir === D.SOUTHWEST_OF_VIEWER;
+  const s = dir === D.SOUTHWEST_OF_VIEWER || dir === D.SOUTH_OF_VIEWER || dir === D.SOUTHEAST_OF_VIEWER;
+  const e = dir === D.SOUTHEAST_OF_VIEWER || dir === D.EAST_OF_VIEWER || dir === D.NORTHEAST_OF_VIEWER;
+  if ((n && y === side) || (w && x === 0) || (s && y === 0) || (e && x === side)) return true;
+  if (side !== 4) return false;
+  // The near edge of a 4-cell block is the one opposite the named direction.
+  return (dir === D.NORTH_OF_VIEWER && y === 0) || (dir === D.SOUTH_OF_VIEWER && y === side)
+    || (dir === D.EAST_OF_VIEWER && x === 0) || (dir === D.WEST_OF_VIEWER && x === side);
+}
+
+/**
+ * The 81 full-resolution vertex normals of a landblock, x-major (index
+ * x * 9 + y, three floats each): the unit face normals of the full 8x8 mesh
+ * (cell diagonals from computeCellSplitDir) summed with equal weight and
+ * normalized, the same rule as LandblockMesh.buildGeometry.
+ */
+export function fullResGridNormals(landblock: LandblockData): Float32Array {
+  const heightAt = (fx: number, fy: number): number => {
+    const raw = landblock.heights[fx * 9 + fy];
+    return landblock.landHeightTable ? landblock.landHeightTable[raw] : raw * 2;
+  };
+  const positions = new Float32Array(81 * 3);
+  for (let x = 0; x < 9; x++) {
+    for (let y = 0; y < 9; y++) {
+      const v = x * 9 + y;
+      positions[v * 3] = x * 24;
+      positions[v * 3 + 1] = heightAt(x, y);
+      positions[v * 3 + 2] = y * 24;
+    }
+  }
+  const indices = new Uint16Array(64 * 6);
+  const hasId = landblock.landblockId !== undefined;
+  const bx = hasId ? landblockX(landblock.landblockId!) : 0;
+  const by = hasId ? landblockY(landblock.landblockId!) : 0;
+  let ii = 0;
+  for (let x = 0; x < 8; x++) {
+    for (let y = 0; y < 8; y++) {
+      const sw = x * 9 + y, se = (x + 1) * 9 + y, nw = x * 9 + y + 1, ne = (x + 1) * 9 + y + 1;
+      if (hasId ? computeCellSplitDir(bx, by, x, y) : true) {
+        indices[ii++] = sw; indices[ii++] = nw; indices[ii++] = se;
+        indices[ii++] = se; indices[ii++] = nw; indices[ii++] = ne;
+      } else {
+        indices[ii++] = sw; indices[ii++] = nw; indices[ii++] = ne;
+        indices[ii++] = sw; indices[ii++] = ne; indices[ii++] = se;
+      }
+    }
+  }
+  return computeSmoothNormals(positions, indices);
 }
 
 /**
