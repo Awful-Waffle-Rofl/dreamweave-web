@@ -188,11 +188,13 @@ describe('installHaze', () => {
     let t = 0;
     createHazeInstaller(() => t)(rt as never);
     const on = { ...NO_EFFECTS, hemi: true, haze: true };
+    const retail = { near: 150, far: 2400 };
+    // A real frame: the hook, then the sky's fog tick calling the extension (once installed).
     const frames = (seconds: number, step = 0.1): void => {
-      for (let i = 0; i < Math.round(seconds / step); i++) { t += step; hook!.before!({}); }
+      for (let i = 0; i < Math.round(seconds / step); i++) { t += step; hook!.before!({}); ext?.({ ...retail }); }
     };
     return {
-      camera, flags, infos, frames, ext: () => ext, proj: () => projUpdates,
+      camera, flags, infos, frames, retail, ext: () => ext, proj: () => projUpdates,
       enable: () => listener!(on, env), disable: () => listener!({ ...on, haze: false }, env), classic: () => listener!(NO_EFFECTS, env),
       prime: () => { t += 0.1; hook!.before!({}); },
     };
@@ -202,9 +204,74 @@ describe('installHaze', () => {
 
   it('(a) NO_EFFECTS from a fresh install leaves no extension and far 4000', async () => {
     const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    expect(r.ext()).not.toBeNull();
+    expect(r.camera.far).toBe(6192);
     r.classic();
     expect(r.ext()).toBeNull();
     expect(r.camera.far).toBe(4000);
+  });
+
+  it('first engage at night (retail far 400) starts the ease at 400, never 2400', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.retail.near = 0; r.retail.far = 400;
+    r.enable();
+    r.prime();
+    const first = r.ext()!({ near: 0, far: 400 });
+    expect(first.far).toBe(400);
+    let prev = first.far;
+    for (let i = 0; i < 12; i++) {
+      r.frames(0.1);
+      const f = r.ext()!({ near: 0, far: 400 }).far;
+      expect(f).toBeGreaterThanOrEqual(prev);
+      expect(f).toBeLessThanOrEqual(6000);
+      prev = f;
+    }
+    expect(prev).toBeGreaterThan(400);
+  });
+
+  it('release does not stall when the retail far drifts by under a metre', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    r.retail.far = 2400.5;
+    r.frames(0.1);
+    r.flags.sealed = true;
+    r.frames(2.5);
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(4000);
+  });
+
+  it('a guard flipping mid-ease and back never jumps the fog or the far plane', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(0.5);
+    const fogs: number[] = [r.ext()!({ near: 150, far: 2400 }).far];
+    const fars: number[] = [r.camera.far];
+    r.flags.map = true;
+    for (let i = 0; i < 3; i++) { r.frames(0.1); fogs.push(r.ext()!({ near: 150, far: 2400 }).far); fars.push(r.camera.far); }
+    r.flags.map = false;
+    for (let i = 0; i < 12; i++) { r.frames(0.1); fogs.push(r.ext()!({ near: 150, far: 2400 }).far); fars.push(r.camera.far); }
+    for (let i = 1; i < fogs.length; i++) expect(Math.abs(fogs[i]! - fogs[i - 1]!)).toBeLessThanOrEqual(3600 * 0.1 + 1e-6);
+    for (let i = 1; i < fars.length; i++) expect(Math.abs(fars[i]! - fars[i - 1]!)).toBeLessThanOrEqual(3600 * 0.1 + 1e-6);
+    expect(fogs[fogs.length - 1]).toBe(6000);
+  });
+
+  it('caps one frame at 0.25 s of ease after a long clock gap', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.prime();
+    r.ext()!({ near: 150, far: 2400 });
+    r.frames(5, 5);
+    const f = r.ext()!({ near: 150, far: 2400 }).far;
+    expect(f).toBeGreaterThan(2400);
+    expect(f).toBeLessThanOrEqual(2400 + 3600 * 0.25 + 1e-6);
   });
 
   it('(b) High, draw distance 15, ring 6384: after 1 s far is 6192 and the extension maps {150,2400} to {375,6000}', async () => {

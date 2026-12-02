@@ -29,10 +29,18 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
     let retailNear = 150;
     let target = RETAIL_FAR_M;
     let engaged = false; // extension installed
+    let fresh = false; // engaged, retail values not yet seen
     let lastT: number | null = null;
     let lastReason = 'off';
 
     const extension = (r: { near: number; far: number }): { near: number; far: number } => {
+      if (fresh) {
+        // The ease starts at the Sunny 2400; the first extension call learns the true retail far (night is 400), so start there.
+        fresh = false;
+        ease.snap(r.far);
+        target = r.far;
+        farState.fogEndM = r.far;
+      }
       retailFar = r.far;
       retailNear = r.near;
       const far = Math.max(0, Number.isFinite(ease.value) ? ease.value : r.far);
@@ -50,6 +58,7 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
     const release = (): void => {
       rt.env().fogHost()?.setFogExtension(null);
       engaged = false;
+      fresh = false;
       ease.snap(retailFar);
       target = retailFar;
       farState.fogEndM = retailFar;
@@ -71,7 +80,7 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
           ? effectiveFogEnd({ retailFar, target: HAZE_FOG_TARGET_M[tier], drawDistanceBlocks: env.effectiveDrawDistance(), ringOuterM: farState.ringOuterM })
           : retailFar;
         if (Math.abs(goal - target) >= 1) { target = goal; ease.set(goal); }
-        if (!engaged) { host.setFogExtension(extension); engaged = true; }
+        if (!engaged) { host.setFogExtension(extension); engaged = true; fresh = true; }
       } else {
         if (!engaged) { lastReason = guard; return; }
         if (Math.abs(retailFar - target) >= 1) { target = retailFar; ease.set(retailFar); }
@@ -79,7 +88,7 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       ease.step(dt);
       if (Math.abs(ease.value - target) < 1) ease.snap(target);
       farState.fogEndM = ease.value;
-      if (guard !== null && ease.value === retailFar) { release(); return; }
+      if (guard !== null && Math.abs(ease.value - retailFar) < 1) { release(); return; }
       setPlane(farPlaneFor(ease.value));
     };
 
