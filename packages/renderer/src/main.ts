@@ -209,6 +209,7 @@ import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController } from './dreamweave/autoplay/controller.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
+import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
@@ -9589,9 +9590,14 @@ async function main() {
       }),
       say: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
       maxEngageM: (_input, loadout) => (autoPlayRuntime ? loadoutEngageMaxM({ ...agentRangeInput(autoPlayRuntime.agent), ids: loadout.items.flatMap((i) => (i.id === undefined ? [] : [i.id])) }) : 10),
+      // Ring vs dungeon by the sealed-interior flag at turn-on; the anchor is where the character stands (agent global metres).
+      patrolPlan: async () => {
+        startAutoPlayRuntime();
+        return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null });
+      },
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
-    const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); } });
+    const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); }, setPatrol: (on) => { void autoPlay?.setPatrol(on); } });
     autoPlayHud = hud;
     autoPlay.onChange = (st) => hud.render(st);
   }

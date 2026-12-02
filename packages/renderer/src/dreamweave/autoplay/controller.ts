@@ -7,6 +7,12 @@
  * can take seconds), and the in-memory auto profile run with the engage filter as the engine's targetFilter. Anything
  * that turns it off during the gather (the player, a takeover, a portal, a Thread) wins: the routine is never started.
  *
+ * Patrol (design "Patrol"): turning it on turns Fight on and runs the same profile with the plan's route (patrolRing.ts
+ * outdoors) and its hold anchor, so fights stay within the patrol radius; after a fight the route walks on from its
+ * nearest point (RoutineEngine.resumeNearestAfterFight). Turning Patrol off keeps Fight on: the run restarts without the
+ * route. Turning Fight off turns Patrol off. A change while a run is going restarts it (the engine's module switches and
+ * settings are fixed at start), quietly.
+ *
  * Turning off: both toggles off, the routine stopped, the filter cleared, and one `[Auto]` line for every reason but the
  * player's own switch and a logout. The engine's own stops (death, a fault, a logout) arrive through its lifecycle
  * listener, which this chains, never replaces. Of the engine's reports only the allowlisted ones (copy.ts
@@ -15,6 +21,7 @@
  */
 import { generateLoadout, type Loadout, type LoadoutInput } from '../../agent/macro/defaultLoadout.js';
 import type { RoutineEngine } from '../../agent/RoutineEngine.js';
+import type { Route } from '@ac/shared';
 import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
 import { AUTO_COPY, engineReportCopy, type AutoCopyKey } from './copy.js';
@@ -38,7 +45,14 @@ export interface AutoPlayDeps {
   say(line: string): void;
   /** The largest engage range the loadout can produce (engage.ts loadoutEngageMaxM); unset: melee's. */
   maxEngageM?(input: LoadoutInput, loadout: Loadout): number;
+  /**
+   * Patrol's route and hold anchor from where the character stands now (main.ts: the ring outdoors, patrolRing.ts
+   * outdoorPatrolPlan; Task 6's tour in a dungeon), or why there is none (said as given). Unset: no Patrol.
+   */
+  patrolPlan?(): Promise<PatrolPlan | { refused: string }>;
 }
+
+export interface PatrolPlan { route: Route; hold: { x: number; y: number; meters: number } | null }
 
 /** The line each stop says; none for the player's own switch or a logout. */
 const STOP_LINE: Record<AutoStopReason, string | null> = {
@@ -72,10 +86,64 @@ export class AutoPlayController {
   async setFight(on: boolean): Promise<void> {
     if (!on) { this.stop('player'); return; }
     if (this.fight) return;
-    const zone = this.deps.threadState();
-    if (zone !== 'outside') { this.deps.say(zone === 'inside' ? AUTO_COPY.thread : AUTO_COPY.zoneUnknown); return; }
+    if (!this.zoneAllows()) return;
     const gen = ++this.gen;
     this.setState(true, this.patrol);
+    await this.launch(gen, null);
+  }
+
+  /** Patrol on: Fight on too, the run (re)started with the plan's route and hold. Off: Fight stays on, without the route. */
+  async setPatrol(on: boolean): Promise<void> {
+    if (!on) {
+      if (!this.patrol) return;
+      const gen = ++this.gen;
+      this.setState(true, false);
+      await this.launch(gen, null);
+      return;
+    }
+    if (this.patrol) return;
+    const planFor = this.deps.patrolPlan;
+    if (!planFor) return;
+    if (!this.zoneAllows()) return;
+    const gen = ++this.gen;
+    const wasFight = this.fight;
+    this.setState(true, true);
+    let plan: PatrolPlan | { refused: string };
+    try {
+      plan = await planFor.call(this.deps);
+    } catch {
+      if (gen === this.gen) this.stop('fault');
+      return;
+    }
+    if (gen !== this.gen || !this.patrol) return;
+    if ('refused' in plan) {
+      // Nothing changes but Patrol: Fight that was on stays on (its gather, if this bumped it, is begun again).
+      if (wasFight) {
+        this.setState(true, false);
+        this.deps.say(plan.refused);
+        if (!this.running) await this.launch(gen, null);
+      } else {
+        this.stop('player');
+        this.deps.say(plan.refused);
+      }
+      return;
+    }
+    await this.launch(gen, plan);
+  }
+
+  /** The Thread zone lets a toggle turn on; otherwise its one refusal line. */
+  private zoneAllows(): boolean {
+    const zone = this.deps.threadState();
+    if (zone === 'outside') return true;
+    this.deps.say(zone === 'inside' ? AUTO_COPY.thread : AUTO_COPY.zoneUnknown);
+    return false;
+  }
+
+  /**
+   * Gathers the loadout and starts the auto profile (with `plan`'s route and hold, for Patrol), replacing a run this
+   * controller has going. Anything that turned it off, or a newer start, during the gather wins.
+   */
+  private async launch(gen: number, plan: PatrolPlan | null): Promise<void> {
     let input: LoadoutInput;
     try {
       this.deps.startRuntime();
@@ -98,13 +166,26 @@ export class AutoPlayController {
     if (!routine) { this.stop('fault'); return; }
     let maxEngageM: number | undefined;
     try { maxEngageM = this.deps.maxEngageM?.(input, loadout); } catch { maxEngageM = undefined; }
+    // A run of ours already going (Fight, or Patrol before this change) is replaced, quietly: the switch stays on.
+    this.halt(routine);
     this.wire(routine);
     this.reported.clear();
     this.pendingReports = [];
     routine.targetFilter = this.deps.engage;
-    const r = routine.start(buildAutoProfile(loadout, undefined, maxEngageM === undefined ? {} : { maxEngageM }), 'player');
-    if (!r.ok) { routine.targetFilter = null; this.stop('fault'); return; }
+    routine.resumeNearestAfterFight = !!plan;
+    const r = routine.start(buildAutoProfile(loadout, plan?.route, maxEngageM === undefined ? {} : { maxEngageM }), 'player');
+    if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; this.stop('fault'); return; }
+    // After start (which releases any hold): the patrol radius round the anchor.
+    routine.setHold(plan?.hold ?? null);
     this.running = true;
+  }
+
+  /** Stops a run this controller started without turning anything off (its lifecycle stop is ours). */
+  private halt(routine: RoutineEngine): void {
+    if (!this.running) return;
+    this.running = false;
+    this.stopping = true;
+    try { routine.stop('auto-play: restarting', 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
   }
 
   /** Both toggles off and the routine stopped; one chat line for every reason but 'player' and 'logout'. */
@@ -117,7 +198,11 @@ export class AutoPlayController {
       try { routine.stop(`auto-play off (${reason})`, 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
     }
     this.running = false;
-    if (routine) routine.targetFilter = null;
+    if (routine) {
+      routine.targetFilter = null;
+      routine.resumeNearestAfterFight = false;
+      try { routine.setHold(null); } catch { /* releasing never throws into the caller */ }
+    }
     this.pendingReports = [];
     this.setState(false, false);
     const line = STOP_LINE[reason];

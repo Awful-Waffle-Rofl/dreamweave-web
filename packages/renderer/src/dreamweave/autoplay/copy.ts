@@ -11,6 +11,8 @@ export const AUTO_COPY = {
   noWeapon: '[Auto] Nothing to fight with: carry a weapon or caster you are trained in.',
   fault: '[Auto] Auto Fight stopped after an error.',
   nothingToAttack: '[Auto] Auto Fight has nothing to attack with: no usable weapon, spell or ammunition.',
+  patrolIndoors: '[Auto] Patrol works outdoors for now. Auto Fight works here.',
+  patrolNoPosition: '[Auto] Patrol is waiting for your position. Try again in a moment.',
 } as const;
 
 export type AutoCopyKey = keyof typeof AUTO_COPY;

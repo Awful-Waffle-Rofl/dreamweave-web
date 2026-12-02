@@ -433,6 +433,13 @@ export class RoutineEngine {
   targetFilter: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null = null;
   /** DreamWeave fork (auto-play Patrol): set or release hold-position's anchor from outside a rule. */
   setHold(hold: { x: number; y: number; meters: number } | null): void { this.hold = hold ? { ...hold } : null; }
+  /**
+   * DreamWeave fork (auto-play Patrol): after the macro has fought, a circular route's next leg starts from its point
+   * nearest the character (setNearestWaypoint), not the point it was heading for before the fight. Not reset by start().
+   */
+  resumeNearestAfterFight = false;
+  /** The macro has issued a step with a monster in range since the route's last leg began. */
+  private foughtSinceLeg = false;
   private settings: Record<string, string | number | boolean> = {};
   /** The profile a dry run is checking (another one than the running profile, maybe). */
   private checking: RoutineProfile | null = null;
@@ -537,6 +544,7 @@ export class RoutineEngine {
     this.navFromProfile = profile.navRoute;
     this.navFails = 0;
     this.navFailSaid = false;
+    this.foughtSinceLeg = false;
     this.navWhy = null;
     this.navStill = null;
     this.navIdleSaid.clear();
@@ -1506,6 +1514,7 @@ export class RoutineEngine {
         const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && !(lootDue && !inRange), idle: !inRange && !lootDue }));
         this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
         if (step) {
+          if (inRange) this.foughtSinceLeg = true;
           this.acting = step.label;
           this.busy = true;
           void this.runMacroStep(step).finally(() => { this.busy = false; this.acting = null; });
@@ -1549,6 +1558,7 @@ export class RoutineEngine {
       return;
     }
     if (inRange) {
+      this.foughtSinceLeg = true;
       if (lootDue && truthySetting(st.LootPriorityBoost)) steps.push({ kind: 'loot-nearby', meters: reach });
       steps.push({ kind: 'attack-nearest', meters: range });
     } else if (near) {
@@ -1582,7 +1592,8 @@ export class RoutineEngine {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
     vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o) && (!this.targetFilter || this.targetFilter(o));
     const filter = this.targetFilter;
-    vt.keepTarget = filter ? (o) => filter(o) : null;
+    // With a filter (auto-play), a target that leaves the held position's range is let go too, as attack-nearest does.
+    vt.keepTarget = filter ? (o) => filter(o) && this.holdOk(o) : null;
     vt.held = () => this.isHeld();
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
@@ -2333,6 +2344,10 @@ export class RoutineEngine {
       return;
     }
     try {
+      if (this.foughtSinceLeg) {
+        this.foughtSinceLeg = false;
+        if (this.resumeNearestAfterFight && n.route.mode === 'circular') this.setNearestWaypoint();
+      }
       // Follow/Nav Min (NavCloseStopRange): how near a waypoint counts as reaching it.
       const within = Math.max(0.5, Number(this.settings.NavCloseStopRange) || 2);
       const route = n.route, at = n.i;

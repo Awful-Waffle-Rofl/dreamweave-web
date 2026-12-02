@@ -1,6 +1,6 @@
 /**
- * DreamWeave auto-play HUD: the upper-left Automations icon, the hover tray of toggle icons (Fight now, Patrol
- * later), and the light that circles the icon's border while any automation is on.
+ * DreamWeave auto-play HUD: the upper-left Automations icon, the hover tray of toggle icons (Fight, and Patrol when
+ * given), and the light that circles the icon's border while any automation is on.
  *
  * One small DOM root on body, fixed in the upper-left under the status indicators (#hud-indicators is a 150x30 strip
  * at the HUD's top-left; the vitals plate is centred at the top, the radar top-right, chat along the bottom, so the
@@ -40,9 +40,11 @@ const SWORD_SVG =
   '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false">'
   + '<path fill="currentColor" d="M26 3l3 3-12.5 14.5-3-3zM11.5 18.5l2 2-1.5 1.5 3 3-1.5 1.5-3-3-2.5 2.5-2-2L8 21.5l-1.5-1.5 1.5-1.5 3 3z"/></svg>';
 
+/** Patrol: a pair of footprints (owner: feet). */
 const PATROL_SVG =
-  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false">'
-  + '<path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M6 16a10 10 0 0 1 17-7l3 3M26 16a10 10 0 0 1-17 7l-3-3M26 6v6h-6M6 26v-6h6"/></svg>';
+  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><g fill="currentColor">'
+  + '<ellipse cx="10" cy="13" rx="3.6" ry="6"/><ellipse cx="10.4" cy="22.5" rx="2.6" ry="2.4"/>'
+  + '<ellipse cx="22" cy="8" rx="3.6" ry="6"/><ellipse cx="21.6" cy="17.5" rx="2.6" ry="2.4"/></g></svg>';
 
 function css(): string {
   const r = `#${AUTO_HUD_ROOT_ID}`;
