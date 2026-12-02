@@ -302,7 +302,7 @@ describe('Phase 5: the soft pool term', () => {
       }
     }
     // Depth bands behind the plane (static hold): the light at depth h behind a floor facing up.
-    for (const h of [0.2, 0.5, 0.75, 1.0, 1.25, 1.5, 2]) for (const r99 of [false, true]) {
+    for (const h of [0.2, 0.5, 1.0, 1.4, 1.5, 1.6, 1.75, 1.9, 2.0, 2.5, 3]) for (const r99 of [false, true]) {
       const L = staticLight([0, -h, 0], 7), p: Rgb = [1.2, 0, 0];
       const gl = fns[r99 ? 1 : 0](L as unknown as GVal, p, UP, r99 ? 1 : 0) as number[];
       expect([h, r99, gl[0]]).toEqual([h, r99, expect.closeTo(pxPoolLight(L, p, UP, r99)[0], 9)]);
@@ -340,7 +340,7 @@ describe('Phase 5: the soft pool term', () => {
     expect(maxStep(soft)).toBeLessThan(0.01);
   });
 
-  it('a light in front of the face keeps retail\'s wrap; one just behind the plane is held at the grazing value, one deeper adds nothing', () => {
+  it('a light in front of the face keeps retail\'s wrap; one just behind the plane is held at the grazing value; one 2.5 m behind is retail\'s (zero at its foot)', () => {
     const L = staticLight([0, 0, 2.5], CEIL_FALLOFF);
     const facing = pxPoolLight(L, [0, 0, 0], [0, 0, 1])[0], grazing = pxPoolLight(L, [0, 0, 0], [1, 0, 0])[0];
     expect(facing).toBeGreaterThan(grazing);
@@ -348,8 +348,26 @@ describe('Phase 5: the soft pool term', () => {
     // Behind the plane by 0.3 m (within PX_POOL_HOLD[0]): exactly the grazing value at the same distance.
     const near = staticLight([0, 0, -0.3], CEIL_FALLOFF), side = staticLight([0.3, 0, 0], CEIL_FALLOFF);
     expect(pxPoolLight(near, [0, 0, 0], [0, 0, 1])[0]).toBeCloseTo(pxPoolLight(side, [0, 0, 0], [0, 0, 1])[0], 12);
-    expect(pxPoolLight(L, [0, 0, 0], [0, 0, -1])[0]).toBe(0); // 2.5 m behind: past PX_POOL_HOLD[1]
-    expect(PX_POOL_HOLD).toEqual([0.5, 1.5]);
+    expect(pxPoolLight(L, [0, 0, 0], [0, 0, -1])[0]).toBe(0); // 2.5 m behind: past PX_POOL_HOLD[1], retail's wrap
+    expect(PX_POOL_HOLD).toEqual([1.5, 2.0]);
+  });
+
+  it('the back face of a pillar beside a torch is lit at the hold value, 1/3 of the wrap, as the owner accepted (2026-12-01)', () => {
+    // A 1 m pillar along y; its front face at z = 0 facing +z, its back face at z = -1 facing -z. The torch stands
+    // `gap` in front of the front face, so the back face is gap + 1 m behind the light's plane.
+    for (const gap of [0.3, 0.4, 0.5]) {
+      const lp: Rgb = [0, 2, gap], torch = staticLight(lp, TORCH_FALLOFF);
+      for (const [x, y] of [[0, 2], [0.4, 1.5], [-0.3, 0.8]]) {
+        const back: Rgb = [x, y, -1];
+        const d = Math.hypot(back[0] - lp[0], back[1] - lp[1], back[2] - lp[2]);
+        // The same light at the same distance but in the face's plane (cos 0): the grazing wrap.
+        const inPlane = staticLight([x + d, y, -1], TORCH_FALLOFF);
+        const want = pxPoolLight(inPlane, back, [0, 0, -1])[0];
+        expect(want).toBeGreaterThan(0.05);
+        expect([gap, x, y, pxPoolLight(torch, back, [0, 0, -1])[0]]).toEqual([gap, x, y, expect.closeTo(want, 12)]);
+        expect(retailStaticPointLight(back, [0, 0, -1], lp, WARM, 100, TORCH_FALLOFF)[0]).toBe(0); // retail: the dark side
+      }
+    }
   });
 
   it('a light in the next room does not light through the wall: 2 m and 4 m behind the plane give no more than retail (review F1)', () => {

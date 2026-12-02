@@ -4,7 +4,7 @@
  * with itself). Supported: one function `<type> name( [const in] <type> arg, ... ) { ... }`; statements
  * `float|vec3 x = e;`, `if ( e ) return e;`, `if ( e ) { ... }`, `return e;`; expressions with + - * / (scalar
  * broadcast), unary -, comparisons, && ||, ?:, member access (`light.position`), and the builtins max, min,
- * clamp, abs, length, dot, exp, smoothstep, saturate, vec3. Anything else throws, so an unsupported edit to the
+ * clamp, mix, abs, length, dot, exp, smoothstep, saturate, vec3. Anything else throws, so an unsupported edit to the
  * GLSL fails the test loudly rather than evaluating wrongly.
  */
 export type GVal = number | readonly number[] | { readonly [k: string]: GVal };
@@ -46,6 +46,7 @@ const BUILTINS: Record<string, (...a: GVal[]) => GVal> = {
   max: (a, b) => zip(a, b, Math.max),
   min: (a, b) => zip(a, b, Math.min),
   clamp: (a, lo, hi) => zip(zip(a, lo, Math.max), hi, Math.min),
+  mix: (a, b, t) => zip(a, zip(zip(a, b, (x, y) => y - x), t, (dy, tt) => dy * tt), (x, y) => x + y),
   abs: (a) => map(a, Math.abs),
   exp: (a) => map(a, Math.exp),
   saturate: (a) => map(a, (x) => Math.min(1, Math.max(0, x))),

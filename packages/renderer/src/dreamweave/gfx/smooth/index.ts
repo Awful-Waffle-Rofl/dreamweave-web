@@ -28,8 +28,8 @@
  * - a soft knee `1 - exp( - PX_POOL_KNEE * x )` in place of `min( 1, x )`;
  * - a smooth range window `( 1 - ( d / R )^2 )^2` in place of `1 - d / R` and its cut;
  * - a static light behind the face's plane: within PX_POOL_HOLD[0] of the plane it lights the face evenly at the
- *   grazing wrap (never a hole under it), and it fades out by PX_POOL_HOLD[1], so it no longer leaks through walls
- *   and floors from the next room (review F1, 2026-12-01).
+ *   grazing wrap (never a hole under it); past PX_POOL_HOLD[1] it takes retail's signed wrap, so a light in the
+ *   next room or storey gives no more than retail (review F1, 2026-12-01).
  * Hardware (dynamic) lights keep retail's `N.L / d` (0 on faces turned away) and fade out over the last quarter of
  * their range instead of the cut; under the 1999 rule they keep its signed wrap. The vertex stage is untouched: Classic, Low and Medium still evaluate the retail term per vertex.
  *
@@ -63,14 +63,16 @@ export const PX_POOL_KNEE = 0.5;
 /** A hardware light fades out from this fraction of its range to its range (retail cuts at the range). */
 export const PX_POOL_FADE_START = 0.75;
 /**
- * A static light behind the face's plane (metres from the plane, `depth = max( - N.L_unnormalised, 0 )`): up to
- * PX_POOL_HOLD[0] it lights the face evenly at the grazing wrap (a sconce sunk into its wall, the back of a
- * thin pillar), fading to nothing by PX_POOL_HOLD[1]. Retail leaks such a light through walls and floors (the
- * pool list is the nearest statics, with no cell occlusion) as a ring around a black hole; per pixel that ring
- * and hole are what the owner saw, so a light deeper than PX_POOL_HOLD[1] behind the plane adds nothing.
- * The depth is constant over a flat face, so the fade never draws a shape on it.
+ * A static light behind the face's plane (metres from the plane, `depth = max( - N.L_unnormalised, 0 )`). Up to
+ * PX_POOL_HOLD[0] the signed cosine is held at 0, so the face is lit evenly at the grazing wrap (1/3) with no hole
+ * under the light: a sconce sunk into its wall, or the back face of a pillar beside a torch (the owner accepted
+ * that case, 2026-12-01; a torch 0.3-0.5 m from a 1 m pillar puts its back face up to 1.5 m behind the light).
+ * From PX_POOL_HOLD[0] to PX_POOL_HOLD[1] the hold fades, and past it the signed cosine goes through retail's wrap,
+ * which is zero within depth x sqrt( 3 ) of the light's foot: a light in another room or storey (2 m and more
+ * behind) gives no more than retail does, instead of lighting the face through the wall (review F1). The depth is
+ * constant over a flat face, so the hold never draws a shape on it.
  */
-export const PX_POOL_HOLD = [0.5, 1.5] as const;
+export const PX_POOL_HOLD = [1.5, 2.0] as const;
 
 /** A number as a GLSL float literal (always with a decimal point). */
 export const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
@@ -91,13 +93,14 @@ export const SMOOTH_POOL_FN = `	vec3 dwPxPool( const in PointLight light, const 
 		float nl = dot( n, lv ) / d;
 		if ( light.decay < 0.0 ) {
 			float hold = 1.0 - smoothstep( ${glslFloat(PX_POOL_HOLD[0])}, ${glslFloat(PX_POOL_HOLD[1])}, max( - dot( n, lv ), 0.0 ) );
-			float wrap = ( max( nl, 0.0 ) + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)};
+			float c = mix( nl, max( nl, 0.0 ), hold );
+			float wrap = max( ( c + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)}, 0.0 );
 			float I = - light.decay;
 			float R = light.distance * ( r99 > 0.5 ? ${glslFloat(RANGE_1999)} : ${glslFloat(STATIC_RANGE_D3D)} );
 			if ( d >= R ) return vec3( 0.0 );
 			float x = d / R;
 			float W = ( 1.0 - x * x ) * ( 1.0 - x * x );
-			return ( light.color / I ) * ( hold * ( 1.0 - exp( - ${glslFloat(PX_POOL_KNEE)} * I * wrap * W / max( d * d, 1.0 ) ) ) );
+			return ( light.color / I ) * ( 1.0 - exp( - ${glslFloat(PX_POOL_KNEE)} * I * wrap * W / max( d * d, 1.0 ) ) );
 		}
 		float R = r99 > 0.5 ? light.distance * ${glslFloat(RANGE_1999)} : light.distance;
 		if ( d >= R ) return vec3( 0.0 );
@@ -124,13 +127,14 @@ export function pxPoolLight(light: PxPoolLight, p: readonly [number, number, num
   const smooth = (a: number, b: number, v: number): number => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
   if (light.decay < 0) {
     const hold = 1 - smooth(PX_POOL_HOLD[0], PX_POOL_HOLD[1], Math.max(-dotNL, 0));
-    const wrap = (Math.max(nl, 0) + WRAP_BIAS) / WRAP_SCALE;
+    const c = nl + (Math.max(nl, 0) - nl) * hold;
+    const wrap = Math.max((c + WRAP_BIAS) / WRAP_SCALE, 0);
     const I = -light.decay;
     const R = light.distance * (rule1999 ? RANGE_1999 : STATIC_RANGE_D3D);
     if (d >= R) return zero;
     const x = d / R;
     const W = (1 - x * x) * (1 - x * x);
-    const f = hold * (1 - Math.exp(-PX_POOL_KNEE * I * wrap * W / Math.max(d * d, 1)));
+    const f = 1 - Math.exp(-PX_POOL_KNEE * I * wrap * W / Math.max(d * d, 1));
     return [light.color[0] / I * f, light.color[1] / I * f, light.color[2] / I * f];
   }
   const R = rule1999 ? light.distance * RANGE_1999 : light.distance;
