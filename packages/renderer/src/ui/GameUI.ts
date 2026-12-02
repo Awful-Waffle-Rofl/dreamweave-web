@@ -58,7 +58,7 @@ import { CREATURE_EXAMINE_ELEMENTS, STAT_VALUE_COLORS, MISC_INFO_COLORS, type Cr
 import { wheelScrollPixels } from './wheelScroll.js';
 import { pageStorage } from '../utils/pageStorage.js';
 import { COMBAT_WINDOW, combatWindowPlacement, combatBarPageVisible } from './CombatWindow.js';
-import { skillFooterTitleRuns, skillRowTone, statLineRuns1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
+import { skillFooterTitleRuns, skillVitaeModifier, skillRowTone, statLineRuns1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
 import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor } from './automation/AutomationPanel.js';
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
@@ -22628,9 +22628,12 @@ export class GameUI {
         value = data.buffed;
         tone = data.buffed > data.base ? 'buffed' : data.buffed < data.base ? 'debuffed' : 'normal';
         costs = GameUI.statRaiseCosts(this.xpCostTables.attribute, data.raises, data.xp);
-        if (this.statLineMode === 'ac1999') {
-          titleRuns = statLineRuns1999({ kind: 'attribute', name, value: data.buffed, base: data.base, enchanted: this.statEnchanted(0x1, sel.id) }, this.lastVitaeMultiplier);
-        }
+        // BUG.dw-stat-footer-title - end of retail titles an attribute the way it titles a
+        // trained skill, "Endurance: 420 (+80)" (owner's retail capture 2026-12-01), not
+        // "Endurance 420+". Vitae never touches primaries.
+        titleRuns = this.statLineMode === 'ac1999'
+          ? statLineRuns1999({ kind: 'attribute', name, value: data.buffed, base: data.base, enchanted: this.statEnchanted(0x1, sel.id) }, this.lastVitaeMultiplier)
+          : skillFooterTitleRuns(name, data.buffed, data.base, 1);
       } else {
         const key = Object.keys(GameUI.VITAL_WIRE_IDS).find(k => GameUI.VITAL_WIRE_IDS[k] === sel.id);
         const data = key ? this.charInfo.vitals[key] : undefined;
@@ -22644,6 +22647,9 @@ export class GameUI {
             kind: 'vital', name, value: data.current, max: data.max, base: data.baseMax ?? data.max,
             enchanted: this.statEnchanted(0x2, sel.id),
           }, this.lastVitaeMultiplier);
+        } else {
+          // BUG.dw-stat-footer-title - the vital's maximum against its unbuffed maximum.
+          titleRuns = skillFooterTitleRuns(name, data.max, data.baseMax ?? data.max, this.lastVitaeMultiplier);
         }
       }
       const send = (cost: number): void => {
@@ -23158,6 +23164,19 @@ export class GameUI {
     }
   }
 
+  /**
+   * BUG.dw-vital-row-colour - a vital row's value takes the attribute rows' tone table
+   * (0 white, 1 green, 2 red): green when buffs (including buffed Endurance / Self) lift
+   * the maximum above its unbuffed maximum, red when they lower it. Vitae alone is not a
+   * debuff, as on the skill rows. The owner's retail capture (2026-12-01) shows a buffed
+   * character's "511/511" green; it used to be white always.
+   */
+  static vitalRowTone(max: number, baseMax: number | undefined, vitae: number): 0 | 1 | 2 {
+    if (baseMax === undefined) return 0;
+    const withoutVitae = max - skillVitaeModifier(baseMax, vitae);
+    return withoutVitae > baseMax ? 1 : withoutVitae < baseMax ? 2 : 0;
+  }
+
   /** Render vitals (Health/Stamina/Mana) into a container. */
   /** VISUAL.5/.46 — a 16px vital row icon from a DAT heart texture, with a
    *  colored-square fallback (preserves the gutter + color when DAT is absent). */
@@ -23198,10 +23217,12 @@ export class GameUI {
       // attributes via the same footer: gmAttributeUI::
       // DisplaySelectionFooter_Vital @ 0049d6b0 → Event_TrainAttribute2nd).
       const vitalId = GameUI.VITAL_WIRE_IDS[v.key];
+      const tone = GameUI.vitalRowTone(data.max, data.baseMax, this.lastVitaeMultiplier);
       container.appendChild(this.makeStatListRow(
         this.makeVitalIcon(v.icon, v.color),
         v.label,
-        this.statRowText(`${data.current}/${data.max}`, STAT_ROW_VALUE_REF, 0, AC_COLORS.white),
+        this.statRowText(`${data.current}/${data.max}`, STAT_ROW_VALUE_REF, tone,
+          [AC_COLORS.white, AC_COLORS.socialOnlineGreen, AC_COLORS.squelchTypeAccount][tone]),
         {
           key: `vital:${vitalId}`,
           // SkillSystem::InqAttribute2ndDescription @ 005c8f70 — "(formula)\neffect".

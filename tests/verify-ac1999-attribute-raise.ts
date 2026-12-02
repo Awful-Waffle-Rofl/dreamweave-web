@@ -300,15 +300,39 @@ describe('GameUI: the shared character panel prices and raises a 1999 attribute,
     expect(serverSpend({ raises: 15, invested: T[15] }, expected, T).raises).toBe(16);
   });
 
-  it('end of retail (and Dark Majesty) keep "Strength 80+" with the value green: no 1999 runs', () => {
+  it('end of retail (and Dark Majesty) title it "Strength: 80 (+15)", the delta green (BUG.dw-stat-footer-title)', () => {
     const T = curve(240);
     const g = gui(T, []);
     expect(g.statLineTextKind).toBe('eor');
     g.syncFromPlayerState(buffedPlayer(T));
     g.selectedStatRow = { kind: 'attribute', id: 1 };
     const model = g.statFooterModel('attributes');
-    expect(model.titleRuns).toBeUndefined();
-    expect([model.title, model.value, model.tone]).toEqual(['Strength', '80+', 'buffed']);
+    expect(text(model.titleRuns)).toBe('Strength: 80 (+15)');
+    expect(model.titleRuns.map((r: { colorIndex?: number }) => r.colorIndex ?? 0)).toEqual([0, 1]);
+    expect(model.tone).toBe('buffed');
+  });
+
+  it('end of retail: an unbuffed attribute is titled "Strength: 65" alone', () => {
+    const T = curve(240);
+    const g = gui(T, []);
+    const ps = new PlayerState();
+    const w = remap1999(50, 15, T[15], T);
+    apply(ps, adapter().inbound(msg(0x26, (m) => m.u32(GUID).u32(1).u32(w.f0).u32(w.f1).u32(w.f2)), 4));
+    ps.xp.setXp(5000n, 5000n);
+    g.syncFromPlayerState(ps);
+    g.selectedStatRow = { kind: 'attribute', id: 1 };
+    const model = g.statFooterModel('attributes');
+    expect(text(model.titleRuns)).toBe('Strength: 65');
+    expect(model.tone).toBe('normal');
+  });
+
+  it('BUG.dw-vital-row-colour: a vital row is green above its unbuffed max, red below, white equal; vitae alone stays white', () => {
+    expect(GameUIClass.vitalRowTone(511, 471, 1)).toBe(1);
+    expect(GameUIClass.vitalRowTone(40, 48, 1)).toBe(2);
+    expect(GameUIClass.vitalRowTone(48, 48, 1)).toBe(0);
+    expect(GameUIClass.vitalRowTone(48, undefined, 1)).toBe(0);
+    // 100 max with 5% vitae: 95, the vitae modifier -5 - not a debuff.
+    expect(GameUIClass.vitalRowTone(95, 100, 0.95)).toBe(0);
   });
 });
 
