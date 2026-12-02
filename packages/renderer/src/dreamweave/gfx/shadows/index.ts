@@ -18,7 +18,7 @@ import { surfaceMeshHooks } from '../../../models/MaterialFactory.js';
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
-import { casterSwitches, clearNearOnly, flagCaster, flagScene, pruneNearOnly, resolveSmallCasters } from './casters.js';
+import { casterSwitches, clearNearOnly, flagCaster, flagScene, pruneNearOnly, resolveCasters } from './casters.js';
 import { SH_FREE_AFTER_MS, SH_PRUNE_EVERY_FRAMES } from './constants.js';
 import { ShadowFrame, type ShadowFrameOptions } from './pass.js';
 import { createShadowsStep } from './receiver.js';
@@ -77,7 +77,7 @@ export function createShadowsPhase(opts: ShadowFrameOptions = {}): {
       if (ctx.effects.shadows) {
         hookOffSince = null;
         casters.frame(ctx.scene);
-        resolveSmallCasters(ctx.scene, ctx.env);
+        resolveCasters(ctx.scene, ctx.env);
       } else if (casters.installed) {
         // Shadows are out of the effects in force: a shed keeps the hook for the debounce (so a restore does not
         // traverse again); past it, as when the player chose a preset without shadows, the hook goes.

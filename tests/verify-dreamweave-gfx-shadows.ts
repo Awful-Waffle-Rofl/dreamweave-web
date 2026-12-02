@@ -8,7 +8,8 @@ import {
   fitCascade, lightBasis, newCascadeFit, quantizeSunDir, shadowsActive, shadowStrength, sliceSphere,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/cascade.js';
 import {
-  casterClassOf, casterSwitches, clearNearOnly, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters, pendingSmallCasters, pruneNearOnly,
+  casterClassOf, casterSwitches, clearNearOnly, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters, pendingCasters, pruneNearOnly, resolveCasters,
+  type CharacterSource,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
 import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
@@ -28,7 +29,15 @@ import { prepareSurfaceMesh, surfaceMeshHooks } from '../packages/renderer/src/m
 import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 
-afterEach(() => { surfaceMeshHooks.prepared = null; casterSwitches.alphaCasters = true; setRetailShaderExtension(null); });
+afterEach(() => { surfaceMeshHooks.prepared = null; casterSwitches.alphaCasters = true; setRetailShaderExtension(null); clearNearOnly(); });
+
+const NO_CHARACTERS: CharacterSource = { playerRoot: () => null, serverObjects: () => [] };
+/** Resolve the pending casters under `o`'s top-level ancestor (no characters): what the next frame's `before` does. */
+function settle(o: THREE.Object3D): number {
+  let top = o;
+  while (top.parent !== null) top = top.parent;
+  return resolveCasters(top, NO_CHARACTERS);
+}
 
 // ---------------------------------------------------------------- cascade math
 
@@ -174,13 +183,16 @@ describe('Phase 4: the caster rule', () => {
   it('flagCaster sets castShadow and DoubleSide shadowSide; clip-maps carry the alpha hook, which honours the switch', () => {
     const opaque = new THREE.Mesh(box(), mat('object'));
     expect(flagCaster(opaque)).toBe('opaque');
-    expect(opaque.castShadow).toBe(true);
+    expect([opaque.castShadow, pendingCasters.has(opaque)]).toEqual([false, true]); // off until classified
+    expect(settle(opaque)).toBe(1);
+    expect([opaque.castShadow, pendingCasters.has(opaque)]).toEqual([true, false]);
     expect((opaque.material as THREE.Material).shadowSide).toBe(THREE.DoubleSide);
     expect(Object.prototype.hasOwnProperty.call(opaque, 'onBeforeShadow')).toBe(false);
 
     const clipMat = mat('object', { transparent: true, alphaTest: 0.4, depthWrite: true });
     const clip = new THREE.Mesh(box(), clipMat);
     expect(flagCaster(clip)).toBe('clip');
+    settle(clip);
     expect(clip.onBeforeShadow).toBe(CLIP_SHADOW_HOOK);
     const depth = new THREE.MeshDepthMaterial();
     const tex = new THREE.Texture();
@@ -193,17 +205,20 @@ describe('Phase 4: the caster rule', () => {
 
     const blended = new THREE.Mesh(box(), mat('object', { transparent: true, depthWrite: false }));
     expect(flagCaster(blended)).toBeNull();
-    expect(blended.castShadow).toBe(false);
+    expect([blended.castShadow, pendingCasters.has(blended)]).toEqual([false, false]);
     expect((blended.material as THREE.Material).shadowSide).toBeNull();
   });
 
   it('lever 2: a caster whose bounding radius (times its scale) is under SH_MIN_CASTER_RADIUS_M never casts', () => {
     expect(SH_MIN_CASTER_RADIUS_M).toBe(0.5);
     const small = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), mat('object'));
-    expect(flagCaster(small)).toBeNull();
-    expect(small.castShadow).toBe(false);
-    small.scale.setScalar(3); // the same model scaled up casts
     expect(flagCaster(small)).toBe('opaque');
+    expect(settle(small)).toBe(0);
+    expect([small.castShadow, pendingCasters.has(small)]).toEqual([false, false]);
+    small.scale.setScalar(3); // the same model scaled up casts
+    flagCaster(small);
+    expect(settle(small)).toBe(1);
+    expect(small.castShadow).toBe(true);
   });
 
   it('lever b: a caster between SH_MIN_CASTER_RADIUS_M and SH_FAR_MIN_CASTER_RADIUS_M casts near only; the far pass leaves it out and restores it', () => {
@@ -213,6 +228,7 @@ describe('Phase 4: the caster rule', () => {
     const scene = new THREE.Scene();
     scene.add(mid, big);
     flagCaster(mid); flagCaster(big);
+    settle(scene);
     expect([mid.castShadow, big.castShadow, nearOnlyCasters.has(mid), nearOnlyCasters.has(big)]).toEqual([true, true, true, false]);
     const r = stubRenderer();
     const seen: Array<[string, boolean, boolean]> = [];
@@ -232,7 +248,8 @@ describe('Phase 4: the caster rule', () => {
     group.add(...parts);
     scene.add(group);
     for (const m of parts) flagCaster(m);
-    expect(nearOnlyCasters.size).toBe(3);
+    settle(scene);
+    expect([nearOnlyCasters.size, pendingCasters.size]).toEqual([3, 0]);
     scene.remove(group); // ServerObjectManager removes the object's group: the parts keep their parent
     expect(parts.every((m) => m.parent === group)).toBe(true);
     // Medium: the gate is off and no far pass ever runs, yet the periodic prune still runs.
@@ -244,49 +261,62 @@ describe('Phase 4: the caster rule', () => {
     expect(nearOnlyCasters.size).toBe(3);
     for (let f = SH_PRUNE_EVERY_FRAMES + 1; f <= 2 * SH_PRUNE_EVERY_FRAMES; f++) runFrame(phase, r, ctxFor(r, f, { scene, effects: medium }));
     expect(nearOnlyCasters.size).toBe(0);
-    // A mesh flagged before it is attached survives the next prune (it was added this epoch), then goes if still detached.
-    const loose = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object'));
-    flagCaster(loose);
+    // A pending caster (never classified: a small part) under a group removed before it resolved: the new entry
+    // survives the next prune (it was added this epoch), then goes at the one after.
+    const g3 = new THREE.Group();
+    const small = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), mat('object'));
+    g3.add(small); scene.add(g3);
+    flagCaster(small);
+    expect(pendingCasters.has(small)).toBe(true);
+    scene.remove(g3);
     expect(pruneNearOnly(scene)).toBe(0);
-    expect(nearOnlyCasters.has(loose)).toBe(true);
+    expect(pendingCasters.has(small)).toBe(true);
     expect(pruneNearOnly(scene)).toBe(1);
-    // An attached one stays.
+    expect(pendingCasters.size).toBe(0);
+    // An attached one stays, near-only or pending.
     const kept = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object'));
-    const g2 = new THREE.Group(); g2.add(kept); scene.add(g2);
-    flagCaster(kept);
+    const waiting = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object'));
+    const g2 = new THREE.Group(); g2.add(kept, waiting); scene.add(g2);
+    flagCaster(kept); settle(scene); flagCaster(waiting);
     pruneNearOnly(scene); pruneNearOnly(scene);
-    expect(nearOnlyCasters.has(kept)).toBe(true);
+    expect([nearOnlyCasters.has(kept), pendingCasters.has(waiting)]).toEqual([true, true]);
     phase.casters.disable();
-    expect(nearOnlyCasters.size).toBe(0);
+    expect([nearOnlyCasters.size, pendingCasters.size]).toEqual([0, 0]);
   });
 
-  it('F5: a small part of the player or a creature casts once attached, in the near cascade only; other small meshes stay off', () => {
+  it('F5: any part of the player or a creature (small or 1.2 m) casts once attached, in the near cascade only; other meshes keep the size rule', () => {
     clearNearOnly();
     const scene = new THREE.Scene();
     const part = () => new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), mat('object')); // radius 0.26: under both cutoffs
     const player = new THREE.Group(); const limb = part(); player.add(new THREE.Group().add(limb));
     const npc = new THREE.Group(); const npcLimb = part(); npc.add(npcLimb);
     const crate = new THREE.Group(); const lid = part(); crate.add(lid);
-    for (const m of [limb, npcLimb, lid]) expect(flagCaster(m)).toBeNull(); // pending: off at creation
-    expect([limb.castShadow, npcLimb.castShadow, lid.castShadow]).toEqual([false, false, false]);
-    expect(pendingSmallCasters.size).toBe(3);
+    const bigPart = () => new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4), mat('object')); // radius 1.21: over both cutoffs
+    const npcTorso = bigPart(); npc.add(npcTorso);
+    const crateBody = bigPart(); crate.add(crateBody);
+    const all = [limb, npcLimb, lid, npcTorso, crateBody];
+    for (const m of all) expect(flagCaster(m)).toBe('opaque'); // pending: off at creation
+    expect(all.map((m) => m.castShadow)).toEqual([false, false, false, false, false]);
+    expect(pendingCasters.size).toBe(5);
     const e = env({ playerRoot: () => player, serverObjects: () => [{ mesh: npc, itemType: 0x10 }, { mesh: crate, itemType: 0x80 }] as never });
     const r = stubRenderer();
     const phase = createShadowsPhase({ farEvery: 1 });
     runFrame(phase, r, ctxFor(r, 1, { scene, env: e })); // nothing attached yet: all wait
-    expect(pendingSmallCasters.size).toBe(3);
+    expect(pendingCasters.size).toBe(5);
     scene.add(player, npc, crate);
     runFrame(phase, r, ctxFor(r, 2, { scene, env: e }));
-    expect([limb.castShadow, npcLimb.castShadow, lid.castShadow]).toEqual([true, true, false]);
-    expect(pendingSmallCasters.size).toBe(0);
-    expect([nearOnlyCasters.has(limb), nearOnlyCasters.has(npcLimb)]).toEqual([true, true]);
-    // The next frame draws both cascades: the parts cast into the near map, are off for the far one, and come back.
-    const seen: Array<[string, boolean, boolean]> = [];
+    expect(all.map((m) => m.castShadow)).toEqual([true, true, false, true, true]);
+    expect(pendingCasters.size).toBe(0);
+    expect(all.map((m) => nearOnlyCasters.has(m))).toEqual([true, true, false, true, false]);
+    // The next frame draws both cascades: every character part casts into the near map and is off for the far one
+    // (the 1.2 m torso too); the crate's 1.2 m body casts into both. All come back after the far pass.
+    const seen: Array<[string, boolean[]]> = [];
     const render = r.shadowMap.render;
-    r.shadowMap.render = (lights, sc, cam) => { seen.push([lights[0]?.name ?? '', limb.castShadow, npcLimb.castShadow]); render(lights, sc, cam); };
+    const watched = [limb, npcLimb, npcTorso, crateBody];
+    r.shadowMap.render = (lights, sc, cam) => { seen.push([lights[0]?.name ?? '', watched.map((m) => m.castShadow)]); render(lights, sc, cam); };
     runFrame(phase, r, ctxFor(r, 3, { scene, env: e }));
-    expect(seen.filter((x) => x[0] !== '')).toEqual([['dwShadow.near', true, true], ['dwShadow.far', false, false]]);
-    expect([limb.castShadow, npcLimb.castShadow]).toEqual([true, true]);
+    expect(seen.filter((x) => x[0] !== '')).toEqual([['dwShadow.near', [true, true, true, true]], ['dwShadow.far', [false, false, false, true]]]);
+    expect(watched.map((m) => m.castShadow)).toEqual([true, true, true, true]);
     expect((limb.material as THREE.Material).shadowSide).toBe(THREE.DoubleSide);
   });
 
@@ -297,6 +327,8 @@ describe('Phase 4: the caster rule', () => {
     const c = new THREE.InstancedMesh(box(), mat('object'), 4);
     root.add(a, b); a.add(c);
     expect(flagScene(root)).toBe(2);
+    expect([pendingCasters.has(a), pendingCasters.has(b), pendingCasters.has(c)]).toEqual([true, false, true]);
+    expect(settle(root)).toBe(2);
     expect([a.castShadow, b.castShadow, c.castShadow]).toEqual([true, false, true]);
   });
 
@@ -306,6 +338,8 @@ describe('Phase 4: the caster rule', () => {
     expect(m.castShadow).toBe(false);
     surfaceMeshHooks.prepared = SHADOW_CASTER_HOOK;
     prepareSurfaceMesh(m);
+    expect(pendingCasters.has(m)).toBe(true);
+    settle(m);
     expect(m.castShadow).toBe(true);
   });
 });

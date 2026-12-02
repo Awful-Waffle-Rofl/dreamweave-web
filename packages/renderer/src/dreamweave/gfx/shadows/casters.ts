@@ -77,11 +77,12 @@ export const CLIP_SHADOW_HOOK = clipShadowHook;
 export const nearOnlyCasters = new Map<THREE.Mesh, number>();
 
 /**
- * Casters below SH_MIN_CASTER_RADIUS_M, each with the epoch it was added in: off until `resolveSmallCasters` sees
- * them attached. A part of a creature or of the player then casts (the cutoffs exempt characters); anything else
- * stays off. They are pruned and cleared with the near-only set.
+ * Every newly flagged caster, each with the epoch it was added in, until `resolveCasters` sees it attached and
+ * classifies it: a part of a creature or of the player casts in the near cascade only, whatever its size; anything
+ * else keeps the size rule (below SH_MIN_CASTER_RADIUS_M it stays off, and it is off while pending). Pruned and
+ * cleared with the near-only set.
  */
-export const pendingSmallCasters = new Map<THREE.Mesh, number>();
+export const pendingCasters = new Map<THREE.Mesh, number>();
 let nearOnlyEpoch = 0;
 const hidden: THREE.Mesh[] = [];
 
@@ -100,9 +101,9 @@ export function pruneNearOnly(root: THREE.Object3D): number {
     if (at === epoch) continue;
     if (!attachedTo(m, root)) { nearOnlyCasters.delete(m); n++; }
   }
-  for (const [m, at] of pendingSmallCasters) {
+  for (const [m, at] of pendingCasters) {
     if (at === epoch) continue;
-    if (!attachedTo(m, root)) { pendingSmallCasters.delete(m); n++; }
+    if (!attachedTo(m, root)) { pendingCasters.delete(m); n++; }
   }
   return n;
 }
@@ -119,35 +120,43 @@ function collectCharacterRoots(player: THREE.Object3D | null, objects: Iterable<
   for (const o of objects) if (o.mesh && (o.itemType & TYPE_CREATURE) !== 0) characterRoots.add(o.mesh);
 }
 
-/**
- * Settle the pending small casters that are now under `root`: a part of a character casts in the near cascade only
- * (it joins `nearOnlyCasters`); anything else stays off. Detached ones wait (the prune drops them).
- * The character roots are gathered only when some pending mesh is attached. Returns how many started casting.
- */
 export interface CharacterSource {
   playerRoot(): THREE.Object3D | null;
   serverObjects(): Iterable<{ mesh: THREE.Object3D | null; itemType: number }>;
 }
 
-export function resolveSmallCasters(root: THREE.Object3D, env: CharacterSource): number {
-  if (pendingSmallCasters.size === 0) return 0;
+/**
+ * Classify the pending casters now under `root`: a part of a character casts in the near cascade only (it joins
+ * `nearOnlyCasters`) whatever its size; anything else takes the size rule (off below SH_MIN_CASTER_RADIUS_M, near
+ * only below SH_FAR_MIN_CASTER_RADIUS_M, else both cascades). Detached ones wait (the prune drops them). The
+ * character roots are gathered only when some pending mesh is attached. Returns how many started casting.
+ */
+export function resolveCasters(root: THREE.Object3D, env: CharacterSource): number {
+  if (pendingCasters.size === 0) return 0;
   let haveRoots = false;
   let n = 0;
   resolved.length = 0;
-  for (const m of pendingSmallCasters.keys()) {
+  for (const m of pendingCasters.keys()) {
     let top: THREE.Object3D = m;
     while (top.parent !== null) top = top.parent;
     if (top !== root) continue;
     if (!haveRoots) { collectCharacterRoots(env.playerRoot(), env.serverObjects()); haveRoots = true; }
     resolved.push(m);
-    for (let a: THREE.Object3D | null = m.parent; a !== null; a = a.parent) {
-      if (!characterRoots.has(a)) continue;
-      const cls = meshCasterClass(m);
-      if (cls !== null) { applyCaster(m, cls); n++; nearOnlyCasters.set(m, nearOnlyEpoch); }
-      break;
+    const cls = meshCasterClass(m);
+    if (cls === null) continue;
+    let character = false;
+    for (let a: THREE.Object3D | null = m.parent; a !== null; a = a.parent) if (characterRoots.has(a)) { character = true; break; }
+    if (character) {
+      nearOnlyCasters.set(m, nearOnlyEpoch); // any size: characters never cast in the far cascade
+    } else {
+      const radius = casterRadius(m);
+      if (radius < SH_MIN_CASTER_RADIUS_M) continue;
+      if (radius < SH_FAR_MIN_CASTER_RADIUS_M) nearOnlyCasters.set(m, nearOnlyEpoch);
     }
+    applyCaster(m, cls);
+    n++;
   }
-  for (let i = 0; i < resolved.length; i++) pendingSmallCasters.delete(resolved[i]);
+  for (let i = 0; i < resolved.length; i++) pendingCasters.delete(resolved[i]);
   resolved.length = 0;
   characterRoots.clear();
   return n;
@@ -156,7 +165,7 @@ export function resolveSmallCasters(root: THREE.Object3D, env: CharacterSource):
 /** Empty the near-only set (the caster hook was cleared). */
 export function clearNearOnly(): void {
   nearOnlyCasters.clear();
-  pendingSmallCasters.clear();
+  pendingCasters.clear();
   hidden.length = 0;
 }
 
@@ -186,38 +195,33 @@ function applyCaster(mesh: THREE.Mesh, cls: Exclude<CasterClass, null>): void {
   else if (mesh.onBeforeShadow === (clipShadowHook as unknown)) delete (mesh as Partial<THREE.Mesh>).onBeforeShadow;
 }
 
+/** A mesh's bounding radius (m, local scale); computes at most one bounding sphere per geometry (three caches it). */
+function casterRadius(mesh: THREE.Mesh): number {
+  const g = mesh.geometry;
+  if (g && !g.boundingSphere) g.computeBoundingSphere();
+  if (!g?.boundingSphere) return Infinity;
+  return g.boundingSphere.radius * Math.max(Math.abs(mesh.scale.x), Math.abs(mesh.scale.y), Math.abs(mesh.scale.z));
+}
+
 /**
- * Apply the caster rule to one mesh at creation. Returns its class, or null when it does not cast now. A caster
- * under SH_MIN_CASTER_RADIUS_M does not cast yet: it waits in `pendingSmallCasters` for `resolveSmallCasters` (a
- * character's part casts). Computes at most one bounding sphere per geometry (three caches it on the geometry).
+ * Apply the caster rule to one mesh at creation: it does not cast yet. A mesh that may cast waits in
+ * `pendingCasters` for `resolveCasters` (next frame's `before`, ahead of any shadow pass), which decides whether it
+ * is a character's part. Returns its class (null: never casts). O(1).
  */
 export function flagCaster(mesh: THREE.Mesh): CasterClass {
   const cls = meshCasterClass(mesh);
   nearOnlyCasters.delete(mesh);
-  pendingSmallCasters.delete(mesh);
+  pendingCasters.delete(mesh);
+  mesh.castShadow = false;
   if (cls === null) {
-    mesh.castShadow = false;
     if (mesh.onBeforeShadow === (clipShadowHook as unknown)) delete (mesh as Partial<THREE.Mesh>).onBeforeShadow;
     return null;
   }
-  let radius = Infinity;
-  if (SH_MIN_CASTER_RADIUS_M > 0 || SH_FAR_MIN_CASTER_RADIUS_M > 0) {
-    const g = mesh.geometry;
-    if (g && !g.boundingSphere) g.computeBoundingSphere();
-    const s = Math.max(Math.abs(mesh.scale.x), Math.abs(mesh.scale.y), Math.abs(mesh.scale.z));
-    if (g?.boundingSphere) radius = g.boundingSphere.radius * s;
-  }
-  if (radius < SH_MIN_CASTER_RADIUS_M) {
-    mesh.castShadow = false;
-    pendingSmallCasters.set(mesh, nearOnlyEpoch);
-    return null;
-  }
-  if (radius < SH_FAR_MIN_CASTER_RADIUS_M) nearOnlyCasters.set(mesh, nearOnlyEpoch);
-  applyCaster(mesh, cls);
+  pendingCasters.set(mesh, nearOnlyEpoch);
   return cls;
 }
 
-/** One traversal flagging every mesh under `root` (meshes created before the hook was set). Returns how many cast. */
+/** One traversal flagging every mesh under `root` (meshes created before the hook was set). Returns how many may cast. */
 export function flagScene(root: THREE.Object3D): number {
   let n = 0;
   root.traverse((o) => {
