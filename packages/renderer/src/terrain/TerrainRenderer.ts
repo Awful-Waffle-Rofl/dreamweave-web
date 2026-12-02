@@ -1217,7 +1217,8 @@ export class TerrainRenderer {
 
   /**
    * Bumps whenever the set of pool meshes (poolMeshes, by identity and order) differs from the last time it was
-   * read; a geometry rebuilt in place does not count. Lazy: comparing costs one poolMeshes() walk per read.
+   * read; a geometry rebuilt in place does not count. Lazy: each read walks both pools' mesh lists (one array per pool,
+   * from their `meshes` getters) and compares them with the last set in place, with no combined array.
    */
   get poolVersion(): number {
     // No combined array and no closure per read: compare the two pools' lists against the last set in place.

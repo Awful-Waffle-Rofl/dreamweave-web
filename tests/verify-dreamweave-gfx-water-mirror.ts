@@ -455,14 +455,22 @@ describe('water mirror pass: frame state', () => {
     const s = setup({ renderEvery: 2 });
     let f = await warm(s);
     const rendered: boolean[] = [];
+    const shared: number[] = [];
     for (let i = 0; i < 6; i++, f++) {
       const before = s.r.renders.length;
       s.mirror.before(s.ctx(f));
       rendered.push(s.r.renders.length > before);
+      shared.push(s.mirror.report().sharedMaterials);
       expect(s.uniforms.mirrorOn.value).toBe(1); // the reused image stays bound
       s.mirror.after();
     }
     expect(rendered).toEqual([true, false, true, false, true, false]);
+    // sharedMaterials describes the bound image: carried on the reused frames, and 0 once nothing is bound.
+    expect(shared[0]).toBeGreaterThan(0);
+    expect(shared).toEqual(new Array(6).fill(shared[0]));
+    expect(s.mirror.report().rendered).toBe(false); // the last frame reused: no carrier render, no lookups this frame
+    s.mirror.before(s.ctx(f++, { effects: MEDIUM }));
+    expect(s.mirror.report().sharedMaterials).toBe(0);
     // and without the lever, every frame renders
     const d = setup();
     let g = await warm(d);

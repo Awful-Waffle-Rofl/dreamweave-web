@@ -467,3 +467,64 @@ describe('torus aliasing: teleports and a radius shrink keep every live block', 
     expect(lost).toBe(0);
   });
 });
+
+describe('differential fuzz: incremental adds and removes over aliasing ids equal a fresh load', () => {
+  /** A seeded LCG (Numerical Recipes constants): deterministic, no global randomness. */
+  const lcg = (seed: number) => {
+    let s = seed >>> 0;
+    return (): number => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  };
+  /** One consistent world (shared edge vertices agree): an integer hash of the vertex picks land, river or lake. */
+  const typeAt: TypeAt = (vx, vz) => {
+    let h = Math.imul(vx * 73856093 ^ vz * 19349663, 0x27d4eb2d) >>> 0;
+    h = (h ^ (h >>> 15)) >>> 0;
+    const k = h % 7;
+    return k === 0 ? LAND : k === 1 ? RUN : LAKE;
+  };
+  const objects = new Map<number, GfxTerrainBlock>();
+  const blockOf = (bx: number, by: number): GfxTerrainBlock => {
+    const id = idOf(bx, by);
+    let b = objects.get(id);
+    if (!b) { b = makeBlock(bx, by, typeAt); objects.set(id, b); }
+    return b;
+  };
+
+  for (const r of [0, 1, 2]) {
+    it(`R = ${r}: 300 random runs, every texel (R, G, flow, cells) equals a fresh field`, () => {
+      const nb = 2 * r + 3, n = fieldSize(r);
+      const span = 2 * nb; // ids over two torus widths on each axis: plenty of aliases
+      let mismatched = 0;
+      for (let run = 0; run < 300; run++) {
+        const rnd = lcg(0x9e3779b9 ^ (r * 1000 + run));
+        const f = new WaterField(n);
+        const live = new Set<number>();
+        // The final window is chosen first and half the random ops land in it, so its blocks are often loaded early and
+        // then see aliasing blocks come and go around them (the case a world-neighbour-only shore queue misses).
+        const cx = 100 + r + Math.floor(rnd() * (span - 2 * r)), cy = 100 + r + Math.floor(rnd() * (span - 2 * r));
+        const ops = 10 + Math.floor(rnd() * 30);
+        for (let k = 0; k < ops; k++) {
+          const inWindow = rnd() < 0.5;
+          const bx = inWindow ? cx - r + Math.floor(rnd() * (2 * r + 1)) : 100 + Math.floor(rnd() * span);
+          const by = inWindow ? cy - r + Math.floor(rnd() * (2 * r + 1)) : 100 + Math.floor(rnd() * span);
+          const id = idOf(bx, by);
+          if (live.has(id) && rnd() < 0.5) { f.removeBlock(id); live.delete(id); } else if (!live.has(id)) { f.addBlock(id, blockOf(bx, by)); live.add(id); }
+          if (rnd() < 0.3) for (let s = Math.floor(rnd() * 4); s > 0 && f.step(); s--) { /* partial drains between ops */ }
+        }
+        // The final set: the (2R+1)-square window, which never aliases. Removes first, then the missing adds.
+        const want = new Map<number, GfxTerrainBlock>();
+        for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) want.set(idOf(x, y), blockOf(x, y));
+        for (const id of [...live]) if (!want.has(id)) { f.removeBlock(id); live.delete(id); }
+        for (const [id, b] of want) if (!live.has(id)) { f.addBlock(id, b); live.add(id); }
+        f.settle();
+        const fresh = new WaterField(n);
+        for (const [id, b] of want) fresh.addBlock(id, b);
+        fresh.settle();
+        let same = true;
+        for (let i = 0; i < f.vertex.length && same; i++) same = f.vertex[i] === fresh.vertex[i];
+        for (let i = 0; i < f.cells.length && same; i++) same = f.cells[i] === fresh.cells[i];
+        if (!same) mismatched++;
+      }
+      expect(mismatched).toBe(0);
+    });
+  }
+});

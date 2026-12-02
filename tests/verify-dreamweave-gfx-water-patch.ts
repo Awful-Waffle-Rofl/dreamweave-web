@@ -668,12 +668,16 @@ describe('water installer: the field, the patch and the mirror wired together', 
       r.ctrl.setPreset('low');
       const f = r.feature().field!;
       expect(radiusReads).toBeGreaterThan(0); // the field sized itself from the env
+      r.hook().before!(frameCtx(r.env));
+      expect([waterUniforms.dwWaField.value, waterUniforms.dwWaCells.value]).toEqual([f.vertexTexture, f.cellTexture]);
       const gone: string[] = [];
       f.vertexTexture.addEventListener('dispose', () => gone.push('vertex'));
       f.cellTexture.addEventListener('dispose', () => gone.push('cell'));
       r.ctrl.setPreset('classic');
       expect([r.feature().field, r.feature().mirror, waterFieldSource()]).toEqual([null, null, null]);
       expect(gone.sort()).toEqual(['cell', 'vertex']);
+      // The uniforms let go of the disposed textures: the dummies are bound again.
+      expect([waterUniforms.dwWaField.value, waterUniforms.dwWaCells.value]).toEqual([WATER_FIELD_DUMMY, WATER_CELLS_DUMMY]);
       r.ctrl.setPreset('high');
       const f2 = r.feature().field!;
       expect(f2).not.toBe(f);
@@ -723,7 +727,7 @@ describe('water patch: the program cache across patch cycles (per-material model
     expect(live(draw(ov))).toBe(true);
     f.onEffects(EFFECTS[3], EFFECTS[3]);
     expect(live(draw(ov))).toBe(true);
-    f.onEffects(EFFECTS[2], EFFECTS[2]); // back to a key compiled before
+    f.onEffects(EFFECTS[2], EFFECTS[2]); // a key compiled before, yet a miss again: every re-patch restores through forgetPrograms (dispose), so no transition here can hit
     expect(live(draw(ov))).toBe(true);
   });
 

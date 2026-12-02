@@ -169,10 +169,8 @@ export class WaterField {
     if (freed) {
       // Every loaded block whose footprint touches this one's texels: on the torus, a block offset by -1, 0 or +1 blocks
       // (mod the torus width) on both axes. That is the 8 neighbours plus any alias.
-      const nb = this.n / BV;
-      const near = (d: number): boolean => { const m = ((d % nb) + nb) % nb; return m <= 1 || m === nb - 1; };
       for (const [oid, o] of this.blocks) {
-        if (!near(blockXOf(oid) - bx) || !near(blockYOf(oid) - by)) continue;
+        if (!this.torusNear(blockXOf(oid), blockYOf(oid), bx, by)) continue;
         if (this.reclaim(oid, o.block)) waterChanged = true;
       }
     }
@@ -219,15 +217,25 @@ export class WaterField {
 
   // ---------------------------------------------------------------------------------------------------- shore
 
+  /**
+   * True when blocks (ax, ay) and (bx, by) touch on the torus: within one block on both axes once wrapped mod the torus
+   * width (the 8 world neighbours, the block itself, and any alias of those). A shore window reads texels, not blocks,
+   * so a change to an ALIAS of a neighbour reaches a block's shore exactly as a change to the neighbour does.
+   */
+  private torusNear(ax: number, ay: number, bx: number, by: number): boolean {
+    const nb = this.n / BV;
+    const near = (d: number): boolean => { const m = ((d % nb) + nb) % nb; return m <= 1 || m === nb - 1; };
+    return near(ax - bx) && near(ay - by);
+  }
+
+  /** Queue the shore of every other loaded block that touches (bx, by) on the torus (world neighbours and aliases). */
   private queueNeighbourShore(bx: number, by: number): void {
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        if (dx === 0 && dz === 0) continue;
-        const id = idOf(bx + dx, by + dz);
-        if (!this.blocks.has(id) || this.shoreQueued.has(id)) continue;
-        this.shoreQueued.add(id);
-        this.shoreQueue.push(id);
-      }
+    const self = idOf(bx, by);
+    for (const id of this.blocks.keys()) {
+      if (id === self || this.shoreQueued.has(id)) continue;
+      if (!this.torusNear(blockXOf(id), blockYOf(id), bx, by)) continue;
+      this.shoreQueued.add(id);
+      this.shoreQueue.push(id);
     }
   }
 

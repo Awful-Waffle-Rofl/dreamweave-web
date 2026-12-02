@@ -97,10 +97,12 @@ export interface MirrorReport {
   cpuMs: number;
   pendingCompiles: number;
   /**
-   * Distinct materials the last carrier render drew. Each is shared with the main scene, whose light state differs from
-   * the carrier's, so every one of them takes a program lookup in each of the two renders of a mirrored frame (three
-   * WebGLRenderer.js:2428, lights.state.version differs per scene); `cpuMs` times only the carrier render, so gfx-ab
-   * attributes the main-scene side of that cost through this count.
+   * Distinct materials in the image bound now: set by each carrier render, CARRIED on a reused frame (the half-rate
+   * lever), 0 whenever no image is bound (any skip). Each is shared with the main scene, whose light state differs from
+   * the carrier's, so in a frame that renders (`rendered` true) every one of them takes a program lookup in each of the
+   * two renders (three WebGLRenderer.js:2428, lights.state.version differs per scene); a reused frame renders no carrier
+   * and pays none. `cpuMs` times only the carrier render, so gfx-ab attributes the main-scene side of the cost as
+   * sharedMaterials on frames with `rendered` true.
    */
   sharedMaterials: number;
 }
@@ -252,7 +254,7 @@ export class WaterMirror {
     this.lastFrame = ctx.frame;
     this.off();
     const rep = this.rep;
-    rep.rendered = false; rep.calls = 0; rep.triangles = 0; rep.cpuMs = 0; rep.H = null; rep.sharedMaterials = 0;
+    rep.rendered = false; rep.calls = 0; rep.triangles = 0; rep.cpuMs = 0; rep.H = null;
     const on = ctx.effects.watermirror === true;
     this.tickFree(on);
     const reason = this.gate(ctx, on);
@@ -331,6 +333,7 @@ export class WaterMirror {
 
   private skip(reason: MirrorReason): void {
     this.rep.reason = reason;
+    this.rep.sharedMaterials = 0;
     this.image.valid = false;
   }
 

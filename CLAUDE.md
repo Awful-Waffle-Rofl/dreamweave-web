@@ -72,6 +72,13 @@ Read `NOTICE.md` for what this fork is and is not.
   pass for the wrong reason: a HUD-first reset test passed with no `afterRelease` on its `GatedEventQueue`
   while the real wiring could strand the login, and only a reviewer probe on the real queue caught it
   (PRs #84 and #85, 2026-12-01). Prefer the real `GatedEventQueue` with a fake scheduler over a hand-rolled queue.
+- Vitest never compiles GLSL, and `tests/_harness/glslEval.ts` evaluates single helper functions only. To compile an
+  Enhanced patch's real shaders, run `timeout -k 10 300 npx tsx tools/glsl-compile-check.ts` (`--provider <id>`,
+  `--list`, `--browser auto|playwright|windows`). It captures the exact sources three.js uploads through the stub
+  renderer, compiles and links them in a headless, muted browser on SwiftShader (Playwright Chromium if installed, else
+  Windows Chrome or Edge through WSL interop), and includes a broken control that must fail. Exit 0 all passed,
+  1 a program failed or the control compiled, 2 no browser. A new patch family adds a provider to `PROVIDERS` in that
+  file. Its pure parts have a selftest: `npx tsx tools/glsl-compile-check.selftest.ts`.
 
 ## Enhanced graphics (dreamweave/gfx)
 
