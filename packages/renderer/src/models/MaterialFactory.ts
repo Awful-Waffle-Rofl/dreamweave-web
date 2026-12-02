@@ -153,6 +153,12 @@ export const CLIP_LIST_RENDER_ORDER = -0.5;
 export { CLIP_LIST_KEY };
 /** userData key on a material: its alpha-test ref follows the bound texture (prepareSurfaceMesh). */
 export const AUTO_ALPHA_REF_KEY = 'acAutoAlphaRef';
+/**
+ * userData key on a material: its blend comes only from the surface's Translucent bit (no Alpha / InvAlpha /
+ * Additive / Base1ClipMap, no part fade), so it draws a solid shape at `opacity` = 1 - translucency. Enhanced
+ * shadows read it (shadows/casters.ts: such a surface casts at SH_MIN_TRANSLUCENT_CASTER_OPACITY or more).
+ */
+export const TRANSLUCENT_SURFACE_KEY = 'acTranslucentSurface';
 
 /** The three.js material state SetSurface leaves for a surface. */
 export interface SurfaceMaterialState {
@@ -169,6 +175,8 @@ export interface SurfaceMaterialState {
   forceSinglePass: boolean;
   /** The batch is in retail's clip list (CLIP_LIST_RENDER_ORDER). */
   clipList: boolean;
+  /** The blend comes only from the Translucent bit (TRANSLUCENT_SURFACE_KEY). */
+  translucentOnly: boolean;
 }
 
 /**
@@ -203,6 +211,8 @@ export function surfaceMaterialState(
     blending: THREE.NormalBlending,
     forceSinglePass: true,
     clipList: !materialHasAlpha && surfaceDelayList(type) === 'clip',
+    translucentOnly: !materialHasAlpha && (type & SurfaceType.Translucent) !== 0
+      && (type & (SurfaceType.Alpha | SurfaceType.InvAlpha | SurfaceType.Additive | SurfaceType.Base1ClipMap)) === 0,
   };
   // curr_alpha: (1 − translucency) × 255 for a Translucent surface (SetSurface :399158).
   if ((type & SurfaceType.Translucent) !== 0) out.opacity = 1 - translucency;
@@ -234,6 +244,8 @@ export function applySurfaceMaterialState(mat: THREE.Material, st: SurfaceMateri
   mat.forceSinglePass = st.forceSinglePass;
   if (st.clipList) mat.userData[CLIP_LIST_KEY] = true;
   if (st.alphaTest > 0) mat.userData[AUTO_ALPHA_REF_KEY] = true;
+  if (st.translucentOnly) mat.userData[TRANSLUCENT_SURFACE_KEY] = true;
+  else delete mat.userData[TRANSLUCENT_SURFACE_KEY];
 }
 
 /**

@@ -25,7 +25,8 @@ import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools } from '..
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { applyRetailLighting, CULL_NONE_DEFINE, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
-import { prepareSurfaceMesh, surfaceMeshHooks } from '../packages/renderer/src/models/MaterialFactory.js';
+import { applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialState, surfaceMeshHooks, TRANSLUCENT_SURFACE_KEY } from '../packages/renderer/src/models/MaterialFactory.js';
+import { SH_MIN_TRANSLUCENT_CASTER_OPACITY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 
@@ -172,6 +173,44 @@ describe('Phase 4: the caster rule', () => {
       ['not retail-lit', mat(null), null],
     ];
     for (const [name, m, want] of rows) expect([name, casterClassOf(m)]).toEqual([name, want]);
+  });
+
+  it('a Translucent-only surface casts as opaque from 25% opacity; any other blend, or a part fade, never does', () => {
+    expect(SH_MIN_TRANSLUCENT_CASTER_OPACITY).toBe(0.25);
+    const tex = new THREE.Texture();
+    // Built through the real surface path, so the tag the rule reads is the one the factory writes.
+    const surf = (type: number, translucency: number, fade = false): THREE.Material => {
+      const m = new THREE.MeshLambertMaterial();
+      applySurfaceMaterialState(m, surfaceMaterialState(type, translucency, tex, fade));
+      return applyRetailLighting(m, 'object');
+    };
+    const rows: Array<[string, THREE.Material, ReturnType<typeof casterClassOf>]> = [
+      ['lifestone crystal 0x12 t=0.25', surf(0x12, 0.25), 'opaque'],
+      ['0x12 t=0 (blended, fully opaque)', surf(0x12, 0), 'opaque'],
+      ['0x12 t=0.75 (25%, the floor)', surf(0x12, 0.75), 'opaque'],
+      ['0x12 t=0.76 (24%)', surf(0x12, 0.76), null],
+      ['cellobject 0x12 t=0.5', applyRetailLighting((() => { const m = new THREE.MeshLambertMaterial(); applySurfaceMaterialState(m, surfaceMaterialState(0x12, 0.5, tex)); return m; })(), 'cellobject'), 'opaque'],
+      ['Alpha + Translucent 0x112', surf(0x112, 0.25), null],
+      ['InvAlpha + Translucent 0x212', surf(0x212, 0.25), null],
+      ['Additive + Translucent 0x10012', surf(0x10012, 0.25), null],
+      ['clip-map + Translucent 0x14', surf(0x14, 0.25), null],
+      ['opaque 0x2 faded (part alpha)', surf(0x2, 0, true), null],
+      ['0x12 faded (part alpha)', surf(0x12, 0.25, true), null],
+    ];
+    for (const [name, m, want] of rows) expect([name, casterClassOf(m)]).toEqual([name, want]);
+
+    // The tag follows the latest state written to a material.
+    const m = new THREE.MeshLambertMaterial();
+    applySurfaceMaterialState(m, surfaceMaterialState(0x12, 0.25, tex));
+    expect(m.userData[TRANSLUCENT_SURFACE_KEY]).toBe(true);
+    applySurfaceMaterialState(m, surfaceMaterialState(0x112, 0.25, tex));
+    expect(m.userData[TRANSLUCENT_SURFACE_KEY]).toBeUndefined();
+
+    // And the mesh path: a crystal-shaped mesh is flagged, settles and casts with DoubleSide.
+    const crystal = new THREE.Mesh(box(), surf(0x12, 0.25));
+    expect(flagCaster(crystal)).toBe('opaque');
+    expect(settle(crystal)).toBe(1);
+    expect([crystal.castShadow, (crystal.material as THREE.Material).shadowSide]).toEqual([true, THREE.DoubleSide]);
   });
 
   it('a multi-material mesh casts only when every material does', () => {
