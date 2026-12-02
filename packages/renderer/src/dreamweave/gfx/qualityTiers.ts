@@ -4,6 +4,7 @@
  * No UI imports: GameUI hands its option defaults in as plain data.
  */
 import { GFX_PRESET_ORDER, type GfxPreset } from './contract.js';
+import { landscapeDetailTexturesOption, landscapeDrawDistanceOption, textureFilteringOption, type EraWorldRules } from '../../era/EraWorldRules.js';
 
 export type TierRowKey =
   | 'landscapeTextureDetail' | 'environmentTextureDetail' | 'textureFiltering' | 'landscapeDrawDistance'
@@ -90,4 +91,14 @@ export function untouchedValues(
     out[k] = vals;
   }
   return out;
+}
+
+/** The tier rows this era's Config page offers (rows the era lacks are neither written nor compared). */
+export function visibleTierRows(world: EraWorldRules): Set<TierRowKey> {
+  const rows = new Set<TierRowKey>(TIER_ROW_KEYS);
+  if (!textureFilteringOption(world)) rows.delete('textureFiltering');
+  if (!landscapeDrawDistanceOption(world)) rows.delete('landscapeDrawDistance');
+  if (!world.degradeDistanceShift) rows.delete('degradeDistance');
+  if (!landscapeDetailTexturesOption(world)) rows.delete('landscapeDetailTextures');
+  return rows;
 }

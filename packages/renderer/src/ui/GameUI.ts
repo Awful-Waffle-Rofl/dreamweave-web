@@ -31319,23 +31319,47 @@ export class GameUI {
    * showNames) only live here.
    */
   saveOptionsSettings(): void {
+    GameUI.writeOptionsSettings(this.optionsSettings, this.optionsEra, this.clientRules.optionDefaults);
+    this.updateOptionsFooterButtons();
+  }
+
+  /**
+   * The one write path of the saved options: the shared blob (minus the per-era keys) plus the era-defaulted entry.
+   * saveOptionsSettings and persistOptionsPatch both go through it so they cannot drift.
+   */
+  private static writeOptionsSettings(
+    settings: Record<string, boolean | number | string>,
+    era: string | null,
+    eraOptionDefaults: Readonly<Record<string, boolean | number | string>>,
+  ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, ...shared } = this.optionsSettings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
-      if (this.optionsEra !== null) {
+      if (era !== null) {
         for (const k of ERA_DEFAULTED_OPTION_KEYS) delete shared[k];
         Object.assign(shared, GameUI.readLegacyEraOptions());
       }
       localStorage.setItem('ac_options_settings_v1', JSON.stringify(shared));
     } catch { /* quota / disabled — drop silently */ }
-    if (this.optionsEra !== null) {
-      writeEraOptionValues(GameUI.browserStorage, this.optionsEra, ERA_DEFAULTED_OPTION_KEYS,
-        this.clientRules.optionDefaults, GameUI.OPTIONS_DEFAULTS, this.optionsSettings);
+    if (era !== null) {
+      writeEraOptionValues(GameUI.browserStorage, era, ERA_DEFAULTED_OPTION_KEYS,
+        eraOptionDefaults, GameUI.OPTIONS_DEFAULTS, settings);
     }
-    this.updateOptionsFooterButtons();
+  }
+
+  /**
+   * DreamWeave graphics tiers: merge `patch` into the saved options and write them as saveOptionsSettings does, with no
+   * GameUI built yet (first-visit detection at boot, dreamweave/gfx/firstVisit.ts).
+   */
+  static persistOptionsPatch(
+    patch: Record<string, boolean | number | string>,
+    era: OptionsEra,
+    eraOptionDefaults: Readonly<Record<string, boolean | number | string>>,
+  ): void {
+    GameUI.writeOptionsSettings({ ...GameUI.readPersistedOptionsSettings(era), ...patch }, era.id, eraOptionDefaults);
   }
 
   /**

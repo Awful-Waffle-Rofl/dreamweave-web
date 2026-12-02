@@ -147,6 +147,8 @@ import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
+import { runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
+import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
@@ -1549,6 +1551,8 @@ async function main() {
   const capReporter = preworldReporter;
   const capErrors = errorReporter;
   let dwSoftwareGpu = false; // DreamWeave Enhanced Graphics: software rendering pins Classic (set by the probe below)
+  let dwGpuClass: DetectProbe['gpuClass'] = 'unknown'; // the probe's GPU class and memory, for first-visit tier detection
+  let dwDeviceMemoryGb: number | null = null;
   await runCapabilityGate({
     probe: () => probeCapabilities(window),
     probed: (env, issues) => {
@@ -1558,6 +1562,8 @@ async function main() {
       setRenderAdaptConfig(renderAdaptFor(env));
       capReporter.capabilityIssues([...issues.map(p => p.id), ...(env.softwareGpu ? ['software_gpu'] : [])]);
       dwSoftwareGpu = env.softwareGpu === true;
+      dwGpuClass = env.gpuClass ?? 'unknown';
+      dwDeviceMemoryGb = env.deviceMemoryGb;
     },
     showing: (env, issues) => {
       console.warn(`[AC] browser capability: ${issues.map(p => `${p.id}${p.hard ? ' (blocking)' : ''}`).join(', ')}`);
@@ -1687,6 +1693,24 @@ async function main() {
   const separateWorld = !!eraDatPlan.sources.worldPortal;
   // Its own world set (published for the era: eraDatSets), else its whole world portal + cell.
   const worldSet = separateWorld ? eraWorldStream?.world ?? null : null;
+  // DreamWeave graphics tiers: a first visit gets the tier its GPU suggests, written before the options are first read.
+  if (isDreamWeave()) {
+    runFirstVisitDetection({
+      storage: () => { try { return window.localStorage; } catch { return null; } },
+      probe: { software: dwSoftwareGpu, gpuClass: dwGpuClass, deviceMemoryGb: dwDeviceMemoryGb },
+      now: Date.now(),
+      visibleRows: visibleTierRows(eraClientRules(activeEra).world),
+      untouched: untouchedValues(GameUI.OPTIONS_DEFAULTS, GameUI.FRESH_PROFILE_OVERRIDES),
+      readBlob: () => {
+        try {
+          const raw = window.localStorage.getItem('ac_options_settings_v1');
+          const o: unknown = raw ? JSON.parse(raw) : null;
+          return typeof o === 'object' && o !== null ? o as Record<string, unknown> : null;
+        } catch { return null; }
+      },
+      persistRows: (patch) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
+    });
+  }
   // Very High, and only where the era's client had the HiFi DAT (not 1999: EraWorldRules.textureDetailMenu).
   const wantsHighRes = eraTextureDetail(eraClientRules(activeEra).world,
     GameUI.readPersistedOptionsSettings(pageOptionsEra()).environmentTextureDetail) === 0;
