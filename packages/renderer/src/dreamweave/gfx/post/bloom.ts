@@ -45,7 +45,28 @@ import type { GfxPass } from '../GfxPipeline.js';
 import { DW_LIGHT_CEILING_HDR, PASS_ORDER } from '../uniforms.js';
 
 export const BLOOM_STRENGTH = 0.22;
-export const BLOOM_RADIUS = 0.3;
+/**
+ * UnrealBloomPass's radius. 0 makes three's `lerpBloomFactor` the identity, so the composite weighs each blur level by exactly
+ * its entry in BLOOM_LEVEL_WEIGHTS (the reach lives there, see below).
+ */
+export const BLOOM_RADIUS = 0;
+/**
+ * The halo's reach: the composite's weight for each of UnrealBloomPass's five blur levels, finest first (level i blurs at 1/2^(i+1)
+ * of the frame, so each level reaches about twice as far as the one before it).
+ *
+ * BLOOM_LEVEL_WEIGHTS_WIDE is what the bloom shipped with: three's default factors (1.0, 0.8, 0.6, 0.4, 0.2) at radius 0.3, i.e.
+ * 0.36 + 0.4 x factor. Its two widest levels spread any bright source across most of the frame, so a flickering flame, a portal's
+ * swirl or the sun behind moving cloud changed the halo under the whole view a little every frame. Far from the source that change
+ * is under one 8-bit step, and the output's rounding turned it into +-1 flips that follow the ground texture's detail: the near
+ * ground looked like it was shaking while the player stood still (owner report 2026-12-02; measured live: High with the camera
+ * still, the bottom-middle of the frame changed about 2,000 pixels per frame, bloom off none). The two widest levels are dropped
+ * and the three finer ones keep their weights: live, the same view then changed none (dropping only the widest still left about
+ * 900). The glow close to a source stays (20 px out, a flame keeps about 85 percent of its halo and a portal-sized source about
+ * 55 percent, tests/verify-dreamweave-gfx-post.ts), and its far reach goes. UnrealBloomPass still renders the two dropped levels.
+ */
+export const BLOOM_LEVEL_WEIGHTS: readonly number[] = [0.76, 0.68, 0.6, 0, 0];
+/** The weights before the reach fix (debug switch `bloomReach` off): 0.36 + 0.4 x three's default factors. */
+export const BLOOM_LEVEL_WEIGHTS_WIDE: readonly number[] = [0.76, 0.68, 0.6, 0.52, 0.44];
 export const BLOOM_THRESHOLD = 0.92;
 /** The high-pass filter's input cap on a texel's luminance: the outdoor lit-surface HDR ceiling (see the header). */
 export const BLOOM_INPUT_CAP = DW_LIGHT_CEILING_HDR;
@@ -108,6 +129,8 @@ export interface BloomPass extends GfxPass {
   setDebugSkyMask(on: boolean): void;
   /** The `bloomSkyCeiling` debug switch: false masks every depth-1.0 texel whatever its luminance (no ceiling). */
   setDebugSkyCeiling(on: boolean): void;
+  /** The `bloomReach` debug switch: false restores the wide reach (BLOOM_LEVEL_WEIGHTS_WIDE), for gfx-ab A/B captures. */
+  setDebugReach(on: boolean): void;
 }
 
 /** The sky mask's uniforms: the scene depth texture and whether the mask applies (see HIGH_PASS_SKY_MASK). */
@@ -157,6 +180,8 @@ export function createBloomPass(): BloomPass {
   const capUniform: THREE.IUniform<number> = { value: BLOOM_INPUT_CAP };
   const sky: SkyMaskUniforms = { dwBDepth: { value: null }, dwBSky: { value: 0 }, dwBSkyMax: { value: BLOOM_SKY_CEILING } };
   let skyMaskOn = true;
+  // The composite's bloomFactors: our own array (never the exported constant), refilled by the switch, so no frame allocates.
+  const levelWeights: number[] = [...BLOOM_LEVEL_WEIGHTS];
 
   const alloc = (width: number, height: number): UnrealBloomPass => {
     if (!bloom) {
@@ -175,6 +200,7 @@ export function createBloomPass(): BloomPass {
     setDebugCap(on: boolean) { capUniform.value = on ? BLOOM_INPUT_CAP : NO_CAP; },
     setDebugSkyMask(on: boolean) { skyMaskOn = on; },
     setDebugSkyCeiling(on: boolean) { sky.dwBSkyMax.value = on ? BLOOM_SKY_CEILING : NO_SKY_CEILING; },
+    setDebugReach(on: boolean) { (on ? BLOOM_LEVEL_WEIGHTS : BLOOM_LEVEL_WEIGHTS_WIDE).forEach((w, i) => { levelWeights[i] = w; }); },
     // The bloom's mip chain is the costly allocation, so Low (and a sealed interior) never pays for it until
     // the pass first renders; one that holds a bloom follows the size.
     resize(width, height) { if (wanted || bloom) alloc(width, height); },
@@ -185,6 +211,7 @@ export function createBloomPass(): BloomPass {
       b.strength = BLOOM_STRENGTH;
       b.radius = BLOOM_RADIUS;
       b.threshold = BLOOM_THRESHOLD;
+      b.compositeMaterial.uniforms.bloomFactors.value = levelWeights;
       // The scene depth (resolved by the pipeline before the passes): the sky is where it is still the cleared 1.0 (and no brighter than the ceiling).
       const depth = ctx.sceneTarget?.depthTexture ?? null;
       sky.dwBDepth.value = depth;

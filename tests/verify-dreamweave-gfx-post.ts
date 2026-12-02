@@ -21,7 +21,7 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
 import {
   BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_SKY_MASK, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, BLOOM_LUMA, capHighPass, capTexel, createBloomPass,
-  BLOOM_SKY_CEILING, HIGH_PASS_CAP,
+  BLOOM_SKY_CEILING, HIGH_PASS_CAP, BLOOM_LEVEL_WEIGHTS, BLOOM_LEVEL_WEIGHTS_WIDE,
   type BloomPass,
 } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
@@ -61,7 +61,7 @@ describe('Phase 2: registration', () => {
     expect(installed().passIds).toEqual(['ao', 'bloom']); // nothing global: a second install is independent
   });
 
-  it('registers no composite stage, frame hook or shader step; three debug switches, bloomInputCap, bloomSkyMask and bloomSkyCeiling, which drive the installed bloom', () => {
+  it('registers no composite stage, frame hook or shader step; four debug switches, bloomInputCap, bloomSkyMask, bloomSkyCeiling and bloomReach, which drive the installed bloom', () => {
     const add = vi.fn(), hook = vi.fn(), stage = vi.fn(), debugSwitch = vi.fn((_name: string, _fn: (on: boolean) => void) => () => {});
     const addPass = vi.fn((_p: unknown) => () => {});
     installPost({
@@ -69,7 +69,7 @@ describe('Phase 2: registration', () => {
       shader: { add }, env: () => NULL_ENV, onEffects: () => () => {}, debugSwitch,
     } as unknown as GfxRuntime);
     expect([add, hook, stage].map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
-    expect(debugSwitch.mock.calls.map((c) => c[0])).toEqual(['bloomInputCap', 'bloomSkyMask', 'bloomSkyCeiling']);
+    expect(debugSwitch.mock.calls.map((c) => c[0])).toEqual(['bloomInputCap', 'bloomSkyMask', 'bloomSkyCeiling', 'bloomReach']);
     // the switch's callback reaches the bloom pass that was installed (not a copy): off lifts the cap, on restores it
     const bloom = addPass.mock.calls.map((c) => c[0] as BloomPass).find((p) => p.id === 'bloom')!;
     bloom.enabled(fx({ bloom: true }), env(false));
@@ -331,8 +331,8 @@ describe('Phase 2: bloom allocation and constants', () => {
     b.enabled(fx({ bloom: true }), env(false));
     b.resize!(800, 600);
     const bp = b.bloom!;
-    expect([bp.strength, bp.radius, bp.threshold]).toEqual([0.22, 0.3, 0.92]);
-    expect([BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD]).toEqual([0.22, 0.3, 0.92]);
+    expect([bp.strength, bp.radius, bp.threshold]).toEqual([0.22, 0, 0.92]);
+    expect([BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD]).toEqual([0.22, 0, 0.92]);
     expect([bp.renderTargetBright.width, bp.renderTargetBright.height]).toEqual([400, 300]); // the bloom works at half size
     b.resize!(1000, 500);
     expect(b.bloom).toBe(bp);
@@ -661,6 +661,130 @@ describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and
     expect(resolveExpect('skybright').scenes.map((s) => s.name)).toEqual(['holtburg-noon-clouds', 'holtburg-noon-horizon', 'portal-sky-noon', 'bonfire-sky-night', 'sun-morning']);
     // the sun's core is brighter than the ceiling: with the ceiling off it is masked, with it on it blooms
     expect(SKYBRIGHT_TABLE.rows.find((r) => r.scene === 'sun-morning' && r.a === 'medium+bloomSkyCeiling=0' && r.b === 'medium')).toMatchObject({ expect: 'differs', minPctOver: SKYBRIGHT_SUN_MIN_PCT });
+  });
+});
+
+// ---------------------------------------------------------------- the halo's reach
+
+/**
+ * A CPU model of UnrealBloomPass's chain (three 0.186, examples/jsm/postprocessing/UnrealBloomPass.js `render`), driven by what the
+ * draws actually received: each blur level's kernel (centerWeight, gaussianOffsets, gaussianWeights) and the composite's
+ * bloomFactors, bloomRadius and bloomStrength. Everything in the chain is linear and separable, so one axis at a time:
+ * the bright target is the frame at half size (bilinear at its texel centres), each level samples the previous one at its own
+ * half size and blurs with its kernel (offsets in its own texels, bilinear, clamp to edge), and the composite samples every level
+ * at the full-size pixel and weighs it by three's lerpBloomFactor. A box source then gives, per level, the product of its x and
+ * y responses.
+ */
+interface BloomDraws {
+  levels: Array<{ centerWeight: number; offsets: number[]; weights: number[] }>;
+  factors: number[]; radius: number; strength: number;
+}
+
+function sample(a: Float64Array, u: number): number {
+  const x = u * a.length - 0.5;
+  const i = Math.floor(x), t = x - i;
+  const at = (k: number) => a[Math.max(0, Math.min(a.length - 1, k))];
+  return at(i) * (1 - t) + at(i + 1) * t;
+}
+
+/** The per-level responses along one axis of a full-size profile, each sampled back at every full-size pixel. */
+function axisLevels(profile: Float64Array, d: BloomDraws): Float64Array[] {
+  const L = profile.length;
+  const resample = (src: Float64Array, n: number) => Float64Array.from({ length: n }, (_, j) => sample(src, (j + 0.5) / n));
+  let input = resample(profile, Math.round(L / 2));
+  const out: Float64Array[] = [];
+  for (const lv of d.levels) {
+    const n = out.length === 0 ? input.length : Math.round(input.length / 2);
+    const down = n === input.length ? input : resample(input, n);
+    const blurred = Float64Array.from({ length: n }, (_, j) => {
+      let s = down[j] * lv.centerWeight;
+      lv.offsets.forEach((o, k) => { s += (sample(down, (j + 0.5 + o) / n) + sample(down, (j + 0.5 - o) / n)) * lv.weights[k]; });
+      return s;
+    });
+    out.push(Float64Array.from({ length: L }, (_, p) => sample(blurred, (p + 0.5) / L)));
+    input = blurred;
+  }
+  return out;
+}
+
+/** The halo a box of high-pass value `value` adds at each listed pixel (display units), per the draws. */
+function haloAt(d: BloomDraws, w: number, h: number, box: { x0: number; x1: number; y0: number; y1: number; value: number }, pts: Array<[number, number]>): number[] {
+  const prof = (n: number, a: number, b: number) => Float64Array.from({ length: n }, (_, i) => (i >= a && i < b ? 1 : 0));
+  const xs = axisLevels(prof(w, box.x0, box.x1), d), ys = axisLevels(prof(h, box.y0, box.y1), d);
+  const lerp = (f: number) => f + (1.2 - f - f) * d.radius; // three's lerpBloomFactor: mix( f, 1.2 - f, radius )
+  return pts.map(([x, y]) => 3 * d.strength * box.value * d.factors.reduce((s, f, i) => s + lerp(f) * xs[i][x] * ys[i][y], 0));
+}
+
+describe('Bloom reach (owner report 2026-12-02: the ground shook while standing still on Medium and High)', () => {
+  const W = 1920, H = 1080;
+  /** One Enhanced 1920x1080 frame with bloom on; `switches` run on the registered debug switches first. Returns what the bloom draws got. */
+  function reachFrame(switches?: (registered: Record<string, (on: boolean) => void>) => void): BloomDraws {
+    let bloom: BloomPass | null = null;
+    const r = fakeRenderer();
+    r.w = W; r.h = H;
+    effects = fx({ bloom: true });
+    curEnv = NULL_ENV;
+    const pipeline = new GfxPipeline({
+      scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'high', active: 'high', effects, chosenEffects: effects }),
+      env: () => curEnv,
+    });
+    const registered: Record<string, (on: boolean) => void> = {};
+    const rt: GfxRuntime = {
+      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {},
+      debugSwitch: (name, fn) => { registered[name] = fn; return () => {}; }, debugInfo: () => () => {},
+    };
+    const addPass = pipeline.addPass.bind(pipeline);
+    pipeline.addPass = ((p: BloomPass) => { if (p.id === 'bloom') bloom = p; return addPass(p); }) as typeof pipeline.addPass;
+    installPost(rt);
+    switches?.(registered);
+    pipeline.renderFrame(r.asRenderer(), () => {});
+    const bp = bloom!.bloom!;
+    const comp = r.draws.find((dr) => dr.mat === bp.compositeMaterial)!;
+    const levels = bp.separableBlurMaterials.map((m) => {
+      // the vertical draw of each level (the last draw with that material) is what the composite reads
+      const dr = r.draws.filter((x) => x.mat === m).at(-1)!;
+      return { centerWeight: dr.uniforms.centerWeight as number, offsets: [...(dr.uniforms.gaussianOffsets as number[])], weights: [...(dr.uniforms.gaussianWeights as number[])] };
+    });
+    return { levels, factors: [...(comp.uniforms.bloomFactors as number[])], radius: comp.uniforms.bloomRadius as number, strength: comp.uniforms.bloomStrength as number };
+  }
+
+  // Light sources in the upper middle of the frame switching between dark and the input cap (the worst change frame to frame): a
+  // flame (40 x 80 px) and a portal-sized source (200 x 200 px). The ground the owner watched is the lower half of the frame, 280 px
+  // and more below them (live, dropping only the widest level still left that ground flickering: 875 changed pixels per frame
+  // against 0 with both dropped). One 8-bit step is 1/255; a halo change of a fraction f of a step flips about that fraction of the
+  // pixels it covers.
+  const FLAME = { x0: 940, x1: 980, y0: 280, y1: 360, value: BLOOM_INPUT_CAP };
+  const PORTAL = { x0: 860, x1: 1060, y0: 200, y1: 400, value: BLOOM_INPUT_CAP };
+  const GROUND: Array<[number, number]> = [[960, 680], [760, 700], [1160, 700], [960, 900], [860, 960], [1060, 960]];
+  const STEP = 1 / 255;
+
+  it('a portal flickering above the ground no longer reaches it 280 px and more away (under a hundredth of an 8-bit step; the wide reach moved it by a quarter step or more)', () => {
+    const now = haloAt(reachFrame(), W, H, PORTAL, GROUND);
+    const wide = haloAt(reachFrame((s) => s.bloomReach(false)), W, H, PORTAL, GROUND);
+    for (const v of now) expect(v).toBeLessThan(0.01 * STEP);
+    for (const v of wide) expect(v).toBeGreaterThan(0.25 * STEP); // the control: the wide reach does reach the ground
+  });
+
+  it('the glow right around a source stays: 20 px out a flame keeps at least 80 percent of its halo, a portal at least half, both well over 20 steps', () => {
+    const flameNear: Array<[number, number]> = [[1000, 320], [960, 380], [920, 320]];
+    const portalNear: Array<[number, number]> = [[1080, 300], [960, 420], [840, 300]];
+    const check = (box: typeof FLAME, pts: Array<[number, number]>, keep: number) => {
+      const now = haloAt(reachFrame(), W, H, box, pts);
+      const wide = haloAt(reachFrame((s) => s.bloomReach(false)), W, H, box, pts);
+      now.forEach((v, i) => { expect(v).toBeGreaterThan(keep * wide[i]); expect(v).toBeGreaterThan(20 * STEP); });
+    };
+    check(FLAME, flameNear, 0.8);
+    check(PORTAL, portalNear, 0.5);
+  });
+
+  it('the composite gets the weights as given (radius 0: three\'s lerpBloomFactor is the identity); bloomReach off restores the wide weights', () => {
+    const d = reachFrame();
+    expect([d.factors, d.radius, d.strength]).toEqual([[...BLOOM_LEVEL_WEIGHTS], 0, BLOOM_STRENGTH]);
+    expect(reachFrame((s) => s.bloomReach(false)).factors).toEqual([...BLOOM_LEVEL_WEIGHTS_WIDE]);
+    expect(reachFrame((s) => { s.bloomReach(false); s.bloomReach(true); }).factors).toEqual([...BLOOM_LEVEL_WEIGHTS]);
+    // the wide weights are exactly what the bloom drew before: three's default factors at radius 0.3
+    [1.0, 0.8, 0.6, 0.4, 0.2].forEach((f, i) => expect(BLOOM_LEVEL_WEIGHTS_WIDE[i]).toBeCloseTo(f + (1.2 - 2 * f) * 0.3, 12));
+    expect(DEBUG_DEFAULTS.bloomReach).toBe(true);
   });
 });
 
