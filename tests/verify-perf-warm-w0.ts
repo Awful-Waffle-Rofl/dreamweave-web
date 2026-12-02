@@ -210,6 +210,7 @@ describe('doorAction (pure)', () => {
   it('a deleted or absent character fails, and the list wins over a leftover error banner', () => {
     expect(doorAction(snap({ cards: [card('B', { deleted: true })] }), want, { submitted: true }).kind).toBe('fail');
     expect(doorAction(snap({ cards: [card('A')] }), want, { submitted: true }).kind).toBe('fail');
+    expect(doorAction(snap({ cards: [card('+B', { selected: true })], playEnabled: true }), want, { submitted: true })).toEqual({ kind: 'ready' }); // an admin character is listed as "+B"
     expect(doorAction(snap({ errorMsg: 'x', cards: [card('B', { selected: true })], playEnabled: true }), want, { submitted: true })).toEqual({ kind: 'ready' });
   });
 });
@@ -447,7 +448,7 @@ describe('the warm census', () => {
     expect(r.census.readings.uploads.pre.n).toBe(1);
     r.state.covered = true;
     r.frame(); // the tunnel's first frame: the id probe is taken here
-    const after = r.tex(); // made after the tunnel began
+    const after = new THREE.DataTexture(new Uint8Array(32 * 32 * 4), 32, 32); after.generateMipmaps = false; after.needsUpdate = true; // made after the tunnel began, and a different size so the buckets cannot swap unseen
     r.gl.initTexture(before2);
     r.gl.initTexture(after);
     r.gl.initTexture(before2); // already resident: no upload, no count
@@ -458,7 +459,7 @@ describe('the warm census', () => {
     const u = r.census.readings.uploads;
     expect(u.pre).toMatchObject({ n: 1, bytes: 1024 });
     expect(u.coveredPreexisting).toMatchObject({ n: 1, bytes: 1024 });
-    expect(u.coveredNew).toMatchObject({ n: 1, bytes: 1024 });
+    expect(u.coveredNew).toMatchObject({ n: 1, bytes: 4096 });
     expect(u.visible).toMatchObject({ n: 1, bytes: 1024 });
     expect(u.coveredPreexisting.ms).toBeGreaterThan(0);
     expect(r.gl.uploaded).toHaveLength(4);

@@ -778,7 +778,9 @@ export type DoorAction =
  */
 export function doorAction(s: DoorSnapshot, want: { character: string }, st: { submitted: boolean }): DoorAction {
   if (s.cards.length > 0) {
-    const card = s.cards.find((c) => c.name === want.character);
+    // An admin character is listed with a leading '+' ("+Perf Bench"): match the name with or without it.
+    const bare = (n: string): string => n.replace(/^\+/, '');
+    const card = s.cards.find((c) => bare(c.name) === bare(want.character));
     if (!card) return { kind: 'fail', reason: `character "${want.character}" is not on the door's list (saw: ${s.cards.map((c) => c.name).join(', ')})` };
     if (card.deleted) return { kind: 'fail', reason: `character "${want.character}" is marked for deletion` };
     if (!card.selected) return { kind: 'pick', guid: card.guid };
