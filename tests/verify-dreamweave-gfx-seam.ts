@@ -40,7 +40,7 @@ import { createLightsStep } from '../packages/renderer/src/dreamweave/gfx/lights
 import {
   GLSL_AC_POINT_LIGHT_FN, GLSL_POINT_LIGHT_STRUCT, GLSL_RETAIL_POINT_LIGHT, patchLambertVertex,
 } from '../packages/renderer/src/models/RetailLighting.js';
-import { ModelRenderer, modelMeshHooks } from '../packages/renderer/src/models/ModelRenderer.js';
+import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
 import { prepareSurfaceMesh, surfaceMeshHooks, CLIP_LIST_KEY, type MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -1231,37 +1231,22 @@ function shapeOf(g: THREE.Group) {
   });
 }
 
-describe('Wave C seam: upstream hooks (null by default; called once per sub-mesh when set)', () => {
-  afterEach(() => { modelMeshHooks.geometry = null; surfaceMeshHooks.prepared = null; });
+describe('Wave C seam: the upstream surface hook (null by default; called once per sub-mesh when set)', () => {
+  afterEach(() => { surfaceMeshHooks.prepared = null; });
 
-  it('both hooks start null', () => {
-    expect(modelMeshHooks.geometry).toBeNull();
+  it('the hook starts null', () => {
     expect(surfaceMeshHooks.prepared).toBeNull();
   });
 
-  it('createMesh: null hooks build the plain mesh; set, the geometry hook sees each sub-mesh\'s geometry once with the id and data, after its attributes', () => {
+  it('createMesh: with the hook null the plain mesh; set, it sees each sub-mesh once and changes nothing', () => {
     const plain = shapeOf(hookRenderer().createMesh(0x01000001)!);
     expect(plain).toHaveLength(2);
     expect(plain.every((p) => p.attrs.join() === 'normal,position,uv')).toBe(true);
-    const seen: Array<[THREE.BufferGeometry, number, string[]]> = [];
     const prepared: THREE.Mesh[] = [];
-    modelMeshHooks.geometry = (geo, id, data) => { seen.push([geo, id, Object.keys(geo.attributes).sort()]); expect(data.indices.length).toBeGreaterThan(0); };
     surfaceMeshHooks.prepared = (mesh) => prepared.push(mesh);
     const g = hookRenderer().createMesh(0x01000001)!;
-    expect(shapeOf(g)).toEqual(plain); // a hook that adds nothing changes nothing
-    const meshes = g.children as THREE.Mesh[];
-    expect(seen.map((s) => s[0])).toEqual(meshes.map((m) => m.geometry));
-    expect(seen.every((s) => s[1] === 0x01000001 && s[2].join() === 'normal,position,uv')).toBe(true);
-    expect(prepared).toEqual(meshes);
-  });
-
-  it('a throwing geometry hook is logged once and never loses the model', () => {
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    modelMeshHooks.geometry = () => { throw new Error('hook'); };
-    const plain = (() => { const h = modelMeshHooks.geometry; modelMeshHooks.geometry = null; const s = shapeOf(hookRenderer().createMesh(1)!); modelMeshHooks.geometry = h; return s; })();
-    expect(shapeOf(hookRenderer().createMesh(1)!)).toEqual(plain);
-    hookRenderer().createMesh(1);
-    expect(err.mock.calls.filter((c) => String(c[0]).includes('model mesh hook')).length).toBe(1); // two models, four throws, one log
+    expect(shapeOf(g)).toEqual(plain);
+    expect(prepared).toEqual(g.children as THREE.Mesh[]);
   });
 
   it('prepareSurfaceMesh: render order unchanged with the hook null or set; the hook is called once per mesh, after the order is set; a throw is swallowed', () => {

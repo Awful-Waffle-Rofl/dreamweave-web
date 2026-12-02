@@ -24,6 +24,10 @@
  * without, and the uniform `dwPx1999` (set every frame from `pointLightRule.value`) picks one, so the per-pixel
  * pool always matches the rule the vertex stage compiled with.
  *
+ * `dwPxOn` gates the whole per-pixel body (review F2): the step compiles by the CHOSEN effects, so after a shed
+ * from High it is still in the program; with the gate down nothing per pixel runs and the vertex share stands.
+ * Both uniforms are set from `needsDirect` (the scaffold hook) and reset by this phase's `after`.
+ *
  * Writes only `dwDirL` (seam invariant: only Phase 5 assigns it). `dwShadow` is Phase 4's; the seam applies
  * `dwDirL * dwShadow - DW_VERTEX_DIRECT` while `dwDirectOn` is up, which `needsDirect` raises while the effect is on.
  */
@@ -55,7 +59,8 @@ ${renamed('dwPxPoint99')}#ifdef DW_PX_UNDEF_1999
 ${renamed('dwPxPointD3d')}`;
 
 /** Fragment declarations: the sun in the outdoor kinds, the pool in envcell (three uploads both by name, program-wide). */
-export const SMOOTH_FRAGMENT_PARS = `#if ( NUM_DIR_LIGHTS > 0 ) && !( defined( AC_ENVCELL ) || defined( AC_CELLOBJECT ) )
+export const SMOOTH_FRAGMENT_PARS = `uniform float dwPxOn;
+#if ( NUM_DIR_LIGHTS > 0 ) && !( defined( AC_ENVCELL ) || defined( AC_CELLOBJECT ) )
 	struct DirectionalLight {
 		vec3 direction;
 		vec3 color;
@@ -69,8 +74,14 @@ ${GLSL_POINT_LIGHT_STRUCT}	uniform PointLight pointLights[ NUM_POINT_LIGHTS ];
 ${SMOOTH_POINT_FNS}	#define DW_PX_POOL
 #endif`;
 
-/** The per-pixel direct share. Without a sun (or a pool), `dwDirL` keeps the interpolated share: nothing changes. */
-export const SMOOTH_FRAGMENT = `		#if defined( DW_PX_SUN )
+/**
+ * The per-pixel direct share, behind `dwPxOn` (the smoothing effect in force this frame): a program compiled for a
+ * chosen High keeps the step after a shed to Medium, and with the gate down it neither runs the loops nor touches
+ * `dwDirL`, which keeps the interpolated share (DW_VERTEX_DIRECT; Phase 4's `dwShadow` may still apply to it).
+ * Without a sun (or a pool) `dwDirL` is also left alone.
+ */
+export const SMOOTH_FRAGMENT = `		if ( dwPxOn > 0.5 ) {
+		#if defined( DW_PX_SUN )
 		dwDirL = vec3( 0.0 );
 		#pragma unroll_loop_start
 		for ( int i = 0; i < NUM_DIR_LIGHTS; i ++ ) {
@@ -84,18 +95,23 @@ export const SMOOTH_FRAGMENT = `		#if defined( DW_PX_SUN )
 		} else {
 			for ( int i = 0; i < NUM_POINT_LIGHTS; i ++ ) dwDirL += dwPxPointD3d( pointLights[ i ], - vViewPosition, dwPN );
 		}
-		#endif`;
+		#endif
+		}`;
 
 export interface SmoothStep {
   readonly step: RetailShaderStep;
-  /** Per frame: dwPx1999 from the point rule now in force. */
-  update(): void;
-  /** After the frame: back to the default (0). */
+  /** Per frame: dwPxOn from the effects in force, dwPx1999 from the point rule now in force. */
+  update(ctx: Pick<GfxFrameContext, 'effects'>): void;
+  /** After the frame: both back to 0. */
   reset(): void;
 }
 
 export function createSmoothStep(): SmoothStep {
-  const uniforms = { dwPx1999: { value: 0 } as THREE.IUniform<number> };
+  const uniforms = { dwPxOn: { value: 0 } as THREE.IUniform<number>, dwPx1999: { value: 0 } as THREE.IUniform<number> };
+  const update = (ctx: Pick<GfxFrameContext, 'effects'>): void => {
+    uniforms.dwPxOn.value = ctx.effects.smoothing ? 1 : 0;
+    uniforms.dwPx1999.value = pointLightRule.value === 'software1999' ? 1 : 0;
+  };
   const step: RetailShaderStep = {
     id: SMOOTH_STEP_ID,
     order: STEP_ORDER.smooth,
@@ -105,17 +121,19 @@ export function createSmoothStep(): SmoothStep {
     usesDirect: true,
     fragmentPars: SMOOTH_FRAGMENT_PARS,
     fragmentLight: SMOOTH_FRAGMENT,
-    needsDirect: (ctx: GfxFrameContext) => ctx.effects.smoothing,
+    // The registry asks this once per frame from the scaffold hook, which runs before every phase's hook, so the
+    // step's uniforms are set even when a later hook's `before` throws and skips the rest (review F6a).
+    needsDirect: (ctx: GfxFrameContext) => { update(ctx); return ctx.effects.smoothing; },
   };
   return {
     step,
-    update() { uniforms.dwPx1999.value = pointLightRule.value === 'software1999' ? 1 : 0; },
-    reset() { uniforms.dwPx1999.value = 0; },
+    update,
+    reset() { uniforms.dwPxOn.value = 0; uniforms.dwPx1999.value = 0; },
   };
 }
 
 export const installSmooth: GfxFeatureInstaller = (rt) => {
   const s = createSmoothStep();
   rt.shader.add(s.step);
-  rt.pipeline.addFrameHook({ id: SMOOTH_HOOK_ID, before: () => s.update(), after: () => s.reset() });
+  rt.pipeline.addFrameHook({ id: SMOOTH_HOOK_ID, after: () => s.reset() });
 };

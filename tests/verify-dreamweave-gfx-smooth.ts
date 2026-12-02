@@ -17,7 +17,8 @@ import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/Gf
 import {
   createSmoothStep, installSmooth, SMOOTH_FRAGMENT, SMOOTH_FRAGMENT_PARS, SMOOTH_KINDS, SMOOTH_STEP_ID,
 } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
-import { pointLightRule } from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, pointLightRule, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { SMOOTH_TABLE } from '../tools/lib/gfx-ab-expect/smooth.ts';
 
@@ -81,12 +82,62 @@ describe('Phase 5: the step', () => {
     expect(step.needsDirect!(ctx(presetEffects('medium')))).toBe(false);
   });
 
-  it('installs one step and one frame hook, and never sets a model mesh hook (no smoothing machinery)', async () => {
-    const { modelMeshHooks } = await import('../packages/renderer/src/models/ModelRenderer.js');
+  it('installs one step and one frame hook', () => {
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: controller('high'), setShaderExtension: () => {}, features: [installSmooth] });
     expect([inst.shader.ids, inst.pipeline.frameHookIds]).toEqual([['smooth'], ['scaffold', 'smooth']]);
-    expect(modelMeshHooks.geometry).toBeNull();
     inst.uninstall();
+  });
+});
+
+describe('Phase 5: the dwPxOn gate (review F2) and where the uniforms are set (F6a)', () => {
+  it('every dwDirL write is inside the dwPxOn gate, so with the gate down dwDirL keeps the vertex share', () => {
+    const body = SMOOTH_FRAGMENT.trim();
+    expect(body.startsWith('if ( dwPxOn > 0.5 ) {')).toBe(true);
+    expect(body.endsWith('}')).toBe(true);
+    const inner = body.slice('if ( dwPxOn > 0.5 ) {'.length, -1);
+    expect(inner.split('{').length).toBe(inner.split('}').length); // the gate closes at the very end
+    expect(SMOOTH_FRAGMENT_PARS.split('\n')[0]).toBe('uniform float dwPxOn;'); // declared in every kind
+  });
+
+  it('dwPxOn follows effects.smoothing (shadows alone, or a shed to Medium, keeps it 0) and both uniforms reset after the frame', () => {
+    const saved = pointLightRule.value;
+    try {
+      const s = createSmoothStep();
+      const on = s.step.uniforms!.dwPxOn, r99 = s.step.uniforms!.dwPx1999;
+      pointLightRule.value = 'software1999';
+      expect(s.step.needsDirect!(ctx({ ...NO_EFFECTS, smoothing: true }))).toBe(true);
+      expect([on.value, r99.value]).toEqual([1, 1]);
+      expect(s.step.needsDirect!(ctx({ ...NO_EFFECTS, shadows: true }))).toBe(false);
+      expect(on.value).toBe(0);
+      expect(s.step.needsDirect!(ctx(presetEffects('medium')))).toBe(false);
+      expect(on.value).toBe(0);
+      s.step.needsDirect!(ctx(presetEffects('high')));
+      s.reset();
+      expect([on.value, r99.value]).toEqual([0, 0]);
+    } finally { pointLightRule.value = saved; }
+  });
+
+  it('the scaffold hook sets them (it runs first), so a phase hook that throws in before cannot leave them stale', () => {
+    const saved = pointLightRule.value;
+    const reg = createRetailShaderRegistry();
+    const thrower = (rt: Parameters<typeof installSmooth>[0]) => { rt.pipeline.addFrameHook({ id: 'boom', before: () => { throw new Error('boom'); } }); };
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: controller('high'), setShaderExtension: () => {}, registry: reg, features: [thrower, installSmooth] });
+    try {
+      setRetailShaderExtension(reg.extension(), reg.cacheKey());
+      const mat = applyRetailLighting(new THREE.MeshLambertMaterial(), 'envcell');
+      const shader = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: THREE.ShaderLib.lambert.fragmentShader };
+      mat.onBeforeCompile(shader as never, null as never);
+      pointLightRule.value = 'software1999';
+      // Only the scaffold's before runs (as when 'boom' throws right after it): the step's uniforms are already set.
+      reg.updateScaffold(ctx(presetEffects('high')));
+      expect([shader.uniforms.dwPxOn.value, shader.uniforms.dwPx1999.value, reg.scaffold.dwDirectOn.value]).toEqual([1, 1, 1]);
+      reg.updateScaffold(ctx(presetEffects('medium'))); // a shed: the program keeps the step, the gate drops
+      expect([shader.uniforms.dwPxOn.value, reg.scaffold.dwDirectOn.value]).toEqual([0, 0]);
+    } finally {
+      pointLightRule.value = saved;
+      setRetailShaderExtension(null);
+      inst.uninstall();
+    }
   });
 });
 
@@ -163,11 +214,12 @@ describe('Phase 5: the 1999 point rule', () => {
     try {
       const s = createSmoothStep();
       const u = s.step.uniforms!.dwPx1999;
-      pointLightRule.value = 'software1999'; s.update();
+      const fx = { effects: presetEffects('high') };
+      pointLightRule.value = 'software1999'; s.update(fx);
       expect(u.value).toBe(1);
-      pointLightRule.value = 'd3d'; s.update();
+      pointLightRule.value = 'd3d'; s.update(fx);
       expect(u.value).toBe(0);
-      pointLightRule.value = 'software1999'; s.update(); s.reset();
+      pointLightRule.value = 'software1999'; s.update(fx); s.reset();
       expect(u.value).toBe(0);
     } finally { pointLightRule.value = saved; }
   });
