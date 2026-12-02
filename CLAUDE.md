@@ -18,11 +18,16 @@ Read `NOTICE.md` for what this fork is and is not.
   the chargen set tool from the pinned portal.dat. The client fetches each piece on demand while the
   player uses the creator. No world data (cell.dat, landblocks, environments, regions, sounds) and no
   other portal.dat entry is ever hosted, and the set is never committed to this repository.
-- No automation in the DreamWeave edition (no agent/MCP, routines, plugins, pairing).
-  `isDreamWeave()` in `packages/renderer/src/dreamweave/edition.ts` is only the edition predicate; the
-  automation switch is `automationAllowed()` in the same file, and it is always false for DreamWeave. Any new
-  automation entry point must go through a guard in `packages/renderer/src/dreamweave/automationEntry.ts` or
-  check `automationAllowed()` itself - never `isDreamWeave()` alone.
+- In-game automation is allowed in the DreamWeave edition, except inside Threads, where it must be off
+  (owner ruling 2026-12-01; the server rules ban automation in Threads only). It ships through the auto-play
+  switch (Auto Fight and Patrol, design: `docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md`), which
+  must refuse to start, and stop, inside a Thread. Upstream's wider automation surface stays off until a
+  scoped release turns a piece on: the agent/MCP API, Claude pairing, relay automation, routine sync, and the
+  VirindiTank / UtilityBelt / Mag-Tools / GoArrow windows and chat commands. `isDreamWeave()` in
+  `packages/renderer/src/dreamweave/edition.ts` is only the edition predicate; the switch for that upstream
+  surface is `automationAllowed()` in the same file, false for DreamWeave. Any new automation entry point
+  must go through a guard in `packages/renderer/src/dreamweave/automationEntry.ts` or check its own switch
+  in `edition.ts` - never `isDreamWeave()` alone. Switches are code constants, never config values.
 - The relay (`services/ws-tcp-bridge`, dreamweave-web#4) fails closed when SPP is on: it refuses to start if
   any of `BRIDGE_MCP`, `BRIDGE_MCP_DEV_TOKENS`, `BRIDGE_MCP_ACCOUNTS`, `BRIDGE_AUTOMATION_ACCOUNTS`,
   `BRIDGE_PREVIEW_ACCOUNTS`, `BRIDGE_HANDOVER_SECRET`, `BRIDGE_MCP_SECRET` or `BRIDGE_EGRESS_SERVERS` is
@@ -59,6 +64,25 @@ Read `NOTICE.md` for what this fork is and is not.
   such a method starts reading a new field or calling a private helper, those stubs throw, and the preview controller
   turns the throw into an `unavailable` status that a weak assertion can miss. Before changing a `PreviewFigures`
   method, grep `tests/` for `PreviewFigures.prototype.` and update every stub.
+
+- Vitest does not typecheck. A test fake that passes vitest can still fail `npx tsc -p tsconfig.json --noEmit`
+  (a Veil fake worker hit TS2339 this way, 2026-12-02), so run the typecheck before every commit.
+
+## Enhanced graphics (dreamweave/gfx)
+
+- three.js sorts a mesh under a `THREE.Group` by the Group's own renderOrder first, and only then by the mesh's.
+  Retail sky meshes sit under an inner gfxobj Group whose renderOrder is 0, so a new sky layer whose root is a
+  Group carrying the dome's renderOrder sorts BEFORE the base sky box and is painted over. The Veil's root is a plain
+  `Object3D` for this reason (`tests/verify-dreamweave-sky-veil.ts:374` pins it). The bug was invisible to every
+  unit test and only showed in a live render-list dump [obs live gfx-ab runs, PR #92].
+- A gfx-ab row comparing Classic with an effect cannot prove the effect draws when turning it on also hides
+  something (the Veil hides the retail star dome, which alone changes ~74% of the sky frame). Prove it with a
+  probe variant that recolours the effect's own output, as `tools/lib/gfx-ab-expect/sky.ts:44-48` does
+  [obs live mutation runs, PR #92].
+- gfx-ab PNGs are not comparable across runs: Classic differed by up to 48/255 between two runs. Compare variants
+  inside one page task [obs live runs, PR #92].
+- `verification/` holds tracked files. Clean up only `verification/gfx-ab/<label>`, never the whole folder
+  [obs `git ls-files verification`].
 
 ## Shell
 
