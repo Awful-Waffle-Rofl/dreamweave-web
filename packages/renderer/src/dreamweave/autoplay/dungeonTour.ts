@@ -4,8 +4,9 @@
  * the cells the cell graph's own route search reaches from the start cell with no fall at all (maxDrop 0: drops are never
  * taken, so every point can be walked back from) and through body-sized openings only, air cells and outside doorways
  * left out. Cells are visited depth-first from the start, one stand point each (cellPath.cellStandPoint, on the cell's
- * floor); a point near one already kept (TOUR_SPACING_M) adds nothing, and one near a portal (TOUR_PORTAL_CLEAR_M) is left
- * out so the walk never ends inside a portal.
+ * floor); a point near one already kept on the same storey (TOUR_SPACING_M, TOUR_STOREY_DZ_M) adds nothing, and one
+ * near a portal (TOUR_PORTAL_CLEAR_M) is left out so the walk never ends inside a portal. Every route leg is walked with
+ * no drop and no leap (the controller sets RoutineEngine.routeNoDrops: AgentApi WalkOptions.noDrops).
  *
  * Positions are the cell graph's landblock frame (x east, y north, z up, metres); tourRoute turns them into agent global
  * metres (landblock frame + the landblock's origin, lb byte x 192) as map coordinates, with each point's height in the
@@ -19,6 +20,11 @@ import { PATROL_ROUTE_NAME } from './patrolRing.js';
 
 /** A cell's stand point within this of an earlier kept point adds nothing (metres). */
 export const TOUR_SPACING_M = 8;
+/**
+ * A point more than this above or below a kept one is on another storey and kept, however near in 3D (metres): a room
+ * right over another, 6 m up, is a place of its own to walk to.
+ */
+export const TOUR_STOREY_DZ_M = 3;
 /** The most points a tour has. */
 export const TOUR_MAX_POINTS = 200;
 /** No tour point within this of a portal (metres): a walk that ends in one teleports the character. */
@@ -87,7 +93,7 @@ export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid:
     if (points.length >= TOUR_MAX_POINTS) break;
     const p = cellStandPoint(g, c);
     if (!p || ![p.x, p.y, p.z].every(Number.isFinite)) continue;
-    if (points.some((q) => dist3(p, q) < TOUR_SPACING_M)) continue;
+    if (points.some((q) => dist3(p, q) < TOUR_SPACING_M && Math.abs(p.z - q.z) <= TOUR_STOREY_DZ_M)) continue;
     if (avoid.some((a) => dist3(p, a) < TOUR_PORTAL_CLEAR_M)) continue;
     points.push(p);
   }

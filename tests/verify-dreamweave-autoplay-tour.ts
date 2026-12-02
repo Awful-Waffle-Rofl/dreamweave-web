@@ -10,18 +10,19 @@
  *   ground markers as finite y (metres), so dungeon markers sit on each point's own floor.
  * - On the cell DAT (skipped without dats): a real dungeon's tour has at least 10 points, all inside its landblock.
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { AgentApi, parseMapCoords } from '../packages/renderer/src/agent/AgentApi.ts';
-import { cellStandPoint, floorsAt, loadCellGraph, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
+import { cellStandPoint, findRoute, floorsAt, loadCellGraph, type RouteOptions, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import {
-  TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_SPACING_M, dungeonPatrolPlan, dungeonTour, portalSpots, tourRoute,
+  TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_SPACING_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonTour, portalSpots, tourRoute,
 } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
 import { PATROL_ROUTE_NAME, patrolPlanAt } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
-import { FakeHost } from './_harness/agentFake.ts';
+import { FakeHost, run } from './_harness/agentFake.ts';
+import { outdoorPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
 const LB = 0x01d20000;
@@ -90,6 +91,27 @@ describe('dungeonTour on a hand-built cell graph', () => {
     expect(TOUR_SPACING_M).toBe(8);
     expect(TOUR_MAX_POINTS).toBe(200);
     expect(TOUR_PORTAL_CLEAR_M).toBe(4);
+    expect(TOUR_STOREY_DZ_M).toBe(3);
+  });
+
+  it('a room right over a kept one (6 m up, same x, y: 6 m in 3D) is kept; 2 m up (same storey), merged', () => {
+    const g = fixture();
+    const UP = cellId(11);
+    // Up a stair from C1 to the room over it: a floor opening in C1's ceiling that a stair climbs.
+    const stair = (a: number, b: number): CellDoor => ({ a, b, at: { x: 8, y: 8, z: 6 }, normal: { x: 0, y: 0, z: 1 }, below: cellId(1), climb: true, landing: 0 });
+    g.doors.get(cellId(1))!.push(stair(cellId(1), UP));
+    g.doors.set(UP, [stair(UP, cellId(1))]);
+    g.floors!.set(UP, [square(0, 0, 10, 6)]);
+    g.centers!.set(UP, { x: 5, y: 5, z: 7 });
+    const t = dungeonTour(g, cellId(1), START, []) as Vec3[];
+    expect(pointOf(g, 11)).toEqual({ x: 5, y: 5, z: 6 });
+    expect(t.some((p) => near(p, pointOf(g, 11)))).toBe(true);
+    expect(t.some((p) => near(p, pointOf(g, 1)))).toBe(true);
+    // A mezzanine 2 m up is the same storey: within TOUR_SPACING_M, merged.
+    g.floors!.set(UP, [square(0, 0, 10, 2)]);
+    g.centers!.set(UP, { x: 5, y: 5, z: 3 });
+    const u = dungeonTour(g, cellId(1), START, []) as Vec3[];
+    expect(u.some((p) => near(p, pointOf(g, 11)))).toBe(false);
   });
 
   it('the walkable cells depth-first from the start; the drop-only cell, the air cell and the 5 m sliver are absent', () => {
@@ -275,6 +297,134 @@ describe('the controller with a dungeon plan', () => {
       expect(p.y).toBeCloseTo(tour[i].z, 3);
     });
     await c.setFight(false);
+  });
+});
+
+describe('Patrol route legs never drop or leap (WalkOptions.noDrops, RoutineEngine.routeNoDrops)', () => {
+  // Landblock 0xA9B4 (the fake host's), dungeon frame. Upper room U (z 10) over lower room L (z 7, 3 m down) with a hole
+  // in U's floor; the dropless way is round a corridor C1 (east) and C2 (south) into L, about 40 m longer than the drop.
+  const H = 0xa9b40000;
+  const [U, L, C1, C2] = [0x105, 0x106, 0x107, 0x108].map((c) => (H | c) >>> 0);
+  const graph = (): CellGraph => {
+    const doors = new Map<number, CellDoor[]>();
+    const add = (d: CellDoor) => { const l = doors.get(d.a) ?? []; l.push(d); doors.set(d.a, l); };
+    const both = (a: number, b: number, at: Vec3, bottom: number) => {
+      add({ a, b, at, normal: { x: 1, y: 0, z: 0 }, height: 3, bottom });
+      add({ a: b, b: a, at, normal: { x: -1, y: 0, z: 0 }, height: 3, bottom });
+    };
+    // The hole: no stair, a 3 m fall onto L's floor.
+    add({ a: U, b: L, at: { x: 5, y: 5, z: 10 }, normal: { x: 0, y: 0, z: -1 }, below: L, climb: false, landing: 7 });
+    add({ a: L, b: U, at: { x: 5, y: 5, z: 10 }, normal: { x: 0, y: 0, z: -1 }, below: L, climb: false, landing: 7 });
+    both(U, C1, { x: 10, y: 5, z: 11.5 }, 10);
+    both(C1, C2, { x: 34, y: 0, z: 10 }, 8.5);
+    both(C2, L, { x: 10, y: -5, z: 8.5 }, 7);
+    const floors = new Map<number, FloorPoly[]>([
+      [U, [square(0, 0, 10, 10)]], [L, [square(0, -10, 10, 7), square(0, 0, 10, 7)]],
+      [C1, [square(10, 0, 26, 10)]], [C2, [square(10, -10, 26, 7)]],
+    ]);
+    return { landblock: H, doors, floors, complete: true };
+  };
+  const TARGET = 0x7000a001;
+  let host: FakeHost;
+  let api: AgentApi;
+  let asked: Array<{ opts: RouteOptions; drops: number }>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    const g = graph();
+    host.me.cell = U; host.me.x = 2; host.me.y = 5; host.me.z = 10;
+    host.cellSealed = () => true;
+    host.floorsAt = (_lb, x, y) => floorsAt(g, x, y);
+    // The fake's floor world (its jump kit: navFloor / navAirStep / jumpLaunch), from the same floors.
+    host.floors = (x, y) => floorsAt(g, x, y).map((f) => f.z);
+    asked = [];
+    host.route = ((fc: number, f: Vec3, tc: number, to: Vec3, opts: RouteOptions = {}) => {
+      const r = findRoute(g, fc, f, tc, to, [], opts);
+      asked.push({ opts: { ...opts }, drops: (r ?? []).filter((p) => p.drop !== undefined || p.leap !== undefined).length });
+      return r;
+    }) as never;
+    // Something to walk to on L's floor, south of the hole.
+    host.add({ guid: TARGET, name: 'Bucket', itemType: 0x1, objectDescFlags: 0, cell: L, x: 5, y: -5, z: 7 });
+  });
+  afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
+  const firstPlan = async (opts: { noDrops?: boolean }) => {
+    void api.walkTo(TARGET, { within: 1, timeoutMs: 5_000, ...opts });
+    for (let i = 0; i < 5 && !asked.length; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
+    expect(asked.length, 'the walk planned a route').toBeGreaterThan(0);
+    return asked[0];
+  };
+
+  it('without noDrops (the upstream default) the walk plans the drop, with a drop height and a leap reach', async () => {
+    const a = await firstPlan({});
+    expect(a.opts.maxDrop).toBeGreaterThanOrEqual(3);
+    expect(a.opts.jumpAcross ?? 0).toBeGreaterThan(0);
+    expect(a.drops).toBe(1);
+  });
+
+  it('with noDrops it plans the dropless way round (maxDrop 0, no leap)', async () => {
+    const a = await firstPlan({ noDrops: true });
+    expect(a.opts.maxDrop).toBe(0);
+    expect(a.opts.jumpAcross ?? 0).toBe(0);
+    expect(a.drops).toBe(0);
+  });
+
+  it('with noDrops and the drop the only way: no plan ever takes it (every route asked for has maxDrop 0)', async () => {
+    // Cut the corridor: C1 and C2 no longer meet.
+    const g = graph();
+    g.doors.set(C1, g.doors.get(C1)!.filter((d) => d.b !== C2));
+    g.doors.set(C2, g.doors.get(C2)!.filter((d) => d.b !== C1));
+    host.route = ((fc: number, f: Vec3, tc: number, to: Vec3, opts: RouteOptions = {}) => {
+      const r = findRoute(g, fc, f, tc, to, [], opts);
+      asked.push({ opts: { ...opts }, drops: (r ?? []).filter((p) => p.drop !== undefined || p.leap !== undefined).length });
+      return r;
+    }) as never;
+    await firstPlan({ noDrops: true });
+    for (let i = 0; i < 10; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
+    expect(asked.every((a) => a.opts.maxDrop === 0 && a.drops === 0), JSON.stringify(asked)).toBe(true);
+    // Positive control: without noDrops the same walk plans the drop.
+    asked.length = 0;
+    api.stopMoving();
+    await firstPlan({});
+    expect(asked.some((a) => a.drops > 0)).toBe(true);
+  });
+
+  it('the engine walks route legs with noDrops only while routeNoDrops is set; the controller sets it for Patrol only', async () => {
+    const legs: Array<{ noDrops?: boolean }> = [];
+    const walk = api.walkTo.bind(api);
+    vi.spyOn(api, 'walkTo').mockImplementation((t, o = {}) => { if (typeof t === 'string') legs.push({ ...(o.noDrops ? { noDrops: true } : {}) }); return walk(t, o); });
+    const SWORD = 0x50000301;
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [{ id: 44, name: 'Heavy Weapons', training: 'trained', base: 200, buffed: 200 }];
+    host.inv = [{ guid: SWORD, name: 'Yaoji', where: 'equipped', slot: 'MeleeWeapon', itemType: 0x1 }] as never;
+    host.appraisalDatas.set(SWORD, { int: { 48: 44 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(SWORD);
+    const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: 44 } }], skills: api.skillList() });
+    const plan = dungeonPatrolPlan(graph(), U, { x: 2, y: 5, z: 10 }, []);
+    if ('refused' in plan) throw new Error(plan.refused);
+    const c = new AutoPlayController({
+      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
+      engage: () => true, say: () => {}, patrolPlan: async () => plan, now: () => 0,
+    });
+    expect(api.routine.routeNoDrops).toBe(false);
+    await c.setFight(true);
+    expect(api.routine.routeNoDrops).toBe(false);
+    await c.setPatrol(true);
+    expect(api.routine.routeNoDrops).toBe(true);
+    for (let i = 0; i < 30 && !legs.length; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
+    expect(legs.length, api.routine.history().join('\n')).toBeGreaterThan(0);
+    expect(legs.every((l) => l.noDrops === true)).toBe(true);
+    await c.setPatrol(false);
+    expect(api.routine.routeNoDrops).toBe(false);
+    await c.setPatrol(true);
+    c.stop('takeover');
+    expect(api.routine.routeNoDrops).toBe(false);
+    // Upstream (no controller): a route leg goes without it.
+    legs.length = 0;
+    api.routine.start({ ...(await import('../packages/renderer/src/dreamweave/autoplay/profile.ts')).buildAutoProfile(
+      (await import('../packages/renderer/src/agent/macro/defaultLoadout.ts')).generateLoadout(input()), plan.route) }, 'player');
+    for (let i = 0; i < 30 && !legs.length; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
+    expect(legs.length).toBeGreaterThan(0);
+    expect(legs.every((l) => l.noDrops === undefined)).toBe(true);
   });
 });
 

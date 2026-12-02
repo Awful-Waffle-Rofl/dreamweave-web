@@ -438,6 +438,11 @@ export class RoutineEngine {
    * nearest the character (setNearestWaypoint), not the point it was heading for before the fight. Not reset by start().
    */
   resumeNearestAfterFight = false;
+  /**
+   * DreamWeave fork (auto-play Patrol): every route leg is walked with WalkOptions.noDrops (no drop, no leap planned).
+   * Owner-set like targetFilter; not reset by start().
+   */
+  routeNoDrops = false;
   /** The macro has issued a step with a monster in range since the route's last leg began. */
   private foughtSinceLeg = false;
   private settings: Record<string, string | number | boolean> = {};
@@ -1966,7 +1971,7 @@ export class RoutineEngine {
       // VTank's height (map units: metres / 240) says which storey of a dungeon the point is on.
       const hz = route.z?.length === route.points.length ? route.z[i] : null;
       const from = this.api.self()?.pos ?? null;
-      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}) });
+      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}) });
       const said = r.message.split('\n')[0];
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;

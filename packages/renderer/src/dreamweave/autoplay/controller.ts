@@ -191,8 +191,9 @@ export class AutoPlayController {
     this.pendingReports = [];
     routine.targetFilter = this.deps.engage;
     routine.resumeNearestAfterFight = !!plan;
+    routine.routeNoDrops = !!plan;
     const r = routine.start(buildAutoProfile(loadout, plan?.route, maxEngageM === undefined ? {} : { maxEngageM }), 'player');
-    if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; this.stop('fault'); return; }
+    if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return; }
     // After start (which releases any hold): the patrol radius round the anchor.
     routine.setHold(plan?.hold ?? null);
     this.running = true;
@@ -270,6 +271,7 @@ export class AutoPlayController {
     if (routine) {
       routine.targetFilter = null;
       routine.resumeNearestAfterFight = false;
+      routine.routeNoDrops = false;
       try { routine.setHold(null); } catch { /* releasing never throws into the caller */ }
     }
     this.pendingReports = [];

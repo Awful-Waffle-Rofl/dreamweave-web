@@ -628,6 +628,8 @@ export interface WalkOptions {
   drop?: boolean;
   /** A melee run-up: a drop that would leave a fellow in view on your floor stops at the edge unless `drop`. */
   dropLeavesFellows?: boolean;
+  /** DreamWeave fork (auto-play Patrol): the planned way takes no drop and no leap at all (maxDrop and jumpAcross 0). */
+  noDrops?: boolean;
   /**
    * Follow the target (a player): walk to within `within` of them, stand while they are that near, and set off
    * again whenever they move off, until `durationMs` has passed. VirindiTank's Follow nav / UtilityBelt's
@@ -11111,7 +11113,8 @@ export class AgentApi {
     // round them. The AC1999 tutorial balcony's 2 m fence is too high below Jump 65 (2026-10-11).
     const dropsFailed: Array<{ x: number; y: number; z: number }> = [];
     // A walk that stops at a one-way drop (a melee run-up leaving a fellow, stay_with) plans a way with none first (planRoute).
-    const noDropFirst = !opts.drop && (!!opts.dropLeavesFellows || !!opts.stayWith);
+    // noDrops (auto-play Patrol): no drop or leap planned at all ('never').
+    const noDropFirst: boolean | 'never' = opts.noDrops ? 'never' : !opts.drop && (!!opts.dropLeavesFellows || !!opts.stayWith);
     // Doors a key from the pack was used on (ACE Key.UseWithTarget unlocks a door whose LockCode it fits).
     const keysTried = new Set<number>();
     let doorUsed: number | null = null;
@@ -14077,7 +14080,7 @@ export class AgentApi {
    * only falls the player's health takes are routed (with no jump physics to
    * plan the drop, none).
    */
-  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst = false): RouteStep[] {
+  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false): RouteStep[] {
     const s = this.host.self();
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
@@ -14106,9 +14109,11 @@ export class AgentApi {
     // (Two outdoor ends share a landcell as often as not: the scrivener and the street under him are both 0x49B60006.)
     if (outdoorPair ? !(inBlock(to) && inBlock(s)) : fromCell === toCell) return [];
     const kit = this.jumpKit();
-    const maxDrop = kit ? safeDropHeight(fallBudget(s.health), kit.fall) : 0;
+    // 'never' (WalkOptions.noDrops): neither a drop nor a leap is planned.
+    const never = noDropFirst === 'never';
+    const maxDrop = kit && !never ? safeDropHeight(fallBudget(s.health), kit.fall) : 0;
     // The widest gap your running jump crosses with room to land: a route may leap a rift between two floors.
-    const jumpAcross = kit ? Math.max(0, AgentApi.jumpReach(kit) - AgentApi.LEAP_MARGIN_M) : 0;
+    const jumpAcross = kit && !never ? Math.max(0, AgentApi.jumpReach(kit) - AgentApi.LEAP_MARGIN_M) : 0;
     // Doors a Use did not open, in this landblock's frame, and the doors found locked this session (lockedDoors).
     this.lastLockedOnly = null;
     const locked = this.lockedClosed(toGlobal(s.cell, s.x, s.y)).filter((l) => ((l.cell & 0xffff0000) >>> 0) === lb);
