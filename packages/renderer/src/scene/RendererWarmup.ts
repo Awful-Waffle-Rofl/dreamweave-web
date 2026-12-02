@@ -188,7 +188,11 @@ export const CATCH_UP_SCAN_TICKS = 8;
 export const SCENE_ADDED_MERGE_MS = 100;
 /**
  * W1 (coverBatches): main-thread ms one covered frame's batched compileAsync aims at (est, measured by M1).
- * The batch is sized from the last batch's ms per object, so a frame overruns it by at most one object's cost.
+ * The next batch is sized from the last batch's ms per object, and grows at most 2x a batch. The cost is
+ * dominated by programs not seen before, not by objects, so ms per object is a poor estimate: a batch that
+ * meets new programs after cheap cached ones can still overrun the budget, by up to its own (at most
+ * doubled) size in new programs. The 2x cap only stops one near-free batch from sizing the next at
+ * WARM_SLICE_MAX_OBJECTS; a long cached run still doubles through it. M1 measures it (coverMaxStepMs).
  */
 export const COVER_SLICE_BUDGET_MS = 16;
 /** W1: objects in a cover warm's first batch, before any cost per object has been measured. */
@@ -578,6 +582,12 @@ export class RendererWarmup {
   private gateSinceMs: number | null = null;
   /** W1: this warm's gate deadline has passed (counted once). */
   private gateTimedOut = false;
+  /**
+   * W1: materials of queued drawables not yet batched. The catch-up treats them as seen (their batch
+   * compiles them), but they join everCompiled (compiledMaterial) only once their batch's compileAsync
+   * has been called, so a backlog material first compiled in a visible frame still reads as not warmed.
+   */
+  private batchQueued = new WeakSet<THREE.Material>();
 
   /** Whether a warm (cover, precompile) ever compiled `material`. */
   compiledMaterial(material: unknown): boolean {
@@ -938,6 +948,11 @@ export class RendererWarmup {
    * catch-up leaves it to its batch. Covered frames then run stepCoverBatch, the catch-up and drainTextures.
    */
   private startBatchedCoverWarm(nowMs: number): void {
+    // A re-warm starts afresh: its own first batch size (the last warm's may have grown on cached programs),
+    // and one texture queue entry per texture (the traversal below re-queues every texture still owed).
+    this.coverBatchSize = COVER_BATCH_FIRST_SIZE;
+    this.pendingTextures.length = 0;
+    this.batchQueued = new WeakSet();
     const drawables: THREE.Object3D[] = [];
     this.initTextures(this.scene, drawables, this.tl ? nowMs : null, true);
     if (this.tl) this.timed('queueVariants', () => this.queueVariants(drawables));
@@ -999,9 +1014,11 @@ export class RendererWarmup {
       r.setRenderTarget(prevTarget);
       if (tl) { tl.step('compileAsyncCall', performance.now() - w0); tl.compileAsync(items.length); }
     }
+    for (const o of items) for (const m of materialsOf(o)) this.everCompiled.add(m);
     const perObject = (this.clock() - t0) / items.length;
-    this.coverBatchSize = Math.max(1, Math.min(WARM_SLICE_MAX_OBJECTS,
-      perObject > 0 ? Math.floor(COVER_SLICE_BUDGET_MS / perObject) : WARM_SLICE_MAX_OBJECTS));
+    // At most 2x a batch: cheap batches (cached programs) must not size the next one for a run of new programs.
+    const grown = Math.min(WARM_SLICE_MAX_OBJECTS, this.coverBatchSize * 2);
+    this.coverBatchSize = Math.max(1, Math.min(grown, perObject > 0 ? Math.floor(COVER_SLICE_BUDGET_MS / perObject) : grown));
   }
 
   /**
@@ -1038,6 +1055,7 @@ export class RendererWarmup {
     this.gateSinceMs = null;
     this.gateTimedOut = false;
     this.batchedThisCover = false;
+    this.batchQueued = new WeakSet();
   }
 
   /**
@@ -1271,7 +1289,7 @@ export class RendererWarmup {
       if (!isDrawable(o)) return;
       const mats = materialsOf(o);
       let unseen = !this.seenDrawables.has(o);
-      for (const m of mats) if (!this.everCompiled.has(m)) unseen = true;
+      for (const m of mats) if (!this.everCompiled.has(m) && !this.batchQueued.has(m)) unseen = true;
       if (!unseen) return;
       this.seenDrawables.add(o);
       fresh.push(o);
@@ -1441,7 +1459,8 @@ export class RendererWarmup {
       }
       for (const m of Array.isArray(mat) ? mat : [mat]) {
         collectMaterialTextures(m, textures);
-        this.everCompiled.add(m); // compileAsync(root) compiles it (the KHR paths)
+        if (queueOnly) this.batchQueued.add(m); // W1: everCompiled once its batch is handed to compileAsync
+        else this.everCompiled.add(m); // compileAsync(root) compiles it (the KHR paths)
         materials?.add(m);
       }
     });

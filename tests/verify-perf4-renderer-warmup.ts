@@ -17,7 +17,7 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as THREE from 'three';
 import {
-  RendererWarmup, type WarmupRenderer,
+  RendererWarmup, type WarmupRenderer, type WarmupProgram,
   WARM_HEADINGS, QUIET_MS, MAX_WAIT_MS, PARALLEL_COMPILE_EXT, UPLOAD_HALF_EXTENT,
 } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
@@ -736,6 +736,12 @@ interface W1Opts {
   cost?: (objects: number) => number;
   /** Props in the scene besides the two creatures and the statue. */
   props?: number;
+  /** Extra fake-clock ms per program a compileAsync call creates (programs, not objects, dominate a real batch). */
+  programCost?: number;
+  /** Extra fake-clock ms per initTexture call (a texture upload). */
+  texCost?: number;
+  /** Props with a program of their own (a define each), added after the shared-surface props. */
+  uniqueProps?: number;
 }
 
 function w1Setup(o: W1Opts = {}) {
@@ -766,6 +772,13 @@ function w1Setup(o: W1Opts = {}) {
     prop.name = `prop${i}`;
     scene.add(prop);
   }
+  for (let i = 0; i < (o.uniqueProps ?? 0); i++) {
+    const m = w1Surface({ color: 0x404040, side: THREE.FrontSide });
+    m.defines = { ...(m.defines ?? {}), [`UNIQUE_${i}`]: '' };
+    const prop = new THREE.Mesh(new THREE.BoxGeometry(), m);
+    prop.name = `unique${i}`;
+    scene.add(prop);
+  }
   scene.updateMatrixWorld(true);
 
   const calls: string[] = [];
@@ -775,11 +788,15 @@ function w1Setup(o: W1Opts = {}) {
     return x === scene ? 'scene' : x.name || x.type;
   };
   /** Objects each compileAsync handed to three.js (a batch root's items, or the root itself), with the material each drew with then. */
-  const compiledObjects: Array<Array<{ o: THREE.Object3D; material: unknown }>> = [];
+  const compiledObjects: Array<Array<{ o: THREE.Object3D; material: unknown; at: number }>> = [];
   /** Throw from the next compileAsync of the cover warm's batch root (a lost context mid-compile). */
   const failNext = { batch: false };
   /** The batch root of the first batch-root compileAsync: the cover warm's (stepCoverBatch runs before the catch-up and variants). */
   let coverRoot: THREE.Object3D | null = null;
+  /** Each cover-batch compileAsync: its object count and the fake-clock ms it cost. */
+  const batches: Array<{ n: number; ms: number }> = [];
+  /** While on, every compileAsync that is not the cover batch (catch-up, variants) stays pending until released. */
+  const holdOthers = { on: false };
   /** GL programs whose link is still running (COMPLETION_STATUS_KHR false) whatever links.done says. */
   const slow = new Set<object>();
   const held: Array<() => void> = [];
@@ -789,9 +806,14 @@ function w1Setup(o: W1Opts = {}) {
     const items = (s as unknown as { items?: THREE.Object3D[] }).items;
     if (items && coverRoot === null && o.coverBatches) coverRoot = s;
     if (s === coverRoot && failNext.batch) { failNext.batch = false; throw new Error('context lost'); }
-    compiledObjects.push((items ? [...items] : [s]).map(x => ({ o: x, material: (x as THREE.Mesh).material })));
+    compiledObjects.push((items ? [...items] : [s]).map(x => ({ o: x, material: (x as THREE.Mesh).material, at: calls.length - 1 })));
     if (o.cost) clock.ms += o.cost(items ? items.length : 1);
+    const created = stub.log.programsCreated;
     const p = compileAsync(s, c, t);
+    const extra = (o.programCost ?? 0) * (stub.log.programsCreated - created);
+    clock.ms += extra;
+    if (s === coverRoot) batches.push({ n: items!.length, ms: (o.cost ? o.cost(items!.length) : 0) + extra });
+    if (holdOthers.on && s !== coverRoot) return new Promise(res => { held.push(() => { void p.then(res); }); });
     if (s !== scene) return p;
     return new Promise(res => { held.push(() => { void p.then(res); }); });
   };
@@ -800,7 +822,7 @@ function w1Setup(o: W1Opts = {}) {
   const render = renderer.render.bind(renderer);
   renderer.render = (s, c) => { calls.push(`render ${names(s)}`); render(s, c); };
   const initTexture = renderer.initTexture.bind(renderer);
-  renderer.initTexture = (t) => { calls.push('initTexture'); initTexture(t); };
+  renderer.initTexture = (t) => { calls.push('initTexture'); clock.ms += o.texCost ?? 0; initTexture(t); };
 
   const env = { covered: true };
   const variants = new WeakMap<THREE.Material, THREE.Material>();
@@ -830,7 +852,7 @@ function w1Setup(o: W1Opts = {}) {
     slicing.push(warm.slicing);
   };
   const settle = () => new Promise(res => setImmediate(res));
-  return { failNext, slow, clock, clockReads, links, renderer, stub, scene, camera, warm, env, frame, settle, held, grocer, player, statue, cloth, skin, calls, compiledObjects, phases, slicing, variantForCalls };
+  return { batches, holdOthers, failNext, slow, clock, clockReads, links, renderer, stub, scene, camera, warm, env, frame, settle, held, grocer, player, statue, cloth, skin, calls, compiledObjects, phases, slicing, variantForCalls };
 }
 
 /** Everything the warm decided, as the renderer and the stub saw it. */
@@ -968,7 +990,10 @@ describe('W1 (?warmslice=) - option absent: the cover warm is unchanged (golden 
       expect(Object.fromEntries(Object.keys(want.stats).map(k => [k, got.stats[k]]))).toEqual(want.stats);
       expect([got.programsCreated, got.linkWaits, got.draws, got.variantForCalls, got.clockReads])
         .toEqual([want.programsCreated, want.linkWaits, want.draws, want.variantForCalls, want.clockReads]);
-      // The W1 readings stay at rest.
+    });
+
+    it(`${kind === 'khr' ? 'KHR' : 'no-KHR (sliced)'} path: the W1 readings stay at rest`, async () => {
+      const got = await w1GoldenRun(kind === 'khr');
       expect([got.stats.coverMode, got.stats.coverBatches, got.stats.coverMaxStepMs, got.stats.backlogAtUncover,
         got.stats.sweepDeferredFrames, got.stats.sweepGateTimedOut]).toEqual([0, 0, 0, 0, 0, 0]);
     });
@@ -1207,6 +1232,133 @@ describe('W1 (?warmslice=) - the batched cover warm (KHR)', () => {
     expect(off.stats.sweepRenders).toBeGreaterThanOrEqual(10);
     expect(off.calls).not.toContain('compileAsync scene');
     expect(off.phases).not.toContain('slicing');
+  });
+
+  it('F1: a re-warm starts at COVER_BATCH_FIRST_SIZE again, whatever the last warm\'s batches grew to', async () => {
+    const h = w1Setup({ coverBatches: true, props: 60, cost: n => n * 0.05 });
+    await w1RunWarm(h);
+    const first = h.batches.length;
+    expect(Math.max(...h.batches.map(b => b.n))).toBeGreaterThan(COVER_BATCH_FIRST_SIZE); // grew on cheap batches
+    const late = w1Creature('late2', [w1Surface({ color: 0x123456, side: THREE.FrontSide })]);
+    h.scene.add(late); // new content: the same cover warms again
+    h.scene.updateMatrixWorld(true);
+    await w1RunWarm(h);
+    expect(h.warm.stats.coverWarms).toBe(2);
+    expect(h.batches[first].n).toBe(COVER_BATCH_FIRST_SIZE);
+  });
+
+  it('F2: a batch grows at most 2x: a cheap batch of cached programs never sizes the next one for a run of new programs', async () => {
+    const PROGRAM_MS = 2;
+    // 16 objects (the first batch's size) whose programs the first warm compiles; the cost is per program created.
+    const h = w1Setup({ coverBatches: true, props: 11, programCost: PROGRAM_MS });
+    expect(drawablesOf(h.scene).length).toBe(COVER_BATCH_FIRST_SIZE);
+    await w1RunWarm(h);
+    // A teleport under the same cover: 60 objects with a program each arrive, queued after the cached ones.
+    for (let i = 0; i < 60; i++) {
+      const m = w1Surface({ color: 0x404040, side: THREE.FrontSide });
+      m.defines = { ...(m.defines ?? {}), [`ARRIVED_${i}`]: '' };
+      const prop = new THREE.Mesh(new THREE.BoxGeometry(), m);
+      prop.name = `arrived${i}`;
+      h.scene.add(prop);
+    }
+    h.scene.updateMatrixWorld(true);
+    const first = h.batches.length;
+    await w1RunWarm(h);
+    const rewarm = h.batches.slice(first);
+    expect(rewarm.reduce((a, b) => a + b.n, 0)).toBe(76);
+    expect(rewarm[0]).toEqual({ n: COVER_BATCH_FIRST_SIZE, ms: 0 }); // all cached: measured as nearly free
+    // The next batch is at most 2x that one, so its new programs cost at most 2 x 16 x 2 ms = 4x the budget
+    // (sized on the free batch alone it would take all 60: 120 ms).
+    expect(rewarm[1].n).toBe(2 * COVER_BATCH_FIRST_SIZE);
+    expect(Math.max(...rewarm.map(b => b.ms))).toBeLessThanOrEqual(4 * COVER_SLICE_BUDGET_MS);
+  });
+
+  it('F3a: a catch-up or variant compileAsync still pending holds the sweep, with every program ready', async () => {
+    const h = w1Setup({ coverBatches: true, props: 10 });
+    h.holdOthers.on = true;
+    await w1UntilWarm(h);
+    await w1UntilGate(h);
+    for (let i = 0; i < 10; i++) { h.frame(); await h.settle(); }
+    expect(h.held.length).toBeGreaterThan(0); // the server objects' faded variants
+    expect(h.renderer.info.programs!.every(p => (p as unknown as WarmupProgram).isReady!())).toBe(true);
+    expect(h.warm.phaseName).toBe('batching');
+    expect(h.calls.filter(c => c === 'render scene')).toEqual([]);
+    h.holdOthers.on = false;
+    h.held.splice(0).forEach(r => r());
+    await h.settle();
+    for (let i = 0; i < 7; i++) { h.frame(); await h.settle(); }
+    expect(h.calls.filter(c => c === 'render scene').length).toBe(5);
+    expect(h.warm.stats.sweepGateTimedOut).toBe(0);
+  });
+
+  it('F3b: textures still queued hold the sweep, everything else ready: no sweep pass before the last upload', async () => {
+    // A 10 ms upload: drainTextures does one a frame, long after the batches are done.
+    const h = w1Setup({ coverBatches: true, props: 30, texCost: 10 });
+    await w1RunWarm(h);
+    const lastUpload = h.calls.lastIndexOf('initTexture');
+    const firstPass = h.calls.indexOf('render scene');
+    expect(firstPass).toBeGreaterThan(lastUpload);
+    expect(h.warm.stats.texturesDrained).toBeGreaterThan(20);
+    expect(h.warm.stats.sweepDeferredFrames).toBeGreaterThan(10);
+    expect(h.warm.stats.sweepGateTimedOut).toBe(0);
+  });
+
+  it('F3c: a material swapped below a group during the batches (only a whole-scene scan sees it) is compiled before the sweep', async () => {
+    const h = w1Setup({ coverBatches: true, props: 4 });
+    const holder = new THREE.Group();
+    const part = new THREE.Mesh(new THREE.BoxGeometry(), w1Surface({ color: 0x111111, side: THREE.FrontSide, map: tex() }));
+    part.name = 'part';
+    holder.add(part);
+    h.scene.add(holder);
+    h.scene.updateMatrixWorld(true);
+    await w1UntilWarm(h);
+    h.frame(); await h.settle(); // one batch: the whole scene
+    expect(baseCompiles(h).get(part)).toBe(1);
+    const swapped = w1Surface({ color: 0x222222, side: THREE.FrontSide });
+    swapped.defines = { ...(swapped.defines ?? {}), SWAPPED: '' };
+    part.material = swapped; // setCellLighting-style: a new material on an old object, no scene change
+    for (let i = 0; i < 200 && h.warm.phaseName !== 'idle'; i++) { h.frame(); await h.settle(); }
+    const firstPass = h.calls.indexOf('render scene');
+    expect(firstPass).toBeGreaterThan(0);
+    const swappedAt = h.compiledObjects.flat().filter(x => x.o === part && x.material === swapped).map(x => x.at);
+    expect(swappedAt.length).toBe(1);
+    expect(swappedAt[0]).toBeLessThan(firstPass);
+  });
+
+  it('F4: compiledMaterial is true only once a material\'s batch was handed to compileAsync, not when it was queued', async () => {
+    const h = w1Setup({ coverBatches: true, props: 40 });
+    const drawables = drawablesOf(h.scene);
+    const matOf = (o: THREE.Object3D) => (o as THREE.Mesh).material as THREE.Material;
+    await w1UntilWarm(h);
+    const last = drawables[drawables.length - 1];
+    expect(h.warm.compiledMaterial(matOf(last))).toBe(false); // queued, not compiled
+    h.frame(); await h.settle(); // batch 1
+    const batched = h.compiledObjects[0].map(x => x.o);
+    expect(batched.length).toBe(COVER_BATCH_FIRST_SIZE);
+    for (const o of batched) expect(h.warm.compiledMaterial(matOf(o))).toBe(true);
+    expect(batched).not.toContain(last);
+    expect(h.warm.compiledMaterial(matOf(last))).toBe(false);
+    for (let i = 0; i < 200 && h.warm.phaseName !== 'idle'; i++) { h.frame(); await h.settle(); }
+    expect(h.warm.compiledMaterial(matOf(last))).toBe(true);
+    // Its batch compiled it once; the catch-up never took it as unseen meanwhile.
+    expect(baseCompiles(h).get(last)).toBe(1);
+  });
+
+  it('F5: a re-warm under a live texture queue queues each texture once (backlogAtUncover counts each once)', async () => {
+    const h = w1Setup({ coverBatches: true, props: 20, texCost: 10 });
+    const drawables = drawablesOf(h.scene);
+    const textures = new Set<THREE.Texture>();
+    for (const o of drawables) {
+      const m = (o as THREE.Mesh).material as THREE.MeshLambertMaterial;
+      if (m.map && m.map.image != null) textures.add(m.map);
+    }
+    await w1UntilWarm(h);
+    h.frame(); await h.settle(); // one batch, one upload: most textures still queued
+    h.warm.requestWarm();
+    await w1UntilWarm(h); // the re-warm's start frame
+    h.env.covered = false;
+    h.frame(); await h.settle();
+    expect(h.warm.stats.backlogAtUncover).toBe(drawables.length + textures.size);
   });
 
   it('?warmslice=: off by default in DreamWeave, never on in the upstream edition, =0 turns it off, =1 on where URL overrides apply', () => {

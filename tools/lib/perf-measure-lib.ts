@@ -975,7 +975,9 @@ export const HUD_PREWARM_FIELDS = ['layouts', 'textures', 'fontSheets', 'workMs'
 /**
  * W1 (?warmslice=) - the batched cover warm's readings: RendererWarmup.stats fields (packages/renderer/src/scene/RendererWarmup.ts),
  * which the login-hitch file carries as rendererWarmup.stats (read after login, so the login cover's values). coverMode is 1 when the
- * batched warm is on, 0 for the whole-scene compileAsync; coverMaxStepMs is the longest covered tick of a batched warm (ms).
+ * batched warm is on (?warmslice=), 0 for the whole-scene compileAsync; it reads the switch, not the path that ran: coverMode 1 with
+ * coverBatches 0 means the page had no KHR_parallel_shader_compile, so the sliced warm ran and nothing was batched. coverMaxStepMs is
+ * the longest covered tick of a batched warm (ms).
  */
 export const WARM_SLICE_FIELDS = ['coverMode', 'coverBatches', 'coverMaxStepMs', 'backlogAtUncover', 'sweepDeferredFrames', 'sweepGateTimedOut'] as const;
 
