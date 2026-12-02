@@ -88,6 +88,16 @@ export interface GfxWorldEnv {
   distanceFogEnabled(): boolean;
   /** Map View is on (SceneManager.isFogSystemDisabled). */
   mapView(): boolean;
+  /** The sky's ambient light (SkyboxRenderer.ambient), or null before the sky exists. The retail sky materials are lit by it and the sun. */
+  skyAmbient(): THREE.AmbientLight | null;
+  /** The sky's gradient sphere (SkyboxRenderer.skyObject), drawn behind the sky objects, or null before the sky exists. */
+  skyGradient(): THREE.Object3D | null;
+  /** The scene background colour (the fog colour SkyboxRenderer publishes), or null when it is not a colour. */
+  skyBackground(): THREE.Color | null;
+  /** An environs (EnvironChange) fog override is active (SkyboxRenderer.environOverrideState is set). */
+  fogOverrideActive(): boolean;
+  /** The active day group's DAT index (SkyboxRenderer.dayGroupIndex), -1 without one. */
+  dayGroup(): number;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
@@ -118,6 +128,11 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   fogHost: () => null,
   distanceFogEnabled: () => true,
   mapView: () => false,
+  skyAmbient: () => null,
+  skyGradient: () => null,
+  skyBackground: () => null,
+  fogOverrideActive: () => false,
+  dayGroup: () => -1,
 });
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
@@ -125,7 +140,8 @@ export interface GfxWorldEnvSources {
   skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
-    setFogExtension?(ext: FogExtension | null): void };
+    setFogExtension?(ext: FogExtension | null): void; readonly skyObject?: THREE.Object3D | null;
+    readonly environOverrideState?: unknown; readonly dayGroupIndex?: number };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
   playerRoot: () => THREE.Object3D | null | undefined;
@@ -137,7 +153,7 @@ export interface GfxWorldEnvSources {
   /** The mirror's sources. Absent: nothing to reflect. */
   reflectables?: () => GfxReflectables;
   /** The scene manager's camera, fog and map-view state (structural: env.ts never imports SceneManager). */
-  sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly scene: { readonly fog: unknown };
+  sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly scene: { readonly fog: unknown; readonly background?: unknown };
     readonly isFogSystemDisabled: boolean };
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
@@ -161,6 +177,14 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     fogHost: () => (typeof src.skybox.setFogExtension === 'function' ? { setFogExtension: (e) => src.skybox.setFogExtension!(e) } : null),
     distanceFogEnabled: () => (src.sceneManager ? src.sceneManager.scene.fog != null : true),
     mapView: () => src.sceneManager?.isFogSystemDisabled ?? false,
+    skyAmbient: () => src.skybox.ambient ?? null,
+    skyGradient: () => src.skybox.skyObject ?? null,
+    skyBackground: () => {
+      const bg = src.sceneManager?.scene.background as { isColor?: boolean } | null | undefined;
+      return bg && bg.isColor === true ? bg as THREE.Color : null;
+    },
+    fogOverrideActive: () => src.skybox.environOverrideState != null,
+    dayGroup: () => src.skybox.dayGroupIndex ?? -1,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
     ambient: () => src.skybox.ambient ?? null,

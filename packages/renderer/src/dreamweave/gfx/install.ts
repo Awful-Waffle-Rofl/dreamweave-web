@@ -108,13 +108,15 @@ export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights
 
 /**
  * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4 and its High sun aim, Phase 5, cloud detail,
- * sky detail, far haze, the Veil night sky, clear nights (after the Veil: both read the star dome), the cut-out edges,
+ * sky detail, the Veil night sky, clear nights (after the Veil: both read the star dome), far haze, the cut-out edges,
  * then Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun light toward the visible disc right after the lamps
  * read their daylight gain from the retail light, so the clouds' forward scatter, the water glint, the High mirror and
- * the world draw all see the disc. Water is LAST so its frame hook (the High mirror) runs after every other phase has set
- * up the frame.
+ * the world draw all see the disc. Far haze comes after every sky layer: its sky probe renders in its own `before` and
+ * must see the sky as this frame draws it (the Veil shown, the retail dome hidden, the clouds thinned by clear nights,
+ * haze/index.ts). Water is LAST so its frame hook (the High mirror) runs after every other phase has set up the frame,
+ * far haze's camera far plane included.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installHaze, installSky, installClearNights, installFoliage, installWater];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHaze, installFoliage, installWater];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

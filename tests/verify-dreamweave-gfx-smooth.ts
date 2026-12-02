@@ -148,7 +148,8 @@ describe('Phase 5: the dwPxOn gate (review F2) and where the uniforms are set (F
 
 describe('Phase 5: what compiles', () => {
   it('Medium is still the Wave B golden with every feature installed (the step does not compile)', () => {
-    const got = captureGfxGolden(GFX_FEATURES, 'medium');
+    // Far haze compiles its own step from Low (verify-dreamweave-gfx-seam.ts pins that delta); compare without it.
+    const got = captureGfxGolden(GFX_FEATURES, 'medium', { haze: false });
     expect(got.extensionKey).toBe(GOLDEN.extensionKey);
     for (const k of Object.keys(GOLDEN.medium)) {
       expect([k, got.medium[k].vertexShader === GOLDEN.medium[k].vertexShader, got.medium[k].fragmentShader === GOLDEN.medium[k].fragmentShader, got.medium[k].cacheKey]).toEqual([k, true, true, GOLDEN.medium[k].cacheKey]);

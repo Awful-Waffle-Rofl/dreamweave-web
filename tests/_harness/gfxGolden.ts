@@ -14,11 +14,12 @@
  * verify-dreamweave-gfx-seam.ts compares a fresh capture with it, so Wave C cannot change what Low and Medium compile.
  * Write it with `stringifyGfxGolden` (ASCII only).
  *
- * `features` picks the phase installers; the default is Wave B's three (look, post, lights).
+ * `features` picks the phase installers; the default is Wave B's three (look, post, lights). `overrides` changes the
+ * preset's effects (far haze compiles a step from Low, so the Wave B comparisons capture with `{ haze: false }`).
  */
 import * as THREE from 'three';
 import { installEnhancedGraphics, type GfxSceneHost } from '../../packages/renderer/src/dreamweave/gfx/install.js';
-import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../../packages/renderer/src/dreamweave/gfx/contract.js';
+import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import type { GfxFeatureInstaller } from '../../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { installLook } from '../../packages/renderer/src/dreamweave/gfx/look/index.js';
@@ -47,8 +48,8 @@ export interface GfxGolden {
 }
 
 /** A controller fixed at one preset (chosenEffects included, for code that reads it; older code ignores it). */
-function fixedController(p: GfxPreset): GfxController {
-  const effects = p === 'classic' ? NO_EFFECTS : presetEffects(p);
+function fixedController(p: GfxPreset, overrides: Partial<GfxEffects> = {}): GfxController {
+  const effects = p === 'classic' ? NO_EFFECTS : { ...presetEffects(p), ...overrides };
   const state = { chosen: p, active: p, effects, chosenEffects: effects } as GfxState;
   return {
     get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false,
@@ -74,13 +75,13 @@ export function stringifyGfxGolden(g: GfxGolden): string {
   return `${JSON.stringify(g, null, 1).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}\n`;
 }
 
-export function captureGfxGolden(features: readonly GfxFeatureInstaller[] = WAVE_B_FEATURES, preset: GfxPreset = 'medium'): GfxGolden {
+export function captureGfxGolden(features: readonly GfxFeatureInstaller[] = WAVE_B_FEATURES, preset: GfxPreset = 'medium', overrides: Partial<GfxEffects> = {}): GfxGolden {
   const savedRule = pointLightRule.value;
   let ext: RetailShaderExtension | null = null;
   let key = '';
   const host: GfxSceneHost = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null };
   const inst = installEnhancedGraphics({
-    sceneManager: host, controller: fixedController(preset), features,
+    sceneManager: host, controller: fixedController(preset, overrides), features,
     setShaderExtension: (fn, k) => { ext = fn; key = k ?? ''; },
   });
   const out: GfxGolden = { extensionKey: key, medium: {}, patchVertex: {}, patchFragment: {} };

@@ -8,13 +8,33 @@
  * false the fog end eases back to the retail value, then the extension is cleared and the far plane is exactly 4000.
  * NO_EFFECTS (Classic or uninstall) restores all of that at once inside the listener: frame hooks only run on
  * Enhanced frames, so Classic never waits for one.
+ *
+ * Colour (Task 6): one shader step (shader.ts, `compile: { effect: 'haze' }`) tints the fog toward the sky in the view
+ * direction, read from a 16 px sky probe (probe.ts). In the same `before`, while the colour applies, the probe refreshes
+ * at most once a second, and at once on a time-of-day jump or a day-group change; `dwViewToWorld` follows the camera.
+ * The colour applies (`dwHazeOn` 1) only with the effect on, outdoors, fog on, not in map view, with no environs
+ * override (its own fog colour must apply unchanged) and once the probe has rendered; `after` puts `dwHazeOn` and
+ * `dwHazeProbe` back to 0, so a retail draw outside an Enhanced frame mixes toward `fogColor`. The probe draws the sky
+ * layers as this frame shows them, the Veil included, which is why GFX_FEATURES installs haze after the Veil (its
+ * `before` shows the Veil and hides the retail dome). Debug switch `hazeProbe` makes the fog colour flat magenta.
  */
+import * as THREE from 'three';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
+import type { GfxFrameContext } from '../GfxPipeline.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
+import { veilRootIn } from '../sky/index.js';
 import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear } from './fogReach.js';
+import { HazeProbe, HazeProbeSchedule, HazeSkyView } from './probe.js';
+import { createHazeStep, type HazeUniforms } from './shader.js';
+import type { RetailShaderStep } from '../shaderRegistry.js';
 
 export const HAZE_HOOK_ID = 'haze';
 export const HAZE_DEBUG_INFO = 'haze';
+/** gfx-ab probe row (Task 7): the haze fog colour draws flat magenta. */
+export const HAZE_DEBUG_SWITCH = 'hazeProbe';
+
+/** Why the colour does or does not apply this frame (debug report). */
+export type HazeColourReason = 'on' | 'off' | 'mapView' | 'noFog' | 'sealed' | 'override' | 'no-sky' | 'no-camera' | 'no-renderer';
 
 const RETAIL_FAR_M = 2400;
 const RETAIL_PLANE = 4000;
@@ -27,8 +47,19 @@ const MAX_DT_S = 0.25;
  */
 const RELEASE_HOLD_S = 1.0;
 
-export function createHazeInstaller(now: () => number = () => performance.now() / 1000): GfxFeatureInstaller {
+export function createHazeInstaller(
+  now: () => number = () => performance.now() / 1000,
+  parts: { step: RetailShaderStep; uniforms: HazeUniforms } = createHazeStep(),
+): GfxFeatureInstaller {
   return (rt) => {
+    const { uniforms } = parts;
+    let probe: HazeProbe | null = null;
+    const view = new HazeSkyView();
+    const schedule = new HazeProbeSchedule();
+    const at = new THREE.Vector3();
+    let probeSwitch = false;
+    let refreshes = 0;
+    let colourReason: HazeColourReason = 'off';
     const ease = new FogEase(1.0);
     let wanted = false;
     let retailFar = RETAIL_FAR_M;
@@ -78,7 +109,42 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       if (hard) { holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(RETAIL_PLANE); } else holdLeft = RELEASE_HOLD_S;
     };
 
-    const before = (): void => {
+    const dropProbe = (): void => {
+      probe?.dispose();
+      probe = null;
+      uniforms.dwHazeCube.value = null;
+      uniforms.dwHazeOn.value = 0;
+      uniforms.dwHazeProbe.value = 0;
+      schedule.reset();
+    };
+
+    /** The colour half of `before`: probe refresh and uniforms. `guard` is the reach guard (null = haze may apply). */
+    const colour = (ctx: Partial<GfxFrameContext>, t: number, guard: HazeColourReason | null): void => {
+      const env = rt.env();
+      uniforms.dwHazeOn.value = 0;
+      uniforms.dwHazeProbe.value = wanted && probeSwitch ? 1 : 0;
+      const cam = env.camera();
+      const sky = env.skyObjects();
+      const renderer = ctx.renderer;
+      const reason: HazeColourReason | null = guard ?? (env.fogOverrideActive() ? 'override' : !sky ? 'no-sky' : !cam ? 'no-camera' : !renderer ? 'no-renderer' : null);
+      colourReason = reason ?? 'on';
+      if (reason !== null || !cam || !renderer) return;
+      // The world draw updates the camera's matrixWorld (through its parents) a moment later; doing it now gives this frame's
+      // rotation and position instead of the last frame's.
+      cam.updateWorldMatrix(true, false);
+      uniforms.dwViewToWorld.value.setFromMatrix4(cam.matrixWorld);
+      if (schedule.due(t, env.timeOfDay(), env.dayGroup())) {
+        const p = (probe ??= new HazeProbe());
+        cam.getWorldPosition(at);
+        const layers = [env.skyGradient(), sky, ctx.scene ? veilRootIn(ctx.scene) : null];
+        view.withSky({ layers, ambient: env.skyAmbient(), sun: env.sun() }, (root) => p.update(renderer, root, at, env.skyBackground()));
+        uniforms.dwHazeCube.value = p.texture;
+        refreshes++;
+      }
+      uniforms.dwHazeOn.value = uniforms.dwHazeCube.value ? 1 : 0;
+    };
+
+    const before = (ctx: GfxFrameContext): void => {
       const env = rt.env();
       const t = now();
       const dt = lastT === null ? 0 : Math.min(MAX_DT_S, Math.max(0, t - lastT));
@@ -86,6 +152,7 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       const host = env.fogHost();
       const guard = !wanted ? 'off' : env.mapView() ? 'mapView' : !env.distanceFogEnabled() ? 'noFog' : env.sealedInterior() ? 'sealed' : null;
       lastReason = guard ?? 'on';
+      colour(ctx ?? {}, t, guard);
       if (!host) return;
       if (!engaged && holdLeft > 0) {
         holdLeft -= dt;
@@ -109,9 +176,14 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       setPlane(farPlaneFor(Math.max(ease.value, applied)));
     };
 
-    rt.pipeline.addFrameHook({ id: HAZE_HOOK_ID, before });
+    const after = (): void => { uniforms.dwHazeOn.value = 0; uniforms.dwHazeProbe.value = 0; };
+
+    rt.shader.add(parts.step);
+    rt.pipeline.addFrameHook({ id: HAZE_HOOK_ID, before, after });
+    rt.debugSwitch(HAZE_DEBUG_SWITCH, (on) => { probeSwitch = on; });
     rt.onEffects((e: Readonly<GfxEffects>) => {
       wanted = e.haze;
+      if (!e.haze) dropProbe();
       if (sameEffects(e, NO_EFFECTS)) {
         if (engaged || holdLeft > 0 || farState.fogEndM !== retailFar) release(true);
         else setPlane(RETAIL_PLANE);
@@ -124,9 +196,13 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       return {
         on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? HAZE_FOG_TARGET_M[tier] : null,
         fogEnd: ease.value, far: rt.env().camera()?.far ?? null, retailNear,
+        colour: colourReason, probeRefreshes: refreshes, hazeProbe: probeSwitch, hazeOn: uniforms.dwHazeOn.value,
       };
     });
   };
 }
 
-export const installHaze: GfxFeatureInstaller = createHazeInstaller();
+const DEFAULT_PARTS = createHazeStep();
+/** The step the shipped installer registers. */
+export const HAZE_STEP: RetailShaderStep = DEFAULT_PARTS.step;
+export const installHaze: GfxFeatureInstaller = createHazeInstaller(undefined, DEFAULT_PARTS);

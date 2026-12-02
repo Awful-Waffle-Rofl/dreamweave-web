@@ -21,7 +21,7 @@ export const DW_LIGHT_CEILING_HDR = 1.3;
 export const DW_SOURCE_RAMP = [1.32, 1.6] as const;
 
 /** Retail shader steps (shaderRegistry.ts), lowest first. */
-export const STEP_ORDER = { hemi: 100, smooth: 150, hdr: 200, lights: 300, shadows: 400 } as const;
+export const STEP_ORDER = { hemi: 100, smooth: 150, hdr: 200, lights: 300, shadows: 400, haze: 500 } as const;
 /** Post passes (GfxPipeline.addPass), lowest first. */
 export const PASS_ORDER = { ao: 100, bloom: 200 } as const;
 /** Composite stages (GfxPipeline.addCompositeStage), lowest first. */

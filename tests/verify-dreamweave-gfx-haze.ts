@@ -184,6 +184,8 @@ describe('installHaze', () => {
       env: () => env, state: () => ({ active: flags.tier }),
       onEffects: (fn: (e: unknown, env: unknown) => void) => { listener = fn; return () => {}; },
       debugInfo: (n: string, fn: () => unknown) => { infos[n] = fn; return () => {}; },
+      // Task 6: the colour step and its probe switch (not exercised by these reach tests).
+      shader: { add: () => () => {} }, debugSwitch: () => () => {},
     };
     let t = 0;
     createHazeInstaller(() => t)(rt as never);
@@ -441,5 +443,438 @@ describe('installHaze', () => {
     r.enable();
     r.frames(0.2);
     expect(r.infos.haze!()).toMatchObject({ on: true, target: 6000 });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Task 6: sky-matched haze colour (haze/shader.ts, haze/probe.ts, the colour half of installHaze).
+// ---------------------------------------------------------------------------------------------------------------------
+import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
+import { NO_EFFECTS as NO_FX } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { presetEffects as presetFx } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { NULL_ENV as NULL_WORLD_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
+import { applyRetailLighting, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
+import { installRetailFog } from '../packages/renderer/src/effects/RetailFog.js';
+import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { installSky, veilRootIn } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
+import { VEIL_ROOT_NAME } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
+import {
+  HAZE_DIR_Y, HAZE_FOG_COLOR_DEFINE, HAZE_FRAGMENT_PARS, HAZE_K, HAZE_KINDS, HAZE_STEP_ID, createHazeStep,
+} from '../packages/renderer/src/dreamweave/gfx/haze/shader.js';
+import {
+  HAZE_PROBE_PERIOD_S, HAZE_PROBE_SIZE, HAZE_PROBE_TOD_JUMP, HazeProbe, HazeProbeSchedule, HazeSkyView,
+} from '../packages/renderer/src/dreamweave/gfx/haze/probe.js';
+import { HAZE_DEBUG_SWITCH, createHazeInstaller, installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
+
+/** Expand `#include <x>` the way WebGLProgram.resolveIncludes does (after onBeforeCompile). */
+function resolveIncludes(src: string): string {
+  return src.replace(/^[ \t]*#include +<([\w\d./]+)>/gm, (_m, name: string) => {
+    const chunk = (THREE.ShaderChunk as unknown as Record<string, string>)[name];
+    if (chunk === undefined) throw new Error(`no chunk ${name}`);
+    return resolveIncludes(chunk);
+  });
+}
+
+/** One retail kind's fragment as the installed extension hands it to three (includes unresolved). */
+function extendedFragment(reg: ReturnType<typeof createRetailShaderRegistry>, kind: RetailLightingKind): { fs: string; uniforms: string[] } {
+  setRetailShaderExtension(reg.extension(), reg.cacheKey());
+  try {
+    const mat = applyRetailLighting(new THREE.MeshLambertMaterial(), kind);
+    const shader = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: THREE.ShaderLib.lambert.fragmentShader };
+    mat.onBeforeCompile(shader as never, null as never);
+    return { fs: shader.fragmentShader, uniforms: Object.keys(shader.uniforms) };
+  } finally { setRetailShaderExtension(null); }
+}
+
+describe('haze colour: the shader step', () => {
+  it('pins the brief\'s values: horizon band 0.05, k 0.6, landscape and object, compiled by the haze effect, after shadows', () => {
+    const { step, uniforms } = createHazeStep();
+    expect(HAZE_DIR_Y).toBe(0.05);
+    expect(HAZE_K).toBe(0.6);
+    expect(step.id).toBe(HAZE_STEP_ID);
+    expect(step.kinds).toEqual(['landscape', 'object']);
+    expect(HAZE_KINDS).toEqual(['landscape', 'object']);
+    expect(step.compile).toEqual({ effect: 'haze' });
+    expect(step.order).toBe(STEP_ORDER.haze);
+    expect(STEP_ORDER.haze).toBeGreaterThan(STEP_ORDER.shadows);
+    expect(Object.keys(uniforms).sort()).toEqual(['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe', 'dwViewToWorld']);
+    expect(uniforms.dwHazeK.value).toBe(0.6);
+    expect(uniforms.dwHazeOn.value).toBe(0);
+    expect(uniforms.dwHazeProbe.value).toBe(0);
+    expect(uniforms.dwViewToWorld.value).toBeInstanceOf(THREE.Matrix3);
+  });
+
+  it('adds no varying and no vertex code, only fragment pars (13 of 15 varyings are taken)', () => {
+    const { step } = createHazeStep();
+    expect(HAZE_FRAGMENT_PARS).not.toMatch(/\bvarying\b|\bin vec|\bout vec/);
+    expect(step.vertexPars).toBeUndefined();
+    expect(step.vertexSum).toBeUndefined();
+    expect(step.vertexOnce).toBeUndefined();
+    expect(step.fragmentLight).toBeUndefined();
+    expect(step.needsRawLight).toBeUndefined();
+  });
+
+  it('the define is the brief\'s mix toward the cube along the flattened view ray, inside the probe\'s outer mix', () => {
+    expect(HAZE_FOG_COLOR_DEFINE).toContain('mix( fogColor, textureLod( dwHazeCube, dwHazeDir(), 0.0 ).rgb, dwHazeK * dwHazeOn )');
+    expect(HAZE_FOG_COLOR_DEFINE).toMatch(/^#define DW_FOG_COLOR mix\( mix\( fogColor, .*\), vec3\( 1\.0, 0\.0, 1\.0 \), dwHazeProbe \)$/);
+    expect(HAZE_FRAGMENT_PARS).toContain('vec3 dwHazeW = dwViewToWorld * normalize( - vViewPosition );');
+    expect(HAZE_FRAGMENT_PARS).toContain('return normalize( vec3( dwHazeW.x, 0.05, dwHazeW.z ) );');
+  });
+
+  it('(b) the registry compiles the step only when the chosen effects have haze: Low yes, NO_EFFECTS no', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(createHazeStep().step);
+    expect(reg.compiledIds).toEqual([]);
+    reg.setCompiled(presetFx('low'));
+    expect(presetFx('low').haze).toBe(true);
+    expect(reg.compiledIds).toContain(HAZE_STEP_ID);
+    expect(reg.cacheKey()).toBe('gfx1:haze');
+    reg.setCompiled(NO_FX);
+    expect(reg.compiledIds).not.toContain(HAZE_STEP_ID);
+    expect(reg.cacheKey()).toBe('gfx1');
+    reg.setCompiled({ ...presetFx('high'), haze: false });
+    expect(reg.compiledIds).toEqual([]);
+  });
+
+  it('splice order: in a haze program the step\'s #define precedes main, and the chunk\'s #ifndef default sits inside main after it', () => {
+    installRetailFog();
+    const reg = createRetailShaderRegistry();
+    reg.add(createHazeStep().step);
+    reg.setCompiled(presetFx('low'));
+    for (const kind of ['landscape', 'object'] as const) {
+      const { fs: raw, uniforms } = extendedFragment(reg, kind);
+      expect(uniforms).toEqual(expect.arrayContaining(['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe', 'dwViewToWorld']));
+      const fs = resolveIncludes(raw);
+      const def = fs.indexOf(HAZE_FOG_COLOR_DEFINE);
+      const main = fs.indexOf('void main() {');
+      const dflt = fs.indexOf('#ifndef DW_FOG_COLOR');
+      const use = fs.indexOf('gl_FragColor.rgb = mix( gl_FragColor.rgb, DW_FOG_COLOR, fogFactor );');
+      expect([kind, fs.split(HAZE_FOG_COLOR_DEFINE).length - 1]).toEqual([kind, 1]);
+      expect([kind, fs.split('#ifndef DW_FOG_COLOR').length - 1]).toEqual([kind, 1]);
+      expect(def).toBeGreaterThan(0);
+      expect(def).toBeLessThan(main);
+      expect(main).toBeLessThan(dflt);
+      expect(dflt).toBeLessThan(use);
+      // vViewPosition (lights_lambert_pars_fragment) is declared before the function that reads it.
+      expect(fs.indexOf('varying vec3 vViewPosition;')).toBeGreaterThanOrEqual(0);
+      expect(fs.indexOf('varying vec3 vViewPosition;')).toBeLessThan(fs.indexOf('vec3 dwHazeDir()'));
+      // The fog mix runs after colorspace_fragment: the cube's display-encoded bytes are in the space the fog mixes in.
+      expect(fs.indexOf('#include <colorspace_fragment>')).toBe(-1);
+      expect(raw.indexOf('#include <colorspace_fragment>')).toBeLessThan(raw.indexOf('#include <fog_fragment>'));
+    }
+  });
+
+  it('cells, the sky and a program without the step keep the default: DW_FOG_COLOR is fogColor there', () => {
+    installRetailFog();
+    const reg = createRetailShaderRegistry();
+    reg.add(createHazeStep().step);
+    reg.setCompiled(presetFx('high'));
+    for (const kind of ['envcell', 'cellobject', 'sky'] as const) {
+      const fs = resolveIncludes(extendedFragment(reg, kind).fs);
+      expect([kind, fs.includes('dwHazeCube')]).toEqual([kind, false]);
+      expect([kind, fs.includes('#define DW_FOG_COLOR fogColor')]).toEqual([kind, true]);
+    }
+    reg.setCompiled(NO_FX);
+    const fs = resolveIncludes(extendedFragment(reg, 'landscape').fs);
+    expect(fs.includes('dwHazeCube')).toBe(false);
+    expect(fs.includes('#define DW_FOG_COLOR fogColor')).toBe(true);
+  });
+});
+
+/** A renderer fake recording what CubeCamera.update and HazeProbe touch. */
+function fakeRenderer() {
+  const calls: Array<{ scene: THREE.Object3D; camera: THREE.Camera; target: unknown; face: number; autoClear: boolean; clear: number; alpha: number; children: THREE.Object3D[] }> = [];
+  let target: unknown = null, face = 0, mip = 0;
+  const clear = new THREE.Color(0x123456);
+  let alpha = 0.25;
+  const r = {
+    autoClear: false, autoClearColor: false, autoClearDepth: true, autoClearStencil: false,
+    coordinateSystem: THREE.WebGLCoordinateSystem,
+    xr: { enabled: false },
+    info: { render: { calls: 7, triangles: 70, points: 1, lines: 2, frame: 3 } },
+    getRenderTarget: () => target, getActiveCubeFace: () => face, getActiveMipmapLevel: () => mip,
+    setRenderTarget: (t: unknown, f = 0, m = 0) => { target = t; face = f; mip = m; },
+    render: (scene: THREE.Object3D, camera: THREE.Camera) => {
+      calls.push({ scene, camera, target, face, autoClear: r.autoClear, clear: clear.getHex(), alpha, children: scene.children.slice() });
+      r.info.render.calls += 3; r.info.render.frame++;
+    },
+    getClearColor: (c: THREE.Color) => c.copy(clear), getClearAlpha: () => alpha,
+    setClearColor: (c: THREE.Color, a = 1) => { clear.copy(c); alpha = a; },
+  };
+  return { r, calls, clearHex: () => clear.getHex(), alpha: () => alpha, state: () => ({ target, face, mip }) };
+}
+
+describe('haze colour: the probe', () => {
+  it('(c) update renders the given sky root (and nothing else) into the six faces of a 16 px cube', () => {
+    const f = fakeRenderer();
+    const probe = new HazeProbe();
+    const sky = new THREE.Object3D();
+    probe.update(f.r as unknown as THREE.WebGLRenderer, sky, new THREE.Vector3(10, 20, 30));
+    expect(HAZE_PROBE_SIZE).toBe(16);
+    expect(f.calls).toHaveLength(6);
+    for (const c of f.calls) expect(c.scene).toBe(sky);
+    expect(f.calls.map((c) => c.face)).toEqual([0, 1, 2, 3, 4, 5]);
+    const target = f.calls[0]!.target as THREE.WebGLCubeRenderTarget;
+    expect(target.width).toBe(16);
+    expect(probe.texture).toBe(target.texture);
+    // Like the frame's scene target: display-encoded RGBA8, rendered as the canvas would be.
+    expect(target.texture.colorSpace).toBe(THREE.SRGBColorSpace);
+    expect(target.texture.internalFormat).toBe('RGBA8');
+    expect((target as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget).toBe(true);
+    // The cameras sit at `at`.
+    const p = new THREE.Vector3();
+    f.calls[0]!.camera.getWorldPosition(p);
+    expect(p.toArray()).toEqual([10, 20, 30]);
+    probe.dispose();
+  });
+
+  it('clears each face to the given background, and restores target, autoClear flags, clear colour and info.render', () => {
+    const f = fakeRenderer();
+    const prevTarget = { prev: true };
+    f.r.setRenderTarget(prevTarget, 0, 0);
+    const probe = new HazeProbe();
+    probe.update(f.r as unknown as THREE.WebGLRenderer, new THREE.Object3D(), new THREE.Vector3(), new THREE.Color(0xc3c8dc));
+    for (const c of f.calls) { expect(c.autoClear).toBe(true); expect(c.clear).toBe(0xc3c8dc); expect(c.alpha).toBe(1); }
+    expect(f.state().target).toBe(prevTarget);
+    expect([f.r.autoClear, f.r.autoClearColor, f.r.autoClearDepth, f.r.autoClearStencil]).toEqual([false, false, true, false]);
+    expect(f.clearHex()).toBe(0x123456);
+    expect(f.alpha()).toBe(0.25);
+    expect(f.r.info.render).toEqual({ calls: 7, triangles: 70, points: 1, lines: 2, frame: 3 });
+    probe.dispose();
+  });
+
+  it('state is restored even when a face throws', () => {
+    const f = fakeRenderer();
+    f.r.render = () => { throw new Error('boom'); };
+    const probe = new HazeProbe();
+    expect(() => probe.update(f.r as unknown as THREE.WebGLRenderer, new THREE.Object3D(), new THREE.Vector3(), new THREE.Color(0xffffff))).toThrow('boom');
+    expect(f.r.autoClear).toBe(false);
+    expect(f.clearHex()).toBe(0x123456);
+    probe.dispose();
+  });
+
+  it('the sky view borrows the layers for one call without reparenting them, and carries proxy copies of the sky lights', () => {
+    const scene = new THREE.Scene();
+    const sky = new THREE.Group(); const veil = new THREE.Object3D(); const gradient = new THREE.Mesh();
+    scene.add(gradient, sky, veil);
+    const sun = new THREE.DirectionalLight(0xfad797, 0.8);
+    sun.position.set(0, 10, 5); scene.add(sun); scene.updateMatrixWorld(true);
+    const ambient = new THREE.AmbientLight(0xe6e6ff, 0.35);
+    const view = new HazeSkyView();
+    let seen: THREE.Object3D[] = [];
+    let lights: THREE.Light[] = [];
+    const n = view.withSky({ layers: [gradient, sky, null, veil], ambient, sun }, (root) => {
+      seen = root.children.slice();
+      lights = root.children.filter((c): c is THREE.Light => (c as THREE.Light).isLight === true);
+    });
+    expect(n).toBe(3);
+    expect(seen).toEqual(expect.arrayContaining([gradient, sky, veil]));
+    for (const l of [gradient, sky, veil]) expect(l.parent).toBe(scene);
+    expect(view.root.children).toHaveLength(2); // only the proxies stay
+    const a = lights.find((l) => (l as THREE.AmbientLight).isAmbientLight)!;
+    const d = lights.find((l) => (l as THREE.DirectionalLight).isDirectionalLight) as THREE.DirectionalLight;
+    expect([a.color.getHex(), a.intensity]).toEqual([0xe6e6ff, 0.35]);
+    expect([d.color.getHex(), d.intensity, d.castShadow, a.castShadow]).toEqual([0xfad797, 0.8, false, false]);
+    expect(d.position.toArray()).toEqual([0, 10, 5]); // sun position minus its target (origin)
+  });
+
+  it('(d) schedule: 10 frames in 0.5 s refresh once; a time-of-day jump or a day-group change refreshes at once', () => {
+    expect([HAZE_PROBE_PERIOD_S, HAZE_PROBE_TOD_JUMP]).toEqual([1.0, 0.01]);
+    const s = new HazeProbeSchedule();
+    let n = 0;
+    for (let i = 0; i < 10; i++) if (s.due(i * 0.05, 0.5, 0)) n++;
+    expect(n).toBe(1);
+    expect(s.due(0.5, 0.52, 0)).toBe(true);
+    expect(s.due(0.55, 0.52, 0)).toBe(false);
+    expect(s.due(0.6, 0.525, 0)).toBe(false); // 0.005 is not a jump
+    expect(s.due(0.75, 0.525, 1)).toBe(true);
+    expect(s.due(1.5, 0.525, 1)).toBe(false);
+    expect(s.due(1.75, 0.525, 1)).toBe(true); // 1 s later
+  });
+
+  it('veilRootIn finds the Veil among the scene\'s own children only', () => {
+    const scene = new THREE.Scene();
+    expect(veilRootIn(scene)).toBeNull();
+    const nested = new THREE.Object3D(); nested.name = VEIL_ROOT_NAME;
+    const g = new THREE.Group(); g.add(nested); scene.add(g);
+    expect(veilRootIn(scene)).toBeNull();
+    const root = new THREE.Object3D(); root.name = VEIL_ROOT_NAME; scene.add(root);
+    expect(veilRootIn(scene)).toBe(root);
+  });
+});
+
+describe('haze colour: installHaze wiring', () => {
+  type Hook = { id: string; before?: (c: unknown) => void; after?: (c: unknown) => void };
+  function colourRig() {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    camera.position.set(1, 2, 3); camera.rotation.set(0, Math.PI / 2, 0);
+    scene.add(camera);
+    const skyGroup = new THREE.Group(); const gradient = new THREE.Mesh();
+    const sun = new THREE.DirectionalLight(0xffffff, 0.8); const ambient = new THREE.AmbientLight(0x404040, 0.5);
+    scene.add(gradient, skyGroup, sun, ambient);
+    const bg = new THREE.Color(0xc3c8dc);
+    const w = { tod: 0.5, group: 0, override: false, map: false, fog: true, sealed: false };
+    const env: GfxWorldEnv = {
+      ...NULL_WORLD_ENV, camera: () => camera, skyObjects: () => skyGroup, skyGradient: () => gradient, sun: () => sun, skyAmbient: () => ambient,
+      skyBackground: () => bg, timeOfDay: () => w.tod, dayGroup: () => w.group, fogOverrideActive: () => w.override,
+      mapView: () => w.map, distanceFogEnabled: () => w.fog, sealedInterior: () => w.sealed,
+      fogHost: () => ({ setFogExtension: () => {} }),
+    };
+    const hooks: Hook[] = [];
+    const steps: Array<{ id: string; uniforms?: Record<string, THREE.IUniform> }> = [];
+    const switches: Record<string, (on: boolean) => void> = {};
+    const infos: Record<string, () => unknown> = {};
+    let listener: ((e: unknown, env: unknown) => void) | null = null;
+    const rt = {
+      pipeline: { addFrameHook: (h: Hook) => { hooks.push(h); return () => {}; } },
+      shader: { add: (s: { id: string }) => { steps.push(s); return () => {}; } },
+      env: () => env, state: () => ({ active: 'low' }),
+      onEffects: (fn: (e: unknown, env: unknown) => void) => { listener = fn; return () => {}; },
+      debugInfo: (n: string, fn: () => unknown) => { infos[n] = fn; return () => {}; },
+      debugSwitch: (n: string, fn: (on: boolean) => void) => { switches[n] = fn; return () => {}; },
+    };
+    let t = 0;
+    createHazeInstaller(() => t)(rt as never);
+    const f = fakeRenderer();
+    const ctx = { renderer: f.r, scene, camera, env, effects: presetFx('low'), frame: 0 };
+    const u = () => steps[0]!.uniforms! as Record<string, THREE.IUniform>;
+    const frame = (dt = 0.05): void => { t += dt; for (const h of hooks) h.before?.(ctx); };
+    const end = (): void => { for (const h of [...hooks].reverse()) h.after?.(ctx); };
+    const refreshes = (): number => f.calls.length / 6;
+    return {
+      scene, camera, skyGroup, gradient, w, f, u, frame, end, refreshes, switches, infos, hooks,
+      enable: () => listener!(presetFx('low'), env), classic: () => listener!(NO_FX, env), noHaze: () => listener!({ ...presetFx('low'), haze: false }, env),
+    };
+  }
+
+  it('registers the haze step (once), the hazeProbe switch and keeps one frame hook', () => {
+    const r = colourRig();
+    expect(HAZE_DEBUG_SWITCH).toBe('hazeProbe');
+    expect(Object.keys(r.switches)).toEqual(['hazeProbe']);
+    expect(r.hooks.map((h) => h.id)).toEqual(['haze']);
+    expect(r.u().dwHazeK!.value).toBe(0.6);
+  });
+
+  it('(d) 10 frames in 0.5 s render the probe once; a time-of-day jump forces one more; a second later one more', () => {
+    const r = colourRig();
+    r.enable();
+    for (let i = 0; i < 10; i++) r.frame(0.05);
+    expect(r.refreshes()).toBe(1);
+    r.w.tod += 0.02;
+    r.frame(0.05);
+    expect(r.refreshes()).toBe(2);
+    for (let i = 0; i < 10; i++) r.frame(0.05);
+    expect(r.refreshes()).toBe(2);
+    for (let i = 0; i < 10; i++) r.frame(0.05);
+    expect(r.refreshes()).toBe(3);
+    r.w.group = 1;
+    r.frame(0.05);
+    expect(r.refreshes()).toBe(4);
+  });
+
+  it('the probe draws the sky layers (gradient, sky group, the Veil when in the scene) and sky light proxies, never the scene', () => {
+    const r = colourRig();
+    r.enable();
+    r.frame();
+    expect(r.f.calls[0]!.scene).not.toBe(r.scene);
+    expect(r.f.calls[0]!.children).toEqual(expect.arrayContaining([r.gradient, r.skyGroup]));
+    const veil = new THREE.Object3D(); veil.name = VEIL_ROOT_NAME; r.scene.add(veil);
+    r.w.tod += 0.02;
+    r.frame();
+    const last = r.f.calls.at(-1)!;
+    expect(last.children).toEqual(expect.arrayContaining([r.gradient, r.skyGroup, veil]));
+    expect(last.children.filter((c) => (c as THREE.Light).isLight)).toHaveLength(2);
+    expect(last.children.some((c) => c === r.scene.children.find((x) => (x as THREE.Light).isLight))).toBe(false);
+    expect(last.clear).toBe(0xc3c8dc);
+    expect(veil.parent).toBe(r.scene);
+  });
+
+  it('dwHazeOn is 1 once the probe rendered, the cube is the probe texture, and after() puts it back to 0', () => {
+    const r = colourRig();
+    r.enable();
+    expect(r.u().dwHazeOn!.value).toBe(0);
+    r.frame();
+    expect(r.u().dwHazeOn!.value).toBe(1);
+    expect(r.u().dwHazeCube!.value).toBeInstanceOf(THREE.Texture);
+    r.end();
+    expect(r.u().dwHazeOn!.value).toBe(0);
+    expect(r.u().dwHazeProbe!.value).toBe(0);
+  });
+
+  it('dwViewToWorld is the camera\'s world rotation this frame', () => {
+    const r = colourRig();
+    r.enable();
+    r.camera.rotation.set(0, 0.7, 0);
+    r.frame();
+    const want = new THREE.Matrix3().setFromMatrix4(r.camera.matrixWorld);
+    expect(r.u().dwViewToWorld!.value.elements.map((x: number) => +x.toFixed(6))).toEqual(want.elements.map((x) => +x.toFixed(6)));
+    // A view ray straight ahead (-Z in view space) maps to the camera's world forward.
+    const fwd = new THREE.Vector3(0, 0, -1).applyMatrix3(r.u().dwViewToWorld!.value as THREE.Matrix3);
+    expect(fwd.x).toBeCloseTo(-Math.sin(0.7), 6);
+    expect(fwd.z).toBeCloseTo(-Math.cos(0.7), 6);
+  });
+
+  it.each([
+    ['an environs override', (w: { override: boolean }) => { w.override = true; }, 'override'],
+    ['map view', (w: { map: boolean }) => { w.map = true; }, 'mapView'],
+    ['distance fog off', (w: { fog: boolean }) => { w.fog = false; }, 'noFog'],
+    ['a sealed interior', (w: { sealed: boolean }) => { w.sealed = true; }, 'sealed'],
+  ] as const)('%s turns dwHazeOn to 0 and renders no probe', (_name, set, reason) => {
+    const r = colourRig();
+    r.enable();
+    r.frame();
+    expect(r.u().dwHazeOn!.value).toBe(1);
+    const before = r.refreshes();
+    (set as (w: typeof r.w) => void)(r.w);
+    r.w.tod += 0.05; // would force a refresh if one could run
+    r.frame();
+    expect(r.u().dwHazeOn!.value).toBe(0);
+    expect(r.refreshes()).toBe(before);
+    expect(r.infos.haze!()).toMatchObject({ colour: reason });
+  });
+
+  it('the hazeProbe switch drives dwHazeProbe while haze is on, and never without it', () => {
+    const r = colourRig();
+    r.enable();
+    r.switches.hazeProbe!(true);
+    r.frame();
+    expect(r.u().dwHazeProbe!.value).toBe(1);
+    r.end();
+    expect(r.u().dwHazeProbe!.value).toBe(0);
+    r.noHaze();
+    r.frame();
+    expect(r.u().dwHazeProbe!.value).toBe(0);
+    r.switches.hazeProbe!(false);
+    r.enable();
+    r.frame();
+    expect(r.u().dwHazeProbe!.value).toBe(0);
+  });
+
+  it('haze off or Classic drops the probe: the cube is cleared and the next enable renders a fresh one', () => {
+    const r = colourRig();
+    r.enable();
+    r.frame();
+    const first = r.u().dwHazeCube!.value;
+    r.classic();
+    expect(r.u().dwHazeCube!.value).toBeNull();
+    expect(r.u().dwHazeOn!.value).toBe(0);
+    r.enable();
+    r.frame(0.01);
+    expect(r.u().dwHazeCube!.value).toBeInstanceOf(THREE.Texture);
+    expect(r.u().dwHazeCube!.value).not.toBe(first);
+    expect(r.refreshes()).toBe(2);
+  });
+
+  it('debug info reports the colour state and the refresh count', () => {
+    const r = colourRig();
+    r.enable();
+    r.frame();
+    expect(r.infos.haze!()).toMatchObject({ colour: 'on', probeRefreshes: 1, hazeProbe: false });
+  });
+
+  it('haze installs after the Veil, so its probe sees the Veil shown and the retail dome hidden', () => {
+    expect(GFX_FEATURES.indexOf(installHaze)).toBeGreaterThan(GFX_FEATURES.indexOf(installSky));
   });
 });

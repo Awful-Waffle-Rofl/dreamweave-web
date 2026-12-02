@@ -42,6 +42,7 @@ import { MIP_BUILD_BUDGET } from '../packages/renderer/src/dreamweave/gfx/foliag
 import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
+import { createHazeStep } from '../packages/renderer/src/dreamweave/gfx/haze/shader.js';
 import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import { installLights } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
@@ -661,7 +662,7 @@ function host(): GfxSceneHost & { scene: THREE.Scene } {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are the five phase installers, cloud detail, sky detail, far haze, the Veil, clear nights, the cut-out edges, water and the sun aim, each called once with the runtime', () => {
+  it('the default features are the five phase installers, cloud detail, sky detail, the Veil, clear nights, far haze, the cut-out edges, water and the sun aim, each called once with the runtime', () => {
     expect(GFX_FEATURES).toHaveLength(13);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), setShaderExtension: () => {}, features });
@@ -909,8 +910,30 @@ describe('Wave C seam: the Medium golden (e99b3b1 plus the portal-glow luminous 
     expectGolden(captureGfxGolden(WAVE_B_FEATURES, 'medium'), GOLDEN);
   });
 
-  it('every shipped feature (Wave C stubs included), Medium chosen: still the fixture', () => {
-    expectGolden(captureGfxGolden(GFX_FEATURES, 'medium'), GOLDEN);
+  it('every shipped feature (Wave C stubs included), Medium chosen without far haze: still the fixture', () => {
+    expectGolden(captureGfxGolden(GFX_FEATURES, 'medium', { haze: false }), GOLDEN);
+  });
+
+  it('far haze (on from Low) is the only change at Medium: its fragment pars in landscape and object, its uniforms, its key', () => {
+    // Task 6: the haze step compiles while the chosen effects have haze. Everything else is still the fixture's text.
+    const got = captureGfxGolden(GFX_FEATURES, 'medium');
+    expect(got.extensionKey).toBe(`${GOLDEN.extensionKey}.haze`);
+    const pars = createHazeStep().step.fragmentPars!;
+    const hazeUniforms = ['dwHazeCube', 'dwHazeK', 'dwHazeOn', 'dwHazeProbe', 'dwViewToWorld'];
+    expect(Object.keys(got.medium).sort()).toEqual(Object.keys(GOLDEN.medium).sort());
+    for (const k of Object.keys(GOLDEN.medium)) {
+      const g = got.medium[k], w = GOLDEN.medium[k];
+      const hazed = k.startsWith('landscape|') || k.startsWith('object|');
+      // The registry joins every compiled step's pars with '\n': the haze step adds its fragment pars plus one separator, and
+      // (having no vertex pars) one empty entry, so one more newline just before the vertex main. Nothing else moves.
+      expect([k, g.vertexShader === (hazed ? w.vertexShader.replace('\nvoid main() {', '\n\nvoid main() {') : w.vertexShader)]).toEqual([k, true]);
+      expect([k, g.fragmentShader.split(pars).length - 1]).toEqual([k, hazed ? 1 : 0]);
+      expect([k, g.fragmentShader.replace(`\n${pars}`, '') === w.fragmentShader]).toEqual([k, true]);
+      expect([k, g.uniforms]).toEqual([k, hazed ? [...w.uniforms, ...hazeUniforms].sort() : w.uniforms]);
+      expect([k, g.cacheKey]).toEqual([k, w.cacheKey.replace(GOLDEN.extensionKey, `${GOLDEN.extensionKey}.haze`)]);
+    }
+    for (const k of Object.keys(GOLDEN.patchVertex)) expect([k, got.patchVertex[k] === GOLDEN.patchVertex[k]]).toEqual([k, true]);
+    for (const k of Object.keys(GOLDEN.patchFragment)) expect([k, got.patchFragment[k] === GOLDEN.patchFragment[k]]).toEqual([k, true]);
   });
 
   it('Low and High with Wave B\'s steps only compile the same text as Medium (every Wave B step is compile: always)', () => {
@@ -1179,7 +1202,7 @@ describe('Wave C seam: GLSL placement', () => {
   });
 
   it('step order: smooth runs before hdr and lights (Phase 3 reads the smoothed normal), shadows after lights', () => {
-    expect(STEP_ORDER).toEqual({ hemi: 100, smooth: 150, hdr: 200, lights: 300, shadows: 400 });
+    expect(STEP_ORDER).toEqual({ hemi: 100, smooth: 150, hdr: 200, lights: 300, shadows: 400, haze: 500 });
   });
 });
 
@@ -1272,8 +1295,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, sky detail, far haze, the Veil, clear nights, the cut-out edges and water (last), with the sun aim right after shadows', () => {
-    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installHaze, installSky, installClearNights, installFoliage, installWater]);
+  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, sky detail, the Veil, clear nights, far haze, the cut-out edges and water (last), with the sun aim right after shadows', () => {
+    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHaze, installFoliage, installWater]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])
