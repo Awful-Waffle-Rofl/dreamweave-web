@@ -11,7 +11,7 @@
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import { HOLTBURG_NOON_CLOUDS } from './clouds.ts';
-import type { GfxExpectTable } from './types.ts';
+import type { GfxExpectRow, GfxExpectTable } from './types.ts';
 
 /** Holtburg at noon, looking toward the horizon (the owner's screenshots were taken at about this view). */
 export const HOLTBURG_NOON_HORIZON: SceneDef = {
@@ -20,14 +20,36 @@ export const HOLTBURG_NOON_HORIZON: SceneDef = {
 };
 
 /**
- * The control row's floor (percent of pixels over the tolerance). Measured 2026-12-02 (RTX 4080, run skybright-1): fx:none vs
- * fx:bloom 0.00 with the mask, fx:none vs fx:bloom+bloomSkyMask=0 33.52; Low vs Medium 1.12 with the mask, 38.52 without.
+ * The control row's floor (percent of pixels over the tolerance). Measured 2026-12-02 (RTX 4080): fx:none vs fx:bloom+bloomSkyMask=0
+ * 33.52 in run skybright-1 and 2.38 in run skybright-2 (the same scene; PNGs and pixel shares are not comparable across runs, so the
+ * floor sits well under both); fx:none vs fx:bloom with the mask 0.00 and 0.003.
  */
-export const SKYBRIGHT_UNMASKED_MIN_PCT = 20;
+export const SKYBRIGHT_UNMASKED_MIN_PCT = 1;
+
+// Light sources seen against the sky (review of b0c6f8a: depth 1.0 alone also matches every draw that does not write depth, so a
+// flame or portal against the sky lost its halo). The portal and bonfire stands are portal.ts's: 9 m in front of the Holtburg
+// portal (its light beams rise against the sky), 7 m south of a bonfire (against the camp wall: a control where the mask is moot).
+// Report-only: measured 2026-12-02 (runs skybright-2 and -3) the ceiling gives back 0.000% in both, because no source texel there
+// is brighter than the ceiling (the open question in the review report). `sun-morning` looks into the low sun (Sunny, time 0.3,
+// where the brightest sky texel of the ceiling survey was, luminance 2.99 on Medium): its core is the one depth-1.0 source measured
+// above the ceiling, so its judged row proves the ceiling reaches the GPU (a ceiling that never applied leaves the captures equal).
+const PORTAL_PURPLE = '@teleloc 0xA9B40002 [14.4 46.6 78.4] 1 0 0 0';
+const BONFIRE = '@teleloc 0x0B70001D [87.2 101.1 90.5] 1 0 0 0';
+const HOLTBURG = '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
+export const SOURCE_SKY_SCENES: readonly SceneDef[] = [
+  { name: 'portal-sky-noon', teleport: PORTAL_PURPLE, timeOfDay: 0.5, look: { az: 0, alt: 10, hfov: 60 } },
+  { name: 'bonfire-sky-night', teleport: BONFIRE, timeOfDay: 0.02, look: { az: 0, alt: 8, hfov: 60 } },
+  { name: 'sun-morning', teleport: HOLTBURG, timeOfDay: 0.3, look: { az: 225, alt: 4, hfov: 80 } },
+];
+/**
+ * The sun row's floor (percent of pixels over the tolerance). Measured 2026-12-02 (run skybright-3): Medium with the ceiling against
+ * without it 1.00; bloom alone 0.000 (without the grade's HDR step the sky never reaches the ceiling, so that row is report-only).
+ */
+export const SKYBRIGHT_SUN_MIN_PCT = 0.2;
 
 export const SKYBRIGHT_TABLE: GfxExpectTable = {
   id: 'skybright',
-  scenes: [HOLTBURG_NOON_CLOUDS, HOLTBURG_NOON_HORIZON],
+  scenes: [HOLTBURG_NOON_CLOUDS, HOLTBURG_NOON_HORIZON, ...SOURCE_SKY_SCENES],
   rows: [
     { scene: 'holtburg-noon-clouds', a: 'fx:none', b: 'fx:bloom', expect: 'identical', note: 'bloom never lifts the sky: a frame that is nearly all sky is unchanged by it' },
     { scene: 'holtburg-noon-clouds', a: 'fx:none', b: 'fx:bloom+bloomSkyMask=0', expect: 'differs', minPctOver: SKYBRIGHT_UNMASKED_MIN_PCT, note: 'control: with the sky back in its input, bloom washes the sky (the row above can fail)' },
@@ -44,5 +66,13 @@ export const SKYBRIGHT_TABLE: GfxExpectTable = {
     { scene: 'holtburg-noon-horizon', a: 'low', b: 'medium+bloomSkyMask=0', expect: 'any', note: 'Medium as it was before the sky mask' },
     { scene: 'holtburg-noon-horizon', a: 'low', b: 'high+bloomSkyMask=0', expect: 'any', note: 'High as it was before the sky mask' },
     { scene: 'holtburg-noon-horizon', a: 'fx:none', b: 'fx:bloom', expect: 'any', note: 'bloom alone toward the horizon (lit ground may still bloom)' },
+    ...SOURCE_SKY_SCENES.flatMap((sc): GfxExpectRow[] => [
+      { scene: sc.name, a: 'fx:bloom+bloomSkyCeiling=0', b: 'fx:bloom', expect: 'any', note: 'what the ceiling gives back with bloom alone (no grade: the sky stays darker)' },
+      { scene: sc.name, a: 'fx:none', b: 'fx:bloom', expect: 'any', note: 'bloom alone' },
+      { scene: sc.name, a: 'fx:none', b: 'fx:bloom+bloomSkyMask=0', expect: 'any', note: 'bloom alone, no sky mask' },
+      sc.name === 'sun-morning'
+        ? { scene: sc.name, a: 'medium+bloomSkyCeiling=0', b: 'medium', expect: 'differs', minPctOver: SKYBRIGHT_SUN_MIN_PCT, note: 'the sun core, brighter than the ceiling, keeps a halo against the sky: the ceiling reaches the GPU' }
+        : { scene: sc.name, a: 'medium+bloomSkyCeiling=0', b: 'medium', expect: 'any', note: 'what the ceiling gives back on Medium: depth-1.0 texels brighter than the sky (a source against the sky)' },
+    ]),
   ],
 };

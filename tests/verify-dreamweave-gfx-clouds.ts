@@ -476,7 +476,7 @@ describe.skipIf(!existsSync(PORTAL_DAT))('clouds: cover on every EoL day group\'
       }
     }
     // the EoL portal.dat's cloud layers use six maps (Sunny, Clear, Cloudy and Rainy groups)
-    expect(maps.size).toBeGreaterThanOrEqual(5);
+    expect(maps.size).toBe(6);
     for (const [id, img] of maps) {
       const s = coverStats(img);
       const got = { id: id.toString(16), mean: Math.abs(s.clouds.mean - s.retail.mean) < 0.005, cover: Math.abs(s.clouds.cover - s.retail.cover) < 2, clear: Math.abs(s.clouds.clear - s.retail.clear) < 2 };
