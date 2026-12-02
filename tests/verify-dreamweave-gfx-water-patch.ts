@@ -774,7 +774,7 @@ describe('water patch: review fixes in the GLSL', () => {
     const pars = waterFragmentPars();
     const body = pars.slice(pars.indexOf('void dwWaShade('));
     const role3 = body.slice(body.indexOf('#if DW_WA_ROLE == 3'), body.indexOf('\t#else\n\tvec3 rel = dwWaRel();'));
-    const branch = role3.indexOf('if ( dwWaCellAt( rel ) > 0.75 ) {');
+    const branch = role3.indexOf('if ( cw > 0.0 ) {');
     expect(branch).toBeGreaterThan(0);
     const close = role3.indexOf('\n\t}\n', branch);
     for (const step of ['dwWaFoamWeight(', 'sRGBTransferOETF(', 'dwWaFoamAlpha(', 'dwWaClampOut(', 'length( rel )']) {
@@ -784,6 +784,19 @@ describe('water patch: review fixes in the GLSL', () => {
     }
     // Before the branch: only the cheap gates and the offset.
     expect(role3.slice(0, branch)).not.toMatch(/dwWaNoised|dwWaFoamWeight|sRGBTransferOETF|outgoing\s*=/);
+  });
+
+  it('shore foam is weighted by the bilinear cell map on both sides, never a hard per-cell step', () => {
+    const pars = waterFragmentPars();
+    const body = pars.slice(pars.indexOf('void dwWaShade('));
+    expect(body).not.toMatch(/step\( 0\.25, dwWaCellAt|dwWaCellAt\( rel \) > 0\.75/);
+    expect(countAnchor(body, 'float cw = dwWaCellSmooth( rel );')).toBe(1);
+    expect(countAnchor(body, '* cw * dwWaFoam;')).toBe(1);
+    expect(countAnchor(body, '* ( 1.0 - dwWaCellSmooth( rel ) ) * dwWaFoam;')).toBe(1);
+    // Four taps at cell centres, bilinear: 0.5 exactly on an edge between a water and a land cell, from either side.
+    const fn = pars.slice(pars.indexOf('float dwWaCellSmooth('), pars.indexOf('float dwWaCellSmooth(') + 700);
+    expect(fn.match(/texture2D\( dwWaCells/g)?.length).toBe(4);
+    expect(fn).toContain('- 0.5;');
   });
 
   it('the mirror colour is un-premultiplied by its coverage before the mix (no silhouette halo)', () => {

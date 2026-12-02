@@ -188,6 +188,20 @@ vec4 dwWaFieldAt( vec3 rel ) {
 float dwWaCellAt( vec3 rel ) {
 	return texture2D( dwWaCells, ( dwWaFieldXf.xy + rel.xz / DW_WA_SPACING ) * dwWaFieldXf.z ).r;
 }
+// The cell map bilinearly filtered between cell centres (four taps: the texture itself stays nearest). Foam gated on the
+// raw cell value stops dead at a cell edge, a hard straight seam through the shore blend; this weight is 0.5 on the edge
+// from both sides, so the land overlay's foam and the water overlay's foam meet without a step.
+float dwWaCellSmooth( vec3 rel ) {
+	vec2 p = dwWaFieldXf.xy + rel.xz / DW_WA_SPACING - 0.5;
+	vec2 i = floor( p );
+	vec2 t = p - i;
+	float z = dwWaFieldXf.z;
+	float a = texture2D( dwWaCells, ( i + vec2( 0.5, 0.5 ) ) * z ).r;
+	float b = texture2D( dwWaCells, ( i + vec2( 1.5, 0.5 ) ) * z ).r;
+	float c = texture2D( dwWaCells, ( i + vec2( 0.5, 1.5 ) ) * z ).r;
+	float d = texture2D( dwWaCells, ( i + vec2( 1.5, 1.5 ) ) * z ).r;
+	return mix( mix( a, b, t.x ), mix( c, d, t.x ), t.y );
+}
 ${GLSL_WA_FOAM_RGB}
 ${GLSL_WA_FOAM_ALPHA}
 ${GLSL_WA_CLAMP_OUT}
@@ -237,9 +251,10 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	#if ${WATER_DEFINES.tier} >= 2
 	if ( dwWaLevel < 1.5 || dwWaFoam < 0.5 ) return;
 	vec3 rel = dwWaRel();
-	if ( dwWaCellAt( rel ) > 0.75 ) {
+	float cw = dwWaCellSmooth( rel );
+	if ( cw > 0.0 ) {
 		vec2 np = ( rel.xz + dwWaNoiseOff ) / DW_WA_PERIOD;
-		float fw = dwWaFoamWeight( 1.0 - alpha, np, length( rel ) ) * dwWaFoam;
+		float fw = dwWaFoamWeight( 1.0 - alpha, np, length( rel ) ) * cw * dwWaFoam;
 		vec3 d = dwWaFoamRgb( sRGBTransferOETF( vec4( outgoing, 1.0 ) ).rgb, alpha, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
 		alpha = dwWaFoamAlpha( alpha, fw );
 		outgoing = acSRGBToLinear( dwWaClampOut( d, dwWaCeil ) );
@@ -281,7 +296,7 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
 	vec3 dl2 = mix( d, refl, fr ) + pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
 	#if ${WATER_DEFINES.role} == 2
-	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - step( 0.25, dwWaCellAt( rel ) ) ) * dwWaFoam;
+	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - dwWaCellSmooth( rel ) ) * dwWaFoam;
 	dl2 = mix( dl2, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
 	#endif
 	d = mix( dl1, dl2, l2 );
