@@ -47,6 +47,11 @@ export const UIState = {
   Disabled: 0xd,
 } as const;
 
+/** One unit of LayoutRenderer.prewarmLayout: a texture's data URL warmed (ok = it decoded), or tinted sheets built. */
+export type LayoutPrewarmStep =
+  | { kind: 'texture'; id: number; ok: boolean }
+  | { kind: 'sheet'; built: number };
+
 /** Callback for element click events. */
 export type LayoutClickHandler = (elementId: number, element: HTMLElement) => void;
 
@@ -584,6 +589,74 @@ export class LayoutRenderer {
    */
   getTextureDataURLWithAlpha(textureId: number, alphaMultiplier: number, paletteId?: number): string | null {
     return this.uiTextureLoader.getTextureDataURLWithAlpha(textureId, alphaMultiplier, paletteId);
+  }
+
+  /**
+   * DreamWeave perf (HUD prewarm, dreamweave/perf/HudPrewarm.ts): fill the caches that rendering `layout`'s
+   * subtree (rooted at `rootElementId`, or the whole layout) would fill, one small unit per step so the caller
+   * can slice the work. Art: every media file `applyMediaNow` would read for an element or any of its states,
+   * through the same `getTextureDataURL(file)` call (so the same cache key). Text: the tinted sheets a
+   * resting label of each text element (p23) draws from, plus the recolour of a state with its own p27, with
+   * the font, colour and outline `paintTextNow` derives. Draws nothing and touches no DOM.
+   */
+  *prewarmLayout(layout: LayoutDescData, rootElementId?: number, fontSheetLimit = 24): Generator<LayoutPrewarmStep, void, void> {
+    const roots: ElementDesc[] = [];
+    if (rootElementId === undefined) roots.push(...layout.elements.values());
+    else {
+      const findById = (el: ElementDesc): ElementDesc | null => {
+        if (el.elementId === rootElementId) return el;
+        for (const child of el.children.values()) {
+          const hit = findById(child);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      for (const el of layout.elements.values()) {
+        const hit = findById(el);
+        if (hit) { roots.push(hit); break; }
+      }
+    }
+    const files = new Set<number>();
+    const restingText: Array<{ desc: ElementDesc; stateId: number }> = [];
+    const stateText: Array<{ desc: ElementDesc; stateId: number }> = [];
+    const addMedia = (media: readonly MediaDesc[]): void => {
+      for (const m of media) {
+        if (m.type === MediaType.Image && m.file) files.add(m.file);
+        else if (m.type === MediaType.Animation && m.frames && m.frames.length > 0 && m.frames[0]) files.add(m.frames[0]);
+        else if (m.type === MediaType.Cursor && m.file) files.add(m.file);
+      }
+    };
+    const walk = (el: ElementDesc): void => {
+      addMedia(el.media);
+      for (const st of el.states.values()) addMedia(st.media);
+      const resting = restingStateOf(el);
+      const hasText = el.properties.has(23) || (el.defaultState ? el.states.get(el.defaultState)?.properties.has(23) === true : false);
+      if (hasText) {
+        restingText.push({ desc: el, stateId: resting });
+        for (const [id, st] of el.states) if (id !== resting && textColorFromProps(st.properties) !== undefined) stateText.push({ desc: el, stateId: id });
+      }
+      for (const child of el.children.values()) walk(child);
+    };
+    for (const root of roots) walk(root);
+
+    for (const file of files) {
+      yield { kind: 'texture', id: file, ok: this.uiTextureLoader.getTextureDataURL(file) !== null };
+    }
+    const seen = new Set<string>();
+    for (const { desc, stateId } of [...restingText, ...stateText]) {
+      const stateProps = statePropsOf(desc, stateId);
+      const style = textStyleFromDesc(desc, stateId);
+      const resting = restingStateOf(desc);
+      const stateColorArgb = stateId !== resting ? textColorFromProps(stateProps) : undefined;
+      const color = cssFromArgb(stateColorArgb !== undefined ? stateColorArgb : style.colorArgb);
+      const outline = outlineColorFromProps(desc.properties, stateProps);
+      const renderer = this.rendererForFont(style.font);
+      if (!renderer) continue;
+      const key = `${style.font}|${color}|${outline ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      yield { kind: 'sheet', built: renderer.prewarmTint(color, outline, fontSheetLimit) };
+    }
   }
 
   /**
