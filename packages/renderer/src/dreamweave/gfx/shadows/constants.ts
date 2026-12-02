@@ -29,6 +29,14 @@ export const SH_FAR_EVERY = 4;
  */
 export const SH_MIN_CASTER_RADIUS_M = 0.5;
 
+/*
+ * Character parts (meshes under a creature or the player's root) are exempt from both size cutoffs in the NEAR cascade
+ * and never cast in the far one. AC humanoid parts are 0.2-0.25 m each (GPU, 2026-12-01: the player's 63 part meshes
+ * and 1429 of 1457 creature part meshes are under 0.5 m), so without the exemption no character casts. Past
+ * SH_NEAR_SPLIT_M a far texel is about 52 cm, so a character's far shadow is barely visible while its parts were
+ * about 450 of the 629 far draw calls at Holtburg noon.
+ */
+
 /**
  * Tuning lever (b): casters whose bounding radius (m) is below this still cast in the near cascade but are left out
  * of the far one (toggled off for the far pass only). At or below SH_MIN_CASTER_RADIUS_M it does nothing.
@@ -42,11 +50,16 @@ export const SH_SUN_STEP_DEG = 0.25;
 export const SH_STRENGTH = 0.72;
 /** The dusk fade: strength ramps with the sun's elevation (the y of its unit direction) over this range. */
 export const SH_SUN_Y_FADE: readonly [number, number] = [0.02, 0.15];
+/** A strength below this counts as off (no map at all): the last minutes of dusk are not worth a caster pass. */
+export const SH_STRENGTH_FLOOR = 0.04;
 /** Sun intensity (DAT dir_bright) at and above which the strength is full. */
 export const SH_FULL_INTENSITY = 0.75;
 
 /** Maps are freed this long (ms) after the shadows effect turns off, so a shed flipping back and forth does not churn them. */
 export const SH_FREE_AFTER_MS = 5000;
+
+/** The near-only caster set is pruned of meshes no longer in the scene every this many Enhanced frames, whatever the gate. */
+export const SH_PRUNE_EVERY_FRAMES = 120;
 
 /** The receiver's normal offset toward the sun, in texels of the cascade being sampled. */
 export const SH_NORMAL_OFFSET_TEXELS = 1.5;

@@ -8,13 +8,13 @@ import {
   fitCascade, lightBasis, newCascadeFit, quantizeSunDir, shadowsActive, shadowStrength, sliceSphere,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/cascade.js';
 import {
-  casterClassOf, casterSwitches, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters,
+  casterClassOf, casterSwitches, clearNearOnly, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters, pendingSmallCasters, pruneNearOnly,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
-import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
-import { createShadowsStep } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
+import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
+import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
 import {
-  SH_FAR_END_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG,
+  SH_FAR_END_M, SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NORMAL_OFFSET_TEXELS, SH_PRUNE_EVERY_FRAMES, SH_PULLBACK_M, SH_STRENGTH_FLOOR, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
@@ -222,9 +222,72 @@ describe('Phase 4: the caster rule', () => {
     runFrame(phase, r, ctxFor(r, 1, { scene }));
     expect(seen.filter((x) => x[0] !== '')).toEqual([['dwShadow.near', true, true], ['dwShadow.far', false, true]]);
     expect(mid.castShadow).toBe(true); // restored after the far pass
-    scene.remove(mid);
-    for (let f = 2; f <= 5; f++) runFrame(phase, r, ctxFor(r, f, { scene })); // frame 5 is a far frame: it prunes the detached mesh
-    expect(nearOnlyCasters.has(mid)).toBe(false);
+  });
+
+  it('F1: near-only casters under a removed GROUP are pruned (every SH_PRUNE_EVERY_FRAMES frames, whatever the gate); new entries survive one prune; disable clears', () => {
+    clearNearOnly();
+    const scene = new THREE.Scene();
+    const group = new THREE.Group();
+    const parts = [0, 1, 2].map(() => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object')));
+    group.add(...parts);
+    scene.add(group);
+    for (const m of parts) flagCaster(m);
+    expect(nearOnlyCasters.size).toBe(3);
+    scene.remove(group); // ServerObjectManager removes the object's group: the parts keep their parent
+    expect(parts.every((m) => m.parent === group)).toBe(true);
+    // Medium: the gate is off and no far pass ever runs, yet the periodic prune still runs.
+    const r = stubRenderer();
+    const phase = createShadowsPhase();
+    const medium = { ...presetEffects('medium') };
+    // Entries added since the last prune are skipped once, so the group's parts go at the second periodic prune.
+    for (let f = 1; f <= SH_PRUNE_EVERY_FRAMES; f++) runFrame(phase, r, ctxFor(r, f, { scene, effects: medium }));
+    expect(nearOnlyCasters.size).toBe(3);
+    for (let f = SH_PRUNE_EVERY_FRAMES + 1; f <= 2 * SH_PRUNE_EVERY_FRAMES; f++) runFrame(phase, r, ctxFor(r, f, { scene, effects: medium }));
+    expect(nearOnlyCasters.size).toBe(0);
+    // A mesh flagged before it is attached survives the next prune (it was added this epoch), then goes if still detached.
+    const loose = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object'));
+    flagCaster(loose);
+    expect(pruneNearOnly(scene)).toBe(0);
+    expect(nearOnlyCasters.has(loose)).toBe(true);
+    expect(pruneNearOnly(scene)).toBe(1);
+    // An attached one stays.
+    const kept = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object'));
+    const g2 = new THREE.Group(); g2.add(kept); scene.add(g2);
+    flagCaster(kept);
+    pruneNearOnly(scene); pruneNearOnly(scene);
+    expect(nearOnlyCasters.has(kept)).toBe(true);
+    phase.casters.disable();
+    expect(nearOnlyCasters.size).toBe(0);
+  });
+
+  it('F5: a small part of the player or a creature casts once attached, in the near cascade only; other small meshes stay off', () => {
+    clearNearOnly();
+    const scene = new THREE.Scene();
+    const part = () => new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), mat('object')); // radius 0.26: under both cutoffs
+    const player = new THREE.Group(); const limb = part(); player.add(new THREE.Group().add(limb));
+    const npc = new THREE.Group(); const npcLimb = part(); npc.add(npcLimb);
+    const crate = new THREE.Group(); const lid = part(); crate.add(lid);
+    for (const m of [limb, npcLimb, lid]) expect(flagCaster(m)).toBeNull(); // pending: off at creation
+    expect([limb.castShadow, npcLimb.castShadow, lid.castShadow]).toEqual([false, false, false]);
+    expect(pendingSmallCasters.size).toBe(3);
+    const e = env({ playerRoot: () => player, serverObjects: () => [{ mesh: npc, itemType: 0x10 }, { mesh: crate, itemType: 0x80 }] as never });
+    const r = stubRenderer();
+    const phase = createShadowsPhase({ farEvery: 1 });
+    runFrame(phase, r, ctxFor(r, 1, { scene, env: e })); // nothing attached yet: all wait
+    expect(pendingSmallCasters.size).toBe(3);
+    scene.add(player, npc, crate);
+    runFrame(phase, r, ctxFor(r, 2, { scene, env: e }));
+    expect([limb.castShadow, npcLimb.castShadow, lid.castShadow]).toEqual([true, true, false]);
+    expect(pendingSmallCasters.size).toBe(0);
+    expect([nearOnlyCasters.has(limb), nearOnlyCasters.has(npcLimb)]).toEqual([true, true]);
+    // The next frame draws both cascades: the parts cast into the near map, are off for the far one, and come back.
+    const seen: Array<[string, boolean, boolean]> = [];
+    const render = r.shadowMap.render;
+    r.shadowMap.render = (lights, sc, cam) => { seen.push([lights[0]?.name ?? '', limb.castShadow, npcLimb.castShadow]); render(lights, sc, cam); };
+    runFrame(phase, r, ctxFor(r, 3, { scene, env: e }));
+    expect(seen.filter((x) => x[0] !== '')).toEqual([['dwShadow.near', true, true], ['dwShadow.far', false, false]]);
+    expect([limb.castShadow, npcLimb.castShadow]).toEqual([true, true]);
+    expect((limb.material as THREE.Material).shadowSide).toBe(THREE.DoubleSide);
   });
 
   it('flagScene flags every mesh under the root once', () => {
@@ -258,6 +321,10 @@ interface StubRenderer {
   log: string[];
   shadowCalls: Array<{ lights: string[]; enabled: boolean }>;
   typeWrites: number;
+  /** Each light's shadow.matrix as the caster renderer computed it, at render time. */
+  matrices: Record<string, THREE.Matrix4>;
+  /** three's renderStateStack / renderListStack depth: render() pushes on entry and pops at its end (no finally). */
+  depth: number;
   getRenderTarget(): THREE.WebGLRenderTarget | null;
   setRenderTarget(t: THREE.WebGLRenderTarget | null): void;
   render(scene: THREE.Scene, camera: THREE.Camera): void;
@@ -286,6 +353,7 @@ function stubRenderer(): StubRenderer {
           const s = l.shadow;
           if (!s.map) { s.map = new THREE.WebGLRenderTarget(s.mapSize.x, s.mapSize.y); s.map.depthTexture = new THREE.DepthTexture(s.mapSize.x, s.mapSize.y); }
           s.updateMatrices(l);
+          r.matrices[l.name] = s.matrix.clone();
           let casters = 0;
           scene.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.castShadow) casters++; });
           r.info.render.calls += casters; r.info.render.triangles += casters * 2;
@@ -293,13 +361,15 @@ function stubRenderer(): StubRenderer {
       },
     } as StubRenderer['shadowMap'],
     info: { render: { calls: 0, triangles: 0 } },
-    autoClear: true, target: null, clear: new THREE.Color(0.2, 0.3, 0.4), alpha: 0.5, log: [], shadowCalls: [], typeWrites: 0,
+    autoClear: true, target: null, clear: new THREE.Color(0.2, 0.3, 0.4), alpha: 0.5, log: [], shadowCalls: [], typeWrites: 0, matrices: {}, depth: 0,
     getRenderTarget() { return r.target; },
     setRenderTarget(t) { r.target = t; },
     render(scene, camera) {
       r.log.push(scene.name || 'world');
+      r.depth++; // renderStateStack.push / renderListStack.push
       r.shadowMap.render([], scene, camera);
       (scene.onAfterRender as (...a: unknown[]) => void)(r, scene, camera, r.target);
+      r.depth--; // the pops: skipped when onAfterRender throws (three has no finally there)
     },
     getClearColor(c) { return c.copy(r.clear); },
     getClearAlpha() { return r.alpha; },
@@ -349,8 +419,11 @@ describe('Phase 4: the pass with a stub renderer (draw calls render() three time
     const prevTarget = new THREE.WebGLRenderTarget(4, 4);
     r.target = prevTarget;
     const camera = new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
+    camera.position.set(12, 3, -7);
+    camera.rotation.set(-0.3, 0.8, 0); // turned, so view space differs from world space
     const scene = worldScene();
-    const { onDuringDraw } = runFrame(phase, r, ctxFor(r, 1, { camera, scene }));
+    const ctxSun = sun(0.8, 0.5); // below SH_FULL_INTENSITY: the strength is not SH_STRENGTH itself
+    const { onDuringDraw } = runFrame(phase, r, ctxFor(r, 1, { camera, scene, env: env({}, ctxSun) }));
     expect(phase.frame.passes).toBe(1);
     expect(r.shadowCalls.map((c) => c.lights)).toEqual([['dwShadow.near'], ['dwShadow.far']]); // first frame: both cascades
     expect(r.shadowMap.enabled).toBe(false);
@@ -365,6 +438,38 @@ describe('Phase 4: the pass with a stub renderer (draw calls render() three time
     expect(phase.frame.uniforms.dwShStrength.value).toBeGreaterThan(0);
     const rep = phase.frame.report();
     expect([rep.near.calls, rep.near.triangles, rep.far.calls]).toEqual([1, 2, 1]);
+
+    // F3: every receiver uniform, pinned to the value it must have.
+    const u = phase.frame.uniforms;
+    const c = phase.frame.cascades;
+    const nearR = sliceSphere(90, 1.8, 0.1, SH_NEAR_SPLIT_M).radius;
+    const farR = sliceSphere(90, 1.8, SH_NEAR_SPLIT_M - SH_BLEND_BAND_M, SH_FAR_END_M).radius; // the far slice starts at the blend band
+    expect(c.near.fit.radius).toBeCloseTo(nearR, 9);
+    expect(c.far.fit.radius).toBeCloseTo(farR, 9);
+    const nearTexel = (2 * nearR) / 2048, farTexel = (2 * farR) / 1024;
+    expect(u.dwShOffset.value.x).toBeCloseTo(nearTexel * SH_NORMAL_OFFSET_TEXELS, 12);
+    expect(u.dwShOffset.value.y).toBeCloseTo(farTexel * SH_NORMAL_OFFSET_TEXELS, 12);
+    expect(u.dwShBias.value.x).toBeCloseTo(SH_DEPTH_BIAS_M / (2 * nearR + SH_PULLBACK_M), 12);
+    expect(u.dwShBias.value.y).toBeCloseTo(SH_DEPTH_BIAS_M / (2 * farR + SH_PULLBACK_M), 12);
+    expect(u.dwShTexel.value.toArray()).toEqual([1 / 2048, 1 / 1024]);
+    const sunDir = ctxSun.position.clone().sub(ctxSun.target.position).normalize();
+    expect(u.dwShStrength.value).toBe(shadowStrength(sunDir.y, ctxSun.intensity));
+    expect(u.dwShStrength.value).toBeCloseTo(SH_STRENGTH * 0.5 / 0.75, 12);
+    const q = new THREE.Vector3();
+    quantizeSunDir(sunDir, SH_SUN_STEP_DEG, q);
+    const sunView = q.clone().transformDirection(camera.matrixWorldInverse);
+    expect(u.dwShSunView.value.distanceTo(sunView)).toBeLessThan(1e-12);
+    expect(u.dwShSunView.value.distanceTo(q)).toBeGreaterThan(0.1); // really in view space, not world (the camera is turned)
+    expect(u.dwShMap0.value).toBe(c.near.light.shadow.map!.depthTexture);
+    expect(u.dwShMap1.value).toBe(c.far.light.shadow.map!.depthTexture);
+    expect(u.dwShMap0.value).not.toBe(u.dwShMap1.value);
+    // stored = the shadow matrix three rendered with (not identity), and the uniform = stored x camera.matrixWorld.
+    for (const [i, k] of [[0, 'near'], [1, 'far']] as const) {
+      const stored = c[k].stored;
+      expect(stored.equals(new THREE.Matrix4())).toBe(false);
+      expect(stored.equals(r.matrices[`dwShadow.${k}`])).toBe(true);
+      expect(u.dwShMat.value[i].equals(new THREE.Matrix4().multiplyMatrices(stored, camera.matrixWorld))).toBe(true);
+    }
   });
 
   it('cadence: the near cascade every frame, the far one every other frame (farEvery 2), keeping the matrix it was rendered with', () => {
@@ -380,6 +485,9 @@ describe('Phase 4: the pass with a stub renderer (draw calls render() three time
       runFrame(phase, r, ctxFor(r, f, { camera, scene }));
       lights.push(r.shadowCalls.flatMap((c) => c.lights));
       const far = phase.frame.cascades.far.stored;
+      expect(far.equals(new THREE.Matrix4())).toBe(false);
+      expect(far.equals(r.matrices['dwShadow.far'])).toBe(true); // the matrix three rendered the far map with
+      expect(phase.frame.cascades.near.stored.equals(r.matrices['dwShadow.near'])).toBe(true);
       if (f % 2 === 0) expect(far.equals(storedFar)).toBe(true); // not re-rendered: same stored matrix
       storedFar = far.clone();
       // The uniform is the stored matrix times this frame's camera.matrixWorld.
@@ -489,6 +597,17 @@ describe('Phase 4: the pass with a stub renderer (draw calls render() three time
     expect(phase.frame.cascades.near.fit.radius).toBeCloseTo(sliceSphere(90, 1.8, 0.1, SH_NEAR_SPLIT_M).radius, 9);
     expect(phase.frame.uniforms.dwShSplit.value.toArray()).toEqual([SH_NEAR_SPLIT_M, 2, SH_FAR_END_M]);
   });
+
+  it('the far slice starts at the blend band (split - band): pinned with a narrow camera, where the sphere is not clamped to the far cap', () => {
+    const r = stubRenderer();
+    const phase = createShadowsPhase();
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 4000);
+    runFrame(phase, r, ctxFor(r, 1, { camera }));
+    const want = sliceSphere(40, 1, SH_NEAR_SPLIT_M - SH_BLEND_BAND_M, SH_FAR_END_M);
+    expect(want.centerDepth).toBeLessThan(SH_FAR_END_M); // not clamped: the start changes the radius
+    expect(sliceSphere(40, 1, SH_NEAR_SPLIT_M, SH_FAR_END_M).radius).not.toBeCloseTo(want.radius, 3);
+    expect(phase.frame.cascades.far.fit.radius).toBeCloseTo(want.radius, 9);
+  });
 });
 
 describe('Phase 4: caster hook lifetime', () => {
@@ -593,5 +712,153 @@ describe('Phase 4: gfx-ab rows', () => {
     expect(wavecScenes()).toContain('holtburg-noon-trees');
     const wavec = resolveExpect('wavec');
     expect(wavec.rows.filter((r) => r.table === 'shadows').length).toBe(SHADOWS_TABLE.rows.length);
+  });
+});
+
+// ---------------------------------------------------------------- F3 / F4 / F6 (whole-branch review)
+
+/**
+ * The receiver GLSL, pinned. receiverShadow (receiver.ts) is its TS reference, tested below; any change to the GLSL
+ * must change the reference and these pins together.
+ */
+const RECEIVER_PARS_PIN = "uniform float dwShOn;\nuniform float dwShStrength;\nuniform mat4 dwShMat[ 2 ];\nuniform vec3 dwShSunView;\nuniform vec2 dwShOffset;\nuniform vec2 dwShBias;\nuniform vec2 dwShTexel;\nuniform vec3 dwShSplit;\nuniform sampler2DShadow dwShMap0;\nuniform sampler2DShadow dwShMap1;\nfloat dwShPcf( sampler2DShadow m, vec3 c, float t ) {\n\tfloat o = t * 0.75;\n\treturn 0.25 * ( texture( m, vec3( c.xy + vec2( - o, - o ), c.z ) ) + texture( m, vec3( c.xy + vec2( o, - o ), c.z ) )\n\t\t+ texture( m, vec3( c.xy + vec2( - o, o ), c.z ) ) + texture( m, vec3( c.xy + vec2( o, o ), c.z ) ) );\n}\nbool dwShInside( vec3 c ) {\n\treturn all( greaterThanEqual( c, vec3( 0.0 ) ) ) && all( lessThanEqual( c, vec3( 1.0 ) ) );\n}\nfloat dwShNear( vec3 p, vec3 n ) {\n\tvec3 c = ( dwShMat[ 0 ] * vec4( p + n * dwShOffset.x, 1.0 ) ).xyz;\n\tc.z -= dwShBias.x;\n\treturn dwShInside( c ) ? dwShPcf( dwShMap0, c, dwShTexel.x ) : 1.0;\n}\nfloat dwShFar( vec3 p, vec3 n ) {\n\tvec3 c = ( dwShMat[ 1 ] * vec4( p + n * dwShOffset.y, 1.0 ) ).xyz;\n\tc.z -= dwShBias.y;\n\treturn dwShInside( c ) ? dwShPcf( dwShMap1, c, dwShTexel.y ) : 1.0;\n}\n";
+const RECEIVER_LIGHT_PIN = "\t\tif ( dwShOn > 0.5 ) {\n\t\t\tvec3 dwShP = - vViewPosition;\n\t\t\tfloat dwShD = vViewPosition.z;\n\t\t\tvec3 dwShN = dot( dwPN, dwShSunView ) >= 0.0 ? dwPN : - dwPN;\n\t\t\tfloat dwShW = smoothstep( dwShSplit.x - dwShSplit.y, dwShSplit.x, dwShD );\n\t\t\tfloat dwShVis = 1.0;\n\t\t\tif ( dwShD < dwShSplit.z ) {\n\t\t\t\tfloat dwShA = dwShW < 1.0 ? dwShNear( dwShP, dwShN ) : 1.0;\n\t\t\t\tfloat dwShB = dwShW > 0.0 ? dwShFar( dwShP, dwShN ) : 1.0;\n\t\t\t\tdwShVis = mix( dwShA, dwShB, dwShW );\n\t\t\t\tdwShVis = mix( dwShVis, 1.0, smoothstep( dwShSplit.z * 0.85, dwShSplit.z, dwShD ) );\n\t\t\t}\n\t\t\tdwShadow *= mix( 1.0, dwShVis, dwShStrength );\n\t\t}";
+
+/** Uniforms for the reference: an identity-ish cascade pair whose map coordinates are easy to reason about. */
+function refUniforms(): ShadowUniforms {
+  const f = new ShadowFrame();
+  const u = f.uniforms;
+  u.dwShOn.value = 1;
+  u.dwShStrength.value = 0.5;
+  // View (x, y) map straight to uv with a 0.5 shift; view z maps to depth via -z * dz (so depth grows with distance:
+  // near 1/100 per m, far 1/200 per m, both inside 0..1 over their cascade).
+  const m = (scale: number, dz: number) => new THREE.Matrix4().set(scale, 0, 0, 0.5, 0, scale, 0, 0.5, 0, 0, -dz, 0, 0, 0, 0, 1);
+  u.dwShMat.value[0].copy(m(0.01, 0.01));
+  u.dwShMat.value[1].copy(m(0.002, 0.005));
+  u.dwShOffset.value.set(0.1, 0.5);
+  u.dwShBias.value.set(0.001, 0.002);
+  u.dwShTexel.value.set(1 / 2048, 1 / 1024);
+  u.dwShSunView.value.set(0, 1, 0);
+  u.dwShSplit.value.set(18, 2, 120);
+  return u;
+}
+
+describe('Phase 4: the receiver (TS reference of the GLSL)', () => {
+  it('the GLSL is exactly the text the reference mirrors', () => {
+    expect(SHADOWS_FRAGMENT_PARS).toBe(RECEIVER_PARS_PIN);
+    expect(SHADOWS_FRAGMENT_LIGHT).toBe(RECEIVER_LIGHT_PIN);
+  });
+
+  it('off, fully lit, fully shadowed: dwShadow = mix(1, vis, strength)', () => {
+    const u = refUniforms();
+    const at = (z: number) => ({ p: new THREE.Vector3(0, 0, -z), n: new THREE.Vector3(0, 1, 0), u });
+    expect(receiverShadow(at(5), () => 0)).toBeCloseTo(0.5, 12);
+    expect(receiverShadow(at(5), () => 1)).toBe(1);
+    u.dwShOn.value = 0;
+    expect(receiverShadow(at(5), () => 0)).toBe(1);
+  });
+
+  it('cascade choice and blend: near only before the band, far only past the split, a smoothstep mix inside it', () => {
+    const u = refUniforms();
+    const seen: number[] = [];
+    const tap: ShadowTap = (i) => { seen.push(i); return i === 0 ? 0 : 1; };
+    const vis = (z: number) => { seen.length = 0; return receiverShadow({ p: new THREE.Vector3(0, 0, -z), n: new THREE.Vector3(0, 1, 0), u }, tap); };
+    expect(vis(10)).toBeCloseTo(0.5, 12); // near, shadowed
+    expect([...new Set(seen)]).toEqual([0]);
+    expect(vis(30)).toBe(1); // far, lit
+    expect([...new Set(seen)]).toEqual([1]);
+    const mid = vis(17); // inside the band: both
+    expect([...new Set(seen)].sort()).toEqual([0, 1]);
+    const w = 0.5 * 0.5 * (3 - 2 * 0.5); // smoothstep(16, 18, 17)
+    expect(mid).toBeCloseTo(1 + ((0 + (1 - 0) * w) - 1) * 0.5, 12);
+  });
+
+  it('the far fade: fully lit at and past the far end, partly faded in the last 15%', () => {
+    const u = refUniforms();
+    const dark: ShadowTap = () => 0;
+    const at = (z: number) => receiverShadow({ p: new THREE.Vector3(0, 0, -z), n: new THREE.Vector3(0, 1, 0), u }, dark);
+    expect(at(100)).toBeCloseTo(0.5, 12); // before the fade starts (102)
+    expect(at(120)).toBe(1);
+    const t = (111 - 102) / 18;
+    expect(at(111)).toBeCloseTo(1 - 0.5 * (1 - t * t * (3 - 2 * t)), 12);
+  });
+
+  it('the normal offset points toward the sun, the bias is subtracted, and the taps sit SH_PCF_OFFSET_TEXELS off', () => {
+    const u = refUniforms();
+    const taps: Array<[number, number, number, number]> = [];
+    const tap: ShadowTap = (i, x, y, z) => { taps.push([i, x, y, z]); return 1; };
+    // A normal facing away from the sun (down) is flipped up: the offset is +y.
+    receiverShadow({ p: new THREE.Vector3(0, 0, -10), n: new THREE.Vector3(0, -1, 0), u }, tap);
+    const ys = taps.map((t) => t[2]);
+    const centreY = (Math.max(...ys) + Math.min(...ys)) / 2;
+    expect(centreY).toBeCloseTo(0.5 + 0.01 * 0.1, 12); // 0.5 + scale * (+offset)
+    const o = (1 / 2048) * 0.75;
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(2 * o, 12);
+    expect(taps.every((t) => t[0] === 0)).toBe(true);
+    expect(taps[0][3]).toBeCloseTo(0.1 - 0.001, 12); // depth 10/100, bias subtracted
+  });
+});
+
+describe('Phase 4: F4, a throw inside the caster renderer', () => {
+  it('is caught inside onAfterRender (three pops its stacks), rethrown after render() returns, and leaves the state restored', () => {
+    const r = stubRenderer();
+    const render = r.shadowMap.render;
+    r.shadowMap.render = (lights, sc, cam) => { if (lights.length) throw new Error('caster boom'); render(lights, sc, cam); };
+    const phase = createShadowsPhase();
+    expect(() => phase.before(ctxFor(r, 1))).toThrow('caster boom');
+    expect(r.depth).toBe(0); // balanced: every push popped
+    expect([phase.frame.uniforms.dwShOn.value, r.shadowMap.enabled, r.autoClear, r.target]).toEqual([0, false, true, null]);
+    // The next frame works.
+    r.shadowMap.render = render;
+    runFrame(phase, r, ctxFor(r, 2));
+    expect(r.depth).toBe(0);
+    expect(phase.frame.passes).toBe(2);
+  });
+});
+
+describe('Phase 4: F6', () => {
+  it('a strength below SH_STRENGTH_FLOOR counts as off: no map', () => {
+    // Find a sun height whose raw strength is just under the floor.
+    let y = 0.02;
+    while (SH_STRENGTH * ((t) => t * t * (3 - 2 * t))((y - 0.02) / 0.13) < SH_STRENGTH_FLOOR * 0.9) y += 0.0005;
+    expect(shadowStrength(y, 1)).toBe(0);
+    expect(shadowStrength(y + 0.03, 1)).toBeGreaterThanOrEqual(SH_STRENGTH_FLOOR);
+    const r = stubRenderer();
+    const phase = createShadowsPhase();
+    runFrame(phase, r, ctxFor(r, 1, { env: env({}, sun(y)) }));
+    expect([phase.frame.passes, r.shadowCalls.length]).toEqual([0, 0]);
+  });
+
+  it('the hook is cleared SH_FREE_AFTER_MS after shadows leave the effects in force (a short shed keeps it)', () => {
+    let t = 0;
+    const r = stubRenderer();
+    const phase = createShadowsPhase({ now: () => t });
+    const scene = worldScene();
+    phase.effects(SHADOWS_ON);
+    runFrame(phase, r, ctxFor(r, 1, { scene }));
+    const medium = { ...presetEffects('medium') };
+    phase.effects(medium);
+    runFrame(phase, r, ctxFor(r, 2, { scene, effects: medium }));
+    t = SH_FREE_AFTER_MS - 1;
+    runFrame(phase, r, ctxFor(r, 3, { scene, effects: medium }));
+    expect(surfaceMeshHooks.prepared).toBe(SHADOW_CASTER_HOOK);
+    t = SH_FREE_AFTER_MS;
+    runFrame(phase, r, ctxFor(r, 4, { scene, effects: medium }));
+    expect(surfaceMeshHooks.prepared).toBeNull();
+    phase.effects(SHADOWS_ON); // back: set again, one more traversal
+    runFrame(phase, r, ctxFor(r, 5, { scene }));
+    expect([surfaceMeshHooks.prepared === SHADOW_CASTER_HOOK, phase.casters.traversals]).toEqual([true, 2]);
+  });
+
+  it('the sun-step key is a number, and per-cascade reports and light arrays are reused across frames', () => {
+    expect(typeof quantizeSunDir(new THREE.Vector3(0.3, 0.8, 0.2), SH_SUN_STEP_DEG, new THREE.Vector3())).toBe('number');
+    const r = stubRenderer();
+    const phase = createShadowsPhase();
+    const arrays = new Set<unknown>();
+    const render = r.shadowMap.render;
+    r.shadowMap.render = (lights, sc, cam) => { if (lights.length) arrays.add(lights); render(lights, sc, cam); };
+    const scene = worldScene();
+    for (let f = 1; f <= 9; f++) runFrame(phase, r, ctxFor(r, f, { scene }));
+    expect(arrays.size).toBe(2); // one array per cascade, for every render
   });
 });

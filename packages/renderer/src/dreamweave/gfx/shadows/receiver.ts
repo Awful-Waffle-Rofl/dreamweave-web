@@ -11,6 +11,7 @@
  *   a double-sided surface is lit from either side), with four hardware-compare taps (2x2 PCF each).
  * - `dwShOn` is 1 only inside an Enhanced frame whose maps were drawn; the portal-space renderer reads 0.
  */
+import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { RetailShaderStep } from '../shaderRegistry.js';
 import { STEP_ORDER } from '../uniforms.js';
@@ -77,4 +78,66 @@ export function createShadowsStep(uniforms: ShadowUniforms, active: (ctx: GfxFra
     fragmentLight: SHADOWS_FRAGMENT_LIGHT,
     needsDirect: active,
   };
+}
+
+// ---------------------------------------------------------------- the TS reference of the receiver GLSL
+
+/** One shadow-map lookup: the hardware compare (1 lit, 0 shadowed) of cascade `i` at map uv (x, y), reference depth z. */
+export type ShadowTap = (i: 0 | 1, x: number, y: number, z: number) => number;
+
+/** The receiver's inputs, as the uniforms and varyings give them (view space). */
+export interface ReceiverInput {
+  /** The view-space position (`- vViewPosition`). */
+  p: THREE.Vector3;
+  /** The shading normal (`dwPN`), unit, view space. */
+  n: THREE.Vector3;
+  u: ShadowUniforms;
+}
+
+const _rv = new THREE.Vector3();
+const _rc = new THREE.Vector4();
+
+function refSmoothstep(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/** `dwShPcf`: four taps SH_PCF_OFFSET_TEXELS texels off on each axis, averaged. */
+function refPcf(i: 0 | 1, x: number, y: number, z: number, texel: number, tap: ShadowTap): number {
+  const o = texel * SH_PCF_OFFSET_TEXELS;
+  return 0.25 * (tap(i, x - o, y - o, z) + tap(i, x + o, y - o, z) + tap(i, x - o, y + o, z) + tap(i, x + o, y + o, z));
+}
+
+/** `dwShNear` / `dwShFar`: the offset position through the cascade matrix, the bias subtracted, lit outside the map. */
+function refCascade(i: 0 | 1, inp: ReceiverInput, nSun: THREE.Vector3, tap: ShadowTap): number {
+  const u = inp.u;
+  const off = i === 0 ? u.dwShOffset.value.x : u.dwShOffset.value.y;
+  const bias = i === 0 ? u.dwShBias.value.x : u.dwShBias.value.y;
+  const texel = i === 0 ? u.dwShTexel.value.x : u.dwShTexel.value.y;
+  _rv.copy(inp.p).addScaledVector(nSun, off);
+  _rc.set(_rv.x, _rv.y, _rv.z, 1).applyMatrix4(u.dwShMat.value[i]);
+  const z = _rc.z - bias;
+  const inside = _rc.x >= 0 && _rc.x <= 1 && _rc.y >= 0 && _rc.y <= 1 && z >= 0 && z <= 1;
+  return inside ? refPcf(i, _rc.x, _rc.y, z, texel, tap) : 1;
+}
+
+/**
+ * The receiver's `dwShadow` factor for one fragment, line for line with SHADOWS_FRAGMENT_LIGHT (1 when `dwShOn` is
+ * off). Tests drive it with a synthetic tap, and pin the GLSL text it mirrors.
+ */
+export function receiverShadow(inp: ReceiverInput, tap: ShadowTap): number {
+  const u = inp.u;
+  if (!(u.dwShOn.value > 0.5)) return 1;
+  const d = -inp.p.z;
+  const nSun = inp.n.dot(u.dwShSunView.value) >= 0 ? inp.n.clone() : inp.n.clone().negate();
+  const split = u.dwShSplit.value;
+  const w = refSmoothstep(split.x - split.y, split.x, d);
+  let vis = 1;
+  if (d < split.z) {
+    const a = w < 1 ? refCascade(0, inp, nSun, tap) : 1;
+    const b = w > 0 ? refCascade(1, inp, nSun, tap) : 1;
+    vis = a + (b - a) * w;
+    vis = vis + (1 - vis) * refSmoothstep(split.z * (1 - SH_FAR_FADE_FRACTION), split.z, d);
+  }
+  return 1 + (vis - 1) * u.dwShStrength.value;
 }

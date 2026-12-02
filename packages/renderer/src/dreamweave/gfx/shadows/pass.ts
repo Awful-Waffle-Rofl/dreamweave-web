@@ -26,7 +26,7 @@ import {
   SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_END_M, SH_FAR_EVERY, SH_FREE_AFTER_MS, SH_MAP_SIZE, SH_NEAR_SPLIT_M,
   SH_NORMAL_OFFSET_TEXELS, SH_PULLBACK_M, SH_SUN_STEP_DEG,
 } from './constants.js';
-import { withoutNearOnly } from './casters.js';
+import { hideNearOnly, showNearOnly } from './casters.js';
 import {
   fitCascade, lightBasis, newCascadeFit, quantizeSunDir, shadowsActive, shadowStrength, sliceSphere,
   type CascadeFit, type LightBasis, type SliceSphere,
@@ -73,7 +73,10 @@ class Cascade {
   /** The world-to-map matrix the map was last rendered with (valid while `rendered`). */
   readonly stored = new THREE.Matrix4();
   rendered = false;
-  report: CascadeReport;
+  /** Mutated in place per render (no per-frame allocation). */
+  readonly report: CascadeReport;
+  /** The one-light array shadowMap.render takes, reused every render. */
+  readonly lights: THREE.Light[];
 
   constructor(readonly size: number, name: string) {
     this.light.name = `dwShadow.${name}`;
@@ -82,6 +85,7 @@ class Cascade {
     this.shadow.mapSize.set(size, size);
     this.shadow.autoUpdate = true;
     this.report = { size, calls: 0, triangles: 0, renders: 0, lastFrame: 0 };
+    this.lights = [this.light];
   }
 
   /** Point the private light and its ortho camera at this frame's fit. */
@@ -143,7 +147,7 @@ export class ShadowFrame {
   private readonly basis: LightBasis = lightBasis(new THREE.Vector3(0, 1, 0));
   private readonly sunQ = new THREE.Vector3();
   private readonly sunRaw = new THREE.Vector3();
-  private sunKey = '';
+  private sunKey = Number.NaN;
   private readonly clearColor = new THREE.Color();
   private readonly now: () => number;
   private readonly farEvery: number;
@@ -155,12 +159,19 @@ export class ShadowFrame {
   private farAge = Infinity;
   /** When the effect turned off (ms), or null while on. */
   private offSince: number | null = null;
-  private sphereKey = '';
+  /** fov, aspect, near and far end the spheres were fitted for (NaN: never). */
+  private readonly sphereFor = [Number.NaN, Number.NaN, Number.NaN, Number.NaN];
   private nearSphere: SliceSphere = { centerDepth: 0, radius: 0 };
   private farSphere: SliceSphere = { centerDepth: 0, radius: 0 };
   private farEnd = SH_FAR_END_M;
-  /** What the carrier's onAfterRender draws this time. */
-  private pending: { scene: THREE.Scene; camera: THREE.Camera; renderer: ShadowRenderer; frame: number; far: boolean } | null = null;
+  /** What the carrier's onAfterRender draws this time (one record, reused; `active` only during the carrier render). */
+  private readonly pending: { active: boolean; scene: THREE.Scene | null; camera: THREE.Camera | null; renderer: ShadowRenderer | null; frame: number; far: boolean } =
+    { active: false, scene: null, camera: null, renderer: null, frame: 0, far: false };
+  /**
+   * An error thrown by the caster renderer inside the carrier's onAfterRender. It is caught there, so three's
+   * render() still pops its render-state and render-list stacks, and rethrown once render() has returned.
+   */
+  private drawError: { err: unknown } | null = null;
   /** How many carrier renders ran (tests: once per frame). */
   passes = 0;
 
@@ -238,7 +249,9 @@ export class ShadowFrame {
       this.far.place(this.basis);
     }
 
-    this.pending = { scene: ctx.scene, camera, renderer, frame: ctx.frame, far };
+    const pend = this.pending;
+    pend.active = true; pend.scene = ctx.scene; pend.camera = camera; pend.renderer = renderer; pend.frame = ctx.frame; pend.far = far;
+    this.drawError = null;
     const sm = renderer.shadowMap;
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
@@ -252,8 +265,10 @@ export class ShadowFrame {
       renderer.setRenderTarget(this.target);
       this.passes++;
       renderer.render(this.carrier, camera);
+      const failed = this.takeDrawError();
+      if (failed) throw failed.err;
     } finally {
-      this.pending = null;
+      pend.active = false; pend.scene = null; pend.camera = null; pend.renderer = null;
       sm.enabled = prevEnabled;
       renderer.autoClear = prevAutoClear;
       renderer.setRenderTarget(prevTarget);
@@ -264,30 +279,47 @@ export class ShadowFrame {
     this.writeUniforms(camera);
   }
 
+  /** The error drawMaps caught during the last carrier render, cleared. */
+  private takeDrawError(): { err: unknown } | null {
+    const e = this.drawError;
+    this.drawError = null;
+    return e;
+  }
+
   /** The carrier's onAfterRender: inside three's render(), so its caster renderer has a render state. */
   private drawMaps(): void {
     const p = this.pending;
-    if (!p) return;
-    this.drawCascade(this.near, p);
-    if (p.far) withoutNearOnly(() => this.drawCascade(this.far, p));
+    if (!p.active) return;
+    try {
+      this.drawCascade(this.near);
+      if (p.far) {
+        hideNearOnly();
+        try { this.drawCascade(this.far); } finally { showNearOnly(); }
+      }
+    } catch (err) {
+      this.drawError = { err };
+    }
   }
 
-  private drawCascade(c: Cascade, p: NonNullable<ShadowFrame['pending']>): void {
-    const info = p.renderer.info.render;
+  private drawCascade(c: Cascade): void {
+    const p = this.pending;
+    const r = p.renderer!;
+    const info = r.info.render;
     const calls = info.calls, tris = info.triangles;
     c.shadow.needsUpdate = true;
-    p.renderer.shadowMap.render([c.light], p.scene, p.camera);
+    r.shadowMap.render(c.lights, p.scene!, p.camera!);
     c.stored.copy(c.shadow.matrix);
     c.rendered = true;
-    c.report = { size: c.size, calls: info.calls - calls, triangles: info.triangles - tris, renders: c.report.renders + 1, lastFrame: p.frame };
+    const rep = c.report;
+    rep.calls = info.calls - calls; rep.triangles = info.triangles - tris; rep.renders++; rep.lastFrame = p.frame;
   }
 
   /** The slice spheres: recomputed only when the field of view, aspect or far plane change. */
   private fitSpheres(camera: THREE.PerspectiveCamera): void {
     const farEnd = Math.min(SH_FAR_END_M, camera.far);
-    const key = `${camera.fov}|${camera.aspect}|${camera.near}|${farEnd}`;
-    if (key === this.sphereKey) return;
-    this.sphereKey = key;
+    const k = this.sphereFor;
+    if (k[0] === camera.fov && k[1] === camera.aspect && k[2] === camera.near && k[3] === farEnd) return;
+    k[0] = camera.fov; k[1] = camera.aspect; k[2] = camera.near; k[3] = farEnd;
     this.farEnd = farEnd;
     const split = Math.min(SH_NEAR_SPLIT_M, farEnd);
     this.nearSphere = sliceSphere(camera.fov, camera.aspect, camera.near, split);
