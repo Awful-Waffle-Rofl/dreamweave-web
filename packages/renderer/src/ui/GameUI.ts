@@ -8814,6 +8814,9 @@ export class GameUI {
     const { min, max } = threeBoxToAc(box);
     const camera = buildCreatureModeCamera(examineCameraPosition(min, max, w, h), w, h, CREATURE_MODE_FOV_DEGREES, 200);
     renderSceneToCanvas(renderer, scene, camera, canvas);
+    // PERF.paperdoll-equip-relink - the copies' programs (the CreatureMode rig's keys) go with them below unless
+    // held: every examine redraw would relink them, as the paperdoll did (renderPaperdollToElement).
+    this.uiHost?.retainPrograms?.();
     for (const m of copies) m.dispose();
   }
 

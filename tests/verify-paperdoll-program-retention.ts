@@ -4,7 +4,8 @@
  * programs have keys no world material shares (the doll's CreatureMode rig: one ambient, one distant light), so
  * disposing the copies destroyed the programs too, and the next redraw relinked them on the main thread (live,
  * RTX 4080, 2026-12-01: 3 links and 12-19 ms per draw, two draws per equip). The doll now hands its programs to the
- * session's ProgramRetention (UIHost.retainPrograms) between the draw and the dispose.
+ * session's ProgramRetention (UIHost.retainPrograms) between the draw and the dispose. The examine portrait
+ * (GameUI.renderExaminePreview) draws the same rig from copies it disposes the same way, and does the same.
  *
  * The fake renderer below keeps three.js r186's program bookkeeping (WebGLPrograms.acquireProgram /
  * releaseProgram): one program per cache key, reference-counted per material, destroyed when its last material
@@ -133,6 +134,33 @@ describe('PERF.paperdoll-equip-relink - the paperdoll keeps its shader programs 
     expect(cache.programs.length).toBe(1);
     expect(cache.programs[0].destroyed).toBe(false);
     redraw(ui, 4);
+    expect(cache.links).toBe(1);
+    expect(cache.programs.length).toBe(1);
+  });
+
+  /** The examine portrait's redraws (renderExaminePreview), each from a fresh figure as an appraisal builds one. */
+  const examine = (ui: { renderExaminePreview: (c: HTMLCanvasElement, m: THREE.Group) => void }, n: number) => {
+    for (let i = 0; i < n; i++) {
+      const canvas = domWindow.document.createElement('canvas');
+      canvas.width = 120; canvas.height = 140;
+      ui.renderExaminePreview(canvas, playerFigure());
+    }
+  };
+
+  it('control: without a retainPrograms host, every examine portrait redraw relinks its program', () => {
+    const { ui, cache } = setup(false);
+    examine(ui, 5);
+    expect(cache.links).toBe(5);
+    expect(cache.programs.length).toBe(0);
+  });
+
+  it('with retainPrograms wired, the examine portrait links its program once and every later redraw reuses it', () => {
+    const { ui, cache } = setup(true);
+    examine(ui, 1);
+    expect(cache.links).toBe(1);
+    expect(cache.programs.length).toBe(1);
+    expect(cache.programs[0].destroyed).toBe(false);
+    examine(ui, 4);
     expect(cache.links).toBe(1);
     expect(cache.programs.length).toBe(1);
   });
