@@ -7,8 +7,9 @@
  */
 import { runInNewContext } from 'node:vm';
 import {
-  brokenControl, buildCompilePage, chooseBrowser, CONTROL_IDENTIFIER, parseDumpedDom, passed, RESULT_ELEMENT_ID,
-  unescapeHtmlText, verdict, WINDOWS_BROWSERS, type GlslPageResult, type GlslProgram, type GlslProgramResult,
+  brokenControl, buildCompilePage, chooseBrowser, CONTROL_IDENTIFIER, DEFAULT_TIMEOUT_MS, parseCliArgs, parseDumpedDom, passed,
+  RESULT_ELEMENT_ID, runCheck, unescapeHtmlText, verdict, WINDOWS_BROWSERS,
+  type BrowserChoice, type GlslPageResult, type GlslProgram, type GlslProgramProvider, type GlslProgramResult,
 } from './lib/glsl-check.ts';
 
 let fail = 0;
@@ -44,7 +45,10 @@ function runPage(html: string, gl: unknown): string {
   runInNewContext(script, { document, JSON, String });
   return el.textContent;
 }
-/** A fake context: a shader fails to compile when its source contains `BAD`, a program fails to link when either did. */
+/**
+ * A fake context: a shader fails to compile when its source contains `BAD` or the control's undeclared identifier (its
+ * log names which), and a program fails to link when either shader did.
+ */
 function fakeGl() {
   const shaders: Array<{ src: string; ok: boolean }> = [];
   return {
@@ -52,9 +56,10 @@ function fakeGl() {
     getParameter: () => 'Fake GL',
     createShader: () => { const s = { src: '', ok: false }; shaders.push(s); return s; },
     shaderSource: (s: { src: string }, src: string) => { s.src = src; },
-    compileShader: (s: { src: string; ok: boolean }) => { s.ok = !s.src.includes('BAD'); },
+    compileShader: (s: { src: string; ok: boolean }) => { s.ok = !s.src.includes('BAD') && !s.src.includes(CONTROL_IDENTIFIER); },
     getShaderParameter: (s: { ok: boolean }) => s.ok,
-    getShaderInfoLog: (s: { ok: boolean; src: string }) => (s.ok ? '' : `ERROR: 0:1: 'BAD' : undeclared identifier <${s.src.length}>`),
+    getShaderInfoLog: (s: { ok: boolean; src: string }) => (s.ok ? ''
+      : `ERROR: 0:1: '${s.src.includes('BAD') ? 'BAD' : CONTROL_IDENTIFIER}' : undeclared identifier <${s.src.length}>`),
     createProgram: () => ({ parts: [] as Array<{ ok: boolean }> }),
     attachShader: (p: { parts: Array<{ ok: boolean }> }, s: { ok: boolean }) => { p.parts.push(s); },
     linkProgram: () => {},
@@ -84,16 +89,67 @@ function fakeGl() {
 
 // --- the verdict ---
 {
-  const r = (name: string, ok: boolean, expectFail = false): GlslProgramResult => ({ name, vertexOk: true, fragmentOk: ok, linkOk: ok, log: ok ? '' : 'ERROR: x', expectFail });
+  const CONTROL_LOG = `ERROR: 0:9: '${CONTROL_IDENTIFIER}' : undeclared identifier`;
+  const r = (name: string, ok: boolean, log = ok ? '' : 'ERROR: x', echoExpectFail = false): GlslProgramResult =>
+    ({ name, vertexOk: true, fragmentOk: ok, linkOk: ok, log, expectFail: echoExpectFail });
   const asked = [prog('a'), prog('b'), { ...prog('c'), expectFail: true }];
-  eq('passed: a good program, a broken control', [passed(r('a', true)), passed(r('c', false, true)), passed(r('c', true, true)), passed(r('a', false))], [true, true, false, false]);
-  eq('verdict: all good is exit 0', verdict({ renderer: 'R', results: [r('a', true), r('b', true), r('c', false, true)] }, asked).exitCode, 0);
-  eq('verdict: one failing program is exit 1', verdict({ renderer: 'R', results: [r('a', true), r('b', false), r('c', false, true)] }, asked).exitCode, 1);
-  const compiled = verdict({ renderer: 'R', results: [r('a', true), r('b', true), r('c', true, true)] }, asked);
+  const good = (): GlslProgramResult[] => [r('a', true), r('b', true), r('c', false, CONTROL_LOG, true)];
+  eq('passed: a good program; a broken program', [passed(r('a', true), false), passed(r('a', false), false)], [true, false]);
+  eq('passed: the control passes only failing with its identifier in the log', [
+    passed(r('c', false, CONTROL_LOG), true), passed(r('c', false, 'ERROR: something else'), true), passed(r('c', true), true),
+  ], [true, false, false]);
+  eq('verdict: all good is exit 0', verdict({ renderer: 'R', results: good() }, asked).exitCode, 0);
+  eq('verdict: one failing program is exit 1', verdict({ renderer: 'R', results: [r('a', true), r('b', false), good()[2]] }, asked).exitCode, 1);
+  const compiled = verdict({ renderer: 'R', results: [r('a', true), r('b', true), r('c', true, '', true)] }, asked);
   eq('verdict: a control that compiled is exit 1 and says so', [compiled.exitCode, compiled.lines.some((l) => l.includes('CONTROL COMPILED'))], [1, true]);
-  eq('verdict: a program missing from the page is a failure', verdict({ renderer: 'R', results: [r('a', true), r('c', false, true)] }, asked).failed, 1);
+  const other = verdict({ renderer: 'R', results: [r('a', true), r('b', true), r('c', false, 'ERROR: base broken', true)] }, asked);
+  eq('verdict: a control failing for another reason is exit 1 and says so', [other.exitCode, other.lines.some((l) => l.includes('ANOTHER REASON'))], [1, true]);
+  // expectFail comes from what the run asked for: a page that echoes expectFail wrongly cannot flip a verdict.
+  eq('verdict: a page claiming a real program is the control does not make its failure pass',
+    verdict({ renderer: 'R', results: [r('a', false, CONTROL_LOG, true), r('b', true), good()[2]] }, asked).exitCode, 1);
+  eq('verdict: a page denying the control is still judged as the control',
+    verdict({ renderer: 'R', results: [r('a', true), r('b', true), r('c', false, CONTROL_LOG, false)] }, asked).exitCode, 0);
+  eq('verdict: a program missing from the page is a failure', verdict({ renderer: 'R', results: [r('a', true), good()[2]] }, asked).failed, 1);
+  eq('verdict: a result nobody asked for counts for nothing', verdict({ renderer: 'R', results: [...good(), r('zz', false)] }, asked).exitCode, 0);
   eq('verdict: no WebGL2 is exit 1', verdict({ renderer: null, results: [] }, asked).exitCode, 1);
-  eq('verdict: the failing program prints its log', verdict({ renderer: 'R', results: [r('a', true), r('b', false), r('c', false, true)] }, asked).lines.some((l) => l.trim() === 'ERROR: x'), true);
+  eq('verdict: the failing program prints its log', verdict({ renderer: 'R', results: [r('a', true), r('b', false), good()[2]] }, asked).lines.some((l) => l.trim() === 'ERROR: x'), true);
+}
+
+// --- the arguments ---
+{
+  eq('args: defaults', parseCliArgs([]), { list: false, provider: null, browser: 'auto', timeoutMs: DEFAULT_TIMEOUT_MS });
+  eq('args: every flag', parseCliArgs(['--provider', 'water', '--browser', 'windows', '--timeout-ms', '400', '--list']), { list: true, provider: 'water', browser: 'windows', timeoutMs: 400 });
+  for (const bad of [['--timeout-ms', 'abc'], ['--timeout-ms', '0'], ['--timeout-ms', '1.5'], ['--timeout-ms'], ['--browser', 'firefox'], ['--browser'], ['--provider'], ['--bogus']]) {
+    eq(`args: ${bad.join(' ')} is an error`, 'error' in parseCliArgs(bad), true);
+  }
+}
+
+// --- runCheck's exit codes, with injected providers and runners ---
+async function runChecks(): Promise<void> {
+  const provider = (id: string, programs: GlslProgram[]): GlslProgramProvider => ({ id, description: id, programs: () => programs });
+  const water = provider('water', [prog('water/a'), prog('water/b')]);
+  const win: BrowserChoice = { kind: 'windows', executable: 'chrome.exe' };
+  /** A runner that compiles by the fake GL above (real page script), so the control fails for its reason. */
+  const fakeRun = async (_c: unknown, html: string): Promise<GlslPageResult> => JSON.parse(runPage(html, fakeGl())) as GlslPageResult;
+  const run = async (argv: string[], over: Partial<Parameters<typeof runCheck>[1]> = {}) => {
+    const out: string[] = [];
+    const code = await runCheck(argv, { providers: [water], choose: () => win, runPage: fakeRun, log: (l) => out.push(l), error: (l) => out.push(`E ${l}`), ...over });
+    return { code, out };
+  };
+  eq('run: all programs compile and the control fails: exit 0', (await run([])).code, 0);
+  eq('run: the summary counts the programs plus the control', (await run([])).out.at(-1), '3/3 passed');
+  eq('run: a program that does not compile: exit 1', (await run([], { providers: [provider('water', [prog('water/a', 'void main() { BAD; }')])] })).code, 1);
+  eq('run: a context where the control compiles: exit 1', (await run([], { runPage: async (_c, html) => JSON.parse(runPage(html, { ...fakeGl(), compileShader: (sh: { ok: boolean }) => { sh.ok = true; } })) })).code, 1);
+  eq('run: no WebGL2: exit 1', (await run([], { runPage: async (_c, html) => JSON.parse(runPage(html, null)) })).code, 1);
+  eq('run: bad arguments: exit 2', (await run(['--timeout-ms', 'NaN'])).code, 2);
+  eq('run: unknown provider: exit 2', (await run(['--provider', 'nope'])).code, 2);
+  eq('run: no browser: exit 2', (await run([], { choose: () => ({ kind: 'none', reason: 'none here' }) })).code, 2);
+  eq('run: no programs: exit 2', (await run([], { providers: [provider('water', [])] })).code, 2);
+  eq('run: the browser run throws (a timeout): exit 2', (await run([], { runPage: async () => { throw new Error('timed out after 400 ms'); } })).code, 2);
+  eq('run: --list prints the providers and exits 0', [(await run(['--list'])).code, (await run(['--list'])).out], [0, ['water: water']]);
+  let passedTimeout = 0;
+  await run(['--timeout-ms', '1234'], { runPage: async (c, html, t) => { passedTimeout = t; return fakeRun(c, html); } });
+  eq('run: the limit reaches the runner', passedTimeout, 1234);
 }
 
 // --- the browser choice ---
@@ -110,5 +166,7 @@ function fakeGl() {
   ], ['none', 'none']);
 }
 
-if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
-console.log('all checks passed');
+runChecks().then(() => {
+  if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
+  console.log('all checks passed');
+}, (err) => { console.error(err); process.exit(1); });

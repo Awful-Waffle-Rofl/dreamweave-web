@@ -469,9 +469,15 @@ describe('torus aliasing: teleports and a radius shrink keep every live block', 
 });
 
 describe('differential fuzz: incremental adds and removes over aliasing ids equal a fresh load', () => {
-  /** A seeded LCG (Numerical Recipes constants): deterministic, no global randomness. */
+  /** murmur3's 32-bit finaliser: neighbouring run numbers become unrelated seeds (an LCG's first draw is near-linear in its seed). */
+  const fmix32 = (h: number): number => {
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return (h ^ (h >>> 16)) >>> 0;
+  };
+  /** A seeded LCG (Numerical Recipes constants) over a scrambled seed: deterministic, no global randomness. */
   const lcg = (seed: number) => {
-    let s = seed >>> 0;
+    let s = fmix32(seed >>> 0);
     return (): number => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
   };
   /** One consistent world (shared edge vertices agree): an integer hash of the vertex picks land, river or lake. */
@@ -494,6 +500,7 @@ describe('differential fuzz: incremental adds and removes over aliasing ids equa
       const nb = 2 * r + 3, n = fieldSize(r);
       const span = 2 * nb; // ids over two torus widths on each axis: plenty of aliases
       let mismatched = 0;
+      const cxs = new Set<number>(), cys = new Set<number>();
       for (let run = 0; run < 300; run++) {
         const rnd = lcg(0x9e3779b9 ^ (r * 1000 + run));
         const f = new WaterField(n);
@@ -501,6 +508,7 @@ describe('differential fuzz: incremental adds and removes over aliasing ids equa
         // The final window is chosen first and half the random ops land in it, so its blocks are often loaded early and
         // then see aliasing blocks come and go around them (the case a world-neighbour-only shore queue misses).
         const cx = 100 + r + Math.floor(rnd() * (span - 2 * r)), cy = 100 + r + Math.floor(rnd() * (span - 2 * r));
+        cxs.add(cx); cys.add(cy);
         const ops = 10 + Math.floor(rnd() * 30);
         for (let k = 0; k < ops; k++) {
           const inWindow = rnd() < 0.5;
@@ -524,6 +532,8 @@ describe('differential fuzz: incremental adds and removes over aliasing ids equa
         for (let i = 0; i < f.cells.length && same; i++) same = f.cells[i] === fresh.cells[i];
         if (!same) mismatched++;
       }
+      // The seeding itself: the window must reach every position, not one or two (sequential seeds once did exactly that).
+      expect([cxs.size, cys.size]).toEqual([span - 2 * r, span - 2 * r]);
       expect(mismatched).toBe(0);
     });
   }

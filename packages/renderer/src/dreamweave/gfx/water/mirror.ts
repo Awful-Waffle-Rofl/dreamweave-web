@@ -98,7 +98,7 @@ export interface MirrorReport {
   pendingCompiles: number;
   /**
    * Distinct materials in the image bound now: set by each carrier render, CARRIED on a reused frame (the half-rate
-   * lever), 0 whenever no image is bound (any skip). Each is shared with the main scene, whose light state differs from
+   * lever), 0 whenever no image is bound (any skip, a free, or a render that threw). Each is shared with the main scene, whose light state differs from
    * the carrier's, so in a frame that renders (`rendered` true) every one of them takes a program lookup in each of the
    * two renders (three WebGLRenderer.js:2428, lights.state.version differs per scene); a reused frame renders no carrier
    * and pays none. `cpuMs` times only the carrier render, so gfx-ab attributes the main-scene side of the cost as
@@ -206,8 +206,8 @@ export class WaterMirror {
   private lastFrame = -1;
   private offSince: number | null = null;
   private currentH: number | null = null;
-  /** The image in the target: valid, rendered at frame, with this H, size and world-to-mirror-clip matrix. */
-  private image = { valid: false, frame: -1, h: 0, w: 0, hgt: 0 };
+  /** The image in the target: valid, rendered at frame, with this H, size, world-to-mirror-clip matrix and shared-material count. */
+  private image = { valid: false, frame: -1, h: 0, w: 0, hgt: 0, shared: 0 };
   private readonly imageVP = new THREE.Matrix4();
 
   private readonly clearColor = new THREE.Color();
@@ -260,7 +260,8 @@ export class WaterMirror {
     const reason = this.gate(ctx, on);
     rep.pendingCompiles = this.pending;
     if (reason) { this.skip(reason); return; }
-    rep.reason = 'error'; // until it finishes
+    rep.reason = 'error'; // until it finishes, with nothing bound
+    rep.sharedMaterials = 0;
     const camera = ctx.camera as THREE.PerspectiveCamera;
 
     const h = this.chooseH(camera);
@@ -287,6 +288,7 @@ export class WaterMirror {
     this.sink.mirrorH.value = img.h;
     this.sink.mirror.value = this.target!.texture;
     this.sink.mirrorOn.value = 1;
+    rep.sharedMaterials = img.shared;
     rep.rendered = !reuse;
     rep.reason = reuse ? 'reused' : 'rendered';
   }
@@ -306,6 +308,7 @@ export class WaterMirror {
     this.target?.dispose();
     this.target = null;
     this.image.valid = false;
+    this.rep.sharedMaterials = 0;
     for (const p of this.proxies) this.carrier.remove(p.proxy);
     this.proxies = [];
     this.bySource.clear();
@@ -536,7 +539,7 @@ export class WaterMirror {
         const drawn = this.drawnMaterials;
         drawn.clear();
         for (const p of this.proxies) if (p.proxy.visible) for (const mat of materialsOf(p.proxy)) drawn.add(mat);
-        this.rep.sharedMaterials = drawn.size;
+        this.image.shared = drawn.size;
         drawn.clear(); // hold no material between frames
       } finally {
         renderer.setRenderTarget(prevTarget);

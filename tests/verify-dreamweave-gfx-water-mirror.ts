@@ -440,6 +440,25 @@ describe('water mirror pass: frame state', () => {
     expect(s.uniforms.mirrorOn.value).toBe(0);
     expect(s.uniforms.mirror.value).toBe(s.mirror.dummy);
     expect(s.mirror.report().reason).toBe('error');
+    expect(s.mirror.report().sharedMaterials).toBe(0); // nothing is bound
+  });
+
+  it('sharedMaterials is 0 after a render that throws (with a count carried just before), and after a free', async () => {
+    const s = setup({ renderEvery: 2 });
+    let f = await warm(s);
+    s.mirror.before(s.ctx(f++)); s.mirror.after(); // renders
+    const shared = s.mirror.report().sharedMaterials;
+    expect(shared).toBeGreaterThan(0);
+    s.mirror.before(s.ctx(f++)); s.mirror.after(); // reuses: carried
+    expect(s.mirror.report().sharedMaterials).toBe(shared);
+    s.r.throwOnRender = true;
+    expect(() => s.mirror.before(s.ctx(f++))).toThrow('boom'); // due to render again, and the render throws
+    expect([s.mirror.report().reason, s.mirror.report().sharedMaterials]).toEqual(['error', 0]);
+    s.r.throwOnRender = false;
+    s.mirror.before(s.ctx(f++)); s.mirror.after(); // renders again
+    expect(s.mirror.report().sharedMaterials).toBe(shared);
+    s.mirror.free();
+    expect(s.mirror.report().sharedMaterials).toBe(0);
   });
 
   it('before is idempotent per frame', async () => {

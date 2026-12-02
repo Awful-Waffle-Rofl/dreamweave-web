@@ -111,10 +111,14 @@ export function parseDumpedDom(dom: string): GlslPageResult {
 
 // ------------------------------------------------------------------------------------------------ verdict
 
-/** A program passes when it compiled and linked, or, for the control, when it did NOT. */
-export function passed(r: GlslProgramResult): boolean {
+/**
+ * A program passes when it compiled and linked. The control passes only when it failed FOR ITS REASON: its log names
+ * CONTROL_IDENTIFIER (a control failing for anything else, say a broken base program, proves nothing). `expectFail`
+ * comes from the program the run asked for, never from the page's echo of it.
+ */
+export function passed(r: GlslProgramResult, expectFail: boolean): boolean {
   const ok = r.vertexOk && r.fragmentOk && r.linkOk;
-  return r.expectFail ? !ok : ok;
+  return expectFail ? !ok && r.log.includes(CONTROL_IDENTIFIER) : ok;
 }
 
 export interface GlslVerdict {
@@ -135,16 +139,22 @@ export function verdict(page: GlslPageResult, asked: readonly GlslProgram[]): Gl
   }
   lines.push(`renderer: ${page.renderer}`);
   let failed = 0;
+  const askedByName = new Map(asked.map((p) => [p.name, p]));
   const seen = new Set<string>();
   for (const r of page.results) {
+    const want = askedByName.get(r.name);
+    if (!want || seen.has(r.name)) continue; // a result the run did not ask for (or a duplicate) counts for nothing
     seen.add(r.name);
-    const ok = passed(r);
+    const expectFail = want.expectFail === true;
+    const ok = passed(r, expectFail);
     if (!ok) failed++;
-    const what = r.expectFail
-      ? (ok ? 'control failed to compile, as it must' : 'CONTROL COMPILED: this check is not really compiling')
+    const compiled = r.vertexOk && r.fragmentOk && r.linkOk;
+    const what = expectFail
+      ? (ok ? 'control failed to compile, as it must' : compiled ? 'CONTROL COMPILED: this check is not really compiling'
+        : `CONTROL FAILED FOR ANOTHER REASON (no ${CONTROL_IDENTIFIER} in its log)`)
       : `vertex ${r.vertexOk ? 'ok' : 'FAIL'}, fragment ${r.fragmentOk ? 'ok' : 'FAIL'}, link ${r.linkOk ? 'ok' : 'FAIL'}`;
     lines.push(`${ok ? 'ok  ' : 'FAIL'}  ${r.name}: ${what}`);
-    if (r.log && (!ok || r.expectFail)) for (const l of r.log.split('\n')) if (l.trim()) lines.push(`        ${l}`);
+    if (r.log && (!ok || expectFail)) for (const l of r.log.split('\n')) if (l.trim()) lines.push(`        ${l}`);
   }
   for (const p of asked) if (!seen.has(p.name)) { failed++; lines.push(`FAIL  ${p.name}: no result from the page`); }
   lines.push(`${asked.length - failed}/${asked.length} passed`);
@@ -187,3 +197,83 @@ export function chooseBrowser(opts: {
 
 /** Flags every launch gets: a software WebGL2 that works headless, and no sound (an attached browser must be muted). */
 export const BROWSER_FLAGS: readonly string[] = ['--headless=new', '--mute-audio', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+
+// ------------------------------------------------------------------------------------------------ arguments
+
+export const DEFAULT_TIMEOUT_MS = 120000;
+export type BrowserPreference = 'auto' | 'playwright' | 'windows';
+
+export interface GlslCheckArgs {
+  readonly list: boolean;
+  readonly provider: string | null;
+  readonly browser: BrowserPreference;
+  readonly timeoutMs: number;
+}
+
+/** Parse the CLI arguments (after the script path). Returns an error message for anything invalid or unknown. */
+export function parseCliArgs(argv: readonly string[]): GlslCheckArgs | { error: string } {
+  let list = false, provider: string | null = null, browser: BrowserPreference = 'auto', timeoutMs = DEFAULT_TIMEOUT_MS;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const value = (): string | null => (i + 1 < argv.length && !argv[i + 1].startsWith('--') ? argv[++i] : null);
+    if (a === '--list') { list = true; continue; }
+    if (a === '--provider') { const v = value(); if (!v) return { error: '--provider needs a provider id' }; provider = v; continue; }
+    if (a === '--browser') {
+      const v = value();
+      if (v !== 'auto' && v !== 'playwright' && v !== 'windows') return { error: `--browser must be auto, playwright or windows (got ${v ?? 'nothing'})` };
+      browser = v;
+      continue;
+    }
+    if (a === '--timeout-ms') {
+      const v = value();
+      const n = v === null ? NaN : Number(v);
+      if (!Number.isFinite(n) || n < 1 || !Number.isInteger(n)) return { error: `--timeout-ms must be a positive whole number of milliseconds (got ${v ?? 'nothing'})` };
+      timeoutMs = n;
+      continue;
+    }
+    return { error: `unknown argument ${a}` };
+  }
+  return { list, provider, browser, timeoutMs };
+}
+
+// ------------------------------------------------------------------------------------------------ the run
+
+/** Everything runCheck touches outside itself, injected so the selftest can drive every exit code. */
+export interface GlslCheckDeps {
+  readonly providers: readonly GlslProgramProvider[];
+  readonly choose: (prefer: BrowserPreference) => BrowserChoice;
+  /** Compile the page in the chosen browser; throws on a launch failure or a timeout. */
+  readonly runPage: (choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number) => Promise<GlslPageResult>;
+  readonly log: (line: string) => void;
+  readonly error: (line: string) => void;
+}
+
+/**
+ * The whole check. Exit 0: every program passed and the control failed for its reason. Exit 1: a program failed, the
+ * control compiled (or failed for another reason), a result was missing, or there was no WebGL2 context. Exit 2: bad
+ * arguments, an unknown provider, no program, no browser, or the browser run failed or timed out.
+ */
+export async function runCheck(argv: readonly string[], deps: GlslCheckDeps): Promise<0 | 1 | 2> {
+  const args = parseCliArgs(argv);
+  if ('error' in args) { deps.error(`glsl-check: ${args.error}`); return 2; }
+  if (args.list) { for (const p of deps.providers) deps.log(`${p.id}: ${p.description}`); return 0; }
+  const providers = args.provider ? deps.providers.filter((p) => p.id === args.provider) : deps.providers;
+  if (providers.length === 0) { deps.error(`glsl-check: unknown provider '${args.provider}' (--list)`); return 2; }
+  const choice = deps.choose(args.browser);
+  if (choice.kind === 'none') { deps.error(`glsl-check: ${choice.reason}`); return 2; }
+  const programs: GlslProgram[] = [];
+  for (const p of providers) programs.push(...await p.programs());
+  if (programs.length === 0) { deps.error('glsl-check: the providers produced no program'); return 2; }
+  programs.push(brokenControl(programs[programs.length - 1]));
+  deps.log(`glsl-check: ${programs.length - 1} programs from ${providers.map((p) => p.id).join(', ')} plus the control, on ${choice.kind} (${choice.executable}), limit ${args.timeoutMs} ms`);
+  let page: GlslPageResult;
+  try {
+    page = await deps.runPage(choice, buildCompilePage(programs), args.timeoutMs);
+  } catch (err) {
+    deps.error(`glsl-check: the browser run failed: ${err instanceof Error ? err.message : String(err)}`);
+    return 2;
+  }
+  const v = verdict(page, programs);
+  for (const l of v.lines) deps.log(l);
+  return v.exitCode;
+}

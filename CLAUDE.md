@@ -73,12 +73,16 @@ Read `NOTICE.md` for what this fork is and is not.
   while the real wiring could strand the login, and only a reviewer probe on the real queue caught it
   (PRs #84 and #85, 2026-12-01). Prefer the real `GatedEventQueue` with a fake scheduler over a hand-rolled queue.
 - Vitest never compiles GLSL, and `tests/_harness/glslEval.ts` evaluates single helper functions only. To compile an
-  Enhanced patch's real shaders, run `timeout -k 10 300 npx tsx tools/glsl-compile-check.ts` (`--provider <id>`,
-  `--list`, `--browser auto|playwright|windows`). It captures the exact sources three.js uploads through the stub
-  renderer, compiles and links them in a headless, muted browser on SwiftShader (Playwright Chromium if installed, else
-  Windows Chrome or Edge through WSL interop), and includes a broken control that must fail. Exit 0 all passed,
-  1 a program failed or the control compiled, 2 no browser. A new patch family adds a provider to `PROVIDERS` in that
-  file. Its pure parts have a selftest: `npx tsx tools/glsl-compile-check.selftest.ts`.
+  Enhanced patch's real shaders, run `timeout -k 30 300 npx tsx tools/glsl-compile-check.ts` (`--provider <id>`,
+  `--list`, `--browser auto|playwright|windows`, `--timeout-ms <n>`, default 120000). It captures the exact sources
+  three.js uploads through the stub renderer, compiles and links them in a headless, muted browser on SwiftShader
+  (Playwright Chromium if installed, else Windows Chrome or Edge through WSL interop), and adds a broken control that
+  must fail naming its undeclared identifier: the water provider prints `46/46 passed` (45 programs plus the control).
+  Exit 0 all passed; 1 a program failed, the control compiled or failed for another reason, a result was missing, or
+  no WebGL2; 2 bad arguments, an unknown provider, no program, no browser, or the browser run failed or hit
+  `--timeout-ms`. On a timeout, SIGINT or SIGTERM a Windows browser is stopped and its `%TEMP%\glsl-check-*` folder
+  removed, which takes a few seconds, so keep the outer `timeout -k` grace at 30 s. A new patch family adds a provider
+  to `PROVIDERS` in that file. Its pure parts and exit codes have a selftest: `npx tsx tools/glsl-compile-check.selftest.ts`.
 
 ## Enhanced graphics (dreamweave/gfx)
 
