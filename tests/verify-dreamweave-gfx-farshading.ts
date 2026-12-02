@@ -179,7 +179,7 @@ describe('installFarShading drives the terrain host', () => {
     inst.uninstall();
     expect(calls.at(-1)).toBe(false);
   });
-  it('an override turning farShading off turns it off, with the terrain host read late', () => {
+  it('turning the farShading override off while on a tier tells the host false', () => {
     const calls: boolean[] = [];
     const { c } = rig('high', { setFullResFarNormals: (on) => { calls.push(on); } });
     c.setEffects({ farShading: false });
@@ -238,6 +238,11 @@ describe('TerrainRenderer.setFullResFarNormals', () => {
     return { tr, id: (x: number, y: number) => TerrainManager.blockToFileId(x, y) };
   }
   const meshes = (tr: TerrainRenderer, ids: number[]) => ids.map((i) => tr.getMesh(i));
+  /** Pool membership, per pool entry, plus the block-mesh count: what a toggle must leave unchanged. */
+  const pools = (tr: TerrainRenderer) => {
+    const t = tr as unknown as { basePool: { membership(): unknown }; overlayPool: { membership(): unknown } };
+    return JSON.parse(JSON.stringify({ base: t.basePool.membership(), overlay: t.overlayPool.membership(), meshCount: tr.meshCount }));
+  };
 
   it('defaults off; toggling rebuilds reduced blocks only and not on an unchanged value', () => {
     const { tr, id } = make();
@@ -245,18 +250,62 @@ describe('TerrainRenderer.setFullResFarNormals', () => {
     const full = [id(0x40, 0x40), id(0x41, 0x41), id(0x3f, 0x3f)];
     const reduced = [id(0x42, 0x40), id(0x44, 0x40), id(0x46, 0x40)];
     const fullBefore = meshes(tr, full), redBefore = meshes(tr, reduced);
+    const poolsBefore = pools(tr);
+    // The retired reduced meshes' geometry must be disposed (no GPU leak); full-detail geometry must not be.
+    const disposed = new Set<number>();
+    for (const i of [...full, ...reduced]) tr.getMesh(i)!.geometry.addEventListener('dispose', () => { disposed.add(i); });
+    expect(Object.keys(poolsBefore.base).length).toBeGreaterThan(0);
     tr.setFullResFarNormals(false);
     expect(meshes(tr, reduced)).toEqual(redBefore); // unchanged value: no rebuild
     tr.setFullResFarNormals(true);
     expect(tr.fullResFarNormals).toBe(true);
     meshes(tr, full).forEach((m, i) => expect(m).toBe(fullBefore[i]));
     meshes(tr, reduced).forEach((m, i) => expect(m).not.toBe(redBefore[i]));
+    expect(pools(tr)).toEqual(poolsBefore); // no leak, no double-add
+    expect([...disposed].sort()).toEqual([...reduced].sort());
     const redOn = meshes(tr, reduced);
     tr.setFullResFarNormals(true);
     expect(meshes(tr, reduced)).toEqual(redOn);
     tr.setFullResFarNormals(false);
     meshes(tr, full).forEach((m, i) => expect(m).toBe(fullBefore[i]));
     meshes(tr, reduced).forEach((m, i) => expect(m).not.toBe(redOn[i]));
+    expect(pools(tr)).toEqual(poolsBefore);
+  });
+  it('a toggle while deferred visuals are pending: the block built afterwards carries the new normals', () => {
+    const blocks = new Map<number, LandblockMesh>();
+    for (let x = 0x3a; x <= 0x46; x++) for (let y = 0x3a; y <= 0x46; y++) {
+      const id = TerrainManager.blockToFileId(x, y);
+      blocks.set(id, new LandblockMesh(synthBlock(id)));
+    }
+    let first = true;
+    const manager = {
+      clear: () => {}, getLoadedMeshes: () => blocks, getMesh: (id: number) => blocks.get(id),
+      update: () => { const loaded = first ? [...blocks.keys()] : []; first = false; return { loaded, unloaded: [] as number[] }; },
+    } as unknown as TerrainManager;
+    const tr = new TerrainRenderer(new THREE.Scene(), manager);
+    const at = 0x40 * 192 + 96;
+    tr.update(at, at, { deferVisuals: true });
+    expect(tr.pendingVisualCount).toBeGreaterThan(0);
+    tr.setFullResFarNormals(true); // nothing built yet: no meshes to rebuild, the flag is stored
+    expect(tr.meshCount).toBe(0);
+    tr.finishDeferredVisuals();
+    expect(tr.pendingVisualCount).toBe(0);
+    const b = TerrainManager.blockToFileId(0x44, 0x40);
+    const lod = tr.getBlockLod(b)!;
+    const src = new LandblockMesh(synthBlock(b)).source;
+    expect(Array.from(tr.getMesh(b)!.geometry.getAttribute('normal').array))
+      .toEqual(Array.from(buildLandblockLod(src, lod, { fullResNormals: true }).geometry.normals));
+    // Partially built: toggle off mid-way, the already built reduced block is rebuilt, later ones follow the flag.
+    const t2 = new TerrainRenderer(new THREE.Scene(), manager);
+    first = true;
+    t2.update(at, at, { deferVisuals: true });
+    t2.setFullResFarNormals(true);
+    t2.pumpDeferredVisuals(0); // one block
+    expect(t2.pendingVisualCount).toBeGreaterThan(0);
+    t2.setFullResFarNormals(false);
+    t2.finishDeferredVisuals();
+    expect(Array.from(t2.getMesh(b)!.geometry.getAttribute('normal').array))
+      .toEqual(Array.from(buildLandblockLod(src, lod).geometry.normals));
   });
   it('the rebuilt reduced block carries the full-resolution normals', () => {
     const { tr, id } = make();

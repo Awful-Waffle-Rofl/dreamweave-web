@@ -166,6 +166,13 @@ export class BaseTerrainPool {
     for (const entry of this.entries.values()) if (entry.mesh) entry.mesh.visible = visible;
   }
 
+  /** Per material (by uuid), the sorted ids of the blocks it holds (tests/verification). */
+  membership(): Record<string, number[]> {
+    const out: Record<string, number[]> = {};
+    for (const [m, e] of this.entries) out[m.uuid] = [...e.blocks.keys()].sort((a, b) => a - b);
+    return out;
+  }
+
   /** Pool meshes currently in the scene (tests/verification). */
   get meshes(): THREE.Mesh[] {
     const out: THREE.Mesh[] = [];
