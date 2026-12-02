@@ -653,7 +653,7 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
       for (const [name, a, b] of [['one side has none', [withR], [{ ...without, 'arrival.holdMs': null, 'arrival.flushFired': null, 'arrival.syncCount': null }]], ['readings differ widely', [withR], [far]], ['one side lacks the keys entirely', [withR], [without]]] as const) {
         const c = gate([...a], [...b], g);
         const rows = c.rows.filter((r) => /(^|\.)arrival\./.test(r.measure));
-        eq(`arrival.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === 'cost')], [true, true, true]);
+        eq(`arrival.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost (the state-like release-frame flags: outcome)`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === (/arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped)$/.test(r.measure) ? 'outcome' : 'cost'))], [true, true, true]);
       }
     }
   }
@@ -911,5 +911,77 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('parkMismatch: expected 0 matches 0 and rejects 1', [parkMismatch(0, 0), parkMismatch(0, 1) === null], [null, false]);
   eq('parkMismatch: a missing or malformed settled reading is invalid (never passes on nothing)', [null, undefined, 'x', NaN, Infinity, {}].map((v) => parkMismatch(700, v)?.reason.includes('not measured') === true), [true, true, true, true, true, true]);
   eq('parkMismatch: the reason names the re-park procedure', parkMismatch(700, 5)?.reason.includes('@exitinstance'), true);
+}
+// --- release-frame split P1 (tool rows): drain.*, the new arrival.* fields, content.collisionKeys@state4, content.terrainMeshes@state5 ---
+{
+  const sz = (o: Record<string, number | null>) => ({ size: o });
+  const cs = (o: { at4?: Record<string, number | null>; at5?: Record<string, number | null>; drain?: unknown; arrival?: unknown } = {}) => ({
+    atState4: sz({ serverObjects: 5, sceneObjects: 50, landblockModelsPlaced: 600, ...(o.at4 ?? {}) }),
+    atState0: sz({ serverObjects: 100 }),
+    atState5: { ...sz({ shownBlocks: 9, shownModels: 300, serverObjects: 5, ...(o.at5 ?? {}) }), warmPhase: 'idle', ...(o.drain !== undefined ? { drain: o.drain } : {}), ...(o.arrival !== undefined ? { arrival: o.arrival } : {}) },
+    settled: sz({ serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: 9, shownModels: 300 }),
+  });
+  const file = (o: Parameters<typeof cs>[0] = {}, top: Record<string, unknown> = {}) => ({ tool: 'tools/perf-login-hitch.ts', stateSequence: [{ t: 0, st: 4 }, { t: 1000, st: 5 }, { t: 2000, st: 0 }], contentSize: cs(o), ...top });
+  const dr = { mode: 'sliced', events: 38, slices: 6, maxSliceMs: 44.5, totalMs: 310, deadlineFired: false, startedAt: 2000, endedAt: 2310 };
+  const dkeys = ['drain.mode', 'drain.events', 'drain.slices', 'drain.maxSliceMs', 'drain.totalMs', 'drain.deadlineFired', 'drain.endedBeforeState5'];
+  const d = loginHitchMeasures(file({}, { drain: dr }));
+  // drain.*
+  eq('drain.*: present values are read (mode sliced = 2, deadlineFired false = 0, endedAt a number = 1)', dkeys.map((k) => d[k]), [2, 38, 6, 44.5, 310, 0, 1]);
+  eq('drain.*: absent -> every row null, never 0', dkeys.map((k) => loginHitchMeasures(file())[k]), dkeys.map(() => null));
+  eq('drain.*: malformed (string / array / number drain) -> every row null', ['x', [], 7].map((v) => dkeys.map((k) => loginHitchMeasures(file({}, { drain: v }))[k]).every((x) => x === null)), [true, true, true]);
+  eq('drain.*: malformed fields are null and the rest still read (unknown or Object.prototype mode, string events, NaN as null, 1 for a boolean)', [loginHitchMeasures(file({}, { drain: { ...dr, mode: 'weird' } }))['drain.mode'], loginHitchMeasures(file({}, { drain: { ...dr, mode: 'toString' } }))['drain.mode'], loginHitchMeasures(file({}, { drain: { ...dr, events: '38' } }))['drain.events'], loginHitchMeasures(file({}, { drain: { ...dr, totalMs: null } }))['drain.totalMs'], loginHitchMeasures(file({}, { drain: { ...dr, mode: 'weird' } }))['drain.slices']], [null, null, null, null, 6]);
+  eq('drain.deadlineFired true -> 1', loginHitchMeasures(file({}, { drain: { ...dr, deadlineFired: true } }))['drain.deadlineFired'], 1);
+  eq('drain.endedBeforeState5: endedAt null -> 0, endedAt missing -> 0, endedAt non-finite -> 0, drain absent -> null', [loginHitchMeasures(file({}, { drain: { ...dr, endedAt: null } }))['drain.endedBeforeState5'], loginHitchMeasures(file({}, { drain: { mode: 'off' } }))['drain.endedBeforeState5'], loginHitchMeasures(file({}, { drain: { ...dr, endedAt: 'x' } }))['drain.endedBeforeState5'], loginHitchMeasures(file())['drain.endedBeforeState5']], [0, 0, 0, null]);
+  eq('drain.*: a top-level drain wins over the state-5 sample copy; with none, the sample copy is used', [loginHitchMeasures(file({ drain: { ...dr, events: 7 } }, { drain: { ...dr, events: 12 } }))['drain.events'], loginHitchMeasures(file({ drain: { ...dr, events: 7 } }))['drain.events']], [12, 7]);
+  eq('drain.* measureKind: mode, deadlineFired, endedBeforeState5 are outcome rows (state-like); events, slices, maxSliceMs, totalMs are costs', dkeys.map((k) => measureKind(k)), ['outcome', 'cost', 'cost', 'cost', 'cost', 'outcome', 'outcome']);
+  // The page-side recorder copies window.__ac.drain into the state-5 sample.
+  const rec = (def: PropertyDescriptor | null) => {
+    const st = stubWindow();
+    let state: number | null = null;
+    const ac: Record<string, unknown> = { gameUI: { get portalSpaceState() { return state; }, portalSpaceCovering: true, worldHiddenByPortalSpace: true }, get contentSize() { return { serverObjects: 7, shownBlocks: 9, shownModels: 120 }; }, rendererWarmup: { phaseName: 'compiling' } };
+    if (def) Object.defineProperty(ac, 'drain', def);
+    st.win.__ac = ac;
+    runInNewContext(CONTENT_SIZE_RECORDER_JS, st.ctx);
+    const frame = (t: number, s: number | null) => { state = s; for (const f of st.raf.splice(0)) f(t); };
+    try { frame(0, null); frame(16, 4); frame(32, 5); } catch { return undefined; }
+    return (st.win.__cs as Array<{ which: string; size: Record<string, number> | null; drain: unknown }>).find((x) => x.which === 'state5-first');
+  };
+  const liveDrain = { ...dr };
+  const ok = rec({ value: liveDrain, enumerable: true });
+  liveDrain.events = 99;
+  eq('recorder: drain is copied at state 5 (not held by reference), size still present', [(ok?.drain as { events: number } | null | undefined)?.events, ok?.size?.shownBlocks], [38, 9]);
+  eq('recorder: no drain / a throwing getter / a non-object / null -> null, size still present', [rec(null), rec({ get() { throw new Error('boom'); }, enumerable: true }), rec({ value: 'x', enumerable: true }), rec({ value: null, enumerable: true })].map((x) => [x?.drain, x?.size?.shownBlocks]), [[null, 9], [null, 9], [null, 9], [null, 9]]);
+  // arrival.* new fields
+  const akeys = ['collisionFirst', 'visualJobs', 'terrainDeferred', 'terrainSlices', 'terrainFlushFired', 'firstPumpSkipped'].map((k) => `arrival.${k}`);
+  const ar = { active: true, ringCount: 9, collisionFirst: true, visualJobs: 14, terrainDeferred: true, terrainSlices: 5, terrainFlushFired: false, firstPumpSkipped: true };
+  eq('arrival.*: the six new fields are read (booleans 1 / 0, counts as numbers)', akeys.map((k) => loginHitchMeasures(file({ arrival: ar }))[k]), [1, 14, 1, 5, 0, 1]);
+  eq('arrival.*: absent -> every new row null, never 0', akeys.map((k) => loginHitchMeasures(file())[k]), akeys.map(() => null));
+  eq('arrival.*: an arrival from a build before these fields gives null for them and still reads the old ones', [akeys.map((k) => loginHitchMeasures(file({ arrival: { active: true, ringCount: 9 } }))[k]), loginHitchMeasures(file({ arrival: { active: true, ringCount: 9 } }))['arrival.ringCount']], [akeys.map(() => null), 9]);
+  eq('arrival.*: malformed fields (strings, null, objects) -> null; the others still read', [loginHitchMeasures(file({ arrival: { ...ar, visualJobs: '14', terrainSlices: null, collisionFirst: 'yes', terrainDeferred: {} } }))].map((m) => [m['arrival.visualJobs'], m['arrival.terrainSlices'], m['arrival.collisionFirst'], m['arrival.terrainDeferred'], m['arrival.firstPumpSkipped']])[0], [null, null, null, null, 1]);
+  eq('arrival.*: a non-object arrival (string, array) -> every new row null', ['x', []].map((v) => akeys.every((k) => loginHitchMeasures(file({ arrival: v }))[k] === null)), [true, true]);
+  eq('arrival.* measureKind: the four flags are outcome rows (also per stop); the counts stay costs', [...akeys, 'arwic.arrival.collisionFirst', 'arwic.arrival.visualJobs'].map((k) => measureKind(k)), ['outcome', 'cost', 'outcome', 'cost', 'outcome', 'outcome', 'outcome', 'cost']);
+  const hm = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: null, atState0: null, atState5: { size: { shownBlocks: 9 }, warmPhase: 'idle', arrival: ar }, settled: null } }] });
+  eq('hitchArriveMeasures: per-stop arrival.* carries the new fields', [hm['arwic.arrival.collisionFirst'], hm['arwic.arrival.visualJobs'], hm['arwic.arrival.firstPumpSkipped']], [1, 14, 1]);
+  // content rows
+  eq('content.collisionKeys@state4 and content.terrainMeshes@state5 are read', [loginHitchMeasures(file({ at4: { collisionKeys: 812 }, at5: { terrainMeshes: 49 } }))].map((m) => [m['content.collisionKeys@state4'], m['content.terrainMeshes@state5']])[0], [812, 49]);
+  eq('content.*: absent (an older build) -> null, never 0', [loginHitchMeasures(file())].map((m) => [m['content.collisionKeys@state4'], m['content.terrainMeshes@state5']])[0], [null, null]);
+  eq('content.*: malformed (string, NaN as null) -> null', [loginHitchMeasures(file({ at4: { collisionKeys: '812' as unknown as number }, at5: { terrainMeshes: null } }))].map((m) => [m['content.collisionKeys@state4'], m['content.terrainMeshes@state5']])[0], [null, null]);
+  eq('content.*: both are content rows by measureKind (they keep the every-run gate)', [measureKind('content.collisionKeys@state4'), measureKind('content.terrainMeshes@state5'), measureKind('content.arwic.collisionKeys@state4')], ['content', 'content', 'content']);
+  const hmc = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: { size: { serverObjects: 1, collisionKeys: 300 } }, atState0: null, atState5: { size: { shownBlocks: 9, terrainMeshes: 49 }, warmPhase: 'idle' }, settled: null } }] });
+  eq('hitchArriveMeasures: per-stop content.<stop>.collisionKeys@state4 and terrainMeshes@state5', [hmc['content.arwic.collisionKeys@state4'], hmc['content.arwic.terrainMeshes@state5']], [300, 49]);
+  // gate semantics: every run within 10% (and the floor), both gates
+  const rowsOf = (keys: number, meshes: number) => ({ ...loginHitchMeasures(file({ at4: { collisionKeys: keys }, at5: { terrainMeshes: meshes } })) });
+  const cmp = (a: RunMeasuresLike[], b: RunMeasuresLike[], g: CompareGate) => compareRuns(a, b, 0.1, ['on', 'off'], g);
+  type RunMeasuresLike = ReturnType<typeof rowsOf>;
+  for (const g of ['default', 'arrival'] as const) {
+    eq(`collisionKeys@state4 (${g} gate): 800 vs 700 in one run -> not comparable naming the row; 800 vs 790 -> comparable; 3 vs 0 (under the floor of 5) -> comparable`, [cmp([rowsOf(800, 49)], [rowsOf(700, 49)], g).problemRows.includes('content.collisionKeys@state4'), cmp([rowsOf(800, 49)], [rowsOf(790, 49)], g).comparable, cmp([rowsOf(3, 49)], [rowsOf(0, 49)], g).comparable], [true, true, true]);
+    eq(`collisionKeys@state4 (${g} gate): one run off by >10% among several fails the whole comparison`, cmp([rowsOf(800, 49), rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49), rowsOf(800, 49), rowsOf(600, 49)], g).comparable, false);
+    eq(`collisionKeys@state4 (${g} gate): measured on one side only -> excluded, not a failure (an older baseline build)`, [cmp([rowsOf(800, 49)], [{ ...rowsOf(800, 49), 'content.collisionKeys@state4': null }], g)].map((c) => [c.comparable, c.excluded.some((e) => e.startsWith('content.collisionKeys@state4'))])[0], [true, true]);
+    eq(`collisionKeys@state4 (${g} gate): missing from ONE run of a side that has it elsewhere -> not comparable`, cmp([rowsOf(800, 49), { ...rowsOf(800, 49), 'content.collisionKeys@state4': null }], [rowsOf(800, 49), rowsOf(800, 49)], g).comparable, false);
+  }
+  eq('terrainMeshes@state5 (arrival gate): 9 vs 8 -> not comparable naming the row (floor 1: one mesh short of a small count is real); 49 vs 40 -> not comparable; 49 vs 48 (inside the 10% tolerance) and 49 vs 49 -> comparable', [cmp([rowsOf(800, 9)], [rowsOf(800, 8)], 'arrival').problemRows.includes('content.terrainMeshes@state5'), cmp([rowsOf(800, 49)], [rowsOf(800, 40)], 'arrival').comparable, cmp([rowsOf(800, 49)], [rowsOf(800, 48)], 'arrival').comparable, cmp([rowsOf(800, 49)], [rowsOf(800, 49)], 'arrival').comparable], [true, false, true, true]);
+  eq('terrainMeshes@state5 (arrival gate): measured on one side only -> excluded, comparable', cmp([rowsOf(800, 49)], [{ ...rowsOf(800, 49), 'content.terrainMeshes@state5': null }], 'arrival').comparable, true);
+  eq('terrainMeshes@state5 (default gate): reported as an outcome, never gates (state-5 rows never gate there)', [cmp([rowsOf(800, 49)], [rowsOf(800, 10)], 'default')].map((c) => [c.comparable, c.rows.find((r) => r.measure === 'content.terrainMeshes@state5')?.kind])[0], [true, 'outcome']);
+  eq('ARRIVAL_GATE_ROW and absFloorOf: the new rows gate in the arrival gate; terrainMeshes floor 1, collisionKeys floor 5', [ARRIVAL_GATE_ROW.test('content.collisionKeys@state4'), ARRIVAL_GATE_ROW.test('content.arwic.terrainMeshes@state5'), ARRIVAL_GATE_ROW.test('content.collisionKeys@state5'), absFloorOf('content.terrainMeshes@state5'), absFloorOf('content.collisionKeys@state4')], [true, true, false, 1, 5]);
 }
 process.exit(fail ? 1 : 0);

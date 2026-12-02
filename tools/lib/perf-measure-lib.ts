@@ -736,7 +736,9 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
     try { const r = a && a.arrival; arrival = r && typeof r === 'object' ? { ...r } : null; } catch (e) { arrival = null; }
     let hudBuild = null;
     try { const h = a && a.hudBuild; hudBuild = h && typeof h === 'object' ? { ...h } : null; } catch (e) { hudBuild = null; }
-    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase, arrival, hudBuild });
+    let drain = null;
+    try { const d = a && a.drain; drain = d && typeof d === 'object' ? { ...d } : null; } catch (e) { drain = null; }
+    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase, arrival, hudBuild, drain });
   };
   requestAnimationFrame(function tick(t) {
     const a = window.__ac; const ui = a && a.gameUI; const st = ui ? ui.portalSpaceState : null;
@@ -751,7 +753,7 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
 })()`;
 
 export type ContentSize = Record<string, number | null>;
-export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null; /** window.__ac.arrival (ArrivalRing readings) when sampled; null on a build without it. */ arrival?: Record<string, unknown> | null; /** window.__ac.hudBuild (the HUD build's readings) when sampled; null on a build without it. */ hudBuild?: Record<string, unknown> | null }
+export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null; /** window.__ac.arrival (ArrivalRing readings) when sampled; null on a build without it. */ arrival?: Record<string, unknown> | null; /** window.__ac.hudBuild (the HUD build's readings) when sampled; null on a build without it. */ hudBuild?: Record<string, unknown> | null; /** window.__ac.drain (the gate-drain readings) when sampled; null on a build without it. */ drain?: Record<string, unknown> | null }
 
 /** The warm-up timeline record (packages/renderer/src/scene/WarmupTimeline.ts TimelineRecord), as the tools read it. */
 export interface WarmTimelineRecord {
@@ -897,7 +899,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 /** Content rows only the arrival gate reads: what is SHOWN at state 5's first frame, and everything at the settled sample. `prefix` is '' or '<stop>.'. */
 function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: ContentSize | null): RunMeasures {
   const out: RunMeasures = {};
-  for (const k of ['shownBlocks', 'shownModels', 'serverObjects']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
+  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'shownBlocks', 'shownModels']) out[`content.${prefix}${k}@settled`] = num(settled?.[k]);
   return out;
 }
@@ -907,8 +909,10 @@ function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: Co
  * ArrivalReadings, window.__ac.arrival). Booleans become 1 / 0; null on a build, and on a result file, that has none.
  * holdMs counts from the arrival call; continueDelayMs is the arrival to CONTINUE's start (state 4), so the hold's
  * share of CONTINUE is holdMs - continueDelayMs.
+ * collisionFirst, visualJobs (collision-first), terrainDeferred, terrainSlices, terrainFlushFired (deferred terrain) and firstPumpSkipped
+ * (no budgeted pump in the arrival frame) are published by later release-frame PRs; a build without them gives null, never 0.
  */
-export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs'] as const;
+export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs', 'collisionFirst', 'visualJobs', 'terrainDeferred', 'terrainSlices', 'terrainFlushFired', 'firstPumpSkipped'] as const;
 
 /**
  * state3Ms, tunnelTotalMs, warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*.
@@ -939,6 +943,20 @@ function hudMeasures(hud: unknown): RunMeasures {
   }
   // 1 when the build had ended by the snapshot (endedAt a finite number), 0 when hudBuild is present but endedAt is not (still running), null when hudBuild is absent.
   out['hud.endedBeforeState5'] = hud && typeof hud === 'object' ? (Number.isFinite(h.endedAt) ? 1 : 0) : null;
+  return out;
+}
+
+/** The `drain.*` measures: window.__ac.drain (the gate drain after a release; shape { mode, events, slices, maxSliceMs, totalMs, deadlineFired, startedAt, endedAt }) as read at state 5's first frame. Same rules as hud.*: mode names map like hud's, booleans become 1 / 0, every row is null when the build or the file has none. */
+export const DRAIN_FIELDS = ['mode', 'events', 'slices', 'maxSliceMs', 'totalMs', 'deadlineFired'] as const;
+/** drain.endedBeforeState5 is derived from endedAt (as hud.endedBeforeState5 is) and is not in DRAIN_FIELDS. */
+function drainMeasures(drain: unknown): RunMeasures {
+  const out: RunMeasures = {};
+  const d = (drain && typeof drain === 'object' && !Array.isArray(drain) ? drain : {}) as Record<string, unknown>;
+  for (const k of DRAIN_FIELDS) {
+    const v = d[k];
+    out[`drain.${k}`] = k === 'mode' ? (typeof v === 'string' && Object.hasOwn(HUD_MODE, v) ? HUD_MODE[v as keyof typeof HUD_MODE] : null) : typeof v === 'boolean' ? (v ? 1 : 0) : num(v);
+  }
+  out['drain.endedBeforeState5'] = drain && typeof drain === 'object' && !Array.isArray(drain) ? (Number.isFinite(d.endedAt) ? 1 : 0) : null;
   return out;
 }
 
@@ -986,10 +1004,10 @@ function hudPanelMeasures(presence: unknown): RunMeasures {
 /** Measures from a login-hitch JSON (tools/perf-login-hitch.ts). */
 export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown; hudBuild?: unknown } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
+  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown; hudBuild?: unknown; drain?: unknown } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
   const at0 = cs?.atState0?.size ?? null, at4 = cs?.atState4?.size ?? null;
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state0`] = num(at0?.[k]);
-  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state4`] = num(at4?.[k]);
+  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'collisionKeys']) out[`content.${k}@state4`] = num(at4?.[k]);
   Object.assign(out, arrivalContentRows('', cs?.atState5?.size ?? null, cs?.settled?.size ?? null));
   const ws = (j.warmTimelineSummary ?? null) as WarmTimelineSummary | null;
   const scene = ws?.firstWarmStart?.scene;
@@ -1001,6 +1019,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   out.state4Ms = firstStateDurationMs(seq, 4);
   Object.assign(out, arrivalTunnelMeasures('', firstStateDurationMs(seq, 3), out.state4Ms, cs?.atState5 ? (cs.atState5.warmPhase ?? null) : null, j.arrival ?? cs?.atState5?.arrival));
   Object.assign(out, hudMeasures(j.hudBuild ?? cs?.atState5?.hudBuild));
+  Object.assign(out, drainMeasures(j.drain ?? cs?.atState5?.drain));
   Object.assign(out, hudPrewarmMeasures(j.hudPrewarm));
   Object.assign(out, hudPanelMeasures(j.hudPresence));
   out.worstLoafMs = num(j.worstLoafMs);
@@ -1056,7 +1075,7 @@ export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
     const n = seen.get(a.stop) ?? 0; seen.set(a.stop, n + 1);
     const key = n ? `${a.stop}#${n + 1}` : a.stop;
     const at4 = a.contentSize?.atState4?.size ?? null;
-    for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${key}.${k}@state4`] = num(at4?.[k]);
+    for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'collisionKeys']) out[`content.${key}.${k}@state4`] = num(at4?.[k]);
     const at0 = a.contentSize?.atState0?.size ?? null;
     const src = at0 ? 'state0' : 'after';
     const size = at0 ?? a.contentSize?.after ?? null;
@@ -1096,13 +1115,13 @@ export function median(xs: number[]): number | null {
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
-const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing))$/;
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing)|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
 export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
 
 /** `default`: the state-4 rows gate (unchanged). `arrival`: the state-5 shown rows and the settled rows gate; every other content row is reported as an outcome. */
 export type CompareGate = 'default' | 'arrival';
 /** The content rows the arrival gate looks at: what is shown at state 5's first frame, and every row of the settled sample. */
-export const ARRIVAL_GATE_ROW = /^content\.(?:.+\.)?(?:(?:shownBlocks|shownModels)@state5|[A-Za-z]+@settled)$/;
+export const ARRIVAL_GATE_ROW = /^content\.(?:.+\.)?(?:(?:shownBlocks|shownModels|terrainMeshes)@state5|collisionKeys@state4|[A-Za-z]+@settled)$/;
 /** The arrival rows that must be measured on both sides in every run (else not comparable). */
 const ARRIVAL_REQUIRED = ['shownBlocks@state5', 'shownModels@state5', 'serverObjects@settled', 'sceneObjects@settled', 'landblockModelsPlaced@settled'] as const;
 const requiredArrivalOf = (k: string): string | null => {
@@ -1126,8 +1145,8 @@ export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { b
   return worst;
 }
 
-/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
-export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
+/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it; collisionKeys and terrainMeshes are additive contentSize fields an older build does not have). */
+export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?(?:warmStart\.|collisionKeys@state4$|terrainMeshes@state5$)/;
 /**
  * The server-message drain AFTER startGame, over long frames (tools/hitch-causes.ts, perf-login-hitch files). Frames are walked in start
  * order: in the frame that holds startGame, onSessionEvent minus startGame (startGame is nested in it); in every LATER frame, the whole
@@ -1147,9 +1166,9 @@ export function afterStartGame(frames: Array<{ start: number; onSessionEventMs: 
 
 /** A content difference smaller than this many objects is snapshot noise (one object spawning a frame earlier), never a difference. */
 export const CONTENT_ABS_FLOOR = 5;
-/** A block COUNT is not snapshot noise: one block short of the 9-block ring is a real difference, so the shown-block rows use a floor of 1. */
+/** A block COUNT is not snapshot noise: one block short of the 9-block ring is a real difference, so the shown-block rows and the terrain mesh count (terrainMeshes@state5) use a floor of 1. collisionKeys keeps the object floor of 5 (its exact-set check is the P4 golden test, not this gate). */
 export const BLOCK_COUNT_ABS_FLOOR = 1;
-export const absFloorOf = (measure: string): number => (/shownBlocks@(?:state5|settled)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
+export const absFloorOf = (measure: string): number => (/(?:shownBlocks@(?:state5|settled)|terrainMeshes@state5)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
 
 /** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
 export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
