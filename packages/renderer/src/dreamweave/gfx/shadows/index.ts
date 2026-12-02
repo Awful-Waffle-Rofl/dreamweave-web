@@ -110,9 +110,9 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
 };
 
 /**
- * The world-draw half of the High sun aim (sunAim.ts): a frame hook that points the sun light at the disc for the
- * draw and puts it back after. Installed LAST (after water) so every phase's own hook reads the retail light; a
- * runtime without installShadows gets nothing.
+ * The light half of the High sun aim (sunAim.ts): a frame hook that points the sun light at the disc for the rest of
+ * the frame and puts it back after. Installed right after installShadows and after installLights (whose daylight gain
+ * reads the retail light), before clouds and water; a runtime without installShadows gets nothing.
  */
 export const installSunAim: GfxFeatureInstaller = (rt) => {
   const phase = phases.get(rt);

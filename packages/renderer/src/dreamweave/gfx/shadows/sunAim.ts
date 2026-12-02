@@ -14,9 +14,10 @@
  *   is lower (night), retail's elevation wins, so the aim meets retail continuously at both ends of the arc window.
  *   Outside the window (the disc hidden) the azimuth is retail's.
  * - Intensity and colour stay retail's. Only the direction changes.
- * - The aim is applied by a frame hook registered after every other phase (installSunAim, last in GFX_FEATURES) and
- *   undone in its `after`, so it holds for the world draw only: lamps, clouds and water read the retail light in
- *   their own hooks, and outside an Enhanced frame (Classic, the portal-space renderer) the light is retail.
+ * - The aim is applied by a frame hook (installSunAim) registered right after the shadow phase and undone in its
+ *   `after` (afters run in reverse, so after every later phase's). Lamps read their daylight gain from the retail
+ *   light first (a brightness level, not a direction); the clouds' forward scatter, the water glint, the High mirror
+ *   and the world draw see the disc. Outside an Enhanced frame (Classic, the portal-space renderer) the light is retail.
  */
 import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';

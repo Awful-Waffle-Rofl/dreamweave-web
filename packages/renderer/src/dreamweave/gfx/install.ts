@@ -105,12 +105,13 @@ export interface GfxDebugTools {
 export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling'] as const;
 
 /**
- * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, cloud detail, sky detail, the Veil
- * night sky, the cut-out edges, Enhanced water, then the High sun aim. Water's frame hook (the High mirror) runs after
- * every phase that sets up the frame; the sun aim (Phase 4's, shadows/sunAim.ts) runs after it, so it turns the sun
- * light for the world draw alone and every other phase reads the retail light.
+ * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4 and its High sun aim, Phase 5, cloud detail,
+ * sky detail, the Veil night sky, the cut-out edges, then Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun
+ * light toward the visible disc right after the lamps read their daylight gain from the retail light, so the clouds'
+ * forward scatter, the water glint, the High mirror and the world draw all see the disc. Water is LAST so its frame hook
+ * (the High mirror) runs after every other phase has set up the frame.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installFoliage, installWater, installSunAim];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installFoliage, installWater];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;
