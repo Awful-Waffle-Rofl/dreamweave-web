@@ -459,12 +459,13 @@ export class SkyboxRenderer {
   private overrideTransition = 0;
   /** Null = retail fog distances. */
   private fogExtension: FogExtension | null = null;
+  /** The last fog tick's world_fog, see `worldFogActive`. */
+  private worldFogOn = true;
   /**
    * What the last EXTENDED fog tick would have shown without the extension (the keyframe near/far through the same
    * override blend at the same transition), plus what it did show. null when the last fog tick ran with no extension.
    * restoreRetailFog writes it back when no fog tick will run to do so (sealed interior, distance fog off).
    */
-  private worldFogOn = true;
   private lastRetailFog: { near: number; far: number; shownNear: number; shownFar: number } | null = null;
   /**
    * DECOMP.lighting-tick-cadence — retail Timer::cur_time (seconds of

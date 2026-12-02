@@ -571,7 +571,7 @@ describe('installHaze', () => {
     expect(r.cad.last).toBe(2400);
   });
 
-  it.each([['(d) fog off', 'fog'], ['(e) sealed interior', 'sealed']] as const)('%s: no fog tick runs, so the release restores retail at once; far 4000 with no hold', async (_n, key) => {
+  it.each([['(d) fog off', 'fog'], ['(e) sealed interior', 'sealed']] as const)('%s: no fog tick runs, so the FIRST guarded frame releases: retail restored, far 4000, no ease and no hold', async (_n, key) => {
     const r = await rig();
     farState.ringOuterM = 6384;
     r.enable();
@@ -579,13 +579,7 @@ describe('installHaze', () => {
     expect(r.camera.far).toBe(6192);
     expect(r.cad.last).toBe(6000);
     if (key === 'fog') r.flags.fog = false; else r.flags.sealed = true;
-    r.frames(0.5);
-    // Easing back: no tick runs, so the fog still shows 6000 and the plane stays past it.
-    expect(r.ext()).not.toBeNull();
-    expect(r.cad.last).toBe(6000);
-    expect(r.camera.far).toBe(6192);
-    for (let i = 0; i < 20 && r.ext() !== null; i++) r.frames(0.1);
-    // Released: the host restored retail and the plane dropped in the same frame (no RELEASE_HOLD_S).
+    r.frames(0.1); // one frame
     expect(r.ext()).toBeNull();
     expect(r.restores()).toBe(1);
     expect(r.cad.last).toBe(2400);
@@ -638,13 +632,28 @@ describe('installHaze', () => {
     expect(seen[seen.length - 1]).toBeCloseTo(peak, 3);
   });
 
+  it('sealed during a map-view release hold ends the hold on its first frame, with retail restored', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.cad.every = 8;
+    r.enable();
+    r.frames(3);
+    r.flags.map = true;
+    for (let i = 0; i < 40 && r.ext() !== null; i++) r.frames(0.1);
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBeGreaterThan(4000); // holding past the fog still shown
+    r.flags.map = false; r.flags.sealed = true;
+    r.frames(0.1);
+    expect(r.camera.far).toBe(4000);
+    expect(farState.fogEndM).toBe(2400);
+  });
+
   it('Classic while sealed restores retail at once (the hard release)', async () => {
     const r = await rig();
     farState.ringOuterM = 6384;
     r.enable();
     r.frames(1.5);
-    r.flags.sealed = true;
-    r.frames(0.3);
+    r.flags.sealed = true; // no frame yet: the fog still shows the extended 6000
     expect(r.cad.last).toBe(6000);
     r.classic();
     expect(r.ext()).toBeNull();

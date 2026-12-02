@@ -7,11 +7,11 @@
  *
  * The fog is changed through SkyboxRenderer's fog extension, so an environs override still wins (Task 3). Haze is
  * active only while the effect is on, outdoors, with distance fog on and not in map view. When any of those turns
- * false the fog end eases back to the retail value, then the extension is cleared and the far plane returns to the
- * camera's own retail plane (captured when haze first sees the camera). With the effect off or in map view the sky's
- * next fog tick re-applies retail, so the plane is held past the fog still shown for RELEASE_HOLD_S. In a sealed
- * interior or with distance fog off no fog tick runs, so the release asks the sky to put the retail distances back at
- * once (restoreRetailFog) and drops the plane with no hold. NO_EFFECTS (Classic or uninstall) does the latter at once
+ * false the far plane ends at the camera's own retail plane (captured when haze first sees the camera). With the
+ * effect off or in map view the fog end eases back to the retail value, then the extension is cleared and, since the
+ * sky's next fog tick re-applies retail, the plane is held past the fog still shown for RELEASE_HOLD_S. In a sealed
+ * interior or with distance fog off no fog tick runs, so on the first such frame haze releases at once: the sky puts
+ * the retail distances back (restoreRetailFog) and the plane drops with no ease and no hold. NO_EFFECTS (Classic or uninstall) does the latter at once
  * inside the listener: frame hooks only run on Enhanced frames, so Classic never waits for one.
  *
  * Colour (Task 6): one shader step (shader.ts, `compile: { effect: 'haze' }`) tints the fog toward the sky in the view
@@ -191,6 +191,12 @@ export function createHazeInstaller(
       lastReason = guard ?? 'on';
       colour(ctx ?? {}, t, guard);
       if (!host) return;
+      if (guard === 'sealed' || guard === 'noFog') {
+        // No fog tick runs here, so an ease back would never reach the fog: release on the first guarded frame, with the
+        // retail distances restored and the plane dropped at once (also ends a release hold that was still running).
+        if (engaged || holdLeft > 0) release(true);
+        return;
+      }
       if (!engaged && holdLeft > 0) {
         holdLeft -= dt;
         if (holdLeft <= 0) {
@@ -214,10 +220,9 @@ export function createHazeInstaller(
       ease.step(dt);
       if (Math.abs(ease.value - target) < 1) ease.snap(target);
       if (guard !== null && Math.abs(ease.value - retailFar) < 1) {
-        // No fog tick runs while sealed or with distance fog off, so nothing would ever re-apply retail: restore it now.
-        const noTick = guard === 'sealed' || guard === 'noFog';
-        release(noTick);
-        if (!noTick) setPlane(applied);
+        // Effect off or map view: the next fog tick re-applies retail; hold the plane past what the fog still shows.
+        release(false);
+        setPlane(applied);
         return;
       }
       setPlane(Math.max(ease.value, applied));
