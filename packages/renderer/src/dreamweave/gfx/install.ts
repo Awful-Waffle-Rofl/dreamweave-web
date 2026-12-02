@@ -32,7 +32,7 @@ import { installLights, setWeaponLightsEnabled } from './lights/index.js';
 import { installLook } from './look/index.js';
 import { installPost } from './post/index.js';
 import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxRuntime } from './runtime.js';
-import { installShadows } from './shadows/index.js';
+import { installShadows, installSunAim } from './shadows/index.js';
 import { installFoliage } from './foliage/index.js';
 import { installSky } from './sky/index.js';
 import { installClouds } from './clouds/index.js';
@@ -106,10 +106,11 @@ export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights
 
 /**
  * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, cloud detail, sky detail, the Veil
- * night sky, the cut-out edges, then Enhanced water. Water is LAST so its frame hook (the High mirror) runs after every
- * other phase has set up the frame.
+ * night sky, the cut-out edges, Enhanced water, then the High sun aim. Water's frame hook (the High mirror) runs after
+ * every phase that sets up the frame; the sun aim (Phase 4's, shadows/sunAim.ts) runs after it, so it turns the sun
+ * light for the world draw alone and every other phase reads the retail light.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installFoliage, installWater];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installFoliage, installWater, installSunAim];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

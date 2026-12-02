@@ -22,6 +22,7 @@ import { casterSwitches, clearNearOnly, flagCaster, flagScene, pruneNearOnly, re
 import { SH_FREE_AFTER_MS, SH_PRUNE_EVERY_FRAMES } from './constants.js';
 import { ShadowFrame, type ShadowFrameOptions } from './pass.js';
 import { createShadowsStep } from './receiver.js';
+import { addSunAimHook, SUN_AIM_DEBUG_SWITCH } from './sunAim.js';
 
 const anyEffect = (e: Readonly<GfxEffects>): boolean => Object.values(e).some((v) => v === true);
 
@@ -95,11 +96,27 @@ export function createShadowsPhase(opts: ShadowFrameOptions = {}): {
   };
 }
 
+/** The shadow phase each runtime's installShadows made, for installSunAim. */
+const phases = new WeakMap<object, { frame: ShadowFrame }>();
+
 export const installShadows: GfxFeatureInstaller = (rt) => {
   const phase = createShadowsPhase();
+  phases.set(rt, phase);
   rt.shader.add(createShadowsStep(phase.frame.uniforms, (ctx) => phase.frame.gate(ctx)));
   rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => phase.before(ctx), after: () => phase.after() });
   rt.onEffects((e) => phase.effects(e));
   rt.debugSwitch('shadowAlphaCasters', (on) => { casterSwitches.alphaCasters = on; });
   rt.debugInfo('shadows', () => phase.frame.report());
+};
+
+/**
+ * The world-draw half of the High sun aim (sunAim.ts): a frame hook that points the sun light at the disc for the
+ * draw and puts it back after. Installed LAST (after water) so every phase's own hook reads the retail light; a
+ * runtime without installShadows gets nothing.
+ */
+export const installSunAim: GfxFeatureInstaller = (rt) => {
+  const phase = phases.get(rt);
+  if (!phase) return;
+  addSunAimHook(rt, phase.frame);
+  rt.debugSwitch(SUN_AIM_DEBUG_SWITCH, (on) => { phase.frame.aimEnabled = on; });
 };

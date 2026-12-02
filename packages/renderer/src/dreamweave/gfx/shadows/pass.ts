@@ -31,6 +31,7 @@ import {
   fitCascade, lightBasis, newCascadeFit, quantizeSunDir, shadowsActive, shadowStrength, sliceSphere,
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
+import { sunAimFor } from './sunAim.js';
 
 /** The renderer surface the pass uses (structural, so tests pass a stub). */
 export type ShadowRenderer = Pick<THREE.WebGLRenderer,
@@ -148,6 +149,10 @@ export class ShadowFrame {
   private readonly sunQ = new THREE.Vector3();
   private readonly sunRaw = new THREE.Vector3();
   private sunKey = Number.NaN;
+  /** Whether this frame's gate aimed the sun at the disc (sunAim.ts). */
+  private aimOn = false;
+  /** The `sunAim` debug switch: false keeps retail's direction for the cascades, the strength and the world draw. */
+  aimEnabled = true;
   private readonly clearColor = new THREE.Color();
   private readonly now: () => number;
   private readonly farEvery: number;
@@ -211,17 +216,30 @@ export class ShadowFrame {
     this.gateFrame = ctx.frame;
     const sun = ctx.env.sun();
     let strength = 0;
+    let aimOn = false;
     if (sun && ctx.effects.shadows) {
       this.sunRaw.subVectors(sun.position, sun.target.position);
       if (this.sunRaw.lengthSq() > 0) {
         this.sunRaw.normalize();
+        // High aims the sun at the visible disc (sunAim.ts): the cascades, the strength and the world draw all use it.
+        aimOn = this.aimEnabled && sunAimFor(ctx, this.sunRaw, this.sunRaw);
         strength = shadowStrength(this.sunRaw.y, sun.intensity);
       }
     }
+    this.aimOn = aimOn;
     const persp = (ctx.camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
     this.strength = strength;
     this.gateOn = persp && shadowsActive(ctx.effects.shadows, ctx.env.sealedInterior(), strength);
     return this.gateOn;
+  }
+
+  /**
+   * This frame's aimed sun direction (unit, toward the sun), or null when the aim is off (the effect off, no sun, a
+   * sealed interior, no sun disc). Runs the gate first (idempotent by frame). The SunAimHook applies it to the light.
+   */
+  aimed(ctx: GfxFrameContext): THREE.Vector3 | null {
+    this.gate(ctx);
+    return this.aimOn ? this.sunRaw : null;
   }
 
   /**

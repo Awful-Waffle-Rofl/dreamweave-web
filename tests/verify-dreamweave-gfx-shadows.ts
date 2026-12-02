@@ -13,9 +13,13 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
 import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
-import { createShadowsPhase, installShadows, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { createShadowsPhase, installShadows, installSunAim, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { aimSunDirection, addSunAimHook, discDirection, findSunDisc, SUN_AIM_DEBUG_SWITCH, SUN_AIM_FLOOR_DEG, SUN_AIM_HOOK_ID } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
+import { SUN_GFX_ID } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
+import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { WATER_HOOK_ID } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import {
-  SH_FAR_END_M, SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NORMAL_OFFSET_TEXELS, SH_PRUNE_EVERY_FRAMES, SH_PULLBACK_M, SH_STRENGTH_FLOOR, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG,
+  SH_FAR_END_M, SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NORMAL_OFFSET_TEXELS, SH_PRUNE_EVERY_FRAMES, SH_PULLBACK_M, SH_STRENGTH_FLOOR, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG, SH_SUN_Y_FADE,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
@@ -134,7 +138,10 @@ describe('Phase 4: gating and strength (truth table)', () => {
     expect(shadowStrength(0.9, 0.75)).toBeCloseTo(SH_STRENGTH, 12);
     expect(shadowStrength(0.9, 0.375)).toBeCloseTo(SH_STRENGTH / 2, 12);
     expect(shadowStrength(0.9, 0)).toBe(0);
-    const dusk = shadowStrength(0.08, 1);
+    // The fade band is sin 5 deg .. sin 15 deg of the (aimed) sun's elevation.
+    expect(shadowStrength(Math.sin((5 * Math.PI) / 180), 1)).toBe(0);
+    expect(shadowStrength(Math.sin((15 * Math.PI) / 180), 1)).toBeCloseTo(SH_STRENGTH, 12);
+    const dusk = shadowStrength(Math.sin((10 * Math.PI) / 180), 1);
     expect(dusk).toBeGreaterThan(0);
     expect(dusk).toBeLessThan(SH_STRENGTH);
   });
@@ -915,8 +922,9 @@ describe('Phase 4: F4, a throw inside the caster renderer', () => {
 describe('Phase 4: F6', () => {
   it('a strength below SH_STRENGTH_FLOOR counts as off: no map', () => {
     // Find a sun height whose raw strength is just under the floor.
-    let y = 0.02;
-    while (SH_STRENGTH * ((t) => t * t * (3 - 2 * t))((y - 0.02) / 0.13) < SH_STRENGTH_FLOOR * 0.9) y += 0.0005;
+    const [y0, y1] = SH_SUN_Y_FADE;
+    let y = y0;
+    while (SH_STRENGTH * ((t) => t * t * (3 - 2 * t))((y - y0) / (y1 - y0)) < SH_STRENGTH_FLOOR * 0.9) y += 0.0005;
     expect(shadowStrength(y, 1)).toBe(0);
     expect(shadowStrength(y + 0.03, 1)).toBeGreaterThanOrEqual(SH_STRENGTH_FLOOR);
     const r = stubRenderer();
@@ -956,5 +964,240 @@ describe('Phase 4: F6', () => {
     const scene = worldScene();
     for (let f = 1; f <= 9; f++) runFrame(phase, r, ctxFor(r, f, { scene }));
     expect(arrays.size).toBe(2); // one array per cascade, for every render
+  });
+});
+
+// --- High: the sun light aims at the visible sun disc (sunAim.ts; owner ruling 2026-12-02) ---
+
+const DEG = Math.PI / 180;
+/** Unit direction (three axes: x east, y up, z north) at elevation `el` and azimuth `az` (degrees clockwise from north). */
+const dirAt = (el: number, az: number): THREE.Vector3 =>
+  new THREE.Vector3(Math.sin(az * DEG) * Math.cos(el * DEG), Math.sin(el * DEG), Math.cos(az * DEG) * Math.cos(el * DEG));
+const elOf = (v: THREE.Vector3): number => Math.asin(v.clone().normalize().y) / DEG;
+const azOf = (v: THREE.Vector3): number => ((Math.atan2(v.x, v.z) / DEG) + 360) % 360;
+const angleDeg = (a: THREE.Vector3, b: THREE.Vector3): number => a.clone().normalize().angleTo(b.clone().normalize()) / DEG;
+
+/** A retail sun light at (el, az), 200 m from its target as SkyboxRenderer places it. */
+function retailSun(el: number, az: number, intensity = 0.78): THREE.DirectionalLight {
+  const s = new THREE.DirectionalLight(0xffffff, intensity);
+  s.position.copy(dirAt(el, az)).multiplyScalar(200);
+  return s;
+}
+
+/**
+ * The sky group as SkyboxRenderer builds it around a viewer: the group on the camera, the sun's pivot (tagged
+ * skyGfxId) at the ground-level origin (0, -viewerHeight, 0) * 1/4 and turned `angle` degrees about three's z, holding
+ * the retail sun quad (0x01001348: x 1050, y and z +-300 in AC axes) at 1/4 scale. Returns the group and the disc's
+ * expected direction from the viewer, worked out by hand.
+ */
+function skyWithSun(viewer: THREE.Vector3, angle: number, viewerHeight: number, visible = true): { group: THREE.Group; expected: THREE.Vector3 } {
+  const k = 0.25;
+  const group = new THREE.Group();
+  group.position.copy(viewer);
+  const pivot = new THREE.Group();
+  pivot.userData.skyGfxId = SUN_GFX_ID;
+  pivot.position.set(0, -viewerHeight * k, 0);
+  pivot.rotation.set(0, 0, angle * DEG);
+  pivot.visible = visible;
+  const quad = new THREE.PlaneGeometry(600, 600).rotateY(Math.PI / 2).translate(1050, 0, 0);
+  const mesh = new THREE.Mesh(quad, new THREE.MeshBasicMaterial());
+  mesh.scale.setScalar(k);
+  pivot.add(mesh);
+  // A moon pivot first, so the finder must pick by tag, not by position.
+  const moon = new THREE.Group(); moon.userData.skyGfxId = 0x01001f67; moon.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1)));
+  group.add(moon, pivot);
+  group.updateMatrixWorld(true);
+  const a = angle * DEG;
+  const expected = new THREE.Vector3(1050 * Math.cos(a), 1050 * Math.sin(a) - viewerHeight, 0).normalize();
+  return { group, expected };
+}
+
+function aimEnv(sunLight: THREE.DirectionalLight, sky: THREE.Object3D | null, over: Partial<GfxWorldEnv> = {}): GfxWorldEnv {
+  return { ...NULL_ENV, sun: () => sunLight, skyObjects: () => sky, ...over };
+}
+
+function cameraAt(p: THREE.Vector3): THREE.PerspectiveCamera {
+  const c = new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
+  c.position.copy(p);
+  c.lookAt(p.x, p.y, p.z + 10);
+  c.updateMatrixWorld(true);
+  return c;
+}
+
+/**
+ * One Enhanced frame in the pipeline's hook order: the shadow phase's before (the gate and the cascades), the sun-aim
+ * hook's before (registered last), the world draw (records the sun direction it sees), then the afters in reverse.
+ */
+function aimFrame(phase: ReturnType<typeof createShadowsPhase>, hook: ReturnType<typeof addSunAimHook>, r: StubRenderer, ctx: GfxFrameContext): THREE.Vector3 {
+  const seen = new THREE.Vector3();
+  phase.before(ctx);
+  hook.before(ctx);
+  try {
+    const sun = ctx.env.sun()!;
+    sun.updateMatrixWorld();
+    // What three hands the shading: light minus target from the world matrices.
+    seen.setFromMatrixPosition(sun.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(sun.target.matrixWorld)).normalize();
+    r.render(ctx.scene, ctx.camera);
+  } finally {
+    hook.after();
+    phase.after();
+  }
+  return seen;
+}
+
+function aimRig(): { phase: ReturnType<typeof createShadowsPhase>; hook: ReturnType<typeof addSunAimHook>; r: StubRenderer } {
+  const phase = createShadowsPhase();
+  const hooks: Array<{ id: string }> = [];
+  const hook = addSunAimHook({ pipeline: { addFrameHook: (h: { id: string }) => { hooks.push(h); return () => {}; } } as never }, phase.frame);
+  expect(hooks.map((h) => h.id)).toEqual([SUN_AIM_HOOK_ID]);
+  return { phase, hook, r: stubRenderer() };
+}
+
+// Holtburg viewer (live probe 2026-12-02: camera y 96.3), Sunny day group.
+const VIEWER = new THREE.Vector3(32531.9, 96.3, 34562.3);
+/** time -> [retail light el, az] (DAT dir_pitch / dir_heading, interpolated) and the sun arc angle (begin -23, end 203, t 0.16..0.94). */
+const SUNNY: Record<string, { retail: [number, number]; angle: number }> = {
+  '0.30': { retail: [26.18, 90], angle: 17.56 },
+  '0.40': { retail: [46.76, 90], angle: 46.54 },
+  '0.58': { retail: [83.82, 90], angle: 98.69 },
+  '0.70': { retail: [62.79, 270], angle: 133.46 },
+};
+
+describe('High sun aim: the aimed direction (pure)', () => {
+  it('follows the disc: elevation and azimuth are the disc\'s, whatever retail says', () => {
+    const out = aimSunDirection(dirAt(62.79, 270), dirAt(42.85, 270.19), new THREE.Vector3());
+    expect(elOf(out)).toBeCloseTo(42.85, 9);
+    expect(azOf(out)).toBeCloseTo(270.19, 9);
+    // The 0.55-0.61 window: retail still east, the disc already west of the zenith.
+    const w = aimSunDirection(dirAt(83.82, 90), dirAt(80.7, 270.91), new THREE.Vector3());
+    expect([+elOf(w).toFixed(6), +azOf(w).toFixed(6)]).toEqual([80.7, 270.91]);
+  });
+
+  it('floors the elevation at min(retail, floor) while the disc is low or hidden, so it meets retail at night', () => {
+    const low = aimSunDirection(dirAt(15, 90), dirAt(-11.4, 90), new THREE.Vector3());
+    expect(elOf(low)).toBeCloseTo(SUN_AIM_FLOOR_DEG, 9);
+    expect(azOf(low)).toBeCloseTo(90, 9);
+    // Night: retail at 0.9 deg, disc hidden -> exactly retail.
+    const night = aimSunDirection(dirAt(0.9, 270), null, new THREE.Vector3());
+    expect(night.distanceTo(dirAt(0.9, 270))).toBeLessThan(1e-12);
+    // Disc hidden while retail is still above the floor (t 0.94): the floor, at retail's azimuth.
+    const hidden = aimSunDirection(dirAt(3.9, 270), null, new THREE.Vector3());
+    expect([elOf(hidden), azOf(hidden)].map((n) => +n.toFixed(9))).toEqual([SUN_AIM_FLOOR_DEG, 270]);
+  });
+
+  it('finds the disc by its tag and measures it from the viewer, viewer height included', () => {
+    const { group, expected } = skyWithSun(VIEWER, 133.46, 96.3);
+    const disc = findSunDisc(group)!;
+    expect(disc.userData.skyGfxId).toBe(SUN_GFX_ID);
+    const d = new THREE.Vector3();
+    expect(discDirection(disc, VIEWER, d)).toBe(true);
+    expect(angleDeg(d, expected)).toBeLessThan(1e-6);
+    expect(elOf(d)).toBeCloseTo(42.66, 1); // ground-level origin seen from 96.3 m (live probe read 42.85)
+    expect(findSunDisc(null)).toBeNull();
+    expect(findSunDisc(new THREE.Group())).toBeNull();
+  });
+});
+
+describe('High sun aim: the world draw and the cascades', () => {
+  for (const [t, row] of Object.entries(SUNNY)) {
+    it(`t=${t}: shading and shadows both point at the disc on High, and the light is retail again after the frame`, () => {
+      const { phase, hook, r } = aimRig();
+      const sunLight = retailSun(...row.retail);
+      const retailPos = sunLight.position.clone();
+      const { group, expected } = skyWithSun(VIEWER, row.angle, 96.3);
+      const ctx = ctxFor(r, 1, { env: aimEnv(sunLight, group), effects: { ...presetEffects('high') }, camera: cameraAt(VIEWER) });
+      const seen = aimFrame(phase, hook, r, ctx);
+      expect(angleDeg(seen, expected)).toBeLessThan(1e-6);
+      expect(angleDeg(seen, dirAt(...row.retail))).toBeGreaterThan(1); // it moved (every row is at least 3 deg off retail)
+      // The near cascade's light sits toward the aimed sun (quantized to SH_SUN_STEP_DEG).
+      const c = phase.frame.cascades.near;
+      expect(phase.frame.passes).toBe(1); // every row is above the fade band
+      expect(angleDeg(c.light.position.clone().sub(c.light.target.position), expected)).toBeLessThan(SH_SUN_STEP_DEG);
+      expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
+      expect(hook.aimedFrames).toBe(1);
+    });
+  }
+
+  it('Classic-to-Medium effects (no shadows) keep the retail direction exactly; leaving High restores it on the next frame', () => {
+    const { phase, hook, r } = aimRig();
+    const sunLight = retailSun(62.79, 270);
+    const retailPos = sunLight.position.clone();
+    const { group } = skyWithSun(VIEWER, 133.46, 96.3);
+    const retailDir = retailPos.clone().normalize();
+    for (const p of ['low', 'medium'] as const) {
+      const seen = aimFrame(phase, hook, r, ctxFor(r, p === 'low' ? 1 : 2, { env: aimEnv(sunLight, group), effects: { ...presetEffects(p) }, camera: cameraAt(VIEWER) }));
+      expect(seen.toArray()).toEqual(retailDir.toArray());
+    }
+    const high = aimFrame(phase, hook, r, ctxFor(r, 3, { env: aimEnv(sunLight, group), effects: { ...presetEffects('high') }, camera: cameraAt(VIEWER) }));
+    expect(angleDeg(high, retailDir)).toBeGreaterThan(10);
+    const back = aimFrame(phase, hook, r, ctxFor(r, 4, { env: aimEnv(sunLight, group), effects: { ...presetEffects('medium') }, camera: cameraAt(VIEWER) }));
+    expect(back.toArray()).toEqual(retailDir.toArray());
+    expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
+    expect(hook.aimedFrames).toBe(1);
+  });
+
+  it('the sunAim debug switch off draws High with the retail direction, shading and cascades both', () => {
+    const { phase, hook, r } = aimRig();
+    const sunLight = retailSun(62.79, 270);
+    const retailDir = sunLight.position.clone().normalize();
+    const { group } = skyWithSun(VIEWER, 133.46, 96.3);
+    phase.frame.aimEnabled = false;
+    const seen = aimFrame(phase, hook, r, ctxFor(r, 1, { env: aimEnv(sunLight, group), effects: { ...presetEffects('high') }, camera: cameraAt(VIEWER) }));
+    expect(seen.toArray()).toEqual(retailDir.toArray());
+    const c = phase.frame.cascades.near;
+    expect(angleDeg(c.light.position.clone().sub(c.light.target.position), retailDir)).toBeLessThan(SH_SUN_STEP_DEG);
+    expect(hook.aimedFrames).toBe(0);
+  });
+
+  it('no aim in a sealed interior or without a sun disc; a throwing draw still puts the light back', () => {
+    const { phase, hook, r } = aimRig();
+    const sunLight = retailSun(62.79, 270);
+    const retailDir = sunLight.position.clone().normalize();
+    const { group } = skyWithSun(VIEWER, 133.46, 96.3);
+    const high = { ...presetEffects('high') };
+    expect(aimFrame(phase, hook, r, ctxFor(r, 1, { env: aimEnv(sunLight, group, { sealedInterior: () => true }), effects: high, camera: cameraAt(VIEWER) })).toArray()).toEqual(retailDir.toArray());
+    expect(aimFrame(phase, hook, r, ctxFor(r, 2, { env: aimEnv(sunLight, null), effects: high, camera: cameraAt(VIEWER) })).toArray()).toEqual(retailDir.toArray());
+    const before = sunLight.position.clone();
+    const ctx = ctxFor(r, 3, { env: aimEnv(sunLight, group), effects: high, camera: cameraAt(VIEWER) });
+    expect(() => { phase.before(ctx); hook.before(ctx); try { throw new Error('draw'); } finally { hook.after(); phase.after(); } }).toThrow('draw');
+    expect(sunLight.position.toArray()).toEqual(before.toArray());
+  });
+
+  it('the shadow fade follows the disc: a disc 3 deg up casts nothing while retail stands at 20 deg', () => {
+    // angle 3 deg + the 96.3 m viewer: the disc sits about -2 deg -> the floor (2 deg), under the fade band.
+    const sunLight = retailSun(20, 90);
+    const { group } = skyWithSun(VIEWER, 3, 96.3);
+    const aimed = aimRig();
+    aimFrame(aimed.phase, aimed.hook, aimed.r, ctxFor(aimed.r, 1, { env: aimEnv(sunLight, group), camera: cameraAt(VIEWER) }));
+    const plain = aimRig();
+    aimFrame(plain.phase, plain.hook, plain.r, ctxFor(plain.r, 1, { env: aimEnv(sunLight, null), camera: cameraAt(VIEWER) }));
+    expect([aimed.phase.frame.passes, plain.phase.frame.passes]).toEqual([0, 1]);
+    // A hidden disc (outside the arc window) still aims: at the floor, retail's azimuth.
+    const hidden = skyWithSun(VIEWER, 3, 96.3, false);
+    const h = aimRig();
+    const seen = aimFrame(h.phase, h.hook, h.r, ctxFor(h.r, 1, { env: aimEnv(sunLight, hidden.group), camera: cameraAt(VIEWER) }));
+    expect([+elOf(seen).toFixed(6), +azOf(seen).toFixed(6)]).toEqual([SUN_AIM_FLOOR_DEG, 90]);
+  });
+
+  it('install: the aim hook is the last frame hook, after water, and needs the shadow phase', () => {
+    const mk = (features: Parameters<typeof installEnhancedGraphics>[0]['features']) => installEnhancedGraphics({
+      sceneManager: { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null },
+      controller: fixedController({ ...presetEffects('high') }), setShaderExtension: () => {}, features,
+    });
+    const all = mk(GFX_FEATURES);
+    try {
+      const ids = all.pipeline.frameHookIds;
+      expect(ids.at(-1)).toBe(SUN_AIM_HOOK_ID);
+      expect(ids.indexOf(WATER_HOOK_ID)).toBeGreaterThan(ids.indexOf('shadows'));
+      expect(ids.indexOf(WATER_HOOK_ID)).toBeLessThan(ids.indexOf(SUN_AIM_HOOK_ID));
+    } finally { all.uninstall(); }
+    const bag: Record<string, unknown> = {};
+    const withSwitch = installEnhancedGraphics({
+      sceneManager: { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null },
+      controller: fixedController({ ...presetEffects('high') }), setShaderExtension: () => {}, debugBag: bag, features: [installShadows, installSunAim],
+    });
+    try { expect((bag[GFX_DEBUG_TOOLS] as GfxDebugTools).set(SUN_AIM_DEBUG_SWITCH, false)).toBe(true); } finally { withSwitch.uninstall(); }
+    const alone = mk([installSunAim]);
+    try { expect(alone.pipeline.frameHookIds).toEqual(['scaffold']); } finally { alone.uninstall(); }
   });
 });
