@@ -2,7 +2,7 @@
  * Enhanced Graphics far haze, fog reach math (dreamweave/gfx/haze/fogReach): the per-tier fog end, how far the
  * loaded terrain actually reaches, the scaled fog start, the camera far plane, the eased fog end and the shared far state.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { FogEase, HAZE_FOG_TARGET_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
@@ -157,5 +157,147 @@ describe('SkyboxRenderer fog extension hook', () => {
     expect(t).toBeCloseTo(0.5, 6);
     expect(fog.far).toBe(6000 - (6000 - HZ_OVR.fogMax) * t);
     expect(fog.near).toBe(375 - (375 - HZ_OVR.fogMin) * t);
+  });
+});
+
+describe('installHaze', () => {
+  type Ext = ((r: { near: number; far: number }) => { near: number; far: number }) | null;
+  async function rig(opts: { tier?: 'low' | 'medium' | 'high'; dd?: number } = {}) {
+    const { createHazeInstaller } = await import('../packages/renderer/src/dreamweave/gfx/haze/index.js');
+    const { NO_EFFECTS } = await import('../packages/renderer/src/dreamweave/gfx/contract.js');
+    const { NULL_ENV } = await import('../packages/renderer/src/dreamweave/gfx/env.js');
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    let ext: Ext = null;
+    let projUpdates = 0;
+    camera.updateProjectionMatrix = (() => { projUpdates++; }) as typeof camera.updateProjectionMatrix;
+    const flags = { map: false, fog: true, sealed: false, tier: opts.tier ?? 'high' };
+    const env = {
+      ...NULL_ENV, camera: () => camera, effectiveDrawDistance: () => opts.dd ?? 15,
+      fogHost: () => ({ setFogExtension: (e: Ext) => { ext = e; } }),
+      distanceFogEnabled: () => flags.fog, mapView: () => flags.map, sealedInterior: () => flags.sealed,
+    };
+    let hook: { before?: (c: unknown) => void } | null = null;
+    let listener: ((e: unknown, env: unknown) => void) | null = null;
+    const infos: Record<string, () => unknown> = {};
+    const rt = {
+      pipeline: { addFrameHook: (h: { before?: (c: unknown) => void }) => { hook = h; return () => {}; } },
+      env: () => env, state: () => ({ active: flags.tier }),
+      onEffects: (fn: (e: unknown, env: unknown) => void) => { listener = fn; return () => {}; },
+      debugInfo: (n: string, fn: () => unknown) => { infos[n] = fn; return () => {}; },
+    };
+    let t = 0;
+    createHazeInstaller(() => t)(rt as never);
+    const on = { ...NO_EFFECTS, hemi: true, haze: true };
+    const frames = (seconds: number, step = 0.1): void => {
+      for (let i = 0; i < Math.round(seconds / step); i++) { t += step; hook!.before!({}); }
+    };
+    return {
+      camera, flags, infos, frames, ext: () => ext, proj: () => projUpdates,
+      enable: () => listener!(on, env), disable: () => listener!({ ...on, haze: false }, env), classic: () => listener!(NO_EFFECTS, env),
+      prime: () => { t += 0.1; hook!.before!({}); },
+    };
+  }
+
+  beforeEach(() => { farState.ringOuterM = null; farState.fogEndM = 2400; });
+
+  it('(a) NO_EFFECTS from a fresh install leaves no extension and far 4000', async () => {
+    const r = await rig();
+    r.classic();
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(4000);
+  });
+
+  it('(b) High, draw distance 15, ring 6384: after 1 s far is 6192 and the extension maps {150,2400} to {375,6000}', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.1);
+    expect(r.camera.far).toBe(6192);
+    expect(r.ext()!({ near: 150, far: 2400 })).toEqual({ near: 375, far: 6000 });
+    expect(farState.fogEndM).toBe(6000);
+  });
+
+  it('eases: halfway through, the fog end is between the retail and target values', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(0.5);
+    const far = r.ext()!({ near: 150, far: 2400 }).far;
+    expect(far).toBeGreaterThan(2400);
+    expect(far).toBeLessThan(6000);
+  });
+
+  it('updates the projection only when the far plane changes', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    const n = r.proj();
+    r.frames(1.0);
+    expect(r.proj()).toBe(n);
+  });
+
+  it('(c) a shed High to Low eases to the Low target; haze dropping then eases back to retail and releases at 4000', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    r.flags.tier = 'low';
+    r.frames(0.5);
+    const mid = r.camera.far;
+    expect(mid).toBeGreaterThan(4000);
+    expect(mid).toBeLessThan(6192);
+    r.frames(1.0);
+    expect(r.camera.far).toBe(4000);
+    expect(r.ext()!({ near: 150, far: 2400 }).far).toBe(3000);
+    r.disable();
+    r.frames(1.5);
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(4000);
+    expect(farState.fogEndM).toBe(2400);
+  });
+
+  it.each([['(d) fog off', 'fog'], ['(e) sealed interior', 'sealed'], ['map view', 'map']] as const)('%s: eases back, clears the extension, far 4000', async (_n, key) => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    expect(r.camera.far).toBe(6192);
+    if (key === 'fog') r.flags.fog = false; else if (key === 'sealed') r.flags.sealed = true; else r.flags.map = true;
+    r.frames(0.5);
+    expect(r.ext()).not.toBeNull();
+    expect(r.camera.far).toBeLessThan(6192);
+    r.frames(1.5);
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(4000);
+  });
+
+  it('(f) NO_EFFECTS from an engaged haze restores 4000 at once, with no frame', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    r.classic();
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(4000);
+    expect(farState.fogEndM).toBe(2400);
+  });
+
+  it('without a ring, haze never shortens the retail fog and the extension output is finite and ordered', async () => {
+    const r = await rig({ tier: 'low', dd: 8 });
+    r.enable();
+    r.frames(2);
+    const o = r.ext()!({ near: 150, far: 2400 });
+    expect(o.far).toBe(2400);
+    expect(o.near).toBeGreaterThanOrEqual(0);
+    expect(o.near).toBeLessThanOrEqual(o.far);
+    expect(r.camera.far).toBe(4000);
+  });
+
+  it('reports debug info', async () => {
+    const r = await rig();
+    r.enable();
+    r.frames(0.2);
+    expect(r.infos.haze!()).toMatchObject({ on: true, target: 6000 });
   });
 });

@@ -3,7 +3,7 @@
  * post passes, composite stages and frame hooks through this, and follows the effects in force through
  * `onEffects`; it never touches install.ts, the controller or main.ts.
  */
-import { NO_EFFECTS, type GfxEffects } from './contract.js';
+import { NO_EFFECTS, type GfxEffects, type GfxState } from './contract.js';
 import type { GfxWorldEnv } from './env.js';
 import type { GfxPipeline } from './GfxPipeline.js';
 import type { RetailShaderRegistry } from './shaderRegistry.js';
@@ -26,6 +26,8 @@ export interface GfxRuntime {
   readonly pipeline: Pick<GfxPipeline, 'addPass' | 'addFrameHook' | 'addCompositeStage'>;
   readonly shader: GfxRuntimeShader;
   readonly env: () => GfxWorldEnv;
+  /** The controller's state now (the active preset moves with a shed without the effect flags changing). */
+  state(): GfxState;
   /**
    * Called synchronously whenever the effects in force OR the chosen effects change: `e` is the active preset's
    * effects while Enhanced is attached and NO_EFFECTS on the way back to Classic and on uninstall; `chosen` is the

@@ -39,7 +39,7 @@ function installed() {
     env: () => curEnv,
   });
   const rt: GfxRuntime = {
-    pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {}, debugSwitch: () => () => {}, debugInfo: () => () => {},
+    pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }), onEffects: () => () => {}, debugSwitch: () => () => {}, debugInfo: () => () => {},
   };
   installPost(rt);
   return pipeline;
