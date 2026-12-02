@@ -22,6 +22,7 @@
 import { generateLoadout, type Loadout, type LoadoutInput } from '../../agent/macro/defaultLoadout.js';
 import type { RoutineEngine } from '../../agent/RoutineEngine.js';
 import type { Route } from '@ac/shared';
+import { parseMapCoords } from '../../agent/AgentApi.js';
 import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
 import { AUTO_COPY, engineReportCopy, type AutoCopyKey } from './copy.js';
@@ -50,7 +51,15 @@ export interface AutoPlayDeps {
    * outdoorPatrolPlan; Task 6's tour in a dungeon), or why there is none (said as given). Unset: no Patrol.
    */
   patrolPlan?(): Promise<PatrolPlan | { refused: string }>;
+  /** A millisecond clock for the waypoint poll (Patrol's markers); unset: performance.now. */
+  now?(): number;
 }
+
+/** A Patrol route point for the ground markers: agent global metres (x east, z north); y is the height in metres, NaN when the ground's is wanted. */
+export interface RoutePoint { x: number; y: number; z: number }
+
+/** How often the engine's route position is read for the markers. */
+export const ROUTE_POLL_MS = 250;
 
 export interface PatrolPlan { route: Route; hold: { x: number; y: number; meters: number } | null }
 
@@ -78,6 +87,15 @@ export class AutoPlayController {
   private pendingReports: AutoCopyKey[] = [];
 
   onChange: ((s: { fight: boolean; patrol: boolean }) => void) | null = null;
+  /**
+   * Patrol's ground markers (PatrolMarkerOverlay): the route's points and the next one to walk to, fired when a run with
+   * a route starts and at each waypoint change (polled from the engine's status().nav.point every ROUTE_POLL_MS in
+   * tick), and with `[]` when the route is gone (any stop, or Patrol off).
+   */
+  onRouteProgress: ((points: ReadonlyArray<RoutePoint>, next: number) => void) | null = null;
+  private routePoints: RoutePoint[] = [];
+  private routeNext = -1;
+  private routePolledAt = -Infinity;
 
   constructor(private readonly deps: AutoPlayDeps) {}
 
@@ -178,12 +196,59 @@ export class AutoPlayController {
     // After start (which releases any hold): the patrol radius round the anchor.
     routine.setHold(plan?.hold ?? null);
     this.running = true;
+    this.startRouteProgress(plan?.route ?? null, routine);
+  }
+
+  /** The route's points to the markers and the engine's current point; none (and `[]` said) without a route. */
+  private startRouteProgress(route: Route | null, routine: RoutineEngine): void {
+    this.routePoints = [];
+    this.routeNext = -1;
+    if (route) {
+      for (const pt of route.points) {
+        const g = parseMapCoords(pt);
+        if (g) this.routePoints.push({ x: g.x, y: Number.NaN, z: g.y });
+      }
+    }
+    if (!this.routePoints.length) { this.clearRoute(); return; }
+    this.routePolledAt = (this.deps.now ?? (() => performance.now()))();
+    this.routeNext = this.routePointNow(routine);
+    this.emitRoute(this.routePoints, Math.max(0, this.routeNext));
+  }
+
+  private routePointNow(routine: RoutineEngine): number {
+    try { return routine.status().nav?.point ?? -1; } catch { return -1; }
+  }
+
+  private emitRoute(points: ReadonlyArray<RoutePoint>, next: number): void {
+    try { this.onRouteProgress?.(points, next); } catch { /* a listener never breaks the switch */ }
+  }
+
+  /** At most every ROUTE_POLL_MS: a changed engine waypoint is said to the markers. */
+  private pollRoute(): void {
+    if (!this.routePoints.length || !this.running) return;
+    const now = (this.deps.now ?? (() => performance.now()))();
+    if (now - this.routePolledAt < ROUTE_POLL_MS) return;
+    this.routePolledAt = now;
+    const routine = this.deps.routine();
+    if (!routine) return;
+    const point = this.routePointNow(routine);
+    if (point < 0 || point === this.routeNext) return;
+    this.routeNext = point;
+    this.emitRoute(this.routePoints, point);
+  }
+
+  private clearRoute(): void {
+    const had = this.routePoints.length > 0;
+    this.routePoints = [];
+    this.routeNext = -1;
+    if (had) this.emitRoute([], 0);
   }
 
   /** Stops a run this controller started without turning anything off (its lifecycle stop is ours). */
   private halt(routine: RoutineEngine): void {
     if (!this.running) return;
     this.running = false;
+    this.clearRoute();
     this.stopping = true;
     try { routine.stop('auto-play: restarting', 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
   }
@@ -198,6 +263,7 @@ export class AutoPlayController {
       try { routine.stop(`auto-play off (${reason})`, 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
     }
     this.running = false;
+    this.clearRoute();
     if (routine) {
       routine.targetFilter = null;
       routine.resumeNearestAfterFight = false;
@@ -223,6 +289,7 @@ export class AutoPlayController {
   tick(frame: { teleporting: boolean }): void {
     const rising = frame.teleporting && !this.wasTeleporting;
     this.wasTeleporting = frame.teleporting;
+    this.pollRoute();
     if (rising && (this.fight || this.patrol)) this.stop('teleport');
     if (this.pendingReports.length) {
       const lines = this.pendingReports;

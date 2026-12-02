@@ -207,7 +207,8 @@ import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
-import { AutoPlayController } from './dreamweave/autoplay/controller.js';
+import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
+import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
@@ -4204,6 +4205,10 @@ async function main() {
   });
   /** DreamWeave auto-play's switch (Auto Fight), built under autoPlayAllowed() beside the Thread-zone feed; null otherwise. */
   let autoPlay: AutoPlayController | null = null;
+  /** The Patrol route the controller last reported (agent global metres) and its next point; empty while Patrol is off. */
+  let patrolRoute: ReadonlyArray<RoutePoint> = [];
+  let patrolNext = 0;
+  let patrolMarkersAt = -Infinity;
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
@@ -9600,6 +9605,8 @@ async function main() {
     const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); }, setPatrol: (on) => { void autoPlay?.setPatrol(on); } });
     autoPlayHud = hud;
     autoPlay.onChange = (st) => hud.render(st);
+    // Patrol's ground markers: the route and its next point, placed by updatePatrolMarkers.
+    autoPlay.onRouteProgress = (points, next) => { patrolRoute = points; patrolNext = next; patrolMarkersAt = -Infinity; };
   }
   const loginCompleteNotifier = new LoginCompleteNotifier({
     send: () => {
@@ -21104,6 +21111,29 @@ async function main() {
     sceneManager.scene.add(warm);
     rendererWarmup?.precompile(warm);
   }
+  // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
+  // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
+  const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
+  const patrolScratch: RoutePoint[] = [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }];
+  function updatePatrolMarkers(now: number): void {
+    if (now - patrolMarkersAt < 250) return;
+    patrolMarkersAt = now;
+    const n = patrolRoute.length;
+    if (!n || !autoPlay?.state.patrol || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { patrolMarkers.clear(); return; }
+    const inDungeon = playerInDungeon;
+    const lbX = ((dungeonLandblockId >>> 24) & 0xff) * 192, lbY = ((dungeonLandblockId >>> 16) & 0xff) * 192;
+    const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : { localX: 0, localY: 0 };
+    const shown = Math.min(patrolScratch.length, n);
+    const start = ((Math.trunc(patrolNext) % n) + n) % n;
+    for (let i = 0; i < shown; i++) {
+      const p = patrolRoute[(start + i) % n];
+      const out = patrolScratch[i];
+      out.x = inDungeon ? p.x - lbX - off.localX : p.x;
+      out.z = inDungeon ? p.z - lbY - off.localY : p.z;
+      out.y = Number.isFinite(p.y) ? p.y : inDungeon ? playerFeetY : (terrainCollision.getHeightAt(out.x, out.z) ?? playerFeetY);
+    }
+    patrolMarkers.setPoints(shown === patrolScratch.length ? patrolScratch : patrolScratch.slice(0, shown), 0);
+  }
   let questMarkersAt = 0;
   let questMarkersOn = false;
   function updateQuestMarkers(now: number): void {
@@ -21150,7 +21180,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePatrolMarkers(now); goArrow?.frame(); }
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
