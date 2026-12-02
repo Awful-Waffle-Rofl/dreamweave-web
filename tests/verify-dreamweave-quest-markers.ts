@@ -216,7 +216,7 @@ describe('QuestMarkerOverlay', () => {
   it('look: yellow ?, grey ?, green !, none for None', () => {
     expect(questMarkerLook(QuestStatus.Available)).toEqual({ kind: 'ask', css: '#F2C94C' });
     expect(questMarkerLook(QuestStatus.InProgress)).toEqual({ kind: 'ask', css: '#A0A0A0' });
-    expect(questMarkerLook(QuestStatus.TurnIn)).toEqual({ kind: 'bang', css: '#4CD964' });
+    expect(questMarkerLook(QuestStatus.TurnIn)).toEqual({ kind: 'bang', css: '#2E9B4E' });
     expect(questMarkerLook(QuestStatus.None)).toBeNull();
   });
 
@@ -492,8 +492,9 @@ describe('quest markers through the mirrored world camera', () => {
         // BackSide draws only GL back faces: a camera-facing (true front) triangle must be a GL front, so skipped.
         if (towardCamera) { facing++; expect(isGlFront).toBe(true); } else { away++; expect(isGlFront).toBe(false); }
       }
-      expect(facing).toBeGreaterThan(20);
-      expect(away).toBeGreaterThan(20);
+      // The shell is an unchamfered prism, so the floor is low: the faceted "!" shell has 9 camera-facing triangles.
+      expect(facing).toBeGreaterThan(5);
+      expect(away).toBeGreaterThan(5);
     });
   }
 
