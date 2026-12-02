@@ -20,6 +20,14 @@
  * channel can still exceed 1.3 (a saturated source's dominant channel). Debug switch `bloomInputCap` (on by
  * default) lifts the cap for gfx-ab A/B captures.
  *
+ * The sky is left out of what the halo is made of: the high pass reads the scene's depth (the pipeline resolves it before
+ * any pass runs) and passes nothing where the depth is the cleared far value, 1.0, which only the sky leaves (every sky layer
+ * draws with depthWrite off; the AO pass tells the sky apart the same way). A noon sky sits near the 0.92 threshold over most
+ * of the frame, and three's composite adds about strength x 3 (0.66) of the blurred high pass back, so with the sky in the
+ * input Medium and High washed the whole sky out to a near-white glare and the clouds to a faint lavender (owner report,
+ * 2026-12-02). Retail sky objects have no glow, so the sun's own disc does not bloom either. Debug switch `bloomSkyMask`
+ * (on by default) puts the sky back in for gfx-ab A/B captures.
+ *
  * `hdr: true` (wave B invariant). Uniform names start with `dwB`.
  *
  * UnrealBloomPass state (three 0.186, examples/jsm/postprocessing/UnrealBloomPass.js, `render`): it saves the
@@ -49,6 +57,20 @@ export const HIGH_PASS_PARS = 'uniform sampler2D tDiffuse;';
  * infinite, the scale 0, and inf * 0 a NaN that the blur would spread.
  */
 export const HIGH_PASS_TEXEL_CAPPED = 'vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb = min( texel.rgb, vec3( 65504.0 ) ); texel.rgb *= min( 1.0, dwBCap / max( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );';
+/**
+ * The sky mask, right after the capped read: a texel whose scene depth is the cleared far value (the sky) feeds the halo nothing.
+ * `dwBSky` is 0 while no depth texture is bound (or the debug switch is off), so the read is then three's.
+ */
+export const HIGH_PASS_SKY_MASK = 'if ( dwBSky > 0.5 && texture2D( dwBDepth, vUv ).r >= 1.0 ) texel = vec4( 0.0 );';
+
+/**
+ * What the high pass reads for one texel, as HIGH_PASS_TEXEL_CAPPED plus HIGH_PASS_SKY_MASK compute it (a CPU model for tests and
+ * tools): nothing where the mask is on and the scene depth is the cleared far value (the sky), else the capped texel.
+ */
+export function highPassInput(rgb: readonly [number, number, number], depth: number, cap: number, skyMask: boolean): [number, number, number] {
+  if (skyMask && depth >= 1) return [0, 0, 0];
+  return capTexel(rgb, cap);
+}
 
 /** Rec. 709 luminance weights: the high-pass shader's own `luminance()` (three's common chunk) and the cap's. */
 export const BLOOM_LUMA = [0.2126, 0.7152, 0.0722] as const;
@@ -76,14 +98,23 @@ export interface BloomPass extends GfxPass {
   readonly bloom: UnrealBloomPass | null;
   /** The `bloomInputCap` debug switch: false lifts the high-pass input cap (the look before the portal-glow fix). */
   setDebugCap(on: boolean): void;
+  /** The `bloomSkyMask` debug switch: false lets the sky feed the halo again (the look before the bright-sky fix). */
+  setDebugSkyMask(on: boolean): void;
+}
+
+/** The sky mask's uniforms: the scene depth texture and whether the mask applies (see HIGH_PASS_SKY_MASK). */
+export interface SkyMaskUniforms {
+  dwBDepth: THREE.IUniform<THREE.Texture | null>;
+  dwBSky: THREE.IUniform<number>;
 }
 
 /**
- * Caps the high-pass filter's input at `cap` (uniform `dwBCap`). Returns false, changing nothing, when the shader
+ * Caps the high-pass filter's input at `cap` (uniform `dwBCap`) and, given `sky`, masks the sky out of it (HIGH_PASS_SKY_MASK).
+ * Returns false, changing nothing, when the shader
  * is already capped (the capped line still contains three's anchor, so a second pass would stack a second scale
  * and redeclare `dwBCap`), or when three's shader no longer has the anchors (each must appear exactly once).
  */
-export function capHighPass(m: THREE.ShaderMaterial, cap: THREE.IUniform<number>): boolean {
+export function capHighPass(m: THREE.ShaderMaterial, cap: THREE.IUniform<number>, sky?: SkyMaskUniforms): boolean {
   const fs = m.fragmentShader;
   if (fs.includes('uniform float dwBCap;')) {
     console.warn('[gfx] bloom high pass is already capped, the input cap is not applied twice');
@@ -95,9 +126,12 @@ export function capHighPass(m: THREE.ShaderMaterial, cap: THREE.IUniform<number>
     return false;
   }
   m.uniforms.dwBCap = cap;
+  if (sky) { m.uniforms.dwBDepth = sky.dwBDepth; m.uniforms.dwBSky = sky.dwBSky; }
+  const pars = sky ? 'uniform float dwBCap;\nuniform sampler2D dwBDepth;\nuniform float dwBSky;' : 'uniform float dwBCap;';
+  const texel = sky ? `${HIGH_PASS_TEXEL_CAPPED} ${HIGH_PASS_SKY_MASK}` : HIGH_PASS_TEXEL_CAPPED;
   m.fragmentShader = fs
-    .replace(HIGH_PASS_PARS, () => `${HIGH_PASS_PARS}\nuniform float dwBCap;`)
-    .replace(HIGH_PASS_TEXEL, () => HIGH_PASS_TEXEL_CAPPED);
+    .replace(HIGH_PASS_PARS, () => `${HIGH_PASS_PARS}\n${pars}`)
+    .replace(HIGH_PASS_TEXEL, () => texel);
   m.needsUpdate = true;
   return true;
 }
@@ -112,11 +146,13 @@ export function createBloomPass(): BloomPass {
   // Whether the pass was enabled the last time the pipeline asked (it asks every frame, before it calls `resize`).
   let wanted = false;
   const capUniform: THREE.IUniform<number> = { value: BLOOM_INPUT_CAP };
+  const sky: SkyMaskUniforms = { dwBDepth: { value: null }, dwBSky: { value: 0 } };
+  let skyMaskOn = true;
 
   const alloc = (width: number, height: number): UnrealBloomPass => {
     if (!bloom) {
       bloom = new UnrealBloomPass(new THREE.Vector2(width, height), BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD);
-      capHighPass(bloom.materialHighPassFilter, capUniform);
+      capHighPass(bloom.materialHighPassFilter, capUniform, sky);
     } else bloom.setSize(width, height);
     return bloom;
   };
@@ -128,6 +164,7 @@ export function createBloomPass(): BloomPass {
     enabled: (effects, env) => (wanted = effects.bloom && !env.sealedInterior()),
     get bloom() { return bloom; },
     setDebugCap(on: boolean) { capUniform.value = on ? BLOOM_INPUT_CAP : NO_CAP; },
+    setDebugSkyMask(on: boolean) { skyMaskOn = on; },
     // The bloom's mip chain is the costly allocation, so Low (and a sealed interior) never pays for it until
     // the pass first renders; one that holds a bloom follows the size.
     resize(width, height) { if (wanted || bloom) alloc(width, height); },
@@ -138,6 +175,10 @@ export function createBloomPass(): BloomPass {
       b.strength = BLOOM_STRENGTH;
       b.radius = BLOOM_RADIUS;
       b.threshold = BLOOM_THRESHOLD;
+      // The scene depth (resolved by the pipeline before the passes): the sky is where it is still the cleared 1.0.
+      const depth = ctx.sceneTarget?.depthTexture ?? null;
+      sky.dwBDepth.value = depth;
+      sky.dwBSky.value = skyMaskOn && depth ? 1 : 0;
       copyUniforms.dwBTex.value = input;
       renderer.setRenderTarget(output);
       copy.render(renderer);

@@ -20,11 +20,14 @@ import {
   AO_MAX_DIST, AO_RADIUS, AO_RANGE_FADE, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, aoRangeWeight, createAoPass, glslFloat,
 } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
 import {
-  BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, BLOOM_LUMA, capHighPass, capTexel, createBloomPass,
+  BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_SKY_MASK, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, BLOOM_LUMA, capHighPass, capTexel, createBloomPass,
+  highPassInput,
   type BloomPass,
 } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
+import { SKYBRIGHT_TABLE, SKYBRIGHT_UNMASKED_MIN_PCT } from '../tools/lib/gfx-ab-expect/skybright.ts';
+import { DEBUG_DEFAULTS } from '../tools/lib/gfx-ab-lib.ts';
 
 const fx = (patch: Partial<GfxEffects>): GfxEffects => ({ ...NO_EFFECTS, ...patch });
 const env = (sealed: boolean): GfxWorldEnv => ({ ...NULL_ENV, sealedInterior: () => sealed });
@@ -58,7 +61,7 @@ describe('Phase 2: registration', () => {
     expect(installed().passIds).toEqual(['ao', 'bloom']); // nothing global: a second install is independent
   });
 
-  it('registers no composite stage, frame hook or shader step; one debug switch, bloomInputCap, which drives the installed bloom', () => {
+  it('registers no composite stage, frame hook or shader step; two debug switches, bloomInputCap and bloomSkyMask, which drive the installed bloom', () => {
     const add = vi.fn(), hook = vi.fn(), stage = vi.fn(), debugSwitch = vi.fn((_name: string, _fn: (on: boolean) => void) => () => {});
     const addPass = vi.fn((_p: unknown) => () => {});
     installPost({
@@ -66,7 +69,7 @@ describe('Phase 2: registration', () => {
       shader: { add }, env: () => NULL_ENV, onEffects: () => () => {}, debugSwitch,
     } as unknown as GfxRuntime);
     expect([add, hook, stage].map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
-    expect(debugSwitch.mock.calls.map((c) => c[0])).toEqual(['bloomInputCap']);
+    expect(debugSwitch.mock.calls.map((c) => c[0])).toEqual(['bloomInputCap', 'bloomSkyMask']);
     // the switch's callback reaches the bloom pass that was installed (not a copy): off lifts the cap, on restores it
     const bloom = addPass.mock.calls.map((c) => c[0] as BloomPass).find((p) => p.id === 'bloom')!;
     bloom.enabled(fx({ bloom: true }), env(false));
@@ -574,6 +577,85 @@ describe('Phase 2: the passes alone', () => {
     bloom.render({ renderer: r.asRenderer(), width: 64, height: 64 } as never, new THREE.Texture(), new THREE.WebGLRenderTarget(64, 64));
     expect(bloom.bloom).not.toBeNull();
     expect(r.draws.some(isCopy)).toBe(true);
+  });
+});
+
+describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and High washed the noon sky to white)', () => {
+  /** One Enhanced frame with bloom on outdoors, after `switches` ran on the registered bloomSkyMask callbacks; returns the high-pass draw (what the GPU got). */
+  function bloomFrame(switches?: (registered: Array<(on: boolean) => void>) => void) {
+    let bloom: BloomPass | null = null;
+    const r = fakeRenderer();
+    effects = fx({ bloom: true });
+    curEnv = NULL_ENV;
+    const pipeline = new GfxPipeline({
+      scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }),
+      env: () => curEnv,
+    });
+    const rt: GfxRuntime = {
+      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {},
+      debugSwitch: (name, fn) => { if (name === 'bloomSkyMask') registered.push(fn); return () => {}; }, debugInfo: () => () => {},
+    };
+    const registered: Array<(on: boolean) => void> = [];
+    const addPass = pipeline.addPass.bind(pipeline);
+    pipeline.addPass = ((p: BloomPass) => { if (p.id === 'bloom') bloom = p; return addPass(p); }) as typeof pipeline.addPass;
+    installPost(rt);
+    switches?.(registered);
+    pipeline.renderFrame(r.asRenderer(), () => {});
+    return { hp: r.draws.find((d) => d.mat === bloom!.bloom!.materialHighPassFilter)! };
+  }
+
+  it('the high pass gets the scene target depth texture and the mask on: the sky (cleared depth 1.0) feeds the halo nothing', () => {
+    const { hp } = bloomFrame();
+    expect(hp).toBeTruthy();
+    const depth = hp.uniforms.dwBDepth as THREE.DepthTexture;
+    expect(depth?.isDepthTexture).toBe(true);
+    expect([depth.image.width, depth.image.height]).toEqual([800, 600]); // the scene target's own depth, at its size
+    expect(hp.uniforms.dwBSky).toBe(1);
+    // the program the GPU runs declares both uniforms and masks right after the capped read
+    const fs = hp.mat.fragmentShader;
+    expect(fs).toContain(`${HIGH_PASS_TEXEL_CAPPED} ${HIGH_PASS_SKY_MASK}`);
+    expect(fs.split(HIGH_PASS_SKY_MASK).length - 1).toBe(1);
+    expect(fs.indexOf('uniform sampler2D dwBDepth;')).toBeLessThan(fs.indexOf(HIGH_PASS_SKY_MASK));
+    expect(fs.indexOf('uniform float dwBSky;')).toBeLessThan(fs.indexOf(HIGH_PASS_SKY_MASK));
+  });
+
+  it('the bloomSkyMask switch (gfx-ab) turns the mask off and back on; it is registered with the default on', () => {
+    expect(bloomFrame((s) => { expect(s).toHaveLength(1); s[0](false); }).hp.uniforms.dwBSky).toBe(0);
+    expect(bloomFrame((s) => { s[0](false); s[0](true); }).hp.uniforms.dwBSky).toBe(1);
+    expect(DEBUG_DEFAULTS.bloomSkyMask).toBe(true);
+  });
+
+  it('with no scene depth bound (bloom drawn outside the pipeline) the mask is off, so three\'s read is unchanged', () => {
+    const r = fakeRenderer();
+    const bloom = createBloomPass();
+    bloom.render({ renderer: r.asRenderer(), width: 64, height: 64 } as never, new THREE.Texture(), new THREE.WebGLRenderTarget(64, 64));
+    const hp = r.draws.find((d) => d.mat === bloom.bloom!.materialHighPassFilter)!;
+    expect([hp.uniforms.dwBDepth, hp.uniforms.dwBSky]).toEqual([null, 0]);
+  });
+
+  it('the high-pass input model: a sky texel (depth 1.0) gives nothing, a world texel at any depth below 1 the capped colour', () => {
+    const skyBlue: [number, number, number] = [0.85, 0.92, 1.0]; // a pale noon sky, luminance 0.92: right at the threshold
+    expect(highPassInput(skyBlue, 1, BLOOM_INPUT_CAP, true)).toEqual([0, 0, 0]);
+    expect(highPassInput([3, 3, 3], 1, BLOOM_INPUT_CAP, true)).toEqual([0, 0, 0]); // the sun's disc too
+    // far terrain is depth 0.99999 or so in a 24-bit buffer, never exactly 1: it still blooms as before
+    expect(highPassInput(skyBlue, 0.99999, BLOOM_INPUT_CAP, true)).toEqual(capTexel(skyBlue, BLOOM_INPUT_CAP));
+    expect(highPassInput([4, 1.5, 0.2], 0.5, BLOOM_INPUT_CAP, true)).toEqual(capTexel([4, 1.5, 0.2], BLOOM_INPUT_CAP));
+    // switch off: the sky is read as before the fix
+    expect(highPassInput(skyBlue, 1, BLOOM_INPUT_CAP, false)).toEqual(capTexel(skyBlue, BLOOM_INPUT_CAP));
+    expect(HIGH_PASS_SKY_MASK).toBe('if ( dwBSky > 0.5 && texture2D( dwBDepth, vUv ).r >= 1.0 ) texel = vec4( 0.0 );');
+  });
+
+  it('capHighPass without the sky uniforms caps only (the shape the cap tests pin)', () => {
+    const m = new THREE.ShaderMaterial({ fragmentShader: `${HIGH_PASS_PARS}\nvoid main() { ${HIGH_PASS_TEXEL} }`, uniforms: {} });
+    expect(capHighPass(m, { value: 1.3 })).toBe(true);
+    expect([m.fragmentShader.includes(HIGH_PASS_SKY_MASK), 'dwBDepth' in m.uniforms, 'dwBSky' in m.uniforms]).toEqual([false, false, false]);
+  });
+
+  it('gfx-ab skybright: bloom alone is identical on the sky scene, and its unmasked control must differ', () => {
+    const row = (a: string, b: string) => SKYBRIGHT_TABLE.rows.filter((r) => r.scene === 'holtburg-noon-clouds' && r.a === a && r.b === b);
+    expect(row('fx:none', 'fx:bloom')[0]).toMatchObject({ expect: 'identical' });
+    expect(row('fx:none', 'fx:bloom+bloomSkyMask=0')[0]).toMatchObject({ expect: 'differs', minPctOver: SKYBRIGHT_UNMASKED_MIN_PCT });
+    expect(resolveExpect('skybright').scenes.map((s) => s.name)).toEqual(['holtburg-noon-clouds', 'holtburg-noon-horizon']);
   });
 });
 
