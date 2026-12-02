@@ -57,6 +57,7 @@ export interface DrainReadings {
   /**
    * When the backlog ended (the queue emptied, or a queued event began a new
    * hold), or null: none yet, still draining, or dropped by the gate's clear().
+   * A release with nothing queued sets startedAt = endedAt (events 0).
    */
   endedAt: number | null;
 }
@@ -73,7 +74,8 @@ export interface DrainSlicerDeps {
   /** setTimeout; returns a cancel function. */
   setTimer?: (cb: () => void, ms: number) => () => void;
   log?: (msg: string) => void;
-  warn?: (msg: string, err: unknown) => void;
+  /** A backlog handler threw (default console.error). */
+  error?: (msg: string, err: unknown) => void;
   budgetMs?: number;
   deadlineMs?: number;
 }
@@ -101,7 +103,7 @@ export function createDrainSlicer(deps: DrainSlicerDeps = {}): PageDrainSlicer {
   const requestFrame = deps.requestFrame ?? defaultRequestFrame;
   const setTimer = deps.setTimer ?? defaultSetTimer;
   const log = deps.log ?? ((msg: string) => console.log(msg));
-  const warn = deps.warn ?? ((msg: string, err: unknown) => console.warn(msg, err));
+  const error = deps.error ?? ((msg: string, err: unknown) => console.error(msg, err));
   let r = emptyDrainReadings('sliced');
   return {
     budgetMs: deps.budgetMs ?? DRAIN_SLICE_BUDGET_MS,
@@ -133,6 +135,11 @@ export function createDrainSlicer(deps: DrainSlicerDeps = {}): PageDrainSlicer {
       };
     },
     onSlice(st: DrainSliceStats): void {
+      if (st.empty) {
+        // Nothing was queued: a backlog of 0 events that ended at its release.
+        r = { ...emptyDrainReadings('sliced'), startedAt: st.backlogStartedAt, endedAt: st.endedAt };
+        return;
+      }
       if (st.first || r.startedAt === null) r = { ...emptyDrainReadings('sliced'), startedAt: st.backlogStartedAt };
       r.events += st.events;
       r.slices++;
@@ -147,7 +154,7 @@ export function createDrainSlicer(deps: DrainSlicerDeps = {}): PageDrainSlicer {
       }
     },
     onDispatchError(err: unknown): void {
-      try { warn('[AC] session gate backlog: a handler threw; the backlog goes on', err); } catch { /* ignore */ }
+      try { error('[AC] session gate backlog: a handler threw; the backlog goes on', err); } catch { /* ignore */ }
     },
     get readings(): DrainReadings { return { ...r }; },
   };

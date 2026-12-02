@@ -17,7 +17,9 @@
  * (h) With no animation frames (a hidden tab) the fallback timer advances.
  * (i) End to end with a real HudFirstBuild: the login dispatches alone one
  *     frame after the last HUD step; 38 creates follow over many frames.
- * (j) The switch parser and the HUD-first default rule; `__ac.drain` shapes.
+ * (j) The switch parser and the HUD-first default rule; `__ac.drain` shapes,
+ *     including a dropped backlog (endedAt null) and an empty one.
+ * (k) A push re-entrant to the gating dispatch queues (never drains inline).
  *
  * Every queue here carries main.ts's four hooks (gateFor, passThrough,
  * beforeRelease, afterRelease calling a real HudFirstBuild.endHold).
@@ -78,6 +80,24 @@ class FakeScheduler {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** Run `fn` with the process's unhandledRejection listeners swapped for a recorder (restored after). */
+async function captureUnhandledRejections(fn: () => Promise<void>): Promise<unknown[]> {
+  const caught: unknown[] = [];
+  const saved = process.listeners('unhandledRejection');
+  process.removeAllListeners('unhandledRejection');
+  const record = (reason: unknown): void => { caught.push(reason); };
+  process.on('unhandledRejection', record);
+  try {
+    await fn();
+    await settle();
+    await settle();
+  } finally {
+    process.removeListener('unhandledRejection', record);
+    for (const l of saved) process.on('unhandledRejection', l);
+  }
+  return caught;
+}
 function deferred() { let resolve!: () => void; const p = new Promise<void>((r) => { resolve = r; }); return { p, resolve }; }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -148,11 +168,15 @@ interface HarnessOpts {
   /** HUD build steps (each costs stepMs). */
   hudSteps?: number;
   stepMs?: number;
+  /** Runs inside a dispatch, after it is logged (re-entrant pushes). */
+  during?: (e: Ev, q: GatedEventQueue<Ev>) => void;
 }
 
 function harness(o: HarnessOpts = {}) {
   const sched = new FakeScheduler();
   const log: string[] = [];
+  /** gateFor evaluations and dispatches, interleaved, by event id. */
+  const trace: string[] = [];
   const errors: unknown[] = [];
   let gameStarted = false;
   let tunnelOpenedByGate = false;
@@ -175,7 +199,7 @@ function harness(o: HarnessOpts = {}) {
   });
   const slicer = createDrainSlicer({
     now: sched.now, requestFrame: sched.requestFrame, setTimer: sched.setTimer,
-    log: () => {}, warn: (_m, err) => { errors.push(err); },
+    log: () => {}, error: (_m, err) => { errors.push(err); },
   });
   const beforeReleaseCalls: string[][] = [];
   q = new GatedEventQueue<Ev>({
@@ -183,6 +207,8 @@ function harness(o: HarnessOpts = {}) {
     dispatch: (e) => {
       sched.t += o.cost?.(e) ?? 1;
       log.push(e === LOGIN ? 'startGame' : `dispatch ${e.id}`);
+      trace.push(`dispatch ${e.id}`);
+      o.during?.(e, q);
       if (e === LOGIN) { gameStarted = true; gameplayUi.enter(); tunnelOpenedByGate = false; }
       if (e.id.startsWith('throw')) throw new Error(`handler ${e.id}`);
     },
@@ -190,7 +216,7 @@ function harness(o: HarnessOpts = {}) {
       if (e.type === 'disconnected') q.clear();
       return LIFECYCLE.has(e.type);
     },
-    gateFor: (e) => (o.gates?.get(e.id) ?? null) ?? hud.gateFor(e) ?? null,
+    gateFor: (e) => { trace.push(`gate? ${e.id}`); return (o.gates?.get(e.id) ?? null) ?? hud.gateFor(e) ?? null; },
     beforeRelease: (queued) => {
       beforeReleaseCalls.push(queued().map((e) => e.id));
       // main.ts: `if (!sd || hudFirst.holdingLogin) return null` - DreamWeave has no streaming DATs, so always null.
@@ -215,7 +241,7 @@ function harness(o: HarnessOpts = {}) {
     expect(log).toContain('startGame');
     expect(q.isHolding).toBe(false);
   };
-  return { sched, log, errors, q, hud, slicer, frame, creates, dispatched, loginWithBacklog, beforeReleaseCalls };
+  return { sched, log, trace, errors, q, hud, slicer, frame, creates, dispatched, loginWithBacklog, beforeReleaseCalls };
 }
 
 describe('drain slice: no slicer (a)', () => {
@@ -267,6 +293,9 @@ describe('drain slice: slices (c)', () => {
     }
     expect(perFrame).toEqual([3, 3, 3, 1]);
     expect(h.dispatched()).toEqual(h.creates(10).map((e) => e.id));
+    // gateFor runs for each event just before its own dispatch, never ahead of an earlier one's.
+    const fromRelease = h.trace.slice(h.trace.indexOf('dispatch player') + 1);
+    expect(fromRelease).toEqual(h.creates(10).flatMap((e) => [`gate? ${e.id}`, `dispatch ${e.id}`]));
     expect(h.q.queuedCount).toBe(0);
     const r = h.slicer.readings;
     expect(r.events).toBe(10);
@@ -356,6 +385,11 @@ describe('drain slice: a backlog event that gates (e)', () => {
     expect(h.dispatched()).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
     while (h.q.isDraining) await h.frame();
     expect(h.dispatched()).toEqual(['c1', 'c2', 'c3', 'c4', 'c5', 'c6']);
+    // c3 is evaluated once (it gated), and its release dispatches it without asking again.
+    expect(h.trace.slice(h.trace.indexOf('dispatch player') + 1)).toEqual([
+      'gate? c1', 'dispatch c1', 'gate? c2', 'dispatch c2', 'gate? c3', 'dispatch c3',
+      'gate? c4', 'dispatch c4', 'gate? c5', 'dispatch c5', 'gate? c6', 'dispatch c6',
+    ]);
   });
 });
 
@@ -410,10 +444,15 @@ describe('drain slice: a throwing dispatch (g)', () => {
     g.q.push({ type: 'message', id: 'throwGate' });
     g.q.push({ type: 'message', id: 'after1' });
     expect(g.q.isHolding).toBe(true);
-    throwingLogin.resolve();
-    await settle();
-    expect(g.errors.length).toBe(1);
+    // The handler's error still escapes as an unhandled rejection (the error reporter's), as without a slicer.
+    const rejections = await captureUnhandledRejections(async () => {
+      throwingLogin.resolve();
+      await settle();
+    });
+    expect(rejections.map((e) => (e as Error).message)).toEqual(['handler throwGate']);
+    expect(g.errors).toEqual([]);
     expect(g.q.isDraining).toBe(true);
+    expect(g.log).toEqual(['dispatch throwGate', 'afterRelease']);
     await g.frame();
     expect(g.dispatched()).toEqual(['throwGate', 'after1']);
     expect(g.q.isDraining).toBe(false);
@@ -554,5 +593,51 @@ describe('drain slice: switches and readings (j)', () => {
     tele.resolve(); await settle();
     while (q2.isDraining) await h.frame();
     expect(h.slicer.readings).toMatchObject({ events: 1, slices: 1 });
+  });
+});
+
+describe('drain slice: readings edge cases (j)', () => {
+  it('a backlog dropped mid-slice by a pushed disconnected keeps endedAt null', async () => {
+    const h = harness({
+      cost: () => 5,
+      during: (e, q) => { if (e.id === 'c2') q.push({ type: 'disconnected', id: 'dc' }); },
+    });
+    await h.loginWithBacklog(h.creates(5));
+    await h.frame();
+    expect(h.dispatched()).toEqual(['c1', 'c2', 'dc']);
+    expect(h.q.isDraining).toBe(false);
+    const r = h.slicer.readings;
+    expect(r.events).toBe(2);
+    expect(r.startedAt).not.toBeNull();
+    expect(r.endedAt).toBeNull();
+  });
+
+  it('a release with nothing queued: events 0, startedAt = endedAt = the release, no slice', async () => {
+    const h = harness({ cost: () => 5 });
+    h.q.push(LOGIN);
+    await h.frame(); await h.frame(); await h.frame();
+    expect(h.log).toContain('startGame');
+    expect(h.q.isDraining).toBe(false);
+    expect(h.sched.pendingFrames).toBe(0);
+    const r = h.slicer.readings;
+    expect(r).toMatchObject({ mode: 'sliced', events: 0, slices: 0, maxSliceMs: 0, totalMs: 0, deadlineFired: false });
+    expect(r.startedAt).toBe(h.sched.t);
+    expect(r.endedAt).toBe(r.startedAt);
+  });
+});
+
+describe('drain slice: a push re-entrant to the gating dispatch (k)', () => {
+  it('queues behind the backlog instead of draining it inline', async () => {
+    const h = harness({
+      cost: () => 5,
+      during: (e, q) => { if (e === LOGIN) { q.push({ type: 'message', id: 'inner' }); q.push({ type: 'connected', id: 'life' }); } },
+    });
+    await h.loginWithBacklog(h.creates(3));
+    // The release task: the login, the lifecycle event (passes through), afterRelease. Nothing from the backlog.
+    expect(h.dispatched()).toEqual(['life']);
+    expect(h.q.queuedCount).toBe(4);
+    expect(h.q.isDraining).toBe(true);
+    while (h.q.isDraining) await h.frame();
+    expect(h.dispatched()).toEqual(['life', 'c1', 'c2', 'c3', 'inner']);
   });
 });
