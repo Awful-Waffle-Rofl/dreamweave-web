@@ -2,6 +2,8 @@
  * gfx-ab rows owned by far haze (effect `haze`, on from Low): a longer fog end by tier, eased, and a fog colour taken from the sky
  * in the view direction (a 16 px cube probe of the sky).
  *
+ * Far shading (`farShading`, PR 2) adds one judged row on far-hill and a dusk info row (FARSHADING_MIN_PCT below).
+ *
  * Scenes: `far-hill` is the far-distance spike's vantage 1 (a hilltop looking east over a long valley) at noon; `far-hill-sunset`
  * is the same view near dusk with a non-Sunny day group pinned (DAY_GROUP_SUNSET below says which and why); `far-hill-night` is
  * the same view at night, report only, for the look review.
@@ -48,6 +50,12 @@ export const HAZE_PROBE_MIN_PCT = 3;
 /** The haze colour against no effect at all (11.00 and 7.89 measured). */
 export const HAZE_VS_NONE_MIN_PCT = 3;
 
+/**
+ * farShading (PR 2): the reduced-LOD blocks lit from full-resolution normals. Its row against fx:none on far-hill: SET FROM THE
+ * FIRST LIVE RUNS (provisional floor until then).
+ */
+export const FARSHADING_MIN_PCT = 0.5;
+
 export const FAR_TABLE: GfxExpectTable = {
   id: 'far',
   scenes: [FAR_HILL_NOON, FAR_HILL_SUNSET, FAR_HILL_NIGHT],
@@ -60,6 +68,11 @@ export const FAR_TABLE: GfxExpectTable = {
       scene: 'far-hill', a: 'fx:none', b: 'fx:haze', expect: 'differs', minPctOver: HAZE_VS_NONE_MIN_PCT,
       note: 'the sky-matched fog colour moves the far frame',
     },
+    {
+      scene: 'far-hill', a: 'fx:none', b: 'fx:farShading', expect: 'differs', minPctOver: FARSHADING_MIN_PCT,
+      note: 'far terrain lit from full-res normals moves the far hills (a rebuild that never happened leaves these identical)',
+    },
+    { scene: 'far-hill-sunset', a: 'fx:none', b: 'fx:farShading', expect: 'any', note: 'far shading at dusk: report only' },
     { scene: 'far-hill-sunset', a: 'fx:haze', b: 'fx:haze-probe', expect: 'any', note: 'the probe at dusk: report only' },
     { scene: 'far-hill-sunset', a: 'fx:none', b: 'fx:haze', expect: 'any', note: 'the haze colour at dusk: report only' },
     { scene: 'far-hill-night', a: 'fx:haze', b: 'fx:haze-probe', expect: 'any', note: 'the probe at night: report only' },

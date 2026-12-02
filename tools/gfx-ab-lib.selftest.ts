@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
+import { FARSHADING_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS } from './lib/gfx-ab-expect/water.ts';
 import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
 import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
@@ -117,7 +118,8 @@ eq('fx:skydetail-probe: high, ONLY skydetail on, debug skydetailProbe on', [vari
 eq('fx:haze-probe: high, ONLY haze on, debug hazeProbe on', [variantSpec('fx:haze-probe').preset, on(variantSpec('fx:haze-probe').effects), variantSpec('fx:haze-probe').debug], ['high', ['haze'], { hazeProbe: true }]);
 eq('hazeProbe defaults off (what a reset restores)', DEBUG_DEFAULTS.hazeProbe, false);
 eq('the far table exists: base rows plus the haze rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
-eq('far-hill floors are 3% (two live runs measured 11.08/11.00 and 7.98/7.89)', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill').map((r) => [r.b, r.minPctOver ?? null]), [['fx:haze-probe', 3], ['fx:haze', 3]]);
+eq('far-hill floors: haze 3% (two live runs measured 11.08/11.00 and 7.98/7.89), farShading from its live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill').map((r) => [r.a ?? 'classic', r.b, r.expect, r.minPctOver ?? null]), [['fx:haze', 'fx:haze-probe', 'differs', 3], ['fx:none', 'fx:haze', 'differs', 3], ['fx:none', 'fx:farShading', 'differs', FARSHADING_MIN_PCT]]);
+eq('fx:farShading: high, ONLY farShading on, no debug switch', [variantSpec('fx:farShading').preset, on(variantSpec('fx:farShading').effects), variantSpec('fx:farShading').debug], ['high', ['farShading'], {}]);
 eq('newSceneReport records the day group the pin reported (pin.name), and none when the pin names none', ((s) => [newSceneReport(s, { name: 'Clear' }).dayGroup, JSON.parse(JSON.stringify(newSceneReport(s, { name: 'Clear' }))).dayGroup, 'dayGroup' in newSceneReport(s, { name: null }), 'dayGroup' in newSceneReport(s, null), newSceneReport(s, { name: 'Sunny' }).rows.length])(runScenes('far').find((x) => x.name === 'far-hill-sunset')!), ['Clear', 'Clear', false, false, 0]);
 eq('far-hill-sunset pins a non-Sunny day group; far-hill keeps the stock Sunny pin', [runScenes('far').find((x) => x.name === 'far-hill')?.dayGroup, ((g) => typeof g === 'string' && g !== 'Sunny')(runScenes('far').find((x) => x.name === 'far-hill-sunset')?.dayGroup)], [undefined, true]);
 eq('the far table carries the classic@end row and the two haze rows on far-hill', ((rows) => [rows.some((r) => r.b === 'classic@end'), rows.some((r) => r.scene === 'far-hill' && r.a === 'fx:haze' && r.b === 'fx:haze-probe' && r.expect === 'differs'), rows.some((r) => r.scene === 'far-hill' && r.a === 'fx:none' && r.b === 'fx:haze' && r.expect === 'differs')])(planFor('far', ['classic']).rows), [true, true, true]);
