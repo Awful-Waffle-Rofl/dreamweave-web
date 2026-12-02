@@ -296,7 +296,7 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
     expect(log).toEqual(['afterRelease']);
   });
 
-  it('a GameplayUiShow.reset() mid-wait (link-dead teardown before the gate clears): no build, resolves', async () => {
+  it('a GameplayUiShow.reset() mid-wait (link-dead teardown before the gate clears): no build, and its promise is never resolved', async () => {
     const sched = new FakeScheduler();
     const log: string[] = [];
     const gameplayUi = new GameplayUiShow(() => { log.push('build'); });
@@ -312,7 +312,61 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
     gameplayUi.reset();
     sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2);
     expect(log).toEqual([]);
-    expect(await isSettled(p)).toBe(true);
+    // A reset never resolves: the gate may hold something else by now. The gate's clear() drops this promise.
+    expect(await isSettled(p)).toBe(false);
+  });
+
+  it('a stale driver never releases a newer hold: clear(), a new streaming hold, then the old frames fire', async () => {
+    const sched = new FakeScheduler();
+    const log: string[] = [];
+    // eslint-disable-next-line prefer-const
+    let q: GatedEventQueue<Ev>;
+    const hud = new HudFirstBuild<Ev>({
+      on: () => true, isLoginArrival: (e) => e === LOGIN, isShown: () => false,
+      stillWanted: () => q.isHolding, openTunnel: () => {}, build: () => { log.push('build'); },
+      now: sched.now, requestFrame: sched.requestFrame, setTimer: sched.setTimer, log: () => {}, warn: () => {},
+    });
+    const TP: Ev = { type: 'message', id: 'teleport' };
+    q = new GatedEventQueue<Ev>({
+      dispatch: (e) => log.push(`dispatch ${e.id}`),
+      gateFor: (e) => (e === TP ? new Promise<void>(() => {}) : hud.gateFor(e) ?? null), // the streaming hold never ends here
+      afterRelease: () => { hud.endHold(); },
+    });
+    q.push(LOGIN);
+    q.clear(); // disconnect: the HUD-first hold is dropped
+    q.push(TP); // a new session's streaming hold
+    expect(q.isHolding).toBe(true);
+    sched.frame(); sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2); // the old driver's callbacks
+    await settle();
+    expect(q.isHolding).toBe(true);
+    expect(log).toEqual([]);
+  });
+
+  it('a session reset with a newer hold in the gate: the old driver stops without releasing it', async () => {
+    const sched = new FakeScheduler();
+    const log: string[] = [];
+    let session = 1;
+    // eslint-disable-next-line prefer-const
+    let q: GatedEventQueue<Ev>;
+    const hud = new HudFirstBuild<Ev>({
+      on: () => true, isLoginArrival: (e) => e === LOGIN, isShown: () => false,
+      stillWanted: () => q.isHolding, session: () => session, openTunnel: () => {}, build: () => { log.push('build'); },
+      now: sched.now, requestFrame: sched.requestFrame, setTimer: sched.setTimer, log: () => {}, warn: () => {},
+    });
+    const TP: Ev = { type: 'message', id: 'teleport' };
+    // No afterRelease wiring here: the reset alone must not release anything.
+    q = new GatedEventQueue<Ev>({
+      dispatch: (e) => log.push(`dispatch ${e.id}`),
+      gateFor: (e) => (e === TP ? new Promise<void>(() => {}) : hud.gateFor(e) ?? null),
+    });
+    q.push(LOGIN);
+    q.clear();
+    session = 2; // the link-dead teardown's GameplayUiShow.reset()
+    q.push(TP);
+    sched.frame(); sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2);
+    await settle();
+    expect(q.isHolding).toBe(true);
+    expect(log).toEqual([]);
   });
 
   it('frame scheduling that throws builds at once and resolves, though the gate is not holding yet', async () => {

@@ -31,9 +31,11 @@
  *     HUD_FRAME_FALLBACK_MS, so a hidden tab, where requestAnimationFrame
  *     pauses, still moves on.
  *   - A throw in the build is logged and the hold still resolves.
- *   - A gate clear() (disconnect), a GameplayUiShow.reset() (`session`
- *     changed) or a newer hold ends the build without running it: nothing
- *     is built for a dropped session.
+ *   - A gate clear() (disconnect; endHold from afterRelease), a
+ *     GameplayUiShow.reset() (`session` changed) or a newer hold ends the
+ *     build without running it: nothing is built for a dropped session. A
+ *     reset only stops the build; the hold itself ends with the gate's
+ *     clear(), never by a late resolve that could release a newer hold.
  *   - If the frame scheduling itself throws, the build runs at once and the
  *     hold resolves (no frame to wait for).
  *
@@ -159,6 +161,8 @@ export class HudFirstBuild<E> {
   private readings: HudBuildReadings | null = null;
   /** The gate's current hold is this class's (set by gateFor, cleared by endHold in the gate's afterRelease). */
   private ownHold = false;
+  /** Stops the running build at once (endHold): set by run(). */
+  private abortRun: (() => void) | null = null;
   private readonly now: () => number;
   private readonly requestFrame: (cb: () => void) => () => void;
   private readonly setTimer: (cb: () => void, ms: number) => () => void;
@@ -180,10 +184,19 @@ export class HudFirstBuild<E> {
   /** The gate is holding for this class (not for the streaming prefetch): its beforeRelease has nothing to fetch. */
   get holdingLogin(): boolean { return this.ownHold; }
 
-  /** The gate's afterRelease: the hold ended (released or cleared). True when it was this class's. */
+  /**
+   * The gate's afterRelease: the hold ended (released, or dropped by clear()).
+   * Stops a build still running, so a frame callback it left behind can never
+   * resolve its promise later, while the gate holds a newer, unrelated event
+   * (the queue's release checks only that it is holding). True when the hold
+   * was this class's.
+   */
   endHold(): boolean {
     const was = this.ownHold;
     this.ownHold = false;
+    const abort = this.abortRun;
+    this.abortRun = null;
+    try { abort?.(); } catch { /* ignore */ }
     return was;
   }
 
@@ -226,13 +239,28 @@ export class HudFirstBuild<E> {
       stop();
       resolve();
     };
+    // endHold (the gate's afterRelease, also after a clear()): stop now, and never resolve. The gate has
+    // already let go of this promise; resolving it would queue a release in microtasks, and a newer hold
+    // started in the same task (clear(), then the next event gated) would be released by it.
+    this.abortRun = () => { stop(); };
     /** False (and stops) when this hold is gone: a newer hold, the gate dropped it, or the UI session reset. */
     const current = (): boolean => {
       if (settled) return false;
       if (generation !== this.generation) { stop(); return false; } // superseded: the gate holds a newer event
-      let wanted = false;
-      try { wanted = this.deps.stillWanted() && (session === null || this.deps.session?.() === session); } catch { wanted = false; }
-      if (!wanted) { this.log('[AC] HUD-first hold: dropped (the session ended); no further build step runs'); finish(); return false; }
+      let gateHolds = false;
+      let sameSession = true;
+      try {
+        sameSession = session === null || this.deps.session?.() === session;
+        gateHolds = this.deps.stillWanted();
+      } catch { gateHolds = false; }
+      if (!sameSession) {
+        // A reset (logout, link-dead teardown): stop, but never resolve. The gate may already hold another event;
+        // releasing it here would dispatch that one early. This hold ends with the gate's clear() (endHold).
+        this.log('[AC] HUD-first hold: the gameplay UI session was reset; no further build step runs');
+        stop();
+        return false;
+      }
+      if (!gateHolds) { this.log('[AC] HUD-first hold: dropped (the session ended); no further build step runs'); finish(); return false; }
       return true;
     };
     /** One frame wait: requestAnimationFrame, or the fallback timer in a hidden tab (whichever first). */
