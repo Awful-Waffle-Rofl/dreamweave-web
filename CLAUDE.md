@@ -138,6 +138,15 @@ Read `NOTICE.md` for what this fork is and is not.
   [obs PRs #118, #122, #124 friction reports, 2026-12-02].
 - After changing a gfx-ab table, rerun every test file that imports it, not only the selftest: a moved control row
   failed `tests/verify-dreamweave-gfx-post.ts` while the selftest and the hygiene test passed [obs PR #124 re-review].
+- A probe that renders part of the scene through a non-Scene root (`renderer.render(root, cubeCamera)`) sees only the
+  lights under that root, so lit materials need light proxies there, and each one compiles a separate light-count
+  program variant. It also draws `THREE.Points` at the FRAME's pixel size, so in a small target (the 16 px haze sky cube)
+  every star sprite covers a large part of a face and the additive stars saturate it to near white. Leave point sprites
+  out of such a probe [obs haze/probe.ts; night pale-band diagnosis, task-7 report, feat/far-haze].
+- Fog set by SkyboxRenderer is only recomputed on its fog tick (about 0.8 s), and never while sealed or with distance
+  fog off. An effect that extends the fog must put retail back itself when it lets go in those states
+  (`SkyboxRenderer.restoreRetailFog`), and must keep the camera far plane past the fog actually shown, not past its own
+  eased value [obs haze/index.ts; whole-PR review of feat/far-haze].
 
 ## Shell
 
