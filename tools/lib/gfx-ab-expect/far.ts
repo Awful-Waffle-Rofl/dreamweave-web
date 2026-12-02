@@ -35,15 +35,18 @@ export const FAR_HILL_SUNSET: SceneDef = { name: 'far-hill-sunset', teleport: FA
 export const FAR_HILL_NIGHT: SceneDef = { name: 'far-hill-night', teleport: FAR_HILL_TELELOC, timeOfDay: 0.02, look: FAR_HILL_LOOK };
 
 /**
- * Measured 2026-12-02 (RTX 4080 SUPER, run far-haze-t7-expect1, pct over 2/255): far-hill probe 11.08 (the far hills and mountains
- * go magenta, the near ground does not); far-hill against fx:none 11.00 (max diff 51); sunset probe 11.08, against fx:none 8.98;
- * night probe 55.05 (the night fog is short, so most of the frame is fogged), against fx:none 11.12. Every Classic row 0.00.
- * The floors sit near a third of the measurement, as skydetail.ts does.
+ * Measured 2026-12-02 on the RTX 4080 SUPER, pct over 2/255, far-hill, two live runs:
+ * - far-haze-t7-expect1: probe row 11.08 (the far hills and mountains go magenta, the near ground does not); against fx:none
+ *   11.00 (max diff 51). Also sunset probe 11.08, against fx:none 8.98; night probe 55.05 (the night fog is short, so most of
+ *   the frame is fogged), against fx:none 11.12. Every Classic row 0.00.
+ * - far-haze-t7-expect2 (after the luminance cap and the star-free probe): probe row 7.98, against fx:none 7.89.
+ * The two runs differ by about 3 points on the same view, so the floors sit at 3: a bit under half the lower run (as
+ * skydetail.ts keeps its floors well under the measurement), still far above the 0.00 of a patch that never applies.
  */
-/** Probe row: the haze colour reaches the far terrain (about 11.1% measured). */
-export const HAZE_PROBE_MIN_PCT = 4;
-/** The haze colour against no effect at all (about 11.0% measured). */
-export const HAZE_VS_NONE_MIN_PCT = 4;
+/** Probe row: the haze colour reaches the far terrain (11.08 and 7.98 measured). */
+export const HAZE_PROBE_MIN_PCT = 3;
+/** The haze colour against no effect at all (11.00 and 7.89 measured). */
+export const HAZE_VS_NONE_MIN_PCT = 3;
 
 export const FAR_TABLE: GfxExpectTable = {
   id: 'far',

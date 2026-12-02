@@ -891,6 +891,8 @@ export interface SceneReport {
   name: string;
   teleport: string;
   timeOfDay: number;
+  /** The day group the sky actually had pinned for the captures (acDebug.pinDayGroup's `name`); absent if it reported none. */
+  dayGroup?: string;
   /** One result per expectation row that applies to the scene. Empty with --skip-ab. */
   rows: RowResult[];
   /**
@@ -905,6 +907,13 @@ export interface CaptureMirrorState {
   task: number;
   name: GfxCapture;
   mirror: { reason: string; rendered: boolean; pendingCompiles: number; projectedFraction?: number; visibleFraction?: number } | null;
+}
+
+/** A scene's report before any row or cost: its place, its time, and the day group the pin reported (`pin.name`). */
+export function newSceneReport(sc: SceneDef, pin: { name?: string | null } | null): SceneReport {
+  const rep: SceneReport = { name: sc.name, teleport: sc.teleport, timeOfDay: sc.timeOfDay, rows: [], cost: {} };
+  if (pin && typeof pin.name === 'string' && pin.name.length > 0) rep.dayGroup = pin.name;
+  return rep;
 }
 
 export interface Report {
