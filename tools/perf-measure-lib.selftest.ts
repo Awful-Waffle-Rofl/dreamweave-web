@@ -974,9 +974,15 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   const rowsOf = (keys: number | null, meshes: number | null, keys4: number | null = 800, all: number | null = keys === null ? null : keys + 500) => ({ ...loginHitchMeasures(file({ at4: { collisionKeys: keys4 }, at5: { collisionKeys: all, ringCollisionKeys: keys, terrainMeshes: meshes } })) });
   type RunMeasuresLike = ReturnType<typeof rowsOf>;
   const cmp = (a: RunMeasuresLike[], b: RunMeasuresLike[], g: CompareGate) => compareRuns(a, b, 0.1, ['on', 'off'], g);
-  const K = 'content.ringCollisionKeys@state5', A5 = 'content.collisionKeys@state5', T = 'content.terrainMeshes@state5';
+  const RB = 'content.ringBlocksLoaded@state5', K = 'content.ringCollisionKeys@state5', A5 = 'content.collisionKeys@state5', T = 'content.terrainMeshes@state5';
   eq('exact rows: outcome under measureKind (also per stop)', [K, T, 'content.arwic.ringCollisionKeys@state5', 'content.arwic.terrainMeshes@state5', 'content.collisionKeys@state4', 'content.arwic.collisionKeys@state4', A5, 'content.arwic.collisionKeys@state5'].map((k) => measureKind(k)), ['outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome']);
   eq('exact rows: EXACT_ROW is the ring row and terrainMeshes, NOT the all-blocks collisionKeys@state5', [K, T, 'content.arwic.ringCollisionKeys@state5', A5, 'content.collisionKeys@state4', 'content.ringCollisionKeys@state4'].map((k) => EXACT_ROW.test(k)), [true, true, true, false, false, false]);
+  eq('ringBlocksLoaded@state5: read (per stop too), a plain outcome row, not exact, not an ARRIVAL_GATE_ROW', [loginHitchMeasures(file({ at5: { ringBlocksLoaded: 9 } }))[RB], loginHitchMeasures(file())[RB], hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: null, atState0: null, atState5: { size: { shownBlocks: 9, ringBlocksLoaded: 8 }, warmPhase: 'idle' }, settled: null } }] })['content.arwic.ringBlocksLoaded@state5'], measureKind(RB), EXACT_ROW.test(RB), ARRIVAL_GATE_ROW.test(RB)], [9, null, 8, 'outcome', false, false]);
+  {
+    const withRb = (rb: number) => loginHitchMeasures(file({ at5: { collisionKeys: 900, ringCollisionKeys: 800, terrainMeshes: 49, ringBlocksLoaded: rb } }));
+    const c = compareRuns([withRb(9)], [withRb(8)], 0.1, ['on', 'off'], 'arrival');
+    eq('ringBlocksLoaded@state5 differing (9 vs 8) is reported only: no mismatch, comparable, no problem row', [c.exactMismatch, c.comparable, c.problemRows.length], [[], true, 0]);
+  }
   eq('exact rows: neither is an ARRIVAL_GATE_ROW (nor is collisionKeys@state4 or @state5)', [ARRIVAL_GATE_ROW.test(K), ARRIVAL_GATE_ROW.test(T), ARRIVAL_GATE_ROW.test('content.collisionKeys@state4'), ARRIVAL_GATE_ROW.test(A5)], [false, false, false, false]);
   for (const g of ['default', 'arrival'] as const) {
     const c = cmp([rowsOf(800, 49, 300)], [rowsOf(800, 49, 800)], g);

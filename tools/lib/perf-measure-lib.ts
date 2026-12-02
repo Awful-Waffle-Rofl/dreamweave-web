@@ -899,7 +899,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 /** Content rows only the arrival gate reads: what is SHOWN at state 5's first frame, and everything at the settled sample. `prefix` is '' or '<stop>.'. */
 function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: ContentSize | null): RunMeasures {
   const out: RunMeasures = {};
-  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes', 'collisionKeys', 'ringCollisionKeys']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
+  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes', 'collisionKeys', 'ringCollisionKeys', 'ringBlocksLoaded']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'shownBlocks', 'shownModels']) out[`content.${prefix}${k}@settled`] = num(settled?.[k]);
   return out;
 }
@@ -1129,6 +1129,9 @@ const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing)|drain\
  * (window.__ac.contentSize.ringCollisionKeys; null with no active ring, and absent on an older build: either way the row is skipped on that side).
  * collisionKeys@state5 (every loaded block) and collisionKeys@state4 are plain outcome rows (NOT_GATED_ROW), never checked: prefetch blocks outside the ring
  * load in timing-dependent order (at L4 one arm alone ranged 1592-1974 over 5 runs), and collision-first's guarantee is about the ring.
+ * ringCollisionKeys is exact only when no ring block was rebuilt or flushed unbuilt: a world that streams its DATs can rebuild a block on a miss, or the
+ * deadline flush can run on a block that is not ready (DreamWeave does not stream DATs, so the measurement build is unaffected). content.ringBlocksLoaded@state5
+ * (ring blocks present in the streamer; a plain outcome row, never checked) attributes a difference. Sealed-interior arrivals have no hold, so the row is not exact there.
  * They are named content.* (what was in
  * the world) but are NOT part of the 10% content gate under any gate: a 10% band accepts a 760 vs 800 collision-key shortfall, which is
  * exactly the regression collision-first must not cause. They are reported as outcomes and checked for exact equality instead
@@ -1136,8 +1139,8 @@ const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing)|drain\
  * key sets: the P4 golden test (key list equal to origin/main's loadNow) is the real proof, this row only catches a count that moved.
  */
 export const EXACT_ROW = /^content\.(?:.+\.)?(?:ringCollisionKeys|terrainMeshes)@state5$/;
-/** content.collisionKeys@state4 and @state5: reported, never gated and never exact-checked (see EXACT_ROW). */
-const NOT_GATED_ROW = /^content\.(?:.+\.)?collisionKeys@state[45]$/;
+/** content.collisionKeys@state4 and @state5, content.ringBlocksLoaded@state5: reported, never gated and never exact-checked (see EXACT_ROW). */
+const NOT_GATED_ROW = /^content\.(?:.+\.)?(?:collisionKeys@state[45]|ringBlocksLoaded@state5)$/;
 /** perf-compare's exit code when the files are comparable but an exact row differs (3 is "not comparable"; if both, 3 wins and the exact block is still printed). */
 export const EXACT_MISMATCH_EXIT = 4;
 /** content: the 10% gate; outcome: reported, never gated (state-like rows, counts of things present, the exact rows); cost: everything else. */

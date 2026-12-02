@@ -261,7 +261,7 @@ import { resolveAppraisedWeenie } from './ui/examine/appraisedWeenie.js';
 import { buildCreatureExaminePage } from './ui/examine/CreatureAppraisalText.js';
 import { createExamineResolvers } from './ui/examine/examineResolvers.js';
 import { RateLimitedWarn } from './utils/RateLimitedWarn.js';
-import { LandblockObjectStreamer } from './world/LandblockObjectStreamer.js';
+import { LandblockObjectStreamer, ringContentReadings } from './world/LandblockObjectStreamer.js';
 import { StaticScriptDriver } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
@@ -22556,7 +22556,7 @@ async function main() {
         serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
         collisionKeys: lbCensus.collisionKeys, terrainMeshes: terrainRenderer.meshCount,
         // Collision keys of the last arrival's ring blocks only (the exact check: prefetch blocks outside the ring load in timing order); null with no active ring.
-        ringCollisionKeys: (() => { const ring = arrivalRing.debugRingKeys; return ring && ring.size > 0 ? landblockObjects.collisionKeysIn(ring) : null; })(),
+        ...ringContentReadings(arrivalRing.debugRingKeys, landblockObjects),
         textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,
       };
     },
