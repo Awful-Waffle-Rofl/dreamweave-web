@@ -190,11 +190,16 @@ describe('installHaze', () => {
     const on = { ...NO_EFFECTS, hemi: true, haze: true };
     const retail = { near: 150, far: 2400 };
     // A real frame: the hook, then the sky's fog tick calling the extension (once installed).
+    const cad = { every: 1, n: 0, last: 0, check: false, minGap: Infinity };
     const frames = (seconds: number, step = 0.1): void => {
-      for (let i = 0; i < Math.round(seconds / step); i++) { t += step; hook!.before!({}); ext?.({ ...retail }); }
+      for (let i = 0; i < Math.round(seconds / step); i++) {
+        t += step; hook!.before!({});
+        if (ext && cad.n++ % cad.every === 0) cad.last = ext({ ...retail }).far;
+        if (cad.check && ext) cad.minGap = Math.min(cad.minGap, camera.far - (cad.last + 192));
+      }
     };
     return {
-      camera, flags, infos, frames, retail, ext: () => ext, proj: () => projUpdates,
+      camera, flags, infos, frames, retail, cad, ext: () => ext, proj: () => projUpdates,
       enable: () => listener!(on, env), disable: () => listener!({ ...on, haze: false }, env), classic: () => listener!(NO_EFFECTS, env),
       prime: () => { t += 0.1; hook!.before!({}); },
     };
@@ -260,6 +265,51 @@ describe('installHaze', () => {
     for (let i = 1; i < fogs.length; i++) expect(Math.abs(fogs[i]! - fogs[i - 1]!)).toBeLessThanOrEqual(3600 * 0.1 + 1e-6);
     for (let i = 1; i < fars.length; i++) expect(Math.abs(fars[i]! - fars[i - 1]!)).toBeLessThanOrEqual(3600 * 0.1 + 1e-6);
     expect(fogs[fogs.length - 1]).toBe(6000);
+  });
+
+  it('cadence: the far plane stays 192 m past the fog the sky last applied, easing up, down (shed, map view) and through release', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.cad.every = 8; r.cad.check = true;
+    r.enable();
+    r.frames(3);
+    expect(r.cad.minGap).toBeGreaterThanOrEqual(0);
+    r.flags.tier = 'low';
+    r.frames(3);
+    expect(r.cad.minGap).toBeGreaterThanOrEqual(0);
+    r.flags.map = true;
+    r.frames(3);
+    expect(r.cad.minGap).toBeGreaterThanOrEqual(0);
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(4000);
+    // the release itself: fog still shows an eased-out value for one tick, the plane is held past it
+    const r2 = await rig();
+    farState.ringOuterM = 6384;
+    r2.cad.every = 8;
+    r2.enable();
+    r2.frames(3);
+    const shown = r2.cad.last;
+    expect(shown).toBe(6000);
+    r2.flags.sealed = true;
+    for (let i = 0; i < 40 && r2.ext() !== null; i++) r2.frames(0.1);
+    expect(r2.ext()).toBeNull();
+    expect(r2.camera.far).toBeGreaterThanOrEqual(r2.cad.last + 192);
+    r2.frames(0.5);
+    expect(r2.camera.far).toBeGreaterThanOrEqual(r2.cad.last + 192);
+    r2.frames(1.0);
+    expect(r2.camera.far).toBe(4000);
+  });
+
+  it('fogEndM reports the value the fog shows (the last extension return), not the ease', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384;
+    r.cad.every = 1000;
+    r.enable();
+    r.frames(0.1);
+    r.ext()!({ near: 150, far: 2400 });
+    const shown = farState.fogEndM;
+    r.frames(0.5);
+    expect(farState.fogEndM).toBe(shown);
   });
 
   it('caps one frame at 0.25 s of ease after a long clock gap', async () => {
