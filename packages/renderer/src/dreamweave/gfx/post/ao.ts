@@ -176,7 +176,8 @@ export function createAoPass(): AoPass {
       su.dwAoDepth.value = sceneTarget.depthTexture;
       su.dwAoProj.value.copy(camera.projectionMatrix);
       su.dwAoProjInv.value.copy(camera.projectionMatrixInverse);
-      su.dwAoTexel.value.set(1 / sceneTarget.width, 1 / sceneTarget.height);
+      // The screen texel (the pass size), not the scene target's: a supersampled target is larger (GfxPipeline.ts).
+      su.dwAoTexel.value.set(1 / ctx.width, 1 / ctx.height);
       renderer.setRenderTarget(t.ao);
       ssao.quad.render(renderer);
       const bu = blur.uniforms;

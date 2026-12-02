@@ -16,7 +16,7 @@ import type { GfxController, GfxPreset } from './contract.js';
 import { GFX_SOFTWARE_REASON, gfxUiEnabled } from './GfxSettings.js';
 import { createGfxSwitchScheduler, type GfxSwitchScheduler } from './gfxSwitchIndicator.js';
 import {
-  SUPERSAMPLE_CLASSIC_REASON, SUPERSAMPLE_LABELS, SUPERSAMPLE_ROW_LABEL, SUPERSAMPLE_SETTINGS, supersampleFor, type SupersampleControl,
+  SUPERSAMPLE_CAPPED_SUFFIX, SUPERSAMPLE_CLASSIC_REASON, SUPERSAMPLE_LABELS, SUPERSAMPLE_ROW_LABEL, SUPERSAMPLE_SETTINGS, supersampleFor, type SupersampleControl,
 } from './supersample.js';
 
 export const GFX_ROW_LABEL = 'Enhanced Graphics';
@@ -71,7 +71,8 @@ export function supersampleRowModel(
   const settingFor = (choice: string) => SUPERSAMPLE_SETTINGS.find((k) => SUPERSAMPLE_LABELS[k] === choice);
   return {
     label: SUPERSAMPLE_ROW_LABEL,
-    current: SUPERSAMPLE_LABELS[ss.get()],
+    // The pipeline draws less than the setting on this screen (supersample.ts SUPERSAMPLE_MAX_PIXELS and the texture limit).
+    current: SUPERSAMPLE_LABELS[ss.get()] + (!reason && ss.capped() ? SUPERSAMPLE_CAPPED_SUFFIX : ''),
     options: reason ? undefined : SUPERSAMPLE_SETTINGS.map((k) => SUPERSAMPLE_LABELS[k]),
     disabledReason: reason,
     select: (choice) => {

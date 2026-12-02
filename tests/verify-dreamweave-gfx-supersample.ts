@@ -7,7 +7,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
 import {
-  SUPERSAMPLE_MAX_PIXELS, SUPERSAMPLE_STORAGE_KEY, composeFrameShed, createSupersampleControl, downsampleWeights, parseSupersample,
+  SUPERSAMPLE_MAX_PIXELS, SUPERSAMPLE_STORAGE_KEY, askSupersample, composeFrameShed, createSupersampleControl, downsampleWeights, parseSupersample,
   pipelineSupersampleScale, resolutionIsFull, supersampleFor, supersampleScale, supersampleTargetSize, type SupersampleSetting,
 } from '../packages/renderer/src/dreamweave/gfx/supersample.js';
 import { GfxPipeline, type GfxPass } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
@@ -18,6 +18,8 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { DynamicResolution, VSYNC_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
 import { setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import { createAoPass } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
+import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { EXPECT_TABLES, resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 import { DEBUG_DEFAULTS, variantSpec } from '../tools/lib/gfx-ab-lib.ts';
 
@@ -192,13 +194,16 @@ describe('frame-time shed order: supersampling first, restored last', () => {
   });
 
   /** The real controller, the composed shed, and a vsync-paced GPU model (verify-dynamic-resolution-gfx-shed.ts's method). */
-  function simulate(cost: (px: number, level: number, t: number) => number) {
+  /** `screen`: the drawing buffer the pipeline's cap sees (default 1920 x 1080, where nothing is capped). */
+  function simulate(cost: (px: number, level: number, t: number) => number, screen: [number, number] = [1920, 1080]) {
     const c = fakeController('high');
     const ss = createSupersampleControl({ storage: null, activePreset: () => c.get().active });
+    const cap = (a: number) => pipelineSupersampleScale(a, true, screen[0], screen[1]);
+    ss.setCap(cap);
     ss.set('2x', { persist: false });
-    const s = { t: 0, log: [] as string[], inForceBelowFull: 0, ss, c, dr: null as DynamicResolution | null };
+    const s = { t: 0, log: [] as string[], inForceBelowFull: 0, inForceWhilePresetShed: 0, ss, c, dr: null as DynamicResolution | null };
     const fs = composeFrameShed(ss, c, () => resolutionIsFull(s.dr));
-    const state = () => `${c.get().active} ${ss.scale(true)}`;
+    const state = () => `${c.get().active} ${cap(ss.scale(true))}`;
     s.dr = new DynamicResolution({
       max: 1, min: 0.5,
       onChange: (r) => { s.log.push(`ratio ${r}`); },
@@ -209,8 +214,9 @@ describe('frame-time shed order: supersampling first, restored last', () => {
       const end = s.t + ms;
       while (s.t < end) {
         const dr = s.dr!;
-        const scale = ss.scale(resolutionIsFull(dr));
+        const scale = cap(askSupersample(ss, resolutionIsFull(dr))); // what install.ts asks, through the pipeline's cap
         if (dr.ratio < 1 && scale > 1) s.inForceBelowFull++;
+        if (c.get().active !== c.get().chosen && scale > 1) s.inForceWhilePresetShed++;
         const gpu = cost(dr.ratio * dr.ratio * scale * scale, GFX_PRESET_ORDER.indexOf(c.get().active), s.t);
         s.t += Math.ceil(Math.max(5, gpu) / VSYNC_MS - 1e-9) * VSYNC_MS;
         dr.frame(s.t, true, 5);
@@ -245,6 +251,64 @@ describe('frame-time shed order: supersampling first, restored last', () => {
     expect(s.log.some((e) => e.startsWith('ratio'))).toBe(true);
     expect(s.dr!.ratio).toBeLessThan(1);
     expect(s.inForceBelowFull).toBe(0);
+  });
+
+  it('after a partial shed and a ratio step below full, supersampling stays off until every preset step is restored, then comes back last', () => {
+    // As above (the second shed gains nothing and is undone, the ratio steps down), heavy long enough for the presets
+    // to shed after the no-gain hold, then light.
+    const { s, run } = simulate((px, level, t) => (t < 150_000 ? 10 * px + 20 * level : 2 * px + 2 * level));
+    run(150_000);
+    expect(s.log.filter((e) => e.startsWith('shed ')).some((e) => !e.startsWith('shed high'))).toBe(true); // a preset shed happened
+    run(20 * 60_000);
+    const restores = s.log.filter((e) => e.startsWith('restore'));
+    expect(restores.slice(-2)).toEqual(['restore high 1.5', 'restore high 2']);
+    expect(s.inForceWhilePresetShed).toBe(0);
+    expect(s.inForceBelowFull).toBe(0);
+    expect([s.c.get().active, s.dr!.ratio, s.ss.scale(true)]).toEqual(['high', 1, 2]);
+  });
+
+  it('at 3840 x 2160 the cap draws 1x: supersampling has nothing to shed, so the first shed is a preset step (no no-gain lock)', () => {
+    const { s, run } = simulate((px, level) => 12 * px + 25 * level, [3840, 2160]);
+    expect(s.ss.shed()).toBe(false);
+    expect(s.ss.shedSteps).toBe(0);
+    run(30_000);
+    expect(s.log.filter((e) => e.startsWith('shed'))[0]).toBe('shed medium 1');
+  });
+
+  it('at 2560 x 1440 2x draws 1.5x: one shed goes straight to off (1.5x would draw the same), restore brings back 1.5x', () => {
+    const { s } = simulate(() => 10, [2560, 1440]);
+    expect(s.ss.capped()).toBe(true);
+    expect(s.ss.shed()).toBe(true);
+    expect(s.ss.shedSteps).toBe(2);
+    expect(s.ss.shed()).toBe(false);
+    expect(s.ss.restore()).toBe(true);
+    expect(pipelineSupersampleScale(s.ss.scale(true), true, 2560, 1440)).toBe(1.5);
+    expect(s.ss.restore()).toBe(false); // 2x draws no more than 1.5x here
+    expect(s.ss.shedSteps).toBe(0);
+  });
+});
+
+describe('a player preset pick clears a supersampling shed; a frame-shed preset restore does not', () => {
+  it('through install: re-picking the shed preset, or picking another, clears it', () => {
+    const c = fakeController('high');
+    const ss = supersampleFor(c, { storage: null });
+    ss.set('2x', { persist: false });
+    const h = host();
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: c, setShaderExtension: () => {}, features: [] });
+    expect(h.frameShed!.shed()).toBe(true); // 2x -> 1.5x
+    expect(h.frameShed!.shed()).toBe(true); // -> off
+    expect(h.frameShed!.shed()).toBe(true); // high -> medium
+    expect(h.frameShed!.restore()).toBe(true); // medium -> high through the frame shed: supersampling stays shed
+    expect([c.get().active, ss.shedSteps]).toEqual(['high', 2]);
+    h.frameShed!.shed(); // high -> medium again (supersampling has nothing left to shed)
+    expect(c.get().active).toBe('medium');
+    c.setPreset('high'); // the player re-picks High: active rises outside the frame shed
+    expect(ss.shedSteps).toBe(0);
+    h.frameShed!.shed();
+    expect(ss.shedSteps).toBe(1);
+    c.setPreset('medium'); // another preset
+    expect(ss.shedSteps).toBe(0);
+    inst.uninstall();
   });
 });
 
@@ -296,10 +360,10 @@ function fakeRenderer(w = 800, h = 600): FakeRenderer {
 
 const asRenderer = (r: FakeRenderer) => r as unknown as THREE.WebGLRenderer;
 
-function pipelineWith(scale: () => number, state: GfxState = { chosen: 'high', active: 'high', effects: { ...NO_EFFECTS }, chosenEffects: { ...NO_EFFECTS } }) {
+function pipelineWith(scale: () => number, state: GfxState = { chosen: 'high', active: 'high', effects: { ...NO_EFFECTS }, chosenEffects: { ...NO_EFFECTS } }, now?: () => number) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
-  return { p: new GfxPipeline({ scene: () => scene, camera: () => camera, state: () => state, supersample: scale }), scene, camera };
+  return { p: new GfxPipeline({ scene: () => scene, camera: () => camera, state: () => state, supersample: scale, now }), scene, camera };
 }
 
 describe('GfxPipeline supersampling (fake renderer)', () => {
@@ -371,6 +435,68 @@ describe('GfxPipeline supersampling (fake renderer)', () => {
     expect(r.glScissor.at(-1)).toEqual([1, 2, 3, 4]);
   });
 
+  it('consecutive resizes at 2x draw at 1x until the size holds for the settle time; at most one supersampled target is ever live', () => {
+    let t = 0;
+    const { p, scene, camera } = pipelineWith(() => 2, undefined, () => t);
+    const r = fakeRenderer();
+    const disposed = new Set<THREE.WebGLRenderTarget>();
+    vi.spyOn(THREE.WebGLRenderTarget.prototype, 'dispose').mockImplementation(function (this: THREE.WebGLRenderTarget) { disposed.add(this); });
+    const supersampled = new Set<THREE.WebGLRenderTarget>();
+    const draw = (at: number, w: number) => {
+      t = at; r.w = w;
+      p.renderFrame(asRenderer(r), () => r.render(scene, camera));
+      const rt = (p as unknown as { sceneRT: THREE.WebGLRenderTarget }).sceneRT;
+      if (rt.width > w) supersampled.add(rt);
+      const live = [...supersampled].filter((x) => !disposed.has(x));
+      expect(live.length).toBeLessThanOrEqual(1);
+      return p.supersampleScale;
+    };
+    expect(draw(0, 800)).toBe(2);
+    const first = (p as unknown as { sceneRT: THREE.WebGLRenderTarget }).sceneRT;
+    expect(draw(100, 810)).toBe(1);
+    expect(disposed.has(first)).toBe(true); // freed at once by the first resize, not parked as the spare
+    expect([draw(200, 820), draw(300, 830)]).toEqual([1, 1]);
+    expect(supersampled.size).toBe(1);
+    expect([...supersampled].every((x) => disposed.has(x))).toBe(true); // freed at the first resize, not parked as the spare
+    expect(draw(700, 830)).toBe(1); // 400 ms since the last change
+    expect(draw(800, 830)).toBe(2); // 500 ms: supersampled again
+    expect(p.targetSize).toEqual({ width: 1660, height: 1200 });
+  });
+
+  it('a scale change at the same size (a shed 2x -> 1.5x) frees the old supersampled target at once', () => {
+    let scale = 2;
+    const { p, scene, camera } = pipelineWith(() => scale);
+    const r = fakeRenderer();
+    const disposed = new Set<THREE.WebGLRenderTarget>();
+    vi.spyOn(THREE.WebGLRenderTarget.prototype, 'dispose').mockImplementation(function (this: THREE.WebGLRenderTarget) { disposed.add(this); });
+    p.renderFrame(asRenderer(r), () => r.render(scene, camera));
+    const big = (p as unknown as { sceneRT: THREE.WebGLRenderTarget }).sceneRT;
+    scale = 1.5;
+    p.renderFrame(asRenderer(r), () => r.render(scene, camera));
+    expect(p.targetSize).toEqual({ width: 1200, height: 900 });
+    expect(disposed.has(big)).toBe(true);
+  });
+
+  it('a pass added after a 2x frame is resized to the drawing buffer, not the supersampled target', () => {
+    const { p, scene, camera } = pipelineWith(() => 2);
+    const r = fakeRenderer();
+    const resized: Array<[number, number]> = [];
+    p.addPass({ id: 'early', order: 0, enabled: () => false, render() {} });
+    expect(resized).toEqual([]);
+    p.renderFrame(asRenderer(r), () => r.render(scene, camera));
+    p.addPass({ id: 'late', order: 1, enabled: () => false, render() {}, resize: (w, h) => { resized.push([w, h]); } });
+    expect(resized).toEqual([[800, 600]]);
+  });
+
+  it('drawnScaleFor answers with the last frame\'s caps', () => {
+    const { p, scene, camera } = pipelineWith(() => 2);
+    expect(p.drawnScaleFor(2)).toBe(2); // no frame yet
+    const r = fakeRenderer(2560, 1440);
+    p.renderFrame(asRenderer(r), () => r.render(scene, camera));
+    expect(p.drawnScaleFor(2)).toBe(1.5);
+    expect(p.drawnScaleFor(1.5)).toBe(1.5);
+  });
+
   it('going back to 1x frees the downsample target and draws as before', () => {
     let s = 2;
     const { p, scene, camera } = pipelineWith(() => s);
@@ -424,12 +550,37 @@ describe('install: the pipeline asks the controller\'s store; gfx-ab switches; t
     dr.scale = 0.9;
     frame();
     expect(inst.pipeline.targetSize).toEqual({ width: 800, height: 600 });
+    // Below full it was marked fully shed: back at full it stays off, the next shed is a preset step, and it returns
+    // only through restores, after the preset.
     dr.scale = 1;
-    expect(h.frameShed!.shed()).toBe(true);
-    expect(c.get().active).toBe('high');
     frame();
-    expect(inst.pipeline.supersampleScale).toBe(1.5);
+    expect(inst.pipeline.supersampleScale).toBe(1);
+    expect(h.frameShed!.shed()).toBe(true);
+    expect(c.get().active).toBe('medium');
+    expect(h.frameShed!.restore()).toBe(true);
+    expect([c.get().active, ss.scale(true)]).toEqual(['high', 1]);
+    expect(h.frameShed!.restore()).toBe(true);
+    expect(ss.scale(true)).toBe(1.5);
+    expect(h.frameShed!.restore()).toBe(true);
+    expect(ss.scale(true)).toBe(2);
+    expect(h.frameShed!.restore()).toBe(false);
     inst.uninstall();
+  });
+
+  it('install gives the store the pipeline\'s cap: at 2560 x 1440 2x reads as capped and one shed goes straight to off', () => {
+    const c = fakeController('high');
+    const ss = supersampleFor(c, { storage: null });
+    ss.set('2x', { persist: false });
+    const h = host();
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: c, setShaderExtension: () => {}, features: [] });
+    const r = fakeRenderer(2560, 1440);
+    h.frameHook!(asRenderer(r), () => r.render(h.scene, h.camera));
+    expect(inst.pipeline.supersampleScale).toBe(1.5);
+    expect(ss.capped()).toBe(true);
+    expect(h.frameShed!.shed()).toBe(true);
+    expect([ss.shedSteps, c.get().active]).toEqual([2, 'high']);
+    inst.uninstall();
+    expect(ss.capped()).toBe(false); // uninstall drops the cap
   });
 
   it('Classic: no pipeline, so the setting does nothing; the shed declines', () => {
@@ -439,6 +590,24 @@ describe('install: the pipeline asks the controller\'s store; gfx-ab switches; t
     installEnhancedGraphics({ sceneManager: h, controller: c, setShaderExtension: () => {}, features: [] });
     expect(h.frameHook).toBeNull();
     expect(h.frameShed!.shed()).toBe(false);
+  });
+});
+
+describe('AO under supersampling', () => {
+  it('the normal reconstruction steps one SCREEN texel (the pass size), not one texel of the larger scene target', () => {
+    const ao = createAoPass();
+    ao.enabled({ ...NO_EFFECTS, ao: true }, NULL_ENV);
+    const texels: THREE.Vector2[] = [];
+    const renderer = {
+      setRenderTarget() {},
+      render(mesh: THREE.Mesh) { const u = (mesh.material as THREE.ShaderMaterial).uniforms; if (u.dwAoDepth) texels.push(u.dwAoTexel.value.clone()); },
+    };
+    const sceneTarget = new THREE.WebGLRenderTarget(1600, 1200, { depthTexture: new THREE.DepthTexture(1600, 1200) });
+    ao.render({
+      renderer: renderer as unknown as THREE.WebGLRenderer, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), sceneTarget,
+      width: 800, height: 600, effects: { ...NO_EFFECTS, ao: true }, env: NULL_ENV,
+    }, new THREE.Texture(), new THREE.WebGLRenderTarget(800, 600));
+    expect(texels.map((v) => v.toArray())).toEqual([[1 / 800, 1 / 600]]);
   });
 });
 
@@ -460,6 +629,13 @@ describe('the Supersampling options row', () => {
     expect(ss.get()).toBe('2x');
     expect(parseSupersample(storage.getItem(SUPERSAMPLE_STORAGE_KEY))).toBe('2x');
     expect(supersampleRowModel(c, ss, { url: null, software: true })!.disabledReason).toBe('Needs a graphics card');
+    // Capped on this screen: the value says so; picking the same setting changes nothing.
+    ss.setCap((a) => Math.min(a, 1.5));
+    m = supersampleRowModel(c, ss, { url: null, software: false })!;
+    expect(m.current).toBe('2x (capped)');
+    expect(m.changes('2x')).toBe(false);
+    ss.set('1.5x', { persist: false });
+    expect(supersampleRowModel(c, ss, { url: null, software: false })!.current).toBe('1.5x');
   });
 });
 

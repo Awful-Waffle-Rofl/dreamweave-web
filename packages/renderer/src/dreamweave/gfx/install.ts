@@ -38,7 +38,7 @@ import { installSky } from './sky/index.js';
 import { installClouds } from './clouds/index.js';
 import { installSmooth } from './smooth/index.js';
 import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderRegistry.js';
-import { composeFrameShed, resolutionIsFull, supersampleFor, type SupersampleControl, type SupersampleSetting } from './supersample.js';
+import { askSupersample, composeFrameShed, resolutionIsFull, supersampleFor, type SupersampleControl, type SupersampleSetting } from './supersample.js';
 
 /** The parts of SceneManager install touches (structural, so tests pass a plain object). */
 export interface GfxSceneHost {
@@ -119,8 +119,10 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const resolutionFull = (): boolean => resolutionIsFull(host.dynamicResolution);
   const pipeline = deps.pipeline ?? new GfxPipeline({
     scene: () => host.scene, camera: () => host.camera, state: () => controller.get(), env,
-    supersample: () => ss.scale(resolutionFull()),
+    supersample: () => askSupersample(ss, resolutionFull()),
   });
+  // The store sheds and labels by what this pipeline would actually draw (its caps), not by the bare setting.
+  ss.setCap((asked) => pipeline.drawnScaleFor(asked));
   const registry = deps.registry ?? createRetailShaderRegistry();
   const hook = (renderer: THREE.WebGLRenderer, draw: () => void): void => pipeline.renderFrame(renderer, draw);
   const fanout = new GfxEffectsFanout(env);
@@ -160,6 +162,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   };
 
   const follow = (s: GfxState): void => {
+    ss.notePreset(s.chosen, s.active); // a player's preset pick clears a supersampling shed
     registry.setCompiled(s.chosenEffects);
     const want = s.active !== 'classic';
     if (want !== attached) {
@@ -241,6 +244,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_HANDLE] === controller) delete deps.debugBag[GFX_DEBUG_HANDLE];
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_TOOLS] === debugTools) delete deps.debugBag[GFX_DEBUG_TOOLS];
       setWeaponLightsEnabled(true);
+      ss.setCap(null);
     },
   };
 }

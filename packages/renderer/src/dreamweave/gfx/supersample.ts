@@ -17,7 +17,7 @@
  * The setting persists in its own localStorage key, so the shared GfxController contract (contract.ts) and its stored
  * form are untouched; `supersampleFor(controller)` finds the one store that belongs to a controller.
  */
-import type { GfxController, GfxPreset } from './contract.js';
+import { GFX_PRESET_ORDER, type GfxController, type GfxPreset } from './contract.js';
 
 export type SupersampleSetting = 'off' | '1.5x' | '2x';
 
@@ -33,6 +33,9 @@ export const SUPERSAMPLE_ROW_LABEL = 'Supersampling';
 
 /** Why the row cannot be changed while the chosen preset is Classic. */
 export const SUPERSAMPLE_CLASSIC_REASON = 'Enhanced presets only';
+
+/** Appended to the row's current value when this screen draws less than the setting (SupersampleControl.capped). */
+export const SUPERSAMPLE_CAPPED_SUFFIX = ' (capped)';
 
 export const SUPERSAMPLE_STORAGE_KEY = 'dw.gfx.ss.v1';
 
@@ -162,10 +165,25 @@ export interface SupersampleControl {
   readonly shedSteps: number;
   /** The scale asked for (supersampleScale) with this store's state. */
   scale(resolutionFull: boolean): number;
-  /** Shed one level. False when nothing is in force to shed (off, fully shed, or Classic active). */
+  /**
+   * Shed until the DRAWN scale (through the cap, setCap) goes down: levels the cap already clamps to the same drawn
+   * scale are skipped. False when no level lowers it (off, fully shed, capped to 1, or Classic active), so the frame
+   * shed goes on to a preset step instead of a step that changes nothing (which DynamicResolution would read as a
+   * shed without gain and answer by locking every shed for NO_GAIN_MS).
+   */
   shed(): boolean;
-  /** Restore one shed level. False when none is shed. */
+  /** Restore up to the first level whose drawn scale is higher. False when none is shed (or none would draw higher). */
   restore(): boolean;
+  /** Shed every level (dynamic resolution is taking the ratio below full: supersampling then comes back last). */
+  shedAll(): void;
+  /** The pipeline's cap: the scale it would actually draw for an asked one (null: draws what is asked). */
+  setCap(cap: ((asked: number) => number) | null): void;
+  /** The setting's own scale is more than the pipeline would draw for it on this screen. */
+  capped(): boolean;
+  /** The controller's preset state (install.ts follow): a player pick clears the shed. */
+  notePreset(chosen: GfxPreset, active: GfxPreset): void;
+  /** True while the frame shed restores a PRESET step (composeFrameShed): that rise is not a player pick. */
+  presetRestoring: boolean;
 }
 
 export interface SupersampleDeps {
@@ -195,8 +213,17 @@ export function createSupersampleControl(deps: SupersampleDeps = {}): Supersampl
   try { savedSetting = parseSupersample(storage?.getItem(SUPERSAMPLE_STORAGE_KEY)); } catch { savedSetting = 'off'; }
   let live = savedSetting;
   let shedSteps = 0;
-  const inForce = (): number => (active() === 'classic' ? 0 : Math.max(0, supersampleLevel(live) - shedSteps));
-  return {
+  let cap: (asked: number) => number = (a) => a;
+  let last: { chosen: GfxPreset; active: GfxPreset } | null = null;
+  const level = (): number => supersampleLevel(live);
+  /** The scale drawn with `steps` levels shed (Classic: 1). */
+  const drawnAt = (steps: number): number => {
+    if (active() === 'classic') return 1;
+    const asked = SUPERSAMPLE_SCALES[Math.max(0, level() - steps)];
+    try { return asked > 1 ? cap(asked) : 1; } catch { return asked; }
+  };
+  const store: SupersampleControl = {
+    presetRestoring: false,
     get: () => live,
     saved: () => savedSetting,
     set(s, opts) {
@@ -211,24 +238,45 @@ export function createSupersampleControl(deps: SupersampleDeps = {}): Supersampl
     get shedSteps() { return shedSteps; },
     scale: (resolutionFull) => supersampleScale({ setting: live, shedSteps, activePreset: active(), resolutionFull }),
     shed() {
-      if (inForce() <= 0) return false;
-      shedSteps++;
-      return true;
+      const now = drawnAt(shedSteps);
+      for (let k = shedSteps + 1; k <= level(); k++) {
+        if (drawnAt(k) < now) { shedSteps = k; return true; }
+      }
+      return false;
     },
     restore() {
       if (shedSteps <= 0) return false;
-      shedSteps--;
-      return true;
+      const now = drawnAt(shedSteps);
+      for (let k = shedSteps - 1; k >= 0; k--) {
+        if (drawnAt(k) > now) { shedSteps = k; return true; }
+      }
+      shedSteps = 0; // nothing above draws higher on this screen: the shed state is moot
+      return false;
+    },
+    shedAll() { shedSteps = level(); },
+    setCap(c) { cap = c ?? ((a) => a); },
+    capped() {
+      const asked = SUPERSAMPLE_SCALES[level()];
+      if (!(asked > 1)) return false;
+      try { return cap(asked) < asked; } catch { return false; }
+    },
+    notePreset(chosen, act) {
+      const prev = last;
+      last = { chosen, active: act };
+      if (!prev) return;
+      const rose = GFX_PRESET_ORDER.indexOf(act) > GFX_PRESET_ORDER.indexOf(prev.active);
+      if (chosen !== prev.chosen || (rose && !store.presetRestoring)) shedSteps = 0;
     },
   };
+  return store;
 }
 
 const stores = new WeakMap<GfxController, SupersampleControl>();
 
 /**
- * The supersampling store that belongs to `controller`, created on first use (its active preset is the controller's).
- * install.ts and the Options row both reach it this way, so main.ts and GameUI need no new wiring. `deps.storage` is
- * read only on creation (tests).
+ * The supersampling store that belongs to `controller`, created on first use (its active preset is the controller's;
+ * install.ts feeds it the controller's states through notePreset, inside its own subscription). install.ts and the Options row both reach
+ * it this way, so main.ts and GameUI need no new wiring. `deps.storage` is read only on creation (tests).
  */
 export function supersampleFor(controller: GfxController, deps: Pick<SupersampleDeps, 'storage'> = {}): SupersampleControl {
   let s = stores.get(controller);
@@ -244,12 +292,26 @@ export function supersampleFor(controller: GfxController, deps: Pick<Supersample
  * full, where it is in force), then the preset; restore in the opposite order, so supersampling comes back last.
  */
 export function composeFrameShed(
-  ss: Pick<SupersampleControl, 'shed' | 'restore'>, controller: Pick<GfxController, 'shed' | 'restore'>, resolutionFull: () => boolean,
+  ss: Pick<SupersampleControl, 'shed' | 'restore' | 'presetRestoring'>, controller: Pick<GfxController, 'shed' | 'restore'>, resolutionFull: () => boolean,
 ): { shed(): boolean; restore(): boolean } {
+  const restorePreset = (): boolean => {
+    ss.presetRestoring = true;
+    try { return controller.restore(); } finally { ss.presetRestoring = false; }
+  };
   return {
     shed: () => (resolutionFull() && ss.shed()) || controller.shed(),
-    restore: () => controller.restore() || ss.restore(),
+    restore: () => restorePreset() || ss.restore(),
   };
+}
+
+/**
+ * The scale the pipeline asks the store for each frame. Below full resolution supersampling is not in force, and it
+ * is marked fully shed, so it comes back only through the frame shed's restore, after every preset step (and the
+ * ratio is back at full before any restore is asked at all).
+ */
+export function askSupersample(ss: Pick<SupersampleControl, 'scale' | 'shedAll'>, resolutionFull: boolean): number {
+  if (!resolutionFull) ss.shedAll();
+  return ss.scale(resolutionFull);
 }
 
 /** Dynamic resolution's state as install.ts reads it from SceneManager (null or absent: adaptation is off, i.e. full). */

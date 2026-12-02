@@ -66,7 +66,8 @@
  * AO) stays at the larger size. The renderer's pixel ratio is not touched, so three still scales `setScissor` and
  * `setViewport` (CSS pixels) by the canvas's pixel ratio: during the world draw both are wrapped to scale by the
  * target's own ratio as well (the indoor view's cell scissors), and put back afterwards. At scale 1 none of this
- * runs and the frame is drawn exactly as before.
+ * runs and the frame is drawn exactly as before. After a size change the frame draws at 1x until the size has held
+ * for SUPERSAMPLE_RESIZE_SETTLE_MS, and an outgoing supersampled target is freed at once (never kept as the spare).
  */
 import * as THREE from 'three';
 import type { GfxEffects, GfxState } from './contract.js';
@@ -76,6 +77,13 @@ import { downsampleFragment, pipelineSupersampleScale, supersampleTargetSize } f
 
 /** How long the previous size's scene target is kept for reuse after a resize (ms). */
 export const REALLOC_DEBOUNCE_MS = 500;
+
+/**
+ * Supersampling waits this long after the drawing buffer last changed size (a window edge being dragged, a dynamic
+ * resolution step) before it allocates a supersampled target again; meanwhile the frame draws at 1x. A supersampled
+ * target is never kept as a spare: two of them at 2x would be about 950 MiB at 1080p.
+ */
+export const SUPERSAMPLE_RESIZE_SETTLE_MS = 500;
 
 /** What an effect pass gets each frame. */
 export interface GfxPassContext {
@@ -293,6 +301,9 @@ export class GfxPipeline {
   private outW = 0;
   private outH = 0;
   private lastScale = 1;
+  /** The last frame's drawing buffer, context MSAA and maximum texture size (drawnScaleFor). */
+  private frameOut: { w: number; h: number; aa: boolean; maxDim: number } | null = null;
+  private sizeChangedAt = -Infinity;
 
   private sceneRT: THREE.WebGLRenderTarget | null = null;
   /** Ping-pong outputs for the passes, allocated only once a pass runs. */
@@ -321,13 +332,22 @@ export class GfxPipeline {
   /** The supersampling scale the last frame drew at (1 = none). */
   get supersampleScale(): number { return this.lastScale; }
 
+  /**
+   * The scale this pipeline would draw for `asked` on the last frame's buffer (its caps, not the resize settle);
+   * `asked` itself before any frame. The supersampling store sheds and labels by this (supersample.ts setCap).
+   */
+  drawnScaleFor(asked: number): number {
+    const f = this.frameOut;
+    return f ? pipelineSupersampleScale(asked, f.aa, f.w, f.h, undefined, f.maxDim) : asked;
+  }
+
   /** Register an effect pass. Returns its removal. */
   addPass(pass: GfxPass): () => void {
     if (this.passes.includes(pass)) return () => this.removePass(pass);
     this.passSeq.set(pass, this.registered++);
     this.passes.push(pass);
     this.passes.sort((a, b) => a.order - b.order || this.passSeq.get(a)! - this.passSeq.get(b)!);
-    if (this.sceneRT) pass.resize?.(this.sceneRT.width, this.sceneRT.height);
+    if (this.sceneRT && this.outW > 0 && this.outH > 0) pass.resize?.(this.outW, this.outH);
     return () => this.removePass(pass);
   }
 
@@ -420,7 +440,13 @@ export class GfxPipeline {
     let asked = 1;
     try { asked = this.getSupersample(); } catch { asked = 1; }
     const maxDim = (renderer as { capabilities?: { maxTextureSize?: number } }).capabilities?.maxTextureSize ?? Infinity;
-    const scale = pipelineSupersampleScale(asked, canvasSamples(renderer) > 0, outW, outH, undefined, maxDim);
+    const aa = canvasSamples(renderer) > 0;
+    const t = this.now();
+    const prevOut = this.frameOut;
+    if (prevOut && (prevOut.w !== outW || prevOut.h !== outH)) this.sizeChangedAt = t;
+    this.frameOut = { w: outW, h: outH, aa, maxDim };
+    const settling = t - this.sizeChangedAt < SUPERSAMPLE_RESIZE_SETTLE_MS;
+    const scale = settling ? 1 : pipelineSupersampleScale(asked, aa, outW, outH, undefined, maxDim);
     this.lastScale = scale;
     const frameCtx: GfxFrameContext = {
       renderer, scene: this.getScene(), camera: this.getCamera(), effects, env, frame: ++this.frameNo, pixelScale: scale,
@@ -533,6 +559,8 @@ export class GfxPipeline {
     const fits = (rt: THREE.WebGLRenderTarget) => rt.width === w && rt.height === h && rt.texture.type === type;
     const cur = this.sceneRT;
     const now = this.now();
+    /** The current target is supersampled (larger than the buffer it was drawn for). */
+    const curSupersampled = cur !== null && (cur.width !== this.outW || cur.height !== this.outH);
     if (cur && fits(cur) && this.outW === outW && this.outH === outH) {
       if (this.spare && now >= this.spare.until) { this.spare.rt.dispose(); this.spare = null; }
       return cur;
@@ -545,7 +573,11 @@ export class GfxPipeline {
     }
     const spare = this.spare;
     this.spare = null;
-    if (cur) this.spare = { rt: cur, until: now + REALLOC_DEBOUNCE_MS };
+    if (cur) {
+      // A supersampled target is freed at once (header), never kept beside the new one.
+      if (curSupersampled) cur.dispose();
+      else this.spare = { rt: cur, until: now + REALLOC_DEBOUNCE_MS };
+    }
     if (spare && fits(spare.rt)) {
       this.sceneRT = spare.rt;
       for (const p of this.passes) p.resize?.(outW, outH);
