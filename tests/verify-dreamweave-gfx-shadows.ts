@@ -14,7 +14,7 @@ import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dream
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
 import {
-  SH_FAR_END_M, SH_BLEND_BAND_M, SH_CHARACTERS_CAST_FAR, SH_DEPTH_BIAS_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NORMAL_OFFSET_TEXELS, SH_PRUNE_EVERY_FRAMES, SH_PULLBACK_M, SH_STRENGTH_FLOOR, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG,
+  SH_FAR_END_M, SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_EVERY, SH_FAR_MIN_CASTER_RADIUS_M, SH_FREE_AFTER_MS, SH_MIN_CASTER_RADIUS_M, SH_NORMAL_OFFSET_TEXELS, SH_PRUNE_EVERY_FRAMES, SH_PULLBACK_M, SH_STRENGTH_FLOOR, SH_NEAR_SPLIT_M, SH_STRENGTH, SH_SUN_STEP_DEG,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
@@ -260,7 +260,7 @@ describe('Phase 4: the caster rule', () => {
     expect(nearOnlyCasters.size).toBe(0);
   });
 
-  it('F5: a small part of the player or a creature casts once attached (both cutoffs exempt characters); other small meshes stay off', () => {
+  it('F5: a small part of the player or a creature casts once attached, in the near cascade only; other small meshes stay off', () => {
     clearNearOnly();
     const scene = new THREE.Scene();
     const part = () => new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), mat('object')); // radius 0.26: under both cutoffs
@@ -272,15 +272,21 @@ describe('Phase 4: the caster rule', () => {
     expect(pendingSmallCasters.size).toBe(3);
     const e = env({ playerRoot: () => player, serverObjects: () => [{ mesh: npc, itemType: 0x10 }, { mesh: crate, itemType: 0x80 }] as never });
     const r = stubRenderer();
-    const phase = createShadowsPhase();
+    const phase = createShadowsPhase({ farEvery: 1 });
     runFrame(phase, r, ctxFor(r, 1, { scene, env: e })); // nothing attached yet: all wait
     expect(pendingSmallCasters.size).toBe(3);
     scene.add(player, npc, crate);
     runFrame(phase, r, ctxFor(r, 2, { scene, env: e }));
     expect([limb.castShadow, npcLimb.castShadow, lid.castShadow]).toEqual([true, true, false]);
     expect(pendingSmallCasters.size).toBe(0);
-    expect(SH_CHARACTERS_CAST_FAR).toBe(true);
-    expect([nearOnlyCasters.has(limb), nearOnlyCasters.has(npcLimb)]).toEqual([false, false]); // both cascades
+    expect([nearOnlyCasters.has(limb), nearOnlyCasters.has(npcLimb)]).toEqual([true, true]);
+    // The next frame draws both cascades: the parts cast into the near map, are off for the far one, and come back.
+    const seen: Array<[string, boolean, boolean]> = [];
+    const render = r.shadowMap.render;
+    r.shadowMap.render = (lights, sc, cam) => { seen.push([lights[0]?.name ?? '', limb.castShadow, npcLimb.castShadow]); render(lights, sc, cam); };
+    runFrame(phase, r, ctxFor(r, 3, { scene, env: e }));
+    expect(seen.filter((x) => x[0] !== '')).toEqual([['dwShadow.near', true, true], ['dwShadow.far', false, false]]);
+    expect([limb.castShadow, npcLimb.castShadow]).toEqual([true, true]);
     expect((limb.material as THREE.Material).shadowSide).toBe(THREE.DoubleSide);
   });
 

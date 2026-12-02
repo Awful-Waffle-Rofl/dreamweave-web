@@ -29,12 +29,13 @@ export const SH_FAR_EVERY = 4;
  */
 export const SH_MIN_CASTER_RADIUS_M = 0.5;
 
-/**
- * Character parts (meshes under a creature or the player's root) are exempt from both size cutoffs: AC humanoid
- * parts are 0.2-0.25 m each (GPU, 2026-12-01: the player's 63 part meshes and 1429 of 1457 creature part meshes are
- * under 0.5 m), so without the exemption no character casts. Set false to keep them out of the far cascade.
+/*
+ * Character parts (meshes under a creature or the player's root) are exempt from both size cutoffs in the NEAR cascade
+ * and never cast in the far one. AC humanoid parts are 0.2-0.25 m each (GPU, 2026-12-01: the player's 63 part meshes
+ * and 1429 of 1457 creature part meshes are under 0.5 m), so without the exemption no character casts. Past
+ * SH_NEAR_SPLIT_M a far texel is about 52 cm, so a character's far shadow is barely visible while its parts were
+ * about 450 of the 629 far draw calls at Holtburg noon.
  */
-export const SH_CHARACTERS_CAST_FAR = true;
 
 /**
  * Tuning lever (b): casters whose bounding radius (m) is below this still cast in the near cascade but are left out

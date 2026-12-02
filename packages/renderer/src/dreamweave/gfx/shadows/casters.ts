@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import { CULL_NONE_DEFINE, retailLightingKindOf } from '../../../models/RetailLighting.js';
-import { SH_CHARACTERS_CAST_FAR, SH_FAR_MIN_CASTER_RADIUS_M, SH_MIN_CASTER_RADIUS_M } from './constants.js';
+import { SH_FAR_MIN_CASTER_RADIUS_M, SH_MIN_CASTER_RADIUS_M } from './constants.js';
 
 /** Debug switches (`__ac.gfxDebug.set('shadowAlphaCasters', on)`): off draws clip-map casters as solid quads (gfx-ab `fx:shadows-opaque`). */
 export const casterSwitches = { alphaCasters: true };
@@ -120,8 +120,8 @@ function collectCharacterRoots(player: THREE.Object3D | null, objects: Iterable<
 }
 
 /**
- * Settle the pending small casters that are now under `root`: a part of a character casts (in both cascades, or near
- * only when SH_CHARACTERS_CAST_FAR is false); anything else stays off. Detached ones wait (the prune drops them).
+ * Settle the pending small casters that are now under `root`: a part of a character casts in the near cascade only
+ * (it joins `nearOnlyCasters`); anything else stays off. Detached ones wait (the prune drops them).
  * The character roots are gathered only when some pending mesh is attached. Returns how many started casting.
  */
 export interface CharacterSource {
@@ -143,7 +143,7 @@ export function resolveSmallCasters(root: THREE.Object3D, env: CharacterSource):
     for (let a: THREE.Object3D | null = m.parent; a !== null; a = a.parent) {
       if (!characterRoots.has(a)) continue;
       const cls = meshCasterClass(m);
-      if (cls !== null) { applyCaster(m, cls); n++; if (!SH_CHARACTERS_CAST_FAR) nearOnlyCasters.set(m, nearOnlyEpoch); }
+      if (cls !== null) { applyCaster(m, cls); n++; nearOnlyCasters.set(m, nearOnlyEpoch); }
       break;
     }
   }
