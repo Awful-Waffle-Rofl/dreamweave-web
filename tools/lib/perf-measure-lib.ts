@@ -188,6 +188,45 @@ export function coverSplit(rows: Array<{ dur: number; shows: { before: ShownPlan
   return out;
 }
 
+/** One window of the arrival cover in page time: [start, end] ms, closed. end is Infinity when the recording ends inside it. */
+export interface ArrivalWindow { start: number; end: number }
+
+/**
+ * The arrival cover windows of a login (or teleport) state sequence: each maximal run of states 4 (Tunnel) and 5
+ * (TunnelFadeOut), from the t of its first entry to the t of the first entry after it whose state is neither
+ * (Infinity when the sequence ends inside). `st` may be a number or the enum name's number as the recorder writes it.
+ */
+export function arrivalWindows(seq: Array<{ t: number; st: unknown }>): ArrivalWindow[] {
+  const out: ArrivalWindow[] = [];
+  let open: ArrivalWindow | null = null;
+  for (const e of [...seq].sort((a, b) => a.t - b.t)) {
+    const inCover = e.st === 4 || e.st === 5;
+    if (inCover && !open) { open = { start: e.t, end: Infinity }; out.push(open); }
+    else if (!inCover && open) { open.end = e.t; open = null; }
+  }
+  return out;
+}
+
+/**
+ * The worst long frame that overlaps the arrival cover: any frame in coverSplit's `covered` OR `edge` bucket whose
+ * [start, start + dur] interval touches a state-4 / state-5 window (edges inclusive). Why it exists: coverSplit puts a
+ * frame in `covered` only when the tunnel is up both before AND after it, so the frozen startGame frame that begins a
+ * few ms before the state-4 record (world before, tunnel after) lands in `edge`, and `loaf.covered.worstMs` then
+ * reports the next largest frame (the shader warm-up frame) instead. An A/B on the arrival work compared different
+ * frames run to run, and a 1.6 s freeze could vanish from the headline number. The window test keeps out edge frames
+ * that are not part of the arrival (a frame that raises or lowers a cover unrelated to it); `visible` and `unknown`
+ * frames are never counted. A cost measure only: no gate, no content row. 0 when no frame qualifies.
+ */
+export function arrivalWorstMs(frames: Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, windows: ArrivalWindow[]): number {
+  let worst = 0;
+  for (const f of frames) {
+    const { before, after } = f.shows;
+    if (before === 'unknown' || after === 'unknown' || (before === 'world' && after === 'world')) continue;
+    if (windows.some((w) => f.start <= w.end && f.start + f.dur >= w.start)) worst = Math.max(worst, f.dur);
+  }
+  return worst;
+}
+
 /**
  * Page script: records one RafRecord per animation frame into window.__fr (the record at tick t holds
  * the state AFTER that frame's work). Install it before the page loads (addInitScript) or on a running
@@ -868,6 +907,10 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   out['loaf.visible.worstMsExcludingReadFrames'] = num(j.worstVisibleLoafMsExcludingReadFrames);
   out['loaf.covered.n'] = num(split?.covered?.n);
   out['loaf.covered.worstMs'] = num(split?.covered?.worstMs);
+  out['loaf.edge.worstMs'] = num(split?.edge?.worstMs);
+  // Cost row, derived from longLoaf + stateSequence so result files written before it existed still give it. See arrivalWorstMs.
+  const ll = j.longLoaf, sq = j.stateSequence;
+  out['loaf.arrivalWorstMs'] = Array.isArray(ll) && Array.isArray(sq) ? arrivalWorstMs(ll as Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, arrivalWindows(sq as Array<{ t: number; st: unknown }>)) : null;
   out['longFrames.overlappingContentRead'] = num(j.longFramesOverlappingContentRead);
   out['warm.coveredMs'] = ws ? ws.coveredMs : null;
   out['warm.coveredUnattributedMs'] = ws ? ws.coveredUnattributedMs : null;
