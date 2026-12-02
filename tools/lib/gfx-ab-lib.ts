@@ -22,11 +22,12 @@ export interface SceneDef {
    */
   look?: SceneLook;
   /**
-   * The day group pinned for the scene, by DAT index (the region's day groups, 0-based). Unset pins the first group named Sunny
-   * (index 0). The EoL region carries several Sunny groups with different skies: groups 4 and 5 have a sky bright enough to bloom
-   * by itself at noon (the owner's washout), group 0 does not.
+   * The day group pinned for the scene (acDebug.pinDayGroup): a DAT index (the region's day groups, 0-based) or a DAT name
+   * (the first group with that name, in DAT order). Unset pins the first group named Sunny (index 0). The EoL region carries
+   * several Sunny groups with different skies: groups 4 and 5 have a sky bright enough to bloom by itself at noon (the
+   * owner's washout), group 0 does not.
    */
-  dayGroup?: number;
+  dayGroup?: number | string;
   /**
    * 'hidden': the sky-cell particle emitters (PhysicsScriptPlayer.skyEmitters; at Holtburg the Sunny group's always-on sky
    * particle spawner, Setup 0x2000714) are hidden for the scene's captures and shown again after them. They emit on real time
@@ -127,7 +128,7 @@ Options:
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
                             fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed,
-                            fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater; any may add +<switch>=0|1
+                            fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe; any may add +<switch>=0|1
                             (a debug switch, e.g. high+bloomInputCap=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
@@ -265,7 +266,7 @@ export interface VariantSpec {
 
 /** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
-  forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false,
+  forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
@@ -321,6 +322,7 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *                              cheap and full frames reads one or the other
  *   fx:watermirror-all-levers  fx:watermirror with every cost lever: quarter resolution and terrain only, on the shipped half rate
  *   fx:low-nowater     the Low preset with water off (Low's effects minus water): `low` against it is Low's own water cost
+ *   fx:haze-probe      only haze, debug hazeProbe on (the haze fog colour draws flat magenta where the colour path is live)
  * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`.
  * Throws on anything else.
  */
@@ -356,12 +358,13 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
     return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true } };
   }
   if (c === 'fx:low-nowater') return { preset: 'low', effects: { ...presetEffects('low'), water: false }, debug: {} };
+  if (c === 'fx:haze-probe') return { preset: 'high', effects: { ...NO_EFFECTS, haze: true }, debug: { hazeProbe: true } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe or classic@end)`);
 }
 
 /**
