@@ -6031,11 +6031,15 @@ async function main() {
   // while it held the event; the arrival code must not restart it (a second
   // BeginTeleportAnimation would replay UI_EnterPortal and the roll).
   let tunnelOpenedByGate = false;
-  /** The gameplay UI (the HUD): up when the login hold begins, else at the game start (session/GameplayUiShow.ts). */
-  const gameplayUi = new GameplayUiShow(() => {
+  /**
+   * The gameplay UI (the HUD): up when the login hold begins, else at the game start (session/GameplayUiShow.ts).
+   * Its build steps (the yields) run at once, or across frames under the DreamWeave HUD-first hold (HudFirstBuild).
+   */
+  const gameplayUi = new GameplayUiShow(function* () {
     console.log(`[AC] Gameplay UI up (${sessionEventGate.isHolding ? 'during the arrival hold' : 'at the game start'})`);
     frontDoorHandoff.progress(); // DreamWeave front door: the world is coming up (handoff.ts no-progress timeout)
-    gameUI.showGame();
+    yield* gameUI.showGameSteps();
+    yield;
     // FAITHFUL.447 — restore panel-visibility layout AFTER showGame().
     // The earlier FAITHFUL.444 placement (right after GameUI
     // construction) rendered panels into hudContainer before showGame
@@ -6071,7 +6075,7 @@ async function main() {
     stillWanted: () => sessionEventGate.isHolding,
     session: () => gameplayUi.sessionId,
     openTunnel: () => { if (!tunnelOpenedByGate) { gameUI.showPortalSpace(); tunnelOpenedByGate = true; } },
-    build: () => gameplayUi.enter(),
+    build: () => gameplayUi.enterSteps(),
   });
 
   function showArrivalTunnel(): void {
