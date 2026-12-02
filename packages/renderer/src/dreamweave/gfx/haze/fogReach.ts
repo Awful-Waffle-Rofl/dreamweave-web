@@ -10,10 +10,14 @@ export const HAZE_FOG_TARGET_M: Readonly<Record<'low' | 'medium' | 'high', numbe
 /** One landblock (192 m): terrain edge slack kept inside the fog, and the far plane's slack past it. */
 export const MARGIN_M = 192;
 
-/** The fog end to use: never below retail, never past the target, never past the loaded terrain's reach. */
+/**
+ * The fog end to use. With a loaded ring, exactly min(target, ringOuterM - MARGIN_M): the fog must hide the ring's
+ * edge, so there is no retail floor. Without a ring, max(retailFar, min(target, drawDistanceBlocks*192 - 192)):
+ * haze never shortens the retail fog.
+ */
 export function effectiveFogEnd(i: { retailFar: number; target: number; drawDistanceBlocks: number; ringOuterM: number | null }): number {
-  const reach = i.ringOuterM !== null ? i.ringOuterM - MARGIN_M : i.drawDistanceBlocks * MARGIN_M - MARGIN_M;
-  return Math.max(i.retailFar, Math.min(i.target, reach));
+  if (i.ringOuterM !== null) return Math.min(i.target, i.ringOuterM - MARGIN_M);
+  return Math.max(i.retailFar, Math.min(i.target, i.drawDistanceBlocks * MARGIN_M - MARGIN_M));
 }
 
 /** Fog start scaled in proportion to the fog end. */
@@ -26,19 +30,20 @@ export function farPlaneFor(fogEnd: number): number {
   return Math.max(4000, fogEnd + MARGIN_M);
 }
 
-/** Linear ease of a value toward a target at |target - start| / seconds per second. */
+/** Linear ease of a value toward a target at |target - start| / seconds per second. Starts at the retail Sunny fog end. */
 export class FogEase {
-  private cur = 0;
-  private from = 0;
-  private to = 0;
+  private cur = 2400;
+  private from = 2400;
+  private to = 2400;
   constructor(private readonly seconds = 1.0) {}
   set(target: number): void {
     this.from = this.cur;
     this.to = target;
   }
   step(dt: number): number {
-    const speed = Math.abs(this.to - this.from) / this.seconds;
-    const d = speed * dt;
+    if (!(dt > 0)) return this.cur;
+    if (!(this.seconds > 0)) { this.cur = this.to; return this.cur; }
+    const d = (Math.abs(this.to - this.from) / this.seconds) * dt;
     this.cur = this.cur < this.to ? Math.min(this.to, this.cur + d) : Math.max(this.to, this.cur - d);
     return this.cur;
   }
