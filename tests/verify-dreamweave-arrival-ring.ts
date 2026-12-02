@@ -22,6 +22,7 @@ import {
   ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
+import { boxOverhang, diskOverhang } from '../tools/probe-block-overhang.js';
 import { LandblockObjectStreamer, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 
 const GOLDEN_ORDER = [
@@ -168,8 +169,8 @@ function fakeStreamer(opts: { loadNowCostMs?: number; clock?: { t: number }; thr
 
 const B = 100; // arrival block
 const RING = (): string[] => { const r: string[] = []; for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) r.push(`${B + dx},${B + dy}`); return r; };
-/** An arrival 20 m in from block B's low corner: the 2x2 quadrant (B-1..B) is within MARGIN_M. */
-const NEAR_X = B * 192 + 20, NEAR_Z = B * 192 + 20;
+/** An arrival MARGIN_M / 2 in from block B's low corner: the 2x2 quadrant (B-1..B) is within MARGIN_M. */
+const NEAR_X = B * 192 + MARGIN_M / 2, NEAR_Z = B * 192 + MARGIN_M / 2;
 
 describe('(c) ArrivalRing.begin', () => {
   it('re-centres first, then builds exactly the sync set (arrival block + blocks within MARGIN_M)', () => {
@@ -183,11 +184,30 @@ describe('(c) ArrivalRing.begin', () => {
     expect(ring.debugReadings).toMatchObject({ active: true, ringCount: 9, syncCount: 4, pendingCount: 5 });
   });
 
-  it('at a block centre only the arrival block is closer than MARGIN_M (the edge neighbours sit at exactly 96 m)', () => {
+  it('at a block centre only the arrival block syncs', () => {
     const st = fakeStreamer();
     new ArrivalRing(st, () => true).arrive(B, B, B * 192 + 96, B * 192 + 96, 0);
     expect(st.loadNowCalls).toEqual([`${B},${B}`]);
-    expect(distanceToBlock(B + 1, B, B * 192 + 96, B * 192 + 96)).toBe(MARGIN_M);
+  });
+
+  it('MARGIN_M is the probe\'s outdoor overhang (9.77 m, rounded to 10) plus 2 m of body, and the edge is strict', () => {
+    expect(MARGIN_M).toBe(12);
+    const at = (dx: number) => { const st = fakeStreamer(); new ArrivalRing(st, () => true).arrive(B, B, B * 192 + dx, B * 192 + 96, 0); return st.loadNowCalls; };
+    expect(at(MARGIN_M)).toEqual([`${B},${B}`]); // exactly MARGIN_M from the west neighbour: not closer
+    expect(new Set(at(MARGIN_M - 0.01))).toEqual(new Set([`${B},${B}`, `${B - 1},${B}`]));
+  });
+
+  it('the measuring spot (0xA9B3 at local 84, 100.6, Holtburg): syncCount 1 at MARGIN_M (it was 3 at 96 m)', () => {
+    const [bx, by, lx, ly] = [0xa9, 0xb3, 84, 100.6];
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(bx, by, bx * 192 + lx, by * 192 + ly, 0);
+    expect(ring.debugReadings.syncCount).toBe(1);
+    expect(st.loadNowCalls).toEqual([`${bx},${by}`]);
+    // Control: the old 96 m margin reached the west (84 m) and north (91.4 m) neighbours.
+    const near96 = [[bx - 1, by], [bx + 1, by], [bx, by - 1], [bx, by + 1], [bx - 1, by + 1], [bx + 1, by + 1], [bx - 1, by - 1], [bx + 1, by - 1]]
+      .filter(([x, y]) => distanceToBlock(x, y, bx * 192 + lx, by * 192 + ly) < 96);
+    expect(near96).toEqual([[bx - 1, by], [bx, by + 1]]);
   });
 
   it('a map-edge arrival captures only in-map blocks', () => {
@@ -220,7 +240,7 @@ describe('(d) the tunnel hold waits for the ring', () => {
     const ring = new ArrivalRing(st, () => true);
     ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
     // The player walked to near block B's high corner.
-    const p = ring.pumpPolicy(B * 192 + 180, B * 192 + 180)!;
+    const p = ring.pumpPolicy(B * 192 + 192 - MARGIN_M / 2, B * 192 + 192 - MARGIN_M / 2)!;
     expect(p.budgetMs).toBe(ARRIVAL_BUDGET_MS);
     expect(p.mandatory(B + 1, B + 1)).toBe(true);
     expect(p.mandatory(B - 1, B - 1)).toBe(false);
@@ -492,5 +512,18 @@ describe('(j) a throwing loadNow never wedges the tunnel', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('(k) tools/probe-block-overhang: the overhang measure behind MARGIN_M', () => {
+  it('a box or disk inside the square overhangs 0; past an edge, by its farthest point', () => {
+    const x0 = B * 192, y0 = B * 192;
+    expect(boxOverhang(B, B, x0 + 10, y0 + 10, x0 + 50, y0 + 50)).toBe(0);
+    expect(boxOverhang(B, B, x0 + 180, y0 + 10, x0 + 195, y0 + 20)).toBeCloseTo(3, 9); // 3 m past the east edge
+    expect(boxOverhang(B, B, x0 - 3, y0 - 4, x0 + 1, y0 + 1)).toBeCloseTo(5, 9); // the SW corner: 3-4-5
+    expect(boxOverhang(B, B, x0 + 190, y0 + 190, x0 + 194, y0 + 196)).toBeCloseTo(Math.hypot(2, 4), 9); // only the NE corner reaches that far
+    expect(diskOverhang(B, B, x0 + 96, y0 + 96, 50)).toBe(0);
+    expect(diskOverhang(B, B, x0 + 190, y0 + 96, 5)).toBeCloseTo(3, 6);
+    expect(diskOverhang(B, B, x0 + 192, y0 + 192, 2)).toBeCloseTo(2, 6); // centred on the NE corner
   });
 });

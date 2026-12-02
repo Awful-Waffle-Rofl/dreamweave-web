@@ -45,12 +45,17 @@ import type { LoadPolicy } from '../../world/LandblockLoadScheduler.js';
 const BLOCK_M = 192;
 /**
  * How close (metres, from the arrival point / the player) a ring block's
- * rectangle must be to build synchronously. Unmeasured: the largest distance a
- * block's collision reaches past its edge is not known yet (a probe in the
- * instrumentation PR measures it). 96 m (half a block) syncs at most the 2x2
- * quadrant nearest the player.
+ * rectangle must be to build synchronously: a player-collision safety margin.
+ * tools/probe-block-overhang.ts over all 65,025 landblocks of the end-of-retail
+ * cell.dat (2026-12-02): the farthest any OUTDOOR collision (landblock statics,
+ * building shells, scenery) reaches past its block's square is 9.77 m (scenery
+ * 0x0200129a in 0x25E2; 0 blocks over 10 m, 34 over 5 m). 10 m for that, plus
+ * 2 m for the player's body (DungeonCollision.PLAYER_RADIUS is 0.68 m for a
+ * human; the rest is headroom for larger bodies). Interior cells reached from a
+ * building (rooms, basements, dungeons) can reach much farther (930 m) but a
+ * player only stands in one after walking in through that block's building.
  */
-export const MARGIN_M = 96;
+export const MARGIN_M = 12;
 /** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
 export const ARRIVAL_BUDGET_MS = 40;
 /** The tunnel waits for the ring at most this long after the arrival, ms. */
