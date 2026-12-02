@@ -134,11 +134,22 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     tray.hidden = !on;
     icon.setAttribute('aria-expanded', on ? 'true' : 'false');
   }
-  slot.addEventListener('mouseenter', () => open(true));
-  slot.addEventListener('mouseleave', () => open(false));
-  icon.addEventListener('click', () => { open(tray.hidden); icon.blur(); });
+  // The tray is open while hovered or pinned by a click. A tap fires an emulated mouseenter and then the click, so the click
+  // must pin (never toggle against the hover-open state); an outside pointerdown or Escape releases both.
+  let hovering = false;
+  let pinned = false;
+  const sync = (): void => open(hovering || pinned);
+  slot.addEventListener('mouseenter', () => { hovering = true; sync(); });
+  slot.addEventListener('mouseleave', () => { hovering = false; sync(); });
+  icon.addEventListener('click', () => { pinned = !pinned; sync(); icon.blur(); });
+  const onOutside = (e: Event): void => {
+    if (!pinned && !hovering) return;
+    if (e.target instanceof (win?.Node ?? Node) && slot.contains(e.target as Node)) return;
+    pinned = false; hovering = false; sync();
+  };
+  doc.addEventListener('pointerdown', onOutside, true);
   // Escape closes the tray while a control inside has focus; it is not otherwise bound.
-  slot.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') open(false); });
+  slot.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') { pinned = false; hovering = false; sync(); } });
 
   slot.append(icon, tray);
   root.appendChild(slot);
@@ -161,7 +172,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
 
   return {
     render,
-    setVisible(on: boolean): void { if (root.hidden === on) { root.hidden = !on; if (!on) open(false); } },
-    dispose(): void { root.remove(); },
+    setVisible(on: boolean): void { if (root.hidden === on) { root.hidden = !on; if (!on) { pinned = false; hovering = false; sync(); } } },
+    dispose(): void { doc.removeEventListener('pointerdown', onOutside, true); root.remove(); },
   };
 }

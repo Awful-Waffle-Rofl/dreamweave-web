@@ -42,6 +42,20 @@ describe('auto-play HUD', () => {
     expect(icon.getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('a tap (mouseenter then click) leaves the tray open; it stays pinned after the pointer leaves; an outside pointerdown closes it', async () => {
+    const { win, doc, icon, tray, root } = await setup();
+    const slot = root.querySelector('.dwap-slot')!;
+    slot.dispatchEvent(new win.MouseEvent('mouseenter'));
+    icon.click();
+    expect(tray.hidden).toBe(false);
+    slot.dispatchEvent(new win.MouseEvent('mouseleave'));
+    expect(tray.hidden).toBe(false);
+    icon.dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
+    expect(tray.hidden).toBe(false);
+    doc.body.dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
+    expect(tray.hidden).toBe(true);
+  });
+
   it('Fight calls setFight and render drives aria-pressed and the active light', async () => {
     const { hud, root, fight, setFight } = await setup();
     fight.click();
