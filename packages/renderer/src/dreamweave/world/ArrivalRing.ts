@@ -37,6 +37,7 @@
  * calls loadAround exactly as before, the policy is undefined and the hold
  * is always false.
  */
+import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { isDreamWeave } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import type { LoadPolicy } from '../../world/LandblockLoadScheduler.js';
@@ -44,24 +45,39 @@ import type { LoadPolicy } from '../../world/LandblockLoadScheduler.js';
 /** Landblock edge, metres. */
 const BLOCK_M = 192;
 /**
+ * The farthest a player can run in one frame's physics (metres): the client's
+ * fastest run rate (MovementSystem getClientRunRate: 18/4 at Run exactly 800,
+ * below 15/4 anywhere else, unburdened) x RUN_ANIM_SPEED = 18 m/s, for
+ * HUGE_QUANTUM (2 s), the longest frame physics still integrates
+ * (PhysicsQuantum: a longer one simulates nothing). ceil(2 x 18) = 36.
+ */
+export const ONE_FRAME_RUN_M = Math.ceil(HUGE_QUANTUM * getClientRunRate(0, 800) * RUN_ANIM_SPEED);
+/** The collision overhang the margin allows for (metres): the probe's outdoor maximum, 9.77 m, rounded up. */
+export const OVERHANG_ALLOWANCE_M = 10;
+/** The player's body (metres): DungeonCollision.PLAYER_RADIUS is 0.68 m for a human; the rest is headroom for larger bodies. */
+export const BODY_ALLOWANCE_M = 2;
+/**
  * How close (metres, from the arrival point / the player) a ring block's
  * rectangle must be to build synchronously: a player-collision safety margin.
+ * The rule is checked once per pump, against the player's position then.
+ *
  * tools/probe-block-overhang.ts over all 65,025 landblocks of the end-of-retail
- * cell.dat (2026-12-02): the farthest any OUTDOOR collision (landblock statics,
+ * cell.dat (2026-12-01): the farthest any OUTDOOR collision (landblock statics,
  * building shells, scenery) reaches past its block's square is 9.77 m (scenery
  * 0x0200129a in 0x25E2; 0 blocks over 10 m, 34 over 5 m). The margin is
  *   10 m  that overhang, rounded up;
  * +  2 m  the player's body (DungeonCollision.PLAYER_RADIUS is 0.68 m for a
  *         human; the rest is headroom for larger bodies);
- * + 24 m  movement between two pumps: the rule is checked once per frame,
- *         and one slow frame can integrate up to HUGE_QUANTUM (2 s) of
- *         physics, at about 12 m/s running (a recalled figure, not measured).
- * = 36 m.
- * Interior cells reached from a building (rooms, basements, dungeons) can
- * reach much farther (930 m), but a player only stands in one after walking
- * in through that block's building.
+ * + 36 m  ONE_FRAME_RUN_M: movement between two pumps;
+ * = 48 m.
+ * Interior cells reached from a building (rooms, basements, dungeons) reach
+ * much farther in the ground plane (930 m) and are NOT covered by this
+ * margin. Most of those past 10 m are buried, but the probe's height check
+ * (2026-12-01) found 614 sources in 10 blocks at ground level (0xF784,
+ * 0xCAEC, 0xF930, 0xF838, 0x7F66, 0x1A8E, 0x1A73, 0xF75B, 0xD2D4, 0x482D):
+ * an open question, not yet handled by the sync rule.
  */
-export const MARGIN_M = 36;
+export const MARGIN_M = OVERHANG_ALLOWANCE_M + BODY_ALLOWANCE_M + ONE_FRAME_RUN_M;
 /** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
 export const ARRIVAL_BUDGET_MS = 40;
 /** The tunnel waits for the ring at most this long after the arrival, ms. */

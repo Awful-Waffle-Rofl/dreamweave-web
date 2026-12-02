@@ -24,8 +24,14 @@
  * walks. INTERIOR sources (interior cells `cell` and their statics `cs`,
  * registered for the cells walkable from a building's doorways) are a
  * building's rooms and the dungeons behind them: a player only stands in
- * one after walking in through that block's own building. The measure is
- * the ground plane only (no heights).
+ * one after walking in through that block's own building. The overhang is
+ * measured in the ground plane. An outdoor body still meets an interior
+ * source that overlaps it (DungeonCollision.inScope: land scope sees every
+ * env-cell source), so each interior source reaching past the margin's
+ * overhang allowance (OVERHANG_ALLOWANCE_M; MARGIN_M adds body and movement) also gets
+ * a HEIGHT check: its highest point against the lowest terrain vertex of the
+ * neighbouring blocks its box reaches into (`clearance`, metres below ground;
+ * negative = above the lowest ground there).
  *
  * Local only (needs DATs). Usage:
  *   npx tsx tools/probe-block-overhang.ts [--dat-dir DIR] [--all | --sample N --seed S] [0xXXYY ...]
@@ -47,7 +53,8 @@ import { TextureManager } from '../packages/renderer/src/models/TextureManager.j
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
-import { distanceToBlock } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
+import { distanceToBlock, MARGIN_M, OVERHANG_ALLOWANCE_M } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
+import { CellLandblock } from '../packages/dat-parser/src/file-types/CellLandblock.js';
 
 const BLOCK_M = 192;
 
@@ -69,12 +76,55 @@ export function diskOverhang(bx: number, by: number, cx: number, cy: number, r: 
   return m;
 }
 
-export interface OverhangSource { block: number; key: string; kind: string; objId: number | null; overhang: number }
+export interface OverhangSource {
+  block: number; key: string; kind: string; objId: number | null; overhang: number;
+  /** Interior sources reaching past MARGIN_M: highest point (AC z), the lowest terrain vertex of the blocks it reaches into, and the gap. */
+  height?: {
+    maxZ: number; minZ: number; terrainMin: number; clearance: number; intoBlocks: number;
+    localTerrainMin: number; localTerrainMax: number; localClearance: number;
+    /** buried: top 3 m or more under the lowest ground there; floating: bottom 5 m or more over the highest ground there; else ground. */
+    verdict: 'buried' | 'floating' | 'ground';
+  };
+}
+
+type Vec3 = { x: number; y: number; z: number };
+type Quat = { w: number; x: number; y: number; z: number };
+interface BspNodeLike { polygons?: { vertices: Vec3[] }[]; posNode?: BspNodeLike; negNode?: BspNodeLike }
+
+/** v rotated by unit quaternion q (AC Z-up), z only. */
+function rotatedZ(q: Quat, v: Vec3): number {
+  // t = 2 (q.xyz x v); v' = v + w t + q.xyz x t
+  const tx = 2 * (q.y * v.z - q.z * v.y), ty = 2 * (q.z * v.x - q.x * v.z);
+  return v.z + q.w * 2 * (q.x * v.y - q.y * v.x) + (q.x * ty - q.y * tx);
+}
+
+/** Lowest and highest point (AC z) of a registered BSP source: every physics polygon vertex after its frame and scale. */
+export function bspZRange(root: BspNodeLike, origin: Vec3, quat: Quat, scale: number): { min: number; max: number } {
+  let m = -Infinity;
+  let lo = Infinity;
+  const seen = new Set<object>();
+  const stack: BspNodeLike[] = [root];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    for (const poly of n.polygons ?? []) {
+      if (seen.has(poly)) continue;
+      seen.add(poly);
+      for (const v of poly.vertices) {
+        const z = rotatedZ(quat, { x: v.x * scale, y: v.y * scale, z: v.z * scale }) + origin.z;
+        m = Math.max(m, z);
+        lo = Math.min(lo, z);
+      }
+    }
+    if (n.posNode) stack.push(n.posNode);
+    if (n.negNode) stack.push(n.negNode);
+  }
+  return { min: lo, max: m };
+}
 
 interface CollisionInternals {
-  cells: Map<CollisionKey, { floorBounds: { minX: number; maxX: number; minY: number; maxY: number } | null; blockOffsetX: number; blockOffsetY: number }>;
-  cylinders: Map<CollisionKey, { x: number; z: number; radius: number }>;
-  spheres: Map<CollisionKey, { x: number; z: number; radius: number }>;
+  cells: Map<CollisionKey, { floorBounds: { minX: number; maxX: number; minY: number; maxY: number } | null; blockOffsetX: number; blockOffsetY: number; bsp: BspNodeLike; origin: Vec3; quat: Quat; scale: number }>;
+  cylinders: Map<CollisionKey, { x: number; z: number; radius: number; topY: number; bottomY: number }>;
+  spheres: Map<CollisionKey, { x: number; y: number; z: number; radius: number }>;
 }
 
 /** Opens the DATs and builds the shared (cached) object physics + scenery deps. */
@@ -98,7 +148,35 @@ export function openProbeDats(datDir: string) {
     }
     return m;
   };
-  return { portalDb, cellDb, regionDesc, env, objectPhysics, failures: () => physicsFailures };
+  const terrainMinCache = new Map<number, number | null>();
+  /** Lowest terrain vertex height (AC z) of block (bx, by), null off the map or without data. */
+  const terrainMin = (bx: number, by: number): number | null => {
+    if (bx < 0 || bx > 0xff || by < 0 || by > 0xff) return null;
+    const k = (bx << 8) | by;
+    let v = terrainMinCache.get(k);
+    if (v === undefined) {
+      const data = cellDb.getFileData(((bx << 24) | (by << 16) | 0xffff) >>> 0);
+      const table = regionDesc.landDefs.landHeightTable;
+      v = data ? Math.min(...CellLandblock.read(new DatReader(data)).heights.map(h => table[h])) : null;
+      terrainMinCache.set(k, v);
+    }
+    return v;
+  };
+  const heightsCache = new Map<number, number[] | null>();
+  /** Block (bx, by)'s 9x9 terrain vertex heights (AC z), x-major (TerrainCollision's col * 9 + row), null without data. */
+  const terrainHeights = (bx: number, by: number): number[] | null => {
+    if (bx < 0 || bx > 0xff || by < 0 || by > 0xff) return null;
+    const k = (bx << 8) | by;
+    let v = heightsCache.get(k);
+    if (v === undefined) {
+      const data = cellDb.getFileData(((bx << 24) | (by << 16) | 0xffff) >>> 0);
+      const table = regionDesc.landDefs.landHeightTable;
+      v = data ? CellLandblock.read(new DatReader(data)).heights.map(h => table[h]) : null;
+      heightsCache.set(k, v);
+    }
+    return v;
+  };
+  return { portalDb, cellDb, regionDesc, env, objectPhysics, terrainMin, terrainHeights, failures: () => physicsFailures };
 }
 
 /** A fresh shipped streamer + collision world over the probe's DATs; the last scenery result per block is kept for object ids. */
@@ -166,15 +244,70 @@ export function probeBlock(d: ReturnType<typeof openProbeDats>, s: ReturnType<ty
     else if (kind === 'cs') objId = d.env.loadEnvCell(Number(parts[1]))?.staticObjects[Number(parts[2])]?.id ?? null;
     else if (kind === 'cell') objId = key as number;
     let overhang: number | null = null;
+    let box: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+    let maxZ = -Infinity;
     const cell = c.cells.get(key);
     if (cell?.floorBounds) {
       const b = cell.floorBounds;
-      overhang = boxOverhang(bx, by, cell.blockOffsetX + b.minX, cell.blockOffsetY + b.minY, cell.blockOffsetX + b.maxX, cell.blockOffsetY + b.maxY);
+      box = { minX: cell.blockOffsetX + b.minX, minY: cell.blockOffsetY + b.minY, maxX: cell.blockOffsetX + b.maxX, maxY: cell.blockOffsetY + b.maxY };
+      overhang = boxOverhang(bx, by, box.minX, box.minY, box.maxX, box.maxY);
     }
-    const disk = c.cylinders.get(key) ?? c.spheres.get(key);
-    if (disk) overhang = Math.max(overhang ?? 0, diskOverhang(bx, by, disk.x, disk.z, disk.radius));
+    const cyl = c.cylinders.get(key);
+    const sph = c.spheres.get(key);
+    const disk = cyl ?? sph;
+    if (disk) {
+      overhang = Math.max(overhang ?? 0, diskOverhang(bx, by, disk.x, disk.z, disk.radius));
+      box = { minX: disk.x - disk.radius, minY: disk.z - disk.radius, maxX: disk.x + disk.radius, maxY: disk.z + disk.radius };
+    }
     if (overhang === null) continue;
-    out.push({ block: blockKey, key: ks, kind, objId, overhang });
+    const src: OverhangSource = { block: blockKey, key: ks, kind, objId, overhang };
+    if ((kind === 'cell' || kind === 'cs') && overhang > OVERHANG_ALLOWANCE_M && box) {
+      let minZ = Infinity;
+      if (cell) { const zr = bspZRange(cell.bsp, cell.origin, cell.quat, cell.scale); maxZ = zr.max; minZ = zr.min; }
+      if (cyl) {
+        maxZ = Math.max(maxZ, Number.isFinite(cyl.topY) ? cyl.topY : Infinity);
+        minZ = Math.min(minZ, Number.isFinite(cyl.bottomY) ? cyl.bottomY : -Infinity);
+      }
+      if (sph) { maxZ = Math.max(maxZ, sph.y + sph.radius); minZ = Math.min(minZ, sph.y - sph.radius); }
+      let terrainMin = Infinity;
+      let intoBlocks = 0;
+      for (let x = Math.floor(box.minX / BLOCK_M); x <= Math.floor(box.maxX / BLOCK_M); x++) {
+        for (let y = Math.floor(box.minY / BLOCK_M); y <= Math.floor(box.maxY / BLOCK_M); y++) {
+          if (x === bx && y === by) continue;
+          const t = d.terrainMin(x, y);
+          if (t === null) continue;
+          intoBlocks++;
+          terrainMin = Math.min(terrainMin, t);
+        }
+      }
+      // The terrain under the overhang itself: the lowest vertex of the neighbouring blocks within one
+      // vertex spacing (24 m) of the box (the surface between vertices never dips below the lowest of them).
+      let localTerrainMin = Infinity;
+      let localTerrainMax = -Infinity;
+      for (let x = Math.floor(box.minX / BLOCK_M); x <= Math.floor(box.maxX / BLOCK_M); x++) {
+        for (let y = Math.floor(box.minY / BLOCK_M); y <= Math.floor(box.maxY / BLOCK_M); y++) {
+          if (x === bx && y === by) continue;
+          const hs = d.terrainHeights(x, y);
+          if (!hs) continue;
+          for (let i = 0; i < 9; i++) {
+            const vx = x * BLOCK_M + i * 24;
+            if (vx < box.minX - 24 || vx > box.maxX + 24) continue;
+            for (let j = 0; j < 9; j++) {
+              const vy = y * BLOCK_M + j * 24;
+              if (vy < box.minY - 24 || vy > box.maxY + 24) continue;
+              localTerrainMin = Math.min(localTerrainMin, hs[i * 9 + j]);
+              localTerrainMax = Math.max(localTerrainMax, hs[i * 9 + j]);
+            }
+          }
+        }
+      }
+      const verdict = maxZ <= localTerrainMin - 3 ? 'buried' : minZ >= localTerrainMax + 5 ? 'floating' : 'ground';
+      src.height = {
+        maxZ, minZ, terrainMin, clearance: terrainMin - maxZ, intoBlocks,
+        localTerrainMin, localTerrainMax, localClearance: localTerrainMin - maxZ, verdict,
+      };
+    }
+    out.push(src);
   }
   return out;
 }
@@ -207,6 +340,7 @@ if (isMain) {
   const perBlock: { block: number; max: number; outdoor: number; interior: number }[] = [];
   const tops = { outdoor: [] as OverhangSource[], interior: [] as OverhangSource[] };
   const kindMax = new Map<string, number>();
+  const heightChecked: OverhangSource[] = [];
   let s = makeProbeStreamer(d);
   let warnings = 0;
   let sources = 0;
@@ -222,6 +356,7 @@ if (isMain) {
     const m = { outdoor: 0, interior: 0 };
     for (const o of src) {
       const g = groupOf(o.kind);
+      if (o.height) heightChecked.push(o);
       m[g] = Math.max(m[g], o.overhang);
       kindMax.set(o.kind, Math.max(kindMax.get(o.kind) ?? 0, o.overhang));
       if (o.overhang > 0) {
@@ -258,6 +393,38 @@ if (isMain) {
     seconds: Math.round((Date.now() - t0) / 1000), peakRssMB: Math.round(process.resourceUsage().maxRSS / 1024),
     outdoor: { ...stats(perBlock.map(b => b.outdoor)), top10: offendersOf(tops.outdoor) },
     interior: { ...stats(perBlock.map(b => b.interior)), top10: offendersOf(tops.interior) },
+    interiorHeightCheck: (() => {
+      const by = [...heightChecked].sort((a, b) => a.height!.localClearance - b.height!.localClearance);
+      return {
+        marginM: MARGIN_M,
+        thresholdM: OVERHANG_ALLOWANCE_M,
+        sourcesPastMarginItself: by.filter(o => o.overhang > MARGIN_M).length,
+        groundPastMarginItself: by.filter(o => o.overhang > MARGIN_M && o.height!.verdict === 'ground').length,
+        sourcesPastMargin: by.length,
+        blocks: new Set(by.map(o => o.block)).size,
+        clearanceUnder3m: by.filter(o => o.height!.clearance < 3).length,
+        aboveLowestGround: by.filter(o => o.height!.clearance < 0).length,
+        noTerrainNeighbour: by.filter(o => o.height!.intoBlocks === 0).length,
+        localClearanceUnder3m: by.filter(o => o.height!.localClearance < 3).length,
+        localAboveGround: by.filter(o => o.height!.localClearance < 0).length,
+        localUnder3mBlocks: [...new Set(by.filter(o => o.height!.localClearance < 3).map(o => hex(o.block, 4)))],
+        verdicts: Object.fromEntries((['buried', 'floating', 'ground'] as const).map(v => [v, by.filter(o => o.height!.verdict === v).length])),
+        groundBlocks: Object.fromEntries([...new Set(by.filter(o => o.height!.verdict === 'ground').map(o => o.block))].map(b => [hex(b, 4), {
+          sources: by.filter(o => o.block === b && o.height!.verdict === 'ground').length,
+          maxOverhang: r2(Math.max(...by.filter(o => o.block === b && o.height!.verdict === 'ground').map(o => o.overhang))),
+        }])),
+        groundTop10: by.filter(o => o.height!.verdict === 'ground').sort((a, b) => b.overhang - a.overhang).slice(0, 10).map(o => ({
+          block: hex(o.block, 4), key: o.key, kind: o.kind, objId: o.objId === null ? null : hex(o.objId, 8), overhang: r2(o.overhang),
+          minZ: r2(o.height!.minZ), maxZ: r2(o.height!.maxZ), localTerrainMin: r2(o.height!.localTerrainMin), localTerrainMax: r2(o.height!.localTerrainMax),
+        })),
+        lowestClearance10: by.slice(0, 10).map(o => ({
+          block: hex(o.block, 4), key: o.key, kind: o.kind, objId: o.objId === null ? null : hex(o.objId, 8), overhang: r2(o.overhang),
+          maxZ: r2(o.height!.maxZ), terrainMin: r2(o.height!.terrainMin), clearance: r2(o.height!.clearance), intoBlocks: o.height!.intoBlocks,
+          minZ: r2(o.height!.minZ), localTerrainMin: r2(o.height!.localTerrainMin), localTerrainMax: r2(o.height!.localTerrainMax),
+          localClearance: r2(o.height!.localClearance), verdict: o.height!.verdict,
+        })),
+      };
+    })(),
     all: stats(perBlock.map(b => b.max)),
     maxByKind: Object.fromEntries([...kindMax].map(([k, v]) => [k, r2(v)])),
   }, null, 2));

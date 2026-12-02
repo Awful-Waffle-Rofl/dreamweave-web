@@ -16,10 +16,11 @@
  * Pure fakes: no DOM, no dats, no renderer.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, type ArrivalRingStreamer,
-  ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
+  ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang } from '../tools/probe-block-overhang.js';
@@ -190,8 +191,13 @@ describe('(c) ArrivalRing.begin', () => {
     expect(st.loadNowCalls).toEqual([`${B},${B}`]);
   });
 
-  it('MARGIN_M is the probe\'s outdoor overhang (9.77 m, rounded to 10) + 2 m of body + 24 m of one slow frame\'s movement, and the edge is strict', () => {
-    expect(MARGIN_M).toBe(10 + 2 + 24);
+  it('MARGIN_M = the probe\'s outdoor overhang (9.77 m, rounded to 10) + 2 m of body + one 2 s frame at the fastest run (18 m/s), and the edge is strict', () => {
+    expect(ONE_FRAME_RUN_M).toBe(36);
+    expect(Math.ceil(HUGE_QUANTUM * getClientRunRate(0, 800) * RUN_ANIM_SPEED)).toBe(36);
+    expect(getClientRunRate(0, 800) * RUN_ANIM_SPEED).toBe(18);
+    // 800 is the fastest Run skill for the client's rate (anything else stays below 15/4 x 4 = 15 m/s).
+    for (const skill of [0, 100, 400, 799, 801, 1000, 15000]) expect(getClientRunRate(0, skill) * RUN_ANIM_SPEED).toBeLessThan(18);
+    expect(MARGIN_M).toBe(10 + 2 + 36);
     const at = (dx: number) => { const st = fakeStreamer(); new ArrivalRing(st, () => true).arrive(B, B, B * 192 + dx, B * 192 + 96, 0); return st.loadNowCalls; };
     expect(at(MARGIN_M)).toEqual([`${B},${B}`]); // exactly MARGIN_M from the west neighbour: not closer
     expect(new Set(at(MARGIN_M - 0.01))).toEqual(new Set([`${B},${B}`, `${B - 1},${B}`]));
@@ -246,6 +252,15 @@ describe('(d) the tunnel hold waits for the ring', () => {
     expect(p.mandatory(B - 1, B - 1)).toBe(false);
     expect(p.eligible(B + 1, B - 1)).toBe(true);
     expect(p.eligible(B + 2, B)).toBe(false); // prefetch ring
+  });
+
+  it('the per-frame mandatory edge is strict at MARGIN_M from the player', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    const at = (dx: number) => ring.pumpPolicy(B * 192 + 192 - dx, B * 192 + 96)!.mandatory(B + 1, B);
+    expect(at(MARGIN_M)).toBe(false);
+    expect(at(MARGIN_M - 0.01)).toBe(true);
   });
 });
 
@@ -525,5 +540,9 @@ describe('(k) tools/probe-block-overhang: the overhang measure behind MARGIN_M',
     expect(diskOverhang(B, B, x0 + 96, y0 + 96, 50)).toBe(0);
     expect(diskOverhang(B, B, x0 + 190, y0 + 96, 5)).toBeCloseTo(3, 6);
     expect(diskOverhang(B, B, x0 + 192, y0 + 192, 2)).toBeCloseTo(2, 6); // centred on the NE corner
+    // The rim is swept all round: past the west, south and north edges too.
+    expect(diskOverhang(B, B, x0 + 2, y0 + 96, 5)).toBeCloseTo(3, 6);
+    expect(diskOverhang(B, B, x0 + 96, y0 + 2, 5)).toBeCloseTo(3, 6);
+    expect(diskOverhang(B, B, x0 + 96, y0 + 190, 5)).toBeCloseTo(3, 6);
   });
 });
