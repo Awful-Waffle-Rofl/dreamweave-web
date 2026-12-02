@@ -842,6 +842,8 @@ export class SkyboxRenderer {
       // Enhanced night sky (dreamweave/gfx/sky/dome.ts) finds the star dome by these tags.
       pivot.userData.skyStaticOverlay = isStaticOverlay;
       pivot.userData.skyGfxId = gfxId;
+      // Enhanced cloud detail (dreamweave/gfx/clouds) finds the cloud layers by this tag.
+      pivot.userData.skyCloud = isCloud && !isWeather;
       mesh.scale.setScalar(SKY_OBJ_SCALE);
 
       // CORE.9.d — before-sky objects draw in DAT index order (retail's
