@@ -1,5 +1,6 @@
 /**
- * Enhanced Graphics: far haze reach (effect `haze`, on from Low). Pushes the fog end out by tier (fogReach.ts), eased
+ * Enhanced Graphics: far haze reach (effect `haze`, on from Low). Pushes the fog end out by tier, scaled with the retail fog
+ * end (fogReach.ts scaledTarget: night keeps its short fog in proportion), eased
  * over 1.0 s, and lets the camera far plane follow. Registers through the GfxRuntime only: one frame hook (`haze`) and
  * one debug report (`haze`).
  *
@@ -26,7 +27,7 @@ import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
 import { veilRootIn } from '../sky/index.js';
-import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear } from './fogReach.js';
+import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
 import { HazeProbe, HazeProbeSchedule, HazeSkyView } from './probe.js';
 import { createHazeStep, type HazeUniforms } from './shader.js';
 import type { RetailShaderStep } from '../shaderRegistry.js';
@@ -170,7 +171,7 @@ export function createHazeInstaller(
       if (guard === null) {
         const tier = rt.state().active;
         const goal = tier === 'low' || tier === 'medium' || tier === 'high'
-          ? effectiveFogEnd({ retailFar, target: HAZE_FOG_TARGET_M[tier], drawDistanceBlocks: env.effectiveDrawDistance(), ringOuterM: farState.ringOuterM })
+          ? effectiveFogEnd({ retailFar, target: scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar), drawDistanceBlocks: env.effectiveDrawDistance(), ringOuterM: farState.ringOuterM })
           : retailFar;
         if (Math.abs(goal - target) >= 1) { target = goal; ease.set(goal); }
         if (!engaged) { host.setFogExtension(extension); engaged = true; fresh = true; holdLeft = 0; /* applied kept: the fog may still show the last value until the next tick */ }
@@ -202,7 +203,7 @@ export function createHazeInstaller(
     rt.debugInfo(HAZE_DEBUG_INFO, () => {
       const tier = rt.state().active;
       return {
-        on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? HAZE_FOG_TARGET_M[tier] : null,
+        on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar) : null,
         fogEnd: ease.value, far: rt.env().camera()?.far ?? null, retailNear,
         colour: colourReason, probeRefreshes: refreshes, hazeProbe: probeSwitch, hazeOn: uniforms.dwHazeOn.value,
       };

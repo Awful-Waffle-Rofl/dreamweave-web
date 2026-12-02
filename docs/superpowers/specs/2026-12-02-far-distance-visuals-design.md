@@ -134,6 +134,8 @@ The target fog end for each tier is my call, to tune by eye against gfx-ab captu
 
 The fog start scales by the same ratio, as in the spike: `near * newFar / retailFar`.
 
+Targets scale with the retail fog end: target x retailFar / 2400 (owner, 2026-12-02). At night (retail 400 m) that is 500, 750 and 1000 m.
+
 **The effective fog end must never expose the grid edge** (my call; this is how the anti-goal is
 enforced):
 - With `horizon` on: `min(target, ringOuterRadius - margin)`.

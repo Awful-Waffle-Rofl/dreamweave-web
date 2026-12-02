@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { FogEase, HAZE_FOG_TARGET_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
 
 describe('fog reach math', () => {
   it('pins the tier targets and margin', () => {
@@ -20,6 +20,13 @@ describe('fog reach math', () => {
     [4500, 3, null, 2400],
   ])('effectiveFogEnd target %i, draw distance %i, ring %s -> %i', (target, drawDistanceBlocks, ringOuterM, expected) => {
     expect(effectiveFogEnd({ retailFar: 2400, target, drawDistanceBlocks, ringOuterM })).toBe(expected);
+  });
+  it('targets scale with the retail fog end (owner, 2026-12-02): day unchanged, night 500 / 750 / 1000', () => {
+    expect(HAZE_REFERENCE_FAR_M).toBe(2400);
+    expect(scaledTarget(6000, 2400)).toBe(6000);
+    expect(scaledTarget(6000, 400)).toBe(1000);
+    expect(scaledTarget(3000, 400)).toBe(500);
+    expect(scaledTarget(4500, 400)).toBe(750);
   });
   it('ring edge has no retail floor: ring 2000 -> 1808', () => {
     expect(effectiveFogEnd({ retailFar: 2400, target: 6000, drawDistanceBlocks: 15, ringOuterM: 2000 })).toBe(1808);
@@ -238,6 +245,27 @@ describe('installHaze', () => {
       prev = f;
     }
     expect(prev).toBeGreaterThan(400);
+  });
+
+  it('night on High at draw distance 25 (retail far 400, no ring): the fog end eases to 1000, not 4608', async () => {
+    const r = await rig({ tier: 'high', dd: 25 });
+    r.retail.near = 0; r.retail.far = 400;
+    r.enable();
+    r.frames(3);
+    const shown = r.ext()!({ near: 0, far: 400 });
+    expect(shown.far).toBe(1000);
+    expect(shown.near).toBe(0); // scaledFogNear works from the scaled far: 0 * 1000 / 400
+    expect(r.camera.far).toBe(4000); // farPlaneFor(1000) keeps the retail plane
+    expect((r.infos.haze() as { target: number }).target).toBe(1000);
+  });
+
+  it('day on High at draw distance 25 is unchanged by the scaling: 4608 (the grid-edge clamp), near scaled from 150', async () => {
+    const r = await rig({ tier: 'high', dd: 25 });
+    r.enable();
+    r.frames(3);
+    const shown = r.ext()!({ near: 150, far: 2400 });
+    expect(shown.far).toBe(4608);
+    expect(shown.near).toBe(288);
   });
 
   it('release does not stall when the retail far drifts by under a metre', async () => {

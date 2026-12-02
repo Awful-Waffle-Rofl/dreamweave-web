@@ -4,14 +4,26 @@
  * horizon effect writes and haze reads. Pure: no three.js, no DOM.
  */
 
-/** Per-tier fog end target, metres. */
+/** Per-tier fog end target, metres, for the reference retail fog end HAZE_REFERENCE_FAR_M (scaled by scaledTarget). */
 export const HAZE_FOG_TARGET_M: Readonly<Record<'low' | 'medium' | 'high', number>> = { low: 3000, medium: 4500, high: 6000 };
+
+/**
+ * The retail fog end the tier targets are written for: the Sunny day value, 2400 m. Targets scale with the retail fog end
+ * (owner ruling, 2026-12-02), so a short retail fog stays proportionally short: at night (retail 400 m) the targets are
+ * 500 / 750 / 1000 m, not the day's 3000 / 4500 / 6000.
+ */
+export const HAZE_REFERENCE_FAR_M = 2400;
+
+/** A tier target scaled to the current retail fog end: tierTarget x retailFar / HAZE_REFERENCE_FAR_M. */
+export function scaledTarget(tierTarget: number, retailFar: number): number {
+  return (tierTarget * retailFar) / HAZE_REFERENCE_FAR_M;
+}
 
 /** One landblock (192 m): terrain edge slack kept inside the fog, and the far plane's slack past it. */
 export const MARGIN_M = 192;
 
 /**
- * The fog end to use. With a loaded ring, exactly min(target, ringOuterM - MARGIN_M): the fog must hide the ring's
+ * The fog end to use (`target` is already scaled by scaledTarget). With a loaded ring, exactly min(target, ringOuterM - MARGIN_M): the fog must hide the ring's
  * edge, so there is no retail floor. Without a ring, max(retailFar, min(target, drawDistanceBlocks*192 - 192)):
  * haze never shortens the retail fog.
  */
