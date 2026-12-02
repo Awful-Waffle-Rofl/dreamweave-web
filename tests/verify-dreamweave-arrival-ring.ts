@@ -229,6 +229,8 @@ describe('(c) ArrivalRing.begin', () => {
     expect(new Set(st.loadNowCalls)).toEqual(new Set(want));
     expect(st.loadNowCalls.length).toBe(9);
     expect(ring.debugReadings).toMatchObject({ syncCount: 9, ringCount: 9, pendingCount: 0, holdMs: null }); // no hold was armed at all
+    ring.endArrival(5, () => {}); // main.ts's endArrivalTunnel: nothing to anchor
+    expect(ring.debugReadings).toMatchObject({ holdMs: null, continueDelayMs: null });
     expect(ring.holdTunnel(1)).toBe(false);
     expect(ring.pumpPolicy(bx * 192 + 96, by * 192 + 96)).toBeUndefined();
     // Even when a block did not come up shown (its files still streaming): nothing is held for it.
