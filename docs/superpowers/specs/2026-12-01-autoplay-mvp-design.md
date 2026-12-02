@@ -89,8 +89,9 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
   defaults (heal 75%, stamina 50%, mana 50%).
 - Targets: monsters only (`classify`, `agent/AgentApi.ts:837-845`). Another player's pet is excluded
   explicitly.
-- **Engage rule (owner ruling 2026-12-01): 10 m with line of sight.** A monster is a target only if it
-  is within 10 m AND a clear line runs from the character to it (dungeon walls, terrain and static
+- **Engage rule (owner rulings 2026-12-01): range by fight style, with line of sight.** Range is 10 m
+  when fighting melee, otherwise 90% of the max range of the weapon in use (for a caster, the range of
+  the war/void spell being cast). A monster is a target only if it is within that range AND a clear line runs from the character to it (dungeon walls, terrain and static
   objects block it). A monster without line of sight is ignored, never walked toward, so the character
   never gets stuck running into or attacking a wall. Line of sight reuses the client's collision sweeps
   (`world/DungeonCollision.ts:1641` `sweepSphere`, `world/ObjectCollision.ts:240`,
@@ -102,7 +103,7 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 ### Patrol
 - Turning Patrol on turns Fight on. Turning Fight off turns Patrol off.
 - **Outdoors**: anchor = position when turned on. Radius **40 m** (my call). Generate a circular route
-  of ring points around the anchor, set the engine's `hold` anchor so fights stay inside the radius (targets still pass the 10 m line-of-sight engage rule),
+  of ring points around the anchor, set the engine's `hold` anchor so fights stay inside the radius (targets still pass the engage rule),
   and turn `EnableNav` on. Unreachable points are skipped (existing behaviour).
 - **In a dungeon**: build a tour of the current dungeon from the cell graph (`agent/cellPath.ts`):
   cells reachable from the current cell without drops, spaced stand points, ordered depth-first,
@@ -137,7 +138,7 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 - **Other players' pets:** skipped when the client can tell a creature is another player's summon.
   The builder confirms which object properties carry ownership before the Auto Fight PR. If ownership
   cannot be read, the creature is treated as a monster (PvP pets are only attackable where PvP is on).
-- **Fight-only range:** see the engage rule (10 m, line of sight). After a kill it stays where the fight ended.
+- **Fight-only range:** see the engage rule (style range, line of sight). After a kill it stays where the fight ended.
 - **Patrol after a fight:** resumes at the nearest route point, not the start. Fights stay inside the
   patrol radius (outdoors) via the hold anchor.
 - **Takeover:** the player's movement keys, autorun, and click-to-move all count. The player's own
@@ -159,6 +160,9 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
   (5 s), or is turned off, the panel shows a short message and an "Open in browser tab" button.
 
 ## Corrections from planning (2026-12-01)
+
+- Abilities and Market in the game view: approved by the owner; the market CSP change and the live
+  host Caddy edit for `www` / `www-stage` are owner-run at deploy time.
 
 - Line of sight reuses the client's existing `ServerObjectManager.lineOfFire` (walls, dungeon cells,
   outdoor statics and terrain), so no new collision code is needed.
