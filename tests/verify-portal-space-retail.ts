@@ -23,7 +23,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import {
   ANIM_LEVELS, getAnimLevel, animFraction, fovForViewDistanceRatio, TeleportAnimation, TeleportAnimState,
-  TRANSITION_VIEW_PLANE_DISTANCE, PORTAL_SPACE_NOTICE,
+  TRANSITION_VIEW_PLANE_DISTANCE, PORTAL_SPACE_NOTICE, worldViewDistanceRatio,
 } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import {
   resolvePortalSpaceDids, portalAnimFrame, PORTAL_SETUP_ID, PORTAL_ANIMATION_ID, PORTAL_DID_MAPPER,
@@ -137,6 +137,25 @@ describe('TeleportAnimation — gmSmartBoxUI::UseTime', () => {
     expect(done.finished).toBe(true);
     expect(done.state).toBe(TeleportAnimState.Off);
     expect(done.viewDistanceRatio).toBeNull();
+  });
+
+  it('worldViewDistanceRatio: null under the tunnel, the zoom start under its fade-out, the fade ratio outside', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    expect(worldViewDistanceRatio(a.update(0, 0))).toBeNull();
+    a.end(0);
+    expect(worldViewDistanceRatio(a.update(1, 0))).toBeNull(); // CONTINUE
+    const fadeOut = a.update(5, 0);
+    expect(fadeOut.state).toBe(TeleportAnimState.TunnelFadeOut);
+    expect(worldViewDistanceRatio(fadeOut)).toBe(1 / TRANSITION_VIEW_PLANE_DISTANCE);
+    expect(worldViewDistanceRatio(a.update(5.5, 0))).toBe(1 / TRANSITION_VIEW_PLANE_DISTANCE);
+    // The tear-down pass hands the world the same ratio: no step between the last covered and first uncovered frame.
+    const torn = a.update(6.0, 0);
+    expect(torn.tunnelHidden).toBe(true);
+    expect(worldViewDistanceRatio(torn)).toBeCloseTo(1 / TRANSITION_VIEW_PLANE_DISTANCE, 9);
+    const zoomIn = a.update(6.5, 0);
+    expect(worldViewDistanceRatio(zoomIn)).toBe(zoomIn.viewDistanceRatio);
+    expect(worldViewDistanceRatio(a.update(7.0, 0))).toBeNull();
   });
 
   it('the logoff path zooms the WORLD out first, then fades the tunnel in', () => {
@@ -268,6 +287,31 @@ describe('GameUI drives it (happy-dom)', () => {
     ui.teleportTick(t0 + 8.2);
     expect(ui.portalSpaceState).toBe(TeleportAnimState.Off);
     expect(ratios.at(-1)).toBeNull();
+  });
+
+  // 2026-12-02 owner capture: one frame of the world at its own projection
+  // flashed between the tunnel's fade-out and the arrival zoom. The world
+  // draws under the fade-out, so it must already be at the zoom's start.
+  it('the world draws its fade-out frames at the arrival zoom, continuous with the tear-down pass', () => {
+    const ui = H.ui;
+    ui.showPortalSpace();
+    const t0 = performance.now() / 1000;
+    ui.teleportTick(t0);
+    ratios.length = 0;
+    ui.teleportTick(t0 + 0.5);
+    expect(ratios.at(-1)).toBeNull(); // TAS_TUNNEL: the world is hidden, not drawn
+    ui.endPortalSpace();
+    ui.teleportTick(t0 + 6.0);
+    expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
+    expect(ui.worldHiddenByPortalSpace).toBe(false); // the world draws under the tunnel now
+    const wide = 1 / TRANSITION_VIEW_PLANE_DISTANCE;
+    expect(ratios.at(-1)).toBeCloseTo(wide, 6);
+    ui.teleportTick(t0 + 6.5);
+    expect(ratios.at(-1)).toBeCloseTo(wide, 6);
+    ui.teleportTick(t0 + 7.1); // torn down: the first uncovered frame
+    expect(ui.portalSpaceCovering).toBe(false);
+    expect(ratios.at(-1)).toBeCloseTo(wide, 6);
+    ui.hidePortalSpace();
   });
 
   it('hidePortalSpace tears it down at once', () => {

@@ -214,6 +214,26 @@ export function tunnelViewAt(s: TunnelViewSnapshot, now: number): TunnelView {
 }
 
 /**
+ * The view-distance ratio the WORLD camera takes on one UseTime pass (g / v;
+ * null = the game's own projection). Outside the tunnel the fade's override
+ * moves the world view (the world fade-in zoom). While the tunnel covers the
+ * world it is null, except in TunnelFadeOut: the world draws again then,
+ * under the still-opaque tunnel, so the canvas holds a current frame when the
+ * tunnel unmounts (GameUI.worldHiddenByPortalSpace). That frame must already
+ * be the fully zoomed-out view TAS_WORLD_FADE_IN starts from (the fade-out
+ * pass that tears the tunnel down calls SetOverrideFovDistance(true,
+ * teleportCurVDist) before SmartBox::Show, and teleportCurVDist is then
+ * TRANSITION_VIEW_PLANE_DISTANCE): drawn at the game's own projection, it
+ * showed for one frame between the tunnel and the zoom, a visible flash on
+ * every exit whose world frame was presented before the teleport loop ran.
+ * The ratio base is 1 (TeleportAnimation.begin captures gameVDist = 1).
+ */
+export function worldViewDistanceRatio(f: Pick<TeleportAnimFrame, 'state' | 'tunnelVisible' | 'viewDistanceRatio'>): number | null {
+  if (!f.tunnelVisible) return f.viewDistanceRatio;
+  return f.state === TeleportAnimState.TunnelFadeOut ? 1 / TRANSITION_VIEW_PLANE_DISTANCE : null;
+}
+
+/**
  * gmSmartBoxUI's teleport animation. `begin` / `end` are the teleport's edges;
  * `update(now, animFrame)` is one UseTime pass (seconds; the tunnel
  * animation's current frame number).
