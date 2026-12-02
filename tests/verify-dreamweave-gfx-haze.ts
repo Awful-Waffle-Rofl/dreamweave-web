@@ -28,6 +28,34 @@ describe('fog reach math', () => {
     expect(scaledTarget(3000, 400)).toBe(500);
     expect(scaledTarget(4500, 400)).toBe(750);
   });
+  it.each([
+    // [requested, loaded, expected]: the no-ring grid-edge clamp follows min(requested, loaded)
+    [25, 25, 4608],
+    [25, 0, 2400], // an arrival's terrain still deferred: nothing new drawn, so the retail fog only
+    [25, 10, 2400], // 10 * 192 - 192 = 1728, under retail: the retail floor holds
+    [25, 20, 3648], // raised to 25, still loaded at 20: the fog stops at the loaded edge
+    [15, 25, 2688], // a lowered draw distance before the next update: the requested one governs
+    [25, Infinity, 4608], // unknown (NULL_ENV): no lag
+  ])('the no-ring clamp: requested %i, loaded %s -> %i', (dd, loaded, expected) => {
+    expect(effectiveFogEnd({ retailFar: 2400, target: 6000, drawDistanceBlocks: dd, loadedDrawDistanceBlocks: loaded, ringOuterM: null })).toBe(expected);
+  });
+  it('the loaded draw distance does not touch the ring branch (the ring is its own loaded edge)', () => {
+    expect(effectiveFogEnd({ retailFar: 2400, target: 6000, drawDistanceBlocks: 25, loadedDrawDistanceBlocks: 0, ringOuterM: 6384 })).toBe(6000);
+  });
+  it('TerrainManager.getLoadedRadius: 0 before the first update, the update\'s radius after it, lagging a raise until the next update', async () => {
+    const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
+    const tm = new TerrainManager({ loadRadius: 3 });
+    tm.init({ hasFile: () => false, getReader: () => null }, { read: () => ({ heights: [] }) });
+    expect(tm.getLoadedRadius()).toBe(0);
+    tm.update(100, 100);
+    expect(tm.getLoadedRadius()).toBe(3);
+    tm.setLoadRadius(8);
+    expect([tm.getLoadRadius(), tm.getLoadedRadius()]).toEqual([8, 3]);
+    tm.update(100, 100);
+    expect(tm.getLoadedRadius()).toBe(8);
+    tm.clear();
+    expect(tm.getLoadedRadius()).toBe(0);
+  });
   it('ring edge has no retail floor: ring 2000 -> 1808', () => {
     expect(effectiveFogEnd({ retailFar: 2400, target: 6000, drawDistanceBlocks: 15, ringOuterM: 2000 })).toBe(1808);
   });
@@ -246,7 +274,7 @@ describe('installHaze', () => {
     let ext: Ext = null;
     let projUpdates = 0;
     camera.updateProjectionMatrix = (() => { projUpdates++; }) as typeof camera.updateProjectionMatrix;
-    const flags = { map: false, fog: true, sealed: false, tier: opts.tier ?? 'high' };
+    const flags = { map: false, fog: true, sealed: false, tier: opts.tier ?? 'high', loaded: Infinity };
     // SkyboxRenderer's contract: restoreRetailFog puts back what the last EXTENDED tick replaced (cad.last is what the fog shows).
     let lastTickExtended = false;
     let restores = 0;
@@ -255,7 +283,7 @@ describe('installHaze', () => {
       restoreRetailFog: () => { restores++; if (lastTickExtended) { cad.last = retail.far; lastTickExtended = false; } },
     };
     const env = {
-      ...NULL_ENV, camera: () => camera, effectiveDrawDistance: () => opts.dd ?? 15,
+      ...NULL_ENV, camera: () => camera, effectiveDrawDistance: () => opts.dd ?? 15, loadedDrawDistance: () => flags.loaded,
       fogHost: () => host,
       distanceFogEnabled: () => flags.fog, mapView: () => flags.map, sealedInterior: () => flags.sealed,
     };
@@ -336,6 +364,22 @@ describe('installHaze', () => {
     expect(shown.near).toBe(0); // scaledFogNear works from the scaled far: 0 * 1000 / 400
     expect(r.camera.far).toBe(4000); // farPlaneFor(1000) keeps the retail plane
     expect((r.infos.haze() as { target: number }).target).toBe(1000);
+  });
+
+  it('arrival: terrain not yet drawn keeps the retail fog; once it is, the fog eases out to the grid edge (never over an unloaded front)', async () => {
+    const r = await rig({ tier: 'high', dd: 25 });
+    r.flags.loaded = 0;
+    r.enable();
+    r.frames(3);
+    expect(r.ext()!({ near: 150, far: 2400 }).far).toBe(2400);
+    r.flags.loaded = 20; // part-way: the update loaded radius 20 so far
+    r.frames(3);
+    expect(r.ext()!({ near: 150, far: 2400 }).far).toBe(3648);
+    r.flags.loaded = 25;
+    const seen: number[] = [];
+    for (let i = 0; i < 30; i++) { r.frames(0.1); seen.push(r.ext()!({ near: 150, far: 2400 }).far); }
+    for (let i = 1; i < seen.length; i++) expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]!);
+    expect(seen[seen.length - 1]).toBe(4608);
   });
 
   it('day on High at draw distance 25 is unchanged by the scaling: 4608 (the grid-edge clamp), near scaled from 150', async () => {

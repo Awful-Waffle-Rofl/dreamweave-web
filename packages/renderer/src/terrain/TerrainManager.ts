@@ -31,6 +31,8 @@ export interface CellLandblockReader {
 
 export class TerrainManager {
   private loadRadius: number;
+  /** The radius the last update() loaded the grid at (0 before the first): setLoadRadius takes effect only on the next update. */
+  private loadedRadius = 0;
   private loadedBlocks: Map<number, LandblockMesh> = new Map();
   private cellDb: DatDatabaseLike | null = null;
   private landblockReader: CellLandblockReader | null = null;
@@ -49,6 +51,14 @@ export class TerrainManager {
   /** Current radius in landblocks (the grid is (2R+1)² blocks — LScape::mid_width). */
   getLoadRadius(): number {
     return this.loadRadius;
+  }
+
+  /**
+   * The radius the grid is actually loaded at: the radius of the last update() (0 before the first). After a
+   * setLoadRadius raise it stays at the old radius until the next update() loads the wider window. A plain field read.
+   */
+  getLoadedRadius(): number {
+    return this.loadedRadius;
   }
 
   /**
@@ -124,7 +134,7 @@ export class TerrainManager {
       }
     }
 
-    // Load new blocks
+    // Load new blocks (synchronously: every needed block is loaded, or absent from the DAT, when this returns)
     const loaded: number[] = [];
     for (const id of neededIds) {
       if (!this.loadedBlocks.has(id) && this.cellDb.hasFile(id)) {
@@ -144,6 +154,7 @@ export class TerrainManager {
       }
     }
 
+    this.loadedRadius = r;
     return { loaded, unloaded };
   }
 
@@ -160,5 +171,6 @@ export class TerrainManager {
   /** Clear all loaded terrain */
   clear(): void {
     this.loadedBlocks.clear();
+    this.loadedRadius = 0;
   }
 }

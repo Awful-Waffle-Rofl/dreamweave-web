@@ -22670,6 +22670,8 @@ async function main() {
         meshes: pooledBuildingMeshes, get version() { return pooledBuildingVersion; },
       }),
       sceneManager, effectiveDrawDistance: () => lastAppliedDrawDistance,
+      // Far haze clamps its fog end to what is drawn: deferred arrival terrain draws nothing until its flush.
+      loadedDrawDistance: () => (terrainRenderer.pendingVisualCount > 0 ? 0 : terrainManager.getLoadedRadius()),
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.

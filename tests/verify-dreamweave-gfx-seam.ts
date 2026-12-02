@@ -797,6 +797,17 @@ describe('Wave B seam: the world env', () => {
     expect(env.mapView()).toBe(true);
   });
 
+  it('loadedDrawDistance: Infinity (no lag) in NULL_ENV and without a source; otherwise the source, read live', () => {
+    expect(NULL_ENV.loadedDrawDistance()).toBe(Infinity);
+    const base = { skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };
+    expect(createGfxWorldEnv({ ...base, effectiveDrawDistance: () => 9 }).loadedDrawDistance()).toBe(Infinity);
+    let loaded = 0;
+    const env = createGfxWorldEnv({ ...base, effectiveDrawDistance: () => 9, loadedDrawDistance: () => loaded });
+    expect(env.loadedDrawDistance()).toBe(0);
+    loaded = 9;
+    expect(env.loadedDrawDistance()).toBe(9);
+  });
+
   it('worldFogActive: NULL_ENV and a sky without the field say true; otherwise the sky\'s value, read live', () => {
     expect(NULL_ENV.worldFogActive()).toBe(true);
     const base = { setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null };

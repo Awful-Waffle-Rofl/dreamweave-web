@@ -83,6 +83,13 @@ export interface GfxWorldEnv {
   /** The adapted landscape draw distance in landblocks (what main passes to terrainManager.setLoadRadius). */
   effectiveDrawDistance(): number;
   /**
+   * The draw distance in landblocks whose terrain is loaded AND drawn now: the radius of the last terrain update, or 0 while
+   * an arrival's deferred terrain visuals are still pending (the pools draw none of them until its one flush). Lags
+   * effectiveDrawDistance after a raise or a teleport. Infinity when unknown (NULL_ENV, no source): no lag, the
+   * effective draw distance alone applies.
+   */
+  loadedDrawDistance(): number;
+  /**
    * The fog host (SkyboxRenderer), or null before the sky exists. `restoreRetailFog` (when the host has it) writes the
    * retail distances the last extended fog tick replaced back on the fog object now, for when no fog tick will run.
    */
@@ -132,6 +139,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   reflectables: () => EMPTY_REFLECTABLES,
   camera: () => null,
   effectiveDrawDistance: () => 8,
+  loadedDrawDistance: () => Infinity,
   fogHost: () => null,
   distanceFogEnabled: () => true,
   mapView: () => false,
@@ -167,6 +175,8 @@ export interface GfxWorldEnvSources {
     readonly isFogSystemDisabled: boolean };
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
+  /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
+  loadedDrawDistance?: () => number;
 }
 
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
@@ -190,6 +200,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     weatherEnabled: () => src.skybox.isWeatherEnabled ?? true,
     camera: () => src.sceneManager?.camera ?? null,
     effectiveDrawDistance: () => src.effectiveDrawDistance?.() ?? 8,
+    loadedDrawDistance: () => src.loadedDrawDistance?.() ?? Infinity,
     fogHost: () => fogHost,
     distanceFogEnabled: () => (src.sceneManager ? src.sceneManager.scene.fog != null : true),
     mapView: () => src.sceneManager?.isFogSystemDisabled ?? false,

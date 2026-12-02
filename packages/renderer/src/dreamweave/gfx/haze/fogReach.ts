@@ -24,12 +24,16 @@ export const MARGIN_M = 192;
 
 /**
  * The fog end to use (`target` is already scaled by scaledTarget). With a loaded ring, exactly min(target, ringOuterM - MARGIN_M): the fog must hide the ring's
- * edge, so there is no retail floor. Without a ring, max(retailFar, min(target, drawDistanceBlocks*192 - 192)):
- * haze never shortens the retail fog.
+ * edge, so there is no retail floor. Without a ring, max(retailFar, min(target, blocks*192 - 192)) where blocks is
+ * min(drawDistanceBlocks, loadedDrawDistanceBlocks): the grid edge that is actually loaded and drawn, so after a teleport
+ * or a draw-distance raise the fog never eases out over an unloaded front. Haze never shortens the retail fog.
  */
-export function effectiveFogEnd(i: { retailFar: number; target: number; drawDistanceBlocks: number; ringOuterM: number | null }): number {
+export function effectiveFogEnd(i: {
+  retailFar: number; target: number; drawDistanceBlocks: number; loadedDrawDistanceBlocks?: number; ringOuterM: number | null;
+}): number {
   if (i.ringOuterM !== null) return Math.min(i.target, i.ringOuterM - MARGIN_M);
-  return Math.max(i.retailFar, Math.min(i.target, i.drawDistanceBlocks * MARGIN_M - MARGIN_M));
+  const blocks = Math.min(i.drawDistanceBlocks, i.loadedDrawDistanceBlocks ?? i.drawDistanceBlocks);
+  return Math.max(i.retailFar, Math.min(i.target, blocks * MARGIN_M - MARGIN_M));
 }
 
 /** Fog start scaled in proportion to the fog end. */
