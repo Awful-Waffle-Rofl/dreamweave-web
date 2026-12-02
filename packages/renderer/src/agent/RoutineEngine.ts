@@ -426,6 +426,13 @@ export class RoutineEngine {
   private watchdog: { state: string; meters: number; seconds: number; samples: Array<{ t: number; x: number; y: number }> } | null = null;
   /** hold-position's anchor (beyond VTank, Jake 2026-10-12): attack-nearest and the macro fight nothing farther than `meters` from it. */
   private hold: { x: number; y: number; meters: number } | null = null;
+  /**
+   * DreamWeave fork (auto-play): an extra say on which monsters are targets, ANDed into the macro's target list and its
+   * Monster Range check. Not reset by start(): its owner sets and clears it.
+   */
+  targetFilter: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null = null;
+  /** DreamWeave fork (auto-play Patrol): set or release hold-position's anchor from outside a rule. */
+  setHold(hold: { x: number; y: number; meters: number } | null): void { this.hold = hold ? { ...hold } : null; }
   private settings: Record<string, string | number | boolean> = {};
   /** The profile a dry run is checking (another one than the running profile, maybe). */
   private checking: RoutineProfile | null = null;
@@ -1472,7 +1479,7 @@ export class RoutineEngine {
     const looting = truthySetting(st.EnableLooting) && p.modules.looting;
     const navOn = truthySetting(st.EnableNav) && p.modules.navigation && !!this.nav && !this.nav.done && this.now() >= this.navHeldUntil;
     this.navWhy = truthySetting(st.EnableNav) ? this.part(ROUTINE_PHASE.nav, () => this.navBlocked(p)) : null;
-    const monsters = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && (!this.hold || !obs.me || holdAllows(this.hold, obs.me.pos, o)));
+    const monsters = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && (!this.hold || !obs.me || holdAllows(this.hold, obs.me.pos, o)) && (!this.targetFilter || this.targetFilter(o)));
     const inRange = combat && monsters.some((o) => o.dist <= range);
     const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach).sort((a, b) => a.dist - b.dist)[0] : undefined;
     if (navOn && truthySetting(st.NavPriorityBoost)) { this.part(ROUTINE_PHASE.nav, () => void this.walkNav()); return; }
@@ -1573,7 +1580,9 @@ export class RoutineEngine {
   /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   private vtReady(): VtMacro {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
-    vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o);
+    vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o) && (!this.targetFilter || this.targetFilter(o));
+    const filter = this.targetFilter;
+    vt.keepTarget = filter ? (o) => filter(o) : null;
     vt.held = () => this.isHeld();
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;

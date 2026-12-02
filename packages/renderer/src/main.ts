@@ -142,7 +142,7 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
-import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
@@ -203,9 +203,12 @@ import { createUbMapHost } from './ui/maps/ubMapHost.js';
 import type { TinkerRow } from './agent/ub/tinker.js';
 import { checkSpell, spellCheckText } from './agent/metaSpellCheck.js';
 import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
-import { gatherLoadout } from './agent/macro/defaultLoadout.js';
+import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
+import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
+import { AutoPlayController } from './dreamweave/autoplay/controller.js';
+import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
@@ -4197,10 +4200,14 @@ async function main() {
     standingLongJump: animController?.standingLongJump ?? false,
     substate: animController?.heldSubstate ?? 0,
   });
+  /** DreamWeave auto-play's switch (Auto Fight), built under autoPlayAllowed() beside the Thread-zone feed; null otherwise. */
+  let autoPlay: AutoPlayController | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
   cameraController.onMovementEvent = () => {
     if (movementSync && gameStarted) movementSync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow());
+    // DreamWeave auto-play: the player's own movement input takes over (dreamweave/autoplay/takeover.ts).
+    if (autoPlay) { const sources = cameraController.recentMovementEventSources; const last = sources[sources.length - 1]; if (last) autoPlay.onMovementSource(last); }
   };
   /**
    * BUG.cast-while-moving-keeps-moving — CommandInterpreter::
@@ -6677,6 +6684,7 @@ async function main() {
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
+    if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
@@ -8561,6 +8569,8 @@ async function main() {
   let pairingChat: ((line: string) => boolean) | null = null;
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
+  /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
+  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -9553,6 +9563,32 @@ async function main() {
   });
   // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
+  // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
+  // beside the quest feed; unknown until it answers, so auto-play refuses to start until then.
+  const threadZoneFeed = new ThreadZoneFeed({
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  aceConnection.on((e) => { if (autoPlayAllowed() && e.type === 'disconnected') threadZoneFeed.onConnectionEvent(e as { type: string }); });
+  if (autoPlayAllowed()) {
+    const engageRangeM = cachedFor(ENGAGE_CACHE_MS, () => performance.now(), () => (autoPlayRuntime ? currentEngageRangeM(agentRangeInput(autoPlayRuntime.agent)) : 10));
+    autoPlay = new AutoPlayController({
+      startRuntime: () => startAutoPlayRuntime(),
+      routine: () => autoPlayRuntime?.agent.routine ?? null,
+      loadout: () => (autoPlayRuntime ? gatherLoadout(autoPlayRuntime.loadoutGame) : Promise.reject(new Error('the auto-play runtime is not running'))),
+      threadState: () => threadZoneFeed.state,
+      // The straight bolt line (not the missile arc): walls, dungeon cells, outdoor statics and terrain.
+      engage: createEngageFilter({
+        lineOfFire: (guid) => serverObjectManager?.lineOfFire(guid) ?? null,
+        petOwner: (guid) => serverObjectManager?.getObject(guid)?.petOwner ?? 0,
+        now: () => performance.now(),
+        rangeM: engageRangeM,
+      }),
+      say: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+      maxEngageM: (_input, loadout) => (autoPlayRuntime ? loadoutEngageMaxM({ ...agentRangeInput(autoPlayRuntime.agent), ids: loadout.items.flatMap((i) => (i.id === undefined ? [] : [i.id])) }) : 10),
+    });
+    threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
+  }
   const loginCompleteNotifier = new LoginCompleteNotifier({
     send: () => {
       loginCompleteOutstanding = false;
@@ -9560,6 +9596,7 @@ async function main() {
       console.log('[AC] Sent LoginComplete (teleport animation finished)');
       chatOptionsRepair.loginCompleteSent();
       if (isDreamWeave()) questStatusFeed.subscribeOnce();
+      if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
       magTools?.loginComplete();
@@ -18308,7 +18345,9 @@ async function main() {
         relayLink.reset();
       }
     }));
-    // DreamWeave fork: guardStartAgent is the one automation switch for the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync, all built below.
+    // DreamWeave fork: two entry points build the agent runtime below. startAgent (guardStartAgent, automationAllowed()) is
+    // the upstream agent API's; startAutoPlayRuntime (guardStartAutoPlay, autoPlayAllowed()) is auto-play's, headless.
+    // Either way the plugin surfaces (UB, VTank, Mag-Tools, GoArrow, maps, Splitpea) follow pluginSurfacesAllowed().
     const startAgent = guardStartAgent(startAgentImpl);
     function startAgentImpl(exposeApi: boolean): void { startAgentImplCore(exposeApi); }
     // DreamWeave fork: the auto-play runtime (Auto Fight / Patrol): the same agent runtime, started headless (no
@@ -19025,6 +19064,16 @@ async function main() {
         },
       };
       const agentApi = new AgentApi(agentHost);
+      // What VTank's [Default] profile and auto-play's loadout read (agent/macro/defaultLoadout.ts): what you carry, examined, and your skills.
+      const loadoutGame: LoadoutGame = {
+        inventory: () => agentApi.inventory(),
+        examined: (guid) => agentApi.itemData(guid)?.int ?? null,
+        examine: (guid) => agentHost.appraise(guid, true),
+        skills: () => agentApi.skillList(),
+        mastery: () => playerState.serverIntProps.get(362),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      };
+      autoPlayRuntime = { agent: agentApi, loadoutGame };
       // OBS.automation-usage — runs started / stopped / failing, whoever drove them (telemetry/AutomationReporter.ts).
       agentApi.routine.onLifecycle = (e) => automationReporter?.routine(e);
       // VirindiTank / UtilityBelt meta expressions over the client's own state (docs/vtank-parity-gaps.md §5).
@@ -19290,7 +19339,8 @@ async function main() {
           agentApi.pushChat(text, type, preset?.plugin);
           // The agent daemon keeps every line in <profile>.chat.log (tools/ac-agent/daemon.ts): what was said and shown.
           // Only while an agent runs (AGENT.idle-no-agent-work): a plain player's console stays the game's.
-          if (agentApi.agentRunning()) console.log(`[AC:Chat] ${text.replace(/\s+$/, '')}`);
+          // DreamWeave: auto-play's routine counts as an agent running, but nothing reads the console then: only with the page API.
+          if (agentApiExposed && agentApi.agentRunning()) console.log(`[AC:Chat] ${text.replace(/\s+$/, '')}`);
         }
         addSystemMessage(text, color, type, targetWindowId, speech, preset);
       };
@@ -19374,14 +19424,7 @@ async function main() {
           // VTank's CopyTo: its /vt … save command in the chat box for the player to name.
           pasteChat: (text) => metaGame.pasteChat?.(text) ?? false,
           // [Default] / [By char]: what you carry, examined, and your skills (agent/macro/defaultLoadout.ts).
-          loadout: () => gatherLoadout({
-            inventory: () => agentApi.inventory(),
-            examined: (guid) => agentApi.itemData(guid)?.int ?? null,
-            examine: (guid) => agentHost.appraise(guid, true),
-            skills: () => agentApi.skillList(),
-            mastery: () => playerState.serverIntProps.get(362),
-            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-          }),
+          loadout: () => gatherLoadout(loadoutGame),
           spellTable: () => agentApi.spellTableData(),
           // /vt dumpmetavars, testspell, dumpspells, dumpskills; /ub autostack, autocram, count, clearbugged (metaCommands.ts).
           tools: {
@@ -20163,6 +20206,7 @@ async function main() {
           // (GameEvents are handled by the dedicated 'gameEvent' path above)
           const gameMsg = event.data as GameMessage;
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
+          if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
           if (gameMsg && gameMsg.type !== 'event') {
             serverMessageHandler.handleMessage(gameMsg);
           }
@@ -21098,6 +21142,7 @@ async function main() {
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
+    autoPlay?.tick({ teleporting: teleportBusy.value || gameUI.worldHiddenByPortalSpace });
     portalUseCheck(now);
     const dt = Math.max(0, now - lastTime) / 1000;
     lastTime = now;

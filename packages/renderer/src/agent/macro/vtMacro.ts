@@ -1050,6 +1050,11 @@ export class VtMacro {
   /** What the macro should do now, or null. `range`: Monster Range (metres). */
   /** The routine's hold-position (beyond VTank, Jake 2026-10-12): a monster this refuses is no target. */
   allowTarget?: (o: { guid: number; dist: number; bearing: number }) => boolean;
+  /**
+   * DreamWeave fork (auto-play's engage rule): re-asked about the monster under attack while the attack waits, so one that
+   * stops being a target mid-fight (its line of fire closes) is broken off within a wait slice. Unset: never asked.
+   */
+  keepTarget?: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null;
 
   /**
    * BuffSelfNormal alone: a buff under RebuffTimeRemainingSeconds (or a Force Buff round), and nothing else of the rule
@@ -1339,6 +1344,14 @@ export class VtMacro {
             const ev = await this.api.waitFor({ types: ['target-died', 'target-lost', 'death', 'vitals-low'] }, 500);
             if (ev.length || evs().length || this.held?.()) break;
             if (this.belowMark(settings)) { end = { type: 'vitals-low' }; break; }
+            if (this.keepTarget) {
+              const o = this.api.look({ radius: Math.max(range, 60), max: 40 }).nearby.find((x) => x.guid === c.target);
+              if (o && !this.keepTarget(o)) {
+                this.api.stopAttacking();
+                this.lastAttack = null;
+                return { ok: false, message: `left ${name ?? `#${c.target.toString(16)}`}: no longer a target` };
+              }
+            }
             // The monster turned back up a storey or went the long way round while the run-up chased it: let it go, said.
             if (skipUnreachable && me.indoors && c.target !== picked) {
               const why = this.api.meleeChaseBar(c.target);
