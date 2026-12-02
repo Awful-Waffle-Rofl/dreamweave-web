@@ -12,7 +12,7 @@
  * The host is created lazily on the first world entry. Upstream-edition builds never call any of this: every hook
  * site is behind `isDreamWeave()`. The logout hook is in frontdoor/frontDoor.ts (`resume`).
  */
-import { tipById, type TipEvent } from './catalog.js';
+import { tipById, type AnchorKey, type TipEvent } from './catalog.js';
 import { TipEngine } from './engine.js';
 import { freshTipsState, loadTipsState, saveTipsState, type TipsState } from './store.js';
 import { renderArt, type KeyLookup } from './art.js';
@@ -30,6 +30,16 @@ export interface TipsTimers {
   clearInterval(handle: number): void;
   raf(cb: () => void): number;
   caf(handle: number): void;
+}
+
+/** How long a notice waits for its turn before it is dropped (ms). */
+export const NOTICE_WAIT_MS = 30_000;
+
+export interface TipsNotice {
+  title: string;
+  body: string;
+  anchor: AnchorKey;
+  onShown: () => void;
 }
 
 export interface TipsHostDeps {
@@ -51,13 +61,20 @@ export class TipsHost {
   private poll: number | null = null;
   /** What the VIEW is showing (the engine can take a tip back without the host being asked). */
   private shownId: string | null = null;
+  /** A notice (showNotice) waiting for its turn, and whether the view is showing one. */
+  private pendingNotice: { n: TipsNotice; queuedAt: number } | null = null;
+  private noticeShowing = false;
 
   constructor(private readonly deps: TipsHostDeps) {
     this.engine = new TipEngine(loadTipsState(deps.storage), (s) => saveTipsState(deps.storage, s));
     this.view = createTipsView(deps.doc, {
       onGotIt: () => this.dismiss(),
       onDisable: (checked) => this.setDisabled(checked),
-      onAnchorLost: () => { this.engine.anchorLost(this.deps.now()); this.hideCard(); this.pump(); },
+      onAnchorLost: () => {
+        if (!this.noticeShowing) this.engine.anchorLost(this.deps.now());
+        this.hideCard();
+        this.pump();
+      },
     }, deps.timers);
   }
 
@@ -70,9 +87,11 @@ export class TipsHost {
   /** One look at the world: show the next due tip, hide a card the engine took back, and run the poll only while needed. */
   pump(): void {
     const now = this.deps.now();
+    const blocked = this.blocked();
+    this.pumpNotice(now, blocked);
     const shown = this.engine.update({
       now,
-      blocked: this.blocked(),
+      blocked: blocked || this.noticeShowing,
       anchorVisible: (a) => this.view.anchorRect(a) !== null,
     });
     const after = shown?.id ?? null;
@@ -90,7 +109,29 @@ export class TipsHost {
     this.syncPoll();
   }
 
+  /**
+   * Show a one-off card that is not in the catalog (the slow-machine prompt). It waits behind a showing catalog tip,
+   * target mode, a dialog and a missing anchor, ignores the tips-disabled switch, and has no disable checkbox.
+   * `onShown` fires once, when it renders.
+   */
+  showNotice(n: TipsNotice): void {
+    this.pendingNotice = { n, queuedAt: this.deps.now() };
+    this.pump();
+  }
+
+  private pumpNotice(now: number, blocked: boolean): void {
+    const p = this.pendingNotice;
+    if (!p || this.noticeShowing) return;
+    if (now - p.queuedAt > NOTICE_WAIT_MS) { this.pendingNotice = null; return; }
+    if (this.shownId !== null || blocked || this.view.anchorRect(p.n.anchor) === null) return;
+    this.pendingNotice = null;
+    this.view.show({ title: p.n.title, body: p.n.body, anchor: p.n.anchor, hideDisable: true });
+    this.noticeShowing = true;
+    try { p.n.onShown(); } catch (err) { console.error('[DreamWeave] notice onShown failed', err); }
+  }
+
   dismiss(): void {
+    if (this.noticeShowing) { this.hideCard(); this.pump(); return; }
     this.engine.dismiss(this.deps.now());
     this.hideCard();
     this.pump();
@@ -115,6 +156,7 @@ export class TipsHost {
 
   private hideCard(): void {
     this.shownId = null;
+    this.noticeShowing = false;
     this.view.hide();
   }
 
@@ -125,7 +167,7 @@ export class TipsHost {
   }
 
   private syncPoll(): void {
-    const need = this.engine.hasQueued;
+    const need = this.engine.hasQueued || this.pendingNotice !== null;
     if (need && this.poll === null) this.poll = this.deps.timers.setInterval(() => this.pump(), POLL_MS);
     else if (!need && this.poll !== null) { this.deps.timers.clearInterval(this.poll); this.poll = null; }
   }
@@ -224,6 +266,11 @@ export function notify(e: TipEvent): void {
     // A tip must never take the game down.
     console.error('[DreamWeave] tutorial tips failed', err);
   }
+}
+
+/** The slow-machine prompt's card (gfx/slowPrompt.ts). A no-op before the host exists (the first world entry makes it). */
+export function showTipsNotice(n: TipsNotice): void {
+  try { host?.showNotice(n); } catch (err) { console.error('[DreamWeave] tips notice failed', err); }
 }
 
 /** main.ts: whether target/use selection mode is armed (nothing new shows while it is). */

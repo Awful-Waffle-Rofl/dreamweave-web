@@ -30437,12 +30437,14 @@ export class GameUI {
         const tierRows = visibleTierRows(tierWorld);
         const landTierHost = this.uiHost?.landscapeDetailAvailable;
         if (typeof landTierHost === 'function' && !landTierHost.call(this.uiHost)) tierRows.delete('landscapeDetailTextures');
+        // A tier click (applyRows, or rerender when there was nothing to apply) ends the slow prompt's recommendation.
         const tierHost: TierButtonsHost = {
           settings: this.optionsSettings, visibleRows: tierRows,
-          applyRows: (patch) => this.applyOptionsBulk(patch), rerender: () => this.renderOptionsPanel(),
+          applyRows: (patch) => { this.gfxRecommend = null; this.applyOptionsBulk(patch); },
+          rerender: () => { this.gfxRecommend = null; this.renderOptionsPanel(); },
         };
         const tierCtl = this.gfxController;
-        const tierGroup = addTierButtons(tierHost, content, tierCtl, { software: this.gfxSoftware() });
+        const tierGroup = addTierButtons(tierHost, content, tierCtl, { software: this.gfxSoftware(), recommend: this.gfxRecommend });
         // The sliders do not repaint the panel: recompute the lit tier in place after each value.
         const refreshTiers = (): void => { tierHost.settings = this.optionsSettings; updateTierButtons(tierGroup, tierHost, tierCtl); };
         this.addConfigMenuRow(content, configString('landscapeTextureDetail'), 'landscapeTextureDetail',
@@ -30977,6 +30979,21 @@ export class GameUI {
   /** DreamWeave Enhanced Graphics: the settings store behind the Options row. Install code calls setGfxController. */
   private gfxController: GfxController | null = null;
   private gfxSoftware: () => boolean = () => false;
+  /** The tier the slow prompt recommends (dashed outline on its button) until the player clicks any tier. */
+  private gfxRecommend: GfxPreset | null = null;
+  setGfxRecommend(tier: GfxPreset | null): void {
+    this.gfxRecommend = tier;
+    if (this.optionsPanelVisible && this.optionsTab === 'config') this.renderOptionsPanel();
+  }
+  /** Slow prompt: show Options on the Config page. Never toggles an already-showing Config page shut. */
+  showOptionsConfigPage(): void {
+    if (this.optionsPanelPage !== 'config') this.toggleOptionsPage('config');
+  }
+  /** Slow prompt: bring the Graphics Options tier buttons into view in the open Options list. */
+  scrollGfxTiersIntoView(): void {
+    const el = this.optionsPanel?.querySelector('[data-dw-gfx-tiers]');
+    (el as HTMLElement | null)?.scrollIntoView?.({ block: 'start' });
+  }
   setGfxController(c: GfxController | null, isSoftware: () => boolean = () => false): void {
     this.gfxController = c; this.gfxSoftware = isSoftware;
     // PERF.inventory-equip-rebuild - a preset or effect change can change the portrait's pixels through the texture

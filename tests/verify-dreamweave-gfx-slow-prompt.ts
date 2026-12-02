@@ -1,0 +1,289 @@
+/**
+ * DreamWeave graphics tiers: the once-only slow prompt (runSlowPrompt), its driver (createSlowPromptDriver:
+ * the world-time accumulator, the forced path and the one-time chat line) and the TipsHost notice it shows.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadDomWindow } from './_harness/dom.js';
+import { loadTierMeta, saveTierMeta, type TierMeta } from '../packages/renderer/src/dreamweave/gfx/tierMeta.js';
+import { DOWN_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
+import { SLOW_CHECK } from '../packages/renderer/src/dreamweave/gfx/slowCheck.js';
+import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import {
+  SLOW_PROMPT_COPY, createSlowPromptDriver, recommendBelow, runSlowPrompt, tierChatLine,
+} from '../packages/renderer/src/dreamweave/gfx/slowPrompt.js';
+import { ANCHOR_SELECTORS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
+import { WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
+import { TIPS_ROOT_ID } from '../packages/renderer/src/dreamweave/tips/view.js';
+import { configureTips, resetTipsHost, showTipsNotice, type TipsHost } from '../packages/renderer/src/dreamweave/tips/index.js';
+
+afterEach(() => resetTipsHost());
+
+class MemStorage implements Storage {
+  private m = new Map<string, string>();
+  get length(): number { return this.m.size; }
+  clear(): void { this.m.clear(); }
+  getItem(k: string): string | null { return this.m.get(k) ?? null; }
+  key(i: number): string | null { return [...this.m.keys()][i] ?? null; }
+  removeItem(k: string): void { this.m.delete(k); }
+  setItem(k: string, v: string): void { this.m.set(k, v); }
+}
+
+const BODY = 'The game is running slowly on this computer. Choosing a lower setting here should make it smoother.';
+
+describe('copy and recommendation', () => {
+  it('uses the owner-approved wording verbatim', () => {
+    expect(SLOW_PROMPT_COPY.title).toBe('Graphics');
+    expect(SLOW_PROMPT_COPY.body).toBe(BODY);
+    expect(tierChatLine('low')).toBe('Graphics set to Low for this computer. You can change it in Options, under Graphics Options.');
+    expect(tierChatLine('classic')).toBe('Graphics set to Classic for this computer. You can change it in Options, under Graphics Options.');
+    expect(tierChatLine('high')).toBe('Graphics set to High for this computer. You can change it in Options, under Graphics Options.');
+  });
+  it('recommends one tier below, never below classic', () => {
+    expect(recommendBelow('high')).toBe('medium');
+    expect(recommendBelow('medium')).toBe('low');
+    expect(recommendBelow('low')).toBe('classic');
+    expect(recommendBelow('classic')).toBe('classic');
+  });
+});
+
+describe('runSlowPrompt', () => {
+  function fixture(o: { current?: GfxPreset; forced?: boolean } = {}) {
+    const storage = new MemStorage();
+    const calls: string[] = [];
+    let notice: Parameters<typeof showTipsNotice>[0] | null = null;
+    let recommend: GfxPreset | null = null;
+    runSlowPrompt({
+      openConfigPage: () => calls.push('open'),
+      scrollGraphicsIntoView: () => calls.push('scroll'),
+      setRecommend: (t) => { recommend = t; calls.push('recommend'); },
+      showNotice: (n) => { notice = n; calls.push('notice'); },
+      current: o.current ?? 'medium', storage: () => storage, forced: o.forced ?? false,
+    });
+    return { storage, calls, notice: () => notice!, recommend: () => recommend };
+  }
+  it('recommends one tier lower, opens the Config page, scrolls and shows the verbatim notice on the tier buttons', () => {
+    const f = fixture({ current: 'medium' });
+    expect(f.calls).toEqual(['recommend', 'open', 'scroll', 'notice']);
+    expect(f.recommend()).toBe('low');
+    expect(f.notice().title).toBe('Graphics');
+    expect(f.notice().body).toBe(BODY);
+    expect(f.notice().anchor).toBe('gfxTiers');
+    expect(ANCHOR_SELECTORS.gfxTiers).toBe('[data-dw-gfx-tiers]');
+  });
+  it('marks the prompt shown only once the notice actually renders', () => {
+    const f = fixture();
+    expect(loadTierMeta(() => f.storage).slowPromptShown).toBe(false);
+    f.notice().onShown();
+    expect(loadTierMeta(() => f.storage).slowPromptShown).toBe(true);
+  });
+  it('a forced run writes nothing', () => {
+    const f = fixture({ forced: true });
+    f.notice().onShown();
+    expect(f.storage.length).toBe(0);
+    expect(loadTierMeta(() => f.storage).slowPromptShown).toBe(false);
+  });
+  it('keeps the other meta fields when it sets the flag', () => {
+    const storage = new MemStorage();
+    const m: TierMeta = { v: 1, detectedTier: 'low', detectedAt: 5, slowPromptShown: false, pendingChatNotice: 'low' };
+    saveTierMeta(() => storage, m);
+    let n: Parameters<typeof showTipsNotice>[0] | null = null;
+    runSlowPrompt({ openConfigPage() {}, scrollGraphicsIntoView() {}, setRecommend() {}, showNotice: (x) => { n = x; }, current: 'low', storage: () => storage, forced: false });
+    n!.onShown();
+    expect(loadTierMeta(() => storage)).toEqual({ ...m, slowPromptShown: true });
+  });
+});
+
+describe('createSlowPromptDriver', () => {
+  function driver(o: { armed?: boolean; forced?: boolean; slow?: boolean; storage?: MemStorage } = {}) {
+    const storage = o.storage ?? new MemStorage();
+    const runs: boolean[] = [];
+    const chat: string[] = [];
+    const d = createSlowPromptDriver({
+      armed: o.armed ?? true, forced: o.forced ?? false,
+      sample: () => ({ windowMedianMs: o.slow === false ? 1 : DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low' }),
+      run: (forced) => runs.push(forced),
+      postChat: (t) => chat.push(t),
+      storage: () => storage,
+    });
+    return { d, runs, chat, storage };
+  }
+  /** One-second frames. */
+  const frames = (d: ReturnType<typeof driver>['d'], n: number, eligible = true): void => { for (let i = 0; i < n; i++) d.onFrame(1000, eligible); };
+
+  it('fires the prompt once after settle + sustain of slow drawn-world time', () => {
+    const f = driver();
+    frames(f.d, SLOW_CHECK.settleMs / 1000);
+    expect(f.runs).toEqual([]);
+    frames(f.d, SLOW_CHECK.sustainMs / 1000 + 2);
+    expect(f.runs).toEqual([false]);
+    frames(f.d, 100);
+    expect(f.runs).toEqual([false]);
+  });
+  it('counts only eligible frames toward world time', () => {
+    const f = driver();
+    frames(f.d, 500, false);
+    expect(f.d.worldMs).toBe(0);
+    frames(f.d, 3);
+    expect(f.d.worldMs).toBe(3000);
+    expect(f.runs).toEqual([]);
+  });
+  it('a frame gap is clamped, so a hidden tab does not count as drawn time', () => {
+    const f = driver();
+    f.d.onFrame(10 * 60_000, true);
+    expect(f.d.worldMs).toBeLessThanOrEqual(1000);
+  });
+  it('frameAt turns clock readings into frame deltas and ignores the time between ineligible frames', () => {
+    const f = driver();
+    f.d.frameAt(0, true);
+    f.d.frameAt(16, true);
+    f.d.frameAt(32, true);
+    expect(f.d.worldMs).toBe(32 - 0);
+    f.d.frameAt(10_000, false);
+    f.d.frameAt(10_016, true);
+    expect(f.d.worldMs).toBe(32 + 16);
+  });
+  it('never fires when not armed', () => {
+    const f = driver({ armed: false });
+    frames(f.d, 400);
+    expect(f.runs).toEqual([]);
+  });
+  it('does not fire when the machine is not slow', () => {
+    const f = driver({ slow: false });
+    frames(f.d, 400);
+    expect(f.runs).toEqual([]);
+  });
+  it('forced: runs on the first eligible frame, once, even when not armed, and writes nothing', () => {
+    const f = driver({ forced: true, armed: false });
+    frames(f.d, 5, false);
+    expect(f.runs).toEqual([]);
+    frames(f.d, 5);
+    expect(f.runs).toEqual([true]);
+    expect(f.storage.length).toBe(0);
+  });
+  it('posts the detection chat line once on world entry, then clears the pending flag', () => {
+    const storage = new MemStorage();
+    saveTierMeta(() => storage, { v: 1, detectedTier: 'medium', detectedAt: 1, slowPromptShown: false, pendingChatNotice: 'medium' });
+    const f = driver({ storage });
+    f.d.onWorldEntered();
+    expect(f.chat).toEqual(['Graphics set to Medium for this computer. You can change it in Options, under Graphics Options.']);
+    expect(loadTierMeta(() => storage).pendingChatNotice).toBeNull();
+    expect(loadTierMeta(() => storage).detectedTier).toBe('medium');
+    f.d.onWorldEntered();
+    expect(f.chat).toHaveLength(1);
+  });
+  it('posts nothing when no notice is pending', () => {
+    const f = driver();
+    f.d.onWorldEntered();
+    expect(f.chat).toEqual([]);
+  });
+});
+
+// -- the TipsHost notice ------------------------------------------------------------------------------------
+
+async function hostFixture(o: { targetMode?: () => boolean } = {}) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
+  const doc = win.document as Document;
+  let now = 0;
+  const intervals = new Map<number, () => void>();
+  let n = 0;
+  const host: TipsHost = configureTips({
+    doc, storage: () => new MemStorage(), now: () => now,
+    timers: {
+      setInterval: (cb) => { intervals.set(++n, cb); return n; }, clearInterval: (h) => { intervals.delete(h); },
+      raf: () => 0, caf: () => {},
+    },
+    targetModeActive: o.targetMode,
+  });
+  const anchor = doc.createElement('div');
+  anchor.setAttribute('data-dw-gfx-tiers', '');
+  anchor.getBoundingClientRect = () => ({ left: 100, top: 100, width: 200, height: 30, right: 300, bottom: 130, x: 100, y: 100, toJSON: () => ({}) }) as DOMRect;
+  doc.body.appendChild(anchor);
+  const card = (): HTMLElement | null => doc.querySelector(`#${TIPS_ROOT_ID} .dwtip-card`);
+  return { host, doc, card, setNow: (t: number) => { now = t; }, tick: () => { for (const f of [...intervals.values()]) f(); }, intervals };
+}
+const notice = (onShown: () => void) => ({ title: 'Graphics', body: BODY, anchor: 'gfxTiers' as const, onShown });
+
+describe('TipsHost notice', () => {
+  it('waits behind a showing catalog tip, then renders once after it is dismissed', async () => {
+    const f = await hostFixture();
+    f.host.notify({ type: 'worldEntered' });
+    f.setNow(WORLD_ENTRY_DELAY_MS);
+    f.host.pump();
+    expect(f.card()!.textContent).toContain('Moving');
+    let shown = 0;
+    f.host.showNotice(notice(() => { shown++; }));
+    expect(f.card()!.textContent).toContain('Moving');
+    expect(shown).toBe(0);
+    f.host.dismiss();
+    expect(f.card()!.textContent).toContain('Graphics');
+    expect(f.card()!.textContent).toContain(BODY);
+    expect(shown).toBe(1);
+    f.host.pump();
+    f.tick();
+    expect(shown).toBe(1);
+  });
+  it('shows with tips disabled and without the disable checkbox, and Got it removes it', async () => {
+    const f = await hostFixture();
+    f.host.engine.setDisabled(true, 0);
+    let shown = 0;
+    f.host.showNotice(notice(() => { shown++; }));
+    expect(shown).toBe(1);
+    expect(f.card()!.textContent).toContain('Graphics');
+    expect(f.card()!.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(f.card()!.textContent).toContain('Got it');
+    (f.card()!.querySelector('button') as HTMLButtonElement).click();
+    expect(f.card()).toBeNull();
+    f.host.pump();
+    expect(f.card()).toBeNull();
+  });
+  it('catalog tips keep their disable checkbox', async () => {
+    const f = await hostFixture();
+    f.host.notify({ type: 'worldEntered' });
+    f.setNow(WORLD_ENTRY_DELAY_MS);
+    f.host.pump();
+    expect(f.card()!.querySelector('input[type="checkbox"]')).not.toBeNull();
+  });
+  it('waits while target mode is armed', async () => {
+    let target = true;
+    const f = await hostFixture({ targetMode: () => target });
+    let shown = 0;
+    f.host.showNotice(notice(() => { shown++; }));
+    expect(shown).toBe(0);
+    target = false;
+    f.tick();
+    expect(shown).toBe(1);
+  });
+  it('waits while a dialog plate is up, and is not blocked by a panel that is not a plate', async () => {
+    const f = await hostFixture();
+    const panel = f.doc.createElement('div');
+    panel.className = 'options-panel';
+    panel.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 400, right: 300, bottom: 400, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    f.doc.body.appendChild(panel);
+    const plate = f.doc.createElement('div');
+    plate.className = 'ac-dialog-plate';
+    plate.getBoundingClientRect = panel.getBoundingClientRect;
+    f.doc.body.appendChild(plate);
+    let shown = 0;
+    f.host.showNotice(notice(() => { shown++; }));
+    expect(shown).toBe(0);
+    plate.remove();
+    f.tick();
+    expect(shown).toBe(1);
+  });
+  it('waits for its anchor to be on screen', async () => {
+    const f = await hostFixture();
+    f.doc.querySelector('[data-dw-gfx-tiers]')!.remove();
+    let shown = 0;
+    f.host.showNotice(notice(() => { shown++; }));
+    expect(shown).toBe(0);
+    expect(f.intervals.size).toBe(1);
+  });
+  it('the module-level showTipsNotice reaches the configured host', async () => {
+    const f = await hostFixture();
+    let shown = 0;
+    showTipsNotice(notice(() => { shown++; }));
+    expect(shown).toBe(1);
+    expect(f.card()!.textContent).toContain('Graphics');
+  });
+});
