@@ -31,7 +31,8 @@ describe('SlowCheck', () => {
     const c = new SlowCheck(true);
     const r = run(c, 62_000, 130_000);
     expect(r.filter(x => x === 'fire')).toHaveLength(1);
-    expect(r.indexOf('fire')).toBeGreaterThan(0);
+    // slow run starts at the first sample (62 s); 30 s later (92 s) is sample index 15
+    expect(r.indexOf('fire')).toBe(15);
     expect(run(c, 132_000, 250_000)).not.toContain('fire');
     expect(c.done).toBe(true);
   });
@@ -41,6 +42,11 @@ describe('SlowCheck', () => {
   it('does not fire on the medium or high preset', () => {
     expect(run(new SlowCheck(true), 62_000, 200_000, { activePreset: 'medium' })).not.toContain('fire');
     expect(run(new SlowCheck(true), 62_000, 200_000, { activePreset: 'high' })).not.toContain('fire');
+  });
+  it('slow samples straddling the settle time do not fire until 30 s after it', () => {
+    const c = new SlowCheck(true);
+    expect(run(c, 50_000, 88_000)).not.toContain('fire');
+    expect(c.sample(s(90_000))).toBe('fire');
   });
   it('fires on the classic preset too', () => {
     expect(run(new SlowCheck(true), 62_000, 130_000, { activePreset: 'classic' })).toContain('fire');
@@ -80,6 +86,20 @@ describe('DynamicResolution read-only state', () => {
     expect(dr.lastWindowMedianMs).toBeGreaterThan(0);
     for (let i = 0; i < 20_000 && !dr.atRatioFloor; i++) { t += 120 * dr.ratio; dr.frame(t, true); }
     expect(dr.atRatioFloor).toBe(true);
-    expect(dr.ratio).toBeLessThanOrEqual(0.5);
+    // A further full window where no step is possible: the median is recorded anyway, the ratio holds.
+    const floorRatio = dr.ratio;
+    for (let i = 0; i < 300; i++) { t += 10; dr.frame(t, true); }
+    expect(dr.lastWindowMedianMs).toBeCloseTo(10, 5);
+    expect(dr.ratio).toBe(floorRatio);
+  });
+  it('atRatioFloor follows setBounds', () => {
+    const dr = new DynamicResolution({ min: 0.5, max: 1 });
+    let t = 100_000;
+    for (let i = 0; i < 20_000 && !dr.atRatioFloor; i++) { t += 120 * dr.ratio; dr.frame(t, true); }
+    expect(dr.atRatioFloor).toBe(true);
+    dr.setBounds(0.6, 1);
+    expect(dr.atRatioFloor).toBe(true);
+    dr.setBounds(0.3, 1);
+    expect(dr.atRatioFloor).toBe(false);
   });
 });
