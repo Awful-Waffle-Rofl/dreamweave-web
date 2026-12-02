@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  applyRetailLighting, enableRetailExtensionTracking, setRetailShaderExtension, type RetailShaderExtension,
+  applyRetailLighting, enableRetailExtensionTracking, inheritRetailLighting, setRetailShaderExtension, type RetailShaderExtension,
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 
@@ -54,15 +54,45 @@ describe('Enhanced Graphics: preset round trip keeps the extension uniforms', ()
     expect(props().uniforms.dwProbe).toBe(dwProbe);
   });
 
-  it('Classic -> High -> Classic -> High: holds over repeated round trips', () => {
+  it('High -> Medium -> Classic -> High -> Classic -> High: every cache hit keeps every extension uniform', () => {
     const { draw, props } = setup();
+    const dwProbe2: THREE.IUniform<number> = { value: 2 };
+    const ext2: RetailShaderExtension = (shader) => { ext(shader, 'landscape'); shader.uniforms.dwProbe2 = dwProbe2; };
+    setRetailShaderExtension(ext, 'probe');
     draw();
-    for (let i = 0; i < 3; i++) {
+    const high = props().currentProgram;
+    setRetailShaderExtension(ext2, 'probe2');
+    draw();
+    expect(props().uniforms.dwProbe2).toBe(dwProbe2);
+    setRetailShaderExtension(null);
+    draw();
+    for (let i = 0; i < 2; i++) {
       setRetailShaderExtension(ext, 'probe');
       draw();
+      expect(props().currentProgram).toBe(high);
       expect(props().uniforms.dwProbe).toBe(dwProbe);
       setRetailShaderExtension(null);
       draw();
+      expect(props().currentProgram).not.toBe(high);
     }
+  });
+
+  it('a material copied by inheritRetailLighting keeps the extension uniforms over the round trip too', () => {
+    enableRetailExtensionTracking();
+    const { renderer } = createStubRenderer(32, 32);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 0, 5);
+    const src = applyRetailLighting(new THREE.MeshLambertMaterial(), 'landscape');
+    const copy = new THREE.MeshLambertMaterial();
+    inheritRetailLighting(src, copy);
+    scene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), src), new THREE.Mesh(new THREE.PlaneGeometry(1, 1), copy));
+    const uniformsOf = (m: THREE.Material) => (renderer.properties.get(m) as { uniforms: Record<string, THREE.IUniform> }).uniforms;
+    for (const fn of [ext, null, ext] as const) {
+      setRetailShaderExtension(fn, 'probe');
+      renderer.render(scene, camera);
+    }
+    expect(uniformsOf(src).dwProbe).toBe(dwProbe);
+    expect(uniformsOf(copy).dwProbe).toBe(dwProbe);
   });
 });

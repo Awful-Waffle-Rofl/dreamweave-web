@@ -827,15 +827,10 @@ function trackPatched(m: THREE.Material): void {
   patchedGone.register(m, ref);
 }
 /**
- * The uniform object of each tracked material's latest fresh compile. three.js keeps a material's compiled
- * programs keyed by cache key and, on a hit, reuses the program WITHOUT the uniform object built for it:
- * `materialProperties.uniforms` stays the object of the material's last fresh compile. So after an extension
- * round trip (on -> off -> on) the extension's program would draw with the plain program's uniforms, and
- * every uniform only the extension adds would never be uploaded (owner report 2026-12-01: High -> Classic ->
- * High left the terrain untextured). Each fresh compile therefore also carries every uniform an earlier
- * compile of the same material had and this one lacks, so whichever object three keeps serves every program
- * the material holds. The carried entries are the same shared IUniform objects; a program ignores the
- * uniforms it does not declare.
+ * three.js reuses a cached program WITHOUT its uniform object (it keeps the last fresh compile's), so after an
+ * extension round trip the extension's program would lack its uniforms (2026-12-01: High -> Classic -> High left
+ * the terrain untextured). Each fresh compile carries the absent uniforms of the material's earlier compiles.
+ * Keyed by the closure's material, so inheritRetailLighting copies share it (they share those uniforms too).
  */
 const compiledUniforms = new WeakMap<THREE.Material, Record<string, THREE.IUniform>>();
 function carryCompiledUniforms(material: THREE.Material, uniforms: Record<string, THREE.IUniform>): void {
