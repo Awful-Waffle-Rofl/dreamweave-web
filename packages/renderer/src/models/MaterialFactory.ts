@@ -168,7 +168,9 @@ const TEXTURE_CUTOUTS_KEY = 'acHasCutouts';
  * Whether a texture draws see-through texels: any alpha below 128 in its RGBA image. A Translucent surface
  * blends with SRCALPHA, so those texels are holes in the colour pass, while three's shadow depth pass (no
  * alpha test) would draw them solid. An image that is not readable RGBA counts as having cut-outs. Scanned
- * once per texture, and only for Translucent-only surfaces.
+ * once per texture, and only for Translucent-only surfaces. The result is cached on the image first scanned
+ * (TextureSamplerPrefs may re-image the texture at another level later): on the EoR dats the portal, highres and
+ * detail-shifted levels tag the same 218 of 229 Translucent-only surfaces (review probe, 2026-12-01).
  */
 export function textureHasCutouts(texture: THREE.Texture): boolean {
   const cached = texture.userData?.[TEXTURE_CUTOUTS_KEY];

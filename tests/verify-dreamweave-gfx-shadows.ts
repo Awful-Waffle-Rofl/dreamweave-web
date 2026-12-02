@@ -206,6 +206,7 @@ describe('Phase 4: the caster rule', () => {
       ['0x12 texel alpha 127 (cut-out)', surf(0x12, 0.25, false, rgba(127)), null],
       ['0x12 texel alpha 128', surf(0x12, 0.25, false, rgba(128)), 'opaque'],
       ['0x12 unreadable image', surf(0x12, 0.25, false, new THREE.Texture()), null],
+      ['0x12 short image data', surf(0x12, 0.25, false, new THREE.DataTexture(new Uint8Array(8).fill(255), 2, 2, THREE.RGBAFormat)), null],
       ['solid-colour 0x11 t=0.5 (no texture)', surf(0x11, 0.5, false, null), 'opaque'],
       ['tagged + AC_CULL_NONE', (() => { const m = surf(0x12, 0.25) as THREE.Material & { defines?: Record<string, unknown> }; m.defines = { ...(m.defines ?? {}), [CULL_NONE_DEFINE]: '' }; return m; })(), null],
     ];
