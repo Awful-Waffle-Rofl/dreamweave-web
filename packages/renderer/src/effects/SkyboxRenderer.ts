@@ -653,6 +653,8 @@ export class SkyboxRenderer {
         // retail's before/after_sky_cell) instead of being dropped into the
         // scene at whatever world position the anchor held at spawn time.
         anchor.userData.skyTracked = true;
+        // Enhanced clear nights (dreamweave/gfx/sky/clearNights.ts) keeps retail cover on a day group with weather.
+        anchor.userData.skyWeather = (setupProps & 0x4) !== 0;
         // VISUAL.night-sky-vs-retail.a — the object's physics frame
         // (updated with the viewer) and the pass its emitters draw in:
         // before_sky_cell objects draw before the world in index order,

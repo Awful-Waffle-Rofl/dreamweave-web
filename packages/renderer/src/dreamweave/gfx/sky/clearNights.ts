@@ -9,7 +9,9 @@
  *   a night keeps its cover across midnight, where the day number steps), so every player sees the same night: about half
  *   the nights clear, 30 percent partly cloudy, 20 percent at the day group's retail density (nightCover).
  * - A day group that carries weather objects (the Rainy groups: rain domes and storm Setups) keeps retail cover, so rain
- *   never falls from a clear sky. SkyboxRenderer tags those pivots `userData.skyWeather`.
+ *   never falls from a clear sky. SkyboxRenderer tags those pivots and Setup anchors `userData.skyWeather`. A player who
+ *   turned weather off sees none of it drawn, so for them a Rainy night thins like any other. The switch is the signal,
+ *   not each weather object's visibility, which follows its own time window and would pop the cover mid-night.
  * - The thinning follows the retail star dome's own opacity (1 - its translucency, the same night window the Veil uses), so
  *   it fades in at dusk and out at dawn with the stars and never pops. By day that opacity is 0 and the clouds are retail.
  * - Only opacity changes: shapes, colour, lighting and scroll stay retail. The opacity is scaled in the frame hook's `before`
@@ -64,7 +66,7 @@ export function cloudOpacityScale(cover: NightCover, night: number): number {
   return 1 - n * (1 - NIGHT_COVER_SCALE[cover]);
 }
 
-/** Whether the sky group carries a weather object (SkyboxRenderer tags its pivot `userData.skyWeather`). */
+/** Whether the sky group carries a weather object (SkyboxRenderer tags its pivot or Setup anchor `userData.skyWeather`). */
 export function hasWeather(group: THREE.Object3D): boolean {
   for (const pivot of group.children) if (pivot.userData.skyWeather === true) return true;
   return false;
@@ -96,7 +98,7 @@ export function createClearNightsInstaller(onCreated?: (s: ClearNightsState) => 
       const group = env.skyObjects();
       if (!group || !group.visible) { lastReason = 'no-sky'; return; }
       if (env.sealedInterior()) { lastReason = 'sealed'; return; }
-      if (hasWeather(group)) { lastReason = 'weather'; return; }
+      if (env.weatherEnabled() && hasWeather(group)) { lastReason = 'weather'; return; }
       const dome = readDome(group);
       const weight = dome ? dome.opacity : 0;
       lastNight = nightOf(env.absoluteDay(), env.timeOfDay());

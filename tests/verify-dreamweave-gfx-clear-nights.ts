@@ -164,6 +164,15 @@ describe('clear nights: the frame hook on the retail cloud layers', () => {
     expect([f.cloud.opacity, state().lastReason]).toEqual([0.8, 'weather']);
   });
 
+  it('a player with weather turned off sees no rain, so a Rainy night thins like any other', () => {
+    const { hook, frame, state } = installed(LOW);
+    const f = skyGroup(1, 0.8, true);
+    f.weather.visible = false; // SkyboxRenderer.setWeatherEnabled(false) hides every weather pivot
+    hook.before!(frame({ ...envFor(f.group, nightWith('clear'), 0.8), weatherEnabled: () => false }));
+    expect(state().lastReason).toBe('thinned');
+    expect(f.cloud.opacity).toBeCloseTo(0.8 * NIGHT_COVER_SCALE.clear, 12);
+  });
+
   it('Classic (no `sky` effect), a sealed interior, the debug switch and a fogged layer leave the clouds retail', () => {
     const night = nightWith('clear');
     const a = installed(NO_EFFECTS);
@@ -201,7 +210,7 @@ describe('clear nights: the frame hook on the retail cloud layers', () => {
 });
 
 describe('clear nights: what the hook reads is wired', () => {
-  it('SkyboxRenderer tags a weather sky object\'s pivot skyWeather, and nothing else', () => {
+  it('SkyboxRenderer tags a weather sky object\'s pivot or Setup anchor skyWeather, and nothing else', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     const sky = new SkyboxRenderer({
       tickSize: 30, lightTickSize: 30,
@@ -210,6 +219,9 @@ describe('clear nights: what the hook reads is wired', () => {
         skyObjects: [
           { beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0.013, texVelocityY: -0.013, defaultGFXObjectId: 0x01004c35, defaultPESObjectId: 0, properties: 2 },
           { beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: -2, defaultGFXObjectId: 0x01004c42, defaultPESObjectId: 0, properties: 0x4 },
+          // the storm Setup (thunder and lightning): a weather object with an anchor, not a mesh pivot
+          { beginTime: 0.03, endTime: 0.19, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: 0x02000ba6, defaultPESObjectId: 0, properties: 0x4 },
+          { beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: 0x02000714, defaultPESObjectId: 0, properties: 0 },
         ],
         skyTime: [0, 0.5].map((begin) => ({
           begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc, ambBright: 0.4, ambColor: 0xffc864ff,
@@ -221,15 +233,26 @@ describe('clear nights: what the hook reads is wired', () => {
       createMesh: () => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ map: new THREE.DataTexture(new Uint8Array(16), 2, 2) }))),
       getSurface: () => null,
     } as never);
-    expect(sky.skyObjectsGroup!.children.map((p) => p.userData.skyWeather)).toEqual([false, true]);
+    const kids = sky.skyObjectsGroup!.children;
+    expect(kids.map((p) => p.name.slice(0, 9))).toEqual(['sky_obj_0', 'sky_obj_1', 'sky_setup', 'sky_setup']);
+    expect(kids.map((p) => p.userData.skyWeather)).toEqual([false, true, true, false]);
+    // a Rainy group whose only weather is a storm Setup still counts as weather
+    const stormOnly = new THREE.Group().add(kids[2].clone());
+    const { hook, frame, state } = installed(presetEffects('low'));
+    const f = skyGroup(1, 0.8);
+    f.group.add(stormOnly.children[0]);
+    hook.before!(frame(envFor(f.group, nightWith('clear'), 0.8)));
+    expect([f.cloud.opacity, state().lastReason]).toEqual([0.8, 'weather']);
   });
 
-  it('the env hands the hook SkyboxRenderer\'s absolute day', () => {
+  it('the env hands the hook SkyboxRenderer\'s absolute day and weather switch', () => {
     const env = createGfxWorldEnv({
-      skybox: { directionalLight: null, isSealedInterior: false, currentAbsoluteDay: 3734 },
+      skybox: { directionalLight: null, isSealedInterior: false, currentAbsoluteDay: 3734, isWeatherEnabled: false },
       setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
     });
     expect(env.absoluteDay()).toBe(3734);
+    expect(env.weatherEnabled()).toBe(false);
     expect(NULL_ENV.absoluteDay()).toBe(0);
+    expect(NULL_ENV.weatherEnabled()).toBe(true);
   });
 });
