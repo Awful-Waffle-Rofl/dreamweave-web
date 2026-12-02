@@ -296,24 +296,31 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
     expect(log).toEqual(['afterRelease']);
   });
 
-  it('a GameplayUiShow.reset() mid-wait (link-dead teardown before the gate clears): no build, and its promise is never resolved', async () => {
+  it('a GameplayUiShow.reset() with no gate clear() (a stalled session resuming) releases the login: never stranded', async () => {
     const sched = new FakeScheduler();
     const log: string[] = [];
     const gameplayUi = new GameplayUiShow(() => { log.push('build'); });
+    // eslint-disable-next-line prefer-const
+    let q: GatedEventQueue<Ev>;
     const hud = new HudFirstBuild<Ev>({
       on: () => true, isLoginArrival: (e) => e === LOGIN, isShown: () => gameplayUi.isShown,
-      stillWanted: () => true, // the gate has not cleared yet
-      session: () => gameplayUi.sessionId,
+      stillWanted: () => q.isHolding, session: () => gameplayUi.sessionId,
       openTunnel: () => {}, build: () => gameplayUi.enter(),
       now: sched.now, requestFrame: sched.requestFrame, setTimer: sched.setTimer, log: () => {}, warn: () => {},
     });
-    const p = hud.gateFor(LOGIN)!;
+    q = new GatedEventQueue<Ev>({
+      dispatch: (e) => log.push(`dispatch ${e.id}`),
+      gateFor: (e) => hud.gateFor(e) ?? null,
+      afterRelease: () => { hud.endHold(); }, // as main.ts
+    });
+    q.push(LOGIN);
+    q.push({ type: 'message', id: 'a' });
     sched.frame();
-    gameplayUi.reset();
-    sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2);
-    expect(log).toEqual([]);
-    // A reset never resolves: the gate may hold something else by now. The gate's clear() drops this promise.
-    expect(await isSettled(p)).toBe(false);
+    gameplayUi.reset(); // endDeadSession's teardown; the old socket's close is later dropped as stale: no clear()
+    sched.frame(); sched.frame();
+    await settle();
+    expect(q.isHolding).toBe(false);
+    expect(log).toEqual(['dispatch player', 'dispatch a']); // released, and nothing built for the reset session
   });
 
   it('a stale driver never releases a newer hold: clear(), a new streaming hold, then the old frames fire', async () => {
@@ -354,10 +361,10 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
       now: sched.now, requestFrame: sched.requestFrame, setTimer: sched.setTimer, log: () => {}, warn: () => {},
     });
     const TP: Ev = { type: 'message', id: 'teleport' };
-    // No afterRelease wiring here: the reset alone must not release anything.
     q = new GatedEventQueue<Ev>({
       dispatch: (e) => log.push(`dispatch ${e.id}`),
       gateFor: (e) => (e === TP ? new Promise<void>(() => {}) : hud.gateFor(e) ?? null),
+      afterRelease: () => { hud.endHold(); }, // as main.ts
     });
     q.push(LOGIN);
     q.clear();

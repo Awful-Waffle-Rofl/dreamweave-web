@@ -34,8 +34,9 @@
  *   - A gate clear() (disconnect; endHold from afterRelease), a
  *     GameplayUiShow.reset() (`session` changed) or a newer hold ends the
  *     build without running it: nothing is built for a dropped session. A
- *     reset only stops the build; the hold itself ends with the gate's
- *     clear(), never by a late resolve that could release a newer hold.
+ *     reset releases the hold only while it is still this class's (no
+ *     endHold yet, so no newer hold can exist); a stopped driver never
+ *     resolves later, so it cannot release a newer hold.
  *   - If the frame scheduling itself throws, the build runs at once and the
  *     hold resolves (no frame to wait for).
  *
@@ -254,10 +255,12 @@ export class HudFirstBuild<E> {
         gateHolds = this.deps.stillWanted();
       } catch { gateHolds = false; }
       if (!sameSession) {
-        // A reset (logout, link-dead teardown): stop, but never resolve. The gate may already hold another event;
-        // releasing it here would dispatch that one early. This hold ends with the gate's clear() (endHold).
+        // A reset (logout, link-dead teardown): no further step. While the gate's current hold is still this
+        // class's (endHold has not run), no newer hold can exist, so release it: a reset need not be followed by
+        // a clear() (a stalled session's resume connects before the old socket's close, which is then dropped as
+        // stale), and the login must never stay held with no driver. After a clear(), endHold already stopped us.
         this.log('[AC] HUD-first hold: the gameplay UI session was reset; no further build step runs');
-        stop();
+        if (this.ownHold) finish(); else stop();
         return false;
       }
       if (!gateHolds) { this.log('[AC] HUD-first hold: dropped (the session ended); no further build step runs'); finish(); return false; }
