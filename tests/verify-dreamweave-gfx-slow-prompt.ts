@@ -54,7 +54,7 @@ describe('runSlowPrompt', () => {
     let notice: Parameters<typeof showTipsNotice>[0] | null = null;
     let recommend: GfxPreset | null = null;
     runSlowPrompt({
-      openConfigPage: () => calls.push('open'),
+      openConfigPage: (persistTab) => calls.push(persistTab ? 'open' : 'open-nopersist'),
       scrollGraphicsIntoView: () => calls.push('scroll'),
       setRecommend: (t) => { recommend = t; calls.push('recommend'); },
       showNotice: (n) => { notice = n; calls.push('notice'); return true; },
@@ -77,6 +77,10 @@ describe('runSlowPrompt', () => {
     f.notice().onShown();
     expect(loadTierMeta(() => f.storage).slowPromptShown).toBe(true);
   });
+  it('a forced run opens Config without persisting the Options tab; a normal run persists it', () => {
+    expect(fixture({ forced: true }).calls).toContain('open-nopersist');
+    expect(fixture({ forced: false }).calls).toContain('open');
+  });
   it('a forced run writes nothing', () => {
     const f = fixture({ forced: true });
     f.notice().onShown();
@@ -95,7 +99,7 @@ describe('runSlowPrompt', () => {
 });
 
 describe('createSlowPromptDriver', () => {
-  function driver(o: { armed?: boolean; forced?: boolean; slow?: boolean; storage?: MemStorage; runResult?: () => boolean } = {}) {
+  function driver(o: { armed?: boolean; forced?: boolean; slow?: boolean; storage?: MemStorage; runResult?: () => boolean; clear?: () => boolean; chosen?: () => GfxPreset } = {}) {
     const storage = o.storage ?? new MemStorage();
     const runs: boolean[] = [];
     const counts = { handOvers: 0 };
@@ -103,6 +107,8 @@ describe('createSlowPromptDriver', () => {
     const d = createSlowPromptDriver({
       armed: o.armed ?? true, forced: o.forced ?? false,
       sample: () => ({ windowMedianMs: o.slow === false ? 1 : DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low' }),
+      clear: o.clear ?? (() => true),
+      chosen: o.chosen ?? (() => 'low'),
       start: (forced) => { runs.push(forced); return () => { counts.handOvers++; return o.runResult?.() ?? true; }; },
       postChat: (t) => chat.push(t),
       storage: () => storage,
@@ -190,6 +196,37 @@ describe('createSlowPromptDriver', () => {
     frames(f.d, 20);
     expect(f.counts.handOvers).toBe(n);
     expect(f.runs).toEqual([true]);
+  });
+  it('a fired trigger waits while clear() is false, then starts exactly once', () => {
+    let clear = false;
+    const f = driver({ clear: () => clear });
+    frames(f.d, SLOW_CHECK.settleMs / 1000 + SLOW_CHECK.sustainMs / 1000 + 2);
+    frames(f.d, 30);
+    expect(f.runs).toEqual([]);
+    clear = true;
+    frames(f.d, 1);
+    expect(f.runs).toEqual([false]);
+    frames(f.d, 50);
+    expect(f.runs).toEqual([false]);
+  });
+  it('the forced path waits for clear() too', () => {
+    let clear = false;
+    const f = driver({ forced: true, armed: false, clear: () => clear });
+    frames(f.d, 20);
+    expect(f.runs).toEqual([]);
+    clear = true;
+    frames(f.d, 3);
+    expect(f.runs).toEqual([true]);
+  });
+  it('a player who switched to Classic mid-session gets no prompt, and the trigger is not consumed', () => {
+    let chosen: GfxPreset = 'classic';
+    const f = driver({ chosen: () => chosen });
+    frames(f.d, SLOW_CHECK.settleMs / 1000 + SLOW_CHECK.sustainMs / 1000 + 2);
+    frames(f.d, 20);
+    expect(f.runs).toEqual([]);
+    chosen = 'medium';
+    frames(f.d, 1);
+    expect(f.runs).toEqual([false]);
   });
   it('posts the detection chat line once on world entry, then clears the pending flag', () => {
     const storage = new MemStorage();

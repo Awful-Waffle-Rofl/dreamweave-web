@@ -149,7 +149,7 @@ import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
-import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice } from './dreamweave/tips/index.js';
+import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
@@ -6323,12 +6323,14 @@ async function main() {
     gameLoop.start();
     gameStarted = true;
     frontDoorHandoff.worldEntered(); // DreamWeave front door: its "Entering Dereth..." goes; the world is shown
-    if (isDreamWeave()) { tipsNotify({ type: 'worldEntered' }); dwSlowPrompt?.onWorldEntered(); }
+    if (isDreamWeave()) tipsNotify({ type: 'worldEntered' });
     returnHideBanner(); // DreamWeave F5: the claim banner is for the launcher and character select
     preworldReporter?.enteredWorld();
     // SWEEP1999.commands (HC-11) — the 1999 client prints its version string as the first chat
     // line on entering the world (ClientMode_RunTransition @ 0x4d08a0); end of retail prints none.
     if (eraRules.worldEntryVersionLine) gameUI.addSystemMessage(eraRules.worldEntryVersionLine, chatColorFor(ChatMessageType.Broadcast), ChatMessageType.Broadcast);
+    // After the 1999 version line, which must stay the first chat line.
+    if (isDreamWeave()) dwSlowPrompt?.onWorldEntered();
     drainHandover.onEnteredWorld();
     worldReporter?.enteredWorld(worldResumePending);
     // A run carries on through the automatic resume of its own character; any other entry is a new login, where
@@ -22647,9 +22649,12 @@ async function main() {
         ratioAtFloor: sceneManager.dynamicResolution?.atRatioFloor ?? false,
         activePreset: gfx.get().active,
       }),
+      // Not mid-combat, not with a target mode armed, not over a modal dialog: the prompt waits for a clear frame.
+      clear: () => !combatController.isInCombat && worldTargetModeController.current === 'none' && !visibleModal(document),
+      chosen: () => gfx.get().chosen,
       start: (forced) => {
         const d: RunSlowPromptDeps = {
-          openConfigPage: () => gameUI.showOptionsConfigPage(),
+          openConfigPage: (persistTab) => gameUI.showOptionsConfigPage(persistTab),
           scrollGraphicsIntoView: () => gameUI.scrollGfxTiersIntoView(),
           setRecommend: (t) => gameUI.setGfxRecommend(t),
           showNotice: showTipsNotice, current: gfx.get().chosen, storage: tierStorage, forced,

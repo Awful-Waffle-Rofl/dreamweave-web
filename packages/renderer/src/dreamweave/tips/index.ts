@@ -178,7 +178,8 @@ export class TipsHost {
   }
 }
 
-function visibleModal(doc: Document): boolean {
+/** A visible `.ac-dialog-plate` is up (every GameUI dialog is built on one). */
+export function visibleModal(doc: Document): boolean {
   for (const el of Array.from(doc.querySelectorAll('.ac-dialog-plate'))) {
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) return true;

@@ -68,6 +68,7 @@ import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js'
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
+import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
@@ -30070,7 +30071,7 @@ export class GameUI {
     if (show) {
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
-      this.gfxSnapshotChosen = isDreamWeave() && this.gfxController ? this.gfxController.get().chosen : null;
+      this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
       this.renderOptionsPanel();
     } else {
       this.closeOptionsMenu();
@@ -30431,7 +30432,7 @@ export class GameUI {
       // ── Graphics Options ──
       // DreamWeave graphics tiers: one merged section headed by the four tier buttons
       // (dreamweave/gfx/tierButtons.ts); the retail layout below stays for every other edition.
-      if (isDreamWeave() && this.gfxController) {
+      if (this.gfxUiOn()) {
         this.addSectionHeader(content, configString('graphicsSection'));
         const tierWorld = this.clientRules.world;
         const tierRows = visibleTierRows(tierWorld);
@@ -30443,7 +30444,7 @@ export class GameUI {
           applyRows: (patch) => { this.gfxRecommend = null; this.applyOptionsBulk(patch); },
           rerender: () => { this.gfxRecommend = null; this.renderOptionsPanel(); },
         };
-        const tierCtl = this.gfxController;
+        const tierCtl = this.gfxController!;
         const tierGroup = addTierButtons(tierHost, content, tierCtl, { software: this.gfxSoftware(), recommend: this.gfxRecommend });
         // The sliders do not repaint the panel: recompute the lit tier in place after each value.
         const refreshTiers = (): void => { tierHost.settings = this.optionsSettings; updateTierButtons(tierGroup, tierHost, tierCtl); };
@@ -30647,7 +30648,7 @@ export class GameUI {
     const OPT_FOOTER_BTNS: Array<{ id: number; str: number; fallback: string; action: () => void }> = [
       { id: 0x100001fc, str: 10525769, fallback: 'Apply', action: () => {
         this.optionsSnapshot = { ...this.optionsSettings };
-        this.gfxSnapshotChosen = isDreamWeave() && this.gfxController ? this.gfxController.get().chosen : null;
+        this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
         this.saveOptionsSettings();
         this.flushChatOptionsSave();
       } },
@@ -30671,7 +30672,7 @@ export class GameUI {
         // come back OFF) — GameUI.CHARACTER_PAGE_DEFAULTS.
         this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsPageDefaults()));
         // DreamWeave: Defaults on the Config page is the Low tier (rows applied, then the preset).
-        if (this.optionsTab === 'config' && isDreamWeave() && this.gfxController) {
+        if (this.optionsTab === 'config' && this.gfxUiOn() && this.gfxController) {
           const defRows = visibleTierRows(this.clientRules.world);
           const landDef = this.uiHost?.landscapeDetailAvailable;
           if (typeof landDef === 'function' && !landDef.call(this.uiHost)) defRows.delete('landscapeDetailTextures');
@@ -30978,6 +30979,8 @@ export class GameUI {
 
   /** DreamWeave Enhanced Graphics: the settings store behind the Options row. Install code calls setGfxController. */
   private gfxController: GfxController | null = null;
+  /** The tier buttons are in play: DreamWeave, a controller, and the URL gate open (closed: the retail layout). */
+  private gfxUiOn(): boolean { return isDreamWeave() && !!this.gfxController && gfxUiEnabled(globalThis.location?.href); }
   private gfxSoftware: () => boolean = () => false;
   /** The tier the slow prompt recommends (dashed outline on its button) until the player clicks any tier. */
   private gfxRecommend: GfxPreset | null = null;
@@ -30986,8 +30989,13 @@ export class GameUI {
     if (this.optionsPanelVisible && this.optionsTab === 'config') this.renderOptionsPanel();
   }
   /** Slow prompt: show Options on the Config page. Never toggles an already-showing Config page shut. */
-  showOptionsConfigPage(): void {
-    if (this.optionsPanelPage !== 'config') this.toggleOptionsPage('config');
+  showOptionsConfigPage(persistTab = true): void {
+    if (this.optionsPanelPage === 'config') return;
+    if (persistTab) { this.toggleOptionsPage('config'); return; }
+    // toggleOptionsPage minus the optionsTab save (the forced prompt remembers nothing).
+    this.optionsTab = 'config';
+    if (this.optionsPanelVisible) this.renderOptionsPanel();
+    else this.setPanelsWindowPanel(OPTIONS_PANEL, true);
   }
   /** Slow prompt: bring the Graphics Options tier buttons into view in the open Options list. */
   scrollGfxTiersIntoView(): void {

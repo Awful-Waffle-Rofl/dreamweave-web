@@ -31,7 +31,7 @@ export function recommendBelow(current: GfxPreset): GfxPreset {
 
 export interface RunSlowPromptDeps {
   /** Show Options on the Config page (and only that: it must not toggle an already-open Config page shut). */
-  openConfigPage(): void;
+  openConfigPage(persistTab: boolean): void;
   scrollGraphicsIntoView(): void;
   setRecommend(tier: GfxPreset): void;
   showNotice: typeof showTipsNotice;
@@ -45,7 +45,7 @@ export interface RunSlowPromptDeps {
 export function prepareSlowPrompt(deps: RunSlowPromptDeps): void {
   // The recommendation first, so the page is painted with it however it gets opened.
   deps.setRecommend(recommendBelow(deps.current));
-  deps.openConfigPage();
+  deps.openConfigPage(!deps.forced); // a forced (test) prompt must not change the saved Options tab
   deps.scrollGraphicsIntoView();
 }
 
@@ -89,6 +89,13 @@ export interface SlowPromptDriverDeps {
    * returns true (bounded by HANDOVER_RETRY_MS and HANDOVER_MAX_ATTEMPTS, then given up for this page load).
    */
   start(forced: boolean): () => boolean;
+  /**
+   * Nothing is in the way: no combat, no armed target mode, no modal dialog. A fired trigger waits (latched) until
+   * this is true, within the same session.
+   */
+  clear(): boolean;
+  /** The tier the player has chosen right now (they can switch to Classic mid-session). */
+  chosen(): GfxPreset;
   postChat(text: string): void;
   storage: () => Storage | null;
 }
@@ -107,6 +114,8 @@ export function createSlowPromptDriver(deps: SlowPromptDriverDeps): SlowPromptDr
   const check = new SlowCheck(deps.armed);
   let worldMs = 0;
   let started = false;
+  /** A fired (or forced) trigger waiting for a clear frame. */
+  let pending: 'fire' | 'forced' | null = null;
   let active: { handOver: () => boolean; attempts: number; lastAt: number } | null = null;
   const begin = (forced: boolean): void => {
     started = true;
@@ -119,8 +128,13 @@ export function createSlowPromptDriver(deps: SlowPromptDriverDeps): SlowPromptDr
       if (!eligible) return;
       worldMs += Math.max(0, Math.min(dtMs, MAX_FRAME_MS));
       if (!started) {
-        if (deps.forced) begin(true);
-        else if (check.sample({ worldMs, ...deps.sample() }) === 'fire') begin(false);
+        if (pending === null) {
+          if (deps.forced) pending = 'forced';
+          else if (check.sample({ worldMs, ...deps.sample() }) === 'fire') pending = 'fire';
+        }
+        // The trigger is only consumed by a prompt that opens: a Classic player (switched mid-session) or a busy
+        // frame leaves it latched for a later frame.
+        if (pending !== null && deps.clear() && (pending === 'forced' || deps.chosen() !== 'classic')) begin(pending === 'forced');
       }
       const a = active;
       if (!a) return;
