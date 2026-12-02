@@ -37,6 +37,11 @@ export interface StubGlOptions {
   extensions?: readonly string[];
   /** Called at each link wait (a test advances its fake clock here to model the link's cost). */
   onLinkWait?: () => void;
+  /**
+   * The answer to the extension's non-blocking poll (COMPLETION_STATUS_KHR) for a program: false while
+   * its link is still running on the driver's thread. Default: every link is complete.
+   */
+  completionStatus?: (program: object) => boolean;
 }
 
 export interface StubGl {
@@ -124,7 +129,8 @@ export function createStubGl(width = 64, height = 64, opts: StubGlOptions = {}):
     getProgramInfoLog: (program: unknown) => { waitFor(program); return ''; },
     getProgramParameter: (program: unknown, pname: number) => {
       // COMPLETION_STATUS_KHR (0x91B1) is the extension's non-blocking poll.
-      if (pname !== 0x91b1) waitFor(program);
+      if (pname === 0x91b1) return opts.completionStatus ? opts.completionStatus(program as object) : true;
+      waitFor(program);
       if (pname === C('ACTIVE_UNIFORMS') || pname === C('ACTIVE_ATTRIBUTES')) return 0;
       return true;
     },

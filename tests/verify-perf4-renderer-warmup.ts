@@ -26,6 +26,15 @@ import {
   DEFAULT_RESERVED_EXTERNAL_LIGHTS, DEFAULT_FILLER_STEP,
 } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { degradeLevelDerived } from '../packages/renderer/src/models/DegradeLod.js';
+import {
+  CATCH_UP_SCAN_TICKS, COVER_SLICE_BUDGET_MS, COVER_BATCH_FIRST_SIZE, SWEEP_READY_MAX_WAIT_MS,
+} from '../packages/renderer/src/scene/RendererWarmup.js';
+import { perfSwitchOn, WARM_SLICE_DREAMWEAVE_DEFAULT } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
+import { setDebugGlobalsEnabledForTest } from '../packages/renderer/src/utils/debugGlobals.js';
+import { createStubRenderer } from './_harness/stubGl.js';
+import { applyRetailLighting, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { fadedMaterialVariant, PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
 
 interface Call { op: string; args: unknown[]; target: unknown; scissorTest: boolean; scissor: number[] }
 
@@ -690,5 +699,523 @@ describe('PERF.4 DatLightBudget fixedLightCount — the point-light total three.
     budget.update(new THREE.Vector3(), 16); // no re-gather yet
     expect(threePointLights(scene)).toBe(TOTAL);
     expect(attachedAndVisible(block.children[0], scene)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// W1 (?warmslice=, dw-web-warmup-split-design 7.1): the cover warm's start frame only queues; covered frames compile
+// it in batches; the sweep waits for a readiness gate. These run the REAL RendererWarmup through a REAL three.js
+// WebGLRenderer on the recording stub context, with the extension's non-blocking poll answered by the test.
+
+const W1_FRAME_MS = 16;
+
+function w1Surface(p: THREE.MeshLambertMaterialParameters): THREE.MeshLambertMaterial {
+  return markSharedMaterial(applyRetailLighting(new THREE.MeshLambertMaterial(p), 'object'));
+}
+
+/** A server object (setup group): part_N groups, one mesh each. */
+function w1Creature(name: string, materials: THREE.Material[]): THREE.Group {
+  const root = new THREE.Group();
+  root.name = name;
+  root.userData[PHYSICS_STATE_KEY] = 0;
+  materials.forEach((m, i) => {
+    const part = new THREE.Group();
+    part.name = `part_${i}`;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), m);
+    mesh.name = `${name}/${i}`;
+    part.add(mesh);
+    root.add(part);
+  });
+  return root;
+}
+
+interface W1Opts {
+  parallel?: boolean;
+  coverBatches?: boolean;
+  /** Extra fake-clock ms a compileAsync call costs for its object count (the per-material setup a batch pays). */
+  cost?: (objects: number) => number;
+  /** Props in the scene besides the two creatures and the statue. */
+  props?: number;
+}
+
+function w1Setup(o: W1Opts = {}) {
+  const clock = { ms: 0 };
+  const clockReads = { n: 0 };
+  /** False while the driver's links are still running (the COMPLETION_STATUS_KHR poll's answer). */
+  const links = { done: true };
+  const { renderer, stub } = createStubRenderer(64, 64, {
+    extensions: o.parallel === false ? [] : [PARALLEL_COMPILE_EXT],
+    completionStatus: (p) => links.done && !slow.has(p),
+  });
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x808080, 10, 500);
+  for (let i = 0; i < 4; i++) scene.add(new THREE.PointLight(0xffffff, 0, 10, 1));
+  scene.add(new THREE.DirectionalLight(0xffffff, 1), new THREE.AmbientLight(0x404040));
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 2000);
+  camera.position.set(0, 2, 10);
+  camera.updateMatrixWorld(true);
+  const skin = w1Surface({ map: tex(), side: THREE.DoubleSide });
+  const cloth = w1Surface({ map: tex(), side: THREE.FrontSide });
+  const grocer = w1Creature('grocer', [cloth, skin]);
+  const player = w1Creature('player', [cloth, skin]);
+  const statue = new THREE.Mesh(new THREE.BoxGeometry(), w1Surface({ map: tex(), side: THREE.BackSide }));
+  statue.name = 'statue';
+  scene.add(grocer, player, statue);
+  for (let i = 0; i < (o.props ?? 0); i++) {
+    const prop = new THREE.Mesh(new THREE.BoxGeometry(), w1Surface({ map: tex(), color: 0x101010 * (i % 15), side: i % 2 ? THREE.FrontSide : THREE.DoubleSide }));
+    prop.name = `prop${i}`;
+    scene.add(prop);
+  }
+  scene.updateMatrixWorld(true);
+
+  const calls: string[] = [];
+  const names = (x: THREE.Object3D) => {
+    const items = (x as unknown as { items?: THREE.Object3D[] }).items;
+    if (items) return `[${items.map(y => y.name || y.type).join(',')}]`;
+    return x === scene ? 'scene' : x.name || x.type;
+  };
+  /** Objects each compileAsync handed to three.js (a batch root's items, or the root itself), with the material each drew with then. */
+  const compiledObjects: Array<Array<{ o: THREE.Object3D; material: unknown }>> = [];
+  /** Throw from the next compileAsync of the cover warm's batch root (a lost context mid-compile). */
+  const failNext = { batch: false };
+  /** The batch root of the first batch-root compileAsync: the cover warm's (stepCoverBatch runs before the catch-up and variants). */
+  let coverRoot: THREE.Object3D | null = null;
+  /** GL programs whose link is still running (COMPLETION_STATUS_KHR false) whatever links.done says. */
+  const slow = new Set<object>();
+  const held: Array<() => void> = [];
+  const compileAsync = renderer.compileAsync.bind(renderer);
+  renderer.compileAsync = (s, c, t) => {
+    calls.push(`compileAsync ${names(s)}`);
+    const items = (s as unknown as { items?: THREE.Object3D[] }).items;
+    if (items && coverRoot === null && o.coverBatches) coverRoot = s;
+    if (s === coverRoot && failNext.batch) { failNext.batch = false; throw new Error('context lost'); }
+    compiledObjects.push((items ? [...items] : [s]).map(x => ({ o: x, material: (x as THREE.Mesh).material })));
+    if (o.cost) clock.ms += o.cost(items ? items.length : 1);
+    const p = compileAsync(s, c, t);
+    if (s !== scene) return p;
+    return new Promise(res => { held.push(() => { void p.then(res); }); });
+  };
+  const compile = renderer.compile.bind(renderer);
+  renderer.compile = (s, c, t) => { calls.push(`compile ${names(s)}`); return compile(s, c, t); };
+  const render = renderer.render.bind(renderer);
+  renderer.render = (s, c) => { calls.push(`render ${names(s)}`); render(s, c); };
+  const initTexture = renderer.initTexture.bind(renderer);
+  renderer.initTexture = (t) => { calls.push('initTexture'); initTexture(t); };
+
+  const env = { covered: true };
+  const variants = new WeakMap<THREE.Material, THREE.Material>();
+  const variantForCalls = { n: 0 };
+  const warm = new RendererWarmup(renderer, scene, camera, {
+    isCovered: () => env.covered,
+    contentVersion: () => scene.children.length,
+    // A stepping fake clock (each read moves it 0.25 ms): an extra read would change the warm's budgets.
+    clock: () => clock.ms + ++clockReads.n * 0.25,
+    variantFor: (x: THREE.Object3D, m: THREE.Material) => {
+      variantForCalls.n++;
+      let server = false;
+      for (let q: THREE.Object3D | null = x; q; q = q.parent) if (q.userData[PHYSICS_STATE_KEY] !== undefined) server = true;
+      if (!server || !(m instanceof THREE.MeshLambertMaterial)) return null;
+      let v = variants.get(m);
+      if (!v) { v = fadedMaterialVariant(m, (x as THREE.Mesh).geometry); variants.set(m, v); }
+      return v;
+    },
+    ...(o.coverBatches ? { coverBatches: true } : {}),
+  });
+  const phases: string[] = [];
+  const slicing: boolean[] = [];
+  const frame = (ms = W1_FRAME_MS) => {
+    clock.ms += ms;
+    warm.tick(clock.ms);
+    phases.push(warm.phaseName);
+    slicing.push(warm.slicing);
+  };
+  const settle = () => new Promise(res => setImmediate(res));
+  return { failNext, slow, clock, clockReads, links, renderer, stub, scene, camera, warm, env, frame, settle, held, grocer, player, statue, cloth, skin, calls, compiledObjects, phases, slicing, variantForCalls };
+}
+
+/** Everything the warm decided, as the renderer and the stub saw it. */
+function w1Observable(h: ReturnType<typeof w1Setup>) {
+  return {
+    calls: h.calls, phases: h.phases, stats: { ...h.warm.stats } as Record<string, number>,
+    programsCreated: h.stub.log.programsCreated, linkWaits: h.stub.log.linkWaits, draws: h.stub.log.draws,
+    variantForCalls: h.variantForCalls.n, clockReads: h.clockReads.n,
+  };
+}
+
+/**
+ * The golden scenario: a login arrival (requestWarm), a creature and a cell-lighting swap while the scene compile is
+ * pending, the catch-up scan, the compile resolving and the sweep; then the cover lifting mid-warm on a second arrival,
+ * a subtree streaming in during play and a sky precompile, and the next cover finishing the warm.
+ */
+async function w1GoldenRun(parallel: boolean) {
+  return w1GoldenRunWith({ parallel });
+}
+
+async function w1GoldenRunWith(o: W1Opts) {
+  const h = w1Setup(o);
+  h.warm.requestWarm();
+  for (let i = 0; i < 40 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+  const rand = w1Creature('rand', [h.cloth, w1Surface({ color: 0xcc9977, side: THREE.FrontSide })]);
+  h.scene.add(rand);
+  setCellLighting(h.grocer, true);
+  h.scene.updateMatrixWorld(true);
+  for (let i = 0; i < CATCH_UP_SCAN_TICKS + 2; i++) { h.frame(); await h.settle(); }
+  h.held.splice(0).forEach(r => r());
+  await h.settle();
+  for (let i = 0; i < 12; i++) { h.frame(); await h.settle(); }
+  // A second arrival: content lands, the cover lifts two frames into its warm.
+  h.warm.requestWarm();
+  const late = w1Creature('late', [w1Surface({ color: 0x3366aa, side: THREE.DoubleSide, map: tex() })]);
+  h.scene.add(late);
+  h.scene.updateMatrixWorld(true);
+  const before = h.warm.stats.coverWarms;
+  for (let i = 0; i < 80 && h.warm.stats.coverWarms === before; i++) { h.frame(); await h.settle(); }
+  h.frame(); await h.settle();
+  h.env.covered = false;
+  h.frame(); await h.settle();
+  const streamed = w1Creature('streamed', [w1Surface({ color: 0x22aa22, side: THREE.FrontSide })]);
+  h.scene.add(streamed);
+  h.warm.noteAdded(streamed);
+  const sky = w1Creature('sky', [w1Surface({ color: 0x8888ff, side: THREE.BackSide, map: tex() })]);
+  h.scene.add(sky);
+  h.warm.precompile(sky);
+  h.scene.updateMatrixWorld(true);
+  for (let i = 0; i < 3; i++) { h.frame(); await h.settle(); }
+  // The next cover finishes it.
+  h.env.covered = true;
+  for (let i = 0; i < 90; i++) { h.frame(); await h.settle(); h.held.splice(0).forEach(r => r()); await h.settle(); }
+  h.env.covered = false;
+  h.frame(); await h.settle();
+  return w1Observable(h);
+}
+
+/** Phases as runs: 'idle*16 compiling*11 ...'. */
+function rle(phases: string[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < phases.length;) {
+    let j = i;
+    while (j < phases.length && phases[j] === phases[i]) j++;
+    out.push(`${phases[i]}*${j - i}`);
+    i = j;
+  }
+  return out.join(' ');
+}
+
+/**
+ * w1GoldenRun on dreamweave-web origin/main a388bb5 (RendererWarmup.ts before W1), captured by running that code
+ * unmodified in this harness and pasted here. Option absent, the new code must reproduce it exactly.
+ */
+const W1_GOLDEN = {
+  khr: {
+    calls: ['initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'compileAsync [rand/0,rand/1]', 'compile [rand/0,rand/1]', 'compileAsync [grocer/0,grocer/1,rand/1]', 'compile [grocer/0,grocer/1,rand/1]', 'initTexture', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene', 'compileAsync [grocer/0,grocer/1]', 'compile [grocer/0,grocer/1]', 'compileAsync [grocer/0,grocer/1]', 'compile [grocer/0,grocer/1]', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'initTexture', 'compileAsync sky', 'compile sky', 'compileAsync streamed', 'compile streamed', 'render Scene', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'compileAsync [sky/0]', 'compile [sky/0]', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene'],
+    phases: 'idle*16 compiling*11 sweeping*4 idle*2 compiling*87 idle*17 compiling*1 sweeping*4 idle*73',
+    stats: { coverWarms: 3, sweepRenders: 10, texturesInitialized: 14, playCompiles: 1, playUploadRenders: 1, precompiles: 1, sliceSteps: 0, slicedBatches: 0, slicedLinks: 0, sliceMaxStepMs: 0, sliceRefreshes: 0, uploadKindsLinked: 0, variantsCompiled: 6, catchUpCompiles: 2, catchUpObjects: 4, catchUpScans: 5, variantBatches: 3, compileErrors: 0, variantQueueMax: 3, variantsSkippedBySignature: 2, catchUpMsTotal: 27, catchUpScanMsTotal: 1.25, variantMsTotal: 2.25, texturesDrained: 2 },
+    programsCreated: 13, linkWaits: 7, draws: 18, variantForCalls: 9, clockReads: 215,
+  },
+  sliced: {
+    calls: ['initTexture', 'initTexture', 'initTexture', 'compile [grocer/0]', 'compile [grocer/1,player/0,player/1]', 'compile [statue]', 'compile [rand/0,rand/1]', 'compile [grocer/0]', 'compile [grocer/0]', 'compile [grocer/1]', 'compile [rand/1]', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene', 'initTexture', 'compile [late/0]', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene', 'initTexture', 'compile [sky/0]', 'render Scene', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'compile [grocer/0]', 'compile [grocer/1]', 'compile [player/0]', 'compile [player/1]', 'compile [statue,rand/0]', 'compile [rand/1]', 'compile [late/0]', 'compile [streamed/0]', 'compile [sky/0]', 'compile [grocer/0]', 'compile [grocer/1]', 'compile [sky/0]', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene'],
+    phases: 'slicing*2 idle*15 sweeping*5 idle*17 sweeping*5 idle*64 slicing*1 idle*12 sweeping*5 idle*73',
+    stats: { coverWarms: 2, sweepRenders: 15, texturesInitialized: 10, playCompiles: 0, playUploadRenders: 1, precompiles: 1, sliceSteps: 5, slicedBatches: 15, slicedLinks: 13, sliceMaxStepMs: 3.75, sliceRefreshes: 2, uploadKindsLinked: 1, variantsCompiled: 6, catchUpCompiles: 0, catchUpObjects: 0, catchUpScans: 0, variantBatches: 0, compileErrors: 0, variantQueueMax: 4, variantsSkippedBySignature: 2, catchUpMsTotal: 0, catchUpScanMsTotal: 0, variantMsTotal: 0, texturesDrained: 0 },
+    programsCreated: 13, linkWaits: 13, draws: 26, variantForCalls: 8, clockReads: 42,
+  },
+};
+
+/** The drawables of the scene, as a batched warm queues them (traversal order). */
+function drawablesOf(scene: THREE.Scene): THREE.Object3D[] {
+  const out: THREE.Object3D[] = [];
+  scene.traverse(o => { if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material) out.push(o); });
+  return out;
+}
+
+/** The base-material compiles (variant batches swap in a faded copy, so they never match) of each object, counted. */
+function baseCompiles(h: ReturnType<typeof w1Setup>): Map<THREE.Object3D, number> {
+  const n = new Map<THREE.Object3D, number>();
+  for (const call of h.compiledObjects) {
+    for (const { o, material } of call) {
+      const m = (o as THREE.Mesh).material;
+      if (material === m || (Array.isArray(m) && Array.isArray(material))) n.set(o, (n.get(o) ?? 0) + 1);
+    }
+  }
+  return n;
+}
+
+/** Frames until a new cover warm has started (at most `max`). */
+async function w1UntilWarm(h: ReturnType<typeof w1Setup>, max = 200): Promise<void> {
+  const before = h.warm.stats.coverWarms;
+  for (let i = 0; i < max && h.warm.stats.coverWarms === before; i++) { h.frame(); await h.settle(); }
+  expect(h.warm.stats.coverWarms).toBe(before + 1);
+}
+
+/** Frames until the batched warm's gate has been checked closed once, or it left 'batching' (the queue is empty by then). */
+async function w1UntilGate(h: ReturnType<typeof w1Setup>, max = 200): Promise<void> {
+  const deferred = h.warm.stats.sweepDeferredFrames;
+  for (let i = 0; i < max && h.warm.phaseName === 'batching' && h.warm.stats.sweepDeferredFrames === deferred; i++) { h.frame(); await h.settle(); }
+}
+
+/** A new batched warm, then frames until its sweep has run. */
+async function w1RunWarm(h: ReturnType<typeof w1Setup>): Promise<void> {
+  await w1UntilWarm(h);
+  for (let i = 0; i < 200 && h.warm.phaseName !== 'idle'; i++) { h.frame(); await h.settle(); }
+}
+
+describe('W1 (?warmslice=) - option absent: the cover warm is unchanged (golden from origin/main a388bb5)', () => {
+  for (const kind of ['khr', 'sliced'] as const) {
+    it(`${kind === 'khr' ? 'KHR' : 'no-KHR (sliced)'} path: the same calls in the same order, phases, stats, programs and clock reads`, async () => {
+      const got = await w1GoldenRun(kind === 'khr');
+      const want = W1_GOLDEN[kind];
+      expect(got.calls).toEqual(want.calls);
+      expect(rle(got.phases)).toBe(want.phases);
+      expect(Object.fromEntries(Object.keys(want.stats).map(k => [k, got.stats[k]]))).toEqual(want.stats);
+      expect([got.programsCreated, got.linkWaits, got.draws, got.variantForCalls, got.clockReads])
+        .toEqual([want.programsCreated, want.linkWaits, want.draws, want.variantForCalls, want.clockReads]);
+      // The W1 readings stay at rest.
+      expect([got.stats.coverMode, got.stats.coverBatches, got.stats.coverMaxStepMs, got.stats.backlogAtUncover,
+        got.stats.sweepDeferredFrames, got.stats.sweepGateTimedOut]).toEqual([0, 0, 0, 0, 0, 0]);
+    });
+  }
+
+  it('coverBatches without KHR_parallel_shader_compile changes nothing: the sliced warm runs exactly as before', async () => {
+    const got = await w1GoldenRunWith({ parallel: false, coverBatches: true });
+    const want = W1_GOLDEN.sliced;
+    expect(got.calls).toEqual(want.calls);
+    expect(rle(got.phases)).toBe(want.phases);
+    expect(Object.fromEntries(Object.keys(want.stats).map(k => [k, got.stats[k]]))).toEqual(want.stats);
+    expect([got.programsCreated, got.linkWaits, got.draws, got.variantForCalls, got.clockReads])
+      .toEqual([want.programsCreated, want.linkWaits, want.draws, want.variantForCalls, want.clockReads]);
+    expect(got.stats.coverMode).toBe(1);
+    expect(got.stats.coverBatches).toBe(0);
+  });
+});
+
+describe('W1 (?warmslice=) - the batched cover warm (KHR)', () => {
+  it('the start frame queues and uploads nothing; each covered frame compiles one batch under COVER_SLICE_BUDGET_MS, every drawable exactly once', async () => {
+    const PER_OBJECT_MS = 2;
+    const h = w1Setup({ coverBatches: true, props: 60, cost: n => n * PER_OBJECT_MS });
+    const drawables = drawablesOf(h.scene);
+    for (let i = 0; i < 40 && h.warm.stats.coverWarms === 0; i++) { h.frame(); await h.settle(); }
+    // The start frame: queued, nothing uploaded or compiled.
+    expect(h.warm.phaseName).toBe('batching');
+    expect(h.calls).toEqual([]);
+    expect(h.warm.busy).toBe(true);
+    const batchFrames: number[][] = [];
+    while (h.warm.phaseName === 'batching' && batchFrames.length < 100) {
+      const before = h.compiledObjects.length;
+      h.frame(); await h.settle();
+      batchFrames.push(h.compiledObjects.slice(before).map(c => c.length));
+    }
+    // Every frame with queued objects compiled exactly one batch of at least one object (catch-up and variant calls come after it).
+    const sizes = batchFrames.map(f => f[0] ?? 0);
+    const total = drawables.length;
+    let left = total;
+    for (const n of sizes) {
+      if (left === 0) break;
+      expect(n).toBeGreaterThanOrEqual(1);
+      left -= n;
+    }
+    expect(left).toBe(0);
+    // The first batch is COVER_BATCH_FIRST_SIZE (no cost measured yet); every later one fits the budget.
+    expect(sizes[0]).toBe(COVER_BATCH_FIRST_SIZE);
+    const batched = sizes.slice(0, sizes.findIndex((_, i) => sizes.slice(0, i + 1).reduce((a, b) => a + b, 0) >= total) + 1);
+    for (const n of batched.slice(1)) expect(n * PER_OBJECT_MS).toBeLessThanOrEqual(COVER_SLICE_BUDGET_MS);
+    expect(Math.max(...batched.slice(1))).toBeGreaterThan(1); // adaptive, not one object a frame
+    expect(h.warm.stats.coverBatches).toBe(batched.length);
+    // Each drawable handed to three.js with its own material exactly once, and nothing else.
+    const counts = baseCompiles(h);
+    for (const d of drawables) expect(counts.get(d)).toBe(1);
+    expect([...counts.keys()].every(o => drawables.includes(o))).toBe(true);
+    // Textures went through the budgeted drain, not the start frame.
+    expect(h.warm.stats.texturesDrained).toBeGreaterThan(0);
+    // The longest covered tick is the first batch (unmeasured cost), and is read.
+    expect(h.warm.stats.coverMaxStepMs).toBeGreaterThanOrEqual(COVER_BATCH_FIRST_SIZE * PER_OBJECT_MS);
+    // The sweep follows, once the gate opens.
+    for (let i = 0; i < 10; i++) { h.frame(); await h.settle(); }
+    expect(h.calls.filter(c => c === 'render scene').length).toBe(5);
+    expect(h.warm.stats.sweepGateTimedOut).toBe(0);
+  });
+
+  it('slicing stays false through the whole batched warm (the tunnel hold keeps its meaning), and the phase is \'batching\'', async () => {
+    const h = w1Setup({ coverBatches: true, props: 30, cost: n => n * 2 });
+    h.warm.requestWarm();
+    await w1RunWarm(h);
+    expect(h.slicing.every(x => x === false)).toBe(true);
+    expect(h.phases).toContain('batching');
+    expect(h.phases).toContain('sweeping');
+    expect(h.phases).not.toContain('slicing');
+  });
+
+  it('the readiness gate holds the sweep while a program is still linking (no compile pending), and opens the frame it is ready', async () => {
+    const h = w1Setup({ coverBatches: true, props: 10 });
+    // Another user of the renderer (the paperdoll's offscreen draw) created a program that is still linking.
+    const doll = new THREE.Mesh(new THREE.BoxGeometry(), w1Surface({ color: 0x777777, side: THREE.BackSide }));
+    doll.material.defines = { ...(doll.material.defines ?? {}), DOLL: '' };
+    const known = new Set(h.renderer.info.programs);
+    h.renderer.compile(doll, h.camera, h.scene);
+    for (const p of h.renderer.info.programs!) if (!known.has(p)) h.slow.add((p as unknown as { program: object }).program);
+    expect(h.slow.size).toBe(1);
+    await w1UntilWarm(h);
+    await w1UntilGate(h);
+    // The queue emptied, every compileAsync settled, yet no sweep pass while that link runs.
+    for (let i = 0; i < 20; i++) { h.frame(); await h.settle(); }
+    expect(h.warm.stats.coverBatches).toBeGreaterThan(0);
+    expect(h.warm.phaseName).toBe('batching');
+    expect(h.calls.filter(c => c === 'render scene')).toEqual([]);
+    const deferred = h.warm.stats.sweepDeferredFrames;
+    expect(deferred).toBeGreaterThanOrEqual(20);
+    h.slow.clear(); // the link finishes
+    h.frame(); await h.settle();
+    expect(h.warm.phaseName).toBe('sweeping');
+    for (let i = 0; i < 6; i++) { h.frame(); await h.settle(); }
+    expect(h.calls.filter(c => c === 'render scene').length).toBe(5);
+    expect(h.warm.stats.sweepGateTimedOut).toBe(0);
+    expect(h.warm.stats.sweepDeferredFrames).toBe(deferred);
+  });
+
+  it('each sweep pass re-checks the gate: a link started mid-sweep holds the next pass until it is ready', async () => {
+    const h = w1Setup({ coverBatches: true, props: 10 });
+    await w1UntilWarm(h);
+    await w1UntilGate(h);
+    for (let i = 0; i < 10 && h.calls.filter(c => c === 'render scene').length < 2; i++) { h.frame(); await h.settle(); }
+    expect(h.calls.filter(c => c === 'render scene').length).toBe(2);
+    const doll = new THREE.Mesh(new THREE.BoxGeometry(), w1Surface({ color: 0x555555, side: THREE.BackSide }));
+    doll.material.defines = { ...(doll.material.defines ?? {}), DOLL2: '' };
+    const known = new Set(h.renderer.info.programs);
+    h.renderer.compile(doll, h.camera, h.scene);
+    for (const p of h.renderer.info.programs!) if (!known.has(p)) h.slow.add((p as unknown as { program: object }).program);
+    for (let i = 0; i < 5; i++) { h.frame(); await h.settle(); }
+    expect(h.calls.filter(c => c === 'render scene').length).toBe(2);
+    expect(h.warm.phaseName).toBe('sweeping');
+    h.slow.clear();
+    for (let i = 0; i < 5; i++) { h.frame(); await h.settle(); }
+    expect(h.calls.filter(c => c === 'render scene').length).toBe(5);
+  });
+
+  it('the gate\'s deadline: SWEEP_READY_MAX_WAIT_MS after the queue emptied, the sweep runs anyway (sweepGateTimedOut)', async () => {
+    const h = w1Setup({ coverBatches: true, props: 10 });
+    h.links.done = false; // every link runs on: compileAsyncs stay pending too
+    await w1UntilWarm(h);
+    // The queue is empty when the batches stop; the gate starts with the next frame (the forced scan).
+    let emptiedAt = -1;
+    const renderAt: number[] = [];
+    for (let i = 0; i < 200 && renderAt.length < 5; i++) {
+      const before = h.compiledObjects.length;
+      const renders = h.calls.filter(c => c === 'render scene').length;
+      h.frame(); await h.settle();
+      if (emptiedAt < 0 && h.compiledObjects.length === before && h.warm.stats.sweepDeferredFrames > 0) emptiedAt = h.clock.ms;
+      if (h.calls.filter(c => c === 'render scene').length > renders) renderAt.push(h.clock.ms);
+    }
+    expect(emptiedAt).toBeGreaterThan(0);
+    expect(renderAt.length).toBe(5);
+    // Forced on the frame the deadline passed (then one pass a frame), never earlier.
+    expect(renderAt[0] - emptiedAt).toBeGreaterThanOrEqual(SWEEP_READY_MAX_WAIT_MS);
+    expect(renderAt[0] - emptiedAt).toBeLessThanOrEqual(SWEEP_READY_MAX_WAIT_MS + 3 * W1_FRAME_MS);
+    expect(h.warm.stats.sweepGateTimedOut).toBe(1);
+    h.links.done = true; // let three.js's pending polls finish
+    await new Promise(res => setTimeout(res, 30));
+  });
+
+  it('the cover lifting mid-batch drops the queue (backlogAtUncover), compiles nothing while visible, and the next cover re-queues and finishes', async () => {
+    const h = w1Setup({ coverBatches: true, props: 40, cost: n => n * 2 });
+    const drawables = drawablesOf(h.scene);
+    await w1UntilWarm(h);
+    h.frame(); await h.settle(); // one batch
+    h.frame(); await h.settle(); // and another
+    const handed = h.compiledObjects.reduce((a, c) => a + c.length, 0);
+    expect(handed).toBeLessThan(drawables.length);
+    h.env.covered = false;
+    h.frame(); await h.settle();
+    expect(h.warm.phaseName).toBe('idle');
+    expect(h.warm.slicing).toBe(false);
+    expect(h.warm.stats.backlogAtUncover).toBeGreaterThanOrEqual(drawables.length - handed);
+    const callsAtLift = h.calls.length;
+    for (let i = 0; i < 10; i++) { h.frame(); await h.settle(); }
+    expect(h.calls.length).toBe(callsAtLift); // nothing while the world shows
+    // The next cover: a new warm queues the scene again and finishes it, sweep included.
+    h.env.covered = true;
+    h.warm.requestWarm();
+    await w1RunWarm(h);
+    expect(h.warm.stats.coverWarms).toBe(2);
+    expect(h.calls.filter(c => c === 'render scene').length).toBe(5);
+    const counts = baseCompiles(h);
+    for (const d of drawables) expect(counts.get(d)).toBeGreaterThanOrEqual(1);
+    h.env.covered = false;
+    h.frame(); await h.settle();
+    expect(h.warm.stats.backlogAtUncover).toBe(0);
+  });
+
+  it('an object removed before its batch is never compiled; a batch that throws is dropped and the warm goes on to its sweep', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const rt = new THREE.WebGLRenderTarget(4, 4);
+      const h = w1Setup({ coverBatches: true, props: 40, cost: n => n * 2 });
+      // A part under a group (its removal leaves the scene's child count, the content version, alone: no re-warm).
+      const holder = new THREE.Group();
+      const gone = new THREE.Mesh(new THREE.BoxGeometry(), w1Surface({ color: 0x00ff00, side: THREE.BackSide }));
+      gone.name = 'gone';
+      holder.add(gone);
+      h.scene.add(holder);
+      h.scene.updateMatrixWorld(true);
+      h.renderer.setRenderTarget(rt);
+      const drawables = drawablesOf(h.scene);
+      await w1UntilWarm(h);
+      h.frame(); await h.settle(); // batch 1
+      // Despawned after the traversal queued it (it is queued last).
+      expect(drawables[drawables.length - 1]).toBe(gone);
+      holder.remove(gone);
+      const firstBatch = h.compiledObjects.find(c => c.length > 0)!.map(x => x.o);
+      const batchesBefore = h.warm.stats.coverBatches;
+      h.failNext.batch = true;
+      const callsBefore = h.calls.length;
+      h.frame(); await h.settle(); // batch 2 throws
+      const thrownCall = h.calls.slice(callsBefore).find(c => c.startsWith('compileAsync ['))!;
+      expect(h.warm.stats.compileErrors).toBe(1);
+      expect(h.warm.stats.coverBatches).toBe(batchesBefore);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(h.renderer.getRenderTarget()).toBe(rt);
+      for (let i = 0; i < 200 && h.warm.phaseName !== 'idle'; i++) { h.frame(); await h.settle(); }
+      const counts = baseCompiles(h);
+      expect(counts.has(gone)).toBe(false);
+      expect(firstBatch.length).toBe(COVER_BATCH_FIRST_SIZE);
+      const thrownNames = thrownCall.slice('compileAsync ['.length, -1).split(',');
+      const thrown = drawables.filter(d => thrownNames.includes(d.name));
+      expect(thrown.length).toBeGreaterThan(0);
+      // The thrown batch's objects are left to their first draw (compiled by nobody under this cover), the rest exactly once.
+      for (const d of drawables) {
+        if (d === gone) continue;
+        expect(counts.get(d) ?? 0).toBe(thrown.includes(d) ? 0 : 1);
+      }
+      expect(h.calls.filter(c => c === 'render scene').length).toBe(5);
+      expect(h.renderer.getRenderTarget()).toBe(rt);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('the golden scenario batched: the debug timeline on and off make the same calls, phases and stats, and no whole-scene compileAsync runs', async () => {
+    let on: Awaited<ReturnType<typeof w1GoldenRunWith>>;
+    let off: Awaited<ReturnType<typeof w1GoldenRunWith>>;
+    try {
+      setDebugGlobalsEnabledForTest(true);
+      on = await w1GoldenRunWith({ coverBatches: true });
+    } finally {
+      setDebugGlobalsEnabledForTest(false);
+    }
+    off = await w1GoldenRunWith({ coverBatches: true });
+    expect(on).toEqual(off);
+    // No held scene compile here: the first warm sweeps before the creature lands, so the arrival re-warms once more than the golden.
+    expect(off.stats.coverWarms).toBe(4);
+    expect(off.stats.coverBatches).toBeGreaterThanOrEqual(3);
+    expect(off.stats.sweepRenders).toBeGreaterThanOrEqual(10);
+    expect(off.calls).not.toContain('compileAsync scene');
+    expect(off.phases).not.toContain('slicing');
+  });
+
+  it('?warmslice=: off by default in DreamWeave, never on in the upstream edition, =0 turns it off, =1 on where URL overrides apply', () => {
+    const base = { search: '', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: WARM_SLICE_DREAMWEAVE_DEFAULT };
+    expect(WARM_SLICE_DREAMWEAVE_DEFAULT).toBe(false);
+    expect(perfSwitchOn('warmslice', base)).toBe(false);
+    expect(perfSwitchOn('warmslice', { ...base, search: '?warmslice=1' })).toBe(true);
+    expect(perfSwitchOn('warmslice', { ...base, search: '?warmslice=1', urlOverrides: false })).toBe(false);
+    expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false, dreamWeaveDefault: true })).toBe(false);
+    for (const v of ['0', 'false', 'off', 'no']) expect(perfSwitchOn('warmslice', { ...base, search: `?warmslice=${v}`, dreamWeaveDefault: true })).toBe(false);
   });
 });
