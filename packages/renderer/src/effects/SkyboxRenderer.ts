@@ -6,6 +6,8 @@ import {
   DUNGEON_AMBIENT_COLOR, DUNGEON_LIGHT_MINIMUM, LSCAPE_LIGHT_MINIMUM, setRetailLightLevels,
   applyRetailLighting, setSkyDiffuse, lightColourRule,
 } from '../models/RetailLighting.js';
+import { isDreamWeave } from '../dreamweave/edition.js';
+import { applyCloudParallax, followViewerFrame } from '../dreamweave/world/skyFollow.js';
 
 /**
  * Helper: extract RGB from AC ARGB uint32 color → THREE.Color.
@@ -906,14 +908,23 @@ export class SkyboxRenderer {
     // camera-centred dome cut off at eye level). Scaled about the camera by
     // SKY_OBJ_SCALE so the ¼-size set keeps retail's exact perspective.
     // (The group keeps the epsilon offset above on top of this.)
+    // DreamWeave: non-weather objects follow the viewer horizontally and the
+    // cloud layers counter-scroll, so nothing jumps at a landblock line
+    // (dreamweave/world/skyFollow.ts).
+    const dw = isDreamWeave();
     for (const e of this.skyObjectEntries) {
-      const f = skyObjectFrame((e.skyObj.properties ?? 0) >>> 0, cameraPosition, this.meshFrame);
+      const props = (e.skyObj.properties ?? 0) >>> 0;
+      const f = skyObjectFrame(props, cameraPosition, this.meshFrame);
+      if (dw) followViewerFrame(props, cameraPosition, f);
       e.mesh.position.copy(f.cell).add(f.local).sub(cameraPosition).multiplyScalar(SKY_OBJ_SCALE);
     }
     for (const e of this.setupSkyEntries) {
       const frame = e.anchor.userData.skyFrame as SkyObjectFrame | undefined;
-      if (frame) skyObjectFrame((e.skyObj.properties ?? 0) >>> 0, cameraPosition, frame);
+      const props = (e.skyObj.properties ?? 0) >>> 0;
+      if (frame) skyObjectFrame(props, cameraPosition, frame);
+      if (frame && dw) followViewerFrame(props, cameraPosition, frame);
     }
+    if (dw) applyCloudParallax(this.skyObjectEntries, this.cloudUvTime, cameraPosition, SKY_OBJ_SCALE);
     // Also keep gradient sphere centered on camera
     this.skyMesh.position.copy(cameraPosition);
   }
