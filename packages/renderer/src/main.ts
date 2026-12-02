@@ -211,6 +211,8 @@ import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/contr
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
+import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
+import { WEB_PAGE_FAILURE, createWebPageIcon, openWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
@@ -9605,7 +9607,20 @@ async function main() {
       },
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
-    const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); }, setPatrol: (on) => { void autoPlay?.setPatrol(on); } });
+    // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet /weblogin code (webLaunch).
+    // The market origin is the character catalog's; no icons when the config has none (or it is a same-origin path).
+    const marketOrigin = (() => { try { const u = runtimeConfig.chargenCatalogUrl; return u && /^https:\/\//.test(u) ? new URL(u).origin : ''; } catch { return ''; } })();
+    const openMarketPage = async (page: WebPage): Promise<void> => {
+      const r = await webLaunch.request();
+      const fallbackUrl = pageUrl(marketOrigin, page);
+      if (r.ok) { openWebPagePanel(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
+      openWebPagePanel(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
+    };
+    const extraIcons = marketOrigin ? [
+      createWebPageIcon(document, 'abilities', () => { void openMarketPage('abilities'); }),
+      createWebPageIcon(document, 'market', () => { void openMarketPage('market'); }),
+    ] : [];
+    const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); }, setPatrol: (on) => { void autoPlay?.setPatrol(on); }, extraIcons });
     autoPlayHud = hud;
     autoPlay.onChange = (st) => hud.render(st);
     // Patrol's ground markers: the route and its next point, placed by updatePatrolMarkers.
@@ -9623,6 +9638,17 @@ async function main() {
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
       magTools?.loginComplete();
     },
+  });
+  // The /weblogin code behind the Abilities and Market icons: sent quietly, the [WEB] reply swallowed in onServerMessage.
+  const webLaunch = new WebLaunchCode({
+    send: (text) => {
+      if (!sendGameAction) return false;
+      const w = new BinaryWriter(64);
+      w.writeString16(text);
+      return sendGameAction(GameActionType.Talk, w.toBuffer());
+    },
+    now: () => Date.now(),
+    schedule: (fn, ms) => { setTimeout(fn, ms); },
   });
   // UtilityBelt's quest list for the meta quest functions: /myquests asked quietly once per character (agent/questTracker.ts).
   const questTracker = new QuestTracker({
@@ -11373,6 +11399,8 @@ async function main() {
         // A quiet /myquests answer (the quest tracker's) never reaches the chat.
         portalUseReporter?.serverChat(data.message, data.chatType);
         if (questTracker.onServerLine(data.message)) return;
+        // The quiet /weblogin reply (the launch code) never reaches the chat.
+        if (webLaunch.onServerLine(data.message)) return;
         // SWEEP1999.messages HC-1 / HC-8 — TextboxString @ 0057d3a0 is an AddTextToScroll: type 0x1a
         // goes to the spew box (it showed nowhere before: the main window hides 0x1a). The 1999
         // client paints the raw channel from its own slot table instead, 0x1a a green chat line.
