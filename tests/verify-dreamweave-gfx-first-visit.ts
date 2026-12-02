@@ -1,9 +1,14 @@
 /** DreamWeave graphics tiers: first-visit detection (runFirstVisitDetection) over injected storage and probe. */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { GameUI } from '../packages/renderer/src/ui/GameUI.js';
+import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
+import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
+import { AC1999_WORLD_RULES, EOR_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
+import { eraOptionsStoreKey } from '../packages/renderer/src/ui/EraOptionPrefs.js';
 import { runFirstVisitDetection, type FirstVisitDeps } from '../packages/renderer/src/dreamweave/gfx/firstVisit.js';
 import { GFX_STORAGE_KEY } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { TIER_META_KEY } from '../packages/renderer/src/dreamweave/gfx/tierMeta.js';
-import { TIER_ROWS, tierRowValues, untouchedValues, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
+import { TIER_ROWS, tierRowValues, untouchedValues, visibleTierRows, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
 
 class MemStorage implements Storage {
   private m = new Map<string, string>();
@@ -82,5 +87,40 @@ describe('runFirstVisitDetection', () => {
   it('a software probe picks classic', () => {
     const { deps } = setup({ probe: { software: true, gpuClass: 'software', deviceMemoryGb: null } });
     expect(runFirstVisitDetection(deps)).toBe('classic');
+  });
+});
+
+describe('GameUI.persistOptionsPatch', () => {
+  const g = globalThis as { localStorage?: Storage };
+  const saved = g.localStorage;
+  afterEach(() => { if (saved === undefined) delete g.localStorage; else g.localStorage = saved; });
+
+  it('keeps the blob\'s other keys, moves era-defaulted keys to the era store', () => {
+    const ls = new MemStorage();
+    g.localStorage = ls;
+    ls.setItem('ac_options_settings_v1', JSON.stringify({ chatFontSize: 3 }));
+    const era = eraProfile('ac1999-retail')!;
+    const defaults = eraClientRules(era).optionDefaults;
+    expect(defaults.landscapeTextureDetail).toBe(1);
+    GameUI.persistOptionsPatch({ landscapeTextureDetail: 3, landscapeDrawDistance: 11 }, { id: era.id, optionDefaults: defaults }, defaults);
+    const blob = JSON.parse(ls.getItem('ac_options_settings_v1')!);
+    expect(blob.chatFontSize).toBe(3);
+    expect(blob.landscapeDrawDistance).toBe(11);
+    expect('landscapeTextureDetail' in blob).toBe(false);
+    expect('buildingDetailTextures' in blob).toBe(false);
+    expect(JSON.parse(ls.getItem(eraOptionsStoreKey(era.id))!).landscapeTextureDetail).toBe(3);
+  });
+});
+
+describe('visibleTierRows', () => {
+  it('1999 rules drop the rows that era has no option for', () => {
+    const rows = visibleTierRows(AC1999_WORLD_RULES);
+    for (const k of ['textureFiltering', 'landscapeDrawDistance', 'degradeDistance'] as const) expect(rows.has(k)).toBe(false);
+    expect(rows.has('landscapeTextureDetail')).toBe(true);
+  });
+  it('end of retail keeps the rows it offers', () => {
+    const rows = visibleTierRows(EOR_WORLD_RULES);
+    expect(rows.has('landscapeDrawDistance')).toBe(true);
+    expect(rows.has('degradeDistance')).toBe(true);
   });
 });

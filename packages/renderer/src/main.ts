@@ -1695,6 +1695,8 @@ async function main() {
   const worldSet = separateWorld ? eraWorldStream?.world ?? null : null;
   // DreamWeave graphics tiers: a first visit gets the tier its GPU suggests, written before the options are first read.
   if (isDreamWeave()) {
+    // Best-effort: building the arguments is guarded too, so nothing here can abort main().
+    try {
     runFirstVisitDetection({
       storage: () => { try { return window.localStorage; } catch { return null; } },
       probe: { software: dwSoftwareGpu, gpuClass: dwGpuClass, deviceMemoryGb: dwDeviceMemoryGb },
@@ -1710,6 +1712,7 @@ async function main() {
       },
       persistRows: (patch) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
     });
+    } catch { /* detection is optional; the game boots on the saved or default options */ }
   }
   // Very High, and only where the era's client had the HiFi DAT (not 1999: EraWorldRules.textureDetailMenu).
   const wantsHighRes = eraTextureDetail(eraClientRules(activeEra).world,
