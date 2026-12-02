@@ -150,7 +150,7 @@ import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice } from './dreamweave/tips/index.js';
-import { createSlowPromptDriver, runSlowPrompt, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
+import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
@@ -22652,12 +22652,16 @@ async function main() {
         ratioAtFloor: sceneManager.dynamicResolution?.atRatioFloor ?? false,
         activePreset: gfx.get().active,
       }),
-      run: (forced) => runSlowPrompt({
-        openConfigPage: () => gameUI.showOptionsConfigPage(),
-        scrollGraphicsIntoView: () => gameUI.scrollGfxTiersIntoView(),
-        setRecommend: (t) => gameUI.setGfxRecommend(t),
-        showNotice: showTipsNotice, current: gfx.get().chosen, storage: tierStorage, forced,
-      }),
+      start: (forced) => {
+        const d: RunSlowPromptDeps = {
+          openConfigPage: () => gameUI.showOptionsConfigPage(),
+          scrollGraphicsIntoView: () => gameUI.scrollGfxTiersIntoView(),
+          setRecommend: (t) => gameUI.setGfxRecommend(t),
+          showNotice: showTipsNotice, current: gfx.get().chosen, storage: tierStorage, forced,
+        };
+        prepareSlowPrompt(d);
+        return () => handOverSlowPrompt(d);
+      },
       postChat: (text) => gameUI.addSystemMessage(text),
       storage: tierStorage,
     });

@@ -98,15 +98,16 @@ describe('createSlowPromptDriver', () => {
   function driver(o: { armed?: boolean; forced?: boolean; slow?: boolean; storage?: MemStorage; runResult?: () => boolean } = {}) {
     const storage = o.storage ?? new MemStorage();
     const runs: boolean[] = [];
+    const counts = { handOvers: 0 };
     const chat: string[] = [];
     const d = createSlowPromptDriver({
       armed: o.armed ?? true, forced: o.forced ?? false,
       sample: () => ({ windowMedianMs: o.slow === false ? 1 : DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low' }),
-      run: (forced) => { runs.push(forced); return o.runResult?.() ?? true; },
+      start: (forced) => { runs.push(forced); return () => { counts.handOvers++; return o.runResult?.() ?? true; }; },
       postChat: (t) => chat.push(t),
       storage: () => storage,
     });
-    return { d, runs, chat, storage };
+    return { d, runs, chat, storage, counts };
   }
   /** One-second frames. */
   const frames = (d: ReturnType<typeof driver>['d'], n: number, eligible = true): void => { for (let i = 0; i < n; i++) d.onFrame(1000, eligible); };
@@ -161,27 +162,34 @@ describe('createSlowPromptDriver', () => {
     expect(f.runs).toEqual([true]);
     expect(f.storage.length).toBe(0);
   });
-  it('a prompt that could not be handed over stays pending and is retried on the next eligible frame (fire and forced)', () => {
-    let ok = false;
-    const f = driver({ runResult: () => ok });
+  it('a failed hand-over is retried at most once per second of world time and 5 times, with the side effects done once', () => {
+    const f = driver({ runResult: () => false });
     frames(f.d, SLOW_CHECK.settleMs / 1000 + SLOW_CHECK.sustainMs / 1000 + 2);
-    const failed = f.runs.length;
-    expect(failed).toBeGreaterThanOrEqual(1);
-    expect(f.runs.every((r) => r === false)).toBe(true);
-    frames(f.d, 3, false);
-    expect(f.runs).toHaveLength(failed);
+    expect(f.runs).toEqual([false]);
+    expect(f.counts.handOvers).toBeGreaterThanOrEqual(1);
+    frames(f.d, 100);
+    expect(f.runs).toEqual([false]);
+    expect(f.counts.handOvers).toBe(5);
+    frames(f.d, 100, false);
+    expect(f.counts.handOvers).toBe(5);
+  });
+  it('retries no faster than every 1000 ms of world time', () => {
+    const f = driver({ forced: true, runResult: () => false });
+    for (let i = 0; i < 10; i++) f.d.onFrame(100, true);
+    expect(f.counts.handOvers).toBe(1);
+    for (let i = 0; i < 10; i++) f.d.onFrame(100, true);
+    expect(f.counts.handOvers).toBe(2);
+  });
+  it('stops retrying once the hand-over succeeds', () => {
+    let ok = false;
+    const f = driver({ forced: true, runResult: () => ok });
+    frames(f.d, 2);
     ok = true;
-    frames(f.d, 1);
-    expect(f.runs).toHaveLength(failed + 1);
-    frames(f.d, 50);
-    expect(f.runs).toHaveLength(failed + 1);
-    ok = false;
-    const g = driver({ forced: true, runResult: () => ok });
-    frames(g.d, 3);
-    expect(g.runs).toEqual([true, true, true]);
-    ok = true;
-    frames(g.d, 3);
-    expect(g.runs).toEqual([true, true, true, true]);
+    frames(f.d, 2);
+    const n = f.counts.handOvers;
+    frames(f.d, 20);
+    expect(f.counts.handOvers).toBe(n);
+    expect(f.runs).toEqual([true]);
   });
   it('posts the detection chat line once on world entry, then clears the pending flag', () => {
     const storage = new MemStorage();
@@ -374,6 +382,32 @@ describe('TipsHost notice: queueing, lifetime and the engine', () => {
     expect(shown).toBe(0);
     expect(f.card()).toBeNull();
     expect(f.intervals.size).toBe(0);
+  });
+});
+
+describe('showNotice idempotence', () => {
+  it('a pump that throws once, then a second showNotice, renders one card and fires onShown once', async () => {
+    const f = await hostFixture();
+    let shown = 0;
+    const real = f.host.pump.bind(f.host);
+    let throwOnce = true;
+    f.host.pump = () => { if (throwOnce) { throwOnce = false; throw new Error('boom'); } real(); };
+    expect(() => f.host.showNotice(notice(() => { shown++; }))).toThrow('boom');
+    f.host.showNotice(notice(() => { shown++; }));
+    f.host.pump();
+    f.tick();
+    expect(shown).toBe(1);
+    expect(f.doc.querySelectorAll(`#${TIPS_ROOT_ID} .dwtip-card`)).toHaveLength(1);
+    f.host.dismiss();
+    expect(f.card()).toBeNull();
+    expect(shown).toBe(1);
+  });
+  it('showTipsNotice returns true once the notice is queued even if pump threw', async () => {
+    const f = await hostFixture();
+    f.host.pump = () => { throw new Error('boom'); };
+    let shown = 0;
+    expect(showTipsNotice(notice(() => { shown++; }))).toBe(true);
+    expect(shown).toBe(0);
   });
 });
 

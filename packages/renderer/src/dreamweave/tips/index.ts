@@ -112,6 +112,8 @@ export class TipsHost {
    * `onShown` fires once, when it renders. It stays queued until it renders or the world is left.
    */
   showNotice(n: TipsNotice): void {
+    // Idempotent: a repeat call (a retry after a thrown pump) must not render a second card or fire onShown twice.
+    if (this.noticeShowing || this.pendingNotice) return;
     this.pendingNotice = n;
     this.pump();
   }
@@ -278,10 +280,15 @@ export function showTipsNotice(n: TipsNotice): boolean {
   try {
     const h = ensureHost();
     if (!h) return false;
-    h.showNotice(n);
+    try {
+      h.showNotice(n);
+    } catch (err) {
+      // A pump that threw leaves the notice queued, and the poll delivers it: only a host that is not there fails.
+      console.error('[DreamWeave] tips notice failed', err);
+    }
     return true;
   } catch (err) {
-    console.error('[DreamWeave] tips notice failed', err);
+    console.error('[DreamWeave] tips host failed', err);
     return false;
   }
 }

@@ -41,12 +41,19 @@ export interface RunSlowPromptDeps {
   forced: boolean;
 }
 
-/** True when the notice was handed to the tips host (queued or shown); false when no host could be built. */
-export function runSlowPrompt(deps: RunSlowPromptDeps): boolean {
+/** The side effects that happen once per trigger: recommend, open the Config page, scroll to the tier buttons. */
+export function prepareSlowPrompt(deps: RunSlowPromptDeps): void {
   // The recommendation first, so the page is painted with it however it gets opened.
   deps.setRecommend(recommendBelow(deps.current));
   deps.openConfigPage();
   deps.scrollGraphicsIntoView();
+}
+
+/**
+ * Hand the notice to the tips host. True when it was queued or shown; false when no host could be built (the caller
+ * may retry). A notice queued while its anchor is missing waits until Config is next shown.
+ */
+export function handOverSlowPrompt(deps: RunSlowPromptDeps): boolean {
   return deps.showNotice({
     title: SLOW_PROMPT_COPY.title,
     body: SLOW_PROMPT_COPY.body,
@@ -58,6 +65,15 @@ export function runSlowPrompt(deps: RunSlowPromptDeps): boolean {
   });
 }
 
+export function runSlowPrompt(deps: RunSlowPromptDeps): boolean {
+  prepareSlowPrompt(deps);
+  return handOverSlowPrompt(deps);
+}
+
+/** The hand-over is retried at most once per this much drawn-world time, and at most HANDOVER_MAX_ATTEMPTS times. */
+export const HANDOVER_RETRY_MS = 1000;
+export const HANDOVER_MAX_ATTEMPTS = 5;
+
 /** A frame longer than this (a hidden tab, a stall) counts as this much drawn-world time, not its full length. */
 export const MAX_FRAME_MS = 1000;
 
@@ -68,8 +84,11 @@ export interface SlowPromptDriverDeps {
   forced: boolean;
   /** The controller state SlowCheck samples besides world time. */
   sample(): Omit<SlowCheckSample, 'worldMs'>;
-  /** Returns false when the prompt could not be handed over; the driver then tries again on the next eligible frame. */
-  run(forced: boolean): boolean;
+  /**
+   * Start a prompt: do the once-only side effects now and return the hand-over, which the driver calls until it
+   * returns true (bounded by HANDOVER_RETRY_MS and HANDOVER_MAX_ATTEMPTS, then given up for this page load).
+   */
+  start(forced: boolean): () => boolean;
   postChat(text: string): void;
   storage: () => Storage | null;
 }
@@ -87,18 +106,29 @@ export interface SlowPromptDriver {
 export function createSlowPromptDriver(deps: SlowPromptDriverDeps): SlowPromptDriver {
   const check = new SlowCheck(deps.armed);
   let worldMs = 0;
-  let forcedPending = deps.forced;
-  let firePending = false;
+  let started = false;
+  let active: { handOver: () => boolean; attempts: number; lastAt: number } | null = null;
+  const begin = (forced: boolean): void => {
+    started = true;
+    active = { handOver: deps.start(forced), attempts: 0, lastAt: 0 };
+  };
   let lastNow: number | null = null;
   const driver: SlowPromptDriver = {
     get worldMs() { return worldMs; },
     onFrame(dtMs, eligible) {
       if (!eligible) return;
       worldMs += Math.max(0, Math.min(dtMs, MAX_FRAME_MS));
-      if (forcedPending) { if (deps.run(true)) forcedPending = false; return; }
-      // The check fires once and is then done, so a fire whose hand-over failed is retried from here.
-      if (check.sample({ worldMs, ...deps.sample() }) === 'fire') firePending = true;
-      if (firePending && deps.run(false)) firePending = false;
+      if (!started) {
+        if (deps.forced) begin(true);
+        else if (check.sample({ worldMs, ...deps.sample() }) === 'fire') begin(false);
+      }
+      const a = active;
+      if (!a) return;
+      if (a.attempts >= HANDOVER_MAX_ATTEMPTS) { active = null; return; }
+      if (a.attempts > 0 && worldMs - a.lastAt < HANDOVER_RETRY_MS) return;
+      a.attempts++;
+      a.lastAt = worldMs;
+      if (a.handOver()) active = null;
     },
     frameAt(nowMs, eligible) {
       const dt = lastNow === null ? 0 : nowMs - lastNow;
