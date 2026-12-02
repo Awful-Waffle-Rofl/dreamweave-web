@@ -84,7 +84,7 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:lights-static, fx:shadows-opaque, fx:sky-probe
+                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
@@ -213,7 +213,7 @@ export interface VariantSpec {
 
 /** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
-  forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false,
+  forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false,
 });
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
@@ -227,6 +227,7 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:lights-static   fx:lights with debug weaponLights off (the outdoor statics alone)
  *   fx:shadows-opaque  only shadows, debug shadowAlphaCasters off (alpha-tested casters render opaque)
  *   fx:sky-probe       only sky, debug veilProbe on (the Veil's sky sphere draws flat magenta: its output reaches the frame or not)
+ *   fx:sky-probe-stars only sky, debug veilProbeStars on (every star fragment draws flat magenta: the stars reach the frame or not)
  * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
@@ -239,12 +240,13 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:lights-static') return { preset: 'high', effects: { ...NO_EFFECTS, lights: true }, debug: { weaponLights: false } };
   if (c === 'fx:shadows-opaque') return { preset: 'high', effects: { ...NO_EFFECTS, shadows: true }, debug: { shadowAlphaCasters: false } };
   if (c === 'fx:sky-probe') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbe: true } };
+  if (c === 'fx:sky-probe-stars') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbeStars: true } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars or classic@end)`);
 }
 
 /**
@@ -323,13 +325,16 @@ export const SHADOW_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfx
 export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h) => {
   if (!look) return () => {};
   const q = cam.quaternion.clone(), fov = cam.fov, up = cam.up.clone();
-  const D = Math.PI / 180, a = look.az * D, b = look.alt * D;
-  cam.fov = 2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D;
-  cam.updateProjectionMatrix();
-  cam.up.set(0, 1, 0);
-  cam.lookAt(cam.position.x + Math.sin(a) * Math.cos(b), cam.position.y + Math.sin(b), cam.position.z + Math.cos(a) * Math.cos(b));
-  cam.updateMatrixWorld(true);
-  return () => { cam.quaternion.copy(q); cam.up.copy(up); cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); };
+  const restore = () => { cam.quaternion.copy(q); cam.up.copy(up); cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); };
+  try {
+    const D = Math.PI / 180, a = look.az * D, b = look.alt * D;
+    cam.fov = 2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D;
+    cam.updateProjectionMatrix();
+    cam.up.set(0, 1, 0);
+    cam.lookAt(cam.position.x + Math.sin(a) * Math.cos(b), cam.position.y + Math.sin(b), cam.position.z + Math.cos(a) * Math.cos(b));
+    cam.updateMatrixWorld(true);
+  } catch (e) { restore(); throw e; } // a half-aimed camera is put back before the error leaves
+  return restore;
 };`;
 
 /**

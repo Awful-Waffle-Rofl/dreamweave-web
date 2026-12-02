@@ -82,8 +82,9 @@ export function veilStarAdd(g: readonly number[], s: readonly number[]): [number
   return keep ? out : null;
 }
 
-/** A GLSL float literal. */
-const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+/** A GLSL float literal (exported so tests can build the shader lines they pin from the same constants). */
+export const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+const f = glslFloat;
 const v3 = (v: readonly number[]): string => `vec3(${f(v[0])}, ${f(v[1])}, ${f(v[2])})`;
 
 /** The shared GLSL: tone map, base gradient, glow decode. All values linear until T. */
@@ -162,6 +163,7 @@ void main() {
 const POINTS_FRAG = `
 precision highp float;
 uniform float uVeilOpacity;
+uniform float uVeilProbeStars;
 varying vec3 vColor;
 varying vec3 vG;
 varying vec3 vBase;
@@ -171,6 +173,7 @@ varying float vHalo2;
 varying float vHaloOn;
 ${VEIL_GLSL_COMMON}
 void main() {
+  if (uVeilProbeStars > 0.5) { gl_FragColor = vec4(1.0, 0.0, 1.0, 0.0); return; } // gfx-ab fx:sky-probe-stars (veilProbeStars)
   vec2 off = (gl_PointCoord - 0.5) * vSize;
   float r2 = dot(off, off);
   float v = exp(-r2 / vSig2) + vHaloOn * ${f(SPLAT_HALO_WEIGHT)} * exp(-r2 / vHalo2);
@@ -214,7 +217,7 @@ export interface VeilObjects {
   readonly cube: THREE.CubeTexture;
   readonly starCount: number;
   /** Set the per-frame state: time of day, the dome's opacity and draw order, the pixel ratio. */
-  update(p: { timeOfDay: number; opacity: number; renderOrder: number; pixelRatio: number; probe?: boolean; maxPointSize?: number }): void;
+  update(p: { timeOfDay: number; opacity: number; renderOrder: number; pixelRatio: number; probe?: boolean; probeStars?: boolean; maxPointSize?: number }): void;
   /** Free the GPU resources (the caller removes root from its parent first). */
   dispose(): void;
 }
@@ -226,6 +229,7 @@ export function createVeilObjects(stars: VeilStars, faces: readonly Uint8Array[]
   const opacity = { value: 1 };
   const pixelRatio = { value: 1 };
   const probe = { value: 0 };
+  const probeStars = { value: 0 };
   const maxPointSize = { value: POINT_SIZE_FALLBACK_MAX };
   const cubeU = { value: cube };
 
@@ -250,7 +254,7 @@ export function createVeilObjects(stars: VeilStars, faces: readonly Uint8Array[]
   const pointsMat = new THREE.ShaderMaterial({
     name: 'dw_veil_stars',
     vertexShader: POINTS_VERT, fragmentShader: POINTS_FRAG,
-    uniforms: { uVeilCube: cubeU, uVeilRot: rot, uVeilOpacity: opacity, uVeilPixelRatio: pixelRatio, uVeilMaxPointSize: maxPointSize },
+    uniforms: { uVeilCube: cubeU, uVeilRot: rot, uVeilOpacity: opacity, uVeilPixelRatio: pixelRatio, uVeilMaxPointSize: maxPointSize, uVeilProbeStars: probeStars },
     transparent: false, depthTest: false, depthWrite: false, fog: false, lights: false, toneMapped: false,
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
     blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
@@ -271,6 +275,7 @@ export function createVeilObjects(stars: VeilStars, faces: readonly Uint8Array[]
       opacity.value = p.opacity;
       pixelRatio.value = p.pixelRatio;
       probe.value = p.probe ? 1 : 0;
+      probeStars.value = p.probeStars ? 1 : 0;
       if (p.maxPointSize !== undefined) maxPointSize.value = p.maxPointSize;
       sphere.renderOrder = p.renderOrder;
       points.renderOrder = p.renderOrder + 0.5;

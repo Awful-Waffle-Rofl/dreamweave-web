@@ -26,6 +26,11 @@ export const HOLTBURG_MIDNIGHT_SKY: SceneDef = {
 
 /** The judged floor for the sky scene (percent of pixels over the tolerance). */
 export const SKY_SCENE_MIN_PCT = 30;
+/**
+ * The judged floor for the stars probe (fx:sky vs fx:sky-probe-stars): stars cover a small share of the frame, so the floor is small;
+ * a points program that never draws gives 0.
+ */
+export const SKY_STARS_MIN_PCT = 0.2;
 
 export const SKY_TABLE: GfxExpectTable = {
   id: 'sky',
@@ -39,9 +44,14 @@ export const SKY_TABLE: GfxExpectTable = {
       scene: 'holtburg-midnight-sky', a: 'fx:sky', b: 'fx:sky-probe', expect: 'differs', minPctOver: SKY_SCENE_MIN_PCT,
       note: 'the Veil\'s own output reaches the frame: a hidden retail dome with no Veil drawn passes the row above but fails this one',
     },
+    {
+      scene: 'holtburg-midnight-sky', a: 'fx:sky', b: 'fx:sky-probe-stars', expect: 'differs', minPctOver: SKY_STARS_MIN_PCT,
+      note: 'the stars reach the frame (the sphere probe above cannot see a points program that never draws)',
+    },
     { scene: 'holtburg-midnight', b: 'fx:sky', expect: 'any', note: 'mostly ground: report only (cannot tell a missing Veil from a working one)' },
     { scene: 'holtburg-noon', b: 'fx:sky', expect: 'identical', note: 'the dome is hidden by day, so the Veil never draws' },
     { scene: 'holtburg-noon', a: 'fx:sky', b: 'fx:sky-probe', expect: 'identical', note: 'nor does its probe: nothing of the Veil reaches a day frame' },
+    { scene: 'holtburg-noon', a: 'fx:sky', b: 'fx:sky-probe-stars', expect: 'identical', note: 'nor do its stars' },
     { scene: 'dungeon', b: 'fx:sky', expect: 'identical', note: 'a sealed interior has no sky' },
   ],
 };

@@ -93,11 +93,12 @@ eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx
 eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false });
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
 eq('every variant carries all 9 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [9, 9, 9, 9, 9, 9, 9, 9, 9]);
 eq('fx:sky-probe: high, ONLY sky on, debug veilProbe on', [variantSpec('fx:sky-probe').preset, on(variantSpec('fx:sky-probe').effects), variantSpec('fx:sky-probe').debug], ['high', ['sky'], { veilProbe: true }]);
+eq('fx:sky-probe-stars: high, ONLY sky on, debug veilProbeStars on', [variantSpec('fx:sky-probe-stars').preset, on(variantSpec('fx:sky-probe-stars').effects), variantSpec('fx:sky-probe-stars').debug], ['high', ['sky'], { veilProbeStars: true }]);
 eq('fx:sky: high with only the Veil on, no debug switch', [variantSpec('fx:sky').preset, Object.entries(variantSpec('fx:sky').effects).filter(([, v]) => v).map(([k]) => k), variantSpec('fx:sky').debug], ['high', ['sky'], {}]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
@@ -131,6 +132,11 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   calls.length = 0;
   aim(cam, null, 100, 100)();
   eq('aim: no look touches nothing', calls, []);
+  const bad = { ...cam, fov: 50, lookAt() { throw new Error('boom'); } };
+  calls.length = 0;
+  let threw = false;
+  try { aim(bad, { az: 10, alt: 10, hfov: 80 }, 100, 100); } catch { threw = true; }
+  eq('aim: a throw part-way puts the fov and rotation back before rethrowing', [threw, bad.fov, calls.some((c) => JSON.stringify(c) === '["restoreQ","saved"]')], [true, 50, true]);
 }
 
 // --- captureOrder: classic first, classic@end last, each once ---

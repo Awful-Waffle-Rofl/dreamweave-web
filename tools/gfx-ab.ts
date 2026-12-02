@@ -69,10 +69,11 @@ const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Arra
   ${AIM_CAMERA_JS}
   const ac = window.__ac; const sm = ac.sceneManager; const gl = sm.renderer.getContext(); const gfx = ac.gfx;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-  const unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h);
+  let unaim = () => {};
   const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
   const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {};
   try {
+    unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h); // inside the try: the finally puts the view back even if aiming throws
     for (const c of caps) { applyVariant(gfx, c.spec, defaults); sm.render(); got[c.name] = grab(); }
     const stats = rows.map((r) => pixelDiffStats(got[r.a], got[r.b]));
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}

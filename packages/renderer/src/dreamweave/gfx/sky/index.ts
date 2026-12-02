@@ -1,6 +1,6 @@
 /**
  * Enhanced Graphics: the Veil night sky (effect `sky`, on from Low). Registers through the GfxRuntime only:
- * one frame hook, two debug switches (`veil`, and `veilProbe` for gfx-ab) and one debug report (`sky`).
+ * one frame hook, three debug switches (`veil`, and `veilProbe` / `veilProbeStars` for gfx-ab) and one debug report (`sky`).
  *
  * - Build: the first Enhanced frame with `sky` on and a sky-object group present starts the build (the star
  *   catalog and the cloud bake, both in the bake worker, then compileAsync of the two programs). Until it is ready the retail dome draws as before.
@@ -30,6 +30,8 @@ export const SKY_HOOK_ID = 'sky';
 export const SKY_DEBUG_SWITCH = 'veil';
 /** gfx-ab `fx:sky-probe`: the Veil's sky sphere draws flat magenta, so a capture shows whether its output reaches the frame. */
 export const SKY_DEBUG_PROBE = 'veilProbe';
+/** gfx-ab `fx:sky-probe-stars`: every star fragment draws flat magenta, so a capture shows whether the stars reach the frame. */
+export const SKY_DEBUG_PROBE_STARS = 'veilProbeStars';
 export const SKY_DEBUG_INFO = 'sky';
 
 /** Where the build's parts come from; tests replace them. */
@@ -79,6 +81,7 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
     let wanted = false;
     let switchOn = true;
     let probeOn = false;
+    let probeStarsOn = false;
     let state: VeilBuildState = 'idle';
     let objects: VeilObjects | null = null;
     let building: Promise<void> | null = null;
@@ -181,7 +184,7 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
       const obj = objects;
       if (maxPointSize === null) maxPointSize = readMaxPointSize(ctx.renderer);
       obj.update({
-        timeOfDay: env.timeOfDay(), opacity: dome.opacity, renderOrder: dome.renderOrder, pixelRatio: ctx.renderer.getPixelRatio(), probe: probeOn, maxPointSize,
+        timeOfDay: env.timeOfDay(), opacity: dome.opacity, renderOrder: dome.renderOrder, pixelRatio: ctx.renderer.getPixelRatio(), probe: probeOn, probeStars: probeStarsOn, maxPointSize,
       });
       if (obj.root.parent !== ctx.scene) ctx.scene.add(obj.root);
       obj.root.visible = true;
@@ -201,6 +204,7 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
     });
     rt.debugSwitch(SKY_DEBUG_SWITCH, (on) => { switchOn = on; });
     rt.debugSwitch(SKY_DEBUG_PROBE, (on) => { probeOn = on; });
+    rt.debugSwitch(SKY_DEBUG_PROBE_STARS, (on) => { probeStarsOn = on; });
     rt.debugInfo(SKY_DEBUG_INFO, () => ({
       // pending: a build is in flight; gfx-ab waits until no report says so before it captures (WARM_PENDING_JS).
       wanted, switch: switchOn, state, pending: state === 'baking' || state === 'compiling', lastReason, error: lastError,

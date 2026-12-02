@@ -13,20 +13,20 @@ import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gf
 import { BLOOM_THRESHOLD } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import {
   BASE_SKY_HORIZON, BASE_SKY_ZENITH, FLUX_CUTOFF, PAL, POINT_SIZE_FALLBACK_MAX, REPLACED_GFX_IDS, SPLAT_CORE_MUL, SPLAT_DISCARD_BELOW, SPLAT_GAIN,
-  SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, VEIL_STAR_PEAK,
+  SPLAT_CORE_RADIUS_MUL, SPLAT_HALO_MUL, SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, SPLAT_RADIUS_MUL, TONE_GAIN, TONE_GAMMA, VEIL_STAR_PEAK,
 } from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
 import {
   createSkyInstaller, installSky, readMaxPointSize, SKY_DEBUG_INFO, SKY_DEBUG_SWITCH, SKY_HOOK_ID, type SkyFeature, type SkyInstallerDeps,
 } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import {
-  createVeilCube, createVeilObjects, prepareStars, splatParams, splatSigma, starFlux, VEIL_ROOT_NAME, veilMatrixElements, veilStarAdd, veilTone, type VeilStars,
+  createVeilCube, createVeilObjects, glslFloat, prepareStars, splatParams, splatSigma, starFlux, VEIL_ROOT_NAME, veilMatrixElements, veilStarAdd, veilTone, type VeilStars,
 } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import { buildCatalog } from '../packages/renderer/src/dreamweave/gfx/sky/catalog.js';
 import { bakeFaces } from '../packages/renderer/src/dreamweave/gfx/sky/clouds.js';
 import { bakeVeil } from '../packages/renderer/src/dreamweave/gfx/sky/veilBake.js';
 import { refToThree, rotateRef } from '../packages/renderer/src/dreamweave/gfx/sky/rotation.js';
 import { dirAzAlt } from '../packages/renderer/src/dreamweave/gfx/sky/skyMath.js';
-import { HOLTBURG_MIDNIGHT_SKY, SKY_SCENE_MIN_PCT, SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
+import { HOLTBURG_MIDNIGHT_SKY, SKY_SCENE_MIN_PCT, SKY_STARS_MIN_PCT, SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { BASE_TABLE } from '../tools/lib/gfx-ab-expect/base.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 
@@ -300,6 +300,54 @@ describe('Veil: lifecycle', () => {
     } finally { r.inst.uninstall(); }
   });
 
+  const throwingFallback = () => { throw new Error('main-thread bake failed'); };
+  const silentWorker = () => ({ onmessage: null, onerror: null, onmessageerror: null, postMessage() {}, terminate() {} }) as unknown as Worker;
+  const erroringWorker = (): Worker => {
+    const w = { onmessage: null, onerror: null as null | (() => void), onmessageerror: null,
+      postMessage() { queueMicrotask(() => w.onerror?.()); }, terminate() {} };
+    return w as unknown as Worker;
+  };
+  for (const [name, makeWorker] of [['a worker that never replies', silentWorker], ['a worker error', erroringWorker]] as const) {
+    it(`${name} with a throwing main-thread fallback ends failed, never hangs, and a later build bakes again`, async () => {
+      let calls = 0;
+      const err = console.error;
+      console.error = () => {};
+      const r = rig({ preset: 'low', bake: (size) => { calls++; return calls === 1 ? bakeVeil(size, { makeWorker, local: throwingFallback, timeoutMs: 5 }) : Promise.resolve({ faces: tinyFaces(), stars: tinyStars() }); } });
+      try {
+        frame(r);
+        await r.feature().building;
+        expect(r.feature().state).toBe('failed');
+        expect((r.debug.info().sky as { error: string }).error).toBe('main-thread bake failed');
+        r.ctrl.setEffects({ sky: false });
+        r.ctrl.setEffects({ sky: true });
+        frame(r);
+        expect(calls).toBe(2); // the failed bake was not kept: a new one started
+        await r.feature().building;
+        expect(r.feature().state).toBe('ready');
+        expect(frame(r)).toEqual({ pivot: false, root: true });
+      } finally { console.error = err; r.inst.uninstall(); }
+    });
+  }
+
+  it('failed, then sky off and on: the second bake succeeds and the Veil draws', async () => {
+    let calls = 0;
+    const err = console.error;
+    console.error = () => {};
+    const r = rig({ preset: 'low', bake: async () => { calls++; if (calls === 1) throw new Error('first bake failed'); return { faces: tinyFaces(), stars: tinyStars() }; } });
+    try {
+      frame(r);
+      await r.feature().building;
+      expect(r.feature().state).toBe('failed');
+      expect(frame(r)).toEqual({ pivot: true, root: false });
+      r.ctrl.setEffects({ sky: false });
+      r.ctrl.setEffects({ sky: true });
+      frame(r);
+      await r.feature().building;
+      expect([calls, r.feature().state]).toEqual([2, 'ready']);
+      expect(frame(r)).toEqual({ pivot: false, root: true });
+    } finally { console.error = err; r.inst.uninstall(); }
+  });
+
   it('a failed bake leaves the retail dome drawing and reports failed', async () => {
     const r = rig({ preset: 'low', bake: async () => { throw new Error('no worker'); } });
     const err = console.error;
@@ -424,6 +472,37 @@ describe('Veil: objects', () => {
     } finally { o.dispose(); }
   });
 
+  it('the SHIPPED shaders carry the lines the JS mirrors model (built from the same constants)', () => {
+    const o = createVeilObjects(tinyStars(), tinyFaces(), TINY);
+    try {
+      const f = glslFloat;
+      const frag = o.points.material.fragmentShader, vert = o.points.material.vertexShader;
+      expect(frag).toContain(`vec3 d = max(min(dwVeilTone(vG + vColor * v), vec3(${f(VEIL_STAR_PEAK)})) - vBase, vec3(0.0));`);
+      expect(frag).toContain(`if (max(d.r, max(d.g, d.b)) < ${f(SPLAT_DISCARD_BELOW)}) discard;`);
+      expect(frag).toContain(`float v = exp(-r2 / vSig2) + vHaloOn * ${f(SPLAT_HALO_WEIGHT)} * exp(-r2 / vHalo2);`);
+      expect(vert).toContain(`float sig = max(${f(SPLAT_MIN_SIGMA_DEV)}, ref);`);
+      expect(vert).toContain('float amp = (ref / sig) * (ref / sig);');
+      expect(vert).toContain(`float halo = ${f(SPLAT_HALO_MUL)} * sig;`);
+      expect(vert).toContain(`float radius = aHalo > 0.5 ? ceil(halo * ${f(SPLAT_RADIUS_MUL)}) : ceil(sig * ${f(SPLAT_CORE_RADIUS_MUL)});`);
+      expect(vert).toContain('vSize = min(2.0 * radius + 1.0, uVeilMaxPointSize);');
+      expect(vert).toContain('vBase = dwVeilTone(vG);');
+      expect(frag).toContain(`vec3 dwVeilTone(vec3 v) { return pow(min(vec3(1.0), 1.0 - exp(-v * ${f(TONE_GAIN)})), vec3(1.0 / ${f(TONE_GAMMA)})); }`);
+    } finally { o.dispose(); }
+  });
+
+  it('the probes: veilProbe recolours the sphere, veilProbeStars the star fragments, both off by default', () => {
+    const o = createVeilObjects(tinyStars(), tinyFaces(), TINY);
+    try {
+      const sky = o.sphere.material.uniforms, st = o.points.material.uniforms;
+      expect([sky.uVeilProbe.value, st.uVeilProbeStars.value]).toEqual([0, 0]);
+      o.update({ timeOfDay: 0, opacity: 1, renderOrder: -49, pixelRatio: 1, probeStars: true });
+      expect([sky.uVeilProbe.value, st.uVeilProbeStars.value]).toEqual([0, 1]);
+      o.update({ timeOfDay: 0, opacity: 1, renderOrder: -49, pixelRatio: 1, probe: true });
+      expect([sky.uVeilProbe.value, st.uVeilProbeStars.value]).toEqual([1, 0]);
+      expect(o.points.material.fragmentShader).toContain('if (uVeilProbeStars > 0.5) { gl_FragColor = vec4(1.0, 0.0, 1.0, 0.0); return; }');
+    } finally { o.dispose(); }
+  });
+
   it('the cube is uploaded as raw RGBA8 bytes, unflipped, with no colour space', () => {
     const c = createVeilCube(tinyFaces(), TINY);
     expect([c.flipY, c.colorSpace, c.type, c.format, c.generateMipmaps]).toEqual([false, THREE.NoColorSpace, THREE.UnsignedByteType, THREE.RGBAFormat, false]);
@@ -532,8 +611,29 @@ describe('Veil: the bake worker builds the stars too', () => {
       expect(got.stars.count).toBe(want.count);
       expect(Array.from(got.stars.dir)).toEqual(Array.from(want.dir));
       expect(Array.from(got.stars.color)).toEqual(Array.from(want.color));
-      expect(Array.from(got.faces[3])).toEqual(Array.from(bakeFaces(4)[3]));
+      expect(Array.from(got.stars.sigma)).toEqual(Array.from(want.sigma));
+      expect(Array.from(got.stars.halo)).toEqual(Array.from(want.halo));
+      const faces = bakeFaces(4);
+      expect(got.faces.length).toBe(6);
+      for (let f = 0; f < 6; f++) expect(Array.from(got.faces[f])).toEqual(Array.from(faces[f]));
     }
+  });
+
+  it('a worker that never replies is terminated at the timeout and the main thread bakes instead', async () => {
+    const silent = { onmessage: null, onerror: null, onmessageerror: null, terminated: 0, postMessage() {}, terminate() { this.terminated++; } };
+    const reply = { faces: tinyFaces(), stars: tinyStars() };
+    const got = await bakeVeil(TINY, { makeWorker: () => silent as unknown as Worker, local: () => reply, timeoutMs: 5 });
+    expect(got.faces).toBe(reply.faces);
+    expect(silent.terminated).toBe(1);
+  });
+
+  it('onmessageerror falls back too, and a late reply after settling is ignored', async () => {
+    const w = { onmessage: null as null | ((e: { data: unknown }) => void), onerror: null, onmessageerror: null as null | (() => void), terminated: 0,
+      postMessage() { queueMicrotask(() => { this.onmessageerror?.(); this.onmessage?.({ data: { faces: [], stars: tinyStars() } }); }); }, terminate() { this.terminated++; } };
+    const reply = { faces: tinyFaces(), stars: tinyStars() };
+    const got = await bakeVeil(TINY, { makeWorker: () => w as unknown as Worker, local: () => reply });
+    expect(got.faces).toBe(reply.faces);
+    expect(w.terminated).toBe(1);
   });
 });
 
@@ -544,12 +644,15 @@ describe('Veil: gfx-ab rows', () => {
     expect(SKY_TABLE.rows.map((r) => [r.scene, r.a ?? 'classic', r.b, r.expect])).toEqual([
       ['holtburg-midnight-sky', 'classic', 'fx:sky', 'differs'],
       ['holtburg-midnight-sky', 'fx:sky', 'fx:sky-probe', 'differs'],
+      ['holtburg-midnight-sky', 'fx:sky', 'fx:sky-probe-stars', 'differs'],
       ['holtburg-midnight', 'classic', 'fx:sky', 'any'],
       ['holtburg-noon', 'classic', 'fx:sky', 'identical'],
       ['holtburg-noon', 'fx:sky', 'fx:sky-probe', 'identical'],
+      ['holtburg-noon', 'fx:sky', 'fx:sky-probe-stars', 'identical'],
       ['dungeon', 'classic', 'fx:sky', 'identical'],
     ]);
-    expect([SKY_TABLE.rows[0].minPctOver, SKY_TABLE.rows[1].minPctOver]).toEqual([SKY_SCENE_MIN_PCT, SKY_SCENE_MIN_PCT]);
+    expect(SKY_TABLE.rows.slice(0, 3).map((r) => r.minPctOver)).toEqual([SKY_SCENE_MIN_PCT, SKY_SCENE_MIN_PCT, SKY_STARS_MIN_PCT]);
+    expect(SKY_STARS_MIN_PCT).toBeGreaterThan(0);
     expect(SKY_TABLE.scenes).toEqual([HOLTBURG_MIDNIGHT_SKY]);
     expect(HOLTBURG_MIDNIGHT_SKY.look).toEqual({ az: 140, alt: 28, hfov: 80 });
     expect(HOLTBURG_MIDNIGHT_SKY.timeOfDay).toBeLessThan(0.1);
