@@ -349,7 +349,8 @@ import { currentObjectAmbientScale, setCellLighting } from '../models/RetailLigh
 import { stripClonedObjectLights } from '../effects/ObjectLights.js';
 import { stripHeldCopies } from '../models/WieldedItemVisual.js';
 import { reconcileKeyedChildren, replaceIfChanged, type KeyedEl } from './InventoryPanelInPlace.js';
-import { PAPERDOLL_LOOK_SETTLE_MS, gatePaperdollRedraw, wornLookSigs, type PaperdollLookState } from './PaperdollRedrawGate.js';
+import { PAPERDOLL_LOOK_SETTLE_MS, paperdollRedrawVerdict, wornLookSigs, type PaperdollLookState } from './PaperdollRedrawGate.js';
+import { textureSamplerPrefs } from '../models/TextureSamplerPrefs.js';
 
 /** gmCGSkillsPage row template 0x2100004c:0x100002ff is 421x26. */
 export const CHARGEN_SKILL_ROW_HEIGHT = 26;
@@ -1535,6 +1536,14 @@ interface InventoryLiveParts {
   cells: KeyedEl[];
 }
 
+/** PERF.inventory-equip-rebuild - the debounce after an Enhanced Graphics change before the portrait's sampling check. */
+export const PAPERDOLL_GFX_SETTLE_MS = 250;
+
+/** The texture-sampling state a portrait draw reads (TextureSamplerPrefs.applyTo): the anisotropy it binds. */
+function paperdollSamplingKey(): string {
+  return `${textureSamplerPrefs.anisotropyBoost ? 1 : 0}|${textureSamplerPrefs.values.textureFiltering}|${textureSamplerPrefs.getMaxAnisotropy()}`;
+}
+
 export class GameUI {
   private container: HTMLElement;
   private uiManager: UIManager;
@@ -2221,12 +2230,19 @@ export class GameUI {
   private inventoryAntsGuid = 0;
   /** The paperdoll element hosting the portrait canvas (null in Slots view / closed). */
   private paperdollPortraitEl: HTMLElement | null = null;
-  /** PERF.inventory-equip-rebuild - the look the portrait was last drawn with (PaperdollRedrawGate); null = draw on the next event. */
-  private paperdollDrawn: PaperdollLookState | null = null;
+  /**
+   * PERF.inventory-equip-rebuild - the worn armor / cloak and look of the last own ObjDescEvent the gate decided,
+   * on the figure it was decided for (PaperdollRedrawGate: judged per event, not per draw). Null = none yet.
+   */
+  private paperdollBasis: { model: object | null; state: PaperdollLookState } | null = null;
   /** The figure (uiHost.playerModel) the portrait was last drawn from: another figure (a relog) is a new look. */
   private paperdollDrawnModel: object | null = null;
+  /** The texture-sampling state the portrait was last drawn with (paperdollSamplingKey); null = never drawn. */
+  private paperdollDrawnSampling: string | null = null;
   /** The last plain (no part blink) portrait canvas, shown again by a panel rebuild while the look is the same (showPaperdollPortrait). */
-  private paperdollCanvasCache: { canvas: HTMLCanvasElement; model: object; heritage: number; lookKey: string | null } | null = null;
+  private paperdollCanvasCache: { canvas: HTMLCanvasElement; model: object; heritage: number; lookKey: string | null; sampling: string } | null = null;
+  /** The debounced check after an Enhanced Graphics change (checkPaperdollSampling). */
+  private paperdollGfxTimer: ReturnType<typeof setTimeout> | null = null;
   /** The own figure's ObjDesc content key from its last ObjDescEvent (main.ts applyPlayerAppearance); null = not known. */
   private playerLookKey: string | null = null;
   /** The worn items the last ObjDescEvent saw (the player state's), until setInventoryData brings equippedItems up to date. */
@@ -15373,9 +15389,10 @@ export class GameUI {
       this.paperdollDrawnModel = playerModel;
       this.playerLookKey = null;
     }
-    this.paperdollDrawn = { ...wornLookSigs(this.paperdollEquipHint ?? this.equippedItems), lookKey: this.playerLookKey };
+    const sampling = paperdollSamplingKey();
+    this.paperdollDrawnSampling = sampling;
     this.paperdollCanvasCache = partLighting ? null
-      : { canvas, model: playerModel, heritage: this.paperdollHeritage, lookKey: this.playerLookKey };
+      : { canvas, model: playerModel, heritage: this.paperdollHeritage, lookKey: this.playerLookKey, sampling };
 
     // Cleanup
     renderTarget.dispose();
@@ -18696,8 +18713,8 @@ export class GameUI {
       this.paperdollEquipHint = event.equipped;
       if (!this.gatePaperdollLook(event.lookKey, event.equipped, false)) return;
     } else if (pending) {
-      // The redraw shows the figure as it is now: the waiting look.
-      this.playerLookKey = pending.lookKey;
+      // The redraw shows the figure as it is now, the waiting look on it: that event is decided.
+      this.decidePaperdollLook(pending.lookKey, this.paperdollEquipHint ?? this.equippedItems);
     }
     this.redrawPaperdollPortrait();
   }
@@ -18710,22 +18727,32 @@ export class GameUI {
     this.renderPaperdollToElement(el, 224, 214);
   }
 
+  /** The gate's basis for this figure (null on another figure: a relog draws the first event). */
+  private paperdollBasisNow(): PaperdollLookState | null {
+    const b = this.paperdollBasis;
+    return b && b.model === (this.uiHost?.playerModel ?? null) ? b.state : null;
+  }
+
+  /** An ObjDescEvent's look decided: it becomes the next event's basis, and the look the portrait stands for. */
+  private decidePaperdollLook(lookKey: string, equipped: readonly EquippedItem[]): void {
+    this.paperdollBasis = { model: this.uiHost?.playerModel ?? null, state: { ...wornLookSigs(equipped), lookKey } };
+    this.playerLookKey = lookKey;
+  }
+
   /**
    * The ObjDescEvent gate for `lookKey` with `equipped` worn. True = redraw now. An unsettled verdict (the look
-   * changed, the worn list did not) waits for the inventory sync, unless `final` (the settle window ran out:
-   * nothing worn changed, so it was a non-equip look change).
+   * changed, the worn armor and cloak did not) waits for the inventory sync, unless `final` (the settle window
+   * ran out with no such change: a non-equip look change, which redraws).
    */
   private gatePaperdollLook(lookKey: string, equipped: readonly EquippedItem[], final: boolean): boolean {
-    const drawn = this.paperdollDrawnModel === (this.uiHost?.playerModel ?? null) ? this.paperdollDrawn : null;
-    const gate = gatePaperdollRedraw(drawn, { ...wornLookSigs(equipped), lookKey });
-    if (gate.verdict === 'unsettled' && !final) {
+    const verdict = paperdollRedrawVerdict(this.paperdollBasisNow(), { ...wornLookSigs(equipped), lookKey });
+    if (verdict === 'unsettled' && !final) {
       this.paperdollLookPending = { lookKey, timer: setTimeout(() => this.settlePaperdollLook(true), PAPERDOLL_LOOK_SETTLE_MS) };
       return false;
     }
-    this.playerLookKey = lookKey;
-    this.paperdollDrawn = gate.drawn;
-    if (gate.verdict === 'skip') {
-      // The kept portrait stands for this look (the same figure, or a cloak / jewelry change it does not show).
+    this.decidePaperdollLook(lookKey, equipped);
+    if (verdict === 'skip') {
+      // The kept portrait stands for this look (the same figure, or a cloak change it does not show).
       if (this.paperdollCanvasCache) this.paperdollCanvasCache.lookKey = lookKey;
       return false;
     }
@@ -18742,19 +18769,29 @@ export class GameUI {
   }
 
   /**
-   * Settle the waiting look change: on an inventory sync (`timedOut` false) only once the worn list changed (a
-   * cloak there skips, armor redraws); when the window ran out, as a non-equip look change (redraw).
+   * Settle the waiting look change: on an inventory sync (`timedOut` false) only once the worn armor or cloak
+   * changed (armor redraws, a cloak skips; a ring or a weapon leaves it waiting); when the window ran out, as a
+   * non-equip look change (redraw).
    */
   private settlePaperdollLook(timedOut: boolean): void {
     const p = this.paperdollLookPending;
     if (!p) return;
     const equipped = this.paperdollEquipHint ?? this.equippedItems;
-    if (!timedOut) {
-      const drawn = this.paperdollDrawnModel === (this.uiHost?.playerModel ?? null) ? this.paperdollDrawn : null;
-      if (gatePaperdollRedraw(drawn, { ...wornLookSigs(equipped), lookKey: p.lookKey }).verdict === 'unsettled') return;
-    }
+    if (!timedOut && paperdollRedrawVerdict(this.paperdollBasisNow(), { ...wornLookSigs(equipped), lookKey: p.lookKey }) === 'unsettled') return;
     this.takePaperdollLookPending();
     if (this.gatePaperdollLook(p.lookKey, equipped, true)) this.redrawPaperdollPortrait();
+  }
+
+  /**
+   * After an Enhanced Graphics change (debounced): when the texture sampling the portrait was drawn with changed
+   * (the anisotropy boost), the kept portrait is dropped and a shown one draws again, once. A dynamic-resolution
+   * shed or restore leaves the sampling as it was and draws nothing.
+   */
+  private checkPaperdollSampling(): void {
+    this.paperdollGfxTimer = null;
+    const drawn = this.paperdollDrawnSampling;
+    if (drawn === null || drawn === paperdollSamplingKey()) return;
+    this.redrawPaperdollPortrait();
   }
 
   /**
@@ -18765,7 +18802,7 @@ export class GameUI {
     const cache = this.paperdollCanvasCache;
     const model = this.uiHost?.playerModel;
     if (cache && model && cache.model === model && cache.heritage === this.paperdollHeritage
-      && cache.lookKey === this.playerLookKey && !this.paperdollBlink) {
+      && cache.lookKey === this.playerLookKey && cache.sampling === paperdollSamplingKey() && !this.paperdollBlink) {
       el.appendChild(cache.canvas);
       return;
     }
@@ -30800,11 +30837,15 @@ export class GameUI {
   private gfxSoftware: () => boolean = () => false;
   setGfxController(c: GfxController | null, isSoftware: () => boolean = () => false): void {
     this.gfxController = c; this.gfxSoftware = isSoftware;
-    // PERF.inventory-equip-rebuild - a preset or effect change can change the portrait's pixels (the anisotropy
-    // boost re-samples every registered texture: install/look's setAnisotropyBoost), so the kept portrait is
-    // dropped and the next panel build draws it again.
+    // PERF.inventory-equip-rebuild - a preset or effect change can change the portrait's pixels through the texture
+    // sampling (look/index.ts: the anisotropy boost re-samples every registered texture). The boost is applied by
+    // install.ts's own subscriber, which may run after this one, so the check waits PAPERDOLL_GFX_SETTLE_MS
+    // (debounced) and compares the sampling state, not the notification: a shed or restore alone draws nothing.
     this.gfxPortraitUnsubscribe?.();
-    this.gfxPortraitUnsubscribe = c ? c.subscribe(() => { this.paperdollCanvasCache = null; }) : null;
+    this.gfxPortraitUnsubscribe = c ? c.subscribe(() => {
+      if (this.paperdollGfxTimer) clearTimeout(this.paperdollGfxTimer);
+      this.paperdollGfxTimer = setTimeout(() => this.checkPaperdollSampling(), PAPERDOLL_GFX_SETTLE_MS);
+    }) : null;
   }
 
   /** LScape min_ambient for the era's brightness (main.ts → SkyboxRenderer.setLandscapeMinAmbient). */

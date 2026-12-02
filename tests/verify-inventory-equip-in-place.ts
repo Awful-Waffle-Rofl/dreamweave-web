@@ -17,8 +17,9 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { reconcileKeyedChildren, replaceIfChanged } from '../packages/renderer/src/ui/InventoryPanelInPlace.js';
+import { textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import {
-  PAPERDOLL_ARMOR_MASK, PAPERDOLL_LOOK_SETTLE_MS, appearanceLookKey, gatePaperdollRedraw, paperdollRedrawVerdict, wornLookSigs,
+  PAPERDOLL_ARMOR_MASK, PAPERDOLL_LOOK_SETTLE_MS, appearanceLookKey, paperdollRedrawVerdict, wornLookSigs,
 } from '../packages/renderer/src/ui/PaperdollRedrawGate.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -105,20 +106,21 @@ describe('PERF.inventory-equip-rebuild - PaperdollRedrawGate (owner ruling: armo
     // A look key not known (null) still redraws on an armor change.
     expect(paperdollRedrawVerdict(state(base, null), state([], null))).toBe('redraw');
   });
+  it('a look change with only a ring, a weapon or a shield changed is unsettled too (only the cloak slot changes the ObjDesc outside 0x7FFF)', () => {
+    for (const slot of [RING, WEAPON, 0x200000]) {
+      expect(paperdollRedrawVerdict(state(base, look(1)), state([...base, { id: 9, slot }], look(5)))).toBe('unsettled');
+    }
+  });
   it('a cloak changes the ObjDesc but not the portrait (ruling): no redraw', () => {
     expect(paperdollRedrawVerdict(state(base, look(1)), state([...base, { id: 7, slot: CLOAK }], look(4)))).toBe('skip');
   });
   it('a look change with no worn change is unsettled: a barber, or an equip whose inventory update is still to come', () => {
     expect(paperdollRedrawVerdict(state(base, look(1)), state(base, look(5)))).toBe('unsettled');
   });
-  it('the barber after a skipped cloak is judged as a look change (the skipped look is absorbed)', () => {
-    let drawn: ReturnType<typeof state> | null = state(base, look(1));
+  it('the barber after a skipped cloak is judged against the cloak event (the next basis), so it is a look change', () => {
     const cloak = [...base, { id: 7, slot: CLOAK }];
-    let g = gatePaperdollRedraw(drawn, state(cloak, look(4)));
-    expect(g.verdict).toBe('skip');
-    drawn = g.drawn;
-    g = gatePaperdollRedraw(drawn, state(cloak, look(6)));
-    expect(g.verdict).toBe('unsettled'); // the caller settles it as a look change (no worn change follows)
+    expect(paperdollRedrawVerdict(state(base, look(1)), state(cloak, look(4)))).toBe('skip');
+    expect(paperdollRedrawVerdict(state(cloak, look(4)), state(cloak, look(6)))).toBe('unsettled');
   });
 });
 
@@ -298,24 +300,30 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
     ui.toggleInventory();
     expect(dollDraws).toBe(++draws);
   });
-  /** The portrait drawn now, from the worn list `equipped` (an inventory sync, then a redraw that is not an event). */
-  const drawnWith = (equipped: Array<Record<string, unknown>>) => {
+  /**
+   * A fresh figure (as at login) wearing `equipped`, its first ObjDescEvent (`lookKey`) decided and drawn: the
+   * gate's basis. Returns the draw count after it.
+   */
+  const settledWith = (equipped: Array<Record<string, unknown>>, lookKey = 'base-look') => {
+    ui.uiHost.playerModel = playerFigure();
     set(equipped);
-    ui.onPlayerObjDescChanged();
+    const before = dollDraws;
+    ui.onPlayerObjDescChanged({ lookKey, equipped: equipped as never[] });
+    expect(dollDraws).toBe(before + 1);
     return dollDraws;
   };
 
   it('a cloak whose ObjDescEvent arrives before the worn list does (a wield the client did not predict) never redraws', () => {
     vi.useFakeTimers();
     try {
-      const draws = drawnWith([{ ...boots, slot: BOOTS }]);
+      const draws = settledWith([{ ...boots, slot: BOOTS }]);
       // The event names the worn list as it still is (no cloak yet), with the cloak's new look.
       ui.onPlayerObjDescChanged({ lookKey: 'cloak-on', equipped: [{ ...boots, slot: BOOTS }] });
       expect(dollDraws).toBe(draws);
       // An inventory sync with nothing worn changed does not settle it either.
       set([{ ...boots, slot: BOOTS }]);
       expect(dollDraws).toBe(draws);
-      // The wield's own inventory update: only a non-armor item changed, so the ruling's skip.
+      // The wield's own inventory update: the cloak slot changed, so the ruling's skip.
       set([{ ...boots, slot: BOOTS }, { ...cloak, slot: CLOAK }]);
       vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS * 3);
       expect(dollDraws).toBe(draws);
@@ -327,7 +335,7 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
   it('armor whose ObjDescEvent arrives first redraws at the inventory sync, without waiting out the window', () => {
     vi.useFakeTimers();
     try {
-      const draws = drawnWith([{ ...boots, slot: BOOTS }]);
+      const draws = settledWith([{ ...boots, slot: BOOTS }]);
       ui.onPlayerObjDescChanged({ lookKey: 'boots-off', equipped: [{ ...boots, slot: BOOTS }] });
       expect(dollDraws).toBe(draws);
       set([]);
@@ -341,8 +349,7 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
 
   it('another figure (a relog) is a new look: the same look key and worn list draw it', () => {
     const worn = [{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }] as never[];
-    const draws = drawnWith([{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }]);
-    ui.onPlayerObjDescChanged({ lookKey: 'relog-look', equipped: worn });
+    const draws = settledWith([{ ...boots, slot: BOOTS }, { ...dirk, slot: WEAPON }], 'relog-look');
     ui.onPlayerObjDescChanged({ lookKey: 'relog-look', equipped: worn });
     expect(dollDraws).toBe(draws); // control: the same figure with the same look is not drawn again
     ui.uiHost.playerModel = playerFigure();
@@ -399,18 +406,106 @@ describe('PERF.inventory-equip-rebuild - the open inventory updates in place (re
     expect(drops).toEqual([expect.objectContaining({ cellItemId: apple.id, cellIndex: 0 })]);
     set([{ ...boots, slot: BOOTS }]);
   });
-  it('an Enhanced Graphics change drops the kept portrait: the next panel build draws it again', () => {
-    let notify: (() => void) | null = null;
-    ui.setGfxController({ get: () => ({}), subscribe: (fn: () => void) => { notify = fn; return () => { notify = null; }; } } as never);
+  it('a barber change waiting to settle is not taken for a cloak by a ring syncing in the window: it redraws once', () => {
+    vi.useFakeTimers();
     try {
-      const draws = drawnWith([{ ...boots, slot: BOOTS }]);
-      ui.renderInventoryPanel();
-      expect(dollDraws).toBe(draws); // control: the kept portrait is shown again
-      notify!();
-      ui.renderInventoryPanel();
+      const draws = settledWith([{ ...boots, slot: BOOTS }]);
+      ui.onPlayerObjDescChanged({ lookKey: 'barber', equipped: [{ ...boots, slot: BOOTS }] });
+      set([{ ...boots, slot: BOOTS }, { ...ring, slot: RING }]);
+      expect(dollDraws).toBe(draws);
+      vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS * 3);
       expect(dollDraws).toBe(draws + 1);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('armor redraws in the same call as its event after a redraw that was not an event (streamed files) and on an armor swap', () => {
+    vi.useFakeTimers();
+    try {
+      let draws = settledWith([{ ...boots, slot: BOOTS }]);
+      // Boots taken off (the optimistic worn list), then streamed files redraw before the ObjDescEvent arrives.
+      set([]);
+      ui.onPlayerObjDescChanged();
+      expect(dollDraws).toBe(++draws);
+      ui.onPlayerObjDescChanged({ lookKey: 'boots-off', equipped: [] });
+      expect(dollDraws).toBe(++draws);
+      // A swap's second half: the gloves go on (optimistically) and their event arrives.
+      set([{ ...apple, slot: 0x20 }]);
+      ui.onPlayerObjDescChanged({ lookKey: 'gloves-on', equipped: [{ ...apple, slot: 0x20 }] as never[] });
+      expect(dollDraws).toBe(++draws);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a newer waiting look change replaces the first: two events 300 ms apart redraw once, at 700 ms', () => {
+    vi.useFakeTimers();
+    try {
+      const draws = settledWith([{ ...boots, slot: BOOTS }]);
+      ui.onPlayerObjDescChanged({ lookKey: 'dye-1', equipped: [{ ...boots, slot: BOOTS }] });
+      vi.advanceTimersByTime(300);
+      ui.onPlayerObjDescChanged({ lookKey: 'dye-2', equipped: [{ ...boots, slot: BOOTS }] });
+      vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS - 1);
+      expect(dollDraws).toBe(draws);
+      vi.advanceTimersByTime(1);
+      expect(dollDraws).toBe(draws + 1);
+      vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS * 3);
+      expect(dollDraws).toBe(draws + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a redraw that is not an event decides a waiting look change: one draw at once, no timer left, and the same event again draws nothing', () => {
+    vi.useFakeTimers();
+    try {
+      const draws = settledWith([{ ...boots, slot: BOOTS }]);
+      const timers = vi.getTimerCount();
+      ui.onPlayerObjDescChanged({ lookKey: 'helm-shown', equipped: [{ ...boots, slot: BOOTS }] });
+      expect(vi.getTimerCount()).toBe(timers + 1);
+      ui.onPlayerObjDescChanged();
+      expect(dollDraws).toBe(draws + 1);
+      expect(vi.getTimerCount()).toBe(timers);
+      ui.onPlayerObjDescChanged({ lookKey: 'helm-shown', equipped: [{ ...boots, slot: BOOTS }] });
+      expect(vi.getTimerCount()).toBe(timers);
+      vi.advanceTimersByTime(PAPERDOLL_LOOK_SETTLE_MS * 3);
+      expect(dollDraws).toBe(draws + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an Enhanced Graphics change redraws the shown portrait once when the texture sampling changed, never for a shed alone', () => {
+    let notify: (() => void) | null = null;
+    vi.useFakeTimers();
+    ui.setGfxController({ get: () => ({}), subscribe: (fn: () => void) => { notify = fn; return () => { notify = null; }; } } as never);
+    try {
+      const draws = settledWith([{ ...boots, slot: BOOTS }]);
+      // A dynamic-resolution shed / restore: notified, nothing the portrait samples changed.
+      notify!();
+      vi.advanceTimersByTime(1000);
+      expect(dollDraws).toBe(draws);
+      // A preset whose look phase turns the anisotropy boost on (applied by another subscriber, maybe after this one).
+      notify!();
+      textureSamplerPrefs.setAnisotropyBoost(true);
+      vi.advanceTimersByTime(100);
+      notify!();
+      vi.advanceTimersByTime(249);
+      expect(dollDraws).toBe(draws);
+      vi.advanceTimersByTime(1);
+      expect(dollDraws).toBe(draws + 1);
+      ui.renderInventoryPanel();
+      expect(dollDraws).toBe(draws + 1); // the new portrait is kept
+      // Changed while the panel is closed: the next open draws it.
+      ui.toggleInventory();
+      textureSamplerPrefs.setAnisotropyBoost(false);
+      ui.toggleInventory();
+      expect(dollDraws).toBe(draws + 2);
+    } finally {
+      textureSamplerPrefs.setAnisotropyBoost(false);
       ui.setGfxController(null);
+      vi.useRealTimers();
     }
     expect(notify).toBeNull(); // unsubscribed
   });
