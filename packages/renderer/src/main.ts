@@ -6069,6 +6069,7 @@ async function main() {
     isLoginArrival: (e) => e.type === 'objectCreate' && arrivalCellOf(e, { playerGuid: aceCharGuid, teleportPending: pendingTeleport, worldSession: inWorldSession() }) !== null,
     isShown: () => gameplayUi.isShown,
     stillWanted: () => sessionEventGate.isHolding,
+    session: () => gameplayUi.sessionId,
     openTunnel: () => { if (!tunnelOpenedByGate) { gameUI.showPortalSpace(); tunnelOpenedByGate = true; } },
     build: () => gameplayUi.enter(),
   });
@@ -20630,7 +20631,7 @@ async function main() {
       // models prefetch before the hold releases (bounded, never fatal).
       beforeRelease: (queued) => {
         const sd = worldStreamingDats;
-        if (!sd) return null;
+        if (!sd || hudFirst.holdingLogin) return null; // a HUD-first hold prefetched nothing: nothing to settle
         const t0 = performance.now();
         const creates = () => queued().filter((e) => e.type === 'objectCreate').length;
         return settleBurst(creates, { quietMs: QUEUED_OBJECT_QUIET_MS, maxMs: QUEUED_OBJECT_BURST_MAX_MS }).then(() => {
@@ -20660,7 +20661,11 @@ async function main() {
           ]).then((how) => console.log(`[AC:DatStream] portal-space gate: ${creates()} queued objects (${roots.length} roots) ${how} after ${Math.round(performance.now() - t0)} ms`));
         });
       },
-      afterRelease: () => { tunnelOpenedByGate = false; dddStatus.end(); releaseGateBackgroundHold(); console.log('[AC:DatStream] portal-space gate: released'); },
+      afterRelease: () => {
+        // A HUD-first hold dropped before the game started (a disconnect before its build): its tunnel goes too.
+        if (hudFirst.endHold() && !gameStarted) gameUI.hidePortalSpace();
+        tunnelOpenedByGate = false; dddStatus.end(); releaseGateBackgroundHold(); console.log('[AC:DatStream] portal-space gate: released');
+      },
     });
     blockingForCells = () => sessionEventGate.isHolding;
     exposeDebugGlobal('__sessionEventGate', sessionEventGate);

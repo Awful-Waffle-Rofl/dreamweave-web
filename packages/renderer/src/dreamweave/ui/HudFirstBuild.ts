@@ -13,8 +13,10 @@
  *      showArrivalTunnel skips its own;
  *   2. the build runs after the next paint (never synchronously inside
  *      gateFor, so the tunnel's first frame is drawn before the HUD's cost);
- *   3. the hold resolves when the build is done. The gate then dispatches the
- *      CreateObject, startGame runs, and its `gameplayUi.enter()` is a no-op.
+ *   3. the hold resolves on the frame AFTER the build is done, so the
+ *      gate's release (microtasks) dispatches the CreateObject in a task of
+ *      its own: startGame never shares a frame with the HUD build. startGame
+ *      then runs, and its `gameplayUi.enter()` is a no-op.
  *
  * The hook sits at the two `return null` exits of main.ts's gateFor (no
  * streamed DATs; destination already resident), so the streaming hold keeps
@@ -23,12 +25,17 @@
  * Safety (the arrival ring's #64 lesson: never strand the player in portal
  * space):
  *   - HUD_BUILD_DEADLINE_MS after the hold began, whatever is left of the
- *     build runs synchronously and the hold resolves. This also covers a
- *     hidden tab, where requestAnimationFrame pauses (each frame wait races a
- *     setTimeout of HUD_FRAME_FALLBACK_MS as well).
+ *     build runs synchronously, and the hold resolves on the next frame
+ *     (at most HUD_FRAME_FALLBACK_MS later, or the browser's throttled
+ *     timer in a hidden tab). Every frame wait races a setTimeout of
+ *     HUD_FRAME_FALLBACK_MS, so a hidden tab, where requestAnimationFrame
+ *     pauses, still moves on.
  *   - A throw in the build is logged and the hold still resolves.
- *   - A gate clear() (disconnect) or a newer hold ends the build without
- *     running it (`stillWanted`): nothing is built for a dropped session.
+ *   - A gate clear() (disconnect), a GameplayUiShow.reset() (`session`
+ *     changed) or a newer hold ends the build without running it: nothing
+ *     is built for a dropped session.
+ *   - If the frame scheduling itself throws, the build runs at once and the
+ *     hold resolves (no frame to wait for).
  *
  * OFF BY DEFAULT (HUD_FIRST_DREAMWEAVE_DEFAULT) until the measurement PR.
  * `?hudfirst=0` turns it off on every build; `?hudfirst=1` turns it on only
@@ -107,6 +114,12 @@ export interface HudFirstDeps<E> {
   isShown: () => boolean;
   /** The gate still holds this event (sessionEventGate.isHolding): false after a clear(). */
   stillWanted: () => boolean;
+  /**
+   * The gameplay UI's session (GameplayUiShow.sessionId): read when the hold
+   * begins; a different value later (a reset: logout, link-dead teardown)
+   * ends the build.
+   */
+  session?: () => number;
   /** Open the login tunnel as the gate does (showPortalSpace; tunnelOpenedByGate = true). */
   openTunnel: () => void;
   /** Build the HUD (gameplayUi.enter()). */
@@ -132,6 +145,9 @@ const defaultSetTimer = (cb: () => void, ms: number): (() => void) => {
   return () => clearTimeout(id);
 };
 
+/** What a hold's build is, with the switch on (PR 2: one task). */
+const MODE_ON: HudBuildReadings['mode'] = 'unsliced';
+
 function emptyReadings(mode: HudBuildReadings['mode']): HudBuildReadings {
   return { mode, steps: 0, slices: 0, maxSliceMs: 0, buildMs: 0, deadlineFired: false, startedAt: null, endedAt: null };
 }
@@ -141,6 +157,8 @@ export class HudFirstBuild<E> {
   /** Bumped by every hold: a callback from an older hold does nothing. */
   private generation = 0;
   private readings: HudBuildReadings | null = null;
+  /** The gate's current hold is this class's (set by gateFor, cleared by endHold in the gate's afterRelease). */
+  private ownHold = false;
   private readonly now: () => number;
   private readonly requestFrame: (cb: () => void) => () => void;
   private readonly setTimer: (cb: () => void, ms: number) => () => void;
@@ -156,16 +174,29 @@ export class HudFirstBuild<E> {
     if (this.readings) return { ...this.readings };
     let on = false;
     try { on = this.deps.on(); } catch { /* off */ }
-    return emptyReadings(on ? 'unsliced' : 'off');
+    return emptyReadings(on ? MODE_ON : 'off');
+  }
+
+  /** The gate is holding for this class (not for the streaming prefetch): its beforeRelease has nothing to fetch. */
+  get holdingLogin(): boolean { return this.ownHold; }
+
+  /** The gate's afterRelease: the hold ended (released or cleared). True when it was this class's. */
+  endHold(): boolean {
+    const was = this.ownHold;
+    this.ownHold = false;
+    return was;
   }
 
   /**
    * The gate hook: a promise to hold `e` (and everything after it) until the
-   * HUD is built, or null. Never throws, and never builds synchronously.
+   * HUD is built, or null. Never throws, and never builds synchronously
+   * (unless frame scheduling itself fails).
    */
   gateFor(e: E): Promise<void> | null {
+    let session: number | null = null;
     try {
       if (!this.deps.on() || this.deps.isShown() || !this.deps.isLoginArrival(e)) return null;
+      session = this.deps.session?.() ?? null;
       // No tunnel, no hold: startGame then opens its own and builds the HUD as before.
       this.deps.openTunnel();
     } catch (err) {
@@ -173,12 +204,13 @@ export class HudFirstBuild<E> {
       return null;
     }
     const generation = ++this.generation;
-    this.readings = emptyReadings('unsliced');
+    this.readings = emptyReadings(MODE_ON);
+    this.ownHold = true;
     this.log('[AC] HUD-first hold: building the gameplay UI under the login tunnel');
-    return new Promise<void>((resolve) => this.run(generation, resolve));
+    return new Promise<void>((resolve) => this.run(generation, session, resolve));
   }
 
-  private run(generation: number, resolve: () => void): void {
+  private run(generation: number, session: number | null, resolve: () => void): void {
     let settled = false;
     let cancelFrame: (() => void) | null = null;
     let cancelDeadline: (() => void) | null = null;
@@ -194,38 +226,20 @@ export class HudFirstBuild<E> {
       stop();
       resolve();
     };
-    /** False (and stops) when this hold is gone: a newer hold, or the gate dropped it. */
+    /** False (and stops) when this hold is gone: a newer hold, the gate dropped it, or the UI session reset. */
     const current = (): boolean => {
       if (settled) return false;
       if (generation !== this.generation) { stop(); return false; } // superseded: the gate holds a newer event
       let wanted = false;
-      try { wanted = this.deps.stillWanted(); } catch { wanted = false; }
-      if (!wanted) { this.log('[AC] HUD-first hold: dropped before the build (session ended)'); finish(); return false; }
+      try { wanted = this.deps.stillWanted() && (session === null || this.deps.session?.() === session); } catch { wanted = false; }
+      if (!wanted) { this.log('[AC] HUD-first hold: dropped (the session ended); no further build step runs'); finish(); return false; }
       return true;
-    };
-    const build = (byDeadline: boolean): void => {
-      if (!current()) return;
-      const t0 = this.now();
-      r.startedAt = t0;
-      r.deadlineFired = byDeadline;
-      try {
-        this.deps.build();
-      } catch (err) {
-        this.warn('HUD-first hold: the HUD build threw; releasing the login with what was built', err);
-      } finally {
-        const t1 = this.now();
-        r.steps = 1;
-        r.slices = 1;
-        r.maxSliceMs = t1 - t0;
-        r.endedAt = t1;
-        r.buildMs = t1 - t0;
-        this.log(`[AC] HUD-first hold: built in ${Math.round(r.buildMs)} ms${byDeadline ? ' (deadline)' : ''}`);
-        finish();
-      }
     };
     /** One frame wait: requestAnimationFrame, or the fallback timer in a hidden tab (whichever first). */
     const nextFrame = (cb: () => void): void => {
       let fired = false;
+      let cancelRaf: () => void = () => {};
+      let cancelTimer: () => void = () => {};
       const once = (): void => {
         if (fired) return;
         fired = true;
@@ -233,19 +247,73 @@ export class HudFirstBuild<E> {
         try { cancelTimer(); } catch { /* ignore */ }
         cb();
       };
-      const cancelRaf = this.requestFrame(once);
-      const cancelTimer = this.setTimer(once, HUD_FRAME_FALLBACK_MS);
+      cancelRaf = this.requestFrame(once);
+      cancelTimer = this.setTimer(once, HUD_FRAME_FALLBACK_MS);
       cancelFrame = () => { fired = true; cancelRaf(); cancelTimer(); };
     };
+    /** The build is over: the hold resolves on the next frame, never in the build's own task. */
+    const release = (): void => {
+      if (settled) return;
+      try { cancelDeadline?.(); } catch { /* ignore */ }
+      cancelDeadline = null;
+      try {
+        nextFrame(() => { if (current()) finish(); });
+      } catch (err) {
+        this.warn('HUD-first hold: could not wait a frame; releasing now', err);
+        finish();
+      }
+    };
+    let done = false;
+    /** The build, in one go (no frame budget in this PR). */
+    const buildAll = (byDeadline: boolean): void => {
+      const t0 = this.now();
+      const startedAt = r.startedAt ?? t0;
+      r.startedAt = startedAt;
+      r.slices++;
+      r.deadlineFired = byDeadline;
+      try {
+        this.deps.build();
+      } catch (err) {
+        this.failed(err);
+      } finally {
+        done = true;
+        const t1 = this.now();
+        r.steps = 1;
+        r.maxSliceMs = Math.max(r.maxSliceMs, t1 - t0);
+        r.endedAt = t1;
+        r.buildMs = t1 - startedAt;
+        this.log(`[AC] HUD-first hold: built in ${Math.round(r.buildMs)} ms${byDeadline ? ' (deadline)' : ''}`);
+      }
+    };
+    const atDeadline = (): void => {
+      cancelDeadline = null;
+      if (done || !current()) return;
+      buildAll(true);
+      release();
+    };
     try {
-      cancelDeadline = this.setTimer(() => { cancelDeadline = null; build(true); }, HUD_BUILD_DEADLINE_MS);
-      // Frame 1 paints the tunnel; the build runs in the next frame's callback.
-      nextFrame(() => { if (current()) nextFrame(() => build(false)); });
+      cancelDeadline = this.setTimer(atDeadline, HUD_BUILD_DEADLINE_MS);
+      // Frame 1 paints the tunnel; the build runs in the next frame's callback; the release one frame later.
+      nextFrame(() => {
+        if (!current()) return;
+        nextFrame(() => {
+          if (done || !current()) return;
+          buildAll(false);
+          release();
+        });
+      });
     } catch (err) {
-      // Scheduling itself failed: build now rather than hold forever.
+      // Scheduling itself failed: build now (the gate is not holding yet, so no current() check) and release.
       this.warn('HUD-first hold: could not schedule the build; building now', err);
-      build(false);
+      stop();
+      if (!done) buildAll(false);
+      resolve();
     }
+  }
+
+  /** A build threw: log it (the hold still releases). */
+  private failed(err: unknown): void {
+    this.warn('HUD-first hold: the HUD build threw; releasing the login with what was built', err);
   }
 
   private log(msg: string): void {

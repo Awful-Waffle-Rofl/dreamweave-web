@@ -7,16 +7,19 @@
  *     login CreateObject, or when the HUD is already up (a streaming hold
  *     showed it, or an in-world re-creation).
  * (c) The tunnel opens inside gateFor; the build never runs there, only after
- *     the next paint.
+ *     the next paint; the hold releases one frame AFTER the build, so the
+ *     login dispatch never shares the build's task.
  * (d) With a real GatedEventQueue: later events queue, the CreateObject
  *     dispatches after the build, the order holds, and the dispatch still sees
  *     the gate's tunnel (afterRelease runs after it).
- * (e) A gate clear() mid-wait builds nothing and resolves; a newer hold
- *     supersedes an older one.
+ * (e) A gate clear() or a GameplayUiShow.reset() mid-wait builds nothing and
+ *     resolves; a newer hold supersedes an older one; a failed frame
+ *     schedule builds at once (the gate is not holding yet).
  * (f) A throwing build still resolves and releases the login.
  * (g) A hidden tab (throttled timers, no animation frames) builds at the
  *     deadline.
  * (h) `__ac.hudBuild` readings: the exact shape, null/0 before any build.
+ * (i) holdingLogin / endHold: what main.ts's beforeRelease and afterRelease read.
  *
  * Pure fakes: no DOM, no dats, no renderer.
  */
@@ -189,6 +192,8 @@ describe('HUD-first hold: ordering (c, d)', () => {
     expect(await isSettled(p!)).toBe(false);
     h.sched.frame(); // the next frame builds
     expect(h.log).toEqual(['tunnel', 'build']);
+    expect(await isSettled(p!)).toBe(false); // never released in the build's own task
+    h.sched.frame(); // the frame after it releases
     expect(await isSettled(p!)).toBe(true);
   });
 
@@ -234,11 +239,18 @@ describe('HUD-first hold: ordering (c, d)', () => {
     await settle();
     expect(log).toEqual(['dispatch playerDescription', 'tunnel', 'dispatch lifecycle']);
     expect(q.isHolding).toBe(true);
-    sched.frame();
+    sched.frame(); // frame 2 builds; the login stays held through the rest of this task
+    log.push('-- frame 2 ends');
+    await settle();
+    expect(q.isHolding).toBe(true);
+    sched.frame(); // frame 3 releases
+    log.push('-- frame 3 callbacks ran');
     await settle();
     expect(log).toEqual([
       'dispatch playerDescription', 'tunnel', 'dispatch lifecycle',
       'hud built',
+      '-- frame 2 ends',
+      '-- frame 3 callbacks ran',
       'startGame tunnelOpenedByGate=true',
       'afterRelease',
       'dispatch a', 'dispatch door', 'dispatch b',
@@ -284,6 +296,38 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
     expect(log).toEqual(['afterRelease']);
   });
 
+  it('a GameplayUiShow.reset() mid-wait (link-dead teardown before the gate clears): no build, resolves', async () => {
+    const sched = new FakeScheduler();
+    const log: string[] = [];
+    const gameplayUi = new GameplayUiShow(() => { log.push('build'); });
+    const hud = new HudFirstBuild<Ev>({
+      on: () => true, isLoginArrival: (e) => e === LOGIN, isShown: () => gameplayUi.isShown,
+      stillWanted: () => true, // the gate has not cleared yet
+      session: () => gameplayUi.sessionId,
+      openTunnel: () => {}, build: () => gameplayUi.enter(),
+      now: sched.now, requestFrame: sched.requestFrame, setTimer: sched.setTimer, log: () => {}, warn: () => {},
+    });
+    const p = hud.gateFor(LOGIN)!;
+    sched.frame();
+    gameplayUi.reset();
+    sched.frame(); sched.frame(); sched.advance(HUD_BUILD_DEADLINE_MS * 2);
+    expect(log).toEqual([]);
+    expect(await isSettled(p)).toBe(true);
+  });
+
+  it('frame scheduling that throws builds at once and resolves, though the gate is not holding yet', async () => {
+    const log: string[] = [];
+    const hud = new HudFirstBuild<Ev>({
+      on: () => true, isLoginArrival: (e) => e === LOGIN, isShown: () => false,
+      stillWanted: () => false, // inside gateFor: the queue sets holding only after it returns
+      openTunnel: () => {}, build: () => { log.push('build'); },
+      requestFrame: () => { throw new Error('no rAF'); }, setTimer: () => () => {}, log: () => {}, warn: () => {},
+    });
+    const p = hud.gateFor(LOGIN)!;
+    expect(log).toEqual(['build']);
+    expect(await isSettled(p)).toBe(true);
+  });
+
   it('a newer hold supersedes an older one: the older never builds', () => {
     const h = harness();
     h.hud.gateFor(LOGIN);
@@ -308,7 +352,7 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
     q = new GatedEventQueue<Ev>({ dispatch: (e) => log.push(e.id), gateFor: (e) => hud.gateFor(e) ?? null });
     q.push(LOGIN);
     q.push({ type: 'message', id: 'a' });
-    sched.frame(); sched.frame();
+    sched.frame(); sched.frame(); sched.frame();
     await settle();
     expect(log).toEqual(['player', 'a']);
     expect(q.isHolding).toBe(false);
@@ -324,6 +368,8 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
     expect(h.log).toEqual(['tunnel']);
     h.sched.advance(1);
     expect(h.log).toEqual(['tunnel', 'build']);
+    expect(await isSettled(p)).toBe(false); // the release still waits for the next frame (here: its throttled fallback)
+    h.sched.advance(1000);
     expect(await isSettled(p)).toBe(true);
     expect(h.hud.debugReadings.deadlineFired).toBe(true);
   });
@@ -333,10 +379,25 @@ describe('HUD-first hold: reset, supersede, throw, deadline (e, f, g)', () => {
     const p = h.hud.gateFor(LOGIN)!;
     h.sched.advance(2 * HUD_FRAME_FALLBACK_MS);
     expect(h.log).toEqual(['tunnel', 'build']);
+    h.sched.advance(HUD_FRAME_FALLBACK_MS);
     expect(await isSettled(p)).toBe(true);
     expect(h.hud.debugReadings.deadlineFired).toBe(false);
     h.sched.advance(HUD_BUILD_DEADLINE_MS); // the deadline was cancelled: no second build
     expect(h.log).toEqual(['tunnel', 'build']);
+  });
+});
+
+describe('HUD-first hold: the gate hooks (i)', () => {
+  it('holdingLogin is set while its hold runs; endHold reports and clears it once', () => {
+    const h = harness();
+    expect(h.hud.holdingLogin).toBe(false);
+    expect(h.hud.gateFor(OTHER_CREATE)).toBeNull();
+    expect(h.hud.holdingLogin).toBe(false); // not its hold
+    h.hud.gateFor(LOGIN);
+    expect(h.hud.holdingLogin).toBe(true);
+    expect(h.hud.endHold()).toBe(true);
+    expect(h.hud.holdingLogin).toBe(false);
+    expect(h.hud.endHold()).toBe(false);
   });
 });
 
@@ -355,6 +416,7 @@ describe('HUD-first hold: readings (h)', () => {
     h.hud.gateFor(LOGIN);
     h.sched.frame(10);
     h.sched.frame(10);
+    h.sched.frame(10); // the release frame
     const r = h.hud.debugReadings;
     expect(Object.keys(r).sort()).toEqual(KEYS);
     expect(r).toEqual({ mode: 'unsliced', steps: 1, slices: 1, maxSliceMs: 30, buildMs: 30, deadlineFired: false, startedAt: 20, endedAt: 50 });
