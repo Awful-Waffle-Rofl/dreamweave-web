@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { createGfxSettings, GFX_SOFTWARE_REASON, presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { TIER_ROWS, tierRowValues, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
-import { addTierButtons, gfxDefaultsStep, gfxResetStep, updateTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
+import { addTierButtons, chooseTier, gfxDefaultsStep, gfxResetStep, updateTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
 import { loadDomWindow } from './_harness/dom.js';
 
 class MemStorage implements Storage {
@@ -133,5 +133,47 @@ describe('tier buttons: in-place update, Reset and Defaults', () => {
     expect(rows).toEqual(tierRowValues('low', ALL_ROWS));
     expect(f.controller.get().chosen).toBe('low');
     expect({ ...f.controller.get().chosenEffects }).toEqual({ ...presetEffects('low') });
+  });
+});
+
+describe('a tier action leaves no pinned overrides, so the frame-time shed still lowers effects', () => {
+  const storedOverrides = (f: { store: MemStorage }) => JSON.parse(f.store.m.get('dw.gfx.v1')!).overrides;
+  async function withStore(chosen: GfxPreset) {
+    const store = new MemStorage();
+    const f = await fixture({ settings: { ...TIER_ROWS[chosen] }, chosen });
+    // fixture() builds its own controller; rebuild one over a store we can read.
+    const controller = createGfxSettings({ storage: store });
+    controller.setPreset(chosen);
+    return { ...f, controller, store };
+  }
+  it('chooseTier then two sheds lands on exactly the Low effects, and stores no overrides', async () => {
+    const f = await withStore('low');
+    chooseTier(f.controller, 'high');
+    f.controller.shed();
+    f.controller.shed();
+    expect(f.controller.get().active).toBe('low');
+    expect({ ...f.controller.get().effects }).toEqual({ ...presetEffects('low') });
+    expect(storedOverrides(f)).toEqual({});
+  });
+  it('a button click does the same', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low' });
+    f.controller.setEffects({ ao: true });
+    f.btn('high').click();
+    f.controller.shed();
+    f.controller.shed();
+    expect({ ...f.controller.get().effects }).toEqual({ ...presetEffects('low') });
+  });
+  it('gfxResetStep and gfxDefaultsStep drop earlier overrides too', async () => {
+    const f = await withStore('medium');
+    f.controller.setEffects({ shadows: true, ao: true });
+    gfxResetStep(f.controller, 'medium');
+    expect(storedOverrides(f)).toEqual({});
+    f.controller.setEffects({ shadows: true });
+    gfxDefaultsStep(f.controller, ALL_ROWS);
+    expect(storedOverrides(f)).toEqual({});
+    f.controller.setPreset('high');
+    f.controller.shed();
+    f.controller.shed();
+    expect({ ...f.controller.get().effects }).toEqual({ ...presetEffects('low') });
   });
 });

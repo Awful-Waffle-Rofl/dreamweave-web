@@ -147,7 +147,7 @@ import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
-import { runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
+import { readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
@@ -1700,21 +1700,16 @@ async function main() {
   if (isDreamWeave()) {
     // Best-effort: building the arguments is guarded too, so nothing here can abort main().
     try {
-    runFirstVisitDetection({
-      storage: () => { try { return window.localStorage; } catch { return null; } },
-      probe: { software: dwSoftwareGpu, gpuClass: dwGpuClass, deviceMemoryGb: dwDeviceMemoryGb },
-      now: Date.now(),
-      visibleRows: visibleTierRows(eraClientRules(activeEra).world),
-      untouched: untouchedValues(GameUI.OPTIONS_DEFAULTS, GameUI.FRESH_PROFILE_OVERRIDES),
-      readBlob: () => {
-        try {
-          const raw = window.localStorage.getItem('ac_options_settings_v1');
-          const o: unknown = raw ? JSON.parse(raw) : null;
-          return typeof o === 'object' && o !== null ? o as Record<string, unknown> : null;
-        } catch { return null; }
-      },
-      persistRows: (patch) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
-    });
+      const detectionStorage = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
+      runFirstVisitDetection({
+        storage: detectionStorage,
+        probe: { software: dwSoftwareGpu, gpuClass: dwGpuClass, deviceMemoryGb: dwDeviceMemoryGb },
+        now: Date.now(),
+        visibleRows: visibleTierRows(eraClientRules(activeEra).world),
+        untouched: untouchedValues(GameUI.OPTIONS_DEFAULTS, GameUI.FRESH_PROFILE_OVERRIDES),
+        readBlob: () => readDetectionBlob(detectionStorage),
+        persistRows: (patch) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
+      });
     } catch { /* detection is optional; the game boots on the saved or default options */ }
   }
   // Very High, and only where the era's client had the HiFi DAT (not 1999: EraWorldRules.textureDetailMenu).

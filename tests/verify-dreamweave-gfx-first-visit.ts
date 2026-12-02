@@ -2,10 +2,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { GameUI } from '../packages/renderer/src/ui/GameUI.js';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
-import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
+import { EOR_ERA_ID, eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { AC1999_WORLD_RULES, EOR_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { eraOptionsStoreKey } from '../packages/renderer/src/ui/EraOptionPrefs.js';
-import { runFirstVisitDetection, type FirstVisitDeps } from '../packages/renderer/src/dreamweave/gfx/firstVisit.js';
+import { readDetectionBlob, runFirstVisitDetection, type FirstVisitDeps } from '../packages/renderer/src/dreamweave/gfx/firstVisit.js';
 import { GFX_STORAGE_KEY } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { TIER_META_KEY } from '../packages/renderer/src/dreamweave/gfx/tierMeta.js';
 import { TIER_ROWS, tierRowValues, untouchedValues, visibleTierRows, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
@@ -122,5 +122,57 @@ describe('visibleTierRows', () => {
     const rows = visibleTierRows(EOR_WORLD_RULES);
     expect(rows.has('landscapeDrawDistance')).toBe(true);
     expect(rows.has('degradeDistance')).toBe(true);
+  });
+});
+
+
+describe('detection reads the per-era option stores too', () => {
+  const g = globalThis as { localStorage?: Storage };
+  const saved = g.localStorage;
+  afterEach(() => { if (saved === undefined) delete g.localStorage; else g.localStorage = saved; });
+
+  // The real untouched table: the blob persistOptionsPatch writes holds the real option defaults for every other row.
+  const realUntouched = untouchedValues(GameUI.OPTIONS_DEFAULTS, GameUI.FRESH_PROFILE_OVERRIDES);
+  function run(ls: MemStorage) {
+    const persisted: Record<string, number | boolean>[] = [];
+    const out = runFirstVisitDetection({
+      storage: () => ls, probe: { software: false, gpuClass: 'discrete', deviceMemoryGb: 8 }, now: 1, visibleRows: visible, untouched: realUntouched,
+      readBlob: () => readDetectionBlob(() => ls), persistRows: (p) => { persisted.push(p); },
+    });
+    return { out, persisted };
+  }
+  for (const eraId of [EOR_ERA_ID, 'ac1999-retail']) {
+    it(`a tier row the player set through persistOptionsPatch (${eraId}) makes detection ineligible and writes nothing`, () => {
+      const ls = new MemStorage();
+      g.localStorage = ls;
+      const era = eraProfile(eraId)!;
+      const defaults = eraClientRules(era).optionDefaults;
+      expect(defaults.landscapeTextureDetail).not.toBe(0);
+      GameUI.persistOptionsPatch({ landscapeTextureDetail: 0 }, { id: era.id, optionDefaults: defaults }, defaults);
+      expect('landscapeTextureDetail' in JSON.parse(ls.getItem(eraOptionsStoreKey(era.id))!)).toBe(true);
+      const { out, persisted } = run(ls);
+      expect(out).toBeNull();
+      expect(persisted).toHaveLength(0);
+      expect(ls.getItem(GFX_STORAGE_KEY)).toBeNull();
+      expect(ls.getItem(TIER_META_KEY)).toBeNull();
+    });
+  }
+  it('control: persistOptionsPatch of a non-tier key leaves detection eligible', () => {
+    const ls = new MemStorage();
+    g.localStorage = ls;
+    const era = eraProfile(EOR_ERA_ID)!;
+    const defaults = eraClientRules(era).optionDefaults;
+    GameUI.persistOptionsPatch({ chatFontSize: 3 }, { id: era.id, optionDefaults: defaults }, defaults);
+    expect(run(ls).out).toBe('high');
+  });
+  it('an era entry holding only non-tier keys stays eligible', () => {
+    const ls = new MemStorage();
+    ls.setItem(eraOptionsStoreKey('ac1999-retail'), JSON.stringify({ someOtherEraKey: true }));
+    expect(run(ls).out).toBe('high');
+  });
+  it('a malformed era entry is ignored', () => {
+    const ls = new MemStorage();
+    ls.setItem(eraOptionsStoreKey('ac1999-retail'), '{not json');
+    expect(run(ls).out).toBe('high');
   });
 });

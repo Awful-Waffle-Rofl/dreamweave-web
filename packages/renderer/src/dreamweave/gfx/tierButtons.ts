@@ -7,7 +7,7 @@
  * the chosen tier's values, nothing is lit and a "Custom" caption shows.
  */
 import { GFX_PRESET_ORDER, type GfxController, type GfxPreset } from './contract.js';
-import { GFX_SOFTWARE_REASON, presetEffects } from './GfxSettings.js';
+import { GFX_SOFTWARE_REASON } from './GfxSettings.js';
 import { deriveTier, tierRowValues, type TierRowKey } from './qualityTiers.js';
 
 export const GFX_PRESET_LABELS: Readonly<Record<GfxPreset, string>> = {
@@ -27,12 +27,11 @@ export interface TierButtonsHost {
 }
 
 /**
- * Choose a tier with no per-effect overrides. setEffects can only set booleans, so "no overrides" is every effect
- * patched to the tier's own preset value: the stored overrides then equal the preset.
+ * Choose a tier with no per-effect overrides (setPreset's clearOverrides). Pinning every effect as an override
+ * instead would stop the frame-time shed from lowering anything.
  */
 export function chooseTier(controller: GfxController, tier: GfxPreset): void {
-  controller.setEffects({ ...presetEffects(tier) });
-  controller.setPreset(tier);
+  controller.setPreset(tier, { clearOverrides: true });
 }
 
 function paintTierButton(btn: HTMLElement, lit: boolean, recommended: boolean): void {

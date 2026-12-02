@@ -10,7 +10,7 @@ export type TierRowKey =
   | 'landscapeTextureDetail' | 'environmentTextureDetail' | 'textureFiltering' | 'landscapeDrawDistance'
   | 'buildingDetailTextures' | 'landscapeDetailTextures' | 'adaptiveDegrade' | 'adaptiveDegradeBias' | 'degradeDistance';
 
-const TIER_ROW_KEYS: readonly TierRowKey[] = [
+export const TIER_ROW_KEYS: readonly TierRowKey[] = [
   'landscapeTextureDetail', 'environmentTextureDetail', 'textureFiltering', 'landscapeDrawDistance',
   'buildingDetailTextures', 'landscapeDetailTextures', 'adaptiveDegrade', 'adaptiveDegradeBias', 'degradeDistance',
 ];
