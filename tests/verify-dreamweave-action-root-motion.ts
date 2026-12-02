@@ -16,7 +16,7 @@
  * localSequenceStep. The synthetic table runs in CI; the real-DAT block pins the
  * measured numbers where the DATs are present.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
@@ -26,9 +26,11 @@ import { CharacterAnimController } from '../packages/renderer/src/animation/Char
 import { MotionCommand, MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { localSequenceStep } from '../packages/renderer/src/player/LocalSequenceStep.js';
-import { applyServerForwardToLocalPlayer } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { applyServerForwardToLocalPlayer, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import { isActionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import {
-  configureRemoteSequence, installActionRootMotionRule, isAttackOrCastMotion, nodeCarriesRootMotion,
+  configureRemoteSequence, installActionRootMotionRule, isAttackOrCastMotion, nodeCarriesRootMotion, wireActionRootMotion,
 } from '../packages/renderer/src/dreamweave/world/actionRootMotion.js';
 import { ObjectDescriptionFlag } from '@ac/shared';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -49,11 +51,11 @@ const A = { READY: 0x03002001, RUN: 0x03002002, R2RUN: 0x03002003, RUN2R: 0x0300
 const STEP: Record<number, number> = { [A.READY]: 0, [A.RUN]: 0.1, [A.R2RUN]: 0.05, [A.RUN2R]: 0.05, [A.AIM]: -0.01, [A.RELOAD]: -0.005, [A.GESTURE]: -0.004, [A.WINDUP]: 0.01, [A.SWING]: 0.02 };
 const FRAMES: Record<number, number> = { [A.AIM]: 18, [A.RELOAD]: 40, [A.GESTURE]: 40 };
 
-function anim(id: number): Animation {
+function anim(id: number, steps: Record<number, number> = STEP): Animation {
   const n = FRAMES[id] ?? 12;
   const frame = (y: number) => ({ origin: { x: 0, y, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
   const partFrames = Array.from({ length: n }, () => ({ frames: [frame(0)], hooks: [] }));
-  const posFrames = STEP[id] ? Array.from({ length: n }, () => frame(STEP[id])) : [];
+  const posFrames = steps[id] ? Array.from({ length: n }, () => frame(steps[id])) : [];
   return { id, flags: 0, numParts: 1, numFrames: n, posFrames, partFrames } as unknown as Animation;
 }
 const md = (animId: number, framerate = 30, lowFrame = 0, highFrame = -1): MotionData =>
@@ -96,6 +98,8 @@ interface Rig {
   cam: CameraController;
   /** Advance the main loop's order for `ms`: CameraController (the sequence step moves the body), then the anim controller. */
   run(ms: number): void;
+  /** One main-loop frame of `dt` seconds (a long hitch: one sequence update crosses several nodes). */
+  tick(dt: number): void;
   /** A server forward command for our character (ServerObjectManager -> applyServerForwardToLocalPlayer). */
   server(cmd: number, speed?: number): void;
   /** Horizontal distance from the start (m), and the largest seen so far. */
@@ -122,17 +126,18 @@ function rigOn(mm: MotionManager, style: number, rule: boolean): Rig {
         maxMoved = Math.max(maxMoved, dist());
       }
     },
+    tick(dt) { cam.update(dt); anim.update(dt, cam); maxMoved = Math.max(maxMoved, dist()); },
     server(cmd, speed = 1) { applyServerForwardToLocalPlayer(mm, wire(cmd), speed, style); },
     get moved() { return dist(); },
     get maxMoved() { return maxMoved; },
   };
 }
 
-function syntheticRig(style: number, rule: boolean): Rig {
+function syntheticRig(style: number, rule: boolean, steps: Record<number, number> = STEP): Rig {
   const mm = new MotionManager({ getFileData: () => null } as never);
   mm.setMotionTable(syntheticTable());
   const cache = (mm as unknown as { animationCache: Map<number, Animation> }).animationCache;
-  for (const id of Object.values(A)) cache.set(id, anim(id));
+  for (const id of Object.values(A)) cache.set(id, anim(id, steps));
   expect(mm.setStanceFromId(style)).toBe(true);
   return rigOn(mm, style, rule);
 }
@@ -204,10 +209,40 @@ describe('DreamWeave: attack and cast nodes do not move the local player (synthe
   });
 });
 
+describe('DreamWeave: one long update that crosses from an attack node into locomotion', () => {
+  /**
+   * Aim held, the server's Ready (link AimHigh60 -> Ready plays), W pressed (Ready -> Run queued behind it),
+   * then ONE 0.5 s update: it finishes the aim link and runs on into the start link. The rule is decided per
+   * node, so the frames after the boundary still move the body - exactly as far as with an aim link that never
+   * carried pos-frames.
+   */
+  function crossing(rule: boolean, steps: Record<number, number>): Rig {
+    const r = syntheticRig(BOW, rule, steps);
+    r.server(AimHigh60); r.run(400);
+    r.server(READY);
+    r.cam.simulateKeyDown('KeyW');
+    r.tick(FRAME); // the controller asks for the run; it queues behind the playing aim link
+    expect(r.mm.isPlayingAction).toBe(true);
+    r.tick(0.5);
+    return r;
+  }
+
+  it('the run start link frames after the boundary move the body; the aim frames before it do not', () => {
+    const withRule = crossing(true, STEP);
+    const reference = crossing(false, { ...STEP, [A.AIM]: 0 });
+    expect(reference.moved).toBeGreaterThan(0.05);
+    expect(withRule.moved).toBeCloseTo(reference.moved, 12);
+    // Control: the same long update without the rule mixes the aim link's backwards frames in.
+    const without = crossing(false, STEP);
+    expect(Math.abs(without.moved - reference.moved)).toBeGreaterThan(0.005);
+  });
+});
+
 describe('isAttackOrCastMotion / nodeCarriesRootMotion', () => {
   it('classifies attacks and casts, never locomotion', () => {
     for (const m of [MotionCommand.SlashHigh, MotionCommand.Shoot, RELOAD, MotionCommand.AimLevel, MotionCommand.AimLow90,
-      MotionCommand.MagicBlast, MotionCommand.MagicPray, MotionCommand.CastSpell, MagicPowerUp01]) {
+      MotionCommand.MagicBlast, MotionCommand.MagicPray, MotionCommand.CastSpell, MotionCommand.UseMagicStaff,
+      MotionCommand.UseMagicWand, MagicPowerUp01]) {
       expect(isAttackOrCastMotion(m), m.toString(16)).toBe(true);
     }
     for (const m of [READY, WALK, RUN, MotionCommand.WalkBackwards, MotionCommand.TurnRight, MotionCommand.SideStepRight,
@@ -228,8 +263,54 @@ describe('isAttackOrCastMotion / nodeCarriesRootMotion', () => {
   });
 });
 
-describe('configureRemoteSequence: remote players get the rule, other objects keep retail root motion', () => {
-  it('installs on a player, not on a creature', () => {
+describe('wiring: the hook points main.ts uses reach the sequences', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function baseData(guid: number, objectDescFlags: number) {
+    return {
+      guid, name: 'Obj', weenieClassId: 1, itemType: 0x10, position: { landblock: 0x00000001, x: 0, y: 0, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 }, setupId: 0x02000001,
+      motionTableId: 0x09000001, iconId: 0, physicsState: 0, objectDescFlags, radarColor: 0, radarBehavior: 0,
+      basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], containerId: 0,
+      wielderId: 0, currentWieldedLocation: 0, parentLocation: 0, validLocations: 0, stackSize: 0,
+      maxStackSize: 0, value: 0, burden: 0, uiEffects: 0, usable: 0, velocityX: 0, velocityY: 0,
+      velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0,
+      defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
+    } as never;
+  }
+  function objectManager(): ServerObjectManager {
+    const twoParts = () => {
+      const g = new THREE.Group();
+      for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
+      return g;
+    };
+    const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    som.setPortalDb({ getFileData: () => null, masterMapId: 0 } as never);
+    vi.spyOn(AnimatedEntity.prototype, 'initFromMotionTable').mockReturnValue(true);
+    return som;
+  }
+
+  it('a remote player created by the object manager gets the rule; a creature keeps retail root motion', () => {
+    const som = objectManager();
+    wireActionRootMotion(true, { objects: som });
+    som.createObject(baseData(0x50000011, ObjectDescriptionFlag.Player));
+    som.createObject(baseData(0x80000022, 0));
+    expect(som.getAnimated(0x50000011)?.motionManager.rootMotionFilter).toBe(nodeCarriesRootMotion);
+    expect(som.getAnimated(0x80000022)?.motionManager.rootMotionFilter).toBeNull();
+  });
+
+  it('the local player\'s sequence gets the rule in the DreamWeave edition only', () => {
+    const dw = new MotionManager({ getFileData: () => null } as never);
+    wireActionRootMotion(true, { localPlayer: dw });
+    expect(dw.rootMotionFilter).toBe(nodeCarriesRootMotion);
+    const upstream = new MotionManager({ getFileData: () => null } as never);
+    const som = objectManager();
+    wireActionRootMotion(false, { localPlayer: upstream, objects: som });
+    expect(upstream.rootMotionFilter).toBeNull();
+    expect(som.onAnimatedObjectReady).toBeNull();
+  });
+
+  it('configureRemoteSequence installs on a player, not on a creature', () => {
     const player = new MotionManager({ getFileData: () => null } as never);
     const creature = new MotionManager({ getFileData: () => null } as never);
     configureRemoteSequence({ objectDescFlags: ObjectDescriptionFlag.Player }, player);
@@ -266,6 +347,21 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('DreamWeave: attack root motion o
       expect(r.maxMoved).toBeLessThan(1e-9);
     });
   }
+
+  it('every link whose target is an Action-class command carries no root motion (inner keys keep their class bits)', () => {
+    const T = new MotionManager(openDat(DAT_PATHS.portal)).loadMotionTable(HUMAN_MOTION_TABLE)!;
+    let checked = 0;
+    const leaks: string[] = [];
+    for (const [outer, inner] of T.links) {
+      for (const [to, data] of inner) {
+        if (!isActionCommand(to >>> 0)) continue;
+        checked++;
+        if (nodeCarriesRootMotion(T, data)) leaks.push(`${(outer >>> 0).toString(16)} -> ${(to >>> 0).toString(16)}`);
+      }
+    }
+    expect(checked).toBeGreaterThan(100);
+    expect(leaks).toEqual([]);
+  });
 
   it('a run start / stop in the bow stance is unchanged by the rule', () => {
     const withRule = realRig(BOW, true);

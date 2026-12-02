@@ -30,6 +30,7 @@
  */
 import type { MotionData, MotionTable } from '@ac/dat-parser/file-types/MotionTable.js';
 import type { MotionManager } from '../../animation/MotionManager.js';
+import type { ServerObject } from '../../world/ServerObjectManager.js';
 import { ObjectDescriptionFlag } from '@ac/shared';
 import { MotionCommand, isActionCommand, motionCommandFromWireIndex } from '../../animation/MotionCommands.js';
 
@@ -43,22 +44,25 @@ export function isAttackOrCastMotion(command: number): boolean {
   return m === MotionCommand.CastSpell >>> 0 || m === MotionCommand.UseMagicStaff >>> 0 || m === MotionCommand.UseMagicWand >>> 0;
 }
 
-/** A table key's command: its low 16 bits are the command's index (MotionManager.compositeKey). */
+/** A cycle / modifier key or a link's outer key: (style << 16) | the command's index (MotionManager.compositeKey). */
 const commandOfKey = (key: number): number => (motionCommandFromWireIndex(key & 0xffff) ?? key) >>> 0;
+/**
+ * A link's inner key is a full MotionCommand id: keep its class bits. Looked up by index, the Action-class
+ * 0x10000110 / 0x10000111 (Ready links in 0x09000001) resolved to the enum's 0x0900011x and escaped the rule.
+ */
+const commandOfLinkTarget = (key: number): number => ((key >>> 24) !== 0 ? key >>> 0 : commandOfKey(key));
 
 const nodeMovesCache = new WeakMap<MotionTable, Map<MotionData, boolean>>();
 
 /** Every MotionData of `table` with whether it may move the body (built once per table). */
 function indexTable(table: MotionTable): Map<MotionData, boolean> {
   const index = new Map<MotionData, boolean>();
-  const note = (data: MotionData, ...ends: number[]) => {
-    const moves = !ends.some((k) => isAttackOrCastMotion(commandOfKey(k)));
-    // A MotionData filed under two keys moves only if every filing allows it.
-    index.set(data, (index.get(data) ?? true) && moves);
+  const note = (data: MotionData, ...commands: number[]) => {
+    index.set(data, !commands.some(isAttackOrCastMotion));
   };
-  for (const [key, data] of table.cycles) note(data, key);
-  for (const [key, data] of table.modifiers) note(data, key);
-  for (const [outer, inner] of table.links) for (const [to, data] of inner) note(data, outer, to);
+  for (const [key, data] of table.cycles) note(data, commandOfKey(key));
+  for (const [key, data] of table.modifiers) note(data, commandOfKey(key));
+  for (const [outer, inner] of table.links) for (const [to, data] of inner) note(data, commandOfKey(outer), commandOfLinkTarget(to));
   return index;
 }
 
@@ -89,4 +93,18 @@ export function installActionRootMotionRule(mm: MotionManager): void {
  */
 export function configureRemoteSequence(obj: { objectDescFlags: number }, mm: MotionManager): void {
   if (obj.objectDescFlags & ObjectDescriptionFlag.Player) installActionRootMotionRule(mm);
+}
+
+/**
+ * main.ts's DreamWeave hook points, in one place: the local player's sequence (`localPlayer`, once its motion
+ * table is loaded) and every remote sequence the object manager builds (`objects`). Does nothing outside the
+ * DreamWeave edition (`dreamWeave` false): upstream keeps retail's root motion.
+ */
+export function wireActionRootMotion(
+  dreamWeave: boolean,
+  targets: { localPlayer?: MotionManager; objects?: { onAnimatedObjectReady: ((obj: ServerObject, mm: MotionManager) => void) | null } },
+): void {
+  if (!dreamWeave) return;
+  if (targets.localPlayer) installActionRootMotionRule(targets.localPlayer);
+  if (targets.objects) targets.objects.onAnimatedObjectReady = configureRemoteSequence;
 }
