@@ -2698,7 +2698,7 @@ async function main() {
   const arrivalRing = createArrivalRing(landblockObjects);
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
-  const endArrivalTunnel = () => { arrivalRing.continueBegan(performance.now()); gameUI.endPortalSpace(); };
+  const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
   // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
   // behind the portal-space cover (scene/RendererWarmup.ts).
   if (sceneManager.renderer) {

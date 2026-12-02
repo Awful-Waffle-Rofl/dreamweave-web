@@ -527,6 +527,30 @@ describe('(l) the deadline is anchored at CONTINUE\'s start', () => {
     expect(ring.debugReadings.continueDelayMs).toBe(1000);
   });
 
+  it('endArrival (main.ts endArrivalTunnel) arms the deadline BEFORE ending the portal space, and ends it exactly once', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    const seen: Array<number | null> = [];
+    ring.endArrival(2000, () => { seen.push(ring.debugReadings.continueDelayMs); });
+    expect(seen).toEqual([2000]); // called once, with the anchor already set
+    st.loadNowCalls.length = 0;
+    expect(ring.holdTunnel(2000 + ARRIVAL_DEADLINE_MS - 1)).toBe(true);
+    expect(ring.holdTunnel(2000 + ARRIVAL_DEADLINE_MS)).toBe(false); // end + 4500, not the 15 s cap
+    expect(st.loadNowCalls.length).toBe(5);
+  });
+
+  it('endArrival with the switch off (and on a sealed arrival) still ends the portal space once', () => {
+    for (const [enabled, sealed] of [[false, false], [true, true]] as const) {
+      const ring = new ArrivalRing(fakeStreamer(), () => enabled);
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0, sealed);
+      let calls = 0;
+      ring.endArrival(10, () => { calls++; });
+      expect(calls).toBe(1);
+      expect(ring.holdTunnel(11)).toBe(false);
+    }
+  });
+
   it('switch off: continueBegan does nothing and the hold stays false', () => {
     const st = fakeStreamer();
     const ring = new ArrivalRing(st, () => false);

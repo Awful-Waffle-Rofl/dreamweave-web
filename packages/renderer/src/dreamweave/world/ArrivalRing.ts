@@ -122,7 +122,10 @@ export interface ArrivalReadings {
   flushFired: boolean;
   /** Blocks the flush built (loadNow calls). */
   flushCount: number;
-  /** How long the tunnel hold lasted from the arrival, ms (null while it holds or with the hold off). */
+  /**
+   * How long the tunnel hold lasted, ms, counted from the ARRIVAL (null while it holds or with the hold off).
+   * The part of it inside CONTINUE is holdMs - continueDelayMs.
+   */
   holdMs: number | null;
   /** From the arrival to CONTINUE's start (continueBegan), ms (null until then, or with the hold off). */
   continueDelayMs: number | null;
@@ -309,6 +312,17 @@ export class ArrivalRing {
     this.continueAt = now;
     this.readings.continueDelayMs = now - this.beganAt;
     this.deadline = Math.min(this.deadline ?? Infinity, now + ARRIVAL_DEADLINE_MS);
+  }
+
+  /**
+   * main.ts's EndTeleportAnimation at both arrival sites: arm the deadline
+   * (continueBegan) and THEN end the portal space, so the tunnel's first
+   * CONTINUE tick already sees it. `endPortalSpace` runs exactly once, also
+   * with the switch off or no hold.
+   */
+  endArrival(now: number, endPortalSpace: () => void): void {
+    this.continueBegan(now);
+    endPortalSpace();
   }
 
   /** The portal tunnel's hold (GameUI portalTunnelHold): true while ring blocks are pending, never past the deadline. */
