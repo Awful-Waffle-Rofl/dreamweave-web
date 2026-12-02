@@ -59,6 +59,8 @@ export interface GfxWorldEnv {
   timeOfDay(): number;
   /** Seconds of retail cloud scroll (SkyboxRenderer.cloudTime; held by freezeTimeOfDay), 0 before the sky exists. */
   cloudTime(): number;
+  /** The absolute game day the day group was chosen for (SkyboxRenderer.currentAbsoluteDay; steps at midnight), 0 before the sky exists. */
+  absoluteDay(): number;
   /** The indoor-view multipass is drawing (SceneManager.indoorView is non-null), including its outside backdrop pass. */
   indoorView(): boolean;
   /** The world ambient light (SkyboxRenderer.ambient), or null when there is none. */
@@ -87,6 +89,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   skyObjects: () => null,
   timeOfDay: () => 0.5,
   cloudTime: () => 0,
+  absoluteDay: () => 0,
   indoorView: () => false,
   ambient: () => null,
   skyColors: () => null,
@@ -98,7 +101,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
   skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
-    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly cloudTime?: number;
+    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly cloudTime?: number; readonly currentAbsoluteDay?: number;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
@@ -122,6 +125,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     skyObjects: () => src.skybox.skyObjectsGroup ?? null,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,
     cloudTime: () => src.skybox.cloudTime ?? 0,
+    absoluteDay: () => src.skybox.currentAbsoluteDay ?? 0,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
     ambient: () => src.skybox.ambient ?? null,

@@ -35,6 +35,7 @@ import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxR
 import { installShadows } from './shadows/index.js';
 import { installFoliage } from './foliage/index.js';
 import { installSky } from './sky/index.js';
+import { installClearNights } from './sky/clearNights.js';
 import { installClouds } from './clouds/index.js';
 import { installSkyDetail } from './skydetail/index.js';
 import { installSmooth } from './smooth/index.js';
@@ -109,7 +110,7 @@ export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights
  * night sky, the cut-out edges, then Enhanced water. Water is LAST so its frame hook (the High mirror) runs after every
  * other phase has set up the frame.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installFoliage, installWater];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installFoliage, installWater];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;
