@@ -24,7 +24,7 @@
  * frame (shownBlocks, shownModels) and every row of the `settled` sample (taken SETTLED_OFFSET_MS after state 0 begins); the state-4,
  * state-0 and state-5 object rows and the warm-start scene rows are printed as outcomes, not gated. The default gate is unchanged.
  *
- * Exact rows (content.collisionKeys@state4, content.terrainMeshes@state5; EXACT_ROW in the lib) are outcomes under EVERY gate and never decide
+ * Exact rows (content.collisionKeys@state5, content.terrainMeshes@state5; EXACT_ROW in the lib) are outcomes under EVERY gate and never decide
  * comparability. They are checked for exact equality over all runs of both sides: a HARD-FAIL block lists each row with more than one distinct value or
  * missing in some run; a row one whole side lacks (an older build) is skipped. collisionKeys is a COUNT, so equal counts do not prove identical key
  * sets: the P4 golden test is the real proof.

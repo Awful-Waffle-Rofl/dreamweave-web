@@ -899,7 +899,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 /** Content rows only the arrival gate reads: what is SHOWN at state 5's first frame, and everything at the settled sample. `prefix` is '' or '<stop>.'. */
 function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: ContentSize | null): RunMeasures {
   const out: RunMeasures = {};
-  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
+  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes', 'collisionKeys']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'shownBlocks', 'shownModels']) out[`content.${prefix}${k}@settled`] = num(settled?.[k]);
   return out;
 }
@@ -950,8 +950,9 @@ function hudMeasures(hud: unknown): RunMeasures {
  * The `drain.*` measures: window.__ac.drain (the gate drain after a release; shape { mode, events, slices, maxSliceMs, totalMs, deadlineFired, startedAt, endedAt })
  * as read at state 5's first frame. Same rules as hud.*: booleans become 1 / 0, every row is null when the build or the file has none.
  * mode is mapped through HUD_MODE's table: off = 0, sliced = 2; 1 (unsliced) is unused for the drain. Unknown names give null.
- * A reading with mode 0, events 0 and startedAt null means "no backlog" (the drain was off, or nothing was queued at release): zeros there are
- * real readings, not missing ones; only an absent or non-object drain gives null.
+ * events 0 with endedAt set is an empty backlog (a release with nothing queued gives events 0, slices 0, startedAt and endedAt both the release time),
+ * so drain.endedBeforeState5 reads 1 there: read it together with drain.events. startedAt null means no release has happened. Zeros are real
+ * readings, not missing ones; only an absent or non-object drain gives null.
  */
 export const DRAIN_FIELDS = ['mode', 'events', 'slices', 'maxSliceMs', 'totalMs', 'deadlineFired'] as const;
 /** drain.endedBeforeState5 is derived from endedAt (as hud.endedBeforeState5 is) and is not in DRAIN_FIELDS. */
@@ -1123,17 +1124,22 @@ export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
 const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing)|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
 /**
- * The exact rows: `content.[<stop>.]collisionKeys@state4` and `content.[<stop>.]terrainMeshes@state5`. They are named content.* (what was in
+ * The exact rows: `content.[<stop>.]collisionKeys@state5` and `content.[<stop>.]terrainMeshes@state5`. Both are read at state 5's first frame: the ring hold keeps
+ * the tunnel until every ring block is shown, so the ring is complete there. collisionKeys@state4 is sampled at state 4's first frame while ring blocks may
+ * still be pumping, so it is timing noise within one arm: it stays a plain outcome row (NOT_GATED_ROW), never checked.
+ * They are named content.* (what was in
  * the world) but are NOT part of the 10% content gate under any gate: a 10% band accepts a 760 vs 800 collision-key shortfall, which is
  * exactly the regression collision-first must not cause. They are reported as outcomes and checked for exact equality instead
  * (CompareResult.exactMismatch; perf-compare exits EXACT_MISMATCH_EXIT). collisionKeys is a COUNT, so equal counts do not prove identical
  * key sets: the P4 golden test (key list equal to origin/main's loadNow) is the real proof, this row only catches a count that moved.
  */
-export const EXACT_ROW = /^content\.(?:.+\.)?(?:collisionKeys@state4|terrainMeshes@state5)$/;
+export const EXACT_ROW = /^content\.(?:.+\.)?(?:collisionKeys|terrainMeshes)@state5$/;
+/** content.collisionKeys@state4: reported, never gated and never exact-checked (see EXACT_ROW). */
+const NOT_GATED_ROW = /^content\.(?:.+\.)?collisionKeys@state4$/;
 /** perf-compare's exit code when the files are comparable but an exact row differs (3 is "not comparable"; if both, 3 wins and the exact block is still printed). */
 export const EXACT_MISMATCH_EXIT = 4;
 /** content: the 10% gate; outcome: reported, never gated (state-like rows, counts of things present, the exact rows); cost: everything else. */
-export const measureKind = (k: string): MeasureKind => (EXACT_ROW.test(k) ? 'outcome' : k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
+export const measureKind = (k: string): MeasureKind => (EXACT_ROW.test(k) || NOT_GATED_ROW.test(k) ? 'outcome' : k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
 
 /** `default`: the state-4 rows gate (unchanged). `arrival`: the state-5 shown rows and the settled rows gate; every other content row is reported as an outcome. */
 export type CompareGate = 'default' | 'arrival';
@@ -1526,5 +1532,5 @@ export function parkMismatch(expected: number | undefined, settled: unknown): Ru
   return got === expected ? null : { reason: `--expect-models ${expected}: landblockModelsPlaced@settled was ${got}, so the character was not parked where the run expects (re-park with @exitinstance, then the teleloc, before every cycle)` };
 }
 
-/** The exit code perf-login-hitch and hitch-probe use for a run marked invalid (its JSON is still written). */
+/** The exit code perf-login-hitch and hitch-probe use for a run marked invalid (its JSON is still written). perf-compare is a different tool and uses exit 4 for an exact mismatch (EXACT_MISMATCH_EXIT). */
 export const INVALID_RUN_EXIT: number = 4;
