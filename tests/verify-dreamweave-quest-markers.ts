@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { indoorCellOf, isViewerCell, type IndoorViewContext } from '../packages/renderer/src/scene/IndoorView.js';
 import { QUEST_STATUS_SUBSCRIBE, QUEST_STATUS_UPDATE, QuestStatus, type QuestStatusUpdate } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 import { QuestStatusStore } from '../packages/renderer/src/dreamweave/quests/questStatusStore.js';
 import { QuestStatusFeed, buildSubscribeMessage } from '../packages/renderer/src/dreamweave/quests/questStatusFeed.js';
@@ -13,7 +14,10 @@ import {
   QUEST_MARKER_COLORS, QUEST_MARKER_GAP, QUEST_MARKER_MAX, QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject,
 } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestMarkerOverlay, questMarkerLook } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
-import { OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, askHookEnd, bangGeometry, matcap } from '../packages/renderer/src/dreamweave/quests/questGlyphMesh.js';
+import {
+  ASK_HALF, ASK_PATH, CHAMFER_WIDTH, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, askHookEnd, bangGeometry, grow, matcap,
+  strokeOutline, type P,
+} from '../packages/renderer/src/dreamweave/quests/questGlyphMesh.js';
 import { installMirrorAwareCulling, mirrorCameraX, type MirrorCullingRenderer } from '../packages/renderer/src/scene/WorldMirror.js';
 import { GatedEventQueue } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import { nametagHeight } from '../packages/renderer/src/scene/Nametags.js';
@@ -239,12 +243,12 @@ describe('QuestMarkerOverlay', () => {
     expect(out1.geometry.index!.count).toBeLessThan(b1.geometry.index!.count / 1.5); // coarser outline shell
   });
 
-  it('pools: a removed marker group is reused, and clear removes the group from the scene', () => {
+  it('pools: a removed marker is reused, and clear removes every marker root from the scene', () => {
     const scene = new THREE.Scene();
     const o = new QuestMarkerOverlay(scene, mk);
-    expect(scene.children).not.toContain(o.group);
+    expect(scene.children).toEqual([]);
     o.setMarkers([choice(1, 1), choice(2, 1), choice(3, 3)]);
-    expect(scene.children).toContain(o.group);
+    expect(scene.children).toEqual([o.markerOf(1), o.markerOf(2), o.markerOf(3)]); // each root top-level
     const g2 = o.markerOf(2)!;
     o.setMarkers([choice(1, 2), choice(3, 3)]); // 1 turns grey, 2 gone
     expect(o.count).toBe(2);
@@ -253,7 +257,28 @@ describe('QuestMarkerOverlay', () => {
     expect(o.markerOf(4)).toBe(g2);
     o.clear();
     expect(o.count).toBe(0);
-    expect(scene.children).not.toContain(o.group);
+    expect(scene.children).toEqual([]);
+  });
+
+  it('indoors: a marker draws in its NPC\'s cell pass, not the landscape backdrop the depth clear erases', () => {
+    const scene = new THREE.Scene();
+    const o = new QuestMarkerOverlay(scene, mk);
+    o.setMarkers([choice(1, 1, 2.2), choice(2, 1, 2.2)]);
+    // NPC 1 stands inside cell 0xA9B40151 (x < 10), NPC 2 outdoors.
+    o.follow((g) => (g === 1 ? { x: 5, y: 1, z: 7 } : { x: 50, y: 1, z: 7 }), camera());
+    const asked: number[][] = [];
+    const ctx = {
+      blockKey: 0xA9B4, cells: new Set([0x151]), playerCellId: 0xA9B40151,
+      cellAt: (x: number, y: number, z: number) => { asked.push([x, y, z]); return x < 10 ? 0xA9B40151 : 0; },
+    } as IndoorViewContext;
+    expect(indoorCellOf(o.markerOf(1)!, ctx)).toBe(0xA9B40151);
+    expect(isViewerCell(indoorCellOf(o.markerOf(1)!, ctx) as number, ctx)).toBe(true);
+    expect(indoorCellOf(o.markerOf(2)!, ctx)).toBe(0);
+    // The cell is looked up at the NPC's own position (three (x, y, z) = AC (x, z, y)), not the raised glyph.
+    expect(asked[0][0]).toBe(5);
+    expect(asked[0][1]).toBe(7);
+    expect(asked[0][2]).toBeGreaterThan(1);
+    expect(asked[0][2]).toBeLessThan(1 + 2.2);
   });
 
   it('a pooled marker reused for the other glyph kind takes that kind\'s geometry', () => {
@@ -304,9 +329,9 @@ describe('QuestMarkerOverlay', () => {
     o.dispose();
     expect(freed.size).toBe(resources.length);
     expect(o.count).toBe(0);
-    expect(scene.children).not.toContain(o.group);
+    expect(scene.children).toEqual([]);
     o.setMarkers([choice(1, 1)]);
-    expect(scene.children).toContain(o.group);
+    expect(scene.children).toEqual([o.markerOf(1)]);
     const [out2, body2] = meshesOf(o.markerOf(1)!);
     expect(body2.geometry).not.toBe(body.geometry);
     expect(body2.material).not.toBe(body.material);
@@ -370,6 +395,38 @@ describe('QuestMarkerOverlay', () => {
     expect(QUEST_MARKER_STYLE).toBe('gloss');
     expect(OUTLINE_PAD).toEqual({ gloss: 0.012, toon: 0.02 });
   });
+});
+
+// -- glyph geometry ----------------------------------------------------------
+
+describe('quest glyph geometry', () => {
+  /** Indices of non-adjacent edge pairs of a closed polygon that cross. */
+  function crossings(poly: readonly P[]): string[] {
+    const n = poly.length, out: string[] = [];
+    const side = (a: P, b: P, c: P) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue; // adjacent through the closing edge
+      const [a, b, c, d] = [poly[i], poly[(i + 1) % n], poly[j], poly[(j + 1) % n]];
+      if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) out.push(`${i}-${j}`);
+    }
+    return out;
+  }
+
+  it('the "?" stroke and its outline shell never cross themselves, for either style\'s pad', () => {
+    const stroke = strokeOutline(ASK_PATH, ASK_HALF);
+    expect(crossings(stroke)).toEqual([]);
+    for (const pad of Object.values(OUTLINE_PAD)) expect(crossings(grow(stroke, CHAMFER_WIDTH + pad))).toEqual([]);
+  });
+
+  for (const [name, build] of [['"?"', askGeometry], ['"!"', bangGeometry]] as const) {
+    it(`the ${name} body sits on y = 0 and stays under 0.5 m`, () => {
+      const g = build(0);
+      g.computeBoundingBox();
+      expect(g.boundingBox!.min.y).toBeGreaterThanOrEqual(-1e-3);
+      expect(g.boundingBox!.min.y).toBeLessThan(0.01);
+      expect(g.boundingBox!.max.y).toBeLessThanOrEqual(0.5);
+    });
+  }
 });
 
 // -- the mirror: handedness and face culling -------------------------------
@@ -472,9 +529,8 @@ describe('quest markers through the mirrored world camera', () => {
         // BackSide draws only GL back faces: a camera-facing (true front) triangle must be a GL front, so skipped.
         if (towardCamera) { facing++; expect(isGlFront).toBe(true); } else { away++; expect(isGlFront).toBe(false); }
       }
-      // The shell is an unchamfered prism, so the floor is low: the faceted "!" shell has 9 camera-facing triangles.
-      expect(facing).toBeGreaterThan(5);
-      expect(away).toBeGreaterThan(5);
+      // The shell is an unchamfered prism: these are its exact triangle counts each way (a dropped face fails).
+      expect([facing, away]).toEqual(name === '"?"' ? [28, 36] : [9, 19]);
     });
   }
 

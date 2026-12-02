@@ -1,7 +1,7 @@
 /**
  * Quest markers over NPCs (modelled on scene/Nametags.ts NametagOverlay): pooled small 3D glyphs, chosen four
  * times a second (chooseQuestMarkers) and following their objects every frame. Each marker is a root Group at the
- * follow position holding an inner Group (yaw toward the camera, and the mirror) with two meshes: a
+ * follow position (a top-level scene child, so the indoor two-pass draw puts it with its NPC's cell) holding an inner Group (yaw toward the camera, and the mirror) with two meshes: a
  * black BackSide outline shell and the matcap-shaded body. Geometry is shared per glyph kind and materials per
  * status, so a marker costs two draws and no allocations. Matcaps do not read world lights, so the look is the
  * same by day and night.
@@ -38,8 +38,10 @@ interface Marker {
   lift: number;
 }
 
+/** Name of every marker root (a top-level scene child). */
+export const QUEST_MARKER_NAME = 'quest-marker';
+
 export class QuestMarkerOverlay {
-  readonly group = new THREE.Group();
   private markers = new Map<number, Marker>();
   private pool: Marker[] = [];
   private bodyGeo = new Map<QuestGlyphKind, THREE.BufferGeometry>();
@@ -53,9 +55,7 @@ export class QuestMarkerOverlay {
   constructor(
     private readonly scene: THREE.Object3D,
     private readonly matcaps: QuestMatcapFactory = canvasQuestMatcapFactory,
-  ) {
-    this.group.name = 'quest-markers';
-  }
+  ) {}
 
   get count(): number { return this.markers.size; }
   markerOf(guid: number): THREE.Object3D | null { return this.markers.get(guid)?.root ?? null; }
@@ -107,7 +107,14 @@ export class QuestMarkerOverlay {
       inner.add(m);
     }
     root.add(inner);
-    return { root, inner, outline, body, status: QuestStatus.None, lift: 0 };
+    root.name = QUEST_MARKER_NAME;
+    const marker: Marker = { root, inner, outline, body, status: QuestStatus.None, lift: 0 };
+    // Indoors the world draws in two passes (scene/IndoorView.ts): the landscape, a depth clear, then the viewer's
+    // cells. Each root is a top-level scene child so it draws in its NPC's pass; the anchor is the NPC's own
+    // position (the marker minus its lift), so a marker over an NPC in the viewer's room is not cleared away.
+    root.userData.indoorAnchor = (out: THREE.Vector3) =>
+      out.set(root.position.x, root.position.y - marker.lift, root.position.z);
+    return marker;
   }
 
   private release(m: Marker): void {
@@ -126,7 +133,7 @@ export class QuestMarkerOverlay {
       let m = this.markers.get(c.guid);
       if (!m) {
         m = this.pool.pop() ?? this.makeMarker();
-        this.group.add(m.root);
+        this.scene.add(m.root);
         this.markers.set(c.guid, m);
       }
       const geo = this.geometry(look.kind);
@@ -142,8 +149,6 @@ export class QuestMarkerOverlay {
       this.release(m);
       this.markers.delete(guid);
     }
-    if (this.markers.size && !this.group.parent) this.scene.add(this.group);
-    else if (!this.markers.size && this.group.parent) this.group.removeFromParent();
   }
 
   /**
@@ -185,7 +190,7 @@ export class QuestMarkerOverlay {
 
   /** Every marker gone (the shared geometry and materials stay). */
   clear(): void {
-    if (!this.markers.size && !this.group.parent) return;
+    if (!this.markers.size) return;
     this.setMarkers([]);
   }
 

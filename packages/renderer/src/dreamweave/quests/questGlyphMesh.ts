@@ -2,8 +2,8 @@
  * Quest marker glyph meshes: the "?" and "!" as small 3D solids, and the matcap painters that shade them.
  * Geometry is pure three (no DOM); only the matcap painters need a canvas and they return null without one.
  *
- * Glyph space: the glyph's bottom sits at y = 0, it is about GLYPH_HEIGHT tall at scale 1 and lies in the local
- * XY plane facing +Z. The "?" is asymmetric (its hook's free end is at x < 0), so the overlay mirrors it for the
+ * Glyph space: the body's bottom sits at y = 0 (the outline shell reaches about 0.02 below), it is about
+ * GLYPH_HEIGHT tall at scale 1 and lies in the local XY plane facing +Z. The "?" is asymmetric (its hook's free end is at x < 0), so the overlay mirrors it for the
  * mirrored world camera (see QuestMarkerOverlay).
  */
 import * as THREE from 'three';
@@ -30,16 +30,17 @@ export const COARSE_DETAIL: GlyphDetail = { chamfer: false };
 /** Front-to-back thickness of the flat slab, and the chamfer cut into each face edge. */
 const SLAB = 0.05;
 const CHAMFER_DEPTH = 0.018;
-const CHAMFER_WIDTH = 0.014;
+export const CHAMFER_WIDTH = 0.014;
 /** Half the stroke width of the "?" before the chamfer adds its width. */
-const ASK_HALF = 0.034;
+export const ASK_HALF = 0.034;
 
-type P = readonly [number, number];
+export type P = readonly [number, number];
 
 // The "?" centreline: a squared-off hook, from its free end (upper left) over the top, down the right side, a
-// diagonal back to the middle, then the short stem. Straight runs and hard corners, no curves.
-const ASK_PATH: readonly P[] = [
-  [-0.105, 0.37], [-0.062, 0.445], [0.062, 0.445], [0.105, 0.39], [0.105, 0.345], [0, 0.272], [0, 0.19],
+// diagonal back to the middle, then the short stem. Straight runs and hard corners, no curves. The right-side run
+// must stay long enough that the outline shell's inner mitres do not cross over it (a test pins this).
+export const ASK_PATH: readonly P[] = [
+  [-0.105, 0.37], [-0.062, 0.445], [0.062, 0.445], [0.105, 0.395], [0.105, 0.33], [0, 0.265], [0, 0.19],
 ];
 
 /** The free end of the "?" hook in glyph space (x < 0, upper left): the start of the path. */
@@ -53,7 +54,7 @@ function unit(v: P): P { const l = Math.hypot(v[0], v[1]); return [v[0] / l, v[1
 function left(v: P): P { return [-v[1], v[0]]; }
 
 /** A stroke of half-width `h` along `path`, as one closed outline (square ends, mitred corners). */
-function strokeOutline(path: readonly P[], h: number): P[] {
+export function strokeOutline(path: readonly P[], h: number): P[] {
   const l: P[] = [], r: P[] = [];
   for (let i = 0; i < path.length; i++) {
     const dIn = i > 0 ? unit(sub(path[i], path[i - 1])) : null;
@@ -71,7 +72,7 @@ function strokeOutline(path: readonly P[], h: number): P[] {
 }
 
 /** Grows a simple polygon outward by `d` (mitred), whichever way it winds. */
-function grow(poly: readonly P[], d: number): P[] {
+export function grow(poly: readonly P[], d: number): P[] {
   if (d === 0) return [...poly];
   let area = 0;
   for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; area += a[0] * b[1] - b[0] * a[1]; }
@@ -125,12 +126,12 @@ function merged(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
 /** "!": a blade that narrows to a point, over a diamond dot. `pad` grows every face (the outline shell). */
 export function bangGeometry(pad: number, d: GlyphDetail = FULL_DETAIL): THREE.BufferGeometry {
   const blade: P[] = [[-0.06, 0.455], [0.06, 0.455], [0.026, 0.2], [0, 0.17], [-0.026, 0.2]];
-  return slab([blade, diamond(0, 0.065, 0.05)], pad, d);
+  return slab([blade, diamond(0, 0.07, 0.05)], pad, d);
 }
 
 /** "?": a squared-off hook with a short stem, over a diamond dot. */
 export function askGeometry(pad: number, d: GlyphDetail = FULL_DETAIL): THREE.BufferGeometry {
-  return slab([strokeOutline(ASK_PATH, ASK_HALF), diamond(0, 0.065, 0.05)], pad, d);
+  return slab([strokeOutline(ASK_PATH, ASK_HALF), diamond(0, 0.07, 0.05)], pad, d);
 }
 
 function shade(hex: string, f: number): string {
