@@ -41,12 +41,13 @@ export interface RunSlowPromptDeps {
   forced: boolean;
 }
 
-export function runSlowPrompt(deps: RunSlowPromptDeps): void {
+/** True when the notice was handed to the tips host (queued or shown); false when no host could be built. */
+export function runSlowPrompt(deps: RunSlowPromptDeps): boolean {
   // The recommendation first, so the page is painted with it however it gets opened.
   deps.setRecommend(recommendBelow(deps.current));
   deps.openConfigPage();
   deps.scrollGraphicsIntoView();
-  deps.showNotice({
+  return deps.showNotice({
     title: SLOW_PROMPT_COPY.title,
     body: SLOW_PROMPT_COPY.body,
     anchor: 'gfxTiers',
@@ -67,7 +68,8 @@ export interface SlowPromptDriverDeps {
   forced: boolean;
   /** The controller state SlowCheck samples besides world time. */
   sample(): Omit<SlowCheckSample, 'worldMs'>;
-  run(forced: boolean): void;
+  /** Returns false when the prompt could not be handed over; the driver then tries again on the next eligible frame. */
+  run(forced: boolean): boolean;
   postChat(text: string): void;
   storage: () => Storage | null;
 }
@@ -86,14 +88,17 @@ export function createSlowPromptDriver(deps: SlowPromptDriverDeps): SlowPromptDr
   const check = new SlowCheck(deps.armed);
   let worldMs = 0;
   let forcedPending = deps.forced;
+  let firePending = false;
   let lastNow: number | null = null;
   const driver: SlowPromptDriver = {
     get worldMs() { return worldMs; },
     onFrame(dtMs, eligible) {
       if (!eligible) return;
       worldMs += Math.max(0, Math.min(dtMs, MAX_FRAME_MS));
-      if (forcedPending) { forcedPending = false; deps.run(true); return; }
-      if (check.sample({ worldMs, ...deps.sample() }) === 'fire') deps.run(false);
+      if (forcedPending) { if (deps.run(true)) forcedPending = false; return; }
+      // The check fires once and is then done, so a fire whose hand-over failed is retried from here.
+      if (check.sample({ worldMs, ...deps.sample() }) === 'fire') firePending = true;
+      if (firePending && deps.run(false)) firePending = false;
     },
     frameAt(nowMs, eligible) {
       const dt = lastNow === null ? 0 : nowMs - lastNow;

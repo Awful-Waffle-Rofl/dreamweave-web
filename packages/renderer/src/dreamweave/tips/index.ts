@@ -32,9 +32,6 @@ export interface TipsTimers {
   caf(handle: number): void;
 }
 
-/** How long a notice waits for its turn before it is dropped (ms). */
-export const NOTICE_WAIT_MS = 30_000;
-
 export interface TipsNotice {
   title: string;
   body: string;
@@ -62,7 +59,7 @@ export class TipsHost {
   /** What the VIEW is showing (the engine can take a tip back without the host being asked). */
   private shownId: string | null = null;
   /** A notice (showNotice) waiting for its turn, and whether the view is showing one. */
-  private pendingNotice: { n: TipsNotice; queuedAt: number } | null = null;
+  private pendingNotice: TipsNotice | null = null;
   private noticeShowing = false;
 
   constructor(private readonly deps: TipsHostDeps) {
@@ -80,7 +77,7 @@ export class TipsHost {
 
   notify(e: TipEvent): void {
     this.engine.event(e, this.deps.now());
-    if (e.type === 'worldLeft') this.hideCard();
+    if (e.type === 'worldLeft') { this.pendingNotice = null; this.hideCard(); }
     this.pump();
   }
 
@@ -112,22 +109,21 @@ export class TipsHost {
   /**
    * Show a one-off card that is not in the catalog (the slow-machine prompt). It waits behind a showing catalog tip,
    * target mode, a dialog and a missing anchor, ignores the tips-disabled switch, and has no disable checkbox.
-   * `onShown` fires once, when it renders.
+   * `onShown` fires once, when it renders. It stays queued until it renders or the world is left.
    */
   showNotice(n: TipsNotice): void {
-    this.pendingNotice = { n, queuedAt: this.deps.now() };
+    this.pendingNotice = n;
     this.pump();
   }
 
   private pumpNotice(now: number, blocked: boolean): void {
     const p = this.pendingNotice;
     if (!p || this.noticeShowing) return;
-    if (now - p.queuedAt > NOTICE_WAIT_MS) { this.pendingNotice = null; return; }
-    if (this.shownId !== null || blocked || this.view.anchorRect(p.n.anchor) === null) return;
+    if (this.shownId !== null || blocked || this.view.anchorRect(p.anchor) === null) return;
     this.pendingNotice = null;
-    this.view.show({ title: p.n.title, body: p.n.body, anchor: p.n.anchor, hideDisable: true });
+    this.view.show({ title: p.title, body: p.body, anchor: p.anchor, hideDisable: true });
     this.noticeShowing = true;
-    try { p.n.onShown(); } catch (err) { console.error('[DreamWeave] notice onShown failed', err); }
+    try { p.onShown(); } catch (err) { console.error('[DreamWeave] notice onShown failed', err); }
   }
 
   dismiss(): void {
@@ -139,13 +135,13 @@ export class TipsHost {
 
   setDisabled(disabled: boolean): void {
     this.engine.setDisabled(disabled, this.deps.now());
-    this.hideCard();
+    if (!this.noticeShowing) this.hideCard(); // the notice ignores the tips switch
     this.pump();
   }
 
   resetSeen(): void {
     this.engine.resetSeen(this.deps.now());
-    this.hideCard();
+    if (!this.noticeShowing) this.hideCard();
     this.pump();
   }
 
@@ -257,10 +253,7 @@ export function resetTipsHost(): void {
  */
 export function notify(e: TipEvent): void {
   try {
-    if (!host && e.type === 'worldEntered') {
-      const deps = defaultDeps();
-      if (deps) host = new TipsHost(deps);
-    }
+    if (e.type === 'worldEntered') ensureHost();
     host?.notify(e);
   } catch (err) {
     // A tip must never take the game down.
@@ -268,9 +261,29 @@ export function notify(e: TipEvent): void {
   }
 }
 
-/** The slow-machine prompt's card (gfx/slowPrompt.ts). A no-op before the host exists (the first world entry makes it). */
-export function showTipsNotice(n: TipsNotice): void {
-  try { host?.showNotice(n); } catch (err) { console.error('[DreamWeave] tips notice failed', err); }
+/** The host, made on first need from the browser's own deps; null when there is no document to build one on. */
+function ensureHost(): TipsHost | null {
+  if (!host) {
+    const deps = defaultDeps();
+    if (deps) host = new TipsHost(deps);
+  }
+  return host;
+}
+
+/**
+ * The slow-machine prompt's card (gfx/slowPrompt.ts). Makes the host the same way `notify` does. Returns false when
+ * no host can be built (no document) or it failed: the caller keeps its trigger pending and tries again.
+ */
+export function showTipsNotice(n: TipsNotice): boolean {
+  try {
+    const h = ensureHost();
+    if (!h) return false;
+    h.showNotice(n);
+    return true;
+  } catch (err) {
+    console.error('[DreamWeave] tips notice failed', err);
+    return false;
+  }
 }
 
 /** main.ts: whether target/use selection mode is armed (nothing new shows while it is). */

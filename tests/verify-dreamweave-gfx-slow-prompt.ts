@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
+import { loadTipsState } from '../packages/renderer/src/dreamweave/tips/store.js';
 import { loadTierMeta, saveTierMeta, type TierMeta } from '../packages/renderer/src/dreamweave/gfx/tierMeta.js';
 import { DOWN_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
 import { SLOW_CHECK } from '../packages/renderer/src/dreamweave/gfx/slowCheck.js';
@@ -14,7 +15,7 @@ import {
 import { ANCHOR_SELECTORS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_ROOT_ID } from '../packages/renderer/src/dreamweave/tips/view.js';
-import { configureTips, resetTipsHost, showTipsNotice, type TipsHost } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { configureTips, notify, resetTipsHost, showTipsNotice, type TipsHost } from '../packages/renderer/src/dreamweave/tips/index.js';
 
 afterEach(() => resetTipsHost());
 
@@ -56,7 +57,7 @@ describe('runSlowPrompt', () => {
       openConfigPage: () => calls.push('open'),
       scrollGraphicsIntoView: () => calls.push('scroll'),
       setRecommend: (t) => { recommend = t; calls.push('recommend'); },
-      showNotice: (n) => { notice = n; calls.push('notice'); },
+      showNotice: (n) => { notice = n; calls.push('notice'); return true; },
       current: o.current ?? 'medium', storage: () => storage, forced: o.forced ?? false,
     });
     return { storage, calls, notice: () => notice!, recommend: () => recommend };
@@ -87,21 +88,21 @@ describe('runSlowPrompt', () => {
     const m: TierMeta = { v: 1, detectedTier: 'low', detectedAt: 5, slowPromptShown: false, pendingChatNotice: 'low' };
     saveTierMeta(() => storage, m);
     let n: Parameters<typeof showTipsNotice>[0] | null = null;
-    runSlowPrompt({ openConfigPage() {}, scrollGraphicsIntoView() {}, setRecommend() {}, showNotice: (x) => { n = x; }, current: 'low', storage: () => storage, forced: false });
+    runSlowPrompt({ openConfigPage() {}, scrollGraphicsIntoView() {}, setRecommend() {}, showNotice: (x) => { n = x; return true; }, current: 'low', storage: () => storage, forced: false });
     n!.onShown();
     expect(loadTierMeta(() => storage)).toEqual({ ...m, slowPromptShown: true });
   });
 });
 
 describe('createSlowPromptDriver', () => {
-  function driver(o: { armed?: boolean; forced?: boolean; slow?: boolean; storage?: MemStorage } = {}) {
+  function driver(o: { armed?: boolean; forced?: boolean; slow?: boolean; storage?: MemStorage; runResult?: () => boolean } = {}) {
     const storage = o.storage ?? new MemStorage();
     const runs: boolean[] = [];
     const chat: string[] = [];
     const d = createSlowPromptDriver({
       armed: o.armed ?? true, forced: o.forced ?? false,
       sample: () => ({ windowMedianMs: o.slow === false ? 1 : DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low' }),
-      run: (forced) => runs.push(forced),
+      run: (forced) => { runs.push(forced); return o.runResult?.() ?? true; },
       postChat: (t) => chat.push(t),
       storage: () => storage,
     });
@@ -160,6 +161,28 @@ describe('createSlowPromptDriver', () => {
     expect(f.runs).toEqual([true]);
     expect(f.storage.length).toBe(0);
   });
+  it('a prompt that could not be handed over stays pending and is retried on the next eligible frame (fire and forced)', () => {
+    let ok = false;
+    const f = driver({ runResult: () => ok });
+    frames(f.d, SLOW_CHECK.settleMs / 1000 + SLOW_CHECK.sustainMs / 1000 + 2);
+    const failed = f.runs.length;
+    expect(failed).toBeGreaterThanOrEqual(1);
+    expect(f.runs.every((r) => r === false)).toBe(true);
+    frames(f.d, 3, false);
+    expect(f.runs).toHaveLength(failed);
+    ok = true;
+    frames(f.d, 1);
+    expect(f.runs).toHaveLength(failed + 1);
+    frames(f.d, 50);
+    expect(f.runs).toHaveLength(failed + 1);
+    ok = false;
+    const g = driver({ forced: true, runResult: () => ok });
+    frames(g.d, 3);
+    expect(g.runs).toEqual([true, true, true]);
+    ok = true;
+    frames(g.d, 3);
+    expect(g.runs).toEqual([true, true, true, true]);
+  });
   it('posts the detection chat line once on world entry, then clears the pending flag', () => {
     const storage = new MemStorage();
     saveTierMeta(() => storage, { v: 1, detectedTier: 'medium', detectedAt: 1, slowPromptShown: false, pendingChatNotice: 'medium' });
@@ -180,7 +203,7 @@ describe('createSlowPromptDriver', () => {
 
 // -- the TipsHost notice ------------------------------------------------------------------------------------
 
-async function hostFixture(o: { targetMode?: () => boolean } = {}) {
+async function hostFixture(o: { targetMode?: () => boolean; storage?: MemStorage } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
   const doc = win.document as Document;
@@ -188,7 +211,7 @@ async function hostFixture(o: { targetMode?: () => boolean } = {}) {
   const intervals = new Map<number, () => void>();
   let n = 0;
   const host: TipsHost = configureTips({
-    doc, storage: () => new MemStorage(), now: () => now,
+    doc, storage: () => o.storage ?? new MemStorage(), now: () => now,
     timers: {
       setInterval: (cb) => { intervals.set(++n, cb); return n; }, clearInterval: (h) => { intervals.delete(h); },
       raf: () => 0, caf: () => {},
@@ -285,5 +308,100 @@ describe('TipsHost notice', () => {
     showTipsNotice(notice(() => { shown++; }));
     expect(shown).toBe(1);
     expect(f.card()!.textContent).toContain('Graphics');
+  });
+});
+
+describe('TipsHost notice: queueing, lifetime and the engine', () => {
+  it('stays queued past 30 s behind a showing tip and renders once when it is dismissed', async () => {
+    const f = await hostFixture();
+    f.host.notify({ type: 'worldEntered' });
+    f.setNow(WORLD_ENTRY_DELAY_MS);
+    f.host.pump();
+    let shown = 0;
+    f.host.showNotice(notice(() => { shown++; }));
+    f.setNow(WORLD_ENTRY_DELAY_MS + 31_000);
+    f.tick();
+    expect(shown).toBe(0);
+    expect(f.card()!.textContent).toContain('Moving');
+    f.host.dismiss();
+    expect(shown).toBe(1);
+    expect(f.card()!.textContent).toContain('Graphics');
+    f.tick();
+    expect(shown).toBe(1);
+  });
+  it('dismissing the notice leaves the tip engine state unchanged', async () => {
+    const storage = new MemStorage();
+    const f = await hostFixture({ storage });
+    f.host.notify({ type: 'worldEntered' });
+    const before = { saved: loadTipsState(() => storage), snap: f.host.engine.snapshot(), queued: f.host.engine.queuedIds(), disabled: f.host.engine.isDisabled };
+    f.host.showNotice(notice(() => {}));
+    expect(f.card()!.textContent).toContain('Graphics');
+    f.host.dismiss();
+    expect(f.card()).toBeNull();
+    expect({ saved: loadTipsState(() => storage), snap: f.host.engine.snapshot(), queued: f.host.engine.queuedIds(), disabled: f.host.engine.isDisabled }).toEqual(before);
+    expect(f.host.engine.isSeen('welcome')).toBe(false);
+  });
+  it('a worldEntered while the notice shows does not disturb it, and Moving renders after the notice is dismissed', async () => {
+    const f = await hostFixture();
+    f.host.showNotice(notice(() => {}));
+    expect(f.card()!.textContent).toContain('Graphics');
+    f.host.notify({ type: 'worldEntered' });
+    f.setNow(WORLD_ENTRY_DELAY_MS + 1);
+    f.host.pump();
+    expect(f.card()!.textContent).toContain('Graphics');
+    f.host.dismiss();
+    expect(f.card()!.textContent).toContain('Moving');
+  });
+  it('setDisabled and resetSeen do not remove a showing notice', async () => {
+    const f = await hostFixture();
+    f.host.showNotice(notice(() => {}));
+    f.host.setDisabled(true);
+    expect(f.card()!.textContent).toContain('Graphics');
+    f.host.resetSeen();
+    expect(f.card()!.textContent).toContain('Graphics');
+  });
+  it('a worldLeft while the notice is queued drops it without calling onShown', async () => {
+    const f = await hostFixture();
+    f.host.notify({ type: 'worldEntered' });
+    f.setNow(WORLD_ENTRY_DELAY_MS);
+    f.host.pump();
+    let shown = 0;
+    f.host.showNotice(notice(() => { shown++; }));
+    f.host.notify({ type: 'worldLeft' });
+    f.setNow(WORLD_ENTRY_DELAY_MS + 60_000);
+    f.host.pump();
+    f.tick();
+    expect(shown).toBe(0);
+    expect(f.card()).toBeNull();
+    expect(f.intervals.size).toBe(0);
+  });
+});
+
+describe('showTipsNotice without a host', () => {
+  it('returns false when no host can be built (no document)', () => {
+    resetTipsHost();
+    expect(showTipsNotice(notice(() => {}))).toBe(false);
+  });
+  it('builds the host lazily through the notify path when there is a document', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
+    const g = globalThis as unknown as Record<string, unknown>;
+    const saved = { document: g.document, window: g.window, localStorage: g.localStorage };
+    g.document = win.document; g.window = win; g.localStorage = new MemStorage();
+    try {
+      resetTipsHost();
+      const anchor = win.document.createElement('div');
+      anchor.setAttribute('data-dw-gfx-tiers', '');
+      anchor.getBoundingClientRect = () => ({ left: 100, top: 100, width: 200, height: 30, right: 300, bottom: 130, x: 100, y: 100, toJSON: () => ({}) });
+      win.document.body.appendChild(anchor);
+      let shown = 0;
+      expect(showTipsNotice(notice(() => { shown++; }))).toBe(true);
+      expect(shown).toBe(1);
+      expect(win.document.querySelector(`#${TIPS_ROOT_ID} .dwtip-card`).textContent).toContain('Graphics');
+      notify({ type: 'worldLeft' });
+    } finally {
+      resetTipsHost();
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete g[k]; else g[k] = v; }
+    }
   });
 });
