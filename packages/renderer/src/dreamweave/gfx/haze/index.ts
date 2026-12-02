@@ -1,14 +1,18 @@
 /**
- * Enhanced Graphics: far haze reach (effect `haze`, on from Low). Pushes the fog end out by tier, scaled with the retail fog
- * end (fogReach.ts scaledTarget: night keeps its short fog in proportion), eased
- * over 1.0 s, and lets the camera far plane follow. Registers through the GfxRuntime only: one frame hook (`haze`) and
- * one debug report (`haze`).
+ * Enhanced Graphics: far haze (effect `haze`, on from Low). Reach: pushes the fog end out by tier, scaled with the retail fog
+ * end (fogReach.ts scaledTarget: night keeps its short fog in proportion) and clamped to the terrain actually drawn, eased
+ * over 1.0 s, and lets the camera far plane follow. Colour: tints the fog toward the sky behind it (below). Registers
+ * through the GfxRuntime only: one shader step (`haze`), one frame hook (`haze`), one debug switch (`hazeProbe`) and one
+ * debug report (`haze`).
  *
  * The fog is changed through SkyboxRenderer's fog extension, so an environs override still wins (Task 3). Haze is
  * active only while the effect is on, outdoors, with distance fog on and not in map view. When any of those turns
- * false the fog end eases back to the retail value, then the extension is cleared and the far plane is exactly 4000.
- * NO_EFFECTS (Classic or uninstall) restores all of that at once inside the listener: frame hooks only run on
- * Enhanced frames, so Classic never waits for one.
+ * false the fog end eases back to the retail value, then the extension is cleared and the far plane returns to the
+ * camera's own retail plane (captured when haze first sees the camera). With the effect off or in map view the sky's
+ * next fog tick re-applies retail, so the plane is held past the fog still shown for RELEASE_HOLD_S. In a sealed
+ * interior or with distance fog off no fog tick runs, so the release asks the sky to put the retail distances back at
+ * once (restoreRetailFog) and drops the plane with no hold. NO_EFFECTS (Classic or uninstall) does the latter at once
+ * inside the listener: frame hooks only run on Enhanced frames, so Classic never waits for one.
  *
  * Colour (Task 6): one shader step (shader.ts, `compile: { effect: 'haze' }`) tints the fog toward the sky in the view
  * direction, read from a 16 px sky probe (probe.ts). In the same `before`, while the colour applies, the probe refreshes
@@ -42,13 +46,12 @@ export const HAZE_DEBUG_SWITCH = 'hazeProbe';
 export type HazeColourReason = 'on' | 'off' | 'mapView' | 'noFog' | 'sealed' | 'noWorldFog' | 'override' | 'no-sky' | 'no-camera' | 'no-renderer';
 
 const RETAIL_FAR_M = 2400;
-const RETAIL_PLANE = 4000;
 /** The longest step the ease takes in one frame (a stalled tab must not jump the fog). */
 const MAX_DT_S = 0.25;
 /**
- * After a soft release the extension is gone but the fog still shows the last value it returned until SkyboxRenderer's
- * next fog tick (about every 0.8 s) re-applies retail. The far plane is held past that value for this long, then drops
- * to 4000 (a fixed hold, not a tick signal: with the extension cleared nothing reports the tick).
+ * After a soft release (effect off, map view) the extension is gone but the fog still shows the last value it returned until
+ * SkyboxRenderer's next fog tick (about every 0.8 s) re-applies retail. The far plane is held past that value for this long,
+ * then drops to the retail plane (a fixed hold, not a tick signal: with the extension cleared nothing reports the tick).
  */
 const RELEASE_HOLD_S = 1.0;
 
@@ -97,9 +100,23 @@ export function createHazeInstaller(
       return out;
     };
 
-    const setPlane = (far: number): void => {
+    /**
+     * The camera's own far plane, captured the first time haze sees the camera (at install when it exists, else on the first
+     * plane write), before haze has ever moved it: the retail plane every release returns to, so Classic's never changes.
+     */
+    let retailPlane: number | null = null;
+    const camera = (): THREE.PerspectiveCamera | null => {
       const cam = rt.env().camera();
-      if (!cam || cam.far === far) return;
+      if (cam && retailPlane === null) retailPlane = cam.far;
+      return cam;
+    };
+    camera();
+    /** Far plane for a fog end, or the retail plane (null). */
+    const setPlane = (fogEnd: number | null): void => {
+      const cam = camera();
+      if (!cam || retailPlane === null) return;
+      const far = fogEnd === null ? retailPlane : farPlaneFor(fogEnd, retailPlane);
+      if (cam.far === far) return;
       cam.far = far;
       cam.updateProjectionMatrix();
     };
@@ -119,7 +136,7 @@ export function createHazeInstaller(
       target = retailFar;
       if (now) {
         host?.restoreRetailFog?.();
-        holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(RETAIL_PLANE);
+        holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(null);
       } else holdLeft = RELEASE_HOLD_S;
     };
 
@@ -179,9 +196,9 @@ export function createHazeInstaller(
         if (holdLeft <= 0) {
           // A guard may have changed during the hold (map view, then a sealed cell): if no tick re-applied retail, put it back now.
           host.restoreRetailFog?.();
-          holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(RETAIL_PLANE);
+          holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(null);
         }
-        else setPlane(farPlaneFor(applied));
+        else setPlane(applied);
       }
       if (guard === null) {
         const tier = rt.state().active;
@@ -200,10 +217,10 @@ export function createHazeInstaller(
         // No fog tick runs while sealed or with distance fog off, so nothing would ever re-apply retail: restore it now.
         const noTick = guard === 'sealed' || guard === 'noFog';
         release(noTick);
-        if (!noTick) setPlane(farPlaneFor(applied));
+        if (!noTick) setPlane(applied);
         return;
       }
-      setPlane(farPlaneFor(Math.max(ease.value, applied)));
+      setPlane(Math.max(ease.value, applied));
     };
 
     const after = (): void => { uniforms.dwHazeOn.value = 0; uniforms.dwHazeProbe.value = 0; };
@@ -216,7 +233,7 @@ export function createHazeInstaller(
       if (!e.haze) dropProbe();
       if (sameEffects(e, NO_EFFECTS)) {
         if (engaged || holdLeft > 0 || farState.fogEndM !== retailFar) release(true);
-        else setPlane(RETAIL_PLANE);
+        else setPlane(null);
         applied = 0;
         lastT = null;
       }

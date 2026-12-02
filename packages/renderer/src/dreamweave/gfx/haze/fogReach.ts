@@ -41,9 +41,12 @@ export function scaledFogNear(retailNear: number, retailFar: number, newFar: num
   return retailNear * (newFar / retailFar);
 }
 
-/** Camera far plane for a fog end. */
-export function farPlaneFor(fogEnd: number): number {
-  return Math.max(4000, fogEnd + MARGIN_M);
+/**
+ * Camera far plane for a fog end: past the fog end by MARGIN_M, and never below `retailPlane`, the camera's own far plane as
+ * haze found it (retail RETAIL_ZFAR, 4000), so haze can only ever push the plane out and Classic's plane never moves.
+ */
+export function farPlaneFor(fogEnd: number, retailPlane: number): number {
+  return Math.max(retailPlane, fogEnd + MARGIN_M);
 }
 
 /** Linear ease of a value toward a target at |target - start| / seconds per second. Starts at the retail Sunny fog end. */

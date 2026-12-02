@@ -65,9 +65,11 @@ describe('fog reach math', () => {
   it('scales the fog start with the fog end', () => {
     expect(scaledFogNear(150, 2400, 6000)).toBe(375);
   });
-  it('keeps the far plane at least 4000 and past the fog end', () => {
-    expect(farPlaneFor(2400)).toBe(4000);
-    expect(farPlaneFor(6000)).toBe(6192);
+  it('keeps the far plane at least the retail plane and past the fog end', () => {
+    expect(farPlaneFor(2400, 4000)).toBe(4000);
+    expect(farPlaneFor(6000, 4000)).toBe(6192);
+    expect(farPlaneFor(6000, 7000)).toBe(7000); // a camera whose own plane is further never comes in
+    expect(farPlaneFor(0, 4000)).toBe(4000);
   });
   it('FogEase moves linearly and clamps at the target', () => {
     const e = new FogEase(1.0);
@@ -266,11 +268,11 @@ describe('SkyboxRenderer.restoreRetailFog', () => {
 
 describe('installHaze', () => {
   type Ext = ((r: { near: number; far: number }) => { near: number; far: number }) | null;
-  async function rig(opts: { tier?: 'low' | 'medium' | 'high'; dd?: number } = {}) {
+  async function rig(opts: { tier?: 'low' | 'medium' | 'high'; dd?: number; cameraFar?: number } = {}) {
     const { createHazeInstaller } = await import('../packages/renderer/src/dreamweave/gfx/haze/index.js');
     const { NO_EFFECTS } = await import('../packages/renderer/src/dreamweave/gfx/contract.js');
     const { NULL_ENV } = await import('../packages/renderer/src/dreamweave/gfx/env.js');
-    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, opts.cameraFar ?? 4000);
     let ext: Ext = null;
     let projUpdates = 0;
     camera.updateProjectionMatrix = (() => { projUpdates++; }) as typeof camera.updateProjectionMatrix;
@@ -648,6 +650,27 @@ describe('installHaze', () => {
     expect(r.ext()).toBeNull();
     expect(r.cad.last).toBe(2400);
     expect(r.camera.far).toBe(4000);
+  });
+
+  it('the retail plane is the camera\'s own far plane at install (not a hard-coded 4000): every release returns to it', async () => {
+    const r = await rig({ cameraFar: 5000 });
+    farState.ringOuterM = 6384;
+    r.enable();
+    r.frames(1.5);
+    expect(r.camera.far).toBe(6192);
+    r.classic();
+    expect(r.camera.far).toBe(5000);
+    r.enable();
+    r.frames(1.5);
+    r.flags.map = true;
+    r.frames(4);
+    expect(r.ext()).toBeNull();
+    expect(r.camera.far).toBe(5000);
+    // a fog end under the retail plane never pulls the plane in
+    const r2 = await rig({ cameraFar: 5000, tier: 'low', dd: 8 });
+    r2.enable();
+    r2.frames(2);
+    expect(r2.camera.far).toBe(5000);
   });
 
   it('(f) NO_EFFECTS from an engaged haze restores 4000 at once, with no frame', async () => {
