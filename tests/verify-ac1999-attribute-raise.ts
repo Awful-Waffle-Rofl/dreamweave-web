@@ -326,13 +326,12 @@ describe('GameUI: the shared character panel prices and raises a 1999 attribute,
     expect(model.tone).toBe('normal');
   });
 
-  it('BUG.dw-vital-row-colour: a vital row is green above its unbuffed max, red below, white equal; vitae alone stays white', () => {
-    expect(GameUIClass.vitalRowTone(511, 471, 1)).toBe(1);
-    expect(GameUIClass.vitalRowTone(40, 48, 1)).toBe(2);
-    expect(GameUIClass.vitalRowTone(48, 48, 1)).toBe(0);
-    expect(GameUIClass.vitalRowTone(48, undefined, 1)).toBe(0);
-    // 100 max with 5% vitae: 95, the vitae modifier -5 - not a debuff.
-    expect(GameUIClass.vitalRowTone(95, 100, 0.95)).toBe(0);
+  it('BUG.dw-vital-row-colour: a vital row is green above its unbuffed max, red below, white equal (vitae-free maxima)', () => {
+    expect(GameUIClass.vitalRowTone(511, 471)).toBe(1);
+    expect(GameUIClass.vitalRowTone(40, 48)).toBe(2);
+    expect(GameUIClass.vitalRowTone(48, 48)).toBe(0);
+    expect(GameUIClass.vitalRowTone(48, undefined)).toBe(0);
+    expect(GameUIClass.vitalRowTone(undefined, 48)).toBe(0);
   });
 });
 
