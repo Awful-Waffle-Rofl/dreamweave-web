@@ -9,9 +9,10 @@
  *
  * How it is scoped: three's `alphatest_fragment` chunk is patched ONCE (installCenteredRamp) so that inside its own
  * `#ifdef ALPHA_TO_COVERAGE` branch the centred line replaces three's line only under `#ifdef DW_A2C_CENTERED`.
- * Every other program (no alpha-to-coverage, or alpha-to-coverage without the define) preprocesses to three's text
- * exactly, so Classic and the shadow depth materials (three's own MeshDepthMaterial, which never carries the define
- * or alphaToCoverage) keep the hard retail cut-out. The define is a per-material `defines` entry that only the
+ * Every other program (no alpha-to-coverage, or alpha-to-coverage without the define) preprocesses to three's lines
+ * (the source text differs; the live lines after the preprocessor do not), so Classic and the shadow depth
+ * materials (three's own MeshDepthMaterial, which never carries the define or alphaToCoverage) keep the hard retail
+ * cut-out. The define is a per-material `defines` entry that only the
  * foliage sync sets, only on a material it gave alpha-to-coverage (applyCutoutA2c), and it is part of three's
  * program cache key, so switching it (debug switch `foliageAACentered`) picks the other program variant.
  *

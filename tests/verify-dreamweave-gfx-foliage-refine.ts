@@ -15,7 +15,7 @@ import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { A2C_OWNED_KEY, cutoutA2cState, syncCutoutA2c, type CutoutA2cState } from '../packages/renderer/src/dreamweave/gfx/foliage/a2c.js';
 import { CUTOUT_A2C_HOOK, installFoliage } from '../packages/renderer/src/dreamweave/gfx/foliage/index.js';
 import {
-  alphaCoverage, boxDownsample, buildCoverageMipChain, hasCoverageMips, MIP_BUILD_BUDGET, mipStats, syncCutoutMips, type MipLevel,
+  alphaCoverage, boxDownsample, buildCoverageMipChain, estimateBuildMs, hasCoverageMips, MIP_BUILD_BUDGET, mipStats, syncCutoutMips, type MipLevel,
 } from '../packages/renderer/src/dreamweave/gfx/foliage/mipCoverage.js';
 import {
   A2C_CENTERED_DEFINE, CENTERED_A2C_RAMP, centeredRampInstalled, hasCenteredDefine, installCenteredRamp, patchAlphaTestChunk, THREE_A2C_RAMP,
@@ -26,6 +26,9 @@ import type { GfxController, GfxPreset, GfxState } from '../packages/renderer/sr
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialHooks, surfaceMaterialState } from '../packages/renderer/src/models/MaterialFactory.js';
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+// three's own texture uploader (r186), driven with a recording fake context for the GL-level test.
+import { WebGLTextures } from 'three/src/renderers/webgl/WebGLTextures.js';
+import { WebGLProperties } from 'three/src/renderers/webgl/WebGLProperties.js';
 
 const CLIP = SurfaceType.Base1Image | SurfaceType.Base1ClipMap;
 /** The DXT ref (200/255) as the byte the test compares against. */
@@ -262,18 +265,20 @@ describe('cut-out edges: coverage-preserving mips (the rule)', () => {
     expect(Math.min(...boxCov)).toBeLessThan(c0 - 0.05);
   });
 
-  it('RGB is untouched by the coverage scale (the box filter in linear light); level 0 is never copied or changed', () => {
-    const img = needles(64);
+  it('a hand-computed golden: a 2x2 level 0 to its 1x1 level (RGB mean in linear light, alpha scaled to keep coverage)', () => {
+    // Level 0: red, green, blue, white; alpha 255, 255, 255, 0. Coverage at 200: 3 of 4 = 0.75.
+    const img: MipLevel = {
+      data: new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 0]), width: 2, height: 2,
+    };
     const before = img.data.slice();
     const chain = buildCoverageMipChain(img, REF);
-    expect(Buffer.from(img.data).equals(Buffer.from(before))).toBe(true);
-    const box = boxDownsample(img);
-    for (let i = 0; i < box.data.length; i += 4) {
-      expect([chain[1].data[i], chain[1].data[i + 1], chain[1].data[i + 2]]).toEqual([box.data[i], box.data[i + 1], box.data[i + 2]]);
-    }
-    // sRGB-correct mean of black and white is 188, not 128 (the GPU filters an sRGB texture in linear light).
-    const bw: MipLevel = { data: new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255]), width: 2, height: 2 };
-    expect(boxDownsample(bw).data[0]).toBe(188);
+    // RGB: each channel's linear values are {1, 0, 0, 1} -> mean 0.5 -> sRGB 188 (1.055 * 0.5^(1/2.4) - 0.055 = 0.7354 -> 187.5 -> 188).
+    // Alpha: box mean (255 * 3 + 0) / 4 = 191.25 -> 191, under the ref: the 1x1 level would keep 0 of 1 (off by 0.75),
+    // so it is scaled until it passes (off by 0.25): the least scaled value at or above 200 is 200.
+    expect(chain.map((l) => [l.width, l.height])).toEqual([[2, 2], [1, 1]]);
+    expect(Array.from(chain[1].data)).toEqual([188, 188, 188, 200]);
+    expect(chain[0]).toBe(img);
+    expect(Array.from(img.data)).toEqual(Array.from(before)); // level 0 never changed
   });
 
   it('a mask with nothing above the ref keeps the plain box chain', () => {
@@ -319,21 +324,107 @@ describe('cut-out edges: coverage-preserving mips (the texture)', () => {
     expect(t.generateMipmaps).toBe(true);
   });
 
-  it('the time budget puts later builds in a burst off to a later draw', () => {
+  it('the budget defers a build whose estimate does not fit what is left of the window', () => {
     let clock = 1000;
     MIP_BUILD_BUDGET.now = () => clock;
     MIP_BUILD_BUDGET.maxMs = 4;
     MIP_BUILD_BUDGET.windowMs = 16;
-    const a = rgbaTex(), b = rgbaTex();
+    const a = rgbaTex(8, 8), b = rgbaTex(512, 512); // b's estimate: 512 * 512 * 10.5 ns = 2.75 ms
+    expect(estimateBuildMs(512, 512)).toBeCloseTo(2.75, 2);
     const deferred = mipStats.deferred;
     expect(syncCutoutMips(a, true)).toBe(true); // opens the window
-    MIP_BUILD_BUDGET.spent = 5; // as if that build had taken 5 ms
+    MIP_BUILD_BUDGET.spent = 2; // 2 ms already spent: 2 left, under b's 2.75
     clock += 1;
     expect(syncCutoutMips(b, true)).toBe(false);
     expect([hasCoverageMips(b), mipStats.deferred - deferred]).toEqual([false, 1]);
     clock += 20; // the next frame
     expect(syncCutoutMips(b, true)).toBe(true);
     syncCutoutMips(a, false); syncCutoutMips(b, false);
+  });
+
+  it('a texture whose estimate alone exceeds the budget keeps the box chain, counted once (1024x1024 at 4 ms)', () => {
+    let clock = 5000;
+    MIP_BUILD_BUDGET.now = () => clock;
+    MIP_BUILD_BUDGET.maxMs = 4;
+    const big = rgbaTex(1024, 1024);
+    const tooBig = mipStats.tooBig, deferred = mipStats.deferred;
+    expect([syncCutoutMips(big, true), syncCutoutMips(big, true)]).toEqual([false, false]);
+    expect([hasCoverageMips(big), big.generateMipmaps, big.mipmaps.length, mipStats.tooBig - tooBig, mipStats.deferred - deferred])
+      .toEqual([false, true, 0, 1, 0]);
+    clock += 100;
+  });
+
+  it('dispose drops the chain at once, with no upload (TextureSamplerPrefs.applyTo re-images through dispose + a new Source)', () => {
+    const t = rgbaTex(8, 8);
+    syncCutoutMips(t, true);
+    expect(t.mipmaps.length).toBe(4);
+    const v = t.version;
+    t.dispose();
+    t.source = new THREE.Source({ data: new Uint8Array(4 * 4 * 4).fill(255), width: 4, height: 4 });
+    // Before any sync: whoever uploads next (the shadow pass) sees no stale chain.
+    expect([t.mipmaps.length, t.generateMipmaps, hasCoverageMips(t), t.version]).toEqual([0, true, false, v]);
+    // The listener is gone with the chain: a second dispose changes nothing.
+    const restored = mipStats.restored;
+    t.dispose();
+    expect(mipStats.restored).toBe(restored);
+  });
+
+  it('going off after the era rule took the mip filter away generates no mips', () => {
+    const t = rgbaTex(8, 8);
+    syncCutoutMips(t, true);
+    t.minFilter = THREE.LinearFilter; // TextureSamplerPrefs bilinearNoMips
+    expect(syncCutoutMips(t, false)).toBe(true);
+    expect([t.generateMipmaps, t.mipmaps.length]).toEqual([false, 0]);
+  });
+
+  it('a clone carries the mark with the chain (PhysicsScriptPlayer\'s UV copy) and is cleared like the original; disposing it releases it', () => {
+    const t = rgbaTex(8, 8);
+    syncCutoutMips(t, true);
+    const c = t.clone();
+    expect([c.mipmaps.length, c.generateMipmaps, hasCoverageMips(c)]).toEqual([4, false, true]);
+    expect(syncCutoutMips(c, false)).toBe(true);
+    expect([c.mipmaps.length, c.generateMipmaps, hasCoverageMips(c)]).toEqual([0, true, false]);
+    // A clone synced while on adopts the chain without a rebuild, and its dispose releases it.
+    const c2 = t.clone();
+    const built = mipStats.built;
+    expect(syncCutoutMips(c2, true)).toBe(false);
+    expect(mipStats.built).toBe(built);
+    c2.dispose();
+    expect([c2.mipmaps.length, hasCoverageMips(c2)]).toEqual([0, false]);
+    syncCutoutMips(t, false);
+  });
+
+  it('GL level: after applyTo\'s dispose + new Source, the next upload (before any sync) allocates the NEW size', () => {
+    const allocs: Array<{ levels: number; w: number; h: number }> = [];
+    const subs: Array<{ level: number; w: number; h: number }> = [];
+    const names = new Map<string, number>();
+    const constant = (p: string) => { if (!names.has(p)) names.set(p, 0x1000 + names.size); return names.get(p)!; };
+    const gl = new Proxy({}, {
+      get: (_t, p) => (typeof p !== 'string' ? undefined : /^[A-Z][A-Z0-9_]*$/.test(p) ? constant(p) : () => ({})),
+    });
+    const state = new Proxy({}, {
+      get: (_t, p) => {
+        if (p === 'texStorage2D') return (_tg: number, levels: number, _f: number, w: number, h: number) => { allocs.push({ levels, w, h }); };
+        if (p === 'texSubImage2D') return (_tg: number, level: number, _x: number, _y: number, w: number, h: number) => { subs.push({ level, w, h }); };
+        return () => {};
+      },
+    });
+    const textures = new (WebGLTextures as unknown as new (...a: unknown[]) => { setTexture2D(t: THREE.Texture, slot: number): void })(
+      gl, { has: () => false, get: () => null }, state, new (WebGLProperties as unknown as new () => object)(),
+      { maxTextures: 16, maxTextureSize: 4096, getMaxAnisotropy: () => 1 }, { convert: () => constant('RGBA') }, { memory: { textures: 0 } },
+    );
+    const t = rgbaTex(8, 8);
+    syncCutoutMips(t, true);
+    textures.setTexture2D(t, 0);
+    expect(allocs.at(-1)).toEqual({ levels: 4, w: 8, h: 8 });
+    // TextureSamplerPrefs.applyTo's re-image, then the shadow pass's upload before any material sync.
+    t.dispose();
+    t.source = new THREE.Source({ data: new Uint8Array(4 * 4 * 4).fill(255), width: 4, height: 4 });
+    t.needsUpdate = true;
+    subs.length = 0;
+    textures.setTexture2D(t, 0);
+    expect(allocs.at(-1)).toEqual({ levels: 3, w: 4, h: 4 });
+    expect(subs.every((x) => x.w <= 4 && x.h <= 4)).toBe(true);
   });
 });
 

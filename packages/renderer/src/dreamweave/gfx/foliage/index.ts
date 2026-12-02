@@ -12,7 +12,7 @@
  * preset has the effect.
  *
  * The install also patches three's alphatest chunk once (ramp.ts): a program without the DW_A2C_CENTERED define
- * preprocesses to three's own text, so the patch alone changes no picture.
+ * preprocesses to three's lines, so the patch alone changes no picture.
  *
  * Debug: switches `foliageAA` (default on; off = the plain alpha test, gfx-ab `+foliageAA=0`), `foliageAABlend`
  * (default off; on = keep the retail ONE / INVSRCALPHA blend under alpha-to-coverage), `foliageAACentered` (default

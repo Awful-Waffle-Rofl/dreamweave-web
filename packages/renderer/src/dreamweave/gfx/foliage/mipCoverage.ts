@@ -21,8 +21,9 @@
  *
  * Cost: a build runs on the main thread inside the draw that first needs it, from the per-draw material sync, so it
  * lands before three uploads the texture. A shared time budget spreads a burst (a preset switch with many cut-out
- * textures in view): once `MIP_BUILD_BUDGET.maxMs` has been spent inside one `windowMs` window, further textures keep
- * their box chain for that frame and are built on a later draw.
+ * textures in view): a build starts only when its estimate fits what is left of the window; the rest keep their box
+ * chain for that frame and are built on a later draw. A texture whose estimate alone exceeds the budget (1024x1024
+ * and up at 4 ms) keeps the box chain.
  */
 import * as THREE from 'three';
 import { alphaTestRefFor } from '../../../models/MaterialFactory.js';
@@ -135,33 +136,75 @@ export function refByteFor(tex: THREE.Texture): number {
   return Math.round(alphaTestRefFor(tex) * 255);
 }
 
-interface MipRecord { source: THREE.Texture['source']; refByte: number; savedGenerate: boolean }
-const records = new WeakMap<THREE.Texture, MipRecord>();
-/** Chains built and not yet restored (a hint for the off fast path: a texture collected with a chain keeps it above 0). */
-let liveRecords = 0;
+/**
+ * texture.userData key: this module's chain is in `mipmaps`. JSON-safe on purpose: Texture.clone() copies userData,
+ * `mipmaps` and `generateMipmaps` (PhysicsScriptPlayer clones a map for a part's own UV offset), so a clone carries
+ * the mark with the chain and is cleared like the original.
+ */
+export const COVERAGE_MIPS_KEY = 'dwCoverageMips';
+interface MipMark { sourceUuid: string; refByte: number; savedGenerate: boolean }
 
-/** The main-thread time a burst of builds may take: at most `maxMs` of builds start inside one `windowMs` window. */
+/** Textures this module listens on for 'dispose' (a clone has the mark but not the listener until it is synced). */
+const listening = new WeakSet<THREE.Texture>();
+/** Sources a size check refused (counted once each in `mipStats.tooBig`). */
+const refusedSources = new WeakSet<object>();
+
+/** Measured main-thread cost of a build per level-0 texel (node, 512x512: 2.74 ms; 256x256: 0.76 ms). */
+export const MIP_BUILD_NS_PER_TEXEL = 10.5;
+
+/**
+ * The main-thread time builds may take: at most `maxMs` of builds inside one `windowMs` window. A build is started only
+ * when its estimate (MIP_BUILD_NS_PER_TEXEL) fits what is left of the window; one whose estimate alone exceeds
+ * `maxMs` never runs, and that texture keeps the box chain (counted in `mipStats.tooBig`).
+ */
 export const MIP_BUILD_BUDGET = { windowMs: 16, maxMs: 4, now: (): number => performance.now(), start: -Infinity, spent: 0 };
 
-/** Debug counters (the foliage report): builds done, builds put off by the budget, restores. */
-export const mipStats = { built: 0, deferred: 0, restored: 0, lastBuildMs: 0 };
+/** Debug counters (the foliage report): builds done, builds put off by the budget, textures too big to build, restores. */
+export const mipStats = { built: 0, deferred: 0, tooBig: 0, restored: 0, lastBuildMs: 0 };
 
 const MIP_FILTERS = new Set<THREE.TextureFilter>([
   THREE.NearestMipmapNearestFilter, THREE.NearestMipmapLinearFilter, THREE.LinearMipmapNearestFilter, THREE.LinearMipmapLinearFilter,
 ]);
 
-/** Whether `tex` currently draws from the coverage chain built here. */
-export function hasCoverageMips(tex: THREE.Texture): boolean {
-  return records.has(tex);
+function markOf(tex: THREE.Texture): MipMark | undefined {
+  return tex.userData?.[COVERAGE_MIPS_KEY] as MipMark | undefined;
 }
 
-function restore(tex: THREE.Texture, rec: MipRecord): void {
-  records.delete(tex);
-  liveRecords--;
+/** Whether `tex` currently draws from (or carries) a coverage chain built here. */
+export function hasCoverageMips(tex: THREE.Texture): boolean {
+  return markOf(tex) !== undefined;
+}
+
+/** The estimated build time of a `w` x `h` level 0, in ms. */
+export function estimateBuildMs(w: number, h: number): number {
+  return (w * h * MIP_BUILD_NS_PER_TEXEL) / 1e6;
+}
+
+/**
+ * Drop the chain: `mipmaps` empty and `generateMipmaps` back to what the creator gave, unless the texture now samples
+ * without a mip filter (the 1999 era's bilinearNoMips rule: no chain at all). `upload` false is the dispose path:
+ * the GL texture is already gone, and whoever disposed it re-uploads.
+ */
+function release(tex: THREE.Texture, mark: MipMark, upload: boolean): void {
+  delete tex.userData[COVERAGE_MIPS_KEY];
   tex.mipmaps = [];
-  tex.generateMipmaps = rec.savedGenerate;
-  tex.needsUpdate = true;
+  tex.generateMipmaps = mark.savedGenerate && MIP_FILTERS.has(tex.minFilter);
+  if (listening.has(tex)) { listening.delete(tex); tex.removeEventListener('dispose', onDispose); }
+  if (upload) tex.needsUpdate = true;
   mipStats.restored++;
+}
+
+/**
+ * A disposed texture loses its chain at once. TextureSamplerPrefs.applyTo re-images a texture with dispose(), a new
+ * Source and needsUpdate, and never touches `mipmaps`: if the chain stayed, the first upload of the new image (the
+ * shadow pass draws casters before any material sync) would allocate the OLD level-0 size from the stale mipmaps[0].
+ * It also releases the CPU copy of an evicted texture.
+ */
+function onDispose(this: THREE.Texture, event: { target: THREE.Texture }): void {
+  const tex = event.target ?? this;
+  const mark = markOf(tex);
+  if (mark) release(tex, mark, false);
+  else if (listening.has(tex)) { listening.delete(tex); tex.removeEventListener('dispose', onDispose); }
 }
 
 function rgbaImage(tex: THREE.Texture): MipLevel | null {
@@ -173,32 +216,40 @@ function rgbaImage(tex: THREE.Texture): MipLevel | null {
 
 /**
  * Bring one cut-out texture in line with `want` (the effect and its mip switch are on). Called per draw for every
- * clip-list material's map; with nothing to do it is one WeakMap lookup (and none at all while off with no chain
- * anywhere). Returns whether it changed the texture.
+ * clip-list material's map; with nothing to do it is one userData read. Returns whether it changed the texture.
  */
 export function syncCutoutMips(tex: THREE.Texture, want: boolean): boolean {
+  const mark = markOf(tex);
   if (!want) {
-    if (liveRecords === 0) return false;
-    const rec = records.get(tex);
-    if (!rec) return false;
-    restore(tex, rec);
+    if (!mark) return false;
+    release(tex, mark, true);
     return true;
   }
-  const rec = records.get(tex);
   if (!(tex as THREE.DataTexture).isDataTexture) return false;
   if (!MIP_FILTERS.has(tex.minFilter)) {
-    if (rec) { restore(tex, rec); return true; }
+    if (mark) { release(tex, mark, true); return true; }
     return false;
   }
   const refByte = refByteFor(tex);
-  if (rec && rec.source === tex.source && rec.refByte === refByte) return false;
-  if (!rec && !tex.generateMipmaps) return false; // the creator (or the era rule) gave it no mip chain
+  if (mark && mark.sourceUuid === tex.source.uuid && mark.refByte === refByte && tex.mipmaps.length > 0) {
+    // Up to date (a clone made while on carries the same chain: adopt it, so its dispose releases it too).
+    if (!listening.has(tex)) { listening.add(tex); tex.addEventListener('dispose', onDispose); }
+    return false;
+  }
+  if (!mark && !tex.generateMipmaps) return false; // the creator (or the era rule) gave it no mip chain
   const image = rgbaImage(tex);
   if (!image) return false;
   const b = MIP_BUILD_BUDGET;
+  const est = estimateBuildMs(image.width, image.height);
+  if (est > b.maxMs) {
+    // Too big for any window: keep (or go back to) the box chain.
+    if (!refusedSources.has(tex.source)) { refusedSources.add(tex.source); mipStats.tooBig++; }
+    if (mark) { release(tex, mark, true); return true; }
+    return false;
+  }
   const t0 = b.now();
   if (t0 - b.start > b.windowMs) { b.start = t0; b.spent = 0; }
-  if (b.spent >= b.maxMs) { mipStats.deferred++; return false; }
+  if (b.spent + est > b.maxMs) { mipStats.deferred++; return false; }
   tex.mipmaps = buildCoverageMipChain(image, refByte);
   // Set before the upload: three keys the GL texture on generateMipmaps, so the key is stable from here on.
   tex.generateMipmaps = false;
@@ -207,7 +258,8 @@ export function syncCutoutMips(tex: THREE.Texture, want: boolean): boolean {
   b.spent += ms;
   mipStats.built++;
   mipStats.lastBuildMs = ms;
-  if (!rec) liveRecords++;
-  records.set(tex, { source: tex.source, refByte, savedGenerate: rec ? rec.savedGenerate : true });
+  const next: MipMark = { sourceUuid: tex.source.uuid, refByte, savedGenerate: mark ? mark.savedGenerate : true };
+  tex.userData[COVERAGE_MIPS_KEY] = next;
+  if (!listening.has(tex)) { listening.add(tex); tex.addEventListener('dispose', onDispose); }
   return true;
 }
