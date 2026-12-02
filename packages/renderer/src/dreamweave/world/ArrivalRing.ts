@@ -90,6 +90,8 @@ export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = false;
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
 export interface ArrivalRingStreamer {
   readonly objectRadius: number;
+  /** Blocks are built (hidden beyond objectRadius) within this many blocks. */
+  readonly prefetchRadius: number;
   loadAround(cx: number, cy: number): void;
   streamAround(cx: number, cy: number): void;
   loadNow(blockX: number, blockY: number): void;
@@ -102,7 +104,7 @@ export interface ArrivalReadings {
   active: boolean;
   /** Ring blocks captured (at most 9). */
   ringCount: number;
-  /** Blocks built synchronously at the arrival. */
+  /** Blocks built synchronously at the arrival (the sync set, plus listed blocks outside the ring whose reach covers it). */
   syncCount: number;
   /** Ring blocks still pending. */
   pendingCount: number;
@@ -149,6 +151,32 @@ export function distanceToBlock(bx: number, by: number, x: number, z: number): n
   const ex = x < x0 ? x0 - x : x > x0 + BLOCK_M ? x - (x0 + BLOCK_M) : 0;
   const ez = z < z0 ? z0 - z : z > z0 + BLOCK_M ? z - (z0 + BLOCK_M) : 0;
   return Math.sqrt(ex * ex + ez * ez);
+}
+
+/**
+ * Distance (m) from (x, z) to block (bx, by)'s square grown by `reach` on every side; 0 inside it. A listed
+ * block's ground-level interior collision (GROUND_INTERIOR_BLOCKS) lies within that grown square.
+ */
+export function distanceToReach(bx: number, by: number, reach: number, x: number, z: number): number {
+  const x0 = bx * BLOCK_M - reach, z0 = by * BLOCK_M - reach, x1 = (bx + 1) * BLOCK_M + reach, z1 = (by + 1) * BLOCK_M + reach;
+  const ex = x < x0 ? x0 - x : x > x1 ? x - x1 : 0;
+  const ez = z < z0 ? z0 - z : z > z1 ? z - z1 : 0;
+  return Math.sqrt(ex * ex + ez * ez);
+}
+
+/**
+ * The listed blocks (GROUND_INTERIOR_BLOCKS) within the streamer's prefetch window around (bx, by) whose
+ * reach comes within MARGIN_M of (x, z). Farther ones are not built by the streamer at all (with or without
+ * the ring), so they are out of this rule's scope.
+ */
+export function listedBlocksReaching(bx: number, by: number, window: number, x: number, z: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const [key, reach] of GROUND_INTERIOR_BLOCKS) {
+    const lx = (key >> 8) & 0xff, ly = key & 0xff;
+    if (Math.abs(lx - bx) > window || Math.abs(ly - by) > window) continue;
+    if (distanceToReach(lx, ly, reach, x, z) < MARGIN_M) out.push([lx, ly]);
+  }
+  return out;
 }
 
 function keyOf(bx: number, by: number): number {
@@ -213,6 +241,13 @@ export class ArrivalRing {
       this.pending.clear();
       hold = false;
     }
+    // A listed block outside the ring whose interior reach covers the arrival is built now too (the base
+    // built it within a few frames; the ring's eligibility filter would hold it until the hold ends).
+    for (const [x, y] of listedBlocksReaching(bx, by, s.prefetchRadius, worldX, worldZ)) {
+      if (this.ring.has(keyOf(x, y))) continue;
+      this.safeLoadNow(x, y);
+      syncCount++;
+    }
     this.holding = hold;
     this.deadline = hold ? now + ARRIVAL_DEADLINE_MS : null;
     this.beganAt = now;
@@ -239,7 +274,11 @@ export class ArrivalRing {
     if (this.pending.size === 0) return undefined;
     const ring = this.ring;
     return {
-      mandatory: (x, y) => distanceToBlock(x, y, playerX, playerZ) < MARGIN_M,
+      mandatory: (x, y) => {
+        if (distanceToBlock(x, y, playerX, playerZ) < MARGIN_M) return true;
+        const reach = GROUND_INTERIOR_BLOCKS.get(keyOf(x, y));
+        return reach !== undefined && distanceToReach(x, y, reach, playerX, playerZ) < MARGIN_M;
+      },
       eligible: (x, y) => ring.has(keyOf(x, y)),
       budgetMs: ARRIVAL_BUDGET_MS,
     };

@@ -16,14 +16,14 @@
  * Pure fakes: no DOM, no dats, no renderer.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
+import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate, getPlayerRunRate } from '@ac/shared';
 import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import {
-  ArrivalRing, arrivalSliceOn, distanceToBlock, type ArrivalRingStreamer,
+  ArrivalRing, arrivalSliceOn, distanceToBlock, distanceToReach, listedBlocksReaching, type ArrivalRingStreamer,
   ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
-import { boxOverhang, diskOverhang } from '../tools/probe-block-overhang.js';
+import { boxOverhang, diskOverhang, heightVerdict, bspZRange, reachCeil } from '../tools/probe-block-overhang.js';
 import { GROUND_INTERIOR_BLOCKS } from '../packages/renderer/src/dreamweave/world/groundInteriorBlocks.js';
 import { LandblockObjectStreamer, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 
@@ -152,6 +152,7 @@ function fakeStreamer(opts: { loadNowCostMs?: number; clock?: { t: number }; thr
   const loadNow: string[] = [];
   const s: ArrivalRingStreamer & { shown: Set<string>; calls: string[]; loadNowCalls: string[]; show(x: number, y: number): void; hide(x: number, y: number): void } = {
     objectRadius: 1,
+    prefetchRadius: 2,
     shown, calls, loadNowCalls: loadNow,
     loadAround: (cx, cy) => { calls.push(`loadAround ${cx},${cy}`); },
     streamAround: (cx, cy) => { calls.push(`streamAround ${cx},${cy}`); },
@@ -227,7 +228,7 @@ describe('(c) ArrivalRing.begin', () => {
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) want.push(`${bx + dx},${by + dy}`);
     expect(new Set(st.loadNowCalls)).toEqual(new Set(want));
     expect(st.loadNowCalls.length).toBe(9);
-    expect(ring.debugReadings).toMatchObject({ syncCount: 9, ringCount: 9, pendingCount: 0 });
+    expect(ring.debugReadings).toMatchObject({ syncCount: 9, ringCount: 9, pendingCount: 0, holdMs: null }); // no hold was armed at all
     expect(ring.holdTunnel(1)).toBe(false);
     expect(ring.pumpPolicy(bx * 192 + 96, by * 192 + 96)).toBeUndefined();
     // Even when a block did not come up shown (its files still streaming): nothing is held for it.
@@ -243,16 +244,45 @@ describe('(c) ArrivalRing.begin', () => {
     }
   });
 
-  it('a ring without one keeps the margin rule (one block further from 0xF784)', () => {
-    const [bx, by] = [0xf7, 0x86]; // ring 0xF6..0xF8 x 0x85..0x87: no listed block
+  it('a listed block two blocks out whose reach covers the arrival is built at begin; the ring keeps the margin rule', () => {
+    const [bx, by] = [0xf7, 0x86]; // ring 0xF6..0xF8 x 0x85..0x87: no listed block; 0xF784 (reach 425 m) is in the prefetch ring
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) expect(GROUND_INTERIOR_BLOCKS.has(((bx + dx) << 8) | (by + dy))).toBe(false);
     const st = fakeStreamer();
     const ring = new ArrivalRing(st, () => true);
     ring.arrive(bx, by, bx * 192 + 96, by * 192 + 96, 0);
-    expect(st.loadNowCalls).toEqual([`${bx},${by}`]);
+    expect(st.loadNowCalls).toEqual([`${bx},${by}`, '247,132']); // the arrival block, then 0xF784
+    expect(ring.debugReadings).toMatchObject({ syncCount: 2, ringCount: 9, pendingCount: 8 });
     expect(ring.holdTunnel(1)).toBe(true);
-    // And the test ring around B holds no listed block either.
+    // While pending, walking anywhere its reach covers makes 0xF784 mandatory; an unlisted block as far is not.
+    const p = ring.pumpPolicy(bx * 192 + 96, by * 192 + 96)!;
+    expect(p.mandatory(0xf7, 0x84)).toBe(true);
+    expect(p.mandatory(0xf7, 0x88)).toBe(false);
+  });
+
+  it('a listed block whose reach does not cover the arrival is not built at begin, nor mandatory', () => {
+    const [bx, by] = [0x48, 0x2f]; // 0x482D (reach 10.78 m) is two blocks south, 288 m from the block centre
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(bx, by, bx * 192 + 96, by * 192 + 96, 0);
+    expect(st.loadNowCalls).toEqual([`${bx},${by}`]);
+    expect(ring.pumpPolicy(bx * 192 + 96, by * 192 + 96)!.mandatory(0x48, 0x2d)).toBe(false);
+    // Walking south toward it: mandatory strictly inside its reach + MARGIN_M from its north edge (y = 0x2E * 192).
+    const reach = GROUND_INTERIOR_BLOCKS.get(0x482d)!;
+    expect(ring.pumpPolicy(bx * 192 + 96, 0x2e * 192 + reach + MARGIN_M)!.mandatory(0x48, 0x2d)).toBe(false);
+    expect(ring.pumpPolicy(bx * 192 + 96, 0x2e * 192 + reach + MARGIN_M - 0.01)!.mandatory(0x48, 0x2d)).toBe(true);
+  });
+
+  it('a listed block beyond the prefetch window is out of scope (the streamer never builds it, ring or not)', () => {
+    const [bx, by] = [0xf7, 0x87]; // 0xF784 three blocks south; its 425 m reach covers the arrival point
+    expect(distanceToReach(0xf7, 0x84, GROUND_INTERIOR_BLOCKS.get(0xf784)!, bx * 192 + 96, by * 192)).toBe(0);
+    const st = fakeStreamer();
+    new ArrivalRing(st, () => true).arrive(bx, by, bx * 192 + 96, by * 192, 0);
+    expect(st.loadNowCalls).not.toContain('247,132');
+  });
+
+  it('the test ring around B is far from every listed block', () => {
     for (const k of RING()) { const [x, y] = k.split(',').map(Number); expect(GROUND_INTERIOR_BLOCKS.has((x << 8) | y)).toBe(false); }
+    expect(listedBlocksReaching(B, B, 2, NEAR_X, NEAR_Z)).toEqual([]);
   });
 
   it('a map-edge arrival captures only in-map blocks', () => {
@@ -583,5 +613,55 @@ describe('(k) tools/probe-block-overhang: the overhang measure behind MARGIN_M',
     expect(diskOverhang(B, B, x0 + 2, y0 + 96, 5)).toBeCloseTo(3, 6);
     expect(diskOverhang(B, B, x0 + 96, y0 + 2, 5)).toBeCloseTo(3, 6);
     expect(diskOverhang(B, B, x0 + 96, y0 + 190, 5)).toBeCloseTo(3, 6);
+  });
+});
+
+describe('(m) the probe\'s height verdict and Z range (behind GROUND_INTERIOR_BLOCKS)', () => {
+  it('buried at 3 m or more under the lowest terrain; floating at 5 m or more over the highest; else ground', () => {
+    expect(heightVerdict(-20, -3, 0, 10)).toBe('buried'); // top exactly 3 m under
+    expect(heightVerdict(-20, -2.99, 0, 10)).toBe('ground');
+    expect(heightVerdict(15, 20, 0, 10)).toBe('floating'); // bottom exactly 5 m over
+    expect(heightVerdict(14.99, 20, 0, 10)).toBe('ground');
+    expect(heightVerdict(-5.6, -1.6, 0, 0)).toBe('ground'); // the shallow 0xF784 rooms count (erring safe)
+  });
+
+  it('no terrain under the overhang (off the map / no data) is ground, never buried', () => {
+    expect(heightVerdict(-500, -400, Infinity, -Infinity)).toBe('ground');
+    expect(heightVerdict(400, 500, Infinity, -Infinity)).toBe('ground');
+  });
+
+  it('bspZRange carries every vertex through the frame: rotation, scale, origin', () => {
+    // One polygon on a child node; the root holds another (shared polygons are counted once).
+    const shared = { vertices: [{ x: 0, y: 1, z: 0 }, { x: 0, y: -2, z: 0 }] };
+    const root = { polygons: [shared], posNode: { polygons: [shared, { vertices: [{ x: 5, y: 0, z: 0.5 }] }] } };
+    // 90 degrees about +X: (x, y, z) -> (x, -z, y), so z' = y. Scale 2, origin z 10.
+    const q = { w: Math.SQRT1_2, x: Math.SQRT1_2, y: 0, z: 0 };
+    const r = bspZRange(root, { x: 0, y: 0, z: 10 }, q, 2);
+    expect(r.max).toBeCloseTo(10 + 2 * 1, 9);
+    expect(r.min).toBeCloseTo(10 + 2 * -2, 9);
+    // Identity frame: z itself.
+    const id = bspZRange(root, { x: 0, y: 0, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 1);
+    expect([id.min, id.max]).toEqual([0, 0.5]);
+  });
+
+  it('reach values round UP to the centimetre', () => {
+    expect(reachCeil(10.771)).toBe(10.78);
+    expect(reachCeil(425.24)).toBe(425.24);
+  });
+});
+
+describe('(n) ONE_FRAME_RUN_M covers every run rate the client can reach', () => {
+  it('Run skill 0-3000 x burden 0-2 (rested and exhausted): speed x HUGE_QUANTUM <= ONE_FRAME_RUN_M', () => {
+    let worst = 0;
+    for (let skill = 0; skill <= 3000; skill++) {
+      for (let b = 0; b <= 20; b++) {
+        for (const exhausted of [false, true]) {
+          const m = getPlayerRunRate(b / 10, skill, exhausted) * RUN_ANIM_SPEED * HUGE_QUANTUM;
+          if (m > worst) worst = m;
+        }
+      }
+    }
+    expect(worst).toBeLessThanOrEqual(ONE_FRAME_RUN_M);
+    expect(worst).toBe(36); // reached at Run 800, unburdened
   });
 });
