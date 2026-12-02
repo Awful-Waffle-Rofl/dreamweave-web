@@ -2,6 +2,7 @@
  * DreamWeave fork: a framed website page (Abilities, Market) over the game view, or, when no sign-in URL could be had,
  * a short message with a button that opens the plain page in a browser tab.
  */
+import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 
 export const WEB_PANEL_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups';
@@ -80,7 +81,12 @@ export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPage
   // stop W or Space from moving the character); Esc also closes. Keyup is NOT swallowed: a key already held when the panel
   // opens had its keydown delivered, and swallowing its keyup would leave it stuck down. A swallowed keydown with a delivered
   // keyup is harmless. Esc pressed inside the cross-origin frame never reaches this page.
-  const onKey = (e: Event): void => { e.stopPropagation(); if ((e as KeyboardEvent).key === 'Escape') close(); };
+  // A key aimed at a text field (the chat input, any field in this page) is left alone: its own Enter/Esc handlers run after
+  // this capture listener, and the game's text-focus gate already ignores those keys. So Esc in a field goes to the field.
+  const onKey = (e: Event): void => {
+    if (isKeyboardField(e.target as Element | null)) return;
+    e.stopPropagation(); if ((e as KeyboardEvent).key === 'Escape') close();
+  };
   function close(): void {
     doc.removeEventListener('keydown', onKey, true);
     root.remove();
@@ -91,7 +97,7 @@ export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPage
   host.appendChild(root);
   closeCurrent = close;
   // Focus the panel so game keys stop driving the character. Esc pressed inside the cross-origin frame never reaches us (known limit): use Close.
-  closeBtn.focus();
+  root.focus(); // the root, not Close: Space on a focused button would click it on keyup and close the panel (Close stays reachable by Tab)
   return { close };
 }
 

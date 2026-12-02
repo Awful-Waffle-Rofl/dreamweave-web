@@ -126,7 +126,7 @@ describe('openWebPagePanel', () => {
     expect(removed).toEqual(['keydown']); // the first panel's key listener was released on re-open
     expect(doc.querySelectorAll(`#${WEB_PANEL_ROOT_ID}`).length).toBe(1);
     expect((doc.querySelector(`#${WEB_PANEL_ROOT_ID} iframe`) as HTMLElement).getAttribute('src')).toBe('https://m.example/y');
-    expect(doc.activeElement).toBe(doc.querySelector('.dwwp-close'));
+    expect(doc.activeElement).toBe(doc.getElementById(WEB_PANEL_ROOT_ID));
     const seen = vi.fn();
     doc.body.addEventListener('keydown', seen);
     doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -149,6 +149,20 @@ describe('openWebPagePanel', () => {
     doc.body.dispatchEvent(new win.KeyboardEvent('keyup', { key: 'w', code: 'KeyW', bubbles: true }));
     expect(keys).toEqual(['down:KeyW', 'up:KeyW']); // only the pre-open keydown and the keyup reach the game
     expect(doc.getElementById(WEB_PANEL_ROOT_ID)).not.toBeNull();
+  });
+  it('a keydown aimed at a text field still reaches the page (Enter/Esc in chat); Esc there does not close the panel; Space does not click Close', async () => {
+    const { win, doc } = await dom();
+    const input = doc.createElement('input');
+    doc.body.appendChild(input);
+    const seen: string[] = [];
+    doc.addEventListener('keydown', (e) => seen.push(`${(e.target as HTMLElement).tagName}:${(e as KeyboardEvent).key}`));
+    openWebPagePanel(doc, doc.body, { url: 'https://m.example/x', fallbackUrl: 'https://m.example/Browse' });
+    input.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    input.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(doc.getElementById(WEB_PANEL_ROOT_ID)).not.toBeNull();
+    (doc.querySelector('.dwwp-close') as HTMLElement).dispatchEvent(new win.KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }));
+    expect(seen).toEqual(['INPUT:Enter', 'INPUT:Escape']); // KeyW and Space on the button never reach the game
   });
   it('the failure variant shows the message and a button opening the plain URL', async () => {
     const { win, doc } = await dom();
