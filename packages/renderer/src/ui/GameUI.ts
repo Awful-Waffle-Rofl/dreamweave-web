@@ -66,8 +66,9 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
-import { addGfxOptionsRow } from '../dreamweave/gfx/gfxOptionsRow.js';
-import type { GfxController } from '../dreamweave/gfx/contract.js';
+import { addTierButtons, chooseTier } from '../dreamweave/gfx/tierButtons.js';
+import { tierRowValues, visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
+import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
@@ -3091,6 +3092,8 @@ export class GameUI {
   // footer "Reset" button can revert the session's edits (our toggles apply
   // live, so there is no staged-changes buffer to roll back without this).
   private optionsSnapshot: Record<string, boolean | number | string> | null = null;
+  /** DreamWeave: the chosen graphics tier when optionsSnapshot was taken (Reset restores it). */
+  private gfxSnapshotChosen: GfxPreset | null = null;
   /** The visible page's Apply / Reset handles (PlayerOptionPage::OnOptionChanged gates them). */
   private optionsFooterGated: Array<{ setEnabled(on: boolean): void }> = [];
   // CORE.17.h.c — the option keys the VISIBLE options page rendered this
@@ -30067,6 +30070,7 @@ export class GameUI {
     if (show) {
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
+      this.gfxSnapshotChosen = isDreamWeave() && this.gfxController ? this.gfxController.get().chosen : null;
       this.renderOptionsPanel();
     } else {
       this.closeOptionsMenu();
@@ -30425,93 +30429,145 @@ export class GameUI {
       this.addToggleRow(content, configString('alignCameraToSlope'), 'alignCameraToSlope', () => this.applyCameraConfig());
 
       // ── Graphics Options ──
-      this.addSectionHeader(content, configString('graphicsSection'));
-      // VISUAL3.73 — fixed AC preset readout (the browser canvas is window-driven).
-      this.addDropdownRow(content, configString('resolution'), '1024x768', undefined, undefined, undefined,
-        CONFIG_HELP_TOKENS.resolution);
-      // Full Screen → Fullscreen API (real consumer).
-      this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
-        (on) => this.applyFullScreen(on));
-      this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
-      this.addSliderRow(content, configString('screenBrightness'),
-        this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
-        configString('dark'), configString('bright'), (v) => {
-          this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
-        }, 'screenBrightness');
-      // CORE.17.h.g.c.c — Render.AutomaticDegrades / GraphicsPerformance /
-      // DegradeDistance feed GfxObjDegradeInfo::get_degrade (the per-part
-      // LOD selection) through applyDegradePrefs → UIHost.setDegradePrefs.
-      this.addToggleRow(content, configString('adaptiveDegrade'), 'adaptiveDegrade',
-        () => this.applyDegradePrefs());
-      this.addSliderRow(content, configString('adaptiveDegradeBias'),
-        this.optionsSettings.adaptiveDegradeBias as number, R.adaptiveDegradeBias.min, R.adaptiveDegradeBias.max,
-        configString('speed'), configString('detail'), (v) => {
-          this.optionsSettings.adaptiveDegradeBias = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
-        }, 'adaptiveDegradeBias');
-      // DreamWeave Enhanced Graphics: not a retail row (dreamweave/gfx/gfxOptionsRow.ts).
+      // DreamWeave graphics tiers: one merged section headed by the four tier buttons
+      // (dreamweave/gfx/tierButtons.ts); the retail layout below stays for every other edition.
       if (isDreamWeave() && this.gfxController) {
-        addGfxOptionsRow({ addDropdownRow: (c, l, cur, o, f) => this.addDropdownRow(c, l, cur, o, f), rerender: () => this.renderOptionsPanel() },
-          content, this.gfxController, { url: typeof location === 'undefined' ? null : location.href, software: this.gfxSoftware() });
-      }
-      // CORE.17.h.g — the retail page continues below Adaptive Degrade Bias
-      // (gmConfigUI::InitOptions decomp :158684-158729): Degrade Distance,
-      // then the Rendering Quality / Input / UI sections, each preceded by
-      // AddSeperator and closed by one trailing AddSeperator. The list is
-      // taller than the page, which is why options-config.jpg's scrollbar
-      // thumb spans only ~54% of its track. Multiple Pass Alpha has no
-      // reader in the EoL client and persists only; Degrade Distance
-      // (CORE.17.h.g.c.c), Environment Detail Textures (CORE.17.h.g.c.b),
-      // the texture menus (CORE.17.h.g.c) and chat fonts (CORE.17.h.g.b)
-      // are live; Mouselook Sensitivity + Invert mouselook axes drive the
-      // live camera (applyCameraConfig).
-      // Only where the era's get_degrade reads it (EraWorldRules.degradeDistanceShift): the 1999
-      // exe has no Degrade Distance (get_degrade @ 0x0044b6d0 compares |dist| itself), so the
-      // slider would do nothing there.
-      if (this.clientRules.world.degradeDistanceShift) {
-        this.addSliderRow(content, configString('degradeDistance'),
-          this.optionsSettings.degradeDistance as number, R.degradeDistance.min, R.degradeDistance.max,
-          configString('close'), configString('far'), (v) => {
-            this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
-          }, 'degradeDistance');
-      }
-
-      // ── Rendering Quality Options ── (ID_Graphics_TextureSection)
-      this.addSectionHeader(content, configString('renderingQualitySection'));
-      // CORE.17.h.g.c — the three texture menus drive the world's samplers
-      // (Render::UpdateFromPreferences → ImgTex scales / SetSamplerFilterMode).
-      this.addConfigMenuRow(content, configString('landscapeTextureDetail'), 'landscapeTextureDetail',
-        () => this.applyTexturePrefs());
-      this.addConfigMenuRow(content, configString('environmentTextureDetail'), 'environmentTextureDetail',
-        () => this.applyTexturePrefs());
-      // 1999 (EraWorldRules.textureSampling): bilinear with no mips, fixed; the client had no
-      // filtering option (PerformancePanel @ 0x594e00), so no row.
-      if (textureFilteringOption(this.clientRules.world)) {
-        this.addConfigMenuRow(content, configString('textureFiltering'), 'textureFiltering',
+        this.addSectionHeader(content, configString('graphicsSection'));
+        const tierWorld = this.clientRules.world;
+        const tierRows = visibleTierRows(tierWorld);
+        const landTierHost = this.uiHost?.landscapeDetailAvailable;
+        if (typeof landTierHost === 'function' && !landTierHost.call(this.uiHost)) tierRows.delete('landscapeDetailTextures');
+        addTierButtons({
+          settings: this.optionsSettings, visibleRows: tierRows,
+          applyRows: (patch) => this.applyOptionsBulk(patch), rerender: () => this.renderOptionsPanel(),
+        }, content, this.gfxController, { software: this.gfxSoftware() });
+        this.addConfigMenuRow(content, configString('landscapeTextureDetail'), 'landscapeTextureDetail',
           () => this.applyTexturePrefs());
+        this.addConfigMenuRow(content, configString('environmentTextureDetail'), 'environmentTextureDetail',
+          () => this.applyTexturePrefs());
+        if (textureFilteringOption(tierWorld)) {
+          this.addConfigMenuRow(content, configString('textureFiltering'), 'textureFiltering',
+            () => this.applyTexturePrefs());
+        }
+        if (landscapeDrawDistanceOption(tierWorld)) {
+          this.addConfigMenuRow(content, configString('landscapeDrawDistance'), 'landscapeDrawDistance',
+            () => this.applyLandscapeDrawDistance());
+        }
+        this.addToggleRow(content, configString('environmentDetailTextures'), 'buildingDetailTextures',
+          () => this.applyDetailTexturing());
+        if (tierRows.has('landscapeDetailTextures')) {
+          this.addToggleRow(content, LANDSCAPE_DETAIL_TEXTURES_LABEL, 'landscapeDetailTextures',
+            () => this.applyLandscapeDetailTexturing());
+        }
+        this.addToggleRow(content, configString('adaptiveDegrade'), 'adaptiveDegrade',
+          () => this.applyDegradePrefs());
+        this.addSliderRow(content, configString('adaptiveDegradeBias'),
+          this.optionsSettings.adaptiveDegradeBias as number, R.adaptiveDegradeBias.min, R.adaptiveDegradeBias.max,
+          configString('speed'), configString('detail'), (v) => {
+            this.optionsSettings.adaptiveDegradeBias = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
+          }, 'adaptiveDegradeBias');
+        if (tierRows.has('degradeDistance')) {
+          this.addSliderRow(content, configString('degradeDistance'),
+            this.optionsSettings.degradeDistance as number, R.degradeDistance.min, R.degradeDistance.max,
+            configString('close'), configString('far'), (v) => {
+              this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
+            }, 'degradeDistance');
+        }
+        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
+          (on) => this.applyFullScreen(on));
+        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
+        this.addSliderRow(content, configString('screenBrightness'),
+          this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
+          configString('dark'), configString('bright'), (v) => {
+            this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
+          }, 'screenBrightness');
+        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
+      } else {
+        // ── Graphics Options ──
+        this.addSectionHeader(content, configString('graphicsSection'));
+        // VISUAL3.73 — fixed AC preset readout (the browser canvas is window-driven).
+        this.addDropdownRow(content, configString('resolution'), '1024x768', undefined, undefined, undefined,
+          CONFIG_HELP_TOKENS.resolution);
+        // Full Screen → Fullscreen API (real consumer).
+        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
+          (on) => this.applyFullScreen(on));
+        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
+        this.addSliderRow(content, configString('screenBrightness'),
+          this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
+          configString('dark'), configString('bright'), (v) => {
+            this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
+          }, 'screenBrightness');
+        // CORE.17.h.g.c.c — Render.AutomaticDegrades / GraphicsPerformance /
+        // DegradeDistance feed GfxObjDegradeInfo::get_degrade (the per-part
+        // LOD selection) through applyDegradePrefs → UIHost.setDegradePrefs.
+        this.addToggleRow(content, configString('adaptiveDegrade'), 'adaptiveDegrade',
+          () => this.applyDegradePrefs());
+        this.addSliderRow(content, configString('adaptiveDegradeBias'),
+          this.optionsSettings.adaptiveDegradeBias as number, R.adaptiveDegradeBias.min, R.adaptiveDegradeBias.max,
+          configString('speed'), configString('detail'), (v) => {
+            this.optionsSettings.adaptiveDegradeBias = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
+          }, 'adaptiveDegradeBias');
+        // CORE.17.h.g — the retail page continues below Adaptive Degrade Bias
+        // (gmConfigUI::InitOptions decomp :158684-158729): Degrade Distance,
+        // then the Rendering Quality / Input / UI sections, each preceded by
+        // AddSeperator and closed by one trailing AddSeperator. The list is
+        // taller than the page, which is why options-config.jpg's scrollbar
+        // thumb spans only ~54% of its track. Multiple Pass Alpha has no
+        // reader in the EoL client and persists only; Degrade Distance
+        // (CORE.17.h.g.c.c), Environment Detail Textures (CORE.17.h.g.c.b),
+        // the texture menus (CORE.17.h.g.c) and chat fonts (CORE.17.h.g.b)
+        // are live; Mouselook Sensitivity + Invert mouselook axes drive the
+        // live camera (applyCameraConfig).
+        // Only where the era's get_degrade reads it (EraWorldRules.degradeDistanceShift): the 1999
+        // exe has no Degrade Distance (get_degrade @ 0x0044b6d0 compares |dist| itself), so the
+        // slider would do nothing there.
+        if (this.clientRules.world.degradeDistanceShift) {
+          this.addSliderRow(content, configString('degradeDistance'),
+            this.optionsSettings.degradeDistance as number, R.degradeDistance.min, R.degradeDistance.max,
+            configString('close'), configString('far'), (v) => {
+              this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
+            }, 'degradeDistance');
+        }
+
+        // ── Rendering Quality Options ── (ID_Graphics_TextureSection)
+        this.addSectionHeader(content, configString('renderingQualitySection'));
+        // CORE.17.h.g.c — the three texture menus drive the world's samplers
+        // (Render::UpdateFromPreferences → ImgTex scales / SetSamplerFilterMode).
+        this.addConfigMenuRow(content, configString('landscapeTextureDetail'), 'landscapeTextureDetail',
+          () => this.applyTexturePrefs());
+        this.addConfigMenuRow(content, configString('environmentTextureDetail'), 'environmentTextureDetail',
+          () => this.applyTexturePrefs());
+        // 1999 (EraWorldRules.textureSampling): bilinear with no mips, fixed; the client had no
+        // filtering option (PerformancePanel @ 0x594e00), so no row.
+        if (textureFilteringOption(this.clientRules.world)) {
+          this.addConfigMenuRow(content, configString('textureFiltering'), 'textureFiltering',
+            () => this.applyTexturePrefs());
+        }
+        // CORE.17.h.g.a — the one Rendering Quality menu with a live consumer:
+        // SmartBox::set_mid_radius(m_RenderPrefs.LandscapeDrawDistance) on
+        // every pref change (decomp :325087).
+        // 1999 (EraWorldRules.fixedLandscapeRadius): a fixed radius and no such option, so no row.
+        if (landscapeDrawDistanceOption(this.clientRules.world)) {
+          this.addConfigMenuRow(content, configString('landscapeDrawDistance'), 'landscapeDrawDistance',
+            () => this.applyLandscapeDrawDistance());
+        }
+        // CORE.17.h.g.c.b — Render.BuildingDetailTextures →
+        // SmartBox::SetDetailTexturing(false, on) on every pref change
+        // (decomp :325058-325070): the building + env-cell detail pass.
+        this.addToggleRow(content, configString('environmentDetailTextures'), 'buildingDetailTextures',
+          () => this.applyDetailTexturing());
+        // webac#23 — the landscape detail pass, only where the era has it (1999's PerformancePanel
+        // @ 0x594e00 "Detail Texture: Landscape"; the classic eras by Jake's request; end of retail
+        // compiled it out) and the world's region texture is see-through (UIHost.landscapeDetailAvailable).
+        const landHost = this.uiHost?.landscapeDetailAvailable;
+        if (landscapeDetailTexturesOption(this.clientRules.world)
+          && (typeof landHost !== 'function' || landHost.call(this.uiHost))) {
+          this.addToggleRow(content, LANDSCAPE_DETAIL_TEXTURES_LABEL, 'landscapeDetailTextures',
+            () => this.applyLandscapeDetailTexturing());
+        }
+        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
+
       }
-      // CORE.17.h.g.a — the one Rendering Quality menu with a live consumer:
-      // SmartBox::set_mid_radius(m_RenderPrefs.LandscapeDrawDistance) on
-      // every pref change (decomp :325087).
-      // 1999 (EraWorldRules.fixedLandscapeRadius): a fixed radius and no such option, so no row.
-      if (landscapeDrawDistanceOption(this.clientRules.world)) {
-        this.addConfigMenuRow(content, configString('landscapeDrawDistance'), 'landscapeDrawDistance',
-          () => this.applyLandscapeDrawDistance());
-      }
-      // CORE.17.h.g.c.b — Render.BuildingDetailTextures →
-      // SmartBox::SetDetailTexturing(false, on) on every pref change
-      // (decomp :325058-325070): the building + env-cell detail pass.
-      this.addToggleRow(content, configString('environmentDetailTextures'), 'buildingDetailTextures',
-        () => this.applyDetailTexturing());
-      // webac#23 — the landscape detail pass, only where the era has it (1999's PerformancePanel
-      // @ 0x594e00 "Detail Texture: Landscape"; the classic eras by Jake's request; end of retail
-      // compiled it out) and the world's region texture is see-through (UIHost.landscapeDetailAvailable).
-      const landHost = this.uiHost?.landscapeDetailAvailable;
-      if (landscapeDetailTexturesOption(this.clientRules.world)
-        && (typeof landHost !== 'function' || landHost.call(this.uiHost))) {
-        this.addToggleRow(content, LANDSCAPE_DETAIL_TEXTURES_LABEL, 'landscapeDetailTextures',
-          () => this.applyLandscapeDetailTexturing());
-      }
-      this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
 
       // ── Input Options ──
       this.addSectionHeader(content, configString('inputSection'));
@@ -30586,6 +30642,7 @@ export class GameUI {
     const OPT_FOOTER_BTNS: Array<{ id: number; str: number; fallback: string; action: () => void }> = [
       { id: 0x100001fc, str: 10525769, fallback: 'Apply', action: () => {
         this.optionsSnapshot = { ...this.optionsSettings };
+        this.gfxSnapshotChosen = isDreamWeave() && this.gfxController ? this.gfxController.get().chosen : null;
         this.saveOptionsSettings();
         this.flushChatOptionsSave();
       } },
@@ -30596,6 +30653,10 @@ export class GameUI {
         if (!this.optionsSnapshot) return;
         const changed = this.optionsTab === 'chat' ? this.chatOpacityOptionsChangedSince(this.optionsSnapshot) : [];
         this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsSnapshot));
+        if (this.optionsTab === 'config' && this.gfxSnapshotChosen && this.gfxController) {
+          this.gfxController.setPreset(this.gfxSnapshotChosen);
+          if (this.optionsPanelVisible) this.renderOptionsPanel();
+        }
         this.markChatOpacityOptionsPresent(changed);
       } },
       { id: 0x100001fe, str: 85969299, fallback: 'Defaults', action: () => {
@@ -30604,6 +30665,14 @@ export class GameUI {
         // for three rows (Show Helm / Show Cloak / Confirm Use of Rare Gems
         // come back OFF) — GameUI.CHARACTER_PAGE_DEFAULTS.
         this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsPageDefaults()));
+        // DreamWeave: Defaults on the Config page is the Low tier (rows applied, then the preset).
+        if (this.optionsTab === 'config' && isDreamWeave() && this.gfxController) {
+          const defRows = visibleTierRows(this.clientRules.world);
+          const landDef = this.uiHost?.landscapeDetailAvailable;
+          if (typeof landDef === 'function' && !landDef.call(this.uiHost)) defRows.delete('landscapeDetailTextures');
+          chooseTier(this.gfxController, 'low');
+          this.applyOptionsBulk(tierRowValues('low', defRows));
+        }
         // Retail restores only the visible page's options; the Chat page
         // owns the two sliders.
         if (this.optionsTab === 'chat') this.markChatOpacityOptionsPresent(['chatInactiveOpacity', 'chatActiveOpacity']);

@@ -1,0 +1,104 @@
+/**
+ * DreamWeave graphics tiers: the four Options buttons (jsdom, no dats, no GameUI). A fake host stands in for
+ * GameUI's applyOptionsBulk; the controller is the real settings store with an in-memory storage.
+ */
+import { describe, expect, it } from 'vitest';
+import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { createGfxSettings, GFX_SOFTWARE_REASON, presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { TIER_ROWS, tierRowValues, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
+import { addTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
+import { loadDomWindow } from './_harness/dom.js';
+
+class MemStorage implements Storage {
+  m = new Map<string, string>();
+  get length() { return this.m.size; }
+  clear() { this.m.clear(); }
+  getItem(k: string) { return this.m.has(k) ? this.m.get(k)! : null; }
+  key(i: number) { return [...this.m.keys()][i] ?? null; }
+  removeItem(k: string) { this.m.delete(k); }
+  setItem(k: string, v: string) { this.m.set(k, v); }
+}
+
+const ALL_ROWS: ReadonlySet<TierRowKey> = new Set<TierRowKey>(Object.keys(TIER_ROWS.low) as TierRowKey[]);
+const NO_DETAIL_ROWS: ReadonlySet<TierRowKey> = new Set<TierRowKey>([...ALL_ROWS].filter((k) => k !== 'landscapeDetailTextures'));
+
+async function fixture(opts: { settings?: Record<string, boolean | number | string>; software?: boolean; recommend?: GfxPreset | null; rows?: ReadonlySet<TierRowKey>; chosen?: GfxPreset } = {}) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const win: any = await loadDomWindow({ innerWidth: 800, innerHeight: 600 });
+  const doc = win.document as Document;
+  const controller = createGfxSettings({ storage: new MemStorage(), isSoftware: () => !!opts.software });
+  if (opts.chosen) controller.setPreset(opts.chosen);
+  const log = { applied: [] as Array<Record<string, number | boolean>>, rerenders: 0, renders: 0 };
+  const host: TierButtonsHost = {
+    settings: { ...(opts.settings ?? {}) },
+    visibleRows: opts.rows ?? ALL_ROWS,
+    // GameUI's applyOptionsBulk merges, then repaints an open panel: one render per click.
+    applyRows: (patch) => { log.applied.push(patch); Object.assign(host.settings, patch); log.renders++; },
+    rerender: () => { log.rerenders++; log.renders++; },
+  };
+  const box = doc.createElement('div');
+  doc.body.appendChild(box);
+  const group = addTierButtons(host, box, controller, { software: !!opts.software, recommend: opts.recommend });
+  const btn = (t: string) => group.querySelector(`button[data-tier="${t}"]`) as HTMLButtonElement;
+  return { box, group, controller, host, log, btn };
+}
+
+describe('tier buttons', () => {
+  it('shows four buttons in order Classic, Low, Medium, High inside [data-dw-gfx-tiers]', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.classic } });
+    expect(f.group.hasAttribute('data-dw-gfx-tiers')).toBe(true);
+    const btns = [...f.group.querySelectorAll('button')];
+    expect(btns.map((b) => b.textContent)).toEqual(['Classic', 'Low', 'Medium', 'High']);
+    expect(btns.map((b) => b.getAttribute('data-tier'))).toEqual(['classic', 'low', 'medium', 'high']);
+  });
+
+  it('lights Medium when the rows match Medium and the controller chose it, with no Custom caption', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.medium }, chosen: 'medium' });
+    expect(f.btn('medium').getAttribute('aria-pressed')).toBe('true');
+    expect(f.btn('low').getAttribute('aria-pressed')).toBe('false');
+    expect(f.box.querySelector('.dw-gfx-custom-caption')).toBeNull();
+  });
+
+  it('lights nothing and shows Custom when a covered row was moved', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.medium, landscapeDrawDistance: 25 }, chosen: 'medium' });
+    expect([...f.group.querySelectorAll('button')].some((b) => b.getAttribute('aria-pressed') === 'true')).toBe(false);
+    expect(f.box.querySelector('.dw-gfx-custom-caption')!.textContent).toBe('Custom');
+  });
+
+  it('a click sets the preset, applies only the visible rows, clears overrides, and renders the panel once', async () => {
+    const f = await fixture({ settings: { ...TIER_ROWS.low }, chosen: 'low', rows: NO_DETAIL_ROWS });
+    f.controller.setEffects({ shadows: false });
+    f.btn('high').click();
+    expect(f.controller.get().chosen).toBe('high');
+    expect(f.log.applied).toHaveLength(1);
+    expect(f.log.applied[0]).toEqual(tierRowValues('high', NO_DETAIL_ROWS));
+    expect('landscapeDetailTextures' in f.log.applied[0]).toBe(false);
+    expect(f.log.renders).toBe(1);
+    expect(f.log.rerenders).toBe(0);
+    // Overrides cleared: the effects are exactly the clicked tier's again (shadows was forced off over High).
+    expect({ ...f.controller.get().chosenEffects }).toEqual({ ...presetEffects('high') });
+  });
+
+  it('a click with no visible rows repaints via rerender, once', async () => {
+    const f = await fixture({ rows: new Set<TierRowKey>() });
+    f.btn('low').click();
+    expect(f.controller.get().chosen).toBe('low');
+    expect(f.log.applied).toHaveLength(0);
+    expect(f.log.renders).toBe(1);
+    expect(f.log.rerenders).toBe(1);
+  });
+
+  it('software: all four disabled, the reason shows, and a click does nothing', async () => {
+    const f = await fixture({ software: true });
+    for (const b of f.group.querySelectorAll('button')) expect((b as HTMLButtonElement).disabled).toBe(true);
+    expect(f.box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe(GFX_SOFTWARE_REASON);
+    f.btn('high').click();
+    expect(f.log.applied).toHaveLength(0);
+  });
+
+  it('recommend marks one button', async () => {
+    const f = await fixture({ recommend: 'low' });
+    expect(f.btn('low').classList.contains('dw-gfx-tier-recommended')).toBe(true);
+    expect(f.btn('high').classList.contains('dw-gfx-tier-recommended')).toBe(false);
+  });
+});
