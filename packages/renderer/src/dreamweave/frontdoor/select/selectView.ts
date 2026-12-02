@@ -166,6 +166,7 @@ class SelectView {
     this.lastEl = h(d, 'span', 'dwfs-last');
     this.playBtn = h(d, 'button', 'dwfs-play');
     this.playBtn.type = 'button';
+    this.playBtn.dataset.dwTest = 'select-play';
     this.playBtn.addEventListener('click', () => this.onPlay());
     // One live region that is always in the page: its text changes when Play is waiting for the files, so a screen reader
     // announces it (a region inserted together with its text is often missed).
@@ -273,6 +274,7 @@ class SelectView {
       b.type = 'button';
       b.setAttribute('role', 'radio');
       b.dataset.guid = String(c.guid);
+      b.dataset.dwTest = 'select-card';
       if (c.deleted) {
         // Announced as unavailable but still reachable by pointer; it cannot be chosen.
         b.setAttribute('aria-disabled', 'true');

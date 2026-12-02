@@ -1000,6 +1000,81 @@ function hudPrewarmMeasures(hp: unknown): RunMeasures {
 }
 
 /**
+ * `--door` (tools/perf-login-hitch.ts): the run signs in through the front door (frontdoor/) instead of a URL login.
+ * `--select-dwell <ms>` (default 3000, 0 allowed): how long to sit on the select screen before Play. `--profile-dir <path>`: a persistent
+ * browser profile (the game files are imported once and stay). `--character <name>`: the character to pick (default PERF_CHARACTER).
+ * Both of the last three are errors without --door, so a mistyped flag never silently measures the URL path.
+ */
+export const DEFAULT_SELECT_DWELL_MS = 3000;
+export function doorArgs(args: string[]): { on: boolean; selectDwellMs: number; profileDir?: string; character?: string; error?: string } {
+  const on = args.includes('--door');
+  const val = (n: string): string | undefined => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
+  const dwell = val('select-dwell'), profileDir = val('profile-dir'), character = val('character');
+  const given = ['select-dwell', 'profile-dir', 'character'].filter((n) => args.includes(`--${n}`));
+  if (!on && given.length) return { on, selectDwellMs: DEFAULT_SELECT_DWELL_MS, error: `--${given.join(', --')} only applies with --door` };
+  for (const n of given) { const v = val(n); if (v === undefined || v.startsWith('--') || v === '') return { on, selectDwellMs: DEFAULT_SELECT_DWELL_MS, error: `--${n} needs a value` }; }
+  if (dwell !== undefined && (!/^\d+$/.test(dwell) || Number(dwell) > 120_000)) return { on, selectDwellMs: DEFAULT_SELECT_DWELL_MS, error: `--select-dwell needs whole milliseconds, 0 to 120000 (got ${JSON.stringify(dwell)})` };
+  return { on, selectDwellMs: dwell === undefined ? DEFAULT_SELECT_DWELL_MS : Number(dwell), ...(profileDir ? { profileDir } : {}), ...(character ? { character } : {}) };
+}
+
+/** Page script: window.__ac.warmCensus (dreamweave/perf/WarmCensus.ts; present only with ?warmcensus=1); null otherwise. */
+export const WARM_CENSUS_JS = `(() => { try { const a = window.__ac; return a && a.warmCensus ? a.warmCensus : null; } catch (e) { return null; } })()`;
+
+const r1 = (n: number): number => Math.round(n * 10) / 10;
+const diff = (a: unknown, b: unknown): number | null => (num(a) !== null && num(b) !== null ? r1((b as number) - (a as number)) : null);
+
+/**
+ * The `handoff.*` and `door.*` rows from the front door's perf marks (HandoffMarks in dreamweave/frontdoor/handoff.ts; null with no door).
+ * handoff.waitMs = window A (Play pressed -> runLauncher resolves); handoff.connectWindowMs = window B (runLauncher resolves -> the startGame
+ * frame calls worldEntered); door.suspendMs = door.suspend() inside that frame. door.previewLoopAtState3 is 1 when the select doll DREW
+ * frames between the release and the startGame frame (its loop ran through the connect window and the tunnel's first states), 0 when it
+ * drew none, null with no doll; door.dollFramesAfterRelease is that count. The name keeps the design's "state 3" but the read is at the
+ * startGame frame, which is at or after the tunnel's first state.
+ */
+export function handoffMeasures(marks: unknown): RunMeasures {
+  const m = (marks && typeof marks === 'object' && !Array.isArray(marks) ? marks : null) as Record<string, unknown> | null;
+  const after = m ? diff(m.dollFramesAtRelease, m.dollFramesAtWorld) : null;
+  return {
+    'handoff.waitMs': m ? diff(m.playAt, m.releasedAt) : null,
+    'handoff.connectWindowMs': m ? diff(m.releasedAt, m.worldAt) : null,
+    'door.suspendMs': m ? (num(m.suspendMs) === null ? null : r1(m.suspendMs as number)) : null,
+    'door.previewLoopAtState3': after === null ? null : after > 0 ? 1 : 0,
+    'door.dollFramesAfterRelease': after,
+  };
+}
+
+/**
+ * The `warm.*` census rows from window.__ac.warmCensus (WarmCensusReadings in dreamweave/perf/WarmCensus.ts): the covered cover-warm texture
+ * uploads split by whether the texture existed before the tunnel (preexisting) or not (new), the programs created before / during / after the
+ * cover and by origin, and R1. Every row is null without a census (the default: ?warmcensus=1 turns it on).
+ */
+export function warmCensusMeasures(c: unknown): RunMeasures {
+  const o = (c && typeof c === 'object' && !Array.isArray(c) ? c : null) as Record<string, any> | null;
+  const out: RunMeasures = {};
+  const up = (k: string, b: Record<string, unknown> | undefined): void => {
+    out[`warm.${k}N`] = o ? num(b?.n) : null;
+    out[`warm.${k}Ms`] = o ? num(b?.ms) : null;
+    out[`warm.${k}Bytes`] = o ? num(b?.bytes) : null;
+  };
+  up('coverUploadPreexisting', o?.uploads?.coveredPreexisting);
+  up('coverUploadNew', o?.uploads?.coveredNew);
+  up('preCoverUpload', o?.uploads?.pre);
+  up('visibleUpload', o?.uploads?.visible);
+  out['warm.programsCreatedPre'] = o ? num(o.programs?.pre) : null;
+  out['warm.programsCreatedCovered'] = o ? num(o.programs?.covered) : null;
+  out['warm.programsCreatedVisible'] = o ? num(o.programs?.visible) : null;
+  for (const org of ['terrain', 'sky', 'marker', 'landblock', 'server', 'other']) {
+    out[`warm.programsCreatedCovered.${org}`] = o ? num(o.programs?.byOriginCovered?.[org]) : null;
+    out[`warm.programsCreatedVisible.${org}`] = o ? num(o.programs?.byOriginVisible?.[org]) : null;
+  }
+  out['warm.r1.skyMarkerBeforeGfx'] = o ? num(o.r1?.skyMarkerBeforeGfx) : null;
+  out['warm.r1.skyMarkerAfterGfx'] = o ? num(o.r1?.skyMarkerAfterGfx) : null;
+  out['warm.r1.materialsCompiledTwice'] = o ? num(o.r1?.materialsCompiledTwice) : null;
+  out['warm.r1.confirmed'] = o && typeof o.r1?.confirmed === 'boolean' ? (o.r1.confirmed ? 1 : 0) : null;
+  return out;
+}
+
+/**
  * The HUD panels whose existence is checked after login (element ids in GameUI.ts: chat-messages, hud-chat, hud-vitals, hud-radar,
  * hud-toolbar, hud-indicators). NOT hud-power-bar: it is built on demand, so it is absent in every arm by design.
  */
@@ -1048,6 +1123,8 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   Object.assign(out, hudPrewarmMeasures(j.hudPrewarm));
   Object.assign(out, warmSliceMeasures(j.rendererWarmup));
   Object.assign(out, hudPanelMeasures(j.hudPresence));
+  Object.assign(out, handoffMeasures(j.handoff));
+  Object.assign(out, warmCensusMeasures(j.warmCensus));
   out.worstLoafMs = num(j.worstLoafMs);
   out.worstRafMs = num(j.worstRafMs);
   const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
@@ -1141,7 +1218,7 @@ export function median(xs: number[]): number | null {
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
-const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|door\.previewLoopAtState3|warm\.r1\.confirmed|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
 /**
  * The exact rows: `content.[<stop>.]ringCollisionKeys@state5` and `content.[<stop>.]terrainMeshes@state5`. Both are read at state 5's first frame: the ring hold keeps
  * the tunnel until every ring block is shown, so the ring is complete there. ringCollisionKeys counts the collision keys of the 3x3 ARRIVAL RING's blocks only

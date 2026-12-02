@@ -11,6 +11,8 @@ import { createCharacterPreview, createLocalPortal, createLookPreview } from './
 import { createForSession } from './creator/create.js';
 import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor.js';
 import type { FilesClientLike } from './filesFlow.js';
+import { frontDoorHandoff } from './handoff.js';
+import { exposeDebugGlobal } from '../../utils/debugGlobals.js';
 
 export { createFrontDoor, FRONT_DOOR_Z } from './frontDoor.js';
 export type { FrontDoor, FrontDoorDeps, ViewContext, ViewFactory, ViewHandle } from './frontDoor.js';
@@ -50,6 +52,8 @@ export function chargenBaseUrl(setUrl: string | null | undefined): string {
 /** Mount the front door over the page and return its API. */
 export function mountFrontDoor(o: MountOptions): FrontDoor {
   const server = edition();
+  // Perf marks for tools/perf-login-hitch.ts --door (debug pages only). A global of its own: window.__ac is replaced after login.
+  exposeDebugGlobal('__dwFrontDoor', { get marks() { return frontDoorHandoff.marks; } });
   let own: GameFilesClient | null = null;
   const client = o.client ?? ((): FilesClientLike => (own ??= new GameFilesClient()));
   return createFrontDoor({
@@ -63,7 +67,11 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     } : undefined),
     // The select screen's doll needs the hosted set: offered whenever the creator is (same runtime config). Only this
     // doll also reads worn gear the set lacks from the player's own portal.dat, once their game files are ready.
-    selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? (canvas) => createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl), localPortal: createLocalPortal() }) : undefined),
+    selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? (canvas) => {
+      const doll = createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl), localPortal: createLocalPortal() });
+      frontDoorHandoff.setDollProbe(() => doll.debug.frames()); // perf marks only (handoff.ts HandoffMarks)
+      return doll;
+    } : undefined),
     selection: o.overrides?.selection,
     onPlay: o.onPlay,
     prefill: o.overrides?.prefill ?? (async () => {

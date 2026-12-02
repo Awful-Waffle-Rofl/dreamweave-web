@@ -39,6 +39,7 @@ export function createStartView(d: StartDeps): ViewHandle {
   const rememberRow = h(doc, 'div', 'dwfd-check-row', remember.label, tips[1].root);
   const cont = button(doc, C.continue, { large: true });
   cont.type = 'submit';
+  cont.dataset.dwTest = 'start-continue';
   const result = h(doc, 'div', 'dwfd-stack');
   result.style.gap = '16px';
   const note = h(doc, 'p', 'dwfd-note', C.continueNote);
