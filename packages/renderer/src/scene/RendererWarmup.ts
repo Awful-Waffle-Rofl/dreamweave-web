@@ -971,13 +971,19 @@ export class RendererWarmup {
    * W1: one compileAsync of the next queued drawables (against the scene's lights, for the canvas), sized
    * from the last batch's ms per object to COVER_SLICE_BUDGET_MS, at least one. An object no longer in the
    * scene is skipped. Once the queue is empty, the first call forces this frame's catch-up to scan the whole
-   * scene (what arrived during the batches) and starts the gate's deadline.
+   * scene (what arrived during the batches, and any queued material no batch reached) and starts the
+   * gate's deadline.
    */
   private stepCoverBatch(nowMs: number): void {
     const queue = this.coverQueue;
     if (this.coverQueueIdx >= queue.length) {
       if (this.gateSinceMs === null) {
         this.gateSinceMs = nowMs;
+        // Nothing is queued any more: a material still in batchQueued never reached a batch (its object
+        // despawned first, or its batch threw). The forced scan below takes it as unseen, so it compiles
+        // before the sweep, also where it now sits on an already-batched object; once per warm (the scan
+        // adds it to everCompiled whether or not its compileAsync throws).
+        this.batchQueued = new WeakSet();
         this.catchUpMs = -Infinity;
         this.ticksSinceScan = CATCH_UP_SCAN_TICKS;
         this.sceneAddedMergeMs = -Infinity;

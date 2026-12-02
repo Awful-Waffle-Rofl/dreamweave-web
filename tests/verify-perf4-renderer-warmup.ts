@@ -790,7 +790,7 @@ function w1Setup(o: W1Opts = {}) {
   /** Objects each compileAsync handed to three.js (a batch root's items, or the root itself), with the material each drew with then. */
   const compiledObjects: Array<Array<{ o: THREE.Object3D; material: unknown; at: number }>> = [];
   /** Throw from the next compileAsync of the cover warm's batch root (a lost context mid-compile). */
-  const failNext = { batch: false };
+  const failNext = { batch: false, others: false };
   /** The batch root of the first batch-root compileAsync: the cover warm's (stepCoverBatch runs before the catch-up and variants). */
   let coverRoot: THREE.Object3D | null = null;
   /** Each cover-batch compileAsync: its object count and the fake-clock ms it cost. */
@@ -806,6 +806,7 @@ function w1Setup(o: W1Opts = {}) {
     const items = (s as unknown as { items?: THREE.Object3D[] }).items;
     if (items && coverRoot === null && o.coverBatches) coverRoot = s;
     if (s === coverRoot && failNext.batch) { failNext.batch = false; throw new Error('context lost'); }
+    if (items && s !== coverRoot && failNext.others) throw new Error('context lost'); // catch-up and variant compiles
     compiledObjects.push((items ? [...items] : [s]).map(x => ({ o: x, material: (x as THREE.Mesh).material, at: calls.length - 1 })));
     if (o.cost) clock.ms += o.cost(items ? items.length : 1);
     const created = stub.log.programsCreated;
@@ -1203,11 +1204,14 @@ describe('W1 (?warmslice=) - the batched cover warm (KHR)', () => {
       const thrownNames = thrownCall.slice('compileAsync ['.length, -1).split(',');
       const thrown = drawables.filter(d => thrownNames.includes(d.name));
       expect(thrown.length).toBeGreaterThan(0);
-      // The thrown batch's objects are left to their first draw (compiled by nobody under this cover), the rest exactly once.
+      // Every object exactly once: the thrown batch's objects by the forced scan's retry (once per warm), the rest by their batch.
       for (const d of drawables) {
         if (d === gone) continue;
-        expect(counts.get(d) ?? 0).toBe(thrown.includes(d) ? 0 : 1);
+        expect(counts.get(d) ?? 0).toBe(1);
       }
+      const retry = h.compiledObjects.find(c => c.some(x => x.o === thrown[0]))!;
+      expect(retry.map(x => x.o)).toEqual(expect.arrayContaining(thrown));
+      expect(retry[0].at).toBeLessThan(h.calls.indexOf('render scene'));
       expect(h.calls.filter(c => c === 'render scene').length).toBe(5);
       expect(h.renderer.getRenderTarget()).toBe(rt);
     } finally {
@@ -1323,6 +1327,59 @@ describe('W1 (?warmslice=) - the batched cover warm (KHR)', () => {
     const swappedAt = h.compiledObjects.flat().filter(x => x.o === part && x.material === swapped).map(x => x.at);
     expect(swappedAt.length).toBe(1);
     expect(swappedAt[0]).toBeLessThan(firstPass);
+  });
+
+  it('a failed retry does not loop: the forced scan retries a thrown batch once per warm, and a throw there is final', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const h = w1Setup({ coverBatches: true, props: 40, cost: n => n * 2 });
+      await w1UntilWarm(h);
+      h.frame(); await h.settle(); // batch 1
+      h.failNext.batch = true;
+      const callsBefore = h.calls.length;
+      h.frame(); await h.settle(); // batch 2 throws
+      const thrownCall = h.calls.slice(callsBefore).find(c => c.startsWith('compileAsync ['))!;
+      const thrownNames = thrownCall.slice('compileAsync ['.length, -1).split(',');
+      h.failNext.others = true; // from here every catch-up (the retry included) and variant compile throws
+      for (let i = 0; i < 200 && h.warm.phaseName !== 'idle'; i++) { h.frame(); await h.settle(); }
+      expect(h.calls.filter(c => c === 'render scene').length).toBe(5); // the warm still finished
+      // Each thrown object was attempted twice: its batch and the one retry.
+      const attempts = (name: string) => h.calls.filter(c => c.startsWith('compileAsync [') && c.slice('compileAsync ['.length, -1).split(',').includes(name)).length;
+      for (const n of thrownNames) expect(attempts(n)).toBe(2);
+      const errors = h.warm.stats.compileErrors;
+      for (let i = 0; i < 40; i++) { h.frame(); await h.settle(); }
+      expect(h.warm.stats.compileErrors).toBe(errors); // nothing retried again under this cover
+      for (const n of thrownNames) expect(attempts(n)).toBe(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('N1: a queued material whose only object despawned before its batch, then put on an already-batched object, compiles before the sweep', async () => {
+    const h = w1Setup({ coverBatches: true, props: 40 });
+    // Y sits under a group (its removal leaves the content version alone) and is queued last.
+    const holder = new THREE.Group();
+    const M = w1Surface({ color: 0x00aa00, side: THREE.BackSide, map: tex() });
+    M.defines = { ...(M.defines ?? {}), N1_M: '' };
+    const Y = new THREE.Mesh(new THREE.BoxGeometry(), M);
+    Y.name = 'Y';
+    holder.add(Y);
+    h.scene.add(holder);
+    h.scene.updateMatrixWorld(true);
+    expect(drawablesOf(h.scene).at(-1)).toBe(Y);
+    await w1UntilWarm(h);
+    h.frame(); await h.settle(); // batch 1: the first 16 objects
+    const Z = h.compiledObjects[0][0].o;
+    expect(Z).not.toBe(Y);
+    holder.remove(Y); // despawned before its batch
+    (Z as THREE.Mesh).material = M; // its material now on an object already batched
+    for (let i = 0; i < 200 && h.warm.phaseName !== 'idle'; i++) { h.frame(); await h.settle(); }
+    const firstPass = h.calls.indexOf('render scene');
+    expect(firstPass).toBeGreaterThan(0);
+    const zWithM = h.compiledObjects.flat().filter(x => x.o === Z && x.material === M).map(x => x.at);
+    expect(zWithM.length).toBe(1);
+    expect(zWithM[0]).toBeLessThan(firstPass);
+    expect(h.warm.compiledMaterial(M)).toBe(true);
   });
 
   it('F4: compiledMaterial is true only once a material\'s batch was handed to compileAsync, not when it was queued', async () => {
