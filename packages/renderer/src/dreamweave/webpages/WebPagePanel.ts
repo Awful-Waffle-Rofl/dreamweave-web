@@ -76,7 +76,11 @@ export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPage
     root.appendChild(msg);
   }
 
-  const onKey = (e: Event): void => { if ((e as KeyboardEvent).key === 'Escape') { e.stopPropagation(); close(); } };
+  // While the panel is open no keydown reaches the game (its text-focus gate only knows inputs, so a focused button would not
+  // stop W or Space from moving the character); Esc also closes. Keyup is NOT swallowed: a key already held when the panel
+  // opens had its keydown delivered, and swallowing its keyup would leave it stuck down. A swallowed keydown with a delivered
+  // keyup is harmless. Esc pressed inside the cross-origin frame never reaches this page.
+  const onKey = (e: Event): void => { e.stopPropagation(); if ((e as KeyboardEvent).key === 'Escape') close(); };
   function close(): void {
     doc.removeEventListener('keydown', onKey, true);
     root.remove();

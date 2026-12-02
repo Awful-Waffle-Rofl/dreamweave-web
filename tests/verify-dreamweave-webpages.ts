@@ -1,5 +1,6 @@
 /** DreamWeave Abilities / Market framed pages: the /weblogin code request, the URLs and the panel (happy-dom). */
 import { describe, expect, it, vi } from 'vitest';
+import { ChatMessageType } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
 import { LAUNCH_TIMEOUT_MS, WebLaunchCode, launchUrl, pageUrl } from '../packages/renderer/src/dreamweave/webpages/launchCode.js';
 import { createAutoPlayHud, AUTO_HUD_ROOT_ID } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
@@ -22,14 +23,14 @@ describe('WebLaunchCode', () => {
     const { w, sent } = make();
     const p = w.request();
     expect(sent).toEqual(['/weblogin']);
-    expect(w.onServerLine('[WEB] Launch code: AB12cd34 (single use, expires in 60 seconds)', 5)).toBe(true);
+    expect(w.onServerLine('[WEB] Launch code: AB12cd34 (single use, expires in 60 seconds)', ChatMessageType.System)).toBe(true);
     expect(await p).toEqual({ ok: true, code: 'AB12cd34' });
   });
 
   it.each([[DISABLED, 'off'], [UNAVAILABLE, 'unavailable'], [TOO_QUICK, 'too-quick']] as const)('maps %s', async (text, why) => {
     const { w } = make();
     const p = w.request();
-    expect(w.onServerLine(text, 5)).toBe(true);
+    expect(w.onServerLine(text, ChatMessageType.System)).toBe(true);
     expect(await p).toEqual({ ok: false, why });
   });
 
@@ -40,7 +41,7 @@ describe('WebLaunchCode', () => {
     expect(timers.map((t) => t.ms)).toEqual([5000]);
     timers[0]!.fn();
     expect(await p).toEqual({ ok: false, why: 'timeout' });
-    expect(w.onServerLine('[WEB] Launch code: late (single use, expires in 60 seconds)', 5)).toBe(false);
+    expect(w.onServerLine('[WEB] Launch code: late (single use, expires in 60 seconds)', ChatMessageType.System)).toBe(false);
   });
 
   it('reports send-failed when the line cannot be sent', async () => {
@@ -50,11 +51,11 @@ describe('WebLaunchCode', () => {
 
   it('does not swallow a [WEB] line with nothing pending, nor other chat', async () => {
     const { w } = make();
-    expect(w.onServerLine(DISABLED, 5)).toBe(false);
+    expect(w.onServerLine(DISABLED, ChatMessageType.System)).toBe(false);
     const p = w.request();
-    expect(w.onServerLine('hello', 5)).toBe(false);
-    expect(w.onServerLine('[WEB] something else', 5)).toBe(false);
-    w.onServerLine(DISABLED, 5);
+    expect(w.onServerLine('hello', ChatMessageType.System)).toBe(false);
+    expect(w.onServerLine('[WEB] something else', ChatMessageType.System)).toBe(false);
+    w.onServerLine(DISABLED, ChatMessageType.System);
     await p;
   });
 
@@ -63,15 +64,15 @@ describe('WebLaunchCode', () => {
     const first = w.request();
     expect(await w.request()).toEqual({ ok: false, why: 'busy' });
     expect(sent).toEqual(['/weblogin']);
-    w.onServerLine('[WEB] Launch code: ONLY1 (single use, expires in 60 seconds)', 5);
+    w.onServerLine('[WEB] Launch code: ONLY1 (single use, expires in 60 seconds)', ChatMessageType.System);
     expect(await first).toEqual({ ok: true, code: 'ONLY1' });
   });
 
   it('a [WEB] line of another chat type (Tell) is neither accepted nor swallowed', async () => {
     const { w, timers } = make();
     const p = w.request();
-    expect(w.onServerLine('[WEB] Launch code: EVIL (single use, expires in 60 seconds)', 4)).toBe(false);
-    expect(w.onServerLine(DISABLED, 3)).toBe(false);
+    expect(w.onServerLine('[WEB] Launch code: EVIL (single use, expires in 60 seconds)', ChatMessageType.Tell)).toBe(false);
+    expect(w.onServerLine(DISABLED, ChatMessageType.Tell)).toBe(false);
     timers[0]!.fn();
     expect(await p).toEqual({ ok: false, why: 'timeout' });
   });
@@ -79,7 +80,7 @@ describe('WebLaunchCode', () => {
   it('a late timer after a reply does nothing', async () => {
     const { w, timers } = make();
     const p = w.request();
-    w.onServerLine(UNAVAILABLE, 5);
+    w.onServerLine(UNAVAILABLE, ChatMessageType.System);
     timers[0]!.fn();
     expect(await p).toEqual({ ok: false, why: 'unavailable' });
   });
@@ -135,6 +136,19 @@ describe('openWebPagePanel', () => {
     openWebPagePanel(doc, doc.body, o);
     doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(doc.getElementById(WEB_PANEL_ROOT_ID)).toBeNull();
+  });
+  it('swallows every keydown while open (a focused button does not stop game keys) but never a keyup', async () => {
+    const { win, doc } = await dom();
+    const keys: string[] = [];
+    doc.addEventListener('keydown', (e) => keys.push(`down:${(e as KeyboardEvent).code}`));
+    doc.addEventListener('keyup', (e) => keys.push(`up:${(e as KeyboardEvent).code}`));
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }));
+    openWebPagePanel(doc, doc.body, { url: 'https://m.example/x', fallbackUrl: 'https://m.example/Browse' });
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'w', code: 'KeyW', bubbles: true }));
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+    doc.body.dispatchEvent(new win.KeyboardEvent('keyup', { key: 'w', code: 'KeyW', bubbles: true }));
+    expect(keys).toEqual(['down:KeyW', 'up:KeyW']); // only the pre-open keydown and the keyup reach the game
+    expect(doc.getElementById(WEB_PANEL_ROOT_ID)).not.toBeNull();
   });
   it('the failure variant shows the message and a button opening the plain URL', async () => {
     const { win, doc } = await dom();

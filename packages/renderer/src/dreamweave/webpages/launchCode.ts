@@ -7,10 +7,10 @@
  * never logged.
  */
 
+import { ChatMessageType } from '@ac/shared';
+
 export const LAUNCH_TIMEOUT_MS = 5000;
 
-/** ChatMessageType.System (packages/shared enums/ChatMessageType.ts). */
-const SYSTEM_CHAT_TYPE = 0x05;
 const PREFIX = '[WEB] ';
 const ISSUED_RE = /^\[WEB\] Launch code: (\S+) \(single use, expires in \d+ seconds\)$/;
 const DISABLED_TEXT = '[WEB] Signing in to the website from the game is turned off on this server.';
@@ -56,7 +56,7 @@ export class WebLaunchCode {
   onServerLine(text: string, chatType: number): boolean {
     const entry = this.pending;
     // ACE sends the reply as a System chat line (WebLaunchCommands.cs); the same text under any other type is not ours.
-    if (!entry || chatType !== SYSTEM_CHAT_TYPE || !text.startsWith(PREFIX)) return false;
+    if (!entry || chatType !== ChatMessageType.System || !text.startsWith(PREFIX)) return false;
     let r: LaunchResult | null = null;
     const m = ISSUED_RE.exec(text);
     if (m) r = { ok: true, code: m[1]! };
