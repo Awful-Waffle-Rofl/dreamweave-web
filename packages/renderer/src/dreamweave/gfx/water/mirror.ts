@@ -86,8 +86,10 @@ export const WATER_MIRROR_VISIBLE_OFF = 0.006;
  * And always to the cap (`minSamples`): a borderline view whose boxes are small passes the per-sample rule at 48
  * samples, yet their noise spans the whole hysteresis band, so the gate followed the noise. Far water from the Holtburg
  * hilltop (offline, the DAT test in verify-dreamweave-gfx-water-gate-dats.ts) toggled 8 times on a 0.25 degree turn sweep
- * where the true share never crossed a threshold; with the cap it toggles 0 times. Cost: only borderline evaluations
- * (a moving camera, estimate under 2%) pay up to 192 samples instead of 48.
+ * where the true share never crossed a threshold; with the cap it toggles 0 times. Cost: every evaluation (the camera
+ * moved) whose estimate after the base 48 samples is under 2% pays up to 192 samples instead of 48, unless the early
+ * stop ends it (WATER_VIS_MIN_SAMPLES); that includes views with little or no water in sight, not only ones near a
+ * threshold.
  */
 export const WATER_MIRROR_REFINE: WaterVisRefine = Object.freeze({
   below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2, minSamples: WATER_VIS_MAX_SAMPLES,

@@ -1148,8 +1148,11 @@ describe('water mirror: the visibility gate', () => {
     return med;
   };
 
-  it('borderline timing at radius 8: the top-up keeps the gate median inside 0.05 ms', () => {
-    expect(timeBorderline(8)).toBeLessThan(process.env.CI ? 0.25 : 0.05);
+  it('borderline timing at radius 8: the top-up to the 192-sample cap keeps the gate median inside 0.08 ms', () => {
+    // 192 samples per borderline evaluation (WATER_MIRROR_REFINE.minSamples) about doubled this case: medians near
+    // 0.016 ms with the per-sample rule alone (89 and 101 samples), 0.028-0.055 ms with the cap on a loaded machine,
+    // where 0.05 failed 3 of 7 review runs.
+    expect(timeBorderline(8)).toBeLessThan(process.env.CI ? 0.25 : 0.08);
   });
 
   it('borderline timing at radius 25: inside 0.15 ms', () => {

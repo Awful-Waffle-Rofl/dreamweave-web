@@ -23,9 +23,11 @@
  *    the fill-weighted area of step 1, an even-spread assumption, could read lower than the sampled visible share).
  * 3. borderline top-up (optional `refine`, the mirror's WATER_MIRROR_REFINE): when the visible share after the base
  *    samples is under `refine.below`, sampling continues along the same sequence until one sample is worth at most
- *    `refine.perSample` of the screen and at least `refine.minSamples` are taken, capped at WATER_VIS_MAX_SAMPLES. Each sample is worth boxes / k, and thin water in
- *    large block boxes (a river crossing blocks corner to corner, seen at a grazing angle) made that as coarse as the
- *    thresholds themselves.
+ *    `refine.perSample` of the screen and at least `refine.minSamples` are taken, capped at WATER_VIS_MAX_SAMPLES.
+ *    Each sample is worth boxes / k, and thin water in large block boxes (a river crossing blocks corner to corner,
+ *    seen at a grazing angle) made that as coarse as the thresholds themselves. The early stop (`stopAbove`) can still
+ *    end the top-up before it reaches `minSamples`, but only past WATER_VIS_MIN_SAMPLES (above the base samples, so it
+ *    never pre-empts the base estimate) or, for open water with half its samples in sight, WATER_VIS_OPEN_STOP_SAMPLES.
  * No allocation per call once the entry buffers have grown to the scene. Cost (the mirror's gate timing test): the
  * entries are flat arrays (WaterEntryTable, reloaded only on a field change), the entries at H are kept until H or
  * the table changes, each rectangle is tested against the six clip planes by its centre and half extents before any
@@ -64,15 +66,33 @@ export const WATER_VIS_SAMPLES = 48;
  * samples; at a grazing river view the block boxes cover about half the screen (offline holtburg-river-night: 53%, which
  * asks for 177). 192 keeps full resolution for boxes up to 192 x 0.003 = 57.6% of the screen; past that a sample is worth
  * a little more than half the off threshold. Cost: the typical borderline view (most samples dry, so their line of sight
- * is never marched) measured 48 samples 0.006 ms, 192 samples 0.018 ms median. The worst case is a lake hidden behind a
+ * is never marched) measured 48 samples 0.006 ms, 192 samples 0.018 ms median. Since the mirror's top-up always runs to
+ * this cap (WATER_MIRROR_REFINE.minSamples), the gate's thin-river timing test roughly doubled: medians 0.016 ms at
+ * radius 8 and 0.017 ms at radius 25 with the per-sample rule alone, 0.028-0.048 ms and 0.029-0.052 ms with the cap
+ * (vitest, a loaded machine). The worst case is a lake hidden behind a
  * wall near its shore: every sample is water, none is visible, so the top-up runs to the cap and every line of sight
  * marches nearly all WATER_VIS_STEPS steps before the wall stops it: 0.094 ms median for one evaluation at radius 8 under
  * plain tsx, 0.21-0.23 ms under vitest (verify-dreamweave-gfx-water-mirror.ts, hidden lake timing). It is paid only on a
  * frame the camera moved, and only while the view stays that way.
  */
 export const WATER_VIS_MAX_SAMPLES = 192;
-/** The fewest samples an early stop (estimate's `stopAbove`) may rest on. */
-export const WATER_VIS_MIN_SAMPLES = 16;
+/**
+ * The fewest samples an early stop (estimate's `stopAbove`) may rest on. Above WATER_VIS_SAMPLES on purpose: a short
+ * prefix that happens to read high (20 samples put a coast view whose true share was 0.59% at 2.02%) stopped there,
+ * turned the gate on, and skipped the top-up entirely. With 16, a 360 degree turn at the coast (0xE8D2, feet at
+ * (12, 12), verify-dreamweave-gfx-water-gate-dats.ts) toggled the gate 48 times against the truth's 4; 48 left 8 to 14
+ * on the measured views and pitches, and 64 matched estimating with no early stop at all on every one of them (8 at
+ * that view). Open water keeps its cheap stop through WATER_VIS_OPEN_STOP_SAMPLES.
+ */
+export const WATER_VIS_MIN_SAMPLES = 64;
+/**
+ * The early stop for open water: after this many samples, the stop may fire when at least half of them are water in
+ * sight. A prefix that reads high from a few lucky samples (the coast case above) has few clear ones, so it cannot
+ * stop here. Without it, the gate's open-sea timing about doubled (radius 8 round medians 0.023-0.038 ms with a
+ * 16-sample stop, 0.052-0.084 ms with every view held to 64 or the base 48); the measured coast, Holtburg and river
+ * turns toggle exactly as often with it as without it.
+ */
+export const WATER_VIS_OPEN_STOP_SAMPLES = 16;
 /**
  * Terrain heights tested along each line of sight. Fixed, not scaled by distance: a 4 km line at radius 25 is tested
  * every 170 m and can miss a ridge narrower than that, which errs toward rendering (a missed ridge reads as clear).
@@ -181,23 +201,24 @@ export class WaterEntryTable {
  * continues until one sample is worth at most `perSample` of the screen (the mirror passes 2 x its on threshold and half
  * its off threshold, water/mirror.ts WATER_MIRROR_REFINE).
  *
- * The early stop (`stopAbove`) stays active during the top-up: once the running estimate reaches it, sampling ends with
- * fewer samples than the top-up asked for. That decides nothing wrongly: the mirror's stopAbove is 2 x the on threshold,
- * where the gate is on either way. Measured in review: 0 false "on" over 453 thin-river views, and the DAT yaw sweep
+ * The early stop (`stopAbove`) stays active during the top-up: once the running estimate reaches it, past
+ * WATER_VIS_MIN_SAMPLES samples, sampling ends with fewer samples than the top-up asked for, so it can pre-empt
+ * `minSamples`. The mirror's stopAbove is 2 x the on threshold, where the gate is on either way, as long as the prefix
+ * the stop rests on is long enough to be trusted (WATER_VIS_MIN_SAMPLES). Measured in review: 0 false "on" over 453 thin-river views, and the DAT yaw sweep
  * toggles once, as the truth does.
  */
 export interface WaterVisRefine {
   readonly below: number;
   readonly perSample: number;
   /**
-   * The fewest samples a borderline estimate rests on, whatever `perSample` asks for (capped at WATER_VIS_MAX_SAMPLES).
-   * `perSample` bounds what ONE sample is worth, but not the sampling noise: a far lake seen over broken hills (offline
-   * at 42.3N 33.3E, Holtburg, radius 15) has its block boxes at about 8% of the screen, so `perSample` asks for only 26
-   * samples and the base 48 stand; with about a quarter of the water samples in sight, the count of clear samples
-   * varies by about 2 from one view to the next, about 0.35% of the screen, as wide as the gate's whole hysteresis band
-   * (0.6% to 1%). The estimate then swung 0.48% to 2.18% over a 30 degree turn while a 4096-sample estimate held
-   * 1.04% to 1.3%, and the mirror switched on and off as the camera moved (owner report 2026-12-03, "water in the
-   * distance is flashing").
+   * The fewest samples a borderline estimate rests on, whatever `perSample` asks for (capped at WATER_VIS_MAX_SAMPLES;
+   * the early stop can end it sooner, see above). `perSample` bounds what ONE sample is worth, but not the sampling
+   * noise: a far lake seen over broken hills (offline at 42.3N 33.3E, Holtburg, radius 15) has its block boxes at about
+   * 8% of the screen, so `perSample` asks for only 26 samples and the base 48 stand, and the count of clear samples
+   * varies by about as much as the gate's whole hysteresis band (0.6% to 1%). Over the DAT test's 60 degree turn there
+   * (verify-dreamweave-gfx-water-gate-dats.ts) a 4096-sample estimate held 1.04% to 2.43% and never crossed a
+   * threshold, while 48 samples read as low as 0.48% (truth 1.11%) and toggled the gate 8 times: the mirror switched on
+   * and off as the camera moved (owner report 2026-12-03, "water in the distance is flashing").
    */
   readonly minSamples?: number;
 }
@@ -297,7 +318,9 @@ export class WaterVisibilityEstimator {
     // against a 1% on threshold, so one sample decided the gate and a sideways walk toggled it 3 times where the true share
     // crossed once). Below `refine.below`, the same sequence continues (not restarted: the first k points stay, so the
     // estimate only gains resolution) until a sample is worth at most `refine.perSample`, and to at least
-    // `refine.minSamples` (the sampling noise, not only one sample's worth), capped at WATER_VIS_MAX_SAMPLES.
+    // `refine.minSamples` (the sampling noise, not only one sample's worth), capped at WATER_VIS_MAX_SAMPLES. Every
+    // estimate under `refine.below` pays this, including views with little or no water in sight, not only borderline
+    // ones; the early stop may still end it past WATER_VIS_MIN_SAMPLES.
     if (refine && k === this.samples && boxes * (this.clear / k) < refine.below) {
       const want = Math.min(WATER_VIS_MAX_SAMPLES, Math.max(refine.minSamples ?? 0, Math.ceil(boxes / refine.perSample)));
       if (want > k) k = this.sample(k, want, boxes, h, cam, terrain, stopAbove);
@@ -325,7 +348,10 @@ export class WaterVisibilityEstimator {
     for (; k < to; k++) {
       // Clearly enough already: every prefix of the R3 sequence is spread over the whole screen share, so a prefix's
       // estimate is a fair one, and open water (the costly case: every line of sight marched to the end) stops early.
-      if (stopAbove !== undefined && k >= WATER_VIS_MIN_SAMPLES && boxes * (this.clear / k) >= stopAbove) break;
+      // A short prefix may stop only when at least half its samples are water in sight (open water, where the stop pays
+      // most); otherwise it must reach WATER_VIS_MIN_SAMPLES (a few lucky samples read high: see that constant).
+      if (stopAbove !== undefined && (k >= WATER_VIS_MIN_SAMPLES || (k >= WATER_VIS_OPEN_STOP_SAMPLES && 2 * this.clear >= k))
+        && boxes * (this.clear / k) >= stopAbove) break;
       // Which entry: by the cumulative screen share (a binary search: hundreds of entries can be on screen).
       const u = frac(0.5 + k * A3) * boxes;
       let lo = 0, hi = this.entries - 1;

@@ -14,11 +14,11 @@ import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { WaterField, idOf } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
 import { fieldSize } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
-import { scoreWaterHeights } from '../packages/renderer/src/dreamweave/gfx/water/mirrorMath.js';
+import { pickMirrorHeight, scoreWaterHeights } from '../packages/renderer/src/dreamweave/gfx/water/mirrorMath.js';
 import { WATER_VIS_MAX_SAMPLES, WaterVisibilityEstimator } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
-import { WATER_MIRROR_REFINE, WATER_MIRROR_VISIBLE_OFF, WATER_MIRROR_VISIBLE_ON } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
+import { WATER_MIRROR_MIN_SCORE, WATER_MIRROR_REFINE, WATER_MIRROR_VISIBLE_OFF, WATER_MIRROR_VISIBLE_ON } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
 import { WaterEntryTable } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
-import { WATER_MIRROR_SCORE_MIN_D_M } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
+import { WATER_MIRROR_HYSTERESIS, WATER_MIRROR_SCORE_MIN_D_M } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const W = 1568, H = 775;
@@ -163,6 +163,50 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('w
       expect(tOld).toBeGreaterThan(2); // the per-sample rule alone: the gate follows the sampling noise
       expect(tNow).toBe(0); // borderline views sampled to the cap: the gate holds, as the truth does
       expect(capped).toBeGreaterThan(0);
+    } finally { R = 4; }
+  });
+
+  it('the coast (0xE8D2) on a full turn: a short early-stop prefix never carries the gate, so it toggles about as often as the truth', () => {
+    // With the early stop allowed after 16 samples, a prefix that read high (20 samples: 2.02% where the truth was 0.59%)
+    // stopped, turned the gate on and skipped the top-up: a 360 degree turn in 0.25 degree steps toggled 48 / 9 / 14
+    // times at these three spots against the truth's 4 / 2 / 2. WATER_VIS_MIN_SAMPLES 64 (with the open-water stop at
+    // WATER_VIS_OPEN_STOP_SAMPLES kept) measured 8 / 3 / 4, the same as no early stop at all: what is left is the
+    // 192-sample estimate's own noise near a threshold the truth crosses.
+    // The default chase boom, 1920 x 1080 at 90 degrees vertical, 3 degrees down, radius 15.
+    R = 15;
+    try {
+      const { field } = read({ ...COAST_NOON, look: undefined });
+      const table = new WaterEntryTable().load(field.summaries());
+      const truth = new WaterVisibilityEstimator({ samples: 4096 }), est = new WaterVisibilityEstimator();
+      const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+      const gate = () => { let on: boolean | null = null, toggles = 0; return (v: number) => { const n = v >= (on === false || on === null ? WATER_MIRROR_VISIBLE_ON : WATER_MIRROR_VISIBLE_OFF); if (on !== null && n !== on) toggles++; on = n; return toggles; }; };
+      const pv = new THREE.Matrix4(), D = Math.PI / 180, b = -3 * D;
+      const found: string[] = [];
+      for (const [x, y] of [[12, 12], [96, 12], [96, 96]]) {
+        const feet = new THREE.Vector3(0xe8 * 192 + x, 0, 0xd2 * 192 + y);
+        let lo = -100, hi = 400;
+        for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (field.terrainAbove(feet.x, feet.z, m)) lo = m; else hi = m; }
+        feet.y = lo;
+        const gT = gate(), gS = gate();
+        let tT = 0, tS = 0, h: number | null = null;
+        for (let az = 0; az < 360; az += 0.25) {
+          const a = az * D;
+          const camera = new THREE.PerspectiveCamera(90, 1920 / 1080, 0.1, 4000);
+          camera.position.copy(feet).add(new THREE.Vector3(-2.75 * Math.sin(a), 1.5 + 0.825, -2.75 * Math.cos(a)));
+          camera.lookAt(camera.position.clone().add(new THREE.Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b))));
+          camera.updateMatrixWorld(true);
+          pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          h = pickMirrorHeight(table.score(pv, camera.position, WATER_MIRROR_SCORE_MIN_D_M), h, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_HYSTERESIS);
+          if (h === null) { tT = gT(0); tS = gS(0); continue; }
+          truth.estimate(table, h, pv, camera.position, field, o); tT = gT(o.visible);
+          est.estimate(table, h, pv, camera.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE); tS = gS(o.visible);
+        }
+        found.push(`(${x}, ${y}) truth ${tT} shipped ${tS}`);
+        expect(tT, `(${x}, ${y})`).toBeGreaterThan(0); // the fixture really crosses a threshold somewhere on the turn
+        expect(tS, `(${x}, ${y})`).toBeLessThanOrEqual(tT + 6);
+      }
+      // eslint-disable-next-line no-console
+      console.log(`coast full turn, gate toggles: ${found.join('; ')}`);
     } finally { R = 4; }
   });
 
