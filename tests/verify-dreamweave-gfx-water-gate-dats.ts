@@ -104,6 +104,11 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('w
         est.estimate(table, 28, pv, camera.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON); t48 = g48(o.visible);
         est.estimate(table, 28, pv, camera.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE); tRef = gRef(o.visible);
       }
+      // The view at the walk's centre, without the early stop: the boxes ask for about 177 samples, under the 192 cap.
+      camera.position.copy(base); camera.updateMatrixWorld(true);
+      pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      est.estimate(table, 28, pv, camera.position, field, o, undefined, WATER_MIRROR_REFINE);
+      expect(o.samples).toBeGreaterThanOrEqual(170);
       expect(tT).toBe(1);
       expect(t48).toBeGreaterThan(1);
       expect(tRef).toBeLessThanOrEqual(1);

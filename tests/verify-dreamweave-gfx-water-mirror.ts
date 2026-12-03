@@ -729,6 +729,11 @@ describe('water mirror: the visibility gate', () => {
       tr = refined(o.visible);
       if (o.samples > WATER_VIS_SAMPLES) toppedUp++;
       expect(o.samples).toBeLessThanOrEqual(WATER_VIS_MAX_SAMPLES);
+      // Accuracy without the early stop: the refined estimate is within 1.5% of the screen of the 4096-sample one.
+      truth.estimate(table, 28, pv, cam.position, field, o);
+      const t = o.visible;
+      est.estimate(table, 28, pv, cam.position, field, o, undefined, WATER_MIRROR_REFINE);
+      expect(Math.abs(o.visible - t), `k ${k}`).toBeLessThanOrEqual(0.015);
     }
     // The fixture is what it claims: thin water (1-3% of the screen, always over the on threshold) in boxes over 40%.
     expect(maxBoxes).toBeGreaterThan(0.4);
@@ -753,6 +758,82 @@ describe('water mirror: the visibility gate', () => {
     expect(off).toEqual([]);
   });
 
+  it('the early stop stays on during the top-up: an estimate that reaches 2 x on mid-top-up ends short of what it asked for', () => {
+    const sc = SCENES.thinRiver;
+    const field = fieldOf(sc.heightAt, sc.typeAt);
+    const table = new WaterEntryTable().load(field.summaries());
+    const est = new WaterVisibilityEstimator(), full = new WaterVisibilityEstimator();
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }, f = { ...o };
+    const pv = new THREE.Matrix4();
+    const below = WATER_MIRROR_REFINE.below;
+    let stoppedShort = 0;
+    for (let k = 0; k <= 80; k++) {
+      const cam = thinRiverCamera((k - 40) * 0.25);
+      pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      // The top-up's own target for this view: the no-early-stop run's sample count.
+      full.estimate(table, 28, pv, cam.position, field, f, undefined, WATER_MIRROR_REFINE);
+      est.estimate(table, 28, pv, cam.position, field, o, below, WATER_MIRROR_REFINE);
+      if (o.samples > WATER_VIS_SAMPLES && o.samples < f.samples) {
+        expect(o.visible, `k ${k}`).toBeGreaterThanOrEqual(below);
+        stoppedShort++;
+      }
+    }
+    expect(stoppedShort).toBeGreaterThan(0);
+  });
+
+  it('the top-up is judged on the VISIBLE share: a lake mostly hidden behind a wall (projected far over 2 x on) is topped up', () => {
+    // Water from 48 m out at 0 m, a 68 m wall 24 m before it, seen from 8 m looking 10 degrees down (offline: projected
+    // 26%, visible 0.6%). A top-up judged on the water share (projected) would never run here.
+    const S0 = 2;
+    const field = fieldOf((_x, vz) => (vz >= C + S0 ? 0 : vz === C + S0 - 1 ? 68 : 2), (_x, vz) => (vz >= C + S0 ? LAKE_T : LAND_T), 8);
+    const table = new WaterEntryTable().load(field.summaries());
+    const cam = new THREE.PerspectiveCamera(45, 1568 / 775, 0.5, 4000);
+    cam.position.set(C * 24 + 12, 8, C * 24 + 12);
+    const b = (-10 * Math.PI) / 180;
+    cam.lookAt(cam.position.x, cam.position.y + Math.sin(b), cam.position.z + Math.cos(b)); cam.updateMatrixWorld(true);
+    const pv = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    new WaterVisibilityEstimator().estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE);
+    expect(o.projected).toBeGreaterThan(5 * WATER_MIRROR_REFINE.below);
+    expect(o.visible).toBeLessThan(WATER_MIRROR_REFINE.below);
+    expect(o.samples).toBeGreaterThan(WATER_VIS_SAMPLES);
+  });
+
+  it('worst case: a lake hidden by a wall just before its shore, every sample water and hidden late, forced to the cap', () => {
+    // Water 288-384 m out at 0 m behind a 68 m wall 24 m before it, seen from 8 m: every sample lands on water, and its
+    // line of sight runs over flat land until the wall, near its end. The refine below is forced so the top-up runs to
+    // the cap (the real rule asks for the cap only when the boxes cover 57.6% or more of the screen).
+    const S0 = 12;
+    const inLake = (vz: number) => vz >= C + S0 && vz < C + S0 + 4;
+    const field = fieldOf((_x, vz) => (inLake(vz) ? 0 : vz === C + S0 - 1 ? 68 : 2), (_x, vz) => (inLake(vz) ? LAKE_T : LAND_T), 8);
+    const table = new WaterEntryTable().load(field.summaries());
+    const cam = new THREE.PerspectiveCamera(45, 1568 / 775, 0.5, 4000);
+    cam.position.set(C * 24 + 12, 8, C * 24 + 12);
+    const b = (-2 * Math.PI) / 180;
+    cam.lookAt(cam.position.x, cam.position.y + Math.sin(b), cam.position.z + Math.cos(b)); cam.updateMatrixWorld(true);
+    const pv = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const est = new WaterVisibilityEstimator();
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    const forced = { below: 1, perSample: 1e-6 };
+    est.estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, forced);
+    expect([o.samples, o.water, o.clear]).toEqual([WATER_VIS_MAX_SAMPLES, WATER_VIS_MAX_SAMPLES, 0]);
+    for (let i = 0; i < 500; i++) est.estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, forced); // warm-up
+    const rounds: number[] = [];
+    for (let r = 0; r < 3; r++) {
+      const ts: number[] = [];
+      for (let i = 0; i < 1000; i++) { const t0 = performance.now(); est.estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, forced); ts.push(performance.now() - t0); }
+      ts.sort((x, y) => x - y);
+      rounds.push(ts[500]);
+    }
+    const best = Math.min(...rounds);
+    // eslint-disable-next-line no-console
+    console.log(`water mirror gate, worst case (hidden lake, ${WATER_VIS_MAX_SAMPLES} samples, radius 8): round medians ${rounds.map((m) => m.toFixed(4)).join(' / ')} ms`);
+    // Measured 2026-12-03: best round medians 0.21-0.23 ms under vitest; the same fixture under plain tsx reads 0.094 ms
+    // (the transform or worker roughly doubles this hot loop). The bound guards the cap, not a budget: an uncapped top-up
+    // or a larger cap moves it well past this. The typical borderline view is the 0.05 ms test above.
+    expect(best).toBeLessThan(process.env.CI ? 1 : 0.3);
+  });
+
   it('the top-up continues the same sequence and respects its cap', () => {
     const sc = SCENES.thinRiver;
     const field = fieldOf(sc.heightAt, sc.typeAt);
@@ -768,9 +849,10 @@ describe('water mirror: the visibility gate', () => {
       const n = o.samples, clear = o.clear;
       if (n <= WATER_VIS_SAMPLES) continue;
       // The first n samples of a plain n-sample run are the same points: identical counts.
+      const water = o.water, projected = o.projected, visible = o.visible;
       const plain = new WaterVisibilityEstimator({ samples: n });
       plain.estimate(table, 28, pv, cam.position, field, o);
-      expect([o.samples, o.clear]).toEqual([n, clear]);
+      expect([o.samples, o.clear, o.water, o.projected, o.visible]).toEqual([n, clear, water, projected, visible]);
       checked++;
     }
     expect(checked).toBeGreaterThan(0);
@@ -779,6 +861,7 @@ describe('water mirror: the visibility gate', () => {
     pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     est.estimate(table, 28, pv, cam.position, field, o, undefined, { below: 1, perSample: 1e-6 });
     expect(o.samples).toBe(WATER_VIS_MAX_SAMPLES);
+    expect(WATER_VIS_MAX_SAMPLES).toBe(192); // 192 x 0.003 = 57.6% of the screen at full resolution (the real need: about 177)
     expect(WATER_MIRROR_REFINE).toEqual({ below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2 });
   });
 

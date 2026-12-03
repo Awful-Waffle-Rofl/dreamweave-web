@@ -61,12 +61,16 @@ export interface VisibleWaterEstimate {
 export const WATER_VIS_SAMPLES = 48;
 /**
  * The most samples a borderline estimate may top up to (see `refine`). The resolution rule asks for boxShare / (OFF / 2)
- * samples; at a grazing river view the block boxes cover about half the screen (offline holtburg-river-night: 53%), which
- * asks for 177. 256 covers boxes up to 77% of the screen at full resolution, and its cost stays inside the gate budget:
- * measured on that view (no early stop), 48 samples 0.006 ms, 192 0.018 ms, 384 0.038 ms median, so about 0.025 ms at
- * 256, paid only by borderline views.
+ * samples; at a grazing river view the block boxes cover about half the screen (offline holtburg-river-night: 53%, which
+ * asks for 177). 192 keeps full resolution for boxes up to 192 x 0.003 = 57.6% of the screen; past that a sample is worth
+ * a little more than half the off threshold. Cost: the typical borderline view (most samples dry, so their line of sight
+ * is never marched) measured 48 samples 0.006 ms, 192 samples 0.018 ms median. The worst case is a lake hidden behind a
+ * wall near its shore: every sample is water, none is visible, so the top-up runs to the cap and every line of sight
+ * marches nearly all WATER_VIS_STEPS steps before the wall stops it: 0.094 ms median for one evaluation at radius 8 under
+ * plain tsx, 0.21-0.23 ms under vitest (verify-dreamweave-gfx-water-mirror.ts, hidden lake timing). It is paid only on a
+ * frame the camera moved, and only while the view stays that way.
  */
-export const WATER_VIS_MAX_SAMPLES = 256;
+export const WATER_VIS_MAX_SAMPLES = 192;
 /** The fewest samples an early stop (estimate's `stopAbove`) may rest on. */
 export const WATER_VIS_MIN_SAMPLES = 16;
 /**
@@ -176,6 +180,11 @@ export class WaterEntryTable {
  * The borderline top-up of estimate(): when the visible estimate after the base samples is under `below`, sampling
  * continues until one sample is worth at most `perSample` of the screen (the mirror passes 2 x its on threshold and half
  * its off threshold, water/mirror.ts WATER_MIRROR_REFINE).
+ *
+ * The early stop (`stopAbove`) stays active during the top-up: once the running estimate reaches it, sampling ends with
+ * fewer samples than the top-up asked for. That decides nothing wrongly: the mirror's stopAbove is 2 x the on threshold,
+ * where the gate is on either way. Measured in review: 0 false "on" over 453 thin-river views, and the DAT yaw sweep
+ * toggles once, as the truth does.
  */
 export interface WaterVisRefine {
   readonly below: number;
