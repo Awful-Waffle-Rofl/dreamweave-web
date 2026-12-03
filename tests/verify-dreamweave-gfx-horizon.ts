@@ -1097,3 +1097,37 @@ describe('M3: the uncovered-gap band\'s build time is in the debug report', () =
     expect(r.info().lastUrgentMs).toBe(m);
   });
 });
+
+describe('M4: a teleport or an arrival during a shed drops the ring at once', () => {
+  afterEach(resetFar);
+  const shedding = () => {
+    const r = horizonRig();
+    r.enable(); r.settle();
+    farState.fogEndM = 4500; farState.fogGoalM = 2400; farState.fogGoalRingM = null; // haze still easing in
+    r.w.tier = 'low'; r.effects(presetEffects('low'));
+    let vis = false;
+    r.frame(() => { vis = r.root()!.visible; });
+    expect(vis).toBe(true); // the shed keeps it while haze eases
+    return r;
+  };
+  it('a teleport (+10)', () => {
+    const r = shedding();
+    r.w.centre = { x: 110, y: 100 };
+    r.frame();
+    expect(r.root()).toBeUndefined();
+    expect(farState.ringDrawnM).toBeNull();
+  });
+  it('an ordinary one-block move keeps it (within the hysteresis)', () => {
+    const r = shedding();
+    r.w.centre = { x: 101, y: 100 };
+    let vis = false;
+    r.frame(() => { vis = r.root()!.visible; });
+    expect(vis).toBe(true);
+  });
+  it('an arrival (loaded 0)', () => {
+    const r = shedding();
+    r.w.loaded = 0;
+    r.frame();
+    expect(r.root()).toBeUndefined();
+  });
+});

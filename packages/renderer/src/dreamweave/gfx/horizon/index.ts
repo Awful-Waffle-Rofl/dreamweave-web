@@ -57,8 +57,9 @@
  * Shed below Medium (effects.horizon false, not NO_EFFECTS): ringOuterM goes null at once and rebuilds stop; the ring stays
  * drawn until haze has finished easing to a goal computed without it: farState.fogGoalRingM is null (haze's goal no longer
  * uses a ring; on the first shed frame it still holds last frame's value, because this hook runs before haze's) and
- * |fogEndM - fogGoalM| < 1 (the fog shown has arrived). With haze inert (effect off, distance fog off, sealed) it hides at
- * once; HORIZON_SHED_HIDE_S is a backstop. NO_EFFECTS (Classic or uninstall) disposes everything synchronously inside the
+ * |fogEndM - fogGoalM| < 1 (the fog shown has arrived). With haze inert (effect off, distance fog off, sealed), after a
+ * teleport (the centre more than the hysteresis from the anchor) or during an arrival (loadedDrawDistance 0) it goes at once,
+ * since a stopped ring would otherwise draw in its old place; HORIZON_SHED_HIDE_S is a backstop. NO_EFFECTS (Classic or uninstall) disposes everything synchronously inside the
  * listener: frame hooks never run on Classic.
  */
 import * as THREE from 'three';
@@ -435,7 +436,10 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
         shedStart ??= t0;
         const inert = !hazeOn || !env.distanceFogEnabled() || env.sealedInterior();
         const eased = farState.fogGoalRingM === null && Math.abs(farState.fogEndM - farState.fogGoalM) < 1;
-        if (inert || eased || t0 - shedStart >= HORIZON_SHED_HIDE_S * 1000) { teardown(); reason = 'off'; return; }
+        // A teleport or an arrival during the shed: the ring would draw in its old place (rebuilds have stopped), so it goes now.
+        const sc = env.terrainCentre();
+        const moved = (sc !== null && anchor !== null && cheb(sc, anchor) > HORIZON_HYSTERESIS_BLOCKS) || env.loadedDrawDistance() === 0;
+        if (inert || eased || moved || t0 - shedStart >= HORIZON_SHED_HIDE_S * 1000) { teardown(); reason = 'off'; return; }
         if (hidden) farState.ringDrawnM = null; // set again on the next shown frame; haze is guarded in map view anyway
         else { show(ctx); farState.ringDrawnM = drawnOuter; }
         return;
