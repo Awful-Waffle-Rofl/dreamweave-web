@@ -162,6 +162,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
+import { DoorwayRectCull, doorwayCullEnabled, doorwayCullOn, rendererHasStencil } from './dreamweave/world/doorwayRectCull.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
@@ -2908,6 +2909,16 @@ async function main() {
   // doorway (buildingCells.SurfaceCellClip); acDebug.setDoorwayClip is the A/B toggle.
   let surfaceCellClipEnabled = true;
   const surfaceCellClip: SurfaceCellClip<THREE.Object3D> = { enabled: true, set: (mesh, on) => { setCellStencilClip(mesh, on); } };
+  // DreamWeave perf - clipped cell walls whose box misses every open punch skip their draw (dreamweave/world/doorwayRectCull.ts).
+  const doorwayRectCull = new DoorwayRectCull();
+  let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
+  function applyDoorwayRectCull(): void {
+    doorwayRectCull.frame(doorwayCullEnabled({
+      switchOn: doorwayCullOn() && doorwayRectCullDebugOn, clipEnabled: surfaceCellClipEnabled,
+      landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView !== null,
+      stencil: rendererHasStencil(sceneManager.renderer),
+    }), surfaceCellRegistry, sceneManager.camera);
+  }
   /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
   function releaseSurfaceCellClips(): void {
     for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
@@ -17485,6 +17496,8 @@ async function main() {
       },
       /** BUG.cell-floor-terrain-fight - A/B: hold outdoor-seen building cells to their punched doorways (default on). */
       setDoorwayClip: (on: boolean) => { surfaceCellClipEnabled = !!on; return surfaceCellClipEnabled; },
+      /** DreamWeave perf - A/B: the doorway-rectangle wall cull (default on); re-applied at once for a direct sceneManager.render(). */
+      setDoorwayRectCull: (on: boolean) => { doorwayRectCullDebugOn = !!on; applyDoorwayRectCull(); return { on: doorwayRectCullDebugOn, ...doorwayRectCull.stats }; },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
@@ -22508,6 +22521,7 @@ async function main() {
     if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) sceneManager.skipDraw();
     else {
       updateIndoorView();
+      if (isDreamWeave()) applyDoorwayRectCull();
       // webac#23 — the landscape detail UVs are taken relative to the camera's landblock.
       if (detailTexturing.landscapeAvailable) {
         const cp = sceneManager.camera.position;

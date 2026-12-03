@@ -12,6 +12,7 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_
 import { cameraGateView } from '../../../packages/renderer/src/scene/IndoorView.js';
 import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceCellClip, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { setCellStencilClip } from '../../../packages/renderer/src/world/PortalPunch.js';
+import { DoorwayRectCull, doorwayCullEnabled } from '../../../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import type { CensusWorld } from './world.js';
 
 /** A camera pose: the default retail rig behind a player at (x, z) facing `yaw`, or a recorded live camera. */
@@ -28,6 +29,8 @@ export interface FrameState {
   surfaceCellId: number;
   /** The replayed server objects (ServerObjectManager), or null when none are modeled. */
   objects?: { updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void } | null;
+  /** The DreamWeave doorway-rectangle wall cull (main.ts:22524); default on, as the DreamWeave edition ships it. */
+  doorwayCull?: boolean;
 }
 
 /** main.ts:3102-3123 feedTerrainCollision, into a collision of the census's own (the player's ground height). */
@@ -111,12 +114,15 @@ const emptyPvs = new Set<number>();
 const viewerPos = new THREE.Vector3();
 /** main.ts appliedSurfaceCellGeneration, per world. */
 const applied = new WeakMap<CensusWorld, number>();
+/** main.ts doorwayRectCull, per world (it owns the wall meshes it hid). */
+const doorwayCulls = new WeakMap<CensusWorld, DoorwayRectCull>();
 
 /**
  * One frame's pre-draw work for a parked outdoor player (main.ts frameStep, in its order):
  *   :21973 updateBuildingShells; :22178-22194 sky follows the camera, viewer light off outdoors;
  *   :22346 / :2932-2968 surface-cell visibility (outdoors: no current cell, empty PVS, camera portal gate,
- *   doorway clip on); :22352-22358 server objects in env cells follow their cell; :22469-22481 degrade levels for parts, the three pools and cell furniture.
+ *   doorway clip on); :22352-22358 server objects in env cells follow their cell; :22469-22481 degrade levels for parts, the three pools and cell furniture;
+ *   :22523-22524 the DreamWeave doorway-rectangle wall cull (outdoors: no indoor view, doorway clip on).
  * Then SceneManager.render (frameHook / indoor / plain, SceneManager.ts:373-386).
  */
 export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void {
@@ -160,4 +166,12 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
   world.staticsPool.updateLod(viewerPos);
   world.buildingsPool.updateLod(viewerPos);
   world.envCellRenderer.updateFurnitureLod(viewerPos);
+
+  // main.ts:22523-22524 - updateIndoorView (outdoors: no indoor view, settle() refuses a camera in a cell), then
+  // applyDoorwayRectCull (main.ts:2915-2922): the doorway clip is on and the stub context has a stencil buffer.
+  let cull = doorwayCulls.get(world);
+  if (!cull) { cull = new DoorwayRectCull(); doorwayCulls.set(world, cull); }
+  cull.frame(doorwayCullEnabled({
+    switchOn: st.doorwayCull !== false, clipEnabled: true, landscapeVisible: lbo.landscapeVisible, indoorView: false, stencil: true,
+  }), lbo.surfaceCellRegistry, cam);
 }

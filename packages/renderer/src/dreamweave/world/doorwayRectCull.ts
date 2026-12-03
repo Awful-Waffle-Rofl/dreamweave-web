@@ -1,0 +1,349 @@
+/**
+ * DreamWeave perf (interior draws, design: docs/superpowers/specs/2026-12-03-doorway-rect-cull-design.md):
+ * skip the draw of a building cell's WALL meshes (its `cellGeometry` meshes: floor, walls, ceiling) when they
+ * cannot write a single pixel this frame.
+ *
+ * Why no pixel changes. An outdoor-seen building cell whose doorway gate has a complete punch is held to the
+ * punched pixels (world/buildingCells.ts SurfaceCellClip -> world/PortalPunch.ts setCellStencilClip): its wall
+ * materials carry an Equal stencil test on PORTAL_PUNCH_STENCIL_BIT and write no stencil. Outside the indoor
+ * view every world draw starts from a stencil cleared to 0 (three's autoClear), and the only draw that sets
+ * that bit is a punch's mark pass. So such a wall writes colour, depth or stencil ONLY on a pixel some visible
+ * punch's triangles cover. The bit is SHARED by every punch, so the test is against the union of every visible
+ * punch's screen rectangle, not the cell's own doorway, and includes punches whose gate is incomplete (they
+ * still mark the bit). A wall mesh is hidden only when:
+ *   - every material of it carries that stencil clip (read from the material itself, the state GL receives);
+ *   - all 8 corners of its world bounding box are in front of the camera (clip w > BOX_MIN_W), so the box's
+ *     screen rectangle bounds its projection;
+ *   - that rectangle misses every punch rectangle widened by DOORWAY_CULL_MARGIN_NDC (raster snapping,
+ *     float32 against float64, MSAA sample positions).
+ * Punch rectangles are cut at the eye (w >= PUNCH_MIN_W) and never at the screen sides or the near plane, and a
+ * zero-area rectangle (a doorway seen edge-on) is kept: both only grow the union. A visible punch whose
+ * geometry cannot be read disables the cull for the frame. When unsure, keep the wall.
+ *
+ * Not valid on indoor-view frames (IndoorView.ts clears the stencil to the punch bit: every wall passes), with
+ * the doorway clip off, or without a stencil buffer (the stencil test then always passes): the caller passes
+ * `enabled` false there and every hidden mesh is restored. The furniture in a cell is never touched (it is not
+ * clipped). Hidden state persists between frames (a pixel A/B calls SceneManager.render directly); each update
+ * re-decides every mesh and restores the ones no longer culled.
+ */
+import * as THREE from 'three';
+import { PORTAL_PUNCH_STENCIL_BIT } from '../../world/PortalPunch.js';
+import { pagePerfSwitch } from '../perf/perfSwitch.js';
+
+/** Widening of each punch rectangle, NDC units (0.02 = 1% of the half-width: about 16 px at 1568 wide). */
+export const DOORWAY_CULL_MARGIN_NDC = 0.02;
+/** Clip w a punch polygon is cut at (the GPU cuts at the near plane, farther out: this only grows the rect). */
+const PUNCH_MIN_W = 1e-5;
+/** A wall box corner at or under this clip w is at or behind the eye: the wall is kept. */
+const BOX_MIN_W = 1e-4;
+/** userData key: the update epoch that hid this mesh. */
+const CULLED_KEY = 'dwDoorwayCullEpoch';
+
+/** The DreamWeave edition's default: on. `?doorwaycull=0` is the kill switch. */
+export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
+/** `?doorwaycull=`: the doorway-rectangle cull of clipped building-cell walls (off in the upstream edition). */
+export const doorwayCullOn: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
+
+/** A doorway gate as the cull reads it (world/buildingCells.ts BuildingGate: the punch is PortalPunch's group). */
+export interface DoorwayCullGate { punch?: { visible: boolean } | null }
+/** One registered block (buildingCells.ts SurfaceCellBlock): its cell groups and doorway gates. */
+export interface DoorwayCullBlock { meshes: ReadonlyMap<number, THREE.Object3D>; gates?: readonly DoorwayCullGate[] }
+
+/** The conditions under which a frame may cull (main.ts computes them; all must hold). */
+export interface DoorwayCullConditions {
+  /** doorwayCullOn() and the acDebug toggle. */
+  switchOn: boolean;
+  /** The doorway clip is on (main.ts surfaceCellClipEnabled). */
+  clipEnabled: boolean;
+  /** The landscape (and so every punch) draws (LandblockObjectStreamer.landscapeVisible). */
+  landscapeVisible: boolean;
+  /** This frame draws the indoor view (SceneManager.indoorView !== null). */
+  indoorView: boolean;
+  /** The drawing buffer has a stencil buffer. */
+  stencil: boolean;
+}
+
+export function doorwayCullEnabled(c: DoorwayCullConditions): boolean {
+  return c.switchOn && c.clipEnabled && c.landscapeVisible && !c.indoorView && c.stencil;
+}
+
+const stencilChecked = new WeakMap<object, boolean>();
+/** Whether the renderer's context has a stencil buffer (cached per renderer; false when it cannot be read). */
+export function rendererHasStencil(renderer: { getContext(): { getContextAttributes(): { stencil?: boolean } | null } } | null | undefined): boolean {
+  if (!renderer) return false;
+  const known = stencilChecked.get(renderer);
+  if (known !== undefined) return known;
+  let has = false;
+  try { has = renderer.getContext().getContextAttributes()?.stencil === true; } catch { has = false; }
+  // Only a positive answer is cached: a lost context answers null, and the next frame asks again.
+  if (has) stencilChecked.set(renderer, true);
+  return has;
+}
+
+/** Whether every material of the mesh draws only where PORTAL_PUNCH_STENCIL_BIT is set (Equal test, ref and mask hold the bit). */
+export function wallMeshClipped(mesh: THREE.Mesh): boolean {
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  if (mats.length === 0) return false;
+  for (const m of mats) {
+    if (!m || !m.stencilWrite || m.stencilFunc !== THREE.EqualStencilFunc) return false;
+    if ((m.stencilFuncMask & PORTAL_PUNCH_STENCIL_BIT) === 0 || (m.stencilRef & PORTAL_PUNCH_STENCIL_BIT) === 0) return false;
+  }
+  return true;
+}
+
+/** A screen rectangle in NDC. */
+export interface NdcRect { x0: number; y0: number; x1: number; y1: number }
+
+export interface DoorwayCullStats {
+  /** Visible punches read this update. */
+  punches: number;
+  /** Punch triangle rectangles in the union. */
+  rects: number;
+  /** Wall meshes of drawn cells that are stencil-clipped. */
+  clippedMeshes: number;
+  /** Clipped wall meshes kept because a box corner is at or behind the eye. */
+  keptBehind: number;
+  /** Clipped wall meshes kept because their box rectangle meets the widened union. */
+  keptOverlap: number;
+  /** Wall meshes hidden by this update. */
+  culled: number;
+  /** True when the update culled nothing because a visible punch could not be read. */
+  unreadablePunch: boolean;
+}
+
+const punchTriCache = new WeakMap<object, Float64Array | null>();
+const boxCache = new WeakMap<object, Float64Array>();
+const tmpV = new THREE.Vector3();
+const tmpBox = new THREE.Box3();
+
+/**
+ * A punch group's triangles in world space (x, y, z per vertex, 9 per triangle), from its first mesh with a
+ * position attribute (the mark and erase passes share one geometry). Null when none can be read. Cached: a punch
+ * is built once in world coordinates and never moves.
+ */
+export function punchWorldTriangles(punch: object): Float64Array | null {
+  if (punchTriCache.has(punch)) return punchTriCache.get(punch)!;
+  let out: Float64Array | null = null;
+  const children = (punch as Partial<THREE.Object3D>).children;
+  if (Array.isArray(children)) {
+    for (const child of children) {
+      const mesh = child as THREE.Mesh;
+      const pos = mesh.isMesh ? mesh.geometry?.getAttribute?.('position') : undefined;
+      if (!pos || pos.count < 3) continue;
+      const index = mesh.geometry.index;
+      const n = index ? index.count : pos.count;
+      const triCount = Math.floor(n / 3);
+      if (triCount === 0) continue;
+      mesh.updateWorldMatrix(true, false);
+      out = new Float64Array(triCount * 9);
+      for (let i = 0; i < triCount * 3; i++) {
+        const vi = index ? index.getX(i) : i;
+        tmpV.fromBufferAttribute(pos, vi).applyMatrix4(mesh.matrixWorld);
+        out[i * 3] = tmpV.x; out[i * 3 + 1] = tmpV.y; out[i * 3 + 2] = tmpV.z;
+      }
+      break;
+    }
+  }
+  punchTriCache.set(punch, out);
+  return out;
+}
+
+/** A wall mesh's world bounding-box corners (8 x (x, y, z)), cached: cell structure is frozen once placed (EnvCellRenderer). */
+function wallBoxCorners(mesh: THREE.Mesh): Float64Array | null {
+  let c = boxCache.get(mesh);
+  if (c) return c;
+  const geom = mesh.geometry;
+  if (!geom) return null;
+  if (!geom.boundingBox) geom.computeBoundingBox();
+  const bb = geom.boundingBox;
+  if (!bb || bb.isEmpty()) return null;
+  tmpBox.copy(bb);
+  c = new Float64Array(24);
+  for (let i = 0; i < 8; i++) {
+    tmpV.set(i & 1 ? tmpBox.max.x : tmpBox.min.x, i & 2 ? tmpBox.max.y : tmpBox.min.y, i & 4 ? tmpBox.max.z : tmpBox.min.z)
+      .applyMatrix4(mesh.matrixWorld);
+    c[i * 3] = tmpV.x; c[i * 3 + 1] = tmpV.y; c[i * 3 + 2] = tmpV.z;
+  }
+  boxCache.set(mesh, c);
+  return c;
+}
+
+// Sutherland-Hodgman scratch for one triangle cut at w >= PUNCH_MIN_W (at most 4 vertices out).
+const triIn = new Float64Array(12);
+const triOut = new Float64Array(12);
+
+/**
+ * The NDC bounding rectangle of a world triangle's part in front of the eye (w >= PUNCH_MIN_W), into `out`.
+ * False only when no part is in front. Zero-area results are kept (a doorway seen edge-on: the GPU's float32
+ * edge functions may still cover a sample on it).
+ */
+export function triangleNdcRect(e: ArrayLike<number>, tris: ArrayLike<number>, t: number, out: NdcRect): boolean {
+  for (let k = 0; k < 3; k++) {
+    const x = tris[t + k * 3], y = tris[t + k * 3 + 1], z = tris[t + k * 3 + 2];
+    triIn[k * 4] = e[0] * x + e[4] * y + e[8] * z + e[12];
+    triIn[k * 4 + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+    triIn[k * 4 + 3] = e[3] * x + e[7] * y + e[11] * z + e[15];
+  }
+  let n = 0;
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3;
+    const ax = triIn[i * 4], ay = triIn[i * 4 + 1], aw = triIn[i * 4 + 3];
+    const bx = triIn[j * 4], by = triIn[j * 4 + 1], bw = triIn[j * 4 + 3];
+    const da = aw - PUNCH_MIN_W, db = bw - PUNCH_MIN_W;
+    if (da >= 0) { triOut[n * 4] = ax; triOut[n * 4 + 1] = ay; triOut[n * 4 + 3] = aw; n++; }
+    if ((da >= 0) !== (db >= 0)) {
+      const s = da / (da - db);
+      triOut[n * 4] = ax + (bx - ax) * s; triOut[n * 4 + 1] = ay + (by - ay) * s; triOut[n * 4 + 3] = aw + (bw - aw) * s; n++;
+    }
+  }
+  if (n === 0) return false;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const w = triOut[i * 4 + 3];
+    const x = triOut[i * 4] / w, y = triOut[i * 4 + 1] / w;
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  out.x0 = x0; out.y0 = y0; out.x1 = x1; out.y1 = y1;
+  return true;
+}
+
+/**
+ * The NDC rectangle of 8 world corners into `out`; false when any corner is at or behind the eye (then the
+ * projection of the box is not bounded by the corners' and the caller keeps the mesh).
+ */
+export function boxNdcRect(e: ArrayLike<number>, corners: ArrayLike<number>, out: NdcRect): boolean {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    const x = corners[i * 3], y = corners[i * 3 + 1], z = corners[i * 3 + 2];
+    const w = e[3] * x + e[7] * y + e[11] * z + e[15];
+    if (!(w > BOX_MIN_W)) return false;
+    const nx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w;
+    const ny = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w;
+    if (nx < x0) x0 = nx;
+    if (nx > x1) x1 = nx;
+    if (ny < y0) y0 = ny;
+    if (ny > y1) y1 = ny;
+  }
+  out.x0 = x0; out.y0 = y0; out.x1 = x1; out.y1 = y1;
+  return true;
+}
+
+/** Whether `r` meets any rectangle of the union widened by `margin` on every side. */
+export function rectMeetsUnion(r: NdcRect, union: readonly NdcRect[], count: number, margin: number): boolean {
+  for (let i = 0; i < count; i++) {
+    const u = union[i];
+    if (r.x1 >= u.x0 - margin && r.x0 <= u.x1 + margin && r.y1 >= u.y0 - margin && r.y0 <= u.y1 + margin) return true;
+  }
+  return false;
+}
+
+/** The cull: one per world (it owns the hidden meshes it restores). */
+export class DoorwayRectCull {
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, culled: 0, unreadablePunch: false };
+  /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
+  margin = DOORWAY_CULL_MARGIN_NDC;
+  private hidden: THREE.Object3D[] = [];
+  private nextHidden: THREE.Object3D[] = [];
+  private readonly union: NdcRect[] = [];
+  private unionCount = 0;
+  private epoch = 0;
+  private readonly viewProj = new THREE.Matrix4();
+  private readonly rect: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+
+  /** Wall meshes this cull currently hides. */
+  get hiddenCount(): number { return this.hidden.length; }
+
+  /** Whether this cull hid `mesh` in its latest update. */
+  isCulled(mesh: THREE.Object3D): boolean { return mesh.userData[CULLED_KEY] === this.epoch && this.epoch !== 0; }
+
+  /** Restore every mesh this cull hid. */
+  release(): void {
+    for (const m of this.hidden) this.restore(m);
+    this.hidden.length = 0;
+    this.resetStats();
+  }
+
+  /** One frame: re-decide every wall mesh of every registered cell (enabled false = release). */
+  frame(enabled: boolean, registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
+    if (enabled) this.update(registry, camera);
+    else if (this.hidden.length > 0 || this.stats.culled > 0) this.release();
+  }
+
+  update(registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
+    this.resetStats();
+    const st = this.stats;
+    camera.updateMatrixWorld();
+    const e = this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+
+    // 1. The union of every visible punch's triangle rectangles (shared stencil bit: every gate, complete or not).
+    this.unionCount = 0;
+    for (const block of registry.values()) {
+      if (!block.gates) continue;
+      for (const gate of block.gates) {
+        const punch = gate.punch;
+        if (!punch || !punch.visible) continue;
+        st.punches++;
+        const tris = punchWorldTriangles(punch);
+        if (!tris) { st.unreadablePunch = true; break; }
+        for (let t = 0; t < tris.length; t += 9) {
+          const r = this.union[this.unionCount] ??= { x0: 0, y0: 0, x1: 0, y1: 0 };
+          if (triangleNdcRect(e, tris, t, r)) this.unionCount++;
+        }
+      }
+      if (st.unreadablePunch) break;
+    }
+    st.rects = this.unionCount;
+    if (st.unreadablePunch) {
+      const punches = st.punches;
+      this.release();
+      st.punches = punches;
+      st.unreadablePunch = true;
+      return;
+    }
+
+    // 2. Every wall mesh of every drawn cell.
+    const epoch = ++this.epoch;
+    const next = this.nextHidden;
+    next.length = 0;
+    const rect = this.rect;
+    for (const block of registry.values()) {
+      for (const cell of block.meshes.values()) {
+        if (!cell.visible) continue;
+        for (const child of cell.children) {
+          const mesh = child as THREE.Mesh;
+          if (!mesh.isMesh || !mesh.userData.cellGeometry) continue;
+          const ours = mesh.userData[CULLED_KEY] !== undefined;
+          // A mesh hidden by someone else stays theirs.
+          if (!mesh.visible && !ours) continue;
+          if (!wallMeshClipped(mesh)) continue;
+          st.clippedMeshes++;
+          const corners = wallBoxCorners(mesh);
+          if (!corners || !boxNdcRect(e, corners, rect)) { st.keptBehind++; continue; }
+          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) { st.keptOverlap++; continue; }
+          mesh.visible = false;
+          mesh.userData[CULLED_KEY] = epoch;
+          next.push(mesh);
+          st.culled++;
+        }
+      }
+    }
+    // 3. Restore what the previous update hid and this one did not.
+    for (const m of this.hidden) if (m.userData[CULLED_KEY] !== epoch) this.restore(m);
+    this.nextHidden = this.hidden;
+    this.hidden = next;
+  }
+
+  private restore(m: THREE.Object3D): void {
+    if (m.userData[CULLED_KEY] === undefined) return;
+    delete m.userData[CULLED_KEY];
+    m.visible = true;
+  }
+
+  private resetStats(): void {
+    const st = this.stats;
+    st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.culled = 0; st.unreadablePunch = false;
+  }
+}
