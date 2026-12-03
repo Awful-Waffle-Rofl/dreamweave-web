@@ -84,7 +84,7 @@ export interface AcquisitionResult {
   /** Set when the job was refused because another job holds the files (this tab or another). */
   busy?: true;
   /** Set when a folder download stopped for a reason the page acts on (errors.ts FolderTargetErrorCode). */
-  errorCode?: FolderTargetErrorCode;
+  errorCode?: FolderTargetErrorCode | 'storage-locked';
 }
 
 /** Result of a command that is not a job (cancel with discard, sweep). */

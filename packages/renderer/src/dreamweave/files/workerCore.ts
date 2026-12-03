@@ -8,6 +8,7 @@
  * another tab holds it: a download, a local import, a move into a folder,
  * removing the browser copy, cancel with discard, and the work-directory sweep.
  */
+import { isStorageLocked } from './errors.js';
 import { MegaDownload, discardPartialDownloads } from './megaDownload.js';
 import { importLocalFiles } from './localImport.js';
 import { sweepWorkDir } from './sweep.js';
@@ -67,7 +68,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
     id: number,
     work: (s: GameFileStore, mine: Job, onProgress: (p: AcquisitionProgress) => void) => Promise<R>,
     refused: () => R,
-    failed: (error: string) => R,
+    failed: (error: string, locked: boolean) => R,
   ): Promise<void> {
     if (job) { deps.post({ type: 'result', id, result: refused() }); return; }
     const abort = new AbortController();
@@ -81,7 +82,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       const onProgress = (progress: AcquisitionProgress) => deps.post({ type: 'progress', progress });
       result = await exclusive<R>(() => work(s, mine, onProgress), refused);
     } catch (e) {
-      result = failed((e as Error)?.message ?? String(e));
+      result = failed((e as Error)?.message ?? String(e), isStorageLocked(e));
     } finally {
       job = null;
       finished();
@@ -89,7 +90,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
     deps.post({ type: 'result', id, result });
   }
 
-  const failedJob = (error: string): AcquisitionResult => ({ ok: false, status: 'error', error, perFile: [], state: null });
+  const failedJob = (error: string, locked: boolean): AcquisitionResult => ({ ok: false, status: 'error', error, perFile: [], state: null, ...(locked ? { errorCode: 'storage-locked' as const } : {}) });
 
   return async function handle(msg: ToWorker): Promise<void> {
     switch (msg.type) {
@@ -97,7 +98,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       case 'import-local': {
         await runJob<AcquisitionResult>(msg.id, async (s, mine, onProgress) => {
           if (msg.type === 'start-mega') {
-            const mega = new MegaDownload({ store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate }, msg.options);
+            const mega = new MegaDownload({ store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, msg.options);
             mine.mega = mega;
             return mega.run(mine.abort.signal, msg.storagePersisted);
           }
@@ -107,7 +108,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       }
       case 'move-to-folder': {
         await runJob<MoveResult>(msg.id, (s, mine, onProgress) =>
-          moveBrowserCopyToFolder(msg.handle, { ...deps.move, store: s, onProgress, gate: mine.gate }, mine.abort.signal), busyMove, (e) => failedMove(e));
+          moveBrowserCopyToFolder(msg.handle, { ...deps.move, store: s, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, mine.abort.signal), busyMove, (e) => failedMove(e));
         return;
       }
       case 'remove-browser-copy': {

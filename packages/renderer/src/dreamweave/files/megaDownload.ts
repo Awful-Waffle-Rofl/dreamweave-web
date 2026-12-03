@@ -49,7 +49,7 @@ import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
 import { FatalDownloadError, guardWrite, isMegaPermanentError, isStorageWriteError, storageFailureMessage } from './errors.js';
 import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep } from './throttle.js';
 import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, FilePhase, FileProgress, MegaStartOptions, ThrottleOptions } from './types.js';
-import { FolderTargetError, isFolderTargetError } from './errors.js';
+import { FolderTargetError, isFolderTargetError, isStorageLocked } from './errors.js';
 import { assertFolderWritable, folderOutputTarget, opfsOutputTarget, type FolderOutputTarget, type OutputSink, type OutputTarget } from './outputTarget.js';
 import { SIDECAR_FILE_NAME, SIDECAR_HEARTBEAT_MS, type FolderBindingV1 } from './folderBinding.js';
 import { FolderSession, type FolderFileSpec } from './folderSession.js';
@@ -97,6 +97,8 @@ export interface MegaDownloadDeps {
   wallNow?: () => number;
   /** Folder target: sidecar heartbeat period (default SIDECAR_HEARTBEAT_MS). */
   heartbeatMs?: number;
+  /** Folder target: the page-stable owner id for the sidecar marker (FolderSessionDeps.owner). */
+  owner?: string;
   /** Folder target: store the binding on success (default folderBinding.setFolderBinding). */
   saveBinding?: (b: FolderBindingV1) => Promise<void>;
   /** Folder target: the sample pins a committed file is checked against for the binding (default DAT_SAMPLE_PINS). */
@@ -165,7 +167,7 @@ export class MegaDownload {
       if (t?.kind !== 'folder' || !t.handle || typeof t.handle.getFileHandle !== 'function') throw new Error('the download target must be { kind: \'folder\', handle }');
       this.folder = folderOutputTarget(t.handle, deps.folderWriteBatchBytes);
       this.output = this.folder;
-      this.session = new FolderSession(this.folder, { pins: this.archive.pins, wallNow: deps.wallNow, saveBinding: deps.saveBinding, samplePins: deps.samplePins });
+      this.session = new FolderSession(this.folder, { pins: this.archive.pins, wallNow: deps.wallNow, saveBinding: deps.saveBinding, samplePins: deps.samplePins, owner: deps.owner });
     } else {
       this.folder = null;
       this.session = null;
@@ -236,7 +238,7 @@ export class MegaDownload {
         return this.result(false, 'The download was stopped. It will continue from where it left off next time.');
       }
       this.status = 'error';
-      return this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : undefined);
+      return this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : isStorageLocked(err) ? 'storage-locked' : undefined);
     } finally {
       if (timer) clearInterval(timer);
       if (heartbeat) clearInterval(heartbeat);
@@ -250,7 +252,7 @@ export class MegaDownload {
     }
   }
 
-  private result(ok: boolean, error?: string, errorCode?: FolderTargetError['code']): AcquisitionResult {
+  private result(ok: boolean, error?: string, errorCode?: FolderTargetError['code'] | 'storage-locked'): AcquisitionResult {
     return { ok, status: this.status, error, perFile: this.perFile(), state: this.keeper?.state ?? null, ...(errorCode ? { errorCode } : {}) };
   }
 

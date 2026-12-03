@@ -49,6 +49,12 @@ export interface FolderSessionDeps {
   saveBinding?: (b: FolderBindingV1) => Promise<void>;
   /** The sample pins a file is checked against for the binding (default DAT_SAMPLE_PINS). */
   samplePins?: Readonly<Record<DatRole, string | null>>;
+  /**
+   * The id written to the sidecar's `inProgress.owner`, and the one `prepare` does not treat as another browser
+   * (default SESSION_OWNER, one per worker). The page passes one id for all its workers, so a respawned worker is not
+   * refused by the marker its stopped predecessor left.
+   */
+  owner?: string;
 }
 
 /** Bytes read per slice when a file in the folder is hashed. */
@@ -90,6 +96,8 @@ export class FolderSession {
 
   constructor(readonly folder: FolderOutputTarget, private readonly deps: FolderSessionDeps) {}
 
+  private get owner(): string { return this.deps.owner ?? SESSION_OWNER; }
+
   wallNow(): number { return (this.deps.wallNow ?? Date.now)(); }
 
   /**
@@ -100,7 +108,7 @@ export class FolderSession {
    */
   async prepare(files: readonly FolderFileSpec[], o: { signal: AbortSignal; overwrite: boolean; replaceHint: string }): Promise<void> {
     const folder = this.folder;
-    if (await folderDownloadInProgress(folder.handle, { now: () => this.wallNow(), exceptOwner: SESSION_OWNER })) {
+    if (await folderDownloadInProgress(folder.handle, { now: () => this.wallNow(), exceptOwner: this.owner })) {
       throw new FolderTargetError('folder-busy', `Another browser is downloading the game files into the folder "${folder.handle.name}" right now. Wait for it to finish, or try again in a minute if it was closed.`);
     }
     const s = await readFolderSidecar(folder.handle, this.deps.pins);
@@ -163,7 +171,7 @@ export class FolderSession {
   /** Mark the folder as being written by this session (the sidecar's `inProgress`). A storage failure is fatal. */
   async startHeartbeat(): Promise<void> {
     const t = this.wallNow();
-    this.sidecar!.inProgress = { startedAt: t, heartbeatAt: t, owner: SESSION_OWNER };
+    this.sidecar!.inProgress = { startedAt: t, heartbeatAt: t, owner: this.owner };
     try {
       await this.saveSidecar();
     } catch (e) {

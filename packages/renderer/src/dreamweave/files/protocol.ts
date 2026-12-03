@@ -4,7 +4,7 @@ import type { AcquisitionProgress, AcquisitionResult, CommandResult, LocalImport
 import type { FolderTargetHandle } from './outputTarget.js';
 
 export type ToWorker =
-  | { type: 'start-mega'; id: number; options: MegaStartOptions; storagePersisted: boolean | null }
+  | { type: 'start-mega'; id: number; options: MegaStartOptions; storagePersisted: boolean | null; owner?: string }
   | { type: 'import-local'; id: number; files: File[]; storagePersisted: boolean | null }
   | { type: 'pause' }
   | { type: 'resume' }
@@ -13,7 +13,7 @@ export type ToWorker =
   | { type: 'throttle'; throttle: ThrottleOptions }
   | { type: 'read-state'; id: number }
   /** Copy this browser's finished game files into a folder (folderMove.ts). The handle needs 'readwrite' already. */
-  | { type: 'move-to-folder'; id: number; handle: FolderTargetHandle }
+  | { type: 'move-to-folder'; id: number; handle: FolderTargetHandle; owner?: string }
   /** Delete this browser's game files, only when a vouched folder stands in for them (folderMove.ts). */
   | { type: 'remove-browser-copy'; id: number };
 
