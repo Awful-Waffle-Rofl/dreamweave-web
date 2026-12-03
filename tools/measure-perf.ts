@@ -117,7 +117,7 @@ import {
   type PerfThrottledPass, type PerfWorkStats, type RatchetVerdict,
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
+import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested, closeOwnPageWithBrowser } from './lib/game-session.js';
 import { PERF_ACCOUNT, PERF_CHARACTER, accountOf } from './lib/account-lock.js';
 import { tagArg } from './lib/perf-measure-lib.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
@@ -612,6 +612,9 @@ async function dynamicResolutionOn(page: Page): Promise<boolean> {
   })()`) as Promise<boolean>;
 }
 
+/** Set once an attached run owns a page: the failure exit closes it (and disconnects) before process.exit. */
+let closeOwnedPageOnError: (() => Promise<unknown>) | null = null;
+
 async function main() {
   mkdirSync(OUT_DIR, { recursive: true });
   const REMOTE_CHROMIUM = '/opt/pw-browsers/chromium';
@@ -632,6 +635,9 @@ async function main() {
       console.log(`[perf] reusing open game tab: ${page.url()}`);
     } else {
       page = await ctx.newPage();
+      // An attached browser outlives the run: browser.close() only disconnects, so close the page this run opened on every exit (signal, uncaught throw too).
+      closeOwnPageWithBrowser(browser, page);
+      { const attached = browser; closeOwnedPageOnError = () => attached.close(); }
     }
     console.log('[perf] keep the game tab visible/frontmost — hidden tabs throttle rAF');
   } else {
@@ -991,4 +997,4 @@ function printWork(label: string, work: Record<string, PerfWorkStats | null> | u
   }
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+main().catch(async (err) => { console.error(err); await closeOwnedPageOnError?.().catch(() => {}); process.exit(1); });

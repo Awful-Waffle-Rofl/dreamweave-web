@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, openOwnAttachedPage, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
@@ -514,7 +514,7 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
     let closed = false;
     const page = { async close() { calls.push('page'); closed = true; }, isClosed: () => closed };
     const browser = { async close() { calls.push('browser'); } };
-    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
+    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [], uncaughtException: [] };
     const exits: number[] = [];
     const host: SignalHost = {
       prependOnceListener: (sig, fn) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; handlers[sig].unshift(w); },
@@ -546,7 +546,7 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
 // --- a dead CDP link: page.close never settles, yet the first signal must still end the process; and a tool's own handler keeps the exit ---
 {
   const mk = (closeNeverSettles: boolean) => {
-    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
+    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [], uncaughtException: [] };
     const exits: number[] = [];
     const mkW = (sig: string, fn: () => void) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; return w; };
     const host: SignalHost = {
@@ -570,6 +570,50 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   t.emit('SIGINT');
   await new Promise((r) => setTimeout(r, 60));
   eq('a tool handler registered BEFORE the helper still owns the exit: the helper does not exit', [toolRan, t.exits], [['tool-cleanup'], []]);
+}
+
+// --- attach mode: the run closes the page IT opened on every exit path, never a pre-existing page, never the browser's own contexts ---
+{
+  const mk = () => {
+    const calls: string[] = [];
+    const mkPage = (name: string) => { let closed = false; return { name, async close() { calls.push(`close:${name}`); closed = true; }, isClosed: () => closed }; };
+    const owners = mkPage('owner-tab');
+    const created = mkPage('created');
+    const ctx = { newPage: async () => created, pages: () => [owners] };
+    const browser = { async close() { calls.push('browser-disconnect'); }, contexts: () => [ctx], newContext: async () => ctx };
+    const handlers: Record<string, Array<(a?: unknown) => void>> = { SIGINT: [], SIGTERM: [], uncaughtException: [] };
+    const exits: number[] = [];
+    const mkW = (sig: string, fn: (a?: unknown) => void) => { const w = (a?: unknown) => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(a); }; (w as { orig?: unknown }).orig = fn; return w; };
+    const host: SignalHost = {
+      once: (sig, fn) => { handlers[sig].push(mkW(sig, fn)); }, prependOnceListener: (sig, fn) => { handlers[sig].unshift(mkW(sig, fn)); },
+      removeListener: (sig, fn) => { handlers[sig] = handlers[sig].filter((x) => (x as { orig?: unknown }).orig !== fn); },
+      listenerCount: (sig) => handlers[sig].length, exit: (c) => { exits.push(c); },
+    };
+    return { calls, browser, host, handlers, exits, created };
+  };
+  const a = mk();
+  const pa = await openOwnAttachedPage(a.browser, a.host);
+  eq('attach: the page handed back is the one the tool created', pa === a.created, true);
+  await a.browser.close();
+  eq('attach, normal exit: the created page is closed, then the CDP link disconnects; the owner tab is untouched', a.calls, ['close:created', 'browser-disconnect']);
+  const b = mk();
+  await openOwnAttachedPage(b.browser, b.host);
+  const orig = b.browser.close; void orig;
+  // error path: a tool's body throws and it exits through browser.close in a catch/finally
+  await (async () => { try { throw new Error('boom'); } catch { await b.browser.close(); } })();
+  eq('attach, error path (catch -> browser.close): the created page is still closed, the owner tab is not', b.calls, ['close:created', 'browser-disconnect']);
+  const c = mk();
+  await openOwnAttachedPage(c.browser, c.host);
+  const realErr = console.error; console.error = () => {};
+  c.handlers.uncaughtException.forEach((w) => w(new Error('top-level throw')));
+  await new Promise((r) => setTimeout(r, 5));
+  console.error = realErr;
+  eq('attach, uncaught exception: the created page is closed (owner tab untouched) and the process exits 1', [c.calls, c.exits], [['close:created'], [1]]);
+  const d = mk();
+  await openOwnAttachedPage(d.browser, d.host);
+  d.handlers.SIGTERM.forEach((w) => w());
+  await new Promise((r) => setTimeout(r, 5));
+  eq('attach, SIGTERM: the created page is closed, the browser is not disconnected by the handler, exit 130', [d.calls, d.exits], [['close:created'], [130]]);
 }
 
 // --- failure branches that end the process: the page must be closed (awaited) BEFORE process.exit ---
