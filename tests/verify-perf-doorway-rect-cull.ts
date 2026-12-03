@@ -9,11 +9,11 @@
  * (classic, census heading 7) and software-rasterizes every visible punch's pixel centres, asserting that no
  * triangle of a culled wall covers one.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  DOORWAY_CULL_MARGIN_NDC, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, markWallDrawn, wallDrawnOnce, punchWorldTriangles, wallMeshClipped, writesStencil,
+  DOORWAY_CULL_MARGIN_NDC, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, markWallDrawn, runDoorwayRectCull, wallDrawnOnce, punchWorldTriangles, wallMeshClipped, writesStencil,
   type DoorwayCullBlock, type DoorwayCullConditions,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
@@ -283,12 +283,30 @@ describe('doorway-rectangle wall cull: synthetic cases', () => {
     expect(doorwayCullEnabled(doorwayCullConditions({ ...base, renderer: null }))).toBe(false);
   });
 
-  it('main.ts assembles the conditions through doorwayCullConditions and runs the guarded frame', () => {
-    const src = readFileSync(new URL('../packages/renderer/src/main.ts', import.meta.url), 'utf8');
-    const body = /function applyDoorwayRectCull\(\): void \{([\s\S]*?)\n  \}/.exec(src)?.[1] ?? '';
-    expect(body).toMatch(/doorwayRectCull\.safeFrame\(doorwayCullEnabled\(doorwayCullConditions\(\{/);
-    for (const k of ['pageSwitch: doorwayCullOn()', 'debugOn: doorwayRectCullDebugOn', 'clipEnabled: surfaceCellClipEnabled',
-      'landscapeVisible: landblockObjects.landscapeVisible', 'indoorView: sceneManager.indoorView', 'renderer: sceneManager.renderer']) expect(body).toContain(k);
+  it('runDoorwayRectCull (main.ts\'s whole call): raw state in, the guarded frame out', () => {
+    const { renderer } = createStubRenderer();
+    const far = cell(5, 7, -1, 1, 10);
+    const reg = block([far.group], [DOOR()]);
+    const cull = new DoorwayRectCull();
+    const on = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer };
+    runDoorwayRectCull(cull, on, reg, cam());
+    expect(far.wall.visible).toBe(false);
+    // Each input that turns the cull off releases it on the next frame.
+    for (const off of [{ pageSwitch: false }, { debugOn: false }, { clipEnabled: false }, { landscapeVisible: false },
+      { indoorView: { cells: [] } }, { renderer: null }]) {
+      runDoorwayRectCull(cull, { ...on, ...off }, reg, cam());
+      expect(far.wall.visible).toBe(true);
+      runDoorwayRectCull(cull, on, reg, cam());
+      expect(far.wall.visible).toBe(false);
+    }
+    // It is the guarded frame: a throwing block is absorbed and every wall shown.
+    const bad = { gates: [], get meshes(): Map<number, THREE.Object3D> { throw new Error('broken block'); } };
+    const orig = console.error;
+    console.error = () => {};
+    try {
+      expect(() => runDoorwayRectCull(cull, on, new Map([...reg, [2, bad as unknown as DoorwayCullBlock]]), cam())).not.toThrow();
+    } finally { console.error = orig; }
+    expect(far.wall.visible).toBe(true);
   });
 
   it('safeFrame: a throwing registry leaves nothing hidden, does not escape, and logs once', () => {

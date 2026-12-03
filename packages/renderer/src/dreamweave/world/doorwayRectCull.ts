@@ -447,3 +447,12 @@ export class DoorwayRectCull {
     st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.keptFirstDraw = 0; st.culled = 0; st.unreadablePunch = false;
   }
 }
+
+/**
+ * main.ts's whole per-frame cull call: the raw state it reads in, the guarded frame out (doorwayCullConditions ->
+ * doorwayCullEnabled -> safeFrame). Kept here so a test drives exactly what the render loop runs.
+ */
+export function runDoorwayRectCull(cull: DoorwayRectCull, inputs: DoorwayCullInputs,
+  registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
+  cull.safeFrame(doorwayCullEnabled(doorwayCullConditions(inputs)), registry, camera);
+}

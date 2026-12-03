@@ -162,7 +162,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, doorwayCullOn } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
@@ -2913,10 +2913,10 @@ async function main() {
   const doorwayRectCull = new DoorwayRectCull();
   let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
   function applyDoorwayRectCull(): void {
-    doorwayRectCull.safeFrame(doorwayCullEnabled(doorwayCullConditions({
+    runDoorwayRectCull(doorwayRectCull, {
       pageSwitch: doorwayCullOn(), debugOn: doorwayRectCullDebugOn, clipEnabled: surfaceCellClipEnabled,
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
-    })), surfaceCellRegistry, sceneManager.camera);
+    }, surfaceCellRegistry, sceneManager.camera);
   }
   /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
   function releaseSurfaceCellClips(): void {
