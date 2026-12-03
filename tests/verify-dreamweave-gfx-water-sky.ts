@@ -6,13 +6,14 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  WATER_SKY_CYCLE_S, WATER_SKY_MAX_FAILURES, WATER_SKY_MOVE_M, WATER_SKY_SIZE, WATER_SKY_TOD_JUMP, WaterSkyCapture, WaterSkySchedule, type WaterSkySink,
+  WATER_SKY_COMPILE_TIMEOUT_S, WATER_SKY_CYCLE_S, WATER_SKY_MAX_FAILURES, WATER_SKY_MOVE_M, WATER_SKY_SIZE, WATER_SKY_TOD_JUMP, WaterSkyCapture, WaterSkySchedule, type WaterSkySink,
 } from '../packages/renderer/src/dreamweave/gfx/water/skyCapture.js';
 import { createVeilObjects } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { mathObjectsMadeBy } from './_harness/allocCounter.js';
+import { createStubRenderer } from './_harness/stubGl.js';
 
 describe('water sky: schedule', () => {
   const step = (s: WaterSkySchedule, t: number, o: { tod?: number; group?: number; sig?: number; x?: number } = {}) =>
@@ -63,10 +64,16 @@ function stubRenderer() {
   let target: unknown = 'frameTarget'; let face = 3; let mip = 1;
   const clear = new THREE.Color(0.1, 0.2, 0.3); let alpha = 0.5;
   let veilPoints: THREE.Points | null = null;
-  // compileAsync: by default settles synchronously (its `then` runs the callback at once), so a rig primed with one frame
-  // has compiled programs; `deferCompiles` holds each compile until the test settles it.
+  // compileAsync models three's program cache: a visible material with no program for (version, light count) gets one,
+  // unlinked until its compile settles; a material it already has a program for is linked at once (cached). By default
+  // a compile settles when its `then` is registered (after the capture's own same-frame readiness check), so a rig
+  // primed with one frame has linked programs; `defer` holds each compile until the test settles it.
   const compiles: Array<{ target: unknown; face: number; root: THREE.Object3D; cam: THREE.Camera; settle: (ok?: boolean) => void }> = [];
-  const ctl = { defer: false };
+  // `khr`: the renderer has KHR_parallel_shader_compile (the gate runs only then). `linking`: materials whose programs
+  // still report isReady() false (three's properties.get(m).programs).
+  const ctl = { defer: false, khr: true, linking: new Set<THREE.Material>(), onCompile: null as (() => void) | null };
+  const made = new Map<THREE.Material, Set<string>>();
+  const unlinked = new Set<THREE.Material>();
   const r = {
     info: { render: { calls: 11, triangles: 22, points: 33, lines: 44, frame: 55 } },
     autoClear: false, autoClearColor: false, autoClearDepth: false, autoClearStencil: false,
@@ -78,12 +85,26 @@ function stubRenderer() {
     getClearColor: (out: THREE.Color) => out.copy(clear),
     getClearAlpha: () => alpha,
     setClearColor(c: THREE.Color, a = 1) { clear.copy(c); alpha = a; },
+    extensions: { has: (name: string) => name === 'KHR_parallel_shader_compile' && ctl.khr },
+    properties: { get: (m: THREE.Material) => (made.has(m) ? { programs: new Map([['k', { isReady: () => !ctl.linking.has(m) && !unlinked.has(m) }]]) } : {}) },
     compileAsync(root: THREE.Object3D, cam: THREE.Camera) {
+      ctl.onCompile?.();
+      let lights = 0;
+      root.traverseVisible((o) => { if ((o as THREE.Light).isLight) lights++; });
+      const fresh: THREE.Material[] = [];
+      root.traverseVisible((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+        if (!m || Array.isArray(m)) return;
+        const key = `${m.version}:${lights}`;
+        let keys = made.get(m);
+        if (!keys) { keys = new Set(); made.set(m, keys); }
+        if (!keys.has(key)) { keys.add(key); unlinked.add(m); fresh.push(m); }
+      });
       let cbs: Array<[() => void, () => void]> = [];
       let state: 'pending' | 'ok' | 'fail' = ctl.defer ? 'pending' : 'ok';
-      const settle = (ok = true) => { state = ok ? 'ok' : 'fail'; const run = cbs; cbs = []; for (const [a, b] of run) (ok ? a : b)(); };
+      const settle = (ok = true) => { state = ok ? 'ok' : 'fail'; for (const m of fresh) unlinked.delete(m); const run = cbs; cbs = []; for (const [a, b] of run) (ok ? a : b)(); };
       compiles.push({ target, face, root, cam, settle });
-      return { then(a: () => void, b: () => void) { if (state === 'pending') cbs.push([a, b]); else (state === 'ok' ? a : b)(); } };
+      return { then(a: () => void, b: () => void) { if (state === 'pending') cbs.push([a, b]); else { for (const m of fresh) unlinked.delete(m); (state === 'ok' ? a : b)(); } } };
     },
     getDrawingBufferSize: (out: THREE.Vector2) => out.set(1600, 1000),
     getPixelRatio: () => 2,
@@ -107,7 +128,7 @@ function veilObjects() {
   return obj;
 }
 
-function rig(o: { water?: boolean; primed?: boolean } = {}) {
+function rig(o: { water?: boolean; primed?: boolean; renderer?: THREE.WebGLRenderer } = {}) {
   const scene = new THREE.Scene();
   const sky = new THREE.Group(); sky.name = 'sky';
   const weather = new THREE.Object3D(); weather.userData.skyWeather = true; sky.add(weather);
@@ -125,16 +146,17 @@ function rig(o: { water?: boolean; primed?: boolean } = {}) {
     sealedInterior: () => st.sealed, fogOverrideActive: () => st.override, fogOverrideTransition: () => st.transition, dayGroup: () => 4,
   };
   const sink: WaterSkySink = { cube: { value: null }, on: { value: 0 } };
-  let clock = 0;
-  const cap = new WaterSkyCapture({ sink, waterPresent: () => st.water, now: () => (clock += 0.25) });
+  const clk = { ms: 0 }; // the capture's clock: 0.25 ms per read
+  const cap = new WaterSkyCapture({ sink, waterPresent: () => st.water, now: () => (clk.ms += 0.25) });
   const s = stubRenderer();
   s.watchStars(veil.points);
   let frame = 0;
-  const ctx = (): GfxFrameContext => ({ renderer: s.r as unknown as THREE.WebGLRenderer, scene, camera, effects: NO_EFFECTS, env, frame: ++frame });
+  const renderer = o.renderer ?? (s.r as unknown as THREE.WebGLRenderer);
+  const ctx = (): GfxFrameContext => ({ renderer, scene, camera, effects: NO_EFFECTS, env, frame: ++frame });
   // Prime: the first capture frame compiles the programs (nothing rendered); the rig's compile settles at once, so the
   // next capture frame is the first full refresh. `primed: false` leaves the compile to the test.
   if (o.primed !== false) cap.before(ctx(), 2);
-  return { scene, sky, weather, gradient, veil, camera, st, env, sink, cap, s, ctx, bg };
+  return { scene, sky, weather, gradient, veil, camera, st, env, sink, cap, s, ctx, bg, clk };
 }
 
 describe('water sky: capture', () => {
@@ -365,10 +387,10 @@ describe('water sky: capture', () => {
     for (let i = 0; i < 3; i++) r.cap.before(r.ctx(), 2);
     expect([r.s.compiles.length, r.s.calls.length, r.sink.on.value, r.cap.report().reason]).toEqual([1, 0, 0, 'compiling']);
     c.settle();
-    expect(r.cap.report().pendingCompiles).toBe(0);
+    expect(r.cap.report().pendingCompiles).toBe(1); // known done only at the next capture frame's poll
     r.cap.before(r.ctx(), 2);
     expect([r.s.compiles.length, r.s.calls.length, r.sink.on.value, r.sink.cube.value]).toEqual([1, 6, 1, r.cap.texture]);
-    expect(r.cap.report()).toMatchObject({ reason: 'captured', refreshes: 1, compiles: 1 });
+    expect(r.cap.report()).toMatchObject({ reason: 'captured', refreshes: 1, compiles: 1, pendingCompiles: 0 });
     // A failed compile does not wedge it: the capture goes ahead (three compiles on first draw, as before the gate).
     const r2 = rig({ primed: false });
     r2.s.ctl.defer = true;
@@ -421,6 +443,147 @@ describe('water sky: capture', () => {
     r.veil.root.visible = true;
     r.cap.before(r.ctx(), 2);
     expect([r.s.compiles.length - n, r.s.calls.length, r.cap.report().reason]).toEqual([2, 12, 'captured']);
+  });
+
+  it('a settled compile waits until every program three holds for its materials is linked', () => {
+    const r = rig({ primed: false });
+    const mat = new THREE.MeshLambertMaterial();
+    r.sky.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
+    r.s.ctl.linking.add(mat);
+    r.cap.before(r.ctx(), 2); // compile starts; the stub's promise settles at once
+    for (let i = 0; i < 3; i++) r.cap.before(r.ctx(), 2);
+    expect([r.s.calls.length, r.sink.on.value, r.cap.report().reason, r.cap.report().pendingCompiles]).toEqual([0, 0, 'compiling', 1]);
+    r.s.ctl.linking.delete(mat);
+    r.cap.before(r.ctx(), 2);
+    expect([r.s.calls.length, r.sink.on.value, r.cap.report().reason, r.cap.report().pendingCompiles]).toEqual([6, 1, 'captured', 0]);
+  });
+
+  it('real three: the main frame drawing a shared material with its own lights settles compileAsync early; the capture still waits for its own program', async () => {
+    // Reviewer's case on three's own code: KHR on, every program the capture's compile makes held unlinked. three's
+    // compileAsync polls properties.get(m).currentProgram, which the main frame's render (an extra point light: another
+    // program variant, linked) overwrites, so its promise resolves while the capture's variant still links.
+    const held = new Set<object>();
+    let holding = false;
+    const { renderer, stub } = createStubRenderer(64, 64, { extensions: ['KHR_parallel_shader_compile'], completionStatus: (p) => !held.has(p) });
+    const gl = stub.gl as unknown as { createProgram: () => object };
+    const create = gl.createProgram;
+    gl.createProgram = () => { const p = create(); if (holding) held.add(p); return p; };
+    const r = rig({ primed: false, renderer });
+    const mat = new THREE.MeshLambertMaterial();
+    r.sky.add(new THREE.Mesh(new THREE.BoxGeometry(), mat));
+    r.scene.add(new THREE.PointLight(0xffffff, 1));
+    let settled = false;
+    const compileAsync = renderer.compileAsync.bind(renderer);
+    renderer.compileAsync = (...a: Parameters<typeof compileAsync>) => { const p = compileAsync(...a); p.then(() => { settled = true; }); return p; };
+    holding = true;
+    r.cap.before(r.ctx(), 2);
+    holding = false;
+    expect([held.size > 0, r.cap.report().reason]).toEqual([true, 'compiling']);
+    r.scene.traverse((o) => { o.frustumCulled = false; }); // the main frame draws every object (three sets currentProgram on a draw)
+    renderer.render(r.scene, r.camera); // the main frame: its own variant of each shared material, linked
+    await new Promise((res) => setTimeout(res, 40)); // three re-polls every 10 ms
+    expect(settled).toBe(true); // three's promise: done
+    stub.reset();
+    r.cap.before(r.ctx(), 2);
+    expect([r.cap.report().reason, r.cap.report().pendingCompiles, r.cap.report().refreshes, stub.log.linkWaits]).toEqual(['compiling', 1, 0, 0]);
+    held.clear(); // the capture's programs finish linking
+    r.cap.before(r.ctx(), 2);
+    expect([r.cap.report().reason, r.cap.report().pendingCompiles, r.cap.report().refreshes]).toEqual(['captured', 0, 1]);
+  });
+
+  it('no KHR_parallel_shader_compile: no gate (a wait would only add latency); the first capture renders at once', () => {
+    const r = rig({ primed: false });
+    r.s.ctl.khr = false;
+    r.cap.before(r.ctx(), 2);
+    expect([r.s.compiles.length, r.s.calls.length, r.sink.on.value, r.cap.report().reason, r.cap.report().compiles]).toEqual([0, 6, 1, 'captured', 0]);
+  });
+
+  it('compileMs is the slowest synchronous part of a gate compile', () => {
+    const r = rig({ primed: false });
+    r.s.ctl.onCompile = () => { r.clk.ms += 5; };
+    r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().compileMs).toBeCloseTo(5.25, 9); // 5 ms in the call, plus the 0.25 ms clock read
+    r.s.ctl.onCompile = () => { r.clk.ms += 1; };
+    r.cap.before(r.ctx(), 2);
+    r.sky.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
+    r.st.t += 0.5;
+    r.cap.before(r.ctx(), 2);
+    expect([r.cap.report().compiles, r.cap.report().compileMs]).toEqual([2, 5.25]);
+  });
+
+  it('a compile that never settles: after WATER_SKY_COMPILE_TIMEOUT_S the capture renders anyway, and three timeouts in a row stop it', () => {
+    const r = rig({ primed: false });
+    r.s.ctl.defer = true; // nothing ever settles
+    r.cap.setSwitches({ fullRate: true }); // every frame a full capture, so each one after a timeout compiles again
+    expect(WATER_SKY_COMPILE_TIMEOUT_S).toBe(2);
+    r.cap.before(r.ctx(), 2);
+    const start = r.clk.ms;
+    let frames = 0;
+    while (r.cap.report().reason === 'compiling' && frames < 100000) { r.cap.before(r.ctx(), 2); frames++; }
+    expect(r.clk.ms - start).toBeGreaterThanOrEqual(2000);
+    expect(r.clk.ms - start).toBeLessThan(2010);
+    expect([r.s.calls.length, r.sink.on.value, r.cap.report().reason, r.cap.report().compileTimeouts, r.cap.report().pendingCompiles]).toEqual([6, 1, 'captured', 1, 0]);
+    for (let i = 0; i < 100000 && r.cap.report().compileTimeouts < 3; i++) r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().compileTimeouts).toBe(3);
+    const n = r.s.calls.length;
+    for (let i = 0; i < 5; i++) r.cap.before(r.ctx(), 2);
+    expect([r.s.calls.length - n, r.sink.on.value, r.cap.report().reason]).toEqual([0, 0, 'error']);
+  });
+
+  it('a light set change recompiles a material known under the old one, even one hidden while the new set compiled', () => {
+    const r = rig();
+    const mat = new THREE.MeshLambertMaterial();
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+    r.sky.add(mesh);
+    r.st.t += 0.5; r.cap.before(r.ctx(), 2); // compiles mat under no lights
+    r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().reason).toBe('captured');
+    mesh.visible = false;
+    r.sky.add(new THREE.DirectionalLight());
+    r.st.t += 0.5; r.cap.before(r.ctx(), 2); // the new light set compiles without mat
+    r.cap.before(r.ctx(), 2);
+    const n = r.s.compiles.length;
+    mesh.visible = true; // known only under the old light set
+    r.st.t += 0.5; r.cap.before(r.ctx(), 2);
+    expect([r.s.compiles.length - n, r.cap.report().reason]).toEqual([1, 'compiling']);
+  });
+
+  it('a hidden weather material (the capture hides weather) never triggers a compile', () => {
+    const r = rig();
+    const n = r.s.compiles.length;
+    r.weather.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
+    r.st.t += 0.5;
+    r.cap.before(r.ctx(), 2);
+    r.st.tod = 0.6;
+    r.cap.before(r.ctx(), 2);
+    expect([r.s.compiles.length - n, r.cap.report().reason]).toEqual([0, 'captured']);
+  });
+
+  it('a capture rebuilt over programs three already linked renders on its first frame; one over unlinked programs waits', () => {
+    const r = rig(); // primed: its programs are linked
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(6);
+    r.cap.dispose();
+    r.s.calls.length = 0;
+    const cap2 = new WaterSkyCapture({ sink: r.sink, waterPresent: () => true, now: () => (r.clk.ms += 0.25) });
+    cap2.before(r.ctx(), 2);
+    expect([r.s.calls.length, r.sink.on.value, cap2.report().reason, cap2.report().compiles, cap2.report().pendingCompiles]).toEqual([6, 1, 'captured', 1, 0]);
+    // A material new to three (no program yet) is not linked: the rebuilt capture waits for it.
+    cap2.dispose();
+    r.s.calls.length = 0;
+    r.s.ctl.defer = true;
+    r.sky.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
+    const cap3 = new WaterSkyCapture({ sink: r.sink, waterPresent: () => true, now: () => (r.clk.ms += 0.25) });
+    cap3.before(r.ctx(), 2);
+    expect([r.s.calls.length, r.sink.on.value, cap3.report().reason]).toEqual([0, 0, 'compiling']);
+  });
+
+  it('dispose forgets every compiled program', () => {
+    const r = rig();
+    r.cap.before(r.ctx(), 2);
+    expect((r.cap as unknown as { compiled: Map<number, number> }).compiled.size).toBeGreaterThan(0);
+    r.cap.dispose();
+    expect((r.cap as unknown as { compiled: Map<number, number> }).compiled.size).toBe(0);
   });
 
   it('dispose releases the cube from the sink', () => {

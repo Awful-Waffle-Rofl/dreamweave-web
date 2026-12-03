@@ -14,7 +14,7 @@ import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -724,6 +724,15 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   eq('markdown: a gated build shows the water on screen at H, projected / visible, in percent', mdG.includes('| occluded | false | 0 | 4.66 / 0.18 |'), true);
   const mdOff = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:waterdetail', mirror: { reason: 'off', rendered: false, pendingCompiles: 0, projectedFraction: 0.1027, visibleFraction: 0 } }])] });
   eq('markdown: a row the gate did not decide (off) shows no share: the fractions are a stale estimate there', mdOff.includes('| off | false | 0 | - |'), true);
+  const skyRow = { reason: 'held', pendingCompiles: 0, compiles: 2, compileMs: 1.5, compileTimeouts: 0, fullMs: 9.4, lastFullMs: 0.7 };
+  const mdS = renderMarkdown({ ...report, scenes: [capRep([{ task: 0, name: 'high', mirror: null, sky: skyRow }, { task: 0, name: 'classic', mirror: null, sky: null }])] });
+  eq('markdown: the in-task sky table lists compile and refresh costs for each capture with a sky capture, and only those',
+    [mdS.includes('## Water sky capture inside the capture task'), mdS.includes('| river | 0 | high | held | 0 | 2 | 1.500 | 0 | 9.400 | 0.700 |'), mdS.includes('| river | 0 | classic | ')], [true, true, false]);
+  const si = (window: unknown) => runInNewContext(SKY_INFO_JS, { window });
+  eq('SKY_INFO_JS: the sky capture\'s compile and refresh costs; null without debug tools, water or a capture', [
+    si({ __ac: { gfxDebug: { info: () => ({ water: { sky: { ...skyRow, refreshes: 3, faces: 18, cpuMs: 0, size: 128 } } }) } } }),
+    si({ __ac: {} }), si({ __ac: { gfxDebug: { info: () => ({ water: { sky: null } }) } } }),
+  ], [skyRow, null, null]);
   eq('verdict: a mirror the visibility gate skipped (occluded, too-little) is a real skip, not a harness failure', overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0 } }, { task: 1, name: 'fx:watermirror-fullrate', mirror: { reason: 'too-little', rendered: false, pendingCompiles: 0 } }])], 'water').pass, true);
 
   const cs = (cpu: number[], busy: number[]) => costSummary([{ frameMs: [16], renderCpuMs: cpu, gpuMs: [1], busyGpuMs: busy }]);

@@ -27,9 +27,18 @@
  * High sky's programs, then the moons and stars at night). So before a
  * capture frame renders, the visible materials (id and version) and the light signature are checked against the ones
  * already compiled (no allocation). Anything new starts `compileAsync` with the cube target bound (so the programs are
- * the ones the capture will draw with) and renders nothing that frame: the old cube stays bound (before the first cube,
- * dwWaSkyOn stays 0 and the gradient shows), and the first frame after the compile resolves does the full refresh. A
- * material hidden and shown again (the Veil at dawn and dusk) is still known and costs no frame. `lastFullMs` beside
+ * the ones the capture will draw with) and renders nothing: the old cube stays bound (before the first cube, dwWaSkyOn
+ * stays 0 and the gradient shows). Later capture frames poll; the compile is done when its promise has settled AND every
+ * program three holds for each of its materials (`properties.get(m).programs`) reports isReady. The promise alone is not
+ * enough: three polls `currentProgram`, which the main frame overwrites with its own variant (its own light set) of a
+ * shared material, so it can settle while the capture's variant is still linking. The first capture frame after that
+ * does the full refresh. Programs already linked (three keeps them per material, while the capture itself is rebuilt on
+ * every Classic round trip and preset change) are known in the same frame, so a rebuilt capture renders at once; that
+ * also keeps gfx-ab's one-task A/B honest, since no promise can settle inside its single synchronous capture task. A compile still in flight after WATER_SKY_COMPILE_TIMEOUT_S renders anyway and counts toward
+ * WATER_SKY_MAX_FAILURES. A material hidden and shown again (the Veil at dawn and dusk) is still known and costs no
+ * frame. Without KHR_parallel_shader_compile (Firefox has none, main.ts PERF.firefox-cover-compile-stall) the gate is
+ * off: every link then blocks the main thread wherever it runs, so waiting a frame would only add latency.
+ * `compileMs` is the slowest synchronous part of a gate compile (compileAsync's own call). `lastFullMs` beside
  * `fullMs` tells a steady full refresh from the slowest one. gfx-ab's warm waits on `pendingCompiles` (WARM_PENDING_JS), so its
  * one-task A/B still compares a finished cube. The renders themselves are synchronous. Renderer state it restores: render target, cube face, mip level, xr.enabled, autoClear and its
  * colour/depth/stencil flags, clear colour and alpha, and `info.render` (the frame's telemetry counts only the world).
@@ -52,6 +61,14 @@ export const WATER_SKY_MOVE_M = 100;
 
 /** Consecutive failed captures after which the capture gives up (the weight stays 0 until the capture is rebuilt). */
 export const WATER_SKY_MAX_FAILURES = 3;
+
+/**
+ * Seconds a capture compile may stay in flight before the capture stops waiting and renders anyway (paying the link
+ * wait in that frame); each such timeout counts toward WATER_SKY_MAX_FAILURES.
+ */
+export const WATER_SKY_COMPILE_TIMEOUT_S = 2;
+/** The extension that lets a program link off the main thread (three: WebGLProgram.isReady polls it). */
+export const WATER_SKY_PARALLEL_COMPILE_EXT = 'KHR_parallel_shader_compile';
 
 /** three's per-material id (declared on Material at runtime, missing from its type). */
 function matId(m: THREE.Material): number { return (m as unknown as { id: number }).id; }
@@ -96,6 +113,7 @@ export class WaterSkySchedule {
 /** The renderer surface the capture uses (structural, so tests pass a stub). */
 export type WaterSkyRenderer = Pick<THREE.WebGLRenderer,
   'info' | 'getRenderTarget' | 'setRenderTarget' | 'getActiveCubeFace' | 'getActiveMipmapLevel' | 'render' | 'compileAsync'
+  | 'properties' | 'extensions'
   | 'getClearColor' | 'getClearAlpha' | 'setClearColor' | 'getDrawingBufferSize' | 'getPixelRatio'
 > & { autoClear: boolean; autoClearColor: boolean; autoClearDepth: boolean; autoClearStencil: boolean; xr: { enabled: boolean } };
 
@@ -128,6 +146,10 @@ export interface WaterSkyReport {
   lastFullMs: number;
   /** 1 while a program compile for the capture is in flight (gfx-ab's warm waits for 0). */
   pendingCompiles: number;
+  /** The slowest synchronous part of a gate compile so far (ms): compileAsync's own call, before its wait. */
+  compileMs: number;
+  /** Compiles that ran past WATER_SKY_COMPILE_TIMEOUT_S (the capture then rendered anyway). */
+  compileTimeouts: number;
   /** Compiles started so far (one per new visible material and light set). */
   compiles: number;
   size: number;
@@ -174,6 +196,19 @@ export class WaterSkyCapture {
   private readonly compiled = new Map<number, number>();
   private compiledLights = Number.NaN;
   private compiling = false;
+  /** The compile in flight: its materials and their versions, its light signature, its start (ms), its promise settled. */
+  private pendingMats: THREE.Material[] = [];
+  private pendingVersions: number[] = [];
+  private pendingLights = 0;
+  private compileStart = 0;
+  private compileSettled = false;
+  /** Bumped on dispose and on a timeout, so a late promise from an abandoned compile changes nothing. */
+  private compileGen = 0;
+  /** Bound once: clears `programsReady` for a program still linking. */
+  private programsReady = true;
+  private readonly programVisit = (p: { isReady(): boolean }): void => { if (!p.isReady()) this.programsReady = false; };
+  /** Set by a compile timeout: the frame's render must not reset the failure count it just raised. */
+  private timedOut = false;
   /** This frame's visible materials (reused array) and light signature, filled by scanVisit. */
   private readonly seen: THREE.Material[] = [];
   private lights = 0;
@@ -228,7 +263,7 @@ export class WaterSkyCapture {
     this.empty.name = 'dw_water_sky_probe';
     this.src = { layers: this.layers, ambient: null, sun: null };
     this.opts = { stars: this.starScale, exclude: true };
-    this.rep = { reason: 'off', refreshes: 0, faces: 0, cpuMs: 0, fullMs: 0, lastFullMs: 0, pendingCompiles: 0, compiles: 0, size: this.size };
+    this.rep = { reason: 'off', refreshes: 0, faces: 0, cpuMs: 0, fullMs: 0, lastFullMs: 0, pendingCompiles: 0, compiles: 0, compileMs: 0, compileTimeouts: 0, size: this.size };
   }
 
   get switches(): Readonly<WaterSkySwitches> { return this.sw; }
@@ -264,33 +299,84 @@ export class WaterSkyCapture {
   }
 
   /**
-   * Start compiling `root`'s programs for the capture (cube target bound, as the render will have it) unless they are
-   * all compiled. Returns true when the capture must wait (nothing rendered this frame).
+   * True when every program three holds for each material of the compile in flight is linked. Not compileAsync's own
+   * answer: three polls `properties.get(m).currentProgram`, which the main frame overwrites with ITS variant of the
+   * material (another light set) once it draws it, so the promise can settle while the capture's variant still links.
+   */
+  private pendingReady(r: WaterSkyRenderer): boolean {
+    this.programsReady = true;
+    for (let i = 0; i < this.pendingMats.length && this.programsReady; i++) {
+      const progs = (r.properties.get(this.pendingMats[i]) as { programs?: Map<string, { isReady(): boolean }> }).programs;
+      if (progs) progs.forEach(this.programVisit);
+    }
+    return this.programsReady;
+  }
+
+  /**
+   * Compile `root`'s programs for the capture before it draws them (cube target bound, as the render will have it).
+   * Returns true when the capture must wait (nothing rendered this frame). Off without KHR_parallel_shader_compile:
+   * there every link blocks the main thread wherever it happens, so waiting would only add latency.
    */
   private compileGate(r: WaterSkyRenderer, root: THREE.Object3D): boolean {
+    if (!r.extensions.has(WATER_SKY_PARALLEL_COMPILE_EXT)) return false;
+    if (this.compiling) {
+      if (this.compileSettled && this.pendingReady(r)) {
+        this.markCompiled();
+        this.endCompile();
+      } else if (this.now() - this.compileStart >= WATER_SKY_COMPILE_TIMEOUT_S * 1000) {
+        // Bounded: render anyway (this frame pays whatever link is left) and count it as a failure.
+        this.endCompile();
+        this.rep.compileTimeouts++;
+        this.timedOut = true;
+        if (++this.failures >= WATER_SKY_MAX_FAILURES) this.dead = true;
+        return false;
+      } else {
+        return true;
+      }
+    }
     if (this.allCompiled(root)) return false;
-    if (this.compiling) return true;
-    const lights = this.lights;
-    const mats = this.seen.map((m) => [matId(m), m.version] as const); // allocates once per compile, not per frame
+    this.pendingMats = this.seen.slice(); // allocates once per compile, not per frame
+    this.pendingVersions = this.pendingMats.map((m) => m.version);
     const prevTarget = r.getRenderTarget(), prevFace = r.getActiveCubeFace(), prevMip = r.getActiveMipmapLevel();
     let pending: Promise<unknown>;
+    const t0 = this.now();
     try {
       r.setRenderTarget(this.target, 0, 0);
       pending = r.compileAsync(root, this.cubeCamera.children[0] as THREE.Camera);
     } finally {
       r.setRenderTarget(prevTarget, prevFace, prevMip);
     }
-    this.compiling = true;
-    this.rep.pendingCompiles = 1;
+    this.compileStart = this.now();
+    this.rep.compileMs = Math.max(this.rep.compileMs, this.compileStart - t0);
     this.rep.compiles++;
-    const done = (): void => {
-      this.compiling = false;
-      this.rep.pendingCompiles = 0;
-      if (lights !== this.compiledLights) { this.compiled.clear(); this.compiledLights = lights; }
-      for (const [id, v] of mats) this.compiled.set(id, v);
-    };
-    pending.then(done, done);
+    // Already linked (programs three made for another capture instance: the capture is rebuilt on every Classic round
+    // trip and preset change, while three keeps each material's programs): render now. Without this a rebuilt capture
+    // waits for a promise that cannot settle inside one synchronous gfx-ab capture task, and its A/B row shows the
+    // gradient (live 2026-12-03 stills9: coast-noon fx:high-shed vs +waterSkyCapture=0 read max 0).
+    this.pendingLights = this.lights;
+    if (this.pendingReady(r)) { this.markCompiled(); this.endCompile(); return false; }
+    this.compiling = true;
+    this.compileSettled = false;
+    this.rep.pendingCompiles = 1;
+    const gen = this.compileGen;
+    const settled = (): void => { if (gen === this.compileGen) this.compileSettled = true; };
+    pending.then(settled, settled);
     return true;
+  }
+
+  /** The compile in flight's materials are linked for its light signature (a new signature forgets the old set). */
+  private markCompiled(): void {
+    if (this.pendingLights !== this.compiledLights) { this.compiled.clear(); this.compiledLights = this.pendingLights; }
+    for (let i = 0; i < this.pendingMats.length; i++) this.compiled.set(matId(this.pendingMats[i]), this.pendingVersions[i]);
+  }
+
+  private endCompile(): void {
+    this.compiling = false;
+    this.compileSettled = false;
+    this.compileGen++;
+    this.pendingMats.length = 0;
+    this.pendingVersions.length = 0;
+    this.rep.pendingCompiles = 0;
   }
 
   private skip(reason: WaterSkyReason): void {
@@ -362,18 +448,21 @@ export class WaterSkyCapture {
         this.schedule.reset();
         this.sink.on.value = 0;
         rep.reason = 'error';
+        this.timedOut = false;
         if (++this.failures >= WATER_SKY_MAX_FAILURES) this.dead = true;
         console.warn('[gfx water sky] capture failed', err);
         return;
       }
-      this.failures = 0;
       if (waiting) {
-        // Programs compiling: nothing rendered; the next frame after they are ready redraws all six faces.
+        // Programs compiling: nothing rendered (and no success, so the failure count stands); the next frame after
+        // they are ready redraws all six faces.
         this.schedule.reset();
         rep.reason = 'compiling';
         this.sink.on.value = this.ready ? 1 : 0;
         return;
       }
+      // A render that followed a compile timeout is not a success: the timeout's failure stands.
+      if (this.timedOut) this.timedOut = false; else this.failures = 0;
       const ms = this.now() - t0;
       rep.cpuMs = ms;
       rep.faces += to - from + 1;
@@ -421,6 +510,9 @@ export class WaterSkyCapture {
   after(): void { this.sink.on.value = 0; }
 
   dispose(): void {
+    this.endCompile();
+    this.compiled.clear();
+    this.compiledLights = Number.NaN;
     this.sink.on.value = 0;
     if (this.sink.cube.value === this.texture) this.sink.cube.value = null;
     this.target.dispose();

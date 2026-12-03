@@ -662,6 +662,15 @@ export const CAPTURE_ONE_JS = `const captureOne = (render, grab, info) => {
 };`;
 
 /**
+ * Page expression: the water sky capture's compile and refresh costs (`gfxDebug.info().water.sky`, water/skyCapture.ts),
+ * or null (no debug tools, no water, no capture built: below Medium).
+ */
+export const SKY_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const w = d.info().water; if (!w || !w.sky) return null; const k = w.sky; return { reason: k.reason, pendingCompiles: k.pendingCompiles, compiles: k.compiles, compileMs: k.compileMs, compileTimeouts: k.compileTimeouts, fullMs: k.fullMs, lastFullMs: k.lastFullMs }; })()`;
+
+/** The water sky capture's state after a capture (SKY_INFO_JS). */
+export interface CaptureSkyState { reason: string; pendingCompiles: number; compiles: number; compileMs: number; compileTimeouts: number; fullMs: number; lastFullMs: number }
+
+/**
  * Page expression: the water mirror's report (`gfxDebug.info().water.mirror`), or null (no debug tools, no water, mirror not built).
  * A build with the visibility gate also gives the water's screen share at H (projected, and visible over the terrain; 0..1).
  */
@@ -1019,6 +1028,8 @@ export interface CaptureMirrorState {
   task: number;
   name: GfxCapture;
   mirror: { reason: string; rendered: boolean; pendingCompiles: number; projectedFraction?: number; visibleFraction?: number } | null;
+  /** The water sky capture's state read with it (null: no capture built). Absent in older reports. */
+  sky?: CaptureSkyState | null;
 }
 
 /** A scene's report before any row or cost: its place, its time, and the day group the pin reported (`pin.name`). */
@@ -1124,6 +1135,12 @@ export function renderMarkdown(r: Report): string {
       const share = m.mirror!.visibleFraction === undefined || !gated ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
       out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} | ${share} |`);
     }
+  }
+  const skies = r.scenes.flatMap((s) => (s.captures ?? []).filter((c) => c.sky != null).map((c) => ({ scene: s.name, task: c.task, name: c.name, sky: c.sky! })));
+  if (skies.length > 0) {
+    out.push('', '## Water sky capture inside the capture task (ms: slowest so far, except last full)', '');
+    out.push('| scene | task | capture | reason | pending compiles | compiles | compile ms | compile timeouts | full ms | last full ms |', '|---|---:|---|---|---:|---:|---:|---:|---:|---:|');
+    for (const k of skies) out.push(`| ${k.scene} | ${k.task} | ${k.name} | ${k.sky.reason} | ${k.sky.pendingCompiles} | ${k.sky.compiles} | ${f(k.sky.compileMs, 3)} | ${k.sky.compileTimeouts} | ${f(k.sky.fullMs, 3)} | ${f(k.sky.lastFullMs, 3)} |`);
   }
   out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);
   for (const x of r.verdict.failures) out.push(`- ${x}`);

@@ -760,10 +760,15 @@ describe('water installer: the field, the patch and the mirror wired together', 
 
   // ---------------------------------------------------------------- the real sky reflection (plan step 5)
 
-  /** A stub renderer for the sky capture: counts renders and compiles (each settles at once), keeps the state it is given. */
+  /**
+   * A stub renderer for the sky capture: counts renders and compiles, keeps the state it is given. Its program cache
+   * outlives a capture (as three's does): a compile makes programs for the materials it has none for, linked once the
+   * compile settles (when its `then` is registered); a material already compiled is linked at once.
+   */
   function skyRenderer() {
     let target: unknown = null; let face = 0; let mip = 0; let alpha = 1;
     const clear = new THREE.Color();
+    const made = new Set<THREE.Material>(), unlinked = new Set<THREE.Material>();
     const r = {
       renders: 0, compiles: 0,
       info: { render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 } },
@@ -774,7 +779,14 @@ describe('water installer: the field, the patch and the mirror wired together', 
       setClearColor(c: THREE.Color, a = 1) { clear.copy(c); alpha = a; },
       getDrawingBufferSize: (o: THREE.Vector2) => o.set(1600, 1000), getPixelRatio: () => 1,
       render() { r.renders++; },
-      compileAsync() { r.compiles++; return { then(ok: () => void) { ok(); } }; },
+      compileAsync(root: THREE.Object3D) {
+        r.compiles++;
+        const fresh: THREE.Material[] = [];
+        root.traverseVisible((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && !made.has(m)) { made.add(m); unlinked.add(m); fresh.push(m); } });
+        return { then(ok: () => void) { for (const m of fresh) unlinked.delete(m); ok(); } };
+      },
+      extensions: { has: () => true },
+      properties: { get: (m: THREE.Material) => (made.has(m) ? { programs: new Map([['k', { isReady: () => !unlinked.has(m) }]]) } : {}) },
     };
     return r;
   }
@@ -782,6 +794,7 @@ describe('water installer: the field, the patch and the mirror wired together', 
   function skyRig() {
     const r = wiredRig();
     const group = new THREE.Group();
+    group.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())); // something the capture compiles
     (r.env as { skyObjects: () => THREE.Object3D | null }).skyObjects = () => group;
     const gl = skyRenderer();
     const ctx = (): GfxFrameContext => ({ ...frameCtx(r.env), renderer: gl as unknown as THREE.WebGLRenderer });
@@ -895,6 +908,24 @@ describe('water installer: the field, the patch and the mirror wired together', 
       r.hook().before!(r.ctx());
       r.hook().after!(r.ctx());
       expect(order).toEqual(['drain', 'patch', 'sky', 'mirror', 'sky.after', 'mirror.after']);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: rebuilt by a Classic round trip, its programs already linked, it renders on its first frame (gfx-ab one-task A/B)', () => {
+    const r = skyRig();
+    try {
+      r.ctrl.setPreset('medium');
+      r.hook().before!(r.ctx()); // compiles
+      r.hook().before!(r.ctx()); // first cube
+      expect([r.gl.compiles, r.gl.renders]).toEqual([1, 6]);
+      // As gfx-ab's capture task: Classic, then a preset with the capture, then one frame and the grab, all inside one
+      // synchronous page call where no promise can settle. The rebuilt capture must not wait on one.
+      r.ctrl.setPreset('classic');
+      r.ctrl.setPreset('high');
+      r.ctrl.shedTo('medium');
+      const cap = r.feature().sky!;
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value === cap.texture, cap.report().reason]).toEqual([12, 1, true, 'captured']);
     } finally { r.inst.uninstall(); }
   });
 
