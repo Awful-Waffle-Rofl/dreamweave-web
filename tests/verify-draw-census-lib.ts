@@ -11,7 +11,7 @@ import { createStubRenderer } from './_harness/stubGl.js';
 import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import {
   CALIBRATION_EXCLUDE, calibrationPasses, censusRows, checkExitCode, compareCalibrationHeading, compareCensus, createVirtualClock,
-  DRAW_CENSUS_SCHEMA, LIVE_RECORDING_SCHEMA, applyCalibrationAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, type LiveRecording, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
+  DRAW_CENSUS_SCHEMA, LIVE_RECORDING_SCHEMA, applyCalibrationAllow, calibrationNotes, calibrationPassesWithAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, type LiveRecording, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
 } from '../tools/lib/draw-census-lib.js';
 
 function camera(): THREE.PerspectiveCamera {
@@ -376,8 +376,43 @@ describe('calibration', () => {
   });
 
   it('never excuses a heading total', () => {
-    const row = compareCalibrationHeading(1, { 'sceneryinst_#_lod2': 23, terrainpool: 100 }, { 'sceneryinst_#_lod2': 17, terrainpool: 80 });
-    expect(calibrationPasses(applyCalibrationAllow([row], [allow]).rows)).toBe(false);
+    // Only the total fails: every other bucket is under 20 draws (not judged) and the excepted one is applied.
+    const live = { 'sceneryinst_#_lod2': 23, a: 10, b: 10, c: 10, d: 10 };
+    const census = { 'sceneryinst_#_lod2': 17, a: 9, b: 9, c: 9, d: 9 };
+    const row = compareCalibrationHeading(1, live, census);
+    expect(row.total).toEqual({ live: 63, census: 53, ok: false });
+    expect(row.buckets.filter((b) => b.ok === false).map((b) => b.bucket)).toEqual(['sceneryinst_#_lod2']);
+    const r = applyCalibrationAllow([row], [allow]);
+    expect(r.applied).toEqual([allow]);
+    expect(r.rows[0].buckets.every((b) => b.ok !== false)).toBe(true);
+    expect(r.rows[0].total.ok).toBe(false);
+    expect(calibrationPassesWithAllow(r)).toBe(false);
+  });
+
+  it('refuses an exception granted at an outsized gap, and the calibration fails', () => {
+    const big = { heading: 1, bucket: 'sceneryinst_#_lod2', live: 0, census: 1000, reason: 'self-declared' };
+    const row = compareCalibrationHeading(1, { 'sceneryinst_#_lod2': 0, terrainpool: 3000 }, { 'sceneryinst_#_lod2': 1000, terrainpool: 3000 });
+    const r = applyCalibrationAllow([row], [big]);
+    expect(r.applied).toEqual([]);
+    expect(r.errors).toEqual(['exception h1 sceneryinst_#_lod2 is granted at a gap of 1000, over max(25% of live 0, 10) = 10: refused']);
+    expect(calibrationPassesWithAllow(r)).toBe(false);
+    // Today's entry (gap 6 at live 23: limit 10) is admissible.
+    expect(applyCalibrationAllow([h1(17)], [allow]).errors).toEqual([]);
+  });
+
+  it('refuses an exception whose live value the run no longer matches (a re-recorded run must re-justify it)', () => {
+    const row = compareCalibrationHeading(1, { 'sceneryinst_#_lod2': 30, terrainpool: 300 }, { 'sceneryinst_#_lod2': 24, terrainpool: 300 });
+    const r = applyCalibrationAllow([row], [allow]); // granted at live 23; 30 is 7 off, over max(2.3, 5)
+    expect(r.errors).toEqual(["exception h1 sceneryinst_#_lod2 was granted at live 23, this run's live is 30 (over 5): re-justify it"]);
+    expect(calibrationPassesWithAllow(r)).toBe(false);
+    expect(applyCalibrationAllow([compareCalibrationHeading(1, { 'sceneryinst_#_lod2': 28, terrainpool: 300 }, { 'sceneryinst_#_lod2': 22, terrainpool: 300 })], [allow]).errors).toEqual([]); // 5 off: within
+  });
+
+  it('notes a spot with no calibration, and each row a calibration did not validate', () => {
+    const rows = [{ id: 'classic@ldd8', preset: 'classic' as const, ldd: 8 }, { id: 'high@ldd15', preset: 'high' as const, ldd: 15 }];
+    expect(calibrationNotes(null, rows)).toEqual(['no calibration recorded for this spot: estimated ms are uncalibrated and the mirrored wiring is unverified against a live page']);
+    expect(calibrationNotes({ file: 'f', recordedAtCommit: 'c', ageCommits: 0, preset: 'classic', ldd: 8, warn: null }, rows))
+      .toEqual(['high@ldd15 is not calibrated (the calibration validated classic at draw distance 8)']);
   });
 
   it('refuses a recording that predates the Config rows', () => {

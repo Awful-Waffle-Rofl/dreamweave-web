@@ -557,32 +557,64 @@ export interface CalibrationAllow { heading: number; bucket: string; live: numbe
 /** An allowed pair still fails when its difference grows past this multiple of the difference it was granted at. */
 export const CALIBRATION_ALLOW_DRIFT = 2;
 
-export interface CalibrationAllowResult { rows: CalibrationRow[]; applied: CalibrationAllow[]; notes: string[] }
+/** The largest gap an exception may be granted at: max(25% of its live value, 10 draws). */
+export const CALIBRATION_ALLOW_MAX_GAP_FRACTION = 0.25;
+export const CALIBRATION_ALLOW_MAX_GAP_ABS = 10;
 
 /**
- * Apply the named exceptions to compared headings. An allowed pair that is outside tolerance passes while
- * |census - live| <= CALIBRATION_ALLOW_DRIFT x the granted difference (its bucket gets `allowed`), and fails past
- * that. An allowed pair back inside tolerance passes as usual and gets a note that the exception can be dropped;
- * an exception naming a heading or bucket the run does not have gets a note too. Totals are never excused.
+ * `errors` fail the calibration outright (an exception that is not admissible for this run); `notes` do not.
+ */
+export interface CalibrationAllowResult { rows: CalibrationRow[]; applied: CalibrationAllow[]; notes: string[]; errors: string[] }
+
+/**
+ * Apply the named exceptions to compared headings.
+ *  - An entry granted at a gap over max(25% of its live value, 10 draws) is refused: an error (calibration fails).
+ *  - The run's live value must equal the entry's within the bucket tolerance (max(10%, 5 draws)); a re-recorded
+ *    live run that moved further must re-justify the exception: an error.
+ *  - An admissible pair outside tolerance passes while |census - live| <= CALIBRATION_ALLOW_DRIFT x the granted gap
+ *    (its bucket gets `allowed`) and fails past that (a note says it drifted).
+ *  - A pair back inside tolerance passes as usual, with a note that the exception can be dropped; an entry naming
+ *    a heading or bucket the run does not have gets a note.
+ * Heading totals are never touched.
  */
 export function applyCalibrationAllow(rows: readonly CalibrationRow[], allows: readonly CalibrationAllow[]): CalibrationAllowResult {
   const applied: CalibrationAllow[] = [];
   const notes: string[] = [];
+  const errors: string[] = [];
   const out = rows.map((r) => ({ ...r, buckets: r.buckets.map((b) => ({ ...b })) }));
   for (const a of allows) {
+    const id = `exception h${a.heading} ${a.bucket}`;
+    const granted = Math.abs(a.census - a.live);
+    const maxGap = Math.max(CALIBRATION_ALLOW_MAX_GAP_FRACTION * a.live, CALIBRATION_ALLOW_MAX_GAP_ABS);
+    if (granted > maxGap) { errors.push(`${id} is granted at a gap of ${granted}, over max(25% of live ${a.live}, ${CALIBRATION_ALLOW_MAX_GAP_ABS}) = ${maxGap}: refused`); continue; }
     const row = out.find((r) => r.heading === a.heading);
     const b = row?.buckets.find((x) => x.bucket === a.bucket);
-    if (!row || !b) { notes.push(`exception h${a.heading} ${a.bucket} matches nothing in this run: drop it`); continue; }
-    const granted = Math.abs(a.census - a.live);
+    if (!row || !b) { notes.push(`${id} matches nothing in this run: drop it`); continue; }
+    const liveTol = Math.max(CALIBRATION_BUCKET_TOLERANCE * a.live, CALIBRATION_BUCKET_ABS);
+    if (Math.abs(b.live - a.live) > liveTol) { errors.push(`${id} was granted at live ${a.live}, this run's live is ${b.live} (over ${liveTol}): re-justify it`); continue; }
     const now = Math.abs(b.census - b.live);
-    if (b.ok !== false) { notes.push(`exception h${a.heading} ${a.bucket} is back in tolerance (live ${b.live}, census ${b.census}): it can be dropped`); continue; }
+    if (b.ok !== false) { notes.push(`${id} is back in tolerance (live ${b.live}, census ${b.census}): it can be dropped`); continue; }
     if (now > CALIBRATION_ALLOW_DRIFT * granted) {
-      notes.push(`exception h${a.heading} ${a.bucket} drifted: difference ${now} is over ${CALIBRATION_ALLOW_DRIFT} x the granted ${granted}; it fails`);
+      notes.push(`${id} drifted: difference ${now} is over ${CALIBRATION_ALLOW_DRIFT} x the granted ${granted}; it fails`);
       continue;
     }
     b.allowed = a.reason;
     b.ok = true;
     applied.push(a);
   }
-  return { rows: out, applied, notes };
+  return { rows: out, applied, notes, errors };
+}
+
+/** The calibration verdict with exceptions applied: every row passes and no exception was refused. */
+export function calibrationPassesWithAllow(r: CalibrationAllowResult): boolean {
+  return r.errors.length === 0 && calibrationPasses(r.rows);
+}
+
+/**
+ * The calibration notes a census run prints: none recorded for the spot, or each row the record did not validate.
+ */
+export function calibrationNotes(cal: CensusResult['calibration'], rows: ReadonlyArray<Pick<RowResult, 'id' | 'preset' | 'ldd'>>): string[] {
+  if (!cal) return ['no calibration recorded for this spot: estimated ms are uncalibrated and the mirrored wiring is unverified against a live page'];
+  return rows.filter((r) => r.preset !== cal.preset || r.ldd !== cal.ldd)
+    .map((r) => `${r.id} is not calibrated (the calibration validated ${cal.preset} at draw distance ${cal.ldd})`);
 }

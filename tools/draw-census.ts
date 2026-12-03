@@ -26,7 +26,10 @@
  *                      compare per heading and bucket; exit 4 when it is outside tolerance. Named exceptions
  *                      (one heading and bucket each, with the difference granted and a reason) are read from
  *                      tests/fixtures/draw-census/calibration-allow-<spot>.json; an excepted pair still fails
- *                      past 2x its granted difference, and one back in tolerance prints that it can be dropped
+ *                      past 2x its granted difference, and one back in tolerance prints that it can be dropped.
+ *                      An entry granted at a gap over max(25% of its live, 10 draws), or whose live value the
+ *                      run no longer matches within the bucket tolerance, is refused and fails the calibration
+ *   --no-write         with --calibrate: verify only, never write the calibration record
  *   --label L          run output name: verification/perf/draw-census/<L>.json (default census-<sha8>)
  *
  * Exit codes: 0 ok; 2 bad arguments or missing dats; 3 --check found a rise or a setup mismatch;
@@ -36,12 +39,12 @@
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import {
-  CALIBRATION_AGE_PATHS, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, applyCalibrationAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
-  calibrationPasses, compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
+  CALIBRATION_AGE_PATHS, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, applyCalibrationAllow, calibrationNotes, calibrationPassesWithAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
+  compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
   type CalibrationAllow, type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
 } from './lib/draw-census-lib.js';
 
@@ -68,17 +71,17 @@ export type { LiveRecording } from './lib/draw-census-lib.js';
 
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
-  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null;
+  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean;
 }
 
 function usage(msg: string): never {
   console.error(`[draw-census] ${msg}`);
-  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--check|--update-baseline] [--label L] [--calibrate live.json]');
+  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--check|--update-baseline] [--label L] [--calibrate live.json [--no-write]]');
   process.exit(2);
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -92,10 +95,12 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--update-baseline') a.updateBaseline = true;
     else if (k === '--label') { a.label = val(); if (!/^[A-Za-z0-9_.-]+$/.test(a.label)) usage('--label: letters, digits, _ . - only'); }
     else if (k === '--calibrate') a.calibrate = val();
+    else if (k === '--no-write') a.noWrite = true;
     else usage(`unknown argument ${k}`);
   }
   if (a.check && a.updateBaseline) usage('--check and --update-baseline exclude each other');
   if (a.calibrate && (a.check || a.updateBaseline)) usage('--calibrate runs alone');
+  if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
   return a;
 }
 
@@ -166,7 +171,7 @@ function datIdentity(path: string): DatIdentity {
   try {
     const buf = Buffer.alloc(Math.min(DAT_HEAD_BYTES, bytes));
     readSync(fd, buf, 0, buf.length, 0);
-    return { file: path.slice(path.lastIndexOf('/') + 1), bytes, headSha256: createHash('sha256').update(buf).digest('hex') };
+    return { file: basename(path), bytes, headSha256: createHash('sha256').update(buf).digest('hex') };
   } finally { closeSync(fd); }
 }
 
@@ -321,9 +326,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   log(`[draw-census] presets: ${rows.map((r) => `${r.id} mean ${r.totals.meanDraws}`).join('; ')}`);
   if (!serverObjects.modeled) log(`[draw-census] NOTE server objects not modeled (${whyNoObjects})`);
   if (result.calibration?.warn) log(`[draw-census] WARNING ${result.calibration.warn}`);
-  const cal0 = result.calibration;
-  if (cal0) for (const r of rows) if (r.preset !== cal0.preset || r.ldd !== cal0.ldd) log(`[draw-census] NOTE ${r.id} is not calibrated (the calibration validated ${cal0.preset} at draw distance ${cal0.ldd})`);
-  else if (!result.calibration) log('[draw-census] NOTE no calibration recorded for this spot: estimated ms are uncalibrated and the mirrored wiring is unverified against a live page');
+  for (const n of calibrationNotes(result.calibration, rows)) log(`[draw-census] NOTE ${n}`);
   log(`[draw-census] wrote ${outPath.slice(REPO.length + 1)} in ${Math.round(realNow() - t0)} ms`);
 
   const baselinePath = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}.json`);
@@ -332,15 +335,18 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     // Named exceptions (committed, one heading and bucket each): nothing else is loosened.
     const allowPath = join(FIXTURE_DIR, `calibration-allow-${fixtureBase(args.spot)}.json`);
     const allows: CalibrationAllow[] = existsSync(allowPath) ? (JSON.parse(readFileSync(allowPath, 'utf8')) as { allow: CalibrationAllow[] }).allow : [];
-    const { rows: cal, applied, notes } = applyCalibrationAllow(raw, allows);
+    const allowed = applyCalibrationAllow(raw, allows);
+    const { rows: cal, applied, notes, errors } = allowed;
     for (const c of cal) {
       log(`h${c.heading} total live ${c.total.live} census ${c.total.census} ${c.total.ok ? 'ok' : 'OUT'}`);
       for (const b of c.buckets) if (b.ok !== null) log(`   ${b.bucket.padEnd(28)} live ${String(b.live).padStart(7)} census ${String(b.census).padStart(7)} ${b.allowed ? `ALLOWED (${b.allowed})` : b.ok ? 'ok' : 'OUT'}`);
     }
     for (const n of notes) log(`[draw-census] NOTE ${n}`);
-    const pass = calibrationPasses(cal);
+    for (const e of errors) log(`[draw-census] EXCEPTION REFUSED ${e}`);
+    const pass = calibrationPassesWithAllow(allowed);
     log(`[draw-census] calibration ${pass ? 'PASSED' : 'FAILED'} (total within 5%; buckets of >= 20 draws within 10% or 5 draws)`);
-    if (pass) {
+    if (pass && args.noWrite) log('[draw-census] --no-write: calibration record not written');
+    else if (pass) {
       mkdirSync(FIXTURE_DIR, { recursive: true });
       const rec: CalibrationRecord = { liveLabel: live.label, liveCommit: live.commit, recordedAt: live.recordedAt, censusCommit: commit, passed: true, preset: live.preset, ldd: live.ldd,
         exceptions: applied.map((a) => { const b = cal.find((r) => r.heading === a.heading)!.buckets.find((x) => x.bucket === a.bucket)!; return { heading: a.heading, bucket: a.bucket, live: b.live, census: b.census, reason: a.reason }; }) };
