@@ -3,7 +3,7 @@
  * TerrainManager.readBlockData) and the time-sliced installer (horizon/index).
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { RING_SAMPLE_CELLS, RING_SINK_M, buildRingSector, ringIncludesBlock, type RingBlockData, type RingSectorInput } from '../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
+import { RING_SAMPLE_CELLS, RING_SINK_M, RING_SKIRT_M, buildRingSector, ringIncludesBlock, type RingBlockData, type RingSectorInput } from '../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
 import { LandblockMesh } from '../packages/renderer/src/terrain/LandblockMesh.js';
 import * as THREE from 'three';
 import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -94,7 +94,8 @@ describe('buildRingSector', () => {
   });
   it('outer radius boundary: block within reach kept, next one just beyond dropped', () => {
     // centre midpoint x = 100*192+96; block 105 nearest edge is 105*192, i.e. 4*192+96 = 864 m away.
-    const at = (r: number) => buildRingSector(base({ outerRadiusM: r, innerRadiusBlocks: 3, sector: { x0: 104, y0: 100, x1: 106, y1: 101 } }));
+    // innerRadiusBlocks 2 keeps the hole off these blocks' sides, so the counts are ring vertices only (no skirt).
+    const at = (r: number) => buildRingSector(base({ outerRadiusM: r, innerRadiusBlocks: 2, sector: { x0: 104, y0: 100, x1: 106, y1: 101 } }));
     expect(at(863.9).positions.length / 3).toBe(25); // block 104 (672 m) only
     expect(at(864).positions.length / 3).toBe(9 * 5 - 0); // both blocks, welded
     expect(at(671.9).positions.length).toBe(0);
@@ -153,9 +154,69 @@ describe('buildRingSector: winding (the ring material is FrontSide)', () => {
       for (let k = 0; k < I.length; k += 3) {
         const a = I[k]! * 3, b = I[k + 1]! * 3, c = I[k + 2]! * 3;
         const ux = P[b]! - P[a]!, uz = P[b + 2]! - P[a + 2]!, vx = P[c]! - P[a]!, vz = P[c + 2]! - P[a + 2]!;
+        if (uz * vx - ux * vz === 0) continue; // a skirt triangle (vertical): its own test below
         expect(uz * vx - ux * vz).toBeGreaterThan(0); // the cross product's y component
       }
     }
+  });
+});
+
+describe('buildRingSector: inner-edge skirt (the seam: the reduced terrain edge runs straight, the ring follows the heights)', () => {
+  // Centre 100,100, hole 97..103 (inner 3). Sector 104..105 x 100..101: two ring blocks, only x = 104 borders the hole (on its west).
+  const one = () => buildRingSector(base({ sector: { x0: 104, y0: 100, x1: 106, y1: 102 } }));
+  const skirtVerts = (g: ReturnType<typeof buildRingSector>, ringVerts: number) => g.positions.length / 3 - ringVerts;
+  it('pins the depth', () => { expect(RING_SKIRT_M).toBe(96); });
+  it('only the sides that border the hole get a strip: 2 blocks on the west edge, 5 top + 5 bottom vertices each', () => {
+    const g = one();
+    expect(skirtVerts(g, 9 * 9)).toBe(2 * 10);
+    for (let n = 9 * 9; n < g.positions.length / 3; n++) expect(g.positions[n * 3]).toBe(104 * 192);
+  });
+  it('a sector that touches no hole side has no skirt', () => {
+    const g = buildRingSector(base({ sector: { x0: 106, y0: 100, x1: 108, y1: 102 } }));
+    expect(skirtVerts(g, 9 * 9)).toBe(0);
+  });
+  it('a block meeting the hole only at a corner gets no strip; one sharing a side gets one', () => {
+    const g = buildRingSector(base({ sector: { x0: 104, y0: 96, x1: 105, y1: 97 } }));
+    expect(skirtVerts(g, 25)).toBe(0); // 104,96: its west neighbour 103,96 is outside the hole (|96-100| = 4)
+    const h = buildRingSector(base({ sector: { x0: 104, y0: 104, x1: 105, y1: 105 } }));
+    expect(skirtVerts(h, 25)).toBe(0); // diagonal only: no shared side with the hole
+    const k = buildRingSector(base({ sector: { x0: 100, y0: 104, x1: 101, y1: 105 } }));
+    expect(skirtVerts(k, 25)).toBe(10); // south side borders 100,103
+  });
+  it('each bottom vertex hangs RING_SKIRT_M under its top, which sits exactly on the ring edge vertex (same colour and normal)', () => {
+    const g = one();
+    const ringAt = new Map<string, number>();
+    for (let n = 0; n < 9 * 9; n++) ringAt.set(`${g.positions[n * 3]},${g.positions[n * 3 + 2]}`, n);
+    const extra = g.positions.length / 3 - 81;
+    for (let n = 81; n < 81 + extra; n++) {
+      const r = ringAt.get(`${g.positions[n * 3]},${g.positions[n * 3 + 2]}`)!;
+      expect(r).toBeDefined();
+      const dy = g.positions[r * 3 + 1] - g.positions[n * 3 + 1];
+      expect([0, RING_SKIRT_M]).toContain(dy);
+      for (const k of [0, 1, 2]) { expect(g.colors[n * 3 + k]).toBe(g.colors[r * 3 + k]); expect(g.normals[n * 3 + k]).toBeCloseTo(g.normals[r * 3 + k], 6); }
+    }
+  });
+  it('skirt triangles are vertical and face into the hole (FrontSide), on varied heights', () => {
+    for (const [sector, dir] of [[{ x0: 104, y0: 100, x1: 105, y1: 101 }, [-1, 0]], [{ x0: 96, y0: 100, x1: 97, y1: 101 }, [1, 0]],
+      [{ x0: 100, y0: 104, x1: 101, y1: 105 }, [0, -1]], [{ x0: 100, y0: 96, x1: 101, y1: 97 }, [0, 1]]] as Array<[RingSectorInput['sector'], [number, number]]>) {
+      const g = buildRingSector(base({ sector }));
+      const P = g.positions, I = g.indices; let vertical = 0;
+      for (let k = 0; k < I.length; k += 3) {
+        const a = I[k]! * 3, b = I[k + 1]! * 3, c = I[k + 2]! * 3;
+        const ux = P[b]! - P[a]!, uy = P[b + 1]! - P[a + 1]!, uz = P[b + 2]! - P[a + 2]!, vx = P[c]! - P[a]!, vy = P[c + 1]! - P[a + 1]!, vz = P[c + 2]! - P[a + 2]!;
+        if (uz * vx - ux * vz !== 0) continue;
+        vertical++;
+        const nx = uy * vz - uz * vy, nz = ux * vy - uy * vx;
+        expect(nx * dir[0] + nz * dir[1], `sector ${JSON.stringify(sector)}`).toBeGreaterThan(0);
+      }
+      expect(vertical).toBe(8);
+    }
+  });
+  it('indices stay in range and ring vertices come first (the ring part is unchanged by the skirt)', () => {
+    const g = one();
+    for (const i of g.indices) expect(i).toBeLessThan(g.positions.length / 3);
+    const plain = buildRingSector(base({ sector: { x0: 104, y0: 100, x1: 106, y1: 102 }, innerRadiusBlocks: 2 })); // hole 98..102: no side touches
+    expect(plain.positions.length / 3).toBe(81);
   });
 });
 
@@ -365,6 +426,29 @@ describe('horizon installer', () => {
       expect(s.x0 <= 101 + 9 && s.x1 > 100 - 9 && s.y0 <= 100 + 9 && s.y1 > 100 - 9).toBe(true);
     }
     expect(r.info().anchor).toEqual([100, 100]);
+  });
+
+  it('a hole move across a sector boundary re-skirts the next sector even though all its blocks stay in the ring', () => {
+    // Centre 102 -> 103 (inner 8): the hole's east column becomes 111, the last column of sector 104..111, so column 112
+    // (sector 112..119, every block in the ring before and after) newly borders the hole and needs its west skirt.
+    const r = horizonRig();
+    r.w.centre = { x: 102, y: 100 };
+    r.enable(); r.settle();
+    r.w.centre = { x: 103, y: 100 };
+    r.settle();
+    // Every edge point of column 112 along the hole's east side: the ring vertex there and a skirt bottom RING_SKIRT_M under it.
+    const ys = new Map<number, number[]>();
+    for (const m of r.meshes()) {
+      const p = m.geometry.getAttribute('position');
+      for (let k = 0; k < p.count; k++) if (p.getX(k) === 112 * 192) (ys.get(p.getZ(k)) ?? ys.set(p.getZ(k), []).get(p.getZ(k))!).push(p.getY(k));
+    }
+    // (Endpoints excluded: there the next sector's ring block 111,91 or 111,109 also has an edge vertex, at its own height.)
+    for (let z = (100 - 8) * 192 + 48; z < (100 + 9) * 192; z += 48) {
+      const at = ys.get(z) ?? [];
+      // (On a sector boundary two sectors each hold the point, each at its own first-wins height: so pair, not max - min.)
+      expect(at.length, `x 112, z ${z / 192}`).toBeGreaterThan(1);
+      for (const y of at) expect(at.some((o) => Math.abs(Math.abs(o - y) - RING_SKIRT_M) < 1e-3), `x 112, z ${z / 192}, y ${y}`).toBe(true);
+    }
   });
 
   it('(b) at the hysteresis the anchor recentres; the outer rebuild keeps ringOuterM published (no fog pump)', () => {

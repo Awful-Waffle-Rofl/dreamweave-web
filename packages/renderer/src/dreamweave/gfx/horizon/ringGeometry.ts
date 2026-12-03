@@ -15,13 +15,28 @@
  * gx * 9 + gy like the heights. Only the type is used here.
  *
  * Vertices on shared block edges are welded, so normals are continuous across blocks; a welded vertex takes the
- * first block's height and colour. The outerRadiusM reach test measures from the centre block's midpoint, not the
+ * first block's height and colour.
+ *
+ * Skirt: every side of a ring block that borders the hole (the neighbour block is inside the inner square) gets a
+ * vertical strip from the ring's edge down RING_SKIRT_M, facing into the hole. The drawn terrain's edge block is often a
+ * reduced LOD whose edge runs straight between coarse samples, so where the true heights bulge above that line by more
+ * than RING_SINK_M the ring's edge sits above the terrain's and leaves an open slot (the sky showed through it). The
+ * skirt fills the slot; where the terrain's edge is higher, the terrain hides it (it draws in front, and the ring has a
+ * depth offset). Skirt vertices are their own (not welded to the ring's), take the colour and the normal of the ring
+ * vertex above them, and come after every ring vertex and index. The outerRadiusM reach test measures from the centre block's midpoint, not the
  * camera position.
  */
 import { computeSmoothNormals } from '../../../terrain/LandblockMesh.js';
 
 export const RING_SAMPLE_CELLS = 2;
 export const RING_SINK_M = 2.5;
+/**
+ * How far the inner-edge skirt hangs below the ring's edge, m. Measured 2026-12-02 at far-hill (draw distance 8, every edge
+ * block a side-1 LOD): the ring's edge stood above the drawn terrain's at 57 of 280 edge points, by up to 21.5 m (p95 6).
+ * Rougher ground bulges further, and depth costs nothing (the same two triangles per segment, hidden behind the terrain
+ * wherever the terrain's edge is the higher), so the skirt hangs half a block.
+ */
+export const RING_SKIRT_M = 96;
 
 const BLOCK_M = 192;
 const WORLD_BLOCKS = 255;
@@ -136,5 +151,52 @@ export function buildRingSector(i: RingSectorInput): RingSectorGeometry {
       }
     }
   }
-  return { positions, normals: computeSmoothNormals(positions, indices), colors, indices };
+  const ringNormals = computeSmoothNormals(positions, indices);
+
+  // Skirts on the sides facing the hole: one quad per edge segment, 2 own vertices per edge vertex.
+  const inHole = (bx: number, by: number): boolean => Math.max(Math.abs(bx - c.x), Math.abs(by - c.y)) <= i.innerRadiusBlocks;
+  // [dx, dy] to the neighbour, then the edge's fixed grid coordinate (u or v) and which axis runs along it.
+  const SIDES: Array<{ dx: number; dy: number; fixU: number | null; fixV: number | null }> = [
+    { dx: -1, dy: 0, fixU: 0, fixV: null }, { dx: 1, dy: 0, fixU: STEP, fixV: null },
+    { dx: 0, dy: -1, fixU: null, fixV: 0 }, { dx: 0, dy: 1, fixU: null, fixV: STEP },
+  ];
+  const strips: Array<{ bx: number; by: number; side: (typeof SIDES)[number] }> = [];
+  for (let bx = x0; bx < x1; bx++) {
+    for (let by = y0; by < y1; by++) {
+      if (!blocks[(bx - x0) * nby + (by - y0)]) continue;
+      for (const side of SIDES) if (inHole(bx + side.dx, by + side.dy)) strips.push({ bx, by, side });
+    }
+  }
+  if (strips.length === 0) return { positions, normals: ringNormals, colors, indices };
+
+  const sv = strips.length * (STEP + 1) * 2;
+  const P = new Float32Array(positions.length + sv * 3); P.set(positions);
+  const N = new Float32Array(positions.length + sv * 3); N.set(ringNormals);
+  const C = new Float32Array(colors.length + sv * 3); C.set(colors);
+  const I = new Uint32Array(indices.length + strips.length * STEP * 6); I.set(indices);
+  let nv = vcount, ni = indices.length;
+  for (const { bx, by, side } of strips) {
+    const top: number[] = [], bottom: number[] = [];
+    for (let k = 0; k <= STEP; k++) {
+      const u = side.fixU ?? k, v = side.fixV ?? k;
+      const src = vmap[((bx - x0) * STEP + u) * gh + (by - y0) * STEP + v];
+      for (const [list, drop] of [[top, 0], [bottom, RING_SKIRT_M]] as Array<[number[], number]>) {
+        P[nv * 3] = positions[src * 3]; P[nv * 3 + 1] = positions[src * 3 + 1] - drop; P[nv * 3 + 2] = positions[src * 3 + 2];
+        N[nv * 3] = ringNormals[src * 3]; N[nv * 3 + 1] = ringNormals[src * 3 + 1]; N[nv * 3 + 2] = ringNormals[src * 3 + 2];
+        C[nv * 3] = colors[src * 3]; C[nv * 3 + 1] = colors[src * 3 + 1]; C[nv * 3 + 2] = colors[src * 3 + 2];
+        list.push(nv++);
+      }
+    }
+    // Each quad's two triangles face the hole: (b - a) x (c - a) points along (dx, dy) toward the neighbour.
+    for (let k = 0; k < STEP; k++) {
+      let a = top[k], b = bottom[k], cc = top[k + 1], d = bottom[k + 1];
+      const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
+      const vx = P[cc * 3] - P[a * 3], vy = P[cc * 3 + 1] - P[a * 3 + 1], vz = P[cc * 3 + 2] - P[a * 3 + 2];
+      const nx = uy * vz - uz * vy, nz = ux * vy - uy * vx;
+      if (nx * side.dx + nz * side.dy < 0) { [a, cc] = [cc, a]; [b, d] = [d, b]; }
+      I[ni++] = a; I[ni++] = b; I[ni++] = cc;
+      I[ni++] = cc; I[ni++] = b; I[ni++] = d;
+    }
+  }
+  return { positions: P, normals: N, colors: C, indices: I };
 }

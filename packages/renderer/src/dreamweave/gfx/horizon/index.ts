@@ -17,7 +17,8 @@
  *   ring anchored up to the hysteresis away still covers the published circle. So an ordinary one-block move restales only
  *   the sectors touching the hole; the outer edge is rebuilt once every hysteresis blocks of travel.
  *
- * Rebuild: a sector's content is fully decided by which of its blocks are in the ring (its mask), so only sectors whose mask
+ * Rebuild: a sector's content is fully decided by which of its blocks are in the ring and which of their sides border the hole
+ * (the skirt, ringGeometry.ts) - its mask - so only sectors whose mask
  * changed are queued, oldest first, then nearest the centre. Each frame spends at most HORIZON_FRAME_BUDGET_MS (measured from
  * the start of the hook, planning included) and at most HORIZON_MAX_SECTORS_PER_FRAME sectors, so no frame rebuilds the
  * whole ring, and a sector's old mesh stays drawn until its new one is built. One exception: the sectors holding blocks that
@@ -43,7 +44,8 @@
  * triangles face +y, tests pin it), retail-lit as the `landscape` kind (applyRetailLighting, without the landscape detail
  * pass, which fades to nothing at ring distance), so it is lit and fogged like terrain and takes the haze sky-matched fog
  * colour (the haze step's kinds are landscape and object). It is sunk RING_SINK_M below the real heights and drawn with a
- * polygon offset, so where it meets or briefly overlaps real terrain the terrain wins the depth test. Debug switch
+ * polygon offset, so where it meets or briefly overlaps real terrain the terrain wins the depth test. Its inner edge hangs a skirt
+ * (ringGeometry.ts) so no slot opens where the drawn terrain's coarse edge runs below the ring's. Debug switch
  * `horizonProbe` draws it flat magenta, unfogged.
  *
  * Shed below Medium (effects.horizon false, not NO_EFFECTS): ringOuterM goes null at once and rebuilds stop; the ring stays
@@ -198,6 +200,11 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       shedding = false; shedStart = null;
     };
 
+    const holeHas = (bx: number, by: number, c: { x: number; y: number }, inner: number): boolean => cheb({ x: bx, y: by }, c) <= inner;
+    /** Bits W, E, S, N (1, 2, 4, 8): which sides of block (bx, by) border the hole. */
+    const skirtSides = (bx: number, by: number, c: { x: number; y: number }, inner: number): number =>
+      (holeHas(bx - 1, by, c, inner) ? 1 : 0) | (holeHas(bx + 1, by, c, inner) ? 2 : 0) | (holeHas(bx, by - 1, c, inner) ? 4 : 0) | (holeHas(bx, by + 1, c, inner) ? 8 : 0);
+
     const maskOf = (sx: number, sy: number, c: { x: number; y: number }, inner: number, reach: number, a: { x: number; y: number }): string => {
       const x0 = sx * HORIZON_SECTOR_BLOCKS, y0 = sy * HORIZON_SECTOR_BLOCKS;
       const x1 = Math.min(RING_WORLD_BLOCKS, x0 + HORIZON_SECTOR_BLOCKS), y1 = Math.min(RING_WORLD_BLOCKS, y0 + HORIZON_SECTOR_BLOCKS);
@@ -206,7 +213,9 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
         for (let by = y0; by < y1; by++) {
           const on = ringIncludesBlock(bx, by, c, inner, reach, a);
           any ||= on;
-          m += on ? '1' : '0';
+          // A ring block's skirt sides (ringGeometry: the sides that border the hole) are part of the sector's content too:
+          // a hole move can change them while every block of this sector stays in the ring.
+          m += on ? String.fromCharCode(97 + skirtSides(bx, by, c, inner)) : '0';
         }
       }
       return any ? m : '';
