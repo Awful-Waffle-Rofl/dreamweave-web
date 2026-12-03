@@ -94,7 +94,7 @@ class SelectView {
   private createBtn: HTMLButtonElement | null = null;
   private createNote!: HTMLElement;
   private titleName!: HTMLElement; private titleSub!: HTMLElement;
-  private bonusBox!: HTMLElement; private bonusValue!: HTMLElement;
+  private bonusBox!: HTMLElement; private bonusValue!: HTMLElement; private bonusSub!: HTMLElement;
   private chipEl!: HTMLElement; private emptyEl!: HTMLElement; private gearNoteEl!: HTMLElement;
   private lastEl!: HTMLElement; private playBtn!: HTMLButtonElement;
   private filesLink!: HTMLButtonElement; private waitBox!: HTMLElement; private liveEl!: HTMLElement; private cancelBtn!: HTMLButtonElement;
@@ -143,7 +143,8 @@ class SelectView {
     this.titleSub = h(d, 'div', 'dwfs-title-sub');
     const title = h(d, 'div', 'dwfs-title', this.titleName, this.titleSub);
     this.bonusValue = h(d, 'div', 'dwfs-bonus-value');
-    this.bonusBox = h(d, 'div', 'dwfs-bonus', h(d, 'div', 'dwfs-bonus-head', svgIcon(d, 'moon', 16), C.bonusHeading), this.bonusValue, h(d, 'div', 'dwfs-bonus-sub', C.bonusSub));
+    this.bonusSub = h(d, 'div', 'dwfs-bonus-sub', C.bonusSub);
+    this.bonusBox = h(d, 'div', 'dwfs-bonus', h(d, 'div', 'dwfs-bonus-head', svgIcon(d, 'moon', 16), C.bonusHeading), this.bonusValue, this.bonusSub);
     this.bonusBox.hidden = true;
     this.chipEl = h(d, 'div', 'dwfs-chip');
     this.chipEl.setAttribute('role', 'status');
@@ -361,6 +362,7 @@ class SelectView {
     this.titleSub.textContent = c?.headline ?? '';
     this.bonusBox.hidden = !c || c.bonus === null;
     this.bonusValue.textContent = c?.bonus ?? '';
+    this.bonusSub.hidden = !!c?.bonusOff;
     this.lastEl.textContent = c ? this.lastText(c) ?? '' : '';
     this.pushPreview(c);
     this.renderChip();

@@ -23,8 +23,10 @@ export interface CardVm {
   lastPlayed: string | null;
   /** The summary says the character was never played (no last-played time): the view shows "New character" instead of a date. */
   neverPlayed: boolean;
-  /** "+100% XP and Luminance for 1h 16m"; null when the server's bonus is off or there is no summary. */
+  /** "+100% XP and Luminance for 1h 16m", or "Off (1h 16m banked)" / "Off" when the character opted out; null when the server's bonus is off or there is no summary. */
   bonus: string | null;
+  /** The character opted out of the offline bonus (and the server's bonus is on): the stage hides its "Earned while you were away" sub-line. */
+  bonusOff: boolean;
   summary: CharacterSummary | null;
 }
 
@@ -56,6 +58,7 @@ export function buildCards(slots: readonly CharacterSlot[], summaries: Character
       lastPlayed: summary ? formatLastPlayed(summary.last_played_unix, now) : null,
       neverPlayed: !!summary && summary.last_played_unix === null,
       bonus: summary ? formatOfflineBonus(summary.offline_bonus) : null,
+      bonusOff: !!summary && summary.offline_bonus.enabled && summary.offline_bonus.disabled,
       summary,
     };
   };
