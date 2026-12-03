@@ -27,9 +27,10 @@ export type GfxEffectName = keyof GfxEffects;
  * `fx:water-probe` is `fx:water` with `waterProbe` on: every fragment of a patched water material draws flat magenta.
  * `fx:high-shed` is High chosen and then shed one step: the ACTIVE preset is Medium while High's programs are compiled (chosen effects stay High's).
  * `fx:haze-probe` is `fx:haze` with `hazeProbe` on: the haze fog colour draws flat magenta wherever the colour path is live.
+ * `fx:horizon-probe` is `fx:horizon` with `horizonProbe` on: the horizon ring draws flat magenta, unfogged.
  */
 export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe' | 'fx:skydetail-probe' | 'fx:water-probe' | 'fx:high-shed'
-  | 'fx:watermirror-fullrate' | 'fx:watermirror-all-levers' | 'fx:low-nowater' | 'fx:haze-probe';
+  | 'fx:watermirror-fullrate' | 'fx:watermirror-all-levers' | 'fx:low-nowater' | 'fx:haze-probe' | 'fx:horizon-probe';
 
 /**
  * A capture: a variant, a variant with debug switches moved (`high+bloomInputCap=0`; the names are

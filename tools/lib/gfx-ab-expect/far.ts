@@ -58,6 +58,18 @@ export const HAZE_VS_NONE_MIN_PCT = 3;
  */
 export const FARSHADING_MIN_PCT = 0.05;
 
+/**
+ * Horizon ring (PR 3, Medium and High). Measured 2026-12-02 on the RTX 4080 SUPER, far-hill, pct over 2/255:
+ * - fx:horizon against fx:horizon-probe: 5.05 at draw distance 8 (t13-expect-dd8); 1.95 at 15, twice (the ring starts at the
+ *   grid edge, so a longer draw distance leaves less of it in frame). Every Classic row 0.00, the dungeon rows identical.
+ * - low against medium: 8.85 at 8; 6.39 and 12.41 at 15 (two runs).
+ * The floors sit near a third of the lowest run, as skydetail.ts keeps its floors well under the measurement.
+ */
+/** fx:horizon against fx:horizon-probe: the ring draws (a ring that never builds leaves these identical). */
+export const HORIZON_PROBE_MIN_PCT = 0.6;
+/** low against medium: Medium's ring (and its longer haze reach) moves the far frame. */
+export const MEDIUM_VS_LOW_MIN_PCT = 2;
+
 export const FAR_TABLE: GfxExpectTable = {
   id: 'far',
   scenes: [FAR_HILL_NOON, FAR_HILL_SUNSET, FAR_HILL_NIGHT],
@@ -75,6 +87,17 @@ export const FAR_TABLE: GfxExpectTable = {
       note: 'far terrain lit from full-res normals moves the far hills (a rebuild that never happened leaves these identical)',
     },
     { scene: 'far-hill-sunset', a: 'fx:none', b: 'fx:farShading', expect: 'any', note: 'far shading at dusk: report only' },
+    {
+      scene: 'far-hill', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'differs', minPctOver: HORIZON_PROBE_MIN_PCT,
+      note: 'the horizon ring draws past the grid edge (a ring that never builds leaves these identical)',
+    },
+    {
+      scene: 'far-hill', a: 'low', b: 'medium', expect: 'differs', minPctOver: MEDIUM_VS_LOW_MIN_PCT,
+      note: 'Medium adds the ring, so its fog reaches further',
+    },
+    { scene: 'far-hill-sunset', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'any', note: 'the ring at dusk: report only' },
+    { scene: 'far-hill-night', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'any', note: 'the ring at night: report only' },
+    { scene: 'dungeon', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'identical', note: 'a sealed interior hides the ring' },
     { scene: 'far-hill-sunset', a: 'fx:haze', b: 'fx:haze-probe', expect: 'any', note: 'the probe at dusk: report only' },
     { scene: 'far-hill-sunset', a: 'fx:none', b: 'fx:haze', expect: 'any', note: 'the haze colour at dusk: report only' },
     { scene: 'far-hill-night', a: 'fx:haze', b: 'fx:haze-probe', expect: 'any', note: 'the probe at night: report only' },
