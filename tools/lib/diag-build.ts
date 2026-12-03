@@ -23,3 +23,13 @@ export const STRIPPED_CONSOLE_CALLS: readonly string[] = ['console.log', 'consol
 export function diagBuildConfig(diag: boolean): { define: { __DW_DIAG__: string }; esbuild: { pure: string[] } | null } {
   return { define: { __DW_DIAG__: JSON.stringify(diag) }, esbuild: diag ? null : { pure: [...STRIPPED_CONSOLE_CALLS] } };
 }
+
+/**
+ * The page records whether its bundle kept diagnostics (`<meta name="acjs-diag" content="on|off">`), so the release
+ * tooling can refuse a DreamWeave release whose bundle kept them (tools/build-web-release.mjs). Only a DreamWeave
+ * build is stamped: an upstream page is unchanged. Placed just before `</head>`.
+ */
+export function diagHtml(html: string, edition: 'webac' | 'dreamweave' | null, diag: boolean): string {
+  if (edition !== 'dreamweave') return html;
+  return html.replace('</head>', `  <meta name="acjs-diag" content="${diag ? 'on' : 'off'}" />\n</head>`);
+}

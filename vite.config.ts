@@ -3,7 +3,7 @@ import { resolve } from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { headFromStatPlugin } from './tools/lib/vite-head-from-stat';
 import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no-reload';
-import { diagBuild, diagBuildConfig } from './tools/lib/diag-build';
+import { diagBuild, diagBuildConfig, diagHtml } from './tools/lib/diag-build';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { applyEdition } from './tools/lib/edition-html.mjs';
 
@@ -55,7 +55,8 @@ export default defineConfig(({ command }) => {
   const buildId = resolveBuildId(command);
   const edition = resolveEdition();
   // DreamWeave fork: whether this bundle keeps its debug and diagnostics code (tools/lib/diag-build.ts).
-  const diag = diagBuildConfig(diagBuild(command, edition));
+  const keepDiag = diagBuild(command, edition);
+  const diag = diagBuildConfig(keepDiag);
   return {
   define: {
     'import.meta.env.VITE_ACJS_BUILD_ID': JSON.stringify(buildId),
@@ -67,7 +68,9 @@ export default defineConfig(({ command }) => {
   // reading all 926 MB through sirv (OPS.vite-head-dat-stall).
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
-  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null],
+  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null,
+    // DreamWeave fork: index.html says whether this bundle kept diagnostics (tools/lib/diag-build.ts diagHtml).
+    { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin],
   root: resolve(__dirname, 'packages/renderer'),
   // Dev serves the DATs (and the weenie side-files) straight out of dat/.
   // A production build must NOT copy them into the bundle (1.4 GB of DATs +
