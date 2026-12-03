@@ -143,7 +143,6 @@ export function createCloudsInstaller(onCreated?: (f: CloudsFeature) => void): G
     const drift = new THREE.Vector2();
     const sunDir = new THREE.Vector3(0, 1, 0);
     let sunStrength = 0;
-    const tmpInv = new THREE.Matrix4();
 
     const restore = (p: Patched): void => {
       const m = p.material;
@@ -202,7 +201,9 @@ export function createCloudsInstaller(onCreated?: (f: CloudsFeature) => void): G
       try { maxAniso = Math.max(1, ctx.renderer.capabilities?.getMaxAnisotropy?.() ?? 1); } catch { maxAniso = 1; }
       const sealed = ctx.env.sealedInterior();
       // Values every patched program reads: the noise drift (by the sky's own cloud clock, so freezeTimeOfDay pins
-      // it), and the sun in view space (the fragment's vViewPosition frame).
+      // it), and the sun as a WORLD direction: the shader turns it into the rendering camera's view space with its own
+      // viewMatrix, so a pass with another camera (haze's probe faces, the water sky capture) scatters toward the real
+      // sun too (a per-frame copy of the main camera's rotation was wrong there; haze/shader.ts learned the same).
       const t = ctx.env.cloudTime();
       drift.set((t * CLOUD_NOISE_DRIFT[0]) % 1, (t * CLOUD_NOISE_DRIFT[1]) % 1);
       const sun = ctx.env.sun();
@@ -210,9 +211,6 @@ export function createCloudsInstaller(onCreated?: (f: CloudsFeature) => void): G
         sunDir.copy(sun.position).sub(sun.target.position);
         if (sunDir.lengthSq() > 0) sunDir.normalize();
         sunStrength = Math.min(1, Math.max(0, sunDir.y * 5));
-        ctx.camera.updateMatrixWorld();
-        tmpInv.copy(ctx.camera.matrixWorld).invert();
-        sunDir.transformDirection(tmpInv);
       } else {
         sunStrength = 0;
       }

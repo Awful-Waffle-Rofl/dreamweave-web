@@ -211,6 +211,8 @@ describe('water moon glint: the GLSL', () => {
     const low = waterFragmentPars(1);
     expect(sha(low)).toBe(LOW_PARS_SHA256_16);
     expect(low).not.toMatch(/dwWaMoon/);
+    // Nor the real sky reflection's (Low keeps the gradient, owner ruling 2026-12-03).
+    expect(low).not.toMatch(/dwWaSkyCube|dwWaSkyOn|dwWaSkyAt/);
   });
 
   it('program keys are unchanged: one suffix per role, tier and running flag, as before', () => {

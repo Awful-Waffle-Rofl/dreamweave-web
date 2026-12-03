@@ -22,11 +22,12 @@
  * Level 0 returns the retail sample and the retail colour unchanged.
  */
 import {
-  FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterMoonUniformDecls, waterUniformDecl,
+  FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterMoonUniformDecls, waterNightUniformDecls, waterSkyUniformDecls,
+  waterUniformDecl,
   type WaterLevel, type WaterRole, type WaterUniformName,
 } from './contract.js';
 import {
-  WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX, WATER_MOON_GLINT_POWER, WATER_REFL_TINT,
+  WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX, WATER_MOON_GLINT_POWER, WATER_REFL_TINT, WATER_REFL_TINT_SKY,
 } from './constants.js';
 
 // ------------------------------------------------------------------------------------------------ anchors
@@ -162,15 +163,45 @@ const FOAM_MID = (FOAM_LO + FOAM_HI) / 2;
 export const GLSL_WA_MOON_GLINT = `\tdl2 += ( pow( max( dot( r, dwWaMoonDir0 ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * dwWaMoon0 + pow( max( dot( r, dwWaMoonDir1 ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * dwWaMoon1 ) * ( 1.0 - mw );\n`;
 
 /**
+ * The real sky reflection (tiers 2 and 3 only): the gradient, or the sky capture's cube along the world reflect vector
+ * blended in by dwWaSkyOn (water/skyCapture.ts). The ray is lifted to the horizon first, so a ripple-tilted ray never
+ * reads the cube below it (the y floor is just above 0: a straight-down ray would be the zero vector, an undefined
+ * lookup). A cube render target is sampled by the raw direction: no flip. dwWaSkyOn 0 returns the gradient untouched and
+ * never samples the cube.
+ */
+export const GLSL_WA_SKY_AT = `vec3 dwWaSkyAt( vec3 r ) {
+	vec3 g = dwWaSky( r.y );
+	if ( dwWaSkyOn <= 0.0 ) return g;
+	vec3 c = textureCube( dwWaSkyCube, vec3( r.x, max( r.y, 0.0001 ), r.z ) ).rgb;
+	return mix( g, c, dwWaSkyOn );
+}
+`;
+
+/**
+ * Tiers 2 and 3: the Fresnel mix of the body `d` and the reflection `refl` at Schlick weight `s`, with the night look.
+ * dwWaNight (0 day .. 1 night, written on the CPU: water/uniforms.ts waterNightness) scales the body by
+ * 1 - (1 - dwWaNightBody) dwWaNight and raises the cap to dwWaReflCap + dwWaNightReflBoost dwWaNight. At dwWaNight 0 it
+ * is the tier 1 expression exactly (`mix( d, refl, min( s, cap ) )`): the body times 1.0 and the cap the same float.
+ */
+export const GLSL_WA_FRESNEL_MIX = `vec3 dwWaFresnelMix( vec3 d, vec3 refl, float s ) {
+	float fr = min( s, dwWaReflCap + dwWaNightReflBoost * dwWaNight );
+	return mix( d * ( 1.0 - ( 1.0 - dwWaNightBody ) * dwWaNight ), refl, fr );
+}
+`;
+
+/** The hue tint's weight at tiers 2 and 3: WATER_REFL_TINT on the gradient, WATER_REFL_TINT_SKY on the real sky. */
+export const GLSL_WA_TINT_WEIGHT = `mix( ${f(WATER_REFL_TINT)}, ${f(WATER_REFL_TINT_SKY)}, dwWaSkyOn )`;
+
+/**
  * The file-scope GLSL (uniforms and functions). One text per tier group: the preprocessor picks the parts by
- * DW_WA_ROLE, DW_WA_TIER and DW_WA_RUNNING, and tiers 2 and 3 alone also carry the moon glint's uniform declarations
- * and its term, so the tier 1 (Low) text is exactly the text it had before the moon glint. Reads three's `viewMatrix`
+ * DW_WA_ROLE, DW_WA_TIER and DW_WA_RUNNING, and tiers 2 and 3 alone also carry the moon glint's and the real sky
+ * reflection's uniform declarations and their terms, so the tier 1 (Low) text is exactly the text it had before either. Reads three's `viewMatrix`
  * and `vViewPosition`, the map uniforms (`map`, `acMipBias`), and the retail helpers `sRGBTransferOETF` /
  * `acSRGBToLinear`. `tier` defaults to 3 (the full text).
  */
 export function waterFragmentPars(tier: WaterPatchTier = 3): string {
   const moon = tier >= 2;
-  return `${waterUniformDecls()}${moon ? `\n${waterMoonUniformDecls()}` : ''}
+  return `${waterUniformDecls()}${moon ? `\n${waterMoonUniformDecls()}\n${waterSkyUniformDecls()}\n${waterNightUniformDecls()}` : ''}
 #define DW_WA_PERIOD ${f(WATER_NOISE_PERIOD_M)}
 #define DW_WA_SPACING ${f(FIELD_SPACING_M)}
 vec3 dwWaRel() {
@@ -218,7 +249,7 @@ ${GLSL_WA_SCHLICK}
 vec3 dwWaSky( float y ) {
 	return mix( dwWaSkyH, dwWaSkyZ, smoothstep( 0.0, 0.6, y ) );
 }
-#if ${WATER_DEFINES.role} != 3 && defined( USE_MAP )
+${moon ? GLSL_WA_SKY_AT + GLSL_WA_FRESNEL_MIX : ''}#if ${WATER_DEFINES.role} != 3 && defined( USE_MAP )
 vec4 dwWaMap( vec2 uv ) {
 	if ( dwWaLevel < 0.5 ) return texture2D( map, uv, acMipBias );
 	vec3 rel = dwWaRel();
@@ -284,7 +315,7 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	#if ${WATER_DEFINES.tier} >= 2
 	vec3 N = dwWaRipple( np, dist );
 	vec3 r = reflect( - V, N );
-	vec3 refl = dwWaSky( r.y );
+	vec3 refl = ${moon ? 'dwWaSkyAt( r )' : 'dwWaSky( r.y )'};
 	float mw = 0.0;
 	#if ${WATER_DEFINES.tier} >= 3
 	if ( dwWaMirrorOn > 0.5 ) {
@@ -301,9 +332,9 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	}
 	#endif
 	// Tint the reflected sky by the water's own hue: the sky inputs are fog-derived greys, and untinted they wash a dark sea to pale grey.
-	refl *= mix( vec3( 1.0 ), d / max( max( d.r, max( d.g, d.b ) ), 0.05 ), ${f(WATER_REFL_TINT)} * ( 1.0 - mw ) );
-	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
-	vec3 dl2 = mix( d, refl, fr ) + pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
+	refl *= mix( vec3( 1.0 ), d / max( max( d.r, max( d.g, d.b ) ), 0.05 ), ${moon ? GLSL_WA_TINT_WEIGHT : `${f(WATER_REFL_TINT)}`} * ( 1.0 - mw ) );
+${moon ? '\tvec3 dl2 = dwWaFresnelMix( d, refl, dwWaSchlick( dot( N, V ) ) ) +' : `	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
+	vec3 dl2 = mix( d, refl, fr ) +`} pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
 ${moon ? GLSL_WA_MOON_GLINT : ''}	#if ${WATER_DEFINES.role} == 2
 	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - dwWaCellSmooth( rel ) ) * dwWaFoam;
 	dl2 = mix( dl2, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );

@@ -261,7 +261,7 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
  */
 export interface VariantSpec {
   preset: GfxPreset; effects: GfxEffects;
-  debug: Record<string, boolean>;
+  debug: Record<string, boolean | number>;
   /**
    * Set only by a shed variant (`fx:high-shed`): the CHOSEN preset. The page chooses it with every override cleared, then sheds one
    * step at a time until `preset` is the active one, so `chosenEffects` stay the chosen preset's (its programs compile) while `effects`
@@ -272,13 +272,17 @@ export interface VariantSpec {
   chosenEffects?: GfxEffects;
 }
 
-/** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
-export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
+/**
+ * The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores).
+ * A numeric default marks a numeric debug value (`+<name>=<number>`): the water night look's tunables, at their shipped values.
+ */
+export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
-  waterMoonGlint: true,
+  waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false,
+  waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35,
 });
 
 /**
@@ -293,8 +297,12 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
  *   (not proven) cause of the intermittent river-noon `medium` vs `fx:high-shed` failure in water-live4, whose differing
  *   pixels were all in one tree crown. Captures only: it would move pending builds into the cost phase's timed warm
  *   render (warmMs, a measured metric), which shipped play caps at 4 ms of builds.
+ * - waterSkySyncCompile: the water sky capture draws without its compile gate (three links a new program inside the
+ *   draw). The capture task is one synchronous page call where no compile can finish, so a variant whose capture needs a
+ *   program the warm did not leave linked showed the gradient (live water-live10: night `medium` read `compiling` in
+ *   both night scenes). Captures only: the cost phase measures the shipped gate.
  */
-export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true });
+export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true, waterSkySyncCompile: true });
 /**
  * The cost phase's harness switches (warmVariantJs). waterFieldSync loads on the preset switch, before warmMs's timer
  * starts. foliageMipsSync is left out, and because applyVariant resets every switch the new variant does not want, a
@@ -333,7 +341,8 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:low-nowater     the Low preset with water off (Low's effects minus water): `low` against it is Low's own water cost
  *   fx:haze-probe      only haze, debug hazeProbe on (the haze fog colour draws flat magenta where the colour path is live)
  *   fx:horizon-probe   only horizon, debug horizonProbe on (the horizon ring draws flat magenta, unfogged)
- * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`.
+ * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`; a numeric DEBUG_DEFAULTS key
+ * takes a number instead: `medium+waterNightBody=0.3+waterNightReflBoost=0.4`.
  * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
@@ -343,9 +352,12 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
     const [base, ...mods] = c.split('+');
     const spec = variantSpec(base);
     for (const m of mods) {
-      const mm = /^([a-z][A-Za-z0-9]*)=([01])$/.exec(m);
-      if (!mm || !(mm[1] in DEBUG_DEFAULTS)) throw new Error(`unknown capture modifier '${m}' in '${c}' (+<switch>=0|1, switches: ${Object.keys(DEBUG_DEFAULTS).join(', ')})`);
-      spec.debug[mm[1]] = mm[2] === '1';
+      const mm = /^([a-z][A-Za-z0-9]*)=(-?[0-9]+(?:\.[0-9]+)?)$/.exec(m);
+      const numeric = !!mm && typeof DEBUG_DEFAULTS[mm[1]] === 'number';
+      if (!mm || !(mm[1] in DEBUG_DEFAULTS) || (!numeric && mm[2] !== '0' && mm[2] !== '1')) {
+        throw new Error(`unknown capture modifier '${m}' in '${c}' (+<switch>=0|1 or +<value>=<number>, switches: ${Object.keys(DEBUG_DEFAULTS).join(', ')})`);
+      }
+      spec.debug[mm[1]] = numeric ? Number(mm[2]) : mm[2] === '1';
     }
     return spec;
   }
@@ -510,6 +522,10 @@ export const warmPendingJs = (look: SceneLook | null): string => `(() => {
   // (Classic frees it, and every capture task ends in Classic). The mirror's gate and H read the field: on a half-built
   // field the gate sees a fraction of the water, and the shore and flow textures go on changing inside the capture task.
   if (wa && wa.field && typeof wa.field === 'object' && wa.field.idle === false) return false;
+  // The water sky capture compiles its programs asynchronously before its first full refresh (water/skyCapture.ts): until
+  // they are ready the reflection is the gradient, so a capture now would compare gradient against gradient.
+  const sk = wa ? wa.sky : null;
+  if (sk && typeof sk === 'object' && (sk.pendingCompiles > 0 || sk.reason === 'compiling')) return false;
   const m = wa ? wa.mirror : null;
   if (!m || typeof m !== 'object') return true;
   // Settled: nothing in flight, and the last frame's outcome is a steady one (rendered, reused, or a gate skip). A
@@ -660,6 +676,15 @@ export const CAPTURE_ONE_JS = `const captureOne = (render, grab, info) => {
 };`;
 
 /**
+ * Page expression: the water sky capture's compile and refresh costs (`gfxDebug.info().water.sky`, water/skyCapture.ts),
+ * or null (no debug tools, no water, no capture built: below Medium).
+ */
+export const SKY_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const w = d.info().water; if (!w || !w.sky) return null; const k = w.sky; return { reason: k.reason, pendingCompiles: k.pendingCompiles, compiles: k.compiles, compileMs: k.compileMs, compileTimeouts: k.compileTimeouts, fullMs: k.fullMs, lastFullMs: k.lastFullMs }; })()`;
+
+/** The water sky capture's state after a capture (SKY_INFO_JS). */
+export interface CaptureSkyState { reason: string; pendingCompiles: number; compiles: number; compileMs: number; compileTimeouts: number; fullMs: number; lastFullMs: number }
+
+/**
  * Page expression: the water mirror's report (`gfxDebug.info().water.mirror`), or null (no debug tools, no water, mirror not built).
  * A build with the visibility gate also gives the water's screen share at H (projected, and visible over the terrain; 0..1).
  */
@@ -707,10 +732,17 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
  * `ready`); a variant with another compiled step set re-installs the retail extension, which bumps every retail-lit material (install.ts
  * `rekey`, RetailLighting.ts setRetailShaderExtension), and Classic destroys the mirror outright (water/index.ts). So a mirror capture
  * shows the mirror only when nothing between its live warm and its capture changed this key: the chosen effects plus every debug switch
- * except MIRROR_KEY_EXEMPT (the levers and the moon glint switch, which compile nothing).
+ * except MIRROR_KEY_EXEMPT (the levers, the moon glint switch and the sky reflection switches, which compile nothing).
  */
-/** Debug switches that compile nothing, so they never split a mirror key: the levers and the water moon glint (a uniform). */
-export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint']);
+/**
+ * Debug switches that compile nothing, so they never split a mirror key: the levers, the water moon glint, the water sky
+ * reflection's four switches (uniforms, the capture's own render, and its schedule's clock) and the night look's three
+ * values (uniforms).
+ */
+export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([
+  ...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock', 'waterSkySyncCompile',
+  'waterNightBody', 'waterReflCap', 'waterNightReflBoost',
+]);
 
 export function mirrorKey(c: GfxCapture | string): string | null {
   const spec = variantSpec(c);
@@ -1014,6 +1046,8 @@ export interface CaptureMirrorState {
   task: number;
   name: GfxCapture;
   mirror: { reason: string; rendered: boolean; pendingCompiles: number; projectedFraction?: number; visibleFraction?: number } | null;
+  /** The water sky capture's state read with it (null: no capture built). Absent in older reports. */
+  sky?: CaptureSkyState | null;
 }
 
 /** A scene's report before any row or cost: its place, its time, and the day group the pin reported (`pin.name`). */
@@ -1119,6 +1153,12 @@ export function renderMarkdown(r: Report): string {
       const share = m.mirror!.visibleFraction === undefined || !gated ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
       out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} | ${share} |`);
     }
+  }
+  const skies = r.scenes.flatMap((s) => (s.captures ?? []).filter((c) => c.sky != null).map((c) => ({ scene: s.name, task: c.task, name: c.name, sky: c.sky! })));
+  if (skies.length > 0) {
+    out.push('', '## Water sky capture inside the capture task (ms: slowest so far, except last full)', '');
+    out.push('| scene | task | capture | reason | pending compiles | compiles | compile ms | compile timeouts | full ms | last full ms |', '|---|---:|---|---|---:|---:|---:|---:|---:|---:|');
+    for (const k of skies) out.push(`| ${k.scene} | ${k.task} | ${k.name} | ${k.sky.reason} | ${k.sky.pendingCompiles} | ${k.sky.compiles} | ${f(k.sky.compileMs, 3)} | ${k.sky.compileTimeouts} | ${f(k.sky.fullMs, 3)} | ${f(k.sky.lastFullMs, 3)} |`);
   }
   out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);
   for (const x of r.verdict.failures) out.push(`- ${x}`);

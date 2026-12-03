@@ -43,6 +43,11 @@ export interface GfxRuntime {
    * switches without editing install.ts. Throws on a bad or duplicate name. Returns the removal.
    */
   debugSwitch(name: string, fn: (on: boolean) => void): () => void;
+  /**
+   * A named numeric debug value (`__ac.gfxDebug.set(name, value)` with a finite number; a look tunable for gfx-ab's
+   * `+<name>=<number>` variants). Shares the switch namespace. Optional so test fakes of the runtime need not carry it.
+   */
+  debugValue?(name: string, fn: (value: number) => void): () => void;
   /** A named debug report (`__ac.gfxDebug.info()[name]`). Throws on a bad or duplicate name. Returns the removal. */
   debugInfo(name: string, fn: () => unknown): () => void;
 }
@@ -99,6 +104,7 @@ export const GFX_DEBUG_NAME_PATTERN = /^[a-z][A-Za-z0-9]{0,31}$/;
 /** The named debug switches and reports behind `__ac.gfxDebug.set` / `.info` (install.ts owns one). */
 export class GfxDebugRegistry {
   private readonly switches = new Map<string, (on: boolean) => void>();
+  private readonly values = new Map<string, (value: number) => void>();
   private readonly infos = new Map<string, () => unknown>();
 
   private static check(kind: string, name: string, taken: Map<string, unknown>): void {
@@ -108,8 +114,17 @@ export class GfxDebugRegistry {
 
   addSwitch(name: string, fn: (on: boolean) => void): () => void {
     GfxDebugRegistry.check('switch', name, this.switches);
+    GfxDebugRegistry.check('switch', name, this.values);
     this.switches.set(name, fn);
     return () => { if (this.switches.get(name) === fn) this.switches.delete(name); };
+  }
+
+  /** A numeric value (same namespace as the switches): `set(name, number)` applies a finite number, anything else is refused. */
+  addValue(name: string, fn: (value: number) => void): () => void {
+    GfxDebugRegistry.check('value', name, this.switches);
+    GfxDebugRegistry.check('value', name, this.values);
+    this.values.set(name, fn);
+    return () => { if (this.values.get(name) === fn) this.values.delete(name); };
   }
 
   addInfo(name: string, fn: () => unknown): () => void {
@@ -121,11 +136,23 @@ export class GfxDebugRegistry {
   /** Registered switch names, sorted. */
   get switchNames(): string[] { return [...this.switches.keys()].sort(); }
 
-  /** Apply a switch: true when `name` is registered (and was applied), false for an unknown name (never throws for one). */
-  set(name: string, on: boolean): boolean {
+  /** Registered numeric value names, sorted. */
+  get valueNames(): string[] { return [...this.values.keys()].sort(); }
+
+  /**
+   * Apply a switch (a boolean) or a value (a finite number): true when `name` is registered and the value has its kind
+   * (and was applied); false for an unknown name or the wrong kind (never throws for one).
+   */
+  set(name: string, on: boolean | number): boolean {
+    const v = this.values.get(name);
+    if (v) {
+      if (typeof on !== 'number' || !Number.isFinite(on)) return false;
+      v(on);
+      return true;
+    }
     const fn = this.switches.get(name);
-    if (!fn) return false;
-    fn(on === true);
+    if (!fn || typeof on !== 'boolean') return false; // a number sent to a boolean switch is refused, not read as off
+    fn(on);
     return true;
   }
 

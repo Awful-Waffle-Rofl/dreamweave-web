@@ -222,6 +222,20 @@ export interface VeilObjects {
   dispose(): void;
 }
 
+/**
+ * Set the star splat pixel scale (`uVeilPixelRatio`) of the Veil's star Points `points` and return the value it held, so
+ * a caller can put it back (sky/capture.ts does, in its end()). A capture into a small cube face calls it with the cube's
+ * own device-pixel scale: `amp * sigmaDev^2 = ref^2` (splatParams), so a floored splat keeps each star's flux and the
+ * stars land at about one texel instead of covering the face. Not a Veil star material: nothing changes and NaN returns.
+ */
+export function swapVeilStarScale(points: THREE.Points, pixelRatio: number): number {
+  const u = (points.material as THREE.ShaderMaterial | undefined)?.uniforms?.uVeilPixelRatio as { value: number } | undefined;
+  if (!u || Number.isNaN(pixelRatio)) return Number.NaN;
+  const prev = u.value;
+  u.value = pixelRatio;
+  return prev;
+}
+
 /** Build the Veil's objects (root invisible; the frame hook shows it). */
 export function createVeilObjects(stars: VeilStars, faces: readonly Uint8Array[], size: number): VeilObjects {
   const cube = createVeilCube(faces, size);

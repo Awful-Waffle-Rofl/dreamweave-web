@@ -21,6 +21,7 @@ import {
   type WaterLevel, type WaterUniformName,
 } from './contract.js';
 import { writeWaterMoonUniforms, type WaterMoonUniforms } from './moonGlint.js';
+import { WATER_FRESNEL_MAX } from './constants.js';
 
 // ------------------------------------------------------------------------------------------------ dummies
 
@@ -51,9 +52,42 @@ export const WATER_MIRROR_DUMMY: THREE.DataTexture = dummy([0, 0, 0, 0]);
 
 /**
  * The shared uniform objects, by name (every WATER_UNIFORMS name except the per-material WATER_MATERIAL_UNIFORMS, and the
- * WATER_MOON_UNIFORMS, which only tier 2 and 3 programs declare).
+ * WATER_MOON_UNIFORMS and WATER_SKY_UNIFORMS, which only tier 2 and 3 programs declare).
  */
-export interface WaterSharedUniforms extends WaterMoonUniforms {
+/** The real sky reflection's singletons (contract.ts WATER_SKY_UNIFORMS; tier 2 and 3 programs only). */
+export interface WaterSkyUniforms {
+  dwWaSkyCube: { value: THREE.Texture | null };
+  dwWaSkyOn: { value: number };
+}
+
+/** The night look's singletons (contract.ts WATER_NIGHT_UNIFORMS; tier 2 and 3 programs only). */
+export interface WaterNightUniforms {
+  dwWaNight: { value: number };
+  dwWaNightBody: { value: number };
+  dwWaReflCap: { value: number };
+  dwWaNightReflBoost: { value: number };
+}
+
+/**
+ * The night look's shipped values (owner pick 2026-12-03, gfx-ab night grid option 6): the body at 0.35 and the cap
+ * raised by 0.35 at full night; the cap itself stays WATER_FRESNEL_MAX, so the day look (dwWaNight 0) is unchanged.
+ */
+export const WATER_NIGHT_DEFAULTS = Object.freeze({ dwWaNightBody: 0.35, dwWaReflCap: WATER_FRESNEL_MAX, dwWaNightReflBoost: 0.35 });
+
+/**
+ * The night signal's sun heights (sin of the elevation): full night at or below sin 1 deg (the DAT night sun sits at pitch
+ * 0.9 deg), full day from sin 10 deg (the first dawn and last dusk key of the day groups dumped, region 0x13000000).
+ */
+export const WATER_NIGHT_SUN_Y = Object.freeze([Math.sin(Math.PI / 180), Math.sin(Math.PI / 18)] as const);
+
+/** 1 - smoothstep(WATER_NIGHT_SUN_Y, sunY): 1 at night, 0 by day, smooth through dawn and dusk. */
+export function waterNightness(sunY: number): number {
+  const [a, b] = WATER_NIGHT_SUN_Y;
+  const t = Math.min(1, Math.max(0, (sunY - a) / (b - a)));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+export interface WaterSharedUniforms extends WaterMoonUniforms, WaterSkyUniforms, WaterNightUniforms {
   dwWaTime: { value: number };
   dwWaLevel: { value: number };
   dwWaMirrorOn: { value: number };
@@ -100,6 +134,12 @@ export const waterUniforms: Readonly<WaterSharedUniforms> = Object.freeze({
   dwWaMoon0: { value: new THREE.Vector3() },
   dwWaMoonDir1: { value: new THREE.Vector3(0, 1, 0) },
   dwWaMoon1: { value: new THREE.Vector3() },
+  dwWaSkyCube: { value: null },
+  dwWaSkyOn: { value: 0 },
+  dwWaNight: { value: 0 },
+  dwWaNightBody: { value: WATER_NIGHT_DEFAULTS.dwWaNightBody },
+  dwWaReflCap: { value: WATER_NIGHT_DEFAULTS.dwWaReflCap },
+  dwWaNightReflBoost: { value: WATER_NIGHT_DEFAULTS.dwWaNightReflBoost },
 });
 
 // Every shared contract name has a singleton (the per-material ones do not): a contract change fails loudly at load.
@@ -202,7 +242,7 @@ export interface WaterFrameInputs {
   readonly sun: THREE.DirectionalLight | null;
   /** env.skyObjects(), the moons' group (moonGlint.ts), or null/absent: no moon glint. */
   readonly skyObjects?: THREE.Object3D | null;
-  /** env.indoorView() or env.sealedInterior(): no moon glint. */
+  /** env.indoorView() or env.sealedInterior(): no moon glint, and no night look (dwWaNight 0). */
   readonly indoors?: boolean;
 }
 
@@ -236,8 +276,12 @@ export function writeWaterFrameUniforms(inp: WaterFrameInputs, u: Readonly<Water
     const fade = Math.min(1, Math.max(0, tmpDir.y / 0.2));
     const k = sun.intensity * fade;
     u.dwWaSun.value.set(Math.min(1, sun.color.r * k), Math.min(1, sun.color.g * k), Math.min(1, sun.color.b * k));
+    // The night look: never indoors or in a sealed interior (the sky stops its light tick there, so the sun is the
+    // outdoor one from before, and dungeon water must not take a stale night).
+    u.dwWaNight.value = inp.indoors === true ? 0 : waterNightness(tmpDir.y);
   } else {
     u.dwWaSun.value.set(0, 0, 0);
+    u.dwWaNight.value = 0;
   }
   // The moon glint is Medium and High only: below that the colours stay 0 and the sky is never scanned.
   if (inp.activeLevel >= 2) writeWaterMoonUniforms(inp.skyObjects ?? null, inp.indoors === true, inp.cameraX, inp.cameraY, inp.cameraZ, u);
@@ -264,6 +308,8 @@ export function waterUniformsOff(u: Readonly<WaterSharedUniforms> = waterUniform
   u.dwWaSun.value.set(0, 0, 0);
   u.dwWaMoon0.value.set(0, 0, 0);
   u.dwWaMoon1.value.set(0, 0, 0);
+  u.dwWaSkyOn.value = 0;
+  u.dwWaNight.value = 0;
   u.dwWaField.value = WATER_FIELD_DUMMY;
   u.dwWaCells.value = WATER_CELLS_DUMMY;
   u.dwWaFieldXf.value.set(0, 0, 1, FIELD_VERTEX_TEXEL_OFFSET);

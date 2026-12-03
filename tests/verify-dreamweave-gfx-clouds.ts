@@ -101,6 +101,7 @@ interface Rig {
   cloud: ReturnType<typeof skyMaterial>;
   other: ReturnType<typeof skyMaterial>;
   env: GfxWorldEnv & { sealed: boolean; cloudT: number };
+  camera: THREE.Camera;
   debug: GfxDebugTools;
   feature: () => CloudsFeature;
   frame(): void;
@@ -131,7 +132,7 @@ function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
   return {
-    ctrl, inst, group, cloud, other, env,
+    ctrl, inst, group, cloud, other, env, camera: host.camera,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
@@ -401,16 +402,33 @@ describe('clouds: lifecycle', () => {
     r.inst.uninstall();
   });
 
-  it('the sun reaches the shader in view space, faded out below the horizon', () => {
+  it('the sun reaches the shader as a WORLD direction (the camera does not change it), faded out below the horizon', () => {
     const r = rig('low');
     r.frame();
     const u = compile(r.cloud).uniforms;
-    // The default camera looks down -z with y up: a sun high in the sky reads mostly +y in view space.
+    const sun = r.env.sun() as THREE.DirectionalLight;
+    const world = sun.position.clone().sub(sun.target.position).normalize();
     expect(u.dwCloudSun.value).toBe(1);
-    expect((u.dwCloudSunDir.value as THREE.Vector3).y).toBeGreaterThan(0.9);
+    expect((u.dwCloudSunDir.value as THREE.Vector3).distanceTo(world)).toBeLessThan(1e-9);
+    // A turned and moved camera writes the same world direction (the shader's own viewMatrix does the view transform).
+    r.camera.position.set(40, 7, -90);
+    r.camera.rotation.set(0.4, 2.1, 0.2);
+    r.frame();
+    expect((u.dwCloudSunDir.value as THREE.Vector3).distanceTo(world)).toBeLessThan(1e-9);
     (r.env.sun() as THREE.DirectionalLight).position.set(0, -50, 200);
     r.frame();
     expect(u.dwCloudSun.value).toBe(0);
+    r.inst.uninstall();
+  });
+});
+
+describe('clouds: the scatter is camera-independent', () => {
+  it('the GLSL turns the world sun into the rendering camera\'s view space with its own viewMatrix, exactly once', () => {
+    const r = rig('low');
+    r.frame();
+    const fs = compile(r.cloud).fragmentShader;
+    expect(fs.split('mat3( viewMatrix ) * dwCloudSunDir').length - 1).toBe(1);
+    expect(fs).toContain('float dwMu = max( dot( normalize( - vViewPosition ), mat3( viewMatrix ) * dwCloudSunDir ), 0.0 );');
     r.inst.uninstall();
   });
 });
