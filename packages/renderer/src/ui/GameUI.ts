@@ -21274,7 +21274,7 @@ export class GameUI {
   private renderMagicPanel(): void {
     if (this.pressGuard.defer(this.magicPanel, () => this.renderMagicPanel())) return;
     this.rebuildKeepingScroll(() => this.magicPanel, () => this.renderMagicPanelFresh(), () => this.magicPanelTab);
-    this.spellbookVirtual?.refresh(); // the restored scrollTop picks the rows to render
+    this.spellbookVirtual?.refresh(); // backstop: restoreScroll already dispatches scroll when the offset changes
   }
 
   private renderMagicPanelFresh(): void {
@@ -21602,8 +21602,8 @@ export class GameUI {
         value: this.spellbookSearchQuery,
         onInput: (query) => {
           this.spellbookSearchQuery = query;
+          spellList.scrollTop = 0; // before setItems, so a deep scroll does not build a wasted window
           virt?.setItems(sorted.filter((s) => spellMatchesSearch(s.name, query)));
-          spellList.scrollTop = 0;
           spellList.dispatchEvent(new Event('scroll'));
         },
       });

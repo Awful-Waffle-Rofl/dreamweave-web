@@ -117,10 +117,11 @@ describe('GameUI spellbook virtual list (real renderMagicPanel, stub layout, 200
     });
 
     it('a filter toggle keeps the row count bounded and the filter applied', () => {
-      // Toggle one school bit off: the rebuilt list is still windowed, and the school is gone from it.
+      // Toggle the Creature bit (0x1; Creature is school 4) off: the rebuilt list is still windowed, and that school is gone from it.
       ui.setSpellbookFilters(0x3fff & ~0x1);
       expect(rows().length).toBeGreaterThan(0);
       expect(rows().length).toBeLessThanOrEqual(BOUND);
+      for (const r of rows()) expect(((Number(r.dataset.spellId) - 1) % 5) + 1).not.toBe(4);
     });
 
     it('a search matching a far spell shows it, and clearing the search restores the full list', () => {
@@ -129,6 +130,14 @@ describe('GameUI spellbook virtual list (real renderMagicPanel, stub layout, 200
       type('');
       expect(rows().length).toBeLessThanOrEqual(BOUND);
       expect(row(1)).toBeDefined();
+    });
+
+    it('a second search of the same window size replaces the rows of the first', () => {
+      type('Spell 1');
+      type('Spell 2');
+      expect(rows().length).toBeGreaterThan(1);
+      // The search matches words anywhere in the name, so 'Spell 2' keeps names that contain a 2.
+      for (const r of rows()) expect(r.dataset.spellName!.slice('Spell '.length)).toContain('2');
     });
 
     it('scrollSpellbookRowIntoView on a far spell moves the list so its row renders', () => {
