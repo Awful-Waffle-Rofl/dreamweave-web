@@ -98,8 +98,8 @@ Low equals the shipped retail defaults except Adaptive Degrade (on, as a fresh p
 
 Rows the tier does NOT touch: Full Screen, Sync with Refresh Rate, Screen Brightness (display
 preferences, not quality), and Multiple Pass Alpha (persisted, no reader). In the merged section they sit
-below the tier-covered rows (my call), so everything between the tier buttons and Full Screen is what the
-tier sets.
+above the tier buttons, followed by a light gap (owner rulings 2026-12-02), so everything below the tier
+buttons is what the tier sets.
 
 ### Tier selection state
 
@@ -115,6 +115,11 @@ tier sets.
 
 ```
 Graphics Options
+  Full Screen ...................... [x]
+  Sync with Refresh Rate ........... [x]
+  Screen Brightness ................ ---o---
+  Multiple Pass Alpha .............. [x]
+                                                (light gap)
   [ Classic ][  Low  ][ Medium ][  High  ]      (Custom)
   Landscape Texture Detail ......... [menu]
   Environment Texture Detail ....... [menu]
@@ -125,10 +130,6 @@ Graphics Options
   Adaptive Degrade ................. [x]
   Adaptive Degrade Bias ............ ---o---
   Degrade Distance ................. ---o---    (era-only)
-  Full Screen ...................... [x]
-  Sync with Refresh Rate ........... [x]
-  Screen Brightness ................ ---o---
-  Multiple Pass Alpha .............. [x]
 ```
 
 The "Rendering Quality Options" header and the "Enhanced Graphics" dropdown row are removed (the buttons

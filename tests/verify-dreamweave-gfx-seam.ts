@@ -33,7 +33,7 @@ import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { FOLIAGE_TABLE } from '../tools/lib/gfx-ab-expect/foliage.ts';
 import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { installShadows } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
 import { installSmooth } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
@@ -659,8 +659,8 @@ function host(): GfxSceneHost & { scene: THREE.Scene } {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are the five phase installers, cloud detail, sky detail, the Veil, clear nights, the cut-out edges and water, each called once with the runtime', () => {
-    expect(GFX_FEATURES).toHaveLength(11);
+  it('the default features are the five phase installers, cloud detail, sky detail, the Veil, clear nights, the cut-out edges, water and the sun aim, each called once with the runtime', () => {
+    expect(GFX_FEATURES).toHaveLength(12);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), setShaderExtension: () => {}, features });
     for (const f of features) { expect(f).toHaveBeenCalledTimes(1); expect(f).toHaveBeenCalledWith(inst.runtime); }
@@ -1232,8 +1232,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, sky detail, the Veil, clear nights, the cut-out edges and water (last)', () => {
-    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installFoliage, installWater]);
+  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, sky detail, the Veil, clear nights, the cut-out edges and water (last), with the sun aim right after shadows', () => {
+    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installFoliage, installWater]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])

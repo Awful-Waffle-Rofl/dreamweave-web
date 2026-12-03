@@ -110,9 +110,9 @@ const smoothstep = (a: number, b: number, x: number): number => {
  * sun's elevation (`sunY`, the y of its unit direction) and its intensity. 0 at night, and 0 below
  * SH_STRENGTH_FLOOR (the gate is then off: no caster pass for an invisible shadow).
  */
-export function shadowStrength(sunY: number, intensity: number): number {
+export function shadowStrength(sunY: number, intensity: number, band: readonly [number, number] = SH_SUN_Y_FADE): number {
   if (!(intensity > 0)) return 0;
-  const s = SH_STRENGTH * smoothstep(SH_SUN_Y_FADE[0], SH_SUN_Y_FADE[1], sunY) * Math.min(1, intensity / SH_FULL_INTENSITY);
+  const s = SH_STRENGTH * smoothstep(band[0], band[1], sunY) * Math.min(1, intensity / SH_FULL_INTENSITY);
   return s < SH_STRENGTH_FLOOR ? 0 : s;
 }
 

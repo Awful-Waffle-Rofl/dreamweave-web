@@ -21,9 +21,51 @@ export interface SceneDef {
    * set inside the capture task and put back after it.
    */
   look?: SceneLook;
+  /**
+   * The day group pinned for the scene, by DAT index (the region's day groups, 0-based). Unset pins the first group named Sunny
+   * (index 0). The EoL region carries several Sunny groups with different skies: groups 4 and 5 have a sky bright enough to bloom
+   * by itself at noon (the owner's washout), group 0 does not.
+   */
+  dayGroup?: number;
+  /**
+   * 'hidden': the sky-cell particle emitters (PhysicsScriptPlayer.skyEmitters; at Holtburg the Sunny group's always-on sky
+   * particle spawner, Setup 0x2000714) are hidden for the scene's captures and shown again after them. They emit on real time
+   * with random spawns even while the clock is frozen, so they are the one part of a frozen sky that differs between runs:
+   * measured 2026-12-02 at holtburg-noon-clouds (Classic, the same view), the sky's mean colour differed by up to 40 levels
+   * between two logins and drifted within each, and was identical in both with the emitters hidden (HIDE_SKY_EMITTERS_JS).
+   */
+  skyEmitters?: 'hidden';
 }
 
 export interface SceneLook { az: number; alt: number; hfov: number }
+
+/** What acDebug.pinDayGroup returns. */
+export interface DayGroupPin { ok: boolean; name?: string; index?: number; pinned?: boolean }
+
+/**
+ * Checks the day-group pin a scene asked for (SceneDef.dayGroup, else the first group named Sunny) and throws, naming the scene,
+ * when it did not take: an unpinned sky is whatever group the server clock hashed to, so the scene would differ between runs. Note
+ * that a dat set without the pinned group (a region with fewer groups, or none named Sunny) now fails the scene instead of
+ * capturing it under another sky.
+ */
+export function assertDayGroupPin(pin: DayGroupPin | null | undefined, scene: Pick<SceneDef, 'name' | 'dayGroup'>): asserts pin is DayGroupPin {
+  if (!pin || !pin.ok) throw new Error(`scene ${scene.name}: day group ${JSON.stringify(scene.dayGroup ?? 'Sunny')} did not pin`);
+}
+
+/**
+ * Page code for a capture task: `hideSkyEmitters(hide)` hides every live sky-cell emitter when `hide` is true and returns the
+ * function that shows them again (a no-op when `hide` is false). With `hide` true and no emitter list in the page it throws. The captures render inside one task, so no new emitter
+ * appears between them.
+ */
+export const HIDE_SKY_EMITTERS_JS = `const hideSkyEmitters = (hide) => {
+  if (!hide) return () => {};
+  const p = window.__ac.physicsScriptPlayer;
+  // A build without the player would leave the emitters drawn, and the scene's sky differing between runs: refuse instead.
+  if (!p || !p.skyEmitters) throw new Error('skyEmitters hidden: window.__ac.physicsScriptPlayer.skyEmitters is missing');
+  const shown = [...p.skyEmitters].filter((s) => s.object3D && s.object3D.visible);
+  for (const s of shown) s.object3D.visible = false;
+  return () => { for (const s of shown) s.object3D.visible = true; };
+};`;
 
 const HOLTBURG = '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 const DUNGEON = '@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0';
@@ -223,7 +265,7 @@ export interface VariantSpec {
 /** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false,
-  luminousClassicCeiling: true, bloomInputCap: true, clearNights: true, foliageAA: true, foliageAABlend: false,
+  luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
 });
 

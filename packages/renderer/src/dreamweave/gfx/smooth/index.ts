@@ -24,12 +24,17 @@
  * wrap `( cos + 0.5 ) / 1.5` is a second step where it crosses 0, which for a light behind a wall's plane leaves a
  * black disc (radius sqrt( 3 ) times the light's depth behind the plane) inside a saturated ring. Per vertex,
  * Gouraud spread each step over a whole face, which hid them; per pixel they show at full sharpness. `dwPxPool`
- * keeps the retail shape (the wrap, 1 / d^2, the range, the colour cap) and removes the three steps:
- * - a soft knee `1 - exp( - PX_POOL_KNEE * x )` in place of `min( 1, x )`;
- * - a smooth range window `( 1 - ( d / R )^2 )^2` in place of `1 - d / R` and its cut;
+ * keeps the retail wrap and colour cap and replaces the rest:
+ * - a soft knee `1 - exp( - x )` in place of `min( 1, x )`, over a broad term `PX_POOL_GAIN * wrap * W / ( 1 + ( d / C )^2 )`
+ *   in place of retail's `100 * wrap / d^2` (which saturates: a flat disc with a rim, "spotlights", owner 2026-12-02);
+ * - a smooth range window `W = ( 1 - ( d / R )^2 )^2` in place of `1 - d / R` and its cut, over a reach of
+ *   PX_POOL_SPREAD times retail's range for a light in front of the face;
  * - a static light behind the face's plane: within PX_POOL_HOLD[0] of the plane it lights the face evenly at the
  *   grazing wrap (never a hole under it); past PX_POOL_HOLD[1] it takes retail's signed wrap, so a light in the
- *   next room or storey gives no more than retail (review F1, 2026-12-01).
+ *   next room or storey gives no more than retail (review F1, 2026-12-01): past the hold the value is
+ *   `min( soft, retail )`, so the bound holds for any falloff and intensity, not only the ones tested.
+ * Overlapping pool lights combine as `1 - ( 1 - a ) ( 1 - b )` per channel (`dwPxAdd`) instead of adding and
+ * clamping, so where two torches' pools meet the light keeps thinning instead of flattening at white.
  * Hardware (dynamic) lights keep retail's `N.L / d` (0 on faces turned away) and fade out over the last quarter of
  * their range instead of the cut; under the 1999 rule they keep its signed wrap. The vertex stage is untouched: Classic, Low and Medium still evaluate the retail term per vertex.
  *
@@ -58,8 +63,29 @@ export const SMOOTH_HOOK_ID = 'smooth';
 /** Every kind but cellobject (see the file comment). */
 export const SMOOTH_KINDS: readonly GfxStepKind[] = ['landscape', 'object', 'envcell'];
 
-/** The soft knee's gain: `1 - exp( - PX_POOL_KNEE * x )` replaces retail's `min( 1, x )` (x = the static term before its cap). */
-export const PX_POOL_KNEE = 0.5;
+/**
+ * The soft pool's gain: a static light gives `1 - exp( - PX_POOL_GAIN * ( I / 100 ) * wrap * W / ( 1 + ( d / C )^2 ) )`
+ * of its colour (I = its DAT intensity, 100 for every torch measured). Tuned with PX_POOL_SPREAD and PX_POOL_CORE
+ * for the owner's report (2026-12-02, "looks like a bunch of spotlights around the room; it needs to spread farther
+ * and disperse more gradually"): a falloff-4 torch 2 m above the floor gives 0.89 under it, half that
+ * out at 3.7 m and a tenth about 6.3 m out, where the first soft pool (#73) held 1.0 out to 2 m and was gone by 4.5 m.
+ */
+export const PX_POOL_GAIN = 3;
+/**
+ * How far a static light reaches on High, as a multiple of retail's static range (falloff x 1.3, or falloff under
+ * the 1999 rule). Only for lights in front of the face or within the hold: a light past PX_POOL_HOLD[1] behind the
+ * face's plane keeps retail's range, so the longer reach never lights a wall from the far side.
+ */
+export const PX_POOL_SPREAD = 1.75;
+/**
+ * The most the reach grows, in metres: a big light (falloff 7, retail range 9.1 m) gains 4 m, not 6.8 m, so the
+ * extra reach through a floor or a thin wall (nothing per pixel knows about walls) stays bounded (review, 2026-12-02).
+ */
+export const PX_POOL_EXTRA_MAX_M = 4;
+/** The near term's scale `C` as a fraction of the reach: the light keeps its body out to about C before thinning. */
+export const PX_POOL_CORE = 0.45;
+/** The DAT intensity the gain is tuned at (every torch measured carries 100). */
+export const PX_POOL_REF_INTENSITY = 100;
 /** A hardware light fades out from this fraction of its range to its range (retail cuts at the range). */
 export const PX_POOL_FADE_START = 0.75;
 /**
@@ -96,18 +122,33 @@ export const SMOOTH_POOL_FN = `	vec3 dwPxPool( const in PointLight light, const 
 			float c = mix( nl, max( nl, 0.0 ), hold );
 			float wrap = max( ( c + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)}, 0.0 );
 			float I = - light.decay;
-			float R = light.distance * ( r99 > 0.5 ? ${glslFloat(RANGE_1999)} : ${glslFloat(STATIC_RANGE_D3D)} );
+			float R0 = light.distance * ( r99 > 0.5 ? ${glslFloat(RANGE_1999)} : ${glslFloat(STATIC_RANGE_D3D)} );
+			float R = R0 * mix( 1.0, min( ${glslFloat(PX_POOL_SPREAD)}, 1.0 + ${glslFloat(PX_POOL_EXTRA_MAX_M)} / R0 ), hold );
 			if ( d >= R ) return vec3( 0.0 );
 			float x = d / R;
 			float W = ( 1.0 - x * x ) * ( 1.0 - x * x );
-			return ( light.color / I ) * ( 1.0 - exp( - ${glslFloat(PX_POOL_KNEE)} * I * wrap * W / max( d * d, 1.0 ) ) );
+			float k = d / ( ${glslFloat(PX_POOL_CORE)} * R );
+			float f = 1.0 - exp( - ${glslFloat(PX_POOL_GAIN / PX_POOL_REF_INTENSITY)} * I * wrap * W / ( 1.0 + k * k ) );
+			float fr = d < R0 ? min( ( 1.0 - d / R0 ) * I * wrap / max( d * d, 1.0 ), 1.0 ) : 0.0;
+			return ( light.color / I ) * mix( min( f, fr ), f, hold );
 		}
 		float R = r99 > 0.5 ? light.distance * ${glslFloat(RANGE_1999)} : light.distance;
 		if ( d >= R ) return vec3( 0.0 );
 		float fade = 1.0 - smoothstep( ${glslFloat(PX_POOL_FADE_START)} * R, R, d );
 		return light.color * fade * ( r99 > 0.5 ? max( ( nl + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)}, 0.0 ) / max( d * d, 1.0 ) : max( nl, 0.0 ) / d );
 	}
+	vec3 dwPxAdd( const in vec3 a, const in vec3 c ) {
+		vec3 b = clamp( c, 0.0, 1.0 );
+		return a + b - a * b;
+	}
 `;
+
+/** TS reference of `dwPxAdd`: one more light into the running pool sum, per channel `1 - ( 1 - a ) ( 1 - b )`, b clamped to [0, 1]. */
+export function pxPoolAdd(a: readonly [number, number, number], c: readonly [number, number, number]): [number, number, number] {
+  const out: [number, number, number] = [0, 0, 0];
+  for (let i = 0; i < 3; i++) { const b = Math.min(1, Math.max(0, c[i])); out[i] = a[i] + b - a[i] * b; }
+  return out;
+}
 
 /** One light for the TS reference: three's uniform values (view space). */
 export interface PxPoolLight {
@@ -130,11 +171,15 @@ export function pxPoolLight(light: PxPoolLight, p: readonly [number, number, num
     const c = nl + (Math.max(nl, 0) - nl) * hold;
     const wrap = Math.max((c + WRAP_BIAS) / WRAP_SCALE, 0);
     const I = -light.decay;
-    const R = light.distance * (rule1999 ? RANGE_1999 : STATIC_RANGE_D3D);
+    const R0 = light.distance * (rule1999 ? RANGE_1999 : STATIC_RANGE_D3D);
+    const R = R0 * (1 + (Math.min(PX_POOL_SPREAD, 1 + PX_POOL_EXTRA_MAX_M / R0) - 1) * hold);
     if (d >= R) return zero;
     const x = d / R;
     const W = (1 - x * x) * (1 - x * x);
-    const f = 1 - Math.exp(-PX_POOL_KNEE * I * wrap * W / Math.max(d * d, 1));
+    const k = d / (PX_POOL_CORE * R);
+    const fs = 1 - Math.exp(-(PX_POOL_GAIN / PX_POOL_REF_INTENSITY) * I * wrap * W / (1 + k * k));
+    const fr = d < R0 ? Math.min((1 - d / R0) * I * wrap / Math.max(d * d, 1), 1) : 0;
+    const f = Math.min(fs, fr) + (fs - Math.min(fs, fr)) * hold;
     return [light.color[0] / I * f, light.color[1] / I * f, light.color[2] / I * f];
   }
   const R = rule1999 ? light.distance * RANGE_1999 : light.distance;
@@ -176,7 +221,7 @@ export const SMOOTH_FRAGMENT = `		if ( dwPxOn > 0.5 ) {
 		#pragma unroll_loop_end
 		#elif defined( DW_PX_POOL )
 		dwDirL = vec3( 0.0 );
-		for ( int i = 0; i < NUM_POINT_LIGHTS; i ++ ) dwDirL += dwPxPool( pointLights[ i ], - vViewPosition, dwPN, dwPx1999 );
+		for ( int i = 0; i < NUM_POINT_LIGHTS; i ++ ) dwDirL = dwPxAdd( dwDirL, dwPxPool( pointLights[ i ], - vViewPosition, dwPN, dwPx1999 ) );
 		#endif
 		}`;
 

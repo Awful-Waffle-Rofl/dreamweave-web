@@ -19,9 +19,10 @@ import type { InventoryItem, EquippedItem, SpellDefinition, NameFilterRules, Tab
 import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, spellbookOrder, spellbookNameOrder, spellbookSchoolBit, toggleSpellbookFilter, spellbookDeleteConfirmText, spellbookFilterOptions, spellbookPageSplit, type SpellbookFilterOptions } from './spellbookFilter.js';
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
-import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE } from '../effects/PortalSpaceModel.js';
+import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE, worldViewDistanceRatio } from '../effects/PortalSpaceModel.js';
 import { portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
 import { createPortalSpaceTunnel, type PortalSpaceTunnel } from '../dreamweave/perf/portalTunnelFactory.js';
+import { PortalTunnelReveal } from '../dreamweave/perf/PortalTunnelReveal.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
@@ -6654,6 +6655,8 @@ export class GameUI {
 
   // ── Portal Space transition ─────────────────────────────────────
   private portalSpaceOverlay: HTMLDivElement | null = null;
+  /** Hides a worker-drawn tunnel's overlay until its first frame is drawn (dreamweave/perf/PortalTunnelReveal.ts). */
+  private readonly tunnelReveal = new PortalTunnelReveal();
   private portalSpaceRenderer: PortalSpaceTunnel | null = null;
   private envCellRenderer: import('../world/EnvCellRenderer.js').EnvCellRenderer | null = null;
 
@@ -6854,8 +6857,9 @@ export class GameUI {
       this.portalSpaceRenderer.render();
     }
     // Outside the tunnel the override moves the WORLD view (SmartBox::
-    // SetOverrideFovDistance): the world fade-in zoom.
-    this.uiHost?.setViewDistanceRatio?.(!f.tunnelVisible ? f.viewDistanceRatio : null);
+    // SetOverrideFovDistance): the world fade-in zoom. Under the fade-out the
+    // world already draws at the zoom's start (worldViewDistanceRatio).
+    this.uiHost?.setViewDistanceRatio?.(worldViewDistanceRatio(f));
     if (f.tunnelHidden) {
       this.unmountPortalSpaceTunnel();
       this.playUISound(Sound.UI_ExitPortal);
@@ -6906,7 +6910,9 @@ export class GameUI {
         if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
       };
       psRenderer.startAnimation();
+      this.tunnelReveal.mount(overlay, psRenderer);
     } catch (err) {
+      this.tunnelReveal.unmount();
       console.error('[AC] Portal space renderer failed:', err);
     }
     const onResize = () => this.portalSpaceRenderer?.resize(window.innerWidth, window.innerHeight);
@@ -6915,6 +6921,7 @@ export class GameUI {
   }
 
   private unmountPortalSpaceTunnel(): void {
+    this.tunnelReveal.unmount();
     if (this.portalSpaceRenderer) {
       this.portalSpaceRenderer.dispose();
       this.portalSpaceRenderer = null;
@@ -6962,6 +6969,16 @@ export class GameUI {
   /** The chargen wizard's current page (RELEASE.preworld-outcomes reports it when a player leaves chargen). */
   get chargenStep(): CreateStep {
     return this.wizard.currentStep;
+  }
+
+  /**
+   * The tunnel has begun but is not on screen yet: the overlay is not mounted,
+   * or is hidden until a worker-drawn tunnel's first frame
+   * (PortalTunnelReveal). The world canvas must keep its last frame meanwhile,
+   * so main.ts holds the renderer warm-up (its passes draw into that canvas).
+   */
+  get portalTunnelRevealPending(): boolean {
+    return this.tunnelUp && !(this.portalSpaceOverlay !== null && this.tunnelReveal.shown);
   }
 
   get worldHiddenByPortalSpace(): boolean {
@@ -30434,6 +30451,21 @@ export class GameUI {
       // (dreamweave/gfx/tierButtons.ts); the retail layout below stays for every other edition.
       if (this.gfxUiOn()) {
         this.addSectionHeader(content, configString('graphicsSection'));
+        // Display settings the tiers never set come first (owner rulings 2026-12-02), then a light gap,
+        // then the tier buttons and the rows they cover.
+        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
+          (on) => this.applyFullScreen(on));
+        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
+        this.addSliderRow(content, configString('screenBrightness'),
+          this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
+          configString('dark'), configString('bright'), (v) => {
+            this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
+          }, 'screenBrightness');
+        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
+        const gfxGap = document.createElement('div');
+        gfxGap.className = 'options-gap';
+        Object.assign(gfxGap.style, { height: '8px', width: '100%', flexShrink: '0' });
+        content.appendChild(gfxGap);
         const tierWorld = this.clientRules.world;
         const tierRows = visibleTierRows(tierWorld);
         const landTierHost = this.uiHost?.landscapeDetailAvailable;
@@ -30480,15 +30512,6 @@ export class GameUI {
               this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
             }, 'degradeDistance');
         }
-        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
-          (on) => this.applyFullScreen(on));
-        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
-        this.addSliderRow(content, configString('screenBrightness'),
-          this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
-          configString('dark'), configString('bright'), (v) => {
-            this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
-          }, 'screenBrightness');
-        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
       } else {
         // ── Graphics Options ──
         this.addSectionHeader(content, configString('graphicsSection'));
