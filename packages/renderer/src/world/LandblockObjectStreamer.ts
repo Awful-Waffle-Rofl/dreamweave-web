@@ -218,6 +218,32 @@ interface ObjectBlock {
 
 const GATE_IDENTITY_QUAT = { w: 1, x: 0, y: 0, z: 0 };
 
+/** resolveBuildingGatePolys' result: doorway and punch polygons per portal, and which portals lost a polygon. */
+export interface ResolvedBuildingGatePolys {
+  gatePolys: Map<number, ACVec3[][]>;
+  punchPolys: Map<number, ACVec3[][]>;
+  /** Portals whose polygon walk skipped a polygon (their resolved list is short). */
+  incomplete: Set<number>;
+  /** The walk failed in a way that may have lost any portal's polygon (a part that did not load, a throw). */
+  allIncomplete: boolean;
+}
+
+/**
+ * One building's doorway gates, with each portal punch made by `makePunch`. A portal's punch counts as
+ * complete (its cells may be clipped to it, BUG.cell-floor-terrain-fight) only when every one of its
+ * polygons resolved and the punch draws every one of them.
+ */
+export function buildingDoorGates(
+  building: LandblockInfo['buildings'][number],
+  resolved: ResolvedBuildingGatePolys,
+  numCells: number,
+  makePunch: (portalIndex: number, polys: ACVec3[][] | undefined) => { visible: boolean } | null,
+): BuildingGate[] {
+  return buildBuildingGates(building.portals, resolved.gatePolys, numCells,
+    (portalIndex) => makePunch(portalIndex, resolved.punchPolys.get(portalIndex)),
+    (portalIndex) => (resolved.allIncomplete || resolved.incomplete.has(portalIndex) ? -1 : resolved.punchPolys.get(portalIndex)?.length ?? 0));
+}
+
 /**
  * CORE.14.b.1 — world-space (AC coords) doorway polygons for one
  * building, keyed by CBldPortal index. Retail PView::DrawPortal
@@ -233,10 +259,13 @@ export function resolveBuildingGatePolys(
   worldOffsetX: number,
   worldOffsetZ: number,
   deps: Pick<LandblockObjectStreamerDeps, 'setupModels' | 'models' | 'warn'>,
-): { gatePolys: Map<number, ACVec3[][]>; punchPolys: Map<number, ACVec3[][]> } {
+): ResolvedBuildingGatePolys {
   const out = new Map<number, ACVec3[][]>();
   const punch = new Map<number, ACVec3[][]>();
-  const result = { gatePolys: out, punchPolys: punch };
+  // BUG.cell-floor-terrain-fight - a portal whose polygon walk lost a polygon (an unloadable part, a
+  // missing polygon or vertex, a throw) is incomplete: its punch may cover only part of the doorway.
+  const incomplete = new Set<number>();
+  const result: ResolvedBuildingGatePolys = { gatePolys: out, punchPolys: punch, incomplete, allIncomplete: false };
   try {
     const highByte = (building.modelId >> 24) & 0xff;
     const parts: { gfxId: number; frame: { origin: ACVec3; orientation: { w: number; x: number; y: number; z: number } } | null }[] = [];
@@ -254,7 +283,14 @@ export function resolveBuildingGatePolys(
     const bldgQuat = building.frame.orientation;
     for (const part of parts) {
       const gfx = deps.models.loadGfxObj(part.gfxId);
-      if (!gfx?.drawingBSP || !gfx.vertexArray) continue;
+      // A part that does not load may hold any portal's polygon. A loaded part with no drawing BSP holds
+      // none (portal polygons live in it); one with a BSP and no vertices loses every polygon it lists.
+      if (!gfx) { result.allIncomplete = true; continue; }
+      if (!gfx.drawingBSP) continue;
+      if (!gfx.vertexArray) {
+        for (const ref of collectDrawingPortalPolys(gfx.drawingBSP.rootNode)) incomplete.add(ref.portalIndex);
+        continue;
+      }
       let origin = bldgOrigin;
       let quat = bldgQuat;
       if (part.frame) {
@@ -266,7 +302,7 @@ export function resolveBuildingGatePolys(
       for (const ref of collectDrawingPortalPolys(gfx.drawingBSP.rootNode)) {
         if (ref.portalIndex < 0 || ref.portalIndex >= building.portals.length) continue;
         const poly = gfx.polygonMap.get(ref.polygonId);
-        if (!poly) continue;
+        if (!poly) { incomplete.add(ref.portalIndex); continue; }
         const verts: ACVec3[] = [];
         for (const vi of poly.vertexIndices) {
           const v = gfx.vertexArray.vertices.get(vi);
@@ -274,7 +310,7 @@ export function resolveBuildingGatePolys(
           const w = DungeonCollision.composeFrames(origin, quat, v.origin, GATE_IDENTITY_QUAT).origin;
           verts.push({ x: worldOffsetX + w.x, y: worldOffsetZ + w.y, z: w.z });
         }
-        if (verts.length < 3) continue;
+        if (verts.length < 3) { incomplete.add(ref.portalIndex); continue; }
         const list = out.get(ref.portalIndex);
         if (list) list.push(verts);
         else out.set(ref.portalIndex, [verts]);
@@ -288,7 +324,8 @@ export function resolveBuildingGatePolys(
       }
     }
   } catch (err) {
-    // Leave unresolved portals always open.
+    // Leave unresolved portals always open; none of this building's punches is trusted to clip.
+    result.allIncomplete = true;
     deps.warn.warn(`building 0x${(building.modelId >>> 0).toString(16)} doorway gates unresolved`, err);
   }
   return result;
@@ -848,7 +885,7 @@ export class LandblockObjectStreamer {
     building: LandblockInfo['buildings'][number],
     worldOffsetX: number,
     worldOffsetZ: number,
-  ): { gatePolys: Map<number, ACVec3[][]>; punchPolys: Map<number, ACVec3[][]> } {
+  ): ResolvedBuildingGatePolys {
     return resolveBuildingGatePolys(building, worldOffsetX, worldOffsetZ, this.deps);
   }
 
@@ -1063,11 +1100,10 @@ export class LandblockObjectStreamer {
       // stab cells are orphaned. Union of gate cells === stabSet.
       const blockGates: BuildingGate[] = [];
       for (const building of info.buildings) {
-        const { gatePolys, punchPolys } = this.resolveBuildingGatePolys(building, worldOffsetX, worldOffsetZ);
-        blockGates.push(...buildBuildingGates(building.portals, gatePolys, info.numCells, (portalIndex) => {
+        const resolved = this.resolveBuildingGatePolys(building, worldOffsetX, worldOffsetZ);
+        blockGates.push(...buildingDoorGates(building, resolved, info.numCells, (_portalIndex, polys) => {
           // VISUAL.landblock-statics-missing-vs-retail — the portal punch
           // that keeps terrain off the doorway / pit opening (PortalPunch.ts).
-          const polys = punchPolys.get(portalIndex);
           const mesh = polys ? createPortalPunch(polys) : null;
           if (mesh) {
             d.addToScene(mesh);

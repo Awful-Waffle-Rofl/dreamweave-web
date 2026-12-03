@@ -32,6 +32,9 @@ import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollisio
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT } from './_harness/stubGl.js';
 
+/** The cell pass's clear after the backdrop: depth (Clear(4)), plus the stencil to the punch bit (BUG.cell-floor-terrain-fight); never colour. */
+const isCellPassClear = (m: number): boolean => (m & GL_DEPTH_BUFFER_BIT) !== 0 && (m & GL_COLOR_BUFFER_BIT) === 0;
+
 const REPO = resolve(__dirname, '..');
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -149,7 +152,7 @@ describe('renderIndoorView — only the flooded cells draw after the depth clear
       const visible = [terrain, c1, c2, c3, c4].filter((o) => o.visible).map((o) => (o === terrain ? 'terrain' : o.name.slice(-3)));
       let lights = 0;
       s.traverseVisible((x) => { if ((x as THREE.PointLight).isPointLight) lights++; });
-      passes.push({ visible, scissor: renderer.getScissorTest(), afterDepthClear: stub.log.clears.some((m) => m === GL_DEPTH_BUFFER_BIT), lights });
+      passes.push({ visible, scissor: renderer.getScissorTest(), afterDepthClear: stub.log.clears.some(isCellPassClear), lights });
       real(sc, c);
     };
     const setScissor = vi.spyOn(renderer, 'setScissor');
@@ -334,7 +337,7 @@ for (const e of ERAS) {
       const drawnBefore = new Set<number>();
       const real = renderer.render.bind(renderer);
       renderer.render = (sc: THREE.Object3D, c: THREE.Camera) => {
-        const after = stub.log.clears.includes(GL_DEPTH_BUFFER_BIT);
+        const after = stub.log.clears.some(isCellPassClear);
         for (const [idx, m] of w.meshes) if (m.visible) (after ? drawnAfterClear : drawnBefore).add(idx);
         real(sc, c);
       };
@@ -383,7 +386,7 @@ describe.skipIf(!(existsSync(resolve(REPO, BUNKER.portal)) && existsSync(resolve
       const after = new Set<number>();
       const real = renderer.render.bind(renderer);
       renderer.render = (sc: THREE.Object3D, c: THREE.Camera) => {
-        if (stub.log.clears.includes(GL_DEPTH_BUFFER_BIT)) for (const [idx, m] of w.meshes) if (m.visible) after.add(idx);
+        if (stub.log.clears.some(isCellPassClear)) for (const [idx, m] of w.meshes) if (m.visible) after.add(idx);
         real(sc, c);
       };
       renderIndoorView(renderer, scene, cam, {

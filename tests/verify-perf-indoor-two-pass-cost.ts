@@ -33,7 +33,7 @@ import {
 import { DatLightBudget } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
-import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT } from './_harness/stubGl.js';
+import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
 
 const SHOP = 0x7d640105;
 const ctx = (over: Partial<IndoorViewContext> = {}): IndoorViewContext => ({
@@ -172,7 +172,7 @@ describe('PERF.indoor-two-pass-cost — PView::DrawCells draws the landscape onl
     renderIndoorView(renderer, s.scene, camera(), ctx({ outsidePortals: [ahead], forEachPointLight: s.forEachPointLight }));
     expect(order).toEqual(['door', 'cell']);
     expect(stub.log.clears[0] & GL_COLOR_BUFFER_BIT).not.toBe(0);
-    expect(stub.log.clears.slice(1)).toEqual([GL_DEPTH_BUFFER_BIT]);
+    expect(stub.log.clears.slice(1)).toEqual([GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT]); // Clear(4) + the punch-bit stencil (BUG.cell-floor-terrain-fight)
   });
 
   it('doorway behind the camera: one pass, the cells alone, over the scene\'s own colour clear; no depth-only clear', () => {

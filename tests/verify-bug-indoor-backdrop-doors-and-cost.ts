@@ -25,7 +25,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { indoorPassOf, renderIndoorView, type IndoorViewContext } from '../packages/renderer/src/scene/IndoorView.js';
 import { DatLightBudget } from '../packages/renderer/src/effects/DatLightBudget.js';
-import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT } from './_harness/stubGl.js';
+import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
 
 /** Yaraq, Nuya bint Mulud the Grocer's shop (about 21.5S 1.6W): a 0x7D64 building cell and its PVS. */
 const SHOP = 0x7d640105;
@@ -108,8 +108,9 @@ describe('BUG.indoor-backdrop-doors-and-cost — the cell pass keeps the backdro
     const colour = stub.log.clears.filter((m) => (m & GL_COLOR_BUFFER_BIT) !== 0);
     expect(colour).toHaveLength(1);
     expect(stub.log.clears[0] & GL_COLOR_BUFFER_BIT).not.toBe(0); // the backdrop pass's own clear
-    // Clear(4): D3DCLEAR_ZBUFFER, nothing else after the backdrop.
-    expect(stub.log.clears.slice(1)).toEqual([GL_DEPTH_BUFFER_BIT]);
+    // Clear(4): D3DCLEAR_ZBUFFER, no colour after the backdrop; the stencil goes with it, to the punch bit
+    // (BUG.cell-floor-terrain-fight: the viewer's cells draw unclipped).
+    expect(stub.log.clears.slice(1)).toEqual([GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT]);
     // The sky colour is the scene's again for the next frame (SkyboxRenderer keeps writing it).
     expect(scene.background).toBe(background);
     expect(renderer.autoClear).toBe(true);
