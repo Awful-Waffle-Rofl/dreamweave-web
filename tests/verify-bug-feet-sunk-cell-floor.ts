@@ -3,31 +3,20 @@
  * their feet sunk into the floor (a dungeon room's flat stone floor in the screenshot).
  *
  * Bodies stand on a cell's physics floor at the cell's DAT frame (DungeonCollision.addCell). Every
- * env cell used to be DRAWN 0.05 m above that frame (EnvCellRenderer.createCellMesh's z-fight lift),
- * so every body in a dungeon showed 0.05 m below the drawn floor, plus the walk cycle's own boot dip.
- * A live probe measured it in cell 0x86020115: feet and collision floor -12.000, drawn floor -11.950.
- * The lift exists only against terrain coplanar with a building floor, so only SeenOutside cells
- * keep it (envCellDrawLift); a sealed cell is drawn at its frame.
+ * env cell used to be DRAWN 0.05 m above that frame (a lift in EnvCellRenderer.createCellMesh against
+ * depth fighting with terrain), so every body in a cell showed 0.05 m below the drawn floor, plus the
+ * walk cycle's own boot dip. A live probe measured it in cell 0x86020115: feet and collision floor
+ * -12.000, drawn floor -11.950. Retail's DrawEnvCell draws a cell at its frame; so does this client now,
+ * sealed and SeenOutside cells alike (owner ruling 2026-12-03).
  *
- * The DAT half pins what the runtime gets: the drawn floor triangle against the collision floor a
- * body stands on, through the real createCellMesh and DungeonCollision.addCell.
+ * This pins what the runtime gets: the drawn floor triangle against the collision floor a body
+ * stands on, through the real createCellMesh and DungeonCollision.addCell.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { openDat, dataPath } from './_harness/dat.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
-import { envCellDrawLift, SURFACE_CELL_DRAW_LIFT } from '../packages/renderer/src/world/EnvCellRenderer.js';
-
-describe('BUG.feet-sunk-in-cell-floor - envCellDrawLift', () => {
-  it('draws a sealed cell at its frame and lifts only a SeenOutside cell', () => {
-    expect(envCellDrawLift(0)).toBe(0);
-    expect(envCellDrawLift(EnvCellFlags.HasStaticObjs)).toBe(0);
-    expect(envCellDrawLift(EnvCellFlags.SeenOutside)).toBe(SURFACE_CELL_DRAW_LIFT);
-    expect(envCellDrawLift(EnvCellFlags.SeenOutside | EnvCellFlags.HasStaticObjs)).toBe(SURFACE_CELL_DRAW_LIFT);
-    expect(SURFACE_CELL_DRAW_LIFT).toBeGreaterThan(0);
-  });
-});
 
 const PORTAL = dataPath('dat/client_portal.dat');
 const CELL = dataPath('dat/client_cell_1.dat');
@@ -97,9 +86,9 @@ describe.skipIf(!datPresent)('BUG.feet-sunk-in-cell-floor - drawn cell floor vs 
     for (const g of r.gaps) expect(Math.abs(g)).toBeLessThan(1e-3);
   });
 
-  it('a SeenOutside cell keeps its lift over coplanar terrain', () => {
+  it('a SeenOutside building cell draws its floor exactly where bodies stand too', () => {
     const r = result.get(SURFACE_CELL)!;
     expect(r.samples).toBeGreaterThan(0);
-    for (const g of r.gaps) expect(g).toBeCloseTo(SURFACE_CELL_DRAW_LIFT, 3);
+    for (const g of r.gaps) expect(Math.abs(g)).toBeLessThan(1e-3);
   });
 });
