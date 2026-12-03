@@ -51,10 +51,12 @@ export const HAZE_PROBE_MIN_PCT = 3;
 export const HAZE_VS_NONE_MIN_PCT = 3;
 
 /**
- * farShading (PR 2): the reduced-LOD blocks lit from full-resolution normals. Its row against fx:none on far-hill: SET FROM THE
- * FIRST LIVE RUNS (provisional floor until then).
+ * farShading (PR 2): the reduced-LOD blocks lit from full-resolution normals. Measured 2026-12-02 (RTX 4080 SUPER, pct over
+ * 2/255), far-hill against fx:none: 0.1604 at draw distance 8 (t10-expect-dd8) and 0.1607 at 15 (t10-expect-dd15), max diff 8;
+ * dusk 0.455. Small by nature: fx:farShading runs without haze, so the fog end is retail (2400 m at noon) and most reduced
+ * blocks sit inside the fog. Every Classic row reads 0.00, so 0.16 is real. The floor sits near a third of it.
  */
-export const FARSHADING_MIN_PCT = 0.5;
+export const FARSHADING_MIN_PCT = 0.05;
 
 export const FAR_TABLE: GfxExpectTable = {
   id: 'far',
