@@ -437,6 +437,7 @@ export const variantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIAN
  * stands in for the compile time of whatever programs the variant needs). Answers { active, warmMs }.
  */
 export const warmVariantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS}
+  ${WARM_RESET_JS}; // a cost warm starts over too: the last warm's terrain reading must not pass this one's first poll
   applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)}, ${JSON.stringify(COST_HARNESS_DEBUG)});
   const t0 = performance.now(); window.__ac.sceneManager.render(); const warmMs = performance.now() - t0;
   return { active: window.__ac.gfx.get().active, warmMs };

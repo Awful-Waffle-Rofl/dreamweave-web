@@ -419,6 +419,14 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   calls.length = 0;
   p.run(warmVariantJs(variantSpec('medium')));
   eq('a second cost warm sets only the cost harness switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true']);
+}
+{
+  // A cost warm forgets the terrain reading the last warm left: a stale count equal to the live one must not pass its first poll.
+  const info = () => ({ water: { terrainBlocks: 40, field: { idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } });
+  const p = fakePage((c) => ({ ...setDbg(c), info }));
+  p.run('window.__gfxabTerrainBlocks = 40');
+  p.run(warmVariantJs(variantSpec('high')));
+  eq('cost warm: a stale terrain reading from the last warm does not pass the first poll', [p.run(WARM_PENDING_JS), p.run(WARM_PENDING_JS)], [false, true]);
   eq('the warm render comes after the switch, not before', p.calls.indexOf('render') > p.calls.indexOf('preset:high'), true);
 }
 {
