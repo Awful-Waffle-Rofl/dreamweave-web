@@ -3,6 +3,7 @@
  * floor beside the camera is not clipped (a black band at ~179 degrees).
  */
 import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
 import { SceneManager, RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
 import { nearForFovChange, ZOOM_NEAR_FLOOR } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 
@@ -37,6 +38,13 @@ describe('SceneManager portal zoom near plane', () => {
     expect(sm.camera.fov).toBeGreaterThan(170);
     expect(sm.camera.near).toBeLessThan(0.001);
     expect(floorNdc(sm, 2)).toBeGreaterThanOrEqual(1);
+    // What the GPU reads: near recovered from the projection matrix (mirrorCameraX premultiplies
+    // a flip of x only, so rows 2-3 and the y row are untouched), and a floor point in camera space.
+    const e = sm.camera.projectionMatrix.elements;
+    const matrixNear = e[14] / (e[10] - 1);
+    expect(Math.abs(matrixNear - sm.camera.near) / sm.camera.near).toBeLessThan(1e-3);
+    const ndc = new THREE.Vector3(0, -2, -0.01).applyMatrix4(sm.camera.projectionMatrix);
+    expect(Math.abs(ndc.y)).toBeGreaterThanOrEqual(1);
     sm.setViewDistanceRatio(null);
     expect(sm.camera.near).toBe(RETAIL_ZNEAR);
     expect(sm.camera.near).toBe(0.1);
