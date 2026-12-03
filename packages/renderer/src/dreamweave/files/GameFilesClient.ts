@@ -64,6 +64,13 @@ export async function pickGameFiles(win: unknown = globalThis): Promise<File[] |
   return Promise.all(handles.map((h) => h.getFile()));
 }
 
+/** A fresh id, as outputTarget.SESSION_OWNER makes one (randomUUID, else time-based; it only has to differ between browsers). */
+function newOwnerId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (typeof c?.randomUUID === 'function') return c.randomUUID();
+  return `s-${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
+}
+
 export const WORKER_STOPPED_MESSAGE = 'The download helper stopped. Try again; progress is kept.';
 
 type PendingKind = 'job' | 'move' | 'command' | 'state';
@@ -76,6 +83,8 @@ export class GameFilesClient {
   private readonly listeners = new Set<(p: AcquisitionProgress) => void>();
   private _status: AcquisitionStatus = 'idle';
   private _last: AcquisitionProgress | null = null;
+  /** One id for every worker this client spawns (the sidecar's `inProgress.owner`), so a respawned worker is not "another browser". */
+  readonly ownerId: string = newOwnerId();
 
   constructor(private readonly makeWorker: () => WorkerLike = defaultWorker, private readonly persist: () => Promise<boolean | null> = requestPersistentStorage) {}
 
@@ -146,7 +155,7 @@ export class GameFilesClient {
     const result = req.source === 'mega'
       ? await this.call<AcquisitionResult>('job', (id) => {
         const { source: _s, ...options } = req as { source: 'mega' } & MegaStartOptions;
-        return { type: 'start-mega', id, options, storagePersisted };
+        return { type: 'start-mega', id, options, storagePersisted, owner: this.ownerId };
       })
       : await this.call<LocalImportResult>('job', (id) => ({ type: 'import-local', id, files: req.files, storagePersisted }));
     // A refusal because a job is already running must not overwrite that job's live status.
@@ -164,7 +173,7 @@ export class GameFilesClient {
   async moveToFolder(o: { handle: FolderTargetHandle }): Promise<MoveResult> {
     const wasActive = ACTIVE.includes(this._status);
     if (!wasActive) this._status = 'checking';
-    const result = await this.call<MoveResult>('move', (id) => ({ type: 'move-to-folder', id, handle: o.handle }));
+    const result = await this.call<MoveResult>('move', (id) => ({ type: 'move-to-folder', id, handle: o.handle, owner: this.ownerId }));
     if (!result.busy) this._status = result.status;
     else if (!wasActive) this._status = 'idle';
     return result;
@@ -203,8 +212,17 @@ export class GameFilesClient {
     return this.call<DatStateV1 | null>('state', (id) => ({ type: 'read-state', id }));
   }
 
+  /**
+   * Terminate the worker NOW, without waiting for its job to unwind: every pending call resolves as if the worker had
+   * stopped (jobs: status 'error', WORKER_STOPPED_MESSAGE), and the next call spawns a fresh worker. Progress is kept
+   * (each range is saved as it finishes). The escape for a Cancel the worker never answers.
+   */
+  forceStop(): void {
+    if (this.worker) this.workerFailed(this.worker);
+  }
+
   /** Stop the worker. Pending calls resolve (as if the worker had stopped) instead of hanging. */
   dispose(): void {
-    if (this.worker) this.workerFailed(this.worker);
+    this.forceStop();
   }
 }

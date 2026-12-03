@@ -25,7 +25,7 @@ import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPic
 import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } from './state.js';
 
 /** What the controller needs from GameFilesClient (the real one satisfies it; tests pass a fake). */
-export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
+export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'forceStop' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
 
 export interface FilesFlowDeps {
   client: () => FilesClientLike;
@@ -45,7 +45,18 @@ export interface FilesFlowDeps {
   win?: unknown;
   /** Test seams of "Move to a folder" (files/moveRoute.ts). */
   move?: MoveRouteDeps;
+  /** Clock for the stall check (default Date.now). Test seam. */
+  now?: () => number;
+  /** How long a running download may show no progress before "Restart download" is offered (default 60000). */
+  stallMs?: number;
+  /** How often the stall check runs (default 1000). */
+  stallCheckMs?: number;
+  /** How long after Cancel the worker may take to stop before it is terminated (default 5000). */
+  cancelGraceMs?: number;
 }
+
+/** The route of the running download, kept so "Restart download" can run the same one without a new consent tick. */
+type Route = { kind: 'mega' } | { kind: 'folder'; handle: FolderTargetHandle } | { kind: 'local'; files: File[] };
 
 const ROLE_ORDER: readonly FileRole[] = ['local', 'cell', 'portal'];
 
@@ -65,7 +76,7 @@ export function rowsFrom(perFile: readonly FileProgress[]): FileRow[] {
 
 export function downloadingFrom(p: AcquisitionProgress): FilesState {
   const pct = p.bytesTotal > 0 ? Math.min(100, Math.floor((p.bytesDone / p.bytesTotal) * 100)) : 0;
-  return { kind: 'downloading', source: p.source, pct, bytesDone: p.bytesDone, bytesTotal: p.bytesTotal, etaSeconds: p.etaSeconds, rows: rowsFrom(p.perFile) };
+  return { kind: 'downloading', source: p.source, pct, bytesDone: p.bytesDone, bytesTotal: p.bytesTotal, etaSeconds: p.etaSeconds, rows: rowsFrom(p.perFile), rateBps: p.rateBps };
 }
 
 const startingDownload = (source: 'mega' | 'local'): FilesState =>
@@ -80,6 +91,19 @@ export class FilesFlow {
   private reconnect: Extract<FolderScreen, { kind: 'reconnect' }> | null = null;
   /** The folder the last download into a folder stopped on: what "Use these files" binds. */
   private downloadFolder: FolderTargetHandle | null = null;
+  // -- the running download: stall check, Cancel escalation, Restart ---------------
+  private route: Route | null = null;
+  private runActive = false;
+  private runWaiters: Array<() => void> = [];
+  private stopping = false;
+  private restarting = false;
+  /** Set when WE terminated the worker: the run's "worker stopped" result is then not an error to show. */
+  private forced: 'cancel' | 'restart' | null = null;
+  private stallTimer: ReturnType<typeof setInterval> | null = null;
+  private graceTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastAdvance = 0;
+  private lastKey = '';
+  private paused = false;
 
   constructor(private readonly store: Store, private readonly deps: FilesFlowDeps) {}
 
@@ -267,19 +291,21 @@ export class FilesFlow {
   /** The ONLY place a mega start into the browser is sent. */
   private async runDownload(): Promise<void> {
     this.busy = true;
+    this.beginRun({ kind: 'mega' });
     this.stopPoll();
     this.set(startingDownload('mega'));
     const client = this.deps.client();
-    this.unsub = client.onProgress((p) => { if (this.store.get().files.kind === 'downloading') this.set(downloadingFrom(p)); });
+    this.unsub = client.onProgress((p) => this.progress(p));
     try {
       const r = await client.start({ source: 'mega', consent: true });
       this.finish(r, r.status === 'cancelled' ? null : r.error ?? null);
-    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; this.endRun(); }
   }
 
   /** The download into the folder the player picked (folderRoute.startFolderDownload). A folder refusal keeps the consent. */
   private async runFolderDownload(handle: FolderTargetHandle): Promise<void> {
     this.busy = true;
+    this.beginRun({ kind: 'folder', handle });
     this.stopPoll();
     const client = this.deps.client();
     try {
@@ -287,7 +313,7 @@ export class FilesFlow {
         deps: this.deps.route,
         onStarting: () => {
           this.set(startingDownload('mega'));
-          this.unsub = client.onProgress((p) => { if (this.store.get().files.kind === 'downloading') this.set(downloadingFrom(p)); });
+          this.unsub = client.onProgress((p) => this.progress(p));
         },
       });
       if (out.kind === 'result') { this.finish(out.result, out.result.status === 'cancelled' ? null : out.result.error ?? null); return; }
@@ -297,7 +323,7 @@ export class FilesFlow {
         kind: 'choose', consent: true, error: out.notice.text, download: { folderName: out.notice.folderName, useFiles: out.notice.useFiles },
         ...(f.kind === 'choose' && f.folder ? { folder: f.folder } : {}),
       });
-    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; this.endRun(); }
   }
 
   /**
@@ -367,26 +393,120 @@ export class FilesFlow {
 
   async startLocal(files: File[]): Promise<void> {
     if (this.busy || this.store.get().files.kind === 'downloading') return;
+    await this.runLocal(files);
+  }
+
+  private async runLocal(files: File[]): Promise<void> {
     this.busy = true;
+    this.beginRun({ kind: 'local', files });
     this.stopPoll();
     this.set(startingDownload('local'));
     const client = this.deps.client();
-    this.unsub = client.onProgress((p) => { if (this.store.get().files.kind === 'downloading') this.set(downloadingFrom(p)); });
+    this.unsub = client.onProgress((p) => this.progress(p));
     try {
       const r: LocalImportResult = await client.start({ source: 'local', files });
-      const perFile = r.files.filter((x) => x.error).map((x) => x.error as string);
+      const perFile = (r.files ?? []).filter((x) => x.error).map((x) => x.error as string);
       this.finish(r, r.ok ? null : perFile.join(' ') || r.error || null);
-    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; this.endRun(); }
   }
 
-  /** "Cancel download": stops the job; the pending start() then resolves as cancelled and the choice returns. */
+  /**
+   * "Cancel download": stops the job; the pending start() then resolves as cancelled and the choice returns. The screen
+   * never depends on the worker answering: when the run has not ended within cancelGraceMs, the worker is terminated
+   * (GameFilesClient.forceStop; progress is kept) and the choice returns all the same.
+   */
   async cancel(): Promise<void> {
-    if (this.store.get().files.kind !== 'downloading') return;
+    const f = this.store.get().files;
+    if (f.kind !== 'downloading' || this.stopping || this.restarting) return;
+    this.stopping = true;
+    this.set({ ...f, stopping: true });
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = null;
+      if (!this.runActive) return;
+      this.forced = 'cancel';
+      this.deps.client().forceStop();
+    }, this.deps.cancelGraceMs ?? 5000);
     await this.deps.client().cancel();
+  }
+
+  /**
+   * "Restart download" (offered while stalled): terminates the worker, waits for the run to unwind, then runs the same
+   * route again without a new consent tick. It resumes from the kept progress.
+   */
+  async restartDownload(): Promise<void> {
+    const f = this.store.get().files;
+    const route = this.route;
+    if (f.kind !== 'downloading' || !f.stalled || this.stopping || this.restarting || !route || !this.runActive) return;
+    this.restarting = true;
+    this.forced = 'restart';
+    this.set({ ...f, stopping: true });
+    const unwound = new Promise<void>((resolve) => this.runWaiters.push(resolve));
+    this.deps.client().forceStop();
+    await unwound;
+    this.restarting = false;
+    this.forced = null;
+    if (this.store.get().files.kind === 'ready') return;
+    if (route.kind === 'mega') await this.runDownload();
+    else if (route.kind === 'folder') await this.runFolderDownload(route.handle);
+    else await this.runLocal(route.files);
+  }
+
+  private beginRun(route: Route): void {
+    this.route = route;
+    this.runActive = true;
+    this.stopping = false;
+    this.forced = null;
+    this.paused = false;
+    this.lastKey = '';
+    this.lastAdvance = this.clock();
+    this.clearRunTimers();
+    this.stallTimer = setInterval(() => this.checkStall(), this.deps.stallCheckMs ?? 1000);
+  }
+
+  private endRun(): void {
+    this.runActive = false;
+    this.stopping = false;
+    this.clearRunTimers();
+    for (const w of this.runWaiters.splice(0)) w();
+  }
+
+  private clearRunTimers(): void {
+    if (this.stallTimer !== null) { clearInterval(this.stallTimer); this.stallTimer = null; }
+    if (this.graceTimer !== null) { clearTimeout(this.graceTimer); this.graceTimer = null; }
+  }
+
+  private clock(): number { return (this.deps.now ?? Date.now)(); }
+
+  /** A progress event of the running download: what advanced (bytes, or file bytes written; a drop is a retry) clears the stall. */
+  private progress(p: AcquisitionProgress): void {
+    const prev = this.store.get().files;
+    if (prev.kind !== 'downloading') return;
+    const key = `${p.bytesDone}/${p.perFile.reduce((n, f) => n + f.written, 0)}`;
+    const resumed = this.paused && p.status !== 'paused';
+    this.paused = p.status === 'paused';
+    const advanced = key !== this.lastKey || resumed;
+    if (advanced) { this.lastKey = key; this.lastAdvance = this.clock(); }
+    const next = downloadingFrom(p);
+    if (next.kind !== 'downloading') return;
+    if (this.stopping || this.restarting) next.stopping = true;
+    if (!advanced && prev.stalled) { next.stalled = true; if (prev.idleSeconds !== undefined) next.idleSeconds = prev.idleSeconds; }
+    this.set(next);
+  }
+
+  private checkStall(): void {
+    const f = this.store.get().files;
+    if (f.kind !== 'downloading' || this.paused || this.stopping || this.restarting) return;
+    const idleMs = this.clock() - this.lastAdvance;
+    if (idleMs < (this.deps.stallMs ?? 60000)) return;
+    const idleSeconds = Math.floor(idleMs / 1000);
+    if (f.stalled && f.idleSeconds === idleSeconds) return;
+    this.set({ ...f, stalled: true, idleSeconds });
   }
 
   private finish(r: AcquisitionResult, error: string | null): void {
     if (r.ok) { this.becomeReady(r.state?.storagePersisted === false); return; }
+    if (this.forced === 'restart') return; // the run is started again at once
+    if (this.forced === 'cancel') { this.set({ kind: 'choose', consent: false, error: null }); return; } // the player asked to stop
     this.set({ kind: 'choose', consent: false, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed });
     if (r.busy) this.startPoll();
   }
@@ -415,7 +535,7 @@ export class FilesFlow {
     }, this.deps.busyPollMs ?? 3000);
   }
 
-  dispose(): void { this.stopPoll(); this.unsub?.(); this.unsub = null; }
+  dispose(): void { this.stopPoll(); this.clearRunTimers(); this.unsub?.(); this.unsub = null; }
 }
 
 async function defaultLockHeld(): Promise<boolean | null> {

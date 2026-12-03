@@ -97,6 +97,8 @@ export interface MegaDownloadDeps {
   wallNow?: () => number;
   /** Folder target: sidecar heartbeat period (default SIDECAR_HEARTBEAT_MS). */
   heartbeatMs?: number;
+  /** Folder target: the page-stable owner id for the sidecar marker (FolderSessionDeps.owner). */
+  owner?: string;
   /** Folder target: store the binding on success (default folderBinding.setFolderBinding). */
   saveBinding?: (b: FolderBindingV1) => Promise<void>;
   /** Folder target: the sample pins a committed file is checked against for the binding (default DAT_SAMPLE_PINS). */
@@ -165,7 +167,7 @@ export class MegaDownload {
       if (t?.kind !== 'folder' || !t.handle || typeof t.handle.getFileHandle !== 'function') throw new Error('the download target must be { kind: \'folder\', handle }');
       this.folder = folderOutputTarget(t.handle, deps.folderWriteBatchBytes);
       this.output = this.folder;
-      this.session = new FolderSession(this.folder, { pins: this.archive.pins, wallNow: deps.wallNow, saveBinding: deps.saveBinding, samplePins: deps.samplePins });
+      this.session = new FolderSession(this.folder, { pins: this.archive.pins, wallNow: deps.wallNow, saveBinding: deps.saveBinding, samplePins: deps.samplePins, owner: deps.owner });
     } else {
       this.folder = null;
       this.session = null;

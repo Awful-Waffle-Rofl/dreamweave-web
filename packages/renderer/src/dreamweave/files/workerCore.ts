@@ -97,7 +97,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       case 'import-local': {
         await runJob<AcquisitionResult>(msg.id, async (s, mine, onProgress) => {
           if (msg.type === 'start-mega') {
-            const mega = new MegaDownload({ store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate }, msg.options);
+            const mega = new MegaDownload({ store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, msg.options);
             mine.mega = mega;
             return mega.run(mine.abort.signal, msg.storagePersisted);
           }
@@ -107,7 +107,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       }
       case 'move-to-folder': {
         await runJob<MoveResult>(msg.id, (s, mine, onProgress) =>
-          moveBrowserCopyToFolder(msg.handle, { ...deps.move, store: s, onProgress, gate: mine.gate }, mine.abort.signal), busyMove, (e) => failedMove(e));
+          moveBrowserCopyToFolder(msg.handle, { ...deps.move, store: s, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, mine.abort.signal), busyMove, (e) => failedMove(e));
         return;
       }
       case 'remove-browser-copy': {
