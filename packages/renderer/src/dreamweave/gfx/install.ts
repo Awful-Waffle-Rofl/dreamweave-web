@@ -40,6 +40,7 @@ import { installClouds } from './clouds/index.js';
 import { installSkyDetail } from './skydetail/index.js';
 import { installHaze } from './haze/index.js';
 import { installFarShading } from './farshading/index.js';
+import { installHorizon } from './horizon/index.js';
 import { installSmooth } from './smooth/index.js';
 import { installWater } from './water/index.js';
 import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderRegistry.js';
@@ -110,15 +111,22 @@ export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights
 
 /**
  * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4 and its High sun aim, Phase 5, cloud detail,
- * sky detail, the Veil night sky, clear nights (after the Veil: both read the star dome), far haze, far shading, the
- * cut-out edges, then Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun light toward the visible disc right
- * after the lamps read their daylight gain from the retail light, so the clouds' forward scatter, the water glint, the
+ * sky detail, the Veil night sky, clear nights (after the Veil: both read the star dome), the horizon ring, far haze, far
+ * shading, the cut-out edges, then Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun light toward the visible
+ * disc right after the lamps read their daylight gain from the retail light, so the clouds' forward scatter, the water glint, the
  * High mirror and the world draw all see the disc. Far haze comes after every sky layer: its sky probe renders in its own
  * `before` and must see the sky as this frame draws it (the Veil shown, the retail dome hidden, the clouds thinned by clear
- * nights, haze/index.ts). Water is LAST so its frame hook (the High mirror) runs after every other phase has set up the
- * frame, far haze's camera far plane included.
+ * nights, haze/index.ts). The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
+ * farState.ringDrawnM, so the ring publishes this frame's values first and haze never runs a frame behind them. Install order
+ * alone does not keep the fog off a dropped ring: haze's ease takes 1 s. What does is ringDrawnM: when a teleport drops the
+ * ring, both values are null in the same frame and haze snaps its fog end in to its goal and re-applies the fog at once
+ * (haze/index.ts, SkyboxRenderer.reapplyFog). The ring does read what haze writes in `before`, one frame late:
+ * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
+ * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
+ * Water is LAST so its frame hook (the High mirror) runs after every other phase has set up the frame, far haze's camera
+ * far plane included.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHaze, installFarShading, installFoliage, installWater];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installFarShading, installFoliage, installWater];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

@@ -239,7 +239,7 @@ export function button(doc: Document, label: string, o: ButtonOptions = {}): HTM
 export interface TextInput { wrap: HTMLElement; input: HTMLInputElement; toggle: HTMLButtonElement | null }
 /** A labelled text input; `toggle` adds the Show/Hide button of a password field (labels from the caller). */
 export function textField(doc: Document, o: {
-  id: string; label: string; type?: 'text' | 'password'; autocomplete: string; placeholder?: string; value?: string;
+  id: string; label: string; type?: 'text' | 'password'; autocomplete: string; name?: string; placeholder?: string; value?: string;
   showLabel?: string; hideLabel?: string; showAria?: string; onInput?: (v: string) => void;
 }): TextInput {
   const field = h(doc, 'div', 'dwfd-field');
@@ -249,6 +249,7 @@ export function textField(doc: Document, o: {
   input.id = o.id;
   input.type = o.type ?? 'text';
   input.setAttribute('autocomplete', o.autocomplete);
+  if (o.name) input.name = o.name; // password managers and form history key on the name
   if (o.placeholder) input.placeholder = o.placeholder;
   input.value = o.value ?? '';
   input.addEventListener('input', () => o.onInput?.(input.value));

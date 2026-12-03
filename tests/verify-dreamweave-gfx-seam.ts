@@ -43,6 +43,7 @@ import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/in
 import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import { installFarShading } from '../packages/renderer/src/dreamweave/gfx/farshading/index.js';
+import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
 import { createHazeStep } from '../packages/renderer/src/dreamweave/gfx/haze/shader.js';
 import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
@@ -664,8 +665,8 @@ function host(): GfxSceneHost & { scene: THREE.Scene } {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are the five phase installers, cloud detail, sky detail, the Veil, clear nights, far haze, far shading, the cut-out edges, water and the sun aim, each called once with the runtime', () => {
-    expect(GFX_FEATURES).toHaveLength(14);
+  it('the default features are the five phase installers, cloud detail, sky detail, the Veil, clear nights, the horizon ring, far haze, far shading, the cut-out edges, water and the sun aim, each called once with the runtime', () => {
+    expect(GFX_FEATURES).toHaveLength(15);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), setShaderExtension: () => {}, features });
     for (const f of features) { expect(f).toHaveBeenCalledTimes(1); expect(f).toHaveBeenCalledWith(inst.runtime); }
@@ -772,6 +773,29 @@ describe('Wave B seam: the world env', () => {
   it('NULL_ENV defaults for the far-haze accessors: no camera, draw distance 8, no fog host, fog on, not map view', () => {
     expect([NULL_ENV.camera(), NULL_ENV.effectiveDrawDistance(), NULL_ENV.fogHost(), NULL_ENV.distanceFogEnabled(), NULL_ENV.mapView()])
       .toEqual([null, 8, null, true, false]);
+  });
+
+  it('NULL_ENV and an env without the horizon sources have no land heights and no terrain centre', () => {
+    expect([NULL_ENV.landHeights(), NULL_ENV.terrainCentre()]).toEqual([null, null]);
+    const env = createGfxWorldEnv({
+      skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
+      serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+    });
+    expect([env.landHeights(), env.terrainCentre()]).toEqual([null, null]);
+  });
+
+  it('createGfxWorldEnv passes the land heights through and reads the terrain centre live', () => {
+    const land = { read: () => null, colorOf: (): [number, number, number] => [0, 0, 0] };
+    let centre: { blockX: number; blockY: number } | null = null;
+    const terrain = { getLoadedMeshes: () => new Map(), getLoadRadius: () => 3, getLoadedCentre: () => centre };
+    const env = createGfxWorldEnv({
+      skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
+      serverObjects: () => null, playerRoot: () => null, equipment: () => null, terrain: () => terrain, landHeights: () => land,
+    });
+    expect(env.landHeights()).toBe(land);
+    expect(env.terrainCentre()).toBeNull();
+    centre = { blockX: 12, blockY: 34 };
+    expect(env.terrainCentre()).toEqual({ x: 12, y: 34 });
   });
 
   it('createGfxWorldEnv reads the camera, draw distance, fog host, fog and map-view state live', () => {
@@ -1332,8 +1356,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, sky detail, the Veil, clear nights, far haze, far shading, the cut-out edges and water (last), with the sun aim right after shadows', () => {
-    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHaze, installFarShading, installFoliage, installWater]);
+  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, sky detail, the Veil, clear nights, the horizon ring, far haze, far shading, the cut-out edges and water (last), with the sun aim right after shadows', () => {
+    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installFarShading, installFoliage, installWater]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])

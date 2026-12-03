@@ -13,7 +13,7 @@
  *    under `--throttle N` (CDP CPU throttling, a stand-in for a slow laptop CPU):
  *      steady  `--steady SECS` of running in a tight circle (W+D) where everything is
  *              already loaded: the per-frame cost with nothing loading;
- *      run     SECS of running straight on `--yaw DEG` (0 = north), crossing
+ *      run     SECS of running straight on `--yaw DEG`, crossing
  *              landblocks; the probe turns 90° when the character stops moving.
  *    For each phase it reports long-task ms per minute (the same PerformanceObserver
  *    'longtask' sum the first_minute telemetry sends as longTaskMs), the worst task,
@@ -21,8 +21,12 @@
  *    whole phase's self time by area (tools/lib/profile-area.ts), and the functions
  *    (inclusive + self) that ran inside long tasks, summed, per minute.
  *
+ * --yaw is acDebug.setPlayerYaw's yaw in degrees. The character runs along (-sin yaw, -cos yaw) in world
+ * x (east) / z (north) (main.ts OutdoorMovement forward), so 0 = SOUTH, 90 = WEST, 180 = north, 270 = EAST.
+ * The default 90 runs west (kept so older run files stay comparable); pass --yaw 270 to run east. Measured
+ * 2026-12-03 at 58.5N 10.3W: --yaw 90 moved x 21986 -> 21895, --yaw 270 moved x 21998 -> 22091.
  * SwiftShader makes GPU-bound frames slow everywhere: use --gpu for frame numbers.
- * Usage: npx tsx tools/hitch-probe.ts [--stops Arwic,Cragstone] [--min-ms 100] [--gpu] [--profiler-settle-ms 2000]
+ * Usage: npx tsx tools/hitch-probe.ts [--stops Arwic,Cragstone] [--min-ms 100] [--gpu] [--attach http://127.0.0.1:9345] [--profiler-settle-ms 2000]
  *          [--run 60 --steady 20 --yaw 90 --throttle 4] [--draw-distance 3] [--pin-adapt]
  *          [--eval 'js run once after arrival (A/B toggles)'] [--tag name]
  *   --draw-distance N  set Landscape Draw Distance (the reporter's adaptive steps had it at 3).
@@ -83,7 +87,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Page } from 'playwright';
-import { REPO, adminCommand, enterWorld, gameUrl, watchSessionEvents } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
@@ -95,7 +99,7 @@ const STOPS = (arg('stops') ?? 'Arwic').split(',');
 const MIN_MS = Number(arg('min-ms') ?? 100);
 const RUN_SECS = arg('run') ? Number(arg('run')) : 0;
 const STEADY_SECS = Number(arg('steady') ?? 20);
-const YAW_DEG = Number(arg('yaw') ?? 90);
+const YAW_DEG = Number(arg('yaw') ?? 90); // 90 = WEST (0 = south, 270 = east): see the header
 const THROTTLE = Number(arg('throttle') ?? 1);
 const DRAW_DISTANCE = arg('draw-distance') ? Number(arg('draw-distance')) : null;
 const PIN_ADAPT = args.includes('--pin-adapt');
@@ -119,7 +123,8 @@ const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 const targetErr = localTargetError(gameUrl({ role: 'perf' }));
 if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
 // The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (tools/lib/account-lock.ts).
-const { browser, page } = await enterWorld({ gpu: args.includes('--gpu'), role: 'perf', needsStaff: true });
+// --attach / AC_ATTACH (sessionArgs): drive an already-running browser, e.g. Windows Edge on the real GPU from WSL.
+const { browser, page } = await enterWorld({ ...sessionArgs(), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 /** Teleport commands whose LoginComplete wait ran out (the run is then invalid). */

@@ -653,7 +653,7 @@ function transAdjust(
 }
 
 /** Vertex normals from the unit face normals (calc_lighting's equal weights, as buildGeometry). */
-export function computeSmoothNormals(positions: Float32Array, indices: Uint16Array): Float32Array {
+export function computeSmoothNormals(positions: Float32Array, indices: Uint16Array | Uint32Array): Float32Array {
   const normals = new Float32Array(positions.length);
   for (let i = 0; i < indices.length; i += 3) {
     const i0 = indices[i] * 3;

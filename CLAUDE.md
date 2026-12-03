@@ -36,6 +36,14 @@ Read `NOTICE.md` for what this fork is and is not.
 - Keep upstream files' diffs minimal: put DreamWeave code under `dreamweave/` and call it from guarded hook
   points (`isDreamWeave()`), so upstream merges stay easy.
 - ASCII hyphens only in code, docs, commits and player-facing text.
+- The front door (`packages/renderer/src/dreamweave/frontdoor/`) is the LIVE sign-in, character select and
+  creation path; the engine's own select and creation screens are deprecated (owner ruling 2026-12-02). Build and
+  test pre-game work (warm-up, HUD prewarm, audio init) on the door path, and add nothing new to the old screens.
+  Never infer the door's status from the code default or the committed env files: it is opt-in there
+  (`deploy/web/entrypoint.sh:37-38`), and the live stage env turns it on with `ACJS_FRONT_DOOR=1` (ACE
+  `deploy/stage/docker-compose.yml:163-165`). Prod's `dw-web` does not set it yet, by design, until the prod web
+  client is enabled. Perf tools that log in by URL (`?ace&account=..`) skip the door, so their pre-game numbers
+  are not door-path numbers.
 
 ## Tests
 

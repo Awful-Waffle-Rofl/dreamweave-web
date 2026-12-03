@@ -97,8 +97,8 @@ describe('fog reach math', () => {
     e.set(6000);
     expect(e.step(0.5)).toBe(4200);
   });
-  it('farState starts with no ring and the retail Sunny fog end', () => {
-    expect(farState).toEqual({ ringOuterM: null, fogEndM: 2400 });
+  it('farState starts with no ring, the retail Sunny fog end, and a no-ring Sunny goal', () => {
+    expect(farState).toEqual({ ringOuterM: null, ringDrawnM: null, fogEndM: 2400, fogGoalM: 2400, fogGoalRingM: null });
   });
 });
 
@@ -1295,6 +1295,9 @@ describe('haze colour: review fixes (environs fade, gated probe, rendering camer
       expect([trans, r.u().dwHazeOn!.value]).toEqual([trans, want]);
     }
     expect(r.infos.haze!()).toMatchObject({ colour: 'override' });
+    // The report carries the fog goal and the ring it used (logged per capture by the live tools).
+    expect(r.infos.haze!()).toMatchObject({ fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM });
+    expect(typeof (r.infos.haze!() as { fogGoal: unknown }).fogGoal).toBe('number');
     r.w.override = false; r.w.trans = 0; // clearing snaps back, as retail does
     r.frame();
     expect(r.u().dwHazeOn!.value).toBe(1);

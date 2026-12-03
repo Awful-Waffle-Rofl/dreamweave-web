@@ -27,7 +27,7 @@ import {
   PROGRAM_ORIGINS, installWarmCensus, originOf, textureBytes, type CensusProgram, type CensusRenderer,
 } from '../packages/renderer/src/dreamweave/perf/WarmCensus.js';
 import {
-  DOOR_MARKS_JS, DOOR_MAX_ATTEMPTS, DOOR_RELEASE_MS, launchModeOf, runtimeConfigBody, loadRuntimeConfigBody, DOOR_SELECTORS, DOOR_SNAPSHOT_JS, doorAction, doorUrl, driveDoor, persistentLaunchArgs, withParams, gameUrl,
+  DOOR_MARKS_JS, DOOR_MAX_ATTEMPTS, DOOR_RELEASE_MS, launchModeOf, runtimeConfigBody, loadRuntimeConfigBody, DOOR_SELECTORS, DOOR_SNAPSHOT_JS, doorAction, doorUrl, driveDoor, persistentLaunchArgs, withParams, gameUrl, prepareDoorPage,
   type DoorSnapshot,
 } from '../tools/lib/game-session.ts';
 import { doorArgs, doorPasswordError, handoffMeasures, loginHitchMeasures, measureKind, warmCensusMeasures } from '../tools/lib/perf-measure-lib.ts';
@@ -599,6 +599,28 @@ describe('the warm census', () => {
 
   it('N2: a bad --runtime-config path or JSON throws from loadRuntimeConfigBody (called before the browser opens)', () => {
     expect(() => loadRuntimeConfigBody('/nonexistent/dir/cfg.json')).toThrow();
+  });
+
+  it('N3: prepareDoorPage installs the runtime-config route after the file import and before the door load (also when the import is skipped)', async () => {
+    const run = async (door: boolean, importResult: string) => {
+      const log: string[] = [];
+      const page = {
+        goto: async (u: string) => { log.push(`goto ${u}`); },
+        route: async (g: string) => { log.push(`route ${g}`); },
+      };
+      const r = await prepareDoorPage(page as never, {
+        door, runtimeConfigBody: door ? '{"frontDoor":true}' : null, importOffUrl: 'http://x/?door=0', targetUrl: 'http://x/door',
+        importFn: async () => { log.push('import'); return importResult; },
+      });
+      return { log, r };
+    };
+    const imported = await run(true, 'imported');
+    expect(imported.r).toBe('imported');
+    expect(imported.log).toEqual(['goto http://x/?door=0', 'import', 'route **/config.json', 'goto http://x/door']);
+    const skipped = await run(true, 'not-needed');
+    expect(skipped.log).toEqual(['goto http://x/?door=0', 'import', 'route **/config.json', 'goto http://x/door']);
+    const noDoor = await run(false, 'disabled');
+    expect(noDoor.log).toEqual(['goto http://x/door', 'import']);
   });
 
   it('F6: a warm root that is not in the scene still attributes its programs by origin (a terrain mesh counts as terrain)', () => {

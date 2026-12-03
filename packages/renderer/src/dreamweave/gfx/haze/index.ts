@@ -134,6 +134,7 @@ export function createHazeInstaller(
       fresh = false;
       ease.snap(retailFar);
       target = retailFar;
+      farState.fogGoalM = retailFar; farState.fogGoalRingM = null;
       if (now) {
         host?.restoreRetailFog?.();
         holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(null);
@@ -212,10 +213,19 @@ export function createHazeInstaller(
           ? effectiveFogEnd({ retailFar, target: scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar), drawDistanceBlocks: env.effectiveDrawDistance(), loadedDrawDistanceBlocks: env.loadedDrawDistance(), ringOuterM: farState.ringOuterM })
           : retailFar;
         if (Math.abs(goal - target) >= 1) { target = goal; ease.set(goal); }
+        if (engaged && farState.ringOuterM === null && farState.ringDrawnM === null && ease.value > goal + 1) {
+          // No horizon ring is drawn (a teleport dropped it, or none was ever built) and the fog still reaches past the grid
+          // edge it now has to hide: snap in, and re-apply the fog now rather than on the next tick. A shed keeps easing,
+          // because the ring stays drawn (ringDrawnM set) until the ease is done.
+          ease.snap(goal);
+          host.reapplyFog?.();
+        }
+        farState.fogGoalM = target; farState.fogGoalRingM = farState.ringOuterM;
         if (!engaged) { host.setFogExtension(extension); engaged = true; fresh = true; holdLeft = 0; /* applied kept: the fog may still show the last value until the next tick */ }
       } else {
         if (!engaged) { lastReason = guard; return; }
         if (Math.abs(retailFar - target) >= 1) { target = retailFar; ease.set(retailFar); }
+        farState.fogGoalM = target; farState.fogGoalRingM = null;
       }
       ease.step(dt);
       if (Math.abs(ease.value - target) < 1) ease.snap(target);
@@ -238,7 +248,7 @@ export function createHazeInstaller(
       if (!e.haze) dropProbe();
       if (sameEffects(e, NO_EFFECTS)) {
         if (engaged || holdLeft > 0 || farState.fogEndM !== retailFar) release(true);
-        else setPlane(null);
+        else { setPlane(null); farState.fogGoalM = retailFar; farState.fogGoalRingM = null; }
         applied = 0;
         lastT = null;
       }
@@ -247,7 +257,7 @@ export function createHazeInstaller(
       const tier = rt.state().active;
       return {
         on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar) : null,
-        fogEnd: ease.value, far: rt.env().camera()?.far ?? null, retailNear,
+        fogEnd: ease.value, fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM, far: rt.env().camera()?.far ?? null, retailNear,
         colour: colourReason, probeRefreshes: refreshes, hazeProbe: probeSwitch, hazeOn: uniforms.dwHazeOn.value,
       };
     });

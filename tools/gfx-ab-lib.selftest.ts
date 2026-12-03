@@ -4,9 +4,9 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, REAP_PEEK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
-import { FARSHADING_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
+import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
@@ -18,6 +18,7 @@ import {
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
+setTimeout(() => { console.error('selftest watchdog: still running after 60 s (a leaked ref timer or a hang)'); process.exit(1); }, 60_000).unref();
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -89,8 +90,8 @@ const on = (e: object): string[] => Object.entries(e).filter(([, v]) => v === tr
 eq('classic: preset classic, every effect off', [variantSpec('classic').preset, on(variantSpec('classic').effects)], ['classic', []]);
 eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));
 eq('low: its ten effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading']]);
-eq('medium: low plus ao, bloom, lights, waterdetail', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'waterdetail', 'haze', 'farShading']);
-eq('high: all seventeen', on(variantSpec('high').effects).length, 17);
+eq('medium: low plus ao, bloom, lights, waterdetail, horizon', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'waterdetail', 'haze', 'farShading', 'horizon']);
+eq('high: all eighteen', on(variantSpec('high').effects).length, 18);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
 eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
@@ -99,13 +100,13 @@ eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx
 eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed', 'fx:watermirror-fullrate', 'fx:watermirror-all-levers', 'fx:low-nowater', 'fx:haze-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed', 'fx:watermirror-fullrate', 'fx:watermirror-all-levers', 'fx:low-nowater', 'fx:haze-probe', 'fx:horizon-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
 eq('the lever switches are the renderer\'s three names, each with a default of off', WATER_MIRROR_LEVER_SWITCHES.map((k) => DEBUG_DEFAULTS[k]), [false, false, false]);
 eq('fx:watermirror-fullrate: high, ONLY watermirror on, the full-rate switch on (plain fx:watermirror is the shipped half rate)', [variantSpec('fx:watermirror-fullrate').preset, on(variantSpec('fx:watermirror-fullrate').effects), variantSpec('fx:watermirror-fullrate').debug, variantSpec('fx:watermirror').debug], ['high', ['watermirror'], { waterMirrorFullRate: true }, {}]);
 eq('fx:watermirror-all-levers: high, ONLY watermirror on, quarter res and terrain only on the shipped half rate (full rate stays off)', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true }]);
 eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
 eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water and haze probes off; the water moon glint and sky capture on, the sky probe, full rate and wall clock off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync, foliageMipsSync and waterSkySyncCompile, off as shipped; the water night look values as shipped: body 0.35, cap 0.3, boost 0.35)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false, waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35 });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water, haze and horizon probes off; the water moon glint and sky capture on, the sky probe, full rate and wall clock off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync, foliageMipsSync and waterSkySyncCompile, off as shipped; the water night look values as shipped: body 0.35, cap 0.3, boost 0.35)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false, waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35 });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
@@ -122,14 +123,16 @@ eq('the night look values compile nothing: they share the High mirror key', [mir
   [mirrorKey('high'), ['waterNightBody', 'waterReflCap', 'waterNightReflBoost']]);
 throws('a modifier on an unknown capture', () => variantSpec('ultra+bloomInputCap=0'));
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
-eq('every variant carries all 17 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17]);
+eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
 eq('fx:foliage+foliageAA=0: high, ONLY foliage on, debug foliageAA off', [variantSpec('fx:foliage+foliageAA=0').preset, on(variantSpec('fx:foliage+foliageAA=0').effects), variantSpec('fx:foliage+foliageAA=0').debug], ['high', ['foliage'], { foliageAA: false }]);
 eq('fx:clouds-probe: high, ONLY clouds on, debug cloudsProbe on', [variantSpec('fx:clouds-probe').preset, on(variantSpec('fx:clouds-probe').effects), variantSpec('fx:clouds-probe').debug], ['high', ['clouds'], { cloudsProbe: true }]);
 eq('fx:skydetail-probe: high, ONLY skydetail on, debug skydetailProbe on', [variantSpec('fx:skydetail-probe').preset, on(variantSpec('fx:skydetail-probe').effects), variantSpec('fx:skydetail-probe').debug], ['high', ['skydetail'], { skydetailProbe: true }]);
 eq('fx:haze-probe: high, ONLY haze on, debug hazeProbe on', [variantSpec('fx:haze-probe').preset, on(variantSpec('fx:haze-probe').effects), variantSpec('fx:haze-probe').debug], ['high', ['haze'], { hazeProbe: true }]);
 eq('hazeProbe defaults off (what a reset restores)', DEBUG_DEFAULTS.hazeProbe, false);
+eq('fx:horizon-probe: high, ONLY horizon on, debug horizonProbe on', [variantSpec('fx:horizon-probe').preset, on(variantSpec('fx:horizon-probe').effects), variantSpec('fx:horizon-probe').debug], ['high', ['horizon'], { horizonProbe: true }]);
+eq('the far table judges the ring: fx:horizon vs fx:horizon-probe and low vs medium differ on far-hill, floors from the live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill' && (r.b === 'fx:horizon-probe' || r.b === 'medium')).map((r) => [r.a, r.b, r.expect, r.minPctOver]), [['fx:horizon', 'fx:horizon-probe', 'differs', HORIZON_PROBE_MIN_PCT], ['low', 'medium', 'differs', MEDIUM_VS_LOW_MIN_PCT]]);
 eq('the far table exists: base rows plus the haze rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
-eq('far-hill floors: haze 3% (two live runs measured 11.08/11.00 and 7.98/7.89), farShading from its live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill').map((r) => [r.a ?? 'classic', r.b, r.expect, r.minPctOver ?? null]), [['fx:haze', 'fx:haze-probe', 'differs', 3], ['fx:none', 'fx:haze', 'differs', 3], ['fx:none', 'fx:farShading', 'differs', FARSHADING_MIN_PCT]]);
+eq('far-hill floors: haze 3% (two live runs measured 11.08/11.00 and 7.98/7.89), farShading from its live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill' && (r.b === 'fx:haze-probe' || r.b === 'fx:haze' || r.b === 'fx:farShading')).map((r) => [r.a ?? 'classic', r.b, r.expect, r.minPctOver ?? null]), [['fx:haze', 'fx:haze-probe', 'differs', 3], ['fx:none', 'fx:haze', 'differs', 3], ['fx:none', 'fx:farShading', 'differs', FARSHADING_MIN_PCT]]);
 eq('fx:farShading: high, ONLY farShading on, no debug switch', [variantSpec('fx:farShading').preset, on(variantSpec('fx:farShading').effects), variantSpec('fx:farShading').debug], ['high', ['farShading'], {}]);
 eq('newSceneReport records the day group the pin reported (pin.name), and none when the pin names none', ((s) => [newSceneReport(s, { name: 'Clear' }).dayGroup, JSON.parse(JSON.stringify(newSceneReport(s, { name: 'Clear' }))).dayGroup, 'dayGroup' in newSceneReport(s, { name: null }), 'dayGroup' in newSceneReport(s, null), newSceneReport(s, { name: 'Sunny' }).rows.length])(runScenes('far').find((x) => x.name === 'far-hill-sunset')!), ['Clear', 'Clear', false, false, 0]);
 eq('far-hill-sunset pins a non-Sunny day group; far-hill keeps the stock Sunny pin', [runScenes('far').find((x) => x.name === 'far-hill')?.dayGroup, ((g) => typeof g === 'string' && g !== 'Sunny')(runScenes('far').find((x) => x.name === 'far-hill-sunset')?.dayGroup)], [undefined, true]);
@@ -526,7 +529,7 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
     let closed = false;
     const page = { async close() { calls.push('page'); closed = true; }, isClosed: () => closed };
     const browser = { async close() { calls.push('browser'); } };
-    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
+    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [], uncaughtException: [] };
     const exits: number[] = [];
     const host: SignalHost = {
       prependOnceListener: (sig, fn) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; handlers[sig].unshift(w); },
@@ -558,7 +561,7 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
 // --- a dead CDP link: page.close never settles, yet the first signal must still end the process; and a tool's own handler keeps the exit ---
 {
   const mk = (closeNeverSettles: boolean) => {
-    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [] };
+    const handlers: Record<string, Array<() => void>> = { SIGINT: [], SIGTERM: [], uncaughtException: [] };
     const exits: number[] = [];
     const mkW = (sig: string, fn: () => void) => { const w = () => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(); }; (w as { orig?: () => void }).orig = fn; return w; };
     const host: SignalHost = {
@@ -582,6 +585,284 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   t.emit('SIGINT');
   await new Promise((r) => setTimeout(r, 60));
   eq('a tool handler registered BEFORE the helper still owns the exit: the helper does not exit', [toolRan, t.exits], [['tool-cleanup'], []]);
+}
+
+// --- attach mode: the run closes the page IT opened on every exit path, never a pre-existing page, never the browser's own contexts ---
+{
+  const mk = () => {
+    const calls: string[] = [];
+    const mkPage = (name: string) => { let closed = false; return { name, async close() { calls.push(`close:${name}`); closed = true; }, isClosed: () => closed }; };
+    const owners = mkPage('owner-tab');
+    const created = mkPage('created');
+    const ctx = { newPage: async () => created, pages: () => [owners] };
+    const browser = { async close() { calls.push('browser-disconnect'); }, contexts: () => [ctx], newContext: async () => ctx };
+    const handlers: Record<string, Array<(a?: unknown) => void>> = { SIGINT: [], SIGTERM: [], uncaughtException: [] };
+    const exits: number[] = [];
+    const mkW = (sig: string, fn: (a?: unknown) => void) => { const w = (a?: unknown) => { handlers[sig] = handlers[sig].filter((x) => x !== w); fn(a); }; (w as { orig?: unknown }).orig = fn; return w; };
+    const host: SignalHost = {
+      once: (sig, fn) => { handlers[sig].push(mkW(sig, fn)); }, prependOnceListener: (sig, fn) => { handlers[sig].unshift(mkW(sig, fn)); },
+      removeListener: (sig, fn) => { handlers[sig] = handlers[sig].filter((x) => (x as { orig?: unknown }).orig !== fn); },
+      listenerCount: (sig) => handlers[sig].length, exit: (c) => { exits.push(c); },
+    };
+    return { calls, browser, host, handlers, exits, created };
+  };
+  const a = mk();
+  const pa = await openOwnAttachedPage(a.browser, a.host);
+  eq('attach: the page handed back is the one the tool created', pa === a.created, true);
+  await a.browser.close();
+  eq('attach, normal exit: the created page is closed, then the CDP link disconnects; the owner tab is untouched', a.calls, ['close:created', 'browser-disconnect']);
+  const b = mk();
+  await openOwnAttachedPage(b.browser, b.host);
+  await exitAfterClosingOwnPages(1, b.host);
+  eq('attach, failure exit (exitAfterClosingOwnPages): the created page is closed BEFORE the exit, owner tab untouched', [b.calls, b.exits], [['close:created'], [1]]);
+  const c = mk();
+  await openOwnAttachedPage(c.browser, c.host);
+  const printed: unknown[] = []; const realErr = console.error; console.error = (...a: unknown[]) => { printed.push(...a); };
+  const boom = new Error('top-level throw');
+  c.handlers.uncaughtException.forEach((w) => w(boom));
+  await new Promise((r) => setTimeout(r, 5));
+  console.error = realErr;
+  eq('attach, uncaught exception: the created page is closed (owner tab untouched), the error is printed, exit 1', [c.calls, c.exits, printed], [['close:created'], [1], [boom]]);
+  const o = mk();
+  await openOwnAttachedPage(o.browser, o.host);
+  o.host.once('uncaughtException', () => {}); // the tool owns uncaught errors: the helper must neither print nor exit
+  const printed2: unknown[] = []; console.error = (...a: unknown[]) => { printed2.push(...a); };
+  o.handlers.uncaughtException[0](boom);
+  await new Promise((r) => setTimeout(r, 5));
+  console.error = realErr;
+  eq('attach, uncaught exception with a tool handler present: page closed, no print, no exit', [o.calls, o.exits, printed2], [['close:created'], [], []]);
+  // a wedged CDP link: page.close never settles, the failure exit must still end (bounded)
+  const w = mk();
+  (w.created as { close: () => Promise<void> }).close = () => new Promise<void>(() => {});
+  const wb = w.browser; closeOwnPageWithBrowser(wb, w.created, w.host, 40);
+  const t0 = Date.now(); await exitAfterClosingOwnPages(1, w.host);
+  eq('attach, wedged close: the failure exit still exits 1 within the bound', [w.exits, Date.now() - t0 < 1000], [[1], true]);
+  // two attached sessions in one process, a REAL emit: Node copies the listener list and calls every handler in order (each once-handler removes itself first)
+  const twoSessions = async (toolHandler: boolean, sig: 'uncaughtException' | 'SIGTERM') => {
+    const t1 = mk(), t2 = mk();
+    for (const t of [t1, t2]) (t.created as { isClosed: () => boolean }).isClosed = () => false; // a page that never reports closed: only the memoised close keeps it to ONE page.close
+    const shared: SignalHost = t1.host;
+    if (toolHandler) shared.once(sig, () => {}); // the tool's own handler, registered BEFORE the helper as gfx-ab does
+    await openOwnAttachedPage(t1.browser, shared);
+    await openOwnAttachedPage(t2.browser, shared);
+    const printed: unknown[] = []; const re = console.error; console.error = (...a: unknown[]) => { printed.push(...a); };
+    const err = new Error('top-level throw');
+    [...t1.handlers[sig]].forEach((w) => w(sig === 'uncaughtException' ? err : undefined));
+    await new Promise((r) => setTimeout(r, 30));
+    console.error = re;
+    return { closes: [...t1.calls, ...t2.calls], exits: t1.exits, printed, err };
+  };
+  for (const sig of ['uncaughtException', 'SIGTERM'] as const) {
+    const withTool = await twoSessions(true, sig);
+    eq(`two attached sessions + a tool ${sig} handler (real emit): both pages closed once each, no print, no exit`, [withTool.closes, withTool.exits, withTool.printed], [['close:created', 'close:created'], [], []]);
+    const noTool = await twoSessions(false, sig);
+    eq(`two attached sessions, no tool handler, ${sig} (real emit): one close per page, one exit${sig === 'uncaughtException' ? ', one print' : ''}`, [noTool.closes, noTool.exits, noTool.printed], [['close:created', 'close:created'], [sig === 'uncaughtException' ? 1 : 130], sig === 'uncaughtException' ? [noTool.err] : []]);
+  }
+  const d = mk();
+  await openOwnAttachedPage(d.browser, d.host);
+  d.handlers.SIGTERM.forEach((w) => w());
+  await new Promise((r) => setTimeout(r, 5));
+  eq('attach, SIGTERM: the created page is closed, the browser is not disconnected by the handler, exit 130', [d.calls, d.exits], [['close:created'], [130]]);
+}
+
+// --- orphan-page cleanup: a stale heartbeat tag is reaped; fresh, untagged and unreadable pages are never touched ---
+{
+  type Peek = { owner: { tool: string; beat: number } | null; now: number; game: boolean };
+  const fp = (name: string, peek: Peek | 'throw' | 'hang', closed: string[], opts: { closeHangs?: boolean } = {}) => ({
+    name,
+    evaluate: async (): Promise<unknown> => { if (peek === 'throw') throw new Error('navigating'); if (peek === 'hang') return new Promise(() => {}); return peek; },
+    close: async (): Promise<void> => { if (opts.closeHangs) return new Promise<void>(() => {}); closed.push(name); },
+  });
+  const NOW = 1_000_000;
+  const br = (...pages: ReturnType<typeof fp>[]) => ({ contexts: () => [{ pages: () => pages.slice(0, 1) }, { pages: () => pages.slice(1) }] });
+  const logs: string[] = [];
+  const reap = (b: ReturnType<typeof br>, o: { budgetMs?: number } = {}) => reapOrphanPages(b, { recheckMs: 5, ...o, log: (l) => logs.push(l) });
+
+  const closed1: string[] = [];
+  const r1 = await reap(br(fp('stale', { owner: { tool: 'gfx-ab', beat: NOW - 90_000 }, now: NOW, game: true }, closed1)));
+  eq('reap: a stale tagged page is closed, one log line names the tool and the staleness', [closed1, r1.reaped, logs], [['stale'], [{ tool: 'gfx-ab', staleMs: 90_000 }], ['[orphan] closed a page left by gfx-ab: no heartbeat for 90 s']]);
+  const closed2: string[] = [];
+  const r2 = await reap(br(fp('fresh', { owner: { tool: 'measure-perf', beat: NOW - 10_000 }, now: NOW, game: true }, closed2)));
+  eq('reap: a fresh tagged page (another live session) is kept and counted live with its tool', [closed2, r2.live.map((l) => l.tool)], [[], ['measure-perf']]);
+  const closed3: string[] = [];
+  const r3 = await reap(br(fp('owner-tab', { owner: null, now: NOW, game: true }, closed3), fp('docs', { owner: null, now: NOW, game: false }, closed3)));
+  eq('reap: an untagged page is never closed (a game tab is counted live, a non-game page is not counted)', [closed3, r3.live.map((l) => l.tool)], [[], [null]]);
+  const closed4: string[] = [];
+  const r4 = await reap(br(fp('boom', 'throw', closed4), fp('stale2', { owner: { tool: 'x', beat: 0 }, now: NOW, game: true }, closed4)));
+  eq('reap: a page that throws on evaluate is skipped, the rest of the pass still runs (pages in every context)', [closed4, r4.reaped.length], [['stale2'], 1]);
+  const closed5: string[] = [];
+  const t5 = Date.now();
+  const r5 = await reap(br(fp('hung', 'hang', closed5), fp('stale3', { owner: { tool: 'x', beat: 0 }, now: NOW, game: true }, closed5)), { budgetMs: 60 });
+  eq('reap: the pass is bounded when evaluate hangs, and still reaps the readable stale page', [Date.now() - t5 < 1000, closed5, r5.reaped.length], [true, ['stale3'], 1]);
+  const t6 = Date.now();
+  await reap(br(fp('hungclose', { owner: { tool: 'x', beat: 0 }, now: NOW, game: true }, [], { closeHangs: true })), { budgetMs: 60 });
+  eq('reap: the pass is bounded when close hangs', Date.now() - t6 < 1000, true);
+  const closed7: string[] = [];
+  const mal = await reap(br(fp('badtag', { owner: { tool: 'x', beat: 'soon' as unknown as number }, now: NOW, game: true }, closed7)));
+  eq('reap: a malformed tag (non-numeric beat) is not trusted as stale: kept', [closed7, mal.reaped.length], [[], 0]);
+}
+
+// --- a stalled owner is not a dead one: the beat is re-read before a close; a reused tab never keeps a dead run's tag ---
+{
+  const closed: string[] = [];
+  let reads = 0;
+  const page = { evaluate: async () => { reads++; return { owner: { tool: 'gfx-ab', beat: reads === 1 ? 0 : 500_000 }, now: 1_000_000, game: true }; }, close: async () => { closed.push('p'); } };
+  const r = await reapOrphanPages({ contexts: () => [{ pages: () => [page] }] }, { recheckMs: 5, log: () => {} });
+  eq('reap: a stale beat that moved on the re-read (a stalled owner woke up) is NOT closed, and counts live', [closed, reads, r.live.length, r.reaped.length], [[], 2, 1, 0]);
+  const t0 = Date.now(); let reads2 = 0;
+  const q = { evaluate: async () => { reads2++; return { owner: { tool: 'x', beat: 0 }, now: 1_000_000, game: true }; }, close: async () => {} };
+  await reapOrphanPages({ contexts: () => [{ pages: () => [q] }] }, { recheckMs: 80, log: () => {} });
+  eq('reap: an unchanged stale beat is re-read only after the recheck delay, then closed', [reads2, Date.now() - t0 >= 70], [2, true]);
+  eq('reap: the budget fits the recheck (1.5 beats) with room for reads and the close', [REAP_RECHECK_MS, REAP_RECHECK_MS < REAP_BUDGET_MS - 1000, REAP_RECHECK_MS === OWNER_HEARTBEAT_MS * 1.5], [7500, true, true]);
+}
+{
+  // the real page-side scripts, run in a vm "page": a dead run's tag on a reused tab, then a later session's reap
+  let clock = 1_000;
+  const mkPage = (name: string, closed: string[]) => {
+    const sb: Record<string, unknown> = { document: { getElementById: () => ({}) }, Date: { now: () => clock } };
+    sb.window = sb;
+    return { sb, name, evaluate: async (js: string) => runInNewContext(js, sb), close: async () => { closed.push(name); }, isClosed: () => false };
+  };
+  const closed: string[] = [];
+  const dead = mkPage('reused', closed);
+  const hb = startOwnerHeartbeat(dead, 'measure-perf', 1_000_000); // run A: tags the page once, then dies (the interval never fires)
+  hb();
+  eq('vm: the real heartbeat script tags the page with tool, startedAt and beat from the page clock', [(dead.sb.__dwRunOwner as { tool: string; beat: number }).tool, (dead.sb.__dwRunOwner as { beat: number }).beat], ['measure-perf', 1_000]);
+  clock += 20_000; // run A dead 20 s: still fresh, a reap keeps it live
+  const first = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, log: () => {} });
+  eq('vm: the real peek script reads the tag; a 20 s-old tag is kept and live (tool measure-perf)', [closed, first.live.map((l) => l.tool)], [[], ['measure-perf']]);
+  const picked = chooseReusablePage([dead], first.live, () => true);
+  eq('reuse: a live tagged page (another session\'s) is not chosen for reuse', picked === undefined, true);
+  const fresh = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, staleMs: 10_000_000, log: () => {} });
+  void fresh;
+  // Had it been chosen anyway (the scan missed it), the tag is cleared before the run uses it
+  await clearOwnerTag(dead);
+  clock += 120_000; // a third session attaches long after run A died
+  const later = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, log: () => {} });
+  eq('reuse: a reused tab whose dead-run tag was cleared is NOT reaped by a later session (it is the owner\'s untagged tab)', [closed, later.live.length], [[], 1]);
+  const ctl = mkPage('control', closed);
+  startOwnerHeartbeat(ctl, 'x', 1_000_000)();
+  clock += 120_000;
+  await reapOrphanPages({ contexts: () => [{ pages: () => [ctl] }] }, { recheckMs: 1, log: () => {} });
+  eq('control: the same page WITHOUT the clear is reaped (so the clear is what saves it)', closed, ['control']);
+  eq('reuse: chooseReusablePage still takes an untagged game page and skips non-game ones', [chooseReusablePage(['a', 'b'], [], (p) => p === 'b'), chooseReusablePage(['a'], [{ page: 'a' as never, tool: null }], () => true)], ['b', 'a']);
+}
+
+// --- a hung non-orphan page costs its own short peek bound, not the whole budget ---
+{
+  const closed: string[] = [];
+  const hung = { evaluate: () => new Promise<never>(() => {}), close: async () => { closed.push('hung'); } };
+  const t0 = Date.now();
+  const r = await reapOrphanPages({ contexts: () => [{ pages: () => [hung] }] }, { peekMs: 60, budgetMs: 5000, log: () => {} });
+  const ms = Date.now() - t0;
+  eq('reap: one hung non-orphan page ends the pass after its own peek bound (not the overall budget); skipped: not closed, not live', [ms < 1000, closed, r.live.length, r.reaped.length], [true, [], 0, 0]);
+  eq('reap: the default peek bound is 2 s, well under the 10 s budget', [REAP_PEEK_MS, REAP_PEEK_MS < REAP_BUDGET_MS], [2000, true]);
+}
+
+// --- the heartbeat: tags right away, refreshes, and stops when its page closes ---
+{
+  const evals: string[] = [];
+  let closeCb: (() => void) | undefined; let isClosed = false;
+  const page = { evaluate: async (js: string) => { evals.push(js); }, close: async () => {}, isClosed: () => isClosed, on: (_e: 'close', fn: () => void) => { closeCb = fn; } };
+  const realSI = globalThis.setInterval; let made: { hasRef(): boolean } | undefined;
+  (globalThis as { setInterval: unknown }).setInterval = ((fn: () => void, ms: number) => { const t = realSI(fn, ms); made = t as unknown as { hasRef(): boolean }; return t; }) as unknown as typeof setInterval;
+  const stop = startOwnerHeartbeat(page, 'unit-tool', 20);
+  (globalThis as { setInterval: unknown }).setInterval = realSI;
+  eq('heartbeat: the interval is unref\'d (it must never keep the tool alive)', made?.hasRef(), false);
+  eq('heartbeat: the tag is set right after creation (tool name, page clock, no PID)', [evals.length, /__dwRunOwner = \{ runId:/.test(evals[0]), evals[0].includes('"unit-tool"'), evals[0].includes('Date.now()')], [1, true, true, true]);
+  await new Promise((r) => setTimeout(r, 130));
+  const refreshed = evals.length;
+  eq('heartbeat: beat is refreshed on the interval', refreshed >= 3, true);
+  closeCb?.(); isClosed = true;
+  await new Promise((r) => setTimeout(r, 30));
+  const afterClose = evals.length;
+  await new Promise((r) => setTimeout(r, 100));
+  eq('heartbeat: it stops when the page closes (no evaluate after the close event)', evals.length, afterClose);
+  stop();
+  // closed without the event (CDP drop): the next tick sees isClosed() and stops
+  const evals2: string[] = []; let closed2 = false;
+  const p2 = { evaluate: async (js: string) => { evals2.push(js); }, close: async () => {}, isClosed: () => closed2 };
+  startOwnerHeartbeat(p2, 't', 20);
+  closed2 = true;
+  await new Promise((r) => setTimeout(r, 100));
+  eq('heartbeat: a page that reports closed without an event also stops it', evals2.length, 1);
+  // a page whose evaluate hangs gets ONE pending evaluate, not one per tick
+  let pending = 0;
+  const p4 = { evaluate: () => { pending++; return new Promise(() => {}); }, close: async () => {} };
+  const stop4 = startOwnerHeartbeat(p4, 't', 20);
+  await new Promise((r) => setTimeout(r, 120));
+  stop4();
+  eq('heartbeat: a hung evaluate is not stacked (one in flight)', pending, 1);
+  // evaluate that rejects (navigating) never throws out of the interval
+  let rej = 0;
+  const p3 = { evaluate: async () => { rej++; throw new Error('Execution context was destroyed'); }, close: async () => {} };
+  const stop3 = startOwnerHeartbeat(p3, 't', 20);
+  await new Promise((r) => setTimeout(r, 80));
+  stop3();
+  eq('heartbeat: a rejecting evaluate is swallowed and retried', rej >= 2, true);
+}
+
+// --- a timing run warns about other live game pages and still proceeds; a quiet browser prints nothing ---
+{
+  const mkBrowser = (peek: (name: string) => unknown, names: string[]) => {
+    const closed: string[] = []; let created = 0;
+    const pages = names.map((name) => ({ name, evaluate: async () => peek(name), close: async () => { closed.push(name); }, isClosed: () => false }));
+    const ownPage = { evaluate: async () => undefined, close: async () => {}, isClosed: () => false };
+    const browser = { close: async () => {}, contexts: () => [{ newPage: async () => { created++; return ownPage; }, pages: () => pages }], newContext: async () => ({ newPage: async () => ownPage }) };
+    return { browser, closed, created: () => created };
+  };
+  const peeks: Record<string, unknown> = {
+    live: { owner: { tool: 'gfx-ab', beat: 99_000 }, now: 100_000, game: true },
+    tab: { owner: null, now: 100_000, game: true },
+    old: { owner: { tool: 'x', beat: 1 }, now: 100_000, game: true },
+  };
+  const noSig = { once() {}, removeListener() {}, listenerCount: () => 0, exit() {} } as unknown as SignalHost;
+  const warns: string[] = []; const logs2: string[] = [];
+  const t = mkBrowser((n) => peeks[n], ['live', 'tab', 'old']);
+  const page = await openOwnAttachedPage(t.browser, noSig, { tool: 'measure-perf', timing: true, recheckMs: 5, warn: (w) => warns.push(w), log: (l) => logs2.push(l) });
+  eq('timing run: other live game pages are counted (fresh tag + untagged game tab, not the reaped orphan), the warning names them', [warns.length, /2 other game page/.test(warns[0] ?? ''), /gfx-ab, untagged tab/.test(warns[0] ?? ''), /skewed/.test(warns[0] ?? '')], [1, true, true, true]);
+  eq('timing run: it warns and still proceeds (own page opened), the orphan is reaped, the others untouched', [t.created(), t.closed, page !== undefined], [1, ['old'], true]);
+  const pageMark = { close: async () => {} };
+  const w2: string[] = [];
+  await openOwnAttachedPage(mkBuild(), noSig, { tool: 'capture-ui-screens', recheckMs: 5, warn: (w) => w2.push(w), log: () => {} });
+  eq('a non-timing run never warns', w2.length, 0);
+  const w3: string[] = [];
+  await openOwnAttachedPage(mkBrowser((n) => peeks[n], ['old']).browser, noSig, { tool: 'measure-perf', timing: true, recheckMs: 5, warn: (w) => w3.push(w), log: () => {} });
+  eq('a timing run with no other live page prints no warning', w3.length, 0);
+  eq('warnIfOtherLivePages excludes the page being measured', warnIfOtherLivePages([{ page: { close: async () => {} }, tool: null }], 'm', [], () => {}) === 1 && warnIfOtherLivePages([{ page: pageMark, tool: null }], 'm', [pageMark], () => {}) === 0, true);
+  function mkBuild() { return mkBrowser((n) => peeks[n], ['live', 'tab']).browser; }
+}
+eq('toolNameOf: the script basename without extension', [toolNameOf(['node', '/a/b/measure-perf.ts']), toolNameOf(['node'])], ['measure-perf', 'node']);
+
+// --- launch mode does nothing; the attach tools and the timing runs are wired ---
+{
+  const gs = readFileSync(new URL('./lib/game-session.ts', import.meta.url), 'utf8');
+  const open = gs.slice(gs.indexOf('export async function openSession'));
+  const attachBranch = open.slice(open.indexOf("if (mode === 'attach') {"), open.indexOf("} else if (mode === 'persistent')"));
+  const rest = open.replace(attachBranch, '').slice(0, open.indexOf('\n}\n'));
+  eq('launch mode: openSession touches the orphan helpers only inside its attach branch', [/openOwnAttachedPage\(browser, undefined, \{ timing: opts\.timing \}\)/.test(attachBranch), /reapOrphanPages|startOwnerHeartbeat|openOwnAttachedPage|warnIfOtherLivePages/.test(rest)], [true, false]);
+  const oa = gs.slice(gs.indexOf('export async function openOwnAttachedPage'), gs.indexOf('export async function openOwnAttachedPage') + 900);
+  eq('openOwnAttachedPage: reaps BEFORE it creates its own page, and tags the page it creates', [oa.indexOf('reapOrphanPages') < oa.indexOf('newPage()'), oa.indexOf('startOwnerHeartbeat') > oa.indexOf('newPage()')], [true, true]);
+  for (const [f, tool, timing] of [['measure-perf.ts', 'measure-perf', true], ['capture-ui-screens.ts', 'capture-ui-screens', false]] as const) {
+    const src = readFileSync(new URL(`./${f}`, import.meta.url), 'utf8');
+    const att = src.slice(src.indexOf('if (ATTACH) {'), src.indexOf('} else if (GPU)') > 0 ? src.indexOf('} else if (GPU)') : src.indexOf('} else {\n    browser = await chromium.launch'));
+    eq(`${f}: the attach branch reaps orphans before choosing a tab, tags the page it opens, ${timing ? 'and warns about other live pages' : 'and never warns (not a timing run)'}`,
+      [att.indexOf('reapOrphanPages(browser)') > 0, att.indexOf('reapOrphanPages(browser)') < att.indexOf('const existing'), att.includes(`startOwnerHeartbeat(page, '${tool}')`), att.includes('warnIfOtherLivePages(')], [true, true, true, timing]);
+    eq(`${f}: a reused tab skips other sessions' live tagged pages and has any dead run's tag cleared`, [/const existing = chooseReusablePage\(ctx\.pages\(\), otherLive,/.test(att), att.includes('await clearOwnerTag(existing)')], [true, true]);
+    const launch = src.slice(src.indexOf(timing ? '} else {\n    browser = await chromium.launch' : '} else if (GPU)'), src.indexOf('page.setDefaultTimeout') > 0 ? src.indexOf('page.setDefaultTimeout') : src.indexOf('attachCrashAlarms(page)'));
+    eq(`${f}: the launch branches do nothing for orphans`, /reapOrphanPages|startOwnerHeartbeat|warnIfOtherLivePages/.test(launch), false);
+  }
+  const hitch = readFileSync(new URL('./perf-login-hitch.ts', import.meta.url), 'utf8');
+  eq('perf-login-hitch is a timing run (openSession gets timing: true)', /attach: sess\.attach, timing: true/.test(hitch), true);
+  const ab = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
+  eq('gfx-ab: a run that does the frame-cost phase is a timing run; --skip-cost (pixels only) is not', /timing: !opts\.skipCost/.test(ab), true);
+}
+
+// --- the tools that attach themselves must wire the helper (a reused game tab is left alone, a created one is closed) ---
+for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
+  const src = readFileSync(new URL(`./${f}`, import.meta.url), 'utf8');
+  eq(`${f}: a page it creates in attach mode is tied to closeOwnPageWithBrowser`, /page = await ctx\.newPage\(\);\s*(\/\/[^\n]*\s*)*(startOwnerHeartbeat\(page, '[\w-]+'\);\s*)?closeOwnPageWithBrowser\(browser, page\);/.test(src), true);
+  eq(`${f}: the failure exit goes through exitAfterClosingOwnPages, not a bare process.exit(1)`, /\.catch\(async \(\w+\) => \{ console\.error\(\w+\); await exitAfterClosingOwnPages\(1\); \}\);/.test(src), true);
 }
 
 // --- failure branches that end the process: the page must be closed (awaited) BEFORE process.exit ---

@@ -43,6 +43,7 @@ export const FORM_RESTORE_MS = 1000;
 /** The blob URL of a downloaded login file is revoked this long after the click. */
 export const BLOB_REVOKE_MS = 30000;
 
+/** Same store as frontdoor/accountFlow.ts offerBrowserCredential (which never throws): keep the two in step. */
 async function defaultStoreCredential(id: string, password: string): Promise<boolean> {
   const w = globalThis as unknown as { PasswordCredential?: new (d: { id: string; password: string; name?: string }) => unknown };
   const creds = (globalThis as { navigator?: { credentials?: { store?: (c: unknown) => Promise<unknown> } } }).navigator?.credentials;

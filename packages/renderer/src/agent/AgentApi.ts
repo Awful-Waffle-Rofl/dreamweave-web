@@ -13895,9 +13895,10 @@ export class AgentApi {
   /**
    * A walk's arrival `d` m from a monster whose line of fire is shut (rangedArrivalNote said so): that a sword can't reach
    * it from here either, and whether a walk gets into its room by the doorways (floorRoute). ACE's player melee
-   * (Player_Melee.HandleActionTargetedMeleeAttack_Inner) swings at once only within MeleeDistance 0.6 m, or within
-   * StickyDistance 4 m when IsMeleeVisible (a physics transition to it: no wall between); past that the server moves you
-   * there itself (CreateMoveToChain) and a wall it can't path round ends the attack. '' when beside it (a swing lands).
+   * (Player_Melee.HandleActionTargetedMeleeAttack_Inner) swings at once only within MeleeDistance 0.6 m; past that the
+   * server moves you there itself (a charge, or CreateMoveToChain with charge attack off), and a wall it can't path round
+   * ends the attack (a charge that closes no ground for 3 s ends with "can't get there"). ACE dropped its old 4 m sticky
+   * band in WaffleACE #2470. '' when beside it (a swing lands).
    */
   private meleeArrivalNote(guid: number, d: number): string {
     const beside = (this.host.objectReach?.(guid) ?? 0) + AgentApi.LINE_BESIDE_M;
@@ -14480,9 +14481,10 @@ export class AgentApi {
   }
 
   /**
-   * The server swings at `guid` from where you stand, with no walk: within ACE's sticky melee reach (Player_Melee
-   * HandleActionTargetedMeleeAttack_Inner: cylinder distance <= StickyDistance 4 m and IsMeleeVisible; withinMeleeReach's
-   * 4 m between centres is inside that), with an open line to it (lineOfFire) or it hitting you now. A run-up's drop note
+   * The attack can be sent from where you stand, with no walk of ours first: within withinMeleeReach's 4 m, with an open
+   * line to it (lineOfFire) or it hitting you now. The server closes that last stretch itself (Player_Melee
+   * HandleActionTargetedMeleeAttack_Inner charges in from anywhere past MeleeDistance 0.6 m before swinging; its old 4 m
+   * sticky band, which swung across the gap, went in WaffleACE #2470). A run-up's drop note
    * is no reason to refuse it: Liberators 1.7–2.2 m off, a 1.7 m step-down below Bulwark and hitting him 4–5 times in
    * 10 s, were refused "the run-up drops 2 m to the floor below" (Tusker Habitat 0x5B47, 2026-10-17 15:30:56Z, 16:05:09Z).
    */
@@ -14514,7 +14516,11 @@ export class AgentApi {
     return { guid: g, name: m.name, itemType: IT.Creature, objectDescFlags: 0, cell: m.cell, x: m.x, y: m.y, z: m.z, lost: true };
   }
 
-  /** Close enough that a melee swing is a swing, not the server still closing in. */
+  /**
+   * Close enough (4 m between centres) to send the attack without a walk of ours: the server's own charge covers the
+   * rest. Past MeleeDistance 0.6 m the server still closes in before the first swing (WaffleACE #2470); this is not
+   * "already in swing range".
+   */
   private withinMeleeReach(guid: number): boolean {
     const o = this.host.object(guid);
     const me = this.me();
@@ -15144,7 +15150,7 @@ export class AgentApi {
         if (this.meleeTargets.length > 10) this.meleeTargets.shift();
       }
       // Whether a stuck approach is one the walk planner can do better at: the target off your level (a ramp, a ledge, a
-      // step-down: 1 m or more up or down) or beyond the server's sticky reach (4 m), with no wall or door seen between
+      // step-down: 1 m or more up or down) or beyond withinMeleeReach's 4 m, with no wall or door seen between
       // (those keep their own ends, which name the door). Beside you on your floor with nothing between, the planner
       // can't stand anywhere better: the silence is the server's (a ghost), and the 20 s rule below says so.
       const walkHelps = (): boolean => {

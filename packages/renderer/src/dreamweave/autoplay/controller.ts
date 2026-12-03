@@ -21,6 +21,13 @@
  * replaces. Of the engine's reports only the allowlisted ones (copy.ts
  * ENGINE_REPORT_COPY) are said, each as its AUTO_COPY line once per run; they are held until the next tick, so nothing
  * the engine reports on its way to stopping goes out beside this controller's own line.
+ *
+ * The weapon (weaponPick.ts, with deps.gear): the run fights with the main-hand weapon wielded at turn-on, pinned so it
+ * never hops to another carried weapon; with none (or untrained) it fights with the wand. A launcher run whose ammunition
+ * runs out (none carried and none fletchable, polled every AMMO_WATCH_MS; or the engine's nothing-to-attack report) is
+ * restarted quietly with the wand, when there is one, instead of saying that report. Every run it starts (a turn-on,
+ * Patrol off, the switch to the wand) hands its status lines to deps.status (weaponPick.ts buildStatusLines: the auto-play
+ * menu's status section); turning off hands it `[]`.
  */
 import { generateLoadout, type Loadout, type LoadoutInput } from '../../agent/macro/defaultLoadout.js';
 import type { RoutineEngine } from '../../agent/RoutineEngine.js';
@@ -30,6 +37,7 @@ import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
 import { AUTO_COPY, engineReportCopy, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
+import { buildStatusLines, chooseWeapons, firesAmmo, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
 import { isPlayerTakeover } from './takeover.js';
 import type { ThreadZoneState } from './threadZone.js';
 
@@ -61,6 +69,15 @@ export interface AutoPlayDeps {
    * the portal is stale until the server's update for the arrival comes, which can be held while a cold Thread loads.
    */
   teleported?(): void;
+  /**
+   * What the weapon pick reads at turn-on (gear.ts gather: casters examined, recipes loaded), gathered beside the loadout.
+   * Unset: the generated loadout as it is (every trained weapon on the Items tab, VTank's ladder per monster).
+   */
+  gear?(): Promise<AutoGear>;
+  /** The same read without waiting (gear.ts now), for the launcher's ammunition watch. */
+  gearNow?(): AutoGear;
+  /** The status lines of the run going (AutoPlayHud setStatus); `[]` when auto-play is off. */
+  status?(lines: string[]): void;
 }
 
 /** A Patrol route point for the ground markers: agent global metres (x east, z north); y is the height in metres, NaN when the ground's is wanted. */
@@ -76,6 +93,17 @@ export const ROUTE_POLL_MS = 250;
  * that; past it (no update came) the portal line is said.
  */
 export const PORTAL_LINE_WAIT_MS = 35_000;
+
+/** How often a launcher run checks that it still has ammunition (or can fletch some) before switching to the wand. */
+export const AMMO_WATCH_MS = 1000;
+
+/** The generated loadout cut down to the one weapon the run fights with (and the pet devices it carries). */
+export function pinnedLoadout(loadout: Loadout, weapon: GearItem): Loadout {
+  return { ...loadout, items: [{ name: weapon.name, id: weapon.guid >>> 0 }, ...loadout.items.filter((e) => e.noBuffs && (e.id ?? -1) >>> 0 !== weapon.guid >>> 0)] };
+}
+
+/** What the run going now was started with: enough to restart it with the wand. */
+interface RunState { plan: PatrolPlan | null; input: LoadoutInput; loadout: Loadout; choice: WeaponChoice | null; gear: AutoGear | null }
 
 /** `noDrops`: every leg walked with no drop and no leap (RoutineEngine.routeNoDrops; the dungeon tour's). */
 export interface PatrolPlan { route: Route; hold: { x: number; y: number; meters: number } | null; noDrops?: boolean }
@@ -104,6 +132,12 @@ export class AutoPlayController {
   /** A portal stop's line, held until the arrival's zone is known (PORTAL_LINE_WAIT_MS): when it was stopped; null: none held. */
   private portalLineSince: number | null = null;
   private pendingReports: AutoCopyKey[] = [];
+  private run: RunState | null = null;
+  /** A Fight or Patrol toggle is being handled (its plan or gather awaited): the wand switch waits for it. */
+  private inFlight = 0;
+  /** The engine said it has nothing to attack with during a launcher run that has a wand: switch at the next tick. */
+  private switchWanted = false;
+  private ammoWatchedAt = -Infinity;
 
   onChange: ((s: { fight: boolean; patrol: boolean }) => void) | null = null;
   /**
@@ -121,6 +155,17 @@ export class AutoPlayController {
   get state(): { fight: boolean; patrol: boolean } { return { fight: this.fight, patrol: this.patrol }; }
 
   async setFight(on: boolean): Promise<void> {
+    this.inFlight++;
+    try { await this.fightTo(on); } finally { this.inFlight--; }
+  }
+
+  /** Patrol on: Fight on too, the run (re)started with the plan's route and hold. Off: Fight stays on, without the route. */
+  async setPatrol(on: boolean): Promise<void> {
+    this.inFlight++;
+    try { await this.patrolTo(on); } finally { this.inFlight--; }
+  }
+
+  private async fightTo(on: boolean): Promise<void> {
     if (!on) { this.stop('player'); return; }
     if (this.fight) return;
     this.flushPortalLine();
@@ -130,8 +175,7 @@ export class AutoPlayController {
     await this.launch(gen, null);
   }
 
-  /** Patrol on: Fight on too, the run (re)started with the plan's route and hold. Off: Fight stays on, without the route. */
-  async setPatrol(on: boolean): Promise<void> {
+  private async patrolTo(on: boolean): Promise<void> {
     if (!on) {
       if (!this.patrol) return;
       const gen = ++this.gen;
@@ -181,12 +225,29 @@ export class AutoPlayController {
   /**
    * Gathers the loadout and starts the auto profile (with `plan`'s route and hold, for Patrol), replacing a run this
    * controller has going. Anything that turned it off, or a newer start, during the gather wins.
+   *
+   * A run of ours going (Patrol turned on or off mid-run) keeps its weapon choice: the primary set, the wand, and whether
+   * it has switched to the wand already (orchestrator ruling 2026-12-03). Nothing is picked again from what is wielded
+   * now, which after a switch is the wand.
    */
   private async launch(gen: number, plan: PatrolPlan | null): Promise<void> {
+    const keep = this.running && this.run?.choice ? this.run : null;
+    if (keep) {
+      if (gen !== this.gen || !this.fight) return;
+      if (this.deps.threadState() !== 'outside') { if (this.deps.threadState() === 'inside') this.stop('thread'); else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); } return; }
+      const routine = this.deps.routine();
+      if (!routine) { this.stop('fault'); return; }
+      let gear = keep.gear;
+      try { gear = this.deps.gearNow?.() ?? keep.gear; } catch { gear = keep.gear; }
+      this.begin(routine, { ...keep, plan, gear });
+      return;
+    }
     let input: LoadoutInput;
+    let gear: AutoGear | null;
     try {
       this.deps.startRuntime();
-      input = await this.deps.loadout();
+      const gearFor = this.deps.gear;
+      [input, gear] = await Promise.all([this.deps.loadout(), gearFor ? gearFor.call(this.deps) : Promise.resolve(null)]);
     } catch {
       if (gen === this.gen) this.stop('fault');
       return;
@@ -199,10 +260,22 @@ export class AutoPlayController {
       else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
       return;
     }
-    const loadout = generateLoadout(input);
-    if (!loadout.items.length) { this.stop('no-weapon'); return; }
+    const generated = generateLoadout(input);
+    const choice = gear ? chooseWeapons(gear, input.skills) : null;
+    if (choice ? !choice.fightWith : !generated.items.length) { this.stop('no-weapon'); return; }
+    const loadout = choice?.fightWith ? pinnedLoadout(generated, choice.fightWith) : generated;
     const routine = this.deps.routine();
     if (!routine) { this.stop('fault'); return; }
+    this.begin(routine, { plan, input, loadout, choice, gear });
+  }
+
+  private emitStatus(lines: string[]): void {
+    try { this.deps.status?.(lines); } catch { /* a listener never breaks the switch */ }
+  }
+
+  /** Starts `run` (replacing a run of ours, quietly), or stops with 'fault'; true when it started. */
+  private begin(routine: RoutineEngine, run: RunState): boolean {
+    const { plan, input, loadout, choice, gear } = run;
     let maxEngageM: number | undefined;
     try { maxEngageM = this.deps.maxEngageM?.(input, loadout); } catch { maxEngageM = undefined; }
     // A run of ours already going (Fight, or Patrol before this change) is replaced, quietly: the switch stays on.
@@ -214,12 +287,65 @@ export class AutoPlayController {
     routine.resumeNearestAfterFight = !!plan;
     // Dungeon tour legs only (a route with heights): outdoors a drop is recoverable, and jumps get over fences and steps.
     routine.routeNoDrops = !!plan?.noDrops;
-    const r = routine.start(buildAutoProfile(loadout, plan?.route, maxEngageM === undefined ? {} : { maxEngageM }), 'player');
-    if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return; }
+    this.switchWanted = false;
+    this.ammoWatchedAt = this.clock();
+    const w = choice?.fightWith;
+    // The primary set's offhand (a shield, or a dual-wield weapon) is pinned with it; a wand run pins none: wielding a caster
+    // takes off whatever is in the shield slot first (resolveAutoWield in shared/src/inventory/AutoWield.ts, blocksUseOfShield;
+    // main.ts carries out that dequip), so a pinned offhand would only be put back and taken off again.
+    const off = w && choice && w === choice.primary ? choice.offhand : null;
+    const opts = {
+      ...(maxEngageM === undefined ? {} : { maxEngageM }), ...(w ? { weapon: { name: w.name, id: w.guid } } : {}),
+      ...(off ? { offhand: { name: off.name, id: off.guid } } : {}),
+    };
+    const r = routine.start(buildAutoProfile(loadout, plan?.route, opts), 'player');
+    if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return false; }
     // After start (which releases any hold): the patrol radius round the anchor.
     routine.setHold(plan?.hold ?? null);
     this.running = true;
+    this.run = run;
     this.startRouteProgress(plan?.route ?? null, routine);
+    // Patrolling when this run walks a route (not the toggle, which a pending Patrol change may already have moved).
+    if (choice && gear) this.emitStatus(buildStatusLines({ patrol: plan !== null, choice, gear, skills: input.skills }));
+    return true;
+  }
+
+  /** The run going fights with its primary launcher and has a wand to switch to. */
+  private launcherRunWithWand(): { launcher: GearItem; wand: GearItem; choice: WeaponChoice } | null {
+    const c = this.run?.choice;
+    if (!this.running || !c || !c.primary || !c.wand || c.fightWith !== c.primary || !firesAmmo(c.primary)) return null;
+    return { launcher: c.primary, wand: c.wand, choice: c };
+  }
+
+  /** A launcher run out of ammunition (the engine's report, or the watch) is restarted with the wand, quietly. */
+  private watchAmmo(): void {
+    // A toggle's plan or gather is in flight: it replaces the run when it lands, so no switch restarts the old one now.
+    if (this.inFlight > 0) return;
+    const r = this.launcherRunWithWand();
+    if (!r) { this.switchWanted = false; return; }
+    let out = this.switchWanted;
+    const gearNow = this.deps.gearNow;
+    let fresh: AutoGear | null = null;
+    if (!out && gearNow) {
+      const now = this.clock();
+      if (now - this.ammoWatchedAt < AMMO_WATCH_MS) return;
+      this.ammoWatchedAt = now;
+      try {
+        const gear = gearNow.call(this.deps);
+        fresh = gear;
+        const launcher = gear.items.find((i) => (i.guid >>> 0) === (r.launcher.guid >>> 0));
+        out = !!launcher && launcherOutOfAmmo(launcher, gear, this.run!.input.skills);
+      } catch { out = false; }
+    }
+    if (!out) return;
+    this.switchWanted = false;
+    const routine = this.deps.routine();
+    const run = this.run!;
+    if (!routine) return;
+    const choice: WeaponChoice = { ...r.choice, fightWith: r.wand, reason: 'no-ammo' };
+    // The status lines are read again: the counts now, not the turn-on's.
+    if (!fresh && gearNow) { try { fresh = gearNow.call(this.deps); } catch { fresh = null; } }
+    this.begin(routine, { ...run, choice, gear: fresh ?? run.gear, loadout: pinnedLoadout(run.loadout, r.wand) });
   }
 
   /** The route's points to the markers and the engine's current point; none (and `[]` said) without a route. */
@@ -274,6 +400,7 @@ export class AutoPlayController {
   private halt(routine: RoutineEngine): void {
     if (!this.running) return;
     this.running = false;
+    this.run = null;
     this.clearRoute();
     this.stopping = true;
     try { routine.stop('auto-play: restarting', 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
@@ -292,6 +419,8 @@ export class AutoPlayController {
       try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
     }
     this.running = false;
+    this.run = null;
+    this.switchWanted = false;
     this.clearRoute();
     if (routine) {
       routine.targetFilter = null;
@@ -301,6 +430,7 @@ export class AutoPlayController {
     }
     this.pendingReports = [];
     this.setState(false, false);
+    this.emitStatus([]);
     // A portal's line waits for the arrival's zone (onThreadState, tick): entering a Thread says the Thread line instead.
     if (reason === 'teleport') { this.portalLineSince = this.clock(); return; }
     const line = STOP_LINE[reason];
@@ -341,6 +471,7 @@ export class AutoPlayController {
     const rising = frame.teleporting && !this.wasTeleporting;
     this.wasTeleporting = frame.teleporting;
     this.pollRoute();
+    if (this.running && !rising) this.watchAmmo();
     if (rising) { try { this.deps.teleported?.(); } catch { /* a listener never breaks the switch */ } }
     if (rising && (this.fight || this.patrol)) this.stop('teleport');
     if (this.portalLineSince !== null && this.clock() - this.portalLineSince >= PORTAL_LINE_WAIT_MS) this.flushPortalLine();
@@ -376,6 +507,8 @@ export class AutoPlayController {
       if (!this.running) return;
       // Only the allowlisted reports (copy.ts ENGINE_REPORT_COPY), each said as its own line once a run.
       const key = engineReportCopy(text);
+      // Out of arrows with a wand to hand: the next tick switches to it, and the report is not said.
+      if (key === 'nothingToAttack' && this.launcherRunWithWand()) { this.switchWanted = true; return; }
       if (!key || this.reported.has(key)) return;
       this.reported.add(key);
       this.pendingReports.push(key);

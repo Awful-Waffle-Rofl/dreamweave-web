@@ -1395,7 +1395,7 @@ export class VtMacro {
         } };
         // A weapon or mode change ends the server's attack: the next attack order is sent afresh (a grenade or a
         // cast-on-strike weapon is wielded mid-fight for its debuff, then the row's weapon again).
-        if (c.kind === 'equip') return { label: `combat: ${c.why}`, run: async () => { this.lastAttack = null; return this.api.equip(c.item.guid); } };
+        if (c.kind === 'equip') return { label: `combat: ${c.why}`, run: async () => { this.lastAttack = null; return this.api.equip(c.item.guid, c.offhand ? 'shield' : null); } };
         if (c.to === 'magic') return this.toMagic(p, `combat: ${c.why}`);
         return { label: `combat: ${c.why}`, run: () => { this.lastAttack = null; return this.switchMode(p, c.to); } };
       }

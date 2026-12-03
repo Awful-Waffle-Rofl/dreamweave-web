@@ -64,13 +64,19 @@
  * cost lands in that frame and not in a later draw. A frame stops after
  * WARM_SLICE_BUDGET_MS; the tunnel draws between frames.
  *
- * Outside the cover (landblocks streaming in during play) each newly added
- * subtree gets compileAsync, only when KHR_parallel_shader_compile makes it
- * non-blocking, and one 1×1-scissor draw of just that subtree with an unlit
- * override material, which uploads its geometry at arrival, spread across
- * the streamer's budgeted frames, instead of all at once on the first turn
- * that reveals it. Textures are not pre-uploaded during play: that is a
- * synchronous upload either way.
+ * Outside the cover (landblocks streaming in during play) the drawables of
+ * the subtrees added that frame get ONE compileAsync, only when
+ * KHR_parallel_shader_compile makes it non-blocking, and one 1×1-scissor draw
+ * with an unlit override material, which uploads their geometry at arrival,
+ * spread across the streamer's budgeted frames, instead of all at once on the
+ * first turn that reveals it. Textures are not pre-uploaded during play: that
+ * is a synchronous upload either way. One call, not one per subtree, because
+ * three.js compile() walks the WHOLE target scene for its lights on every
+ * call: a block crossing in a scripted-scenery valley added 250-1,232 bare
+ * script anchors in one frame, and the per-subtree calls froze it for
+ * 0.25-3.4 s at 1x (4.5 s at a 4x CPU throttle) compiling nothing.
+ * Subtrees with no drawable are skipped, and at most PLAY_WARM_MAX_DRAWABLES
+ * drawables are warmed a frame; the rest wait for the next frame.
  *
  * PERF.p1-warm-misses (KHR path): once the cover warm has started, covered
  * frames look for drawables the warm has not compiled - an object that
@@ -161,6 +167,14 @@ export const MAX_WAIT_MS = 1000;
 export const PARALLEL_COMPILE_EXT = 'KHR_parallel_shader_compile';
 /** Half-size (m) of the play-time upload camera's box: past any landscape draw distance (25 blocks × 192 m). */
 export const UPLOAD_HALF_EXTENT = 6000;
+/**
+ * The play-time warm's per-frame budget, in drawables (always at least one
+ * subtree): a burst of streamed content spreads over frames. The whole-scene
+ * light walk is paid once per frame whatever this is; what scales with it is
+ * three.js's per-object program lookup plus the upload draw's geometry
+ * uploads.
+ */
+export const PLAY_WARM_MAX_DRAWABLES = 64;
 /**
  * Main-thread ms a frame spends on a sliced warm (no KHR_parallel_shader_compile)
  * before it stops: half a 60 Hz frame. Every frame makes some progress, so a
@@ -611,6 +625,8 @@ export class RendererWarmup {
   private readonly uploadCamera = new THREE.OrthographicCamera(-UPLOAD_HALF_EXTENT, UPLOAD_HALF_EXTENT,
     UPLOAD_HALF_EXTENT, -UPLOAD_HALF_EXTENT, -UPLOAD_HALF_EXTENT, UPLOAD_HALF_EXTENT);
   private readonly uploadMaterial = new THREE.MeshBasicMaterial();
+  /** The play-time compile's root: LISTS the frame's drawables, as uploadRoot does, so three.js walks the scene for lights once. */
+  private readonly playCompileRoot = new THREE.Group();
   /**
    * PERF.p1-warm-timeline - what each tick did, and why (debug pages only:
    * null without debugGlobalsEnabled(), so every probe below is one branch).
@@ -1581,9 +1597,25 @@ export class RendererWarmup {
    */
   private warmAddedDuringPlay(): void {
     if (this.pendingAdded.size === 0) return;
-    const added = [...this.pendingAdded].filter(o => o.parent !== null); // not removed again
-    this.pendingAdded.clear();
-    if (added.length === 0) return;
+    // This frame's share, in arrival order: a subtree removed again is
+    // dropped, one with no drawable (a script anchor) costs nothing, and a
+    // subtree that would take the frame past PLAY_WARM_MAX_DRAWABLES waits
+    // for the next one (the first subtree is always taken, whatever its size).
+    // The drawables only, flattened: a landblock's DAT point lights are not
+    // gathered, so neither program keys on how many of them the subtree holds
+    // (one program per count, each a link, was the 2026-10-22 in-world 673 ms
+    // frame), and the upload draw's programs are the ones stepExtras linked
+    // under the cover.
+    const drawables: THREE.Object3D[] = [];
+    const own: THREE.Object3D[] = [];
+    for (const o of this.pendingAdded) {
+      own.length = 0;
+      if (o.parent !== null) collectTopDrawables(o, own); // not removed again
+      if (drawables.length > 0 && drawables.length + own.length > PLAY_WARM_MAX_DRAWABLES) break;
+      this.pendingAdded.delete(o);
+      for (const d of own) drawables.push(d);
+    }
+    if (drawables.length === 0) return;
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
     const prevScissorTest = r.getScissorTest();
@@ -1594,21 +1626,17 @@ export class RendererWarmup {
       // play a compile is a main-thread wait for its link, which the first
       // draw pays no later than a compile here would.
       if (this.parallelCompile) {
-        for (const obj of added) {
-          this.stats.playCompiles++;
-          r.compileAsync(obj, this.camera, this.scene).catch(() => { /* warm is best-effort */ });
+        this.stats.playCompiles++;
+        this.playCompileRoot.children = drawables;
+        try {
+          r.compileAsync(this.playCompileRoot, this.camera, this.scene).catch(() => { /* warm is best-effort */ });
+        } finally {
+          this.playCompileRoot.children = [];
         }
       }
       const cam = this.uploadCamera;
       this.camera.getWorldPosition(cam.position);
       cam.updateMatrixWorld(true);
-      // The drawables only, flattened: a landblock's DAT point lights are not
-      // gathered, so the override program never keys on how many of them the
-      // subtree holds (one program per count, each a link, was the 2026-10-22
-      // in-world 673 ms frame), and its programs are the ones
-      // stepExtras linked under the cover.
-      const drawables: THREE.Object3D[] = [];
-      for (const o of added) collectTopDrawables(o, drawables);
       this.uploadRoot.children = drawables;
       r.setScissorTest(true);
       r.setScissor(0, 0, 1, 1);

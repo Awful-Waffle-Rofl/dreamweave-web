@@ -239,6 +239,20 @@ export function isRetailStaticLightDecay(decay: number): boolean {
   return decay < 0;
 }
 
+/**
+ * A DAT dynamic light (an object's Setup light, `state & 1` clear: a spell projectile, a torch-bearer) carries
+ * `decay = intensity` (at least DAT_DYNAMIC_DECAY_MIN), so Enhanced Graphics' per-pixel pool can tell it from the
+ * viewer light (decay 1) and recover its raw colour. Nothing else reads a positive decay: the retail term ignores
+ * it for hardware lights, and three's built-in materials take the D3D attenuation (`d3dLightsParsBegin`), which
+ * has no exponent.
+ */
+export const DAT_DYNAMIC_DECAY_MIN = 2;
+/** A positive decay above this marks a DAT dynamic light (the viewer light and other hardware lights keep 1). */
+export const DAT_DYNAMIC_DECAY_THRESHOLD = 1.5;
+export function retailDynamicLightDecay(intensity: number): number {
+  return Math.max(DAT_DYNAMIC_DECAY_MIN, Math.abs(intensity));
+}
+
 /** The env-cell static range as a fraction of the three.js `distance` (= the hardware Range). */
 export const RETAIL_STATIC_RANGE_SCALE = RETAIL_STATIC_LIGHT_FACTOR / RETAIL_LIGHT_RANGE_ADJUST;
 
@@ -852,7 +866,11 @@ export function setRetailShaderExtension(fn: RetailShaderExtension | null, cache
   }
 }
 
-export function applyRetailLighting<T extends THREE.Material>(material: T, kind: RetailLightingKind, detail?: DetailKind): T {
+export function applyRetailLighting<T extends THREE.Material>(
+  material: T, kind: RetailLightingKind, detail?: DetailKind,
+  // DreamWeave horizon ring: `landscapeDetail: false` leaves the webac#23 landscape pass out of a far-only landscape material.
+  opts?: { landscapeDetail?: boolean },
+): T {
   // PERF (2026-09-30): three draws a transparent DoubleSide material in two
   // passes (back faces, then front), setting needsUpdate before each, which
   // re-runs the whole program lookup (getParameters / getProgramCacheKey)
@@ -869,7 +887,7 @@ export function applyRetailLighting<T extends THREE.Material>(material: T, kind:
   const detailUniforms = detail ? detailTexturing.uniformsFor(detail) : null;
   // webac#23 — every landscape program carries the landscape pass in an era whose client had it
   // (EraWorldRules.landscapeDetailTextures, set before the terrain is built); elsewhere none.
-  const landDetail = kind === 'landscape' && !detail && detailTexturing.landscapeAvailable
+  const landDetail = kind === 'landscape' && !detail && detailTexturing.landscapeAvailable && opts?.landscapeDetail !== false
     ? detailTexturing.landscapeUniformsFor() : null;
   const skyDiffuse = kind === 'sky' ? skyDiffuseUniform(material) : null;
   const partSphere = kind === 'cellobject' ? installPartSphere(material) : null;

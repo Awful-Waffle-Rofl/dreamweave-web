@@ -145,6 +145,7 @@ import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
+import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
@@ -157,6 +158,7 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
+import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
@@ -222,6 +224,7 @@ import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/contr
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
+import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
 import { WEB_PAGE_FAILURE, closeWebPagePanel, createWebPageIcon, openWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
@@ -264,7 +267,7 @@ import { buildCreatureExaminePage } from './ui/examine/CreatureAppraisalText.js'
 import { createExamineResolvers } from './ui/examine/examineResolvers.js';
 import { RateLimitedWarn } from './utils/RateLimitedWarn.js';
 import { LandblockObjectStreamer, ringContentReadings } from './world/LandblockObjectStreamer.js';
-import { StaticScriptDriver } from './world/StaticScriptDriver.js';
+import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
 import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
@@ -456,7 +459,7 @@ import { NonWorldObjectRecords, placeKnownObjectByPosition } from './world/NonWo
 import { setBounded } from './world/BoundedRecords.js';
 import { placementObjectFromRecords } from './inventory/PlacementObjectOf.js';
 import { packSlotCounts } from './agent/packCounts.js';
-import { ItemShortcutRestorer, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
+import { ItemShortcutRestorer, ITEM_SHORTCUT_SLOT_COUNT, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
 import { SessionLifecycle, characterSlotIndex, isAutoEnterTargetStillValid } from './session/SessionLifecycle.js';
@@ -490,6 +493,7 @@ import { RetailCommandSystem, type TellCandidate } from './chat/commands/index.j
 import { LocalChatGate, speakerInHearingRange } from './chat/LocalChatGate.js';
 import { recruitFellow, recruitPress, dismissFellow, type FellowshipStep } from './ui/FellowshipPanelActions.js';
 import { FramerateMeter, framerateMeterTemplate } from './ui/FramerateMeter.js';
+import { framerateStartsShown } from './dreamweave/framerateDefault.js';
 import { string2command } from './chat/commands/RetailCommandStrings.js';
 import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
 import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig } from './config/RuntimeConfig.js';
@@ -2769,7 +2773,7 @@ async function main() {
         if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); fadedVariants.set(material, v); }
         return v;
       },
-      // DreamWeave W1 (?warmslice=, off by default until measured): the cover warm compiles in budgeted batches.
+      // DreamWeave W1 (?warmslice=, on by default in DreamWeave; =0 turns it off): the cover warm compiles in budgeted batches.
       coverBatches: isDreamWeave() && warmSliceOn(),
     });
     const warm = rendererWarmup;
@@ -8673,7 +8677,7 @@ async function main() {
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
-  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlan> | null } | null = null;
+  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlan> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -9697,6 +9701,10 @@ async function main() {
       },
       // Every portal: the zone said before it is stale until the server's update for the arrival.
       teleported: () => threadZoneFeed.invalidate(),
+      // What it fights with (dreamweave/autoplay/weaponPick.ts), and its status lines in the auto-play menu.
+      gear: () => (autoPlayRuntime ? autoPlayRuntime.gear.gather() : Promise.reject(new Error('the auto-play runtime is not running'))),
+      gearNow: () => autoPlayRuntime?.gear.now() ?? { items: [], quickBar: [], recipes: null },
+      status: (lines) => autoPlayHud?.setStatus(lines),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
     // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet @weblogin code (webLaunch).
@@ -10091,6 +10099,7 @@ async function main() {
     };
     // DreamWeave: a remote player's attack and cast nodes do not move it either (dreamweave/world/actionRootMotion.ts).
     wireActionRootMotion(isDreamWeave(), { objects: serverObjectManager });
+    wireSpellLightTint(isDreamWeave(), serverObjectManager);
     serverObjectManager.onObjectCreated = (obj) => {
       // Mag-Tools' corpse and player trackers.
       magTools?.objectSeen(obj.guid);
@@ -15832,6 +15841,8 @@ async function main() {
     };
     const turbineChatNames: Record<number, string> = { 1: 'Allegiance', 2: 'General', 3: 'Trade', 4: 'LFG', 5: 'Roleplay', 6: 'Society', 10: 'Olthoi' };
     let showFramerate = false;
+    // DreamWeave: config.json `showFramerate` starts the meter shown (dreamweave/framerateDefault.ts); `@framerate` still toggles it.
+    if (framerateStartsShown(runtimeConfig)) { showFramerate = true; framerate().setShown(true); }
     const retailCommands = new RetailCommandSystem({
       print: (text, chatType, windowId) => {
         const body = text.endsWith('\n') ? text.slice(0, -1) : text;
@@ -19227,7 +19238,12 @@ async function main() {
         if (!s) return null;
         return dungeonPatrolPlan(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell));
       };
-      autoPlayRuntime = { agent: agentApi, loadoutGame, dungeonPlan };
+      // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
+      const gear = createAutoGear({
+        game: loadoutGame, rows: () => agentApi.inventory(), recipes: () => agentApi.craftTable(), specialAmmo: () => agentApi.specialAmmoTable(),
+        quickBar: () => Array.from({ length: ITEM_SHORTCUT_SLOT_COUNT }, (_, i) => itemShortcutRestorer.objectAt(i)),
+      });
+      autoPlayRuntime = { agent: agentApi, loadoutGame, dungeonPlan, gear };
       // OBS.automation-usage — runs started / stopped / failing, whoever drove them (telemetry/AutomationReporter.ts).
       agentApi.routine.onLifecycle = (e) => automationReporter?.routine(e);
       // VirindiTank / UtilityBelt meta expressions over the client's own state (docs/vtank-parity-gaps.md §5).
@@ -22172,7 +22188,9 @@ async function main() {
       // ...and no CPhysics::UseTime (physics scripts, particle systems) either.
       if (!cellsBlocking) {
         spellEffects.update(dt);
-        staticScripts.sync();
+        // PERF.static-script-stagger - a block crossing's burst of DefaultScript starts spreads over frames, nearest first;
+        // under the portal cover an arrival still starts them all at once.
+        staticScripts.sync(staticScriptStartBudget(gameUI.portalSpaceCovering, playerWorldX, playerWorldZ));
         staticAnimations.update(dt);
         physicsScriptPlayer.update(dt);
       }
@@ -22662,6 +22680,13 @@ async function main() {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
+    // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
+    const horizonLand = createLandHeights({
+      readBlock: (id) => terrainManager.readBlock(id),
+      landHeightTable: () => terrainManager.getLandHeightTable(),
+      texGidOf: (t) => regionDesc?.terrainInfo.landSurfaces.texMerge?.terrainDesc.find((d) => d.terrainType === t)?.terrainTex.texGID,
+      rgbaOf: (gid) => textureManager.getRGBA(gid),
+    });
     const env = createGfxWorldEnv({
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
       playerRoot: () => playerModel, equipment: () => playerState.equipment,
@@ -22673,6 +22698,7 @@ async function main() {
       // Far haze clamps its fog end to what is drawn: deferred arrival terrain draws nothing until its flush.
       loadedDrawDistance: () => (terrainRenderer.pendingVisualCount > 0 ? 0 : terrainManager.getLoadedRadius()),
       terrainHost: () => terrainRenderer,
+      landHeights: () => horizonLand,
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.

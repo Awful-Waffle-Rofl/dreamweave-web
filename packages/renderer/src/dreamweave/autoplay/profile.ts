@@ -4,6 +4,12 @@
  * template plus generateLoadout's Items and Consumables), with buffing and looting off (design non-goals) and Monster
  * Range the largest engage range the loadout can produce; the engage filter (engage.ts) narrows it per target to the
  * style in use. Navigation only with a patrol route.
+ *
+ * `weapon` (weaponPick.ts): the one weapon the run fights with, named on the Monsters tab's <DEFAULT> row (by name and
+ * object id), so VTank's <AUTO> weapon ladder never picks another carried weapon per monster. `offhand`: the primary
+ * set's offhand (a shield or a dual-wield weapon), named on the same row by name and id, so the macro keeps it worn
+ * (combatPlan equipFor puts it back if it comes off; isTwoHanded drops it beside a two-handed weapon). The planner finds
+ * it among everything carried (combatPlan findItem), so it needs no Items-tab entry.
  */
 import { emptyVtankData, type Route, type RoutineProfile } from '@ac/shared';
 import type { Loadout } from '../../agent/macro/defaultLoadout.js';
@@ -11,8 +17,18 @@ import { MELEE_ENGAGE_M } from './engage.js';
 
 export const AUTO_PROFILE_NAME = 'DreamWeave Auto';
 
-export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEngageM?: number } = {}): RoutineProfile {
+/** The auto profile's UseSpecialAmmo: None (VTank's default), so no special ammunition is fired (weaponPick.ts counts by it). */
+export const AUTO_USE_SPECIAL_AMMO = 0;
+
+export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEngageM?: number; weapon?: { name: string; id: number }; offhand?: { name: string; id: number } } = {}): RoutineProfile {
   const attackDistance = Math.max(MELEE_ENGAGE_M, opts.maxEngageM ?? MELEE_ENGAGE_M);
+  const vtank = emptyVtankData();
+  const w = opts.weapon;
+  const off = opts.offhand;
+  if (w) {
+    vtank.monsters = vtank.monsters.map((row) => (row.name !== '<DEFAULT>' ? row
+      : { ...row, weapon: w.name, weaponId: w.id >>> 0, ...(off ? { offhand: off.name, offhandId: off.id >>> 0 } : {}) }));
+  }
   return {
     name: AUTO_PROFILE_NAME,
     modules: { buffs: false, vitals: true, combat: true, looting: false, navigation: !!patrol, inventory: false, service: false },
@@ -25,7 +41,7 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEn
     macro: true,
     ruleFiring: 'once',
     // AutoCraftItems off: VTank's item crafting is replaced by the macro's ammoCraftStep (DreamWeaveAmmoCraft, vtMacro.ts).
-    settings: { EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: true },
-    vtank: { ...emptyVtankData(), items: [...loadout.items], consumables: [...loadout.consumables] },
+    settings: { EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: true, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO },
+    vtank: { ...vtank, items: [...loadout.items], consumables: [...loadout.consumables] },
   };
 }

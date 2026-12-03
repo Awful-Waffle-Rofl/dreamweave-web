@@ -250,7 +250,7 @@ async function main(): Promise<number> {
   process.once('SIGTERM', onSignal);
 
   try {
-    const entered = await enterWorld({ ...sessionArgs(), gpu: opts.gpu, viewport: opts.viewport ?? undefined, timeoutMs: 420_000, settleMs: 5000, createCharacter: process.env.CHAR, role: 'perf', needsStaff: true });
+    const entered = await enterWorld({ ...sessionArgs(), gpu: opts.gpu, timing: !opts.skipCost, viewport: opts.viewport ?? undefined, timeoutMs: 420_000, settleMs: 5000, createCharacter: process.env.CHAR, role: 'perf', needsStaff: true });
     browser = entered.browser;
     page = entered.page;
     const pre = (await page.evaluate(PRECHECK_JS)) as { ok: boolean; why?: string; renderer: string; dpr: number; timer: boolean; dynamicRes: boolean };
