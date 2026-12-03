@@ -142,7 +142,7 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
-import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { autoPlayAllowed, automationAllowed, edition, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { diagnosticsOn } from './dreamweave/diagnostics.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
@@ -230,7 +230,9 @@ import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.j
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
-import { WEB_PAGE_FAILURE, closeWebPagePanel, createWebPageIcon, openWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
+import { WEB_PAGE_FAILURE, closeWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
+import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/reportIssue.js';
+import { buildHudIcons, closeReportIssueForm, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
@@ -4213,6 +4215,8 @@ async function main() {
   let patrolMarkersAt = -Infinity;
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
+  let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
+  let gfxForReport: { get(): { active: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
   cameraController.onMovementEvent = () => {
@@ -6732,7 +6736,7 @@ async function main() {
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
-    if (isDreamWeave()) closeWebPagePanel(); // DreamWeave fork: the previous character's signed-in market page goes with the session
+    if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldSession.left('disconnected');
@@ -9659,14 +9663,33 @@ async function main() {
     const openMarketPage = async (page: WebPage): Promise<void> => {
       const r = await webLaunch.request();
       const fallbackUrl = pageUrl(marketOrigin, page);
-      if (r.ok) { openWebPagePanel(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
+      if (r.ok) { openWebPagePanelExclusive(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
       if (r.why === 'busy') return; // a sign-in request is already in flight: the second click does nothing
-      openWebPagePanel(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
+      openWebPagePanelExclusive(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
     };
-    const extraIcons = marketOrigin ? [
-      createWebPageIcon(document, 'abilities', () => { void openMarketPage('abilities'); }),
-      createWebPageIcon(document, 'market', () => { void openMarketPage('market'); }),
-    ] : [];
+    // Report Issue ("!", dreamweave/reportissue): a quiet @reportissue line, its [ISSUE] reply swallowed in onServerMessage.
+    // Present whenever this HUD is, with or without a market origin; placed after Market.
+    const openReportForm = (): void => {
+      openReportIssueForm(document, document.body, {
+        send: (cat, diag, description) => reportIssue.send(cat, diag, description),
+        diagnostics: () => collectDiagnostics({
+          build: () => (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+          edition: () => edition(),
+          userAgent: () => navigator.userAgent,
+          platform: () => navigator.platform,
+          gfx: () => gfxForReport?.get().active,
+          canvas: () => ({ width: canvas.clientWidth, height: canvas.clientHeight }),
+          dpr: () => window.devicePixelRatio,
+          fps: () => currentFps,
+          gl: () => unmaskedRenderer(sceneManager.renderer?.getContext()),
+          position: () => { const f = movementSync?.lastSentFrame; return f ? { cellId: f.cellId, x: f.x, y: f.y, z: f.z } : null; },
+          errors: () => errorReporter?.reportCount,
+          trace: () => preworldReporter?.trace,
+          browserId: () => pageBrowserId ?? undefined,
+        }),
+      });
+    };
+    const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm });
     const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); }, setPatrol: (on) => { void autoPlay?.setPatrol(on); }, extraIcons });
     autoPlayHud = hud;
     autoPlay.onChange = (st) => hud.render(st);
@@ -9696,6 +9719,17 @@ async function main() {
     },
     now: () => Date.now(),
     schedule: (fn, ms) => { setTimeout(fn, ms); },
+  });
+  // The @reportissue request behind the "!" icon: sent quietly, the [ISSUE] reply swallowed in onServerMessage.
+  const reportIssue = reportIssueSender = new ReportIssueSender({
+    send: (text) => {
+      if (!sendGameAction) return false;
+      const w = new BinaryWriter(64);
+      w.writeString16(text);
+      return sendGameAction(GameActionType.Talk, w.toBuffer());
+    },
+    now: () => Date.now(),
+    schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
   });
   // UtilityBelt's quest list for the meta quest functions: /myquests asked quietly once per character (agent/questTracker.ts).
   const questTracker = new QuestTracker({
@@ -11451,6 +11485,8 @@ async function main() {
         if (questTracker.onServerLine(data.message)) return;
         // The quiet @weblogin reply (the launch code) never reaches the chat.
         if (webLaunch.onServerLine(data.message, data.chatType)) return;
+        // The quiet @reportissue reply ([ISSUE] ...) is shown in the report form, not the chat, while a report is pending.
+        if (reportIssue.onServerLine(data.message, data.chatType)) return;
         // SWEEP1999.messages HC-1 / HC-8 — TextboxString @ 0057d3a0 is an AddTextToScroll: type 0x1a
         // goes to the spew box (it showed nowhere before: the main window hides 0x1a). The 1999
         // client paints the raw channel from its own slot table instead, 0x1a a green chat line.
@@ -22627,6 +22663,7 @@ async function main() {
   if (isDreamWeave()) {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
+    gfxForReport = gfx;
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({
