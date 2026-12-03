@@ -321,9 +321,9 @@ export function pixelAbTask(o: PixelABOptions): string {
           sm.scene.traverse((o) => { if (o.userData && o.userData[HIDDEN_KEY] !== undefined && !o.visible) hidden.push(o); });
           const top = []; let anyEffect = 0;
           for (const m of hidden.slice(0, 64)) {
+            let s;
             m.visible = true;
-            const s = grab();
-            m.visible = false;
+            try { s = grab(); } finally { m.visible = false; }
             let restored = 0, changed = 0;
             for (const i of idx) {
               const same = s.px[i] === b.px[i] && s.px[i + 1] === b.px[i + 1] && s.px[i + 2] === b.px[i + 2];
@@ -336,10 +336,11 @@ export function pixelAbTask(o: PixelABOptions): string {
           }
           top.sort((p, q) => q.restored - p.restored);
           r.locate.hiddenShown = { tried: Math.min(hidden.length, 64), anyEffect, of: idx.length, top: top.slice(0, 12) };
-          window.__abSet(false); grab();
         }
         return r;
       } finally {
+        // Whatever threw, the page is left on the A side (the probe's own A/B toggle).
+        try { window.__abSet(false); } catch (e) { /* the toggle itself failed: nothing more to restore here */ }
         if (FREEZE) {
           if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
           Date.now = realDateNow; Math.random = realRandom;

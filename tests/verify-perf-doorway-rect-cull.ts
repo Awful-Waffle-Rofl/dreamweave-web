@@ -9,11 +9,11 @@
  * (classic, census heading 7) and software-rasterizes every visible punch's pixel centres, asserting that no
  * triangle of a culled wall covers one.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  DOORWAY_CULL_MARGIN_NDC, DoorwayRectCull, doorwayCullEnabled, punchWorldTriangles, wallMeshClipped, writesStencil,
+  DOORWAY_CULL_MARGIN_NDC, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, markWallDrawn, wallDrawnOnce, punchWorldTriangles, wallMeshClipped, writesStencil,
   type DoorwayCullBlock, type DoorwayCullConditions,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
@@ -78,7 +78,11 @@ function facing(x0: number, x1: number, y0: number, y1: number, d: number, visib
   return punch([[x0, y0, -d], [x1, y0, -d], [x1, y1, -d], [x0, y1, -d]], visible);
 }
 
-/** A cell group: one cellGeometry wall (a flat rectangle facing the camera at depth d) and a furniture mesh. */
+/**
+ * A cell group: one cellGeometry wall (a flat rectangle facing the camera at depth d) and a furniture mesh. An
+ * unclipped cell is made the way the runtime makes one: clipped, then released (setCellStencilClip false keeps the
+ * Equal func / ref / mask on the materials and only clears stencilWrite).
+ */
 function cell(x0: number, x1: number, y0: number, y1: number, d: number, clipped = true): { group: THREE.Group; wall: THREE.Mesh; furniture: THREE.Mesh } {
   const group = new THREE.Group();
   const geo = new THREE.BufferGeometry();
@@ -89,8 +93,15 @@ function cell(x0: number, x1: number, y0: number, y1: number, d: number, clipped
   furniture.position.set(100, 0, -d);
   group.add(wall, furniture);
   group.updateMatrixWorld(true);
-  setCellStencilClip(group, clipped);
+  setCellStencilClip(group, true);
+  if (!clipped) setCellStencilClip(group, false);
+  markWallDrawn(wall); // as after its first frame (the first-draw rule has its own test)
   return { group, wall, furniture };
+}
+
+/** Every wall mesh of every registered cell marked drawn, as after the first frames (fixtures that never rendered). */
+function markRegistryDrawn(registry: ReadonlyMap<number, DoorwayCullBlock>): void {
+  for (const b of registry.values()) for (const c of b.meshes.values()) c.traverse((o) => { if (o.userData.cellGeometry) markWallDrawn(o); });
 }
 
 function block(cells: THREE.Object3D[], punches: (THREE.Object3D | { visible: boolean } | null)[]): Map<number, DoorwayCullBlock> {
@@ -119,6 +130,48 @@ describe('doorway-rectangle wall cull: synthetic cases', () => {
     expect(wallMeshClipped(c.wall)).toBe(false);
     new DoorwayRectCull().update(block([c.group], [DOOR()]), cam());
     expect(c.wall.visible).toBe(true);
+  });
+
+  it('never culls a RELEASED wall: its materials keep the Equal func, ref and mask, but no stencil test runs', () => {
+    const c = cell(5, 7, -1, 1, 10, false); // far outside the doorway: a clipped wall here is culled
+    const m = (c.wall.material as THREE.Material[])[0];
+    expect([m.stencilWrite, m.stencilFunc, m.stencilRef & 0x80, m.stencilFuncMask & 0x80]).toEqual([false, THREE.EqualStencilFunc, 0x80, 0x80]);
+    expect(wallMeshClipped(c.wall)).toBe(false);
+    const cull = new DoorwayRectCull();
+    cull.update(block([c.group], [DOOR()]), cam());
+    expect(c.wall.visible).toBe(true);
+    expect(cull.stats.clippedMeshes).toBe(0);
+    // Control: the same wall clipped again is culled.
+    setCellStencilClip(c.group, true);
+    cull.update(block([c.group], [DOOR()]), cam());
+    expect(c.wall.visible).toBe(false);
+  });
+
+  it('never culls a wall three has not drawn yet; its first draw (any render, e.g. the warm upload) lets the cull hide it', () => {
+    const c = cell(5, 7, -1, 1, 10);
+    const geo = c.wall.geometry.clone();
+    geo.addGroup(0, 6, 0); // a material array draws only through groups
+    const fresh = new THREE.Mesh(geo, (c.wall.material as THREE.Material[]).map((m) => m.clone()));
+    fresh.userData.cellGeometry = true;
+    c.group.add(fresh);
+    c.group.updateMatrixWorld(true);
+    expect(wallMeshClipped(fresh)).toBe(true);
+    const cull = new DoorwayRectCull();
+    cull.update(block([c.group], [DOOR()]), cam());
+    expect(fresh.visible).toBe(true);
+    expect(c.wall.visible).toBe(false); // the drawn sibling is culled
+    expect(cull.stats.keptFirstDraw).toBe(1);
+    // A render that includes it (the warm's scissored upload draw, or the world frame) is its first draw.
+    const { renderer } = createStubRenderer();
+    const scene = new THREE.Scene();
+    scene.add(fresh);
+    renderer.render(scene, cam());
+    expect(wallDrawnOnce(fresh)).toBe(true);
+    c.group.add(fresh);
+    c.group.updateMatrixWorld(true);
+    cull.update(block([c.group], [DOOR()]), cam());
+    expect(fresh.visible).toBe(false);
+    expect(cull.stats.keptFirstDraw).toBe(0);
   });
 
   it('a wall with one material not clipped is kept', () => {
@@ -216,6 +269,55 @@ describe('doorway-rectangle wall cull: synthetic cases', () => {
     expect(doorwayCullEnabled({ ...on, indoorView: true })).toBe(false);
     expect(doorwayCullEnabled({ ...on, stencil: false })).toBe(false);
   });
+
+  it('doorwayCullConditions: what main.ts reads becomes the conditions (both switches, indoor view, stencil from the renderer)', () => {
+    const { renderer } = createStubRenderer();
+    const base = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer };
+    expect(doorwayCullConditions(base)).toEqual({ switchOn: true, clipEnabled: true, landscapeVisible: true, indoorView: false, stencil: true });
+    expect(doorwayCullEnabled(doorwayCullConditions(base))).toBe(true);
+    expect(doorwayCullEnabled(doorwayCullConditions({ ...base, pageSwitch: false }))).toBe(false);
+    expect(doorwayCullEnabled(doorwayCullConditions({ ...base, debugOn: false }))).toBe(false);
+    expect(doorwayCullEnabled(doorwayCullConditions({ ...base, clipEnabled: false }))).toBe(false);
+    expect(doorwayCullEnabled(doorwayCullConditions({ ...base, landscapeVisible: false }))).toBe(false);
+    expect(doorwayCullEnabled(doorwayCullConditions({ ...base, indoorView: { cells: [] } }))).toBe(false);
+    expect(doorwayCullEnabled(doorwayCullConditions({ ...base, renderer: null }))).toBe(false);
+  });
+
+  it('main.ts assembles the conditions through doorwayCullConditions and runs the guarded frame', () => {
+    const src = readFileSync(new URL('../packages/renderer/src/main.ts', import.meta.url), 'utf8');
+    const body = /function applyDoorwayRectCull\(\): void \{([\s\S]*?)\n  \}/.exec(src)?.[1] ?? '';
+    expect(body).toMatch(/doorwayRectCull\.safeFrame\(doorwayCullEnabled\(doorwayCullConditions\(\{/);
+    for (const k of ['pageSwitch: doorwayCullOn()', 'debugOn: doorwayRectCullDebugOn', 'clipEnabled: surfaceCellClipEnabled',
+      'landscapeVisible: landblockObjects.landscapeVisible', 'indoorView: sceneManager.indoorView', 'renderer: sceneManager.renderer']) expect(body).toContain(k);
+  });
+
+  it('safeFrame: a throwing registry leaves nothing hidden, does not escape, and logs once', () => {
+    const far = cell(5, 7, -1, 1, 10);
+    const reg = block([far.group], [DOOR()]);
+    const cull = new DoorwayRectCull();
+    cull.safeFrame(true, reg, cam());
+    expect(far.wall.visible).toBe(false); // culled by a good frame
+    // A block whose meshes getter throws, after a good block whose walls the failing update already hid: one hidden
+    // before (far) and one hidden for the first time by the failing update (far2).
+    const far2 = cell(-7, -5, -1, 1, 10);
+    const bad = { gates: [], get meshes(): Map<number, THREE.Object3D> { throw new Error('broken block'); } };
+    const broken = new Map<number, DoorwayCullBlock>([...block([far.group, far2.group], [DOOR()]), [0xa9b5, bad as unknown as DoorwayCullBlock]]);
+    const errors: unknown[] = [];
+    const orig = console.error;
+    console.error = (...a: unknown[]) => { errors.push(a); };
+    try {
+      expect(() => cull.safeFrame(true, broken, cam())).not.toThrow();
+      expect(far.wall.visible).toBe(true);
+      expect(far2.wall.visible).toBe(true);
+      expect(cull.hiddenCount).toBe(0);
+      cull.safeFrame(true, broken, cam());
+      expect(far.wall.visible).toBe(true);
+    } finally { console.error = orig; }
+    expect(errors.length).toBe(1);
+    // A good frame afterwards culls again.
+    cull.safeFrame(true, reg, cam());
+    expect(far.wall.visible).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -248,6 +350,7 @@ describe('doorway-rectangle wall cull: the stencil every later draw tests is unc
     const cull = new DoorwayRectCull();
     const reg = block([inside.group, outside.group], [door]);
     const a = trace(() => renderer.render(scene, camera));
+    markRegistryDrawn(reg);
     cull.update(reg, camera);
     const b = trace(() => renderer.render(scene, camera));
     return { a, b, cull, outside, inside, overlay };
@@ -370,6 +473,7 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
     const camera = world.sceneManager.camera;
     const registry = world.landblockObjects.surfaceCellRegistry;
     const cull = new DoorwayRectCull();
+    markRegistryDrawn(registry);
     cull.update(registry, camera);
 
     camera.updateMatrixWorld();
@@ -407,6 +511,7 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
     const trace = stencilTracer(world.sceneManager.renderer!);
     cull.release();
     const traceA = trace(() => world.sceneManager.render());
+    markRegistryDrawn(registry);
     cull.update(registry, camera);
     const traceB = trace(() => world.sceneManager.render());
     result = { culled, keptClipped, vp, marked, markedCount, punches, traceA, traceB };

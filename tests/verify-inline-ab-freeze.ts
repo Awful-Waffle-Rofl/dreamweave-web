@@ -15,7 +15,7 @@ const CLOCK_PX = 40 * W + 40, RANDOM_PX = 20 * W + 20;
 
 class FakePerformance { t = 0; now(): number { return ++this.t; } }
 
-function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; still?: boolean } = {}) {
+function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; still?: boolean; throwOnShow?: boolean } = {}) {
   const perf = new FakePerformance();
   let dateT = 1000;
   const date = { now: () => ++dateT };
@@ -64,6 +64,7 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
       },
     },
     render: () => {
+      if (opts.throwOnShow && b && wall.visible) throw new Error('render failed');
       frame = new Uint8Array(W * H * 4).fill(128);
       if (!opts.still) {
         frame[CLOCK_PX * 4] = Math.floor(perf.now() + date.now()) % 251;
@@ -81,7 +82,7 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
     if (opts.leaks && v) leaky.needsUpdate = true; // B leaves the material changed (bumps its version)
   };
   const window = { __ac: { sceneManager: sm }, __abSet: abSet, performance: perf };
-  return { window, perf, date, math };
+  return { window, perf, date, math, wall, isB: () => b };
 }
 
 function run(page: ReturnType<typeof fakePage>, o: { freeze?: boolean; locate?: boolean; locateHiddenKey?: string }): {
@@ -225,5 +226,16 @@ describe('frozenTask', () => {
     expect(Object.prototype.hasOwnProperty.call(page.perf, 'now')).toBe(false);
     expect(page.date.now).toBe(realDateNow);
     expect(page.math.random).toBe(realRandom);
+  });
+});
+
+describe('pixelAB locate: a failure leaves the page on the A side', () => {
+  it('a render that throws while a hidden mesh is shown: the mesh is hidden again, then the page is put back to A', () => {
+    const page = fakePage({ still: true, hides: true, throwOnShow: true });
+    expect(() => run(page, { freeze: true, locate: true, locateHiddenKey: 'hiddenByB' })).toThrow('render failed');
+    expect(page.isB()).toBe(false);
+    expect(page.wall.visible).toBe(true); // A shows it
+    expect(page.wall.userData.hiddenByB).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(page.perf, 'now')).toBe(false); // the freeze is undone too
   });
 });

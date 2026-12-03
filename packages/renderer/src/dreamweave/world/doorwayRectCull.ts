@@ -67,6 +67,33 @@ export interface DoorwayCullConditions {
   stencil: boolean;
 }
 
+/** What main.ts reads each frame for the conditions (doorwayCullConditions assembles them; tested on its own). */
+export interface DoorwayCullInputs {
+  /** doorwayCullOn() (the page switch). */
+  pageSwitch: boolean;
+  /** The acDebug.setDoorwayRectCull A/B toggle. */
+  debugOn: boolean;
+  /** main.ts surfaceCellClipEnabled. */
+  clipEnabled: boolean;
+  /** LandblockObjectStreamer.landscapeVisible. */
+  landscapeVisible: boolean;
+  /** SceneManager.indoorView: non-null on a frame that draws the indoor view. */
+  indoorView: unknown;
+  /** SceneManager.renderer. */
+  renderer: Parameters<typeof rendererHasStencil>[0];
+}
+
+/** The conditions main.ts's applyDoorwayRectCull passes to doorwayCullEnabled, from what it reads. */
+export function doorwayCullConditions(i: DoorwayCullInputs): DoorwayCullConditions {
+  return {
+    switchOn: i.pageSwitch && i.debugOn,
+    clipEnabled: i.clipEnabled,
+    landscapeVisible: i.landscapeVisible,
+    indoorView: i.indoorView !== null && i.indoorView !== undefined,
+    stencil: rendererHasStencil(i.renderer),
+  };
+}
+
 export function doorwayCullEnabled(c: DoorwayCullConditions): boolean {
   return c.switchOn && c.clipEnabled && c.landscapeVisible && !c.indoorView && c.stencil;
 }
@@ -84,7 +111,12 @@ export function rendererHasStencil(renderer: { getContext(): { getContextAttribu
   return has;
 }
 
-/** Whether every material of the mesh draws only where PORTAL_PUNCH_STENCIL_BIT is set (Equal test, ref and mask hold the bit). */
+/**
+ * Whether every material of the mesh draws only where PORTAL_PUNCH_STENCIL_BIT is set (Equal test, ref and mask hold
+ * the bit). A RELEASED cell (setCellStencilClip(cell, false)) keeps the Equal func, ref and mask on its materials and
+ * only clears stencilWrite, which turns three's stencil test off: the stencilWrite check is what keeps such a wall
+ * (it draws everywhere) from being culled.
+ */
 export function wallMeshClipped(mesh: THREE.Mesh): boolean {
   const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
   if (mats.length === 0) return false;
@@ -120,6 +152,8 @@ export interface DoorwayCullStats {
   keptBehind: number;
   /** Clipped wall meshes kept because their box rectangle meets the widened union. */
   keptOverlap: number;
+  /** Clipped wall meshes kept because three has not drawn them yet (their first draw uploads them). */
+  keptFirstDraw: number;
   /** Wall meshes hidden by this update. */
   culled: number;
   /** True when the update culled nothing because a visible punch could not be read. */
@@ -256,8 +290,34 @@ export function rectMeetsUnion(r: NdcRect, union: readonly NdcRect[], count: num
 }
 
 /** The cull: one per world (it owns the hidden meshes it restores). */
+/** Meshes three has drawn at least once (marked by a per-mesh onAfterRender hook). */
+const drawnOnce = new WeakSet<THREE.Object3D>();
+const drawHooked = new WeakSet<THREE.Object3D>();
+function markDrawn(this: THREE.Object3D): void { drawnOnce.add(this); }
+
+/**
+ * Whether three has drawn the mesh at least once; hooks it on the first ask. A wall is never culled before its first
+ * draw: RendererWarmup's play-time geometry upload is a scissored render, which skips an invisible mesh
+ * (warmAddedDuringPlay -> renderer.render), so a wall culled before any draw would upload on its first show instead
+ * (a hitch, never a pixel). The first draw (the warm's or the world's) uploads it; the cull may hide it after that.
+ */
+export function wallDrawnOnce(mesh: THREE.Object3D): boolean {
+  if (drawnOnce.has(mesh)) return true;
+  if (!drawHooked.has(mesh)) {
+    drawHooked.add(mesh);
+    const own = Object.prototype.hasOwnProperty.call(mesh, 'onAfterRender') ? mesh.onAfterRender : null;
+    mesh.onAfterRender = own
+      ? function (this: THREE.Object3D, ...a: Parameters<THREE.Object3D['onAfterRender']>) { drawnOnce.add(this); own.apply(this, a); }
+      : (markDrawn as THREE.Object3D['onAfterRender']);
+  }
+  return false;
+}
+
+/** Record a mesh as drawn (what its first real draw does through the hook); for fixtures that never render. */
+export function markWallDrawn(mesh: THREE.Object3D): void { drawnOnce.add(mesh); }
+
 export class DoorwayRectCull {
-  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, culled: 0, unreadablePunch: false };
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
   private hidden: THREE.Object3D[] = [];
@@ -285,6 +345,30 @@ export class DoorwayRectCull {
   frame(enabled: boolean, registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
     if (enabled) this.update(registry, camera);
     else if (this.hidden.length > 0 || this.stats.culled > 0) this.release();
+  }
+
+  /** Whether safeFrame has logged a failure (it logs once per cull). */
+  private failureLogged = false;
+
+  /**
+   * frame() for the render loop: a throw (a bad registry entry, a broken mesh) must not blank or freeze the world.
+   * It is logged once, and every mesh this cull hid - including the ones the failed update hid before throwing - is
+   * shown again, so the frame draws everything (the cull's own safe answer). As GfxPipeline guards its hooks.
+   */
+  safeFrame(enabled: boolean, registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
+    try {
+      this.frame(enabled, registry, camera);
+    } catch (err) {
+      if (!this.failureLogged) { this.failureLogged = true; console.error('[dw] doorway-rectangle cull failed; showing every wall this frame (further failures not logged)', err); }
+      this.releaseAfterFailure();
+    }
+  }
+
+  /** Restore every mesh either list holds, and any mesh still tagged with this cull's latest epoch. */
+  private releaseAfterFailure(): void {
+    for (const m of this.nextHidden) this.restore(m);
+    this.nextHidden.length = 0;
+    this.release();
   }
 
   update(registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
@@ -335,6 +419,7 @@ export class DoorwayRectCull {
           if (!mesh.visible && !ours) continue;
           if (!wallMeshClipped(mesh)) continue;
           st.clippedMeshes++;
+          if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
           const corners = wallBoxCorners(mesh);
           if (!corners || !boxNdcRect(e, corners, rect)) { st.keptBehind++; continue; }
           if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) { st.keptOverlap++; continue; }
@@ -359,6 +444,6 @@ export class DoorwayRectCull {
 
   private resetStats(): void {
     const st = this.stats;
-    st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.culled = 0; st.unreadablePunch = false;
+    st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.keptFirstDraw = 0; st.culled = 0; st.unreadablePunch = false;
   }
 }

@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
-import { DOORWAY_CULLED_KEY, DoorwayRectCull, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
+import { DOORWAY_CULLED_KEY, DoorwayRectCull, markWallDrawn, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { buildNullDrawsTask } from '../tools/lib/doorway-cull-control.js';
 
 function wall(x0: number, x1: number, d: number): THREE.Group {
@@ -36,6 +36,7 @@ function setup() {
   const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
   camera.updateMatrixWorld();
   const reg: Map<number, DoorwayCullBlock> = new Map([[1, { meshes: new Map([[1, inside], [2, outside], [3, outside2]]), gates: [{ punch: door }] }]]);
+  for (const w of [inside, outside, outside2]) w.traverse((o) => { if (o.userData.cellGeometry) markWallDrawn(o); }); // as after their first frame
   const cull = new DoorwayRectCull();
   const page = {
     __ac: { sceneManager: { scene } },
