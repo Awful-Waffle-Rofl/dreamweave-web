@@ -142,7 +142,8 @@ export type CombatAction =
   | { kind: 'attack'; target: number; why: string; element?: CombatElement | null; debuff?: { spell: PlanSpell; item: PlanItem } }
   /** A caster's own debuff, used on the monster. */
   | { kind: 'use-item'; item: PlanItem; target: number; spell: PlanSpell; why: string }
-  | { kind: 'equip'; item: PlanItem; why: string }
+  /** `offhand`: the row's Offhand item, worn in the shield slot (a dual-wield weapon sent slot-less can land in the main hand). */
+  | { kind: 'equip'; item: PlanItem; why: string; offhand?: boolean }
   | { kind: 'stance'; to: Stance; why: string };
 
 // ─── Spell families ─────────────────────────────────────────────────────────
@@ -1020,7 +1021,7 @@ function needStance(input: CombatInput, to: Stance, why: string): CombatAction |
 function equipFor(input: CombatInput, row: VtMonsterRow, weapon: PlanItem | undefined): CombatAction | null {
   if (weapon && !isWielded(input, weapon, 'weapon')) return { kind: 'equip', item: weapon, why: `${row.name} uses ${weapon.name}` };
   const off = rowOffhand(input, row, weapon);
-  if (off && !isWielded(input, off, 'offhand')) return { kind: 'equip', item: off, why: `${row.name} offhand ${off.name}` };
+  if (off && !isWielded(input, off, 'offhand')) return { kind: 'equip', item: off, why: `${row.name} offhand ${off.name}`, offhand: true };
   return null;
 }
 

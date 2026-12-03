@@ -16,6 +16,7 @@ import type { PlanSkill } from '@ac/shared';
 import type { CraftRow } from '../../agent/macro/craftPlan.js';
 import { canWieldAmmo, carriedAmmo, fletchingStock, planAmmoCraft, type AmmoCraftItem } from './ammoCraft.js';
 import { AUTO_STATUS } from './copy.js';
+import { AUTO_USE_SPECIAL_AMMO } from './profile.js';
 
 /** One carried (or wielded) object, as the agent's inventory lists it, with its examined ints when known. */
 export interface GearItem {
@@ -49,7 +50,7 @@ export interface AutoGear {
   recipes: Map<string, CraftRow[]> | null;
   /**
    * The era's special ammunition by lower-cased name: its UseSpecialAmmo mask (AgentApi specialAmmoTable); null while
-   * unknown. Auto-play's profile leaves UseSpecialAmmo at VTank's default None (0), so the macro never fires any of it.
+   * unknown. Which of it the macro fires is the auto profile's UseSpecialAmmo (profile.ts AUTO_USE_SPECIAL_AMMO).
    */
   specialAmmo?: Map<string, number> | null;
 }
@@ -112,10 +113,11 @@ export function pickPrimary(items: GearItem[], skills: PlanSkill[]): GearItem | 
 
 /**
  * The primary set's offhand: the item worn in the shield slot beside `main` (a shield counts; a dual-wield weapon counts
- * when you are trained in it). None beside a two-handed main hand, which leaves no offhand.
+ * when you are trained in it). None beside a two-handed main hand, a caster, or a launcher that fires ammunition: each
+ * keeps the shield slot empty (AutoWield blocksUseOfShield), so nothing there belongs with it.
  */
 export function pickOffhand(items: GearItem[], skills: PlanSkill[], main: GearItem | null): GearItem | null {
-  if (!main || isTwoHandedWorn(main) || isCaster(main)) return null;
+  if (!main || isTwoHandedWorn(main) || isCaster(main) || firesAmmo(main)) return null;
   const off = items.find((i) => i !== main && i.where === 'equipped'
     && ((i.mask !== undefined && i.mask !== 0) ? (i.mask & EM_SHIELD) !== 0 : /(^|\+)Shield(\+|$)/.test(i.slot ?? '')));
   if (!off) return null;
@@ -149,8 +151,6 @@ export const launcherAmmoTypeOf = (l: GearItem): number | undefined => {
 /** A launcher that shoots ammunition (a bow, crossbow or atlatl): its AmmoType known. A thrown weapon has none. */
 export const firesAmmo = (i: GearItem): boolean => isLauncher(i) && launcherAmmoTypeOf(i) !== undefined;
 
-/** The UseSpecialAmmo the auto profile runs with (VTank's default, None: no special ammunition is fired; profile.ts sets none). */
-const AUTO_USE_SPECIAL_AMMO = 0;
 
 /**
  * Ammunition the macro never fires for you: one you cannot wield (canWieldAmmo, as combatPlan's canWield), or special

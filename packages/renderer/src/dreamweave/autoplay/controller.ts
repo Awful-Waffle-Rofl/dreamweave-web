@@ -290,8 +290,9 @@ export class AutoPlayController {
     this.switchWanted = false;
     this.ammoWatchedAt = this.clock();
     const w = choice?.fightWith;
-    // The primary set's offhand (a shield, or a dual-wield weapon) is pinned with it; a wand run pins none (the client takes
-    // a shield off for a caster: AutoWield blocksUseOfShield, ACE CheckWeaponCollision), so the macro never fights that.
+    // The primary set's offhand (a shield, or a dual-wield weapon) is pinned with it; a wand run pins none: wielding a caster
+    // takes off whatever is in the shield slot first (resolveAutoWield in shared/src/inventory/AutoWield.ts, blocksUseOfShield;
+    // main.ts carries out that dequip), so a pinned offhand would only be put back and taken off again.
     const off = w && choice && w === choice.primary ? choice.offhand : null;
     const opts = {
       ...(maxEngageM === undefined ? {} : { maxEngageM }), ...(w ? { weapon: { name: w.name, id: w.guid } } : {}),

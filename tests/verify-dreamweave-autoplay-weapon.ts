@@ -25,6 +25,7 @@ import { fletchingStock } from '../packages/renderer/src/dreamweave/autoplay/amm
 import {
   buildStatusLines, chooseWeapons, isUsableCaster, launcherOutOfAmmo, pickOffhand, pickPrimary, pickWand, type AutoGear, type GearItem,
 } from '../packages/renderer/src/dreamweave/autoplay/weaponPick.ts';
+import { AUTO_USE_SPECIAL_AMMO, buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import { AUTO_HUD_ROOT_ID, createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.ts';
 import { loadDomWindow } from './_harness/dom.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -204,6 +205,14 @@ describe('the primary set: main hand and offhand (owner ruling 2026-12-03)', () 
     expect(chooseWeapons(gearOf([sword(), offSpear()]), MELEE_SKILLS).offhand?.guid).toBe(SPEAR);
     expect(lines([sword(), offSpear()], MELEE_SKILLS)[0]).toBe('Fighting with Olthoi Voidclaw Sword and Spear');
     expect(chooseWeapons(gearOf([sword(), offSpear({ ints: { 48: MISSILE } })]), MELEE_SKILLS).offhand).toBeNull();
+  });
+  it('a launcher that fires ammunition has no offhand (review N2)', () => {
+    expect(pickOffhand([bow(), shield()], [skill(MISSILE, 'Missile Weapons')], bow())).toBeNull();
+    expect(chooseWeapons(gearOf([bow(), shield(), arrows(50)]), [skill(MISSILE, 'Missile Weapons')]).offhand).toBeNull();
+  });
+  it('the auto profile fires no special ammunition, the value weaponPick counts by (review N3)', () => {
+    expect(AUTO_USE_SPECIAL_AMMO).toBe(0);
+    expect(buildAutoProfile({ items: [], consumables: [], unexamined: [] }).settings?.UseSpecialAmmo).toBe(AUTO_USE_SPECIAL_AMMO);
   });
   it('a two-handed main hand has no offhand', () => {
     expect(chooseWeapons(gearOf([twoHander(), shield()]), MELEE_SKILLS).offhand).toBeNull();
@@ -460,6 +469,21 @@ describe('AutoPlayController: the weapon it fights with', () => {
   /** The run's Monsters-tab <DEFAULT> row. */
   const row = () => api.routine.loadedProfile?.vtank?.monsters[0];
   const touched = (...gs: number[]) => host.sent.filter((x) => !x.startsWith('attack ') && gs.some((g) => x.includes(g.toString(16))));
+  /**
+   * Wields as the client does: a slot-less wield of a melee weapon (AutoWield) goes into the main hand and puts what was
+   * there in the pack; wieldAt puts it in the slot asked for (the paperdoll drag).
+   */
+  const honourSlots = () => {
+    const place = (g: number, mask: number) => {
+      host.inv = host.inv.map((i) => {
+        if (i.guid === g) return { ...i, where: 'equipped', mask, slot: mask === 0x200000 ? 'Shield' : 'MeleeWeapon' };
+        if (i.where === 'equipped' && ((i.mask ?? 0) & mask)) return { ...i, where: 'main pack', mask: undefined, slot: undefined };
+        return i;
+      }) as never;
+    };
+    host.wield = (g: number) => { host.sent.push(`wield ${g.toString(16)}`); place(g, 0x100000); return true; };
+    (host as unknown as { wieldAt: (g: number, m: number) => boolean }).wieldAt = (g, m) => { host.sent.push(`wieldAt ${g.toString(16)} ${m.toString(16)}`); place(g, m); return true; };
+  };
 
   it('main hand and shield: both pinned; the shield stays worn through a fight, and goes back on if it comes off', async () => {
     host.inv = [
@@ -468,6 +492,7 @@ describe('AutoPlayController: the weapon it fights with', () => {
     ] as never;
     appraise(SWORD, { 48: HEAVY });
     setSkills([skill(HEAVY, 'Heavy Weapons')]);
+    honourSlots();
     monster(0x80002010, 28);
     const c = controller();
     await c.setFight(true);
@@ -479,7 +504,29 @@ describe('AutoPlayController: the weapon it fights with', () => {
     // The shield comes off (into the pack): the macro puts it back.
     host.inv = host.inv.map((i) => (i.guid === SHIELD ? { ...i, where: 'main pack', slot: undefined, mask: undefined } : i)) as never;
     await step(3000);
-    expect(wielded(SHIELD), host.sent.join(',')).toBe(true);
+    expect(host.sent.filter((x) => x.includes(SHIELD.toString(16))), host.sent.join(',')).toEqual([`wieldAt ${SHIELD.toString(16)} 200000`]);
+    expect(host.inv.find((i) => i.guid === SWORD)?.where).toBe('equipped');
+  });
+
+  it('dual wield, the offhand weapon comes off: put back once, in the shield slot; the main hand is never touched (review N1)', async () => {
+    host.inv = [
+      { guid: SWORD, name: 'Olthoi Voidclaw Sword', where: 'equipped', slot: 'MeleeWeapon', mask: 0x100000, itemType: 0x1 },
+      { guid: SPEAR, name: 'Spear', where: 'equipped', slot: 'Shield', mask: 0x200000, itemType: 0x1 },
+    ] as never;
+    appraise(SWORD, { 48: HEAVY, 45: 0x1 });
+    appraise(SPEAR, { 48: HEAVY, 45: 0x2 });
+    setSkills([skill(HEAVY, 'Heavy Weapons')]);
+    honourSlots();
+    monster(0x80002012, 28);
+    const c = controller();
+    await c.setFight(true);
+    await step(2000);
+    host.inv = host.inv.map((i) => (i.guid === SPEAR ? { ...i, where: 'main pack', slot: undefined, mask: undefined } : i)) as never;
+    await step(10_000);
+    expect(host.sent.filter((x) => x.includes(SPEAR.toString(16)) && !x.startsWith('attack ')), host.sent.join(',')).toEqual([`wieldAt ${SPEAR.toString(16)} 200000`]);
+    expect(touched(SWORD), host.sent.join(',')).toEqual([]);
+    expect(host.inv.filter((i) => i.where === 'equipped').map((i) => [i.guid, i.mask])).toEqual([[SWORD, 0x100000], [SPEAR, 0x200000]]);
+    expect(attacked(0x80002012)).toBe(true);
   });
 
   it('dual wield: both weapons pinned; no unwield or re-equip over many decisions', async () => {
