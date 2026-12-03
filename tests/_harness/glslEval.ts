@@ -6,6 +6,10 @@
  * broadcast), unary -, comparisons, && ||, ?:, member access (`light.position`), and the builtins max, min,
  * clamp, mix, abs, length, dot, exp, smoothstep, saturate, vec3. Anything else throws, so an unsupported edit to the
  * GLSL fails the test loudly rather than evaluating wrongly.
+ *
+ * Optional `ctx`: `names` supplies free names (uniforms), read at each call, so a test may change them between calls;
+ * `fns` supplies functions beyond the builtins (another helper, or a sampler stub). A vector swizzle (`r.y`, `c.rgb`)
+ * reads components.
  */
 export type GVal = number | readonly number[] | { readonly [k: string]: GVal };
 
@@ -56,10 +60,23 @@ const BUILTINS: Record<string, (...a: GVal[]) => GVal> = {
   vec3: (...a) => (a.length === 1 ? [num(a[0]), num(a[0]), num(a[0])] : a.map(num)),
 };
 
+function swizzle(v: readonly number[], f: string): GVal {
+  if (!/^[xyzwrgba]{1,4}$/.test(f)) throw new Error(`glslEval: bad swizzle ${f}`);
+  const out = [...f].map((c) => { const k = SWIZZLE[c]; if (k >= v.length) throw new Error(`glslEval: swizzle ${f} out of range`); return v[k]; });
+  return out.length === 1 ? out[0] : out;
+}
+
 class Return { constructor(readonly v: GVal) {} }
 
 /** Compile the single GLSL function in `src`; call the result with its arguments in declaration order. */
-export function glslFunction(src: string): (...args: GVal[]) => GVal {
+export interface GlslEvalContext {
+  readonly names?: Readonly<Record<string, GVal>>;
+  readonly fns?: Readonly<Record<string, (...a: GVal[]) => GVal>>;
+}
+
+const SWIZZLE: Record<string, number> = { x: 0, y: 1, z: 2, w: 3, r: 0, g: 1, b: 2, a: 3 };
+
+export function glslFunction(src: string, ctx: GlslEvalContext = {}): (...args: GVal[]) => GVal {
   const toks = tokenize(src);
   let i = 0;
   const peek = (o = 0): Tok | undefined => toks[i + o];
@@ -104,16 +121,16 @@ export function glslFunction(src: string): (...args: GVal[]) => GVal {
     else if (t.t === 'op' && t.v === '(') { const inner = expr(); eat(')'); e = inner; }
     else if (t.t === 'op' && t.v === '-') { const a = unaryOperand(); e = (env) => map(a(env), (x) => -x); }
     else if (t.t === 'id' && isOp('(')) {
-      const fn = BUILTINS[t.v];
+      const fn = BUILTINS[t.v] ?? ctx.fns?.[t.v];
       if (!fn) throw new Error(`glslEval: unsupported function ${t.v}`);
       eat('(');
       const args: Expr[] = [];
       while (!isOp(')')) { args.push(expr()); if (isOp(',')) eat(','); }
       eat(')');
       e = (env) => fn(...args.map((a) => a(env)));
-    } else if (t.t === 'id') { const n = t.v; e = (env) => { if (!env.has(n)) throw new Error(`glslEval: unknown name ${n}`); return env.get(n)!; }; }
+    } else if (t.t === 'id') { const n = t.v; e = (env) => { if (env.has(n)) return env.get(n)!; const g = ctx.names; if (g && n in g) return g[n]; throw new Error(`glslEval: unknown name ${n}`); }; }
     else throw new Error(`glslEval: unexpected '${t.v}'`);
-    while (isOp('.')) { eat('.'); const f = eat().v as string; const base = e; e = (env) => { const o = base(env) as Record<string, GVal>; if (!(f in o)) throw new Error(`glslEval: no member ${f}`); return o[f]; }; }
+    while (isOp('.')) { eat('.'); const f = eat().v as string; const base = e; e = (env) => { const o = base(env); if (isVec(o)) return swizzle(o, f); const r = o as Record<string, GVal>; if (typeof r !== 'object' || !(f in r)) throw new Error(`glslEval: no member ${f}`); return r[f]; }; }
     return e;
   }
   function unaryOperand(): Expr { return primary(); }

@@ -15,6 +15,13 @@ export const WATER_L1_SKY_MIX = 0.2;
 export const WATER_FRESNEL_MAX = 0.3;
 /** Medium: how far the sky reflection takes on the water's own hue (0 = fog-grey sky, 1 = fully water-tinted). */
 export const WATER_REFL_TINT = 0.6;
+/**
+ * Medium and High: the hue tint's strength on the REAL sky (water/skyCapture.ts's cube), in place of WATER_REFL_TINT,
+ * weighted by dwWaSkyOn. The tint exists because the gradient inputs are fog greys; a real sky carries its own colour, and
+ * tinting it 60% toward the water hue would flatten clouds and stars. A starting point (owner ruling 2026-12-03: first
+ * renders at 0.2 with the Fresnel cap at 0.3), tuned on the noon and night captures.
+ */
+export const WATER_REFL_TINT_SKY = 0.2;
 /** Medium: the sun glint exponent, pow(max(dot(r, L), 0), WATER_GLINT_POWER) (3.3 L2). */
 export const WATER_GLINT_POWER = 200;
 /**

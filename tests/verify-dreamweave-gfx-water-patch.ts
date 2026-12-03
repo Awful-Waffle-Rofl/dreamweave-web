@@ -23,20 +23,21 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { recordTerrainMaterial, resetWaterMaterialsForTests, waterMaterials } from '../packages/renderer/src/dreamweave/gfx/water/registry.js';
 import {
-  countAnchor, GLSL_WA_CLAMP_OUT, GLSL_WA_FOAM_ALPHA, GLSL_WA_FOAM_RGB, landFoamComposite, patchWaterFragment,
+  countAnchor, GLSL_WA_CLAMP_OUT, GLSL_WA_FOAM_ALPHA, GLSL_WA_FOAM_RGB, GLSL_WA_SKY_AT, GLSL_WA_TINT_WEIGHT, landFoamComposite, patchWaterFragment,
   WATER_MAP_ANCHOR, WATER_MAP_CALL, waterFragmentPars, WATER_PARS_ANCHOR, WATER_SHADE_ANCHOR, WATER_SHADE_CALL, WaterAnchorError,
   waterAnchorsFor, waterClampOut, type WaterPatchOptions,
 } from '../packages/renderer/src/dreamweave/gfx/water/patch.js';
 import { createWaterPatchFeature, createWaterPatchLifecycle, patchesAt } from '../packages/renderer/src/dreamweave/gfx/water/materials.js';
 import {
   positiveMod, setWaterFieldSource, WATER_CELLS_DUMMY, WATER_FIELD_DUMMY, WATER_MIRROR_DUMMY, WATER_TINTS,
-  waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, writeWaterFrameUniforms,
+  waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, waterUniformsOff, writeWaterFrameUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
 import { createWaterInstaller, WATER_FIELD_SYNC_SWITCH, WATER_MIRROR_SWITCHES, type WaterFeature, type WaterInstallerOptions } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
 import { WATER_MIRROR_QUARTER_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
-import { WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
+import { WATER_MIRROR_SCALE, WATER_REFL_TINT, WATER_REFL_TINT_SKY } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { glslFunction } from './_harness/glslEval.ts';
+import { glslFunction, type GVal } from './_harness/glslEval.ts';
+import { WATER_SKY_UNIFORMS } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { createStubRenderer } from './_harness/stubGl.ts';
 
 // ---------------------------------------------------------------- fixtures
@@ -473,7 +474,7 @@ function undeclaredDwWa(fs: string): string[] {
   const code = fs.replace(/\/\/.*$/gm, '');
   const used = new Set([...code.matchAll(/\bdwWa\w*/g)].map((m) => m[0]));
   const declared = new Set<string>();
-  for (const m of code.matchAll(/\b(?:uniform\s+)?(?:float|vec[234]|mat[34]|sampler2D|void|int)\s+(dwWa\w*)/g)) declared.add(m[1]);
+  for (const m of code.matchAll(/\b(?:uniform\s+)?(?:float|vec[234]|mat[34]|sampler2D|samplerCube|void|int)\s+(dwWa\w*)/g)) declared.add(m[1]);
   return [...used].filter((n) => !declared.has(n)).sort();
 }
 
@@ -908,5 +909,70 @@ describe('water mirror: program lookups of shared materials (stub GL)', () => {
     expect([frame(false), frame(false)]).toEqual([0, 0]); // main scene alone: no lookup
     const mirrored = [frame(true), frame(true), frame(true)];
     expect(mirrored).toEqual([2, 2, 2]); // one lookup per render, every mirrored frame
+  });
+});
+
+describe('water sky reflection: the GLSL (tiers 2 and 3)', () => {
+  it('tiers 2 and 3 declare dwWaSkyCube (samplerCube) and dwWaSkyOn (float) once each and use the helper for refl; tier 1 names neither', () => {
+    expect(WATER_SKY_UNIFORMS).toEqual({ dwWaSkyCube: 'samplerCube', dwWaSkyOn: 'float' });
+    for (const tier of [2, 3] as const) {
+      const pars = waterFragmentPars(tier);
+      for (const [n, t] of Object.entries(WATER_SKY_UNIFORMS)) expect(pars.split(`uniform ${t} ${n};`).length - 1, n).toBe(1);
+      expect(pars.split(GLSL_WA_SKY_AT).length - 1).toBe(1);
+      expect(pars.split('vec3 refl = dwWaSkyAt( r );').length - 1).toBe(1);
+      expect(pars).not.toContain('vec3 refl = dwWaSky( r.y );');
+      expect(pars.split(`${GLSL_WA_TINT_WEIGHT} * ( 1.0 - mw )`).length - 1).toBe(1);
+    }
+    const low = waterFragmentPars(1);
+    expect(low).not.toMatch(/dwWaSkyCube|dwWaSkyOn|dwWaSkyAt/);
+    expect(low).toContain('vec3 refl = dwWaSky( r.y );');
+  });
+
+  // dwWaSky's own result is a stand-in here: the claim is that the helper hands it back untouched at dwWaSkyOn 0.
+  const names: Record<string, GVal> = { dwWaSkyOn: 0, dwWaSkyCube: 0 };
+  const lookups: number[][] = [];
+  const CUBE = [0.9, 0.1, 0.4, 1];
+  const skyAt = glslFunction(GLSL_WA_SKY_AT, {
+    names,
+    fns: {
+      dwWaSky: (y) => [0.25 + 0.001 * (y as number), 0.3, 0.35],
+      textureCube: (_s, dir) => { lookups.push([...(dir as number[])]); return CUBE; },
+    },
+  });
+
+  it('dwWaSkyOn 0 returns the gradient exactly and never samples the cube; 1 is the cube; between blends', () => {
+    const r = [0.3, 0.5, -0.81];
+    names.dwWaSkyOn = 0; lookups.length = 0;
+    expect(skyAt(r)).toEqual([0.25 + 0.001 * 0.5, 0.3, 0.35]);
+    expect(lookups).toHaveLength(0);
+    names.dwWaSkyOn = 1;
+    expect((skyAt(r) as number[]).map((v) => +v.toFixed(12))).toEqual([0.9, 0.1, 0.4]);
+    names.dwWaSkyOn = 0.5;
+    const half = skyAt(r) as number[];
+    expect(half[1]).toBeCloseTo(0.2, 12);
+    // The lookup is the world reflect direction, no flip: x and z as given.
+    expect(lookups[0]).toEqual([0.3, 0.5, -0.81]);
+  });
+
+  it('a ray below the horizon is lifted to it (never a below-horizon texel, never the zero vector)', () => {
+    names.dwWaSkyOn = 1; lookups.length = 0;
+    skyAt([0.6, -0.2, 0.7]);
+    skyAt([0, -1, 0]);
+    expect(lookups[0]).toEqual([0.6, 0.0001, 0.7]);
+    expect(lookups[1]).toEqual([0, 0.0001, 0]);
+  });
+
+  it('the hue tint weight is WATER_REFL_TINT at dwWaSkyOn 0 (today\'s look) and WATER_REFL_TINT_SKY at 1', () => {
+    expect([WATER_REFL_TINT, WATER_REFL_TINT_SKY]).toEqual([0.6, 0.2]);
+    const w = glslFunction(`float w( float dwWaSkyOn ) { return ${GLSL_WA_TINT_WEIGHT}; }`);
+    expect(w(0)).toBe(WATER_REFL_TINT);
+    expect(w(1) as number).toBeCloseTo(WATER_REFL_TINT_SKY, 15);
+  });
+
+  it('the singletons: the cube starts null, the weight 0, and turning water off zeroes the weight', () => {
+    expect(waterUniforms.dwWaSkyCube.value).toBeNull();
+    waterUniforms.dwWaSkyOn.value = 1;
+    waterUniformsOff();
+    expect(waterUniforms.dwWaSkyOn.value).toBe(0);
   });
 });

@@ -51,9 +51,15 @@ export const WATER_MIRROR_DUMMY: THREE.DataTexture = dummy([0, 0, 0, 0]);
 
 /**
  * The shared uniform objects, by name (every WATER_UNIFORMS name except the per-material WATER_MATERIAL_UNIFORMS, and the
- * WATER_MOON_UNIFORMS, which only tier 2 and 3 programs declare).
+ * WATER_MOON_UNIFORMS and WATER_SKY_UNIFORMS, which only tier 2 and 3 programs declare).
  */
-export interface WaterSharedUniforms extends WaterMoonUniforms {
+/** The real sky reflection's singletons (contract.ts WATER_SKY_UNIFORMS; tier 2 and 3 programs only). */
+export interface WaterSkyUniforms {
+  dwWaSkyCube: { value: THREE.Texture | null };
+  dwWaSkyOn: { value: number };
+}
+
+export interface WaterSharedUniforms extends WaterMoonUniforms, WaterSkyUniforms {
   dwWaTime: { value: number };
   dwWaLevel: { value: number };
   dwWaMirrorOn: { value: number };
@@ -100,6 +106,8 @@ export const waterUniforms: Readonly<WaterSharedUniforms> = Object.freeze({
   dwWaMoon0: { value: new THREE.Vector3() },
   dwWaMoonDir1: { value: new THREE.Vector3(0, 1, 0) },
   dwWaMoon1: { value: new THREE.Vector3() },
+  dwWaSkyCube: { value: null },
+  dwWaSkyOn: { value: 0 },
 });
 
 // Every shared contract name has a singleton (the per-material ones do not): a contract change fails loudly at load.
@@ -264,6 +272,7 @@ export function waterUniformsOff(u: Readonly<WaterSharedUniforms> = waterUniform
   u.dwWaSun.value.set(0, 0, 0);
   u.dwWaMoon0.value.set(0, 0, 0);
   u.dwWaMoon1.value.set(0, 0, 0);
+  u.dwWaSkyOn.value = 0;
   u.dwWaField.value = WATER_FIELD_DUMMY;
   u.dwWaCells.value = WATER_CELLS_DUMMY;
   u.dwWaFieldXf.value.set(0, 0, 1, FIELD_VERTEX_TEXEL_OFFSET);

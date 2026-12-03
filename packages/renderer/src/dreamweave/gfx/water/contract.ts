@@ -140,6 +140,25 @@ export function waterMoonUniformDecls(): string {
   return (Object.keys(WATER_MOON_UNIFORMS) as WaterMoonUniformName[]).map((n) => `uniform ${WATER_MOON_UNIFORMS[n]} ${n};`).join('\n');
 }
 
+/**
+ * The real sky reflection's uniforms (shared singletons), declared ONLY in tier 2 and 3 programs, like the moon glint's:
+ * the tier 1 (Low) program text stays exactly what it was (Low keeps the gradient, owner ruling 2026-12-03). Values:
+ * - dwWaSkyCube: water/skyCapture.ts's cube of the frame's sky (display-encoded bytes: sRGB tag, RGBA8), sampled by the
+ *   world reflect direction with no flip; null (three binds its empty cube) until a capture exists.
+ * - dwWaSkyOn: 0..1, how far the reflection takes the cube instead of the dwWaSkyH/Z gradient. 0 is exactly the
+ *   gradient look (the cube is not even sampled).
+ */
+export const WATER_SKY_UNIFORMS = Object.freeze({
+  dwWaSkyCube: 'samplerCube',
+  dwWaSkyOn: 'float',
+} as const);
+export type WaterSkyUniformName = keyof typeof WATER_SKY_UNIFORMS;
+
+/** The GLSL declarations of the sky reflection uniforms, in order. */
+export function waterSkyUniformDecls(): string {
+  return (Object.keys(WATER_SKY_UNIFORMS) as WaterSkyUniformName[]).map((n) => `uniform ${WATER_SKY_UNIFORMS[n]} ${n};`).join('\n');
+}
+
 // ------------------------------------------------------------------------------------------------ field encoding
 
 /** Vertex spacing of the field (the terrain's cell size), metres. */
