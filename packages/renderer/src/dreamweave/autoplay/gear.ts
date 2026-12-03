@@ -2,9 +2,12 @@
  * DreamWeave fork, auto-play: reads what weaponPick.ts decides from (AutoGear): what you carry with its appraisal (the
  * agent's inventory rows: wield requirements met or not), the item quick bar's live slots, and the era's recipes.
  *
- * gather() is the turn-on read: casters not yet appraised are examined first (the loadout gather, defaultLoadout.ts, leaves
- * casters alone), a few at a time, waiting at most `timeoutMs`; one still unanswered then counts as unusable. The recipes
- * are loaded once and kept. now() is the same read without waiting (the controller's ammunition watch).
+ * gather() is the turn-on read: weapons and casters not yet examined are examined first, the wielded ones first, a few at
+ * a time, waiting at most `timeoutMs` (the loadout gather, defaultLoadout.ts, asks about the weapons too, but its answers
+ * can land after this read was taken: a wielded sword read unexamined was no primary, and the first turn-on after a login
+ * stopped with "nothing to fight with"). One still unanswered then is unusable. The recipe and special-ammunition tables
+ * are loaded once and kept, each waiting at most `timeoutMs`. now() is the same read without waiting (the controller's
+ * ammunition watch).
  */
 import type { LoadoutGame } from '../../agent/macro/defaultLoadout.js';
 import { indexRecipes, type CraftRow } from '../../agent/macro/craftPlan.js';
@@ -25,14 +28,22 @@ export interface AutoGearSource {
   quickBar(): number[];
   /** The era's recipe table (main.ts: agentApi.craftTable()). */
   recipes(): Promise<CraftRow[] | null>;
+  /** The era's special ammunition, [name, UseSpecialAmmo mask] (main.ts: agentApi.specialAmmoTable()); unset: none known. */
+  specialAmmo?(): Promise<Array<[string, number]> | null>;
 }
 
-const IT_CASTER = 0x8000;
-/** At most this many casters are examined per turn-on, six questions out at once (as the loadout gather does). */
+const IT_WEAPON = 0x1 | 0x100 | 0x8000;
+const isAmmoRow = (r: GearRow): boolean => /(^|\+)MissileAmmo(\+|$)/.test(r.fits ?? r.slot ?? '');
+/** `p`, or null once `ms` has passed (or it fails). */
+function within<T>(p: Promise<T | null>, ms: number, sleep: (ms: number) => Promise<void>): Promise<T | null> {
+  return Promise.race([p.catch(() => null), sleep(ms).then(() => null)]);
+}
+/** At most this many weapons and casters are examined per turn-on, six questions out at once (as the loadout gather does). */
 const MAX_EXAMINE = 20;
 
 export function createAutoGear(src: AutoGearSource): { gather(timeoutMs?: number): Promise<AutoGear>; now(): AutoGear } {
   let recipes: Map<string, CraftRow[]> | null = null;
+  let specialAmmo: Map<string, number> | null = null;
   const now = (): AutoGear => ({
     items: src.rows().map((r): GearItem => {
       const ints = src.game.examined(r.guid);
@@ -40,12 +51,17 @@ export function createAutoGear(src: AutoGearSource): { gather(timeoutMs?: number
     }),
     quickBar: src.quickBar(),
     recipes,
+    specialAmmo,
   });
   async function gather(timeoutMs = 6000): Promise<AutoGear> {
-    if (!recipes) {
-      try { const rows = await src.recipes(); recipes = rows ? indexRecipes(rows) : null; } catch { recipes = null; }
-    }
-    const want = src.rows().filter((r) => ((r.itemType ?? 0) & IT_CASTER) !== 0 && !r.appraised).slice(0, MAX_EXAMINE).map((r) => r.guid);
+    const tables = Promise.all([
+      recipes ? Promise.resolve(null) : within(src.recipes(), timeoutMs, src.game.sleep).then((rows) => { if (rows) recipes = indexRecipes(rows); }),
+      specialAmmo || !src.specialAmmo ? Promise.resolve(null)
+        : within(src.specialAmmo(), timeoutMs, src.game.sleep).then((t) => { if (t) specialAmmo = new Map(t.map(([n, m]) => [n.toLowerCase(), m])); }),
+    ]);
+    const unexamined = src.rows().filter((r) => ((r.itemType ?? 0) & IT_WEAPON) !== 0 && !isAmmoRow(r) && !src.game.examined(r.guid));
+    // The wielded ones first: the primary is decided from them.
+    const want = [...unexamined.filter((r) => r.where === 'equipped'), ...unexamined.filter((r) => r.where !== 'equipped')].slice(0, MAX_EXAMINE).map((r) => r.guid);
     const asked = new Set<number>();
     const step = 200;
     for (let t = 0; t <= timeoutMs; t += step) {
@@ -55,6 +71,7 @@ export function createAutoGear(src: AutoGearSource): { gather(timeoutMs?: number
       for (const g of waiting.filter((x) => !asked.has(x)).slice(0, Math.max(0, 6 - out))) { asked.add(g); src.game.examine(g); }
       await src.game.sleep(step);
     }
+    await tables;
     return now();
   }
   return { gather, now };

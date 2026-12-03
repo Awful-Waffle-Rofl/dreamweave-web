@@ -20,9 +20,10 @@ import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultL
 import { AUTO_COPY, AUTO_STATUS } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { AMMO_WATCH_MS, AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { createAutoGear } from '../packages/renderer/src/dreamweave/autoplay/gear.ts';
+import { gatherLoadout, type LoadoutGame } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { fletchingStock } from '../packages/renderer/src/dreamweave/autoplay/ammoCraft.ts';
 import {
-  buildStatusLines, chooseWeapons, isUsableCaster, pickPrimary, pickWand, type AutoGear, type GearItem,
+  buildStatusLines, chooseWeapons, isUsableCaster, launcherOutOfAmmo, pickOffhand, pickPrimary, pickWand, type AutoGear, type GearItem,
 } from '../packages/renderer/src/dreamweave/autoplay/weaponPick.ts';
 import { AUTO_HUD_ROOT_ID, createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.ts';
 import { loadDomWindow } from './_harness/dom.js';
@@ -34,7 +35,7 @@ const MELEE_SKILLS = [skill(HEAVY, 'Heavy Weapons')];
 const MAGE_SKILLS = [skill(HEAVY, 'Heavy Weapons'), skill(WAR, 'War Magic')];
 
 const SWORD = 0x50000401, SPEAR = 0x50000402, BOW = 0x50000403, ARROWS = 0x50000404;
-const WAND_A = 0x50000405, WAND_B = 0x50000406, WAND_C = 0x50000407, KIT = 0x50000408, TAPER = 0x50000409;
+const WAND_A = 0x50000405, WAND_B = 0x50000406, WAND_C = 0x50000407, KIT = 0x50000408, TAPER = 0x50000409, SHIELD = 0x5000040a, AXE = 0x5000040b;
 
 const sword = (over: Partial<GearItem> = {}): GearItem => ({ guid: SWORD, name: 'Olthoi Voidclaw Sword', where: 'equipped', slot: 'MeleeWeapon', mask: 0x100000, itemType: 0x1, ints: { 48: HEAVY }, appraised: true, ...over });
 const wand = (guid: number, name: string, over: Partial<GearItem> = {}): GearItem => ({ guid, name, where: 'pack', itemType: 0x8000, appraised: true, ...over });
@@ -180,6 +181,100 @@ describe('buildStatusLines', () => {
   });
   it('nothing to fight with: no lines', () => {
     expect(statusOf([], MELEE_SKILLS)).toEqual([]);
+  });
+});
+
+describe('the primary set: main hand and offhand (owner ruling 2026-12-03)', () => {
+  const shield = (over: Partial<GearItem> = {}): GearItem => ({ guid: SHIELD, name: 'Kite Shield', where: 'equipped', slot: 'Shield', mask: 0x200000, itemType: 0x2, ...over });
+  const offSpear = (over: Partial<GearItem> = {}): GearItem => sword({ guid: SPEAR, name: 'Spear', slot: 'Shield', mask: 0x200000, ...over });
+  const twoHander = (): GearItem => sword({ guid: AXE, name: 'Greataxe', slot: 'TwoHanded', mask: 0x2000000 });
+  const lines = (items: GearItem[], skills: PlanSkill[], patrol = false) => {
+    const gear = gearOf(items);
+    return buildStatusLines({ patrol, choice: chooseWeapons(gear, skills), gear, skills });
+  };
+  it('main hand and shield: the shield is the offhand; both are named', () => {
+    expect(pickOffhand([sword(), shield()], MELEE_SKILLS, sword())?.guid).toBe(SHIELD);
+    expect(chooseWeapons(gearOf([shield(), sword()]), MELEE_SKILLS).offhand?.guid).toBe(SHIELD);
+    expect(lines([sword(), shield()], MELEE_SKILLS)).toEqual(['Fighting with Olthoi Voidclaw Sword and Kite Shield', 'Tapers: 0']);
+    expect(lines([sword(), shield()], MELEE_SKILLS, true)[0]).toBe('Patrolling with Olthoi Voidclaw Sword and Kite Shield');
+    // Known by its slot names when no mask came.
+    expect(pickOffhand([sword(), shield({ mask: undefined })], MELEE_SKILLS, sword())?.guid).toBe(SHIELD);
+  });
+  it('dual wield: the second weapon when trained; an untrained one is no part of the set', () => {
+    expect(chooseWeapons(gearOf([sword(), offSpear()]), MELEE_SKILLS).offhand?.guid).toBe(SPEAR);
+    expect(lines([sword(), offSpear()], MELEE_SKILLS)[0]).toBe('Fighting with Olthoi Voidclaw Sword and Spear');
+    expect(chooseWeapons(gearOf([sword(), offSpear({ ints: { 48: MISSILE } })]), MELEE_SKILLS).offhand).toBeNull();
+  });
+  it('a two-handed main hand has no offhand', () => {
+    expect(chooseWeapons(gearOf([twoHander(), shield()]), MELEE_SKILLS).offhand).toBeNull();
+    expect(lines([twoHander()], MELEE_SKILLS)).toEqual(['Fighting with Greataxe', 'Tapers: 0']);
+  });
+  it('no primary: no offhand, and the wand line names the wand alone', () => {
+    const c = chooseWeapons(gearOf([shield(), wand(WAND_A, 'Wand A')]), MAGE_SKILLS);
+    expect([c.primary, c.offhand, c.fightWith?.guid]).toEqual([null, null, WAND_A]);
+    expect(lines([shield(), wand(WAND_A, 'Wand A')], MAGE_SKILLS)[0]).toBe('Fighting with Wand A');
+  });
+});
+
+describe('launcherOutOfAmmo and the arrows line (review F3, F4)', () => {
+  const bowSkills = [skill(MISSILE, 'Missile Weapons'), skill(WAR, 'War Magic'), skill(FLETCHING, 'Fletching', 'trained', 100)];
+  it('ammunition you cannot wield, or special ammunition, does not count', () => {
+    const acid: GearItem = { ...arrows(80), name: 'Olthoi Acid Arrow' };
+    expect(launcherOutOfAmmo(bow(), gearOf([bow(), acid]), bowSkills)).toBe(true);
+    expect(launcherOutOfAmmo(bow(), gearOf([bow(), acid]), [{ ...skill(MISSILE, 'Missile Weapons'), base: 300, buffed: 300 }])).toBe(false);
+    const special = { ...gearOf([bow(), arrows(80)]), specialAmmo: new Map([['arrow', 1]]) };
+    expect(launcherOutOfAmmo(bow(), special, bowSkills)).toBe(true);
+    expect(launcherOutOfAmmo(bow(), gearOf([bow(), arrows(80)]), bowSkills)).toBe(false);
+  });
+  it('a launcher whose AmmoType is known only from its examination: fletching still counts', () => {
+    const examinedOnly = bow({ ammoType: undefined });
+    expect(launcherOutOfAmmo(examinedOnly, gearOf([examinedOnly, heads(5), shafts(5)], [], RECIPES), bowSkills)).toBe(false);
+    expect(launcherOutOfAmmo(examinedOnly, gearOf([examinedOnly], [], RECIPES), bowSkills)).toBe(true);
+  });
+  it('a thrown weapon (no AmmoType): never out of ammunition, and no arrows line', () => {
+    const thrown = bow({ guid: AXE, name: 'Throwing Axe', ammoType: undefined, ints: { 48: MISSILE } });
+    const gear = gearOf([thrown, wand(WAND_A, 'Wand A')], [], RECIPES);
+    expect(launcherOutOfAmmo(thrown, gear, bowSkills)).toBe(false);
+    const c = chooseWeapons(gear, bowSkills);
+    expect(c.fightWith?.guid).toBe(AXE);
+    expect(buildStatusLines({ patrol: false, choice: c, gear, skills: bowSkills })).toEqual(['Fighting with Throwing Axe', 'Primary Wand: Wand A', 'Tapers: 0']);
+  });
+});
+
+describe('createAutoGear (review F1, F5)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  it('with the real gatherLoadout: a wielded sword examined 300 ms late is still the primary', async () => {
+    vi.useFakeTimers();
+    const ints = new Map<number, Record<number, number>>();
+    const rows = [{ guid: SWORD, name: 'Olthoi Voidclaw Sword', where: 'equipped', slot: 'MeleeWeapon', mask: 0x100000, itemType: 0x1 }];
+    const game: LoadoutGame = {
+      inventory: () => rows, examined: (g) => ints.get(g) ?? null,
+      examine: (g) => { setTimeout(() => ints.set(g, { 48: HEAVY }), 300); },
+      skills: () => MELEE_SKILLS, mastery: () => undefined, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    };
+    const gear = createAutoGear({
+      game, rows: () => rows.map((r) => ({ ...r, appraised: ints.has(r.guid) })), quickBar: () => [], recipes: async () => null,
+    });
+    const both = Promise.all([gatherLoadout(game), gear.gather()]);
+    await vi.advanceTimersByTimeAsync(2000);
+    const [input, g] = await both;
+    expect(input.items[0]?.ints).toEqual({ 48: HEAVY });
+    expect(chooseWeapons(g, input.skills).fightWith?.guid).toBe(SWORD);
+  });
+  it('a recipe or special-ammunition table that never answers does not hold the gather past its time', async () => {
+    vi.useFakeTimers();
+    const never = new Promise<null>(() => {});
+    const gear = createAutoGear({
+      game: { examined: () => null, examine: () => {}, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) },
+      rows: () => [], quickBar: () => [], recipes: () => never, specialAmmo: () => never,
+    });
+    let done = false;
+    const p = gear.gather(1000).then((g) => { done = true; return g; });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(done).toBe(true);
+    expect((await p).recipes).toBeNull();
   });
 });
 
@@ -360,6 +455,147 @@ describe('AutoPlayController: the weapon it fights with', () => {
     ]);
     expect(statuses[3]).toEqual([]);
     expect(said).toEqual([]);
+  });
+
+  /** The run's Monsters-tab <DEFAULT> row. */
+  const row = () => api.routine.loadedProfile?.vtank?.monsters[0];
+  const touched = (...gs: number[]) => host.sent.filter((x) => !x.startsWith('attack ') && gs.some((g) => x.includes(g.toString(16))));
+
+  it('main hand and shield: both pinned; the shield stays worn through a fight, and goes back on if it comes off', async () => {
+    host.inv = [
+      { guid: SWORD, name: 'Olthoi Voidclaw Sword', where: 'equipped', slot: 'MeleeWeapon', mask: 0x100000, itemType: 0x1 },
+      { guid: SHIELD, name: 'Kite Shield', where: 'equipped', slot: 'Shield', mask: 0x200000, itemType: 0x2 },
+    ] as never;
+    appraise(SWORD, { 48: HEAVY });
+    setSkills([skill(HEAVY, 'Heavy Weapons')]);
+    monster(0x80002010, 28);
+    const c = controller();
+    await c.setFight(true);
+    expect(row()).toMatchObject({ weapon: 'Olthoi Voidclaw Sword', weaponId: SWORD, offhand: 'Kite Shield', offhandId: SHIELD });
+    expect(statuses[0]?.[0]).toBe('Fighting with Olthoi Voidclaw Sword and Kite Shield');
+    await step(4000);
+    expect(attacked(0x80002010), api.routine.history().join('\n')).toBe(true);
+    expect(touched(SWORD, SHIELD), host.sent.join(',')).toEqual([]);
+    // The shield comes off (into the pack): the macro puts it back.
+    host.inv = host.inv.map((i) => (i.guid === SHIELD ? { ...i, where: 'main pack', slot: undefined, mask: undefined } : i)) as never;
+    await step(3000);
+    expect(wielded(SHIELD), host.sent.join(',')).toBe(true);
+  });
+
+  it('dual wield: both weapons pinned; no unwield or re-equip over many decisions', async () => {
+    host.inv = [
+      { guid: SWORD, name: 'Olthoi Voidclaw Sword', where: 'equipped', slot: 'MeleeWeapon', mask: 0x100000, itemType: 0x1 },
+      { guid: SPEAR, name: 'Spear', where: 'equipped', slot: 'Shield', mask: 0x200000, itemType: 0x1 },
+    ] as never;
+    appraise(SWORD, { 48: HEAVY, 45: 0x1 });
+    appraise(SPEAR, { 48: HEAVY, 45: 0x2 });
+    setSkills([skill(HEAVY, 'Heavy Weapons')]);
+    monster(0x80002011, 28);
+    const c = controller();
+    await c.setFight(true);
+    expect(row()).toMatchObject({ weaponId: SWORD, offhand: 'Spear', offhandId: SPEAR });
+    expect(statuses[0]?.[0]).toBe('Fighting with Olthoi Voidclaw Sword and Spear');
+    await step(8000);
+    expect(attacked(0x80002011), api.routine.history().join('\n')).toBe(true);
+    expect(touched(SWORD, SPEAR), host.sent.join(',')).toEqual([]);
+  });
+
+  it('a two-handed main hand: no offhand pinned', async () => {
+    host.inv = [{ guid: AXE, name: 'Greataxe', where: 'equipped', slot: 'TwoHanded', mask: 0x2000000, itemType: 0x1 }] as never;
+    appraise(AXE, { 48: HEAVY });
+    setSkills([skill(HEAVY, 'Heavy Weapons')]);
+    await controller().setFight(true);
+    expect(row()).toMatchObject({ weaponId: AXE, offhand: null });
+    expect(row()?.offhandId).toBeUndefined();
+    expect(statuses[0]).toEqual(['Fighting with Greataxe', 'Tapers: 0']);
+  });
+
+  /** Runs the archer and switches it to the wand (the quiver emptied, the watch fired). */
+  const switched = async (c: AutoPlayController) => {
+    await c.setFight(true);
+    host.inv = host.inv.filter((i) => i.guid !== ARROWS);
+    t += AMMO_WATCH_MS;
+    c.tick({ teleporting: false });
+    expect(row()).toMatchObject({ weaponId: WAND_B });
+  };
+  const ROUTE = { name: 'Patrol', mode: 'circular' as const, points: ['42.1N, 33.6E', '42.2N, 33.6E'] };
+  const HOLD = { x: 1, y: 2, meters: 30 };
+
+  it('Patrol on after the wand switch: the route and hold are passed again, and the run keeps the wand (no new pick)', async () => {
+    archer();
+    const hold = vi.spyOn(api.routine, 'setHold');
+    const c = controller({ patrolPlan: async () => ({ route: ROUTE, hold: HOLD }) });
+    await switched(c);
+    // The arrows come back and the bow is still in hand: picking again would choose the bow.
+    host.inv = [...host.inv, { guid: ARROWS, name: 'Arrow', where: 'equipped', slot: 'MissileAmmo', mask: 0x800000, fits: 'MissileAmmo', stack: 500, itemType: 0x100, ammoType: 1 }] as never;
+    await c.setPatrol(true);
+    const p = api.routine.loadedProfile!;
+    expect(p.routes).toEqual([ROUTE]);
+    expect(p.navRoute).toBe('Patrol');
+    expect(hold).toHaveBeenLastCalledWith(HOLD);
+    expect(row()).toMatchObject({ weaponId: WAND_B });
+    expect(statuses.at(-1)?.[0]).toBe('Patrolling with Wand B');
+    // Patrol off again: still the wand, fighting.
+    await c.setPatrol(false);
+    expect(row()).toMatchObject({ weaponId: WAND_B });
+    expect(api.routine.loadedProfile?.routes).toEqual([]);
+    expect(statuses.at(-1)?.[0]).toBe('Fighting with Wand B');
+  });
+
+  it('Patrol toggled mid-run keeps the primary set too (no new pick from what is in hand now)', async () => {
+    twoMelee();
+    const c = controller({ patrolPlan: async () => ({ route: ROUTE, hold: null }) });
+    await c.setFight(true);
+    // The spear is in hand now (the player swapped): the kept choice is still the sword.
+    host.inv = host.inv.map((i) => (i.guid === SPEAR ? { ...i, where: 'equipped', slot: 'MeleeWeapon', mask: 0x100000 } : { ...i, where: 'main pack', slot: undefined, mask: undefined })) as never;
+    await c.setPatrol(true);
+    expect(row()).toMatchObject({ weaponId: SWORD });
+  });
+
+  it('a Patrol plan in flight holds the wand switch; the run it starts names Patrol only when it walks a route', async () => {
+    archer();
+    let release!: (p: { route: typeof ROUTE; hold: null }) => void;
+    const c = controller({ patrolPlan: () => new Promise((r) => { release = r; }) });
+    await c.setFight(true);
+    const on = c.setPatrol(true);
+    // The quiver empties while the plan is awaited: no switch restarts the old run.
+    host.inv = host.inv.filter((i) => i.guid !== ARROWS);
+    t += AMMO_WATCH_MS;
+    c.tick({ teleporting: false });
+    expect(row()).toMatchObject({ weaponId: BOW });
+    expect(api.routine.loadedProfile?.routes).toEqual([]);
+    expect(statuses.map((l) => l[0])).toEqual(['Fighting with Yew Longbow']);
+    release({ route: ROUTE, hold: null });
+    await on;
+    expect(api.routine.loadedProfile?.routes).toEqual([ROUTE]);
+    expect(statuses.at(-1)?.[0]).toBe('Patrolling with Yew Longbow');
+    // Now the switch: with the route kept, and said as Patrolling.
+    t += AMMO_WATCH_MS;
+    c.tick({ teleporting: false });
+    expect(row()).toMatchObject({ weaponId: WAND_B });
+    expect(api.routine.loadedProfile?.routes).toEqual([ROUTE]);
+    expect(statuses.at(-1)?.[0]).toBe('Patrolling with Wand B');
+  });
+
+  it('a takeover right after the switch: off, its one line, the status off', async () => {
+    archer();
+    const c = controller();
+    await switched(c);
+    c.onMovementSource('key_down');
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(said).toEqual([AUTO_COPY.takeover]);
+    expect(statuses.at(-1)).toEqual([]);
+  });
+
+  it('a Thread right after the switch: off, the Thread line', async () => {
+    archer();
+    const c = controller();
+    await switched(c);
+    c.onThreadState('inside');
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(said).toEqual([AUTO_COPY.thread]);
   });
 });
 

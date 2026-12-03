@@ -19234,7 +19234,7 @@ async function main() {
       };
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
-        game: loadoutGame, rows: () => agentApi.inventory(), recipes: () => agentApi.craftTable(),
+        game: loadoutGame, rows: () => agentApi.inventory(), recipes: () => agentApi.craftTable(), specialAmmo: () => agentApi.specialAmmoTable(),
         quickBar: () => Array.from({ length: ITEM_SHORTCUT_SLOT_COUNT }, (_, i) => itemShortcutRestorer.objectAt(i)),
       });
       autoPlayRuntime = { agent: agentApi, loadoutGame, dungeonPlan, gear };

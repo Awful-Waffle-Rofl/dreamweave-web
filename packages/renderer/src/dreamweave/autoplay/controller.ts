@@ -37,7 +37,7 @@ import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
 import { AUTO_COPY, engineReportCopy, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
-import { buildStatusLines, chooseWeapons, isLauncher, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
+import { buildStatusLines, chooseWeapons, firesAmmo, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
 import { isPlayerTakeover } from './takeover.js';
 import type { ThreadZoneState } from './threadZone.js';
 
@@ -133,6 +133,8 @@ export class AutoPlayController {
   private portalLineSince: number | null = null;
   private pendingReports: AutoCopyKey[] = [];
   private run: RunState | null = null;
+  /** A Fight or Patrol toggle is being handled (its plan or gather awaited): the wand switch waits for it. */
+  private inFlight = 0;
   /** The engine said it has nothing to attack with during a launcher run that has a wand: switch at the next tick. */
   private switchWanted = false;
   private ammoWatchedAt = -Infinity;
@@ -153,6 +155,17 @@ export class AutoPlayController {
   get state(): { fight: boolean; patrol: boolean } { return { fight: this.fight, patrol: this.patrol }; }
 
   async setFight(on: boolean): Promise<void> {
+    this.inFlight++;
+    try { await this.fightTo(on); } finally { this.inFlight--; }
+  }
+
+  /** Patrol on: Fight on too, the run (re)started with the plan's route and hold. Off: Fight stays on, without the route. */
+  async setPatrol(on: boolean): Promise<void> {
+    this.inFlight++;
+    try { await this.patrolTo(on); } finally { this.inFlight--; }
+  }
+
+  private async fightTo(on: boolean): Promise<void> {
     if (!on) { this.stop('player'); return; }
     if (this.fight) return;
     this.flushPortalLine();
@@ -162,8 +175,7 @@ export class AutoPlayController {
     await this.launch(gen, null);
   }
 
-  /** Patrol on: Fight on too, the run (re)started with the plan's route and hold. Off: Fight stays on, without the route. */
-  async setPatrol(on: boolean): Promise<void> {
+  private async patrolTo(on: boolean): Promise<void> {
     if (!on) {
       if (!this.patrol) return;
       const gen = ++this.gen;
@@ -213,8 +225,23 @@ export class AutoPlayController {
   /**
    * Gathers the loadout and starts the auto profile (with `plan`'s route and hold, for Patrol), replacing a run this
    * controller has going. Anything that turned it off, or a newer start, during the gather wins.
+   *
+   * A run of ours going (Patrol turned on or off mid-run) keeps its weapon choice: the primary set, the wand, and whether
+   * it has switched to the wand already (orchestrator ruling 2026-12-03). Nothing is picked again from what is wielded
+   * now, which after a switch is the wand.
    */
   private async launch(gen: number, plan: PatrolPlan | null): Promise<void> {
+    const keep = this.running && this.run?.choice ? this.run : null;
+    if (keep) {
+      if (gen !== this.gen || !this.fight) return;
+      if (this.deps.threadState() !== 'outside') { if (this.deps.threadState() === 'inside') this.stop('thread'); else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); } return; }
+      const routine = this.deps.routine();
+      if (!routine) { this.stop('fault'); return; }
+      let gear = keep.gear;
+      try { gear = this.deps.gearNow?.() ?? keep.gear; } catch { gear = keep.gear; }
+      this.begin(routine, { ...keep, plan, gear });
+      return;
+    }
     let input: LoadoutInput;
     let gear: AutoGear | null;
     try {
@@ -263,7 +290,13 @@ export class AutoPlayController {
     this.switchWanted = false;
     this.ammoWatchedAt = this.clock();
     const w = choice?.fightWith;
-    const opts = { ...(maxEngageM === undefined ? {} : { maxEngageM }), ...(w ? { weapon: { name: w.name, id: w.guid } } : {}) };
+    // The primary set's offhand (a shield, or a dual-wield weapon) is pinned with it; a wand run pins none (the client takes
+    // a shield off for a caster: AutoWield blocksUseOfShield, ACE CheckWeaponCollision), so the macro never fights that.
+    const off = w && choice && w === choice.primary ? choice.offhand : null;
+    const opts = {
+      ...(maxEngageM === undefined ? {} : { maxEngageM }), ...(w ? { weapon: { name: w.name, id: w.guid } } : {}),
+      ...(off ? { offhand: { name: off.name, id: off.guid } } : {}),
+    };
     const r = routine.start(buildAutoProfile(loadout, plan?.route, opts), 'player');
     if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return false; }
     // After start (which releases any hold): the patrol radius round the anchor.
@@ -271,19 +304,22 @@ export class AutoPlayController {
     this.running = true;
     this.run = run;
     this.startRouteProgress(plan?.route ?? null, routine);
-    if (choice && gear) this.emitStatus(buildStatusLines({ patrol: this.patrol, choice, gear, skills: input.skills }));
+    // Patrolling when this run walks a route (not the toggle, which a pending Patrol change may already have moved).
+    if (choice && gear) this.emitStatus(buildStatusLines({ patrol: plan !== null, choice, gear, skills: input.skills }));
     return true;
   }
 
   /** The run going fights with its primary launcher and has a wand to switch to. */
   private launcherRunWithWand(): { launcher: GearItem; wand: GearItem; choice: WeaponChoice } | null {
     const c = this.run?.choice;
-    if (!this.running || !c || !c.primary || !c.wand || c.fightWith !== c.primary || !isLauncher(c.primary)) return null;
+    if (!this.running || !c || !c.primary || !c.wand || c.fightWith !== c.primary || !firesAmmo(c.primary)) return null;
     return { launcher: c.primary, wand: c.wand, choice: c };
   }
 
   /** A launcher run out of ammunition (the engine's report, or the watch) is restarted with the wand, quietly. */
   private watchAmmo(): void {
+    // A toggle's plan or gather is in flight: it replaces the run when it lands, so no switch restarts the old one now.
+    if (this.inFlight > 0) return;
     const r = this.launcherRunWithWand();
     if (!r) { this.switchWanted = false; return; }
     let out = this.switchWanted;

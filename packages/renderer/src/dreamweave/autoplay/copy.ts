@@ -27,8 +27,9 @@ export const AUTO_STATUS = {
   header: 'Status',
   /** Shown while Fight and Patrol are both off. */
   off: 'Auto-play is off.',
-  patrolling: (weapon: string): string => `Patrolling with ${weapon}`,
-  fighting: (weapon: string): string => `Fighting with ${weapon}`,
+  /** `offhand`: the primary set's shield or second weapon, named after the main hand. */
+  patrolling: (weapon: string, offhand?: string): string => `Patrolling with ${weapon}${offhand ? ` and ${offhand}` : ''}`,
+  fighting: (weapon: string, offhand?: string): string => `Fighting with ${weapon}${offhand ? ` and ${offhand}` : ''}`,
   wand: (wand: string): string => `Primary Wand: ${wand}`,
   healingKits: (n: number): string => `Healing kits: ${n}`,
   /** `ammo` null: none of the launcher's ammunition carried. */

@@ -6,7 +6,10 @@
  * style in use. Navigation only with a patrol route.
  *
  * `weapon` (weaponPick.ts): the one weapon the run fights with, named on the Monsters tab's <DEFAULT> row (by name and
- * object id), so VTank's <AUTO> weapon ladder never picks another carried weapon per monster.
+ * object id), so VTank's <AUTO> weapon ladder never picks another carried weapon per monster. `offhand`: the primary
+ * set's offhand (a shield or a dual-wield weapon), named on the same row by name and id, so the macro keeps it worn
+ * (combatPlan equipFor puts it back if it comes off; isTwoHanded drops it beside a two-handed weapon). The planner finds
+ * it among everything carried (combatPlan findItem), so it needs no Items-tab entry.
  */
 import { emptyVtankData, type Route, type RoutineProfile } from '@ac/shared';
 import type { Loadout } from '../../agent/macro/defaultLoadout.js';
@@ -14,11 +17,15 @@ import { MELEE_ENGAGE_M } from './engage.js';
 
 export const AUTO_PROFILE_NAME = 'DreamWeave Auto';
 
-export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEngageM?: number; weapon?: { name: string; id: number } } = {}): RoutineProfile {
+export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEngageM?: number; weapon?: { name: string; id: number }; offhand?: { name: string; id: number } } = {}): RoutineProfile {
   const attackDistance = Math.max(MELEE_ENGAGE_M, opts.maxEngageM ?? MELEE_ENGAGE_M);
   const vtank = emptyVtankData();
   const w = opts.weapon;
-  if (w) vtank.monsters = vtank.monsters.map((row) => (row.name === '<DEFAULT>' ? { ...row, weapon: w.name, weaponId: w.id >>> 0 } : row));
+  const off = opts.offhand;
+  if (w) {
+    vtank.monsters = vtank.monsters.map((row) => (row.name !== '<DEFAULT>' ? row
+      : { ...row, weapon: w.name, weaponId: w.id >>> 0, ...(off ? { offhand: off.name, offhandId: off.id >>> 0 } : {}) }));
+  }
   return {
     name: AUTO_PROFILE_NAME,
     modules: { buffs: false, vitals: true, combat: true, looting: false, navigation: !!patrol, inventory: false, service: false },
