@@ -305,12 +305,13 @@ export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCS
 /** The slice of a Browser / Page / process that closeOwnPageWithBrowser touches (so a selftest can fake it). */
 export interface ClosablePage { close(opts?: { runBeforeUnload?: boolean }): Promise<unknown>; isClosed?(): boolean }
 export interface ClosableBrowser { close(): Promise<unknown> }
-export interface SignalHost { once(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; /** Node's process has it: the listener runs BEFORE those already registered. */ prependOnceListener?(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; removeListener(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; listenerCount(sig: 'SIGINT' | 'SIGTERM'): number; exit(code: number): unknown }
+export type HostSignal = 'SIGINT' | 'SIGTERM' | 'uncaughtException';
+export interface SignalHost { once(sig: HostSignal, fn: (arg?: unknown) => void): unknown; /** Node's process has it: the listener runs BEFORE those already registered. */ prependOnceListener?(sig: HostSignal, fn: (arg?: unknown) => void): unknown; removeListener(sig: HostSignal, fn: (arg?: unknown) => void): unknown; listenerCount(sig: HostSignal): number; exit(code: number): unknown }
 
 /**
  * A CDP-attached browser belongs to someone else: browser.close() only disconnects, so the page this tool opened would keep rendering
  * (a whole game client on the shared GPU; ten of them hung the measuring Edge). Make browser.close() close that page first, and close it on
- * SIGINT / SIGTERM too (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
+ * SIGINT / SIGTERM too (the exiting handler waits for every page this process owns, so two attached sessions both close), and on an uncaught exception (exit 1) (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
  *
  * Signal order matters. A tool (gfx-ab) registers its own `process.once` cleanup BEFORE it opens the session, and a `once` listener removes
  * itself when it starts. This handler is therefore PREPENDED: it runs first, while the tool's handler is still registered, sees
@@ -318,25 +319,58 @@ export interface SignalHost { once(sig: 'SIGINT' | 'SIGTERM', fn: () => void): u
  * tool handler it exits 130 itself. The page close is raced against `closeTimeoutMs` (default 3 s): when the CDP link is dead page.close()
  * never settles, and the process must still end on the first Ctrl-C.
  */
+/** Per signal host: the bounded closers of every page an attached session in this process owns, so ONE exiting handler waits for all of them. */
+const ownPageClosers = new WeakMap<object, Set<() => Promise<void>>>();
+/**
+ * Per signal host: OUR registered handlers per signal (so another attached session's handler is not mistaken for the tool's own) and whether one of
+ * them has already taken the exit (so two sessions print and exit once, not twice).
+ */
+const ownHandlers = new WeakMap<object, { bySig: Record<string, Set<(arg?: unknown) => void>>; exiting: boolean }>();
+const closeAllOwnPages = (host: object): Promise<unknown> => Promise.all([...(ownPageClosers.get(host) ?? [])].map((c) => c()));
+
+/**
+ * The failure exit of a tool that attached to someone else's browser: close every page this process opened (each close bounded, so a wedged CDP
+ * link cannot hang it) and only then exit `code`. Use it in place of a bare `process.exit(code)`.
+ */
+export async function exitAfterClosingOwnPages(code: number, host: SignalHost = process as unknown as SignalHost): Promise<void> {
+  await closeAllOwnPages(host);
+  host.exit(code);
+}
+
 export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost, closeTimeoutMs = 3000): () => void {
   const origClose = browser.close.bind(browser);
   const closePage = async (): Promise<void> => { if (!(page.isClosed?.() ?? false)) await page.close({ runBeforeUnload: false }).catch(() => {}); };
-  const closePageBounded = async (): Promise<void> => {
+  let bounded: Promise<void> | undefined; // memoised: every caller (each session's handler, the failure exit) shares one close
+  const closePageBounded = (): Promise<void> => bounded ??= (async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([closePage(), new Promise<void>((r) => { timer = setTimeout(r, closeTimeoutMs); })]);
     if (timer) clearTimeout(timer);
-  };
+  })();
+  const state = ownHandlers.get(host) ?? ownHandlers.set(host, { bySig: {}, exiting: false }).get(host)!;
+  const closers = ownPageClosers.get(host) ?? ownPageClosers.set(host, new Set()).get(host)!;
+  closers.add(closePageBounded);
   browser.close = async () => { off(); await closePage(); return origClose(); };
-  const sigs = ['SIGINT', 'SIGTERM'] as const;
+  const sigs = ['SIGINT', 'SIGTERM', 'uncaughtException'] as const;
   const handlers = sigs.map((sig) => {
-    const fn = (): void => {
-      const toolOwnsExit = host.listenerCount(sig) > 0; // read now: this listener has already removed itself, the tool's has not run yet
-      void closePageBounded().finally(() => { if (!toolOwnsExit) host.exit(130); });
+    // An uncaught throw (a tool's top-level await failing) would otherwise end the process with the page still open; it is reported, then exits 1.
+    const fn = (arg?: unknown): void => {
+      // Drop ourselves first (a once-listener is already gone from listenerCount), so what is left of the count beyond OUR other sessions' handlers is the tool's.
+      state.bySig[sig]?.delete(fn);
+      const toolOwnsExit = host.listenerCount(sig) - (state.bySig[sig]?.size ?? 0) > 0;
+      if (toolOwnsExit) { void closeAllOwnPages(host); return; }
+      if (state.exiting) return; // another session's handler already took the exit: it closes every owned page and exits once
+      state.exiting = true;
+      if (sig === 'uncaughtException') console.error(arg);
+      void closeAllOwnPages(host).finally(() => host.exit(sig === 'uncaughtException' ? 1 : 130));
     };
     (host.prependOnceListener ?? host.once).call(host, sig, fn);
+    (state.bySig[sig] ??= new Set()).add(fn);
     return [sig, fn] as const;
   });
-  function off(): void { for (const [sig, fn] of handlers) host.removeListener(sig, fn); }
+  function off(): void {
+    closers.delete(closePageBounded);
+    for (const [sig, fn] of handlers) { host.removeListener(sig, fn); state.bySig[sig]?.delete(fn); }
+  }
   return () => { off(); browser.close = origClose; };
 }
 
@@ -401,6 +435,20 @@ async function launchPersistentSession(opts: SessionOptions): Promise<{ browser:
   return { browser: shim, page };
 }
 
+/** The slice of an attached Browser that openOwnAttachedPage touches (a selftest fakes it). */
+export interface AttachableBrowser<P extends ClosablePage> extends ClosableBrowser { contexts(): Array<{ newPage(): Promise<P> }>; newContext(): Promise<{ newPage(): Promise<P> }> }
+
+/**
+ * In an attached (CDP) browser, open the one page this tool owns and tie its lifetime to the run (closeOwnPageWithBrowser): browser.close(),
+ * SIGINT / SIGTERM and an uncaught exception all close it. Only this page: the owner's tabs and other sessions' pages are never touched.
+ */
+export async function openOwnAttachedPage<P extends ClosablePage>(browser: AttachableBrowser<P>, host?: SignalHost): Promise<P> {
+  const ctx = browser.contexts()[0] ?? (await browser.newContext());
+  const page = await ctx.newPage();
+  closeOwnPageWithBrowser(browser, page, host);
+  return page;
+}
+
 /**
  * A browser + a fresh page wired the way every script wants it: long default
  * timeout, JS dialogs dismissed, optional console forwarding. With `attach`,
@@ -412,9 +460,7 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
   const mode = launchModeOf(opts);
   if (mode === 'attach') {
     browser = await chromium.connectOverCDP(opts.attach!);
-    const ctx = browser.contexts()[0] ?? (await browser.newContext());
-    page = await ctx.newPage();
-    closeOwnPageWithBrowser(browser, page);
+    page = await openOwnAttachedPage(browser);
     if (opts.viewport) await page.setViewportSize(opts.viewport);
   } else if (mode === 'persistent') {
     ({ browser, page } = await launchPersistentSession(opts));

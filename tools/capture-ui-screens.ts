@@ -17,7 +17,7 @@
  */
 
 import { chromium, type Page } from 'playwright';
-import { assertHealthy, attachCrashAlarms, deleteObjects, launchBrowser } from './lib/game-session.js';
+import { assertHealthy, attachCrashAlarms, closeOwnPageWithBrowser, exitAfterClosingOwnPages, deleteObjects, launchBrowser } from './lib/game-session.js';
 import { CAMERA_RESET_JS, cameraZoomToJs } from './lib/camera-pins.js';
 import { isBlankWorld } from './screen-regression-lib.js';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
@@ -595,6 +595,9 @@ async function run(): Promise<void> {
       console.log(`[capture] reusing open game tab: ${page.url()}`);
     } else {
       page = await ctx.newPage();
+      // An attached browser outlives the run: browser.close() only disconnects, so close the page this run opened on every exit (signal, uncaught throw, failure exit via exitAfterClosingOwnPages).
+      // Called directly (not openOwnAttachedPage) because this tool keeps its reuse-an-existing-game-tab branch.
+      closeOwnPageWithBrowser(browser, page);
     }
     console.log('[capture] keep the game tab visible/frontmost — hidden tabs throttle rAF');
   } else if (GPU) {
@@ -610,7 +613,7 @@ async function run(): Promise<void> {
   }
   // Crash / exhaustion alarms: a crash or graphics-context loss fails the run instead of capturing broken frames.
   attachCrashAlarms(page);
-  void ownPage; // an attached tab is left open for the user by design
+  void ownPage; // a reused attached tab is left open for the user by design; a page this run opened is closed with the browser (closeOwnPageWithBrowser above)
   // SwiftShader ReadPixels stalls under this software-rendered GPU path can
   // exceed Playwright's 30s default action timeout on screenshot() calls.
   page.setDefaultTimeout(120000);
@@ -805,4 +808,4 @@ async function run(): Promise<void> {
   await browser.close();
 }
 
-run().catch((e) => { console.error(e); process.exit(1); });
+run().catch(async (e) => { console.error(e); await exitAfterClosingOwnPages(1); });
