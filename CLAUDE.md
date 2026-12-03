@@ -132,6 +132,11 @@ Read `NOTICE.md` for what this fork is and is not.
      --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
      10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU; exit 3 means an expect row failed.
      The first run on a fresh profile imports the game files first (about 23 s).
+     With the attached Windows Edge, keep the game files on the Windows drive: `AC_DW_FILES_DIR=/mnt/c/...` (the tool
+     reads it from WSL) plus `AC_DW_FILES_DIR_BROWSER=C:\...` (the same folder as Edge spells it, e.g.
+     `C:\Turbine\Asheron's Call`). With `AC_DW_FILES_DIR=~/ace-dats` the default mapping (`wslpath -w`, a
+     `\\wsl.localhost` path; `tools/lib/dw-game-files.ts:130-140`) imported every file as empty and the login stopped
+     there [obs PR #149 live runs, "first-run import failed: client_portal.dat: the file is empty"].
   5. Stop Vite and Edge by PID (Edge: the processes whose command line names the temp profile); leave a server and
      bridge you did not start running [obs live runs, PR #107].
 - When several agents or sessions may use the live stack at once, every live session (Vite, Edge and the login) also:
