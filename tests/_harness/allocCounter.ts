@@ -1,0 +1,33 @@
+/**
+ * Counts three.js math objects constructed while `fn` runs: a prototype setter on the first field each constructor
+ * assigns (`Vector3.x`, `Color.r`, `Matrix4.elements`) counts the first assignment on each new instance. The setters are
+ * removed again whatever `fn` throws. Used by the no-per-frame-allocation tests (water moon glint, sky capture).
+ */
+import * as THREE from 'three';
+
+export interface MadeCounts { vector3: number; color: number; matrix4: number }
+
+const SLOTS: ReadonlyArray<readonly [object, string, keyof MadeCounts]> = [
+  [THREE.Vector3.prototype, 'x', 'vector3'],
+  [THREE.Color.prototype, 'r', 'color'],
+  [THREE.Matrix4.prototype, 'elements', 'matrix4'],
+];
+
+export function mathObjectsMadeBy(fn: () => unknown): MadeCounts {
+  const made: MadeCounts = { vector3: 0, color: 0, matrix4: 0 };
+  const stores: symbol[] = [];
+  for (const [proto, key, kind] of SLOTS) {
+    const store = Symbol(key);
+    stores.push(store);
+    type Slot = Record<symbol, unknown>;
+    Object.defineProperty(proto, key, {
+      configurable: true,
+      get(this: Slot) { return this[store]; },
+      set(this: Slot, v: unknown) { if (!(store in this)) made[kind]++; this[store] = v; },
+    });
+  }
+  try { fn(); } finally {
+    for (const [proto, key] of SLOTS) delete (proto as Record<string, unknown>)[key];
+  }
+  return made;
+}

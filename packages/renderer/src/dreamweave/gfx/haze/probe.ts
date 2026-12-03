@@ -24,6 +24,7 @@
  * stored bytes are display-encoded, the space the fog mixes in.
  */
 import * as THREE from 'three';
+import { SKY_CAPTURE_HAZE, SkyCaptureView, type SkyCaptureSources } from '../sky/capture.js';
 
 export const HAZE_PROBE_SIZE = 16;
 /** The probe refreshes at most this often (seconds) while the sky is steady. */
@@ -76,66 +77,27 @@ export class HazeProbe {
   }
 }
 
-/** What the probe draws: the sky layers the frame draws, and the lights the sky materials read. */
-export interface HazeSkySources {
-  /** Sky layers in the scene (gradient sphere, sky-object group, the Veil root); nulls are skipped. */
-  readonly layers: ReadonlyArray<THREE.Object3D | null>;
-  readonly ambient: THREE.AmbientLight | null;
-  readonly sun: THREE.DirectionalLight | null;
-}
+/** What the probe draws: the sky layers the frame draws, and the lights the sky materials read (sky/capture.ts). */
+export type HazeSkySources = SkyCaptureSources;
 
 /**
- * The probe's root: proxy copies of the sky's ambient light and sun (its own children), plus the frame's sky layers
- * BORROWED for one call: they are listed in `children` without being reparented (their `parent` stays the scene),
- * so they draw with their scene matrices and sort together exactly as in the frame (one render list: the Veil and the
- * clouds keep their renderOrder relative to each other). `withSky` always takes them out again.
- *
- * Point sprites (`THREE.Points`, the Veil's stars) are hidden for the call and put back after. Their `gl_PointSize` is in
- * frame device pixels (a few to tens of pixels), so in a 16 px cube face each star covers a large share of the face, and
- * the stars' additive blend saturated the night probe to near white: measured 2026-12-02 at far-hill, night, High, the side
- * faces' horizon rows read about (245, 240, 247) with the stars and about (27..40, 26..38, 46..54) without them, against a
- * fog colour of (23, 23, 35). That lit the far terrain pale at night. At the frame's own scale a star is a few pixels of a
- * wide sky and adds almost nothing to the horizon colour, so the probe leaves them out.
+ * The probe's root: sky/capture.ts's SkyCaptureView with haze's options (SKY_CAPTURE_HAZE): proxy lights, the frame's
+ * sky layers borrowed for one call, and every point sprite (`THREE.Points`, the Veil's stars) hidden for the call and
+ * put back after. Their `gl_PointSize` is in frame device pixels (a few to tens of pixels), so in a 16 px cube face each
+ * star covers a large share of the face, and the stars' additive blend saturated the night probe to near white: measured
+ * 2026-12-02 at far-hill, night, High, the side faces' horizon rows read about (245, 240, 247) with the stars and about
+ * (27..40, 26..38, 46..54) without them, against a fog colour of (23, 23, 35). That lit the far terrain pale at night. At
+ * the frame's own scale a star is a few pixels of a wide sky and adds almost nothing to the horizon colour, so the probe
+ * leaves them out.
  */
-export class HazeSkyView {
-  readonly root = new THREE.Object3D();
-  private readonly ambient = new THREE.AmbientLight(0x000000, 0);
-  private readonly sun = new THREE.DirectionalLight(0x000000, 0);
-  private readonly sunPos = new THREE.Vector3();
-  private readonly targetPos = new THREE.Vector3();
-
+export class HazeSkyView extends SkyCaptureView {
   constructor() {
-    this.root.name = 'dw_haze_sky_view';
-    this.ambient.castShadow = false;
-    this.sun.castShadow = false;
-    this.root.add(this.ambient, this.sun);
+    super('dw_haze_sky_view');
   }
 
   /** Run `fn(root)` with the proxies copied from `src` and the layers borrowed; returns the layers drawn. */
-  withSky(src: HazeSkySources, fn: (root: THREE.Object3D) => void): number {
-    this.ambient.visible = src.ambient !== null && src.ambient.visible;
-    if (src.ambient) { this.ambient.color.copy(src.ambient.color); this.ambient.intensity = src.ambient.intensity; }
-    this.sun.visible = src.sun !== null && src.sun.visible;
-    if (src.sun) {
-      this.sun.color.copy(src.sun.color);
-      this.sun.intensity = src.sun.intensity;
-      // WebGLLights: direction = light world position - target world position (the proxy's target stays at the origin).
-      this.sunPos.setFromMatrixPosition(src.sun.matrixWorld);
-      this.targetPos.setFromMatrixPosition(src.sun.target.matrixWorld);
-      this.sun.position.copy(this.sunPos.sub(this.targetPos));
-    }
-    const own = this.root.children.length;
-    let n = 0;
-    const hidden: THREE.Object3D[] = [];
-    try {
-      for (const l of src.layers) if (l && !this.root.children.includes(l)) { this.root.children.push(l); n++; }
-      for (const l of src.layers) l?.traverse((o) => { if ((o as THREE.Points).isPoints === true && o.visible) { o.visible = false; hidden.push(o); } });
-      fn(this.root);
-    } finally {
-      for (const o of hidden) o.visible = true;
-      this.root.children.length = own;
-    }
-    return n;
+  override withSky(src: HazeSkySources, fn: (root: THREE.Object3D) => void): number {
+    return super.withSky(src, fn, SKY_CAPTURE_HAZE);
   }
 }
 
