@@ -184,6 +184,14 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
     try { runInNewContext(warmPendingJs(look), { window: c.window, Math }); } catch { threw = true; }
     eq('warm with a look: a render that throws still puts the view back', [threw, log.at(-1), c.camera.fov], [true, 'restored', 50]);
   }
+  eq('warm: a water field still ingesting holds the capture (the gate and H read it); idle, or no field, is ready',
+    [page({ water: { field: { blocks: 40, queue: 249, idle: false }, mirror: { reason: 'too-little', pendingCompiles: 0 } } }).ready,
+      page({ water: { field: { blocks: 289, queue: 0, idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready,
+      page({ water: { field: null, mirror: null } }).ready], [false, true, true]);
+  eq('warm: a mirror frame that is not settled (compiling or error, even with no count in flight) holds the capture; a gate skip is settled',
+    [page({ water: { mirror: { reason: 'compiling', pendingCompiles: 0 } } }).ready, page({ water: { mirror: { reason: 'error', pendingCompiles: 0 } } }).ready,
+      page({ water: { mirror: { reason: 'reused', pendingCompiles: 74 } } }).ready, page({ water: { mirror: { reason: 'occluded', pendingCompiles: 0 } } }).ready,
+      page({ water: { mirror: { reason: 'too-little', pendingCompiles: 0 } } }).ready, page({ water: { mirror: { reason: 'reused', pendingCompiles: 0 } } }).ready], [false, false, false, true, true, true]);
   eq('warm: a mirror with nothing in flight, or no mirror built, is ready', [page({ water: { mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready, page({ water: { mirror: null, field: null } }).ready], [true, true]);
   const mi = (window: unknown) => runInNewContext(MIRROR_INFO_JS, { window });
   eq('MIRROR_INFO_JS: reason, rendered and pending compiles; null without debug tools, water or a mirror', [

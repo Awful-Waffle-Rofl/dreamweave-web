@@ -672,6 +672,70 @@ describe('water mirror: the visibility gate', () => {
     expect(checked).toBeGreaterThan(100);
   });
 
+  it('fuzz: the plane reject and the straddled-plane clip give the old six-plane clip\'s projected share, 3000 views', () => {
+    // The pre-50801e2 clip, inlined: every rectangle's four corners to clip space, trivially rejected when all four are
+    // outside one plane, else clipped against all six planes (Sutherland-Hodgman); the NDC area / 4 times the fill.
+    const oldProjected = (sums: WaterBlockSummary[], h: number, pv: THREE.Matrix4): number => {
+      const m = pv.elements;
+      let total = 0;
+      for (const b of sums) for (const e of b.heights) {
+        if (e.cells <= 0 || Math.abs(e.height - h) > 0.011) continue;
+        const span = Math.max(1, Math.round((e.max.x - e.min.x) / 24) * Math.round((e.max.z - e.min.z) / 24));
+        const fill = Math.min(1, e.cells / span);
+        let src: number[][] = [[e.min.x, e.min.z], [e.max.x, e.min.z], [e.max.x, e.max.z], [e.min.x, e.max.z]].map(([x, z]) => [0, 1, 2, 3].map((j) => m[j] * x + m[4 + j] * h + m[8 + j] * z + m[12 + j]));
+        let reject = false;
+        for (let p = 0; p < 6 && !reject; p++) { const ax = p >> 1, sg = p & 1 ? -1 : 1; if (src.every((c) => c[3] + sg * c[ax] < 0)) reject = true; }
+        if (reject) continue;
+        for (let p = 0; p < 6; p++) {
+          const ax = p >> 1, sg = p & 1 ? -1 : 1, dst: number[][] = [];
+          for (let i = 0; i < src.length; i++) {
+            const A = src[i], Bv = src[(i + 1) % src.length], fa = A[3] + sg * A[ax], fb = Bv[3] + sg * Bv[ax];
+            if (fa >= 0) dst.push(A);
+            if ((fa >= 0) !== (fb >= 0)) { const t = fa / (fa - fb); dst.push(A.map((v, c) => v + (Bv[c] - v) * t)); }
+          }
+          src = dst;
+          if (src.length < 3) break;
+        }
+        if (src.length < 3) continue;
+        const ndc = src.map((c) => [c[0] / c[3], c[1] / c[3]]);
+        let area = 0;
+        for (let i = 0; i < ndc.length; i++) { const j = (i + 1) % ndc.length; area += ndc[i][0] * ndc[j][1] - ndc[j][0] * ndc[i][1]; }
+        total += (Math.abs(area) / 2 / 4) * fill;
+      }
+      return Math.min(1, total);
+    };
+    // A fixed linear congruential stream (seeded: the same 3000 views every run).
+    let seed = 0x2f6b1a37;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const sums: WaterBlockSummary[] = [];
+    for (let i = 0; i < 48; i++) {
+      const x = (rnd() - 0.5) * 1600, z = (rnd() - 0.5) * 1600, w = 24 * (1 + Math.floor(rnd() * 8)), d = 24 * (1 + Math.floor(rnd() * 8));
+      sums.push(summary(0, [x, z], [x + w, z + d], 1 + Math.floor(rnd() * (w / 24) * (d / 24)), i + 1));
+    }
+    sums.push(summary(0, [-96, -96], [96, 96], 64, 99)); // the camera often stands over this one (a sea block under it)
+    const est = new WaterVisibilityEstimator();
+    let straddling = 0, behind = 0;
+    for (let v = 0; v < 3000; v++) {
+      const close = v % 3 === 0; // a third of the views from just above the water, over or beside a rectangle
+      const camera = new THREE.PerspectiveCamera(35 + rnd() * 75, 0.6 + rnd() * 2, close ? 0.05 + rnd() * 0.5 : 0.1 + rnd() * 2, 500 + rnd() * 4000);
+      camera.position.set((rnd() - 0.5) * (close ? 200 : 1800), close ? 0.06 + rnd() * 3 : 0.5 + rnd() * 400, (rnd() - 0.5) * (close ? 200 : 1800));
+      const yaw = rnd() * Math.PI * 2, pitch = (rnd() - 0.6) * Math.PI * 0.9;
+      camera.lookAt(camera.position.x + Math.sin(yaw) * Math.cos(pitch), camera.position.y + Math.sin(pitch), camera.position.z + Math.cos(yaw) * Math.cos(pitch));
+      camera.updateMatrixWorld(true);
+      const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      const want = oldProjected(sums, 0, pv);
+      const got = est.estimate(sums, 0, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).projected;
+      expect(got, `view ${v}`).toBeCloseTo(want, 9);
+      // Coverage: views where some rectangle crosses the near plane, and where some lies wholly behind the camera.
+      const m = pv.elements, wAt = (x: number, z: number) => m[3] * x + m[11] * z + m[15], nearAt = (x: number, z: number) => wAt(x, z) + m[2] * x + m[10] * z + m[14];
+      const corners = (e: { min: { x: number; z: number }; max: { x: number; z: number } }) => [[e.min.x, e.min.z], [e.max.x, e.min.z], [e.max.x, e.max.z], [e.min.x, e.max.z]];
+      if (sums.some((b) => { const n = corners(b.heights[0]).map(([x, z]) => nearAt(x, z)); return n.some((q) => q < 0) && n.some((q) => q >= 0); })) straddling++;
+      if (sums.some((b) => corners(b.heights[0]).every(([x, z]) => wAt(x, z) < 0))) behind++;
+    }
+    expect(straddling).toBeGreaterThan(500);
+    expect(behind).toBeGreaterThan(1000);
+  });
+
   it('a bay whose water fills the near half of its block: visible stays under projected where the box estimate reads less', () => {
     // The live coast-noon case in miniature (water-live3: 16.77% projected, 24.18% visible). The block north of the
     // camera holds a triangle of water, widest at the near edge: its box is twice its water, and the water is the part
@@ -765,9 +829,9 @@ describe('water mirror: the visibility gate', () => {
    * landscape draw distance) and radius 25 (the maximum, LANDSCAPE_DRAW_DISTANCE_VALUES in world/LandscapeDrawDistance.ts;
    * 51 x 51 blocks). Three rounds of 500 evaluations after a 500-frame warm-up; each round's median, and the best of the
    * three: other work on a shared machine can slow a whole round, never make one faster. Garbage collection (the stub
-   * renderer allocates every frame) can land inside any one timing, so medians, not means. Targets: 0.05 ms at radius 8
-   * and 0.15 ms at radius 25; the radius-8 assertion is looser (0.08 ms) so a loaded machine does not fail it, and
-   * radius 25 is logged only.
+   * renderer allocates every frame) can land inside any one timing, so medians, not means. Budgets, asserted on the best
+   * round (measured about 0.022 ms and 0.061 ms): 0.05 ms at radius 8 and 0.15 ms at radius 25. CI runners are slower
+   * and shared, so there they are regression guards only.
    */
   const timeGate = (R: number) => {
     const s = gateSetup('coast', { R, realClock: true });
@@ -798,13 +862,12 @@ describe('water mirror: the visibility gate', () => {
     return best;
   };
 
-  it('timing at radius 8 (the default draw distance, 17 x 17 blocks, open sea): the best round median stays inside 0.08 ms', () => {
-    // CI runners are slower and shared, so there it is a regression guard only.
-    expect(timeGate(8)).toBeLessThan(process.env.CI ? 0.25 : 0.08);
+  it('timing at radius 8 (the default draw distance, 17 x 17 blocks, open sea): the best round median stays inside 0.05 ms', () => {
+    expect(timeGate(8)).toBeLessThan(process.env.CI ? 0.25 : 0.05);
   });
 
-  it('timing at radius 25 (the maximum draw distance, 51 x 51 blocks): logged, and only a gross regression fails', () => {
-    expect(timeGate(25)).toBeLessThan(process.env.CI ? 2 : 0.5);
+  it('timing at radius 25 (the maximum draw distance, 51 x 51 blocks): the best round median stays inside 0.15 ms', () => {
+    expect(timeGate(25)).toBeLessThan(process.env.CI ? 2 : 0.15);
   });
 
   it('a new plane earns the on threshold again: the old plane\'s hysteresis does not carry over to a different H', async () => {

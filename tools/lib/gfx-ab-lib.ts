@@ -402,7 +402,8 @@ export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h) => {
  * Page expression for the warm-until-ready step: render one frame (aimed along the scene's `look` when it has one, and
  * put back in the same task: the water mirror's visibility gate compiles nothing for a view without water, so a warm
  * from the default chase view would leave the capture task, which aims, still compiling), then true when no `gfxDebug.info()` report says `pending: true`
- * (a feature building asynchronously, e.g. the Veil's bake) and the water mirror has no program compile in flight
+ * (a feature building asynchronously, e.g. the Veil's bake), the water field has ingested every loaded block
+ * (`info().water.field.idle`: live water-live3 and -live4 captured the mirror on a half-built field), and the water mirror has no program compile in flight
  * (`info().water.mirror.pendingCompiles > 0`: its proxies stay hidden until `compileAsync` resolves, which can only happen between
  * frames, never inside the one-task capture). A build without the debug tools has nothing pending.
  */
@@ -417,8 +418,16 @@ export const warmPendingJs = (look: SceneLook | null): string => `(() => {
   const d = ac.gfxDebug; if (!d || typeof d.info !== 'function') return true;
   const i = d.info();
   if (Object.keys(i).some((k) => i[k] !== null && typeof i[k] === 'object' && i[k].pending === true)) return false;
-  const m = i.water && typeof i.water === 'object' ? i.water.mirror : null;
-  return !(m && typeof m === 'object' && m.pendingCompiles > 0);
+  const wa = i.water && typeof i.water === 'object' ? i.water : null;
+  // The water field ingests the loaded blocks a budgeted slice per frame (1 ms), from scratch whenever water is turned on
+  // (Classic frees it, and every capture task ends in Classic). The mirror's gate and H read the field: on a half-built
+  // field the gate sees a fraction of the water, and the shore and flow textures go on changing inside the capture task.
+  if (wa && wa.field && typeof wa.field === 'object' && wa.field.idle === false) return false;
+  const m = wa ? wa.mirror : null;
+  if (!m || typeof m !== 'object') return true;
+  // Settled: nothing in flight, and the last frame's outcome is a steady one (rendered, reused, or a gate skip). A
+  // 'compiling' or 'error' frame is not, even with the count at 0; a warm that never settles fails at the timeout.
+  return !(m.pendingCompiles > 0) && m.reason !== 'compiling' && m.reason !== 'error';
 })()`;
 /** The warm step for a scene without a fixed view (and the cost phase, which measures the live view). */
 export const WARM_PENDING_JS = warmPendingJs(null);

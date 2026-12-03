@@ -618,6 +618,8 @@ describe('water installer: the field, the patch and the mirror wired together', 
       const info = r.debug.info()[WATER_DEBUG_INFO] as Record<string, unknown>;
       expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'level', 'mirror', 'patched', 'probe', 'suffixes']);
       expect(info.field).toMatchObject({ blocks: 1, size: f.size, generation: gen + 1 });
+      // gfx-ab's warm (tools/lib/gfx-ab-lib.ts WARM_PENDING_JS) waits on this flag: the field's ingest is not finished.
+      expect(typeof (info.field as { idle?: unknown }).idle).toBe('boolean');
       expect(info.mirror).toMatchObject({ rendered: false });
       r.ctrl.setPreset('classic');
       expect(waterFieldSource()).toBeNull();
