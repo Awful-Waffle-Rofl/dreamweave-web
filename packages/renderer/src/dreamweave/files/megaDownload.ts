@@ -49,7 +49,7 @@ import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
 import { FatalDownloadError, guardWrite, isMegaPermanentError, isStorageWriteError, storageFailureMessage } from './errors.js';
 import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep } from './throttle.js';
 import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, FilePhase, FileProgress, MegaStartOptions, ThrottleOptions } from './types.js';
-import { FolderTargetError, isFolderTargetError } from './errors.js';
+import { FolderTargetError, isFolderTargetError, isStorageLocked } from './errors.js';
 import { assertFolderWritable, folderOutputTarget, opfsOutputTarget, type FolderOutputTarget, type OutputSink, type OutputTarget } from './outputTarget.js';
 import { SIDECAR_FILE_NAME, SIDECAR_HEARTBEAT_MS, type FolderBindingV1 } from './folderBinding.js';
 import { FolderSession, type FolderFileSpec } from './folderSession.js';
@@ -238,7 +238,7 @@ export class MegaDownload {
         return this.result(false, 'The download was stopped. It will continue from where it left off next time.');
       }
       this.status = 'error';
-      return this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : undefined);
+      return this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : isStorageLocked(err) ? 'storage-locked' : undefined);
     } finally {
       if (timer) clearInterval(timer);
       if (heartbeat) clearInterval(heartbeat);
@@ -252,7 +252,7 @@ export class MegaDownload {
     }
   }
 
-  private result(ok: boolean, error?: string, errorCode?: FolderTargetError['code']): AcquisitionResult {
+  private result(ok: boolean, error?: string, errorCode?: FolderTargetError['code'] | 'storage-locked'): AcquisitionResult {
     return { ok, status: this.status, error, perFile: this.perFile(), state: this.keeper?.state ?? null, ...(errorCode ? { errorCode } : {}) };
   }
 

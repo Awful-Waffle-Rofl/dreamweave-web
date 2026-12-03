@@ -628,7 +628,7 @@ describe('flow edge cases', () => {
 
   it('Restart: a locked-file storage error is retried the same way; after 3 retries the last refusal is shown', async () => {
     const { client, store, flow } = await stalledMega();
-    const locked = async (): Promise<AcquisitionResult> => ({ ok: false, status: 'error', error: 'Could not write x.dat to this browser\'s storage (NoModificationAllowedError). Start the download again.', perFile: [], state: null });
+    const locked = async (): Promise<AcquisitionResult> => ({ ok: false, status: 'error', error: 'Could not write x.dat to this browser\'s storage (NoModificationAllowedError). Start the download again.', perFile: [], state: null, errorCode: 'storage-locked' });
     client.start.mockImplementation(locked);
     void flow.restartDownload();
     await advance(0);
@@ -655,6 +655,98 @@ describe('flow edge cases', () => {
     await flow.cancel();
     expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
     await advance(2000);
+    expect(client.start).toHaveBeenCalledTimes(2);
+  });
+});
+
+// -- re-review round -------------------------------------------------------------------
+
+class LockedStore extends MemoryStore {
+  async open(): Promise<never> { throw new DOMException('Access Handles cannot be created if there is another open Access Handle or Writable stream for the same file.', 'NoModificationAllowedError'); }
+}
+
+async function lockedRunResult(): Promise<AcquisitionResult> {
+  const a = syntheticArchive();
+  const mega = fakeMega(a.cipher);
+  const d: MegaDownloadDeps = {
+    store: new LockedStore(), fetch: mega.fetch, archive: a.config,
+    resolveTarget: async () => ({ url: 'https://gfs.example.invalid/dl/test', size: a.cipher.length }),
+    progressIntervalMs: 0, retryDelayMs: 1,
+  };
+  return new MegaDownload(d, { consent: true, rangeSize: 64 * 1024 }).run(new AbortController().signal);
+}
+
+describe('storage-locked is a typed result, and Restart retries it', () => {
+  it('a store whose open throws NoModificationAllowedError (the dead worker\'s handle) yields errorCode storage-locked', async () => {
+    vi.useRealTimers();
+    const r = await lockedRunResult();
+    expect(r.ok).toBe(false);
+    expect(r.errorCode).toBe('storage-locked');
+    expect(r.error).toMatch(/Access Handles/); // the message alone carries no error name
+  });
+
+  it('that real result, returned by the new run of a Restart, is retried, then the retry runs', async () => {
+    const real = await (async () => { vi.useRealTimers(); const r = await lockedRunResult(); vi.useFakeTimers(); return r; })();
+    const { client, store, flow } = await (async () => {
+      const r = rig();
+      r.flow.setConsent(true);
+      void r.flow.startDownload();
+      await advance(0);
+      r.client.emit(progress({ bytesDone: MB }));
+      await advance(STALL_MS + 1000);
+      return r;
+    })();
+    client.start.mockImplementationOnce(async () => real);
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    expect(store.get().files.kind).toBe('downloading');
+    await advance(250);
+    expect(client.start).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('Restart retry: Cancel and dispose', () => {
+  async function stalledMega() {
+    const r = rig();
+    r.flow.setConsent(true);
+    void r.flow.startDownload();
+    await advance(0);
+    r.client.emit(progress({ bytesDone: MB }));
+    await advance(STALL_MS + 1000);
+    return r;
+  }
+  const busyResult = (): AcquisitionResult => ({ ok: false, status: 'error', error: 'busy', perFile: [], state: null, busy: true });
+
+  it('B: Cancel during a restart attempt whose start then resolves busy: the choice returns and no further start runs', async () => {
+    const { client, store, flow } = await stalledMega();
+    let answer!: () => void;
+    client.start.mockImplementationOnce(() => new Promise<AcquisitionResult>((resolve) => { answer = () => resolve(busyResult()); }));
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    void flow.cancel();
+    await advance(0);
+    answer();
+    await advance(0);
+    await advance(0);
+    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    await advance(5000);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    expect(store.get().files.kind).toBe('choose');
+  });
+
+  it('C: dispose during the retry sleep: no further start', async () => {
+    const { client, flow } = await stalledMega();
+    client.start.mockImplementationOnce(async () => busyResult());
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    flow.dispose();
+    await advance(5000);
     expect(client.start).toHaveBeenCalledTimes(2);
   });
 });

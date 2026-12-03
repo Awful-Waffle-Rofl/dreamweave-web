@@ -57,7 +57,6 @@ export interface FilesFlowDeps {
 
 /** "Restart download": how long to wait before each retry of a run refused as busy or locked (the last attempt shows its result). */
 const RESTART_RETRY_MS = [250, 500, 1000] as const;
-const LOCKED_FILE = /NoModificationAllowedError|InvalidStateError|NotReadableError/;
 
 /** The route of the running download, kept so "Restart download" can run the same one without a new consent tick. */
 type Route = { kind: 'mega' } | { kind: 'folder'; handle: FolderTargetHandle } | { kind: 'local'; files: File[] };
@@ -426,8 +425,8 @@ export class FilesFlow {
   async cancel(): Promise<void> {
     const f = this.store.get().files;
     if (f.kind !== 'downloading' || this.stopping || this.restarting) return;
+    this.restartAbandoned = true; // a restart loop in progress must not start another attempt
     if (this.restartRetrying) { // between restart attempts: no run to stop
-      this.restartAbandoned = true;
       this.set({ kind: 'choose', consent: false, error: null });
       return;
     }
@@ -463,13 +462,14 @@ export class FilesFlow {
     // retried a few times before the player sees it.
     this.restartAbandoned = false;
     for (let attempt = 0; ; attempt++) {
+      if (this.restartAbandoned) return;
       this.retryable = attempt < RESTART_RETRY_MS.length;
       this.retryNeeded = false;
       if (route.kind === 'mega') await this.runDownload();
       else if (route.kind === 'folder') await this.runFolderDownload(route.handle);
       else await this.runLocal(route.files);
       this.retryable = false;
-      if (!this.retryNeeded) return;
+      if (!this.retryNeeded || this.restartAbandoned) return;
       this.restartRetrying = true;
       await new Promise<void>((resolve) => setTimeout(resolve, RESTART_RETRY_MS[attempt]));
       this.restartRetrying = false;
@@ -532,7 +532,8 @@ export class FilesFlow {
   private finish(r: AcquisitionResult, error: string | null): void {
     if (r.ok) { this.becomeReady(r.state?.storagePersisted === false); return; }
     if (this.forced === 'restart') return; // the run is started again at once
-    if (this.retryable && (r.busy || (r.status === 'error' && LOCKED_FILE.test(r.error ?? '')))) { this.retryNeeded = true; return; }
+    if (this.stopping && r.busy) { this.set({ kind: 'choose', consent: false, error: null }); return; } // Cancel pressed meanwhile
+    if (this.retryable && !this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.retryNeeded = true; return; }
     if (this.forced === 'cancel') { this.set({ kind: 'choose', consent: false, error: null }); return; } // the player asked to stop
     this.set({ kind: 'choose', consent: false, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed });
     if (r.busy) this.startPoll();
@@ -562,7 +563,7 @@ export class FilesFlow {
     }, this.deps.busyPollMs ?? 3000);
   }
 
-  dispose(): void { this.stopPoll(); this.clearRunTimers(); this.unsub?.(); this.unsub = null; }
+  dispose(): void { this.restartAbandoned = true; this.stopPoll(); this.clearRunTimers(); this.unsub?.(); this.unsub = null; }
 }
 
 async function defaultLockHeld(): Promise<boolean | null> {

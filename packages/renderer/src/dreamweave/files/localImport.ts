@@ -15,7 +15,7 @@ import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
 import { AbortedError, PauseGate } from './throttle.js';
-import { guardWrite, isOutOfSpace, storageCauseName } from './errors.js';
+import { guardWrite, isOutOfSpace, isStorageLocked, storageCauseName } from './errors.js';
 import type { AcquisitionProgress, AcquisitionStatus, FileProgress, LocalFileOutcome, LocalImportResult } from './types.js';
 
 /** The File surface used (a DOM File satisfies it). */
@@ -130,6 +130,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
   }
 
   /** `notCopiedReason`: why valid files that were never copied were not (storage short, stopped). */
+  let locked = false;
   const finish = (ok: boolean, error?: string, notCopiedReason?: string): LocalImportResult => {
     for (const { role, file } of valid) {
       if (!outcomes.has(role)) outcomes.set(role, { role, status: 'not-copied', fileName: file.name, error: `${DAT_FILE_NAMES[role]} was not copied: ${notCopiedReason ?? 'the import stopped first'}` });
@@ -155,6 +156,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     return {
       ok: allOk, status, files: list, ignored, perFile, state: keeper.state,
       error: allOk ? undefined : error ?? problems.map((p) => p.error).join('\n'),
+      ...(!allOk && locked ? { errorCode: 'storage-locked' as const } : {}),
     };
   };
 
@@ -227,6 +229,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
       await store.move(OPFS_WORK_DIR, tmp, OPFS_DATS_DIR, name);
     } catch (e) {
       await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
+      if (isStorageLocked(e)) locked = true;
       const msg = isOutOfSpace(e) ? `there is not enough storage space to save it (${storageCauseName(e)})` : `could not save the file (${storageCauseName(e)}: ${(e as Error)?.message ?? e})`;
       fp.phase = 'error';
       fp.error = msg;
