@@ -261,7 +261,7 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
  */
 export interface VariantSpec {
   preset: GfxPreset; effects: GfxEffects;
-  debug: Record<string, boolean>;
+  debug: Record<string, boolean | number>;
   /**
    * Set only by a shed variant (`fx:high-shed`): the CHOSEN preset. The page chooses it with every override cleared, then sheds one
    * step at a time until `preset` is the active one, so `chosenEffects` stay the chosen preset's (its programs compile) while `effects`
@@ -272,13 +272,17 @@ export interface VariantSpec {
   chosenEffects?: GfxEffects;
 }
 
-/** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
-export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
+/**
+ * The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores).
+ * A numeric default marks a numeric debug value (`+<name>=<number>`): the water night look's tunables, at their shipped values.
+ */
+export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
   waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false,
+  waterNightBody: 1, waterReflCap: 0.3, waterNightReflBoost: 0,
 });
 
 /**
@@ -332,7 +336,8 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:watermirror-all-levers  fx:watermirror with every cost lever: quarter resolution and terrain only, on the shipped half rate
  *   fx:low-nowater     the Low preset with water off (Low's effects minus water): `low` against it is Low's own water cost
  *   fx:haze-probe      only haze, debug hazeProbe on (the haze fog colour draws flat magenta where the colour path is live)
- * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`.
+ * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`; a numeric DEBUG_DEFAULTS key
+ * takes a number instead: `medium+waterNightBody=0.3+waterNightReflBoost=0.4`.
  * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
@@ -342,9 +347,12 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
     const [base, ...mods] = c.split('+');
     const spec = variantSpec(base);
     for (const m of mods) {
-      const mm = /^([a-z][A-Za-z0-9]*)=([01])$/.exec(m);
-      if (!mm || !(mm[1] in DEBUG_DEFAULTS)) throw new Error(`unknown capture modifier '${m}' in '${c}' (+<switch>=0|1, switches: ${Object.keys(DEBUG_DEFAULTS).join(', ')})`);
-      spec.debug[mm[1]] = mm[2] === '1';
+      const mm = /^([a-z][A-Za-z0-9]*)=(-?[0-9]+(?:\.[0-9]+)?)$/.exec(m);
+      const numeric = !!mm && typeof DEBUG_DEFAULTS[mm[1]] === 'number';
+      if (!mm || !(mm[1] in DEBUG_DEFAULTS) || (!numeric && mm[2] !== '0' && mm[2] !== '1')) {
+        throw new Error(`unknown capture modifier '${m}' in '${c}' (+<switch>=0|1 or +<value>=<number>, switches: ${Object.keys(DEBUG_DEFAULTS).join(', ')})`);
+      }
+      spec.debug[mm[1]] = numeric ? Number(mm[2]) : mm[2] === '1';
     }
     return spec;
   }
@@ -721,10 +729,14 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
  * except MIRROR_KEY_EXEMPT (the levers, the moon glint switch and the sky reflection switches, which compile nothing).
  */
 /**
- * Debug switches that compile nothing, so they never split a mirror key: the levers, the water moon glint and the water sky
- * reflection's four switches (uniforms, the capture's own render, and its schedule's clock).
+ * Debug switches that compile nothing, so they never split a mirror key: the levers, the water moon glint, the water sky
+ * reflection's four switches (uniforms, the capture's own render, and its schedule's clock) and the night look's three
+ * values (uniforms).
  */
-export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock']);
+export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([
+  ...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock',
+  'waterNightBody', 'waterReflCap', 'waterNightReflBoost',
+]);
 
 export function mirrorKey(c: GfxCapture | string): string | null {
   const spec = variantSpec(c);

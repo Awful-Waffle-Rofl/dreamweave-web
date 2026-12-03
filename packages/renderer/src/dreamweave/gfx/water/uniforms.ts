@@ -21,6 +21,7 @@ import {
   type WaterLevel, type WaterUniformName,
 } from './contract.js';
 import { writeWaterMoonUniforms, type WaterMoonUniforms } from './moonGlint.js';
+import { WATER_FRESNEL_MAX } from './constants.js';
 
 // ------------------------------------------------------------------------------------------------ dummies
 
@@ -59,7 +60,17 @@ export interface WaterSkyUniforms {
   dwWaSkyOn: { value: number };
 }
 
-export interface WaterSharedUniforms extends WaterMoonUniforms, WaterSkyUniforms {
+/** The night look's singletons (contract.ts WATER_NIGHT_UNIFORMS; tier 2 and 3 programs only). */
+export interface WaterNightUniforms {
+  dwWaNightBody: { value: number };
+  dwWaReflCap: { value: number };
+  dwWaNightReflBoost: { value: number };
+}
+
+/** The night look's shipped values: the body unchanged, the shipped Fresnel cap, no night boost (today's pixels). */
+export const WATER_NIGHT_DEFAULTS = Object.freeze({ dwWaNightBody: 1, dwWaReflCap: WATER_FRESNEL_MAX, dwWaNightReflBoost: 0 });
+
+export interface WaterSharedUniforms extends WaterMoonUniforms, WaterSkyUniforms, WaterNightUniforms {
   dwWaTime: { value: number };
   dwWaLevel: { value: number };
   dwWaMirrorOn: { value: number };
@@ -108,6 +119,9 @@ export const waterUniforms: Readonly<WaterSharedUniforms> = Object.freeze({
   dwWaMoon1: { value: new THREE.Vector3() },
   dwWaSkyCube: { value: null },
   dwWaSkyOn: { value: 0 },
+  dwWaNightBody: { value: WATER_NIGHT_DEFAULTS.dwWaNightBody },
+  dwWaReflCap: { value: WATER_NIGHT_DEFAULTS.dwWaReflCap },
+  dwWaNightReflBoost: { value: WATER_NIGHT_DEFAULTS.dwWaNightReflBoost },
 });
 
 // Every shared contract name has a singleton (the per-material ones do not): a contract change fails loudly at load.

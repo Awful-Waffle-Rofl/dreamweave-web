@@ -22,7 +22,8 @@
  * Level 0 returns the retail sample and the retail colour unchanged.
  */
 import {
-  FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterMoonUniformDecls, waterSkyUniformDecls, waterUniformDecl,
+  FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterMoonUniformDecls, waterNightUniformDecls, waterSkyUniformDecls,
+  waterUniformDecl,
   type WaterLevel, type WaterRole, type WaterUniformName,
 } from './contract.js';
 import {
@@ -176,6 +177,35 @@ export const GLSL_WA_SKY_AT = `vec3 dwWaSkyAt( vec3 r ) {
 }
 `;
 
+/**
+ * The night signal from the retail sun's elevation (dwWaSunDir.y = sin(pitch); SkyboxRenderer sunDirectionFromHeadingPitch):
+ * 1 at or below WATER_NIGHT_SUN_Y[0] (sin 1 deg: the DAT night sun sits at pitch 0.9 deg), 0 at or above
+ * WATER_NIGHT_SUN_Y[1] (sin 10 deg: the first dawn and last dusk key of the day groups dumped), smooth between. Always
+ * Daylight reads the noon sun: 0.
+ */
+export const WATER_NIGHT_SUN_Y = Object.freeze([0.017452, 0.173648] as const);
+export const GLSL_WA_NIGHTNESS = `float dwWaNightness( float sunY ) {
+	return 1.0 - smoothstep( ${f(WATER_NIGHT_SUN_Y[0])}, ${f(WATER_NIGHT_SUN_Y[1])}, sunY );
+}
+`;
+/** The body's colour factor at night n: 1 - (1 - dwWaNightBody) n (exactly 1 at dwWaNightBody 1, whatever n). */
+export const GLSL_WA_BODY_SCALE = `float dwWaBodyScale( float n ) {
+	return 1.0 - ( 1.0 - dwWaNightBody ) * n;
+}
+`;
+/** The Fresnel cap at night n: dwWaReflCap + dwWaNightReflBoost n (exactly dwWaReflCap at a boost of 0). */
+export const GLSL_WA_REFL_CAP = `float dwWaReflCapAt( float n ) {
+	return dwWaReflCap + dwWaNightReflBoost * n;
+}
+`;
+/**
+ * Tiers 2 and 3: the Fresnel mix with the night tunables. At the shipped values (body 1, cap WATER_FRESNEL_MAX, boost 0)
+ * it is the tier 1 expression exactly: the body times 1.0 and the cap the same float.
+ */
+export const GLSL_WA_NIGHT_MIX = `	float dwWaN = dwWaNightness( dwWaSunDir.y );
+	float fr = min( dwWaSchlick( dot( N, V ) ), dwWaReflCapAt( dwWaN ) );
+	vec3 dl2 = mix( d * dwWaBodyScale( dwWaN ), refl, fr ) +`;
+
 /** The hue tint's weight at tiers 2 and 3: WATER_REFL_TINT on the gradient, WATER_REFL_TINT_SKY on the real sky. */
 export const GLSL_WA_TINT_WEIGHT = `mix( ${f(WATER_REFL_TINT)}, ${f(WATER_REFL_TINT_SKY)}, dwWaSkyOn )`;
 
@@ -188,7 +218,7 @@ export const GLSL_WA_TINT_WEIGHT = `mix( ${f(WATER_REFL_TINT)}, ${f(WATER_REFL_T
  */
 export function waterFragmentPars(tier: WaterPatchTier = 3): string {
   const moon = tier >= 2;
-  return `${waterUniformDecls()}${moon ? `\n${waterMoonUniformDecls()}\n${waterSkyUniformDecls()}` : ''}
+  return `${waterUniformDecls()}${moon ? `\n${waterMoonUniformDecls()}\n${waterSkyUniformDecls()}\n${waterNightUniformDecls()}` : ''}
 #define DW_WA_PERIOD ${f(WATER_NOISE_PERIOD_M)}
 #define DW_WA_SPACING ${f(FIELD_SPACING_M)}
 vec3 dwWaRel() {
@@ -236,7 +266,7 @@ ${GLSL_WA_SCHLICK}
 vec3 dwWaSky( float y ) {
 	return mix( dwWaSkyH, dwWaSkyZ, smoothstep( 0.0, 0.6, y ) );
 }
-${moon ? GLSL_WA_SKY_AT : ''}#if ${WATER_DEFINES.role} != 3 && defined( USE_MAP )
+${moon ? GLSL_WA_SKY_AT + GLSL_WA_NIGHTNESS + GLSL_WA_BODY_SCALE + GLSL_WA_REFL_CAP : ''}#if ${WATER_DEFINES.role} != 3 && defined( USE_MAP )
 vec4 dwWaMap( vec2 uv ) {
 	if ( dwWaLevel < 0.5 ) return texture2D( map, uv, acMipBias );
 	vec3 rel = dwWaRel();
@@ -320,8 +350,8 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	#endif
 	// Tint the reflected sky by the water's own hue: the sky inputs are fog-derived greys, and untinted they wash a dark sea to pale grey.
 	refl *= mix( vec3( 1.0 ), d / max( max( d.r, max( d.g, d.b ) ), 0.05 ), ${moon ? GLSL_WA_TINT_WEIGHT : `${f(WATER_REFL_TINT)}`} * ( 1.0 - mw ) );
-	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
-	vec3 dl2 = mix( d, refl, fr ) + pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
+${moon ? GLSL_WA_NIGHT_MIX : `	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
+	vec3 dl2 = mix( d, refl, fr ) +`} pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
 ${moon ? GLSL_WA_MOON_GLINT : ''}	#if ${WATER_DEFINES.role} == 2
 	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - dwWaCellSmooth( rel ) ) * dwWaFoam;
 	dl2 = mix( dl2, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );

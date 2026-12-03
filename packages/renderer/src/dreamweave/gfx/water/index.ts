@@ -22,6 +22,9 @@
  * frame, for cost measurement), plus the gfx-ab harness switch `waterSkyWallClock` (the refresh schedule on the wall
  * clock, because gfx-ab freezes the cloud clock).
  *
+ * Night look values (numeric, GfxRuntime.debugValue): `waterNightBody`, `waterReflCap`, `waterNightReflBoost`
+ * (WATER_NIGHT_VALUES; the shipped 1 / 0.3 / 0 are today's pixels). Uniforms only, tiers 2 and 3 only.
+ *
  * Classic costs nothing: the field textures and the mirror are made on the first compiled level above 0 and disposed
  * when it returns to 0 (Classic, and uninstall, which emits NO_EFFECTS). The sky capture is made only while the COMPILED
  * level is 2 or higher (Low never samples it) and disposed below that. The mirror's lever settings and the sky switches
@@ -49,6 +52,14 @@ export const WATER_MOON_GLINT_SWITCH = 'waterMoonGlint';
 /** Debug switches of the real sky reflection (water/skyCapture.ts). */
 export const WATER_SKY_SWITCHES = Object.freeze({
   capture: 'waterSkyCapture', probe: 'waterSkyProbe', fullRate: 'waterSkyFullRate', wallClock: 'waterSkyWallClock',
+} as const);
+
+/**
+ * Debug values of the night look (water/contract.ts WATER_NIGHT_UNIFORMS), each clamped to [0, 1] and written straight to
+ * its singleton (uniforms only: no program changes). Shipped: body 1, cap WATER_FRESNEL_MAX, boost 0 (today's pixels).
+ */
+export const WATER_NIGHT_VALUES = Object.freeze({
+  body: 'waterNightBody', cap: 'waterReflCap', boost: 'waterNightReflBoost',
 } as const);
 
 /** Debug switch: a (re)created water field drains to idle at once (gfx-ab; off = the shipped per-frame budget). */
@@ -187,6 +198,10 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
     rt.debugSwitch(WATER_SKY_SWITCHES.probe, (on) => setSky({ probe: on }));
     rt.debugSwitch(WATER_SKY_SWITCHES.fullRate, (on) => setSky({ fullRate: on }));
     rt.debugSwitch(WATER_SKY_SWITCHES.wallClock, (on) => setSky({ wallClock: on }));
+    const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+    rt.debugValue?.(WATER_NIGHT_VALUES.body, (v) => { waterUniforms.dwWaNightBody.value = clamp01(v); });
+    rt.debugValue?.(WATER_NIGHT_VALUES.cap, (v) => { waterUniforms.dwWaReflCap.value = clamp01(v); });
+    rt.debugValue?.(WATER_NIGHT_VALUES.boost, (v) => { waterUniforms.dwWaNightReflBoost.value = clamp01(v); });
     rt.debugSwitch(WATER_FIELD_SYNC_SWITCH, (on) => { fieldSync = on; if (on && field) drainAll(field); });
 
     rt.debugInfo(WATER_DEBUG_INFO, () => ({
@@ -200,6 +215,7 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
         : null,
       mirror: mirror ? mirror.report() : null,
       sky: sky ? { ...sky.report() } : null,
+      night: { body: waterUniforms.dwWaNightBody.value, cap: waterUniforms.dwWaReflCap.value, boost: waterUniforms.dwWaNightReflBoost.value },
     }));
     onCreated?.({ patch, get field() { return field; }, get mirror() { return mirror; }, get sky() { return sky; } });
   };

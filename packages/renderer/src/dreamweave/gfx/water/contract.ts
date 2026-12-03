@@ -159,6 +159,26 @@ export function waterSkyUniformDecls(): string {
   return (Object.keys(WATER_SKY_UNIFORMS) as WaterSkyUniformName[]).map((n) => `uniform ${WATER_SKY_UNIFORMS[n]} ${n};`).join('\n');
 }
 
+/**
+ * The night look's tunables (shared singletons, gfx debug values waterNightBody, waterReflCap, waterNightReflBoost),
+ * declared ONLY in tier 2 and 3 programs like the moon and sky uniforms, so the tier 1 (Low) text is unchanged. The
+ * darkness signal is the retail sun's elevation (dwWaSunDir.y, GLSL_WA_NIGHTNESS). Values:
+ * - dwWaNightBody: 0..1, the water body's colour factor at full night (1: the retail body, unchanged).
+ * - dwWaReflCap: the Fresnel reflection's cap (WATER_FRESNEL_MAX, 0.3, as shipped).
+ * - dwWaNightReflBoost: added to the cap at full night (0 as shipped).
+ */
+export const WATER_NIGHT_UNIFORMS = Object.freeze({
+  dwWaNightBody: 'float',
+  dwWaReflCap: 'float',
+  dwWaNightReflBoost: 'float',
+} as const);
+export type WaterNightUniformName = keyof typeof WATER_NIGHT_UNIFORMS;
+
+/** The GLSL declarations of the night look uniforms, in order. */
+export function waterNightUniformDecls(): string {
+  return (Object.keys(WATER_NIGHT_UNIFORMS) as WaterNightUniformName[]).map((n) => `uniform ${WATER_NIGHT_UNIFORMS[n]} ${n};`).join('\n');
+}
+
 // ------------------------------------------------------------------------------------------------ field encoding
 
 /** Vertex spacing of the field (the terrain's cell size), metres. */
