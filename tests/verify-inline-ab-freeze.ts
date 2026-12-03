@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { PARTICLE_NAME_SOURCE, hideParticlesTask, pixelAbTask, restoreParticlesTask, type PixelLocate } from '../tools/lib/inline-ab.js';
+import { PARTICLE_NAME_SOURCE, frozenTask, hideParticlesTask, pixelAbTask, restoreParticlesTask, type PixelLocate } from '../tools/lib/inline-ab.js';
 import { CALIBRATION_EXCLUDE } from '../tools/lib/draw-census-lib.js';
 
 const W = 64, H = 64;
@@ -209,5 +209,21 @@ describe('pixelAB locate: render-list sort keys', () => {
     expect(sc.a.transparent.writers.map((w) => w.index)).toEqual([1]);
     expect(sc.b.transparent.items).toBe(2); // B hides the wall
     expect(sc.b.transparent.nonFiniteCount).toBe(0);
+  });
+});
+
+describe('frozenTask', () => {
+  it('runs the body with stopped clocks and a replayable random stream, then restores them', () => {
+    const page = fakePage();
+    const realDateNow = page.date.now, realRandom = page.math.random;
+    const out = new Function('window', 'Date', 'Math', `return ${frozenTask(`(reseed) => {
+      const t1 = window.performance.now(), t2 = window.performance.now(), d1 = Date.now(), d2 = Date.now();
+      const r1 = Math.random(); reseed(); const r2 = Math.random();
+      return [t1 === t2, d1 === d2, r1 === r2];
+    }`)}`)(page.window, page.date, page.math);
+    expect(out).toEqual([true, true, true]);
+    expect(Object.prototype.hasOwnProperty.call(page.perf, 'now')).toBe(false);
+    expect(page.date.now).toBe(realDateNow);
+    expect(page.math.random).toBe(realRandom);
   });
 });

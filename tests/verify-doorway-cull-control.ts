@@ -52,7 +52,7 @@ function setup() {
   wrap('disable', (c) => { if (c === STENCIL_TEST) state.stencil = false; });
   let obj: THREE.Object3D | null = null;
   let draws: Array<{ obj: THREE.Object3D | null; color: boolean; depth: boolean; stencil: boolean }> = [];
-  for (const n of ['drawArrays', 'drawElements']) wrap(n, () => { draws.push({ obj, ...state }); });
+  for (const n of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) wrap(n, () => { draws.push({ obj, ...state }); });
   const rbd = renderer.renderBufferDirect.bind(renderer);
   renderer.renderBufferDirect = (c, s, g, m, o, gr) => { obj = o; rbd(c, s, g, m, o, gr); obj = null; };
   const frame = () => { draws = []; renderer.render(scene, camera); return draws; };
@@ -92,5 +92,29 @@ describe('doorway-cull control: null draws', () => {
     run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY));
     expect(first.every((c) => c.parent === null)).toBe(true);
     expect(page.__nullDraws!.every((c) => c.parent !== null)).toBe(true);
+  });
+});
+
+describe('doorway-cull control: an instanced culled mesh', () => {
+  it('copies count and instance matrices, and its draw writes nothing', () => {
+    const { page, frame } = setup();
+    const scene = (page.__ac as { sceneManager: { scene: THREE.Scene } }).sceneManager.scene;
+    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshLambertMaterial(), 3);
+    inst.count = 2;
+    inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 0, -5)); // in view
+    inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(1, 2, -6));
+    inst.visible = false;
+    inst.userData[DOORWAY_CULLED_KEY] = 1; // hidden by the cull, as the furniture half hides it
+    scene.add(inst);
+    run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY));
+    const copy = page.__nullDraws!.find((c) => c.geometry === inst.geometry) as THREE.InstancedMesh;
+    expect(copy.isInstancedMesh).toBe(true);
+    expect(copy.count).toBe(2);
+    expect(Array.from(copy.instanceMatrix.array)).toEqual(Array.from(inst.instanceMatrix.array));
+    page.__abSet!(true);
+    const b = frame();
+    const extra = b.filter((d) => d.obj === copy);
+    expect(extra.length).toBe(1);
+    expect(extra.every((d) => !d.color && !d.depth && !d.stencil)).toBe(true);
   });
 });

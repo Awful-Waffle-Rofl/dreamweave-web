@@ -50,6 +50,29 @@ export function restoreParticlesTask(): string {
   })()`;
 }
 
+/**
+ * Page task: run `body` (a JS function expression `(reseed) => value`) with the page's clocks stopped and Math.random
+ * replaying one seeded stream (call `reseed()` before each render so every render draws the same numbers), then put
+ * performance.now, Date.now and Math.random back. The same freeze pixelAB's `freeze` uses, for captures that need
+ * their own body (tools/probe-furniture-clip-shots.ts).
+ */
+export function frozenTask(body: string): string {
+  return `(() => {
+    const perf = window.performance, ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
+    const realDateNow = Date.now, realRandom = Math.random, t0 = perf.now(), d0 = Date.now();
+    let seed = 0;
+    const reseed = () => { seed = 0x9e3779b9; };
+    Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
+    Date.now = () => d0;
+    Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    try { reseed(); return (${body})(reseed); }
+    finally {
+      if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
+      Date.now = realDateNow; Math.random = realRandom;
+    }
+  })()`;
+}
+
 /** A 32 px grid cell of changed pixels (GL origin: x right, y up from the bottom row). */
 export interface PixelCluster { x0: number; y0: number; x1: number; y1: number; n: number; maxD: number;
   /** Up to 12 changed pixels with both frames' RGB (first = second argument of the comparison). */

@@ -1,7 +1,8 @@
 /**
  * The doorway-cull pixel A/B's control (tools/probe-doorway-cull-ab.ts CONTROL=nulls): a page task that, with the cull
  * OFF on both sides, gives B one extra draw per wall the cull would hide now. Each is a copy of that wall (its
- * geometry, its world matrix, render order and frustum flag, a clone of each material) that writes nothing:
+ * geometry, its world matrix, render order and frustum flag, a clone of each material; an InstancedMesh keeps its
+ * count and instance matrices) that writes nothing:
  * colorWrite, depthWrite and stencilWrite false (so no stencil test either). The draw list changes by the same draws
  * and programs as the cull's, and no pixel can: a diff it produces is the GPU or driver, not the cull.
  *
@@ -19,7 +20,9 @@ export function buildNullDrawsTask(culledKey: string): string {
     const mats = (Array.isArray(w.material) ? w.material : [w.material]).map((m) => {
       const c = m.clone(); c.colorWrite = false; c.depthWrite = false; c.stencilWrite = false; return c;
     });
-    const n = new w.constructor(w.geometry, Array.isArray(w.material) ? mats : mats[0]);
+    const n = w.isInstancedMesh ? new w.constructor(w.geometry, Array.isArray(w.material) ? mats : mats[0], w.count)
+      : new w.constructor(w.geometry, Array.isArray(w.material) ? mats : mats[0]);
+    if (w.isInstancedMesh) { n.instanceMatrix.copy(w.instanceMatrix); n.count = w.count; if (w.boundingSphere) n.boundingSphere = w.boundingSphere.clone(); }
     n.name = 'nullDraw:' + (w.parent ? w.parent.name : '') + '/' + w.id;
     n.matrixAutoUpdate = false; n.matrix.copy(w.matrixWorld); n.matrixWorld.copy(w.matrixWorld);
     n.renderOrder = w.renderOrder; n.frustumCulled = w.frustumCulled; n.castShadow = false; n.receiveShadow = w.receiveShadow;
