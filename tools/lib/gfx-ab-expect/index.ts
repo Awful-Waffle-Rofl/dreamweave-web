@@ -3,11 +3,12 @@
  * `waveb` is the Wave B acceptance: the base rows plus every phase's rows and scenes; `wavec` is
  * Wave B's tables plus Phase 4 (shadows), Phase 5 (smooth), the Veil night sky and the cut-out edges; `sky` is
  * the base rows plus the Veil's; `clouds` is the base rows plus cloud detail's; `skydetail` is the base rows plus sky detail's (moons and day dome); `portal` is the base rows plus every effect against Classic at four outdoor
- * portals and a bonfire (informational); `foliage` is the base rows plus the cut-out edges'; `water` is the base rows plus Enhanced water's. `--expect identical`
+ * portals and a bonfire (informational); `foliage` is the base rows plus the cut-out edges'; `water` is the base rows plus Enhanced water's; `skybright` is the base rows plus the daytime sky's brightness per preset; `bloomreach` is the base rows plus the bloom's reach (halo look review). `--expect identical`
  * (every preset equals Classic) is built in tools/lib/gfx-ab-lib.ts, not here.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import { BASE_TABLE } from './base.ts';
+import { BLOOMREACH_TABLE } from './bloomreach.ts';
 import { CLOUDS_TABLE } from './clouds.ts';
 import { LIGHTS_TABLE } from './lights.ts';
 import { LOOK_TABLE } from './look.ts';
@@ -17,6 +18,7 @@ import { SHADOWS_TABLE } from './shadows.ts';
 import { SMOOTH_TABLE } from './smooth.ts';
 import { FOLIAGE_TABLE } from './foliage.ts';
 import { SKY_TABLE } from './sky.ts';
+import { SKYBRIGHT_TABLE } from './skybright.ts';
 import { SKYDETAIL_TABLE } from './skydetail.ts';
 import { WATER_TABLE } from './water.ts';
 import type { GfxExpectRow, GfxExpectTable } from './types.ts';
@@ -33,6 +35,8 @@ export const EXPECT_TABLES = {
   portal: [BASE_TABLE, PORTAL_TABLE],
   foliage: [BASE_TABLE, FOLIAGE_TABLE],
   water: [BASE_TABLE, WATER_TABLE],
+  skybright: [BASE_TABLE, SKYBRIGHT_TABLE],
+  bloomreach: [BASE_TABLE, BLOOMREACH_TABLE],
 } as const satisfies Record<string, readonly GfxExpectTable[]>;
 
 export type GfxExpectName = keyof typeof EXPECT_TABLES;

@@ -20,11 +20,14 @@ import {
   AO_MAX_DIST, AO_RADIUS, AO_RANGE_FADE, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, aoRangeWeight, createAoPass, glslFloat,
 } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
 import {
-  BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, BLOOM_LUMA, capHighPass, capTexel, createBloomPass,
+  BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_SKY_MASK, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, BLOOM_LUMA, capHighPass, capTexel, createBloomPass,
+  BLOOM_SKY_CEILING, HIGH_PASS_CAP, BLOOM_LEVEL_WEIGHTS, BLOOM_LEVEL_WEIGHTS_WIDE,
   type BloomPass,
 } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
+import { SKYBRIGHT_SUN_MIN_PCT, SKYBRIGHT_TABLE, SKYBRIGHT_UNMASKED_MIN_PCT } from '../tools/lib/gfx-ab-expect/skybright.ts';
+import { DEBUG_DEFAULTS } from '../tools/lib/gfx-ab-lib.ts';
 
 const fx = (patch: Partial<GfxEffects>): GfxEffects => ({ ...NO_EFFECTS, ...patch });
 const env = (sealed: boolean): GfxWorldEnv => ({ ...NULL_ENV, sealedInterior: () => sealed });
@@ -58,7 +61,7 @@ describe('Phase 2: registration', () => {
     expect(installed().passIds).toEqual(['ao', 'bloom']); // nothing global: a second install is independent
   });
 
-  it('registers no composite stage, frame hook or shader step; one debug switch, bloomInputCap, which drives the installed bloom', () => {
+  it('registers no composite stage, frame hook or shader step; four debug switches, bloomInputCap, bloomSkyMask, bloomSkyCeiling and bloomReach, which drive the installed bloom', () => {
     const add = vi.fn(), hook = vi.fn(), stage = vi.fn(), debugSwitch = vi.fn((_name: string, _fn: (on: boolean) => void) => () => {});
     const addPass = vi.fn((_p: unknown) => () => {});
     installPost({
@@ -66,7 +69,7 @@ describe('Phase 2: registration', () => {
       shader: { add }, env: () => NULL_ENV, onEffects: () => () => {}, debugSwitch,
     } as unknown as GfxRuntime);
     expect([add, hook, stage].map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
-    expect(debugSwitch.mock.calls.map((c) => c[0])).toEqual(['bloomInputCap']);
+    expect(debugSwitch.mock.calls.map((c) => c[0])).toEqual(['bloomInputCap', 'bloomSkyMask', 'bloomSkyCeiling', 'bloomReach']);
     // the switch's callback reaches the bloom pass that was installed (not a copy): off lifts the cap, on restores it
     const bloom = addPass.mock.calls.map((c) => c[0] as BloomPass).find((p) => p.id === 'bloom')!;
     bloom.enabled(fx({ bloom: true }), env(false));
@@ -247,9 +250,10 @@ describe('Phase 2: bloom allocation and constants', () => {
     const m = b.bloom!.materialHighPassFilter;
     const fs = m.fragmentShader;
     const count = (needle: string): number => fs.split(needle).length - 1;
-    // the capped line starts with three's own texel read, so that read appears once (inside it), followed by the scale
-    expect([count(HIGH_PASS_TEXEL_CAPPED), count(HIGH_PASS_TEXEL), count('texel.rgb *= min( 1.0, dwBCap /'), count('uniform float dwBCap;')]).toEqual([1, 1, 1, 1]);
-    expect(fs.indexOf('uniform float dwBCap;')).toBeLessThan(fs.indexOf(HIGH_PASS_TEXEL_CAPPED));
+    // three's own texel read appears once, followed (after the sky mask) by the scale
+    expect([count(HIGH_PASS_CAP), count(HIGH_PASS_TEXEL), count('texel.rgb *= min( 1.0, dwBCap /'), count('uniform float dwBCap;')]).toEqual([1, 1, 1, 1]);
+    expect(fs.indexOf('uniform float dwBCap;')).toBeLessThan(fs.indexOf(HIGH_PASS_TEXEL));
+    expect(fs.indexOf(HIGH_PASS_TEXEL)).toBeLessThan(fs.indexOf(HIGH_PASS_CAP));
     expect(m.uniforms.dwBCap.value).toBe(1.3);
     b.setDebugCap(false); // bloomInputCap off: no cap (the largest half float)
     expect(m.uniforms.dwBCap.value).toBe(65504);
@@ -327,8 +331,8 @@ describe('Phase 2: bloom allocation and constants', () => {
     b.enabled(fx({ bloom: true }), env(false));
     b.resize!(800, 600);
     const bp = b.bloom!;
-    expect([bp.strength, bp.radius, bp.threshold]).toEqual([0.22, 0.3, 0.92]);
-    expect([BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD]).toEqual([0.22, 0.3, 0.92]);
+    expect([bp.strength, bp.radius, bp.threshold]).toEqual([0.22, 0, 0.92]);
+    expect([BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD]).toEqual([0.22, 0, 0.92]);
     expect([bp.renderTargetBright.width, bp.renderTargetBright.height]).toEqual([400, 300]); // the bloom works at half size
     b.resize!(1000, 500);
     expect(b.bloom).toBe(bp);
@@ -574,6 +578,263 @@ describe('Phase 2: the passes alone', () => {
     bloom.render({ renderer: r.asRenderer(), width: 64, height: 64 } as never, new THREE.Texture(), new THREE.WebGLRenderTarget(64, 64));
     expect(bloom.bloom).not.toBeNull();
     expect(r.draws.some(isCopy)).toBe(true);
+  });
+});
+
+describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and High washed the noon sky to white)', () => {
+  /** One Enhanced frame with bloom on outdoors, after `switches` ran on the registered bloomSkyMask callbacks; returns the high-pass draw (what the GPU got). */
+  function bloomFrame(switches?: (registered: Record<string, (on: boolean) => void>) => void) {
+    let bloom: BloomPass | null = null;
+    const r = fakeRenderer();
+    effects = fx({ bloom: true });
+    curEnv = NULL_ENV;
+    const pipeline = new GfxPipeline({
+      scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }),
+      env: () => curEnv,
+    });
+    const rt: GfxRuntime = {
+      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {},
+      debugSwitch: (name, fn) => { registered[name] = fn; return () => {}; }, debugInfo: () => () => {},
+    };
+    const registered: Record<string, (on: boolean) => void> = {};
+    const addPass = pipeline.addPass.bind(pipeline);
+    pipeline.addPass = ((p: BloomPass) => { if (p.id === 'bloom') bloom = p; return addPass(p); }) as typeof pipeline.addPass;
+    installPost(rt);
+    switches?.(registered);
+    pipeline.renderFrame(r.asRenderer(), () => {});
+    return { hp: r.draws.find((d) => d.mat === bloom!.bloom!.materialHighPassFilter)! };
+  }
+
+  it('the high pass gets the scene target depth texture and the mask on: the sky (cleared depth 1.0) feeds the halo nothing', () => {
+    const { hp } = bloomFrame();
+    expect(hp).toBeTruthy();
+    const depth = hp.uniforms.dwBDepth as THREE.DepthTexture;
+    expect(depth?.isDepthTexture).toBe(true);
+    expect([depth.image.width, depth.image.height]).toEqual([800, 600]); // the scene target's own depth, at its size
+    expect(hp.uniforms.dwBSky).toBe(1);
+    expect(hp.uniforms.dwBSkyMax).toBe(BLOOM_SKY_CEILING);
+    // the program the GPU runs declares the uniforms and masks between three's read and the cap, so the ceiling sees the RAW
+    // luminance (after the cap every source above 1.3 would read 1.3 and fall under the ceiling)
+    const fs = hp.mat.fragmentShader;
+    expect(fs).toContain(`${HIGH_PASS_TEXEL} ${HIGH_PASS_SKY_MASK} ${HIGH_PASS_CAP}`);
+    expect(fs.split(HIGH_PASS_SKY_MASK).length - 1).toBe(1);
+    expect(fs.split(HIGH_PASS_CAP).length - 1).toBe(1);
+    for (const u of ['uniform sampler2D dwBDepth;', 'uniform float dwBSky;', 'uniform float dwBSkyMax;']) expect(fs.indexOf(u)).toBeLessThan(fs.indexOf(HIGH_PASS_SKY_MASK));
+  });
+
+  /**
+   * The mask's condition as the GPU evaluates it: HIGH_PASS_SKY_MASK's own `if ( ... )` text, translated token for token into
+   * JavaScript (vec3 -> array, dot / min -> their GLSL meaning, the depth read -> the texel's depth), so a flipped comparison in the
+   * shipped string changes what this returns. GLSL leaves `min( NaN, x )` undefined, so `min` is modelled both ways: propagating
+   * the NaN (`nanMin` 'propagate') and picking the number ('pick'); the mask must give the same answer under both.
+   */
+  function maskCondition(nanMin: 'propagate' | 'pick' = 'propagate'): (rgb: [number, number, number], depth: number, sky: number, skyMax: number) => boolean {
+    const m = /^if \( (.*) \) texel = vec4\( 0\.0 \);$/.exec(HIGH_PASS_SKY_MASK);
+    expect(m).not.toBeNull();
+    const js = m![1]
+      .replace(/texture2D\( dwBDepth, vUv \)\.r/g, 'depth')
+      .replace(/texel\.rgb/g, 'rgb')
+      .replace(/vec3\( ([^()]*?) \)/g, (_x, a: string) => (a.includes(',') ? `[${a}]` : `[${a}, ${a}, ${a}]`));
+    expect(js).not.toMatch(/vec3|texture2D|texel/);
+    const fn = new Function('rgb', 'depth', 'dwBSky', 'dwBSkyMax', 'dot', 'min', `return ${js};`);
+    const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const min = (a: number[], b: number[]) => a.map((v, i) => {
+      if (Number.isNaN(v) || Number.isNaN(b[i])) return nanMin === 'pick' ? (Number.isNaN(v) ? b[i] : v) : NaN;
+      return Math.min(v, b[i]);
+    });
+    return (rgb, depth, sky, skyMax) => fn(rgb, depth, sky, skyMax, dot, min) as boolean;
+  }
+
+  it('the mask condition over (luminance, depth, switch): sky no brighter than the pass\'s ceiling is masked, everything else passes, a NaN texel at depth 1.0 is masked', () => {
+    const { hp } = bloomFrame();
+    const conds = [maskCondition('propagate'), maskCondition('pick')];
+    const skyMax = hp.uniforms.dwBSkyMax as number;
+    const on = hp.uniforms.dwBSky as number;
+    expect([skyMax, on]).toEqual([BLOOM_SKY_CEILING, 1]);
+    // a texel of luminance L in the shader's (and three's) Rec. 709 weights: the shader's weights are BLOOM_LUMA
+    const lumaOf = (rgb: number[]) => rgb[0] * BLOOM_LUMA[0] + rgb[1] * BLOOM_LUMA[1] + rgb[2] * BLOOM_LUMA[2];
+    const ofLuma = (L: number): [number, number, number] => [L * 1.2, L * 0.9, L * 1.1].map((v) => v / lumaOf([1.2, 0.9, 1.1])) as [number, number, number];
+    expect(lumaOf(ofLuma(1.7))).toBeCloseTo(1.7, 12);
+    const cases: Array<[string, [number, number, number], number, number, boolean]> = [
+      ['sky below the ceiling', ofLuma(1.0), 1.0, on, true],
+      ['sky at the ceiling', ofLuma(skyMax), 1.0, on, true],
+      ['a source brighter than the ceiling against the sky', ofLuma(skyMax * 1.5), 1.0, on, false],
+      ['a dim texel with geometry (depth < 1)', ofLuma(1.0), 0.999, on, false],
+      ['a bright texel with geometry', ofLuma(skyMax * 1.5), 0.5, on, false],
+      ['the switch off (no depth bound)', ofLuma(1.0), 1.0, 0, false],
+      ['a NaN texel at depth 1.0', [NaN, 0.5, 0.5], 1.0, on, true],
+      ['a NaN texel with geometry', [NaN, 0.5, 0.5], 0.5, on, false],
+      ['an infinite channel at depth 1.0 (an infinite luminance, above any ceiling)', [Infinity, 0, 0], 1.0, on, false],
+    ];
+    for (const [ci, cond] of conds.entries()) {
+      for (const [name, rgb, depth, sky, masked] of cases) expect([ci, name, cond(rgb, depth, sky, skyMax)]).toEqual([ci, name, masked]);
+      // the ceiling switch off (65504): every finite depth-1.0 texel is masked
+      expect(cond(ofLuma(skyMax * 1.5), 1.0, on, 65504)).toBe(true);
+    }
+  });
+
+  it('the ceiling lies above the bloom threshold and above the input cap (a source brighter than the sky keeps its halo against it)', () => {
+    expect(BLOOM_SKY_CEILING).toBeGreaterThan(BLOOM_THRESHOLD);
+    expect(BLOOM_SKY_CEILING).toBeGreaterThan(BLOOM_INPUT_CAP);
+  });
+
+  it('the bloomSkyMask switch (gfx-ab) turns the mask off and back on; it is registered with the default on', () => {
+    expect(bloomFrame((s) => { s.bloomSkyMask(false); }).hp.uniforms.dwBSky).toBe(0);
+    expect(bloomFrame((s) => { s.bloomSkyMask(false); s.bloomSkyMask(true); }).hp.uniforms.dwBSky).toBe(1);
+    expect(DEBUG_DEFAULTS.bloomSkyMask).toBe(true);
+  });
+
+  it('the bloomSkyCeiling switch (gfx-ab) lifts the ceiling to the largest half float (every depth-1.0 texel masked) and back', () => {
+    expect(bloomFrame((s) => { s.bloomSkyCeiling(false); }).hp.uniforms.dwBSkyMax).toBe(65504);
+    expect(bloomFrame((s) => { s.bloomSkyCeiling(false); s.bloomSkyCeiling(true); }).hp.uniforms.dwBSkyMax).toBe(BLOOM_SKY_CEILING);
+    expect(DEBUG_DEFAULTS.bloomSkyCeiling).toBe(true);
+  });
+
+  it('with no scene depth bound (bloom drawn outside the pipeline) the mask is off, so three\'s read is unchanged', () => {
+    const r = fakeRenderer();
+    const bloom = createBloomPass();
+    bloom.render({ renderer: r.asRenderer(), width: 64, height: 64 } as never, new THREE.Texture(), new THREE.WebGLRenderTarget(64, 64));
+    const hp = r.draws.find((d) => d.mat === bloom.bloom!.materialHighPassFilter)!;
+    expect([hp.uniforms.dwBDepth, hp.uniforms.dwBSky]).toEqual([null, 0]);
+  });
+
+  it('capHighPass without the sky uniforms caps only (the shape the cap tests pin)', () => {
+    const m = new THREE.ShaderMaterial({ fragmentShader: `${HIGH_PASS_PARS}\nvoid main() { ${HIGH_PASS_TEXEL} }`, uniforms: {} });
+    expect(capHighPass(m, { value: 1.3 })).toBe(true);
+    expect([m.fragmentShader.includes(HIGH_PASS_SKY_MASK), 'dwBDepth' in m.uniforms, 'dwBSky' in m.uniforms, 'dwBSkyMax' in m.uniforms]).toEqual([false, false, false, false]);
+  });
+
+  it('gfx-ab skybright: bloom alone is identical on both sky scenes, and its unmasked control on the bright one must differ', () => {
+    const row = (scene: string, a: string, b: string) => SKYBRIGHT_TABLE.rows.filter((r) => r.scene === scene && r.a === a && r.b === b);
+    for (const scene of ['holtburg-noon-clouds', 'holtburg-noon-clouds-bright']) expect([scene, row(scene, 'fx:none', 'fx:bloom')[0]?.expect]).toEqual([scene, 'identical']);
+    expect(row('holtburg-noon-clouds-bright', 'fx:none', 'fx:bloom+bloomSkyMask=0')[0]).toMatchObject({ expect: 'differs', minPctOver: SKYBRIGHT_UNMASKED_MIN_PCT });
+    expect(resolveExpect('skybright').scenes.map((s) => s.name)).toEqual(['holtburg-noon-clouds', 'holtburg-noon-horizon', 'portal-sky-noon', 'bonfire-sky-night', 'sun-morning', 'holtburg-noon-clouds-bright']);
+    // the sun's core is brighter than the ceiling: with the ceiling off it is masked, with it on it blooms
+    expect(SKYBRIGHT_TABLE.rows.find((r) => r.scene === 'sun-morning' && r.a === 'medium+bloomSkyCeiling=0' && r.b === 'medium')).toMatchObject({ expect: 'differs', minPctOver: SKYBRIGHT_SUN_MIN_PCT });
+  });
+});
+
+// ---------------------------------------------------------------- the halo's reach
+
+/**
+ * A CPU model of UnrealBloomPass's chain (three 0.186, examples/jsm/postprocessing/UnrealBloomPass.js `render`), driven by what the
+ * draws actually received: each blur level's kernel (centerWeight, gaussianOffsets, gaussianWeights) and the composite's
+ * bloomFactors, bloomRadius and bloomStrength. Everything in the chain is linear and separable, so one axis at a time:
+ * the bright target is the frame at half size (bilinear at its texel centres), each level samples the previous one at its own
+ * half size and blurs with its kernel (offsets in its own texels, bilinear, clamp to edge), and the composite samples every level
+ * at the full-size pixel and weighs it by three's lerpBloomFactor. A box source then gives, per level, the product of its x and
+ * y responses.
+ */
+interface BloomDraws {
+  levels: Array<{ centerWeight: number; offsets: number[]; weights: number[] }>;
+  factors: number[]; radius: number; strength: number;
+}
+
+function sample(a: Float64Array, u: number): number {
+  const x = u * a.length - 0.5;
+  const i = Math.floor(x), t = x - i;
+  const at = (k: number) => a[Math.max(0, Math.min(a.length - 1, k))];
+  return at(i) * (1 - t) + at(i + 1) * t;
+}
+
+/** The per-level responses along one axis of a full-size profile, each sampled back at every full-size pixel. */
+function axisLevels(profile: Float64Array, d: BloomDraws): Float64Array[] {
+  const L = profile.length;
+  const resample = (src: Float64Array, n: number) => Float64Array.from({ length: n }, (_, j) => sample(src, (j + 0.5) / n));
+  let input = resample(profile, Math.round(L / 2));
+  const out: Float64Array[] = [];
+  for (const lv of d.levels) {
+    const n = out.length === 0 ? input.length : Math.round(input.length / 2);
+    const down = n === input.length ? input : resample(input, n);
+    const blurred = Float64Array.from({ length: n }, (_, j) => {
+      let s = down[j] * lv.centerWeight;
+      lv.offsets.forEach((o, k) => { s += (sample(down, (j + 0.5 + o) / n) + sample(down, (j + 0.5 - o) / n)) * lv.weights[k]; });
+      return s;
+    });
+    out.push(Float64Array.from({ length: L }, (_, p) => sample(blurred, (p + 0.5) / L)));
+    input = blurred;
+  }
+  return out;
+}
+
+/** The halo a box of high-pass value `value` adds at each listed pixel (display units), per the draws. */
+function haloAt(d: BloomDraws, w: number, h: number, box: { x0: number; x1: number; y0: number; y1: number; value: number }, pts: Array<[number, number]>): number[] {
+  const prof = (n: number, a: number, b: number) => Float64Array.from({ length: n }, (_, i) => (i >= a && i < b ? 1 : 0));
+  const xs = axisLevels(prof(w, box.x0, box.x1), d), ys = axisLevels(prof(h, box.y0, box.y1), d);
+  const lerp = (f: number) => f + (1.2 - f - f) * d.radius; // three's lerpBloomFactor: mix( f, 1.2 - f, radius )
+  return pts.map(([x, y]) => 3 * d.strength * box.value * d.factors.reduce((s, f, i) => s + lerp(f) * xs[i][x] * ys[i][y], 0));
+}
+
+describe('Bloom reach (owner report 2026-12-02: the ground shook while standing still on Medium and High)', () => {
+  const W = 1920, H = 1080;
+  /** One Enhanced 1920x1080 frame with bloom on; `switches` run on the registered debug switches first. Returns what the bloom draws got. */
+  function reachFrame(switches?: (registered: Record<string, (on: boolean) => void>) => void): BloomDraws {
+    let bloom: BloomPass | null = null;
+    const r = fakeRenderer();
+    r.w = W; r.h = H;
+    effects = fx({ bloom: true });
+    curEnv = NULL_ENV;
+    const pipeline = new GfxPipeline({
+      scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'high', active: 'high', effects, chosenEffects: effects }),
+      env: () => curEnv,
+    });
+    const registered: Record<string, (on: boolean) => void> = {};
+    const rt: GfxRuntime = {
+      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {},
+      debugSwitch: (name, fn) => { registered[name] = fn; return () => {}; }, debugInfo: () => () => {},
+    };
+    const addPass = pipeline.addPass.bind(pipeline);
+    pipeline.addPass = ((p: BloomPass) => { if (p.id === 'bloom') bloom = p; return addPass(p); }) as typeof pipeline.addPass;
+    installPost(rt);
+    switches?.(registered);
+    pipeline.renderFrame(r.asRenderer(), () => {});
+    const bp = bloom!.bloom!;
+    const comp = r.draws.find((dr) => dr.mat === bp.compositeMaterial)!;
+    const levels = bp.separableBlurMaterials.map((m) => {
+      // the vertical draw of each level (the last draw with that material) is what the composite reads
+      const dr = r.draws.filter((x) => x.mat === m).at(-1)!;
+      return { centerWeight: dr.uniforms.centerWeight as number, offsets: [...(dr.uniforms.gaussianOffsets as number[])], weights: [...(dr.uniforms.gaussianWeights as number[])] };
+    });
+    return { levels, factors: [...(comp.uniforms.bloomFactors as number[])], radius: comp.uniforms.bloomRadius as number, strength: comp.uniforms.bloomStrength as number };
+  }
+
+  // Light sources in the upper middle of the frame switching between dark and the input cap (the worst change frame to frame): a
+  // flame (40 x 80 px) and a portal-sized source (200 x 200 px). The ground the owner watched is the lower half of the frame, 280 px
+  // and more below them (live, dropping only the widest level still left that ground flickering: 875 changed pixels per frame
+  // against 0 with both dropped). One 8-bit step is 1/255; a halo change of a fraction f of a step flips about that fraction of the
+  // pixels it covers.
+  const FLAME = { x0: 940, x1: 980, y0: 280, y1: 360, value: BLOOM_INPUT_CAP };
+  const PORTAL = { x0: 860, x1: 1060, y0: 200, y1: 400, value: BLOOM_INPUT_CAP };
+  const GROUND: Array<[number, number]> = [[960, 680], [760, 700], [1160, 700], [960, 900], [860, 960], [1060, 960]];
+  const STEP = 1 / 255;
+
+  it('a portal flickering above the ground no longer reaches it 280 px and more away (under a hundredth of an 8-bit step; the wide reach moved it by a quarter step or more)', () => {
+    const now = haloAt(reachFrame(), W, H, PORTAL, GROUND);
+    const wide = haloAt(reachFrame((s) => s.bloomReach(false)), W, H, PORTAL, GROUND);
+    for (const v of now) expect(v).toBeLessThan(0.01 * STEP);
+    for (const v of wide) expect(v).toBeGreaterThan(0.25 * STEP); // the control: the wide reach does reach the ground
+  });
+
+  it('the glow right around a source stays: 20 px out a flame keeps at least 80 percent of its halo, a portal at least half, both well over 20 steps', () => {
+    const flameNear: Array<[number, number]> = [[1000, 320], [960, 380], [920, 320]];
+    const portalNear: Array<[number, number]> = [[1080, 300], [960, 420], [840, 300]];
+    const check = (box: typeof FLAME, pts: Array<[number, number]>, keep: number) => {
+      const now = haloAt(reachFrame(), W, H, box, pts);
+      const wide = haloAt(reachFrame((s) => s.bloomReach(false)), W, H, box, pts);
+      now.forEach((v, i) => { expect(v).toBeGreaterThan(keep * wide[i]); expect(v).toBeGreaterThan(20 * STEP); });
+    };
+    check(FLAME, flameNear, 0.8);
+    check(PORTAL, portalNear, 0.5);
+  });
+
+  it('the composite gets the weights as given (radius 0: three\'s lerpBloomFactor is the identity); bloomReach off restores the wide weights', () => {
+    const d = reachFrame();
+    expect([d.factors, d.radius, d.strength]).toEqual([[...BLOOM_LEVEL_WEIGHTS], 0, BLOOM_STRENGTH]);
+    expect(reachFrame((s) => s.bloomReach(false)).factors).toEqual([...BLOOM_LEVEL_WEIGHTS_WIDE]);
+    expect(reachFrame((s) => { s.bloomReach(false); s.bloomReach(true); }).factors).toEqual([...BLOOM_LEVEL_WEIGHTS]);
+    // the wide weights are exactly what the bloom drew before: three's default factors at radius 0.3
+    [1.0, 0.8, 0.6, 0.4, 0.2].forEach((f, i) => expect(BLOOM_LEVEL_WEIGHTS_WIDE[i]).toBeCloseTo(f + (1.2 - 2 * f) * 0.3, 12));
+    expect(DEBUG_DEFAULTS.bloomReach).toBe(true);
   });
 });
 

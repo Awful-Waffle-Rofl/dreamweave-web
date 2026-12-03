@@ -6,10 +6,12 @@ import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { WATER_ROWS } from './lib/gfx-ab-expect/water.ts';
+import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
+import type { GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -95,7 +97,7 @@ eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [va
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
 eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil, cloud, sky-detail and water probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail and water probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
@@ -485,6 +487,39 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
   eq('water: the plan keeps classic@end identical on every scene (base row)', plan.rows.filter((r) => r.b === 'classic@end').map((r) => [r.scene, r.expect]), [['*', 'identical']]);
   eq('water: captureOrder over the river scene lists the probe and the shed variant between classic and classic@end', (() => { const o = captureOrder(rowsForScene(plan.rows, 'holtburg-river-noon')); return [o[0], o[o.length - 1], o.includes('fx:water-probe'), o.includes('fx:high-shed')]; })(), ['classic', 'classic@end', true, true]);
+}
+
+{
+  // SceneDef.skyEmitters: the capture task hides the live sky emitters and shows exactly those again afterwards.
+  const emitters = [{ object3D: { visible: true } }, { object3D: { visible: false } }, { object3D: { visible: true } }];
+  const window = { __ac: { physicsScriptPlayer: { skyEmitters: new Set(emitters) } } };
+  const hide = runInNewContext(`${HIDE_SKY_EMITTERS_JS} hideSkyEmitters`, { window }) as (h: boolean) => () => void;
+  const vis = () => emitters.map((e) => e.object3D.visible);
+  const noop = hide(false);
+  eq('skyEmitters: hide off changes nothing', vis(), [true, false, true]);
+  noop();
+  const show = hide(true);
+  eq('skyEmitters: hide on hides every shown sky emitter', vis(), [false, false, false]);
+  show();
+  eq('skyEmitters: the restore shows only the ones it hid', vis(), [true, false, true]);
+  eq('skyEmitters: the noon cloud scene (skybright\'s control row) hides them', HOLTBURG_NOON_CLOUDS.skyEmitters, 'hidden');
+  const hideNoPlayer = runInNewContext(`${HIDE_SKY_EMITTERS_JS} hideSkyEmitters`, { window: { __ac: {} } }) as (h: boolean) => () => void;
+  const threw = (f: () => unknown): string => { try { f(); return 'no throw'; } catch (e) { return String((e as Error).message); } };
+  eq('skyEmitters: hide on with no player in the page throws', /physicsScriptPlayer/.test(threw(() => hideNoPlayer(true))), true);
+  eq('skyEmitters: hide off with no player in the page is a no-op', threw(() => hideNoPlayer(false)()), 'no throw');
+}
+{
+  // assertDayGroupPin: a pin that did not take fails the scene, naming it and the group asked for.
+  const threw = (f: () => unknown): string => { try { f(); return 'no throw'; } catch (e) { return String((e as Error).message); } };
+  eq('dayGroup pin: ok passes', threw(() => assertDayGroupPin({ ok: true, name: 'Sunny', index: 4 }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'no throw');
+  eq('dayGroup pin: ok false throws naming the scene and group', threw(() => assertDayGroupPin({ ok: false }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'scene holtburg-noon-clouds-bright: day group 4 did not pin');
+  eq('dayGroup pin: no result throws, default group named', threw(() => assertDayGroupPin(null, { name: 'holtburg-noon' })), 'scene holtburg-noon: day group "Sunny" did not pin');
+  // Every scene a sky table declares judges the sky, so each hides the emitters; the skybright control sits on a group bright enough to bloom.
+  const skyScenes = (['clouds', 'sky', 'skydetail', 'skybright'] as const).flatMap((id) => (EXPECT_TABLES[id] as readonly GfxExpectTable[]).flatMap((t) => t.scenes ?? []));
+  eq('skyEmitters: every sky-table scene hides them', skyScenes.filter((sc) => sc.skyEmitters !== 'hidden').map((sc) => sc.name), []);
+  const control = EXPECT_TABLES.skybright.flatMap((t) => t.rows).find((r) => r.b === 'fx:bloom+bloomSkyMask=0' && r.expect === 'differs');
+  const controlScene = skyScenes.find((sc) => sc.name === control?.scene);
+  eq('skybright control: on a bright Sunny group (4), emitters hidden, floor 1', [control?.scene, controlScene?.dayGroup, controlScene?.skyEmitters, control?.minPctOver], ['holtburg-noon-clouds-bright', 4, 'hidden', 1]);
 }
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }

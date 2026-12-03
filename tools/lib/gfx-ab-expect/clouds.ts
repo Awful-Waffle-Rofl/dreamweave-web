@@ -17,6 +17,9 @@ import type { GfxExpectTable } from './types.ts';
 export const HOLTBURG_NOON_CLOUDS: SceneDef = {
   name: 'holtburg-noon-clouds', teleport: '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785', timeOfDay: 0.5,
   look: { az: 140, alt: 35, hfov: 80 },
+  // The sky particle spawner made the frozen sky differ between runs (skybright's control row read 33.5 / 2.4 / 19.6 / 16.6 percent
+  // over four runs of the same table): hidden for the captures, see SceneDef.skyEmitters.
+  skyEmitters: 'hidden',
 };
 
 /** The judged floor for the probe row (percent of pixels over the tolerance): the cloud layers cover much of a noon sky. */
