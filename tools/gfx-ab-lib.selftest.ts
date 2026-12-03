@@ -11,7 +11,7 @@ import type { GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -503,6 +503,17 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   show();
   eq('skyEmitters: the restore shows only the ones it hid', vis(), [true, false, true]);
   eq('skyEmitters: the noon cloud scene (skybright\'s control row) hides them', HOLTBURG_NOON_CLOUDS.skyEmitters, 'hidden');
+  const hideNoPlayer = runInNewContext(`${HIDE_SKY_EMITTERS_JS} hideSkyEmitters`, { window: { __ac: {} } }) as (h: boolean) => () => void;
+  const threw = (f: () => unknown): string => { try { f(); return 'no throw'; } catch (e) { return String((e as Error).message); } };
+  eq('skyEmitters: hide on with no player in the page throws', /physicsScriptPlayer/.test(threw(() => hideNoPlayer(true))), true);
+  eq('skyEmitters: hide off with no player in the page is a no-op', threw(() => hideNoPlayer(false)()), 'no throw');
+}
+{
+  // assertDayGroupPin: a pin that did not take fails the scene, naming it and the group asked for.
+  const threw = (f: () => unknown): string => { try { f(); return 'no throw'; } catch (e) { return String((e as Error).message); } };
+  eq('dayGroup pin: ok passes', threw(() => assertDayGroupPin({ ok: true, name: 'Sunny', index: 4 }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'no throw');
+  eq('dayGroup pin: ok false throws naming the scene and group', threw(() => assertDayGroupPin({ ok: false }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'scene holtburg-noon-clouds-bright: day group 4 did not pin');
+  eq('dayGroup pin: no result throws, default group named', threw(() => assertDayGroupPin(null, { name: 'holtburg-noon' })), 'scene holtburg-noon: day group "Sunny" did not pin');
   // Every scene a sky table declares judges the sky, so each hides the emitters; the skybright control sits on a group bright enough to bloom.
   const skyScenes = (['clouds', 'sky', 'skydetail', 'skybright'] as const).flatMap((id) => (EXPECT_TABLES[id] as readonly GfxExpectTable[]).flatMap((t) => t.scenes ?? []));
   eq('skyEmitters: every sky-table scene hides them', skyScenes.filter((sc) => sc.skyEmitters !== 'hidden').map((sc) => sc.name), []);

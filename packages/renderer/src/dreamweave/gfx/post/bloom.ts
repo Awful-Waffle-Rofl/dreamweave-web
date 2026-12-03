@@ -86,10 +86,12 @@ export const HIGH_PASS_TEXEL_CAPPED = `${HIGH_PASS_TEXEL} ${HIGH_PASS_CAP}`;
 /**
  * The sky mask, between the read and the cap: a texel whose scene depth is the cleared far value and whose raw luminance is not
  * above `dwBSkyMax` feeds the halo nothing. Written `!( luminance > max )`, not `luminance <= max`, so a NaN luminance at depth 1.0
- * is masked (every comparison with NaN is false) as it was before the ceiling existed. `dwBSky` is 0 while no depth texture is
- * bound (or the debug switch is off).
+ * is masked (every comparison with NaN is false) as it was before the ceiling existed. The luminance is the raw texel's, unclamped:
+ * a clamp would put a `min( NaN, x )` in front of the test, which GLSL leaves undefined (a driver may return x and so let the NaN
+ * through), and an infinite channel compares above any ceiling as it is. The cap after the mask clamps what passes. `dwBSky` is 0
+ * while no depth texture is bound (or the debug switch is off).
  */
-export const HIGH_PASS_SKY_MASK = 'if ( dwBSky > 0.5 && !( dot( min( texel.rgb, vec3( 65504.0 ) ), vec3( 0.2126, 0.7152, 0.0722 ) ) > dwBSkyMax ) && texture2D( dwBDepth, vUv ).r >= 1.0 ) texel = vec4( 0.0 );';
+export const HIGH_PASS_SKY_MASK = 'if ( dwBSky > 0.5 && !( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) > dwBSkyMax ) && texture2D( dwBDepth, vUv ).r >= 1.0 ) texel = vec4( 0.0 );';
 
 /**
  * The brightest raw luminance the high pass treats as sky (where the depth is 1.0): just above the measured sky outside the sun's

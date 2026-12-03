@@ -21,9 +21,9 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS, HIDE_SKY_EMITTERS_JS, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   rowsForScene, runScenes, variantJs, variantSpec, warmVariantJs,
-  type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
+  type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 
@@ -210,9 +210,8 @@ async function teleportTo(page: Page, scene: { teleport: string }, settleMs: num
 async function freezeWorld(page: Page, sc: SceneDef): Promise<void> {
   await page.evaluate(`window.__ac.skybox.setWeatherEnabled(false)`);
   const which = sc.dayGroup ?? 'Sunny';
-  const pin = (await page.evaluate(`window.acDebug.pinDayGroup(${JSON.stringify(which)})`)) as { ok: boolean; name: string; index: number };
-  // A pin that did not take leaves whatever group the server clock hashed to, so the scene's sky would differ between runs.
-  if (!pin || !pin.ok) throw new Error(`scene ${sc.name}: day group ${JSON.stringify(which)} did not pin`);
+  const pin = (await page.evaluate(`window.acDebug.pinDayGroup(${JSON.stringify(which)})`)) as DayGroupPin | null;
+  assertDayGroupPin(pin, sc);
   log(`  day group ${pin.index} "${pin.name}"`);
   await page.evaluate(`window.acDebug.freezeTimeOfDay(${sc.timeOfDay})`);
 }

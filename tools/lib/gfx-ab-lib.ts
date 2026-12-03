@@ -39,14 +39,29 @@ export interface SceneDef {
 
 export interface SceneLook { az: number; alt: number; hfov: number }
 
+/** What acDebug.pinDayGroup returns. */
+export interface DayGroupPin { ok: boolean; name?: string; index?: number; pinned?: boolean }
+
+/**
+ * Checks the day-group pin a scene asked for (SceneDef.dayGroup, else the first group named Sunny) and throws, naming the scene,
+ * when it did not take: an unpinned sky is whatever group the server clock hashed to, so the scene would differ between runs. Note
+ * that a dat set without the pinned group (a region with fewer groups, or none named Sunny) now fails the scene instead of
+ * capturing it under another sky.
+ */
+export function assertDayGroupPin(pin: DayGroupPin | null | undefined, scene: Pick<SceneDef, 'name' | 'dayGroup'>): asserts pin is DayGroupPin {
+  if (!pin || !pin.ok) throw new Error(`scene ${scene.name}: day group ${JSON.stringify(scene.dayGroup ?? 'Sunny')} did not pin`);
+}
+
 /**
  * Page code for a capture task: `hideSkyEmitters(hide)` hides every live sky-cell emitter when `hide` is true and returns the
- * function that shows them again (a no-op when nothing was hidden). The captures render inside one task, so no new emitter
+ * function that shows them again (a no-op when `hide` is false). With `hide` true and no emitter list in the page it throws. The captures render inside one task, so no new emitter
  * appears between them.
  */
 export const HIDE_SKY_EMITTERS_JS = `const hideSkyEmitters = (hide) => {
-  const p = hide && window.__ac.physicsScriptPlayer;
-  if (!p) return () => {};
+  if (!hide) return () => {};
+  const p = window.__ac.physicsScriptPlayer;
+  // A build without the player would leave the emitters drawn, and the scene's sky differing between runs: refuse instead.
+  if (!p || !p.skyEmitters) throw new Error('skyEmitters hidden: window.__ac.physicsScriptPlayer.skyEmitters is missing');
   const shown = [...p.skyEmitters].filter((s) => s.object3D && s.object3D.visible);
   for (const s of shown) s.object3D.visible = false;
   return () => { for (const s of shown) s.object3D.visible = true; };

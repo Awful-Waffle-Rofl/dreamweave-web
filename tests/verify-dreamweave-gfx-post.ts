@@ -625,9 +625,10 @@ describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and
   /**
    * The mask's condition as the GPU evaluates it: HIGH_PASS_SKY_MASK's own `if ( ... )` text, translated token for token into
    * JavaScript (vec3 -> array, dot / min -> their GLSL meaning, the depth read -> the texel's depth), so a flipped comparison in the
-   * shipped string changes what this returns. `min` propagates NaN, as IEEE min does on drivers that do not pick the number.
+   * shipped string changes what this returns. GLSL leaves `min( NaN, x )` undefined, so `min` is modelled both ways: propagating
+   * the NaN (`nanMin` 'propagate') and picking the number ('pick'); the mask must give the same answer under both.
    */
-  function maskCondition(): (rgb: [number, number, number], depth: number, sky: number, skyMax: number) => boolean {
+  function maskCondition(nanMin: 'propagate' | 'pick' = 'propagate'): (rgb: [number, number, number], depth: number, sky: number, skyMax: number) => boolean {
     const m = /^if \( (.*) \) texel = vec4\( 0\.0 \);$/.exec(HIGH_PASS_SKY_MASK);
     expect(m).not.toBeNull();
     const js = m![1]
@@ -637,13 +638,16 @@ describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and
     expect(js).not.toMatch(/vec3|texture2D|texel/);
     const fn = new Function('rgb', 'depth', 'dwBSky', 'dwBSkyMax', 'dot', 'min', `return ${js};`);
     const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    const min = (a: number[], b: number[]) => a.map((v, i) => (Number.isNaN(v) || Number.isNaN(b[i]) ? NaN : Math.min(v, b[i])));
+    const min = (a: number[], b: number[]) => a.map((v, i) => {
+      if (Number.isNaN(v) || Number.isNaN(b[i])) return nanMin === 'pick' ? (Number.isNaN(v) ? b[i] : v) : NaN;
+      return Math.min(v, b[i]);
+    });
     return (rgb, depth, sky, skyMax) => fn(rgb, depth, sky, skyMax, dot, min) as boolean;
   }
 
   it('the mask condition over (luminance, depth, switch): sky no brighter than the pass\'s ceiling is masked, everything else passes, a NaN texel at depth 1.0 is masked', () => {
     const { hp } = bloomFrame();
-    const cond = maskCondition();
+    const conds = [maskCondition('propagate'), maskCondition('pick')];
     const skyMax = hp.uniforms.dwBSkyMax as number;
     const on = hp.uniforms.dwBSky as number;
     expect([skyMax, on]).toEqual([BLOOM_SKY_CEILING, 1]);
@@ -660,11 +664,13 @@ describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and
       ['the switch off (no depth bound)', ofLuma(1.0), 1.0, 0, false],
       ['a NaN texel at depth 1.0', [NaN, 0.5, 0.5], 1.0, on, true],
       ['a NaN texel with geometry', [NaN, 0.5, 0.5], 0.5, on, false],
-      ['an infinite channel at depth 1.0 (clamped to the largest half float, far above the ceiling)', [Infinity, 0, 0], 1.0, on, false],
+      ['an infinite channel at depth 1.0 (an infinite luminance, above any ceiling)', [Infinity, 0, 0], 1.0, on, false],
     ];
-    for (const [name, rgb, depth, sky, masked] of cases) expect([name, cond(rgb, depth, sky, skyMax)]).toEqual([name, masked]);
-    // the ceiling switch off (65504): every finite depth-1.0 texel is masked
-    expect(cond(ofLuma(skyMax * 1.5), 1.0, on, 65504)).toBe(true);
+    for (const [ci, cond] of conds.entries()) {
+      for (const [name, rgb, depth, sky, masked] of cases) expect([ci, name, cond(rgb, depth, sky, skyMax)]).toEqual([ci, name, masked]);
+      // the ceiling switch off (65504): every finite depth-1.0 texel is masked
+      expect(cond(ofLuma(skyMax * 1.5), 1.0, on, 65504)).toBe(true);
+    }
   });
 
   it('the ceiling lies above the bloom threshold and above the input cap (a source brighter than the sky keeps its halo against it)', () => {
@@ -698,11 +704,11 @@ describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and
     expect([m.fragmentShader.includes(HIGH_PASS_SKY_MASK), 'dwBDepth' in m.uniforms, 'dwBSky' in m.uniforms, 'dwBSkyMax' in m.uniforms]).toEqual([false, false, false, false]);
   });
 
-  it('gfx-ab skybright: bloom alone is identical on the sky scene, and its unmasked control must differ', () => {
-    const row = (a: string, b: string) => SKYBRIGHT_TABLE.rows.filter((r) => r.scene === 'holtburg-noon-clouds' && r.a === a && r.b === b);
-    expect(row('fx:none', 'fx:bloom')[0]).toMatchObject({ expect: 'identical' });
-    expect(row('fx:none', 'fx:bloom+bloomSkyMask=0')[0]).toMatchObject({ expect: 'differs', minPctOver: SKYBRIGHT_UNMASKED_MIN_PCT });
-    expect(resolveExpect('skybright').scenes.map((s) => s.name)).toEqual(['holtburg-noon-clouds', 'holtburg-noon-horizon', 'portal-sky-noon', 'bonfire-sky-night', 'sun-morning']);
+  it('gfx-ab skybright: bloom alone is identical on both sky scenes, and its unmasked control on the bright one must differ', () => {
+    const row = (scene: string, a: string, b: string) => SKYBRIGHT_TABLE.rows.filter((r) => r.scene === scene && r.a === a && r.b === b);
+    for (const scene of ['holtburg-noon-clouds', 'holtburg-noon-clouds-bright']) expect([scene, row(scene, 'fx:none', 'fx:bloom')[0]?.expect]).toEqual([scene, 'identical']);
+    expect(row('holtburg-noon-clouds-bright', 'fx:none', 'fx:bloom+bloomSkyMask=0')[0]).toMatchObject({ expect: 'differs', minPctOver: SKYBRIGHT_UNMASKED_MIN_PCT });
+    expect(resolveExpect('skybright').scenes.map((s) => s.name)).toEqual(['holtburg-noon-clouds', 'holtburg-noon-horizon', 'portal-sky-noon', 'bonfire-sky-night', 'sun-morning', 'holtburg-noon-clouds-bright']);
     // the sun's core is brighter than the ceiling: with the ceiling off it is masked, with it on it blooms
     expect(SKYBRIGHT_TABLE.rows.find((r) => r.scene === 'sun-morning' && r.a === 'medium+bloomSkyCeiling=0' && r.b === 'medium')).toMatchObject({ expect: 'differs', minPctOver: SKYBRIGHT_SUN_MIN_PCT });
   });
