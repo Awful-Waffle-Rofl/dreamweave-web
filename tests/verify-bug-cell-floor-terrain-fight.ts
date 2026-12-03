@@ -24,6 +24,7 @@ import {
 import { PORTAL_PUNCH_STENCIL_BIT, cellStencilClipped, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { renderIndoorView, type IndoorViewContext, type PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
+import { buildingDoorGates, resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 
 /** A doorway square in the plane x = 0 (AC coords), 2 m wide, 2 m tall. */
 const DOOR = [{ x: 0, y: -1, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 2 }, { x: 0, y: -1, z: 2 }];
@@ -54,7 +55,10 @@ function cellGroup(name: string): { group: THREE.Group; material: THREE.MeshLamb
   const material = new THREE.MeshLambertMaterial();
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
   mesh.userData.cellGeometry = true;
-  group.add(mesh);
+  // A static in the cell (furniture): not cell structure, never clipped.
+  const furniture = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshLambertMaterial());
+  furniture.name = `${name}_furniture`;
+  group.add(mesh, furniture);
   return { group, material };
 }
 
@@ -121,6 +125,15 @@ describe('BUG.cell-floor-terrain-fight - outdoor-seen cells are held to the punc
       expect(s.mask).toBe(PORTAL_PUNCH_STENCIL_BIT);
     }
     expect(byName.get('terrain')!.test).toBe(false);
+    // The cell's furniture draws with no stencil test: only the structure is held to the doorway.
+    expect(byName.get('envcell_a9b40100_furniture')!.test).toBe(false);
+  });
+
+  it('a cell of the player\'s own building (in its PVS) seen through its open complete doorway is clipped, as retail draws it for an outdoor viewer', () => {
+    const { reg, a } = block([completeGate()]);
+    applySurfaceCellVisibility(reg, 0xa9b4, new Set([0x100]), openView(), clip);
+    expect(a.group.visible).toBe(true);
+    expect(cellStencilClipped(a.group)).toBe(true);
   });
 
   it('the same cell also opened by a door with no complete punch draws unclipped (it must not vanish)', () => {
@@ -191,5 +204,47 @@ describe('BUG.cell-floor-terrain-fight - the indoor view\'s cell pass is never c
     expect(stub.log.clears).toHaveLength(1);
     expect(stub.log.clears[0] & GL_STENCIL_BUFFER_BIT).not.toBe(0);
     expect(stub.log.clearStencilValues[0]).toBe(PORTAL_PUNCH_STENCIL_BIT);
+  });
+});
+
+describe('BUG.cell-floor-terrain-fight - a door whose polygon walk lost a polygon never clips (resolveBuildingGatePolys)', () => {
+  // One building (a bare GfxObj, 0x01 high byte) with one portal drawn by two polygons in its drawing BSP.
+  const SQUARE = (x: number) => [{ x, y: -1, z: 0 }, { x, y: 1, z: 0 }, { x, y: 1, z: 2 }, { x, y: -1, z: 2 }];
+  function building() {
+    return {
+      modelId: 0x01001234,
+      frame: { origin: { x: 10, y: 10, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } },
+      portals: [{ flags: 0, otherCellId: 0x100, stabList: [0x101] }],
+    } as never;
+  }
+  function deps(polygons: number[]) {
+    const vertices = new Map<number, { origin: { x: number; y: number; z: number } }>();
+    const polygonMap = new Map<number, { vertexIndices: number[] }>();
+    [...SQUARE(0), ...SQUARE(0.5)].forEach((v, i) => vertices.set(i, { origin: v }));
+    if (polygons.includes(1)) polygonMap.set(1, { vertexIndices: [0, 1, 2, 3] });
+    if (polygons.includes(2)) polygonMap.set(2, { vertexIndices: [4, 5, 6, 7] });
+    const gfx = {
+      drawingBSP: { rootNode: { inPortals: [{ portalIndex: 0, polygonId: 1 }, { portalIndex: 0, polygonId: 2 }] } },
+      vertexArray: { vertices },
+      polygonMap,
+    };
+    return { setupModels: { loadSetupModel: () => null }, models: { loadGfxObj: () => gfx }, warn: { warn: () => {} } } as never;
+  }
+  const gate = (polygons: number[]) => {
+    const resolved = resolveBuildingGatePolys(building(), 0, 0, deps(polygons));
+    return { resolved, gate: buildingDoorGates(building(), resolved, NUM_CELLS, () => ({ visible: false }))[0] };
+  };
+
+  it('both polygons resolved and punched: complete', () => {
+    const { gate: g } = gate([1, 2]);
+    expect(g.polys).toHaveLength(2);
+    expect(g.punchComplete).toBe(true);
+  });
+
+  it('one polygon missing from the part: the punch covers half the doorway, so the door is incomplete', () => {
+    const { resolved, gate: g } = gate([1]);
+    expect(resolved.gatePolys.get(0)).toHaveLength(1);
+    expect(resolved.incomplete.has(0)).toBe(true);
+    expect(g.punchComplete).toBe(false);
   });
 });
