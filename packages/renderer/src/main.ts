@@ -21134,7 +21134,7 @@ async function main() {
   let datLightCellOriginId = -1;
   let datLightCellOriginFound = false;
   let datLightCellOriginTriedAt = -Infinity;
-  /** The world origin of the env cell the player stands in (its group, less the z-fight lift), or null. */
+  /** The world origin of the env cell the player stands in (its group, less its draw lift), or null. */
   function playerCellFrameOrigin(): THREE.Vector3 | null {
     const cell = (movementSync?.lastSentFrame?.cellId ?? 0) >>> 0;
     if ((cell & 0xffff) < 0x100) return null; // a land cell: no pool lights reach its draws
@@ -21147,7 +21147,7 @@ async function main() {
       datLightCellOriginFound = !!group;
       if (group) {
         group.getWorldPosition(datLightCellOrigin);
-        datLightCellOrigin.y -= 0.05; // EnvCellRenderer.createCellMesh's z-fight lift
+        datLightCellOrigin.y -= Number(group.userData.drawLift ?? 0); // EnvCellRenderer.createCellMesh's draw lift (envCellDrawLift)
       }
     }
     return datLightCellOriginFound ? datLightCellOrigin : null;
@@ -21646,8 +21646,8 @@ async function main() {
       prevGroundedFeetY = isPlayerAirborne || playerGroundY === null ? null : groundY;
 
       // Building interiors and exteriors are always visible.
-      // Z-fighting between interior floors and terrain is handled by
-      // polygon offset on cell materials + the +0.05 Y position offset.
+      // Z-fighting between interior floors and terrain is handled by the
+      // SeenOutside cells' small draw lift (EnvCellRenderer.envCellDrawLift).
 
       // ── Jump physics ──
       if (animController) {

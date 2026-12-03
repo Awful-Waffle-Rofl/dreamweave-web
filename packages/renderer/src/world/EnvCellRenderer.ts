@@ -3,7 +3,7 @@ import { freezeStaticTransform } from '../utils/freezeStatic.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
-import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
+import { EnvCell, EnvCellFlags } from '@ac/dat-parser/file-types/EnvCell.js';
 import { Environment, type CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { prepareSurfaceMesh, surfaceRenderOrder, type MaterialFactory } from '../models/MaterialFactory.js';
@@ -52,6 +52,25 @@ interface CellFurniture {
 }
 
 const _viewerLocal = new THREE.Vector3();
+
+/** How far a SeenOutside cell is drawn above its DAT frame, so its floor wins over coplanar terrain. */
+export const SURFACE_CELL_DRAW_LIFT = 0.05;
+
+/**
+ * BUG.feet-sunk-in-cell-floor - the height a cell is drawn above its DAT
+ * frame. Bodies (the player, creatures, NPCs, items) stand on the cell's
+ * physics floor at the DAT frame (DungeonCollision.addCell, ACE EnvCell), so
+ * a drawn lift shows them sunk into the floor by the lift. Only a SeenOutside
+ * cell is drawn together with the terrain, and its floor is often coplanar
+ * with the terrain under it (about a quarter of the floor area in Holtburg,
+ * Yaraq, Shoushi and Arwic), so it keeps the small lift against depth
+ * fighting. A sealed cell (a dungeon, a cellar) has no terrain to fight and is
+ * drawn at its exact frame, as retail draws every cell (DrawEnvCell sets no
+ * offset or depth bias).
+ */
+export function envCellDrawLift(flags: number): number {
+  return (flags & EnvCellFlags.SeenOutside) !== 0 ? SURFACE_CELL_DRAW_LIFT : 0;
+}
 
 /**
  * EnvCellRenderer — converts EnvCell dungeon geometry into Three.js objects.
@@ -258,7 +277,7 @@ export class EnvCellRenderer {
     const pos = envCell.position;
     group.position.set(
       worldOffsetX + pos.origin.x,
-      pos.origin.z + 0.05,
+      pos.origin.z + envCellDrawLift(envCell.flags),
       worldOffsetZ + pos.origin.y,
     );
     group.quaternion.set(
@@ -469,12 +488,14 @@ export class EnvCellRenderer {
     const worldOffsetZ = landblockY(cellId) * 192;
 
     const pos = envCell.position;
-    // AC Z-up → Three.js Y-up: swap Y and Z, add landblock offsets
-    // Small Y offset (+0.05) prevents z-fighting between building floors
-    // and terrain at the same height (combined with material.polygonOffset)
+    // AC Z-up -> Three.js Y-up: swap Y and Z, add landblock offsets. A
+    // SeenOutside cell is lifted a little over coplanar terrain; a sealed
+    // cell is drawn at its frame, where bodies stand (envCellDrawLift).
+    const drawLift = envCellDrawLift(envCell.flags);
+    group.userData.drawLift = drawLift;
     group.position.set(
       worldOffsetX + pos.origin.x,
-      pos.origin.z + 0.05,         // AC z (up) → Three.js y + z-fight offset
+      pos.origin.z + drawLift,     // AC z (up) -> Three.js y
       worldOffsetZ + pos.origin.y, // AC y (north) → Three.js z
     );
     group.quaternion.set(
