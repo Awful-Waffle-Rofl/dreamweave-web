@@ -82,6 +82,14 @@ const config = buildConfig(env);
     console.error(`dist/index.html is stamped edition ${stamp ?? '(none)'} but ${envFile} is ${env.edition ?? 'upstream'}: rebuild with VITE_ACJS_EDITION=${wanted ?? 'webac'}`);
     process.exit(2);
   }
+  // DreamWeave fork: and without its diagnostics (vite.config.ts stamps `acjs-diag`, tools/lib/diag-build.ts): a bundle built
+  // with VITE_ACJS_URL_OVERRIDES=1 keeps acDebug, the debug globals and the URL login, and must never ship. Fails closed: a
+  // bundle with no stamp (built from a commit before the stamp existed) is refused too.
+  const diag = /<meta name="acjs-diag" content="([a-z]+)"/.exec(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'))?.[1] ?? null;
+  if (wanted === 'dreamweave' && diag !== 'off') {
+    console.error(`dist/index.html is stamped acjs-diag=${diag ?? '(none)'}, not off (a dev, VITE_ACJS_URL_OVERRIDES=1 or pre-stamp build): rebuild without VITE_ACJS_URL_OVERRIDES for ${envFile}`);
+    process.exit(2);
+  }
 }
 const pageDirs = fs.readdirSync(site, { withFileTypes: true })
   .filter((e) => e.isDirectory() && fs.existsSync(path.join(site, e.name, 'index.html'))).map((e) => e.name).sort();

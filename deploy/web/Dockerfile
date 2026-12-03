@@ -24,6 +24,8 @@ COPY tools/lib/vite-head-from-stat.ts ./tools/lib/vite-head-from-stat.ts
 # DreamWeave fork: vite.config.ts also imports these two (F1).
 COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
 COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
+# DreamWeave fork: and the diagnostics build define (tools/lib/diag-build.ts).
+COPY tools/lib/diag-build.ts ./tools/lib/diag-build.ts
 # --ignore-scripts: the web build needs no native modules (better-sqlite3 is
 # for tools/tests only).
 RUN npm ci --ignore-scripts --no-audit --no-fund
@@ -36,6 +38,9 @@ ENV NODE_OPTIONS=--max-old-space-size=3584
 ARG ACJS_BUILD_ID
 ARG EDITION
 RUN ACJS_BUILD_ID="$ACJS_BUILD_ID" VITE_ACJS_EDITION="$EDITION" npx vite build
+# DreamWeave fork: the DreamWeave bundle must be the one without diagnostics (vite.config.ts stamps acjs-diag; tools/lib/diag-build.ts).
+RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-diag" content="off"' dist/web/index.html; then \
+      echo "dist/web/index.html is not stamped acjs-diag=off: the DreamWeave image must not ship a diagnostics build" >&2; exit 1; fi
 
 # Static site files outside the bundle: webAC's (the link-preview image, the pages) or DreamWeave's (robots.txt only).
 FROM scratch AS site-webac

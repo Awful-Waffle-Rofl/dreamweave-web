@@ -20,6 +20,7 @@ tools
 !tools/lib/vite-head-from-stat.ts
 !tools/lib/vite-no-reload.ts
 !tools/lib/edition-html.mjs
+!tools/lib/diag-build.ts
 
 # DreamWeave relay secrets (copy of services/ws-tcp-bridge/dreamweave.env.template)
 dreamweave.env

@@ -10,6 +10,7 @@
  * write telemetry fields unconditionally).
  */
 import { pageDebugToolsEnabled } from './debugTools.js';
+import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 
 type GlobalTarget = Record<string, unknown>;
 
@@ -26,7 +27,8 @@ let enabledOverride: boolean | null = null;
 
 /** Whether debug globals are exposed on this page. */
 export function debugGlobalsEnabled(): boolean {
-  return enabledOverride ?? defaultEnabled();
+  // DreamWeave fork: one expression, so a deployed build (dreamweave/diagBuild.ts) folds every caller's branch away.
+  return DW_DIAG_BUILD && (enabledOverride ?? defaultEnabled());
 }
 
 /** Tests: force the gate (null restores the real one). */
@@ -36,6 +38,7 @@ export function setDebugGlobalsEnabledForTest(v: boolean | null): void {
 
 /** `window[name] = value` when the gate is on; returns whether it was set. */
 export function exposeDebugGlobal(name: string, value: unknown, target: GlobalTarget | null = defaultTarget()): boolean {
+  if (!DW_DIAG_BUILD) return false; // DreamWeave fork: a call the bundler can drop with its argument (dreamweave/diagBuild.ts)
   if (!target || !debugGlobalsEnabled()) return false;
   target[name] = value;
   return true;

@@ -33,6 +33,7 @@ import * as THREE from 'three';
 import type { CreateObjectData, ACPosition, ParsedMovementData, ParsedMoveTo, ParsedTurnTo } from '@ac/network';
 import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
+import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
@@ -1875,7 +1876,7 @@ export class ServerObjectManager {
     }, playerDistance);
     if (r === 'stale') return;
     // BUG.ac1999-monster-jitter — a creature corrected far from our copy (world/CreatureCorrectionLog.ts).
-    if ((obj.itemType & ItemType.Creature) !== 0 && !reentering) {
+    if (this.correctionLog && (obj.itemType & ItemType.Creature) !== 0 && !reentering) {
       this.correctionLog.report({
         guid, name: obj.name, cell, server: { x: newX, y: newZ, z }, client: clientWas,
         movingTo: !!obj.moveTo?.isMovingTo(), sliding: body.sliding, contact: stamps.contact, result: r,
@@ -3203,7 +3204,7 @@ export class ServerObjectManager {
   }
 
   /** BUG.ac1999-monster-jitter — `[AC:Move] correction` lines for far creature corrections. */
-  private readonly correctionLog = new CreatureCorrectionLog();
+  private readonly correctionLog = DW_DIAG_BUILD ? new CreatureCorrectionLog() : null; // DreamWeave fork: dev and probe builds only
 
   /** What remote physics reads from the world: the terrain height (AC z) outdoors. */
   private readonly physicsEnv: RemotePhysicsEnv = {

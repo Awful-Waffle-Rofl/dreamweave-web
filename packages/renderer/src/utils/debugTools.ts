@@ -1,4 +1,5 @@
 import { urlOverridesEnabled } from '../config/urlOverrides.js';
+import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 
 /**
  * DEBT.acdebug-production-coupling — whether the `window.acDebug` console
@@ -47,5 +48,6 @@ export function harnessDegMulPin(debugEnabled: boolean, search: string, renderer
 
 /** debugToolsEnabled for this page: the build's own env (import.meta.env) and location. */
 export function pageDebugToolsEnabled(search: string): boolean {
-  return debugToolsEnabled(import.meta.env?.DEV === true, search, urlOverridesEnabled());
+  // DreamWeave fork: `DW_DIAG_BUILD &&` so a deployed build (dreamweave/diagBuild.ts) carries no acDebug.
+  return DW_DIAG_BUILD && debugToolsEnabled(import.meta.env?.DEV === true, search, urlOverridesEnabled());
 }
