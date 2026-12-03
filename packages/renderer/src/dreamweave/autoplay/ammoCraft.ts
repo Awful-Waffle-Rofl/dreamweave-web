@@ -59,6 +59,58 @@ export function canWieldAmmo(name: string, skills: PlanSkill[]): boolean {
   return !!sk && (w.requirement === 1 ? sk.buffed : sk.base) >= w.difficulty;
 }
 
+/**
+ * The Fletching recipes making ammunition of `ammoType` the character can use at 75%+ (in the era's order), with the
+ * buffed Fletching skill they were judged at; null when Fletching is untrained. The server picks a recipe by the pair's
+ * wcids, not names: a name pair with two recipes is held to the harder one.
+ */
+function fletchRows(recipes: Map<string, CraftRow[]>, skills: PlanSkill[], ammoType: number, unusable: (name: string) => boolean): { rows: CraftRow[]; skill: number } | null {
+  const sk = skills.find((s) => s.id === FLETCHING_SKILL);
+  if (!sk || sk.training === 'untrained') return null;
+  const pairDifficulty = new Map<string, number>();
+  for (const rows of recipes.values()) {
+    for (const r of rows) {
+      if (r[4] !== FLETCHING_SKILL) continue;
+      const k = `${r[0].toLowerCase()}|${r[1].toLowerCase()}`;
+      pairDifficulty.set(k, Math.max(pairDifficulty.get(k) ?? 0, r[5]));
+    }
+  }
+  const out: CraftRow[] = [];
+  for (const rows of recipes.values()) {
+    for (const row of rows) {
+      if (row[4] !== FLETCHING_SKILL) continue;
+      if (ammoTypeOfName(row[2]) !== ammoType) continue;
+      if (unusable(row[2])) continue;
+      if (fletchChance(sk.buffed, pairDifficulty.get(`${row[0].toLowerCase()}|${row[1].toLowerCase()}`) ?? row[5]) < AMMO_CHANCE_FLOOR) continue;
+      out.push(row);
+    }
+  }
+  return { rows: out, skill: sk.buffed };
+}
+
+/**
+ * The fletching stock for a launcher's AmmoType (auto-play's status lines): packed heads and shafts (stacks summed) that
+ * some recipe the craft step may use makes that ammunition from. A recipe's first ingredient is the heads, its second
+ * the shafts (every ammunition recipe of the era's table: "Bundle of Arrowheads" on "Bundle of Arrowshafts").
+ */
+export function fletchingStock(input: {
+  recipes: Map<string, CraftRow[]>; items: AmmoCraftItem[]; skills: PlanSkill[]; ammoType: number; unusable?: (name: string) => boolean;
+}): { heads: number; shafts: number } {
+  const unusable = (n: string): boolean => !!input.unusable?.(n) || !canWieldAmmo(n, input.skills);
+  const rows = fletchRows(input.recipes, input.skills, input.ammoType, unusable);
+  if (!rows) return { heads: 0, shafts: 0 };
+  const heads = new Set(rows.rows.map((r) => r[0].toLowerCase()));
+  const shafts = new Set(rows.rows.map((r) => r[1].toLowerCase()));
+  let h = 0, s = 0;
+  for (const i of input.items) {
+    if (isEquipped(i)) continue;
+    const n = i.name.toLowerCase();
+    if (heads.has(n)) h += i.stack ?? 1;
+    else if (shafts.has(n)) s += i.stack ?? 1;
+  }
+  return { heads: h, shafts: s };
+}
+
 export function planAmmoCraft(input: {
   recipes: Map<string, CraftRow[]>; items: AmmoCraftItem[]; skills: PlanSkill[];
   /** Ammo the character will not fire (special ammo UseSpecialAmmo excludes): not crafted, not counted. */
@@ -69,19 +121,8 @@ export function planAmmoCraft(input: {
   const ammoType = launcherAmmoType(items);
   if (!ammoType) return null;
   if (carriedAmmo(items, ammoType, unusable) >= AMMO_RESTOCK_BELOW) return null;
-  const sk = skills.find((s) => s.id === FLETCHING_SKILL);
-  if (!sk || sk.training === 'untrained') return null;
-
-  // The server picks a recipe by the pair's wcids, not names: a name pair with two recipes is held to the harder one.
-  const pairDifficulty = new Map<string, number>();
-  for (const rows of recipes.values()) {
-    for (const r of rows) {
-      if (r[4] !== FLETCHING_SKILL) continue;
-      const k = `${r[0].toLowerCase()}|${r[1].toLowerCase()}`;
-      pairDifficulty.set(k, Math.max(pairDifficulty.get(k) ?? 0, r[5]));
-    }
-  }
-
+  const rows = fletchRows(recipes, skills, ammoType, unusable);
+  if (!rows) return null;
   const packed = (name: string): AmmoCraftItem | undefined => {
     const n = name.toLowerCase();
     return items.find((i) => !isEquipped(i) && (i.stack ?? 1) > 0 && i.name.toLowerCase() === n);
@@ -93,21 +134,15 @@ export function planAmmoCraft(input: {
     if (a[3] !== b[3]) return a[3] > b[3];
     return a[2].toLowerCase() < b[2].toLowerCase();
   };
-  for (const rows of recipes.values()) {
-    for (const row of rows) {
-      if (row[4] !== FLETCHING_SKILL) continue;
-      if (ammoTypeOfName(row[2]) !== ammoType) continue;
-      if (unusable(row[2])) continue;
-      if (fletchChance(sk.buffed, pairDifficulty.get(`${row[0].toLowerCase()}|${row[1].toLowerCase()}`) ?? row[5]) < AMMO_CHANCE_FLOOR) continue;
-      const first = packed(row[0]);
-      const second = packed(row[1]);
-      if (!first || !second) continue;
-      if (!best || better(row, best.row)) best = { row, first, second };
-    }
+  for (const row of rows.rows) {
+    const first = packed(row[0]);
+    const second = packed(row[1]);
+    if (!first || !second) continue;
+    if (!best || better(row, best.row)) best = { row, first, second };
   }
   if (!best) return null;
   const { row, first, second } = best;
-  const pct = Math.floor(fletchChance(sk.buffed, row[5]) * 100);
+  const pct = Math.floor(fletchChance(rows.skill, row[5]) * 100);
   return {
     first: { guid: first.guid, name: first.name, ...(first.stack !== undefined ? { stack: first.stack } : {}) },
     second: { guid: second.guid, name: second.name, ...(second.stack !== undefined ? { stack: second.stack } : {}) },

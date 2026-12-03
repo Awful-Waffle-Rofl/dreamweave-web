@@ -223,6 +223,7 @@ import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/contr
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
+import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
 import { WEB_PAGE_FAILURE, closeWebPagePanel, createWebPageIcon, openWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
@@ -457,7 +458,7 @@ import { NonWorldObjectRecords, placeKnownObjectByPosition } from './world/NonWo
 import { setBounded } from './world/BoundedRecords.js';
 import { placementObjectFromRecords } from './inventory/PlacementObjectOf.js';
 import { packSlotCounts } from './agent/packCounts.js';
-import { ItemShortcutRestorer, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
+import { ItemShortcutRestorer, ITEM_SHORTCUT_SLOT_COUNT, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
 import { SessionLifecycle, characterSlotIndex, isAutoEnterTargetStillValid } from './session/SessionLifecycle.js';
@@ -8674,7 +8675,7 @@ async function main() {
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
-  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlan> | null } | null = null;
+  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlan> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -9698,6 +9699,10 @@ async function main() {
       },
       // Every portal: the zone said before it is stale until the server's update for the arrival.
       teleported: () => threadZoneFeed.invalidate(),
+      // What it fights with (dreamweave/autoplay/weaponPick.ts), and its status lines in the auto-play menu.
+      gear: () => (autoPlayRuntime ? autoPlayRuntime.gear.gather() : Promise.reject(new Error('the auto-play runtime is not running'))),
+      gearNow: () => autoPlayRuntime?.gear.now() ?? { items: [], quickBar: [], recipes: null },
+      status: (lines) => autoPlayHud?.setStatus(lines),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
     // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet @weblogin code (webLaunch).
@@ -19229,7 +19234,12 @@ async function main() {
         if (!s) return null;
         return dungeonPatrolPlan(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell));
       };
-      autoPlayRuntime = { agent: agentApi, loadoutGame, dungeonPlan };
+      // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
+      const gear = createAutoGear({
+        game: loadoutGame, rows: () => agentApi.inventory(), recipes: () => agentApi.craftTable(), specialAmmo: () => agentApi.specialAmmoTable(),
+        quickBar: () => Array.from({ length: ITEM_SHORTCUT_SLOT_COUNT }, (_, i) => itemShortcutRestorer.objectAt(i)),
+      });
+      autoPlayRuntime = { agent: agentApi, loadoutGame, dungeonPlan, gear };
       // OBS.automation-usage — runs started / stopped / failing, whoever drove them (telemetry/AutomationReporter.ts).
       agentApi.routine.onLifecycle = (e) => automationReporter?.routine(e);
       // VirindiTank / UtilityBelt meta expressions over the client's own state (docs/vtank-parity-gaps.md §5).
