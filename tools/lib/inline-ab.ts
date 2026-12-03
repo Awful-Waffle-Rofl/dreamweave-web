@@ -13,7 +13,8 @@
  *    sphere is a coarse cover, and the huge merged terrain meshes cover every pixel), a JS state
  *    fingerprint diff of the scene between A and A' (what the B render left changed, if anything
  *    JS-visible), and, when the probe's B hides meshes tagged with `locateHiddenKey`, which of them
- *    puts A's pixels back when shown alone in the B state;
+ *    puts A's pixels back when shown alone in the B state; and for the two largest A-vs-B clusters the
+ *    RGB of both frames and the draw that last writes the pixel (draw-count binary search) in A and in B;
  *  - speedAB: under CDP CPU throttling while the character circles (W+D), the two alternate every
  *    sliceMs; frameStep (window.__ac.framePhases), renderer.render and rAF frame times are kept per side.
  */
@@ -21,8 +22,18 @@ import type { Page } from 'playwright';
 
 /** A 32 px grid cell of changed pixels (GL origin: x right, y up from the bottom row). */
 export interface PixelCluster { x0: number; y0: number; x1: number; y1: number; n: number; maxD: number;
+  /** Up to 12 changed pixels with both frames' RGB (first = second argument of the comparison). */
+  pixels: Array<{ x: number; y: number; first: number[]; second: number[] }>;
+  /**
+   * diff clusters only (the two largest): the draw that leaves the first changed pixel at its final value, in the A
+   * state and in the B state - the smallest draw count k whose partial frame (draws 1..k) already reads the final
+   * value there (binary search; approximate when a later draw restores an equal value).
+   */
+  lastWriter?: { a: LastWriter | null; b: LastWriter | null };
   /** Drawn meshes whose projected bounding sphere covers the cluster centre, nearest first (at most 6). */
   under: Array<{ path: string; type: string; material: string; depth: number; radius: number; flags: string[] }> }
+
+export interface LastWriter { x: number; y: number; draws: number; k: number; path: string; material: string; renderOrder: number; before: number[]; final: number[] }
 
 /** `locate` output for one heading. */
 export interface PixelLocate {
@@ -51,6 +62,8 @@ export interface PixelABOptions {
   locate?: boolean;
   /** userData key the B side sets on each mesh it hides (the doorway cull: 'dwDoorwayCullEpoch'). */
   locateHiddenKey?: string;
+  /** Run after the heading is set and settled, before the capture (a control builds its B side for the heading). */
+  beforeCapture?: (yaw: number) => Promise<void>;
 }
 
 /** The capture task (page side). Exported for the self-check in tests (it must parse as a script). */
@@ -163,8 +176,9 @@ export function pixelAbTask(o: PixelABOptions): string {
             if (!d) continue;
             const px = p % w, py = (p / w) | 0, key = ((py >> 5) << 16) | (px >> 5);
             let cl = cells.get(key);
-            if (!cl) { cl = { x0: px, y0: py, x1: px, y1: py, n: 0, maxD: 0 }; cells.set(key, cl); }
+            if (!cl) { cl = { x0: px, y0: py, x1: px, y1: py, n: 0, maxD: 0, pixels: [] }; cells.set(key, cl); }
             cl.x0 = Math.min(cl.x0, px); cl.x1 = Math.max(cl.x1, px); cl.y0 = Math.min(cl.y0, py); cl.y1 = Math.max(cl.y1, py); cl.n++; cl.maxD = Math.max(cl.maxD, d);
+            if (cl.pixels.length < 12) cl.pixels.push({ x: px, y: py, first: [x.px[i], x.px[i + 1], x.px[i + 2]], second: [y.px[i], y.px[i + 1], y.px[i + 2]] });
           }
           return [...cells.values()].sort((p, q) => q.n - p.n).slice(0, 8).map((cl) => ({ ...cl, under: covers((cl.x0 + cl.x1) / 2, (cl.y0 + cl.y1) / 2) }));
         };
@@ -172,6 +186,41 @@ export function pixelAbTask(o: PixelABOptions): string {
         for (const [k, v] of fpC) if (fpA.get(k) !== v) stateDiff.push(k + ': ' + (fpA.has(k) ? fpA.get(k) : '(absent)') + ' -> ' + v);
         for (const k of fpA.keys()) if (!fpC.has(k)) stateDiff.push(k + ': ' + fpA.get(k) + ' -> (absent)');
         r.locate = { pureRepeatDiff: pure, repeatClusters: repeat ? clusters(a, c) : [], diffClusters: diff ? clusters(a, b) : [], stateDiff: stateDiff.slice(0, 30), stateDiffCount: stateDiff.length };
+        if (diff) {
+          // Which draw leaves the pixel at its final value: a render limited to the first k draws, binary-searched.
+          const R = sm.renderer, rbd = R.renderBufferDirect;
+          let limit = Infinity, n = 0; const order = [];
+          R.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+            const k = n++;
+            if (limit === Infinity) order.push({ object, material });
+            if (k < limit) return rbd.call(this, camera, scene, geometry, material, object, group);
+          };
+          const one = new Uint8Array(4);
+          const pixelAt = (x, y, k) => { limit = k; n = 0; reseed(); sm.render(); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one); return [one[0], one[1], one[2]]; };
+          const eq = (p, q) => p[0] === q[0] && p[1] === q[1] && p[2] === q[2];
+          const search = (x, y) => {
+            order.length = 0;
+            const fin = pixelAt(x, y, Infinity);
+            const total = order.length, seq = order.slice();
+            let lo = 0, hi = total;
+            while (lo < hi) { const mid = (lo + hi) >> 1; if (eq(pixelAt(x, y, mid), fin)) hi = mid; else lo = mid + 1; }
+            const before = lo > 0 ? pixelAt(x, y, lo - 1) : [];
+            const w = lo > 0 ? seq[lo - 1] : null;
+            const o = w ? w.object : null;
+            const path = []; for (let q = o; q && path.length < 4; q = q.parent) path.unshift((q.name || q.type) + '#' + q.id);
+            return { x, y, draws: total, k: lo, path: path.join('/'), material: w ? (w.material.type + (w.material.name ? '(' + w.material.name + ')' : '')) : '(clear)', renderOrder: o ? o.renderOrder : 0, before, final: fin };
+          };
+          try {
+            for (const cl of r.locate.diffClusters.slice(0, 2)) {
+              const p0 = cl.pixels[0];
+              window.__abSet(false); const la = search(p0.x, p0.y);
+              window.__abSet(true); const lb = search(p0.x, p0.y);
+              window.__abSet(false);
+              cl.lastWriter = { a: la, b: lb };
+            }
+          } finally { R.renderBufferDirect = rbd; limit = Infinity; }
+          grab();
+        }
         if (HIDDEN_KEY && diff) {
           // The A-vs-B diff pixels; in the B state show each B-hidden mesh alone and count those that return to A.
           const idx = [];
@@ -214,6 +263,7 @@ export async function pixelAB(page: Page, yaws: number[], log = (s: string) => c
   for (const yaw of yaws) {
     await page.evaluate(`window.acDebug.setPlayerYaw(${yaw * Math.PI / 180})`);
     await page.waitForTimeout(2500);
+    if (opts.beforeCapture) await opts.beforeCapture(yaw);
     const r = await page.evaluate(task) as Omit<PixelResult, 'yaw'>;
     const { locate, ...head } = r;
     log(`PX ${yaw} ${JSON.stringify(head)}`);
@@ -229,6 +279,12 @@ export async function pixelAB(page: Page, yaws: number[], log = (s: string) => c
       for (const [label, list] of [['repeat', locate.repeatClusters], ['diff', locate.diffClusters]] as const) {
         for (const cl of list) {
           log(`   ${label} px [${cl.x0}..${cl.x1}]x[${cl.y0}..${cl.y1}] n ${cl.n} maxD ${cl.maxD}`);
+          log(`     rgb ${cl.pixels.map((q) => `(${q.x},${q.y}) ${q.first.join(',')}|${q.second.join(',')}`).join(' ')}`);
+          if (cl.lastWriter) {
+            for (const [side, lw] of [['A', cl.lastWriter.a], ['B', cl.lastWriter.b]] as const) {
+              if (lw) log(`     last writer ${side} at (${lw.x},${lw.y}): draw ${lw.k}/${lw.draws} ${lw.material} renderOrder ${lw.renderOrder} ${lw.before.join(',')} -> ${lw.final.join(',')} ${lw.path}`);
+            }
+          }
           for (const u of cl.under) log(`     r ${u.radius} d ${u.depth} ${u.type} ${u.material} [${u.flags.join(' ')}] ${u.path}`);
         }
       }

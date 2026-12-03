@@ -17,11 +17,17 @@
  * render can move between them. The pass rule is unchanged. A heading with a nonzero diff or repeat also logs where
  * (pixelAB `locate`; LOCATE=0 off): the changed pixels by 32 px cluster, the meshes drawn there, and a pure-repeat
  * control (A twice with no B between) that tells a scene moving by itself from state the B render left behind.
+ * CONTROL=nulls: the same capture with the cull OFF on both sides; B instead ADDS one draw per wall the cull would hide
+ * at this heading, each a copy of that wall (its geometry, its world matrix, a clone of its materials) that cannot write
+ * anything: colorWrite, depthWrite and stencilWrite all false (no stencil test either). Those draws change the draw
+ * list by the same count and the same programs but provably write no pixel, so a diff here is the GPU/driver
+ * answering a different draw list, not the cull. Rows then require callsB - callsA = the null count instead of
+ * callsB < callsA; the diff/repeat rule is unchanged (a control that fails it is the finding).
  * Background (2026-12-03 live runs): at yaw 210 every nonzero diff (1-9 px, maxD 1) came with a nonzero repeat
  * (1-13 px) on both presets, before this freeze. Exit 0 all pass, 1 a row failed, 2 the page lacks the debug hooks.
  *
  * Usage (env): AC_URL / AC_BASE / AC_ACCOUNT as tools/lib/game-session.ts; TELE; INDOOR_TELE ('' skips the indoor
- * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; SETTLE_MS=30000; FREEZE=1; LOCATE=1; TAG names the output
+ * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; SETTLE_MS=30000; FREEZE=1; LOCATE=1; CONTROL=nulls; TAG names the output
  * file; --attach [endpoint] / AC_ATTACH attaches to a running browser.
  *   npx tsx tools/probe-doorway-cull-ab.ts
  */
@@ -30,6 +36,7 @@ import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { pixelAB, type PixelResult } from './lib/inline-ab.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
+import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
@@ -41,8 +48,11 @@ const SETTLE_MS = Number(process.env.SETTLE_MS ?? 30000);
 const TAG = process.env.TAG ?? 'holtburg';
 const FREEZE = process.env.FREEZE !== '0';
 const LOCATE = process.env.LOCATE !== '0';
+const CONTROL = process.env.CONTROL ?? '';
+if (CONTROL !== '' && CONTROL !== 'nulls') throw new Error(`CONTROL=${CONTROL}: the only control is 'nulls'`);
 
-interface Row { preset: string; pose: 'outdoor' | 'indoor'; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[] }
+
+interface Row { preset: string; pose: 'outdoor' | 'indoor'; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; control?: string; nullDraws?: Record<number, number> }
 
 // --attach [endpoint] / AC_ATTACH attach to a running browser (the live-stack Edge); otherwise launch on the GPU.
 const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
@@ -59,7 +69,7 @@ try {
   if (hooks) { console.error(`[probe-doorway-cull-ab] the page lacks ${hooks} (a build without the cull, or not the DreamWeave edition)`); code = 2; }
   else {
     await page.evaluate(`window.acDebug.freezeTimeOfDay(${TIME_OF_DAY})`);
-    await page.evaluate(`window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b)`);
+    if (!CONTROL) await page.evaluate(`window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b)`);
     const poses: Array<{ pose: 'outdoor' | 'indoor'; tele: string; yaws: number[] }> = [{ pose: 'outdoor', tele: TELE, yaws: YAWS }];
     if (INDOOR_TELE) poses.push({ pose: 'indoor', tele: INDOOR_TELE, yaws: [YAWS[0]] });
     for (const { pose, tele, yaws } of poses) {
@@ -74,7 +84,16 @@ try {
         await page.waitForTimeout(5000); // program warm-up after the switch
         const active = await page.evaluate('window.__ac.gfx.get().active') as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
-        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`), { freeze: FREEZE, locate: LOCATE, locateHiddenKey: DOORWAY_CULLED_KEY });
+        const nullCounts = new Map<number, number>();
+        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`), {
+          freeze: FREEZE, locate: LOCATE, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
+          beforeCapture: CONTROL ? async (yaw) => {
+            const n = await page.evaluate(buildNullDrawsTask(DOORWAY_CULLED_KEY)) as number;
+            nullCounts.set(yaw, n);
+            console.log(`[${preset} ${pose}] CONTROL nulls at ${yaw}: ${n} null draws (B shows them, the cull stays off)`);
+          } : undefined,
+        });
+        if (CONTROL) await page.evaluate(`(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; })()`);
         const after = await page.evaluate(`(() => ({ indoorView: window.__ac.sceneManager.indoorView !== null, stats: window.acDebug.setDoorwayRectCull(true) }))()`) as { indoorView: boolean; stats: unknown };
         const why: string[] = [];
         for (const p of pixels) {
@@ -82,12 +101,18 @@ try {
           if (p.sameModeRepeatDiff !== 0) why.push(`yaw ${p.yaw}: sameModeRepeatDiff ${p.sameModeRepeatDiff} (scene not still)`);
           if (pose === 'indoor' && p.callsB !== p.callsA) why.push(`yaw ${p.yaw}: indoor callsB ${p.callsB} != callsA ${p.callsA}`);
         }
-        if (pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
+        if (CONTROL) {
+          for (const p of pixels) {
+            const n = nullCounts.get(p.yaw) ?? 0;
+            if (pose === 'outdoor' && n === 0) why.push(`yaw ${p.yaw}: control built no null draws (the cull hides nothing here)`);
+            else if (p.callsB - p.callsA < n) why.push(`yaw ${p.yaw}: control callsB - callsA = ${p.callsB - p.callsA}, expected at least ${n} (null draws not drawn)`);
+          }
+        } else if (pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
         if (pose === 'indoor' && !after.indoorView) why.push('indoor pose: the indoor view is not active (the camera is not in a cell that sees outside); move INDOOR_TELE');
         const pass = why.length === 0;
         if (!pass) code = 1;
         console.log(`[${preset} ${pose}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
-        rows.push({ preset, pose, indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why });
+        rows.push({ preset, pose, indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
       }
     }
   }
@@ -97,6 +122,6 @@ try {
 }
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/doorway-cull-ab-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}.json`);
-writeFileSync(file, JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, rows }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, rows }, null, 1) + '\n');
 console.log('wrote', file, code === 0 ? 'ALL PASS' : code === 1 ? 'FAILED' : 'NO HOOKS');
 process.exit(code);

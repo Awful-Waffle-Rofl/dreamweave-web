@@ -44,19 +44,27 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
   const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
   const gl = {
     drawingBufferWidth: W, drawingBufferHeight: H, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
-    readPixels: (_x: number, _y: number, _w: number, _h: number, _f: number, _t: number, px: Uint8Array) => { px.set(frame); },
+    readPixels: (x: number, y: number, w: number, h: number, _f: number, _t: number, px: Uint8Array) => {
+      for (let r = 0; r < h; r++) px.set(frame.subarray(((y + r) * W + x) * 4, ((y + r) * W + x + w) * 4), r * w * 4);
+    },
   };
   const sm = {
     scene, camera,
-    renderer: { getContext: () => gl, info: { render: { get calls() { return calls; } } } },
+    renderer: {
+      getContext: () => gl, info: { render: { get calls() { return calls; } } },
+      renderBufferDirect: (_c: unknown, _s: unknown, _g: unknown, _m: unknown, o: THREE.Object3D, _group?: unknown) => {
+        if (o === wall) frame[(10 * W + 10) * 4] = 200;
+        if (o === sticky) frame[(30 * W + 30) * 4] = leaky.version % 2 ? 50 : 60;
+      },
+    },
     render: () => {
       frame = new Uint8Array(W * H * 4).fill(128);
       if (!opts.still) {
         frame[CLOCK_PX * 4] = Math.floor(perf.now() + date.now()) % 251;
         frame[RANDOM_PX * 4] = Math.floor(math.random() * 250);
       }
-      if (wall.visible) frame[(10 * W + 10) * 4] = 200;
-      frame[(30 * W + 30) * 4] = leaky.version % 2 ? 50 : 60;
+      // The draws, through renderBufferDirect as three issues them (a probe may wrap it): only some write a pixel.
+      for (const o of [other, mover, wall, sticky]) if (o.visible) sm.renderer.renderBufferDirect(camera, scene, o.geometry, o.material, o, null);
       if (b && opts.bDiffers) frame[(5 * W + 5) * 4] = 0;
       calls = b ? 90 : 100;
     },
@@ -145,5 +153,16 @@ describe('pixelAB locate: what the B render leaves behind, and which hidden mesh
     expect(hs.tried).toBe(1);
     expect(hs.anyEffect).toBe(1);
     expect(hs.top.map((t) => [t.path.split('/').pop()!.split('#')[0], t.restored])).toEqual([['wall', 1]]);
+  });
+});
+
+describe('pixelAB locate: the pixels and the draw that writes them', () => {
+  it('dumps both frames\' RGB and finds the last-writing draw in A (the wall, draw 3 of 4) and in B (the clear)', () => {
+    const r = run(fakePage({ still: true, hides: true }), { locate: true });
+    const cl = r.locate!.diffClusters[0];
+    expect(cl.pixels).toEqual([{ x: 10, y: 10, first: [200, 128, 128], second: [128, 128, 128] }]);
+    const { a, b } = cl.lastWriter!;
+    expect([a!.k, a!.draws, a!.path.split('/').pop()!.split('#')[0], a!.before, a!.final]).toEqual([3, 4, 'wall', [128, 128, 128], [200, 128, 128]]);
+    expect([b!.k, b!.draws, b!.material]).toEqual([0, 3, '(clear)']);
   });
 });

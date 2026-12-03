@@ -1,0 +1,96 @@
+/**
+ * tools/lib/doorway-cull-control.ts: the doorway-cull A/B control. With the cull OFF on both sides, B adds one copy of
+ * each wall the cull would hide, and every copy's draw reaches GL with colour writes, depth writes and the stencil
+ * test all off - it can write no pixel - while the draw count grows by the culled walls' draws.
+ */
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { createStubRenderer } from './_harness/stubGl.js';
+import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
+import { DOORWAY_CULLED_KEY, DoorwayRectCull, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
+import { buildNullDrawsTask } from '../tools/lib/doorway-cull-control.js';
+
+function wall(x0: number, x1: number, d: number): THREE.Group {
+  const group = new THREE.Group();
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([x0, -1, -d, x1, -1, -d, x1, 1, -d, x0, -1, -d, x1, 1, -d, x0, 1, -d], 3));
+  geo.addGroup(0, 3, 0);
+  geo.addGroup(3, 3, 1);
+  const m = new THREE.Mesh(geo, [new THREE.MeshLambertMaterial(), new THREE.MeshLambertMaterial()]);
+  m.userData.cellGeometry = true;
+  group.add(m);
+  group.updateMatrixWorld(true);
+  setCellStencilClip(group, true);
+  return group;
+}
+
+function setup() {
+  const { renderer } = createStubRenderer();
+  const scene = new THREE.Scene();
+  const pg = new THREE.BufferGeometry();
+  pg.setAttribute('position', new THREE.Float32BufferAttribute([-1, -2, -10, 1, -2, -10, 1, 2, -10, -1, -2, -10, 1, 2, -10, -1, 2, -10], 3));
+  const door = new THREE.Group();
+  door.add(new THREE.Mesh(pg, portalPunchMarkMaterial()));
+  const inside = wall(-0.5, 0.5, 12), outside = wall(5, 6, 12), outside2 = wall(-7, -6, 12);
+  scene.add(door, inside, outside, outside2);
+  const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
+  camera.updateMatrixWorld();
+  const reg: Map<number, DoorwayCullBlock> = new Map([[1, { meshes: new Map([[1, inside], [2, outside], [3, outside2]]), gates: [{ punch: door }] }]]);
+  const cull = new DoorwayRectCull();
+  const page = {
+    __ac: { sceneManager: { scene } },
+    acDebug: { setDoorwayRectCull: (on: boolean) => { if (on) cull.update(reg, camera); else cull.release(); return cull.stats; } },
+  } as Record<string, unknown> & { __abSet?: (b: boolean) => void; __nullDraws?: THREE.Mesh[] };
+  // Per draw: the object and the GL write state it ran with.
+  const gl = renderer.getContext() as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const STENCIL_TEST = (renderer.getContext() as WebGL2RenderingContext).STENCIL_TEST;
+  const state = { color: true, depth: true, stencil: false };
+  const wrap = (name: string, f: (...a: unknown[]) => void) => { const o = gl[name]; gl[name] = (...a: unknown[]) => { f(...a); return o(...a); }; };
+  wrap('colorMask', (r, g, b, a) => { state.color = !!(r || g || b || a); });
+  wrap('depthMask', (d) => { state.depth = !!d; });
+  wrap('enable', (c) => { if (c === STENCIL_TEST) state.stencil = true; });
+  wrap('disable', (c) => { if (c === STENCIL_TEST) state.stencil = false; });
+  let obj: THREE.Object3D | null = null;
+  let draws: Array<{ obj: THREE.Object3D | null; color: boolean; depth: boolean; stencil: boolean }> = [];
+  for (const n of ['drawArrays', 'drawElements']) wrap(n, () => { draws.push({ obj, ...state }); });
+  const rbd = renderer.renderBufferDirect.bind(renderer);
+  renderer.renderBufferDirect = (c, s, g, m, o, gr) => { obj = o; rbd(c, s, g, m, o, gr); obj = null; };
+  const frame = () => { draws = []; renderer.render(scene, camera); return draws; };
+  return { page, frame, outside, outside2, inside, cull };
+}
+
+const run = (page: object, task: string): number => new Function('window', `return ${task}`)(page);
+
+describe('doorway-cull control: null draws', () => {
+  it('builds one copy per culled wall, leaves the cull off, and B\'s extra draws write no colour, depth or stencil', () => {
+    const { page, frame, outside, outside2, inside } = setup();
+    const n = run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY));
+    expect(n).toBe(2);
+    for (const g of [outside, outside2, inside]) expect(g.children[0].visible).toBe(true); // the cull is off
+    page.__abSet!(false);
+    const a = frame();
+    page.__abSet!(true);
+    const b = frame();
+    const nulls = new Set<THREE.Object3D>(page.__nullDraws!);
+    const extra = b.filter((d) => d.obj && nulls.has(d.obj));
+    expect(extra.length).toBe(4); // 2 walls x 2 groups
+    expect(b.length - a.length).toBe(4);
+    expect(extra.every((d) => !d.color && !d.depth && !d.stencil)).toBe(true);
+    // The rest of B is A, draw for draw.
+    expect(b.filter((d) => !d.obj || !nulls.has(d.obj)).map((d) => d.obj)).toEqual(a.map((d) => d.obj));
+    // The copies stand where the walls stand.
+    const w = outside.children[0] as THREE.Mesh;
+    const copy = page.__nullDraws!.find((c) => c.geometry === w.geometry)!;
+    expect(copy.matrixWorld.equals(w.matrixWorld)).toBe(true);
+    expect(copy.material).not.toBe(w.material);
+  });
+
+  it('rebuilds for the next heading, removing the previous copies', () => {
+    const { page } = setup();
+    run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY));
+    const first = page.__nullDraws!;
+    run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY));
+    expect(first.every((c) => c.parent === null)).toBe(true);
+    expect(page.__nullDraws!.every((c) => c.parent !== null)).toBe(true);
+  });
+});
