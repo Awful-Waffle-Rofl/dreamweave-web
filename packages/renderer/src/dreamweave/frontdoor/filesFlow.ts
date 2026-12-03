@@ -25,7 +25,7 @@ import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPic
 import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } from './state.js';
 
 /** What the controller needs from GameFilesClient (the real one satisfies it; tests pass a fake). */
-export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'forceStop' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
+export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'forceStop' | 'ownerId' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
 
 export interface FilesFlowDeps {
   client: () => FilesClientLike;
@@ -54,6 +54,10 @@ export interface FilesFlowDeps {
   /** How long after Cancel the worker may take to stop before it is terminated (default 5000). */
   cancelGraceMs?: number;
 }
+
+/** "Restart download": how long to wait before each retry of a run refused as busy or locked (the last attempt shows its result). */
+const RESTART_RETRY_MS = [250, 500, 1000] as const;
+const LOCKED_FILE = /NoModificationAllowedError|InvalidStateError|NotReadableError/;
 
 /** The route of the running download, kept so "Restart download" can run the same one without a new consent tick. */
 type Route = { kind: 'mega' } | { kind: 'folder'; handle: FolderTargetHandle } | { kind: 'local'; files: File[] };
@@ -104,6 +108,10 @@ export class FilesFlow {
   private lastAdvance = 0;
   private lastKey = '';
   private paused = false;
+  private retryable = false;
+  private retryNeeded = false;
+  private restartRetrying = false;
+  private restartAbandoned = false;
 
   constructor(private readonly store: Store, private readonly deps: FilesFlowDeps) {}
 
@@ -418,6 +426,11 @@ export class FilesFlow {
   async cancel(): Promise<void> {
     const f = this.store.get().files;
     if (f.kind !== 'downloading' || this.stopping || this.restarting) return;
+    if (this.restartRetrying) { // between restart attempts: no run to stop
+      this.restartAbandoned = true;
+      this.set({ kind: 'choose', consent: false, error: null });
+      return;
+    }
     this.stopping = true;
     this.set({ ...f, stopping: true });
     this.graceTimer = setTimeout(() => {
@@ -446,9 +459,22 @@ export class FilesFlow {
     this.restarting = false;
     this.forced = null;
     if (this.store.get().files.kind === 'ready') return;
-    if (route.kind === 'mega') await this.runDownload();
-    else if (route.kind === 'folder') await this.runFolderDownload(route.handle);
-    else await this.runLocal(route.files);
+    // The dead worker's Web Lock or OPFS handle may not be released yet: a busy or locked-file refusal of the new run is
+    // retried a few times before the player sees it.
+    this.restartAbandoned = false;
+    for (let attempt = 0; ; attempt++) {
+      this.retryable = attempt < RESTART_RETRY_MS.length;
+      this.retryNeeded = false;
+      if (route.kind === 'mega') await this.runDownload();
+      else if (route.kind === 'folder') await this.runFolderDownload(route.handle);
+      else await this.runLocal(route.files);
+      this.retryable = false;
+      if (!this.retryNeeded) return;
+      this.restartRetrying = true;
+      await new Promise<void>((resolve) => setTimeout(resolve, RESTART_RETRY_MS[attempt]));
+      this.restartRetrying = false;
+      if (this.restartAbandoned) return;
+    }
   }
 
   private beginRun(route: Route): void {
@@ -489,7 +515,7 @@ export class FilesFlow {
     const next = downloadingFrom(p);
     if (next.kind !== 'downloading') return;
     if (this.stopping || this.restarting) next.stopping = true;
-    if (!advanced && prev.stalled) { next.stalled = true; if (prev.idleSeconds !== undefined) next.idleSeconds = prev.idleSeconds; }
+    if (!advanced && prev.stalled && !this.paused) { next.stalled = true; if (prev.idleSeconds !== undefined) next.idleSeconds = prev.idleSeconds; }
     this.set(next);
   }
 
@@ -506,6 +532,7 @@ export class FilesFlow {
   private finish(r: AcquisitionResult, error: string | null): void {
     if (r.ok) { this.becomeReady(r.state?.storagePersisted === false); return; }
     if (this.forced === 'restart') return; // the run is started again at once
+    if (this.retryable && (r.busy || (r.status === 'error' && LOCKED_FILE.test(r.error ?? '')))) { this.retryNeeded = true; return; }
     if (this.forced === 'cancel') { this.set({ kind: 'choose', consent: false, error: null }); return; } // the player asked to stop
     this.set({ kind: 'choose', consent: false, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed });
     if (r.busy) this.startPoll();

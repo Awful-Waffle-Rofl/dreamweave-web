@@ -85,6 +85,9 @@ export class GameFilesClient {
   private _last: AcquisitionProgress | null = null;
   /** One id for every worker this client spawns (the sidecar's `inProgress.owner`), so a respawned worker is not "another browser". */
   readonly ownerId: string = newOwnerId();
+  /** Bumped by forceStop: a start() still awaiting persist() (no worker yet) sees it change and gives up. */
+  private stopEpoch = 0;
+  private readonly stopWaiters = new Set<() => void>();
 
   constructor(private readonly makeWorker: () => WorkerLike = defaultWorker, private readonly persist: () => Promise<boolean | null> = requestPersistentStorage) {}
 
@@ -151,7 +154,16 @@ export class GameFilesClient {
     const wasActive = ACTIVE.includes(this._status);
     if (!wasActive) this._status = 'checking';
     // After consent (ticking the box, or choosing files), ask for durable storage.
-    const storagePersisted = await this.persist();
+    const epoch = this.stopEpoch;
+    let release!: () => void;
+    const stopSignal = new Promise<'stopped'>((resolve) => { release = () => resolve('stopped'); this.stopWaiters.add(release); });
+    const persisted = await Promise.race([this.persist(), stopSignal]).finally(() => this.stopWaiters.delete(release));
+    if (persisted === 'stopped' || epoch !== this.stopEpoch) {
+      // forceStop() came while no worker existed yet: nothing was posted, so nothing is left to resolve but this call.
+      if (!wasActive) this._status = 'error';
+      return { ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], state: null };
+    }
+    const storagePersisted = persisted;
     const result = req.source === 'mega'
       ? await this.call<AcquisitionResult>('job', (id) => {
         const { source: _s, ...options } = req as { source: 'mega' } & MegaStartOptions;
@@ -218,6 +230,8 @@ export class GameFilesClient {
    * (each range is saved as it finishes). The escape for a Cancel the worker never answers.
    */
   forceStop(): void {
+    this.stopEpoch++;
+    for (const w of [...this.stopWaiters]) w();
     if (this.worker) this.workerFailed(this.worker);
   }
 

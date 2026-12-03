@@ -21,9 +21,17 @@ import type { FromWorker, ToWorker } from '../packages/renderer/src/dreamweave/f
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../packages/renderer/src/dreamweave/files/types.js';
 import type { FolderTargetHandle } from '../packages/renderer/src/dreamweave/files/outputTarget.js';
 import { MegaDownload, type MegaDownloadDeps } from '../packages/renderer/src/dreamweave/files/megaDownload.js';
+import { DAT_FILE_NAMES, STATE_FILE_NAME } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { serializeDatState, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
+import { OPFS_DATS_DIR } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { SIDECAR_FILE_NAME, serializeFolderSidecar, type FolderSidecarV1 } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
+import { createWorkerCore, type LockManagerLike } from '../packages/renderer/src/dreamweave/files/workerCore.js';
+import { startFolderDownload } from '../packages/renderer/src/dreamweave/files/folderRoute.js';
+import { startMove } from '../packages/renderer/src/dreamweave/files/moveRoute.js';
+import { kitCss } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
+import { parseFolderSidecar } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
 import { fakeWritableFolder } from './_harness/dreamweave-folder-fake.js';
-import { MemoryStore, fakeMega, syntheticArchive, type SyntheticArchive } from './_harness/dreamweave-files-fixtures.js';
+import { MemoryStore, fakeMega, sha256Hex, syntheticArchive, syntheticDat, type SyntheticArchive } from './_harness/dreamweave-files-fixtures.js';
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -51,6 +59,9 @@ function fakeClient(o: { healthy?: boolean } = {}) {
       if (o.healthy) for (const s of pendingStarts.splice(0)) s({ ok: false, status: 'cancelled', perFile: [], state: null });
       return { ok: true };
     }),
+    ownerId: 'page-owner',
+    finishAll: (r: AcquisitionResult | LocalImportResult) => { for (const s of pendingStarts.splice(0)) s(r); },
+    listenerCount: () => listeners.size,
     forceStop: vi.fn(() => { for (const s of pendingStarts.splice(0)) s(stoppedResult()); }),
     readState: vi.fn(async () => null),
     onProgress: (cb: (p: AcquisitionProgress) => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; },
@@ -372,5 +383,278 @@ describe('local import force-stopped', () => {
     await advance(GRACE_MS + 100);
     expect(client.forceStop).toHaveBeenCalledTimes(1);
     expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+  });
+});
+
+// -- review round: wiring and edge cases ---------------------------------------------
+
+describe('kit CSS: a hidden button is hidden', () => {
+  it('a [hidden] rule with display:none covers .dwfd-btn (its own display:inline-flex would otherwise win)', () => {
+    const css = kitCss();
+    expect(css).toMatch(/\.dwfd-btn\{[^}]*display:inline-flex/);
+    expect(css).toMatch(/\.dwfd-btn\[hidden\]\s*\{\s*display:\s*none\s*\}/);
+  });
+});
+
+describe('the owner id reaches the folder marker checks the runtime makes', () => {
+  const freshMarker = (owner: string, age = 1000) => {
+    const now = Date.now();
+    return serializeFolderSidecar({ v: 1, updatedAt: new Date(now).toISOString(), files: {}, inProgress: { startedAt: now - age - 5000, heartbeatAt: now - age, owner } });
+  };
+  const withMarker = (owner: string, age?: number) => {
+    const a = syntheticArchive();
+    const folder = fakeWritableFolder({}, () => a.config.pins);
+    folder.entries.set(SIDECAR_FILE_NAME, { bytes: new TextEncoder().encode(freshMarker(owner, age)), lastModified: 1 });
+    return { a, folder };
+  };
+
+  it('folderRoute.startFolderDownload: the page pre-check (not a stubbed inProgress) passes client.ownerId', async () => {
+    vi.useRealTimers();
+    for (const [markerOwner, refused] of [['page-owner', false], ['someone-else', true]] as const) {
+      const { folder } = withMarker(markerOwner);
+      const client = { ownerId: 'page-owner', start: vi.fn(async () => ({ ok: true, status: 'complete', perFile: [], state: null }) as AcquisitionResult) };
+      const out = await startFolderDownload(client as never, folder.handle as unknown as FolderTargetHandle);
+      expect(client.start).toHaveBeenCalledTimes(refused ? 0 : 1);
+      expect(out.kind).toBe(refused ? 'notice' : 'result');
+    }
+  });
+
+  it('moveRoute.startMove: the same', async () => {
+    vi.useRealTimers();
+    for (const [markerOwner, refused] of [['page-owner', false], ['someone-else', true]] as const) {
+      const { folder } = withMarker(markerOwner);
+      const client = { ownerId: 'page-owner', moveToFolder: vi.fn(async () => ({ ok: false, status: 'error', perFile: [], moved: [], kept: [], browserCopyBytes: 0 }) as never) };
+      const out = await startMove(client as never, folder.handle as unknown as FolderTargetHandle);
+      expect(client.moveToFolder).toHaveBeenCalledTimes(refused ? 0 : 1);
+      expect(out.kind).toBe('problem');
+    }
+  });
+
+  function core(a: SyntheticArchive, extra: { move?: object; fetch?: (u: string, i?: RequestInit) => Promise<Response> } = {}) {
+    const out: FromWorker[] = [];
+    const locks: LockManagerLike = { request: (_n, _o, cb) => cb({}) };
+    const fetched: string[] = [];
+    const handle = createWorkerCore({
+      openStore: async () => new MemoryStore(), estimate: async () => null, locks, readState: async () => null, post: (m) => out.push(m),
+      fetch: extra.fetch ?? ((url, init) => { fetched.push(url); return new Promise<Response>((_res, rej) => init?.signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')))); }),
+      ...(extra.move ? { move: extra.move } : {}),
+    });
+    return { handle, out, fetched, a };
+  }
+  const until = async (cond: () => boolean) => { for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 5)); expect(cond()).toBe(true); };
+  const resultOf = (out: FromWorker[]) => out.find((m) => m.type === 'result') as Extract<FromWorker, { type: 'result' }> | undefined;
+
+  it('worker core, start-mega: a stale marker is rewritten with the message owner, and a fresh marker of that owner does not block', async () => {
+    vi.useRealTimers();
+    const { a, folder } = withMarker('old-worker', 10 * 60_000); // stale: not busy either way
+    const c = core(a);
+    const target = { kind: 'folder' as const, handle: folder.handle as unknown as FolderTargetHandle };
+    void c.handle({ type: 'start-mega', id: 1, options: { consent: true, target }, storagePersisted: null, owner: 'page-owner' });
+    await until(() => c.fetched.length > 0); // past prepare and startHeartbeat
+    const side = parseFolderSidecar(new TextDecoder().decode(folder.entries.get(SIDECAR_FILE_NAME)!.bytes), null as never);
+    expect(side.ok && side.sidecar.inProgress?.owner).toBe('page-owner');
+    void c.handle({ type: 'cancel', id: 2, discard: false });
+    await until(() => !!resultOf(c.out));
+    expect(resultOf(c.out)!.result).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('worker core, start-mega: a fresh marker of the message owner does not refuse; another owner is folder-busy', async () => {
+    vi.useRealTimers();
+    {
+      const { a, folder } = withMarker('page-owner');
+      const c = core(a);
+      const target = { kind: 'folder' as const, handle: folder.handle as unknown as FolderTargetHandle };
+      void c.handle({ type: 'start-mega', id: 1, options: { consent: true, target }, storagePersisted: null, owner: 'page-owner' });
+      await until(() => c.fetched.length > 0);
+      void c.handle({ type: 'cancel', id: 2, discard: false });
+      await until(() => !!resultOf(c.out));
+      expect(resultOf(c.out)!.result).not.toMatchObject({ errorCode: 'folder-busy' });
+    }
+    {
+      const { a, folder } = withMarker('page-owner');
+      const c = core(a);
+      const target = { kind: 'folder' as const, handle: folder.handle as unknown as FolderTargetHandle };
+      void c.handle({ type: 'start-mega', id: 1, options: { consent: true, target }, storagePersisted: null, owner: 'other-page' });
+      await until(() => !!resultOf(c.out));
+      expect(resultOf(c.out)!.result).toMatchObject({ ok: false, errorCode: 'folder-busy' });
+    }
+  });
+
+  it('worker core, move-to-folder: the message owner is the one not treated as another browser', async () => {
+    vi.useRealTimers();
+    const roles = ['portal', 'cell', 'local'] as const;
+    const dats = Object.fromEntries(roles.map((r, i) => [r, syntheticDat(r, 4096, 7 + i)])) as Record<(typeof roles)[number], Uint8Array>;
+    const pins = { ...Object.fromEntries(roles.map((r) => [r, { size: dats[r].length, sha256: sha256Hex(dats[r]) }])), highres: null } as never;
+    const files: DatStateV1['files'] = {};
+    for (const r of roles) files[r] = { name: DAT_FILE_NAMES[r], size: dats[r].length, sha256: sha256Hex(dats[r]), pinned: true, source: 'mega', complete: true, resume: null, error: null };
+    const state: DatStateV1 = { v: 1, updatedAt: '2026-12-01T00:00:00.000Z', storagePersisted: true, files };
+    for (const [owner, refused] of [['page-owner', false], ['other-page', true]] as const) {
+      const { a, folder } = withMarker('page-owner');
+      const store = new MemoryStore();
+      for (const r of roles) store.set([...OPFS_DATS_DIR, DAT_FILE_NAMES[r]].join('/'), dats[r]);
+      store.set([...OPFS_DATS_DIR, STATE_FILE_NAME].join('/'), new TextEncoder().encode(serializeDatState(state)));
+      const out: FromWorker[] = [];
+      const handle = createWorkerCore({
+        openStore: async () => store, estimate: async () => null, locks: { request: (_n, _o, cb) => cb({}) }, readState: async () => null,
+        post: (m) => out.push(m), fetch: async () => new Response(null, { status: 500 }),
+        move: { pins, progressIntervalMs: 0, saveBinding: async () => undefined },
+      });
+      void a;
+      await handle({ type: 'move-to-folder', id: 1, handle: folder.handle as unknown as FolderTargetHandle, owner });
+      const r = resultOf(out)!.result as { ok: boolean; errorCode?: string };
+      if (refused) expect(r.errorCode).toBe('folder-busy');
+      else expect(r).toMatchObject({ ok: true });
+    }
+  });
+});
+
+describe('GameFilesClient: a stop before any worker exists', () => {
+  it('persist never resolves, forceStop is called: start resolves stopped, nothing is posted, and a later start works', async () => {
+    const workers: FakeWorker[] = [];
+    let hang = true;
+    const client = new GameFilesClient(() => { const w = new FakeWorker(); workers.push(w); return w; }, () => (hang ? new Promise<boolean | null>(() => undefined) : Promise.resolve(true)));
+    const first = client.start({ source: 'mega', consent: true });
+    await advance(0);
+    client.forceStop();
+    expect(await first).toMatchObject({ ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE });
+    expect(workers).toEqual([]);
+    hang = false;
+    const second = client.start({ source: 'mega', consent: true });
+    await advance(0);
+    expect(workers[0].posted[0]).toMatchObject({ type: 'start-mega' });
+    workers[0].emit({ type: 'result', id: (workers[0].posted[0] as { id: number }).id, result: { ok: true, status: 'complete', perFile: [], state: null } });
+    expect((await second).ok).toBe(true);
+  });
+});
+
+describe('flow edge cases', () => {
+  it('(c) a stale grace timer: cancel, the run ends cancelled, a new run starts, 5 s pass: no forceStop', async () => {
+    const { client, store, flow } = rig({ healthy: true });
+    flow.setConsent(true);
+    void flow.startDownload();
+    await advance(0);
+    await flow.cancel();
+    await advance(0);
+    expect(store.get().files.kind).toBe('choose');
+    flow.setConsent(true);
+    void flow.startDownload();
+    await advance(0);
+    expect(store.get().files.kind).toBe('downloading');
+    await advance(GRACE_MS * 2);
+    expect(client.forceStop).not.toHaveBeenCalled();
+    expect(store.get().files).toMatchObject({ kind: 'downloading' });
+    expect((store.get().files as { stopping?: boolean }).stopping).toBeFalsy();
+  });
+
+  it('(d) an ok finish inside the grace window becomes ready and never force-stops', async () => {
+    const { client, store, flow } = rig();
+    flow.setConsent(true);
+    void flow.startDownload();
+    await advance(0);
+    void flow.cancel();
+    await advance(1000);
+    client.finishAll({ ok: true, status: 'complete', perFile: [], state: null });
+    await advance(0);
+    expect(store.get().files.kind).toBe('ready');
+    await advance(GRACE_MS * 2);
+    expect(client.forceStop).not.toHaveBeenCalled();
+  });
+
+  it('(e) dispose clears the stall interval', async () => {
+    const { flow } = rig();
+    flow.setConsent(true);
+    void flow.startDownload();
+    await advance(0);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    flow.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('(f) the progress listener count stays 1 across a restart', async () => {
+    const { client, store, flow } = rig();
+    flow.setConsent(true);
+    void flow.startDownload();
+    await advance(0);
+    expect(client.listenerCount()).toBe(1);
+    client.emit(progress({ bytesDone: MB }));
+    await advance(STALL_MS + 1000);
+    expect(store.get().files).toMatchObject({ stalled: true });
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    expect(client.listenerCount()).toBe(1);
+  });
+
+  it('a paused progress event clears stalled', async () => {
+    const { client, store, flow } = rig();
+    flow.setConsent(true);
+    void flow.startDownload();
+    await advance(0);
+    client.emit(progress({ bytesDone: MB }));
+    await advance(STALL_MS + 1000);
+    expect(store.get().files).toMatchObject({ stalled: true });
+    client.emit(progress({ bytesDone: MB, status: 'paused' }));
+    expect((store.get().files as { stalled?: boolean }).stalled).toBeFalsy();
+    await advance(STALL_MS * 2);
+    expect((store.get().files as { stalled?: boolean }).stalled).toBeFalsy();
+  });
+
+  async function stalledMega() {
+    const r = rig();
+    r.flow.setConsent(true);
+    void r.flow.startDownload();
+    await advance(0);
+    r.client.emit(progress({ bytesDone: MB }));
+    await advance(STALL_MS + 1000);
+    return r;
+  }
+  const busyResult = (): AcquisitionResult => ({ ok: false, status: 'error', error: 'busy', perFile: [], state: null, busy: true });
+
+  it('Restart: a busy refusal of the new run is retried (250 ms) before it is shown; the retry runs', async () => {
+    const { client, store, flow } = await stalledMega();
+    client.start.mockImplementationOnce(async () => busyResult());
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    expect(store.get().files.kind).toBe('downloading'); // the refusal is not shown
+    await advance(200);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    await advance(100);
+    expect(client.start).toHaveBeenCalledTimes(3);
+    expect(store.get().files.kind).toBe('downloading');
+  });
+
+  it('Restart: a locked-file storage error is retried the same way; after 3 retries the last refusal is shown', async () => {
+    const { client, store, flow } = await stalledMega();
+    const locked = async (): Promise<AcquisitionResult> => ({ ok: false, status: 'error', error: 'Could not write x.dat to this browser\'s storage (NoModificationAllowedError). Start the download again.', perFile: [], state: null });
+    client.start.mockImplementation(locked);
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    await advance(250);
+    expect(client.start).toHaveBeenCalledTimes(3);
+    await advance(500);
+    expect(client.start).toHaveBeenCalledTimes(4);
+    await advance(999);
+    expect(client.start).toHaveBeenCalledTimes(4);
+    await advance(2);
+    expect(client.start).toHaveBeenCalledTimes(5);
+    await advance(0);
+    expect(store.get().files).toMatchObject({ kind: 'choose', error: expect.stringContaining('NoModificationAllowedError') });
+  });
+
+  it('Cancel between restart attempts returns the choice and no further attempt runs', async () => {
+    const { client, store, flow } = await stalledMega();
+    client.start.mockImplementationOnce(async () => busyResult());
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    await flow.cancel();
+    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    await advance(2000);
+    expect(client.start).toHaveBeenCalledTimes(2);
   });
 });
