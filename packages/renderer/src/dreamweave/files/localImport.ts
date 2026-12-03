@@ -170,13 +170,15 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     const fp = perFile[i];
     fp.phase = 'copying';
     await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
-    const out = await store.open(OPFS_WORK_DIR, tmp);
+    let out: Awaited<ReturnType<typeof store.open>> | null = null;
     const hasher = new Sha256();
     let pos = 0;
     let failure: string | null = null;
     let stopped = false;
     try {
-      await guardWrite(tmp, () => out.truncate(0));
+      out = await store.open(OPFS_WORK_DIR, tmp); // a handle the previous worker still holds refuses here
+      const o = out;
+      await guardWrite(tmp, () => o.truncate(0));
       while (pos < file.size) {
         if (signal.aborted) throw new AbortedError();
         await deps.gate?.wait(signal);
@@ -190,17 +192,18 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
         }
         if (chunk.length !== end - pos) { failure = 'the file changed size while copying (truncated?)'; break; }
         hasher.update(chunk);
-        await guardWrite(tmp, () => out.write(chunk, pos));
+        await guardWrite(tmp, () => o.write(chunk, pos));
         pos = end;
         fp.bytesDone = fp.written = pos;
         emit();
       }
-      if (!failure) await guardWrite(tmp, () => out.flush());
+      if (!failure) await guardWrite(tmp, () => o.flush());
     } catch (e) {
+      if (isStorageLocked(e)) locked = true;
       if ((e as Error)?.name === 'AbortError') stopped = true;
       else failure = isOutOfSpace(e) ? `there is not enough storage space to save it (${storageCauseName(e)})` : `could not save the file (${storageCauseName(e)}: ${(e as Error)?.message ?? e})`;
     }
-    await out.close().catch(() => {});
+    await out?.close().catch(() => {});
     if (stopped || failure) {
       await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
       fp.phase = stopped ? 'pending' : 'error';

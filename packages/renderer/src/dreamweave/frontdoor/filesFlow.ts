@@ -532,7 +532,7 @@ export class FilesFlow {
   private finish(r: AcquisitionResult, error: string | null): void {
     if (r.ok) { this.becomeReady(r.state?.storagePersisted === false); return; }
     if (this.forced === 'restart') return; // the run is started again at once
-    if (this.stopping && r.busy) { this.set({ kind: 'choose', consent: false, error: null }); return; } // Cancel pressed meanwhile
+    if (this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.set({ kind: 'choose', consent: false, error: null }); return; } // Cancel pressed meanwhile
     if (this.retryable && !this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.retryNeeded = true; return; }
     if (this.forced === 'cancel') { this.set({ kind: 'choose', consent: false, error: null }); return; } // the player asked to stop
     this.set({ kind: 'choose', consent: false, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed });

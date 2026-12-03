@@ -23,7 +23,8 @@ import type { FolderTargetHandle } from '../packages/renderer/src/dreamweave/fil
 import { MegaDownload, type MegaDownloadDeps } from '../packages/renderer/src/dreamweave/files/megaDownload.js';
 import { DAT_FILE_NAMES, STATE_FILE_NAME } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { serializeDatState, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
-import { OPFS_DATS_DIR } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { OPFS_DATS_DIR, OPFS_WORK_DIR } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { importLocalFiles } from '../packages/renderer/src/dreamweave/files/localImport.js';
 import { SIDECAR_FILE_NAME, serializeFolderSidecar, type FolderSidecarV1 } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
 import { createWorkerCore, type LockManagerLike } from '../packages/renderer/src/dreamweave/files/workerCore.js';
 import { startFolderDownload } from '../packages/renderer/src/dreamweave/files/folderRoute.js';
@@ -748,5 +749,111 @@ describe('Restart retry: Cancel and dispose', () => {
     flow.dispose();
     await advance(5000);
     expect(client.start).toHaveBeenCalledTimes(2);
+  });
+});
+
+// -- local import, worker core and the stopping variant ---------------------------------
+
+describe('local import: a locked store is a typed result', () => {
+  const portal = syntheticDat('portal', 120_000, 1);
+  const cell = syntheticDat('cell', 80_000, 2);
+  const local = syntheticDat('local', 30_000, 3);
+  const pins = {
+    portal: { size: portal.length, sha256: sha256Hex(portal) },
+    cell: { size: cell.length, sha256: sha256Hex(cell) },
+    local: { size: local.length, sha256: sha256Hex(local) },
+    highres: null,
+  } as never;
+  const files = () => [new File([portal as BlobPart], 'client_portal.dat'), new File([cell as BlobPart], 'client_cell_1.dat'), new File([local as BlobPart], 'client_local_English.dat')];
+  const lockedErr = () => new DOMException('Access Handles cannot be created if there is another open Access Handle for the same file.', 'NoModificationAllowedError');
+  const run = (store: MemoryStore) => importLocalFiles(files(), { store, pins }, new AbortController().signal);
+
+  it('an open that rejects with NoModificationAllowedError gives errorCode storage-locked', async () => {
+    vi.useRealTimers();
+    class OpenLocked extends MemoryStore {
+      async open(dir: readonly string[], name: string) { if (dir.join('/') === OPFS_WORK_DIR.join('/')) throw lockedErr(); return super.open(dir, name); }
+    }
+    const r = await run(new OpenLocked());
+    expect(r.ok).toBe(false);
+    expect(r.errorCode).toBe('storage-locked');
+  });
+
+  it('a write that rejects with NoModificationAllowedError gives the same', async () => {
+    vi.useRealTimers();
+    const store = new MemoryStore();
+    store.hooks.failWrite = (k) => (k.includes('import') || k.includes(OPFS_WORK_DIR.join('/')) ? lockedErr() : null);
+    const r = await run(store);
+    expect(r.ok).toBe(false);
+    expect(r.errorCode).toBe('storage-locked');
+  });
+
+  it('a clean import has no errorCode', async () => {
+    vi.useRealTimers();
+    const r = await run(new MemoryStore());
+    expect(r.ok).toBe(true);
+    expect(r.errorCode).toBeUndefined();
+  });
+
+  it('a Restart on the local route retries that real result, then the retry runs', async () => {
+    vi.useRealTimers();
+    class OpenLocked extends MemoryStore {
+      async open(dir: readonly string[], name: string) { if (dir.join('/') === OPFS_WORK_DIR.join('/')) throw lockedErr(); return super.open(dir, name); }
+    }
+    const real = await run(new OpenLocked());
+    vi.useFakeTimers();
+    const { client, store, flow } = rig();
+    void flow.startLocal([new File([new Uint8Array(4)], 'client_portal.dat')]);
+    await advance(0);
+    client.emit(progress({ bytesDone: MB, source: 'local' }));
+    await advance(STALL_MS + 1000);
+    client.start.mockImplementationOnce(async () => real);
+    void flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    expect(client.start).toHaveBeenCalledTimes(2);
+    expect(store.get().files.kind).toBe('downloading');
+    await advance(250);
+    expect(client.start).toHaveBeenCalledTimes(3);
+    expect(store.get().files.kind).toBe('downloading');
+  });
+});
+
+describe('worker core: an unguarded store failure carries the code', () => {
+  it('a store that cannot be opened (NoModificationAllowedError) answers start-mega with errorCode storage-locked', async () => {
+    vi.useRealTimers();
+    const out: FromWorker[] = [];
+    const handle = createWorkerCore({
+      openStore: async () => { throw new DOMException('Access Handles cannot be created', 'NoModificationAllowedError'); },
+      fetch: async () => new Response(null, { status: 500 }), estimate: async () => null, locks: null, readState: async () => null, post: (m) => out.push(m),
+    });
+    await handle({ type: 'start-mega', id: 1, options: { consent: true }, storagePersisted: null });
+    const r = out.find((m) => m.type === 'result') as Extract<FromWorker, { type: 'result' }>;
+    expect(r.result).toMatchObject({ ok: false, status: 'error', errorCode: 'storage-locked' });
+  });
+});
+
+describe('E: Cancel during a restart attempt answered storage-locked', () => {
+  it('returns the choice quietly and runs no further start', async () => {
+    const r = rig();
+    r.flow.setConsent(true);
+    void r.flow.startDownload();
+    await advance(0);
+    r.client.emit(progress({ bytesDone: MB }));
+    await advance(STALL_MS + 1000);
+    let answer!: () => void;
+    r.client.start.mockImplementationOnce(() => new Promise<AcquisitionResult>((resolve) => {
+      answer = () => resolve({ ok: false, status: 'error', error: 'Access Handles cannot be created', perFile: [], state: null, errorCode: 'storage-locked' });
+    }));
+    void r.flow.restartDownload();
+    await advance(0);
+    await advance(0);
+    void r.flow.cancel();
+    await advance(0);
+    answer();
+    await advance(0);
+    await advance(0);
+    expect(r.store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    await advance(5000);
+    expect(r.client.start).toHaveBeenCalledTimes(2);
   });
 });
