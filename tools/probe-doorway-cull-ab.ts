@@ -12,10 +12,17 @@
  *     the cull must stand down (B draws what A draws).
  * Pass, per row: diff 0 and sameModeRepeatDiff 0; outdoors callsB < callsA at one heading or more; indoors
  * callsB === callsA. Time of day is frozen and the water mirror renders every frame (waterMirrorFullRate) so the
- * three renders of a row see one scene. Exit 0 all pass, 1 a row failed, 2 the page lacks the debug hooks.
+ * three renders of a row see one scene; the page's clocks are also stopped and Math.random replays one seeded stream
+ * for each render of a heading (pixelAB `freeze`; FREEZE=0 turns it off), so nothing that reads a clock inside a
+ * render can move between them. The pass rule is unchanged. A heading with a nonzero diff or repeat also logs where
+ * (pixelAB `locate`; LOCATE=0 off): the changed pixels by 32 px cluster, the meshes drawn there, and a pure-repeat
+ * control (A twice with no B between) that tells a scene moving by itself from state the B render left behind.
+ * Background (2026-12-03 live runs): at yaw 210 every nonzero diff (1-9 px, maxD 1) came with a nonzero repeat
+ * (1-13 px) on both presets, before this freeze. Exit 0 all pass, 1 a row failed, 2 the page lacks the debug hooks.
  *
  * Usage (env): AC_URL / AC_BASE / AC_ACCOUNT as tools/lib/game-session.ts; TELE; INDOOR_TELE ('' skips the indoor
- * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; SETTLE_MS=30000; TAG names the output file.
+ * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; SETTLE_MS=30000; FREEZE=1; LOCATE=1; TAG names the output
+ * file; --attach [endpoint] / AC_ATTACH attaches to a running browser.
  *   npx tsx tools/probe-doorway-cull-ab.ts
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -31,6 +38,8 @@ const PRESETS = (process.env.PRESETS ?? 'classic,high').split(',').map((s) => s.
 const TIME_OF_DAY = Number(process.env.TIME_OF_DAY ?? 0.5);
 const SETTLE_MS = Number(process.env.SETTLE_MS ?? 30000);
 const TAG = process.env.TAG ?? 'holtburg';
+const FREEZE = process.env.FREEZE !== '0';
+const LOCATE = process.env.LOCATE !== '0';
 
 interface Row { preset: string; pose: 'outdoor' | 'indoor'; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[] }
 
@@ -64,7 +73,7 @@ try {
         await page.waitForTimeout(5000); // program warm-up after the switch
         const active = await page.evaluate('window.__ac.gfx.get().active') as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
-        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`));
+        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`), { freeze: FREEZE, locate: LOCATE });
         const after = await page.evaluate(`(() => ({ indoorView: window.__ac.sceneManager.indoorView !== null, stats: window.acDebug.setDoorwayRectCull(true) }))()`) as { indoorView: boolean; stats: unknown };
         const why: string[] = [];
         for (const p of pixels) {
@@ -87,6 +96,6 @@ try {
 }
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/doorway-cull-ab-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}.json`);
-writeFileSync(file, JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, rows }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, rows }, null, 1) + '\n');
 console.log('wrote', file, code === 0 ? 'ALL PASS' : code === 1 ? 'FAILED' : 'NO HOOKS');
 process.exit(code);

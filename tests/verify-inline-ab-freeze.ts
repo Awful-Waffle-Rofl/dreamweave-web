@@ -1,0 +1,109 @@
+/**
+ * tools/lib/inline-ab.ts pixelAB page task: `freeze` stops the page's clocks and replays one Math.random stream for
+ * every render of a heading (and puts them back after), and `locate` reports where changed pixels are and which
+ * drawn mesh covers them. Run against a fake page whose frame depends on performance.now() at one pixel and on
+ * Math.random() at another, so a render that reads either moves between the A and A' captures unless frozen.
+ */
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { pixelAbTask, type PixelLocate } from '../tools/lib/inline-ab.js';
+
+const W = 64, H = 64;
+/** Pixel (40, 40) (GL origin) follows the clock; (20, 20) follows Math.random. */
+const CLOCK_PX = 40 * W + 40, RANDOM_PX = 20 * W + 20;
+
+class FakePerformance { t = 0; now(): number { return ++this.t; } }
+
+function fakePage(opts: { bDiffers?: boolean } = {}) {
+  const perf = new FakePerformance();
+  let dateT = 1000;
+  const date = { now: () => ++dateT };
+  const math = Object.create(Math) as Math & { random: () => number };
+  let r = 0;
+  math.random = () => ((r += 37) % 250) / 250;
+  let b = false;
+  let frame = new Uint8Array(W * H * 4);
+  let calls = 0;
+  const scene = new THREE.Scene();
+  const mover = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  mover.name = 'mover';
+  // Pixel 40 -> NDC (40.5 / 64) * 2 - 1 = 0.265625; at depth 10 with a 90 degree fov that is x = y = 2.65625.
+  mover.position.set(2.65625, 2.65625, -10);
+  const other = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  other.name = 'other';
+  other.position.set(-6, -6, -10);
+  scene.add(mover, other);
+  scene.updateMatrixWorld(true);
+  const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
+  const gl = {
+    drawingBufferWidth: W, drawingBufferHeight: H, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
+    readPixels: (_x: number, _y: number, _w: number, _h: number, _f: number, _t: number, px: Uint8Array) => { px.set(frame); },
+  };
+  const sm = {
+    scene, camera,
+    renderer: { getContext: () => gl, info: { render: { get calls() { return calls; } } } },
+    render: () => {
+      frame = new Uint8Array(W * H * 4).fill(128);
+      frame[CLOCK_PX * 4] = Math.floor(perf.now() + date.now()) % 251;
+      frame[RANDOM_PX * 4] = Math.floor(math.random() * 250);
+      if (b && opts.bDiffers) frame[(5 * W + 5) * 4] = 0;
+      calls = b ? 90 : 100;
+    },
+  };
+  const window = { __ac: { sceneManager: sm }, __abSet: (v: boolean) => { b = v; }, performance: perf };
+  return { window, perf, date, math };
+}
+
+function run(page: ReturnType<typeof fakePage>, o: { freeze?: boolean; locate?: boolean }): {
+  diff: number; sameModeRepeatDiff: number; callsA: number; callsB: number; frozen?: boolean; locate?: PixelLocate;
+} {
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  return new Function('window', 'Date', 'Math', `return ${pixelAbTask(o)}`)(page.window, page.date, page.math);
+}
+
+describe('pixelAB freeze', () => {
+  it('without it, a render that reads the clock or Math.random moves between A and the repeat', () => {
+    const r = run(fakePage(), {});
+    expect(r.sameModeRepeatDiff).toBe(2);
+    expect(r.frozen).toBeUndefined();
+  });
+
+  it('with it, A and the repeat match, and the clocks and Math.random are the page\'s own again afterwards', () => {
+    const page = fakePage();
+    const { now: realDateNow } = page.date;
+    const realRandom = page.math.random;
+    const r = run(page, { freeze: true });
+    expect(r.frozen).toBe(true);
+    expect([r.diff, r.sameModeRepeatDiff]).toEqual([0, 0]);
+    expect(r.callsB).toBeLessThan(r.callsA);
+    expect(Object.prototype.hasOwnProperty.call(page.perf, 'now')).toBe(false);
+    const t = page.perf.now();
+    expect(page.perf.now()).toBe(t + 1);
+    expect(page.date.now).toBe(realDateNow);
+    expect(page.math.random).toBe(realRandom);
+  });
+
+  it('does not hide a real A/B difference', () => {
+    const r = run(fakePage({ bDiffers: true }), { freeze: true });
+    expect([r.diff, r.sameModeRepeatDiff]).toEqual([1, 0]);
+  });
+});
+
+describe('pixelAB locate', () => {
+  it('reports the changed-pixel clusters, the pure-repeat control and the mesh drawn there', () => {
+    const r = run(fakePage(), { locate: true });
+    const loc = r.locate!;
+    expect(loc.pureRepeatDiff).toBe(2);
+    const clock = loc.repeatClusters.find((c) => c.x0 === 40 && c.y0 === 40)!;
+    expect(clock).toBeDefined();
+    expect(clock.under.map((u) => u.path.split('/').pop())).toEqual(['mover']);
+    const random = loc.repeatClusters.find((c) => c.x0 === 20 && c.y0 === 20)!;
+    expect(random.under).toEqual([]);
+    // Unfrozen, the same two pixels also move between A and B: the diff reports them too.
+    expect(loc.diffClusters.map((c) => [c.x0, c.y0]).sort()).toEqual([[20, 20], [40, 40]]);
+  });
+
+  it('stays silent on a clean heading', () => {
+    expect(run(fakePage(), { freeze: true, locate: true }).locate).toBeUndefined();
+  });
+});
