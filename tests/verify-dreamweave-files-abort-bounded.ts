@@ -12,7 +12,9 @@ import { parseDatState } from '../packages/renderer/src/dreamweave/files/state.j
 import { StateKeeper } from '../packages/renderer/src/dreamweave/files/stateKeeper.js';
 import { AdjustableSemaphore, Notifier, PauseGate, RateLimiter, boundedSettle, untilAborted } from '../packages/renderer/src/dreamweave/files/throttle.js';
 import type { StoredFile } from '../packages/renderer/src/dreamweave/files/store.js';
-import type { AcquisitionResult } from '../packages/renderer/src/dreamweave/files/types.js';
+import type { AcquisitionResult, CommandResult } from '../packages/renderer/src/dreamweave/files/types.js';
+import { WORKER_SPENT_MESSAGE, createWorkerCore } from '../packages/renderer/src/dreamweave/files/workerCore.js';
+import type { FromWorker, ToWorker } from '../packages/renderer/src/dreamweave/files/protocol.js';
 import { MemoryStore, fakeMega, sha256Hex, syntheticArchive, type FakeMega, type SyntheticArchive } from './_harness/dreamweave-files-fixtures.js';
 
 const RANGE = 64 * 1024;
@@ -424,5 +426,77 @@ describe('throttle waiters queued before the abort (controls: these already reje
     expect(await boundedSettle(new Promise(() => {}), 20)).toBe('timeout');
     expect(await boundedSettle(Promise.resolve(1), 20)).toBe('done');
     expect(await boundedSettle(Promise.reject(new Error('x')), 20)).toBe('failed');
+  });
+});
+
+describe('worker core: a job that may still hold a handle', () => {
+  function core(a: SyntheticArchive, store: MemoryStore, mega: FakeMega) {
+    const posted: FromWorker[] = [];
+    const handle = createWorkerCore({
+      openStore: async () => store, fetch: mega.fetch, estimate: async () => null, locks: null,
+      readState: async () => null, post: (m) => posted.push(m),
+      mega: {
+        archive: a.config, resolveTarget: async () => ({ url: 'https://gfs.example.invalid/dl/test', size: a.cipher.length }),
+        progressIntervalMs: 0, retryDelayMs: 1, cleanupTimeoutMs: 50, abortGraceMs: 60_000,
+      },
+    });
+    const reply = (id: number) => posted.find((m) => m.type !== 'progress' && m.id === id) as Extract<FromWorker, { id: number }> | undefined;
+    return { handle, posted, reply };
+  }
+  const start = (id: number): ToWorker => ({ type: 'start-mega', id, options: { consent: true, rangeSize: RANGE }, storagePersisted: null });
+
+  /** A mega job cancelled mid-download whose spool close never settles; `discard` sends the cancel with discard. */
+  async function spentRun(discard: boolean) {
+    const a = syntheticArchive();
+    const store = new HangStore('spool-close');
+    let c!: ReturnType<typeof core>;
+    let sent = false;
+    const mega = fakeMega(a.cipher, { chunk: 16384, onServed: (n) => { if (n > 200_000 && !sent) { sent = true; void c.handle({ type: 'cancel', id: 2, discard }); } } });
+    c = core(a, store, mega);
+    expect(await within(c.handle(start(1)))).not.toBe('hung');
+    await settle();
+    return { a, store, mega, ...c };
+  }
+
+  it('the mega job result carries handlesHeld', async () => {
+    const { reply } = await spentRun(false);
+    const r = reply(1);
+    expect(r?.type).toBe('result');
+    expect((r as { result: AcquisitionResult }).result).toMatchObject({ status: 'cancelled', handlesHeld: true });
+  });
+
+  it('a cancel with discard sent during that job carries handlesHeld, is refused as busy, and deletes nothing', async () => {
+    const { reply, store } = await spentRun(true);
+    expect((reply(1) as { result: AcquisitionResult }).result.handlesHeld).toBe(true);
+    const r = reply(2);
+    expect(r?.type).toBe('command');
+    expect((r as { result: CommandResult }).result).toMatchObject({ ok: false, busy: true, handlesHeld: true, error: WORKER_SPENT_MESSAGE });
+    expect(store.get(dat(STATE_FILE_NAME))).toBeDefined();
+  });
+
+  it('after it, every job, sweep and discard in that worker is refused as busy with handlesHeld, and nothing is fetched', async () => {
+    const { handle, reply, mega } = await spentRun(false);
+    const requests = mega.requests.length;
+    await handle(start(3));
+    await handle({ type: 'import-local', id: 4, files: [], storagePersisted: null });
+    await handle({ type: 'sweep', id: 5 });
+    await handle({ type: 'remove-browser-copy', id: 6 });
+    await handle({ type: 'cancel', id: 7, discard: true });
+    for (const id of [3, 4, 5, 6, 7]) {
+      expect((reply(id) as { result: { busy?: true; handlesHeld?: true; error?: string } }).result, `reply ${id}`).toMatchObject({ busy: true, handlesHeld: true, error: WORKER_SPENT_MESSAGE });
+    }
+    expect(mega.requests.length).toBe(requests);
+  });
+
+  it('control: a cancelled job that released everything leaves the worker usable', async () => {
+    const a = syntheticArchive();
+    let c!: ReturnType<typeof core>;
+    let sent = false;
+    const mega = fakeMega(a.cipher, { chunk: 16384, onServed: (n) => { if (n > 200_000 && !sent) { sent = true; void c.handle({ type: 'cancel', id: 2, discard: false }); } } });
+    c = core(a, new MemoryStore(), mega);
+    await c.handle(start(1));
+    expect((c.reply(1) as { result: AcquisitionResult }).result.handlesHeld).toBeUndefined();
+    await c.handle({ type: 'sweep', id: 3 });
+    expect((c.reply(3) as { result: CommandResult }).result.ok).toBe(true);
   });
 });
