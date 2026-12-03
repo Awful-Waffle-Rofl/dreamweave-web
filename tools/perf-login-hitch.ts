@@ -74,7 +74,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DOOR_MARKS_JS, PERF_CHARACTER, routeRuntimeConfig, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
+import { DOOR_MARKS_JS, PERF_CHARACTER, loadRuntimeConfigBody, routeRuntimeConfig, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
 import { WARM_CENSUS_JS, doorArgs, doorPasswordError } from './lib/perf-measure-lib.ts';
 import { profileArea } from './lib/profile-area.ts';
@@ -109,6 +109,10 @@ assertLocalTarget('perf-login-hitch', TARGET_URL);
 // Long Animation Frames, long tasks, the per-rAF portal state and the content-size samples: joined with `;` (loginHitchInitScript).
 const INIT = loginHitchInitScript();
 
+let runtimeConfigBody: string | null = null;
+if (door.on && door.runtimeConfig) {
+  try { runtimeConfigBody = loadRuntimeConfigBody(door.runtimeConfig); } catch (e) { console.error(`[perf-login-hitch] --runtime-config: ${(e as Error).message}`); process.exit(2); }
+}
 const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT, ...(door.profileDir ? { userDataDir: door.profileDir } : {}) });
 let navs = 0;
 page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
@@ -116,7 +120,7 @@ const session = watchSessionEvents(page);
 const cdp = await page.context().newCDPSession(page);
 // A door URL names no account, so the goto hook claims nothing: claim it here, before the first load (a held account exits 75).
 if (door.on) await claimAccountOrExit({ url: LOGIN_URL }, browser);
-if (door.on && door.runtimeConfig) await routeRuntimeConfig(page, door.runtimeConfig);
+if (runtimeConfigBody) await routeRuntimeConfig(page, runtimeConfigBody);
 // --door: the one-time game-file import runs on a door-off load of the same profile (the door's own boot screen is not driven), then the door loads.
 await page.goto(door.on ? doorUrl({ door: false, cb: 'loginhitch' }) : TARGET_URL, { waitUntil: 'domcontentloaded' });
 // DreamWeave edition + AC_DW_FILES_DIR: import the operator's local game files through the first-run screen BEFORE the profile starts (the import is not part of the login).

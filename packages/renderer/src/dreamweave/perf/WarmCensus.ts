@@ -13,8 +13,10 @@
  *    whether the texture EXISTED BEFORE the tunnel (`preexisting`: region and terrain textures built at world init) or is
  *    `new` (made after it began). Existence is by `Texture.id`, which three hands out in creation order. Two probes are taken:
  *    at the first frame the portal covers the world (`textureIdAtCover`, 28-170 ms after startGame in the first live runs) and at
- *    the first observation of the world having started (`textureIdAtWorld`, `deps.worldStarted`). The world-time split is the one
- *    a pre-world warm can address; the cover-time split counts what startGame's own synchronous work made as pre-existing.
+ *    the first observation of the world having started (`textureIdAtWorld`, `deps.worldStarted`). main.ts passes `worldStarted` as
+ *    "the enter-world request was made (frontDoorHandoff enterAt) or gameStarted": door path: probe at onEnterWorld; URL path (no Play,
+ *    so no enterAt): after startGame's synchronous work, so startGame's own textures count as pre-existing there. The world-time split
+ *    is the one a pre-world warm can address; the cover-time split counts what startGame's own synchronous work made as pre-existing.
  *  - Programs created, bucketed pre / covered / visible by the covered state when the call began, and by ORIGIN of the object
  *    that owns the material (`originOf`): terrain, sky, marker, landblock, server, other. A program no scene material points at
  *    (a faded variant, a paper-doll draw) is `other`.
@@ -146,7 +148,7 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
   for (const p of r.info.programs ?? []) known.add(p);
   /** material uuid -> program keys seen for it while it belonged to the sky or the marker, with the gfx flag at the time. */
   const skyMarkerSeen = new Map<string, Array<{ key: string; gfx: boolean }>>();
-  const bytesCounted = new WeakSet<object>();
+  const bytesCounted = new WeakMap<object, number>(); // Source -> the Source.version whose bytes were counted
   let everCovered = false;
   let phaseNow: CensusPhase = 'pre';
 
@@ -238,8 +240,9 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
         const ms = now() - t0;
         // A Source shared by several textures is one image in memory: its bytes count once (n and ms still count each upload).
         const src = (texture as THREE.Texture & { source?: object }).source;
-        const firstOfSource = !src || !bytesCounted.has(src);
-        if (src) bytesCounted.add(src);
+        const srcVersion = (src as { version?: number } | undefined)?.version ?? 0;
+        const firstOfSource = !src || bytesCounted.get(src) !== srcVersion; // replaced data (a new Source.version) counts again
+        if (src) bytesCounted.set(src, srcVersion);
         const bytes = firstOfSource ? textureBytes(texture) : 0;
         const add = (b: UploadBucket): void => { b.n++; b.ms = round(b.ms + ms); b.bytes += bytes; };
         if (phase === 'pre') add(reading.uploads.pre);

@@ -27,7 +27,7 @@ import {
   PROGRAM_ORIGINS, installWarmCensus, originOf, textureBytes, type CensusProgram, type CensusRenderer,
 } from '../packages/renderer/src/dreamweave/perf/WarmCensus.js';
 import {
-  DOOR_MARKS_JS, DOOR_MAX_ATTEMPTS, DOOR_RELEASE_MS, launchModeOf, runtimeConfigBody, DOOR_SELECTORS, DOOR_SNAPSHOT_JS, doorAction, doorUrl, driveDoor, persistentLaunchArgs, withParams, gameUrl,
+  DOOR_MARKS_JS, DOOR_MAX_ATTEMPTS, DOOR_RELEASE_MS, launchModeOf, runtimeConfigBody, loadRuntimeConfigBody, DOOR_SELECTORS, DOOR_SNAPSHOT_JS, doorAction, doorUrl, driveDoor, persistentLaunchArgs, withParams, gameUrl,
   type DoorSnapshot,
 } from '../tools/lib/game-session.ts';
 import { doorArgs, doorPasswordError, handoffMeasures, loginHitchMeasures, measureKind, warmCensusMeasures } from '../tools/lib/perf-measure-lib.ts';
@@ -506,7 +506,7 @@ class FakeGl implements CensusRenderer {
   render(...a: unknown[]): unknown { this.calls.push('render'); this.build(); return a; }
 }
 
-function censusRig() {
+function censusRig(worldStartedOverride?: () => boolean) {
   const scene = new THREE.Scene();
   const gl = new FakeGl(scene);
   const state = { covered: false, gfx: false, world: false };
@@ -519,7 +519,7 @@ function censusRig() {
   const bag: Record<string, unknown> = {};
   let currentBag = bag;
   const census = installWarmCensus({
-    renderer: gl, scene, covered: () => state.covered, worldStarted: () => state.world, skyRoot: () => sky, markerRoot: () => marker, gfxInstalled: () => state.gfx,
+    renderer: gl, scene, covered: () => state.covered, worldStarted: worldStartedOverride ?? (() => state.world), skyRoot: () => sky, markerRoot: () => marker, gfxInstalled: () => state.gfx,
     now: () => (t += 1), frames: { request: (cb) => { frames.push(cb); return frames.length; } }, bag: () => currentBag,
   });
   const frame = (): void => { const cbs = frames.splice(0); for (const f of cbs) f(); };
@@ -580,6 +580,27 @@ describe('the warm census', () => {
     expect(r.census.readings.uploads.coveredPreexistingAtWorld.n).toBe(0);
   });
 
+  it('N1: with the REAL hand-off, the world-time probe is taken at the enter-world request: startGame\'s own textures are new, not pre-existing', () => {
+    const h = new FrontDoorHandoff({ perfNow: () => 0 });
+    let gameStarted = false;
+    const r = censusRig(() => h.marks.enterAt !== null || gameStarted); // the main.ts expression
+    h.attach({ suspend: () => undefined, resume: () => undefined, refresh: async () => undefined, idle: async () => undefined, dispose: () => undefined });
+    h.onPlay(slot(TALMOR, 'Perf Bench'), { username: 'u', password: 'p', accountName: 'u', characters: [], slotCount: 1, likelyCreated: false, notice: null });
+    r.state.covered = true;
+    const a = r.tex(); // exists before the enter-world request
+    h.noteEnterWorld(); r.frame(); // the poll sees the request
+    const b = r.tex(); // made by startGame's synchronous work, before gameStarted flips
+    r.gl.initTexture(a); r.gl.initTexture(b);
+    gameStarted = true; r.frame();
+    const u = r.census.readings.uploads;
+    expect(u.coveredPreexistingAtWorld.n).toBe(1);
+    expect(u.coveredNewAtWorld.n).toBe(1);
+  });
+
+  it('N2: a bad --runtime-config path or JSON throws from loadRuntimeConfigBody (called before the browser opens)', () => {
+    expect(() => loadRuntimeConfigBody('/nonexistent/dir/cfg.json')).toThrow();
+  });
+
   it('F6: a warm root that is not in the scene still attributes its programs by origin (a terrain mesh counts as terrain)', () => {
     const r = censusRig();
     r.state.covered = true; r.frame();
@@ -597,11 +618,16 @@ describe('the warm census', () => {
     const loading = new THREE.Texture({ width: 16, height: 16, complete: false } as never); loading.needsUpdate = true;
     r.gl.initTexture(loading);
     expect(r.census.readings.uploads.pre.n).toBe(0);
-    const a = r.tex(); const b = a.clone(); b.needsUpdate = true; // clone shares a's Source
+    const a = r.tex(); const b = a.clone(); b.version = a.version; // clone shares a's Source
     expect(b.source).toBe(a.source);
     r.gl.initTexture(a); r.gl.initTexture(b);
     expect(r.census.readings.uploads.pre.n).toBe(2);
     expect(r.census.readings.uploads.pre.bytes).toBe(1024);
+    // N3: the Source's data is replaced and re-uploaded (a new Source.version): its bytes count again
+    a.source.needsUpdate = true; a.needsUpdate = true;
+    r.gl.initTexture(a);
+    expect(r.census.readings.uploads.pre.n).toBe(3);
+    expect(r.census.readings.uploads.pre.bytes).toBe(2048);
   });
 
   it('counts programs by phase and origin, once each, from compile, compileAsync and render', () => {

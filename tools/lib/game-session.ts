@@ -354,8 +354,9 @@ export function runtimeConfigBody(text: string): string {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('--runtime-config must be a JSON object');
   return JSON.stringify(v);
 }
-export async function routeRuntimeConfig(page: Page, file: string): Promise<void> {
-  const body = runtimeConfigBody(readFileSync(file, 'utf8'));
+/** Read and validate the --runtime-config file (call BEFORE openSession so a bad path or JSON fails before Chrome opens). */
+export function loadRuntimeConfigBody(file: string): string { return runtimeConfigBody(readFileSync(file, 'utf8')); }
+export async function routeRuntimeConfig(page: Page, body: string): Promise<void> {
   await page.route('**/config.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
 }
 
