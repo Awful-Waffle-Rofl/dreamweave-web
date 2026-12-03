@@ -45,8 +45,8 @@ describe('the request', () => {
 
 describe('golden payload', () => {
   it('the fixture is the contract text, unedited (length + sha256)', () => {
-    expect(GOLDEN_BYTES.length).toBe(738);
-    expect(createHash('sha256').update(GOLDEN_BYTES).digest('hex')).toBe('e103e9e48fdd9678ece9887de1f71c55bdbb9457003cf74ade7ab1d1201ae996');
+    expect(GOLDEN_BYTES.length).toBe(772);
+    expect(createHash('sha256').update(GOLDEN_BYTES).digest('hex')).toBe('294ef4accfc357fee7db8b47fbf17fdad7100d3b273326bacc3463729b408c1e');
   });
 
   it('parses every field of both characters (sorted: level 126 first)', () => {
@@ -56,7 +56,7 @@ describe('golden payload', () => {
     expect(s.characters[0]).toEqual({
       guid: 1342177281, name: 'Aerin Vale', level: 126, heritage: 1, gender: 1, template: 'Swordsman', town: 'Holtburg', indoors: false,
       last_played_unix: 1794996400,
-      offline_bonus: { enabled: true, multiplier: 1, seconds: 4600 },
+      offline_bonus: { enabled: true, multiplier: 1, seconds: 4600, disabled: false },
       look: {
         setup: 33554433, motion: 150994945, palette: 67108990,
         sub_palettes: [{ id: 67113524, offset: 0, length: 24 }, { id: 67131000, offset: 24, length: 8 }],
@@ -66,7 +66,7 @@ describe('golden payload', () => {
     });
     expect(s.characters[1]).toEqual({
       guid: 1342177282, name: "Tal'mor", level: 12, heritage: 2, gender: 2, template: null, town: null, indoors: true,
-      last_played_unix: null, offline_bonus: { enabled: true, multiplier: 1, seconds: 0 }, look: null,
+      last_played_unix: null, offline_bonus: { enabled: true, multiplier: 1, seconds: 0, disabled: false }, look: null,
     });
   });
 
@@ -117,13 +117,26 @@ describe('malformed input is a typed error, never a throw', () => {
     expect(parseSummariesJson(GOLDEN).ok).toBe(true);
   });
 
+  it('offline_bonus.disabled: absent parses as false, true parses as true, a non-boolean is a shape error', () => {
+    const mkBonus = (ob: Record<string, unknown>) => withChar({ offline_bonus: ob });
+    expect(must(mkBonus({ enabled: true, multiplier: 1, seconds: 5 })).characters.find((c) => c.guid === 1342177281)?.offline_bonus.disabled).toBe(false);
+    expect(must(mkBonus({ enabled: true, multiplier: 1, seconds: 5, disabled: true })).characters.find((c) => c.guid === 1342177281)?.offline_bonus.disabled).toBe(true);
+    expect(must(mkBonus({ enabled: true, multiplier: 1, seconds: 5, disabled: 'yes' })).characters.map((c) => c.guid)).toEqual([1342177282]);
+  });
+
+  it('formats a disabled bonus, with and without a bank; server-off still shows nothing', () => {
+    expect(formatOfflineBonus({ enabled: true, multiplier: 1, seconds: 4600, disabled: true })).toBe('Off (1h 16m banked)');
+    expect(formatOfflineBonus({ enabled: true, multiplier: 1, seconds: 0, disabled: true })).toBe('Off');
+    expect(formatOfflineBonus({ enabled: false, multiplier: 1, seconds: 4600, disabled: true })).toBeNull();
+  });
+
   it('a malformed CHARACTER row is skipped, the other row survives', () => {
     const bads: Array<Record<string, unknown>> = [
       { guid: '1' }, { guid: -1 }, { name: '' }, { level: 1.5 }, { level: 1e300 }, { level: -1 }, { heritage: 1e7 }, { gender: 'x' },
       { indoors: 0 }, { town: 5 }, { template: 7 }, { last_played_unix: 'x' }, { last_played_unix: 9e15 }, { last_played_unix: 8.65e9 },
       { offline_bonus: null }, { offline_bonus: { enabled: true, multiplier: 'a', seconds: 1 } },
       { offline_bonus: { enabled: true, multiplier: 1e308, seconds: 1 } }, { offline_bonus: { enabled: true, multiplier: 1, seconds: 1e300 } },
-      { offline_bonus: { enabled: true, multiplier: 1, seconds: -1 } }, { look: { setup: 1 } }, { look: 'x' },
+      { offline_bonus: { enabled: true, multiplier: 1, seconds: -1 } }, { offline_bonus: { enabled: true, multiplier: 1, seconds: 1, disabled: 'yes' } }, { look: { setup: 1 } }, { look: 'x' },
       { look: { setup: 1, motion: 2, palette: 3, sub_palettes: [{ id: 1, offset: 'a', length: 2 }], texture_changes: [], anim_parts: [] } },
       { look: { setup: 1, motion: 2, palette: 3, sub_palettes: [], texture_changes: [{ part: 0, old: 1 }], anim_parts: [] } },
       { look: { setup: 1, motion: 2, palette: 3, sub_palettes: [], texture_changes: [], anim_parts: [null] } },
@@ -165,7 +178,7 @@ describe('malformed input is a typed error, never a throw', () => {
 describe('sort order', () => {
   const mk = (name: string, level: number, last: number | null): CharacterSummary => ({
     guid: 1, name, level, heritage: 1, gender: 1, template: null, town: null, indoors: false, last_played_unix: last,
-    offline_bonus: { enabled: false, multiplier: 1, seconds: 0 }, look: null,
+    offline_bonus: { enabled: false, multiplier: 1, seconds: 0, disabled: false }, look: null,
   });
   it('level descending, then last played descending (never played last), then name', () => {
     const out = sortSummaries([mk('Zed', 10, 100), mk('bram', 50, 5), mk('Cyd', 50, 9), mk('Ann', 10, null), mk('Abe', 10, 100), mk('abe', 10, 100)]);
@@ -180,7 +193,7 @@ describe('sort order', () => {
 
 describe('formatters', () => {
   it('offline bonus: percent rounding, durations, none banked, hidden when disabled', () => {
-    const ob = (multiplier: number, seconds: number, enabled = true) => ({ enabled, multiplier, seconds });
+    const ob = (multiplier: number, seconds: number, enabled = true) => ({ enabled, multiplier, seconds, disabled: false });
     expect(formatOfflineBonus(ob(1, 4600))).toBe('+100% XP and Luminance for 1h 16m');
     expect(formatOfflineBonus(ob(0.5, 3600))).toBe('+50% XP and Luminance for 1h 0m');
     expect(formatOfflineBonus(ob(0.255, 7200))).toBe('+26% XP and Luminance for 2h 0m');
@@ -201,7 +214,7 @@ describe('formatters', () => {
   it('detail line: heritage, template, town / Indoors / Somewhere in Dereth', () => {
     const c: CharacterSummary = {
       guid: 1, name: 'x', level: 7, heritage: 3, gender: 1, template: 'Archer', town: null, indoors: false, last_played_unix: null,
-      offline_bonus: { enabled: true, multiplier: 1, seconds: 0 }, look: null,
+      offline_bonus: { enabled: true, multiplier: 1, seconds: 0, disabled: false }, look: null,
     };
     expect(formatDetailLine(c)).toBe('Level 7 · Sho Archer · Somewhere in Dereth');
     expect(formatDetailLine({ ...c, indoors: true })).toBe('Level 7 · Sho Archer · Indoors');

@@ -28,7 +28,7 @@ export const HELD_MAX_LIST = 64;
 
 // -- wire types ------------------------------------------------------------
 
-export interface OfflineBonus { enabled: boolean; /** FRACTIONAL: 1.0 = +100%. */ multiplier: number; seconds: number }
+export interface OfflineBonus { enabled: boolean; /** FRACTIONAL: 1.0 = +100%. */ multiplier: number; seconds: number; /** The character's own opt-out; absent on older servers (parsed as false). */ disabled: boolean }
 export interface LookSubPalette { id: number; offset: number; length: number }
 export interface LookTextureChange { part: number; old: number; new: number }
 export interface LookAnimPart { part: number; model: number }
@@ -163,13 +163,14 @@ function parseCharacter(v: unknown): CharacterSummary | string {
   if (v.last_played_unix !== null && !inRange(v.last_played_unix, 0, MAX_UNIX)) return 'last_played_unix';
   const ob = v.offline_bonus;
   if (!isObj(ob) || typeof ob.enabled !== 'boolean' || typeof ob.multiplier !== 'number' || !Number.isFinite(ob.multiplier) || ob.multiplier < 0 || ob.multiplier > MAX_MULTIPLIER
-    || !inRange(ob.seconds, 0, MAX_SECONDS)) return 'offline_bonus';
+    || !inRange(ob.seconds, 0, MAX_SECONDS)
+    || (ob.disabled !== undefined && typeof ob.disabled !== 'boolean')) return 'offline_bonus';
   const look = parseLook(v.look);
   if (look === undefined) return 'look';
   return {
     guid: v.guid, name: v.name, level: v.level, heritage: v.heritage, gender: v.gender,
     template: v.template, town: v.town, indoors: v.indoors, last_played_unix: v.last_played_unix,
-    offline_bonus: { enabled: ob.enabled, multiplier: ob.multiplier, seconds: ob.seconds }, look,
+    offline_bonus: { enabled: ob.enabled, multiplier: ob.multiplier, seconds: ob.seconds, disabled: ob.disabled === true }, look,
   };
 }
 
@@ -265,9 +266,13 @@ export function formatBonusDuration(seconds: number): string {
   return `${sec}s`;
 }
 
-/** "+100% XP and Luminance for 1h 16m", "None banked", or null when the server's bonus is off (show nothing). */
+/**
+ * "+100% XP and Luminance for 1h 16m", "None banked", "Off (1h 16m banked)" / "Off" when the character has opted out
+ * (`disabled`), or null when the server's bonus is off (show nothing).
+ */
 export function formatOfflineBonus(b: OfflineBonus): string | null {
   if (!b.enabled) return null;
+  if (b.disabled) return b.seconds > 0 ? `Off (${formatBonusDuration(b.seconds)} banked)` : 'Off';
   if (b.seconds <= 0) return 'None banked';
   return `+${roundHalfEven(b.multiplier * 100)}% XP and Luminance for ${formatBonusDuration(b.seconds)}`;
 }

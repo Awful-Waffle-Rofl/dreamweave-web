@@ -70,6 +70,19 @@ describe('the view-model', () => {
     expect(cards.map((c) => c.name)).toEqual(['Top', 'Mid', 'Amy', 'Zed']); // 5 vs 5: Amy was played more recently
   });
 
+  it('an opted-out character shows Off (with the bank when there is one) and bonusOff; a normal one does not', () => {
+    const s = golden();
+    s.characters[0].offline_bonus.disabled = true;
+    s.characters[1].offline_bonus.disabled = true;
+    const [a, t] = buildCards(SLOTS, s, NOW);
+    expect([a.bonus, a.bonusOff]).toEqual(['Off (1h 16m banked)', true]);
+    expect([t.bonus, t.bonusOff]).toEqual(['Off', true]);
+    const ctl = buildCards(SLOTS, golden(), NOW)[0];
+    expect([ctl.bonus, ctl.bonusOff]).toEqual(['+100% XP and Luminance for 1h 16m', false]);
+    s.characters[0].offline_bonus.enabled = false;
+    expect(buildCards(SLOTS, s, NOW)[0].bonusOff).toBe(false);
+  });
+
   it('the offline bonus is null when the server has it off', () => {
     const s = golden();
     s.characters[0].offline_bonus.enabled = false;
@@ -205,6 +218,18 @@ describe('the view: cards', () => {
     const r = await viewRig({ session: sessionOf({ summaries: s }) });
     expect(r.qa('.dwfs-card-bonus')).toHaveLength(0);
     expect(r.q('.dwfs-bonus').hidden).toBe(true);
+  });
+
+  it('an opted-out character shows Off on the stage and hides the "Earned while you were away" sub-line; a normal one keeps it', async () => {
+    const s = golden();
+    s.characters.find((c) => c.guid === AERIN)!.offline_bonus.disabled = true;
+    const r = await viewRig({ session: sessionOf({ summaries: s }) });
+    expect(r.q('.dwfs-bonus').hidden).toBe(false);
+    expect(r.q('.dwfs-bonus-value').textContent).toBe('Off (1h 16m banked)');
+    expect(r.q('.dwfs-bonus-sub').hidden).toBe(true);
+    r.card("Tal'mor").click();
+    expect(r.q('.dwfs-bonus-value').textContent).toBe('None banked');
+    expect(r.q('.dwfs-bonus-sub').hidden).toBe(false);
   });
 
   it('a pending-deletion character is greyed with "Being deleted", cannot be clicked, and is never preselected', async () => {

@@ -47,8 +47,8 @@ const HELD_GOLDEN_BYTES = readFileSync(resolve(__dirname, 'fixtures/dreamweave-c
 describe('ACE golden with held', () => {
   it('the fixture is the v1 golden with ACE\'s exact held bytes spliced into the first look (length + sha256)', () => {
     const text = HELD_GOLDEN_BYTES.toString('utf8');
-    expect(HELD_GOLDEN_BYTES.length).toBe(1177);
-    expect(createHash('sha256').update(HELD_GOLDEN_BYTES).digest('hex')).toBe('cad201a7313285f2cbfa1084859366723b6165afc9441aec803f191cfa000b29');
+    expect(HELD_GOLDEN_BYTES.length).toBe(1211);
+    expect(createHash('sha256').update(HELD_GOLDEN_BYTES).digest('hex')).toBe('96fc7cdbc7ad158ae8dd5f88d945359cdd1e6f9bb2b200ffc2dc79aa51c64da1');
     // Through the first character's close: ACE's tail minus the answer's own `]}`.
     const throughCharacter = ACE_HELD_TAIL.slice(0, -2);
     expect(text.split(throughCharacter)).toHaveLength(2);

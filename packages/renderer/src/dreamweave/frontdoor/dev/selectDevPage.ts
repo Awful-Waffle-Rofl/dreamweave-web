@@ -21,8 +21,8 @@ const [aerin, talmor] = parsed.summaries.characters;
 const now = Math.floor(Date.now() / 1000);
 const more: CharacterSummary[] = [
   { ...aerin, guid: 1342177283, name: 'Brann Holloway', level: 88, heritage: 4, gender: 1, template: 'Sword and Shield', town: 'Shoushi', last_played_unix: now - 86400, look: null },
-  { ...talmor, guid: 1342177284, name: 'Kesh Ombrae', level: 5, heritage: 5, gender: 2, template: 'Archer', town: 'Yaraq', last_played_unix: now - 9 * 86400, indoors: false, offline_bonus: { enabled: true, multiplier: 1, seconds: 0 }, look: null },
-  { ...aerin, guid: 1342177285, name: 'Aelith Vane', level: 34, heritage: 1, gender: 2, template: 'War Mage', town: 'Holtburg', last_played_unix: now - 3600, offline_bonus: { enabled: false, multiplier: 1, seconds: 0 }, look: null },
+  { ...talmor, guid: 1342177284, name: 'Kesh Ombrae', level: 5, heritage: 5, gender: 2, template: 'Archer', town: 'Yaraq', last_played_unix: now - 9 * 86400, indoors: false, offline_bonus: { enabled: true, multiplier: 1, seconds: 0, disabled: false }, look: null },
+  { ...aerin, guid: 1342177285, name: 'Aelith Vane', level: 34, heritage: 1, gender: 2, template: 'War Mage', town: 'Holtburg', last_played_unix: now - 3600, offline_bonus: { enabled: false, multiplier: 1, seconds: 0, disabled: false }, look: null },
 ];
 const filler: CharacterSummary[] = Array.from({ length: 8 }, (_, i) => ({ ...aerin, guid: 1342177400 + i, name: `Filler ${i + 1}`, level: 40 - i, look: null, last_played_unix: now - (i + 2) * 86400 }));
 const sums = [aerin, talmor, ...more, ...(params.get('many') === '1' ? filler : [])];
