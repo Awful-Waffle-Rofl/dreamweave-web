@@ -241,6 +241,77 @@ describe('BUG.cell-floor-terrain-fight - a door whose polygon walk lost a polygo
     expect(g.punchComplete).toBe(true);
   });
 
+  /**
+   * A two-part Setup building: part 0x01000001 holds the door's first polygon and loads; part 0x01000002
+   * holds its second, and `second` decides how that part fails. Without the matching branch the door
+   * would resolve one polygon, punch it, and look complete.
+   */
+  function setupWalk(second: 'ok' | 'null' | 'throw' | 'noVertices' | 'twoVertices') {
+    const vertices = new Map<number, { origin: { x: number; y: number; z: number } }>();
+    [...SQUARE(0), ...SQUARE(0.5)].forEach((v, i) => vertices.set(i, { origin: v }));
+    const partOne = {
+      drawingBSP: { rootNode: { inPortals: [{ portalIndex: 0, polygonId: 1 }] } },
+      vertexArray: { vertices },
+      polygonMap: new Map([[1, { vertexIndices: [0, 1, 2, 3] }]]),
+    };
+    const partTwo = {
+      drawingBSP: { rootNode: { inPortals: [{ portalIndex: 0, polygonId: 2 }] } },
+      vertexArray: second === 'noVertices' ? undefined : { vertices },
+      polygonMap: new Map([[2, { vertexIndices: second === 'twoVertices' ? [4, 5] : [4, 5, 6, 7] }]]),
+    };
+    const setup = { parts: [0x01000001, 0x01000002], placementFrames: new Map() };
+    const deps = {
+      setupModels: { loadSetupModel: () => setup },
+      models: {
+        loadGfxObj: (id: number) => {
+          if (id === 0x01000001) return partOne;
+          if (second === 'null') return null;
+          if (second === 'throw') throw new Error('unreadable part');
+          return partTwo;
+        },
+      },
+      warn: { warn: () => {} },
+    } as never;
+    const b = { ...(building() as object), modelId: 0x02001234 } as never;
+    const resolved = resolveBuildingGatePolys(b, 0, 0, deps);
+    return { resolved, gate: buildingDoorGates(b, resolved, NUM_CELLS, () => ({ visible: false }))[0] };
+  }
+
+  it('control: both parts resolve, so the door is complete', () => {
+    const { resolved, gate: g } = setupWalk('ok');
+    expect(resolved.allIncomplete).toBe(false);
+    expect(g.polys).toHaveLength(2);
+    expect(g.punchComplete).toBe(true);
+  });
+
+  it('a part that does not load (loadGfxObj null) may hold any polygon: every door of the building is incomplete', () => {
+    const { resolved, gate: g } = setupWalk('null');
+    expect(resolved.gatePolys.get(0)).toHaveLength(1);
+    expect(resolved.allIncomplete).toBe(true);
+    expect(g.punchComplete).toBe(false);
+  });
+
+  it('a throw in the walk: every door of the building is incomplete', () => {
+    const { resolved, gate: g } = setupWalk('throw');
+    expect(resolved.gatePolys.get(0)).toHaveLength(1);
+    expect(resolved.allIncomplete).toBe(true);
+    expect(g.punchComplete).toBe(false);
+  });
+
+  it('a part with a drawing BSP but no vertices loses the polygons it lists: their doors are incomplete', () => {
+    const { resolved, gate: g } = setupWalk('noVertices');
+    expect(resolved.gatePolys.get(0)).toHaveLength(1);
+    expect(resolved.incomplete.has(0)).toBe(true);
+    expect(g.punchComplete).toBe(false);
+  });
+
+  it('a polygon with fewer than 3 vertices is lost: its door is incomplete', () => {
+    const { resolved, gate: g } = setupWalk('twoVertices');
+    expect(resolved.gatePolys.get(0)).toHaveLength(1);
+    expect(resolved.incomplete.has(0)).toBe(true);
+    expect(g.punchComplete).toBe(false);
+  });
+
   it('one polygon missing from the part: the punch covers half the doorway, so the door is incomplete', () => {
     const { resolved, gate: g } = gate([1]);
     expect(resolved.gatePolys.get(0)).toHaveLength(1);
