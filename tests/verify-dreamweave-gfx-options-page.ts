@@ -72,13 +72,18 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     const top = ['fullScreen', 'syncWithRefreshRate', 'multiPassAlpha'].map(row);
     for (const el of top) expect(el).toBeTruthy();
     expect(before(top[0], top[1]) && before(top[1], top[2])).toBe(true);
-    // The display rows follow the section header, and the light gap sits between them and the tier buttons.
+    // The display rows follow the section header, and the light gap sits right after Multiple Pass Alpha,
+    // ahead of the tier buttons.
+    expect(before(panel.querySelector('.options-section-header')!, top[0])).toBe(true);
     const gap = panel.querySelector('.options-gap')!;
     expect(gap).toBeTruthy();
-    expect(before(top[2], gap) && before(gap, tiers)).toBe(true);
-    const landscape = panel.querySelector('[data-option-key="landscapeTextureDetail"]')
-      ?? [...panel.querySelectorAll('*')].find((e) => e.textContent === 'Landscape Texture Detail')!;
+    expect(top[2].nextElementSibling).toBe(gap);
+    expect(before(gap, tiers)).toBe(true);
+    const landscape = row('landscapeTextureDetail');
+    expect(landscape).toBeTruthy();
     expect(before(tiers, landscape)).toBe(true);
+    // Screen Brightness was not part of the move: it stays below the tier rows.
+    expect(before(landscape, row('screenBrightness'))).toBe(true);
     H.ui.toggleOptionsPanel();
   });
   it('showOptionsConfigPage(false) opens Config without saving the tab; the default path saves it', () => {
