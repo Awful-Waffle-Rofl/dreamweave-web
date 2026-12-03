@@ -846,6 +846,8 @@ export class SkyboxRenderer {
       pivot.userData.skyCloud = isCloud && !isWeather;
       // Enhanced sky detail (dreamweave/gfx/skydetail) finds the base sky box by this tag.
       pivot.userData.skyBase = isBaseSky;
+      // The Enhanced High sun aim (dreamweave/gfx/shadows/sunAim.ts) ramps out over the end of the arc window.
+      pivot.userData.skyArcWindow = [skyObj.beginTime, skyObj.endTime];
       mesh.scale.setScalar(SKY_OBJ_SCALE);
 
       // CORE.9.d — before-sky objects draw in DAT index order (retail's
