@@ -70,6 +70,8 @@ export class TunnelWorkerCore {
   private firstViewPending = false;
   /** This mount has not reported its first drawn frame yet (`drawn`). */
   private drawnPending = false;
+  /** The current begin's `mount` (echoed in `drawn`). */
+  private mount: number | undefined = undefined;
   private frameId: number | null = null;
   private pendingFrames: number[] = [];
   private lastStatsAt = 0;
@@ -166,6 +168,7 @@ export class TunnelWorkerCore {
     this.view = null;
     this.firstViewPending = true;
     this.drawnPending = true;
+    this.mount = msg.mount;
     this.running = true;
     this.pendingFrames = [];
     this.lastStatsAt = this.mainNow();
@@ -264,7 +267,7 @@ export class TunnelWorkerCore {
     t.setView(roll, ratio);
     t.render();
     if (this.checkMisses()) return;
-    if (this.drawnPending) { this.drawnPending = false; this.env.post({ type: 'drawn' }); }
+    if (this.drawnPending) { this.drawnPending = false; this.env.post({ type: 'drawn', mount: this.mount }); }
     this.pendingFrames.push(tMain);
     if (tMain - this.lastStatsAt >= TUNNEL_STATS_INTERVAL_MS) this.flushStats(tMain);
   }

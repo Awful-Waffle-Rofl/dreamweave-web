@@ -65,6 +65,8 @@ export interface TunnelBeginMsg {
   cssW: number;
   cssH: number;
   clock: TunnelClockMode;
+  /** This mount's number (PortalTunnelProxy), echoed in its `drawn`; absent from older senders. */
+  mount?: number;
 }
 
 export interface TunnelViewMsg {
@@ -92,8 +94,8 @@ export type MainToWorker =
 export interface TunnelReadyMsg { type: 'ready' }
 export interface TunnelFailedMsg { type: 'failed'; reason: string }
 export interface TunnelStatsMsg { type: 'stats'; frames: number[] }
-/** The mount's first frame is drawn (sent once per begin). */
-export interface TunnelDrawnMsg { type: 'drawn' }
+/** The mount's first frame is drawn (sent once per begin, carrying that begin's `mount`). */
+export interface TunnelDrawnMsg { type: 'drawn'; mount?: number }
 export interface TunnelLostMsg { type: 'lost' }
 export interface TunnelRestoredMsg { type: 'restored' }
 

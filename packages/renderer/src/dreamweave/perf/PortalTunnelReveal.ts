@@ -15,6 +15,17 @@
  * is pending (GameUI.portalTunnelRevealPending). A tunnel without
  * whenFirstFrame (the main thread's PortalSpaceRenderer, drawn in the same
  * pass) shows at once, as before.
+ *
+ * Hidden means opacity 0, not visibility: the overlay still takes the
+ * pointer, as the opaque one did, so a click in the window does not reach the
+ * world under it.
+ *
+ * Trade-off: the reveal is main-thread JS (the `drawn` message's handler, or
+ * the cap's timer), so a main-thread stall right after the mount pass keeps
+ * the world's frozen last frame up for the stall, where the opaque overlay and
+ * the worker's canvas used to composite without the main thread. A frozen
+ * world before the tunnel reads better than black; the tunnel itself still
+ * animates through later stalls.
  */
 
 /** The longest the overlay stays hidden waiting for the tunnel's first frame (ms). */
@@ -27,7 +38,7 @@ export interface TunnelRevealTimers {
 
 /** The part of the overlay element the reveal touches. */
 export interface TunnelRevealElement {
-  style: { visibility: string };
+  style: { opacity: string };
 }
 
 const defaultTimers: TunnelRevealTimers = {
@@ -54,7 +65,7 @@ export class PortalTunnelReveal {
     this.token = token;
     this.el = el;
     this.shownValue = false;
-    el.style.visibility = 'hidden';
+    el.style.opacity = '0';
     const reveal = (): void => { if (this.token === token) this.reveal(); };
     this.timer = this.timers.set(reveal, TUNNEL_REVEAL_MAX_MS);
     tunnel.whenFirstFrame(reveal);
@@ -71,7 +82,7 @@ export class PortalTunnelReveal {
   private reveal(): void {
     if (this.shownValue) return;
     this.shownValue = true;
-    if (this.el) this.el.style.visibility = '';
+    if (this.el) this.el.style.opacity = '';
     if (this.timer !== null) { this.timers.clear(this.timer); this.timer = null; }
   }
 }

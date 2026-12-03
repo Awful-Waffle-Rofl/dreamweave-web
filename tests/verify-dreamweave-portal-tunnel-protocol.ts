@@ -148,6 +148,7 @@ describe('worker tunnel protocol: message order', () => {
     expect(init.msg).toMatchObject({ type: 'init', mainTimeOrigin: MAIN_ORIGIN, cssW: 800, cssH: 600, dpr: 1 });
     expect(rig.side.inbox[2].msg).toEqual({
       type: 'begin', animStartMs: 10_000, gameFovDeg: 75, ambientScaleAtMount: 1.25, cssW: 800, cssH: 600, clock: { kind: 'live' },
+      mount: expect.any(Number),
     });
     const v = rig.side.inbox[3].msg;
     expect(v).toMatchObject({ type: 'view', nowMs: 10_016, ambientScale: 1.25 });
@@ -391,15 +392,38 @@ describe('worker tunnel first frame (GameUI keeps the overlay hidden until it)',
     t.dispose();
   });
 
-  it('a swap to the main-thread renderer before the first frame releases the waiter (it draws with the page)', () => {
+  it('a swap to the main-thread renderer before the first frame releases the waiter after its first render', () => {
     setup();
     tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
     const t = mount();
     let fired = 0;
     t.whenFirstFrame!(() => { fired++; });
     rig.side.core.onContextLost();
+    expect(fired).toBe(0); // swapped, nothing drawn on the main thread yet
+    tick(t, 10_016);
+    expect(rig.fallbacks[0].renders).toBe(1);
+    expect(fired).toBe(1);
+    tick(t, 10_033);
     expect(fired).toBe(1);
     t.dispose();
+  });
+
+  it("the previous mount's late drawn does not release the next mount", () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const a = mount();
+    rig.holdMain = true;
+    tick(a, 10_016); // A drawn, its message held
+    a.dispose();
+    const b = mount();
+    let fired = 0;
+    b.whenFirstFrame!(() => { fired++; });
+    rig.holdMain = false;
+    rig.deliverMain(); // A's drawn arrives while B is attached
+    expect(fired).toBe(0);
+    tick(b, 10_050);
+    expect(fired).toBe(1);
+    b.dispose();
   });
 
   it('a waiter left at dispose never fires', () => {
