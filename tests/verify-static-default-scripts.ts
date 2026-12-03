@@ -146,6 +146,71 @@ describe('PERF.static-script-stagger - budgeted DefaultScript starts', () => {
     expect(startedNames(play)).toEqual(['close']);
   });
 
+  it('the nearest-first order is kept across frames: no re-sort while the set and the viewer stay put, one when either changes', () => {
+    const { driver } = makeDriver();
+    const { scene, anchors } = row(100);
+    for (const a of anchors) driver.attach(a);
+    const reads = vi.spyOn(THREE.Object3D.prototype, 'getWorldPosition');
+    try {
+      driver.sync(budget(10, 0, 1)); // first frame: one sort, one position read per pending anchor
+      expect(reads).toHaveBeenCalledTimes(100);
+      reads.mockClear();
+      driver.sync(budget(10, 0, 1));
+      driver.sync(budget(10, 0, 1, { x: 9, z: 0 })); // moved 9 m: within STATIC_SCRIPT_RESORT_DISTANCE
+      expect(reads).not.toHaveBeenCalled();
+      driver.sync(budget(10, 0, 1, { x: 40, z: 0 })); // moved 40 m: re-sorted for the 70 still pending
+      expect(reads).toHaveBeenCalledTimes(70);
+      reads.mockClear();
+      const late = new THREE.Object3D(); tagStaticScriptAnchor(late, 1, 2); scene.add(late);
+      driver.attach(late); // the set changed: re-sorted once
+      driver.sync(budget(10, 0, 1, { x: 40, z: 0 }));
+      expect(reads).toHaveBeenCalledTimes(61); // 60 left + the new one
+      reads.mockClear();
+      driver.sync(budget(10, 0, 1, { x: 40, z: 0 }));
+      expect(reads).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it('no more than minStarts pending: no sort at all (everything starts this frame)', () => {
+    const { driver, play } = makeDriver();
+    const { anchors } = row(10);
+    for (const a of anchors) driver.attach(a);
+    const reads = vi.spyOn(THREE.Object3D.prototype, 'getWorldPosition');
+    try {
+      driver.sync(budget(16, 0, 1));
+      expect(reads).not.toHaveBeenCalled();
+      expect(play).toHaveBeenCalledTimes(10);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it('streamed scripts under a budget: each arrived anchor plays once, scriptPending is not asked again, one detached while waiting never starts', async () => {
+    const play = vi.fn(), stop = vi.fn(), setParticlesVisible = vi.fn();
+    const gates: Array<() => void> = [];
+    const scriptPending = vi.fn(() => new Promise<void>(res => { gates.push(res); }));
+    const driver = new StaticScriptDriver({ play, stop, setParticlesVisible, scriptPending });
+    const { anchors } = row(4);
+    for (const a of anchors) driver.attach(a);
+    driver.sync(budget(1, 0, 1)); // every one waits for its files (a wait is not a start)
+    expect(play).not.toHaveBeenCalled();
+    expect(scriptPending).toHaveBeenCalledTimes(4);
+    const gone = anchors[3];
+    driver.detach(gone);
+    for (const g of gates) g();
+    await new Promise(r => setTimeout(r, 0));
+    const perFrame: number[] = [];
+    for (let f = 0; f < 5; f++) { const n0 = play.mock.calls.length; driver.sync(budget(1, 0, 1)); perFrame.push(play.mock.calls.length - n0); }
+    expect(perFrame).toEqual([1, 1, 1, 0, 0]); // minStarts 1, budget spent: one a frame
+    expect(play).toHaveBeenCalledTimes(3);
+    expect(play.mock.calls.map(c => c[1])).toEqual(anchors.slice(0, 3)); // nearest first
+    expect(play.mock.calls.map(c => c[1])).not.toContain(gone);
+    expect(scriptPending).toHaveBeenCalledTimes(4); // not asked again for the arrived ones
+    expect(driver.pendingCount).toBe(0);
+  });
+
   it('no budget (null) keeps the old behaviour: everything pending starts this sync', () => {
     const { driver, play } = makeDriver();
     const { anchors } = row(300);

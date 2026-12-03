@@ -72,6 +72,8 @@ export interface StaticScriptStartBudget {
 /** Starts a frame: about 85 at 1x (a 251-start burst over 3 frames), never fewer than 16 (at 4x, 16 frames). */
 export const STATIC_SCRIPT_START_BUDGET_MS = 3;
 export const STATIC_SCRIPT_MIN_STARTS = 16;
+/** The nearest-first order is kept until the pending set changes or the viewer moves this far (m). */
+export const STATIC_SCRIPT_RESORT_DISTANCE = 10;
 
 /**
  * The budget for this frame's sync: none (start everything, as before) while
@@ -108,6 +110,17 @@ export class StaticScriptDriver {
   private readonly waiting = new Map<THREE.Object3D, Promise<void>>();
   /** Statics whose wait ended: they play on the next sync without asking again (once). */
   private readonly arrived = new Set<THREE.Object3D>();
+  /**
+   * PERF.static-script-stagger - the nearest-first order of `pending`, kept
+   * across frames: bumped on every add / removal other than a start, re-sorted
+   * only then or when the viewer moved STATIC_SCRIPT_RESORT_DISTANCE. Starts
+   * consume it from `orderAt`.
+   */
+  private pendingVersion = 0;
+  private order: THREE.Object3D[] = [];
+  private orderAt = 0;
+  private orderVersion = -1;
+  private orderViewer = { x: 0, z: 0 };
 
   /**
    * SWEEP1006B — the DefaultAnimation half of the same InitDefaults block
@@ -131,7 +144,10 @@ export class StaticScriptDriver {
   attach(root: THREE.Object3D): void {
     this.animations?.attach(root);
     root.traverse(node => {
-      if (node.userData[STATIC_SCRIPT_KEY] && !this.running.has(node)) this.pending.add(node);
+      if (node.userData[STATIC_SCRIPT_KEY] && !this.running.has(node) && !this.pending.has(node)) {
+        this.pending.add(node);
+        this.pendingVersion++;
+      }
     });
   }
 
@@ -149,7 +165,7 @@ export class StaticScriptDriver {
     const stopped = new Set<THREE.Object3D>();
     if (this.running.size > 0 || this.pending.size > 0 || this.waiting.size > 0) {
       root.traverse(node => {
-        this.pending.delete(node);
+        if (this.pending.delete(node)) this.pendingVersion++;
         this.waiting.delete(node);
         this.arrived.delete(node);
         if (this.running.delete(node)) { stopped.add(node); this.deps.stop(node); }
@@ -158,6 +174,27 @@ export class StaticScriptDriver {
     for (const node of animated) {
       if (!stopped.has(node)) this.deps.stop(node);
     }
+  }
+
+  /**
+   * The pending anchors nearest to `v` first, from the kept order: re-sorted
+   * only when the pending set changed or the viewer moved more than
+   * STATIC_SCRIPT_RESORT_DISTANCE since the last sort. Yields from the first
+   * not yet consumed.
+   */
+  private *nearestFirst(v: { x: number; z: number }, mayResort: boolean): Generator<THREE.Object3D> {
+    const moved = (v.x - this.orderViewer.x) ** 2 + (v.z - this.orderViewer.z) ** 2 > STATIC_SCRIPT_RESORT_DISTANCE ** 2;
+    if (mayResort && (this.orderVersion !== this.pendingVersion || moved)) {
+      const list = [...this.pending];
+      const d = new Map<THREE.Object3D, number>();
+      for (const a of list) { a.getWorldPosition(_pos); d.set(a, (_pos.x - v.x) ** 2 + (_pos.z - v.z) ** 2); }
+      list.sort((a, b) => d.get(a)! - d.get(b)!);
+      this.order = list;
+      this.orderAt = 0;
+      this.orderVersion = this.pendingVersion;
+      this.orderViewer = { x: v.x, z: v.z };
+    }
+    for (let i = this.orderAt; i < this.order.length; i++) yield this.order[i];
   }
 
   /** Statics attached but not started yet (budgeted starts carry over to the next frame). */
@@ -170,21 +207,17 @@ export class StaticScriptDriver {
    */
   sync(budget: StaticScriptStartBudget | null = null): void {
     if (this.pending.size > 0) {
-      let order: Iterable<THREE.Object3D> = this.pending;
-      if (budget && this.pending.size > 1) {
-        const v = budget.viewer;
-        const list = [...this.pending];
-        if (v) {
-          const d = new Map<THREE.Object3D, number>();
-          for (const a of list) { a.getWorldPosition(_pos); d.set(a, (_pos.x - v.x) ** 2 + (_pos.z - v.z) ** 2); }
-          list.sort((a, b) => d.get(a)! - d.get(b)!);
-        }
-        order = list;
-      }
       const now = budget?.now ?? (() => performance.now());
-      const t0 = budget ? now() : 0;
+      const t0 = budget ? now() : 0; // the ordering below counts against the budget too
+      // No more than minStarts pending: everything starts this frame, so no sort is paid for it (a still valid
+      // kept order is used as is, for a stable nearest-first sequence).
+      const v = budget?.viewer ?? null;
+      const ordered = !v ? null
+        : this.pending.size > budget!.minStarts ? this.nearestFirst(v, true)
+        : this.orderVersion === this.pendingVersion ? this.nearestFirst(v, false) : null;
       let started = 0;
-      for (const anchor of order) {
+      for (const anchor of ordered ?? this.pending) {
+        if (ordered && !this.pending.has(anchor)) continue; // detached since the order was taken
         if (budget && started >= budget.minStarts && now() - t0 >= budget.budgetMs) break;
         this.pending.delete(anchor);
         const scriptId = anchor.userData[STATIC_SCRIPT_KEY] as number;
@@ -198,6 +231,7 @@ export class StaticScriptDriver {
             this.waiting.delete(anchor);
             this.arrived.add(anchor);
             this.pending.add(anchor);
+            this.pendingVersion++;
           };
           wait.then(retry, retry);
           continue;
@@ -206,6 +240,7 @@ export class StaticScriptDriver {
         this.running.set(anchor, true);
         started++;
       }
+      if (ordered) while (this.orderAt < this.order.length && !this.pending.has(this.order[this.orderAt])) this.orderAt++;
     }
     for (const [anchor, was] of this.running) {
       const visible = effectivelyVisible(anchor);
