@@ -11,7 +11,7 @@ import { createStubRenderer } from './_harness/stubGl.js';
 import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import {
   CALIBRATION_EXCLUDE, calibrationPasses, censusRows, checkExitCode, compareCalibrationHeading, compareCensus, createVirtualClock,
-  DRAW_CENSUS_SCHEMA, LIVE_RECORDING_SCHEMA, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, type LiveRecording, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
+  DRAW_CENSUS_SCHEMA, LIVE_RECORDING_SCHEMA, applyCalibrationAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, type LiveRecording, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
 } from '../tools/lib/draw-census-lib.js';
 
 function camera(): THREE.PerspectiveCamera {
@@ -343,6 +343,41 @@ describe('calibration', () => {
     const spec = calibrationRowSpec(rec);
     expect(spec).toEqual({ id: 'classic@ldd8-recorded', preset: 'classic', ldd: 8, ratchet: false, config: rec.config });
     expect(spec.config).not.toEqual(tierConfigRows({ degradeDistance: 25, adaptiveDegradeBias: -0.5, adaptiveDegrade: true, buildingDetailTextures: false }));
+  });
+
+  const allow = { heading: 1, bucket: 'sceneryinst_#_lod2', live: 23, census: 17, reason: 'frustum-edge' };
+  const h1 = (census: number) => compareCalibrationHeading(1, { 'sceneryinst_#_lod2': 23, terrainpool: 300 }, { 'sceneryinst_#_lod2': census, terrainpool: 300 });
+
+  it('a named exception excuses exactly its heading and bucket, up to twice the granted difference', () => {
+    const raw = [compareCalibrationHeading(0, { 'sceneryinst_#_lod2': 23, terrainpool: 300 }, { 'sceneryinst_#_lod2': 17, terrainpool: 300 }), h1(17)];
+    expect(calibrationPasses(raw)).toBe(false);
+    const r = applyCalibrationAllow(raw, [allow]);
+    expect(r.rows[1].buckets.find((b) => b.bucket === 'sceneryinst_#_lod2')).toMatchObject({ ok: true, allowed: 'frustum-edge' });
+    // The same bucket at another heading is still judged.
+    expect(r.rows[0].buckets.find((b) => b.bucket === 'sceneryinst_#_lod2')!.ok).toBe(false);
+    expect(calibrationPasses(r.rows)).toBe(false);
+    expect(calibrationPasses(applyCalibrationAllow([h1(17)], [allow]).rows)).toBe(true);
+    expect(calibrationPasses(applyCalibrationAllow([h1(11)], [allow]).rows)).toBe(true); // diff 12 = 2 x 6
+    expect(raw).toEqual([compareCalibrationHeading(0, { 'sceneryinst_#_lod2': 23, terrainpool: 300 }, { 'sceneryinst_#_lod2': 17, terrainpool: 300 }), h1(17)]); // input untouched
+  });
+
+  it('an excepted pair that drifts past twice its granted difference still fails', () => {
+    const r = applyCalibrationAllow([h1(10)], [allow]); // diff 13 > 12
+    expect(calibrationPasses(r.rows)).toBe(false);
+    expect(r.applied).toEqual([]);
+    expect(r.notes).toEqual(['exception h1 sceneryinst_#_lod2 drifted: difference 13 is over 2 x the granted 6; it fails']);
+  });
+
+  it('an excepted pair back in tolerance passes and says the exception can be dropped', () => {
+    const r = applyCalibrationAllow([h1(22)], [allow]);
+    expect(calibrationPasses(r.rows)).toBe(true);
+    expect(r.applied).toEqual([]);
+    expect(r.notes).toEqual(['exception h1 sceneryinst_#_lod2 is back in tolerance (live 23, census 22): it can be dropped']);
+  });
+
+  it('never excuses a heading total', () => {
+    const row = compareCalibrationHeading(1, { 'sceneryinst_#_lod2': 23, terrainpool: 100 }, { 'sceneryinst_#_lod2': 17, terrainpool: 80 });
+    expect(calibrationPasses(applyCalibrationAllow([row], [allow]).rows)).toBe(false);
   });
 
   it('refuses a recording that predates the Config rows', () => {

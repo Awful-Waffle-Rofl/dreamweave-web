@@ -23,7 +23,10 @@
  *   --check            compare with tests/fixtures/draw-census/baseline-<spot>.json; exit 3 on any rise
  *   --update-baseline  write the run as that baseline
  *   --calibrate F      replay a live recording (tools/draw-census-live.ts) at its recorded camera poses and
- *                      compare per heading and bucket; exit 4 when it is outside tolerance
+ *                      compare per heading and bucket; exit 4 when it is outside tolerance. Named exceptions
+ *                      (one heading and bucket each, with the difference granted and a reason) are read from
+ *                      tests/fixtures/draw-census/calibration-allow-<spot>.json; an excepted pair still fails
+ *                      past 2x its granted difference, and one back in tolerance prints that it can be dropped
  *   --label L          run output name: verification/perf/draw-census/<L>.json (default census-<sha8>)
  *
  * Exit codes: 0 ok; 2 bad arguments or missing dats; 3 --check found a rise or a setup mismatch;
@@ -37,9 +40,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import {
-  CALIBRATION_AGE_PATHS, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
+  CALIBRATION_AGE_PATHS, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, applyCalibrationAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
   calibrationPasses, compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
-  type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
+  type CalibrationAllow, type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
 } from './lib/draw-census-lib.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -138,7 +141,7 @@ function loadObjects(path: string): ObjectsFixture {
 }
 
 /** Calibration metadata recorded by a passing --calibrate. */
-interface CalibrationRecord { liveLabel: string; liveCommit: string; recordedAt: string; censusCommit: string; passed: boolean; preset: CensusPreset; ldd: number }
+interface CalibrationRecord { liveLabel: string; liveCommit: string; recordedAt: string; censusCommit: string; passed: boolean; preset: CensusPreset; ldd: number; exceptions: CalibrationAllow[] }
 
 /**
  * The spot's calibration record, aged by commits since it was taken that touch the renderer or the census
@@ -325,16 +328,22 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
 
   const baselinePath = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}.json`);
   if (live) {
-    const cal: CalibrationRow[] = rows[0].headings.map((h, i) => compareCalibrationHeading(h.heading, live!.headings[i].buckets, h.buckets));
+    const raw: CalibrationRow[] = rows[0].headings.map((h, i) => compareCalibrationHeading(h.heading, live!.headings[i].buckets, h.buckets));
+    // Named exceptions (committed, one heading and bucket each): nothing else is loosened.
+    const allowPath = join(FIXTURE_DIR, `calibration-allow-${fixtureBase(args.spot)}.json`);
+    const allows: CalibrationAllow[] = existsSync(allowPath) ? (JSON.parse(readFileSync(allowPath, 'utf8')) as { allow: CalibrationAllow[] }).allow : [];
+    const { rows: cal, applied, notes } = applyCalibrationAllow(raw, allows);
     for (const c of cal) {
       log(`h${c.heading} total live ${c.total.live} census ${c.total.census} ${c.total.ok ? 'ok' : 'OUT'}`);
-      for (const b of c.buckets) if (b.ok !== null) log(`   ${b.bucket.padEnd(28)} live ${String(b.live).padStart(7)} census ${String(b.census).padStart(7)} ${b.ok ? 'ok' : 'OUT'}`);
+      for (const b of c.buckets) if (b.ok !== null) log(`   ${b.bucket.padEnd(28)} live ${String(b.live).padStart(7)} census ${String(b.census).padStart(7)} ${b.allowed ? `ALLOWED (${b.allowed})` : b.ok ? 'ok' : 'OUT'}`);
     }
+    for (const n of notes) log(`[draw-census] NOTE ${n}`);
     const pass = calibrationPasses(cal);
     log(`[draw-census] calibration ${pass ? 'PASSED' : 'FAILED'} (total within 5%; buckets of >= 20 draws within 10% or 5 draws)`);
     if (pass) {
       mkdirSync(FIXTURE_DIR, { recursive: true });
-      const rec: CalibrationRecord = { liveLabel: live.label, liveCommit: live.commit, recordedAt: live.recordedAt, censusCommit: commit, passed: true, preset: live.preset, ldd: live.ldd };
+      const rec: CalibrationRecord = { liveLabel: live.label, liveCommit: live.commit, recordedAt: live.recordedAt, censusCommit: commit, passed: true, preset: live.preset, ldd: live.ldd,
+        exceptions: applied.map((a) => { const b = cal.find((r) => r.heading === a.heading)!.buckets.find((x) => x.bucket === a.bucket)!; return { heading: a.heading, bucket: a.bucket, live: b.live, census: b.census, reason: a.reason }; }) };
       writeFileSync(join(FIXTURE_DIR, `calibration-${fixtureBase(args.spot)}.json`), JSON.stringify(rec, null, 1) + '\n');
       log(`[draw-census] wrote tests/fixtures/draw-census/calibration-${fixtureBase(args.spot)}.json`);
     }

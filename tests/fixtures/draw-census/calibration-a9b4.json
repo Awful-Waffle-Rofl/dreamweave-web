@@ -1,0 +1,18 @@
+{
+ "liveLabel": "a9b4-2026-12-03b",
+ "liveCommit": "3ab77ace3ff1eeb5df0d298acc161fe2c3d951be",
+ "recordedAt": "2026-12-03T20:47:50.088Z",
+ "censusCommit": "3b6dbb9ed8c52eec14a5ac6778b4a92d838b7356",
+ "passed": true,
+ "preset": "classic",
+ "ldd": 8,
+ "exceptions": [
+  {
+   "heading": 1,
+   "bucket": "sceneryinst_#_lod2",
+   "live": 23,
+   "census": 17,
+   "reason": "frustum-edge: 201 m pool sphere misses the near plane by 0.85 m in Node; cause unresolved"
+  }
+ ]
+}

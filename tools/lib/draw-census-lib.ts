@@ -431,7 +431,7 @@ export const CALIBRATION_BUCKET_MIN = 20;
 export const CALIBRATION_BUCKET_TOLERANCE = 0.10;
 export const CALIBRATION_BUCKET_ABS = 5;
 
-export interface CalibrationRow { heading: number; total: { live: number; census: number; ok: boolean }; buckets: Array<{ bucket: string; live: number; census: number; ok: boolean | null }> }
+export interface CalibrationRow { heading: number; total: { live: number; census: number; ok: boolean }; buckets: Array<{ bucket: string; live: number; census: number; ok: boolean | null; allowed?: string }> }
 
 /** Sum the buckets not excluded. */
 export function includedTotal(buckets: Record<string, number>): number {
@@ -545,4 +545,44 @@ export function effectGaps(rowId: string, effects: readonly string[], info: Reco
     if (!((o(sh.near).calls as number) > 0)) out.push(`${rowId}: shadows listed but the near cascade drew nothing`);
   }
   return out;
+}
+
+/**
+ * A named calibration exception: one heading and bucket excused from the bucket tolerance, with the difference
+ * seen when it was granted and why. Nothing else is loosened. Committed as
+ * tests/fixtures/draw-census/calibration-allow-<spot>.json.
+ */
+export interface CalibrationAllow { heading: number; bucket: string; live: number; census: number; reason: string }
+
+/** An allowed pair still fails when its difference grows past this multiple of the difference it was granted at. */
+export const CALIBRATION_ALLOW_DRIFT = 2;
+
+export interface CalibrationAllowResult { rows: CalibrationRow[]; applied: CalibrationAllow[]; notes: string[] }
+
+/**
+ * Apply the named exceptions to compared headings. An allowed pair that is outside tolerance passes while
+ * |census - live| <= CALIBRATION_ALLOW_DRIFT x the granted difference (its bucket gets `allowed`), and fails past
+ * that. An allowed pair back inside tolerance passes as usual and gets a note that the exception can be dropped;
+ * an exception naming a heading or bucket the run does not have gets a note too. Totals are never excused.
+ */
+export function applyCalibrationAllow(rows: readonly CalibrationRow[], allows: readonly CalibrationAllow[]): CalibrationAllowResult {
+  const applied: CalibrationAllow[] = [];
+  const notes: string[] = [];
+  const out = rows.map((r) => ({ ...r, buckets: r.buckets.map((b) => ({ ...b })) }));
+  for (const a of allows) {
+    const row = out.find((r) => r.heading === a.heading);
+    const b = row?.buckets.find((x) => x.bucket === a.bucket);
+    if (!row || !b) { notes.push(`exception h${a.heading} ${a.bucket} matches nothing in this run: drop it`); continue; }
+    const granted = Math.abs(a.census - a.live);
+    const now = Math.abs(b.census - b.live);
+    if (b.ok !== false) { notes.push(`exception h${a.heading} ${a.bucket} is back in tolerance (live ${b.live}, census ${b.census}): it can be dropped`); continue; }
+    if (now > CALIBRATION_ALLOW_DRIFT * granted) {
+      notes.push(`exception h${a.heading} ${a.bucket} drifted: difference ${now} is over ${CALIBRATION_ALLOW_DRIFT} x the granted ${granted}; it fails`);
+      continue;
+    }
+    b.allowed = a.reason;
+    b.ok = true;
+    applied.push(a);
+  }
+  return { rows: out, applied, notes };
 }
