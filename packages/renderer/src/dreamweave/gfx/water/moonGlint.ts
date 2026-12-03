@@ -20,18 +20,6 @@ import { WATER_MOON_GLINT_FADE_Y, WATER_MOON_GLINT_SCALE } from './constants.js'
 /** Moon A, then Moon B: the uniform slots 0 and 1. */
 export const WATER_MOON_GFX_IDS: readonly [number, number] = Object.freeze([0x01001f67, 0x01001f6a]) as readonly [number, number];
 
-/** What the writer reads (structural, so tests pass plain objects). */
-export interface WaterMoonInputs {
-  /** env.skyObjects(): the sky-object group, or null before the sky exists. */
-  readonly skyObjects: THREE.Object3D | null;
-  /** The viewer is indoors or in a sealed interior: no glint. */
-  readonly indoors: boolean;
-  /** The camera's world position. */
-  readonly cameraX: number;
-  readonly cameraY: number;
-  readonly cameraZ: number;
-}
-
 /** The four moon uniform objects. */
 export interface WaterMoonUniforms {
   dwWaMoonDir0: { value: THREE.Vector3 };
@@ -56,15 +44,21 @@ export function moonGlintFade(y: number): number {
   return f > 0 ? (f < 1 ? f : 1) : 0;
 }
 
-/** Write both moons' direction and glint colour. Allocates nothing after the sky group's first scan. */
-export function writeWaterMoonUniforms(inp: WaterMoonInputs, u: Readonly<WaterMoonUniforms>): void {
+/**
+ * Write both moons' direction and glint colour: `skyObjects` is env.skyObjects() (null: no sky), `indoors` the viewer is
+ * indoors or sealed, (cameraX, cameraY, cameraZ) the camera's world position. Plain arguments, so a frame builds no input
+ * object; allocates nothing after the sky group's first scan.
+ */
+export function writeWaterMoonUniforms(
+  skyObjects: THREE.Object3D | null, indoors: boolean, cameraX: number, cameraY: number, cameraZ: number, u: Readonly<WaterMoonUniforms>,
+): void {
   u.dwWaMoon0.value.set(0, 0, 0);
   u.dwWaMoon1.value.set(0, 0, 0);
-  const root = inp.skyObjects;
-  if (!root || inp.indoors) return;
+  const root = skyObjects;
+  if (!root || indoors) return;
   const moons = skyDetailTargets(root).moons;
   if (moons.length === 0) return;
-  _viewer.set(inp.cameraX, inp.cameraY, inp.cameraZ);
+  _viewer.set(cameraX, cameraY, cameraZ);
   for (let i = 0; i < moons.length; i++) {
     const moon = moons[i];
     const slot = moon.gfxId === WATER_MOON_GFX_IDS[0] ? 0 : moon.gfxId === WATER_MOON_GFX_IDS[1] ? 1 : -1;

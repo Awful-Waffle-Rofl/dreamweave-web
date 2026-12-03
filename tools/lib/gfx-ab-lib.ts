@@ -580,11 +580,25 @@ export const textureTierSettledJs = (tier: GfxPreset): string => `(() => {
 })()`;
 
 /**
- * Pin a scene's textureTier (SceneDef.textureTier) and wait for it to settle. A scene without one: nothing at all, as
- * before. False when the wait timed out.
+ * Page expression: put the profile's options back if a pin replaced them (and forget the save), so a later pin saves
+ * afresh. Answers whether anything was restored.
+ */
+export const RESTORE_TEXTURE_TIER_JS = `(() => { ${TIER_OPTIONS_JS}
+  const p = window.__gfxabTierPrior;
+  if (!p) return false;
+  delete window.__gfxabTierPrior;
+  gfxabTierOptions.restore(window.__ac, p);
+  return true;
+})()`;
+
+/**
+ * Pin a scene's textureTier (SceneDef.textureTier) and wait for it to settle. A scene without one gets the profile's
+ * options back when an earlier scene pinned (RESTORE_TEXTURE_TIER_JS), else is left exactly as before. False when the
+ * wait timed out.
  */
 export async function pinSceneTier(page: WarmPage, sc: Pick<SceneDef, 'textureTier'>): Promise<boolean> {
-  if (!sc.textureTier) return true;
+  // No tier: a pin left by an earlier scene must not leak in, so the profile's options come back (no-op without one).
+  if (!sc.textureTier) { await page.evaluate(RESTORE_TEXTURE_TIER_JS); return true; }
   await page.evaluate(applyTextureTierJs(sc.textureTier));
   return page.waitFor(textureTierSettledJs(sc.textureTier));
 }
@@ -691,12 +705,15 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
  * `ready`); a variant with another compiled step set re-installs the retail extension, which bumps every retail-lit material (install.ts
  * `rekey`, RetailLighting.ts setRetailShaderExtension), and Classic destroys the mirror outright (water/index.ts). So a mirror capture
  * shows the mirror only when nothing between its live warm and its capture changed this key: the chosen effects plus every debug switch
- * except the levers (which compile nothing).
+ * except MIRROR_KEY_EXEMPT (the levers and the moon glint switch, which compile nothing).
  */
+/** Debug switches that compile nothing, so they never split a mirror key: the levers and the water moon glint (a uniform). */
+export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint']);
+
 export function mirrorKey(c: GfxCapture | string): string | null {
   const spec = variantSpec(c);
   if (!spec.effects.watermirror) return null;
-  const debug = Object.fromEntries(Object.keys(spec.debug).filter((k) => !WATER_MIRROR_LEVER_SWITCHES.includes(k)).sort().map((k) => [k, spec.debug[k]]));
+  const debug = Object.fromEntries(Object.keys(spec.debug).filter((k) => !MIRROR_KEY_EXEMPT.includes(k)).sort().map((k) => [k, spec.debug[k]]));
   return JSON.stringify({ chosen: spec.chosenEffects ?? spec.effects, debug });
 }
 

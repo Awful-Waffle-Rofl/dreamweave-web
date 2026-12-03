@@ -824,13 +824,30 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const seen: string[] = [];
   const page = { evaluate: async (js: string) => { seen.push(js === applyTextureTierJs('high') ? 'apply:high' : 'other'); return true; }, waitFor: async (js: string) => { seen.push(js === textureTierSettledJs('high') ? 'wait:high' : 'other'); return true; } };
   const none = await pinSceneTier(page, {});
-  eq('pinSceneTier: no textureTier, no page call at all', [none, seen.length], [true, 0]);
+  eq('pinSceneTier: no textureTier, no pin and no wait (only the restore of an earlier pin, a no-op without one)', [none, seen], [true, ['other']]);
+  seen.length = 0;
   const one = await pinSceneTier(page, { textureTier: 'high' });
   eq('pinSceneTier: with one, the pin and then the settled wait', [one, seen], [true, ['apply:high', 'wait:high']]);
   const timedOut = await pinSceneTier({ evaluate: async () => true, waitFor: async () => false }, { textureTier: 'high' });
   eq('pinSceneTier: a wait that times out answers false (the runner throws)', timedOut, false);
+  {
+    // A pinned scene, then an untiered one: the untiered scene gets the profile's options back, not the pin.
+    const ac4 = fakeAc(); const w4: Record<string, unknown> = { __ac: ac4 };
+    const page4 = { evaluate: async (js: string) => run(w4, js), waitFor: async () => true };
+    await pinSceneTier(page4, { textureTier: 'high' });
+    ac4.calls.length = 0;
+    await pinSceneTier(page4, {});
+    eq('pinSceneTier: an untiered scene after a pinned one restores the profile\'s options and forgets the save', [JSON.parse(JSON.stringify(ac4.calls)), '__gfxabTierPrior' in w4], [[
+      ['tex', prior.tex], ['building', false], ['landscape', false], ['degrade', prior.degrade], ['draw', 8],
+    ], false]);
+    ac4.calls.length = 0;
+    await pinSceneTier(page4, {});
+    eq('pinSceneTier: a second untiered scene touches no option', ac4.calls.length, 0);
+  }
   eq('textureTier: every water scene pins High (the owner\'s setting); the stock scenes pin nothing', [WATER_TABLE.scenes!.map((sc) => sc.textureTier), SCENES.map((sc) => sc.textureTier ?? null)], [['high', 'high', 'high', 'high', 'high'], SCENES.map(() => null)]);
 }
+
+eq('mirrorKey: the moon glint switch compiles nothing, so it shares the mirror key (one warm, one task)', [mirrorKey('fx:watermirror') !== null, mirrorKey('fx:watermirror+waterMoonGlint=0') === mirrorKey('fx:watermirror')], [true, true]);
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

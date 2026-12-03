@@ -186,7 +186,7 @@ export function positiveMod(a: number, n: number): number {
   return ((a % n) + n) % n;
 }
 
-/** What the writer reads each frame (structural, so tests pass plain objects). */
+/** What the writer reads each frame (structural, so tests pass plain objects; the frame hook reuses one, frameInputs). */
 export interface WaterFrameInputs {
   /** env.cloudTime(): seconds of the sky's cloud clock (held by freezeTimeOfDay). */
   readonly time: number;
@@ -205,6 +205,9 @@ export interface WaterFrameInputs {
   /** env.indoorView() or env.sealedInterior(): no moon glint. */
   readonly indoors?: boolean;
 }
+
+/** WaterFrameInputs with every field writable: the frame hook's one reused input object. */
+export type WaterFrameInputsMut = { -readonly [K in keyof WaterFrameInputs]: WaterFrameInputs[K] };
 
 const tmpDir = new THREE.Vector3();
 const tmpTarget = new THREE.Vector3();
@@ -236,10 +239,9 @@ export function writeWaterFrameUniforms(inp: WaterFrameInputs, u: Readonly<Water
   } else {
     u.dwWaSun.value.set(0, 0, 0);
   }
-  writeWaterMoonUniforms({
-    skyObjects: inp.skyObjects ?? null, indoors: inp.indoors === true,
-    cameraX: inp.cameraX, cameraY: inp.cameraY, cameraZ: inp.cameraZ,
-  }, u);
+  // The moon glint is Medium and High only: below that the colours stay 0 and the sky is never scanned.
+  if (inp.activeLevel >= 2) writeWaterMoonUniforms(inp.skyObjects ?? null, inp.indoors === true, inp.cameraX, inp.cameraY, inp.cameraZ, u);
+  else { u.dwWaMoon0.value.set(0, 0, 0); u.dwWaMoon1.value.set(0, 0, 0); }
   const src = fieldSource;
   if (src) {
     const xf = src.xf(inp.cameraX, inp.cameraZ);

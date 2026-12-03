@@ -48,6 +48,7 @@ import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import { installLights } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
 import { installWater } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { waterUniforms } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
 import { createReflectablesSource } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { recordTerrainMaterial, resetWaterMaterialsForTests, waterMaterials } from '../packages/renderer/src/dreamweave/gfx/water/registry.js';
 import { WATER_ROLE } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
@@ -1838,6 +1839,32 @@ describe('gfx-ab harness switches: wired through gfxDebug.set (tools/lib/gfx-ab-
   });
 });
 
+describe('gfx-ab moon-glint control: wired through gfxDebug.set (tools/lib/gfx-ab-expect/water.ts night rows)', () => {
+  it('waterMoonGlint false zeroes a visible moon\'s glint on the next frame; true brings it back', () => {
+    // The sky group as SkyboxRenderer shapes it: Moon A's pivot, its textured (not DAT-additive) disc 1000 m up and north.
+    const group = new THREE.Group();
+    const pivot = new THREE.Group(); pivot.userData.skyGfxId = 0x01001f67;
+    pivot.add(new THREE.Mesh(new THREE.PlaneGeometry(20, 20).translate(0, 700, 700), new THREE.MeshBasicMaterial({ map: new THREE.Texture() })));
+    group.add(pivot);
+    group.updateMatrixWorld(true);
+    const bag: Record<string, unknown> = {};
+    const h = host();
+    const inst = installEnhancedGraphics({
+      sceneManager: h, controller: fakeController('medium'), setShaderExtension: () => {}, features: [installWater], debugBag: bag,
+      env: { ...NULL_ENV, skyObjects: () => group },
+    });
+    try {
+      const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+      const frame = (): number => { h.frameHook!(asRenderer(fakeRenderer()), () => {}); return waterUniforms.dwWaMoon0.value.x; };
+      expect(frame()).toBeGreaterThan(0); // shipped: on
+      expect(debug.set('waterMoonGlint', false)).toBe(true);
+      expect(frame()).toBe(0);
+      expect(debug.set('waterMoonGlint', true)).toBe(true);
+      expect(frame()).toBeGreaterThan(0);
+    } finally { inst.uninstall(); }
+  });
+});
+
 describe('Water seam: the installer', () => {
   it('registers no step, pass or stage: one frame hook (water), one report (water), the probe and three mirror lever switches', () => {
     const bag: Record<string, unknown> = {};
@@ -1846,8 +1873,8 @@ describe('Water seam: the installer', () => {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold', 'water']]);
       const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
       expect(Object.keys(debug.info()).sort()).toEqual(['scaffold', 'shader', 'water']);
-      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly', 'waterFieldSync', 'waterMirror'].map((n) => debug.set(n, false)))
-        .toEqual([true, true, true, true, true, false]);
+      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly', 'waterFieldSync', 'waterMoonGlint', 'waterMirror'].map((n) => debug.set(n, false)))
+        .toEqual([true, true, true, true, true, true, false]);
     } finally { inst.uninstall(); }
   });
 });

@@ -76,8 +76,16 @@ function vector3sMadeBy(fn: () => unknown): number {
   try { fn(); } finally { delete (THREE.Vector3.prototype as unknown as { x?: number }).x; }
   return made;
 }
-const write = (skyObjects: THREE.Object3D | null, indoors = false, v = VIEWER): void =>
-  writeWaterFrameUniforms({ time: 0, activeLevel: 2, cameraX: v.x, cameraY: v.y, cameraZ: v.z, sky: null, sun: null, skyObjects, indoors });
+const write = (skyObjects: THREE.Object3D | null, indoors = false, v = VIEWER, activeLevel: 0 | 1 | 2 | 3 = 2): void =>
+  writeWaterFrameUniforms({ time: 0, activeLevel, cameraX: v.x, cameraY: v.y, cameraZ: v.z, sky: null, sun: null, skyObjects, indoors });
+
+/** How many times the sky group's children were read (skyDetailTargets' scan and cache check both read them). */
+function countChildReads(g: THREE.Object3D): { n: number } {
+  const c = { n: 0 };
+  const kids = g.children;
+  Object.defineProperty(g, 'children', { configurable: true, get: () => { c.n++; return kids; } });
+  return c;
+}
 const col = (i: 0 | 1): number[] => (i === 0 ? waterUniforms.dwWaMoon0 : waterUniforms.dwWaMoon1).value.toArray().map((x) => +x.toFixed(6));
 const dir = (i: 0 | 1): THREE.Vector3 => (i === 0 ? waterUniforms.dwWaMoonDir0 : waterUniforms.dwWaMoonDir1).value;
 
@@ -143,6 +151,21 @@ describe('water moon glint: the writer reads the moon pivots', () => {
   });
 });
 
+describe('water moon glint: Medium and High only', () => {
+  it('at Low (level 1) and with water off the colours are 0 and the sky is never scanned; Medium and High write them', () => {
+    const g = sky(VIEWER, [{ gfxId: MOON_A, el: 40, az: 0 }, { gfxId: MOON_B, el: 40, az: 90 }]);
+    write(g, false, VIEWER, 3);
+    expect(col(0)[0]).toBe(WATER_MOON_GLINT_SCALE);
+    const reads = countChildReads(g);
+    for (const lvl of [1, 0] as const) {
+      write(g, false, VIEWER, lvl);
+      expect([lvl, col(0)[0], col(1)[0], reads.n]).toEqual([lvl, 0, 0, 0]);
+    }
+    write(g, false, VIEWER, 2);
+    expect([col(0)[0], reads.n > 0]).toEqual([WATER_MOON_GLINT_SCALE, true]);
+  });
+});
+
 describe('water moon glint: the frame hook passes the env through', () => {
   const ctx = (env: GfxWorldEnv): GfxFrameContext => {
     const camera = new THREE.PerspectiveCamera();
@@ -161,6 +184,20 @@ describe('water moon glint: the frame hook passes the env through', () => {
     expect(col(0)[0]).toBe(0);
     f.before(ctx({ ...base, sealedInterior: () => true }));
     expect(col(0)[0]).toBe(0);
+    // Low: the hook never even asks for the sky objects; the switch off: the same.
+    let asked = 0;
+    const counting = { ...base, skyObjects: () => { asked++; return g; } };
+    const low = { ...NO_EFFECTS, water: true };
+    f.onEffects(low, low);
+    f.before(ctx(counting));
+    expect([asked, col(0)[0]]).toEqual([0, 0]);
+    f.onEffects(medium, medium);
+    f.before(ctx(counting));
+    expect([asked, col(0)[0]]).toEqual([1, WATER_MOON_GLINT_SCALE]);
+    f.setMoonGlint(false);
+    f.before(ctx(counting));
+    expect([asked, col(0)[0]]).toEqual([1, 0]);
+    f.setMoonGlint(true);
     f.onEffects(NO_EFFECTS, NO_EFFECTS);
   });
 });
@@ -225,7 +262,7 @@ describe.skipIf(!haveDat)('water moon glint on the real sky (EoL DATs)', () => {
       s.updateTimeOfDay(t);
       s.updateSkyObjectPositions(viewer);
       s.skyObjectsGroup!.updateMatrixWorld(true);
-      writeWaterMoonUniforms({ skyObjects: s.skyObjectsGroup, indoors: false, cameraX: viewer.x, cameraY: viewer.y, cameraZ: viewer.z }, waterUniforms);
+      writeWaterMoonUniforms(s.skyObjectsGroup, false, viewer.x, viewer.y, viewer.z, waterUniforms);
     };
     at(0.16);
     // Measured headless (water-night, 2026-12-03): Moon A el 34.1 az -32.1, Moon B el 51.4 az -65.4 at t = 0.16.
