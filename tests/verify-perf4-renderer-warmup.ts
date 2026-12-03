@@ -1418,12 +1418,14 @@ describe('W1 (?warmslice=) - the batched cover warm (KHR)', () => {
     expect(h.warm.stats.backlogAtUncover).toBe(drawables.length + textures.size);
   });
 
-  it('?warmslice=: off by default in DreamWeave, never on in the upstream edition, =0 turns it off, =1 on where URL overrides apply', () => {
+  it('?warmslice=: on by default in DreamWeave, off upstream unless =1 where URL overrides apply, =0 turns it off everywhere', () => {
     const base = { search: '', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: WARM_SLICE_DREAMWEAVE_DEFAULT };
-    expect(WARM_SLICE_DREAMWEAVE_DEFAULT).toBe(false);
-    expect(perfSwitchOn('warmslice', base)).toBe(false);
-    expect(perfSwitchOn('warmslice', { ...base, search: '?warmslice=1' })).toBe(true);
-    expect(perfSwitchOn('warmslice', { ...base, search: '?warmslice=1', urlOverrides: false })).toBe(false);
+    expect(WARM_SLICE_DREAMWEAVE_DEFAULT).toBe(true);
+    expect(perfSwitchOn('warmslice', base)).toBe(true);
+    expect(perfSwitchOn('warmslice', { ...base, urlOverrides: false })).toBe(true);
+    expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false })).toBe(false);
+    expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false, search: '?warmslice=1' })).toBe(true);
+    expect(perfSwitchOn('warmslice', { ...base, search: '?warmslice=0', urlOverrides: false })).toBe(false);
     expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false, dreamWeaveDefault: true })).toBe(false);
     for (const v of ['0', 'false', 'off', 'no']) expect(perfSwitchOn('warmslice', { ...base, search: `?warmslice=${v}`, dreamWeaveDefault: true })).toBe(false);
   });
