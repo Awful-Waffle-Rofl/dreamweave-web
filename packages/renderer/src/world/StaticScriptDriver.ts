@@ -1,4 +1,4 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 
 /**
  * VISUAL.dat-static-default-scripts — DAT static objects run their Setup's
@@ -49,6 +49,42 @@ export interface StaticScriptDriverDeps {
    */
   scriptPending?(scriptId: number): Promise<void> | null;
 }
+
+/**
+ * PERF.static-script-stagger - a per-frame budget for starting DefaultScripts.
+ * A block crossing in scripted scenery (Patriarch valley's snow pines, Setups
+ * 0x02000406 / 0x02000407) attached about 250 anchors at once, and the frame
+ * after it started all of them: about 0.035 ms a start at 1x and about 0.4 ms
+ * at a 4x CPU throttle (live, 2026-12-03: the start frame's fx phase rose
+ * 7-11 ms over its median at 1x and 84-131 ms at 4x for 251 starts).
+ */
+export interface StaticScriptStartBudget {
+  /** Stop starting once this much time has passed in this sync (after minStarts). */
+  budgetMs: number;
+  /** Always start at least this many a frame, so a slow machine still drains a burst in a bounded number of frames. */
+  minStarts: number;
+  /** Start the anchors nearest to this point (world x / z) first: what is in view starts before what is far. */
+  viewer: { x: number; z: number } | null;
+  /** Clock (tests); default performance.now. */
+  now?: () => number;
+}
+
+/** Starts a frame: about 85 at 1x (a 251-start burst over 3 frames), never fewer than 16 (at 4x, 16 frames). */
+export const STATIC_SCRIPT_START_BUDGET_MS = 3;
+export const STATIC_SCRIPT_MIN_STARTS = 16;
+
+/**
+ * The budget for this frame's sync: none (start everything, as before) while
+ * the portal-space cover hides the world, since an arrival's statics then
+ * start in one frame nobody sees; otherwise the per-frame budget, nearest to
+ * the player first.
+ */
+export function staticScriptStartBudget(covered: boolean, playerX: number, playerZ: number): StaticScriptStartBudget | null {
+  if (covered) return null;
+  return { budgetMs: STATIC_SCRIPT_START_BUDGET_MS, minStarts: STATIC_SCRIPT_MIN_STARTS, viewer: { x: playerX, z: playerZ } };
+}
+
+const _pos = new THREE.Vector3();
 
 /** Whether a node and every ancestor are visible, and the chain reaches a scene. */
 function effectivelyVisible(node: THREE.Object3D): boolean {
@@ -124,10 +160,33 @@ export class StaticScriptDriver {
     }
   }
 
-  /** Per frame: start what entered the scene; emitters draw exactly while their static does. */
-  sync(): void {
+  /** Statics attached but not started yet (budgeted starts carry over to the next frame). */
+  get pendingCount(): number { return this.pending.size; }
+
+  /**
+   * Per frame: start what entered the scene; emitters draw exactly while
+   * their static does. With a budget only part of a burst starts, nearest to
+   * the viewer first; the rest stay pending for the next sync.
+   */
+  sync(budget: StaticScriptStartBudget | null = null): void {
     if (this.pending.size > 0) {
-      for (const anchor of this.pending) {
+      let order: Iterable<THREE.Object3D> = this.pending;
+      if (budget && this.pending.size > 1) {
+        const v = budget.viewer;
+        const list = [...this.pending];
+        if (v) {
+          const d = new Map<THREE.Object3D, number>();
+          for (const a of list) { a.getWorldPosition(_pos); d.set(a, (_pos.x - v.x) ** 2 + (_pos.z - v.z) ** 2); }
+          list.sort((a, b) => d.get(a)! - d.get(b)!);
+        }
+        order = list;
+      }
+      const now = budget?.now ?? (() => performance.now());
+      const t0 = budget ? now() : 0;
+      let started = 0;
+      for (const anchor of order) {
+        if (budget && started >= budget.minStarts && now() - t0 >= budget.budgetMs) break;
+        this.pending.delete(anchor);
         const scriptId = anchor.userData[STATIC_SCRIPT_KEY] as number;
         const wait = this.arrived.delete(anchor) ? null : this.deps.scriptPending?.(scriptId) ?? null;
         if (wait) {
@@ -145,8 +204,8 @@ export class StaticScriptDriver {
         }
         this.deps.play(scriptId, anchor);
         this.running.set(anchor, true);
+        started++;
       }
-      this.pending.clear();
     }
     for (const [anchor, was] of this.running) {
       const visible = effectivelyVisible(anchor);

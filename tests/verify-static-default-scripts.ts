@@ -20,7 +20,7 @@ import { describe, it, expect, vi, beforeAll } from 'vitest';
 import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { StaticScriptDriver, tagStaticScriptAnchor, STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDriver.js';
+import { StaticScriptDriver, tagStaticScriptAnchor, STATIC_SCRIPT_KEY, staticScriptStartBudget, STATIC_SCRIPT_START_BUDGET_MS, STATIC_SCRIPT_MIN_STARTS, type StaticScriptStartBudget } from '../packages/renderer/src/world/StaticScriptDriver.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
@@ -32,6 +32,135 @@ function makeDriver() {
   const setParticlesVisible = vi.fn();
   return { driver: new StaticScriptDriver({ play, stop, setParticlesVisible }), play, stop, setParticlesVisible };
 }
+
+/**
+ * PERF.static-script-stagger (live, 2026-12-03): a block crossing in Patriarch valley attached about 250 snow-pine
+ * script anchors at once and the next frame started every DefaultScript together (fx +84-131 ms at a 4x CPU throttle).
+ * With a budget the burst starts over several frames, nearest to the player first; nothing is lost or doubled.
+ */
+describe('PERF.static-script-stagger - budgeted DefaultScript starts', () => {
+  /** n anchors in a row along +x at x = 10, 20, ... (attached in REVERSE so arrival order is far-first). */
+  function row(n: number) {
+    const scene = new THREE.Scene();
+    const anchors: THREE.Object3D[] = [];
+    for (let i = n; i >= 1; i--) {
+      const a = new THREE.Object3D();
+      a.name = `a${i}`;
+      a.position.set(i * 10, 0, 0);
+      tagStaticScriptAnchor(a, 0x02000407, 0x33000400 + i);
+      scene.add(a);
+      anchors.unshift(a);
+    }
+    return { scene, anchors };
+  }
+  /** A budget whose clock advances `costMs` per read, i.e. per started script after the first read. */
+  function budget(minStarts: number, budgetMs: number, costMs: number, viewer: { x: number; z: number } | null = { x: 0, z: 0 }): StaticScriptStartBudget {
+    let t = 0;
+    return { minStarts, budgetMs, viewer, now: () => (t += costMs) };
+  }
+  const startedNames = (play: ReturnType<typeof vi.fn>) => play.mock.calls.map(c => (c[1] as THREE.Object3D).name);
+
+  it('a burst over the budget starts over several frames, nearest first, every script exactly once', () => {
+    const { driver, play } = makeDriver();
+    const { scene, anchors } = row(40);
+    for (const a of [...anchors].reverse()) driver.attach(a); // far first, as a streamer might
+    void scene;
+    const perFrame: number[] = [];
+    for (let f = 0; f < 10 && driver.pendingCount > 0; f++) {
+      const n0 = play.mock.calls.length;
+      driver.sync(budget(8, 1, 0.1)); // 8 guaranteed, then until 1 ms of 0.1 ms reads
+      perFrame.push(play.mock.calls.length - n0);
+    }
+    expect(perFrame.length).toBeGreaterThan(1);
+    expect(perFrame[0]).toBeLessThan(40);
+    expect(startedNames(play)).toEqual(anchors.map(a => a.name)); // nearest (x=10) first, each once
+    expect(new Set(play.mock.calls.map(c => c[1])).size).toBe(40);
+    expect(driver.count).toBe(40);
+    expect(driver.pendingCount).toBe(0);
+    driver.sync(budget(8, 1, 0.1));
+    expect(play).toHaveBeenCalledTimes(40);
+  });
+
+  it('minStarts start even when the clock is already past the budget (a slow machine still drains)', () => {
+    const { driver, play } = makeDriver();
+    const { anchors } = row(30);
+    for (const a of anchors) driver.attach(a);
+    driver.sync(budget(5, 1, 100)); // every read is 100 ms past
+    expect(play).toHaveBeenCalledTimes(5);
+    driver.sync(budget(5, 1, 100));
+    expect(play).toHaveBeenCalledTimes(10);
+  });
+
+  it('carried-over anchors start on later frames; one detached before its turn never starts', () => {
+    const { driver, play, stop } = makeDriver();
+    const { anchors } = row(20);
+    for (const a of anchors) driver.attach(a);
+    driver.sync(budget(4, 0, 1)); // 4 a frame
+    expect(startedNames(play)).toEqual(['a1', 'a2', 'a3', 'a4']);
+    const gone = anchors[10]; // a11: still pending
+    expect(driver.owns(gone)).toBe(true);
+    driver.detach(gone);
+    expect(driver.owns(gone)).toBe(false);
+    for (let f = 0; f < 10; f++) driver.sync(budget(4, 0, 1));
+    expect(play.mock.calls.map(c => c[1])).not.toContain(gone);
+    expect(play).toHaveBeenCalledTimes(19);
+    expect(stop).not.toHaveBeenCalledWith(gone); // never started, nothing to stop
+  });
+
+  it('a re-attach (block shown -> hidden -> shown) while pending or running never doubles a start', () => {
+    const { driver, play } = makeDriver();
+    const { anchors } = row(10);
+    for (const a of anchors) driver.attach(a);
+    driver.sync(budget(3, 0, 1));
+    for (const a of anchors) driver.attach(a); // attach again: 3 running, 7 pending
+    for (let f = 0; f < 10; f++) driver.sync(budget(3, 0, 1));
+    expect(play).toHaveBeenCalledTimes(10);
+    expect(new Set(play.mock.calls.map(c => c[1])).size).toBe(10);
+  });
+
+  it('a newly attached near anchor overtakes far ones still waiting', () => {
+    const { driver, play } = makeDriver();
+    const { scene, anchors } = row(12);
+    for (const a of anchors.slice(4)) driver.attach(a); // a5..a12 (far ones)
+    driver.sync(budget(2, 0, 1)); // a5, a6
+    const near = new THREE.Object3D(); near.name = 'near'; near.position.set(1, 0, 1);
+    tagStaticScriptAnchor(near, 0x02000407, 0x33000999);
+    scene.add(near);
+    driver.attach(near);
+    driver.sync(budget(2, 0, 1));
+    expect(startedNames(play).slice(2, 4)).toEqual(['near', 'a7']);
+  });
+
+  it('nearest-first uses world position (an anchor under a moved parent)', () => {
+    const { driver, play } = makeDriver();
+    const scene = new THREE.Scene();
+    const far = new THREE.Group(); far.position.set(1000, 0, 0); scene.add(far);
+    const close = new THREE.Group(); close.position.set(-5, 0, 0); scene.add(close);
+    const names: THREE.Object3D[] = [];
+    for (let i = 0; i < 6; i++) {
+      const a = new THREE.Object3D(); a.name = `f${i}`; a.position.set(i, 0, 0); tagStaticScriptAnchor(a, 1, 2); far.add(a); names.push(a);
+    }
+    const c = new THREE.Object3D(); c.name = 'close'; tagStaticScriptAnchor(c, 1, 2); close.add(c);
+    driver.attach(far); driver.attach(close);
+    driver.sync(budget(1, 0, 1));
+    expect(startedNames(play)).toEqual(['close']);
+  });
+
+  it('no budget (null) keeps the old behaviour: everything pending starts this sync', () => {
+    const { driver, play } = makeDriver();
+    const { anchors } = row(300);
+    for (const a of anchors) driver.attach(a);
+    driver.sync(null);
+    expect(play).toHaveBeenCalledTimes(300);
+  });
+
+  it('staticScriptStartBudget: none under the portal cover (an arrival starts all at once), the per-frame budget otherwise', () => {
+    expect(staticScriptStartBudget(true, 1, 2)).toBeNull();
+    expect(staticScriptStartBudget(false, 1, 2)).toEqual({
+      budgetMs: STATIC_SCRIPT_START_BUDGET_MS, minStarts: STATIC_SCRIPT_MIN_STARTS, viewer: { x: 1, z: 2 },
+    });
+  });
+});
 
 describe('StaticScriptDriver — lifecycle', () => {
   it('starts every tagged static in an attached tree on the next sync, once', () => {

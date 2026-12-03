@@ -267,7 +267,7 @@ import { buildCreatureExaminePage } from './ui/examine/CreatureAppraisalText.js'
 import { createExamineResolvers } from './ui/examine/examineResolvers.js';
 import { RateLimitedWarn } from './utils/RateLimitedWarn.js';
 import { LandblockObjectStreamer, ringContentReadings } from './world/LandblockObjectStreamer.js';
-import { StaticScriptDriver } from './world/StaticScriptDriver.js';
+import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
 import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
@@ -22185,7 +22185,9 @@ async function main() {
       // ...and no CPhysics::UseTime (physics scripts, particle systems) either.
       if (!cellsBlocking) {
         spellEffects.update(dt);
-        staticScripts.sync();
+        // PERF.static-script-stagger - a block crossing's burst of DefaultScript starts spreads over frames, nearest first;
+        // under the portal cover an arrival still starts them all at once.
+        staticScripts.sync(staticScriptStartBudget(gameUI.portalSpaceCovering, playerWorldX, playerWorldZ));
         staticAnimations.update(dt);
         physicsScriptPlayer.update(dt);
       }
