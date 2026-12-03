@@ -29,6 +29,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { pixelAB, type PixelResult } from './lib/inline-ab.ts';
+import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
@@ -73,7 +74,7 @@ try {
         await page.waitForTimeout(5000); // program warm-up after the switch
         const active = await page.evaluate('window.__ac.gfx.get().active') as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
-        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`), { freeze: FREEZE, locate: LOCATE });
+        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`), { freeze: FREEZE, locate: LOCATE, locateHiddenKey: DOORWAY_CULLED_KEY });
         const after = await page.evaluate(`(() => ({ indoorView: window.__ac.sceneManager.indoorView !== null, stats: window.acDebug.setDoorwayRectCull(true) }))()`) as { indoorView: boolean; stats: unknown };
         const why: string[] = [];
         for (const p of pixels) {

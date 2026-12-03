@@ -14,7 +14,7 @@ const CLOCK_PX = 40 * W + 40, RANDOM_PX = 20 * W + 20;
 
 class FakePerformance { t = 0; now(): number { return ++this.t; } }
 
-function fakePage(opts: { bDiffers?: boolean } = {}) {
+function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; still?: boolean } = {}) {
   const perf = new FakePerformance();
   let dateT = 1000;
   const date = { now: () => ++dateT };
@@ -32,7 +32,14 @@ function fakePage(opts: { bDiffers?: boolean } = {}) {
   const other = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
   other.name = 'other';
   other.position.set(-6, -6, -10);
-  scene.add(mover, other);
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  wall.name = 'wall';
+  wall.position.set(-50, 0, -10); // off screen; only its visibility feeds the fake frame
+  const leaky = new THREE.MeshBasicMaterial();
+  leaky.name = 'leaky';
+  const sticky = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), leaky);
+  sticky.position.set(-50, 0, -10);
+  scene.add(mover, other, wall, sticky);
   scene.updateMatrixWorld(true);
   const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
   const gl = {
@@ -44,17 +51,26 @@ function fakePage(opts: { bDiffers?: boolean } = {}) {
     renderer: { getContext: () => gl, info: { render: { get calls() { return calls; } } } },
     render: () => {
       frame = new Uint8Array(W * H * 4).fill(128);
-      frame[CLOCK_PX * 4] = Math.floor(perf.now() + date.now()) % 251;
-      frame[RANDOM_PX * 4] = Math.floor(math.random() * 250);
+      if (!opts.still) {
+        frame[CLOCK_PX * 4] = Math.floor(perf.now() + date.now()) % 251;
+        frame[RANDOM_PX * 4] = Math.floor(math.random() * 250);
+      }
+      if (wall.visible) frame[(10 * W + 10) * 4] = 200;
+      frame[(30 * W + 30) * 4] = leaky.version % 2 ? 50 : 60;
       if (b && opts.bDiffers) frame[(5 * W + 5) * 4] = 0;
       calls = b ? 90 : 100;
     },
   };
-  const window = { __ac: { sceneManager: sm }, __abSet: (v: boolean) => { b = v; }, performance: perf };
+  const abSet = (v: boolean) => {
+    b = v;
+    if (opts.hides) { if (v) { wall.visible = false; wall.userData.hiddenByB = 1; } else { wall.visible = true; delete wall.userData.hiddenByB; } }
+    if (opts.leaks && v) leaky.needsUpdate = true; // B leaves the material changed (bumps its version)
+  };
+  const window = { __ac: { sceneManager: sm }, __abSet: abSet, performance: perf };
   return { window, perf, date, math };
 }
 
-function run(page: ReturnType<typeof fakePage>, o: { freeze?: boolean; locate?: boolean }): {
+function run(page: ReturnType<typeof fakePage>, o: { freeze?: boolean; locate?: boolean; locateHiddenKey?: string }): {
   diff: number; sameModeRepeatDiff: number; callsA: number; callsB: number; frozen?: boolean; locate?: PixelLocate;
 } {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
@@ -105,5 +121,29 @@ describe('pixelAB locate', () => {
 
   it('stays silent on a clean heading', () => {
     expect(run(fakePage(), { freeze: true, locate: true }).locate).toBeUndefined();
+  });
+});
+
+describe('pixelAB locate: what the B render leaves behind, and which hidden mesh matters', () => {
+  it('names JS state B changed (A vs A\') while A twice in a row stays identical', () => {
+    const r = run(fakePage({ still: true, leaks: true }), { locate: true });
+    expect(r.sameModeRepeatDiff).toBe(1);
+    expect(r.locate!.pureRepeatDiff).toBe(0);
+    expect(r.locate!.stateDiff.some((d) => d.startsWith('mat leaky#'))).toBe(true);
+  });
+
+  it('a clean B leaves no state diff', () => {
+    const r = run(fakePage({ still: true, hides: true }), { locate: true, locateHiddenKey: 'hiddenByB' });
+    expect(r.sameModeRepeatDiff).toBe(0);
+    expect(r.locate!.stateDiffCount).toBe(0);
+  });
+
+  it('shows each B-hidden mesh alone in the B state and reports the one that puts A\'s pixels back', () => {
+    const r = run(fakePage({ still: true, hides: true }), { locate: true, locateHiddenKey: 'hiddenByB' });
+    expect(r.diff).toBe(1);
+    const hs = r.locate!.hiddenShown!;
+    expect(hs.tried).toBe(1);
+    expect(hs.anyEffect).toBe(1);
+    expect(hs.top.map((t) => [t.path.split('/').pop()!.split('#')[0], t.restored])).toEqual([['wall', 1]]);
   });
 });

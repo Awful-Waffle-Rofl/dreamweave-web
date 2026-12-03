@@ -11,7 +11,9 @@
  * punch's triangles cover. The bit is SHARED by every punch, so the test is against the union of every visible
  * punch's screen rectangle, not the cell's own doorway, and includes punches whose gate is incomplete (they
  * still mark the bit). A wall mesh is hidden only when:
- *   - every material of it carries that stencil clip (read from the material itself, the state GL receives);
+ *   - every material of it carries that stencil clip (read from the material itself, the state GL receives)
+ *     and none can write stencil (writesStencil: a wall that could would change what every later draw tests,
+ *     the terrain overlays' NotEqual test included, so it is kept);
  *   - all 8 corners of its world bounding box are in front of the camera (clip w > BOX_MIN_W), so the box's
  *     screen rectangle bounds its projection;
  *   - that rectangle misses every punch rectangle widened by DOORWAY_CULL_MARGIN_NDC (raster snapping,
@@ -38,6 +40,8 @@ const PUNCH_MIN_W = 1e-5;
 const BOX_MIN_W = 1e-4;
 /** userData key: the update epoch that hid this mesh. */
 const CULLED_KEY = 'dwDoorwayCullEpoch';
+/** userData key on every mesh the cull hides (tools/probe-doorway-cull-ab.ts locates through it). */
+export const DOORWAY_CULLED_KEY = CULLED_KEY;
 
 /** The DreamWeave edition's default: on. `?doorwaycull=0` is the kill switch. */
 export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
@@ -87,8 +91,19 @@ export function wallMeshClipped(mesh: THREE.Mesh): boolean {
   for (const m of mats) {
     if (!m || !m.stencilWrite || m.stencilFunc !== THREE.EqualStencilFunc) return false;
     if ((m.stencilFuncMask & PORTAL_PUNCH_STENCIL_BIT) === 0 || (m.stencilRef & PORTAL_PUNCH_STENCIL_BIT) === 0) return false;
+    if (writesStencil(m)) return false;
   }
   return true;
+}
+
+/**
+ * Whether a draw in this material can change the stencil buffer: a nonzero write mask with any op other than Keep.
+ * A wall that can is never culled, because removing its draw would change the stencil every later draw tests
+ * (setCellStencilClip walls never can: write mask 0).
+ */
+export function writesStencil(m: THREE.Material): boolean {
+  if (!m.stencilWrite || (m.stencilWriteMask & 0xff) === 0) return false;
+  return m.stencilFail !== THREE.KeepStencilOp || m.stencilZFail !== THREE.KeepStencilOp || m.stencilZPass !== THREE.KeepStencilOp;
 }
 
 /** A screen rectangle in NDC. */

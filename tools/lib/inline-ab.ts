@@ -8,8 +8,12 @@
  *    seeded stream for every render, so nothing that reads them inside a render can move between
  *    the three; with `locate`, a row whose repeat or diff is nonzero also reports WHERE: the changed
  *    pixels clustered on a 32 px grid, a pure-repeat control (A rendered twice with no B between:
- *    separates a scene that moves by itself from state left over by the B render), and the drawn
- *    meshes whose screen-projected bounding sphere covers each cluster, nearest first;
+ *    separates a scene that moves by itself from state left over by the B render), the drawn
+ *    meshes whose screen-projected bounding sphere covers each cluster (smallest sphere first: a
+ *    sphere is a coarse cover, and the huge merged terrain meshes cover every pixel), a JS state
+ *    fingerprint diff of the scene between A and A' (what the B render left changed, if anything
+ *    JS-visible), and, when the probe's B hides meshes tagged with `locateHiddenKey`, which of them
+ *    puts A's pixels back when shown alone in the B state;
  *  - speedAB: under CDP CPU throttling while the character circles (W+D), the two alternate every
  *    sliceMs; frameStep (window.__ac.framePhases), renderer.render and rAF frame times are kept per side.
  */
@@ -18,7 +22,7 @@ import type { Page } from 'playwright';
 /** A 32 px grid cell of changed pixels (GL origin: x right, y up from the bottom row). */
 export interface PixelCluster { x0: number; y0: number; x1: number; y1: number; n: number; maxD: number;
   /** Drawn meshes whose projected bounding sphere covers the cluster centre, nearest first (at most 6). */
-  under: Array<{ path: string; type: string; material: string; depth: number; flags: string[] }> }
+  under: Array<{ path: string; type: string; material: string; depth: number; radius: number; flags: string[] }> }
 
 /** `locate` output for one heading. */
 export interface PixelLocate {
@@ -27,6 +31,15 @@ export interface PixelLocate {
   /** Clusters of A vs A' (the repeat) and of A vs B, the largest first (at most 8 each). */
   repeatClusters: PixelCluster[];
   diffClusters: PixelCluster[];
+  /** JS state that differs between A and A' (object / material / geometry fields; at most 30), and how many in all. */
+  stateDiff: string[];
+  stateDiffCount: number;
+  /**
+   * With `locateHiddenKey`: the B-hidden meshes, shown one at a time in the B state, that turn pixels of the A-vs-B
+   * diff back to A's values (`restored` of `of`), at most 12, most first; `tried` meshes in all, `anyEffect` how many
+   * changed any diff pixel. Every mesh restoring the same pixels points away from the meshes themselves.
+   */
+  hiddenShown?: { tried: number; anyEffect: number; of: number; top: Array<{ path: string; restored: number; material: string }> };
 }
 
 export interface PixelResult { yaw: number; px: number; nonBlackPct: number; diff: number; maxD: number; sameModeRepeatDiff: number; callsA: number; callsB: number; frozen?: boolean; locate?: PixelLocate }
@@ -36,6 +49,8 @@ export interface PixelABOptions {
   freeze?: boolean;
   /** On a nonzero repeat or diff, report where the pixels changed and what is drawn there. */
   locate?: boolean;
+  /** userData key the B side sets on each mesh it hides (the doorway cull: 'dwDoorwayCullEpoch'). */
+  locateHiddenKey?: string;
 }
 
 /** The capture task (page side). Exported for the self-check in tests (it must parse as a script). */
@@ -43,7 +58,7 @@ export function pixelAbTask(o: PixelABOptions): string {
   return `(() => {
       const sm = window.__ac.sceneManager; const gl = sm.renderer.getContext();
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-      const FREEZE = ${o.freeze === true}, LOCATE = ${o.locate === true};
+      const FREEZE = ${o.freeze === true}, LOCATE = ${o.locate === true}, HIDDEN_KEY = ${JSON.stringify(o.locateHiddenKey ?? '')};
       const perf = window.performance, ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
       const realNow = perf.now.bind(perf), realDateNow = Date.now, realRandom = Math.random;
       const t0 = realNow(), d0 = realDateNow();
@@ -56,9 +71,32 @@ export function pixelAbTask(o: PixelABOptions): string {
       }
       try {
         const grab = () => { reseed(); sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return { px, calls: sm.renderer.info.render.calls }; };
+        // JS state the draw reads, per object / material / geometry (only taken with LOCATE).
+        const fingerprint = () => {
+          const out = new Map();
+          const r6 = (v) => Math.round(v * 1e6) / 1e6;
+          const mat = (m) => [m.version, m.alphaTest, m.transparent, m.opacity, m.blending, m.depthTest, m.depthWrite, m.depthFunc, m.colorWrite, m.side,
+            m.stencilWrite, m.stencilFunc, m.stencilRef, m.stencilFuncMask, m.stencilWriteMask, m.stencilFail, m.stencilZFail, m.stencilZPass,
+            m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits, m.alphaToCoverage, m.visible].join(',');
+          const walk = (o, path) => {
+            const name = path + '/' + (o.name || o.type) + '#' + o.id;
+            let e = o.matrixWorld.elements, ms = 0; for (let i = 0; i < 16; i++) ms += e[i] * (i + 1);
+            out.set('obj ' + name, [o.visible, o.renderOrder, o.frustumCulled, r6(ms), o.layers.mask, Object.keys(o.userData).sort().join('|')].join(','));
+            if (o.isInstancedMesh) out.set('inst ' + name, [o.count, o.instanceMatrix.version].join(','));
+            const g = o.geometry;
+            if (g) {
+              let av = 0; for (const k in g.attributes) av += g.attributes[k].version;
+              out.set('geo ' + name, [g.drawRange.start, g.drawRange.count, av, g.index ? g.index.version : -1].join(','));
+            }
+            if (o.material) for (const m of (Array.isArray(o.material) ? o.material : [o.material])) if (m) out.set('mat ' + (m.name || m.type) + '#' + m.id, mat(m));
+            for (const c of o.children) walk(c, name.length > 200 ? '...' : name);
+          };
+          walk(sm.scene, '');
+          return out;
+        };
         // Warm both sides first (a first draw may compile or upload).
         window.__abSet(true); reseed(); sm.render(); window.__abSet(false); reseed(); sm.render();
-        const a = grab(); window.__abSet(true); const b = grab(); window.__abSet(false); const c = grab();
+        const a = grab(); const fpA = LOCATE ? fingerprint() : null; window.__abSet(true); const b = grab(); window.__abSet(false); const c = grab();
         let diff = 0, maxD = 0, nonBlack = 0, repeat = 0;
         for (let i = 0; i < a.px.length; i += 4) {
           let d = 0; for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(a.px[i + k] - b.px[i + k]));
@@ -113,9 +151,9 @@ export function pixelAbTask(o: PixelABOptions): string {
             const len2 = rx * rx + ry * ry + 1;
             const t = (d.vx * rx + d.vy * ry + d.depth) / len2;
             const px = rx * t - d.vx, py = ry * t - d.vy, pz = -t + d.depth;
-            if (t > 0 && px * px + py * py + pz * pz <= d.rad * d.rad) out.push({ path: d.name.slice(-120), type: d.type, material: d.material, depth: +d.depth.toFixed(2), flags: d.flags });
+            if (t > 0 && px * px + py * py + pz * pz <= d.rad * d.rad) out.push({ path: d.name.slice(-120), type: d.type, material: d.material, depth: +d.depth.toFixed(2), radius: +d.rad.toFixed(2), flags: d.flags });
           }
-          out.sort((p, q) => p.depth - q.depth);
+          out.sort((p, q) => p.radius - q.radius);
           return out.slice(0, 6);
         };
         const clusters = (x, y) => {
@@ -130,7 +168,36 @@ export function pixelAbTask(o: PixelABOptions): string {
           }
           return [...cells.values()].sort((p, q) => q.n - p.n).slice(0, 8).map((cl) => ({ ...cl, under: covers((cl.x0 + cl.x1) / 2, (cl.y0 + cl.y1) / 2) }));
         };
-        r.locate = { pureRepeatDiff: pure, repeatClusters: repeat ? clusters(a, c) : [], diffClusters: diff ? clusters(a, b) : [] };
+        const fpC = fingerprint(), stateDiff = [];
+        for (const [k, v] of fpC) if (fpA.get(k) !== v) stateDiff.push(k + ': ' + (fpA.has(k) ? fpA.get(k) : '(absent)') + ' -> ' + v);
+        for (const k of fpA.keys()) if (!fpC.has(k)) stateDiff.push(k + ': ' + fpA.get(k) + ' -> (absent)');
+        r.locate = { pureRepeatDiff: pure, repeatClusters: repeat ? clusters(a, c) : [], diffClusters: diff ? clusters(a, b) : [], stateDiff: stateDiff.slice(0, 30), stateDiffCount: stateDiff.length };
+        if (HIDDEN_KEY && diff) {
+          // The A-vs-B diff pixels; in the B state show each B-hidden mesh alone and count those that return to A.
+          const idx = [];
+          for (let i = 0, p = 0; i < a.px.length; i += 4, p++) if (a.px[i] !== b.px[i] || a.px[i + 1] !== b.px[i + 1] || a.px[i + 2] !== b.px[i + 2]) { idx.push(i); if (idx.length >= 4096) break; }
+          window.__abSet(true);
+          const hidden = [];
+          sm.scene.traverse((o) => { if (o.userData && o.userData[HIDDEN_KEY] !== undefined && !o.visible) hidden.push(o); });
+          const top = []; let anyEffect = 0;
+          for (const m of hidden.slice(0, 64)) {
+            m.visible = true;
+            const s = grab();
+            m.visible = false;
+            let restored = 0, changed = 0;
+            for (const i of idx) {
+              const same = s.px[i] === b.px[i] && s.px[i + 1] === b.px[i + 1] && s.px[i + 2] === b.px[i + 2];
+              if (!same) changed++;
+              if (s.px[i] === a.px[i] && s.px[i + 1] === a.px[i + 1] && s.px[i + 2] === a.px[i + 2]) restored++;
+            }
+            if (changed) anyEffect++;
+            if (restored) top.push({ path: (m.parent ? (m.parent.name || m.parent.type) + '#' + m.parent.id + '/' : '') + (m.name || m.type) + '#' + m.id, restored,
+              material: (Array.isArray(m.material) ? m.material : [m.material]).map((x) => x ? x.type + ' sW' + x.stencilWrite + ' f' + x.stencilFunc + ' wm' + x.stencilWriteMask + ' ops' + [x.stencilFail, x.stencilZFail, x.stencilZPass].join('/') : '?').join(',') });
+          }
+          top.sort((p, q) => q.restored - p.restored);
+          r.locate.hiddenShown = { tried: Math.min(hidden.length, 64), anyEffect, of: idx.length, top: top.slice(0, 12) };
+          window.__abSet(false); grab();
+        }
         return r;
       } finally {
         if (FREEZE) {
@@ -152,10 +219,17 @@ export async function pixelAB(page: Page, yaws: number[], log = (s: string) => c
     log(`PX ${yaw} ${JSON.stringify(head)}`);
     if (locate) {
       log(`   pureRepeatDiff ${locate.pureRepeatDiff} (A drawn twice, no B between)`);
+      log(`   stateDiff ${locate.stateDiffCount} (JS state changed between A and A')`);
+      for (const d of locate.stateDiff) log(`     ${d}`);
+      if (locate.hiddenShown) {
+        const hs = locate.hiddenShown;
+        log(`   hiddenShown: ${hs.anyEffect}/${hs.tried} B-hidden meshes changed a diff pixel when shown alone; ${hs.top.length} put any of the ${hs.of} back`);
+        for (const t of hs.top) log(`     restored ${t.restored}/${hs.of} ${t.path} ${t.material}`);
+      }
       for (const [label, list] of [['repeat', locate.repeatClusters], ['diff', locate.diffClusters]] as const) {
         for (const cl of list) {
           log(`   ${label} px [${cl.x0}..${cl.x1}]x[${cl.y0}..${cl.y1}] n ${cl.n} maxD ${cl.maxD}`);
-          for (const u of cl.under) log(`     d ${u.depth} ${u.type} ${u.material} [${u.flags.join(' ')}] ${u.path}`);
+          for (const u of cl.under) log(`     r ${u.radius} d ${u.depth} ${u.type} ${u.material} [${u.flags.join(' ')}] ${u.path}`);
         }
       }
     }

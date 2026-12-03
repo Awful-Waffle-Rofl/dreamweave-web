@@ -13,11 +13,48 @@ import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  DOORWAY_CULL_MARGIN_NDC, DoorwayRectCull, doorwayCullEnabled, punchWorldTriangles, wallMeshClipped,
+  DOORWAY_CULL_MARGIN_NDC, DoorwayRectCull, doorwayCullEnabled, punchWorldTriangles, wallMeshClipped, writesStencil,
   type DoorwayCullBlock, type DoorwayCullConditions,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { createStubRenderer } from './_harness/stubGl.js';
+
+/**
+ * A frame's stencil history as GL receives it: every clear that touches the stencil (with its clear value) and every
+ * draw that can change the stencil (test on, a nonzero write mask, an op other than KEEP), with the object drawn,
+ * in order; plus every drawn object. Tracks the context's stencil state across frames (three skips unchanged calls).
+ */
+type StencilEvent = string;
+interface StencilTrace { writes: StencilEvent[]; drawn: THREE.Object3D[]; wallWrites: number }
+function stencilTracer(renderer: THREE.WebGLRenderer): (draw: () => void) => StencilTrace {
+  const gl = renderer.getContext() as unknown as Record<string, unknown> & { [k: string]: (...a: number[]) => unknown };
+  const KEEP = gl.KEEP as unknown as number, TEST = gl.STENCIL_TEST as unknown as number, SBIT = gl.STENCIL_BUFFER_BIT as unknown as number;
+  const st = { test: false, mask: 0xff, ops: [KEEP, KEEP, KEEP], func: '', clear: 0 };
+  let cur: StencilTrace = { writes: [], drawn: [], wallWrites: 0 };
+  let obj: THREE.Object3D | null = null;
+  const wrap = (name: string, after: (...a: number[]) => void) => {
+    const orig = gl[name] as (...a: number[]) => unknown;
+    (gl as Record<string, unknown>)[name] = (...a: number[]) => { after(...a); return orig(...a); };
+  };
+  wrap('enable', (c) => { if (c === TEST) st.test = true; });
+  wrap('disable', (c) => { if (c === TEST) st.test = false; });
+  wrap('stencilMask', (m) => { st.mask = m; });
+  wrap('stencilOp', (f, zf, zp) => { st.ops = [f, zf, zp]; });
+  wrap('stencilFunc', (f, r, m) => { st.func = `${f}/${r}/${m}`; });
+  wrap('clearStencil', (v) => { st.clear = v; });
+  wrap('clear', (bits) => { if (bits & SBIT) cur.writes.push(`clear ${st.clear & 0xff} mask ${st.mask & 0xff}`); });
+  const drew = () => {
+    if (obj) cur.drawn.push(obj);
+    if (!st.test || (st.mask & 0xff) === 0 || st.ops.every((o) => o === KEEP)) return;
+    cur.writes.push(`draw ${obj?.id} ${st.func} mask ${st.mask & 0xff} ops ${st.ops.join('/')}`);
+    if (obj?.userData.cellGeometry) cur.wallWrites++;
+  };
+  for (const n of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) wrap(n, drew);
+  const rbd = renderer.renderBufferDirect.bind(renderer);
+  renderer.renderBufferDirect = (camera, scene, geometry, material, object, group) => { obj = object; rbd(camera, scene, geometry, material, object, group); obj = null; };
+  return (draw) => { cur = { writes: [], drawn: [], wallWrites: 0 }; draw(); return cur; };
+}
 
 // Camera at the origin looking down -Z, 90 degree vertical fov, aspect 1: at depth d a point (x, y) is at NDC (x/d, y/d).
 function cam(): THREE.PerspectiveCamera {
@@ -189,6 +226,67 @@ const VIEW_W = 1568, VIEW_H = 775; // CENSUS_VIEWPORT
 const PARK = { x: 32532, z: 34567 };
 
 /** Clip-space vertices of a world triangle, cut at w >= 1e-5, as screen-pixel points (x right, y up). */
+describe('doorway-rectangle wall cull: the stencil every later draw tests is unchanged', () => {
+  /** A frame: the punch, one wall inside the doorway, one wall outside it, and a terrain overlay testing NotEqual. */
+  function frame(wallWritesStencil: boolean) {
+    const { renderer } = createStubRenderer();
+    const scene = new THREE.Scene();
+    const door = DOOR();
+    door.renderOrder = -5;
+    const inside = cell(-0.5, 0.5, -1, 1, 12);
+    const outside = cell(5, 6, -1, 1, 12);
+    for (const w of [inside.wall, outside.wall]) w.geometry.addGroup(0, 6, 0); // a material array draws per group
+    if (wallWritesStencil) {
+      for (const m of outside.wall.material as THREE.Material[]) { m.stencilWriteMask = 0xff; m.stencilZPass = THREE.ReplaceStencilOp; }
+    }
+    const overlay = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshLambertMaterial({ transparent: true, depthWrite: false }));
+    overlay.position.set(0, 0, -30);
+    Object.assign(overlay.material, { stencilWrite: true, stencilWriteMask: 0, stencilRef: 0x80, stencilFuncMask: 0x80, stencilFunc: THREE.NotEqualStencilFunc });
+    scene.add(door, inside.group, outside.group, overlay);
+    const camera = cam();
+    const trace = stencilTracer(renderer);
+    const cull = new DoorwayRectCull();
+    const reg = block([inside.group, outside.group], [door]);
+    const a = trace(() => renderer.render(scene, camera));
+    cull.update(reg, camera);
+    const b = trace(() => renderer.render(scene, camera));
+    return { a, b, cull, outside, inside, overlay };
+  }
+
+  it('setCellStencilClip walls write no stencil, the cull removes only their draws, and the stencil writes match draw for draw', () => {
+    const { a, b, outside, inside, overlay } = frame(false);
+    expect(outside.wall.visible).toBe(false); // culled in B
+    expect(a.wallWrites + b.wallWrites).toBe(0);
+    expect(b.writes).toEqual(a.writes);
+    expect(a.writes.some((w) => w.startsWith('draw '))).toBe(true); // the punch mark pass is seen
+    expect(a.drawn.filter((o) => o !== outside.wall)).toEqual(b.drawn);
+    expect(b.drawn).toContain(inside.wall);
+    expect(b.drawn).toContain(overlay);
+  });
+
+  it('keeps a clipped wall whose material can write stencil, so the writes still match', () => {
+    const { a, b, outside, cull } = frame(true);
+    expect(writesStencil((outside.wall.material as THREE.Material[])[0])).toBe(true);
+    expect(wallMeshClipped(outside.wall)).toBe(false);
+    expect(outside.wall.visible).toBe(true);
+    expect(cull.stats.culled).toBe(0);
+    expect(a.wallWrites).toBeGreaterThan(0);
+    expect(b.writes).toEqual(a.writes);
+  });
+
+  it('writesStencil: write mask 0 or all-Keep ops cannot change the stencil', () => {
+    const m = new THREE.MeshBasicMaterial();
+    m.stencilWrite = true; m.stencilWriteMask = 0; m.stencilZPass = THREE.ReplaceStencilOp;
+    expect(writesStencil(m)).toBe(false);
+    m.stencilWriteMask = 0x80; m.stencilZPass = THREE.KeepStencilOp;
+    expect(writesStencil(m)).toBe(false);
+    m.stencilFail = THREE.IncrementStencilOp;
+    expect(writesStencil(m)).toBe(true);
+    m.stencilWrite = false;
+    expect(writesStencil(m)).toBe(false);
+  });
+});
+
 function screenPolygon(vp: THREE.Matrix4, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): [number, number][] {
   const v = [a, b, c].map((p) => new THREE.Vector4(p.x, p.y, p.z, 1).applyMatrix4(vp));
   const out: THREE.Vector4[] = [];
@@ -243,7 +341,8 @@ function wallCoversMarked(mesh: THREE.Mesh, vp: THREE.Matrix4, marked: Uint8Arra
 }
 
 describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census heading 7 (DATs)', () => {
-  let result: { culled: THREE.Mesh[]; keptClipped: THREE.Mesh[]; vp: THREE.Matrix4; marked: Uint8Array; markedCount: number; punches: number };
+  let result: { culled: THREE.Mesh[]; keptClipped: THREE.Mesh[]; vp: THREE.Matrix4; marked: Uint8Array; markedCount: number; punches: number;
+    traceA: StencilTrace; traceB: StencilTrace };
 
   beforeAll(async () => {
     const { RegionDesc } = await import('../packages/dat-parser/src/file-types/RegionDesc.js');
@@ -304,7 +403,13 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
         }
       }
     }
-    result = { culled, keptClipped, vp, marked, markedCount, punches };
+    // The frame's stencil history with the cull released (A) and applied (B), through three on the stub context.
+    const trace = stencilTracer(world.sceneManager.renderer!);
+    cull.release();
+    const traceA = trace(() => world.sceneManager.render());
+    cull.update(registry, camera);
+    const traceB = trace(() => world.sceneManager.render());
+    result = { culled, keptClipped, vp, marked, markedCount, punches, traceA, traceB };
   }, 240000);
 
   it('culls walls there, and no triangle of a culled wall covers a punched pixel centre', () => {
@@ -314,6 +419,16 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
     expect(culled.length).toBeGreaterThan(20);
     const covering = culled.filter((m) => wallCoversMarked(m, vp, marked)).map((m) => m.parent?.name ?? '?');
     expect(covering).toEqual([]);
+  });
+
+  it('the stencil every later draw (the terrain overlays) tests is the same with the cull: no wall writes stencil, the writes match in order, and only culled walls\' draws are gone', () => {
+    const { traceA, traceB, culled } = result;
+    expect(traceA.wallWrites).toBe(0);
+    expect(traceB.writes).toEqual(traceA.writes);
+    expect(traceA.writes.filter((w) => w.startsWith('clear ')).length).toBeGreaterThan(0); // the frame's stencil clear
+    const gone = new Set<THREE.Object3D>(culled);
+    expect(traceA.drawn.filter((o) => !gone.has(o))).toEqual(traceB.drawn);
+    expect(traceA.drawn.length - traceB.drawn.length).toBeGreaterThan(20);
   });
 
   it('positive control: some kept clipped wall does cover punched pixels (the rasterizer sees coverage)', () => {
