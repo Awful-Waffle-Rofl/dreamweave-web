@@ -5,12 +5,17 @@
  * attributed to the render / shadow-map entry that issued them. The matrix walk count matches what the shipped
  * hidden-subtree skip actually visits. Ratchet and calibration verdicts, the row plan and the virtual clock.
  */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import {
   CALIBRATION_EXCLUDE, calibrationPasses, censusRows, checkExitCode, compareCalibrationHeading, compareCensus, createVirtualClock,
+  CALIBRATION_STALE_COMMITS, calibrationAgeGitArgs, calibrationAgeWarn, calibrationSince,
   DRAW_CENSUS_SCHEMA, LIVE_RECORDING_SCHEMA, applyCalibrationAllow, calibrationNotes, calibrationPassesWithAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, type LiveRecording, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
 } from '../tools/lib/draw-census-lib.js';
 
@@ -411,7 +416,7 @@ describe('calibration', () => {
   it('notes a spot with no calibration, and each row a calibration did not validate', () => {
     const rows = [{ id: 'classic@ldd8', preset: 'classic' as const, ldd: 8 }, { id: 'high@ldd15', preset: 'high' as const, ldd: 15 }];
     expect(calibrationNotes(null, rows)).toEqual(['no calibration recorded for this spot: estimated ms are uncalibrated and the mirrored wiring is unverified against a live page']);
-    expect(calibrationNotes({ file: 'f', recordedAtCommit: 'c', ageCommits: 0, preset: 'classic', ldd: 8, warn: null }, rows))
+    expect(calibrationNotes({ file: 'f', recordedAtCommit: 'c', since: '2026-12-03T00:00:00.000Z', ageCommits: 0, preset: 'classic', ldd: 8, warn: null }, rows))
       .toEqual(['high@ldd15 is not calibrated (the calibration validated classic at draw distance 8)']);
   });
 
@@ -497,5 +502,61 @@ describe('row plan, headings and the virtual clock', () => {
     expect(a).toEqual([7, 7, 7]);
     expect(run()).toEqual(a);
     expect(performance.now()).toBeGreaterThan(0); // restored
+  });
+});
+
+describe('calibration age: by time on HEAD, never by ancestry (squash-proof)', () => {
+  /** A throwaway repo; each commit gets an explicit committer and author date. */
+  function repo(): { dir: string; commit(path: string, iso: string, msg: string): string; count(args: string[]): number } {
+    const dir = mkdtempSync(join(tmpdir(), 'census-cal-age-'));
+    const git = (args: string[], env: Record<string, string> = {}) => execFileSync('git', args, {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env },
+    }).trim();
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.email', 't@t']); git(['config', 'user.name', 't']); git(['config', 'commit.gpgsign', 'false']);
+    return {
+      dir,
+      commit(path, iso, msg) {
+        mkdirSync(join(dir, path, '..'), { recursive: true });
+        writeFileSync(join(dir, path), `${msg}\n`);
+        git(['add', path]);
+        git(['commit', '-q', '-m', msg], { GIT_COMMITTER_DATE: iso, GIT_AUTHOR_DATE: iso });
+        return git(['rev-parse', 'HEAD']);
+      },
+      count(args) { return Number(git(args)); },
+    };
+  }
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  it('counts commits after the record that touch the census/renderer paths, though the record\'s commit is not on HEAD', () => {
+    const r = repo(); dirs.push(r.dir);
+    r.commit('packages/renderer/a.ts', '2026-12-01T00:00:00Z', 'before the record');
+    // The calibration was recorded on a PR branch at 2026-12-03T20:47Z; its commit never reaches main (squash).
+    const since = calibrationSince({ recordedAt: '2026-12-03T20:47:50.088Z' })!;
+    r.commit('packages/renderer/b.ts', '2026-12-03T22:00:00Z', 'the squash merge of that PR');
+    r.commit('docs/x.md', '2026-12-04T00:00:00Z', 'docs only: does not age it');
+    r.commit('tools/lib/draw-census/frame.ts', '2026-12-05T00:00:00Z', 'census wiring');
+    r.commit('tools/draw-census.ts', '2026-12-06T00:00:00Z', 'census tool');
+    expect(r.count(calibrationAgeGitArgs(since))).toBe(3);
+    // The old rule needed the record's commit as an ancestor: an unknown commit is simply not there.
+    expect(() => execFileSync('git', ['merge-base', '--is-ancestor', '3b6dbb9ed8c52eec14a5ac6778b4a92d838b7356', 'HEAD'], { cwd: r.dir, stdio: 'ignore' })).toThrow();
+  });
+
+  it('prefers calibratedAt over recordedAt, normalises to ISO, and is null without a readable time', () => {
+    expect(calibrationSince({ calibratedAt: '2026-12-04T01:02:03Z', recordedAt: '2026-12-03T00:00:00Z' })).toBe('2026-12-04T01:02:03.000Z');
+    expect(calibrationSince({ recordedAt: '2026-12-03T20:47:50.088Z' })).toBe('2026-12-03T20:47:50.088Z');
+    expect(calibrationSince({ calibratedAt: 'nope', recordedAt: '2026-12-03T00:00:00Z' })).toBe('2026-12-03T00:00:00.000Z');
+    expect(calibrationSince({})).toBeNull();
+  });
+
+  it('warns past the stale threshold, when the count fails, and when the record has no time; silent otherwise', () => {
+    const t = '2026-12-03T00:00:00.000Z';
+    expect(calibrationAgeWarn(0, t)).toBeNull();
+    expect(calibrationAgeWarn(CALIBRATION_STALE_COMMITS, t)).toBeNull();
+    expect(calibrationAgeWarn(CALIBRATION_STALE_COMMITS + 1, t)).toMatch(/commits old .* recalibrate/);
+    expect(calibrationAgeWarn(null, t)).toMatch(/could not count/);
+    expect(calibrationAgeWarn(0, null)).toMatch(/no readable/);
+    expect(calibrationAgeWarn(3, t)).toBeNull();
   });
 });

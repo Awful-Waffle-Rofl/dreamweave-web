@@ -43,7 +43,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import {
-  CALIBRATION_AGE_PATHS, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, applyCalibrationAllow, calibrationNotes, calibrationPassesWithAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
+  calibrationAgeGitArgs, calibrationAgeWarn, calibrationSince, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, applyCalibrationAllow, calibrationNotes, calibrationPassesWithAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
   compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
   type CalibrationAllow, type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
 } from './lib/draw-census-lib.js';
@@ -108,10 +108,6 @@ function git(args: string[]): string {
   try { return execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 }
 
-function gitOk(args: string[]): boolean {
-  try { execFileSync('git', args, { cwd: REPO, stdio: 'ignore' }); return true; } catch { return false; }
-}
-
 const spotName = (spot: number): string => `0x${spot.toString(16).padStart(4, '0')}`;
 const fixtureBase = (spot: number): string => spot.toString(16).padStart(4, '0');
 
@@ -146,22 +142,21 @@ function loadObjects(path: string): ObjectsFixture {
 }
 
 /** Calibration metadata recorded by a passing --calibrate. */
-interface CalibrationRecord { liveLabel: string; liveCommit: string; recordedAt: string; censusCommit: string; passed: boolean; preset: CensusPreset; ldd: number; exceptions: CalibrationAllow[] }
+interface CalibrationRecord { liveLabel: string; liveCommit: string; recordedAt: string; calibratedAt?: string; censusCommit: string; passed: boolean; preset: CensusPreset; ldd: number; exceptions: CalibrationAllow[] }
 
 /**
- * The spot's calibration record, aged by commits since it was taken that touch the renderer or the census
- * (CALIBRATION_AGE_PATHS). It validated one preset at one draw distance; other rows are not calibrated.
+ * The spot's calibration record, aged by the commits on HEAD since it was taken (by time: calibrationAgeGitArgs)
+ * that touch the renderer or the census (CALIBRATION_AGE_PATHS). It validated one preset at one draw distance; other
+ * rows are not calibrated.
  */
 function calibrationInfo(spot: number): CensusResult['calibration'] {
   const path = join(FIXTURE_DIR, `calibration-${fixtureBase(spot)}.json`);
   if (!existsSync(path)) return null;
   const c = JSON.parse(readFileSync(path, 'utf8')) as CalibrationRecord;
-  const count = gitOk(['merge-base', '--is-ancestor', c.censusCommit, 'HEAD'])
-    ? git(['rev-list', '--count', `${c.censusCommit}..HEAD`, '--', ...CALIBRATION_AGE_PATHS]) : '';
-  const age = count === '' ? null : Number(count);
-  const warn = age === null ? `calibration commit ${c.censusCommit} is not an ancestor of HEAD`
-    : age > CALIBRATION_STALE_COMMITS ? `calibration is ${age} renderer/census commits old (over ${CALIBRATION_STALE_COMMITS}): recalibrate (tools/draw-census-live.ts, then --calibrate)` : null;
-  return { file: `tests/fixtures/draw-census/calibration-${fixtureBase(spot)}.json`, recordedAtCommit: c.censusCommit, ageCommits: age, preset: c.preset, ldd: c.ldd, warn };
+  const since = calibrationSince(c);
+  const count = since === null ? '' : git(calibrationAgeGitArgs(since));
+  const age = count === '' || !Number.isFinite(Number(count)) ? null : Number(count);
+  return { file: `tests/fixtures/draw-census/calibration-${fixtureBase(spot)}.json`, recordedAtCommit: c.censusCommit, since, ageCommits: since === null ? null : age, preset: c.preset, ldd: c.ldd, warn: calibrationAgeWarn(age, since) };
 }
 
 /** Size and a hash of the first DAT_HEAD_BYTES of a dat file (the dat symlink is followed). */
@@ -348,7 +343,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     if (pass && args.noWrite) log('[draw-census] --no-write: calibration record not written');
     else if (pass) {
       mkdirSync(FIXTURE_DIR, { recursive: true });
-      const rec: CalibrationRecord = { liveLabel: live.label, liveCommit: live.commit, recordedAt: live.recordedAt, censusCommit: commit, passed: true, preset: live.preset, ldd: live.ldd,
+      const rec: CalibrationRecord = { liveLabel: live.label, liveCommit: live.commit, recordedAt: live.recordedAt, calibratedAt: new Date().toISOString(), censusCommit: commit, passed: true, preset: live.preset, ldd: live.ldd,
         exceptions: applied.map((a) => { const b = cal.find((r) => r.heading === a.heading)!.buckets.find((x) => x.bucket === a.bucket)!; return { heading: a.heading, bucket: a.bucket, live: b.live, census: b.census, reason: a.reason }; }) };
       writeFileSync(join(FIXTURE_DIR, `calibration-${fixtureBase(args.spot)}.json`), JSON.stringify(rec, null, 1) + '\n');
       log(`[draw-census] wrote tests/fixtures/draw-census/calibration-${fixtureBase(args.spot)}.json`);
