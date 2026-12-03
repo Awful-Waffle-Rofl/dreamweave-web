@@ -35,6 +35,7 @@ import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxR
 import { installShadows, installSunAim } from './shadows/index.js';
 import { installFoliage } from './foliage/index.js';
 import { installSky } from './sky/index.js';
+import { installClearNights } from './sky/clearNights.js';
 import { installClouds } from './clouds/index.js';
 import { installSkyDetail } from './skydetail/index.js';
 import { installSmooth } from './smooth/index.js';
@@ -106,12 +107,13 @@ export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights
 
 /**
  * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4 and its High sun aim, Phase 5, cloud detail,
- * sky detail, the Veil night sky, the cut-out edges, then Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun
- * light toward the visible disc right after the lamps read their daylight gain from the retail light, so the clouds'
- * forward scatter, the water glint, the High mirror and the world draw all see the disc. Water is LAST so its frame hook
- * (the High mirror) runs after every other phase has set up the frame.
+ * sky detail, the Veil night sky, clear nights (after the Veil: both read the star dome), the cut-out edges, then
+ * Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun light toward the visible disc right after the lamps read
+ * their daylight gain from the retail light, so the clouds' forward scatter, the water glint, the High mirror and the
+ * world draw all see the disc. Water is LAST so its frame hook (the High mirror) runs after every other phase has set up
+ * the frame.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installFoliage, installWater];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installFoliage, installWater];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

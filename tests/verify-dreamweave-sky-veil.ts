@@ -181,8 +181,8 @@ describe('Veil: constants and wiring', () => {
     for (const p of ['low', 'medium', 'high'] as const) expect(presetEffects(p).sky).toBe(true);
   });
 
-  it('the sky installer is the default feature before the cut-out edges (then water) and registers one hook, the veil switch and the sky report', () => {
-    expect(GFX_FEATURES.at(-3)).toBe(installSky);
+  it('the sky installer is the default feature before clear nights (then the cut-out edges and water) and registers one hook, the veil switch and the sky report', () => {
+    expect(GFX_FEATURES.at(-4)).toBe(installSky);
     const r = rig({ preset: 'low' });
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', SKY_HOOK_ID]);
