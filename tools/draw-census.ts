@@ -15,9 +15,10 @@
  *   --preset P         one preset, or all (default): each at its tier's own draw distance (TIER_ROWS), plus
  *                      the classic preset at the fixed ratchet draw distance
  *   --ldd N            the ratchet row's draw distance (default 8)
- *   --frames N         measured frames per heading, averaged (default 1, after one warm-up frame). Enhanced passes
- *                      with a cadence (the far shadow cascade every 4 frames, the water mirror) are in a one-frame
- *                      count or not depending on the frame's phase; --frames 4 averages over the cadence
+ *   --frames N         measured frames per heading for every row: 1, 2, 4, 8 or 16 (after one warm-up frame).
+ *                      Default per row: 1 for classic, 4 for low/medium/high, whose far shadow cascade runs every
+ *                      4th frame (a one-frame count sees it or not by phase). Counts are the per-frame MEAN over
+ *                      the measured frames; a power of two keeps every mean an exact binary fraction
  *   --no-server-objects  do not replay the object fixture (tests/fixtures/draw-census/<spot>-objects.json.gz)
  *   --check            compare with tests/fixtures/draw-census/baseline-<spot>.json; exit 3 on any rise
  *   --update-baseline  write the run as that baseline
@@ -35,7 +36,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import {
-  CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
+  CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, defaultCensusFrames, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
   calibrationPasses, compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
   type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type HeadingResult, type RowResult,
 } from './lib/draw-census-lib.js';
@@ -80,7 +81,7 @@ export interface LiveRecording {
 }
 
 interface Args {
-  spot: number; headings: number; frames: number; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
+  spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
   check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null;
 }
 
@@ -91,13 +92,13 @@ function usage(msg: string): never {
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: 1, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
     if (/^0x[0-9a-f]{4}$/i.test(k)) a.spot = parseInt(k, 16);
     else if (k === '--headings') { a.headings = Number(val()); if (!Number.isInteger(a.headings) || a.headings < 1 || a.headings > 72) usage('--headings must be 1..72'); }
-    else if (k === '--frames') { a.frames = Number(val()); if (!Number.isInteger(a.frames) || a.frames < 1 || a.frames > 60) usage('--frames must be 1..60'); }
+    else if (k === '--frames') { const f = Number(val()); if (!(CENSUS_FRAME_COUNTS as readonly number[]).includes(f)) usage(`--frames must be one of ${CENSUS_FRAME_COUNTS.join(', ')}`); a.frames = f; }
     else if (k === '--preset') { const p = val(); if (p === 'all') a.presets = [...CENSUS_PRESETS]; else if ((CENSUS_PRESETS as readonly string[]).includes(p)) a.presets = [p as CensusPreset]; else usage(`unknown preset ${p}`); }
     else if (k === '--ldd') { a.ldd = Number(val()); if (!Number.isInteger(a.ldd) || a.ldd < 1 || a.ldd > 25) usage('--ldd must be 1..25'); }
     else if (k === '--no-server-objects') a.serverObjects = false;
@@ -167,12 +168,13 @@ let datsCache: import('./lib/draw-census/world.js').Dats | null = null;
  * Build one row's world, stream it, install the gfx preset, replay server objects, and measure each heading.
  * `poses` overrides the rig camera with recorded ones (calibration).
  */
-async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: number; z: number }, headings: number, frames: number,
+async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: number; z: number }, headings: number, framesOverride: number | null,
   objects: ObjectsFixture | null, recorded: LiveRecording['headings'] | null): Promise<RowRun> {
   const { TIER_ROWS } = await import('../packages/renderer/src/dreamweave/gfx/qualityTiers.js');
   const { assembleCensusWorld, openCensusDats, installCensusGfx } = await import('./lib/draw-census/world.js');
   const { frameStep, placeCamera, streamSettled, terrainHeightAt } = await import('./lib/draw-census/frame.js');
   const tier = TIER_ROWS[spec.preset];
+  const frames = framesOverride ?? defaultCensusFrames(spec.preset);
   // The dats are opened once per process (read-only file data; their parsed-file caches are pure).
   datsCache ??= openCensusDats();
   const world = assembleCensusWorld(datsCache, {
@@ -210,16 +212,19 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
   }
   gfx.installation.uninstall();
   const totals = rowTotals(out);
-  return { row: { id: spec.id, preset: spec.preset, ldd: spec.ldd, ratchet: spec.ratchet, effects: gfx.effects, headings: out, totals, estimate: rowEstimate(totals.meanDraws) }, feetY };
+  return { row: { id: spec.id, preset: spec.preset, ldd: spec.ldd, ratchet: spec.ratchet, framesPerHeading: frames, effects: gfx.effects, headings: out, totals, estimate: rowEstimate(totals.meanDraws) }, feetY };
 }
+
+/** A count for the table: a mean k / frames with frames a power of two, so String() prints it exactly (236, 61.25). */
+const cell = (x: number): string => String(x);
 
 function table(r: RowResult): string {
   const buckets = [...new Set(r.headings.flatMap((h) => Object.keys(h.buckets)))].sort();
-  const lines = [`${r.id}  effects: ${r.effects.join(',') || 'none'}  mean ${r.totals.meanDraws}  min ${r.totals.minDraws}  max ${r.totals.maxDraws}  est ${r.estimate.frameMs} ms (${r.estimate.calibration})`];
-  lines.push(['bucket'.padEnd(28), ...r.headings.map((h) => `h${h.heading}`.padStart(6))].join(''));
-  for (const b of buckets) lines.push([b.slice(0, 27).padEnd(28), ...r.headings.map((h) => String(h.buckets[b] ?? 0).padStart(6))].join(''));
-  lines.push(['TOTAL'.padEnd(28), ...r.headings.map((h) => String(h.draws).padStart(6))].join(''));
-  lines.push(['passes'.padEnd(28), ...r.headings.map((h) => String(h.passes.length).padStart(6))].join(''));
+  const lines = [`${r.id}  frames/heading ${r.framesPerHeading}  effects: ${r.effects.join(',') || 'none'}  mean ${r.totals.meanDraws}  min ${r.totals.minDraws}  max ${r.totals.maxDraws}  est ${r.estimate.frameMs} ms (${r.estimate.calibration})`];
+  lines.push(['bucket'.padEnd(28), ...r.headings.map((h) => `h${h.heading}`.padStart(7))].join(''));
+  for (const b of buckets) lines.push([b.slice(0, 27).padEnd(28), ...r.headings.map((h) => cell(h.buckets[b] ?? 0).padStart(7))].join(''));
+  lines.push(['TOTAL'.padEnd(28), ...r.headings.map((h) => cell(h.draws).padStart(7))].join(''));
+  lines.push(['passes'.padEnd(28), ...r.headings.map((h) => String(h.passes.length).padStart(7))].join(''));
   return lines.join('\n');
 }
 
@@ -278,7 +283,7 @@ async function main(): Promise<number> {
     schema: DRAW_CENSUS_SCHEMA, tool: 'draw-census', label: args.label ?? `census-${commit.slice(0, 8)}`, generatedAt: new Date().toISOString(),
     commit, spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
     viewport: { width: 1568, height: 775 }, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
-    headingCount: live ? live.headings.length : args.headings, framesPerHeading: args.frames, poses: live ? 'recorded' : 'rig', serverObjects,
+    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', serverObjects,
     notModeled: notModeled(serverObjects, whyNoObjects), calibration: calibrationInfo(args.spot), rows,
   };
   mkdirSync(OUT_DIR, { recursive: true });

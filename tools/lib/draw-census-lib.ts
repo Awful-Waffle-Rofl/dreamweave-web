@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { DRAW_CENSUS_SRC, CENSUS_CATEGORY_SRC, type DrawCensus } from './scene-census.js';
 import { estimateRealGpu, headingBin, HEADING_BINS } from '../perf-ratchet-lib.js';
 
-export const DRAW_CENSUS_SCHEMA = 1;
+export const DRAW_CENSUS_SCHEMA = 2;
 
 /** Presets in run order (dreamweave/gfx/contract.ts GFX_PRESET_ORDER). */
 export const CENSUS_PRESETS = ['classic', 'low', 'medium', 'high'] as const;
@@ -82,13 +82,18 @@ export interface PassCount { key: string; draws: number }
  * `shadow:<scene root>`, where <root> is the root's name or type and <target> is `screen` or the render target's
  * size. Repeated identical keys in one frame are summed. `take()` returns the frame's passes in first-seen order.
  */
-export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): PassCount[]; uninstall(): void } {
+export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): PassCount[]; takeBuckets(): Record<string, number>; uninstall(): void } {
   const stack: string[] = [];
   const order: string[] = [];
   const counts = new Map<string, number>();
-  const charge = (key: string): void => {
+  const buckets = new Map<string, number>();
+  const catOf = new WeakMap<object, string>();
+  const charge = (key: string, object: THREE.Object3D): void => {
     if (!counts.has(key)) { counts.set(key, 0); order.push(key); }
     counts.set(key, counts.get(key)! + 1);
+    let c = catOf.get(object);
+    if (c === undefined) { c = censusCategory(object); catOf.set(object, c); }
+    buckets.set(c, (buckets.get(c) ?? 0) + 1);
   };
   const r = renderer as unknown as Record<string, unknown> & THREE.WebGLRenderer;
   const ownRender = Object.prototype.hasOwnProperty.call(r, 'render');
@@ -112,13 +117,19 @@ export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): 
     try { return origShadow.apply(this, a); } finally { stack.pop(); }
   };
   r.renderBufferDirect = function (this: unknown, ...a: unknown[]) {
-    charge(stack.length ? stack[stack.length - 1] : 'outside');
+    charge(stack.length ? stack[stack.length - 1] : 'outside', a[4] as THREE.Object3D);
     return (origRBD as (...x: unknown[]) => unknown).apply(this, a);
   } as THREE.WebGLRenderer['renderBufferDirect'];
   return {
     take(): PassCount[] {
       const out = order.map((key) => ({ key, draws: counts.get(key)! }));
       order.length = 0; counts.clear();
+      return out;
+    },
+    /** The frame's draws by census bucket (CENSUS_CATEGORY_SRC), as integer counts; clears them. */
+    takeBuckets(): Record<string, number> {
+      const out = Object.fromEntries(buckets);
+      buckets.clear();
       return out;
     },
     uninstall(): void {
@@ -135,9 +146,11 @@ const drawCensus = new Function(`return (${DRAW_CENSUS_SRC})`)() as
 export const censusCategory = new Function(`return (${CENSUS_CATEGORY_SRC})`)() as (o: THREE.Object3D) => string;
 
 export interface FrameCensus {
+  /** Mean draws per measured frame (exact: frames is a power of two). */
   draws: number;
-  /** DRAW_CENSUS_SRC byCategory, keys sorted. */
+  /** Mean draws per measured frame by census bucket (CENSUS_CATEGORY_SRC), keys sorted, exact. */
   buckets: Record<string, number>;
+  /** DRAW_CENSUS_SRC byBlend (0.1-rounded means). */
   blend: Record<string, number>;
   passes: PassCount[];
   distinctMaterials: number;
@@ -148,34 +161,57 @@ function sortedKeys(o: Record<string, number>): Record<string, number> {
   return Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
 }
 
+/** Allowed measured-frame counts: powers of two, so every per-frame mean is an exact binary fraction. */
+export const CENSUS_FRAME_COUNTS = [1, 2, 4, 8, 16] as const;
 /**
- * Measure a frame: `frame()` runs the whole frame (pre-draw steps and the draw). DRAW_CENSUS_SRC (the source
- * measure-perf evaluates in the page) calls it once as a warm-up, then `frames` times measured, and reports the
- * mean per frame (rounded to 0.1). Passes are attributed over the measured frames only, as a mean per frame;
- * their sum must match the census total (to the rounding).
+ * Default measured frames per heading for a preset. Enhanced presets run work on a cadence (the far shadow
+ * cascade every SH_FAR_EVERY = 4 frames), so a single frame sees it or not depending on its phase; a 4-frame
+ * window sees each phase once. Classic has no cadenced pass (checked: classic at --frames 4 equals --frames 1).
+ */
+export function defaultCensusFrames(preset: CensusPreset): number {
+  return preset === 'classic' ? 1 : 4;
+}
+
+/**
+ * Measure a frame: `frame()` runs the whole frame (pre-draw steps and the draw). One warm-up call, then `frames`
+ * measured calls. Draws, buckets and passes are counted as integers per frame and reported as the MEAN per
+ * measured frame, unrounded: `frames` must be a power of two (CENSUS_FRAME_COUNTS), so every mean is k / frames
+ * exactly, bucket means sum exactly to the total mean, and the ratchet compares exact values. DRAW_CENSUS_SRC
+ * (the source measure-perf evaluates in the page) runs alongside as a cross-check: its 0.1-rounded total and
+ * buckets must equal ours rounded the same way, or this throws.
  */
 export async function measureFrame(renderer: THREE.WebGLRenderer, frame: () => void, frames = 1): Promise<FrameCensus> {
+  if (!(CENSUS_FRAME_COUNTS as readonly number[]).includes(frames)) throw new Error(`frames must be one of ${CENSUS_FRAME_COUNTS.join(', ')}, got ${frames}`);
   const passes = createPassAttribution(renderer);
   const acc = new Map<string, number>();
   const order: string[] = [];
+  const bucketSum = new Map<string, number>();
   let n = 0;
   try {
     const dc = await drawCensus(renderer, frames, async () => {
-      passes.take();
+      passes.take(); passes.takeBuckets();
       frame();
       const taken = passes.take();
+      const tb = passes.takeBuckets();
       if (n++ === 0) return;
       for (const p of taken) {
         if (!acc.has(p.key)) { acc.set(p.key, 0); order.push(p.key); }
         acc.set(p.key, acc.get(p.key)! + p.draws);
       }
+      for (const [k, v] of Object.entries(tb)) bucketSum.set(k, (bucketSum.get(k) ?? 0) + v);
     });
-    const raw = order.reduce((a, k) => a + acc.get(k)!, 0);
-    if (Math.abs(raw / frames - dc.drawsPerFrame) > 0.051) throw new Error(`pass attribution ${raw / frames} != draw census ${dc.drawsPerFrame}`);
-    const per = (x: number): number => Math.round((x / frames) * 10) / 10;
+    if (n !== frames + 1) throw new Error(`measured ${n - 1} frames, expected ${frames}`);
+    const raw = order.reduce((x, k) => x + acc.get(k)!, 0);
+    const round1 = (x: number): number => Math.round(x * 10) / 10;
+    const mean = (x: number): number => x / frames;
+    const buckets = Object.fromEntries([...bucketSum.keys()].sort().map((k) => [k, mean(bucketSum.get(k)!)]));
+    if (round1(mean(raw)) !== dc.drawsPerFrame) throw new Error(`census total ${mean(raw)} != DRAW_CENSUS_SRC ${dc.drawsPerFrame}`);
+    const dcb = sortedKeys(dc.byCategory);
+    const ours = Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, round1(v)]));
+    if (JSON.stringify(ours) !== JSON.stringify(dcb)) throw new Error(`census buckets ${JSON.stringify(ours)} != DRAW_CENSUS_SRC ${JSON.stringify(dcb)}`);
     return {
-      draws: dc.drawsPerFrame, buckets: sortedKeys(dc.byCategory), blend: sortedKeys(dc.byBlend),
-      passes: order.map((key) => ({ key, draws: per(acc.get(key)!) })),
+      draws: mean(raw), buckets, blend: sortedKeys(dc.byBlend),
+      passes: order.map((key) => ({ key, draws: mean(acc.get(key)!) })),
       distinctMaterials: dc.distinctMaterials, distinctGeometries: dc.distinctGeometries,
     };
   } finally {
@@ -232,6 +268,8 @@ export interface RowResult {
   preset: CensusPreset;
   ldd: number;
   ratchet: boolean;
+  /** Measured frames per heading for this row (after one warm-up); every count is the mean over them. */
+  framesPerHeading: number;
   /** Effects in force for the preset (GfxSettings presetEffects), sorted. */
   effects: string[];
   headings: HeadingResult[];
@@ -254,8 +292,8 @@ export interface CensusResult {
   timeOfDay: number;
   dayGroup: number;
   headingCount: number;
-  /** Measured frames per heading (after one warm-up), averaged. */
-  framesPerHeading: number;
+  /** --frames when given (every row), else null: each row uses defaultCensusFrames (rows[].framesPerHeading). */
+  framesOverride: number | null;
   poses: 'rig' | 'recorded';
   serverObjects: { modeled: boolean; fixture: string | null; count: number };
   notModeled: string[];
@@ -307,7 +345,7 @@ export function ratchetLeaves(r: Pick<CensusResult, 'rows'>): Map<string, number
 export function compareCensus(baseline: CensusResult, current: CensusResult): RatchetResult {
   const mismatch: string[] = [];
   const setup = (r: CensusResult) => JSON.stringify({ spot: r.spot, viewport: r.viewport, degMul: r.degMul, timeOfDay: r.timeOfDay,
-    dayGroup: r.dayGroup, headingCount: r.headingCount, framesPerHeading: r.framesPerHeading, poses: r.poses, serverObjects: r.serverObjects, rows: r.rows.map((x) => x.id) });
+    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, serverObjects: r.serverObjects, rows: r.rows.map((x) => `${x.id} x${x.framesPerHeading}`) });
   if (setup(baseline) !== setup(current)) mismatch.push(`setup differs: baseline ${setup(baseline)} vs current ${setup(current)}`);
   const a = ratchetLeaves(baseline), b = ratchetLeaves(current);
   const rises: RatchetDiff[] = [], falls: RatchetDiff[] = [];

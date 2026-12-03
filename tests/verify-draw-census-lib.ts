@@ -11,7 +11,7 @@ import { createStubRenderer } from './_harness/stubGl.js';
 import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import {
   CALIBRATION_EXCLUDE, calibrationPasses, censusRows, checkExitCode, compareCalibrationHeading, compareCensus, createVirtualClock,
-  headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
+  defaultCensusFrames, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
 } from '../tools/lib/draw-census-lib.js';
 
 function camera(): THREE.PerspectiveCamera {
@@ -133,6 +133,53 @@ describe('draw counting (three.js decides, DRAW_CENSUS_SRC counts)', () => {
     expect(r.passes).toEqual([{ key: 'render:Scene>screen', draws: 0.5 }]);
   });
 
+  it('counts a pass that runs every 4th frame, at every phase, as its exact per-frame mean', async () => {
+    // The far shadow cascade's shape: a shadow pass from a carrier render on one frame in four (SH_FAR_EVERY).
+    for (let phase = 0; phase < 4; phase++) {
+      const { renderer } = createStubRenderer(64, 64);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.autoUpdate = false;
+      const scene = new THREE.Scene();
+      const sun = new THREE.DirectionalLight();
+      sun.castShadow = true;
+      scene.add(sun);
+      const m = new THREE.Mesh(box(), new THREE.MeshBasicMaterial());
+      m.name = 'caster';
+      m.castShadow = true;
+      scene.add(m);
+      const cam = camera();
+      const carrier = new THREE.Scene();
+      carrier.name = 'carrier';
+      let frame = 0;
+      carrier.onAfterRender = () => {
+        if (frame % 4 !== phase) return;
+        sun.shadow.needsUpdate = true;
+        renderer.shadowMap.needsUpdate = true;
+        renderer.shadowMap.render([sun], scene, cam);
+      };
+      const r = await measureFrame(renderer, () => {
+        scene.updateMatrixWorld();
+        renderer.render(carrier, cam);
+        renderer.render(scene, cam);
+        frame++;
+      }, defaultCensusFrames('high'));
+      // Pass order is first-seen, which depends on the phase; the counts do not.
+      expect([...r.passes].sort((a, b) => a.key.localeCompare(b.key))).toEqual([
+        { key: 'render:Scene>screen', draws: 1 },
+        { key: 'shadow:Scene', draws: 0.25 },
+      ]);
+      expect(r.draws).toBe(1.25);
+      expect(r.buckets).toEqual({ caster: 1.25 });
+    }
+  });
+
+  it('keeps classic at one measured frame and enhanced presets at four, and refuses a non-power-of-two count', async () => {
+    expect(defaultCensusFrames('classic')).toBe(1);
+    expect(['low', 'medium', 'high'].map((p) => defaultCensusFrames(p as 'low'))).toEqual([4, 4, 4]);
+    const { renderer } = createStubRenderer(64, 64);
+    await expect(measureFrame(renderer, () => renderer.render(new THREE.Scene(), camera()), 3)).rejects.toThrow(/frames must be one of/);
+  });
+
   it('restores the renderer after measuring', async () => {
     const { renderer } = createStubRenderer(64, 64);
     const before = [renderer.render, renderer.renderBufferDirect, renderer.shadowMap.render];
@@ -185,13 +232,13 @@ describe('matrixWalkVisits matches the shipped hidden-subtree skip', () => {
   });
 });
 
-function result(rows: Array<{ id: string; headings: Array<Partial<HeadingResult> & { draws: number; buckets: Record<string, number> }> }>): CensusResult {
+function result(rows: Array<{ id: string; frames?: number; headings: Array<Partial<HeadingResult> & { draws: number; buckets: Record<string, number> }> }>): CensusResult {
   return {
-    schema: 1, tool: 'draw-census', label: 'x', generatedAt: 't', commit: 'c',
+    schema: 2, tool: 'draw-census', label: 'x', generatedAt: 't', commit: 'c',
     spot: { landblock: '0xa9b4', x: 1, z: 2, feetY: 3 }, viewport: { width: 1568, height: 775 }, degMul: 1, timeOfDay: 0.5, dayGroup: 0,
-    headingCount: 1, framesPerHeading: 1, poses: 'rig', serverObjects: { modeled: false, fixture: null, count: 0 }, notModeled: [], calibration: null,
+    headingCount: 1, framesOverride: null, poses: 'rig', serverObjects: { modeled: false, fixture: null, count: 0 }, notModeled: [], calibration: null,
     rows: rows.map((r) => ({
-      id: r.id, preset: 'classic', ldd: 8, ratchet: true, effects: [],
+      id: r.id, preset: 'classic', ldd: 8, ratchet: true, framesPerHeading: r.frames ?? 1, effects: [],
       headings: r.headings.map((h, i) => ({
         heading: i, yaw: 0, sector: 0, blend: {}, distinctMaterials: 0, distinctGeometries: 0,
         passes: [{ key: 'render:Scene>screen', draws: h.draws }], matrixWalk: { visits: 10, recomposes: 5 }, ...h,
