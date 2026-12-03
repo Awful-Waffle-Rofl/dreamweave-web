@@ -14,6 +14,8 @@ origin_of() { printf '%s' "$1" | sed -n 's#^\([a-z][a-z0-9+.-]*://[^/?#]*\).*#\1
 #   - ACJS_EDITION: an explicit assertion, never an override.
 # None set = upstream's behaviour, byte for byte.
 ENV_DIR="${ACJS_ENV_DIR:-/etc/acjs/env}"
+# Set only by the env file below: an ambient SHOW_FRAMERATE in the container must never reach a config.json.
+SHOW_FRAMERATE=""
 EDITION_FILE="${ACJS_EDITION_FILE:-/etc/acjs/edition}"
 env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
 EDITION=""

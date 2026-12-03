@@ -32,6 +32,7 @@
 
 import { acStringHash, getStringPartsFromTable } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { formatStringInfoFloat } from './LinkStatusPanelText.js';
+import { INDICATORS_STRIP_WIDTH } from './FloatyWindowModel.js';
 
 /** SceneTool::m_LastFrameTimes length (float[20], globals.tsv). */
 export const FPS_SAMPLE_COUNT = 20;
@@ -69,7 +70,13 @@ export const FPS_MARGIN_TOP = 2;
  * layer, so `@framerate` showed nothing: the strip covered the whole meter. The meter sits just right of the strip
  * (150 px wide) instead; the strip is movable, but its default is where it covers.
  */
-export const FPS_METER_LEFT = 152;
+export const FPS_METER_LEFT = INDICATORS_STRIP_WIDTH + 2;
+
+/** Move the meter's element out from under the indicator strip. The edge reflow resets it, so call after each one. */
+export function placeFramerateMeter(handle: { elements: Map<number, HTMLElement> }): void {
+  const el = handle.elements.get(FPS_ELEMENT_ID);
+  if (el) el.style.left = `${FPS_METER_LEFT}px`;
+}
 
 /** The ID_SmartBox_FPS fragments from the DAT, else the verbatim fallback. */
 export function framerateMeterTemplate(): readonly string[] {
