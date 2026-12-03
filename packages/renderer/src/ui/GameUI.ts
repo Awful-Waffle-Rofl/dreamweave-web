@@ -544,6 +544,7 @@ import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
+import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -2483,6 +2484,8 @@ export class GameUI {
   private spellbookHighlightedSpellId = 0;
   /** DreamWeave: the spellbook search text (dreamweave/ui/spellbookSearch.ts), kept across panel rebuilds. */
   private spellbookSearchQuery = '';
+  /** DreamWeave: the spellbook's windowed row list; null on other editions and while the panel is closed. */
+  private spellbookVirtual: SpellbookVirtualList<{ id: number; name: string }> | null = null;
   /** BUG.spellbook-school-filter-single-select — the character's
    *  SpellbookFilters bitmask (schools + levels, ui/spellbookFilter.ts).
    *  Round-trips with the server via GameActionSpellbookFilter /
@@ -19436,6 +19439,7 @@ export class GameUI {
         this.magicPanel.remove();
       }
       this.magicPanel = null;
+      this.spellbookVirtual = null;
       this.panelsWindowFrameHandle = null;
     }
   }
@@ -21220,6 +21224,7 @@ export class GameUI {
 
   /** UIElement_ListBox::ScrollToView on the spell's row. */
   private scrollSpellbookRowIntoView(spellId: number): void {
+    if (this.spellbookVirtual && this.magicPanel) { this.spellbookVirtual.scrollToShow(spellId); return; } // a search-excluded spell is a no-op
     const row = this.magicPanel?.querySelector<HTMLElement>(`[data-spell-id="${spellId}"]`);
     const list = row?.parentElement;
     if (!row || !list || row.style.display === 'none') return; // hidden by the DreamWeave search
@@ -21269,9 +21274,11 @@ export class GameUI {
   private renderMagicPanel(): void {
     if (this.pressGuard.defer(this.magicPanel, () => this.renderMagicPanel())) return;
     this.rebuildKeepingScroll(() => this.magicPanel, () => this.renderMagicPanelFresh(), () => this.magicPanelTab);
+    this.spellbookVirtual?.refresh(); // backstop: restoreScroll already dispatches scroll when the offset changes
   }
 
   private renderMagicPanelFresh(): void {
+    this.spellbookVirtual = null;
     // DreamWeave: a rebuild (a learned spell, a filter pick) keeps the caret in the search field.
     const focused = document.activeElement as HTMLInputElement | null;
     const searchFocus = focused?.tagName === 'INPUT' && focused.dataset?.spellbookSearch === '1'
@@ -21311,6 +21318,7 @@ export class GameUI {
         this.magicVisible = false;
         this.magicPanelHandle = null;
         this.magicPanel = null;
+        this.spellbookVirtual = null;
         this.panelsWindowFrameHandle = null;
         this.setPanelsWindowPanel(SPELLBOOK_PANEL, false);
       },
@@ -21491,14 +21499,14 @@ export class GameUI {
     // there), and the selected overlay 0x10000342 (0x06001397, hidden
     // until selected or hovered).
     const lr = this.layoutRenderer;
-    for (let i = 0; i < sorted.length && lr; i++) {
-      const spell = sorted[i];
+    // One row builder for both the eager loop (other editions) and DreamWeave's windowed list.
+    const buildRow = (spell: (typeof sorted)[number]): HTMLElement | null => {
+      if (!lr) return null;
       const row = document.createElement('div');
       Object.assign(row.style, { position: 'relative', width: '280px', height: '32px', cursor: 'pointer' });
       row.dataset.spellId = String(spell.id);
       row.dataset.spellName = spell.name;
-      if (searchShown && !spellMatchesSearch(spell.name, this.spellbookSearchQuery)) row.style.display = 'none';
-      if (!lr.render(0x21000037, row, { subtreeElementId: 0x10000343 })) continue;
+      if (!lr.render(0x21000037, row, { subtreeElementId: 0x10000343 })) return null;
       const overlay = row.querySelector<HTMLElement>('[data-element-id="0x10000342"]');
       const isHighlighted = (): boolean => spell.id === this.spellbookHighlightedSpellId;
       const applyRowBg = (sel: boolean): void => {
@@ -21560,7 +21568,21 @@ export class GameUI {
         // The row carries its spell id (Init_UIItem_Spell_Shortcut stores the spellID), as a bar shortcut does.
         e.dataTransfer?.setData('text/spell-id', `${spell.id}`);
       });
-      spellList.appendChild(row);
+      return row;
+    };
+    let virt: SpellbookVirtualList<(typeof sorted)[number]> | null = null;
+    if (searchShown) {
+      // DreamWeave: only the rows near the viewport exist; the search narrows the item list, not the DOM.
+      virt = createSpellbookVirtualList({
+        list: spellList, rowH: 32, overscan: 8, viewportH: () => spellList.clientHeight || spellListH, buildRow,
+      });
+      virt.setItems(sorted.filter((s) => spellMatchesSearch(s.name, this.spellbookSearchQuery)));
+      this.spellbookVirtual = virt;
+    } else {
+      for (const spell of sorted) {
+        const row = buildRow(spell);
+        if (row) spellList.appendChild(row);
+      }
     }
     // The scrollbar 0x10000296 (0x2100003e:0x10000367, p121 = false): the
     // real UIElement_Scrollbar widget, its blue thumb proportional, so a
@@ -21580,10 +21602,8 @@ export class GameUI {
         value: this.spellbookSearchQuery,
         onInput: (query) => {
           this.spellbookSearchQuery = query;
-          for (const r of spellList.querySelectorAll<HTMLElement>('[data-spell-id]')) {
-            r.style.display = spellMatchesSearch(r.dataset.spellName ?? '', query) ? '' : 'none';
-          }
-          spellList.scrollTop = 0;
+          spellList.scrollTop = 0; // before setItems, so a deep scroll does not build a wasted window
+          virt?.setItems(sorted.filter((s) => spellMatchesSearch(s.name, query)));
           spellList.dispatchEvent(new Event('scroll'));
         },
       });
