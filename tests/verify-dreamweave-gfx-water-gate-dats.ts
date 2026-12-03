@@ -16,11 +16,13 @@ import { WaterField, idOf } from '../packages/renderer/src/dreamweave/gfx/water/
 import { fieldSize } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { scoreWaterHeights } from '../packages/renderer/src/dreamweave/gfx/water/mirrorMath.js';
 import { WaterVisibilityEstimator } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
-import { WATER_MIRROR_VISIBLE_OFF, WATER_MIRROR_VISIBLE_ON } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
+import { WATER_MIRROR_REFINE, WATER_MIRROR_VISIBLE_OFF, WATER_MIRROR_VISIBLE_ON } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
+import { WaterEntryTable } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
 import { WATER_MIRROR_SCORE_MIN_D_M } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
-const W = 1568, H = 775, R = 4;
+const W = 1568, H = 775;
+let R = 4;
 interface Scene { lb: number; x: number; y: number; z: number; quat: [number, number, number, number]; look?: { az: number; alt: number; hfov: number } }
 // tools/lib/gfx-ab-lib.ts SCENES and tools/lib/gfx-ab-expect/water.ts (the telelocs and looks).
 const HOLTBURG_NOON: Scene = { lb: 0xa9b4, x: 84.3, y: 5.0, z: 94, quat: [0.9969, 0, 0, -0.0785] };
@@ -78,6 +80,40 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('w
     new WaterVisibilityEstimator().estimate(sums, best.height, pv, camera.position, field, out, stop);
     return { h: best.height, ...out };
   };
+
+  it('holtburg-river-night yaw path (live flicker6b): a sideways walk at az 326 toggles the gate at most once, as the true share does', () => {
+    // The live sweep turned 2 deg per frame from az 250, alt -6; at frame 37/38 the gate read 1/48 then 0/48 samples
+    // (1.11% then 0) while an offline terrain ray-march still put the river at 2.2% of the screen. Here the draw distance is
+    // the High tier's 15, the camera the scene's chase-boom estimate, and the "truth" a 4096-sample estimate.
+    R = 15;
+    try {
+      const { field, camera } = read({ ...RIVER_NOON, look: { az: 326, alt: -6, hfov: 80 } });
+      const table = new WaterEntryTable().load(field.summaries());
+      const truth = new WaterVisibilityEstimator({ samples: 4096 }), est = new WaterVisibilityEstimator();
+      const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+      const a = (326 * Math.PI) / 180, side = new THREE.Vector3(Math.cos(a), 0, -Math.sin(a));
+      const base = camera.position.clone(), pv = new THREE.Matrix4();
+      const gate = () => { let on: boolean | null = null, toggles = 0; return (v: number) => { const n = v >= (on === false || on === null ? WATER_MIRROR_VISIBLE_ON : WATER_MIRROR_VISIBLE_OFF); if (on !== null && n !== on) toggles++; on = n; return toggles; }; };
+      const g48 = gate(), gRef = gate(), gT = gate();
+      let t48 = 0, tRef = 0, tT = 0;
+      for (let k = 0; k <= 80; k++) {
+        camera.position.copy(base).addScaledVector(side, (k - 40) * 0.25);
+        camera.updateMatrixWorld(true);
+        pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        truth.estimate(table, 28, pv, camera.position, field, o); tT = gT(o.visible);
+        est.estimate(table, 28, pv, camera.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON); t48 = g48(o.visible);
+        est.estimate(table, 28, pv, camera.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE); tRef = gRef(o.visible);
+      }
+      // The view at the walk's centre, without the early stop: the boxes ask for about 177 samples, under the 192 cap.
+      camera.position.copy(base); camera.updateMatrixWorld(true);
+      pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      est.estimate(table, 28, pv, camera.position, field, o, undefined, WATER_MIRROR_REFINE);
+      expect(o.samples).toBeGreaterThanOrEqual(170);
+      expect(tT).toBe(1);
+      expect(t48).toBeGreaterThan(1);
+      expect(tRef).toBeLessThanOrEqual(1);
+    } finally { R = 4; }
+  });
 
   it('holtburg-noon: the river is on screen if nothing hid it, but the hills hide it, so the mirror stays off', () => {
     const g = gate(HOLTBURG_NOON);

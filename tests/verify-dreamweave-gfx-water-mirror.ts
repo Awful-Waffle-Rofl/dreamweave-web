@@ -20,9 +20,9 @@ import type { WaterBlockSummary } from '../packages/renderer/src/dreamweave/gfx/
 import { WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import {
   createMirrorDummy, WATER_MIRROR_LEVERS, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WATER_MIRROR_VISIBLE_OFF,
-  WATER_MIRROR_VISIBLE_ON, WaterMirror, type MirrorUniformSink, type WaterTerrainSource,
+  WATER_MIRROR_REFINE, WATER_MIRROR_VISIBLE_ON, WaterMirror, type MirrorUniformSink, type WaterTerrainSource,
 } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
-import { WaterEntryTable, WaterVisibilityEstimator } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
+import { WATER_VIS_MAX_SAMPLES, WATER_VIS_SAMPLES, WaterEntryTable, WaterVisibilityEstimator } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
 import { WaterField, idOf } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
 import { fieldSize } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -645,12 +645,30 @@ const SCENES = {
     typeAt: (_x: number, vz: number) => (vz <= C ? LAND_T : LAKE_T),
     camera: () => northCamera(C - 1, 3.3, 0),
   },
+  // A one-cell diagonal river at a grazing angle: its block boxes (each a whole block, the river crossing it corner to
+  // corner) cover up to 44% of the screen while the water itself is 1.2-2.7% (a 4096-sample estimate). Rebuilt from the
+  // offline holtburg-river-night case (water 2.2% inside boxes of 53%), where 48 samples read 1/48 or 0/48.
+  thinRiver: {
+    heightAt: () => 28,
+    typeAt: (vx: number, vz: number) => (vz - C >= 1 && Math.abs((vx - C) - (vz - C - 3)) < 1 ? LAKE_T : LAND_T),
+    camera: () => thinRiverCamera(0),
+  },
   pond: { // a 48 m pond 150-200 m out across flat land, seen from 2.3 m: it scores for H, but it is a sliver on screen
     heightAt: () => 10,
     typeAt: (vx: number, vz: number) => (vx >= C && vx <= C + 2 && vz >= C + 6 && vz <= C + 8 ? LAKE_T : LAND_T),
     camera: () => northCamera(C, 12.3, 0),
   },
 } as const;
+
+/** The thinRiver view: 5.8 m over the 28 m water, 30 degrees east of north, 8 degrees down, 1568 x 775, 45 degrees tall; `side` metres to the right. */
+function thinRiverCamera(side: number): THREE.PerspectiveCamera {
+  const c = new THREE.PerspectiveCamera(45, 1568 / 775, 0.5, 4000);
+  const a = (30 * Math.PI) / 180, b = (-8 * Math.PI) / 180;
+  c.position.set(C * 24 + 12 + side * Math.cos(a), 33.8, C * 24 + 12 - side * Math.sin(a));
+  c.lookAt(c.position.x + Math.sin(a) * Math.cos(b), c.position.y + Math.sin(b), c.position.z + Math.cos(a) * Math.cos(b));
+  c.updateMatrixWorld(true);
+  return c;
+}
 
 function gateSetup(scene: keyof typeof SCENES, o: { R?: number; realClock?: boolean } = {}) {
   const sc = SCENES[scene];
@@ -688,6 +706,164 @@ describe('water mirror: the visibility gate', () => {
       expect(s.uniforms.mirrorOn.value).toBe(1);
     });
   }
+
+  it('a thin river inside large block boxes stays on along a sideways walk, where 48 samples alone would toggle', () => {
+    const sc = SCENES.thinRiver;
+    const field = fieldOf(sc.heightAt, sc.typeAt);
+    const table = new WaterEntryTable().load(field.summaries());
+    const est = new WaterVisibilityEstimator(), truth = new WaterVisibilityEstimator({ samples: 4096 });
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    const pv = new THREE.Matrix4();
+    const gate = () => { let on: boolean | null = null, toggles = 0; return (v: number) => { const n = v >= (on === false || on === null ? WATER_MIRROR_VISIBLE_ON : WATER_MIRROR_VISIBLE_OFF); if (on !== null && n !== on) toggles++; on = n; return toggles; }; };
+    const base = gate(), refined = gate(), real = gate();
+    let tb = 0, tr = 0, tt = 0, maxBoxes = 0, minTruth = 1, maxTruth = 0, toppedUp = 0;
+    for (let k = 0; k <= 80; k++) { // 20 m in 0.25 m steps (the gate's re-evaluation distance)
+      const cam = thinRiverCamera((k - 40) * 0.25);
+      pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      truth.estimate(table, 28, pv, cam.position, field, o);
+      tt = real(o.visible); minTruth = Math.min(minTruth, o.visible); maxTruth = Math.max(maxTruth, o.visible);
+      est.estimate(table, 28, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON);
+      tb = base(o.visible);
+      if (o.clear > 0) maxBoxes = Math.max(maxBoxes, (o.visible / o.clear) * o.samples);
+      est.estimate(table, 28, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE);
+      tr = refined(o.visible);
+      if (o.samples > WATER_VIS_SAMPLES) toppedUp++;
+      expect(o.samples).toBeLessThanOrEqual(WATER_VIS_MAX_SAMPLES);
+      // Accuracy without the early stop: the refined estimate is within 1.5% of the screen of the 4096-sample one.
+      truth.estimate(table, 28, pv, cam.position, field, o);
+      const t = o.visible;
+      est.estimate(table, 28, pv, cam.position, field, o, undefined, WATER_MIRROR_REFINE);
+      expect(Math.abs(o.visible - t), `k ${k}`).toBeLessThanOrEqual(0.015);
+    }
+    // The fixture is what it claims: thin water (1-3% of the screen, always over the on threshold) in boxes over 40%.
+    expect(maxBoxes).toBeGreaterThan(0.4);
+    expect([minTruth > WATER_MIRROR_VISIBLE_ON, maxTruth < 0.03]).toEqual([true, true]);
+    expect(tt).toBe(0); // truly on the whole way
+    expect(tb).toBeGreaterThan(1); // 48 samples alone flip the gate
+    expect(tr).toBe(0); // the top-up keeps it on
+    expect(toppedUp).toBeGreaterThan(0);
+  });
+
+  it('through the mirror: the thin-river walk keeps the gate on at every step (the mirror passes WATER_MIRROR_REFINE)', async () => {
+    const s = gateSetup('thinRiver');
+    let f = 1;
+    s.mirror.before(s.at(f++)); s.mirror.after();
+    for (const c of s.r.compiles) c.resolve();
+    await flush();
+    const off: number[] = [];
+    for (let k = 0; k <= 80; k++) {
+      s.mirror.before(s.at(f++, { camera: thinRiverCamera((k - 40) * 0.25) })); s.mirror.after();
+      if (/too-little|occluded/.test(s.mirror.report().reason)) off.push(k);
+    }
+    expect(off).toEqual([]);
+  });
+
+  it('the early stop stays on during the top-up: an estimate that reaches 2 x on mid-top-up ends short of what it asked for', () => {
+    const sc = SCENES.thinRiver;
+    const field = fieldOf(sc.heightAt, sc.typeAt);
+    const table = new WaterEntryTable().load(field.summaries());
+    const est = new WaterVisibilityEstimator(), full = new WaterVisibilityEstimator();
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }, f = { ...o };
+    const pv = new THREE.Matrix4();
+    const below = WATER_MIRROR_REFINE.below;
+    let stoppedShort = 0;
+    for (let k = 0; k <= 80; k++) {
+      const cam = thinRiverCamera((k - 40) * 0.25);
+      pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      // The top-up's own target for this view: the no-early-stop run's sample count.
+      full.estimate(table, 28, pv, cam.position, field, f, undefined, WATER_MIRROR_REFINE);
+      est.estimate(table, 28, pv, cam.position, field, o, below, WATER_MIRROR_REFINE);
+      if (o.samples > WATER_VIS_SAMPLES && o.samples < f.samples) {
+        expect(o.visible, `k ${k}`).toBeGreaterThanOrEqual(below);
+        stoppedShort++;
+      }
+    }
+    expect(stoppedShort).toBeGreaterThan(0);
+  });
+
+  it('the top-up is judged on the VISIBLE share: a lake mostly hidden behind a wall (projected far over 2 x on) is topped up', () => {
+    // Water from 48 m out at 0 m, a 68 m wall 24 m before it, seen from 8 m looking 10 degrees down (offline: projected
+    // 26%, visible 0.6%). A top-up judged on the water share (projected) would never run here.
+    const S0 = 2;
+    const field = fieldOf((_x, vz) => (vz >= C + S0 ? 0 : vz === C + S0 - 1 ? 68 : 2), (_x, vz) => (vz >= C + S0 ? LAKE_T : LAND_T), 8);
+    const table = new WaterEntryTable().load(field.summaries());
+    const cam = new THREE.PerspectiveCamera(45, 1568 / 775, 0.5, 4000);
+    cam.position.set(C * 24 + 12, 8, C * 24 + 12);
+    const b = (-10 * Math.PI) / 180;
+    cam.lookAt(cam.position.x, cam.position.y + Math.sin(b), cam.position.z + Math.cos(b)); cam.updateMatrixWorld(true);
+    const pv = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    new WaterVisibilityEstimator().estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE);
+    expect(o.projected).toBeGreaterThan(5 * WATER_MIRROR_REFINE.below);
+    expect(o.visible).toBeLessThan(WATER_MIRROR_REFINE.below);
+    expect(o.samples).toBeGreaterThan(WATER_VIS_SAMPLES);
+  });
+
+  it('worst case: a lake hidden by a wall just before its shore, every sample water and hidden late, forced to the cap', () => {
+    // Water 288-384 m out at 0 m behind a 68 m wall 24 m before it, seen from 8 m: every sample lands on water, and its
+    // line of sight runs over flat land until the wall, near its end. The refine below is forced so the top-up runs to
+    // the cap (the real rule asks for the cap only when the boxes cover 57.6% or more of the screen).
+    const S0 = 12;
+    const inLake = (vz: number) => vz >= C + S0 && vz < C + S0 + 4;
+    const field = fieldOf((_x, vz) => (inLake(vz) ? 0 : vz === C + S0 - 1 ? 68 : 2), (_x, vz) => (inLake(vz) ? LAKE_T : LAND_T), 8);
+    const table = new WaterEntryTable().load(field.summaries());
+    const cam = new THREE.PerspectiveCamera(45, 1568 / 775, 0.5, 4000);
+    cam.position.set(C * 24 + 12, 8, C * 24 + 12);
+    const b = (-2 * Math.PI) / 180;
+    cam.lookAt(cam.position.x, cam.position.y + Math.sin(b), cam.position.z + Math.cos(b)); cam.updateMatrixWorld(true);
+    const pv = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const est = new WaterVisibilityEstimator();
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    const forced = { below: 1, perSample: 1e-6 };
+    est.estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, forced);
+    expect([o.samples, o.water, o.clear]).toEqual([WATER_VIS_MAX_SAMPLES, WATER_VIS_MAX_SAMPLES, 0]);
+    for (let i = 0; i < 500; i++) est.estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, forced); // warm-up
+    const rounds: number[] = [];
+    for (let r = 0; r < 3; r++) {
+      const ts: number[] = [];
+      for (let i = 0; i < 1000; i++) { const t0 = performance.now(); est.estimate(table, 0, pv, cam.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, forced); ts.push(performance.now() - t0); }
+      ts.sort((x, y) => x - y);
+      rounds.push(ts[500]);
+    }
+    const best = Math.min(...rounds);
+    // eslint-disable-next-line no-console
+    console.log(`water mirror gate, worst case (hidden lake, ${WATER_VIS_MAX_SAMPLES} samples, radius 8): round medians ${rounds.map((m) => m.toFixed(4)).join(' / ')} ms`);
+    // Measured 2026-12-03: best round medians 0.21-0.23 ms under vitest; the same fixture under plain tsx reads 0.094 ms
+    // (the transform or worker roughly doubles this hot loop). The bound guards the cap, not a budget: an uncapped top-up
+    // or a larger cap moves it well past this. The typical borderline view is the 0.05 ms test above.
+    expect(best).toBeLessThan(process.env.CI ? 1 : 0.3);
+  });
+
+  it('the top-up continues the same sequence and respects its cap', () => {
+    const sc = SCENES.thinRiver;
+    const field = fieldOf(sc.heightAt, sc.typeAt);
+    const table = new WaterEntryTable().load(field.summaries());
+    const est = new WaterVisibilityEstimator();
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    const pv = new THREE.Matrix4();
+    let checked = 0;
+    for (let k = 0; k <= 80; k++) {
+      const cam = thinRiverCamera((k - 40) * 0.25);
+      pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      est.estimate(table, 28, pv, cam.position, field, o, undefined, WATER_MIRROR_REFINE);
+      const n = o.samples, clear = o.clear;
+      if (n <= WATER_VIS_SAMPLES) continue;
+      // The first n samples of a plain n-sample run are the same points: identical counts.
+      const water = o.water, projected = o.projected, visible = o.visible;
+      const plain = new WaterVisibilityEstimator({ samples: n });
+      plain.estimate(table, 28, pv, cam.position, field, o);
+      expect([o.samples, o.clear, o.water, o.projected, o.visible]).toEqual([n, clear, water, projected, visible]);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(0);
+    // A tiny per-sample resolution asks for far more than the cap: the cap holds.
+    const cam = thinRiverCamera(0);
+    pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    est.estimate(table, 28, pv, cam.position, field, o, undefined, { below: 1, perSample: 1e-6 });
+    expect(o.samples).toBe(WATER_VIS_MAX_SAMPLES);
+    expect(WATER_VIS_MAX_SAMPLES).toBe(192); // 192 x 0.003 = 57.6% of the screen at full resolution (the real need: about 177)
+    expect(WATER_MIRROR_REFINE).toEqual({ below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2 });
+  });
 
   it('a lone far pond is skipped as too little, even in plain sight', () => {
     const s = gateSetup('pond');
@@ -917,6 +1093,41 @@ describe('water mirror: the visibility gate', () => {
 
   it('timing at radius 25 (the maximum draw distance, 51 x 51 blocks): the best round median stays inside 0.15 ms', () => {
     expect(timeGate(25)).toBeLessThan(process.env.CI ? 2 : 0.15);
+  });
+
+  /** The borderline case: two thin-river positions where the top-up runs (89 and 101 samples; no early stop). */
+  const timeBorderline = (R: number) => {
+    const sc = SCENES.thinRiver;
+    const field = fieldOf(sc.heightAt, sc.typeAt, R);
+    const s = setup({ summariesFn: () => field.summaries(), terrain: sourceOf(field), realClock: true });
+    const cams = [thinRiverCamera(-0.25), thinRiverCamera(-2.25)];
+    // Both views are borderline: the estimate tops up past the base samples there (so this times the top-up).
+    const table = new WaterEntryTable().load(field.summaries()), est = new WaterVisibilityEstimator(), pv = new THREE.Matrix4();
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    for (const c of cams) {
+      pv.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse);
+      est.estimate(table, 28, pv, c.position, field, o, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE);
+      expect(o.samples).toBeGreaterThan(WATER_VIS_SAMPLES);
+    }
+    let f = 1;
+    const times: number[] = [];
+    for (let i = 0; i < 2000; i++) {
+      s.mirror.before(s.ctx(f++, { camera: cams[i & 1] })); s.mirror.after();
+      if (i >= 500) times.push(s.mirror.report().gateMs);
+    }
+    times.sort((a, b) => a - b);
+    const med = times[times.length >> 1];
+    // eslint-disable-next-line no-console
+    console.log(`water mirror gate, borderline thin river, radius ${R}: median ${med.toFixed(4)} ms, p95 ${times[Math.floor(times.length * 0.95)].toFixed(4)} ms`);
+    return med;
+  };
+
+  it('borderline timing at radius 8: the top-up keeps the gate median inside 0.05 ms', () => {
+    expect(timeBorderline(8)).toBeLessThan(process.env.CI ? 0.25 : 0.05);
+  });
+
+  it('borderline timing at radius 25: inside 0.15 ms', () => {
+    expect(timeBorderline(25)).toBeLessThan(process.env.CI ? 2 : 0.15);
   });
 
   it('a new plane earns the on threshold again: the old plane\'s hysteresis does not carry over to a different H', async () => {
