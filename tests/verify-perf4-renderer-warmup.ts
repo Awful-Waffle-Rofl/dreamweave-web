@@ -1425,6 +1425,8 @@ describe('W1 (?warmslice=) - the batched cover warm (KHR)', () => {
     expect(perfSwitchOn('warmslice', { ...base, urlOverrides: false })).toBe(true);
     expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false })).toBe(false);
     expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false, search: '?warmslice=1' })).toBe(true);
+    expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false, search: '?warmslice=1', urlOverrides: false })).toBe(false);
+    expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false, search: '?warmslice=0' })).toBe(false);
     expect(perfSwitchOn('warmslice', { ...base, search: '?warmslice=0', urlOverrides: false })).toBe(false);
     expect(perfSwitchOn('warmslice', { ...base, dreamWeave: false, dreamWeaveDefault: true })).toBe(false);
     for (const v of ['0', 'false', 'off', 'no']) expect(perfSwitchOn('warmslice', { ...base, search: `?warmslice=${v}`, dreamWeaveDefault: true })).toBe(false);

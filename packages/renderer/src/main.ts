@@ -2769,7 +2769,7 @@ async function main() {
         if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); fadedVariants.set(material, v); }
         return v;
       },
-      // DreamWeave W1 (?warmslice=, off by default until measured): the cover warm compiles in budgeted batches.
+      // DreamWeave W1 (?warmslice=, on by default in DreamWeave; =0 turns it off): the cover warm compiles in budgeted batches.
       coverBatches: isDreamWeave() && warmSliceOn(),
     });
     const warm = rendererWarmup;
