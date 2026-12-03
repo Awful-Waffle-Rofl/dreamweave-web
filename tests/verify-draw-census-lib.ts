@@ -11,7 +11,7 @@ import { createStubRenderer } from './_harness/stubGl.js';
 import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import {
   CALIBRATION_EXCLUDE, calibrationPasses, censusRows, checkExitCode, compareCalibrationHeading, compareCensus, createVirtualClock,
-  defaultCensusFrames, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
+  DRAW_CENSUS_SCHEMA, LIVE_RECORDING_SCHEMA, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, type LiveRecording, headingSector, headingYaw, matrixWalkVisits, measureFrame, type CensusResult, type HeadingResult,
 } from '../tools/lib/draw-census-lib.js';
 
 function camera(): THREE.PerspectiveCamera {
@@ -232,16 +232,19 @@ describe('matrixWalkVisits matches the shipped hidden-subtree skip', () => {
   });
 });
 
-function result(rows: Array<{ id: string; frames?: number; headings: Array<Partial<HeadingResult> & { draws: number; buckets: Record<string, number> }> }>): CensusResult {
+const CLASSIC_CONFIG = { degradeDistance: 25, adaptiveDegradeBias: -0.5, adaptiveDegrade: true, buildingDetailTextures: false };
+
+function result(rows: Array<{ id: string; frames?: number; walk?: number; config?: typeof CLASSIC_CONFIG; headings: Array<Partial<HeadingResult> & { draws: number; buckets: Record<string, number> }> }>): CensusResult {
   return {
-    schema: 2, tool: 'draw-census', label: 'x', generatedAt: 't', commit: 'c',
+    schema: DRAW_CENSUS_SCHEMA, tool: 'draw-census', label: 'x', generatedAt: 't', commit: 'c',
+    dats: { portal: { file: 'client_portal.dat', bytes: 100, headSha256: 'aa' }, cell: { file: 'client_cell_1.dat', bytes: 200, headSha256: 'bb' } },
     spot: { landblock: '0xa9b4', x: 1, z: 2, feetY: 3 }, viewport: { width: 1568, height: 775 }, degMul: 1, timeOfDay: 0.5, dayGroup: 0,
     headingCount: 1, framesOverride: null, poses: 'rig', serverObjects: { modeled: false, fixture: null, count: 0 }, notModeled: [], calibration: null,
     rows: rows.map((r) => ({
-      id: r.id, preset: 'classic', ldd: 8, ratchet: true, framesPerHeading: r.frames ?? 1, effects: [],
+      id: r.id, preset: 'classic', ldd: 8, ratchet: true, framesPerHeading: r.frames ?? 1, config: r.config ?? CLASSIC_CONFIG, effects: [],
       headings: r.headings.map((h, i) => ({
         heading: i, yaw: 0, sector: 0, blend: {}, distinctMaterials: 0, distinctGeometries: 0,
-        passes: [{ key: 'render:Scene>screen', draws: h.draws }], matrixWalk: { visits: 10, recomposes: 5 }, ...h,
+        passes: [{ key: 'render:Scene>screen', draws: h.draws }], matrixWalk: { visits: r.walk ?? 10, recomposes: 5 }, ...h,
       })),
       totals: { meanDraws: 0, maxDraws: 0, minDraws: 0, meanPasses: 1 }, estimate: { frameMs: 0, fps: 0, calibration: 'uncalibrated' },
     })),
@@ -290,12 +293,62 @@ describe('ratchet', () => {
   });
 
   it('a matrix-walk rise fails too', () => {
-    const c = compareCensus(base, result([{ id: 'classic@ldd8', headings: [{ draws: 10, buckets: { 'staticinst_#': 6, terrainpool: 4 }, matrixWalk: { visits: 11, recomposes: 5 } }] }]));
+    const c = compareCensus(base, result([{ id: 'classic@ldd8', walk: 11, headings: [{ draws: 10, buckets: { 'staticinst_#': 6, terrainpool: 4 } }] }]));
     expect(c.rises.map((d) => d.path)).toEqual(['classic@ldd8/h0/matrixWalk/visits']);
+    expect(checkExitCode(c)).toBe(3);
   });
+
+  it('a change in one pass key alone (same total, same buckets) is a rise and a fall, and fails', () => {
+    const cur = result([{ id: 'classic@ldd8', headings: [{ draws: 10, buckets: { 'staticinst_#': 6, terrainpool: 4 }, passes: [{ key: 'render:Scene>rt8x8', draws: 10 }] }] }]);
+    const c = compareCensus(base, cur);
+    expect(c.mismatch).toEqual([]);
+    expect(c.rises).toEqual([{ path: 'classic@ldd8/h0/pass/render:Scene>rt8x8', baseline: 0, current: 10 }]);
+    expect(c.falls).toEqual([{ path: 'classic@ldd8/h0/pass/render:Scene>screen', baseline: 10, current: 0 }]);
+    expect(checkExitCode(c)).toBe(3);
+  });
+
+  // Each setup field alone, with every leaf equal: exactly one mismatch, naming the field, and exit 3.
+  const same = (): CensusResult => result([{ id: 'classic@ldd8', headings: [{ draws: 10, buckets: { 'staticinst_#': 6, terrainpool: 4 } }] }]);
+  const variants: Array<[string, (r: CensusResult) => CensusResult]> = [
+    ['framesPerHeading', (r) => ({ ...r, rows: r.rows.map((x) => ({ ...x, framesPerHeading: 4 })) })],
+    ['viewport', (r) => ({ ...r, viewport: { width: 1280, height: 800 } })],
+    ['spot', (r) => ({ ...r, spot: { ...r.spot, x: 2 } })],
+    ['schema', (r) => ({ ...r, schema: r.schema - 1 })],
+    ['dats', (r) => ({ ...r, dats: { ...r.dats, cell: { ...r.dats.cell, headSha256: 'cc' } } })],
+    ['config', (r) => ({ ...r, rows: r.rows.map((x) => ({ ...x, config: { ...x.config, degradeDistance: 50 } })) })],
+  ];
+  for (const [field, change] of variants) {
+    it(`only ${field} differing is a setup mismatch and fails, with no leaf diffs`, () => {
+      const c = compareCensus(base, change(same()));
+      expect(c.rises).toEqual([]);
+      expect(c.falls).toEqual([]);
+      expect(c.mismatch.length).toBe(1);
+      expect(c.mismatch[0]).toContain(field === 'framesPerHeading' || field === 'config' ? 'rows' : field);
+      expect(checkExitCode(c)).toBe(3);
+    });
+  }
 });
 
 describe('calibration', () => {
+  const live = (over: Partial<LiveRecording>): LiveRecording => ({
+    schema: LIVE_RECORDING_SCHEMA, tool: 'draw-census-live', label: 'l', commit: 'c', recordedAt: 't',
+    spot: { landblock: '0xa9b4', x: 1, z: 2, feetY: 3 }, preset: 'classic', ldd: 8, degMul: 1, timeOfDay: 0.5, dayGroup: 0,
+    viewport: { width: 1568, height: 775 }, frames: 30, objectFixture: null,
+    config: { degradeDistance: 100, adaptiveDegradeBias: 1, adaptiveDegrade: true, buildingDetailTextures: true },
+    effective: { degradeDistanceShift: true, effectiveDegradeDistance: 100, bias: 1, degMul: 1 }, headings: [], ...over,
+  });
+
+  it('replays the Config rows the live page recorded, not the tier row', () => {
+    const rec = live({});
+    const spec = calibrationRowSpec(rec);
+    expect(spec).toEqual({ id: 'classic@ldd8-recorded', preset: 'classic', ldd: 8, ratchet: false, config: rec.config });
+    expect(spec.config).not.toEqual(tierConfigRows({ degradeDistance: 25, adaptiveDegradeBias: -0.5, adaptiveDegrade: true, buildingDetailTextures: false }));
+  });
+
+  it('refuses a recording that predates the Config rows', () => {
+    expect(() => calibrationRowSpec(live({ schema: 1, config: undefined as never }))).toThrow(/re-record/);
+  });
+
   it('passes inside tolerance and judges only buckets of 20 or more draws', () => {
     const row = compareCalibrationHeading(0, { 'staticinst_#': 100, terrainpool: 10, 'particles_#': 400 }, { 'staticinst_#': 106, terrainpool: 3 });
     expect(row.total).toEqual({ live: 110, census: 109, ok: true }); // particles excluded
@@ -320,6 +373,22 @@ describe('calibration', () => {
   it('excludes particles, scripts, markers and the player by name', () => {
     for (const k of ['particles_#', 'static_script_#', 'scenery_script_#', 'quest-marker-warmup', 'patrol-markers', 'player_character']) expect(CALIBRATION_EXCLUDE.test(k)).toBe(true);
     for (const k of ['staticinst_#', 'part', 'envcell_#', 'terrainpool', 'dw-horizon-sector']) expect(CALIBRATION_EXCLUDE.test(k)).toBe(false);
+  });
+});
+
+describe('effect evidence', () => {
+  it('names a listed effect that left no evidence, and nothing for one that drew', () => {
+    const info = {
+      water: { mirror: { rendered: false, reason: 'too-little' } }, sky: { pending: true, state: 'baking', lastReason: 'building', inScene: false },
+      skydetail: { pending: true }, shadows: { near: { calls: 47 } },
+    };
+    expect(effectGaps('high@ldd15', ['shadows', 'sky', 'skydetail', 'watermirror'], info)).toEqual([
+      'high@ldd15: water mirror pass not drawn (gate: too-little)',
+      'high@ldd15: star veil not drawn (sky state baking, gate building)',
+      'high@ldd15: sky detail bakes pending (async bakes never settle in Node): dome and disc detail not applied',
+    ]);
+    expect(effectGaps('low@ldd8', ['sky'], { sky: { pending: false, inScene: true } })).toEqual([]);
+    expect(effectGaps('classic@ldd8', [], info)).toEqual([]);
   });
 });
 

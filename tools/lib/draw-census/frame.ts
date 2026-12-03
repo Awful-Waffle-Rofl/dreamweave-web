@@ -10,7 +10,7 @@ import { TerrainCollision } from '../../../packages/shared/src/physics/TerrainCo
 import { RetailCameraRig } from '../../../packages/renderer/src/scene/RetailCameraRig.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_VIEWER_UP } from '../../../packages/renderer/src/scene/RetailCamera.js';
 import { cameraGateView } from '../../../packages/renderer/src/scene/IndoorView.js';
-import { applySurfaceCellVisibility, type SurfaceCellClip, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
+import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceCellClip, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { setCellStencilClip } from '../../../packages/renderer/src/world/PortalPunch.js';
 import type { CensusWorld } from './world.js';
 
@@ -26,6 +26,8 @@ export interface FrameState {
   feetY: number;
   /** main.ts currentSurfaceCellId: 0 outdoors. */
   surfaceCellId: number;
+  /** The replayed server objects (ServerObjectManager), or null when none are modeled. */
+  objects?: { updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void } | null;
 }
 
 /** main.ts:3102-3123 feedTerrainCollision, into a collision of the census's own (the player's ground height). */
@@ -114,7 +116,7 @@ const applied = new WeakMap<CensusWorld, number>();
  * One frame's pre-draw work for a parked outdoor player (main.ts frameStep, in its order):
  *   :21973 updateBuildingShells; :22178-22194 sky follows the camera, viewer light off outdoors;
  *   :22346 / :2932-2968 surface-cell visibility (outdoors: no current cell, empty PVS, camera portal gate,
- *   doorway clip on); :22469-22481 degrade levels for parts, the three pools and cell furniture.
+ *   doorway clip on); :22352-22358 server objects in env cells follow their cell; :22469-22481 degrade levels for parts, the three pools and cell furniture.
  * Then SceneManager.render (frameHook / indoor / plain, SceneManager.ts:373-386).
  */
 export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void {
@@ -147,6 +149,9 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
     surfaceCellClip.enabled = true;
     applySurfaceCellVisibility(lbo.surfaceCellRegistry, -1, emptyPvs, surfaceView, surfaceCellClip);
   }
+  // main.ts:22352-22358 (DECOMP.interior-objects-culled) - an env-cell object draws only with its cell, so it
+  // follows the cell pass just run (outdoors: no dungeon stream, the surface building-cell rule only).
+  st.objects?.updateInteriorVisibility((cellId) => objectCellDrawn(cellId, null, lbo.surfaceCellRegistry));
 
   // main.ts:22469-22481 - degrade levels from the camera position.
   world.degradeLod.tick(dt);

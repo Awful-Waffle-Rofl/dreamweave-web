@@ -31,14 +31,15 @@
  * Determinism: two runs on one commit write byte-identical JSON apart from `label` and `generatedAt`.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import {
-  CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, defaultCensusFrames, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
+  CALIBRATION_AGE_PATHS, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
   calibrationPasses, compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
-  type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type HeadingResult, type RowResult,
+  type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
 } from './lib/draw-census-lib.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -59,26 +60,8 @@ const SETTLE_FRAMES = 60;
 const FRAME_MS = 1000 / 60;
 /** performance.now for the tool's own wall-time report, saved before the virtual clock replaces it. */
 const realNow = performance.now.bind(performance);
-const clock = createVirtualClock();
 
-/** A live recording (tools/draw-census-live.ts output). */
-export interface LiveRecording {
-  schema: number;
-  tool: 'draw-census-live';
-  label: string;
-  commit: string;
-  recordedAt: string;
-  spot: { landblock: string; x: number; z: number; feetY: number };
-  preset: CensusPreset;
-  ldd: number;
-  degMul: number;
-  timeOfDay: number;
-  dayGroup: number;
-  viewport: { width: number; height: number };
-  frames: number;
-  objectFixture: string | null;
-  headings: Array<{ heading: number; yaw: number; matrixWorld: number[]; projectionMatrix: number[]; draws: number; buckets: Record<string, number> }>;
-}
+export type { LiveRecording } from './lib/draw-census-lib.js';
 
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
@@ -117,13 +100,20 @@ function git(args: string[]): string {
   try { return execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 }
 
+function gitOk(args: string[]): boolean {
+  try { execFileSync('git', args, { cwd: REPO, stdio: 'ignore' }); return true; } catch { return false; }
+}
+
 const spotName = (spot: number): string => `0x${spot.toString(16).padStart(4, '0')}`;
 const fixtureBase = (spot: number): string => spot.toString(16).padStart(4, '0');
 
 /** What the census never sees (route these to live runs). */
-function notModeled(serverObjects: CensusResult['serverObjects'], why: string | null): string[] {
+function notModeled(serverObjects: CensusResult['serverObjects'], why: string | null, gaps: readonly string[]): string[] {
   return [
-    ...(serverObjects.modeled ? ['server objects stand in their CreateObject pose: no animation, movement or spawning'] : [`server objects (${why})`]),
+    ...gaps,
+    ...(serverObjects.modeled
+      ? ['server objects stand in their CreateObject pose: no animation, movement, spawning, or later appearance updates; object maintenance (cells leaving the world) is not run']
+      : [`server objects (${why})`]),
     'the player figure and its wielded items',
     'particles, static and scenery scripts, nametags and markers',
     'GC and allocation; game-code JS (animation, physics, network, UI/DOM, picking raycasts)',
@@ -148,20 +138,36 @@ function loadObjects(path: string): ObjectsFixture {
 }
 
 /** Calibration metadata recorded by a passing --calibrate. */
-interface CalibrationRecord { liveLabel: string; liveCommit: string; recordedAt: string; censusCommit: string; passed: boolean }
+interface CalibrationRecord { liveLabel: string; liveCommit: string; recordedAt: string; censusCommit: string; passed: boolean; preset: CensusPreset; ldd: number }
 
+/**
+ * The spot's calibration record, aged by commits since it was taken that touch the renderer or the census
+ * (CALIBRATION_AGE_PATHS). It validated one preset at one draw distance; other rows are not calibrated.
+ */
 function calibrationInfo(spot: number): CensusResult['calibration'] {
   const path = join(FIXTURE_DIR, `calibration-${fixtureBase(spot)}.json`);
   if (!existsSync(path)) return null;
   const c = JSON.parse(readFileSync(path, 'utf8')) as CalibrationRecord;
-  const count = git(['rev-list', '--count', `${c.censusCommit}..HEAD`]);
+  const count = gitOk(['merge-base', '--is-ancestor', c.censusCommit, 'HEAD'])
+    ? git(['rev-list', '--count', `${c.censusCommit}..HEAD`, '--', ...CALIBRATION_AGE_PATHS]) : '';
   const age = count === '' ? null : Number(count);
   const warn = age === null ? `calibration commit ${c.censusCommit} is not an ancestor of HEAD`
-    : age > CALIBRATION_STALE_COMMITS ? `calibration is ${age} commits old (over ${CALIBRATION_STALE_COMMITS}): recalibrate (tools/draw-census-live.ts, then --calibrate)` : null;
-  return { file: `tests/fixtures/draw-census/calibration-${fixtureBase(spot)}.json`, recordedAtCommit: c.censusCommit, ageCommits: age, warn };
+    : age > CALIBRATION_STALE_COMMITS ? `calibration is ${age} renderer/census commits old (over ${CALIBRATION_STALE_COMMITS}): recalibrate (tools/draw-census-live.ts, then --calibrate)` : null;
+  return { file: `tests/fixtures/draw-census/calibration-${fixtureBase(spot)}.json`, recordedAtCommit: c.censusCommit, ageCommits: age, preset: c.preset, ldd: c.ldd, warn };
 }
 
-interface RowRun { row: RowResult; feetY: number }
+/** Size and a hash of the first DAT_HEAD_BYTES of a dat file (the dat symlink is followed). */
+function datIdentity(path: string): DatIdentity {
+  const bytes = statSync(path).size;
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.alloc(Math.min(DAT_HEAD_BYTES, bytes));
+    readSync(fd, buf, 0, buf.length, 0);
+    return { file: path.slice(path.lastIndexOf('/') + 1), bytes, headSha256: createHash('sha256').update(buf).digest('hex') };
+  } finally { closeSync(fd); }
+}
+
+interface RowRun { row: RowResult; feetY: number; gaps: string[] }
 let datsCache: import('./lib/draw-census/world.js').Dats | null = null;
 
 /**
@@ -173,46 +179,60 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
   const { TIER_ROWS } = await import('../packages/renderer/src/dreamweave/gfx/qualityTiers.js');
   const { assembleCensusWorld, openCensusDats, installCensusGfx } = await import('./lib/draw-census/world.js');
   const { frameStep, placeCamera, streamSettled, terrainHeightAt } = await import('./lib/draw-census/frame.js');
-  const tier = TIER_ROWS[spec.preset];
+  const config = spec.config ?? tierConfigRows(TIER_ROWS[spec.preset] as Record<string, unknown>);
   const frames = framesOverride ?? defaultCensusFrames(spec.preset);
-  // The dats are opened once per process (read-only file data; their parsed-file caches are pure).
-  datsCache ??= openCensusDats();
-  const world = assembleCensusWorld(datsCache, {
-    blockX: spot.bx, blockY: spot.by, ldd: spec.ldd, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
-    degrade: { degradeDistance: tier.degradeDistance as number, adaptiveDegradeBias: tier.adaptiveDegradeBias as number, adaptiveDegrade: tier.adaptiveDegrade as boolean },
-    buildingDetailTextures: tier.buildingDetailTextures as boolean,
-  });
-  streamSettled(world, spot.x, spot.z, 0);
-  const feetY = terrainHeightAt(world, spot.x, spot.z);
-  let som: { getAllObjects(): Map<number, unknown> } | null = null;
-  if (objects) {
-    const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const m = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
-    m.setPortalDb(world.dats.portalDb);
-    for (const o of objects.objects) m.createObject(o as never);
-    som = m as unknown as { getAllObjects(): Map<number, unknown> };
+  // A fresh virtual clock per row: every wall-time budget in the shipped code reads it (determinism), and a row
+  // never depends on how long the rows before it ran.
+  const clock = createVirtualClock();
+  clock.install();
+  let gfx: ReturnType<typeof installCensusGfx> | null = null;
+  try {
+    // The dats are opened once per process (read-only file data; their parsed-file caches are pure).
+    datsCache ??= openCensusDats();
+    const world = assembleCensusWorld(datsCache, {
+      blockX: spot.bx, blockY: spot.by, ldd: spec.ldd, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
+      degrade: { degradeDistance: config.degradeDistance, adaptiveDegradeBias: config.adaptiveDegradeBias, adaptiveDegrade: config.adaptiveDegrade },
+      buildingDetailTextures: config.buildingDetailTextures,
+    });
+    streamSettled(world, spot.x, spot.z, 0);
+    const feetY = terrainHeightAt(world, spot.x, spot.z);
+    let som: { getAllObjects(): Map<number, unknown>; updateInteriorVisibility(f: (c: number) => boolean | undefined): void } | null = null;
+    if (objects) {
+      const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
+      const m = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
+      m.setPortalDb(world.dats.portalDb);
+      for (const o of objects.objects) m.createObject(o as never);
+      som = m;
+    }
+    gfx = installCensusGfx(world, spec.preset, () => som);
+    const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som };
+    // Enhanced water builds its flow field from the terrain over many frames under a budget; a parked live player
+    // has it complete. The game's own `waterFieldSync` debug switch drains it synchronously (water/index.ts).
+    if (spec.preset !== 'classic') gfx.set('waterFieldSync', true);
+    const first = recorded?.[0];
+    placeCamera(world, first ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: first.matrixWorld, projectionMatrix: first.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw: 0 }, feetY);
+    const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); };
+    for (let i = 0; i < SETTLE_FRAMES; i++) step();
+    const out: HeadingResult[] = [];
+    const n = recorded ? recorded.length : headings;
+    for (let k = 0; k < n; k++) {
+      const rec = recorded?.[k];
+      const yaw = rec ? rec.yaw : headingYaw(k, headings);
+      placeCamera(world, rec ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: rec.matrixWorld, projectionMatrix: rec.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw }, feetY);
+      const fc = await measureFrame(world.renderer, step, frames);
+      // Per heading: with server objects the walk changes with the heading (env-cell objects follow their cells).
+      out.push({ heading: rec ? rec.heading : k, yaw: Math.round(yaw * 1e6) / 1e6, sector: headingSector(yaw), ...fc, matrixWalk: matrixWalkVisits(world.sceneManager.scene) });
+    }
+    const gaps = effectGaps(spec.id, gfx.effects, gfx.info());
+    const totals = rowTotals(out);
+    return {
+      row: { id: spec.id, preset: spec.preset, ldd: spec.ldd, ratchet: spec.ratchet, framesPerHeading: frames, config, effects: gfx.effects, headings: out, totals, estimate: rowEstimate(totals.meanDraws) },
+      feetY, gaps,
+    };
+  } finally {
+    gfx?.installation.uninstall();
+    clock.uninstall();
   }
-  const gfx = installCensusGfx(world, spec.preset, () => som);
-  const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0 };
-  // Enhanced water builds its flow field from the terrain over many frames under a budget; a parked live player
-  // has it complete. The game's own `waterFieldSync` debug switch drains it synchronously (water/index.ts).
-  if (spec.preset !== 'classic') gfx.set('waterFieldSync', true);
-  const first = recorded?.[0];
-  placeCamera(world, first ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: first.matrixWorld, projectionMatrix: first.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw: 0 }, feetY);
-  const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); };
-  for (let i = 0; i < SETTLE_FRAMES; i++) step();
-  const out: HeadingResult[] = [];
-  const n = recorded ? recorded.length : headings;
-  for (let k = 0; k < n; k++) {
-    const rec = recorded?.[k];
-    const yaw = rec ? rec.yaw : headingYaw(k, headings);
-    placeCamera(world, rec ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: rec.matrixWorld, projectionMatrix: rec.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw }, feetY);
-    const fc = await measureFrame(world.renderer, step, frames);
-    out.push({ heading: rec ? rec.heading : k, yaw: Math.round(yaw * 1e6) / 1e6, sector: headingSector(yaw), ...fc, matrixWalk: matrixWalkVisits(world.sceneManager.scene) });
-  }
-  gfx.installation.uninstall();
-  const totals = rowTotals(out);
-  return { row: { id: spec.id, preset: spec.preset, ldd: spec.ldd, ratchet: spec.ratchet, framesPerHeading: frames, effects: gfx.effects, headings: out, totals, estimate: rowEstimate(totals.meanDraws) }, feetY };
 }
 
 /** A count for the table: a mean k / frames with frames a power of two, so String() prints it exactly (236, 61.25). */
@@ -230,12 +250,14 @@ function table(r: RowResult): string {
 
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
-  const t0 = realNow();
-  // Every wall-time budget in the shipped code reads the virtual clock from here on (determinism).
-  clock.install();
   // The builders log to the console (sky day group, detail texturing): keep stdout for the census.
   const log = console.log.bind(console);
   console.log = () => {};
+  try { return await run(args, log); } finally { console.log = log; }
+}
+
+async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> {
+  const t0 = realNow();
   const bx = (args.spot >> 8) & 0xff, by = args.spot & 0xff;
   let pos = args.spot === 0xa9b4 ? PARK_A9B4 : { x: bx * 192 + 96, z: by * 192 + 96 };
   if (!existsSync(join(REPO, 'dat', 'client_portal.dat'))) { console.error(`[draw-census] no dat/client_portal.dat in ${REPO}: symlink dat to a client dat folder`); return 2; }
@@ -259,32 +281,35 @@ async function main(): Promise<number> {
   const serverObjects: CensusResult['serverObjects'] = { modeled: objects !== null, fixture: objects ? objectsPath.slice(REPO.length + 1) : null, count: objects?.objects.length ?? 0 };
 
   const { TIER_ROWS } = await import('../packages/renderer/src/dreamweave/gfx/qualityTiers.js');
-  const specs: CensusRowSpec[] = live
-    ? [{ id: `${live.preset}@ldd${live.ldd}-recorded`, preset: live.preset, ldd: live.ldd, ratchet: false }]
-    : censusRows(args.presets, (p) => TIER_ROWS[p].landscapeDrawDistance as number, args.ldd);
+  let specs: CensusRowSpec[];
+  try {
+    specs = live ? [calibrationRowSpec(live)] : censusRows(args.presets, (p) => TIER_ROWS[p].landscapeDrawDistance as number, args.ldd);
+  } catch (err) { console.error(`[draw-census] ${(err as Error).message}`); return 2; }
   const rows: RowResult[] = [];
+  const gaps: string[] = [];
   let feetY = 0;
   for (const spec of specs) {
     const tr = realNow();
-    let run: RowRun;
+    let rr: RowRun;
     try {
-      run = await runRow(spec, { bx, by, ...pos }, args.headings, args.frames, objects, live?.headings ?? null);
+      rr = await runRow(spec, { bx, by, ...pos }, args.headings, args.frames, objects, live?.headings ?? null);
     } catch (err) {
       const msg = (err as Error).message;
       if (/inside interior cell/.test(msg)) { console.error(`[draw-census] ${msg}`); return 5; }
       throw err;
     }
-    rows.push(run.row); feetY = run.feetY;
+    rows.push(rr.row); feetY = rr.feetY; gaps.push(...rr.gaps);
     console.error(`[draw-census] ${spec.id}: ${Math.round(realNow() - tr)} ms, rss ${Math.round(process.memoryUsage().rss / 1048576)} MB`);
   }
 
   const commit = git(['rev-parse', 'HEAD']);
   const result: CensusResult = {
     schema: DRAW_CENSUS_SCHEMA, tool: 'draw-census', label: args.label ?? `census-${commit.slice(0, 8)}`, generatedAt: new Date().toISOString(),
-    commit, spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
+    commit, dats: { portal: datIdentity(join(REPO, 'dat', 'client_portal.dat')), cell: datIdentity(join(REPO, 'dat', 'client_cell_1.dat')) },
+    spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
     viewport: { width: 1568, height: 775 }, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
     headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', serverObjects,
-    notModeled: notModeled(serverObjects, whyNoObjects), calibration: calibrationInfo(args.spot), rows,
+    notModeled: notModeled(serverObjects, whyNoObjects, gaps), calibration: calibrationInfo(args.spot), rows,
   };
   mkdirSync(OUT_DIR, { recursive: true });
   const outPath = join(OUT_DIR, `${result.label}.json`);
@@ -293,6 +318,8 @@ async function main(): Promise<number> {
   log(`[draw-census] presets: ${rows.map((r) => `${r.id} mean ${r.totals.meanDraws}`).join('; ')}`);
   if (!serverObjects.modeled) log(`[draw-census] NOTE server objects not modeled (${whyNoObjects})`);
   if (result.calibration?.warn) log(`[draw-census] WARNING ${result.calibration.warn}`);
+  const cal0 = result.calibration;
+  if (cal0) for (const r of rows) if (r.preset !== cal0.preset || r.ldd !== cal0.ldd) log(`[draw-census] NOTE ${r.id} is not calibrated (the calibration validated ${cal0.preset} at draw distance ${cal0.ldd})`);
   else if (!result.calibration) log('[draw-census] NOTE no calibration recorded for this spot: estimated ms are uncalibrated and the mirrored wiring is unverified against a live page');
   log(`[draw-census] wrote ${outPath.slice(REPO.length + 1)} in ${Math.round(realNow() - t0)} ms`);
 
@@ -307,7 +334,7 @@ async function main(): Promise<number> {
     log(`[draw-census] calibration ${pass ? 'PASSED' : 'FAILED'} (total within 5%; buckets of >= 20 draws within 10% or 5 draws)`);
     if (pass) {
       mkdirSync(FIXTURE_DIR, { recursive: true });
-      const rec: CalibrationRecord = { liveLabel: live.label, liveCommit: live.commit, recordedAt: live.recordedAt, censusCommit: commit, passed: true };
+      const rec: CalibrationRecord = { liveLabel: live.label, liveCommit: live.commit, recordedAt: live.recordedAt, censusCommit: commit, passed: true, preset: live.preset, ldd: live.ldd };
       writeFileSync(join(FIXTURE_DIR, `calibration-${fixtureBase(args.spot)}.json`), JSON.stringify(rec, null, 1) + '\n');
       log(`[draw-census] wrote tests/fixtures/draw-census/calibration-${fixtureBase(args.spot)}.json`);
     }

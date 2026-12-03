@@ -8,8 +8,16 @@
  * wields) draws in the `part` bucket like every server object; its draws are counted separately and taken out,
  * because the census has no player.
  *
+ * The gfx preset alone does not set the Config rows a tier carries (only the Options tier buttons apply them,
+ * gfx/tierButtons.ts), so the tool also applies the preset's tier row in the page: the degrade prefs
+ * (setDegradePrefs) and Environment Detail Textures (setDetailTexturing), without persisting them. It reads back
+ * what DegradeLod and the detail pass then hold, refuses to record when they differ from the tier row, and writes
+ * them into the recording, which --calibrate replays.
+ *
  * It also dumps every server object's CreateObject (with its last server position) into the census object fixture,
- * tests/fixtures/draw-census/a9b4-objects.json.gz, after checking each one survives a JSON round trip.
+ * tests/fixtures/draw-census/a9b4-objects.json.gz, after checking each one survives a JSON round trip. Only the
+ * CreateObject is captured: later appearance updates (ObjDescEvent palettes, texture and anim-part changes),
+ * motion and movement are not, so the census shows each object as it was created.
  *
  *   AC_ACCOUNT_WAIT=600 npx tsx tools/draw-census-live.ts --label <L> [--preset classic] [--ldd 8] [--frames 30]
  *       [--settle-ms 1500] [--no-fixture] [--gpu | --attach <cdp>] [--param k=v ...]
@@ -27,8 +35,8 @@ import { gzipSync } from 'node:zlib';
 import type { Page } from 'playwright';
 import { closeOwnPageWithBrowser, enterWorld, exitAfterClosingOwnPages, gameUrl, paramArgs, sessionArgs, withToolDiagnostics } from './lib/game-session.js';
 import { DRAW_CENSUS_SRC, CENSUS_CATEGORY_SRC } from './lib/scene-census.js';
-import { CENSUS_PRESETS, HEADING_BINS, headingYaw, type CensusPreset } from './lib/draw-census-lib.js';
-import type { LiveRecording } from './draw-census.js';
+import { CENSUS_PRESETS, HEADING_BINS, LIVE_RECORDING_SCHEMA, headingYaw, tierConfigRows, type CensusConfigRows, type CensusPreset, type LiveRecording } from './lib/draw-census-lib.js';
+import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(REPO, 'verification', 'perf', 'draw-census');
@@ -131,7 +139,9 @@ const OBJECTS_JS = `(() => {
     if (!o.createData) continue;
     const d = { ...o.createData };
     if (o.lastServerPosition && o.lastServerPosition.position) d.position = o.lastServerPosition.position;
-    const text = JSON.stringify(d);
+    // A value JSON cannot hold (BigInt throws, a cycle throws) is a refusal like any other mismatch.
+    let text;
+    try { text = JSON.stringify(d); } catch { bad.push(o.guid >>> 0); continue; }
     const same = (a, b) => {
       if (a === b) return true;
       // NaN and Infinity become null in JSON: a mismatch, as is any other non-object pair that is not identical.
@@ -155,17 +165,27 @@ async function main(): Promise<number> {
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'draw-census-live', needsStaff: true, timing: true, viewport: VIEW, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
 
-  // Pins: preset, draw distance, noon, day group 0.
-  const pins = await ev<{ preset: string; ldd: number; tod: { frozen: boolean }; group: { index: number }; degMul: number }>(page, `(() => {
-    const ac = window.__ac, dbg = window.acDebug;
+  // Pins: preset, its tier's Config rows (degrade prefs, building detail), draw distance, noon, day group 0.
+  const want = tierConfigRows(TIER_ROWS[a.preset] as Record<string, unknown>);
+  const pins = await ev<{ preset: string; ldd: number; tod: { frozen: boolean }; group: { index: number }; degMul: number;
+    config: CensusConfigRows; effective: LiveRecording['effective'] }>(page, `(() => {
+    const ac = window.__ac, dbg = window.acDebug, want = ${JSON.stringify(want)};
     ac.gfx.setPreset(${JSON.stringify(a.preset)}, { persist: false });
+    // What a tier button applies besides the preset (gfx/tierButtons.ts tierRowValues), not persisted.
+    ac.setDegradePrefs({ degradeDistance: want.degradeDistance, adaptiveDegradeBias: want.adaptiveDegradeBias, adaptiveDegrade: want.adaptiveDegrade });
+    ac.detailTexturing.setEnabled(want.buildingDetailTextures);
     ac.setLandscapeDrawDistance(${a.ldd});
+    const d = ac.degradeLod, p = d.prefs;
     return { preset: ac.gfx.get().active, ldd: ac.landscapeDrawDistance, tod: dbg.freezeTimeOfDay(0.5), group: dbg.pinDayGroup(0),
-      degMul: ac.degradeLod.controller.degMul };
+      degMul: d.controller.degMul,
+      config: { degradeDistance: p.degradeDistance, adaptiveDegradeBias: p.adaptiveDegradeBias, adaptiveDegrade: p.adaptiveDegrade,
+        buildingDetailTextures: ac.detailTexturing.isEnabled },
+      effective: { degradeDistanceShift: d.degradeDistanceShift, effectiveDegradeDistance: d.effectiveDegradeDistance, bias: d.bias, degMul: d.controller.degMul } };
   })()`);
   console.log(`[draw-census-live] pins: ${JSON.stringify(pins)}`);
-  if (pins.preset !== a.preset || pins.ldd !== a.ldd || !pins.tod.frozen || pins.group.index !== 0 || pins.degMul !== 1) {
-    console.error('[draw-census-live] a pin did not hold (preset, draw distance, phase, day group or deg_mul): not recording');
+  const configHeld = JSON.stringify(pins.config) === JSON.stringify(want);
+  if (pins.preset !== a.preset || pins.ldd !== a.ldd || !pins.tod.frozen || pins.group.index !== 0 || pins.degMul !== 1 || !configHeld) {
+    console.error(`[draw-census-live] a pin did not hold (preset, draw distance, phase, day group, deg_mul or the tier's Config rows: want ${JSON.stringify(want)}): not recording`);
     return 3;
   }
   if (!(await park(page))) { console.error('[draw-census-live] never parked at the Holtburg spot with a settled scene'); return 3; }
@@ -197,9 +217,10 @@ async function main(): Promise<number> {
     console.log(`[draw-census-live] wrote ${objectFixture} (${objs.objects.length} objects)`);
   }
   const rec: LiveRecording = {
-    schema: 1, tool: 'draw-census-live', label: a.label, commit, recordedAt: new Date().toISOString(),
+    schema: LIVE_RECORDING_SCHEMA, tool: 'draw-census-live', label: a.label, commit, recordedAt: new Date().toISOString(),
     spot: { landblock: '0xa9b4', x: pos.x, z: pos.north, feetY: pos.feetY },
-    preset: a.preset, ldd: a.ldd, degMul: 1, timeOfDay: 0.5, dayGroup: 0, viewport: VIEW, frames: a.frames, objectFixture, headings,
+    preset: a.preset, ldd: a.ldd, degMul: 1, timeOfDay: 0.5, dayGroup: 0, viewport: VIEW, frames: a.frames, objectFixture,
+    config: pins.config, effective: pins.effective, headings,
   };
   mkdirSync(OUT_DIR, { recursive: true });
   const out = join(OUT_DIR, `live-${a.label}.json`);

@@ -80,7 +80,7 @@ export interface CensusWorldOptions {
   /**
    * Cross-check aid only: resolve every physics model to null, as tools/landblock-content-census.ts does, so
    * the streamer's counts can be compared with it exactly (scenery placement and collision registration read
-   * the physics models). Never set for a census.
+   * the physics models). Never set for a census. Kept as a cross-check aid: nothing in the census reads it.
    */
   nullPhysics?: boolean;
 }
@@ -315,7 +315,10 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   return world;
 }
 
-/** The fields tools/landblock-content-census.ts reports, read off the assembled world (step 2 cross-check). */
+/**
+ * The fields tools/landblock-content-census.ts reports, read off the assembled world (step 2 cross-check). Kept as
+ * a cross-check aid for re-validating the world wiring against that tool; the census itself does not call it.
+ */
 export function contentCounts(world: CensusWorld): Record<string, number> {
   const c = world.landblockObjects.census();
   const sum = (m: Map<number, number>): number => [...m.values()].reduce((a, b) => a + b, 0);

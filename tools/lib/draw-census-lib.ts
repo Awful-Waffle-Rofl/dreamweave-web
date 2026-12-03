@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { DRAW_CENSUS_SRC, CENSUS_CATEGORY_SRC, type DrawCensus } from './scene-census.js';
 import { estimateRealGpu, headingBin, HEADING_BINS } from '../perf-ratchet-lib.js';
 
-export const DRAW_CENSUS_SCHEMA = 2;
+export const DRAW_CENSUS_SCHEMA = 3;
 
 /** Presets in run order (dreamweave/gfx/contract.ts GFX_PRESET_ORDER). */
 export const CENSUS_PRESETS = ['classic', 'low', 'medium', 'high'] as const;
@@ -24,6 +24,16 @@ export interface CensusRowSpec {
   ldd: number;
   /** True for the fixed-LDD classic row (the stable ratchet row); false for a tier's own draw distance. */
   ratchet: boolean;
+  /** Config rows the world is built with. Absent: the preset's own tier row (TIER_ROWS). */
+  config?: CensusConfigRows;
+}
+
+/** The tier-row Config values that change what draws: the degrade prefs and the building detail pass. */
+export interface CensusConfigRows {
+  degradeDistance: number;
+  adaptiveDegradeBias: number;
+  adaptiveDegrade: boolean;
+  buildingDetailTextures: boolean;
 }
 
 /**
@@ -260,6 +270,10 @@ export interface HeadingResult extends FrameCensus {
   heading: number;
   yaw: number;
   sector: number;
+  /**
+   * The per-frame matrix walk at this heading. Without server objects it is the same at every heading; with them
+   * it is not (an env-cell object is hidden with its cell, and which cells draw depends on the heading).
+   */
   matrixWalk: { visits: number; recomposes: number };
 }
 
@@ -270,6 +284,8 @@ export interface RowResult {
   ratchet: boolean;
   /** Measured frames per heading for this row (after one warm-up); every count is the mean over them. */
   framesPerHeading: number;
+  /** The Config rows the row was built with (the tier row, or a live recording's effective values). */
+  config: CensusConfigRows;
   /** Effects in force for the preset (GfxSettings presetEffects), sorted. */
   effects: string[];
   headings: HeadingResult[];
@@ -286,6 +302,8 @@ export interface CensusResult {
   /** Excluded from determinism and comparison. */
   generatedAt: string;
   commit: string;
+  /** Which client dats the run read: a census over other dats is not comparable. */
+  dats: { portal: DatIdentity; cell: DatIdentity };
   spot: { landblock: string; x: number; z: number; feetY: number };
   viewport: { width: number; height: number };
   degMul: number;
@@ -297,7 +315,7 @@ export interface CensusResult {
   poses: 'rig' | 'recorded';
   serverObjects: { modeled: boolean; fixture: string | null; count: number };
   notModeled: string[];
-  calibration: { file: string; recordedAtCommit: string; ageCommits: number | null; warn: string | null } | null;
+  calibration: { file: string; recordedAtCommit: string; ageCommits: number | null; preset: CensusPreset; ldd: number; warn: string | null } | null;
   rows: RowResult[];
 }
 
@@ -330,11 +348,38 @@ export function ratchetLeaves(r: Pick<CensusResult, 'rows'>): Map<string, number
       const p = `${row.id}/h${h.heading}`;
       out.set(`${p}/draws`, h.draws);
       for (const [k, v] of Object.entries(h.buckets)) out.set(`${p}/bucket/${k}`, v);
-      for (const pass of h.passes) out.set(`${p}/pass/${pass.key}`, (out.get(`${p}/pass/${pass.key}`) ?? 0) + pass.draws);
       out.set(`${p}/matrixWalk/visits`, h.matrixWalk.visits);
+      for (const pass of h.passes) out.set(`${p}/pass/${pass.key}`, (out.get(`${p}/pass/${pass.key}`) ?? 0) + pass.draws);
     }
   }
   return out;
+}
+
+/** Size and a hash of the first DAT_HEAD_BYTES of one client dat file: enough to tell two dat sets apart. */
+export interface DatIdentity { file: string; bytes: number; headSha256: string }
+export const DAT_HEAD_BYTES = 1 << 20;
+
+/**
+ * Everything that must be equal for two results to be comparable leaf by leaf: the schema, the dats, the spot,
+ * the pins, and each row's id, frame count and Config rows. Labels, timestamps, the commit and notModeled are not.
+ */
+export function censusSetup(r: CensusResult): string {
+  return JSON.stringify(setupFields(r));
+}
+
+function setupFields(r: CensusResult): Record<string, unknown> {
+  return {
+    schema: r.schema, dats: r.dats, spot: r.spot, viewport: r.viewport, degMul: r.degMul, timeOfDay: r.timeOfDay,
+    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, serverObjects: r.serverObjects,
+    rows: r.rows.map((x) => ({ id: x.id, framesPerHeading: x.framesPerHeading, config: x.config })),
+  };
+}
+
+/** The setup fields that differ, as `field: baseline -> current`. */
+function setupDiff(a: CensusResult, b: CensusResult): string {
+  const fa = setupFields(a), fb = setupFields(b);
+  return Object.keys(fa).filter((k) => JSON.stringify(fa[k]) !== JSON.stringify(fb[k]))
+    .map((k) => `${k}: ${JSON.stringify(fa[k])} -> ${JSON.stringify(fb[k])}`).join('; ');
 }
 
 /**
@@ -344,9 +389,8 @@ export function ratchetLeaves(r: Pick<CensusResult, 'rows'>): Map<string, number
  */
 export function compareCensus(baseline: CensusResult, current: CensusResult): RatchetResult {
   const mismatch: string[] = [];
-  const setup = (r: CensusResult) => JSON.stringify({ spot: r.spot, viewport: r.viewport, degMul: r.degMul, timeOfDay: r.timeOfDay,
-    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, serverObjects: r.serverObjects, rows: r.rows.map((x) => `${x.id} x${x.framesPerHeading}`) });
-  if (setup(baseline) !== setup(current)) mismatch.push(`setup differs: baseline ${setup(baseline)} vs current ${setup(current)}`);
+  const a0 = censusSetup(baseline), b0 = censusSetup(current);
+  if (a0 !== b0) mismatch.push(`setup differs: ${setupDiff(baseline, current)}`);
   const a = ratchetLeaves(baseline), b = ratchetLeaves(current);
   const rises: RatchetDiff[] = [], falls: RatchetDiff[] = [];
   for (const path of [...new Set([...a.keys(), ...b.keys()])].sort()) {
@@ -420,3 +464,85 @@ export function calibrationPasses(rows: readonly CalibrationRow[]): boolean {
 
 /** Age warning threshold for the calibration (commits since it was recorded). */
 export const CALIBRATION_STALE_COMMITS = 50;
+
+/** Paths whose commits age a calibration (the census, its world wiring, and the renderer it mirrors). */
+export const CALIBRATION_AGE_PATHS = ['packages/renderer', 'tools/lib/draw-census', 'tools/lib/draw-census-lib.ts', 'tools/draw-census.ts'];
+
+/** tools/draw-census-live.ts output schema. 2 added `config` (the page's effective Config rows) and `effective`. */
+export const LIVE_RECORDING_SCHEMA = 2;
+
+/** A live recording (tools/draw-census-live.ts output). */
+export interface LiveRecording {
+  schema: number;
+  tool: 'draw-census-live';
+  label: string;
+  commit: string;
+  recordedAt: string;
+  spot: { landblock: string; x: number; z: number; feetY: number };
+  preset: CensusPreset;
+  ldd: number;
+  degMul: number;
+  timeOfDay: number;
+  dayGroup: number;
+  viewport: { width: number; height: number };
+  frames: number;
+  objectFixture: string | null;
+  /**
+   * The Config rows the page ran with, read back after the live tool applied the preset's tier row. The gfx
+   * preset alone does not set them (only the Options tier buttons do, gfx/tierButtons.ts), so the tool applies
+   * and reads them, and the replay builds its world with exactly these.
+   */
+  config: CensusConfigRows;
+  /** What DegradeLod derived from them in the page (for the record: the replay re-derives these). */
+  effective: { degradeDistanceShift: boolean; effectiveDegradeDistance: number; bias: number; degMul: number };
+  headings: Array<{ heading: number; yaw: number; matrixWorld: number[]; projectionMatrix: number[]; draws: number; buckets: Record<string, number> }>;
+}
+
+/**
+ * The census row a calibration replays: the recording's preset and draw distance, built with the Config rows the
+ * live page actually ran (never the tier row the census would pick). Refuses a recording without them (schema 1
+ * recordings ran the player's profile values, which were not recorded).
+ */
+export function calibrationRowSpec(live: LiveRecording): CensusRowSpec & { config: CensusConfigRows } {
+  if (live.schema < LIVE_RECORDING_SCHEMA || !live.config) {
+    throw new Error(`live recording schema ${live.schema} has no Config rows (degrade prefs, building detail): re-record it with tools/draw-census-live.ts`);
+  }
+  const c = live.config;
+  return { id: `${live.preset}@ldd${live.ldd}-recorded`, preset: live.preset, ldd: live.ldd, ratchet: false,
+    config: { degradeDistance: c.degradeDistance, adaptiveDegradeBias: c.adaptiveDegradeBias, adaptiveDegrade: c.adaptiveDegrade, buildingDetailTextures: c.buildingDetailTextures } };
+}
+
+/** A tier row's Config values (dreamweave/gfx/qualityTiers.ts TIER_ROWS[preset]). */
+export function tierConfigRows(row: Record<string, unknown>): CensusConfigRows {
+  return { degradeDistance: row.degradeDistance as number, adaptiveDegradeBias: row.adaptiveDegradeBias as number,
+    adaptiveDegrade: row.adaptiveDegrade as boolean, buildingDetailTextures: row.buildingDetailTextures as boolean };
+}
+
+/**
+ * Effects the preset lists that left no drawn evidence in the census world, from the gfx debug report
+ * (GFX_DEBUG_TOOLS info()), as notModeled lines, with the effect's own reason. Checked: the water mirror
+ * (rendered), the star veil (in the scene), the sky detail bakes (async, pending) and shadows (near cascade calls).
+ * Effects not listed here are not checked.
+ */
+export function effectGaps(rowId: string, effects: readonly string[], info: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const o = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
+  const has = (e: string): boolean => effects.includes(e);
+  if (has('watermirror')) {
+    const m = o(o(info.water).mirror);
+    if (m.rendered !== true) out.push(`${rowId}: water mirror pass not drawn (gate: ${String(m.reason ?? 'no report')})`);
+  }
+  if (has('sky')) {
+    const s = o(info.sky);
+    if (s.inScene !== true) out.push(`${rowId}: star veil not drawn (sky state ${String(s.state ?? 'no report')}, gate ${String(s.lastReason ?? 'no report')})`);
+  }
+  if (has('skydetail')) {
+    const d = o(info.skydetail);
+    if (d.pending !== false) out.push(`${rowId}: sky detail bakes pending (async bakes never settle in Node): dome and disc detail not applied`);
+  }
+  if (has('shadows')) {
+    const sh = o(info.shadows);
+    if (!((o(sh.near).calls as number) > 0)) out.push(`${rowId}: shadows listed but the near cascade drew nothing`);
+  }
+  return out;
+}
