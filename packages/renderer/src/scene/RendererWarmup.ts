@@ -112,6 +112,11 @@ export interface WarmupRenderer {
 /** The part of a three.js WebGLProgram the sliced warm uses. */
 export interface WarmupProgram {
   getUniforms(): unknown;
+  /**
+   * The extension's non-blocking link poll (three.js WebGLProgram.isReady: COMPLETION_STATUS_KHR, true at
+   * once without the extension). Absent in fakes, which count as ready.
+   */
+  isReady?(): boolean;
 }
 
 export interface RendererWarmupOptions {
@@ -132,6 +137,14 @@ export interface RendererWarmupOptions {
    * object, once per base material, after the scene itself.
    */
   variantFor?: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+  /**
+   * DreamWeave W1 (`?warmslice=`, dreamweave/perf/perfSwitch.ts warmSliceOn): with KHR_parallel_shader_compile,
+   * the cover warm's start frame only queues the scene's drawables and textures (phase 'batching', not
+   * 'slicing': the tunnel's hold is unchanged); each covered frame then compileAsyncs one batch sized to
+   * COVER_SLICE_BUDGET_MS, and the sweep waits for the readiness gate (sweepReady). Absent or false: the
+   * whole-scene compileAsync as before. No effect without the extension (the sliced warm runs there).
+   */
+  coverBatches?: boolean;
 }
 
 /** Yaw headings the warm sweep renders (each covers WARM_H_FOV_DEG > 360/N). */
@@ -173,8 +186,24 @@ export const CATCH_UP_SCAN_TICKS = 8;
  * find them the next frame. noteAdded subtrees are not held back.
  */
 export const SCENE_ADDED_MERGE_MS = 100;
+/**
+ * W1 (coverBatches): main-thread ms one covered frame's batched compileAsync aims at (est, measured by M1).
+ * The next batch is sized from the last batch's ms per object, and grows at most 2x a batch. The cost is
+ * dominated by programs not seen before, not by objects, so ms per object is a poor estimate: a batch that
+ * meets new programs after cheap cached ones can still overrun the budget, by up to its own (at most
+ * doubled) size in new programs. The 2x cap only stops one near-free batch from sizing the next at
+ * WARM_SLICE_MAX_OBJECTS; a long cached run still doubles through it. M1 measures it (coverMaxStepMs).
+ */
+export const COVER_SLICE_BUDGET_MS = 16;
+/** W1: objects in a cover warm's first batch, before any cost per object has been measured. */
+export const COVER_BATCH_FIRST_SIZE = 16;
+/**
+ * W1: the longest the sweep waits for its readiness gate, counted from the frame the batch queue emptied
+ * (est, measured by M1). Past it the sweep runs anyway (sweepGateTimedOut), as it did before the gate.
+ */
+export const SWEEP_READY_MAX_WAIT_MS = 1500;
 
-type Phase = 'idle' | 'compiling' | 'slicing' | 'sweeping';
+type Phase = 'idle' | 'compiling' | 'batching' | 'slicing' | 'sweeping';
 
 /** Every texture-valued property of a material (map, normalMap, uniforms, ...). */
 function collectMaterialTextures(material: THREE.Material, out: Set<THREE.Texture>): void {
@@ -476,6 +505,14 @@ export class RendererWarmup {
      * textures uploaded.
      */
     catchUpMsTotal: 0, catchUpScanMsTotal: 0, variantMsTotal: 0, texturesDrained: 0,
+    /**
+     * W1 (coverBatches): coverMode 1 when the batched cover warm is on, 0 for the whole-scene compileAsync;
+     * coverBatches = batched compileAsync calls; coverMaxStepMs = the longest covered tick (clock ms) of a
+     * batched warm, its start frame and sweep passes included; backlogAtUncover = the objects and textures
+     * a batched warm still had queued when its cover last lifted (0 when it had none); sweepDeferredFrames =
+     * covered frames the readiness gate held the sweep; sweepGateTimedOut = sweeps SWEEP_READY_MAX_WAIT_MS forced.
+     */
+    coverMode: 0, coverBatches: 0, coverMaxStepMs: 0, backlogAtUncover: 0, sweepDeferredFrames: 0, sweepGateTimedOut: 0,
   };
   /** KHR path: drawables some warm has handed to compile (catch-up compiles the rest). */
   private readonly seenDrawables = new WeakSet<THREE.Object3D>();
@@ -531,6 +568,26 @@ export class RendererWarmup {
   private readonly uploadBatch = new WarmBatchRoot();
   /** Materials a warm compiled (any path): CompileTrace tells late arrivals from changed keys with it. */
   private readonly everCompiled = new WeakSet<THREE.Material>();
+  /** W1: RendererWarmupOptions.coverBatches. */
+  private readonly coverBatches: boolean;
+  /** W1: the batched cover warm's drawables, in traversal order; coverQueueIdx is the next one to batch. */
+  private coverQueue: THREE.Object3D[] = [];
+  private coverQueueIdx = 0;
+  /** W1: objects in the next batch, sized from the last batch's ms per object to COVER_SLICE_BUDGET_MS. */
+  private coverBatchSize = COVER_BATCH_FIRST_SIZE;
+  private readonly coverBatchRoot = new WarmBatchRoot();
+  /** W1: a batched cover warm started under the current cover (its ticks are measured, its sweep gated). */
+  private batchedThisCover = false;
+  /** W1: when the batch queue emptied (the forced catch-up scan's frame); the gate's deadline counts from it. Null: not yet. */
+  private gateSinceMs: number | null = null;
+  /** W1: this warm's gate deadline has passed (counted once). */
+  private gateTimedOut = false;
+  /**
+   * W1: materials of queued drawables not yet batched. The catch-up treats them as seen (their batch
+   * compiles them), but they join everCompiled (compiledMaterial) only once their batch's compileAsync
+   * has been called, so a backlog material first compiled in a visible frame still reads as not warmed.
+   */
+  private batchQueued = new WeakSet<THREE.Material>();
 
   /** Whether a warm (cover, precompile) ever compiled `material`. */
   compiledMaterial(material: unknown): boolean {
@@ -570,6 +627,8 @@ export class RendererWarmup {
     this.uploadRoot.overrideMaterial = this.uploadMaterial;
     this.clock = opts.clock ?? (() => performance.now());
     this.tl = debugGlobalsEnabled() ? new WarmupTimeline() : null;
+    this.coverBatches = opts.coverBatches === true;
+    this.stats.coverMode = this.coverBatches ? 1 : 0;
     // PERF.p1-warm-cost - under the cover, every direct child the scene gains
     // (a server object's CreateObject, an emitter, a projectile: scene.add
     // dispatches 'childadded') is walked by the next frame's catch-up, not
@@ -694,6 +753,20 @@ export class RendererWarmup {
 
   /** Call once per frame, before the regular scene render. */
   tick(nowMs: number): void {
+    if (!this.coverBatches || !this.parallelCompile) {
+      this.tickTraced(nowMs);
+      return;
+    }
+    // W1: the batched warm's covered ticks are measured whole (batch, catch-up, variants, textures, sweep pass).
+    const t0 = this.clock();
+    try {
+      this.tickTraced(nowMs);
+    } finally {
+      if (this.batchedThisCover) this.stats.coverMaxStepMs = Math.max(this.stats.coverMaxStepMs, this.clock() - t0);
+    }
+  }
+
+  private tickTraced(nowMs: number): void {
     const tl = this.tl;
     if (!tl) {
       this.tickInner(nowMs);
@@ -737,6 +810,7 @@ export class RendererWarmup {
         this.dirty = true; // finish it under the next cover
       }
       this.coverJob = null;
+      if (this.batchedThisCover) this.endBatchedCover(); // W1: before the texture queue below is dropped
       if (this.coverSinceMs !== null) {
         this.coverEpoch++;
         this.asyncPending = 0;
@@ -764,6 +838,8 @@ export class RendererWarmup {
 
     this.latchArrivalIfDone();
     if (this.parallelCompile && this.warmedThisCover) {
+      // W1: one batch of the queued scene first (only a batched warm is ever 'batching').
+      if (this.phase === 'batching') this.stepCoverBatch(nowMs);
       // The cover warm has traversed the scene: compile what came after it.
       const start = this.clock();
       this.catchUpCover(nowMs);
@@ -783,6 +859,8 @@ export class RendererWarmup {
     }
 
     if (this.phase === 'sweeping') {
+      // W1: each pass of a batched warm's sweep re-checks the readiness gate.
+      if (this.batchedThisCover && !this.sweepReady(nowMs)) return;
       if (tl) this.timed('sweepPass', () => this.renderSweepPass());
       else this.renderSweepPass();
       this.latchArrivalIfDone(); // the arrival's last pass: done this frame if nothing else is owed
@@ -790,6 +868,13 @@ export class RendererWarmup {
     }
     if (!this.parallelCompile) {
       this.tickSlicedCover(nowMs, version);
+      return;
+    }
+    if (this.phase === 'batching' && !this.dirty) {
+      if (this.sweepReady(nowMs)) {
+        this.phase = 'sweeping';
+        this.sweepIndex = 0;
+      }
       return;
     }
     if (this.phase === 'compiling') return;
@@ -810,6 +895,10 @@ export class RendererWarmup {
     this.stats.coverWarms++;
     const gen = ++this.generation;
     if (this.arrivalOwed && !this.arrivalSwept) this.arrivalGen = gen;
+    if (this.coverBatches) {
+      this.startBatchedCoverWarm(nowMs);
+      return;
+    }
 
     // 1. Textures — uploaded now rather than on first draw.
     const drawables: THREE.Object3D[] = [];
@@ -851,6 +940,128 @@ export class RendererWarmup {
       this.sweepIndex = 0;
     };
     compiled.then(startSweep, startSweep);
+  }
+
+  /**
+   * W1: the batched cover warm's start frame. The traversal queues the scene's drawables and textures and
+   * uploads nothing; the faded variants are queued as before. Every queued drawable counts as seen, so the
+   * catch-up leaves it to its batch. Covered frames then run stepCoverBatch, the catch-up and drainTextures.
+   */
+  private startBatchedCoverWarm(nowMs: number): void {
+    // A re-warm starts afresh: its own first batch size (the last warm's may have grown on cached programs),
+    // and one texture queue entry per texture (the traversal below re-queues every texture still owed).
+    this.coverBatchSize = COVER_BATCH_FIRST_SIZE;
+    this.pendingTextures.length = 0;
+    this.batchQueued = new WeakSet();
+    const drawables: THREE.Object3D[] = [];
+    this.initTextures(this.scene, drawables, this.tl ? nowMs : null, true);
+    if (this.tl) this.timed('queueVariants', () => this.queueVariants(drawables));
+    else this.queueVariants(drawables);
+    this.catchUpMs = nowMs; // the traversal just made is the first whole-scene scan
+    this.ticksSinceScan = 0;
+    this.coverQueue = drawables;
+    this.coverQueueIdx = 0;
+    this.gateSinceMs = null;
+    this.gateTimedOut = false;
+    this.batchedThisCover = true;
+    this.phase = 'batching';
+  }
+
+  /**
+   * W1: one compileAsync of the next queued drawables (against the scene's lights, for the canvas), sized
+   * from the last batch's ms per object to COVER_SLICE_BUDGET_MS, at least one. An object no longer in the
+   * scene is skipped. Once the queue is empty, the first call forces this frame's catch-up to scan the whole
+   * scene (what arrived during the batches, and any queued material no batch reached) and starts the
+   * gate's deadline.
+   */
+  private stepCoverBatch(nowMs: number): void {
+    const queue = this.coverQueue;
+    if (this.coverQueueIdx >= queue.length) {
+      if (this.gateSinceMs === null) {
+        this.gateSinceMs = nowMs;
+        // Nothing is queued any more: a material still in batchQueued never reached a batch (its object
+        // despawned first, or its batch threw). The forced scan below takes it as unseen, so it compiles
+        // before the sweep, also where it now sits on an already-batched object; once per warm (the scan
+        // adds it to everCompiled whether or not its compileAsync throws).
+        this.batchQueued = new WeakSet();
+        this.catchUpMs = -Infinity;
+        this.ticksSinceScan = CATCH_UP_SCAN_TICKS;
+        this.sceneAddedMergeMs = -Infinity;
+      }
+      return;
+    }
+    const items: THREE.Object3D[] = [];
+    while (this.coverQueueIdx < queue.length && items.length < this.coverBatchSize) {
+      const o = queue[this.coverQueueIdx++];
+      if (attachedTo(o, this.scene)) items.push(o);
+    }
+    if (this.coverQueueIdx >= queue.length) { this.coverQueue = []; this.coverQueueIdx = 0; }
+    if (items.length === 0) return;
+    const r = this.renderer;
+    const prevTarget = r.getRenderTarget();
+    const tl = this.tl;
+    const t0 = this.clock();
+    const w0 = tl ? performance.now() : 0;
+    this.coverBatchRoot.items = items;
+    try {
+      r.setRenderTarget(null);
+      this.trackAsync(r.compileAsync(this.coverBatchRoot, this.camera, this.scene));
+      this.stats.coverBatches++;
+    } catch (err) {
+      // Not compiled: left to their first draw, as before; the next frame takes the next batch.
+      this.stats.compileErrors++;
+      if (!this.warnedCompileError) {
+        this.warnedCompileError = true;
+        console.warn(`[RendererWarmup] cover warm compileAsync threw: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    } finally {
+      this.coverBatchRoot.items = [];
+      r.setRenderTarget(prevTarget);
+      if (tl) { tl.step('compileAsyncCall', performance.now() - w0); tl.compileAsync(items.length); }
+    }
+    for (const o of items) for (const m of materialsOf(o)) this.everCompiled.add(m);
+    const perObject = (this.clock() - t0) / items.length;
+    // At most 2x a batch: cheap batches (cached programs) must not size the next one for a run of new programs.
+    const grown = Math.min(WARM_SLICE_MAX_OBJECTS, this.coverBatchSize * 2);
+    this.coverBatchSize = Math.max(1, Math.min(grown, perObject > 0 ? Math.floor(COVER_SLICE_BUDGET_MS / perObject) : grown));
+  }
+
+  /**
+   * W1: the readiness gate of a batched warm's sweep (R7: a sweep pass that draws a program still linking
+   * waits for the link inside render()). Open when the batch queue and the texture queue are empty, the
+   * forced catch-up scan has run, no catch-up / variant / batch compileAsync is pending, and every program
+   * reports isReady() (a non-blocking poll). Each closed frame counts in sweepDeferredFrames, until
+   * SWEEP_READY_MAX_WAIT_MS after the queue emptied, which opens it for the rest of this warm.
+   */
+  private sweepReady(nowMs: number): boolean {
+    if (this.gateSinceMs === null) return false; // still batching: not a gate frame
+    if (this.gateTimedOut) return true;
+    if (this.pendingTextures.length === 0 && this.asyncPending === 0 && this.programsReady()) return true;
+    if (nowMs - this.gateSinceMs >= SWEEP_READY_MAX_WAIT_MS) {
+      this.gateTimedOut = true;
+      this.stats.sweepGateTimedOut++;
+      return true;
+    }
+    this.stats.sweepDeferredFrames++;
+    return false;
+  }
+
+  /** W1: every program three.js holds has finished linking (isReady, non-blocking); a program without the poll counts as ready. */
+  private programsReady(): boolean {
+    for (const p of this.renderer.info.programs ?? []) if (p.isReady && !p.isReady()) return false;
+    return true;
+  }
+
+  /** W1: the cover lifted on a batched warm: record what it still owed, and drop it (its first draws compile it, as before). */
+  private endBatchedCover(): void {
+    this.stats.backlogAtUncover = (this.coverQueue.length - this.coverQueueIdx) + this.pendingTextures.length;
+    this.coverQueue = [];
+    this.coverQueueIdx = 0;
+    this.gateSinceMs = null;
+    this.gateTimedOut = false;
+    this.batchedThisCover = false;
+    this.batchQueued = new WeakSet();
   }
 
   /**
@@ -1084,7 +1295,7 @@ export class RendererWarmup {
       if (!isDrawable(o)) return;
       const mats = materialsOf(o);
       let unseen = !this.seenDrawables.has(o);
-      for (const m of mats) if (!this.everCompiled.has(m)) unseen = true;
+      for (const m of mats) if (!this.everCompiled.has(m) && !this.batchQueued.has(m)) unseen = true;
       if (!unseen) return;
       this.seenDrawables.add(o);
       fresh.push(o);
@@ -1236,8 +1447,9 @@ export class RendererWarmup {
    * Upload every texture a subtree's materials reference (once each: three.js
    * skips an uploaded texture). `warmStartMs` (timeline on, a cover warm's
    * traversal): also record the traversal / upload times and the scene's size.
+   * `queueOnly` (W1, a batched cover warm): queue them for drainTextures instead.
    */
-  private initTextures(root: THREE.Object3D, drawables: THREE.Object3D[] | null = null, warmStartMs: number | null = null): void {
+  private initTextures(root: THREE.Object3D, drawables: THREE.Object3D[] | null = null, warmStartMs: number | null = null, queueOnly = false): void {
     const tl = warmStartMs !== null ? this.tl : null;
     const t0 = tl ? performance.now() : 0;
     const materials = tl ? new Set<THREE.Material>() : null;
@@ -1253,7 +1465,8 @@ export class RendererWarmup {
       }
       for (const m of Array.isArray(mat) ? mat : [mat]) {
         collectMaterialTextures(m, textures);
-        this.everCompiled.add(m); // compileAsync(root) compiles it (the KHR paths)
+        if (queueOnly) this.batchQueued.add(m); // W1: everCompiled once its batch is handed to compileAsync
+        else this.everCompiled.add(m); // compileAsync(root) compiles it (the KHR paths)
         materials?.add(m);
       }
     });
@@ -1262,6 +1475,11 @@ export class RendererWarmup {
       // A texture with no image data yet (async DAT decode pending) would
       // upload an empty placeholder; leave it to its first real draw.
       if (t.image == null) continue;
+      if (queueOnly) { // W1: uploaded by drainTextures over the covered frames
+        this.texturesQueued.add(t);
+        this.pendingTextures.push(t);
+        continue;
+      }
       this.renderer.initTexture(t);
       this.stats.texturesInitialized++;
       tl?.textureUpload();

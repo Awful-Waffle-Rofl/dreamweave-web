@@ -972,6 +972,24 @@ const HUD_PREWARM_STATE = { idle: 0, running: 1, done: 2, stopped: 3, skipped: 4
 /** The numeric readings of window.__ac.hudPrewarm, in order; `state` is the name mapped by HUD_PREWARM_STATE. */
 export const HUD_PREWARM_FIELDS = ['layouts', 'textures', 'fontSheets', 'workMs', 'slices'] as const;
 
+/**
+ * W1 (?warmslice=) - the batched cover warm's readings: RendererWarmup.stats fields (packages/renderer/src/scene/RendererWarmup.ts),
+ * which the login-hitch file carries as rendererWarmup.stats (read after login, so the login cover's values). coverMode is 1 when the
+ * batched warm is on (?warmslice=), 0 for the whole-scene compileAsync; it reads the switch, not the path that ran: coverMode 1 with
+ * coverBatches 0 means the page had no KHR_parallel_shader_compile, so the sliced warm ran and nothing was batched. coverMaxStepMs is
+ * the longest covered tick of a batched warm (ms).
+ */
+export const WARM_SLICE_FIELDS = ['coverMode', 'coverBatches', 'coverMaxStepMs', 'backlogAtUncover', 'sweepDeferredFrames', 'sweepGateTimedOut'] as const;
+
+/** The `warm.<field>` rows for WARM_SLICE_FIELDS. Every row is null when the build (before W1) or the file has none. */
+function warmSliceMeasures(rw: unknown): RunMeasures {
+  const out: RunMeasures = {};
+  const w = (rw && typeof rw === 'object' && !Array.isArray(rw) ? rw : {}) as { stats?: unknown };
+  const st = (w.stats && typeof w.stats === 'object' && !Array.isArray(w.stats) ? w.stats : {}) as Record<string, unknown>;
+  for (const k of WARM_SLICE_FIELDS) out[`warm.${k}`] = num(st[k]);
+  return out;
+}
+
 /** The `hudPrewarm.*` measures (window.__ac.hudPrewarm read after login). Every row is null when the build or the file has none. */
 function hudPrewarmMeasures(hp: unknown): RunMeasures {
   const out: RunMeasures = {};
@@ -1028,6 +1046,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   Object.assign(out, hudMeasures(j.hudBuild ?? cs?.atState5?.hudBuild));
   Object.assign(out, drainMeasures(j.drain ?? cs?.atState5?.drain));
   Object.assign(out, hudPrewarmMeasures(j.hudPrewarm));
+  Object.assign(out, warmSliceMeasures(j.rendererWarmup));
   Object.assign(out, hudPanelMeasures(j.hudPresence));
   out.worstLoafMs = num(j.worstLoafMs);
   out.worstRafMs = num(j.worstRafMs);
@@ -1122,7 +1141,7 @@ export function median(xs: number[]): number | null {
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
-const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing)|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
 /**
  * The exact rows: `content.[<stop>.]ringCollisionKeys@state5` and `content.[<stop>.]terrainMeshes@state5`. Both are read at state 5's first frame: the ring hold keeps
  * the tunnel until every ring block is shown, so the ring is complete there. ringCollisionKeys counts the collision keys of the 3x3 ARRIVAL RING's blocks only

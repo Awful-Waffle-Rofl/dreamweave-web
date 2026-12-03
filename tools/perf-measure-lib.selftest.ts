@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, state3Windows, HUD_PANEL_IDS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, state3Windows, HUD_PANEL_IDS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, WARM_SLICE_FIELDS, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, EXACT_ROW, EXACT_MISMATCH_EXIT, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
 import { gameUrl, paramArgs } from './lib/game-session.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
@@ -849,6 +849,17 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('recorder: a hudBuild getter that throws -> null, size and warmPhase still present', [throws.sample?.hudBuild, throws.sample?.size?.shownBlocks, throws.sample?.warmPhase], [null, 9, 'compiling']);
   eq('recorder: a non-object hudBuild -> null', run({ value: 'x', enumerable: true }).sample?.hudBuild, null);
   eq('recorder: a null hudBuild -> null', run({ value: null, enumerable: true }).sample?.hudBuild, null);
+}
+// --- W1 (?warmslice=): warm.coverMode and the batched cover warm's rows, from rendererWarmup.stats ---
+{
+  const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
+  const keys = WARM_SLICE_FIELDS.map((k) => `warm.${k}`);
+  const stats = { coverWarms: 2, coverMode: 1, coverBatches: 37, coverMaxStepMs: 41.5, backlogAtUncover: 0, sweepDeferredFrames: 12, sweepGateTimedOut: 0 };
+  eq('warm.* (W1): the six fields, in order', [...WARM_SLICE_FIELDS], ['coverMode', 'coverBatches', 'coverMaxStepMs', 'backlogAtUncover', 'sweepDeferredFrames', 'sweepGateTimedOut']);
+  eq('warm.* (W1): present values are read from rendererWarmup.stats (0 stays 0)', keys.map((k) => tl({ rendererWarmup: { phase: 'idle', stats } })[k]), [1, 37, 41.5, 0, 12, 0]);
+  eq('warm.* (W1): a build before W1 (stats without the fields) is null on every row, never 0', keys.map((k) => tl({ rendererWarmup: { phase: 'idle', stats: { coverWarms: 2 } } })[k]), keys.map(() => null));
+  eq('warm.* (W1): absent / null rendererWarmup, null / array stats are null on every row', [{}, { rendererWarmup: null }, { rendererWarmup: { stats: null } }, { rendererWarmup: { stats: [1] } }].map((j) => keys.every((k) => tl(j)[k] === null)), [true, true, true, true]);
+  eq('warm.* (W1): warm.coverMode is an outcome row (a mode), the others are costs', keys.map((k) => measureKind(k)), ['outcome', 'cost', 'cost', 'cost', 'cost', 'cost']);
 }
 // --- run-1 gaps: hudPrewarm.*, hud.panels*, loaf.state3WorstMs, tunnelTotalMs, --expect-models ---
 {

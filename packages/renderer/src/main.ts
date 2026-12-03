@@ -159,7 +159,7 @@ import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { drainSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { drainSliceOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
@@ -2768,6 +2768,8 @@ async function main() {
         if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); fadedVariants.set(material, v); }
         return v;
       },
+      // DreamWeave W1 (?warmslice=, off by default until measured): the cover warm compiles in budgeted batches.
+      coverBatches: isDreamWeave() && warmSliceOn(),
     });
     const warm = rendererWarmup;
     compileTrace.warmedMaterial = m => warm.compiledMaterial(m);
