@@ -553,7 +553,7 @@ describe('horizon installer', () => {
       r.frame();
       check(r, { x: 101, y: 101 }, 8);
     });
-    it('after a draw-distance drop 15 -> 8 and exactly one frame (the whole band at once: a one-off over-budget frame)', () => {
+    it('after a draw-distance drop 15 -> 8 and exactly one frame (the whole band at once: an over-budget frame)', () => {
       const r = horizonRig({ eff: 15, loaded: 15 });
       r.enable(); r.settle();
       r.w.eff = 8; // the terrain still has 15 loaded until its next update, the hole follows min(effective, loaded)
@@ -1072,5 +1072,28 @@ describe('SkyboxRenderer.reapplyFog', () => {
     sky.reapplyFog();
     expect(fog.far).toBe(sealedFar); // no fog tick runs sealed, and reapplyFog does not run one either
     expect(sealedFar).not.toBe(5000);
+  });
+});
+
+describe('M3: the uncovered-gap band\'s build time is in the debug report', () => {
+  afterEach(resetFar);
+  it('lastUrgentMs / maxUrgentMs: 0 before any band; the band\'s time on a draw-distance drop (1 ms a sector here); kept by a quiet frame', () => {
+    const r = horizonRig({ eff: 15, loaded: 15 });
+    r.enable(); r.settle();
+    expect([r.info().lastUrgentMs, r.info().maxUrgentMs]).toEqual([0, 0]);
+    r.w.eff = 8;
+    r.frame();
+    const n = r.info().lastUrgent as number;
+    expect(n).toBeGreaterThan(HORIZON_MAX_SECTORS_PER_FRAME);
+    expect(r.info().lastUrgentMs).toBe(n); // the fake build costs 1 ms a sector
+    expect(r.info().maxUrgentMs).toBe(n);
+    r.settle();
+    r.w.centre = { x: 101, y: 100 }; r.frame(); // a small band
+    const m = r.info().lastUrgent as number;
+    expect(m).toBeGreaterThan(0);
+    expect(m).toBeLessThan(n);
+    expect([r.info().lastUrgentMs, r.info().maxUrgentMs]).toEqual([m, n]);
+    r.frame(); // no band this frame: the last band's time is kept
+    expect(r.info().lastUrgentMs).toBe(m);
   });
 });

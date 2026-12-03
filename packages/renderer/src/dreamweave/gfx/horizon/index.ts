@@ -25,8 +25,11 @@
  * whole ring, and a sector's old mesh stays drawn until its new one is built. One exception: the sectors holding blocks that
  * were inside the OLD hole and are outside the new one (nothing draws there now: the terrain left and the old ring had a
  * hole) are built at once, in the same frame, outside the cap and the budget. On a move that is a strip of 1 to 4 sectors;
- * on a draw-distance DROP it is the whole band between the two radii, a one-off over-budget frame accepted so the published
- * ring never has a hole in it. A centre more than the hysteresis from the anchor (a teleport) drops the old ring at once.
+ * on a draw-distance DROP it is the whole band between the two radii, an over-budget frame accepted so the published ring
+ * never has a hole in it. Drops are NOT one-offs: DynamicResolution steps the draw distance down its ladder under load
+ * (scene/DynamicResolution.ts, main.ts), and at High a 25 -> 15 step rebuilds about 1600 blocks in one frame. The debug report
+ * carries the band's build time (lastUrgentMs, maxUrgentMs) so a live run can measure it; if the worst frame passes 33 ms the
+ * ruled fallback is to defer the hole shrink until the terrain actually unloads (final review M3). A centre more than the hysteresis from the anchor (a teleport) drops the old ring at once.
  * While an arrival's terrain is pending (loadedDrawDistance 0 with a draw distance set) nothing is planned or built, so the
  * ring is built once, for the terrain that arrives.
  *
@@ -202,6 +205,9 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
     let maxFrameMs = 0;
     let lastFrameSectors = 0;
     let lastUrgent = 0;
+    /** Build time of the last non-empty uncovered-gap band, and the worst one, ms (live measurement of the M3 frame). */
+    let lastUrgentMs = 0;
+    let maxUrgentMs = 0;
     let tris = 0;
 
     const material = (): THREE.Material => {
@@ -462,8 +468,10 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       if (!plan || plan.cx !== c.x || plan.cy !== c.y || plan.inner !== inner || plan.reach !== reach || plan.ax !== anchor.x || plan.ay !== anchor.y) {
         urgent = replan(c, anchor, inner, reach);
       }
+      const tUrgent = now();
       for (const k of urgent) processSector(k, src); // outside the cap and the budget (see the header)
       lastUrgent = urgent.length;
+      if (urgent.length > 0) { lastUrgentMs = now() - tUrgent; maxUrgentMs = Math.max(maxUrgentMs, lastUrgentMs); }
       retry(t0, src);
       let n = 0;
       while (queue.length > 0 && n < HORIZON_MAX_SECTORS_PER_FRAME && now() - t0 < HORIZON_FRAME_BUDGET_MS) {
@@ -512,7 +520,7 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       reach: plan?.reach ?? null, centre: plan ? [plan.cx, plan.cy] : null, anchor: anchor ? [anchor.x, anchor.y] : null,
       ringOuterM: farState.ringOuterM, ringDrawnM: farState.ringDrawnM, completeOuter, completeCentre: completeCentre ? [completeCentre.x, completeCentre.y] : null,
       pendingSectors: pendingKeys.size, fallbackSectors: fallbackKeys.size, tris, reads, cached: cache.size,
-      lastFrameSectors, lastUrgent, lastFrameMs, maxFrameMs, horizonProbe: probeOn,
+      lastFrameSectors, lastUrgent, lastUrgentMs, maxUrgentMs, lastFrameMs, maxFrameMs, horizonProbe: probeOn,
     }));
   };
 }
