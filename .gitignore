@@ -19,6 +19,8 @@ verification/screen-regression-*/
 verification/ledge-drop/
 # tools/live-gate.sh run logs, step reports and screenshots (the stamp itself lives in .git/acjs-gate/)
 verification/live-gate/
+# tools/draw-census.ts run output and tools/draw-census-live.ts recordings (the baseline and fixtures live in tests/fixtures/draw-census/)
+verification/perf/draw-census/
 
 # Retail A/B (tools/capture-retail-ab.ts): retail.png, sheet.png, meta.json and report.md are committed evidence
 verification/retail-ab/*/ours.png

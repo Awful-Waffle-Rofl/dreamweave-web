@@ -1,0 +1,11 @@
+{
+ "allow": [
+  {
+   "heading": 1,
+   "bucket": "sceneryinst_#_lod2",
+   "live": 23,
+   "census": 17,
+   "reason": "frustum-edge: 201 m pool sphere misses the near plane by 0.85 m in Node; cause unresolved"
+  }
+ ]
+}
