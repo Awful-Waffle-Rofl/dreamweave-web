@@ -18,7 +18,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import * as THREE from 'three';
 import {
   RendererWarmup, type WarmupRenderer, type WarmupProgram,
-  WARM_HEADINGS, QUIET_MS, MAX_WAIT_MS, PARALLEL_COMPILE_EXT, UPLOAD_HALF_EXTENT,
+  WARM_HEADINGS, QUIET_MS, MAX_WAIT_MS, PARALLEL_COMPILE_EXT, UPLOAD_HALF_EXTENT, PLAY_WARM_MAX_DRAWABLES,
 } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import {
@@ -61,7 +61,7 @@ class FakeRenderer implements WarmupRenderer {
     return new Set();
   }
   compileAsync(scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene | null): Promise<unknown> {
-    this.rec('compileAsync', [scene, camera, targetScene]);
+    this.rec('compileAsync', [scene, camera, targetScene, [...scene.children]]);
     return new Promise(res => this.pendingCompiles.push(() => res(scene)));
   }
   initTexture(t: THREE.Texture): void { this.rec('initTexture', [t]); }
@@ -133,7 +133,7 @@ describe('PERF.4 RendererWarmup — while the world is visible', () => {
     expect(h.warm.busy).toBe(false);
   });
 
-  it('during play a newly streamed subtree is compileAsync\'d alone (targetScene = scene) and its geometry uploaded by one 1x1 unlit draw', () => {
+  it('during play a newly streamed subtree\'s drawables are compileAsync\'d (targetScene = scene) and its geometry uploaded by one 1x1 unlit draw', () => {
     const h = harness({ parallel: true, target: new THREE.WebGLRenderTarget(2, 2) });
     const prevTarget = h.r.target;
     const block = new THREE.Group();
@@ -145,8 +145,11 @@ describe('PERF.4 RendererWarmup — while the world is visible', () => {
     h.warm.noteAdded(block);
     h.warm.tick(0);
     expect(h.r.calls.map(c => c.op)).toEqual(['compileAsync', 'render']);
-    const [obj, cam, target] = h.r.calls[0].args;
-    expect(obj).toBe(block);
+    const [obj, cam, target, listed] = h.r.calls[0].args as [THREE.Object3D, THREE.Camera, THREE.Scene, THREE.Object3D[]];
+    // A compile root that LISTS the subtree's drawables (it never adopts them), emptied afterwards.
+    expect(obj).not.toBe(h.scene);
+    expect(listed).toEqual([block.children[0]]);
+    expect(obj.children).toEqual([]);
     expect(cam).toBe(h.camera);
     expect(target).toBe(h.scene);
     expect(h.r.calls[0].target).toBeNull(); // compiled for the canvas variant
@@ -182,6 +185,7 @@ describe('PERF.4 RendererWarmup — while the world is visible', () => {
   it('without KHR_parallel_shader_compile the play-time compile is skipped (a synchronous link) but the upload draw still runs', () => {
     const h = harness({ parallel: false });
     const block = new THREE.Group();
+    block.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()));
     h.scene.add(block);
     h.warm.noteAdded(block);
     h.warm.tick(0);
@@ -194,6 +198,156 @@ describe('PERF.4 RendererWarmup — while the world is visible', () => {
     h.warm.noteAdded(block); // never parented
     h.warm.tick(0);
     expect(h.r.calls).toEqual([]);
+  });
+});
+
+/**
+ * PERF.play-warm-batch (live, 2026-12-03, Patriarch valley 0x72C8 -> 0x73C8): one compileAsync per streamed
+ * subtree, and three.js compile() walks the whole target scene for its lights on every call. A crossing added
+ * 250-1,232 bare script anchors in one frame and froze it 0.25-3.4 s at 1x, 4.5 s at a 4x CPU throttle.
+ */
+describe('PERF.play-warm-batch - the play-time warm walks the scene once a frame, skips anchors, and is budgeted', () => {
+  const mesh = (name: string) => { const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()); m.name = name; return m; };
+  const block = (name: string, meshes: number) => {
+    const g = new THREE.Group();
+    g.name = name;
+    for (let i = 0; i < meshes; i++) g.add(mesh(`${name}/${i}`));
+    return g;
+  };
+  /** A placeAnimatedScenery script anchor: a transform-only Object3D. */
+  const anchor = () => { const a = new THREE.Object3D(); a.name = 'scenery_script_2000407'; return a; };
+
+  it('N subtrees added in one frame: ONE compileAsync listing all their drawables, and one upload draw', () => {
+    const h = harness({ parallel: true });
+    const blocks = [block('a', 2), block('b', 1), block('c', 3)];
+    for (const b of blocks) { h.scene.add(b); h.warm.noteAdded(b); }
+    h.warm.tick(0);
+    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(h.r.ops('render').length).toBe(1);
+    const [, cam, target, listed] = h.r.ops('compileAsync')[0].args as [THREE.Object3D, THREE.Camera, THREE.Scene, THREE.Object3D[]];
+    expect(cam).toBe(h.camera);
+    expect(target).toBe(h.scene); // the scene's own lights key the programs, as before
+    const all = blocks.flatMap(b => b.children);
+    expect(listed).toEqual(all);
+    expect(h.r.ops('render')[0].args[5]).toEqual(all);
+    for (const b of blocks) expect(b.parent).toBe(h.scene);
+    expect(h.warm.stats.playCompiles).toBe(1);
+    h.warm.tick(16);
+    expect(h.r.calls.length).toBe(2);
+  });
+
+  it('subtrees with no drawable (script anchors) get no compile and no upload draw', () => {
+    for (const parallel of [true, false]) {
+      const h = harness({ parallel });
+      for (let i = 0; i < 250; i++) { const a = anchor(); h.scene.add(a); h.warm.noteAdded(a); }
+      h.warm.tick(0);
+      h.warm.tick(16);
+      expect(h.r.calls).toEqual([]);
+      expect(h.warm.stats.playCompiles).toBe(0);
+      expect(h.warm.stats.playUploadRenders).toBe(0);
+    }
+  });
+
+  it('anchors mixed with a real subtree: only the real drawables are listed', () => {
+    const h = harness({ parallel: true });
+    const real = block('real', 2);
+    const a1 = anchor(), a2 = anchor();
+    for (const o of [a1, real, a2]) { h.scene.add(o); h.warm.noteAdded(o); }
+    h.warm.tick(0);
+    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(h.r.ops('compileAsync')[0].args[3]).toEqual(real.children);
+  });
+
+  it('a burst over the budget spreads: at most PLAY_WARM_MAX_DRAWABLES drawables a frame, the rest drain in later frames in order', () => {
+    const h = harness({ parallel: true });
+    const blocks = Array.from({ length: 10 }, (_, i) => block(`b${i}`, 20)); // 200 drawables
+    for (const b of blocks) { h.scene.add(b); h.warm.noteAdded(b); }
+    const perFrame: THREE.Object3D[][] = [];
+    for (let f = 0; f < 10; f++) {
+      const n0 = h.r.ops('compileAsync').length;
+      h.warm.tick(f * 16);
+      const now = h.r.ops('compileAsync');
+      if (now.length > n0) perFrame.push(now[now.length - 1].args[3] as THREE.Object3D[]);
+    }
+    expect(perFrame.length).toBeGreaterThan(1);
+    for (const listed of perFrame) expect(listed.length).toBeLessThanOrEqual(PLAY_WARM_MAX_DRAWABLES);
+    // Every drawable exactly once, in arrival order.
+    expect(perFrame.flat()).toEqual(blocks.flatMap(b => b.children));
+    expect(h.r.ops('render').length).toBe(perFrame.length);
+  });
+
+  it('a compileAsync that throws synchronously leaves the compile root empty, and the next frame lists only its new drawables', () => {
+    const h = harness({ parallel: true });
+    const orig = h.r.compileAsync.bind(h.r);
+    let fail = true;
+    h.r.compileAsync = (scene, camera, target) => {
+      const p = orig(scene, camera, target); // recorded first (args[0] = the root, args[3] = what it listed)
+      if (fail) { fail = false; throw new Error('context lost mid-compile'); }
+      return p;
+    };
+    const first = block('first', 2);
+    h.scene.add(first); h.warm.noteAdded(first);
+    expect(() => h.warm.tick(0)).toThrow('context lost mid-compile');
+    const root = h.r.ops('compileAsync')[0].args[0] as THREE.Object3D;
+    expect(h.r.ops('compileAsync')[0].args[3]).toEqual(first.children);
+    expect(root.children).toEqual([]); // the finally cleared it: no drawable is held past the throw
+    const next = block('next', 1);
+    h.scene.add(next); h.warm.noteAdded(next);
+    h.warm.tick(16);
+    expect(h.r.ops('compileAsync').length).toBe(2);
+    expect(h.r.ops('compileAsync')[1].args[0]).toBe(root);
+    expect(h.r.ops('compileAsync')[1].args[3]).toEqual(next.children);
+    expect(root.children).toEqual([]);
+  });
+
+  it('one subtree larger than the budget is still warmed whole (at least one subtree a frame)', () => {
+    const h = harness({ parallel: true });
+    const big = block('big', PLAY_WARM_MAX_DRAWABLES + 5);
+    h.scene.add(big); h.warm.noteAdded(big);
+    h.warm.tick(0);
+    expect(h.r.ops('compileAsync')[0].args[3]).toEqual(big.children);
+  });
+
+  it('a carried-over subtree removed before its turn is skipped', () => {
+    const h = harness({ parallel: true });
+    const first = block('first', PLAY_WARM_MAX_DRAWABLES);
+    const carried = block('carried', 3);
+    const kept = block('kept', 1);
+    for (const b of [first, carried, kept]) { h.scene.add(b); h.warm.noteAdded(b); }
+    h.warm.tick(0);
+    expect(h.r.ops('compileAsync')[0].args[3]).toEqual(first.children);
+    h.scene.remove(carried); // unloaded while waiting
+    h.warm.tick(16);
+    expect(h.r.ops('compileAsync').length).toBe(2);
+    expect(h.r.ops('compileAsync')[1].args[3]).toEqual(kept.children);
+    h.warm.tick(32);
+    expect(h.r.ops('compileAsync').length).toBe(2);
+  });
+
+  it('real three.js (stub GL): the batched compile makes exactly the programs the real draw of the scene uses', () => {
+    const { renderer, stub } = createStubRenderer(64, 64, { extensions: [PARALLEL_COMPILE_EXT] });
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    scene.add(new THREE.PointLight(0xffffff, 1, 10, 1)); // a light already in the world
+    const warm = new RendererWarmup(renderer, scene, camera, { isCovered: () => false, contentVersion: () => 1 });
+    // Streamed landblocks, each with its own DAT point light beside its meshes, plus script anchors.
+    for (let i = 0; i < 3; i++) {
+      const g = new THREE.Group();
+      g.add(new THREE.PointLight(0xffffff, 1, 10, 1));
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0x102030 * (i + 1) })));
+      scene.add(g); warm.noteAdded(g);
+      const a = new THREE.Object3D(); scene.add(a); warm.noteAdded(a);
+    }
+    warm.tick(0);
+    const keysOf = () => new Set((renderer.info.programs ?? []).map(p => (p as unknown as { cacheKey: string }).cacheKey));
+    const afterWarm = keysOf();
+    const created = stub.log.programsCreated;
+    expect(created).toBeGreaterThan(0);
+    renderer.render(scene, camera); // the world's first real draw
+    // The real draw created no program the warm had not (the lit programs were keyed on the scene's own lights).
+    const lit = [...keysOf()].filter(k => !afterWarm.has(k));
+    expect(lit).toEqual([]);
+    expect(stub.log.programsCreated).toBe(created);
   });
 });
 
@@ -927,10 +1081,13 @@ function rle(phases: string[]): string {
 /**
  * w1GoldenRun on dreamweave-web origin/main a388bb5 (RendererWarmup.ts before W1), captured by running that code
  * unmodified in this harness and pasted here. Option absent, the new code must reproduce it exactly.
+ * One deliberate edit since (PERF.play-warm-batch): the play-time compile of the streamed subtree goes through the
+ * frame's compile root (a Group listing its drawables), so 'compileAsync streamed' / 'compile streamed' read
+ * 'compileAsync Group' / 'compile Group' in the KHR run; every other call, phase, stat and count is unchanged.
  */
 const W1_GOLDEN = {
   khr: {
-    calls: ['initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'compileAsync [rand/0,rand/1]', 'compile [rand/0,rand/1]', 'compileAsync [grocer/0,grocer/1,rand/1]', 'compile [grocer/0,grocer/1,rand/1]', 'initTexture', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene', 'compileAsync [grocer/0,grocer/1]', 'compile [grocer/0,grocer/1]', 'compileAsync [grocer/0,grocer/1]', 'compile [grocer/0,grocer/1]', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'initTexture', 'compileAsync sky', 'compile sky', 'compileAsync streamed', 'compile streamed', 'render Scene', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'compileAsync [sky/0]', 'compile [sky/0]', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene'],
+    calls: ['initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'compileAsync [rand/0,rand/1]', 'compile [rand/0,rand/1]', 'compileAsync [grocer/0,grocer/1,rand/1]', 'compile [grocer/0,grocer/1,rand/1]', 'initTexture', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene', 'compileAsync [grocer/0,grocer/1]', 'compile [grocer/0,grocer/1]', 'compileAsync [grocer/0,grocer/1]', 'compile [grocer/0,grocer/1]', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'initTexture', 'compileAsync sky', 'compile sky', 'compileAsync Group', 'compile Group', 'render Scene', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'initTexture', 'compileAsync scene', 'compile scene', 'compileAsync [sky/0]', 'compile [sky/0]', 'render scene', 'render scene', 'render scene', 'render scene', 'render scene'],
     phases: 'idle*16 compiling*11 sweeping*4 idle*2 compiling*87 idle*17 compiling*1 sweeping*4 idle*73',
     stats: { coverWarms: 3, sweepRenders: 10, texturesInitialized: 14, playCompiles: 1, playUploadRenders: 1, precompiles: 1, sliceSteps: 0, slicedBatches: 0, slicedLinks: 0, sliceMaxStepMs: 0, sliceRefreshes: 0, uploadKindsLinked: 0, variantsCompiled: 6, catchUpCompiles: 2, catchUpObjects: 4, catchUpScans: 5, variantBatches: 3, compileErrors: 0, variantQueueMax: 3, variantsSkippedBySignature: 2, catchUpMsTotal: 27, catchUpScanMsTotal: 1.25, variantMsTotal: 2.25, texturesDrained: 2 },
     programsCreated: 13, linkWaits: 7, draws: 18, variantForCalls: 9, clockReads: 215,
