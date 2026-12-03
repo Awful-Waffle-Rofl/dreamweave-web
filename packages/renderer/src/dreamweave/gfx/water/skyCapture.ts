@@ -1,0 +1,307 @@
+/**
+ * Enhanced water (Medium and High): the real sky reflection. A 128 px cube of the sky as the frame draws it, around the
+ * camera, which the tier-2/3 water shader samples along its world reflect vector (water/patch.ts dwWaSkyAt) in place of
+ * the fog-colour gradient.
+ *
+ * What it draws: the haze probe's layer list (env.skyGradient(), env.skyObjects(), the Veil root), borrowed through
+ * sky/capture.ts SkyCaptureView with the water options: the Veil's stars kept at the cube's own pixel scale, and weather
+ * pivots, skyTracked anchors, after-world objects and non-Veil Points left out (rain domes scroll at about 2 UV/s and
+ * would strobe at this refresh rate). The sun and moon discs stay in (owner ruling, plan section 8).
+ *
+ * The target matches the frame's scene target (GfxPipeline; haze/probe.ts does the same): `colorSpace` sRGB,
+ * `internalFormat` RGBA8, `isXRRenderTarget`, so the sky programs compile as in the frame and the stored bytes are
+ * display-encoded, the space the water shader mixes in. No depth buffer: only the gradient sphere depth-tests, and it
+ * draws first. A cube render target is sampled by the raw world direction (WebGLCubeRenderTarget sets
+ * isRenderTargetTexture, so three's own env maps use flipEnvMap 1 on it): no flip.
+ *
+ * Refresh (WaterSkySchedule, by the sky's own cloud clock, so freezeTimeOfDay pins it): a cycle starts when the clock has
+ * advanced WATER_SKY_CYCLE_S since the last one and renders one face per frame (faces 0..5 in six frames); a FULL refresh
+ * (all six faces in one frame) on the first capture, a sky-signature change (day group, sky group identity, Veil present,
+ * weather, environs override), a time-of-day step over WATER_SKY_TOD_JUMP, the clock running backwards, or the camera
+ * moving over WATER_SKY_MOVE_M in one frame. Mipmaps are generated on face 5 only, as three's CubeCamera.update does.
+ *
+ * The capture is synchronous (as haze's): an async compile gate would leave gfx-ab's one-task A/B comparing gradient
+ * against gradient. Renderer state it restores: render target, cube face, mip level, xr.enabled, autoClear and its
+ * colour/depth/stencil flags, clear colour and alpha, and `info.render` (the frame's telemetry counts only the world).
+ *
+ * No allocation per frame: the layer list, the sources object, the options, the face list and the report are reused.
+ */
+import * as THREE from 'three';
+import type { GfxFrameContext } from '../GfxPipeline.js';
+import { SkyCaptureView, type SkyCaptureOptions, type SkyCaptureSources } from '../sky/capture.js';
+import { veilRootIn } from '../sky/index.js';
+
+/** Cube edge in texels (about 0.7 degrees per texel). */
+export const WATER_SKY_SIZE = 128;
+/** A refresh cycle starts when the cloud clock has advanced this far (seconds) since the last one. */
+export const WATER_SKY_CYCLE_S = 0.5;
+/** A time-of-day step (0..1 of a day) larger than this between two frames is a full refresh. */
+export const WATER_SKY_TOD_JUMP = 0.01;
+/** A camera move (metres) larger than this between two frames is a full refresh (a teleport). */
+export const WATER_SKY_MOVE_M = 100;
+
+/** What a frame renders: all six faces, one face, or nothing. */
+export type WaterSkyStep = 'full' | 0 | 1 | 2 | 3 | 4 | 5 | 'none';
+
+/** When the cube refreshes (pure: tests drive it with plain numbers). */
+export class WaterSkySchedule {
+  private has = false;
+  private lastT = 0;
+  private lastTod = 0;
+  private lastGroup = 0;
+  private lastSig = 0;
+  private camX = 0; private camY = 0; private camZ = 0;
+  /** Cloud time the last cycle (or full refresh) started at. */
+  private cycleT = 0;
+  /** The next face of the running cycle, or -1 when no cycle runs. */
+  private face = -1;
+
+  /** The step for this frame (and records it as done). */
+  next(cloudTime: number, tod: number, group: number, signature: number, camX: number, camY: number, camZ: number): WaterSkyStep {
+    const dx = camX - this.camX, dy = camY - this.camY, dz = camZ - this.camZ;
+    const full = !this.has || group !== this.lastGroup || signature !== this.lastSig
+      || Math.abs(tod - this.lastTod) > WATER_SKY_TOD_JUMP || cloudTime < this.lastT
+      || dx * dx + dy * dy + dz * dz > WATER_SKY_MOVE_M * WATER_SKY_MOVE_M;
+    this.has = true;
+    this.lastT = cloudTime; this.lastTod = tod; this.lastGroup = group; this.lastSig = signature;
+    this.camX = camX; this.camY = camY; this.camZ = camZ;
+    if (full) { this.cycleT = cloudTime; this.face = -1; return 'full'; }
+    if (this.face < 0 && cloudTime - this.cycleT >= WATER_SKY_CYCLE_S) { this.cycleT = cloudTime; this.face = 0; }
+    if (this.face < 0) return 'none';
+    const f = this.face as 0 | 1 | 2 | 3 | 4 | 5;
+    this.face = f === 5 ? -1 : f + 1;
+    return f;
+  }
+
+  /** Forget everything (the next call is a full refresh). */
+  reset(): void { this.has = false; this.face = -1; }
+}
+
+/** The renderer surface the capture uses (structural, so tests pass a stub). */
+export type WaterSkyRenderer = Pick<THREE.WebGLRenderer,
+  'info' | 'getRenderTarget' | 'setRenderTarget' | 'getActiveCubeFace' | 'getActiveMipmapLevel' | 'render'
+  | 'getClearColor' | 'getClearAlpha' | 'setClearColor' | 'getDrawingBufferSize' | 'getPixelRatio'
+> & { autoClear: boolean; autoClearColor: boolean; autoClearDepth: boolean; autoClearStencil: boolean; xr: { enabled: boolean } };
+
+/** Where the capture writes: the shared water uniforms (water/uniforms.ts dwWaSkyCube, dwWaSkyOn). */
+export interface WaterSkySink {
+  readonly cube: THREE.IUniform<THREE.Texture | null>;
+  readonly on: THREE.IUniform<number>;
+}
+
+/** Why the last `before` did or did not capture. */
+export type WaterSkyReason =
+  | 'captured' | 'held' | 'probe' | 'off' | 'switch' | 'no-sky' | 'sky-hidden' | 'sealed' | 'nowater' | 'override' | 'camera';
+
+/** `__ac.gfxDebug.info().water.sky`. */
+export interface WaterSkyReport {
+  reason: WaterSkyReason;
+  /** Full six-face refreshes so far. */
+  refreshes: number;
+  /** Faces rendered so far (full refreshes count six). */
+  faces: number;
+  /** This frame's capture CPU time (ms, 0 on a frame with no face). */
+  cpuMs: number;
+  /** The slowest full refresh so far (ms). */
+  fullMs: number;
+  size: number;
+}
+
+export interface WaterSkyCaptureOptions {
+  readonly sink: WaterSkySink;
+  /** True when the field has a water block (water/index.ts reads the field summaries, cached by field version). */
+  readonly waterPresent: () => boolean;
+  readonly size?: number;
+  /** Clock for the CPU timings (tests). */
+  readonly now?: () => number;
+}
+
+/** The water switches the capture reads (water/index.ts debug switches). */
+export interface WaterSkySwitches {
+  /** `waterSkyCapture` (on as shipped): off = the gradient, no capture. */
+  capture: boolean;
+  /** `waterSkyProbe`: the faces clear magenta and nothing is drawn, so a capture shows whether the cube reaches the frame. */
+  probe: boolean;
+  /** `waterSkyFullRate`: six faces every frame (cost measurement). */
+  fullRate: boolean;
+}
+
+interface InfoRender { calls: number; triangles: number; points: number; lines: number; frame: number }
+
+const PROBE_COLOR = new THREE.Color(1, 0, 1);
+
+export class WaterSkyCapture {
+  private readonly sw: WaterSkySwitches = { capture: true, probe: false, fullRate: false };
+  readonly schedule = new WaterSkySchedule();
+  readonly target: THREE.WebGLCubeRenderTarget;
+  readonly cubeCamera: THREE.CubeCamera;
+  readonly view = new SkyCaptureView('dw_water_sky_view');
+  private readonly sink: WaterSkySink;
+  private readonly waterPresent: () => boolean;
+  private readonly now: () => number;
+  private readonly size: number;
+  private readonly rep: WaterSkyReport;
+  /** Probe mode renders this (no layers, no lights): each face is the clear colour. */
+  private readonly empty = new THREE.Object3D();
+  // Reused per frame.
+  private readonly layers: Array<THREE.Object3D | null> = [null, null, null];
+  private readonly src: { layers: ReadonlyArray<THREE.Object3D | null>; ambient: THREE.AmbientLight | null; sun: THREE.DirectionalLight | null };
+  private readonly starScale = { pixelRatio: 1 };
+  private readonly opts: SkyCaptureOptions;
+  private readonly at = new THREE.Vector3();
+  private readonly buf = new THREE.Vector2();
+  private readonly savedClear = new THREE.Color();
+  private readonly counts: InfoRender = { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 };
+  /** The cube holds a whole capture (until then dwWaSkyOn stays 0). */
+  private ready = false;
+
+  constructor(o: WaterSkyCaptureOptions) {
+    this.sink = o.sink;
+    this.waterPresent = o.waterPresent;
+    this.now = o.now ?? (() => performance.now());
+    this.size = o.size ?? WATER_SKY_SIZE;
+    this.target = new THREE.WebGLCubeRenderTarget(this.size, {
+      depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
+    });
+    this.target.texture.colorSpace = THREE.SRGBColorSpace;
+    this.target.texture.internalFormat = 'RGBA8';
+    (this.target as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
+    this.cubeCamera = new THREE.CubeCamera(0.1, 1e6, this.target);
+    // Set once: the face cameras' WebGL orientation (CubeCamera.update would do this on its first call; this class runs
+    // its own face loop instead).
+    this.cubeCamera.coordinateSystem = THREE.WebGLCoordinateSystem;
+    this.cubeCamera.updateCoordinateSystem();
+    this.empty.name = 'dw_water_sky_probe';
+    this.src = { layers: this.layers, ambient: null, sun: null };
+    this.opts = { stars: this.starScale, exclude: true };
+    this.rep = { reason: 'off', refreshes: 0, faces: 0, cpuMs: 0, fullMs: 0, size: this.size };
+  }
+
+  get switches(): Readonly<WaterSkySwitches> { return this.sw; }
+
+  /**
+   * Set debug switches. A change of `probe` or `capture` makes the next frame a full refresh: under freezeTimeOfDay the
+   * cloud clock stands still and no cycle would ever start, so gfx-ab's A/B needs the whole cube redrawn at once.
+   */
+  setSwitches(p: Partial<WaterSkySwitches>): void {
+    if ((p.probe !== undefined && p.probe !== this.sw.probe) || (p.capture !== undefined && p.capture !== this.sw.capture)) this.schedule.reset();
+    Object.assign(this.sw, p);
+  }
+
+  get texture(): THREE.CubeTexture { return this.target.texture as unknown as THREE.CubeTexture; }
+
+  /** The face cameras, +x, -x, +y, -y, +z, -z (three's order). */
+  get faceCameras(): readonly THREE.Camera[] { return this.cubeCamera.children as THREE.Camera[]; }
+
+  report(): Readonly<WaterSkyReport> { return this.rep; }
+
+  private skip(reason: WaterSkyReason): void {
+    this.rep.reason = reason;
+    this.sink.on.value = 0;
+    this.schedule.reset();
+  }
+
+  /** The frame hook's part: gates, schedule, faces, uniforms. `active` is water's ACTIVE level. */
+  before(ctx: GfxFrameContext, active: number): void {
+    const rep = this.rep;
+    rep.cpuMs = 0;
+    const env = ctx.env;
+    if (active < 2) return this.skip('off');
+    if (!this.sw.capture) return this.skip('switch');
+    const sky = env.skyObjects();
+    if (!sky) return this.skip('no-sky');
+    if (!sky.visible) return this.skip('sky-hidden');
+    if (env.sealedInterior()) return this.skip('sealed');
+    if (!this.waterPresent()) return this.skip('nowater');
+    const cam = ctx.camera as THREE.PerspectiveCamera;
+    if (cam.isPerspectiveCamera !== true) return this.skip('camera');
+    if (env.fogOverrideActive()) {
+      // As haze: no refresh during an environs override, the last cube faded out by the override's blend; the next
+      // frame after it is a full refresh.
+      this.schedule.reset();
+      rep.reason = 'override';
+      this.sink.on.value = this.ready ? Math.max(0, 1 - env.fogOverrideTransition()) : 0;
+      return;
+    }
+    cam.updateWorldMatrix(true, false);
+    const e = cam.matrixWorld.elements;
+    const veil = ctx.scene ? veilRootIn(ctx.scene) : null;
+    const sig = sky.id * 4 + (veil && veil.visible ? 2 : 0) + (env.weatherEnabled() ? 1 : 0);
+    let step = this.schedule.next(env.cloudTime(), env.timeOfDay(), env.dayGroup(), sig, e[12], e[13], e[14]);
+    if (this.sw.fullRate) step = 'full';
+    if (step !== 'none') {
+      const t0 = this.now();
+      this.at.set(e[12], e[13], e[14]);
+      const r = ctx.renderer as unknown as WaterSkyRenderer;
+      const from = step === 'full' ? 0 : step, to = step === 'full' ? 5 : step;
+      if (this.sw.probe) {
+        this.renderFaces(r, this.empty, from, to, PROBE_COLOR);
+      } else {
+        this.layers[0] = env.skyGradient(); this.layers[1] = sky; this.layers[2] = veil;
+        this.src.ambient = env.skyAmbient(); this.src.sun = env.sun();
+        // The Veil's star splats in cube texels: frame focal length H / (2 tan(fov / 2)) device pixels against the cube
+        // face's N / 2, so a star covers the same angle it does in the frame (veil.ts splatParams keeps its flux).
+        r.getDrawingBufferSize(this.buf);
+        const fFrame = this.buf.y / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2));
+        this.starScale.pixelRatio = fFrame > 0 ? r.getPixelRatio() * (this.size / 2) / fFrame : 0;
+        this.view.begin(this.src as SkyCaptureSources, this.opts);
+        try {
+          this.renderFaces(r, this.view.root, from, to, env.skyBackground());
+        } finally {
+          this.view.end();
+          this.layers[0] = null; this.layers[1] = null; this.layers[2] = null;
+          this.src.ambient = null; this.src.sun = null;
+        }
+      }
+      const ms = this.now() - t0;
+      rep.cpuMs = ms;
+      rep.faces += to - from + 1;
+      if (step === 'full') { rep.refreshes++; rep.fullMs = Math.max(rep.fullMs, ms); this.ready = true; }
+      this.sink.cube.value = this.texture;
+    }
+    rep.reason = this.sw.probe ? 'probe' : step === 'none' ? 'held' : 'captured';
+    this.sink.on.value = this.ready ? 1 : 0;
+  }
+
+  /** Render faces `from..to` of `root` around `at`; mipmaps on face 5 only; every renderer state put back. */
+  private renderFaces(r: WaterSkyRenderer, root: THREE.Object3D, from: number, to: number, clear: THREE.Color | null): void {
+    const prevTarget = r.getRenderTarget(), prevFace = r.getActiveCubeFace(), prevMip = r.getActiveMipmapLevel();
+    const xr = r.xr.enabled;
+    const autoClear = r.autoClear, autoClearColor = r.autoClearColor, autoClearDepth = r.autoClearDepth, autoClearStencil = r.autoClearStencil;
+    r.getClearColor(this.savedClear);
+    const clearAlpha = r.getClearAlpha();
+    const info = r.info.render as InfoRender, c = this.counts;
+    c.calls = info.calls; c.triangles = info.triangles; c.points = info.points; c.lines = info.lines; c.frame = info.frame;
+    const tex = this.target.texture;
+    try {
+      r.xr.enabled = false;
+      r.autoClear = true; r.autoClearColor = true; r.autoClearDepth = true; r.autoClearStencil = true;
+      if (clear) r.setClearColor(clear, 1);
+      this.cubeCamera.position.copy(this.at);
+      this.cubeCamera.updateMatrixWorld();
+      const cams = this.cubeCamera.children as THREE.Camera[];
+      for (let f = from; f <= to; f++) {
+        // three generates a render target's mipmaps at the end of render(): only once every face is defined.
+        tex.generateMipmaps = f === 5;
+        r.setRenderTarget(this.target, f, 0);
+        r.render(root, cams[f]);
+      }
+    } finally {
+      tex.generateMipmaps = true;
+      r.setRenderTarget(prevTarget, prevFace, prevMip);
+      r.xr.enabled = xr;
+      r.autoClear = autoClear; r.autoClearColor = autoClearColor; r.autoClearDepth = autoClearDepth; r.autoClearStencil = autoClearStencil;
+      r.setClearColor(this.savedClear, clearAlpha);
+      info.calls = c.calls; info.triangles = c.triangles; info.points = c.points; info.lines = c.lines; info.frame = c.frame;
+    }
+  }
+
+  /** The frame hook's `after`: nothing outside the Enhanced frame samples the cube. */
+  after(): void { this.sink.on.value = 0; }
+
+  dispose(): void {
+    this.sink.on.value = 0;
+    if (this.sink.cube.value === this.texture) this.sink.cube.value = null;
+    this.target.dispose();
+  }
+}

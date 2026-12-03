@@ -1,0 +1,275 @@
+/**
+ * Enhanced water: the real sky reflection's capture (gfx/water/skyCapture.ts). The schedule, the face cameras, the
+ * renderer state it puts back, mipmaps on the last face only, the gates and weights, and no allocation per frame.
+ * Runs on a stub renderer (no GL): the look is gfx-ab's (tools/lib/gfx-ab-expect/water.ts).
+ */
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import {
+  WATER_SKY_CYCLE_S, WATER_SKY_MOVE_M, WATER_SKY_SIZE, WATER_SKY_TOD_JUMP, WaterSkyCapture, WaterSkySchedule, type WaterSkySink,
+} from '../packages/renderer/src/dreamweave/gfx/water/skyCapture.js';
+import { createVeilObjects } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
+import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
+import { mathObjectsMadeBy } from './_harness/allocCounter.js';
+
+describe('water sky: schedule', () => {
+  const step = (s: WaterSkySchedule, t: number, o: { tod?: number; group?: number; sig?: number; x?: number } = {}) =>
+    s.next(t, o.tod ?? 0.3, o.group ?? 1, o.sig ?? 7, o.x ?? 0, 2, 0);
+
+  it('the first call is full; a frozen clock and a still camera never refresh again', () => {
+    expect([WATER_SKY_CYCLE_S, WATER_SKY_TOD_JUMP, WATER_SKY_MOVE_M, WATER_SKY_SIZE]).toEqual([0.5, 0.01, 100, 128]);
+    const s = new WaterSkySchedule();
+    expect(step(s, 10)).toBe('full');
+    for (let i = 0; i < 200; i++) expect(step(s, 10)).toBe('none');
+  });
+
+  it('a 0.5 s cycle renders faces 0..5 on six frames, then waits for the next one', () => {
+    const s = new WaterSkySchedule();
+    expect(step(s, 0)).toBe('full');
+    const seen: unknown[] = [];
+    for (let i = 1; i <= 40; i++) seen.push(step(s, i * 0.05)); // 20 fps on the cloud clock
+    // t 0.05..0.45 none; 0.50 starts the cycle (faces on 0.50..0.75); then none until 1.0.
+    expect(seen.slice(0, 9)).toEqual(Array(9).fill('none'));
+    expect(seen.slice(9, 15)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(seen.slice(15, 19)).toEqual(Array(4).fill('none'));
+    expect(seen.slice(19, 25)).toEqual([0, 1, 2, 3, 4, 5]); // t 1.0: 0.5 s after the cycle began
+  });
+
+  it('every jump trigger is a full refresh, and a small step is not', () => {
+    const fresh = () => { const s = new WaterSkySchedule(); step(s, 0); return s; };
+    expect(step(fresh(), 0.1, { group: 2 })).toBe('full');
+    expect(step(fresh(), 0.1, { sig: 8 })).toBe('full');
+    expect(step(fresh(), 0.1, { tod: 0.3 + 0.011 })).toBe('full');
+    expect(step(fresh(), 0.1, { tod: 0.3 + 0.005 })).toBe('none');
+    expect(step(fresh(), 0.1, { x: WATER_SKY_MOVE_M + 1 })).toBe('full');
+    expect(step(fresh(), 0.1, { x: WATER_SKY_MOVE_M - 1 })).toBe('none');
+    const back = new WaterSkySchedule(); step(back, 5);
+    expect(step(back, 4.9)).toBe('full'); // the cloud clock ran backwards
+    // A full refresh cancels a running cycle and restarts its clock.
+    const s = fresh();
+    expect(step(s, 0.5)).toBe(0);
+    expect(step(s, 0.55, { group: 3 })).toBe('full');
+    expect(step(s, 0.6, { group: 3 })).toBe('none');
+    const r = fresh(); r.reset();
+    expect(step(r, 0.1)).toBe('full');
+  });
+});
+
+/** A stub renderer recording what the capture does. */
+function stubRenderer() {
+  const calls: Array<{ target: unknown; face: number; mip: number; root: THREE.Object3D; cam: THREE.Camera; mips: boolean; clear: number; alpha: number; autoClear: boolean; xr: boolean; starScale: number | null }> = [];
+  let target: unknown = 'frameTarget'; let face = 3; let mip = 1;
+  const clear = new THREE.Color(0.1, 0.2, 0.3); let alpha = 0.5;
+  let veilPoints: THREE.Points | null = null;
+  const r = {
+    info: { render: { calls: 11, triangles: 22, points: 33, lines: 44, frame: 55 } },
+    autoClear: false, autoClearColor: false, autoClearDepth: false, autoClearStencil: false,
+    xr: { enabled: true },
+    getRenderTarget: () => target,
+    getActiveCubeFace: () => face,
+    getActiveMipmapLevel: () => mip,
+    setRenderTarget(t: unknown, f = 0, m = 0) { target = t; face = f; mip = m; },
+    getClearColor: (out: THREE.Color) => out.copy(clear),
+    getClearAlpha: () => alpha,
+    setClearColor(c: THREE.Color, a = 1) { clear.copy(c); alpha = a; },
+    getDrawingBufferSize: (out: THREE.Vector2) => out.set(1600, 1000),
+    getPixelRatio: () => 2,
+    render(root: THREE.Object3D, cam: THREE.Camera) {
+      const t = target as THREE.WebGLCubeRenderTarget;
+      const u = veilPoints ? ((veilPoints.material as THREE.ShaderMaterial).uniforms.uVeilPixelRatio as { value: number }).value : null;
+      calls.push({ target, face, mip, root, cam, mips: t.texture.generateMipmaps, clear: clear.getHex(), alpha, autoClear: r.autoClear, xr: r.xr.enabled, starScale: u });
+      r.info.render.calls += 5; r.info.render.triangles += 100;
+    },
+  };
+  return { r, calls, clear, state: () => ({ target, face, mip, alpha, clear: clear.getHex() }), watchStars: (p: THREE.Points) => { veilPoints = p; } };
+}
+
+function veilObjects() {
+  const size = 2;
+  const faces = Array.from({ length: 6 }, () => new Uint8Array(size * size * 4));
+  const stars = { count: 1, dir: new Float32Array([0, 1, 0]), color: new Float32Array([1, 1, 1]), sigma: new Float32Array([1]), halo: new Float32Array([0]) };
+  const obj = createVeilObjects(stars, faces, size);
+  obj.update({ timeOfDay: 0.02, opacity: 1, renderOrder: 3, pixelRatio: 2 });
+  obj.root.visible = true;
+  return obj;
+}
+
+function rig(o: { water?: boolean } = {}) {
+  const scene = new THREE.Scene();
+  const sky = new THREE.Group(); sky.name = 'sky';
+  const weather = new THREE.Object3D(); weather.userData.skyWeather = true; sky.add(weather);
+  const gradient = new THREE.Mesh();
+  const veil = veilObjects();
+  scene.add(gradient, sky, veil.root);
+  const camera = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
+  camera.position.set(10, 20, 30);
+  scene.add(camera);
+  const st = { t: 0, tod: 0.3, sealed: false, override: false, transition: 0, sky: sky as THREE.Object3D | null, water: o.water ?? true };
+  const bg = new THREE.Color(0.25, 0.5, 0.75);
+  const env: GfxWorldEnv = {
+    ...NULL_ENV,
+    skyObjects: () => st.sky, skyGradient: () => gradient, skyBackground: () => bg, cloudTime: () => st.t, timeOfDay: () => st.tod,
+    sealedInterior: () => st.sealed, fogOverrideActive: () => st.override, fogOverrideTransition: () => st.transition, dayGroup: () => 4,
+  };
+  const sink: WaterSkySink = { cube: { value: null }, on: { value: 0 } };
+  let clock = 0;
+  const cap = new WaterSkyCapture({ sink, waterPresent: () => st.water, now: () => (clock += 0.25) });
+  const s = stubRenderer();
+  s.watchStars(veil.points);
+  let frame = 0;
+  const ctx = (): GfxFrameContext => ({ renderer: s.r as unknown as THREE.WebGLRenderer, scene, camera, effects: NO_EFFECTS, env, frame: ++frame });
+  return { scene, sky, weather, gradient, veil, camera, st, env, sink, cap, s, ctx, bg };
+}
+
+describe('water sky: capture', () => {
+  it('face cameras follow three\'s WebGL cube convention', () => {
+    const { cap } = rig();
+    cap.cubeCamera.position.set(0, 0, 0); cap.cubeCamera.updateMatrixWorld();
+    const want: Array<[number[], number[]]> = [
+      [[1, 0, 0], [0, 1, 0]], [[-1, 0, 0], [0, 1, 0]], [[0, 1, 0], [0, 0, -1]],
+      [[0, -1, 0], [0, 0, 1]], [[0, 0, 1], [0, 1, 0]], [[0, 0, -1], [0, 1, 0]],
+    ];
+    const dir = new THREE.Vector3(), up = new THREE.Vector3();
+    cap.faceCameras.forEach((c, i) => {
+      c.getWorldDirection(dir);
+      up.setFromMatrixColumn(c.matrixWorld, 1);
+      expect(dir.toArray().map((v) => Math.round(v) + 0)).toEqual(want[i][0]);
+      expect(up.toArray().map((v) => Math.round(v) + 0)).toEqual(want[i][1]);
+    });
+  });
+
+  it('the cube holds display-encoded bytes: sRGB tag, RGBA8, isXRRenderTarget, mipmapped, no depth', () => {
+    const { cap } = rig();
+    const t = cap.target as THREE.WebGLCubeRenderTarget & { isXRRenderTarget?: boolean };
+    expect([t.texture.colorSpace, t.texture.internalFormat, t.isXRRenderTarget, t.depthBuffer, t.texture.generateMipmaps, t.texture.minFilter, t.width])
+      .toEqual([THREE.SRGBColorSpace, 'RGBA8', true, false, true, THREE.LinearMipmapLinearFilter, WATER_SKY_SIZE]);
+  });
+
+  it('a full refresh renders six faces at the camera, mipmaps on face 5 only, and puts every renderer state back', () => {
+    const { cap, s, ctx, sink, bg, camera, veil } = rig();
+    cap.before(ctx(), 2);
+    expect(s.calls.map((c) => [c.face, c.mip, c.mips, c.target === cap.target, c.root === cap.view.root])).toEqual(
+      [0, 1, 2, 3, 4, 5].map((f) => [f, 0, f === 5, true, true]));
+    for (const c of s.calls) expect([c.clear, c.alpha, c.autoClear, c.xr]).toEqual([bg.getHex(), 1, true, false]);
+    expect(cap.cubeCamera.position.toArray()).toEqual(camera.position.toArray());
+    // Star scale: frame focal length 1000 / (2 tan 30 deg) device px against the face's 64 px, times the pixel ratio 2.
+    const want = 2 * 64 / (1000 / (2 * Math.tan(Math.PI / 6)));
+    expect(s.calls[0].starScale).toBeCloseTo(want, 12);
+    expect(((veil.points.material as THREE.ShaderMaterial).uniforms.uVeilPixelRatio as { value: number }).value).toBe(2);
+    expect(s.state()).toEqual({ target: 'frameTarget', face: 3, mip: 1, alpha: 0.5, clear: new THREE.Color(0.1, 0.2, 0.3).getHex() });
+    expect([s.r.autoClear, s.r.autoClearColor, s.r.autoClearDepth, s.r.autoClearStencil, s.r.xr.enabled]).toEqual([false, false, false, false, true]);
+    expect(s.r.info.render).toEqual({ calls: 11, triangles: 22, points: 33, lines: 44, frame: 55 });
+    expect(cap.target.texture.generateMipmaps).toBe(true);
+    expect([sink.cube.value, sink.on.value]).toEqual([cap.texture, 1]);
+    expect(cap.report()).toMatchObject({ reason: 'captured', refreshes: 1, faces: 6, size: WATER_SKY_SIZE });
+    cap.after();
+    expect(sink.on.value).toBe(0);
+  });
+
+  it('the capture borrows the haze layer list with the water exclusions: weather hidden for the call only', () => {
+    const { cap, s, ctx, weather, gradient, sky, veil } = rig();
+    let seen: { kids: THREE.Object3D[]; weather: boolean } | null = null;
+    const render = s.r.render;
+    s.r.render = (root, cam) => { seen ??= { kids: root.children.slice(), weather: weather.visible }; render(root, cam); };
+    cap.before(ctx(), 3);
+    expect(seen!.kids).toEqual(expect.arrayContaining([gradient, sky, veil.root]));
+    expect(seen!.weather).toBe(false);
+    expect(weather.visible).toBe(true);
+    expect(cap.view.root.children).toHaveLength(2);
+  });
+
+  it('cycles one face per frame on the cloud clock; nothing while it stands still', () => {
+    const { cap, s, ctx, st } = rig();
+    cap.before(ctx(), 2);
+    s.calls.length = 0;
+    for (let i = 0; i < 30; i++) cap.before(ctx(), 2);
+    expect(s.calls).toHaveLength(0);
+    expect(cap.report().reason).toBe('held');
+    st.t = 0.5;
+    const faces: number[] = [];
+    for (let i = 0; i < 8; i++) { s.calls.length = 0; cap.before(ctx(), 2); faces.push(...s.calls.map((c) => c.face)); }
+    expect(faces).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it('gates: active below 2, the switch, no sky, hidden sky, sealed and no water render nothing and weigh 0', () => {
+    const cases: Array<[string, (r: ReturnType<typeof rig>) => number]> = [
+      ['off', () => 1],
+      ['switch', (r) => { r.cap.setSwitches({ capture: false }); return 2; }],
+      ['no-sky', (r) => { r.st.sky = null; return 2; }],
+      ['sky-hidden', (r) => { r.sky.visible = false; return 3; }],
+      ['sealed', (r) => { r.st.sealed = true; return 3; }],
+      ['nowater', (r) => { r.st.water = false; return 2; }],
+    ];
+    for (const [reason, set] of cases) {
+      const r = rig();
+      r.cap.before(r.ctx(), 2); // a cube exists
+      r.s.calls.length = 0;
+      const lvl = set(r);
+      r.cap.before(r.ctx(), lvl);
+      expect([reason, r.s.calls.length, r.sink.on.value, r.cap.report().reason]).toEqual([reason, 0, 0, reason]);
+    }
+  });
+
+  it('an environs override fades the last cube by its blend with no refresh, and the frame after it refreshes in full', () => {
+    const r = rig();
+    r.cap.before(r.ctx(), 2);
+    r.s.calls.length = 0;
+    r.st.override = true; r.st.transition = 0.25; r.st.t = 3; // the clock moved: still no capture during the override
+    r.cap.before(r.ctx(), 2);
+    expect([r.s.calls.length, r.sink.on.value, r.cap.report().reason]).toEqual([0, 0.75, 'override']);
+    r.st.transition = 1.5;
+    r.cap.before(r.ctx(), 2);
+    expect(r.sink.on.value).toBe(0);
+    r.st.override = false;
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(6);
+  });
+
+  it('the probe clears every face magenta with nothing drawn, refreshed in full when it is switched', () => {
+    const r = rig();
+    r.cap.before(r.ctx(), 2);
+    r.s.calls.length = 0;
+    r.cap.setSwitches({ probe: true });
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(6);
+    for (const c of r.s.calls) { expect(c.clear).toBe(0xff00ff); expect(c.root.children).toHaveLength(0); }
+    expect([r.sink.on.value, r.cap.report().reason]).toEqual([1, 'probe']);
+    r.s.calls.length = 0;
+    r.cap.setSwitches({ probe: false });
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(6);
+  });
+
+  it('full rate renders six faces every frame', () => {
+    const r = rig();
+    r.cap.setSwitches({ fullRate: true });
+    for (let i = 0; i < 3; i++) r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(18);
+    expect(r.cap.report().refreshes).toBe(3);
+  });
+
+  it('allocates nothing per frame over 50 frames (cycles and a full refresh included)', () => {
+    const r = rig();
+    r.cap.before(r.ctx(), 2); // warm
+    const ctxs = Array.from({ length: 50 }, () => r.ctx());
+    const made = mathObjectsMadeBy(() => {
+      for (let i = 0; i < 50; i++) {
+        r.st.t = i * 0.1;
+        if (i === 25) r.st.tod = 0.6; // a full refresh mid-run
+        r.cap.before(ctxs[i], 2);
+        r.cap.after();
+      }
+    });
+    expect(made).toEqual({ vector3: 0, color: 0, matrix4: 0 });
+    expect(r.s.calls.length).toBeGreaterThan(20);
+  });
+
+  it('dispose releases the cube from the sink', () => {
+    const r = rig();
+    r.cap.before(r.ctx(), 2);
+    r.cap.dispose();
+    expect([r.sink.cube.value, r.sink.on.value]).toEqual([null, 0]);
+  });
+});
