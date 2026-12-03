@@ -4,7 +4,7 @@
  */
 import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
-import { closeWebPagePanel, createWebPageIcon } from '../webpages/WebPagePanel.js';
+import { closeWebPagePanel, createWebPageIcon, openWebPagePanel, type WebPagePanelOpts } from '../webpages/WebPagePanel.js';
 import {
   DESCRIPTION_MAX, DESCRIPTION_MIN, REPORT_CATEGORIES, REPORT_FAILURE_TEXT, checkDescription, isReportCategory,
   type ReportCategory, type ReportDiagnostics, type ReportResult,
@@ -129,6 +129,7 @@ export function openReportIssueForm(doc: Document, host: HTMLElement, opts: Repo
     count.className = `dwri-count${c.length > DESCRIPTION_MAX ? ' dwri-bad' : ''}`;
     sendBtn.disabled = sending || !c.ok;
     select.disabled = sending;
+    cancelBtn.disabled = sending;
     text.disabled = sending;
   };
   text.addEventListener('input', refresh);
@@ -137,10 +138,16 @@ export function openReportIssueForm(doc: Document, host: HTMLElement, opts: Repo
   const onKey = (e: Event): void => {
     if (isKeyboardField(e.target as Element | null)) return; // a field's own handlers run; Esc in a field closes via the root listener below
     e.stopPropagation();
-    if ((e as KeyboardEvent).key === 'Escape') close();
+    if ((e as KeyboardEvent).key === 'Escape' && !sending) close();
   };
   // The capture listener above leaves field keys alone, so Esc typed in the textarea or select reaches the root here.
-  root.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') close(); });
+  // The Esc is consumed here: left to bubble, it would reach the game's document handler with the field gone and open Options.
+  root.addEventListener('keydown', (e) => {
+    if ((e as KeyboardEvent).key !== 'Escape') return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (!sending) close(); // a pending reply must land in a live form
+  });
   function close(): void {
     doc.removeEventListener('keydown', onKey, true);
     root.remove();
@@ -161,6 +168,7 @@ export function openReportIssueForm(doc: Document, host: HTMLElement, opts: Repo
     count.hidden = true;
     sendBtn.hidden = true;
     cancelBtn.textContent = 'Close';
+    cancelBtn.disabled = false;
   };
 
   sendBtn.addEventListener('click', () => {
@@ -180,6 +188,7 @@ export function openReportIssueForm(doc: Document, host: HTMLElement, opts: Repo
       if (r.ok) { showDone(r.id); return; }
       setStatus(r.why === 'server' ? r.message : REPORT_FAILURE_TEXT[r.why], 'error');
       refresh();
+      text.focus();
     });
   });
   cancelBtn.addEventListener('click', close);
@@ -188,6 +197,12 @@ export function openReportIssueForm(doc: Document, host: HTMLElement, opts: Repo
   closeCurrent = close;
   text.focus();
   return { close };
+}
+
+/** Opens a framed web page over the game with no report form behind it (both are modal: one at a time). */
+export function openWebPagePanelExclusive(doc: Document, host: HTMLElement, opts: WebPagePanelOpts): { close(): void } {
+  closeReportIssueForm();
+  return openWebPagePanel(doc, host, opts);
 }
 
 /** The "!" icon: an exclamation mark in a circle, in the coin's size and style. */

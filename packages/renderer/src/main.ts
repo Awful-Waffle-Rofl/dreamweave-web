@@ -226,9 +226,9 @@ import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.j
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
-import { WEB_PAGE_FAILURE, closeWebPagePanel, openWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
+import { WEB_PAGE_FAILURE, closeWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
 import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/reportIssue.js';
-import { buildHudIcons, closeReportIssueForm, openReportIssueForm } from './dreamweave/reportissue/ReportIssueForm.js';
+import { buildHudIcons, closeReportIssueForm, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
@@ -4269,6 +4269,7 @@ async function main() {
   let patrolMarkersAt = -Infinity;
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
+  let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
   let gfxForReport: { get(): { active: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
@@ -6789,7 +6790,7 @@ async function main() {
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
-    if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
+    if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
@@ -9715,9 +9716,9 @@ async function main() {
     const openMarketPage = async (page: WebPage): Promise<void> => {
       const r = await webLaunch.request();
       const fallbackUrl = pageUrl(marketOrigin, page);
-      if (r.ok) { openWebPagePanel(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
+      if (r.ok) { openWebPagePanelExclusive(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
       if (r.why === 'busy') return; // a sign-in request is already in flight: the second click does nothing
-      openWebPagePanel(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
+      openWebPagePanelExclusive(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
     };
     // Report Issue ("!", dreamweave/reportissue): a quiet @reportissue line, its [ISSUE] reply swallowed in onServerMessage.
     // Present whenever this HUD is, with or without a market origin; placed after Market.
@@ -9773,7 +9774,7 @@ async function main() {
     schedule: (fn, ms) => { setTimeout(fn, ms); },
   });
   // The @reportissue request behind the "!" icon: sent quietly, the [ISSUE] reply swallowed in onServerMessage.
-  const reportIssue = new ReportIssueSender({
+  const reportIssue = reportIssueSender = new ReportIssueSender({
     send: (text) => {
       if (!sendGameAction) return false;
       const w = new BinaryWriter(64);
@@ -9781,7 +9782,7 @@ async function main() {
       return sendGameAction(GameActionType.Talk, w.toBuffer());
     },
     now: () => Date.now(),
-    schedule: (fn, ms) => { setTimeout(fn, ms); },
+    schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
   });
   // UtilityBelt's quest list for the meta quest functions: /myquests asked quietly once per character (agent/questTracker.ts).
   const questTracker = new QuestTracker({

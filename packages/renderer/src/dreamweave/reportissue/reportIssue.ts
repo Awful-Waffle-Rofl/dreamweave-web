@@ -103,26 +103,36 @@ export function parseReportReply(text: string): ReportResult | null {
 export interface ReportIssueSenderDeps {
   send(line: string): boolean;
   now(): number;
-  schedule(fn: () => void, ms: number): void;
+  /** Runs fn after ms; returns a function that cancels it. */
+  schedule(fn: () => void, ms: number): () => void;
 }
 
 export class ReportIssueSender {
-  private pending: { resolve: (r: ReportResult) => void; promise: Promise<ReportResult> } | null = null;
+  private pending: { resolve: (r: ReportResult) => void; promise: Promise<ReportResult>; cancel: () => void } | null = null;
 
   constructor(private readonly deps: ReportIssueSenderDeps) {}
 
   get isPending(): boolean { return this.pending !== null; }
+
+  /** Drops a pending report (logout or character switch): its timer is cancelled and its promise never settles, so a late reply is chat. */
+  reset(): void {
+    const entry = this.pending;
+    if (!entry) return;
+    this.pending = null;
+    entry.cancel();
+  }
 
   send(cat: ReportCategory, diagnostics: ReportDiagnostics, description: string): Promise<ReportResult> {
     // One report in flight: the reply line carries no correlation id, so a second request would steal the first's answer.
     if (this.pending) return Promise.resolve({ ok: false, why: 'busy' });
     let resolve!: (r: ReportResult) => void;
     const promise = new Promise<ReportResult>((res) => { resolve = res; });
-    const entry = { resolve, promise };
+    const entry = { resolve, promise, cancel: () => {} };
     this.pending = entry;
     const settle = (r: ReportResult): void => {
       if (this.pending !== entry) return;
       this.pending = null;
+      entry.cancel();
       resolve(r);
     };
     // '@', not '/': ACE runs only '@' lines as commands (GameActionTalk.cs); a '/' line is said aloud in local chat.
@@ -130,7 +140,7 @@ export class ReportIssueSender {
       settle({ ok: false, why: 'send-failed' });
       return promise;
     }
-    this.deps.schedule(() => settle({ ok: false, why: 'timeout' }), REPORT_TIMEOUT_MS);
+    entry.cancel = this.deps.schedule(() => settle({ ok: false, why: 'timeout' }), REPORT_TIMEOUT_MS);
     return promise;
   }
 
@@ -140,7 +150,9 @@ export class ReportIssueSender {
     if (!entry || chatType !== ChatMessageType.System || !text.startsWith(PREFIX)) return false;
     const r = parseReportReply(text);
     if (!r) return false;
+    // The reply carries no correlation id, so a late reply to a timed-out report can answer a retry: accepted (the player sees a sent report either way).
     this.pending = null;
+    entry.cancel();
     entry.resolve(r);
     return true;
   }

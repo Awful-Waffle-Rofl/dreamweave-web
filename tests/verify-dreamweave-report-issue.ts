@@ -7,15 +7,15 @@ import {
   type ReportCategory, type ReportResult,
 } from '../packages/renderer/src/dreamweave/reportissue/reportIssue.js';
 import {
-  REPORT_FORM_ROOT_ID, REPORT_NOTE, buildHudIcons, closeReportIssueForm, openReportIssueForm,
+  REPORT_FORM_ROOT_ID, REPORT_NOTE, buildHudIcons, closeReportIssueForm, openReportIssueForm, openWebPagePanelExclusive,
 } from '../packages/renderer/src/dreamweave/reportissue/ReportIssueForm.js';
 import { WEB_PANEL_ROOT_ID, openWebPagePanel } from '../packages/renderer/src/dreamweave/webpages/WebPagePanel.js';
 import { createAutoPlayHud, AUTO_HUD_ROOT_ID } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
 
 function makeSender(sendOk = true) {
   const sent: string[] = [];
-  const timers: Array<{ fn: () => void; ms: number }> = [];
-  const s = new ReportIssueSender({ send: (l) => { sent.push(l); return sendOk; }, now: () => 0, schedule: (fn, ms) => { timers.push({ fn, ms }); } });
+  const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+  const s = new ReportIssueSender({ send: (l) => { sent.push(l); return sendOk; }, now: () => 0, schedule: (fn, ms) => { const t = { fn, ms, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; } });
   return { s, sent, timers };
 }
 const DESC = 'The door in town will not open for me.';
@@ -112,6 +112,32 @@ describe('ReportIssueSender', () => {
     s.onServerLine('[ISSUE] bad', ChatMessageType.System);
     timers[0]!.fn();
     expect(await p).toEqual({ ok: false, why: 'server', message: 'bad' });
+  });
+  it('clears the 10 s timer when a reply settles, and when the timer itself fires nothing is left to cancel', async () => {
+    const { s, timers } = makeSender();
+    const p = s.send('bug', [], DESC);
+    s.onServerLine('[ISSUE] Report R-AB12 sent. Thank you!', ChatMessageType.System);
+    expect(timers[0]!.cancelled).toBe(true);
+    await p;
+  });
+  it('reset() drops a pending report: timer cancelled, a late reply is chat, a new report can start', async () => {
+    const { s, timers, sent } = makeSender();
+    void s.send('bug', [], DESC);
+    s.reset();
+    expect([s.isPending, timers[0]!.cancelled]).toEqual([false, true]);
+    expect(s.onServerLine('[ISSUE] Report R-AB12 sent. Thank you!', ChatMessageType.System)).toBe(false);
+    void s.send('bug', [], DESC);
+    expect(sent.length).toBe(2);
+    s.reset(); s.reset(); // idle reset is harmless
+  });
+  it('a late reply after a timeout resolves the RETRY (no correlation id exists); accepted behaviour', async () => {
+    const { s, timers } = makeSender();
+    const first = s.send('bug', [], DESC);
+    timers[0]!.fn();
+    expect(await first).toEqual({ ok: false, why: 'timeout' });
+    const retry = s.send('bug', [], DESC);
+    expect(s.onServerLine('[ISSUE] Report R-LATE1 sent. Thank you!', ChatMessageType.System)).toBe(true);
+    expect(await retry).toEqual({ ok: true, id: 'R-LATE1' });
   });
   it('reports send-failed and a busy second request that sends nothing', async () => {
     const f = makeSender(false);
@@ -272,6 +298,44 @@ describe('the report form', () => {
     const before = seen.mock.calls.length;
     doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'w', bubbles: true }));
     expect(seen.mock.calls.length).toBe(before + 1); // the key listener went with the form
+  });
+  it('Esc in the textarea or select closes the form and never reaches a document-level bubble handler (the game would open Options)', async () => {
+    const { win, doc } = await dom();
+    const seen: string[] = [];
+    doc.addEventListener('keydown', (e) => { seen.push((e as KeyboardEvent).key); }); // bubble phase, like the game's handler
+    for (const sel of ['textarea', 'select']) {
+      openForm(doc);
+      const ev = new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      q(doc, sel).dispatchEvent(ev);
+      expect(doc.getElementById(REPORT_FORM_ROOT_ID)).toBeNull();
+      expect(ev.defaultPrevented).toBe(true);
+    }
+    expect(seen).toEqual([]);
+  });
+  it('while Sending, Cancel is disabled and Esc does nothing; the reply lands in the live form; Send is back after an error and the text is refocused', async () => {
+    const { win, doc } = await dom();
+    let resolve!: (r: ReportResult) => void;
+    openForm(doc, () => new Promise<ReportResult>((r) => { resolve = r; }));
+    fillText(win, q(doc, 'textarea'), DESC);
+    q<HTMLButtonElement>(doc, '.dwri-send').click();
+    const cancel = q<HTMLButtonElement>(doc, '.dwri-cancel');
+    expect(cancel.disabled).toBe(true);
+    cancel.click();
+    q(doc, 'textarea').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(doc.getElementById(REPORT_FORM_ROOT_ID)).not.toBeNull();
+    resolve({ ok: false, why: 'timeout' });
+    await Promise.resolve(); await Promise.resolve();
+    expect(q<HTMLButtonElement>(doc, '.dwri-cancel').disabled).toBe(false);
+    expect(q<HTMLButtonElement>(doc, '.dwri-send').disabled).toBe(false);
+    expect(doc.activeElement).toBe(q(doc, 'textarea'));
+  });
+  it('a web page opened through openWebPagePanelExclusive closes the report form first', async () => {
+    const { doc } = await dom();
+    openForm(doc);
+    openWebPagePanelExclusive(doc, doc.body, { url: 'https://m.example/x', fallbackUrl: 'https://m.example/Browse' });
+    expect(doc.getElementById(REPORT_FORM_ROOT_ID)).toBeNull();
+    expect(doc.getElementById(WEB_PANEL_ROOT_ID)).not.toBeNull();
   });
   it('teardown (closeReportIssueForm) closes the open form and releases its key listener; opening it closes a framed web page', async () => {
     const { win, doc } = await dom();
