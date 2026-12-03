@@ -22,10 +22,14 @@ describe('planAmmoCraft (auto-play fletching, owner rules 2026-12-02)', () => {
     const fixture = JSON.parse(readFileSync(new URL('./fixtures/dreamweave-ammo-types-eol.json', import.meta.url), 'utf8')) as Record<string, number>;
     const want = new Map(Object.entries(fixture).map(([k, v]) => [k.toLowerCase(), v]));
     expect(AMMO_TYPE_BY_NAME).toEqual(want);
-    // The table holds the ammo results only (the world query); the other results (oil-wrapped heads, tooth picks, puzzles)
-    // are absent and read as 0 = not ammo. So every result named like ammo must be present.
-    const ammoLike = /(arrow|quarrel|atlatl dart|spike)$/i;
-    for (const r of rows) if (r[4] === FLETCHING_SKILL && ammoLike.test(r[2]) && !/^wrapped /i.test(r[2])) expect(AMMO_TYPE_BY_NAME.has(r[2].toLowerCase()), r[2]).toBe(true);
+    // The table holds the ammo results only (the world query); other fletching results (oil-wrapped heads, tooth picks,
+    // puzzles) are absent and read as 0 = not ammo. Ammo is recognised by recipe shape, not result name: the final step
+    // puts a head on a shaft, so a shaft ingredient whose result is neither a bundle nor another shaft is ammo.
+    const shaftIngredient = /(arrow|quarrel)shafts?\b|dart ?shafts?\b/i;
+    const shaftOrBundle = /^(wrapped )?bundle of |shaft$/i;
+    const ammoRows = rows.filter((r) => r[4] === FLETCHING_SKILL && (shaftIngredient.test(r[0]) || shaftIngredient.test(r[1])) && !shaftOrBundle.test(r[2]));
+    expect(ammoRows.length).toBeGreaterThan(100);
+    for (const r of ammoRows) expect(AMMO_TYPE_BY_NAME.has(r[2].toLowerCase()), r[2]).toBe(true);
   });
 
   it('75% boundary', () => {
