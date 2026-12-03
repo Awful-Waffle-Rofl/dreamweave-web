@@ -4,7 +4,8 @@
  */
 import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, state3Windows, HUD_PANEL_IDS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, WARM_SLICE_FIELDS, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, EXACT_ROW, EXACT_MISMATCH_EXIT, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
-import { gameUrl, paramArgs } from './lib/game-session.ts';
+import { gameUrl, paramArgs, doorUrl, doorAction, withParams, DOOR_MAX_ATTEMPTS, type DoorSnapshot } from './lib/game-session.ts';
+import { doorArgs, handoffMeasures, warmCensusMeasures } from './lib/perf-measure-lib.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
@@ -1042,5 +1043,39 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     const older = cli(`on=${d}/login-hitch-a.json`, `off=${d}/login-hitch-o.json`);
     eq('perf-compare: one whole side lacks the exact rows (older build) -> exit 0', older.status, 0);
   } finally { rmSync(d, { recursive: true, force: true }); }
+}
+// --door (renderer warm-up split W0): argument parsing, the door URL, the driver's decision table, and the hand-off / census rows.
+// The driver and the rows are also run against the real front door and the real census in tests/verify-perf-warm-w0.ts.
+{
+  eq('doorArgs: no --door', doorArgs(['--gpu']), { on: false, selectDwellMs: 3000 });
+  eq('doorArgs: --door defaults the dwell to 3000 ms', doorArgs(['--door']), { on: true, selectDwellMs: 3000 });
+  eq('doorArgs: values', doorArgs(['--door', '--select-dwell', '0', '--profile-dir', 'P', '--character', 'Perf Bench']), { on: true, selectDwellMs: 0, profileDir: 'P', character: 'Perf Bench' });
+  eq('doorArgs: --profile-dir works without --door (URL-path run on the door runs\' profile)', doorArgs(['--profile-dir', 'P']), { on: false, selectDwellMs: 3000, profileDir: 'P' });
+  eq('doorArgs: --runtime-config needs --door', typeof doorArgs(['--runtime-config', 'c.json']).error, 'string');
+  eq('doorArgs: --select-dwell without --door is an error', typeof doorArgs(['--select-dwell', '5']).error, 'string');
+  eq('doorArgs: a non-number dwell is an error', typeof doorArgs(['--door', '--select-dwell', 'x']).error, 'string');
+  eq('doorArgs: a flag swallowing the next flag is an error', typeof doorArgs(['--door', '--profile-dir', '--gpu']).error, 'string');
+  const env = { AC_BASE: 'http://localhost:3171/', AC_BRIDGE: 'ws://127.0.0.1:9090' };
+  eq('doorUrl: door on carries frontDoor=1 and no account or password', doorUrl({ door: true, env, params: [['warmcensus', '1']], cb: 'x' }), 'http://localhost:3171/?frontDoor=1&bridge=ws://127.0.0.1:9090&cb=x&warmcensus=1');
+  eq('doorUrl: door off is the same page without frontDoor', doorUrl({ door: false, env, params: [] }), 'http://localhost:3171/?bridge=ws://127.0.0.1:9090');
+  eq('doorUrl: AC_URL is refused (it names an account)', (() => { try { doorUrl({ door: true, env: { ...env, AC_URL: 'http://x/?account=a' }, params: [] }); return 'no throw'; } catch { return 'throws'; } })(), 'throws');
+  eq('withParams: a repeated key keeps the last value', withParams('http://h/?a=1&b=2', [['a', '9']]), 'http://h/?b=2&a=9');
+  eq('gameUrl is unchanged by the withParams extraction', gameUrl({ env, role: 'perf', params: [['arrivalslice', '1']], platform: 'linux' }), 'http://localhost:3171/?ace&bridge=ws://127.0.0.1:9090&account=perfacjs&password=perfacjs&arrivalslice=1');
+  const snap = (o: Partial<DoorSnapshot>): DoorSnapshot => ({ startForm: false, continueEnabled: false, errorMsg: null, cards: [], playEnabled: false, ...o });
+  const want = { character: 'B' };
+  eq('doorAction: Start form with Continue still disabled -> submit (fill first)', doorAction(snap({ startForm: true }), want, { submitted: false }), { kind: 'submit' });
+  eq('doorAction: an error after a press -> retry', doorAction(snap({ startForm: true, errorMsg: 'in use' }), want, { submitted: true }).kind, 'retry');
+  eq('doorAction: card unselected -> pick', doorAction(snap({ cards: [{ guid: '2', name: 'B', selected: false, deleted: false }], playEnabled: true }), want, { submitted: true }), { kind: 'pick', guid: '2' });
+  eq('doorAction: selected + Play enabled -> ready', doorAction(snap({ cards: [{ guid: '2', name: 'B', selected: true, deleted: false }], playEnabled: true }), want, { submitted: true }).kind, 'ready');
+  eq('doorAction: absent character -> fail', doorAction(snap({ cards: [{ guid: '1', name: 'A', selected: false, deleted: false }] }), want, { submitted: true }).kind, 'fail');
+  eq('DOOR_MAX_ATTEMPTS is 3', DOOR_MAX_ATTEMPTS, 3);
+  eq('handoffMeasures: window A, window B to onEnterWorld, enter round trip, release-to-world, suspend, doll frames', handoffMeasures({ playAt: 100, releasedAt: 3100, enterAt: 4600.5, worldAt: 5100.5, suspendMs: 6.25, dollFramesAtPlay: 2, dollFramesAtRelease: 10, dollFramesAtWorld: 10 }),
+    { 'handoff.waitMs': 3000, 'handoff.connectWindowMs': 1500.5, 'handoff.enterMs': 500, 'handoff.releaseToWorldMs': 2000.5, 'door.suspendMs': 6.3, 'door.dollFramesPlay2Release': 8, 'door.dollFramesRelease2World': 0 });
+  eq('handoffMeasures: no enterAt (an older file) leaves the split rows null, never the old span', [handoffMeasures({ playAt: 0, releasedAt: 1, worldAt: 2 })['handoff.connectWindowMs'], handoffMeasures({ playAt: 0, releasedAt: 1, worldAt: 2 })['handoff.releaseToWorldMs']], [null, 1]);
+  eq('handoffMeasures: a URL login (no marks) is all null', Object.values(handoffMeasures(null)).every((v) => v === null), true);
+  eq('warmCensusMeasures: no census is all null', Object.values(warmCensusMeasures(null)).every((v) => v === null), true);
+  const wc = warmCensusMeasures({ uploads: { coveredPreexisting: { n: 2, ms: 50.5, bytes: 4096 }, coveredNew: { n: 1, ms: 3, bytes: 64 }, pre: { n: 0, ms: 0, bytes: 0 }, visible: { n: 4, ms: 9, bytes: 8 } }, programs: { pre: 1, covered: 5, visible: 2, byOriginCovered: { terrain: 3, sky: 1, other: 1 }, byOriginVisible: { landblock: 2 } }, r1: { skyMarkerBeforeGfx: 3, skyMarkerAfterGfx: 3, materialsCompiledTwice: 3, confirmed: true } });
+  eq('warmCensusMeasures: uploads, programs by origin and R1', [wc['warm.coverUploadPreexistingMs'], wc['warm.coverUploadPreexistingBytes'], wc['warm.coverUploadNewN'], wc['warm.visibleUploadN'], wc['warm.programsCreatedCovered'], wc['warm.programsCreatedCovered.terrain'], wc['warm.programsCreatedCovered.server'], wc['warm.programsCreatedVisible.landblock'], wc['warm.r1.confirmed']], [50.5, 4096, 1, 4, 5, 3, null, 2, 1]);
+  eq('measureKind: warm.r1.confirmed is an outcome, handoff.waitMs a cost', [measureKind('warm.r1.confirmed'), measureKind('handoff.waitMs')], ['outcome', 'cost']);
 }
 process.exit(fail ? 1 : 0);

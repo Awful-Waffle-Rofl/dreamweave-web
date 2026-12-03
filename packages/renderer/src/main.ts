@@ -143,7 +143,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
-import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
+import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
@@ -159,7 +159,8 @@ import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { drainSliceOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
@@ -15504,6 +15505,7 @@ async function main() {
 
     // Override onEnterWorld to send to ACE server
     gameUI.callbacks.onEnterWorld = async (slot: CharacterSlot) => {
+      frontDoorHandoff.noteEnterWorld(); // perf mark only (handoff.ts HandoffMarks.enterAt)
       hudPrewarm.stop();   // Play pressed: character select is still the current screen until showGame
       // BUG.ac1999-in-world-enter-retry — one enter at a time, never from the
       // world: retail's EnterGame was refused while its Entering World dialog
@@ -22503,6 +22505,9 @@ async function main() {
     }
     updateVividTargetIndicator();
   }
+
+  // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
+  if (warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, worldStarted: () => frontDoorHandoff.marks.enterAt !== null || gameStarted, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
 
   animate();
 

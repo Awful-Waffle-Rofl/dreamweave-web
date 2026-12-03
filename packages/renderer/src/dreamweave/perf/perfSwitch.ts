@@ -66,3 +66,11 @@ export const WARM_SLICE_DREAMWEAVE_DEFAULT = false;
 
 /** `?warmslice=`: the cover warm compiles the scene in budgeted batches and gates its sweep (RendererWarmupOptions.coverBatches). */
 export const warmSliceOn: () => boolean = pagePerfSwitch('warmslice', WARM_SLICE_DREAMWEAVE_DEFAULT);
+
+/**
+ * `?warmcensus=`: the debug warm census (dreamweave/perf/WarmCensus.ts, step W0). Off by default in every edition; `=1` is honoured only where URL
+ * overrides are. It wraps the renderer's compile, render and initTexture, so its own overhead is NOT quantified: frame-time arms must run
+ * with it OFF, and any frame row read from a census-on run is labelled "census on".
+ */
+export const WARM_CENSUS_DREAMWEAVE_DEFAULT = false;
+export const warmCensusOn: () => boolean = pagePerfSwitch('warmcensus', WARM_CENSUS_DREAMWEAVE_DEFAULT);

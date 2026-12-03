@@ -112,6 +112,12 @@ export interface SessionOptions {
   bypassCSP?: boolean;
   /** Page script run before the game's own on every load (e.g. a probe's switch the build reads at startup). */
   initScript?: string;
+  /**
+   * A fixed, caller-named browser profile directory that persists between runs (Playwright launchPersistentContext), so the game's
+   * OPFS files stay imported (perf-login-hitch --door --profile-dir). Not with `attach`. The returned `browser` is a shim whose
+   * close() closes the context (a persistent context has no Browser object of its own).
+   */
+  userDataDir?: string;
 }
 
 // -- Account lock (tools/lib/account-lock.ts) --------------------------------
@@ -242,11 +248,32 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (!autoenter && !/[?&]autoenter=/.test(url)) url += `${sep()}autoenter=false`;
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
   // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
-  for (const [k, v] of opts.params ?? paramArgsOrExit()) {
+  return withParams(url, opts.params ?? paramArgsOrExit());
+}
+
+/** `url` with each [k, v] appended, replacing the same key when the URL already carries it (the last value of a repeated key wins). */
+export function withParams(url: string, params: Array<[string, string]>): string {
+  for (const [k, v] of params) {
     url = url.replace(new RegExp(`([?&])${k.replace(/[.]/g, '\\.')}=[^&#]*(&|$)`, 'g'), (_m, p1: string, p2: string) => (p2 ? p1 : '')).replace(/[?&]$/, '');
-    url += `${sep()}${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
+    url += `${url.includes('?') ? '&' : '?'}${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
   }
   return url;
+}
+
+/**
+ * The front-door URLs (perf-login-hitch --door): the page the DOOR is on, with NO account or password in it (a URL login skips the
+ * door: hookSkipsDoor in dreamweave/frontdoor/handoff.ts). `door: true` adds `frontDoor=1` (dev builds honour it:
+ * RuntimeConfig.ts); `door: false` is the same page with the door off, for the one-time game-file import. Built from AC_BASE and
+ * AC_BRIDGE; AC_URL is refused because it names an account.
+ */
+export function doorUrl(opts: { door: boolean; cb?: string; env?: NodeJS.ProcessEnv; params?: Array<[string, string]> }): string {
+  const env = opts.env ?? process.env;
+  if (env.AC_URL) throw new Error('--door builds its own URL from AC_BASE and AC_BRIDGE; AC_URL names an account, which would skip the door. Unset AC_URL.');
+  const base = env.AC_BASE ?? 'http://localhost:3000/';
+  const bridge = env.AC_BRIDGE ?? 'ws://localhost:9090';
+  let url = `${base}?${opts.door ? 'frontDoor=1&' : ''}bridge=${bridge}`;
+  if (opts.cb) url += `&cb=${encodeURIComponent(opts.cb)}`;
+  return withParams(url, opts.params ?? paramArgsOrExit());
 }
 
 /** `--gpu` / `--attach [endpoint]` from argv, with the env fallbacks. */
@@ -313,6 +340,51 @@ export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: Closable
   return () => { off(); browser.close = origClose; };
 }
 
+/** How openSession launches: over CDP (`attach`), in a persistent profile whenever `userDataDir` is set (door or URL path alike), else a fresh one. */
+export function launchModeOf(opts: Pick<SessionOptions, 'attach' | 'userDataDir'>): 'attach' | 'persistent' | 'fresh' {
+  return opts.attach ? 'attach' : opts.userDataDir ? 'persistent' : 'fresh';
+}
+
+/**
+ * Serve a JSON file as the page's /config.json (RUNTIME_CONFIG_PATH), so a --door run can carry a runtime config the dev server does not
+ * (chargenSetUrl / chargenCatalogUrl, which mount the select doll). The file must be a JSON object; it replaces the served config. Capability only.
+ */
+export function runtimeConfigBody(text: string): string {
+  const v = JSON.parse(text) as unknown;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('--runtime-config must be a JSON object');
+  return JSON.stringify(v);
+}
+/** Read and validate the --runtime-config file (call BEFORE openSession so a bad path or JSON fails before Chrome opens). */
+export function loadRuntimeConfigBody(file: string): string { return runtimeConfigBody(readFileSync(file, 'utf8')); }
+export async function routeRuntimeConfig(page: Page, body: string): Promise<void> {
+  await page.route('**/config.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
+}
+
+/** launchBrowser's flags for a persistent profile (the same set: real GPU or SwiftShader, muted, optional local-network bypass). */
+export function persistentLaunchArgs(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP'>): string[] {
+  const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : [])];
+  return opts.gpu ? [...GPU_ARGS, ...extra] : [...SWIFTSHADER_ARGS, ...extra];
+}
+
+/** A persistent-profile launch, dressed as the Browser every caller expects: close() closes the context, 'disconnected' is its 'close'. */
+async function launchPersistentSession(opts: SessionOptions): Promise<{ browser: Browser; page: Page }> {
+  const ctx = await chromium.launchPersistentContext(opts.userDataDir!, {
+    headless: true,
+    ...(opts.gpu ? { channel: 'chromium' as const } : existsSync(REMOTE_CHROMIUM) ? { executablePath: REMOTE_CHROMIUM } : {}),
+    args: persistentLaunchArgs(opts),
+    viewport: opts.viewport ?? DEFAULT_VIEWPORT,
+    ...(opts.bypassCSP ? { bypassCSP: true } : {}),
+  });
+  const page = ctx.pages()[0] ?? await ctx.newPage();
+  const shim = {
+    close: () => ctx.close(),
+    once: (event: string, fn: () => void) => { if (event === 'disconnected') ctx.once('close', fn); return shim; },
+    contexts: () => [ctx],
+    newContext: async () => ctx,
+  } as unknown as Browser;
+  return { browser: shim, page };
+}
+
 /**
  * A browser + a fresh page wired the way every script wants it: long default
  * timeout, JS dialogs dismissed, optional console forwarding. With `attach`,
@@ -321,12 +393,15 @@ export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: Closable
 export async function openSession(opts: SessionOptions = {}): Promise<{ browser: Browser; page: Page }> {
   let browser: Browser;
   let page: Page;
-  if (opts.attach) {
-    browser = await chromium.connectOverCDP(opts.attach);
+  const mode = launchModeOf(opts);
+  if (mode === 'attach') {
+    browser = await chromium.connectOverCDP(opts.attach!);
     const ctx = browser.contexts()[0] ?? (await browser.newContext());
     page = await ctx.newPage();
     closeOwnPageWithBrowser(browser, page);
     if (opts.viewport) await page.setViewportSize(opts.viewport);
+  } else if (mode === 'persistent') {
+    ({ browser, page } = await launchPersistentSession(opts));
   } else {
     browser = await launchBrowser(opts);
     page = await browser.newPage({ viewport: opts.viewport ?? DEFAULT_VIEWPORT, ...(opts.bypassCSP ? { bypassCSP: true } : {}) });
@@ -673,6 +748,132 @@ export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browse
   }
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
   return { browser, page, url };
+}
+
+// ── Front door driver (perf-login-hitch --door) ─────────────────────────────
+
+/** The door's stable hooks: ids on the Start fields, `data-dw-test` on the Continue button, the character cards and Play. */
+export const DOOR_SELECTORS = {
+  account: '#dwfd-acct',
+  password: '#dwfd-pw',
+  cont: '[data-dw-test="start-continue"]',
+  card: '[data-dw-test="select-card"]',
+  play: '[data-dw-test="select-play"]',
+} as const;
+
+/** ACE_RELEASE_MS (dreamweave/frontdoor/handoff.ts): ACE keeps a session 2 s after it ends, so two sessions of one account are spaced by this. */
+export const DOOR_RELEASE_MS = 3000;
+/** Continue answers "account in use" when the previous tool's session is still inside ACE's window: retried this many times, DOOR_RELEASE_MS apart. */
+export const DOOR_MAX_ATTEMPTS = 3;
+
+/** Page-side source: what the door shows right now (see DoorSnapshot). */
+export const DOOR_SNAPSHOT_JS = `(() => {
+  const vis = (e) => !!e && e.isConnected;
+  const acct = document.querySelector(${JSON.stringify(DOOR_SELECTORS.account)});
+  const cont = document.querySelector(${JSON.stringify(DOOR_SELECTORS.cont)});
+  const msg = document.getElementById('dwfd-acct-msg');
+  const play = document.querySelector(${JSON.stringify(DOOR_SELECTORS.play)});
+  return {
+    startForm: vis(acct), continueEnabled: !!cont && !cont.disabled,
+    errorMsg: msg && msg.dataset.kind === 'error' ? (msg.textContent || '').trim() : null,
+    cards: [...document.querySelectorAll(${JSON.stringify(DOOR_SELECTORS.card)})].map((b) => ({ guid: b.dataset.guid || '', name: ((b.querySelector('.dwfs-card-name') || {}).textContent || '').trim(), selected: b.getAttribute('aria-checked') === 'true', deleted: b.getAttribute('aria-disabled') === 'true' })),
+    playEnabled: !!play && !play.hidden && !play.disabled,
+  };
+})()`;
+/** Page-side source: the hand-off's perf marks (handoff.ts HandoffMarks, via window.__dwFrontDoor); null when the door was never mounted. */
+export const DOOR_MARKS_JS = `(() => { try { const d = window.__dwFrontDoor; return d && d.marks ? JSON.parse(JSON.stringify(d.marks)) : null; } catch (e) { return null; } })()`;
+/** Page-side source: true once the engine is parked in runLauncher waiting for Play (marks.takeLoginAt). */
+export const DOOR_PARKED_JS = `(() => { const d = window.__dwFrontDoor; return !!(d && d.marks && d.marks.takeLoginAt !== null); })()`;
+
+export interface DoorCard { guid: string; name: string; selected: boolean; deleted: boolean }
+export interface DoorSnapshot { startForm: boolean; continueEnabled: boolean; errorMsg: string | null; cards: DoorCard[]; playEnabled: boolean }
+export type DoorAction =
+  | { kind: 'submit' } | { kind: 'wait' } | { kind: 'pick'; guid: string } | { kind: 'ready' } | { kind: 'retry'; why: string }
+  | { kind: 'fail'; reason: string };
+
+/**
+ * What the driver does next (pure; the selftest calls it). The character list wins over everything else on screen: with the wanted
+ * character selected and Play enabled the door is `ready`; with it missing or being deleted the run `fail`s naming the cards it saw.
+ * Without a list, a visible Start form with no press yet is `submit` (fill both fields, then Continue); an error banner after a press is a `retry`
+ * (the caller spaces it by DOOR_RELEASE_MS and counts attempts); anything else waits.
+ */
+export function doorAction(s: DoorSnapshot, want: { character: string }, st: { submitted: boolean }): DoorAction {
+  if (s.cards.length > 0) {
+    // An admin character is listed with a leading '+' ("+Perf Bench"): match the name with or without it.
+    const bare = (n: string): string => n.replace(/^\+/, '');
+    const card = s.cards.find((c) => bare(c.name) === bare(want.character));
+    if (!card) return { kind: 'fail', reason: `character "${want.character}" is not on the door's list (saw: ${s.cards.map((c) => c.name).join(', ')})` };
+    if (card.deleted) return { kind: 'fail', reason: `character "${want.character}" is marked for deletion` };
+    if (!card.selected) return { kind: 'pick', guid: card.guid };
+    return s.playEnabled ? { kind: 'ready' } : { kind: 'wait' };
+  }
+  if (st.submitted && s.errorMsg) return { kind: 'retry', why: s.errorMsg };
+  // Continue is disabled until both fields are filled, so the press is `fill` then `click`: never wait for it to be enabled first.
+  if (s.startForm && !st.submitted) return { kind: 'submit' };
+  return { kind: 'wait' };
+}
+
+export interface DoorDriveOptions {
+  account: string;
+  password: string;
+  character: string;
+  /** How long to sit on the select screen (after the character is selected and the engine is parked) before pressing Play. */
+  selectDwellMs: number;
+  timeoutMs?: number;
+  /** Runs after the dwell and right before the Play click (the harness starts its profiler and CPU throttle here). */
+  beforePlay?: () => Promise<void>;
+  log?: (s: string) => void;
+  releaseMs?: number;
+}
+export interface DoorDriveResult { attempts: number; playClickedWall: number; parkedWaitMs: number; dwellMs: number }
+
+/**
+ * Drive the front door the way a player does: type the account and password, Continue, pick the character by name on the select
+ * screen, wait until the engine is parked in runLauncher, dwell, then press Play. Resolves right after the Play click; wait for the
+ * world afterwards. The door's own file import must already be done (importDreamWeaveFilesIfRequested on a door-off load of the same
+ * profile). Throws on a refused password, a missing character or a timeout.
+ */
+export async function driveDoor(page: Page, o: DoorDriveOptions): Promise<DoorDriveResult> {
+  const log = o.log ?? ((s: string) => console.log(`[door] ${s}`));
+  const releaseMs = o.releaseMs ?? DOOR_RELEASE_MS;
+  const deadline = Date.now() + (o.timeoutMs ?? 180_000);
+  const st = { submitted: false };
+  let attempts = 0;
+  let pickedLogged = false;
+  for (;;) {
+    if (Date.now() > deadline) throw new Error('the front door never reached a selected character with Play enabled (timeout)');
+    const snap = await page.evaluate(DOOR_SNAPSHOT_JS).catch(() => null) as DoorSnapshot | null;
+    const act: DoorAction = snap ? doorAction(snap, { character: o.character }, st) : { kind: 'wait' };
+    if (act.kind === 'fail') throw new Error(act.reason);
+    if (act.kind === 'ready') break;
+    if (act.kind === 'submit') {
+      attempts++;
+      st.submitted = true;
+      await page.fill(DOOR_SELECTORS.account, o.account);
+      await page.fill(DOOR_SELECTORS.password, o.password);
+      await page.click(DOOR_SELECTORS.cont);
+      log(`Continue pressed (attempt ${attempts})`);
+    } else if (act.kind === 'retry') {
+      log(`sign-in refused (${act.why}); waiting ${releaseMs} ms (ACE_RELEASE_MS) before retrying`);
+      if (attempts >= DOOR_MAX_ATTEMPTS) throw new Error(`the door refused the sign-in ${attempts} times: ${act.why}`);
+      await page.waitForTimeout(releaseMs);
+      st.submitted = false;
+    } else if (act.kind === 'pick') {
+      await page.click(`${DOOR_SELECTORS.card}[data-guid="${act.guid}"]`);
+      if (!pickedLogged) { log(`picked "${o.character}"`); pickedLogged = true; }
+    }
+    await page.waitForTimeout(250);
+  }
+  const t0 = Date.now();
+  const parked = await page.waitForFunction(DOOR_PARKED_JS, undefined, { timeout: Math.max(1000, deadline - Date.now()), polling: 250 }).then(() => true, () => false);
+  if (!parked) throw new Error('the engine never parked in runLauncher (takeLogin) behind the door');
+  const parkedWaitMs = Date.now() - t0;
+  await page.waitForTimeout(o.selectDwellMs);
+  if (o.beforePlay) await o.beforePlay();
+  const playClickedWall = Date.now();
+  await page.click(DOOR_SELECTORS.play);
+  log(`Play pressed after ${o.selectDwellMs} ms on the select screen`);
+  return { attempts, playClickedWall, parkedWaitMs, dwellMs: o.selectDwellMs };
 }
 
 // ── Admin commands / teleports ──────────────────────────────────────────
