@@ -117,7 +117,7 @@ import {
   type PerfThrottledPass, type PerfWorkStats, type RatchetVerdict,
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested, closeOwnPageWithBrowser, exitAfterClosingOwnPages } from './lib/game-session.js';
+import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested, closeOwnPageWithBrowser, exitAfterClosingOwnPages, reapOrphanPages, startOwnerHeartbeat, warnIfOtherLivePages } from './lib/game-session.js';
 import { PERF_ACCOUNT, PERF_CHARACTER, accountOf } from './lib/account-lock.js';
 import { tagArg } from './lib/perf-measure-lib.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
@@ -624,6 +624,8 @@ async function main() {
     // headed launch to hang. See the header comment for the exact command.
     console.log(`[perf] attaching over CDP: ${ATTACH_ENDPOINT}`);
     browser = await chromium.connectOverCDP(ATTACH_ENDPOINT);
+    // Close pages other runs orphaned (stale heartbeat), before looking for a tab to reuse; never blocks on a live session.
+    const { live: otherLive } = await reapOrphanPages(browser);
     const ctx = browser.contexts()[0] ?? (await browser.newContext());
     const existing = ctx.pages().find(p => isGameUrl(p.url()));
     if (existing) {
@@ -634,8 +636,10 @@ async function main() {
       page = await ctx.newPage();
       // An attached browser outlives the run: browser.close() only disconnects, so close the page this run opened on every exit (signal, uncaught throw, failure exit via exitAfterClosingOwnPages).
       // Called directly (not openOwnAttachedPage) because this tool keeps its reuse-an-existing-game-tab branch.
+      startOwnerHeartbeat(page, 'measure-perf');
       closeOwnPageWithBrowser(browser, page);
     }
+    warnIfOtherLivePages(otherLive, 'measure-perf', [page]);
     console.log('[perf] keep the game tab visible/frontmost — hidden tabs throttle rAF');
   } else {
     browser = await chromium.launch(GPU
