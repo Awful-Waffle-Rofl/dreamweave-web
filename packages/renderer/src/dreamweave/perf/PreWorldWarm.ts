@@ -52,6 +52,7 @@ export interface PreWorldWarmReadings {
   tunnelAtMs: number | null;
   /** Units left when the round ended by the tunnel or stop() (0 when it was done before the tunnel); null otherwise. */
   pendingAtTunnel: number | null;
+  /** The work counters run across rounds (state, window, texturesUploaded, programs*, tunnelAtMs and pendingAtTunnel are the current round's). */
   maxSliceMs: number;
   workMs: number;
   slices: number;
