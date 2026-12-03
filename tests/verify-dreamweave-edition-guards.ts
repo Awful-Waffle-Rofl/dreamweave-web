@@ -229,6 +229,8 @@ describe('6. the DreamWeave image ships no webAC site', () => {
     expect(d).toMatch(/^FROM site-\$\{SITE\} AS site$/m);
     expect(d).toContain('COPY --from=site / /srv/');
     expect(d).toContain('VITE_ACJS_EDITION="$EDITION" npx vite build');
+    // The DreamWeave bundle is refused unless stamped without diagnostics (tools/lib/diag-build.ts).
+    expect(d).toContain(`RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-diag" content="off"' dist/web/index.html; then`);
     expect(d).toContain('/etc/acjs/edition');
     expect(d).not.toMatch(/^COPY deploy\/web\/site\/ \/srv\/$/m);
   });
@@ -241,7 +243,8 @@ describe('6. the DreamWeave image ships no webAC site', () => {
         const dist = join(tmp, `dist-${Math.random().toString(36).slice(2)}`);
         mkdirSync(join(dist, 'assets'), { recursive: true });
         writeFileSync(join(dist, 'assets', 'a.js'), '//');
-        writeFileSync(join(dist, 'index.html'), `<html><head>${stamp ? `<meta name="acjs-edition" content="${stamp}" />` : ''}</head></html>`);
+        // A DreamWeave bundle is also stamped without diagnostics (acjs-diag off), as vite.config.ts stamps the real one.
+        writeFileSync(join(dist, 'index.html'), `<html><head>${stamp ? `<meta name="acjs-edition" content="${stamp}" />` : ''}${stamp === 'dreamweave' ? '<meta name="acjs-diag" content="off" />' : ''}</head></html>`);
         const out = join(tmp, `out-${Math.random().toString(36).slice(2)}`);
         const r = spawnSync('node', [resolve(ROOT, 'tools/build-web-release.mjs'), '--dist', dist, '--site', resolve(ROOT, 'deploy/web/site-dreamweave'), '--out', out, '--build', 'x1', '--env', resolve(ROOT, envFile)],
           { env: { PATH: process.env.PATH ?? '', HOME: tmp }, encoding: 'utf8' });
@@ -267,7 +270,7 @@ describe('6b. the release builder defaults to DreamWeave\'s own site and cache',
     const dist = join(tmp, 'dist');
     mkdirSync(join(dist, 'assets'), { recursive: true });
     writeFileSync(join(dist, 'assets', 'dw.js'), '//');
-    writeFileSync(join(dist, 'index.html'), '<html><head><meta name="acjs-edition" content="dreamweave" /></head></html>');
+    writeFileSync(join(dist, 'index.html'), '<html><head><meta name="acjs-edition" content="dreamweave" /><meta name="acjs-diag" content="off" /></head></html>');
     return dist;
   };
   const list = (d: string, base = d): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(join(d, e.name), base) : [join(d, e.name).slice(base.length + 1)]));

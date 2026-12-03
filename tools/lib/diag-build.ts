@@ -31,5 +31,7 @@ export function diagBuildConfig(diag: boolean): { define: { __DW_DIAG__: string 
  */
 export function diagHtml(html: string, edition: 'webac' | 'dreamweave' | null, diag: boolean): string {
   if (edition !== 'dreamweave') return html;
+  // A page the stamp cannot go into would ship unstamped, which the release tooling and the image refuse: say so here.
+  if (!html.includes('</head>')) throw new Error('diagHtml: index.html has no </head> for the acjs-diag stamp');
   return html.replace('</head>', `  <meta name="acjs-diag" content="${diag ? 'on' : 'off'}" />\n</head>`);
 }

@@ -54,6 +54,15 @@ describe('vite.config.ts wiring (its real default export)', () => {
     }
   });
 
+  it('the image build refuses a DreamWeave bundle that is not stamped acjs-diag off, right after vite build', () => {
+    const d = readFileSync(resolve(ROOT, 'deploy/web/Dockerfile'), 'utf8');
+    const build = d.indexOf('npx vite build');
+    const guard = d.indexOf(`RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-diag" content="off"' dist/web/index.html; then`);
+    expect(build).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(build);
+    expect(d.slice(guard, d.indexOf('\n', d.indexOf('fi', guard)))).toContain('exit 1; fi');
+  });
+
   it('the image build line sets the edition and never VITE_ACJS_URL_OVERRIDES', () => {
     const instructions = readFileSync(resolve(ROOT, 'deploy/web/Dockerfile'), 'utf8').split('\n').filter((l) => !/^\s*#/.test(l));
     // Not in the build line, nor as an ENV or ARG the build line would inherit.
@@ -75,16 +84,17 @@ describe('the acjs-diag stamp and the release refusal', () => {
     expect(diagHtml(page, 'dreamweave', true)).toContain('<meta name="acjs-diag" content="on" />');
     expect(diagHtml(page, 'webac', true)).toBe(page);
     expect(diagHtml(page, null, false)).toBe(page);
+    expect(() => diagHtml('<html><body></body></html>', 'dreamweave', false)).toThrow(/no <\/head>/);
   });
 
   it('build-web-release refuses a DreamWeave bundle stamped on, and takes one stamped off', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'dw-diag-rel-'));
     try {
-      const run = (diag: boolean, tag: string) => {
+      const run = (diag: boolean | null, tag: string) => {
         const dist = join(tmp, `dist-${tag}`);
         mkdirSync(join(dist, 'assets'), { recursive: true });
         writeFileSync(join(dist, 'assets', 'a.js'), '//');
-        writeFileSync(join(dist, 'index.html'), diagHtml(page, 'dreamweave', diag));
+        writeFileSync(join(dist, 'index.html'), diag === null ? page : diagHtml(page, 'dreamweave', diag));
         const r = spawnSync('node', [resolve(ROOT, 'tools/build-web-release.mjs'), '--dist', dist, '--site', resolve(ROOT, 'deploy/web/site-dreamweave'),
           '--out', join(tmp, `out-${tag}`), '--build', `b-${tag}`, '--env', resolve(ROOT, 'deploy/web/env/dreamweave.json')],
           { env: { PATH: process.env.PATH ?? '', HOME: tmp }, encoding: 'utf8' });
@@ -94,6 +104,10 @@ describe('the acjs-diag stamp and the release refusal', () => {
       expect(on.status).toBe(2);
       expect(on.stderr).toContain('acjs-diag=on');
       expect(run(false, 'off').status).toBe(0);
+      // No stamp at all (a bundle built before the stamp existed): refused, fail closed.
+      const none = run(null, 'none');
+      expect(none.status).toBe(2);
+      expect(none.stderr).toContain('acjs-diag=(none)');
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 });
