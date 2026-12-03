@@ -14,7 +14,9 @@
  * ((word & 0x7f) >> 2, equivalently (word >> 2) & 0x1f), higher bits scenery. The word array is x-major
  * gx * 9 + gy like the heights. Only the type is used here.
  *
- * Vertices on shared block edges are welded, so normals are continuous across blocks.
+ * Vertices on shared block edges are welded, so normals are continuous across blocks; a welded vertex takes the
+ * first block's height and colour. The outerRadiusM reach test measures from the centre block's midpoint, not the
+ * camera position.
  */
 import { computeSmoothNormals } from '../../../terrain/LandblockMesh.js';
 
@@ -64,7 +66,7 @@ export function buildRingSector(i: RingSectorInput): RingSectorGeometry {
   for (let bx = x0; bx < x1; bx++) {
     for (let by = y0; by < y1; by++) {
       if (Math.max(Math.abs(bx - c.x), Math.abs(by - c.y)) <= i.innerRadiusBlocks) continue;
-      // Nearest point of the block to the centre block's centre.
+      // Reach: nearest point of the block to the MIDPOINT of the centre block (not the camera position).
       const px = cx0 + BLOCK_M / 2, pz = cz0 + BLOCK_M / 2;
       const dx = Math.max(bx * BLOCK_M - px, 0, px - (bx + 1) * BLOCK_M);
       const dz = Math.max(by * BLOCK_M - pz, 0, pz - (by + 1) * BLOCK_M);
@@ -85,7 +87,7 @@ export function buildRingSector(i: RingSectorInput): RingSectorGeometry {
   const positions = new Float32Array(vcount * 3);
   const colors = new Float32Array(vcount * 3);
   const indices = new Uint32Array(bcount * STEP * STEP * 6);
-  const typeOwner = new Int8Array(vcount); // 1 once a vertex has its colour
+  const coloured = new Uint8Array(vcount); // 1 once a vertex has been filled (height and colour)
   let ii = 0;
   for (let bx = x0; bx < x1; bx++) {
     for (let by = y0; by < y1; by++) {
@@ -95,17 +97,17 @@ export function buildRingSector(i: RingSectorInput): RingSectorGeometry {
       for (let u = 0; u <= STEP; u++) {
         for (let v = 0; v <= STEP; v++) {
           const n = vi(u, v);
+          // A welded edge vertex takes the height and colour of the FIRST block (x then y order) that reaches it.
+          if (coloured[n]) continue;
+          coloured[n] = 1;
           const idx = u * RING_SAMPLE_CELLS * 9 + v * RING_SAMPLE_CELLS;
           const raw = data.heights[idx];
           const h = data.landHeightTable ? data.landHeightTable[raw] : raw * 2;
           positions[n * 3] = bx * BLOCK_M + u * CELL_M;
           positions[n * 3 + 1] = h - RING_SINK_M;
           positions[n * 3 + 2] = by * BLOCK_M + v * CELL_M;
-          if (!typeOwner[n]) {
-            typeOwner[n] = 1;
-            const rgb = i.colorOf((data.terrain[idx] & 0x7f) >> 2);
-            colors[n * 3] = rgb[0]; colors[n * 3 + 1] = rgb[1]; colors[n * 3 + 2] = rgb[2];
-          }
+          const rgb = i.colorOf((data.terrain[idx] & 0x7f) >> 2);
+          colors[n * 3] = rgb[0]; colors[n * 3 + 1] = rgb[1]; colors[n * 3 + 2] = rgb[2];
         }
       }
       for (let u = 0; u < STEP; u++) {

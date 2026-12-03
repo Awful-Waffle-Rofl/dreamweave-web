@@ -10,7 +10,7 @@ function block(bx: number, by: number, table?: Float32Array): RingBlockData {
   const heights = new Uint8Array(81), terrain = new Uint16Array(81);
   for (let gx = 0; gx < 9; gx++) for (let gy = 0; gy < 9; gy++) {
     heights[gx * 9 + gy] = hRaw(bx, by, gx, gy);
-    terrain[gx * 9 + gy] = (((gx + gy) % 20) << 2) | 3 | 0x8000;
+    terrain[gx * 9 + gy] = (((gx * 3 + gy) % 20) << 2) | 3 | 0x8000;
   }
   return { heights, terrain, landHeightTable: table };
 }
@@ -45,7 +45,9 @@ describe('buildRingSector', () => {
     expect(hs.sort((p, q) => p - q)).toEqual(expected.sort((p, q) => p - q));
     const table = new Float32Array(256).map((_, k) => k * 0.5 + 7);
     const t = buildRingSector(base({ sector: { x0: 104, y0: 104, x1: 105, y1: 105 }, heightsAt: (bx: number, by: number) => block(bx, by, table) }));
-    expect(Math.min(...[...t.positions].filter((_, k) => k % 3 === 1))).toBeGreaterThanOrEqual(7 - 2.5);
+    const te: number[] = [];
+    for (let u = 0; u <= 4; u++) for (let v = 0; v <= 4; v++) te.push(table[hRaw(104, 104, u * 2, v * 2)] - 2.5);
+    expect([...t.positions].filter((_, k) => k % 3 === 1).sort((p, q) => p - q)).toEqual(te.sort((p, q) => p - q));
   });
   it('(d) null heightsAt at the world edge leaves no vertex past it and does not throw', () => {
     const run = () => buildRingSector(base({
@@ -68,24 +70,33 @@ describe('buildRingSector', () => {
     expect(g.indices.length).toBe(4 * 4 * 6);
     expect(Math.max(...g.indices)).toBeLessThan(g.positions.length / 3);
     expect(g.positions.length / 3).toBe(25);
-    // vertex (u=1,v=2) -> grid (2,4): word type = (2+4)%20 = 6
+    // vertex (u=1,v=2) -> grid (2,4): word type = (2*3+4)%20 = 10 (asymmetric, so a transposed index differs)
     const n = [...Array(25).keys()].find((q) => g.positions[q * 3] === 104 * 192 + 48 && g.positions[q * 3 + 2] === 104 * 192 + 96)!;
-    expect(g.colors[n * 3]).toBe(6);
+    expect(g.colors[n * 3]).toBe(10);
+  });
+  it('outer radius boundary: block within reach kept, next one just beyond dropped', () => {
+    // centre midpoint x = 100*192+96; block 105 nearest edge is 105*192, i.e. 4*192+96 = 864 m away.
+    const at = (r: number) => buildRingSector(base({ outerRadiusM: r, innerRadiusBlocks: 3, sector: { x0: 104, y0: 100, x1: 106, y1: 101 } }));
+    expect(at(863.9).positions.length / 3).toBe(25); // block 104 (672 m) only
+    expect(at(864).positions.length / 3).toBe(9 * 5 - 0); // both blocks, welded
+    expect(at(671.9).positions.length).toBe(0);
   });
   it('welds shared block edges (2 blocks -> 9x5 vertices)', () => {
     const g = buildRingSector(base({ sector: { x0: 104, y0: 104, x1: 106, y1: 105 } }));
     expect(g.positions.length / 3).toBe(9 * 5);
   });
-  it('pins one vertex world position against the real terrain mesh (axis convention)', () => {
+  it('pins all 25 vertex world positions against the real terrain mesh (axis convention)', () => {
     const bx = 104, by = 107;
     const b = block(bx, by);
     const real = new LandblockMesh({ heights: Array.from(b.heights), terrain: Array.from(b.terrain), landblockId: ((bx << 24) | (by << 16) | 0xffff) >>> 0 });
     const g = buildRingSector(base({ sector: { x0: bx, y0: by, x1: bx + 1, y1: by + 1 } }));
-    // ring vertex (u=1, v=3) is height-grid (2, 6): real index col*9+row.
-    const gi = 2 * 9 + 6, rp = real.geometry.positions;
-    const wx = bx * 192 + rp[gi * 3], wz = by * 192 + rp[gi * 3 + 2];
-    const n = [...Array(25).keys()].find((q) => g.positions[q * 3] === wx && g.positions[q * 3 + 2] === wz);
-    expect(n).toBeDefined();
-    expect(g.positions[n! * 3 + 1]).toBe(rp[gi * 3 + 1] - RING_SINK_M);
+    const rp = real.geometry.positions;
+    for (let u = 0; u <= 4; u++) for (let v = 0; v <= 4; v++) {
+      const gi = u * 2 * 9 + v * 2; // real index col*9+row
+      const wx = bx * 192 + rp[gi * 3], wz = by * 192 + rp[gi * 3 + 2];
+      const n = [...Array(25).keys()].find((q) => g.positions[q * 3] === wx && g.positions[q * 3 + 2] === wz);
+      expect(n, `vertex ${u},${v}`).toBeDefined();
+      expect(g.positions[n! * 3 + 1]).toBe(rp[gi * 3 + 1] - RING_SINK_M);
+    }
   });
 });
