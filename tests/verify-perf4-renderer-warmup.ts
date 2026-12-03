@@ -276,6 +276,30 @@ describe('PERF.play-warm-batch - the play-time warm walks the scene once a frame
     expect(h.r.ops('render').length).toBe(perFrame.length);
   });
 
+  it('a compileAsync that throws synchronously leaves the compile root empty, and the next frame lists only its new drawables', () => {
+    const h = harness({ parallel: true });
+    const orig = h.r.compileAsync.bind(h.r);
+    let fail = true;
+    h.r.compileAsync = (scene, camera, target) => {
+      const p = orig(scene, camera, target); // recorded first (args[0] = the root, args[3] = what it listed)
+      if (fail) { fail = false; throw new Error('context lost mid-compile'); }
+      return p;
+    };
+    const first = block('first', 2);
+    h.scene.add(first); h.warm.noteAdded(first);
+    expect(() => h.warm.tick(0)).toThrow('context lost mid-compile');
+    const root = h.r.ops('compileAsync')[0].args[0] as THREE.Object3D;
+    expect(h.r.ops('compileAsync')[0].args[3]).toEqual(first.children);
+    expect(root.children).toEqual([]); // the finally cleared it: no drawable is held past the throw
+    const next = block('next', 1);
+    h.scene.add(next); h.warm.noteAdded(next);
+    h.warm.tick(16);
+    expect(h.r.ops('compileAsync').length).toBe(2);
+    expect(h.r.ops('compileAsync')[1].args[0]).toBe(root);
+    expect(h.r.ops('compileAsync')[1].args[3]).toEqual(next.children);
+    expect(root.children).toEqual([]);
+  });
+
   it('one subtree larger than the budget is still warmed whole (at least one subtree a frame)', () => {
     const h = harness({ parallel: true });
     const big = block('big', PLAY_WARM_MAX_DRAWABLES + 5);
