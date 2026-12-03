@@ -160,14 +160,16 @@ export function waterSkyUniformDecls(): string {
 }
 
 /**
- * The night look's tunables (shared singletons, gfx debug values waterNightBody, waterReflCap, waterNightReflBoost),
- * declared ONLY in tier 2 and 3 programs like the moon and sky uniforms, so the tier 1 (Low) text is unchanged. The
- * darkness signal is the retail sun's elevation (dwWaSunDir.y, GLSL_WA_NIGHTNESS). Values:
- * - dwWaNightBody: 0..1, the water body's colour factor at full night (1: the retail body, unchanged).
- * - dwWaReflCap: the Fresnel reflection's cap (WATER_FRESNEL_MAX, 0.3, as shipped).
- * - dwWaNightReflBoost: added to the cap at full night (0 as shipped).
+ * The night look's uniforms (shared singletons), declared ONLY in tier 2 and 3 programs like the moon and sky uniforms,
+ * so the tier 1 (Low) text is unchanged (patch.ts GLSL_WA_FRESNEL_MIX). Values:
+ * - dwWaNight: 0 (day) .. 1 (night), written each frame on the CPU (uniforms.ts waterNightness of the retail sun's
+ *   elevation); 0 indoors, in a sealed interior and with no sun, so dungeon water never takes the night look.
+ * - dwWaNightBody: 0..1, the water body's colour factor at full night (gfx debug value waterNightBody, shipped 0.35).
+ * - dwWaReflCap: the Fresnel reflection's cap (waterReflCap, shipped WATER_FRESNEL_MAX, 0.3, as before the night look).
+ * - dwWaNightReflBoost: added to the cap at full night (waterNightReflBoost, shipped 0.35).
  */
 export const WATER_NIGHT_UNIFORMS = Object.freeze({
+  dwWaNight: 'float',
   dwWaNightBody: 'float',
   dwWaReflCap: 'float',
   dwWaNightReflBoost: 'float',

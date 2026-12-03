@@ -74,6 +74,8 @@ function stubRenderer() {
   const ctl = { defer: false, khr: true, linking: new Set<THREE.Material>(), onCompile: null as (() => void) | null };
   const made = new Map<THREE.Material, Set<string>>();
   const unlinked = new Set<THREE.Material>();
+  /** The driver finishes a material's link on its own (its compile's promise not yet settled). */
+  const link = (m: THREE.Material): void => { unlinked.delete(m); };
   const r = {
     info: { render: { calls: 11, triangles: 22, points: 33, lines: 44, frame: 55 } },
     autoClear: false, autoClearColor: false, autoClearDepth: false, autoClearStencil: false,
@@ -115,7 +117,7 @@ function stubRenderer() {
       r.info.render.calls += 5; r.info.render.triangles += 100;
     },
   };
-  return { r, calls, compiles, ctl, clear, state: () => ({ target, face, mip, alpha, clear: clear.getHex() }), watchStars: (p: THREE.Points) => { veilPoints = p; } };
+  return { r, calls, compiles, ctl, link, clear, state: () => ({ target, face, mip, alpha, clear: clear.getHex() }), watchStars: (p: THREE.Points) => { veilPoints = p; } };
 }
 
 function veilObjects() {
@@ -576,6 +578,70 @@ describe('water sky: capture', () => {
     const cap3 = new WaterSkyCapture({ sink: r.sink, waterPresent: () => true, now: () => (r.clk.ms += 0.25) });
     cap3.before(r.ctx(), 2);
     expect([r.s.calls.length, r.sink.on.value, cap3.report().reason]).toEqual([0, 0, 'compiling']);
+  });
+
+  it('the timed-out compile\'s late promise is not the new compile\'s: with the new programs linked, it still waits for its own', () => {
+    const r = rig({ primed: false });
+    r.s.ctl.defer = true;
+    r.cap.before(r.ctx(), 2); // compile A
+    for (let i = 0; i < 100000 && r.cap.report().compileTimeouts === 0; i++) r.cap.before(r.ctx(), 2);
+    const mat = new THREE.MeshBasicMaterial();
+    r.sky.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
+    r.st.t += 0.5;
+    r.cap.before(r.ctx(), 2); // compile B
+    expect([r.s.compiles.length, r.cap.report().reason]).toEqual([2, 'compiling']);
+    r.s.link(mat); // B's new program links on the driver; B's promise has not settled
+    r.s.compiles[0].settle(); // A's promise, late
+    r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().reason).toBe('compiling');
+    r.s.compiles[1].settle();
+    r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().reason).toBe('captured');
+  });
+
+  it('waterSkySyncCompile (gfx-ab capture task): no gate, the capture draws at once; a compile in flight is abandoned', () => {
+    const r = rig({ primed: false });
+    r.s.ctl.defer = true; // nothing would ever settle
+    r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().reason).toBe('compiling');
+    r.cap.setSwitches({ syncCompile: true });
+    r.cap.before(r.ctx(), 2);
+    expect([r.s.calls.length, r.sink.on.value, r.cap.report().reason, r.cap.report().pendingCompiles]).toEqual([6, 1, 'captured', 0]);
+    r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().reason).toBe('held'); // what the capture task reads after its grab frame
+    r.sky.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())); // a new material: still no wait
+    r.st.t += 0.5;
+    const n = r.s.calls.length;
+    r.cap.before(r.ctx(), 2);
+    expect([r.s.calls.length - n, r.cap.report().reason, r.s.compiles.length]).toEqual([1, 'captured', 1]);
+    r.s.compiles[0].settle(); // the abandoned compile's late promise changes nothing
+    expect(r.cap.report().pendingCompiles).toBe(0);
+  });
+
+  it('a timed-out compile whose promise settles late does not release the compile started after it', () => {
+    const r = rig({ primed: false });
+    r.s.ctl.defer = true;
+    const mat = new THREE.MeshBasicMaterial();
+    r.sky.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
+    r.cap.before(r.ctx(), 2); // compile 1 (never settles on its own)
+    let frames = 0;
+    while (r.cap.report().compileTimeouts === 0 && frames < 100000) { r.cap.before(r.ctx(), 2); frames++; }
+    expect(r.cap.report().reason).toBe('captured'); // rendered anyway after the timeout
+    const mat2 = new THREE.MeshBasicMaterial();
+    r.sky.add(new THREE.Mesh(new THREE.BufferGeometry(), mat2));
+    r.st.t += 0.5;
+    r.cap.before(r.ctx(), 2); // compile 2 starts: mat (still unlinked) and mat2
+    expect([r.s.compiles.length, r.cap.report().reason]).toEqual([2, 'compiling']);
+    r.s.ctl.linking.add(mat2); // compile 2's own program still links after compile 1 settles
+    r.s.compiles[0].settle(); // compile 1's promise, late
+    r.cap.before(r.ctx(), 2);
+    expect([r.cap.report().reason, r.cap.report().pendingCompiles]).toEqual(['compiling', 1]);
+    r.s.compiles[1].settle();
+    r.cap.before(r.ctx(), 2);
+    expect(r.cap.report().reason).toBe('compiling'); // settled, but mat2 is still linking
+    r.s.ctl.linking.delete(mat2);
+    r.cap.before(r.ctx(), 2);
+    expect([r.cap.report().reason, r.cap.report().pendingCompiles]).toEqual(['captured', 0]);
   });
 
   it('dispose forgets every compiled program', () => {

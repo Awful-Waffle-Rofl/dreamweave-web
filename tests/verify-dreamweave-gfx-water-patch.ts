@@ -868,12 +868,14 @@ describe('water installer: the field, the patch and the mirror wired together', 
     try {
       expect(r.debug.set(WATER_SKY_SWITCHES.probe, true)).toBe(true); // before any capture exists
       r.ctrl.setPreset('medium');
-      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: false, wallClock: false });
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: false, wallClock: false, syncCompile: false });
       expect(r.debug.set(WATER_SKY_SWITCHES.fullRate, true)).toBe(true);
-      expect(r.debug.set('waterSkyWallClock', true)).toBe(true); // the gfx-ab harness switch, by its name
+      expect(r.debug.set('waterSkyWallClock', true)).toBe(true); // the gfx-ab harness switches, by their names
+      expect(r.debug.set('waterSkySyncCompile', true)).toBe(true);
       r.ctrl.setPreset('classic');
       r.ctrl.setPreset('high');
-      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: true, wallClock: true });
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: true, wallClock: true, syncCompile: true });
+      r.debug.set(WATER_SKY_SWITCHES.syncCompile, false);
       r.debug.set(WATER_SKY_SWITCHES.probe, false);
       r.debug.set(WATER_SKY_SWITCHES.fullRate, false);
       r.debug.set(WATER_SKY_SWITCHES.wallClock, false);

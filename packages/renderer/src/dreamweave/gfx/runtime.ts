@@ -139,7 +139,10 @@ export class GfxDebugRegistry {
   /** Registered numeric value names, sorted. */
   get valueNames(): string[] { return [...this.values.keys()].sort(); }
 
-  /** Apply a switch: true when `name` is registered (and was applied), false for an unknown name (never throws for one). */
+  /**
+   * Apply a switch (a boolean) or a value (a finite number): true when `name` is registered and the value has its kind
+   * (and was applied); false for an unknown name or the wrong kind (never throws for one).
+   */
   set(name: string, on: boolean | number): boolean {
     const v = this.values.get(name);
     if (v) {
@@ -148,8 +151,8 @@ export class GfxDebugRegistry {
       return true;
     }
     const fn = this.switches.get(name);
-    if (!fn) return false;
-    fn(on === true);
+    if (!fn || typeof on !== 'boolean') return false; // a number sent to a boolean switch is refused, not read as off
+    fn(on);
     return true;
   }
 

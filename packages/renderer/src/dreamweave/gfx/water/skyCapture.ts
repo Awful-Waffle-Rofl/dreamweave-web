@@ -178,6 +178,13 @@ export interface WaterSkySwitches {
    * refresh cycle at all and read the shipped capture's cost as near zero.
    */
   wallClock: boolean;
+  /**
+   * `waterSkySyncCompile` (gfx-ab harness, captures only): no compile gate, so a capture draws at once and three links any
+   * new program inside the draw. gfx-ab's capture task is one synchronous page call, where no compile can finish: a
+   * variant there that needs a program its warm did not leave linked (live water-live10: night `medium` after
+   * `fx:waterdetail`, both night scenes) would otherwise show the gradient. Load timing only, never a frame's content.
+   */
+  syncCompile: boolean;
 }
 
 interface InfoRender { calls: number; triangles: number; points: number; lines: number; frame: number }
@@ -185,7 +192,7 @@ interface InfoRender { calls: number; triangles: number; points: number; lines: 
 const PROBE_COLOR = new THREE.Color(1, 0, 1);
 
 export class WaterSkyCapture {
-  private readonly sw: WaterSkySwitches = { capture: true, probe: false, fullRate: false, wallClock: false };
+  private readonly sw: WaterSkySwitches = { capture: true, probe: false, fullRate: false, wallClock: false, syncCompile: false };
   /** Captures that threw in a row; at WATER_SKY_MAX_FAILURES the capture is dead. */
   private failures = 0;
   private dead = false;
@@ -285,7 +292,12 @@ export class WaterSkyCapture {
 
   report(): Readonly<WaterSkyReport> { return this.rep; }
 
-  /** True when every visible material of `root` has a compiled program for the current light set. */
+  /**
+   * True when every visible material of `root` has a compiled program for the current light set. Keyed by
+   * material.version, which three itself bumps for a transparent DoubleSide material on each draw
+   * (WebGLRenderer.js:1364, 2165): such a material reads as new each time and compiles again (a cached, linked
+   * program, so the same-frame readiness check passes it at once).
+   */
   private allCompiled(root: THREE.Object3D): boolean {
     this.seen.length = 0;
     this.lights = 17;
@@ -318,7 +330,10 @@ export class WaterSkyCapture {
    * there every link blocks the main thread wherever it happens, so waiting would only add latency.
    */
   private compileGate(r: WaterSkyRenderer, root: THREE.Object3D): boolean {
-    if (!r.extensions.has(WATER_SKY_PARALLEL_COMPILE_EXT)) return false;
+    if (this.sw.syncCompile || !r.extensions.has(WATER_SKY_PARALLEL_COMPILE_EXT)) {
+      if (this.compiling) this.endCompile(); // a compile in flight is abandoned: its late promise changes nothing
+      return false;
+    }
     if (this.compiling) {
       if (this.compileSettled && this.pendingReady(r)) {
         this.markCompiled();

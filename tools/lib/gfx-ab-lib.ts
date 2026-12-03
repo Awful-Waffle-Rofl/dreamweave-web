@@ -282,7 +282,7 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
   waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false,
-  waterNightBody: 1, waterReflCap: 0.3, waterNightReflBoost: 0,
+  waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35,
 });
 
 /**
@@ -297,8 +297,12 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object
  *   (not proven) cause of the intermittent river-noon `medium` vs `fx:high-shed` failure in water-live4, whose differing
  *   pixels were all in one tree crown. Captures only: it would move pending builds into the cost phase's timed warm
  *   render (warmMs, a measured metric), which shipped play caps at 4 ms of builds.
+ * - waterSkySyncCompile: the water sky capture draws without its compile gate (three links a new program inside the
+ *   draw). The capture task is one synchronous page call where no compile can finish, so a variant whose capture needs a
+ *   program the warm did not leave linked showed the gradient (live water-live10: night `medium` read `compiling` in
+ *   both night scenes). Captures only: the cost phase measures the shipped gate.
  */
-export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true });
+export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true, waterSkySyncCompile: true });
 /**
  * The cost phase's harness switches (warmVariantJs). waterFieldSync loads on the preset switch, before warmMs's timer
  * starts. foliageMipsSync is left out, and because applyVariant resets every switch the new variant does not want, a
@@ -734,7 +738,7 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
  * values (uniforms).
  */
 export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([
-  ...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock',
+  ...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock', 'waterSkySyncCompile',
   'waterNightBody', 'waterReflCap', 'waterNightReflBoost',
 ]);
 

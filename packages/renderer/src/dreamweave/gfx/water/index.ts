@@ -20,10 +20,12 @@
  * Sky reflection switches: `waterSkyCapture` (ON as shipped; off = the gradient, no capture), `waterSkyProbe` (the cube's
  * faces clear magenta with nothing drawn, proving the cube reaches the frame) and `waterSkyFullRate` (six faces every
  * frame, for cost measurement), plus the gfx-ab harness switch `waterSkyWallClock` (the refresh schedule on the wall
- * clock, because gfx-ab freezes the cloud clock).
+ * clock, because gfx-ab freezes the cloud clock) and `waterSkySyncCompile` (no compile gate: gfx-ab's synchronous capture
+ * task, where no compile can finish).
  *
  * Night look values (numeric, GfxRuntime.debugValue): `waterNightBody`, `waterReflCap`, `waterNightReflBoost`
- * (WATER_NIGHT_VALUES; the shipped 1 / 0.3 / 0 are today's pixels). Uniforms only, tiers 2 and 3 only.
+ * (WATER_NIGHT_VALUES; shipped 0.35 / 0.3 / 0.35, uniforms.ts WATER_NIGHT_DEFAULTS: by day, night weight 0, the
+ * look is the one before the night look). Uniforms only, tiers 2 and 3 only.
  *
  * Classic costs nothing: the field textures and the mirror are made on the first compiled level above 0 and disposed
  * when it returns to 0 (Classic, and uninstall, which emits NO_EFFECTS). The sky capture is made only while the COMPILED
@@ -52,11 +54,12 @@ export const WATER_MOON_GLINT_SWITCH = 'waterMoonGlint';
 /** Debug switches of the real sky reflection (water/skyCapture.ts). */
 export const WATER_SKY_SWITCHES = Object.freeze({
   capture: 'waterSkyCapture', probe: 'waterSkyProbe', fullRate: 'waterSkyFullRate', wallClock: 'waterSkyWallClock',
+  syncCompile: 'waterSkySyncCompile',
 } as const);
 
 /**
  * Debug values of the night look (water/contract.ts WATER_NIGHT_UNIFORMS), each clamped to [0, 1] and written straight to
- * its singleton (uniforms only: no program changes). Shipped: body 1, cap WATER_FRESNEL_MAX, boost 0 (today's pixels).
+ * its singleton (uniforms only: no program changes). Shipped: uniforms.ts WATER_NIGHT_DEFAULTS.
  */
 export const WATER_NIGHT_VALUES = Object.freeze({
   body: 'waterNightBody', cap: 'waterReflCap', boost: 'waterNightReflBoost',
@@ -104,7 +107,7 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
 
     // ---------------------------------------------------------------- the real sky reflection
     let sky: WaterSkyCapture | null = null;
-    const skySwitches: WaterSkySwitches = { capture: true, probe: false, fullRate: false, wallClock: false };
+    const skySwitches: WaterSkySwitches = { capture: true, probe: false, fullRate: false, wallClock: false, syncCompile: false };
     const setSky = (p: Partial<WaterSkySwitches>): void => { Object.assign(skySwitches, p); sky?.setSwitches(p); };
     /** Whether any loaded block has water, re-read from the field summaries only when the field changes. */
     let presentKey = NaN;
@@ -198,6 +201,7 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
     rt.debugSwitch(WATER_SKY_SWITCHES.probe, (on) => setSky({ probe: on }));
     rt.debugSwitch(WATER_SKY_SWITCHES.fullRate, (on) => setSky({ fullRate: on }));
     rt.debugSwitch(WATER_SKY_SWITCHES.wallClock, (on) => setSky({ wallClock: on }));
+    rt.debugSwitch(WATER_SKY_SWITCHES.syncCompile, (on) => setSky({ syncCompile: on }));
     const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
     rt.debugValue?.(WATER_NIGHT_VALUES.body, (v) => { waterUniforms.dwWaNightBody.value = clamp01(v); });
     rt.debugValue?.(WATER_NIGHT_VALUES.cap, (v) => { waterUniforms.dwWaReflCap.value = clamp01(v); });
