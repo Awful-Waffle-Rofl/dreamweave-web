@@ -19,9 +19,13 @@ import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/Gf
 import type { WaterBlockSummary } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import {
-  createMirrorDummy, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WaterMirror,
-  type MirrorUniformSink,
+  createMirrorDummy, WATER_MIRROR_LEVERS, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WATER_MIRROR_VISIBLE_OFF,
+  WATER_MIRROR_VISIBLE_ON, WaterMirror, type MirrorUniformSink, type WaterTerrainSource,
 } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
+import { WaterEntryTable, WaterVisibilityEstimator } from '../packages/renderer/src/dreamweave/gfx/water/mirrorVisibility.js';
+import { WaterField, idOf } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
+import { fieldSize } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
+import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import {
   applyObliqueNearPlane, MIRROR_BIAS, mirrorTargetSize, mirrorTextureMatrix, mirrorViewProjection, pickMirrorHeight,
   reflectCamera, scoreWaterHeights,
@@ -262,14 +266,18 @@ const MEDIUM: GfxEffects = { ...NO_EFFECTS, water: true, waterdetail: true };
 /** River water at y = 0 ahead of a camera at y = 20 looking along +x. */
 const RIVER = [summary(0, [100, -20], [200, 20], 16)];
 
-function setup(o: { summaries?: WaterBlockSummary[]; renderEvery?: number; retail?: 'wrap' | 'drop' } = {}) {
+/** renderEvery defaults to 1 here (most tests count every frame); `shipped` builds the mirror with no levers at all. */
+function setup(o: {
+  summaries?: WaterBlockSummary[]; summariesFn?: () => Iterable<WaterBlockSummary>; terrain?: WaterTerrainSource; realClock?: boolean;
+  renderEvery?: number; shipped?: boolean; retail?: 'wrap' | 'drop';
+} = {}) {
   const w = world();
   const r = stubRenderer();
   const uniforms: MirrorUniformSink = { mirror: { value: createMirrorDummy() }, mirrorMat: { value: new THREE.Matrix4() }, mirrorH: { value: 0 }, mirrorOn: { value: 0 } };
   let clock = 0;
   const mirror = new WaterMirror({
-    uniforms, summaries: () => o.summaries ?? RIVER, now: () => clock,
-    levers: o.renderEvery ? { renderEvery: o.renderEvery } : undefined,
+    uniforms, summaries: o.summariesFn ?? (() => o.summaries ?? RIVER), now: o.realClock ? undefined : () => clock, terrain: o.terrain,
+    levers: o.shipped ? undefined : { renderEvery: o.renderEvery ?? 1 },
     retailOnly: <T>(fn: () => T): T => {
       if (o.retail === 'drop') return undefined as T;
       r.inRetail = true;
@@ -335,6 +343,32 @@ describe('water mirror pass: skips render nothing', () => {
     expect(s.r.renders).toHaveLength(0);
     expect(s.mirror.report()).toMatchObject({ reason: 'below', H: 20 });
     expect(s.uniforms.mirrorOn.value).toBe(0);
+  });
+});
+
+describe('water mirror pass: nothing to draw', () => {
+  it('every gate passed, nothing compiling, no reflectable at all: nothing-to-draw (settled), never compiling forever', async () => {
+    const s = setup();
+    const empty = { env: { reflectables: () => ({ version: 9, terrain: [], buildings: [] }) } };
+    for (let f = 1; f <= 4; f++) { s.mirror.before(s.ctx(f, empty)); s.mirror.after(); }
+    await flush();
+    expect(s.mirror.report()).toMatchObject({ reason: 'nothing-to-draw', pendingCompiles: 0, rendered: false });
+    expect([s.r.renders.length, s.uniforms.mirrorOn.value]).toEqual([0, 0]);
+  });
+});
+
+describe('water mirror pass: every compile rejected', () => {
+  it('reads error (never nothing-to-draw) on the frames after its compiles fail, so a warm cannot call it settled', async () => {
+    const s = setup();
+    s.mirror.before(s.ctx(1)); s.mirror.after();
+    expect(s.mirror.report()).toMatchObject({ reason: 'compiling', pendingCompiles: 3 });
+    for (const c of s.r.compiles) c.reject();
+    await flush();
+    for (let f = 2; f <= 4; f++) {
+      s.mirror.before(s.ctx(f)); s.mirror.after();
+      expect(s.mirror.report(), `frame ${f}`).toMatchObject({ reason: 'error', pendingCompiles: 0, rendered: false });
+    }
+    expect([s.r.renders.length, s.uniforms.mirrorOn.value]).toEqual([0, 0]);
   });
 });
 
@@ -463,6 +497,25 @@ describe('water mirror pass: frame state', () => {
     expect(s.uniforms.mirrorOn.value).toBe(0);
     expect(s.uniforms.mirror.value).toBe(s.mirror.dummy);
     expect(s.mirror.report().reason).toBe('error');
+    expect(s.mirror.report().sharedMaterials).toBe(0); // nothing is bound
+  });
+
+  it('sharedMaterials is 0 after a render that throws (with a count carried just before), and after a free', async () => {
+    const s = setup({ renderEvery: 2 });
+    let f = await warm(s);
+    s.mirror.before(s.ctx(f++)); s.mirror.after(); // renders
+    const shared = s.mirror.report().sharedMaterials;
+    expect(shared).toBeGreaterThan(0);
+    s.mirror.before(s.ctx(f++)); s.mirror.after(); // reuses: carried
+    expect(s.mirror.report().sharedMaterials).toBe(shared);
+    s.r.throwOnRender = true;
+    expect(() => s.mirror.before(s.ctx(f++))).toThrow('boom'); // due to render again, and the render throws
+    expect([s.mirror.report().reason, s.mirror.report().sharedMaterials]).toEqual(['error', 0]);
+    s.r.throwOnRender = false;
+    s.mirror.before(s.ctx(f++)); s.mirror.after(); // renders again
+    expect(s.mirror.report().sharedMaterials).toBe(shared);
+    s.mirror.free();
+    expect(s.mirror.report().sharedMaterials).toBe(0);
   });
 
   it('before is idempotent per frame', async () => {
@@ -478,19 +531,40 @@ describe('water mirror pass: frame state', () => {
     const s = setup({ renderEvery: 2 });
     let f = await warm(s);
     const rendered: boolean[] = [];
+    const shared: number[] = [];
     for (let i = 0; i < 6; i++, f++) {
       const before = s.r.renders.length;
       s.mirror.before(s.ctx(f));
       rendered.push(s.r.renders.length > before);
+      shared.push(s.mirror.report().sharedMaterials);
       expect(s.uniforms.mirrorOn.value).toBe(1); // the reused image stays bound
       s.mirror.after();
     }
     expect(rendered).toEqual([true, false, true, false, true, false]);
-    // and without the lever, every frame renders
-    const d = setup();
+    // sharedMaterials describes the bound image: carried on the reused frames, and 0 once nothing is bound.
+    expect(shared[0]).toBeGreaterThan(0);
+    expect(shared).toEqual(new Array(6).fill(shared[0]));
+    expect(s.mirror.report().rendered).toBe(false); // the last frame reused: no carrier render, no lookups this frame
+    s.mirror.before(s.ctx(f++, { effects: MEDIUM }));
+    expect(s.mirror.report().sharedMaterials).toBe(0);
+    // and at renderEvery 1 (the full-rate switch), every frame renders
+    const d = setup({ renderEvery: 1 });
     let g = await warm(d);
     for (let i = 0; i < 4; i++, g++) { d.mirror.before(d.ctx(g)); d.mirror.after(); }
     expect(d.r.renders).toHaveLength(4);
+  });
+
+  it('a mirror built with no levers (shipped High) renders on alternate frames; full rate renders every frame', async () => {
+    expect(WATER_MIRROR_LEVERS.renderEvery).toBe(2);
+    const s = setup({ shipped: true });
+    expect(s.mirror.levers.renderEvery).toBe(2);
+    let f = await warm(s);
+    const rendered: boolean[] = [];
+    const step = (): void => { const n = s.r.renders.length; s.mirror.before(s.ctx(f++)); rendered.push(s.r.renders.length > n); s.mirror.after(); };
+    for (let i = 0; i < 4; i++) step();
+    s.mirror.levers.renderEvery = 1; // what waterMirrorFullRate on sets (water/index.ts)
+    for (let i = 0; i < 3; i++) step();
+    expect(rendered).toEqual([true, false, true, false, true, true, true]);
   });
 
   it('frees the target 5 s after the mirror turns off', async () => {
@@ -507,3 +581,431 @@ describe('water mirror pass: frame state', () => {
     expect(s.mirror.allocated).toBe(false);
   });
 });
+
+// ------------------------------------------------------------------------------------------------ the visibility gate
+
+const LAND_T = 0x01, LAKE_T = 0x11;
+/** Synthetic terrain in vertex units (24 m): a height and a type per world vertex, cut into blocks as TerrainManager would. */
+type VertexFn = (vx: number, vz: number) => number;
+function terrainBlock(bx: number, by: number, heightAt: VertexFn, typeAt: VertexFn): GfxTerrainBlock {
+  const positions = new Float32Array(81 * 3);
+  for (let c = 0; c <= 8; c++) for (let r = 0; r <= 8; r++) {
+    const o = (c * 9 + r) * 3;
+    positions[o] = c * 24; positions[o + 1] = heightAt(bx * 8 + c, by * 8 + r); positions[o + 2] = r * 24;
+  }
+  const corners: number[] = [], cells: number[] = [];
+  for (let c = 0; c < 8; c++) for (let r = 0; r < 8; r++) {
+    const vx = bx * 8 + c, vz = by * 8 + r;
+    corners.push(typeAt(vx, vz), typeAt(vx + 1, vz), typeAt(vx + 1, vz + 1), typeAt(vx, vz + 1));
+    cells.push(typeAt(vx, vz));
+  }
+  return { cellTerrainTypes: cells, cellCornerTerrainTypes: corners, geometry: { positions } };
+}
+
+/** The camera stands on block (B, B); C is its centre vertex. */
+const B = 100, C = B * 8 + 4;
+/** A field of radius R around block B with the given terrain, as the live mirror reads it (every block, land too). */
+function fieldOf(heightAt: VertexFn, typeAt: VertexFn, R = 4): WaterField {
+  const f = new WaterField(fieldSize(R));
+  for (let bx = B - R; bx <= B + R; bx++) for (let by = B - R; by <= B + R; by++) f.addBlock(idOf(bx, by), terrainBlock(bx, by, heightAt, typeAt));
+  return f;
+}
+const sourceOf = (f: WaterField): WaterTerrainSource => ({ sampler: () => f, version: () => f.version });
+
+/** A camera at the world point over vertex (C, vz) + `up` metres, looking north (+z) at `alt` degrees, 16:9, 60 degrees tall. */
+function northCamera(vz: number, eyeY: number, alt: number): THREE.PerspectiveCamera {
+  const c = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 4000);
+  c.position.set(C * 24 + 12, eyeY, vz * 24 + 12);
+  const a = (alt * Math.PI) / 180;
+  c.lookAt(c.position.x, c.position.y + Math.sin(a), c.position.z + Math.cos(a));
+  c.updateMatrixWorld(true);
+  return c;
+}
+
+/**
+ * The three measured cases, rebuilt synthetically (the offline dat scan: holtburg-noon 0.27% of the screen visible,
+ * holtburg-river-noon 15.0%, coast-noon 29.3%):
+ *  - hilltop: a 94 m plateau, a 104 m ridge 96-144 m ahead, then a 28 m river 192-312 m ahead, seen from 96.3 m;
+ *  - river: a 31 m bank, the same 28 m river 48-144 m ahead, seen from 33.8 m;
+ *  - coast: a 1 m shore, open 0 m sea from 24 m ahead, seen from 3.3 m.
+ */
+const SCENES = {
+  hilltop: {
+    heightAt: (_x: number, vz: number) => (vz <= C + 3 ? 94 : vz <= C + 5 ? 104 : vz <= C + 7 ? 60 : vz <= C + 13 ? 28 : 40),
+    typeAt: (_x: number, vz: number) => (vz >= C + 8 && vz <= C + 13 ? LAKE_T : LAND_T),
+    camera: () => northCamera(C, 96.3, -5),
+  },
+  river: {
+    heightAt: (_x: number, vz: number) => (vz >= C + 2 && vz <= C + 6 ? 28 : 31),
+    typeAt: (_x: number, vz: number) => (vz >= C + 2 && vz <= C + 6 ? LAKE_T : LAND_T),
+    camera: () => northCamera(C, 33.8, -4),
+  },
+  coast: {
+    heightAt: (_x: number, vz: number) => (vz <= C ? 1 : 0),
+    typeAt: (_x: number, vz: number) => (vz <= C ? LAND_T : LAKE_T),
+    camera: () => northCamera(C - 1, 3.3, 0),
+  },
+  pond: { // a 48 m pond 150-200 m out across flat land, seen from 2.3 m: it scores for H, but it is a sliver on screen
+    heightAt: () => 10,
+    typeAt: (vx: number, vz: number) => (vx >= C && vx <= C + 2 && vz >= C + 6 && vz <= C + 8 ? LAKE_T : LAND_T),
+    camera: () => northCamera(C, 12.3, 0),
+  },
+} as const;
+
+function gateSetup(scene: keyof typeof SCENES, o: { R?: number; realClock?: boolean } = {}) {
+  const sc = SCENES[scene];
+  const field = fieldOf(sc.heightAt, sc.typeAt, o.R);
+  const s = setup({ summariesFn: () => field.summaries(), terrain: sourceOf(field), realClock: o.realClock });
+  const camera = sc.camera();
+  return { ...s, field, camera, at: (f: number, over: { camera?: THREE.Camera } = {}) => s.ctx(f, { camera: over.camera ?? camera }) };
+}
+
+describe('water mirror: the visibility gate', () => {
+  it('the hilltop with the river hidden behind a ridge is skipped as occluded: nothing rendered, no carrier work', async () => {
+    const s = gateSetup('hilltop');
+    for (let f = 1; f <= 4; f++) { s.mirror.before(s.at(f)); s.mirror.after(); }
+    await flush();
+    const rep = s.mirror.report();
+    expect([rep.reason, rep.rendered, rep.H]).toEqual(['occluded', false, 28]);
+    expect(rep.projectedFraction).toBeGreaterThan(WATER_MIRROR_VISIBLE_ON); // enough water on screen if nothing hid it...
+    expect(rep.visibleFraction).toBeLessThan(WATER_MIRROR_VISIBLE_OFF); // ...but the ridge hides it
+    // No carrier work at all: no render, no compile, no proxy, no target, the uniforms off.
+    expect([s.r.renders.length, s.r.compiles.length, s.mirror.proxyList.length, s.mirror.allocated]).toEqual([0, 0, 0, false]);
+    expect([s.uniforms.mirrorOn.value, s.uniforms.mirror.value]).toEqual([0, s.mirror.dummy]);
+  });
+
+  for (const scene of ['river', 'coast'] as const) {
+    it(`the ${scene} scene renders the mirror`, async () => {
+      const s = gateSetup(scene);
+      let f = 1;
+      s.mirror.before(s.at(f++)); s.mirror.after();
+      for (const c of s.r.compiles) c.resolve();
+      await flush();
+      s.mirror.before(s.at(f++));
+      const rep = s.mirror.report();
+      expect([rep.reason, rep.rendered]).toEqual(['rendered', true]);
+      expect(rep.visibleFraction).toBeGreaterThan(5 * WATER_MIRROR_VISIBLE_ON);
+      expect(s.uniforms.mirrorOn.value).toBe(1);
+    });
+  }
+
+  it('a lone far pond is skipped as too little, even in plain sight', () => {
+    const s = gateSetup('pond');
+    s.mirror.before(s.at(1));
+    const rep = s.mirror.report();
+    expect([rep.reason, rep.H]).toEqual(['too-little', 10]);
+    expect(rep.projectedFraction).toBeLessThan(WATER_MIRROR_VISIBLE_OFF);
+    expect(s.r.renders).toHaveLength(0);
+  });
+
+  it('visible never exceeds projected: every scene, every heading, with and without the early stop', () => {
+    let checked = 0, shoreline = 0;
+    for (const name of Object.keys(SCENES) as (keyof typeof SCENES)[]) {
+      const sc = SCENES[name];
+      const field = fieldOf(sc.heightAt, sc.typeAt);
+      const table = new WaterEntryTable().load(field.summaries());
+      for (let az = 0; az < 360; az += 15) {
+        const camera = sc.camera();
+        camera.rotateY((az * Math.PI) / 180); camera.updateMatrixWorld(true);
+        const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        const h = table.score(pv, camera.position, 48)[0]?.height;
+        if (h === undefined) continue;
+        for (const stop of [undefined, 2 * WATER_MIRROR_VISIBLE_ON]) {
+          const e = new WaterVisibilityEstimator().estimate(table, h, pv, camera.position, field, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }, stop);
+          expect(e.visible, `${name} az ${az}`).toBeLessThanOrEqual(e.projected + 1e-12);
+          expect(e.clear).toBeLessThanOrEqual(e.water);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  it('fuzz: the plane reject and the straddled-plane clip give the old six-plane clip\'s projected share, 3000 views', () => {
+    // The pre-50801e2 clip, inlined: every rectangle's four corners to clip space, trivially rejected when all four are
+    // outside one plane, else clipped against all six planes (Sutherland-Hodgman); the NDC area / 4 times the fill.
+    const oldProjected = (sums: WaterBlockSummary[], h: number, pv: THREE.Matrix4): number => {
+      const m = pv.elements;
+      let total = 0;
+      for (const b of sums) for (const e of b.heights) {
+        if (e.cells <= 0 || Math.abs(e.height - h) > 0.011) continue;
+        const span = Math.max(1, Math.round((e.max.x - e.min.x) / 24) * Math.round((e.max.z - e.min.z) / 24));
+        const fill = Math.min(1, e.cells / span);
+        let src: number[][] = [[e.min.x, e.min.z], [e.max.x, e.min.z], [e.max.x, e.max.z], [e.min.x, e.max.z]].map(([x, z]) => [0, 1, 2, 3].map((j) => m[j] * x + m[4 + j] * h + m[8 + j] * z + m[12 + j]));
+        let reject = false;
+        for (let p = 0; p < 6 && !reject; p++) { const ax = p >> 1, sg = p & 1 ? -1 : 1; if (src.every((c) => c[3] + sg * c[ax] < 0)) reject = true; }
+        if (reject) continue;
+        for (let p = 0; p < 6; p++) {
+          const ax = p >> 1, sg = p & 1 ? -1 : 1, dst: number[][] = [];
+          for (let i = 0; i < src.length; i++) {
+            const A = src[i], Bv = src[(i + 1) % src.length], fa = A[3] + sg * A[ax], fb = Bv[3] + sg * Bv[ax];
+            if (fa >= 0) dst.push(A);
+            if ((fa >= 0) !== (fb >= 0)) { const t = fa / (fa - fb); dst.push(A.map((v, c) => v + (Bv[c] - v) * t)); }
+          }
+          src = dst;
+          if (src.length < 3) break;
+        }
+        if (src.length < 3) continue;
+        const ndc = src.map((c) => [c[0] / c[3], c[1] / c[3]]);
+        let area = 0;
+        for (let i = 0; i < ndc.length; i++) { const j = (i + 1) % ndc.length; area += ndc[i][0] * ndc[j][1] - ndc[j][0] * ndc[i][1]; }
+        total += (Math.abs(area) / 2 / 4) * fill;
+      }
+      return Math.min(1, total);
+    };
+    // A fixed linear congruential stream (seeded: the same 3000 views every run).
+    let seed = 0x2f6b1a37;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const sums: WaterBlockSummary[] = [];
+    for (let i = 0; i < 48; i++) {
+      const x = (rnd() - 0.5) * 1600, z = (rnd() - 0.5) * 1600, w = 24 * (1 + Math.floor(rnd() * 8)), d = 24 * (1 + Math.floor(rnd() * 8));
+      sums.push(summary(0, [x, z], [x + w, z + d], 1 + Math.floor(rnd() * (w / 24) * (d / 24)), i + 1));
+    }
+    sums.push(summary(0, [-96, -96], [96, 96], 64, 99)); // the camera often stands over this one (a sea block under it)
+    const est = new WaterVisibilityEstimator();
+    let straddling = 0, behind = 0;
+    for (let v = 0; v < 3000; v++) {
+      const close = v % 3 === 0; // a third of the views from just above the water, over or beside a rectangle
+      const camera = new THREE.PerspectiveCamera(35 + rnd() * 75, 0.6 + rnd() * 2, close ? 0.05 + rnd() * 0.5 : 0.1 + rnd() * 2, 500 + rnd() * 4000);
+      camera.position.set((rnd() - 0.5) * (close ? 200 : 1800), close ? 0.06 + rnd() * 3 : 0.5 + rnd() * 400, (rnd() - 0.5) * (close ? 200 : 1800));
+      const yaw = rnd() * Math.PI * 2, pitch = (rnd() - 0.6) * Math.PI * 0.9;
+      camera.lookAt(camera.position.x + Math.sin(yaw) * Math.cos(pitch), camera.position.y + Math.sin(pitch), camera.position.z + Math.cos(yaw) * Math.cos(pitch));
+      camera.updateMatrixWorld(true);
+      const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      const want = oldProjected(sums, 0, pv);
+      const got = est.estimate(sums, 0, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).projected;
+      expect(got, `view ${v}`).toBeCloseTo(want, 9);
+      // Coverage: views where some rectangle crosses the near plane, and where some lies wholly behind the camera.
+      const m = pv.elements, wAt = (x: number, z: number) => m[3] * x + m[11] * z + m[15], nearAt = (x: number, z: number) => wAt(x, z) + m[2] * x + m[10] * z + m[14];
+      const corners = (e: { min: { x: number; z: number }; max: { x: number; z: number } }) => [[e.min.x, e.min.z], [e.max.x, e.min.z], [e.max.x, e.max.z], [e.min.x, e.max.z]];
+      if (sums.some((b) => { const n = corners(b.heights[0]).map(([x, z]) => nearAt(x, z)); return n.some((q) => q < 0) && n.some((q) => q >= 0); })) straddling++;
+      if (sums.some((b) => corners(b.heights[0]).every(([x, z]) => wAt(x, z) < 0))) behind++;
+    }
+    expect(straddling).toBeGreaterThan(500);
+    expect(behind).toBeGreaterThan(1000);
+  });
+
+  it('a bay whose water fills the near half of its block: visible stays under projected where the box estimate reads less', () => {
+    // The live coast-noon case in miniature (water-live3: 16.77% projected, 24.18% visible). The block north of the
+    // camera holds a triangle of water, widest at the near edge: its box is twice its water, and the water is the part
+    // nearest the camera, so it covers far more of the screen than an even spread over the box would.
+    const BAY = B + 1, inBay = (vx: number, vz: number): boolean => {
+      const col = vx - B * 8, row = vz - BAY * 8; // in the block north of the camera
+      return vz >= BAY * 8 && vz <= BAY * 8 + 8 && vx >= B * 8 && vx <= B * 8 + 8 && row <= 8 - Math.abs(col - 4) * 2;
+    };
+    const field = fieldOf((vx, vz) => (inBay(vx, vz) ? 0 : 1), (vx, vz) => (inBay(vx, vz) ? LAKE_T : LAND_T));
+    const camera = northCamera(BAY * 8 - 1, 3.3, -6);
+    const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const sums = field.summaries();
+    const est = (terrain: WaterField | null) => new WaterVisibilityEstimator().estimate(sums, 0, pv, camera.position, terrain, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 });
+    const boxOnly = est(null), e = est(field);
+    expect(e.visible).toBeGreaterThan(boxOnly.projected); // the fixture reproduces the live case: the box estimate is too low here
+    expect(e.visible).toBeLessThanOrEqual(e.projected + 1e-12);
+    expect(e.samples).toBeGreaterThan(e.water); // samples did land on the dry part of the box
+  });
+
+  it('is deterministic: the same view gives the same estimate', () => {
+    const a = gateSetup('hilltop'), b = gateSetup('hilltop');
+    a.mirror.before(a.at(1)); b.mirror.before(b.at(1));
+    expect(a.mirror.report().visibleFraction).toBe(b.mirror.report().visibleFraction);
+  });
+
+  it('re-evaluates only when the camera moves or turns past its epsilon, the projection changes, or the field changes', () => {
+    const s = gateSetup('river');
+    const cam = s.camera;
+    const evals = (): number => s.mirror.report().gateEvaluations;
+    let f = 1;
+    for (let i = 0; i < 10; i++) { s.mirror.before(s.at(f++)); s.mirror.after(); }
+    expect(evals()).toBe(1); // a still camera over an unchanged field: one evaluation
+    cam.position.z += 0.1; cam.updateMatrixWorld(true);
+    s.mirror.before(s.at(f++)); s.mirror.after();
+    expect(evals()).toBe(1); // under 0.25 m
+    cam.position.z += 0.3; cam.updateMatrixWorld(true);
+    s.mirror.before(s.at(f++)); s.mirror.after();
+    expect(evals()).toBe(2);
+    cam.rotateY(0.5 * Math.PI / 180); cam.updateMatrixWorld(true);
+    s.mirror.before(s.at(f++)); s.mirror.after();
+    expect(evals()).toBe(3);
+    cam.fov = 61; cam.updateProjectionMatrix();
+    s.mirror.before(s.at(f++)); s.mirror.after();
+    expect(evals()).toBe(4);
+    s.field.addBlock(idOf(B + 9, B + 9), terrainBlock(B + 9, B + 9, () => 31, () => LAND_T)); // the field changed
+    s.mirror.before(s.at(f++)); s.mirror.after();
+    expect(evals()).toBe(5);
+    for (let i = 0; i < 5; i++) { s.mirror.before(s.at(f++)); s.mirror.after(); }
+    expect(evals()).toBe(5);
+  });
+
+  it('hysteresis: on at 1%, off below 0.6%, and no flip-flop between', async () => {
+    // One water rectangle ahead of the camera, sized to an exact screen share (no terrain: visible = projected).
+    const camera = mainCamera([0, 20, 0], [150, 0, 0]);
+    const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const est = new WaterVisibilityEstimator();
+    const box = (halfWidth: number): WaterBlockSummary[] => [summary(0, [140, -halfWidth], [164, halfWidth], 1000)];
+    const shareOf = (hw: number): number => est.estimate(box(hw), 0, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).visible;
+    const widthFor = (share: number): number => { let lo = 0.01, hi = 400; for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (shareOf(mid) < share) lo = mid; else hi = mid; } return hi; };
+    const W = { below: widthFor(0.004), band: widthFor(0.008), bandHi: widthFor(0.0095), above: widthFor(0.015) };
+    let current = box(W.band);
+    const s = setup({ summariesFn: () => current });
+    let f = 1;
+    const frame = (hw: number): string => { current = box(hw); s.mirror.before(s.ctx(f++, { camera })); s.mirror.after(); return s.mirror.report().reason; };
+    expect(frame(W.band)).toBe('too-little'); // starts off: 0.8% is under the 1% that turns it on
+    for (let i = 0; i < 6; i++) expect(frame(i % 2 ? W.band : W.bandHi)).toBe('too-little'); // stays off inside the band
+    expect(frame(W.above)).not.toMatch(/too-little|occluded/); // 1.5%: on (compiling on its first frame)
+    for (const c of s.r.compiles) c.resolve();
+    await flush();
+    for (let i = 0; i < 6; i++) expect(frame(i % 2 ? W.band : W.bandHi)).toBe('rendered'); // stays on inside the band
+    expect(frame(W.below)).toBe('too-little'); // under 0.6%: off
+    expect(frame(W.band)).toBe('too-little'); // and back in the band it stays off
+  });
+
+  it('a skipped frame with a still camera costs a compare: no evaluation, no carrier work', () => {
+    const s = gateSetup('hilltop', { R: 8, realClock: true });
+    let f = 1;
+    s.mirror.before(s.at(f++)); s.mirror.after(); // the one evaluation
+    const times: number[] = [];
+    for (let i = 0; i < 2000; i++) { const t0 = performance.now(); s.mirror.before(s.at(f++)); times.push(performance.now() - t0); s.mirror.after(); }
+    const rep = s.mirror.report();
+    expect([rep.reason, rep.gateEvaluations, s.r.renders.length, s.mirror.proxyList.length]).toEqual(['occluded', 1, 0, 0]);
+    const median = [...times].sort((a, b) => a - b)[times.length >> 1];
+    // eslint-disable-next-line no-console
+    console.log(`water mirror skipped frame (still camera): median ${median.toFixed(5)} ms for the whole before()`);
+    expect(median).toBeLessThan(process.env.CI ? 0.05 : 0.01);
+  });
+
+  /**
+   * One evaluation's CPU time on open sea (every line of sight clear: the costly case), at radius 8 (the default
+   * landscape draw distance) and radius 25 (the maximum, LANDSCAPE_DRAW_DISTANCE_VALUES in world/LandscapeDrawDistance.ts;
+   * 51 x 51 blocks). Three rounds of 500 evaluations after a 500-frame warm-up; each round's median, and the best of the
+   * three: other work on a shared machine can slow a whole round, never make one faster. Garbage collection (the stub
+   * renderer allocates every frame) can land inside any one timing, so medians, not means. Budgets, asserted on the best
+   * round (measured about 0.022 ms and 0.061 ms): 0.05 ms at radius 8 and 0.15 ms at radius 25. CI runners are slower
+   * and shared, so there they are regression guards only.
+   */
+  const timeGate = (R: number) => {
+    const s = gateSetup('coast', { R, realClock: true });
+    const cam = s.camera;
+    let f = 1;
+    const round = (n: number): { gate: number[]; score: number[] } => {
+      const gate: number[] = [], score: number[] = [];
+      for (let i = 0; i < n; i++) {
+        cam.position.x += f % 2 ? 0.5 : -0.5; // past the epsilon every frame: every frame evaluates
+        cam.updateMatrixWorld(true);
+        s.mirror.before(s.at(f++)); s.mirror.after();
+        const rep = s.mirror.report();
+        gate.push(rep.gateMs); score.push(rep.gateScoreMs);
+      }
+      return { gate: gate.sort((a, b) => a - b), score: score.sort((a, b) => a - b) };
+    };
+    round(500);
+    const rounds = [round(500), round(500), round(500)];
+    expect(s.mirror.report().gateEvaluations).toBe(2000);
+    const med = (t: number[]): number => t[t.length >> 1];
+    const medians = rounds.map((r) => med(r.gate));
+    const best = Math.min(...medians);
+    const scoreBest = Math.min(...rounds.map((r) => med(r.score)));
+    const all = rounds.flatMap((r) => r.gate).sort((a, b) => a - b);
+    const p95 = all[Math.floor(all.length * 0.95)];
+    // eslint-disable-next-line no-console
+    console.log(`water mirror gate, radius ${R}, ${all.length} evaluations: round medians ${medians.map((m) => m.toFixed(4)).join(' / ')} ms (choosing H ${scoreBest.toFixed(4)}, the estimate ${(best - scoreBest).toFixed(4)}), p95 ${p95.toFixed(4)} ms`);
+    return best;
+  };
+
+  it('timing at radius 8 (the default draw distance, 17 x 17 blocks, open sea): the best round median stays inside 0.05 ms', () => {
+    expect(timeGate(8)).toBeLessThan(process.env.CI ? 0.25 : 0.05);
+  });
+
+  it('timing at radius 25 (the maximum draw distance, 51 x 51 blocks): the best round median stays inside 0.15 ms', () => {
+    expect(timeGate(25)).toBeLessThan(process.env.CI ? 2 : 0.15);
+  });
+
+  it('a new plane earns the on threshold again: the old plane\'s hysteresis does not carry over to a different H', async () => {
+    const camera = mainCamera([0, 20, 0], [150, 0, 0]);
+    const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const est = new WaterVisibilityEstimator();
+    const box = (h: number, hw: number): WaterBlockSummary[] => [summary(h, [140, -hw], [164, hw], 1000)];
+    const shareOf = (h: number, hw: number): number => est.estimate(box(h, hw), h, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).visible;
+    const widthFor = (h: number, share: number): number => { let lo = 0.01, hi = 400; for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (shareOf(h, mid) < share) lo = mid; else hi = mid; } return hi; };
+    let current = box(0, widthFor(0, 0.015));
+    const s = setup({ summariesFn: () => current });
+    let f = 1;
+    const frame = (): string => { s.mirror.before(s.ctx(f++, { camera })); s.mirror.after(); return s.mirror.report().reason; };
+    expect(frame()).not.toMatch(/too-little|occluded/); // 1.5% at H = 0: on
+    for (const c of s.r.compiles) c.resolve();
+    await flush();
+    current = box(0, widthFor(0, 0.008));
+    expect(frame()).toBe('rendered'); // 0.8% at the same H: stays on (hysteresis)
+    current = box(2, widthFor(2, 0.008)); // the water at H = 0 is gone; 0.8% at H = 2
+    expect(frame()).toBe('too-little');
+    expect(s.mirror.report().H).toBe(2);
+  });
+
+  it('free() starts the gate over: after it, 0.8% is too little even for the same water', async () => {
+    const camera = mainCamera([0, 20, 0], [150, 0, 0]);
+    const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const est = new WaterVisibilityEstimator();
+    const box = (hw: number): WaterBlockSummary[] => [summary(0, [140, -hw], [164, hw], 1000)];
+    const shareOf = (hw: number): number => est.estimate(box(hw), 0, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).visible;
+    const widthFor = (share: number): number => { let lo = 0.01, hi = 400; for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (shareOf(mid) < share) lo = mid; else hi = mid; } return hi; };
+    let current = box(widthFor(0.015));
+    const s = setup({ summariesFn: () => current });
+    let f = 1;
+    const frame = (): string => { s.mirror.before(s.ctx(f++, { camera })); s.mirror.after(); return s.mirror.report().reason; };
+    frame();
+    for (const c of s.r.compiles) c.resolve();
+    await flush();
+    current = box(widthFor(0.008));
+    expect(frame()).toBe('rendered');
+    s.mirror.free();
+    expect(frame()).toBe('too-little');
+  });
+
+  it('below uses the live camera height: sinking under H by less than the move epsilon is below at once', () => {
+    const s = gateSetup('coast');
+    const cam = s.camera;
+    cam.position.y = 0.2; cam.updateMatrixWorld(true); // just above the sea (H = 0) and its clearance
+    s.mirror.before(s.at(1)); s.mirror.after();
+    expect(s.mirror.report().reason).not.toBe('below');
+    const evals = s.mirror.report().gateEvaluations;
+    cam.position.y = 0.0; cam.updateMatrixWorld(true); // 0.2 m down: under the 0.25 m epsilon, no re-evaluation
+    s.mirror.before(s.at(2)); s.mirror.after();
+    expect([s.mirror.report().reason, s.mirror.report().gateEvaluations]).toEqual(['below', evals]);
+  });
+
+  it('the flat entry table scores exactly as scoreWaterHeights, and the estimator gives the same answer from it', () => {
+    const sums: WaterBlockSummary[] = [];
+    for (let i = 0; i < 60; i++) {
+      // A deterministic scatter of entries at four heights (a fixed irrational stride), some behind the camera.
+      const x = ((i * 137.5) % 1800) - 900, z = ((i * 311.7) % 1800) - 300, w = 24 * (1 + (i % 7));
+      sums.push(summary(((i * 3) % 4) * 1.5, [x, z], [x + w, z + w * 0.5], 1 + (i % 40), i + 1));
+    }
+    const table = new WaterEntryTable().load(sums);
+    for (const [pos, look] of [[[0, 30, 0], [100, 0, 400]], [[200, 8, -100], [-300, 0, 900]], [[0, 300, 0], [0, 0, 1]]] as [[number, number, number], [number, number, number]][]) {
+      const camera = mainCamera(pos, look);
+      const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      const frustum = new THREE.Frustum().setFromProjectionMatrix(pv);
+      const want = scoreWaterHeights(sums, camera.position, (b) => frustum.intersectsBox(b), 48);
+      const got = table.score(pv, camera.position, 48);
+      expect(want.length).toBeGreaterThan(1);
+      expect(got.map((g) => g.height)).toEqual(want.map((w) => w.height));
+      for (let i = 0; i < want.length; i++) expect(got[i].score).toBeCloseTo(want[i].score, 12);
+      const est = new WaterVisibilityEstimator(), out = () => ({ projected: 0, visible: 0, samples: 0, water: 0, clear: 0 });
+      for (const h of [0, 1.5, 3]) {
+        const a = est.estimate(sums, h, pv, camera.position, null, out());
+        const b1 = est.estimate(table, h, pv, camera.position, null, out());
+        const b2 = est.estimate(table, h, pv, camera.position, null, out()); // from the cache of the entries at H
+        expect([b1.projected, b2.projected]).toEqual([a.projected, a.projected]);
+      }
+    }
+    // A reload invalidates the cache of the entries at H.
+    const camera = mainCamera([0, 30, 0], [100, 0, 400]);
+    const pv = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const est = new WaterVisibilityEstimator();
+    const before = est.estimate(table, 0, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).projected;
+    table.load(sums.slice(0, 10));
+    const after = est.estimate(table, 0, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).projected;
+    expect(after).toBe(new WaterVisibilityEstimator().estimate(sums.slice(0, 10), 0, pv, camera.position, null, { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 }).projected);
+    expect(after).not.toBe(before);
+  });
+});
+

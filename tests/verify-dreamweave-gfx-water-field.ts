@@ -5,9 +5,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, encodeShore, fieldSize, fieldTexelIndex, fieldUv, isWaterType } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
+import { FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, camVertex, cellSmooth, cellSmoothTaps, encodeShore, fieldSize, fieldTexelIndex, fieldUv, isWaterType } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { WaterField, idOf, summarize } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
-import { createWaterFieldTextures } from '../packages/renderer/src/dreamweave/gfx/water/fieldTexture.js';
+import { createWaterFieldTextures, FIELD_DRAIN_ALL_MAX_UNITS } from '../packages/renderer/src/dreamweave/gfx/water/fieldTexture.js';
+import { TerrainCollision } from '../packages/shared/src/index.js';
 
 const LAND = 0x01, RUN = 0x10, LAKE = 0x11;
 
@@ -467,3 +468,196 @@ describe('torus aliasing: teleports and a radius shrink keep every live block', 
     expect(lost).toBe(0);
   });
 });
+
+describe('differential fuzz: incremental adds and removes over aliasing ids equal a fresh load', () => {
+  /** murmur3's 32-bit finaliser: neighbouring run numbers become unrelated seeds (an LCG's first draw is near-linear in its seed). */
+  const fmix32 = (h: number): number => {
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return (h ^ (h >>> 16)) >>> 0;
+  };
+  /** A seeded LCG (Numerical Recipes constants) over a scrambled seed: deterministic, no global randomness. */
+  const lcg = (seed: number) => {
+    let s = fmix32(seed >>> 0);
+    return (): number => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  };
+  /** One consistent world (shared edge vertices agree): an integer hash of the vertex picks land, river or lake. */
+  const typeAt: TypeAt = (vx, vz) => {
+    let h = Math.imul(vx * 73856093 ^ vz * 19349663, 0x27d4eb2d) >>> 0;
+    h = (h ^ (h >>> 15)) >>> 0;
+    const k = h % 7;
+    return k === 0 ? LAND : k === 1 ? RUN : LAKE;
+  };
+  const objects = new Map<number, GfxTerrainBlock>();
+  const blockOf = (bx: number, by: number): GfxTerrainBlock => {
+    const id = idOf(bx, by);
+    let b = objects.get(id);
+    if (!b) { b = makeBlock(bx, by, typeAt); objects.set(id, b); }
+    return b;
+  };
+
+  for (const r of [0, 1, 2]) {
+    it(`R = ${r}: 300 random runs, every texel (R, G, flow, cells) equals a fresh field`, () => {
+      const nb = 2 * r + 3, n = fieldSize(r);
+      const span = 2 * nb; // ids over two torus widths on each axis: plenty of aliases
+      let mismatched = 0;
+      const cxs = new Set<number>(), cys = new Set<number>();
+      for (let run = 0; run < 300; run++) {
+        const rnd = lcg(0x9e3779b9 ^ (r * 1000 + run));
+        const f = new WaterField(n);
+        const live = new Set<number>();
+        // The final window is chosen first and half the random ops land in it, so its blocks are often loaded early and
+        // then see aliasing blocks come and go around them (the case a world-neighbour-only shore queue misses).
+        const cx = 100 + r + Math.floor(rnd() * (span - 2 * r)), cy = 100 + r + Math.floor(rnd() * (span - 2 * r));
+        cxs.add(cx); cys.add(cy);
+        const ops = 10 + Math.floor(rnd() * 30);
+        for (let k = 0; k < ops; k++) {
+          const inWindow = rnd() < 0.5;
+          const bx = inWindow ? cx - r + Math.floor(rnd() * (2 * r + 1)) : 100 + Math.floor(rnd() * span);
+          const by = inWindow ? cy - r + Math.floor(rnd() * (2 * r + 1)) : 100 + Math.floor(rnd() * span);
+          const id = idOf(bx, by);
+          if (live.has(id) && rnd() < 0.5) { f.removeBlock(id); live.delete(id); } else if (!live.has(id)) { f.addBlock(id, blockOf(bx, by)); live.add(id); }
+          if (rnd() < 0.3) for (let s = Math.floor(rnd() * 4); s > 0 && f.step(); s--) { /* partial drains between ops */ }
+        }
+        // The final set: the (2R+1)-square window, which never aliases. Removes first, then the missing adds.
+        const want = new Map<number, GfxTerrainBlock>();
+        for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) want.set(idOf(x, y), blockOf(x, y));
+        for (const id of [...live]) if (!want.has(id)) { f.removeBlock(id); live.delete(id); }
+        for (const [id, b] of want) if (!live.has(id)) { f.addBlock(id, b); live.add(id); }
+        f.settle();
+        const fresh = new WaterField(n);
+        for (const [id, b] of want) fresh.addBlock(id, b);
+        fresh.settle();
+        let same = true;
+        for (let i = 0; i < f.vertex.length && same; i++) same = f.vertex[i] === fresh.vertex[i];
+        for (let i = 0; i < f.cells.length && same; i++) same = f.cells[i] === fresh.cells[i];
+        if (!same) mismatched++;
+      }
+      // The seeding itself: the window must reach every position, not one or two (sequential seeds once did exactly that).
+      expect([cxs.size, cys.size]).toEqual([span - 2 * r, span - 2 * r]);
+      expect(mismatched).toBe(0);
+    });
+  }
+});
+
+describe('terrain lookups for the mirror visibility gate', () => {
+  /** A rough block: a different height on every vertex (with one 36 m cliff corner), water in its south-west quarter. */
+  const H = (vx: number, vz: number): number => (vx === 806 && vz === 805 ? 36 : ((vx * 7 + vz * 13) % 11) * 1.5);
+  const T = (vx: number, vz: number): number => (vx % 8 < 4 && vz % 8 < 4 ? LAKE : LAND);
+  const make = () => { const f = new WaterField(fieldSize(1)); for (const [bx, by] of [[100, 100], [101, 100]]) f.addBlock(idOf(bx, by), makeBlock(bx, by, T, H)); return f; };
+  const grid = (bx: number, by: number): number[] => { const out: number[] = []; for (let c = 0; c <= 8; c++) for (let r = 0; r <= 8; r++) out.push(H(bx * 8 + c, by * 8 + r)); return out; };
+
+  it('heightAt is the rendered surface: TerrainCollision.sampleHeight (the retail triangle split), never a bilinear blend', () => {
+    const f = make();
+    let worstBilinear = 0;
+    for (let i = 0; i < 400; i++) {
+      // Deterministic points over both blocks (a fixed irrational stride), including inside the cliff-corner cell.
+      const lx = (i * 37.71) % 192, lz = (i * 61.13) % 192, bx = i % 2 ? 101 : 100;
+      const x = bx * 192 + lx, z = 100 * 192 + lz;
+      const want = TerrainCollision.sampleHeight(grid(bx, 100), lx, lz, bx, 100);
+      expect(f.heightAt(x, z)).toBeCloseTo(want, 4);
+      const col = Math.floor(lx / 24), row = Math.floor(lz / 24), fx = lx / 24 - col, fz = lz / 24 - row, g = grid(bx, 100);
+      const bil = (g[col * 9 + row] * (1 - fx) + g[(col + 1) * 9 + row] * fx) * (1 - fz) + (g[col * 9 + row + 1] * (1 - fx) + g[(col + 1) * 9 + row + 1] * fx) * fz;
+      worstBilinear = Math.max(worstBilinear, Math.abs(bil - want));
+    }
+    expect(worstBilinear).toBeGreaterThan(2); // the fixture can tell the two apart (the cliff corner)
+    expect(f.heightAt(102 * 192 + 5, 100 * 192 + 5)).toBeNull(); // no block there
+  });
+
+  it('terrainAbove agrees with heightAt, including above a block\'s highest vertex and where nothing is loaded', () => {
+    const f = make();
+    for (let i = 0; i < 200; i++) {
+      const x = 100 * 192 + ((i * 29.3) % 384), z = 100 * 192 + ((i * 47.9) % 192), h = f.heightAt(x, z)!;
+      expect([f.terrainAbove(x, z, h - 0.01), f.terrainAbove(x, z, h + 0.01)]).toEqual([true, false]);
+    }
+    expect(f.terrainAbove(100 * 192 + 50, 100 * 192 + 50, 1000)).toBe(false);
+    expect(f.terrainAbove(102 * 192 + 5, 100 * 192 + 5, -1000)).toBe(false);
+  });
+
+  it('waterHeightAt is the cell\'s water height exactly as summarize scores it, and null on a dry cell', () => {
+    const f = make();
+    const sum = summarize(idOf(100, 100), makeBlock(100, 100, T, H));
+    for (let c = 0; c < 8; c++) for (let r = 0; r < 8; r++) {
+      const x = 100 * 192 + c * 24 + 12, z = 100 * 192 + r * 24 + 12, w = f.waterHeightAt(x, z);
+      if (c < 4 && r < 4) expect(sum.heights.some((e) => Math.abs(e.height - w!) <= 0.01 && x >= e.min.x && x <= e.max.x && z >= e.min.z && z <= e.max.z)).toBe(true);
+      else expect(w).toBeNull();
+    }
+  });
+
+  it('version moves on every add, replace and remove, and not otherwise', () => {
+    const f = new WaterField(fieldSize(1));
+    const v0 = f.version;
+    f.addBlock(idOf(100, 100), makeBlock(100, 100, T, H));
+    f.addBlock(idOf(100, 100), makeBlock(100, 100, T, () => 3)); // replaced
+    f.removeBlock(idOf(100, 100));
+    f.removeBlock(idOf(100, 100)); // not there: no change
+    while (f.step()) { /* drain */ }
+    expect(f.version - v0).toBe(3);
+  });
+});
+
+describe('dwWaCellSmooth, through its JS mirror (contract.ts cellSmooth)', () => {
+  const N = fieldSize(1);
+  /** A nearest, repeat-wrapped read of an N x N cell texture whose texel (tx, tz) holds cellOf(tx, tz). */
+  const texture = (cellOf: (tx: number, tz: number) => number) => (u: number, v: number): number => {
+    const wrap = (a: number): number => ((Math.floor(a * N) % N) + N) % N;
+    return cellOf(wrap(u), wrap(v));
+  };
+  const xfAt = (cx: number, cz: number): [number, number, number, number] => { const [x, z] = camVertex(cx, cz, N); return [x, z, 1 / N, 0.5]; };
+
+  it('is 0.5 exactly on the edge between a water cell and a land cell, from either side, and 1 / 0 at their centres', () => {
+    const tap = texture((tx) => (tx <= 10 ? 1 : 0)); // cells 0..10 water, 11.. land (wrapping back to water at N)
+    const xf = xfAt(0, 0);
+    const at = (vx: number): number => cellSmooth(xf, vx * FIELD_SPACING_M, 5.5 * FIELD_SPACING_M, tap);
+    expect(at(11)).toBe(0.5); // the edge itself
+    expect(at(10.5)).toBe(1);
+    expect(at(11.5)).toBe(0);
+    expect(at(11 - 1e-6)).toBeCloseTo(0.5, 5);
+    expect(at(11 + 1e-6)).toBeCloseTo(0.5, 5);
+    expect(at(10.75)).toBeCloseTo(0.75, 12);
+  });
+
+  it('the taps land on texel centres, in GLSL order, and wrap across the torus seam', () => {
+    const xf = xfAt(0, 0);
+    const { uv, t } = cellSmoothTaps(xf, (N - 0.25) * FIELD_SPACING_M, 3 * FIELD_SPACING_M);
+    // p = N - 0.75 in x: the taps straddle cells N - 1 and N (= 0 on the torus).
+    const texels = (q: [number, number][]) => q.map(([u, v]) => [Math.round(u * N * 1e9) / 1e9, Math.round(v * N * 1e9) / 1e9]);
+    expect(texels(uv)).toEqual([[N - 0.5, 2.5], [N + 0.5, 2.5], [N - 0.5, 3.5], [N + 0.5, 3.5]]);
+    expect(t).toEqual([0.25, 0.5]);
+    const tap = texture((tx) => (tx === N - 1 ? 1 : 0)); // only the last column is water
+    expect(cellSmooth(xf, N * FIELD_SPACING_M, 3 * FIELD_SPACING_M, tap)).toBe(0.5); // the seam edge: N - 1 | 0
+    expect(cellSmooth(xf, (N - 0.5) * FIELD_SPACING_M, 3 * FIELD_SPACING_M, tap)).toBe(1);
+  });
+
+  it('negative positions (a camera near the field origin looking back across it) read the wrapped cells', () => {
+    const xf: [number, number, number, number] = [0.2, 0.2, 1 / N, 0.5];
+    const tap = texture((tx, tz) => (tx === N - 1 && tz === N - 1 ? 1 : 0));
+    // Position 0.2 - 0.7 = -0.5 cells in both axes: the centre of cell (-1, -1), which is (N - 1, N - 1) on the torus.
+    expect(cellSmooth(xf, -0.7 * FIELD_SPACING_M, -0.7 * FIELD_SPACING_M, tap)).toBeCloseTo(1, 12);
+    const { uv } = cellSmoothTaps(xf, -0.7 * FIELD_SPACING_M, -0.7 * FIELD_SPACING_M);
+    expect(uv[0][0] * N).toBeCloseTo(-0.5, 9); // a negative uv: the texture's repeat wrap takes it to texel N - 1
+    expect(uv[0][1] * N).toBeCloseTo(-0.5, 9);
+    // Halfway between that centre and its neighbour (0, -1).
+    expect(cellSmooth(xf, -0.2 * FIELD_SPACING_M, -0.7 * FIELD_SPACING_M, tap)).toBeCloseTo(0.5, 12);
+  });
+});
+
+describe('drainAll (the waterFieldSync debug switch)', () => {
+  const lake = (): GfxTerrainBlock => makeBlock(0, 0, () => LAKE, () => 0);
+  const env = (n: number) => {
+    const blocks = new Map<number, GfxTerrainBlock>();
+    for (let i = 0; i < n; i++) blocks.set(idOf(100 + (i % 5), 100 + Math.floor(i / 5)), lake());
+    return { terrainBlocks: () => blocks, terrainLoadRadius: () => 2 };
+  };
+  it('finishes a field in one call, and throws rather than spin past its unit cap', () => {
+    const ok = createWaterFieldTextures(env(25));
+    expect(ok.drainAll()).toBeGreaterThan(25);
+    expect([ok.idle, ok.field.blockCount()]).toEqual([true, 25]);
+    ok.dispose();
+    const capped = createWaterFieldTextures(env(25), { drainAllMaxUnits: 10 });
+    expect(() => capped.drainAll()).toThrow(/did not finish within 10 units/);
+    capped.dispose();
+    expect(FIELD_DRAIN_ALL_MAX_UNITS).toBeGreaterThan(100 * 5300); // two orders above a radius-25 field
+  });
+});
+

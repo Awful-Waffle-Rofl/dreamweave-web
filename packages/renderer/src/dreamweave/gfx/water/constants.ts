@@ -12,7 +12,9 @@ export const FIELD_MARGIN_VERTS = 4;
 /** Low: the sky tint's strength, times Fresnel (3.3 L1; stronger turns the sea milky grey). */
 export const WATER_L1_SKY_MIX = 0.2;
 /** Medium: the Schlick Fresnel sky reflection's cap (3.3 L2). */
-export const WATER_FRESNEL_MAX = 0.5;
+export const WATER_FRESNEL_MAX = 0.3;
+/** Medium: how far the sky reflection takes on the water's own hue (0 = fog-grey sky, 1 = fully water-tinted). */
+export const WATER_REFL_TINT = 0.6;
 /** Medium: the sun glint exponent, pow(max(dot(r, L), 0), WATER_GLINT_POWER) (3.3 L2). */
 export const WATER_GLINT_POWER = 200;
 /** Medium: foam draws where the filtered water weight is within this band (3.3 L2). */

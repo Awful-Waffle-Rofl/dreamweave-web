@@ -32,7 +32,7 @@ import {
   positiveMod, setWaterFieldSource, WATER_CELLS_DUMMY, WATER_FIELD_DUMMY, WATER_MIRROR_DUMMY, WATER_TINTS,
   waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, writeWaterFrameUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
-import { createWaterInstaller, WATER_MIRROR_SWITCHES, type WaterFeature } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { createWaterInstaller, WATER_FIELD_SYNC_SWITCH, WATER_MIRROR_SWITCHES, type WaterFeature, type WaterInstallerOptions } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
 import { WATER_MIRROR_QUARTER_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
 import { WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -581,14 +581,16 @@ function lakeBlock(): GfxTerrainBlock {
 }
 
 describe('water installer: the field, the patch and the mirror wired together', () => {
-  function wiredRig() {
+  function wiredRig(opts: WaterInstallerOptions = {}, grid = 0) {
     const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost;
     const ctrl = fakeController('classic');
-    const env = { ...NULL_ENV, radius: 1, blocks: new Map<number, GfxTerrainBlock>([[0x7f7fffff, lakeBlock()]]),
+    // grid > 0: a (2 grid + 1)^2 square of lake blocks around 0x7f7f instead of the one.
+    const ids = grid > 0 ? Array.from({ length: (2 * grid + 1) ** 2 }, (_, i) => ((((0x7f - grid + (i % (2 * grid + 1))) << 24) | ((0x7f - grid + Math.floor(i / (2 * grid + 1))) << 16) | 0xffff) >>> 0)) : [0x7f7fffff];
+    const env = { ...NULL_ENV, radius: Math.max(1, grid), blocks: new Map<number, GfxTerrainBlock>(ids.map((id) => [id, lakeBlock()])),
       terrainBlocks: () => env.blocks, terrainLoadRadius: () => env.radius } as GfxWorldEnv & { radius: number; blocks: Map<number, GfxTerrainBlock> };
     let hook: GfxFrameHook | null = null;
     let feature: WaterFeature | null = null;
-    const installer = createWaterInstaller((f) => { feature = f; });
+    const installer = createWaterInstaller((f) => { feature = f; }, opts);
     const capture: GfxFeatureInstaller = (rt) => installer({
       ...rt,
       pipeline: { ...rt.pipeline, addFrameHook: (h) => { hook = h; return rt.pipeline.addFrameHook(h); } },
@@ -616,8 +618,14 @@ describe('water installer: the field, the patch and the mirror wired together', 
       expect(waterUniforms.dwWaField.value).toBe(f.vertexTexture);
       expect(waterUniforms.dwWaFieldXf.value.z).toBe(1 / f.size);
       const info = r.debug.info()[WATER_DEBUG_INFO] as Record<string, unknown>;
-      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'level', 'mirror', 'patched', 'probe', 'suffixes']);
+      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'fieldSync', 'level', 'mirror', 'patched', 'probe', 'suffixes', 'terrainBlocks']);
+      expect(info.terrainBlocks).toBe(r.env.blocks.size); // the loaded terrain, which gfx-ab's warm waits to hold still
+      r.env.blocks.set(0x7e7fffff, lakeBlock());
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { terrainBlocks: number }).terrainBlocks).toBe(2);
+      r.env.blocks.delete(0x7e7fffff);
       expect(info.field).toMatchObject({ blocks: 1, size: f.size, generation: gen + 1 });
+      // gfx-ab's warm (tools/lib/gfx-ab-lib.ts WARM_PENDING_JS) waits on this flag: the field's ingest is not finished.
+      expect(typeof (info.field as { idle?: unknown }).idle).toBe('boolean');
       expect(info.mirror).toMatchObject({ rendered: false });
       r.ctrl.setPreset('classic');
       expect(waterFieldSource()).toBeNull();
@@ -643,15 +651,75 @@ describe('water installer: the field, the patch and the mirror wired together', 
       // Set before any mirror exists (Classic): applied when it is made.
       expect(r.debug.set(WATER_MIRROR_SWITCHES.quarterRes, true)).toBe(true);
       r.ctrl.setPreset('high');
-      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 1, buildings: true });
-      expect(r.debug.set(WATER_MIRROR_SWITCHES.halfRate, true)).toBe(true);
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 2, buildings: true }); // shipped: half rate
+      expect(r.debug.set(WATER_MIRROR_SWITCHES.fullRate, true)).toBe(true);
       expect(r.debug.set(WATER_MIRROR_SWITCHES.terrainOnly, true)).toBe(true);
-      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 2, buildings: false });
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_QUARTER_SCALE, renderEvery: 1, buildings: false });
       r.debug.set(WATER_MIRROR_SWITCHES.quarterRes, false);
       expect(r.feature().mirror!.levers.scale).toBe(WATER_MIRROR_SCALE);
       r.ctrl.setPreset('classic');
       r.ctrl.setPreset('high');
-      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_SCALE, renderEvery: 2, buildings: false });
+      expect({ ...r.feature().mirror!.levers }).toEqual({ scale: WATER_MIRROR_SCALE, renderEvery: 1, buildings: false });
+      // Off again is the shipped half rate (what gfx-ab's reset to DEBUG_DEFAULTS writes).
+      r.debug.set(WATER_MIRROR_SWITCHES.fullRate, false);
+      expect(r.feature().mirror!.levers.renderEvery).toBe(2);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('waterFieldSync: off, the field ingests one budget per frame; on, a (re)made field is idle at once, outside any frame', () => {
+    let clock = 0;
+    const r = wiredRig({ field: { now: () => clock++ } }, 2); // a clock 1 ms per read: the 1 ms budget is exactly one unit per frame
+    try {
+      const info = () => r.debug.info()[WATER_DEBUG_INFO] as { field: { queue: number; idle: boolean; blocks: number } | null };
+      r.ctrl.setPreset('medium');
+      r.hook().before!(frameCtx(r.env));
+      const q1 = info().field!.queue;
+      r.hook().before!(frameCtx(r.env));
+      expect([info().field!.idle, q1 - info().field!.queue]).toEqual([false, 1]); // off: the shipped budget, one unit a frame
+      expect(r.debug.set(WATER_FIELD_SYNC_SWITCH, true)).toBe(true); // on with a half-built field: finished at once
+      expect([info().field!.idle, info().field!.blocks]).toEqual([true, 25]);
+      r.ctrl.setPreset('classic'); // frees the field
+      r.ctrl.setPreset('medium'); // a new field: ingested on the switch itself, before any frame
+      expect([info().field!.idle, info().field!.blocks, info().field!.queue]).toEqual([true, 25, 0]);
+      r.hook().before!(frameCtx(r.env));
+      expect(info().field!.idle).toBe(true);
+      r.env.radius = 3; // a load-radius change reallocates the field: with the switch on, the next frame ingests it all
+      r.hook().before!(frameCtx(r.env));
+      expect([info().field!.idle, info().field!.blocks]).toEqual([true, 25]);
+      expect(r.debug.set(WATER_FIELD_SYNC_SWITCH, false)).toBe(true);
+      r.ctrl.setPreset('classic'); r.ctrl.setPreset('medium');
+      r.hook().before!(frameCtx(r.env));
+      expect(info().field!.idle).toBe(false); // off again: back to the budget
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('the mirror reads the live field: a still camera evaluates the gate once, a load-radius change once more', () => {
+    const r = wiredRig();
+    try {
+      r.ctrl.setPreset('high');
+      // Over the lake (height 10, block 0x7f7f: world x and z 0x7f * 192 + 0..192), looking along it.
+      const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 4000);
+      camera.position.set(0x7f * 192 + 20, 14, 0x7f * 192 + 20);
+      camera.lookAt(camera.position.x + 100, 10, camera.position.z + 100);
+      camera.updateMatrixWorld(true);
+      const effects = { ...presetEffects('high'), watermirror: true };
+      const { renderer } = createStubRenderer(64, 64); // the gate lets this view through: the mirror renders
+      let frame = 1;
+      const run = (n: number): void => {
+        for (let i = 0; i < n; i++) {
+          const ctx = { ...frameCtx(r.env), renderer, camera, effects, frame: frame++ };
+          r.hook().before!(ctx); r.hook().after!(ctx);
+        }
+      };
+      const evals = (): number => r.feature().mirror!.report().gateEvaluations;
+      run(8);
+      expect(r.feature().mirror!.report().H).toBe(10);
+      expect(evals()).toBe(1);
+      const gen = r.feature().field!.generation;
+      r.env.radius = 2; // reallocates the field (generation + 1) and re-ingests the block
+      run(8);
+      expect(r.feature().field!.generation).toBe(gen + 1);
+      expect(evals()).toBe(2);
     } finally { r.inst.uninstall(); }
   });
 
@@ -668,12 +736,16 @@ describe('water installer: the field, the patch and the mirror wired together', 
       r.ctrl.setPreset('low');
       const f = r.feature().field!;
       expect(radiusReads).toBeGreaterThan(0); // the field sized itself from the env
+      r.hook().before!(frameCtx(r.env));
+      expect([waterUniforms.dwWaField.value, waterUniforms.dwWaCells.value]).toEqual([f.vertexTexture, f.cellTexture]);
       const gone: string[] = [];
       f.vertexTexture.addEventListener('dispose', () => gone.push('vertex'));
       f.cellTexture.addEventListener('dispose', () => gone.push('cell'));
       r.ctrl.setPreset('classic');
       expect([r.feature().field, r.feature().mirror, waterFieldSource()]).toEqual([null, null, null]);
       expect(gone.sort()).toEqual(['cell', 'vertex']);
+      // The uniforms let go of the disposed textures: the dummies are bound again.
+      expect([waterUniforms.dwWaField.value, waterUniforms.dwWaCells.value]).toEqual([WATER_FIELD_DUMMY, WATER_CELLS_DUMMY]);
       r.ctrl.setPreset('high');
       const f2 = r.feature().field!;
       expect(f2).not.toBe(f);
@@ -723,7 +795,7 @@ describe('water patch: the program cache across patch cycles (per-material model
     expect(live(draw(ov))).toBe(true);
     f.onEffects(EFFECTS[3], EFFECTS[3]);
     expect(live(draw(ov))).toBe(true);
-    f.onEffects(EFFECTS[2], EFFECTS[2]); // back to a key compiled before
+    f.onEffects(EFFECTS[2], EFFECTS[2]); // a key compiled before, yet a miss again: every re-patch restores through forgetPrograms (dispose), so no transition here can hit
     expect(live(draw(ov))).toBe(true);
   });
 
@@ -770,7 +842,7 @@ describe('water patch: review fixes in the GLSL', () => {
     const pars = waterFragmentPars();
     const body = pars.slice(pars.indexOf('void dwWaShade('));
     const role3 = body.slice(body.indexOf('#if DW_WA_ROLE == 3'), body.indexOf('\t#else\n\tvec3 rel = dwWaRel();'));
-    const branch = role3.indexOf('if ( dwWaCellAt( rel ) > 0.75 ) {');
+    const branch = role3.indexOf('if ( cw > 0.0 ) {');
     expect(branch).toBeGreaterThan(0);
     const close = role3.indexOf('\n\t}\n', branch);
     for (const step of ['dwWaFoamWeight(', 'sRGBTransferOETF(', 'dwWaFoamAlpha(', 'dwWaClampOut(', 'length( rel )']) {
@@ -780,6 +852,25 @@ describe('water patch: review fixes in the GLSL', () => {
     }
     // Before the branch: only the cheap gates and the offset.
     expect(role3.slice(0, branch)).not.toMatch(/dwWaNoised|dwWaFoamWeight|sRGBTransferOETF|outgoing\s*=/);
+  });
+
+  it('shore foam is weighted by the bilinear cell map on both sides, never a hard per-cell step', () => {
+    const pars = waterFragmentPars();
+    const body = pars.slice(pars.indexOf('void dwWaShade('));
+    expect(body).not.toMatch(/step\( 0\.25, dwWaCellAt|dwWaCellAt\( rel \) > 0\.75/);
+    expect(countAnchor(body, 'float cw = dwWaCellSmooth( rel );')).toBe(1);
+    expect(countAnchor(body, '* cw * dwWaFoam;')).toBe(1);
+    expect(countAnchor(body, '* ( 1.0 - dwWaCellSmooth( rel ) ) * dwWaFoam;')).toBe(1);
+    // Four taps at cell centres, bilinear: 0.5 exactly on an edge between a water and a land cell, from either side.
+    const fn = pars.slice(pars.indexOf('float dwWaCellSmooth('), pars.indexOf('float dwWaCellSmooth(') + 700);
+    expect(fn.match(/texture2D\( dwWaCells/g)?.length).toBe(4);
+    expect(fn).toContain('- 0.5;');
+    // The JS mirror (contract.ts cellSmooth, tested in the field tests) follows exactly these taps and this blend.
+    for (const anchor of ['vec2 p = dwWaFieldXf.xy + rel.xz / DW_WA_SPACING - 0.5;', 'vec2 i = floor( p );', 'vec2 t = p - i;',
+      'float a = texture2D( dwWaCells, ( i + vec2( 0.5, 0.5 ) ) * z ).r;', 'float b = texture2D( dwWaCells, ( i + vec2( 1.5, 0.5 ) ) * z ).r;',
+      'float c = texture2D( dwWaCells, ( i + vec2( 0.5, 1.5 ) ) * z ).r;', 'float d = texture2D( dwWaCells, ( i + vec2( 1.5, 1.5 ) ) * z ).r;',
+      'return mix( mix( a, b, t.x ), mix( c, d, t.x ), t.y );']) expect(countAnchor(fn, anchor), anchor).toBe(1);
+    expect(pars).not.toContain('dwWaCellAt'); // the unfiltered single tap is gone
   });
 
   it('the mirror colour is un-premultiplied by its coverage before the mix (no silhouette halo)', () => {

@@ -21,9 +21,9 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
-  rowsForScene, runScenes, variantJs, variantSpec, warmVariantJs,
-  type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  rowsForScene, runScenes, variantJs, variantSpec, warmOrder, warmVariantJs,
+  type CaptureMirrorState, type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 
@@ -58,28 +58,30 @@ const PRECHECK_JS = `(() => {
 })()`;
 
 /**
- * Every capture of one scene in ONE task (frozen clock, nothing else moves): per capture, apply the variant, one warm render (a pipeline
- * may allocate on its first frame), then render + read. Then the pixel stats of every row, computed in the page so the 5 MB buffers never
- * cross the CDP pipe. `pixelDiffStats` is spliced in as source. Leaves Classic with every effect off. Returns { stats, w, h } or { err }.
+ * Every capture of one capture task in ONE task (frozen clock, nothing else moves): per capture, apply the variant, then captureOne
+ * (CAPTURE_ONE_JS: one warm render, as a pipeline may allocate on its first frame, then render + read, re-read while the half-rate mirror
+ * reused an image from before the task), with the water mirror's report (MIRROR_INFO_JS: did the mirror draw in that capture). Then the pixel stats of every row, computed in the page so the 5 MB buffers never cross the CDP pipe. `pixelDiffStats`
+ * is spliced in as source. Leaves Classic with every effect off. Returns { stats, mirrors, w, h } or { err }.
  * With `keep`, the buffers stay in window.__gfxabCaps for pngJs. With `look`, every capture uses that fixed view (SceneDef.look).
  */
 const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Array<{ a: string; b: string }>, keep: boolean, look: SceneLook | null = null, hideSky = false): string => `(() => {
   const pixelDiffStats = ${pixelDiffStats.toString()};
   ${APPLY_VARIANT_JS}
   ${AIM_CAMERA_JS}
+  ${CAPTURE_ONE_JS}
   ${HIDE_SKY_EMITTERS_JS}
   const ac = window.__ac; const sm = ac.sceneManager; const gl = sm.renderer.getContext(); const gfx = ac.gfx;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   let unaim = () => {}; let unhide = () => {};
   const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
-  const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {};
+  const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {}; const mirrors = {};
   try {
     unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h); // inside the try: the finally puts the view back even if aiming throws
     unhide = hideSkyEmitters(${hideSky ? 'true' : 'false'}); // SceneDef.skyEmitters: the one part of a frozen sky that differs between runs
-    for (const c of caps) { applyVariant(gfx, c.spec, defaults); sm.render(); got[c.name] = grab(); }
+    for (const c of caps) { applyVariant(gfx, c.spec, defaults); const r = captureOne(() => sm.render(), grab, () => ${MIRROR_INFO_JS}); got[c.name] = r.px; mirrors[c.name] = r.mirror; }
     const stats = rows.map((r) => pixelDiffStats(got[r.a], got[r.b]));
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}
-    return { stats, w, h };
+    return { stats, mirrors, w, h };
   } catch (e) { return { err: String(e && e.message || e) }; }
   finally { try { unhide(); } catch (_) {} try { unaim(); } catch (_) {} ${RESTORE_CLASSIC_JS} } // the view back, then Classic, every effect off, every debug switch back at its default
 })()`;
@@ -234,6 +236,8 @@ async function main(): Promise<number> {
     // With --attach, browser.close() only disconnects: the page this run opened would stay open in the user's browser as a full,
     // unthrottled game client, logging into the same account and rendering on the same GPU as every later run (10 were found
     // open after a day of runs, hanging the browser and skewing every frame-cost number). Close it explicitly.
+    // Every debug switch back to its shipped value first (best effort: the page may already be gone).
+    if (page) await page.evaluate(END_OF_RUN_JS).catch(() => {});
     if (page) await page.close().catch(() => {});
     page = null;
     if (browser) await browser.close().catch(() => {});
@@ -275,31 +279,42 @@ async function main(): Promise<number> {
 
       if (!opts.skipAb) {
         const rows: PlanRow[] = rowsForScene(plan.rows, sc.name);
-        const order = captureOrder(rows);
-        // Warm until ready: a feature that builds asynchronously (the Veil's bake) must be ready before the one-task capture, or the
-        // capture would take the frame before it (a midnight-only run used to). Each variant once, until no debug report is pending.
-        for (const name of order) {
-          if (name === 'classic' || name === 'classic@end') continue;
-          await page.evaluate(variantJs(variantSpec(name)));
-          if (!(await waitFor(page, WARM_PENDING_JS, { timeoutMs: 60_000, pollMs: 250, reloadEveryMs: 0 }))) throw new Error(`${sc.name}: ${name} still pending after 60 s`);
-        }
-        await page.evaluate(variantJs(variantSpec('classic')));
-        const r = (await page.evaluate(capturesJs(order.map((name) => ({ name, spec: variantSpec(name) })), rows.map((x) => ({ a: x.a, b: x.b })), opts.png, sc.look ?? null, sc.skyEmitters === 'hidden'))) as { stats?: PixelDiffStats[]; err?: string };
-        if (!r.stats) throw new Error(`${sc.name}: ${r.err ?? 'no result'}`);
-        const results: RowResult[] = rows.map((row, i) => rowVerdict(row, r.stats![i], criteria));
-        if (opts.png) {
-          const dir = join(outDir, opts.label);
-          mkdirSync(dir, { recursive: true });
-          const file = (c: string): string => `${sc.name}--${captureFileStem(c)}.png`;
-          for (const c of order) {
-            const url = (await page.evaluate(pngJs(c))) as string;
-            writeFileSync(join(dir, file(c)), Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'));
+        const results: RowResult[] = new Array(rows.length);
+        const captures: CaptureMirrorState[] = [];
+        // One synchronous task per mirror key (captureTasks): the High water mirror only draws in a task entered straight from its own
+        // live warm, so each key's mirror captures lead their own task. Without a mirror capture this is the one task it always was.
+        const tasks = captureTasks(rows);
+        for (let ti = 0; ti < tasks.length; ti++) {
+          const task = tasks[ti];
+          const taskRows = task.rows.map((i) => rows[i]);
+          // Warm until ready: a feature that builds asynchronously (the Veil's bake, the mirror's program compiles) must be ready before
+          // the one-task capture, or the capture would take the frame before it. Each variant once, until nothing is pending; the lead
+          // LAST, and then straight into the task (a switch through Classic would destroy the mirror the warm just readied). Each warm
+          // frame is aimed along the scene's look, as the capture is: the mirror's visibility gate compiles nothing for a view without water.
+          const pg = page;
+          await warmCaptureTask({ evaluate: (js) => pg.evaluate(js), waitFor: (js) => waitFor(pg, js, { timeoutMs: 60_000, pollMs: 250, reloadEveryMs: 0 }) }, warmOrder(task), sc.look ?? null, sc.name);
+          if (task.lead.length === 0) await page.evaluate(variantJs(variantSpec('classic')));
+          const r = (await page.evaluate(capturesJs(task.order.map((name) => ({ name, spec: variantSpec(name) })), taskRows.map((x) => ({ a: x.a, b: x.b })), opts.png, sc.look ?? null, sc.skyEmitters === 'hidden'))) as { stats?: PixelDiffStats[]; mirrors?: Record<string, CaptureMirrorState['mirror']>; err?: string };
+          if (!r.stats) throw new Error(`${sc.name}: ${r.err ?? 'no result'}`);
+          for (const name of task.order) captures.push({ task: ti, name, mirror: r.mirrors?.[name] ?? null });
+          task.rows.forEach((ri, k) => { results[ri] = rowVerdict(rows[ri], r.stats![k], criteria); });
+          if (opts.png) {
+            const dir = join(outDir, opts.label);
+            mkdirSync(dir, { recursive: true });
+            // A capture taken in several tasks gets one file per task (the first task keeps the plain name).
+            const file = (c: string): string => `${sc.name}--${captureFileStem(c)}${ti > 0 ? `--t${ti}` : ''}.png`;
+            for (const c of task.order) {
+              const url = (await page.evaluate(pngJs(c))) as string;
+              writeFileSync(join(dir, file(c)), Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'));
+            }
+            await page.evaluate('delete window.__gfxabCaps');
+            for (const ri of task.rows) { results[ri].aFile = `${opts.label}/${file(rows[ri].a)}`; results[ri].bFile = `${opts.label}/${file(rows[ri].b)}`; }
           }
-          await page.evaluate('delete window.__gfxabCaps');
-          results.forEach((x, i) => { x.aFile = `${opts.label}/${file(rows[i].a)}`; x.bFile = `${opts.label}/${file(rows[i].b)}`; });
+          for (const c of captures.filter((x) => x.task === ti && x.mirror?.reason === 'compiling')) log(`${sc.name}: WARNING ${c.name} drew no mirror (still compiling inside capture task ${ti})`);
         }
         rep.rows = results;
-        log(`${sc.name}: A/B done (${results.length} rows, ${order.length} captures)`);
+        rep.captures = captures;
+        log(`${sc.name}: A/B done (${results.length} rows, ${tasks.length} capture task${tasks.length === 1 ? '' : 's'}, ${captures.length} captures)`);
       }
 
       if (!opts.skipCost) {
@@ -326,6 +341,8 @@ async function main(): Promise<number> {
             const sw = (await page.evaluate(warmVariantJs(spec))) as { active: GfxPreset; warmMs: number };
             if (sw.active !== spec.preset) throw new Error(`${sc.name}: ${p}: preset ${spec.preset} did not become active (active is ${sw.active})`);
             await page.waitForTimeout(1500); // pipeline / program warm-up after a switch
+            // and until nothing builds asynchronously any more (the mirror's program compiles: it draws nothing until they resolve)
+            if (!(await waitFor(page, WARM_PENDING_JS, { timeoutMs: 60_000, pollMs: 250, reloadEveryMs: 0 }))) throw new Error(`${sc.name}: ${p} still pending after 60 s`);
             const s = (await page.evaluate(`window.__gfxab.run(${perRound})`)) as CostSample & { unresolved: number };
             const busy: number[] = [];
             for (let b = 0; b < BUSY_BATCHES; b++) {

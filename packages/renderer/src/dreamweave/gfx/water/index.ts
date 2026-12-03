@@ -2,8 +2,11 @@
  * Enhanced water (effects `water` Low, `waterdetail` Medium, `watermirror` High): the installer, registered LAST in
  * GFX_FEATURES (install.ts) so its frame hook runs after every other phase.
  *
- * One frame hook (`water`), one debug report (`water`) and four debug switches (`waterProbe`, plus the mirror's
- * render-CPU levers `waterMirrorQuarterRes`, `waterMirrorHalfRate`, `waterMirrorTerrainOnly`). The hook's `before`:
+ * One frame hook (`water`), one debug report (`water`) and five debug switches (`waterProbe`; the mirror's render-CPU
+ * levers `waterMirrorQuarterRes`, `waterMirrorFullRate`, `waterMirrorTerrainOnly`; and `waterFieldSync`, which makes a
+ * (re)created field ingest every loaded block at once instead of FIELD_DRAIN_BUDGET_MS per frame, so a capture never
+ * sees a half-built field: gfx-ab turns it on for every variant. Each off is the shipped behaviour, so a reset to off
+ * never changes what players see). The hook's `before`:
  * 1. drains the field (track 1F, water/fieldTexture.ts; at most FIELD_DRAIN_BUDGET_MS per frame);
  * 2. patches late materials and writes the shared uniforms (track 1S, water/materials.ts, water/uniforms.ts), reading
  *    the field through setWaterFieldSource;
@@ -19,7 +22,7 @@ import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
 import { WATER_DEBUG_INFO, WATER_DEBUG_PROBE, WATER_HOOK_ID } from './contract.js';
-import { createWaterFieldTextures, type WaterFieldTextures } from './fieldTexture.js';
+import { createWaterFieldTextures, type WaterFieldTextures, type WaterFieldTexturesOptions } from './fieldTexture.js';
 import { createWaterPatchFeature, type WaterPatchFeature } from './materials.js';
 import { WATER_MIRROR_LEVERS, WATER_MIRROR_QUARTER_SCALE, WaterMirror, type WaterMirrorLevers } from './mirror.js';
 import { WATER_MIRROR_SCALE } from './constants.js';
@@ -27,8 +30,16 @@ import { setWaterFieldSource, WATER_MIRROR_DUMMY, waterUniforms } from './unifor
 
 /** The mirror's lever switches (owner ruling, plan section 8: apply in this order when over budget). */
 export const WATER_MIRROR_SWITCHES = Object.freeze({
-  quarterRes: 'waterMirrorQuarterRes', halfRate: 'waterMirrorHalfRate', terrainOnly: 'waterMirrorTerrainOnly',
+  quarterRes: 'waterMirrorQuarterRes', fullRate: 'waterMirrorFullRate', terrainOnly: 'waterMirrorTerrainOnly',
 } as const);
+
+/** Debug switch: a (re)created water field drains to idle at once (gfx-ab; off = the shipped per-frame budget). */
+export const WATER_FIELD_SYNC_SWITCH = 'waterFieldSync';
+
+/** Test seams for the installer: the field's drain budget and clock (water/fieldTexture.ts). */
+export interface WaterInstallerOptions {
+  readonly field?: WaterFieldTexturesOptions;
+}
 
 /** What the installer built, for tests. The field and the mirror exist only while water is compiled. */
 export interface WaterFeature {
@@ -38,7 +49,7 @@ export interface WaterFeature {
 }
 
 /** Build the installer; `onCreated` hands tests the three parts. */
-export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): GfxFeatureInstaller {
+export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts: WaterInstallerOptions = {}): GfxFeatureInstaller {
   return (rt) => {
     // ---------------------------------------------------------------- 1S: patch lifecycle and shared uniforms
     const patch = createWaterPatchFeature();
@@ -47,6 +58,14 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): Gfx
     let field: WaterFieldTextures | null = null;
     let mirror: WaterMirror | null = null;
     let fieldMs = 0;
+    /** `waterFieldSync`, and the slowest synchronous drain so far (ms, for the debug report). */
+    let fieldSync = false;
+    let syncMs = 0;
+    const drainAll = (f: WaterFieldTextures): void => {
+      const t0 = performance.now();
+      f.drainAll();
+      syncMs = Math.max(syncMs, performance.now() - t0);
+    };
     const levers: WaterMirrorLevers = { ...WATER_MIRROR_LEVERS };
     const setLever = (patchLevers: Partial<WaterMirrorLevers>): void => {
       Object.assign(levers, patchLevers);
@@ -55,8 +74,10 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): Gfx
 
     const create = (): void => {
       // The source reads 1F's getters every frame: a load-radius change reallocates the textures.
-      const f = createWaterFieldTextures({ terrainBlocks: () => rt.env().terrainBlocks(), terrainLoadRadius: () => rt.env().terrainLoadRadius() });
+      const f = createWaterFieldTextures({ terrainBlocks: () => rt.env().terrainBlocks(), terrainLoadRadius: () => rt.env().terrainLoadRadius() }, opts.field);
       field = f;
+      // On a preset switch (outside any frame): so the drain lands in no frame, gfx-ab's timed warm render included.
+      if (fieldSync) drainAll(f);
       setWaterFieldSource({
         get vertex() { return f.vertexTexture; },
         get cell() { return f.cellTexture; },
@@ -71,6 +92,9 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): Gfx
         retailOnly: (fn) => rt.shader.retailOnly(fn),
         dummy: WATER_MIRROR_DUMMY,
         levers,
+        // The visibility gate's terrain: the field's own blocks (every loaded block, land included). The version moves on
+        // every block change and on a reallocation (a new WaterField restarts its count).
+        terrain: { sampler: () => f.field, version: () => f.generation * 0x100000000 + f.field.version },
       });
     };
     const destroy = (): void => {
@@ -92,7 +116,10 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): Gfx
       before: (ctx: GfxFrameContext) => {
         if (field) {
           const t0 = performance.now();
-          field.drain();
+          // With the switch on, a reallocation (a load-radius change) or newly streamed blocks are ingested at once too
+          // (the reallocation is found inside the drain's own diff, so the full drain runs every frame; idle, it is the
+          // same diff and one empty step as the budgeted one).
+          if (fieldSync) drainAll(field); else field.drain();
           fieldMs = performance.now() - t0;
         }
         patch.before(ctx);
@@ -103,13 +130,19 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void): Gfx
 
     rt.debugSwitch(WATER_DEBUG_PROBE, (on) => patch.setProbe(on));
     rt.debugSwitch(WATER_MIRROR_SWITCHES.quarterRes, (on) => setLever({ scale: on ? WATER_MIRROR_QUARTER_SCALE : WATER_MIRROR_SCALE }));
-    rt.debugSwitch(WATER_MIRROR_SWITCHES.halfRate, (on) => setLever({ renderEvery: on ? 2 : 1 }));
+    // Shipped High re-renders the mirror every 2nd frame (owner ruling 2026-12-02); the switch measures the full-rate cost.
+    rt.debugSwitch(WATER_MIRROR_SWITCHES.fullRate, (on) => setLever({ renderEvery: on ? 1 : WATER_MIRROR_LEVERS.renderEvery }));
     rt.debugSwitch(WATER_MIRROR_SWITCHES.terrainOnly, (on) => setLever({ buildings: !on }));
+    rt.debugSwitch(WATER_FIELD_SYNC_SWITCH, (on) => { fieldSync = on; if (on && field) drainAll(field); });
 
     rt.debugInfo(WATER_DEBUG_INFO, () => ({
       ...patch.info(),
+      // The waterFieldSync switch, and the terrain blocks the world has loaded (still streaming in while it changes:
+      // gfx-ab's warm waits for two equal readings).
+      fieldSync,
+      terrainBlocks: rt.env().terrainBlocks().size,
       field: field
-        ? { blocks: field.field.blockCount(), queue: field.queued, idle: field.idle, size: field.size, generation: field.generation, lastMs: fieldMs }
+        ? { blocks: field.field.blockCount(), queue: field.queued, idle: field.idle, size: field.size, generation: field.generation, lastMs: fieldMs, syncMs }
         : null,
       mirror: mirror ? mirror.report() : null,
     }));

@@ -25,7 +25,7 @@ import {
   FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterUniformDecl,
   type WaterLevel, type WaterRole, type WaterUniformName,
 } from './contract.js';
-import { WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX } from './constants.js';
+import { WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX, WATER_REFL_TINT } from './constants.js';
 
 // ------------------------------------------------------------------------------------------------ anchors
 
@@ -89,10 +89,10 @@ export const WATER_LOOK = Object.freeze({
   /** Running water: flow-map cycles per second (each phase shows one cycle). */
   flowRate: 0.35,
   /** Ripple octaves: lattice (cells per period) and scroll (lattice cells per second, x and z). */
-  rippleLattice: Object.freeze([96, 192] as const),
+  rippleLattice: Object.freeze([384, 768] as const),
   rippleScroll: Object.freeze([[0.9, 0.55], [-0.7, 1.1]] as const),
   /** Ripple slope scale, and the distance (m) over which ripples fade to flat (no shimmer far off). */
-  rippleAmp: 0.6,
+  rippleAmp: 0.15,
   rippleFade: Object.freeze([80, 500] as const),
   /** Schlick F0 of water. */
   fresnelF0: 0.02,
@@ -185,8 +185,20 @@ vec3 dwWaNoised( vec2 p, float n ) {
 vec4 dwWaFieldAt( vec3 rel ) {
 	return texture2D( dwWaField, ( dwWaFieldXf.xy + rel.xz / DW_WA_SPACING + dwWaFieldXf.w ) * dwWaFieldXf.z );
 }
-float dwWaCellAt( vec3 rel ) {
-	return texture2D( dwWaCells, ( dwWaFieldXf.xy + rel.xz / DW_WA_SPACING ) * dwWaFieldXf.z ).r;
+// The cell map bilinearly filtered between cell centres (four taps: the texture itself stays nearest; JS mirror:
+// contract.ts cellSmooth). Foam gated on the
+// raw cell value stops dead at a cell edge, a hard straight seam through the shore blend; this weight is 0.5 on the edge
+// from both sides, so the land overlay's foam and the water overlay's foam meet without a step.
+float dwWaCellSmooth( vec3 rel ) {
+	vec2 p = dwWaFieldXf.xy + rel.xz / DW_WA_SPACING - 0.5;
+	vec2 i = floor( p );
+	vec2 t = p - i;
+	float z = dwWaFieldXf.z;
+	float a = texture2D( dwWaCells, ( i + vec2( 0.5, 0.5 ) ) * z ).r;
+	float b = texture2D( dwWaCells, ( i + vec2( 1.5, 0.5 ) ) * z ).r;
+	float c = texture2D( dwWaCells, ( i + vec2( 0.5, 1.5 ) ) * z ).r;
+	float d = texture2D( dwWaCells, ( i + vec2( 1.5, 1.5 ) ) * z ).r;
+	return mix( mix( a, b, t.x ), mix( c, d, t.x ), t.y );
 }
 ${GLSL_WA_FOAM_RGB}
 ${GLSL_WA_FOAM_ALPHA}
@@ -237,9 +249,10 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	#if ${WATER_DEFINES.tier} >= 2
 	if ( dwWaLevel < 1.5 || dwWaFoam < 0.5 ) return;
 	vec3 rel = dwWaRel();
-	if ( dwWaCellAt( rel ) > 0.75 ) {
+	float cw = dwWaCellSmooth( rel );
+	if ( cw > 0.0 ) {
 		vec2 np = ( rel.xz + dwWaNoiseOff ) / DW_WA_PERIOD;
-		float fw = dwWaFoamWeight( 1.0 - alpha, np, length( rel ) ) * dwWaFoam;
+		float fw = dwWaFoamWeight( 1.0 - alpha, np, length( rel ) ) * cw * dwWaFoam;
 		vec3 d = dwWaFoamRgb( sRGBTransferOETF( vec4( outgoing, 1.0 ) ).rgb, alpha, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
 		alpha = dwWaFoamAlpha( alpha, fw );
 		outgoing = acSRGBToLinear( dwWaClampOut( d, dwWaCeil ) );
@@ -276,10 +289,12 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 		}
 	}
 	#endif
+	// Tint the reflected sky by the water's own hue: the sky inputs are fog-derived greys, and untinted they wash a dark sea to pale grey.
+	refl *= mix( vec3( 1.0 ), d / max( max( d.r, max( d.g, d.b ) ), 0.05 ), ${f(WATER_REFL_TINT)} * ( 1.0 - mw ) );
 	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
 	vec3 dl2 = mix( d, refl, fr ) + pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
 	#if ${WATER_DEFINES.role} == 2
-	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - step( 0.25, dwWaCellAt( rel ) ) ) * dwWaFoam;
+	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - dwWaCellSmooth( rel ) ) * dwWaFoam;
 	dl2 = mix( dl2, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
 	#endif
 	d = mix( dl1, dl2, l2 );

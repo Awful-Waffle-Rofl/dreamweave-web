@@ -23,7 +23,15 @@ export interface WaterFieldTexturesOptions {
   readonly budgetMs?: number;
   /** Clock in milliseconds. Default performance.now(). */
   readonly now?: () => number;
+  /** drainAll's unit cap (default FIELD_DRAIN_ALL_MAX_UNITS): past it, it throws rather than spin. */
+  readonly drainAllMaxUnits?: number;
 }
+
+/**
+ * drainAll's cap: a radius-25 field (2601 blocks, the largest) takes about 5300 units, so a million is never reached by
+ * a field that finishes; a job that re-queues itself forever throws instead of hanging the page.
+ */
+export const FIELD_DRAIN_ALL_MAX_UNITS = 1_000_000;
 
 export type WaterFieldEnv = Pick<GfxWorldEnv, 'terrainBlocks' | 'terrainLoadRadius'>;
 
@@ -38,6 +46,8 @@ export interface WaterFieldTextures {
   readonly generation: number;
   /** Diff and drain within the budget. Returns the number of units of work done. */
   drain(): number;
+  /** Diff and drain until idle, ignoring the budget (the `waterFieldSync` debug switch). Returns the units done; throws past drainAllMaxUnits. */
+  drainAll(): number;
   /** True when nothing is queued: every loaded block is ingested and every job has finished. */
   readonly idle: boolean;
   /** Block adds and removes still queued (not counting the field's own shore and flow jobs). */
@@ -71,6 +81,7 @@ function makeTextures(field: WaterField): { vertex: THREE.DataTexture; cell: THR
 export function createWaterFieldTextures(env: WaterFieldEnv, opts: WaterFieldTexturesOptions = {}): WaterFieldTextures {
   const budgetMs = opts.budgetMs ?? FIELD_DRAIN_BUDGET_MS;
   const now = opts.now ?? (() => performance.now());
+  const maxUnits = opts.drainAllMaxUnits ?? FIELD_DRAIN_ALL_MAX_UNITS;
 
   let n = fieldSize(env.terrainLoadRadius());
   let field = new WaterField(n);
@@ -126,6 +137,15 @@ export function createWaterFieldTextures(env: WaterFieldEnv, opts: WaterFieldTex
       while (unit()) {
         units++;
         if (now() - t0 >= budgetMs) break;
+      }
+      if (units > 0) { tex.vertex.needsUpdate = true; tex.cell.needsUpdate = true; }
+      return units;
+    },
+    drainAll(): number {
+      diff();
+      let units = 0;
+      while (unit()) {
+        if (++units >= maxUnits) throw new Error(`water field: drainAll did not finish within ${maxUnits} units`);
       }
       if (units > 0) { tex.vertex.needsUpdate = true; tex.cell.needsUpdate = true; }
       return units;

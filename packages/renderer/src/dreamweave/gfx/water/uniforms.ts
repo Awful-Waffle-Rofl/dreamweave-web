@@ -237,8 +237,14 @@ export function writeWaterFrameUniforms(inp: WaterFrameInputs, u: Readonly<Water
   }
 }
 
-/** Every value the patch owns turned off (level 0: each patched program draws its retail colour). */
+/**
+ * Every value the patch owns turned off (level 0: each patched program draws its retail colour), and the field rebound
+ * to the dummies, so the uniforms never retain a field texture that has been (or is about to be) disposed.
+ */
 export function waterUniformsOff(u: Readonly<WaterSharedUniforms> = waterUniforms): void {
   u.dwWaLevel.value = 0;
   u.dwWaSun.value.set(0, 0, 0);
+  u.dwWaField.value = WATER_FIELD_DUMMY;
+  u.dwWaCells.value = WATER_CELLS_DUMMY;
+  u.dwWaFieldXf.value.set(0, 0, 1, FIELD_VERTEX_TEXEL_OFFSET);
 }

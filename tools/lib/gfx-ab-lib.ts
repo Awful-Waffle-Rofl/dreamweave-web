@@ -126,7 +126,8 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed; any may add +<switch>=0|1
+                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed,
+                            fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater; any may add +<switch>=0|1
                             (a debug switch, e.g. high+bloomInputCap=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
@@ -267,7 +268,36 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
+  waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
 });
+
+/**
+ * Switches the harness sets for every CAPTURE variant (the pixel A/B), under the variant's own `debug` (a variant may
+ * still move one with `+<switch>=0`). The cost phase sets COST_HARNESS_DEBUG instead. They change load timing, never a frame's content once loaded, so they are kept out of
+ * VariantSpec and the mirror key, and a reset puts them back to DEBUG_DEFAULTS (the shipped value).
+ * - waterFieldSync: the water field ingests every loaded block when it is (re)made (on a switch, outside any frame)
+ *   instead of 1 ms per frame. Classic frees the field and every capture task ends in Classic, so without it a task's
+ *   water captures saw a field still filling in between captures (live water-live3/-live4).
+ * - foliageMipsSync: cut-out coverage-mip builds are never put off by their wall-clock window (the too-big rule stays),
+ *   so whether a tree texture draws its coverage chain or the box chain no longer depends on machine speed. Suspected
+ *   (not proven) cause of the intermittent river-noon `medium` vs `fx:high-shed` failure in water-live4, whose differing
+ *   pixels were all in one tree crown. Captures only: it would move pending builds into the cost phase's timed warm
+ *   render (warmMs, a measured metric), which shipped play caps at 4 ms of builds.
+ */
+export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true });
+/**
+ * The cost phase's harness switches (warmVariantJs). waterFieldSync loads on the preset switch, before warmMs's timer
+ * starts. foliageMipsSync is left out, and because applyVariant resets every switch the new variant does not want, a
+ * cost warm after a capture turns it back off before anything is timed.
+ */
+export const COST_HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true });
+
+/**
+ * The High water mirror's render-CPU levers (water/index.ts WATER_MIRROR_SWITCHES), each OFF in shipped High (which re-renders the
+ * mirror every 2nd frame; waterMirrorFullRate on renders every frame). They change the mirror's target size, re-render rate
+ * and proxy set, never a compiled program, so they are left out of a capture's mirror key (captureTasks).
+ */
+export const WATER_MIRROR_LEVER_SWITCHES: readonly string[] = Object.freeze(['waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly']);
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
@@ -286,6 +316,11 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:water-probe     only water, debug waterProbe on (every patched water fragment draws flat magenta: the patch reaches the frame or not)
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
  *                      Its row against `medium` proves a shed High frame equals Medium (no mirror is drawn while shed)
+ *   fx:watermirror-fullrate    fx:watermirror with the full-rate switch on (the mirror re-renders every frame). Plain fx:watermirror
+ *                              is shipped High, which re-renders every 2nd frame: compare MEANS for it, a median of alternating
+ *                              cheap and full frames reads one or the other
+ *   fx:watermirror-all-levers  fx:watermirror with every cost lever: quarter resolution and terrain only, on the shipped half rate
+ *   fx:low-nowater     the Low preset with water off (Low's effects minus water): `low` against it is Low's own water cost
  * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`.
  * Throws on anything else.
  */
@@ -316,12 +351,17 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:skydetail-probe') return { preset: 'high', effects: { ...NO_EFFECTS, skydetail: true }, debug: { skydetailProbe: true } };
   if (c === 'fx:water-probe') return { preset: 'high', effects: { ...NO_EFFECTS, water: true }, debug: { waterProbe: true } };
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
+  if (c === 'fx:watermirror-fullrate') return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorFullRate: true } };
+  if (c === 'fx:watermirror-all-levers') {
+    return { preset: 'high', effects: { ...NO_EFFECTS, watermirror: true }, debug: { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true } };
+  }
+  if (c === 'fx:low-nowater') return { preset: 'low', effects: { ...presetEffects('low'), water: false }, debug: {} };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater or classic@end)`);
 }
 
 /**
@@ -349,9 +389,12 @@ const resetDebug = (defaults) => {
   }
   if (first) throw first;
 };
-const applyVariant = (gfx, spec, defaults) => {
+const applyVariant = (gfx, spec, defaults, harness) => {
   const touched = window.__gfxabDebug || (window.__gfxabDebug = {});
-  const want = spec.debug || {};
+  // The harness switches (the capture set unless the caller names one) need the debug tools (a build without them has
+  // nothing to switch: it is skipped, not failed).
+  const hasDebug = !!(window.__ac && window.__ac.gfxDebug && typeof window.__ac.gfxDebug.set === 'function');
+  const want = Object.assign({}, hasDebug ? (harness || ${JSON.stringify(HARNESS_DEBUG)}) : {}, spec.debug || {});
   for (const name of Object.keys(touched)) {
     if (name in want) continue;
     if (!(name in defaults)) throw new Error('no default known for debug switch ' + name);
@@ -394,7 +437,8 @@ export const variantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIAN
  * stands in for the compile time of whatever programs the variant needs). Answers { active, warmMs }.
  */
 export const warmVariantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS}
-  applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)});
+  ${WARM_RESET_JS}; // a cost warm starts over too: the last warm's terrain reading must not pass this one's first poll
+  applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)}, ${JSON.stringify(COST_HARNESS_DEBUG)});
   const t0 = performance.now(); window.__ac.sceneManager.render(); const warmMs = performance.now() - t0;
   return { active: window.__ac.gfx.get().active, warmMs };
 })()`;
@@ -422,14 +466,97 @@ export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h) => {
 };`;
 
 /**
- * Page expression for the warm-until-ready step: render one frame, then true when no `gfxDebug.info()` report says `pending: true`
- * (a feature building asynchronously, e.g. the Veil's bake). A build without the debug tools has nothing pending.
+ * Page expression for the warm-until-ready step: render one frame (aimed along the scene's `look` when it has one, and
+ * put back in the same task: the water mirror's visibility gate compiles nothing for a view without water, so a warm
+ * from the default chase view would leave the capture task, which aims, still compiling), then true when no `gfxDebug.info()` report says `pending: true`
+ * (a feature building asynchronously, e.g. the Veil's bake), the water field has ingested every loaded block
+ * (`info().water.field.idle`: live water-live3 and -live4 captured the mirror on a half-built field), and the water mirror has no program compile in flight
+ * (`info().water.mirror.pendingCompiles > 0`: its proxies stay hidden until `compileAsync` resolves, which can only happen between
+ * frames, never inside the one-task capture). A build without the debug tools has nothing pending.
  */
-export const WARM_PENDING_JS = `(() => {
-  const ac = window.__ac; ac.sceneManager.render();
+export const warmPendingJs = (look: SceneLook | null): string => `(() => {
+  ${AIM_CAMERA_JS}
+  const ac = window.__ac; const sm = ac.sceneManager; const look = ${JSON.stringify(look)};
+  let unaim = () => {};
+  try {
+    if (look) { const gl = sm.renderer.getContext(); unaim = aimCamera(sm.camera, look, gl.drawingBufferWidth, gl.drawingBufferHeight); }
+    sm.render();
+  } finally { unaim(); }
   const d = ac.gfxDebug; if (!d || typeof d.info !== 'function') return true;
-  const i = d.info(); return !Object.keys(i).some((k) => i[k] !== null && typeof i[k] === 'object' && i[k].pending === true);
+  const i = d.info();
+  if (Object.keys(i).some((k) => i[k] !== null && typeof i[k] === 'object' && i[k].pending === true)) return false;
+  const wa = i.water && typeof i.water === 'object' ? i.water : null;
+  // Terrain still streaming in: the loaded block count must read the same on two consecutive polls.
+  if (wa && typeof wa.terrainBlocks === 'number') {
+    const prev = window.__gfxabTerrainBlocks;
+    window.__gfxabTerrainBlocks = wa.terrainBlocks;
+    if (prev !== wa.terrainBlocks) return false;
+  }
+  // The water field ingests the loaded blocks a budgeted slice per frame (1 ms), from scratch whenever water is turned on
+  // (Classic frees it, and every capture task ends in Classic). The mirror's gate and H read the field: on a half-built
+  // field the gate sees a fraction of the water, and the shore and flow textures go on changing inside the capture task.
+  if (wa && wa.field && typeof wa.field === 'object' && wa.field.idle === false) return false;
+  const m = wa ? wa.mirror : null;
+  if (!m || typeof m !== 'object') return true;
+  // Settled: nothing in flight, and the last frame's outcome is a steady one (rendered, reused, or a gate skip). A
+  // 'compiling' or 'error' frame is not, even with the count at 0; a warm that never settles fails at the timeout.
+  return !(m.pendingCompiles > 0) && m.reason !== 'compiling' && m.reason !== 'error';
 })()`;
+/**
+ * The last page action of a run (gfx-ab.ts cleanup, best effort, before the page closes): every debug switch the run
+ * set, the harness switches included, back to DEBUG_DEFAULTS (the shipped values). Answers the switches still set.
+ */
+export const END_OF_RUN_JS = `(() => { ${APPLY_VARIANT_JS} try { resetDebug(${JSON.stringify(DEBUG_DEFAULTS)}); } catch (_) {} return Object.keys(window.__gfxabDebug || {}); })()`;
+
+/** The warm step for a scene without a fixed view (and the cost phase, which measures the live view). */
+export const WARM_PENDING_JS = warmPendingJs(null);
+
+/** What warmCaptureTask needs of the page (gfx-ab.ts binds these to Playwright; the selftest to fakes). */
+export interface WarmPage {
+  evaluate(js: string): Promise<unknown>;
+  /** Poll the expression until it is true; false on the timeout. */
+  waitFor(js: string): Promise<boolean>;
+}
+
+/**
+ * Warm one capture task until ready: each capture in `order` (warmOrder: the lead last) is switched to, then warmed
+ * until nothing is pending, every warm frame aimed along the scene's `look` exactly as the capture task aims. The
+ * aim is load-bearing: the water mirror's visibility gate compiles nothing for a view without water in sight, so a warm
+ * from the default chase view left the aimed capture task compiling (live water-live3: river-noon, coast-noon and
+ * coast-dusk read `compiling` with 89-90 pending, and the river mirror row failed at 0.000%).
+ */
+/** Page expression: forget the terrain block count the last warm read (WARM_PENDING_JS's two-reading rule starts over). */
+export const WARM_RESET_JS = 'delete window.__gfxabTerrainBlocks';
+
+export async function warmCaptureTask(page: WarmPage, order: readonly GfxCapture[], look: SceneLook | null, scene: string): Promise<void> {
+  const warmJs = warmPendingJs(look);
+  // A reading left by the previous warm (another scene, another variant) must not count as this warm's first.
+  await page.evaluate(WARM_RESET_JS);
+  for (const name of order) {
+    await page.evaluate(variantJs(variantSpec(name)));
+    if (!(await page.waitFor(warmJs))) throw new Error(`${scene}: ${name} still pending after 60 s`);
+  }
+}
+
+/**
+ * Page-side, spliced into the capture task: `captureOne(render, grab, info)` takes one capture's frame. One frame, then
+ * the grab (a frame of its own), then the mirror report. At half rate (the shipped default) the grab frame may reuse
+ * the mirror image instead of rendering one; that is only a picture of THIS view if the image was rendered inside the
+ * task, i.e. the frame just before was 'rendered'. A reuse of an image from before the task (another view: the warm's
+ * live frames) is grabbed again, until the mirror renders or 3 retries are spent. Returns { px, mirror }.
+ */
+export const CAPTURE_ONE_JS = `const captureOne = (render, grab, info) => {
+  render();
+  let prev = info(); let px = grab(); let m = info();
+  for (let i = 0; i < 3 && m && m.reason === 'reused' && !(prev && prev.reason === 'rendered'); i++) { prev = m; px = grab(); m = info(); }
+  return { px, mirror: m };
+};`;
+
+/**
+ * Page expression: the water mirror's report (`gfxDebug.info().water.mirror`), or null (no debug tools, no water, mirror not built).
+ * A build with the visibility gate also gives the water's screen share at H (projected, and visible over the terrain; 0..1).
+ */
+export const MIRROR_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const w = d.info().water; if (!w || !w.mirror) return null; const m = w.mirror; const r = { reason: m.reason, rendered: m.rendered, pendingCompiles: m.pendingCompiles }; if (typeof m.visibleFraction === 'number') { r.projectedFraction = m.projectedFraction; r.visibleFraction = m.visibleFraction; } return r; })()`;
 
 /** A table row with its defaults applied. */
 export interface PlanRow { table: string; scene: GfxSceneSel; a: GfxCapture; b: GfxCapture; expect: GfxExpectation; minPctOver?: number; note?: string }
@@ -465,6 +592,62 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
   for (const r of rows) for (const c of [r.a, r.b]) { variantSpec(c); if (!seen.includes(c)) seen.push(c); }
   const mid = seen.filter((c) => c !== 'classic' && c !== 'classic@end');
   return [...(seen.includes('classic') ? ['classic' as const] : []), ...mid, ...(seen.includes('classic@end') ? ['classic@end' as const] : [])];
+}
+
+/**
+ * The key a capture's water mirror needs to be live under, or null when the capture draws no mirror (watermirror not active). The mirror
+ * gates each material on a resolved `compileAsync` and re-arms the gate whenever the material's `version` moves (water/mirror.ts
+ * `ready`); a variant with another compiled step set re-installs the retail extension, which bumps every retail-lit material (install.ts
+ * `rekey`, RetailLighting.ts setRetailShaderExtension), and Classic destroys the mirror outright (water/index.ts). So a mirror capture
+ * shows the mirror only when nothing between its live warm and its capture changed this key: the chosen effects plus every debug switch
+ * except the levers (which compile nothing).
+ */
+export function mirrorKey(c: GfxCapture | string): string | null {
+  const spec = variantSpec(c);
+  if (!spec.effects.watermirror) return null;
+  const debug = Object.fromEntries(Object.keys(spec.debug).filter((k) => !WATER_MIRROR_LEVER_SWITCHES.includes(k)).sort().map((k) => [k, spec.debug[k]]));
+  return JSON.stringify({ chosen: spec.chosenEffects ?? spec.effects, debug });
+}
+
+/** One synchronous capture task of a scene: the rows it answers (indices into the scene's rows), its captures in order, and its lead. */
+export interface CaptureTask {
+  rows: number[];
+  /** Captured in this order inside ONE task. The lead comes first. */
+  order: GfxCapture[];
+  /** The mirror captures sharing one mirror key: warmed LAST over live frames, and the page goes straight from them into the task. */
+  lead: GfxCapture[];
+}
+
+/**
+ * Splits a scene's rows into capture tasks. Rows with no mirror capture form the first task, ordered exactly as captureOrder (classic
+ * first, classic@end last). Every distinct mirror key gets its own task holding the rows whose first mirror capture has that key: its lead
+ * (those captures, first-appearance order) comes first, then the rest as captureOrder would place them. With no mirror capture at all
+ * this is one task, the same as before. A row naming two mirror captures with different keys stays with the first; the other's mirror
+ * then reports `compiling` inside the task, and the verdict says so. Pure.
+ */
+export function captureTasks(rows: readonly PlanRow[]): CaptureTask[] {
+  const plain: number[] = [];
+  const byKey = new Map<string, number[]>();
+  rows.forEach((r, i) => {
+    const k = [r.a, r.b].map((c) => mirrorKey(c)).find((x) => x !== null) ?? null;
+    if (k === null) { plain.push(i); return; }
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k)!.push(i);
+  });
+  const tasks: CaptureTask[] = [];
+  if (plain.length > 0) tasks.push({ rows: plain, order: captureOrder(plain.map((i) => rows[i])), lead: [] });
+  for (const [k, idx] of byKey) {
+    const lead: GfxCapture[] = [];
+    for (const i of idx) for (const c of [rows[i].a, rows[i].b]) if (mirrorKey(c) === k && !lead.includes(c)) lead.push(c);
+    const rest = captureOrder(idx.map((i) => rows[i])).filter((c) => !lead.includes(c));
+    tasks.push({ rows: idx, order: [...lead, ...rest], lead });
+  }
+  return tasks;
+}
+
+/** The warm order of a task: every capture but Classic, the lead LAST (the page then goes into the task from the lead's live state). */
+export function warmOrder(t: CaptureTask): GfxCapture[] {
+  return [...t.order.filter((c) => c !== 'classic' && c !== 'classic@end' && !t.lead.includes(c)), ...t.lead];
 }
 
 /** File-name stem for a capture ('fx:ao' -> 'fx-ao', 'classic@end' -> 'classic-end'). */
@@ -660,6 +843,44 @@ export function costSummary(rounds: readonly CostSample[]): CostSummary {
   };
 }
 
+/**
+ * The cost pairs worth a difference column, when a run measured both sides (--cost-variants). Each reads B minus A.
+ *   water Low alone      fx:water vs fx:none: Low water by itself (both on preset high, nothing else on)
+ *   water in Low         low vs fx:low-nowater: what water adds to the Low preset, everything else equal
+ *   mirror               fx:watermirror vs fx:waterdetail: shipped High's mirror over Medium water (read the MEAN: it re-renders
+ *                        every 2nd frame, so frames alternate)
+ *   mirror full-rate     fx:watermirror-fullrate vs fx:waterdetail: the mirror re-rendered every frame
+ *   mirror all levers    fx:watermirror-all-levers vs fx:waterdetail (half rate too: read the MEAN)
+ */
+export const COST_DELTAS: ReadonlyArray<{ label: string; a: string; b: string }> = Object.freeze([
+  { label: 'water Low alone', a: 'fx:none', b: 'fx:water' },
+  { label: 'water in Low', a: 'fx:low-nowater', b: 'low' },
+  { label: 'mirror', a: 'fx:waterdetail', b: 'fx:watermirror' },
+  { label: 'mirror full-rate', a: 'fx:waterdetail', b: 'fx:watermirror-fullrate' },
+  { label: 'mirror all levers', a: 'fx:waterdetail', b: 'fx:watermirror-all-levers' },
+]);
+
+export interface CostDeltaRow {
+  scene: string; label: string; a: string; b: string;
+  renderCpuMs: { mean: number; median: number } | null;
+  busyGpuMs: { mean: number; median: number } | null;
+  gpuMs: { mean: number; median: number } | null;
+}
+
+/** COST_DELTAS rows for every scene that measured both sides. Pure. */
+export function costDeltaRows(scenes: readonly SceneReport[]): CostDeltaRow[] {
+  const out: CostDeltaRow[] = [];
+  const diff = (a: Summary | null | undefined, b: Summary | null | undefined) => (a && b ? { mean: b.mean - a.mean, median: b.median - a.median } : null);
+  for (const s of scenes) {
+    for (const d of COST_DELTAS) {
+      const A = s.cost[d.a], B = s.cost[d.b];
+      if (!A || !B) continue;
+      out.push({ scene: s.name, ...d, renderCpuMs: diff(A.renderCpuMs, B.renderCpuMs), busyGpuMs: diff(A.busyGpuMs, B.busyGpuMs), gpuMs: diff(A.gpuMs, B.gpuMs) });
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Report
 
@@ -669,7 +890,18 @@ export interface SceneReport {
   timeOfDay: number;
   /** One result per expectation row that applies to the scene. Empty with --skip-ab. */
   rows: RowResult[];
+  /**
+   * The water mirror's state read inside the capture task, right after each capture (task index per captureTasks; mirror null when no
+   * mirror was built). Absent in older reports.
+   */
+  captures?: CaptureMirrorState[];
   cost: Record<string, CostSummary>;
+}
+
+export interface CaptureMirrorState {
+  task: number;
+  name: GfxCapture;
+  mirror: { reason: string; rendered: boolean; pendingCompiles: number; projectedFraction?: number; visibleFraction?: number } | null;
 }
 
 export interface Report {
@@ -700,6 +932,11 @@ export interface Report {
 export function overallVerdict(scenes: readonly SceneReport[], expect: string | null): Report['verdict'] {
   const failures: string[] = [];
   for (const s of scenes) {
+    // A mirror capture whose mirror was still compiling inside the task did not show the mirror at all: any row on it measured
+    // something else. The harness's fault (the warm did not leave the mirror live), never the renderer's.
+    for (const c of s.captures ?? []) {
+      if (c.mirror?.reason === 'compiling') failures.push(`${s.name}: ${c.name} (capture task ${c.task}) drew no mirror: its programs were still compiling inside the capture task, so every row on it is void`);
+    }
     for (const r of s.rows) {
       if (r.pass) continue;
       if (r.a === 'classic' && r.b === 'classic') failures.push(`${s.name}: control (classic vs classic) differs: ${r.reason}; the harness is not stable enough to judge anything else`);
@@ -729,19 +966,39 @@ export function renderMarkdown(r: Report): string {
   }
   const cost = r.scenes.some((s) => Object.keys(s.cost).length > 0);
   if (cost) {
-    out.push('', '## Frame cost (median / p95, ms)', '');
+    out.push('', '## Frame cost (median / mean / p95, ms)', '');
     // warmMs and shadowInfo are columns only when some capture measured them (an older build, or a run without shadows, has neither).
     const all = r.scenes.flatMap((s) => Object.values(s.cost));
     const showWarm = all.some((c) => c.warmMs);
     const showCold = all.some((c) => c.warmColdMs !== undefined && c.warmColdMs !== null);
     const showShadow = all.some((c) => c.shadowInfo !== undefined && c.shadowInfo !== null);
     out.push(`| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |${showWarm ? ' warm render CPU |' : ''}${showCold ? ' warm cold (round 1) |' : ''}${showShadow ? ' shadow info |' : ''}`, `|---|---|---:|---:|---:|---:|---:|${showWarm ? '---:|' : ''}${showCold ? '---:|' : ''}${showShadow ? '---|' : ''}`);
-    const pair = (s: Summary | null | undefined) => (s ? `${f(s.median)} / ${f(s.p95)}` : '-');
+    // Mean as well as median: a lever that re-renders every 2nd frame alternates cheap and full frames, and a median reads one of them.
+    const pair = (s: Summary | null | undefined) => (s ? `${f(s.median)} / ${f(s.mean)} / ${f(s.p95)}` : '-');
     const shadowCell = (x: unknown) => (x === undefined || x === null ? '-' : `\`${JSON.stringify(x).replace(/\|/g, '/')}\``);
     for (const s of r.scenes) {
       for (const [p, c] of Object.entries(s.cost)) {
         out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |${showWarm ? ` ${pair(c.warmMs)} |` : ''}${showCold ? ` ${f(c.warmColdMs)} |` : ''}${showShadow ? ` ${shadowCell(c.shadowInfo)} |` : ''}`);
       }
+    }
+  }
+  const deltas = costDeltaRows(r.scenes);
+  if (deltas.length > 0) {
+    out.push('', '## Cost deltas (B minus A, ms; mean / median)', '');
+    out.push('| scene | delta | A | B | render CPU | GPU busy | GPU |', '|---|---|---|---|---:|---:|---:|');
+    const d = (x: { mean: number; median: number } | null) => (x ? `${f(x.mean, 3)} / ${f(x.median, 3)}` : '-');
+    for (const x of deltas) out.push(`| ${x.scene} | ${x.label} | ${x.a} | ${x.b} | ${d(x.renderCpuMs)} | ${d(x.busyGpuMs)} | ${d(x.gpuMs)} |`);
+  }
+  const mirrors = r.scenes.flatMap((s) => (s.captures ?? []).filter((c) => c.mirror !== null).map((c) => ({ scene: s.name, ...c })));
+  if (mirrors.length > 0) {
+    out.push('', '## Water mirror inside the capture task', '');
+    out.push('| scene | task | capture | reason | rendered | pending compiles | water on screen % (projected / visible) |', '|---|---:|---|---|---|---:|---|');
+    const pct = (x: number | undefined) => (x === undefined ? '-' : f(100 * x, 2));
+    for (const m of mirrors) {
+      // The shares are the gate's last estimate: only a row the gate decided (or let through) is about this view.
+      const gated = ['rendered', 'reused', 'compiling', 'occluded', 'too-little', 'nothing-to-draw'].includes(m.mirror!.reason);
+      const share = m.mirror!.visibleFraction === undefined || !gated ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
+      out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} | ${share} |`);
     }
   }
   out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);

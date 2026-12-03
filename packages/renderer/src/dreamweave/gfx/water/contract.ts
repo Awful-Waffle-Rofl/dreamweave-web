@@ -170,6 +170,27 @@ export function fieldUv(xf: readonly [number, number, number, number], relX: num
 }
 
 /**
+ * dwWaCellSmooth (water/patch.ts), a JS mirror for tests: the per-cell grid bilinearly filtered between cell centres by
+ * four nearest taps. p = xf.xy + rel.xz / 24 - 0.5, i = floor(p), t = p - i; the taps sample at (i + (0.5 | 1.5)) * xf.z,
+ * in the order (0.5, 0.5), (1.5, 0.5), (0.5, 1.5), (1.5, 1.5), and the result is mix(mix(a, b, t.x), mix(c, d, t.x), t.y).
+ * `tap(u, v)` stands in for the nearest, repeat-wrapped texture read at that uv.
+ */
+export function cellSmoothTaps(xf: readonly [number, number, number, number], relX: number, relZ: number): { uv: [number, number][]; t: [number, number] } {
+  const px = xf[0] + relX / FIELD_SPACING_M - 0.5, pz = xf[1] + relZ / FIELD_SPACING_M - 0.5;
+  const ix = Math.floor(px), iz = Math.floor(pz), z = xf[2];
+  return {
+    uv: [[(ix + 0.5) * z, (iz + 0.5) * z], [(ix + 1.5) * z, (iz + 0.5) * z], [(ix + 0.5) * z, (iz + 1.5) * z], [(ix + 1.5) * z, (iz + 1.5) * z]],
+    t: [px - ix, pz - iz],
+  };
+}
+export function cellSmooth(xf: readonly [number, number, number, number], relX: number, relZ: number, tap: (u: number, v: number) => number): number {
+  const { uv, t } = cellSmoothTaps(xf, relX, relZ);
+  const [a, b, c, d] = uv.map(([u, v]) => tap(u, v));
+  const mix = (x: number, y: number, k: number): number => x + (y - x) * k;
+  return mix(mix(a, b, t[0]), mix(c, d, t[0]), t[1]);
+}
+
+/**
  * The per-vertex field, RGBA8 (each channel byte / 255 reads as 0..1 in GLSL):
  * - R: water flag, 1 on a vertex of type 0x10-0x14, else 0. Linearly filtered, it is a smooth water weight.
  * - G: distance from the vertex to the nearest non-water vertex, metres / FIELD_SHORE_CAP_M, capped at 1 (0 on land).

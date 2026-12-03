@@ -18,6 +18,7 @@ import {
 } from './contract.js';
 import { FIELD_MARGIN_VERTS } from './constants.js';
 import type { GfxTerrainBlock } from '../env.js';
+import { computeCellSplitDir } from '@ac/shared';
 
 /** Vertex classes in the working grid. */
 const CLS_NONE = 0, CLS_LAND = 1, CLS_RUNNING = 2, CLS_STILL = 3;
@@ -68,7 +69,7 @@ export class WaterField {
    */
   private readonly vOwner: Uint32Array;
   private readonly cOwner: Uint32Array;
-  private readonly blocks = new Map<number, { readonly block: GfxTerrainBlock; readonly summary: WaterBlockSummary }>();
+  private readonly blocks = new Map<number, { readonly block: GfxTerrainBlock; readonly summary: WaterBlockSummary; readonly maxY: number }>();
   private readonly shoreQueue: number[] = [];
   private readonly shoreQueued = new Set<number>();
   private readonly win = new Float32Array(WIN * WIN);
@@ -90,6 +91,92 @@ export class WaterField {
     this.cls = new Uint8Array(n * n);
     this.vOwner = new Uint32Array(n * n);
     this.cOwner = new Uint32Array(n * n);
+  }
+
+  /** Changes whenever a block is added, replaced or removed (the mirror's visibility gate re-evaluates on it). */
+  get version(): number { return this.blockVersion; }
+  private blockVersion = 0;
+
+  /**
+   * The terrain height at world (x, z) on the rendered surface, or null where no block is loaded: each cell is two
+   * triangles split along the retail diagonal (computeCellSplitDir), interpolated exactly as TerrainCollision.sampleHeight
+   * does. (A bilinear blend is not good enough: a cell with one cliff corner reads metres too high across the cell, which
+   * blocked the line of sight from a low shore in an early version of the mirror's visibility gate.)
+   */
+  heightAt(x: number, z: number): number | null {
+    const pos = this.blockAt(x, z);
+    if (!pos) return null;
+    return this.surfaceAt(pos);
+  }
+
+  /** Whether the terrain at world (x, z) stands above y (false where no block is loaded): the line-of-sight test. */
+  terrainAbove(x: number, z: number, y: number): boolean {
+    const pos = this.blockAt(x, z);
+    if (!pos || y >= this.lastMaxY) return false; // above the block's highest vertex: no interpolation needed
+    return this.surfaceAt(pos) > y;
+  }
+
+  /** The surface height under the point blockAt last resolved. */
+  private surfaceAt(pos: Float32Array): number {
+    const lx = this.lx, lz = this.lz;
+    const col = Math.min(BV - 1, Math.max(0, Math.floor(lx))), row = Math.min(BV - 1, Math.max(0, Math.floor(lz)));
+    const fx = Math.min(1, Math.max(0, lx - col)), fz = Math.min(1, Math.max(0, lz - row));
+    const iSW = (col * (BV + 1) + row) * 3 + 1, iSE = iSW + (BV + 1) * 3, iNW = iSW + 3, iNE = iSE + 3;
+    const hSW = pos[iSW], hSE = pos[iSE], hNW = pos[iNW], hNE = pos[iNE];
+    if (computeCellSplitDir(this.lastBx, this.lastBy, col, row)) {
+      return fx + fz <= 1 ? hSW + (hSE - hSW) * fx + (hNW - hSW) * fz : hNE + (hNW - hNE) * (1 - fx) + (hSE - hNE) * (1 - fz);
+    }
+    return fz >= fx ? hSW + (hNE - hNW) * fx + (hNW - hSW) * fz : hSW + (hSE - hSW) * fx + (hNE - hSE) * fz;
+  }
+
+  /**
+   * The water surface height of the cell at world (x, z) (as summarize computes it: the highest water corner), or null
+   * for a dry cell or no loaded block. For the visibility gate's samples, which must land on water at H.
+   */
+  waterHeightAt(x: number, z: number): number | null {
+    const pos = this.blockAt(x, z);
+    if (!pos) return null;
+    const b = this.lastBlock!;
+    const col = Math.min(BV - 1, Math.max(0, Math.floor(this.lx))), row = Math.min(BV - 1, Math.max(0, Math.floor(this.lz)));
+    const ci = col * BV + row;
+    if (!isWaterType(b.cellTerrainTypes[ci])) return null;
+    const i00 = (col * (BV + 1) + row) * 3 + 1, i10 = i00 + (BV + 1) * 3, i01 = i00 + 3, i11 = i10 + 3;
+    const c0 = pos[i00], c1 = pos[i10], c2 = pos[i11], c3 = pos[i01]; // SW, SE, NE, NW (cellCornerTerrainTypes order)
+    const t = b.cellCornerTerrainTypes, o = ci * 4;
+    let h = -Infinity;
+    if (isWaterType(t[o])) h = c0;
+    if (isWaterType(t[o + 1]) && c1 > h) h = c1;
+    if (isWaterType(t[o + 2]) && c2 > h) h = c2;
+    if (isWaterType(t[o + 3]) && c3 > h) h = c3;
+    return h === -Infinity ? Math.max(c0, c1, c2, c3) : h;
+  }
+
+  // One-entry cache for the lookups above: consecutive line-of-sight points mostly stay in one block.
+  private lastId = -1;
+  private lastBx = 0;
+  private lastBy = 0;
+  private lastBlock: GfxTerrainBlock | null = null;
+  private lastMaxY = -Infinity;
+  private lastVersion = -1;
+  private lx = 0;
+  private lz = 0;
+  /** The block's vertex positions under world (x, z), with the block-local cell coordinates in lx, lz; null if unloaded. */
+  private blockAt(x: number, z: number): Float32Array | null {
+    const bx = Math.floor(x / (BV * FIELD_SPACING_M)), by = Math.floor(z / (BV * FIELD_SPACING_M));
+    const id = idOf(bx, by);
+    if (id !== this.lastId || this.lastVersion !== this.blockVersion) {
+      this.lastId = id;
+      this.lastBx = bx & 0xff;
+      this.lastBy = by & 0xff;
+      this.lastVersion = this.blockVersion;
+      const e = this.blocks.get(id);
+      this.lastBlock = e?.block ?? null;
+      this.lastMaxY = e?.maxY ?? -Infinity;
+    }
+    if (!this.lastBlock) return null;
+    this.lx = x / FIELD_SPACING_M - bx * BV;
+    this.lz = z / FIELD_SPACING_M - by * BV;
+    return this.lastBlock.geometry.positions;
   }
 
   hasBlock(id: number): boolean { return this.blocks.has(id); }
@@ -130,7 +217,11 @@ export class WaterField {
         this.cOwner[c] = id;
       }
     }
-    this.blocks.set(id, { block, summary: summarize(id, block) });
+    let maxY = -Infinity;
+    const p = block.geometry.positions;
+    for (let i = 1; i < p.length; i += 3) if (p[i] > maxY) maxY = p[i];
+    this.blocks.set(id, { block, summary: summarize(id, block), maxY });
+    this.blockVersion++;
     if (waterChanged) this.flowDirty = true;
     this.recomputeShore(bx, by);
     this.queueNeighbourShore(bx, by);
@@ -142,6 +233,7 @@ export class WaterField {
    */
   removeBlock(id: number): void {
     if (!this.blocks.delete(id)) return;
+    this.blockVersion++;
     const bx = blockXOf(id), by = blockYOf(id);
     let waterChanged = false;
     let freed = false;
@@ -169,10 +261,8 @@ export class WaterField {
     if (freed) {
       // Every loaded block whose footprint touches this one's texels: on the torus, a block offset by -1, 0 or +1 blocks
       // (mod the torus width) on both axes. That is the 8 neighbours plus any alias.
-      const nb = this.n / BV;
-      const near = (d: number): boolean => { const m = ((d % nb) + nb) % nb; return m <= 1 || m === nb - 1; };
       for (const [oid, o] of this.blocks) {
-        if (!near(blockXOf(oid) - bx) || !near(blockYOf(oid) - by)) continue;
+        if (!this.torusNear(blockXOf(oid), blockYOf(oid), bx, by)) continue;
         if (this.reclaim(oid, o.block)) waterChanged = true;
       }
     }
@@ -219,15 +309,25 @@ export class WaterField {
 
   // ---------------------------------------------------------------------------------------------------- shore
 
+  /**
+   * True when blocks (ax, ay) and (bx, by) touch on the torus: within one block on both axes once wrapped mod the torus
+   * width (the 8 world neighbours, the block itself, and any alias of those). A shore window reads texels, not blocks,
+   * so a change to an ALIAS of a neighbour reaches a block's shore exactly as a change to the neighbour does.
+   */
+  private torusNear(ax: number, ay: number, bx: number, by: number): boolean {
+    const nb = this.n / BV;
+    const near = (d: number): boolean => { const m = ((d % nb) + nb) % nb; return m <= 1 || m === nb - 1; };
+    return near(ax - bx) && near(ay - by);
+  }
+
+  /** Queue the shore of every other loaded block that touches (bx, by) on the torus (world neighbours and aliases). */
   private queueNeighbourShore(bx: number, by: number): void {
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        if (dx === 0 && dz === 0) continue;
-        const id = idOf(bx + dx, by + dz);
-        if (!this.blocks.has(id) || this.shoreQueued.has(id)) continue;
-        this.shoreQueued.add(id);
-        this.shoreQueue.push(id);
-      }
+    const self = idOf(bx, by);
+    for (const id of this.blocks.keys()) {
+      if (id === self || this.shoreQueued.has(id)) continue;
+      if (!this.torusNear(blockXOf(id), blockYOf(id), bx, by)) continue;
+      this.shoreQueued.add(id);
+      this.shoreQueue.push(id);
     }
   }
 
