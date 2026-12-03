@@ -70,5 +70,14 @@ export class FogEase {
   snap(v: number): void { this.cur = this.from = this.to = v; }
 }
 
-/** Shared mutable far state: the horizon installer writes the ring edge and reads the fog end; haze writes the fog end. */
-export const farState: { ringOuterM: number | null; fogEndM: number } = { ringOuterM: null, fogEndM: 2400 };
+/**
+ * Shared mutable far state. The horizon installer writes the ring edge (`ringOuterM`); haze writes the rest.
+ * - `fogEndM`: the fog end the fog actually shows (the extension's last returned far, on the sky's fog-tick cadence).
+ * - `fogGoalM`: the fog end haze is easing toward (retail while haze is released or easing back).
+ * - `fogGoalRingM`: the ringOuterM haze computed that goal with (null: a no-ring goal, or haze released).
+ * The horizon ring, after a shed, hides once its edge is unpublished, haze's goal no longer uses it (fogGoalRingM null), and
+ * the fog shown has reached that goal: |fogEndM - fogGoalM| < 1 (horizon/index.ts).
+ */
+export const farState: { ringOuterM: number | null; fogEndM: number; fogGoalM: number; fogGoalRingM: number | null } = {
+  ringOuterM: null, fogEndM: 2400, fogGoalM: 2400, fogGoalRingM: null,
+};

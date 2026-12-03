@@ -97,8 +97,8 @@ describe('fog reach math', () => {
     e.set(6000);
     expect(e.step(0.5)).toBe(4200);
   });
-  it('farState starts with no ring and the retail Sunny fog end', () => {
-    expect(farState).toEqual({ ringOuterM: null, fogEndM: 2400 });
+  it('farState starts with no ring, the retail Sunny fog end, and a no-ring Sunny goal', () => {
+    expect(farState).toEqual({ ringOuterM: null, fogEndM: 2400, fogGoalM: 2400, fogGoalRingM: null });
   });
 });
 

@@ -134,6 +134,7 @@ export function createHazeInstaller(
       fresh = false;
       ease.snap(retailFar);
       target = retailFar;
+      farState.fogGoalM = retailFar; farState.fogGoalRingM = null;
       if (now) {
         host?.restoreRetailFog?.();
         holdLeft = 0; applied = 0; farState.fogEndM = retailFar; setPlane(null);
@@ -212,10 +213,12 @@ export function createHazeInstaller(
           ? effectiveFogEnd({ retailFar, target: scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar), drawDistanceBlocks: env.effectiveDrawDistance(), loadedDrawDistanceBlocks: env.loadedDrawDistance(), ringOuterM: farState.ringOuterM })
           : retailFar;
         if (Math.abs(goal - target) >= 1) { target = goal; ease.set(goal); }
+        farState.fogGoalM = target; farState.fogGoalRingM = farState.ringOuterM;
         if (!engaged) { host.setFogExtension(extension); engaged = true; fresh = true; holdLeft = 0; /* applied kept: the fog may still show the last value until the next tick */ }
       } else {
         if (!engaged) { lastReason = guard; return; }
         if (Math.abs(retailFar - target) >= 1) { target = retailFar; ease.set(retailFar); }
+        farState.fogGoalM = target; farState.fogGoalRingM = null;
       }
       ease.step(dt);
       if (Math.abs(ease.value - target) < 1) ease.snap(target);
@@ -238,7 +241,7 @@ export function createHazeInstaller(
       if (!e.haze) dropProbe();
       if (sameEffects(e, NO_EFFECTS)) {
         if (engaged || holdLeft > 0 || farState.fogEndM !== retailFar) release(true);
-        else setPlane(null);
+        else { setPlane(null); farState.fogGoalM = retailFar; farState.fogGoalRingM = null; }
         applied = 0;
         lastT = null;
       }
