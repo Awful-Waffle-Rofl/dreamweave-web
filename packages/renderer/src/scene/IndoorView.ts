@@ -43,6 +43,7 @@
  */
 import * as THREE from 'three';
 import { makeGatePortalPoly, type GatePlane, type SurfaceView } from '../world/buildingCells.js';
+import { PORTAL_PUNCH_STENCIL_BIT } from '../world/PortalPunch.js';
 
 /** Which pass a top-level scene child draws in: the landscape backdrop, the viewer's cells, or both (lights). */
 export type IndoorPass = 'outside' | 'inside' | 'both';
@@ -506,6 +507,12 @@ export interface IndoorViewRenderer {
   setScissor?(x: number, y: number, width: number, height: number): void;
   setScissorTest?(on: boolean): void;
   getScissorTest?(): boolean;
+  /**
+   * BUG.cell-floor-terrain-fight - the cell pass draws with every pixel's punch bit set (no doorway clip):
+   * the stencil clear value it uses, and the depth + stencil clear after the backdrop.
+   */
+  clear?(color?: boolean, depth?: boolean, stencil?: boolean): void;
+  state?: { buffers: { stencil: { setClear(stencil: number): void } } };
 }
 
 /** At most this many scissored cell renders a frame (each is a render() call); further rectangles merge into the last. */
@@ -655,17 +662,34 @@ export function renderIndoorView(
   const infoAutoReset = info?.autoReset ?? false;
   const scissorWas = renderer.getScissorTest?.() ?? false;
   let scissored = false;
+  let stencilClearSet = false;
   try {
     scene.matrixWorldAutoUpdate = false;
     camera.matrixWorldAutoUpdate = false;
     if (info && infoAutoReset && (backdrop || groups.length > 1)) { info.reset(); info.autoReset = false; }
+    // BUG.cell-floor-terrain-fight - a building cell seen from outdoors is held to its punched doorway
+    // (PortalPunch.setCellStencilClip); the viewer's own cells draw whole here, as DrawInside draws them,
+    // so the cell pass starts with the punch bit set on every pixel: its clear (Clear(4) after the backdrop,
+    // or the first cell render's own auto clear when there is no backdrop) clears the stencil to that bit.
+    const stencilClip = !!(renderer.state && renderer.clear);
     if (backdrop) {
       for (let i = 0; i < n; i++) kids[i].visible = shown[i] && pass[i] < 0;
       showPads(insideLights);
       renderer.render(scene, camera);
       renderer.autoClear = false;
-      renderer.clearDepth();
+      if (stencilClip) {
+        renderer.state!.buffers.stencil.setClear(PORTAL_PUNCH_STENCIL_BIT);
+        stencilClearSet = true;
+        renderer.clear!(false, true, true);
+      } else {
+        renderer.clearDepth();
+      }
       scene.background = null;
+    } else if (stencilClip) {
+      renderer.state!.buffers.stencil.setClear(PORTAL_PUNCH_STENCIL_BIT);
+      stencilClearSet = true;
+      // A caller that clears the frame itself (autoClear off) did so at the old value: clear the stencil here.
+      if (!renderer.autoClear) renderer.clear!(false, false, true);
     }
     for (let g = 0; g < groups.length; g++) {
       for (let i = 0; i < n; i++) kids[i].visible = shown[i] && (pass[i] === g || pass[i] === PASS_BOTH);
@@ -684,6 +708,7 @@ export function renderIndoorView(
     if (info) info.autoReset = infoAutoReset;
     scene.background = background;
     renderer.autoClear = autoClear;
+    if (stencilClearSet) renderer.state!.buffers.stencil.setClear(0);
     if (scissored && size) { renderer.setScissor!(0, 0, size.x, size.y); renderer.setScissorTest!(scissorWas); }
     for (let i = 0; i < n; i++) kids[i].visible = shown[i];
     showPads(0);

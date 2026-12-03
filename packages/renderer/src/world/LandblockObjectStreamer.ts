@@ -1074,7 +1074,7 @@ export class LandblockObjectStreamer {
             block.objects.push(mesh);
           }
           return mesh;
-        }));
+        }, (portalIndex) => punchPolys.get(portalIndex)?.length ?? 0));
       }
       block.cells = { meshes: new Map(), stabSet, gates: blockGates };
 

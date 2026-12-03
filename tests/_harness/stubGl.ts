@@ -30,6 +30,10 @@ export interface StubGlLog {
   draws: number;
   /** Programs whose link result was first queried (each one a synchronous link wait on a real driver). */
   linkWaits: number;
+  /** The stencil clear value (clearStencil) in force at each clear(), parallel to `clears`. */
+  clearStencilValues: number[];
+  /** The stencil state at each draw call: test on/off and the last stencilFunc (func, ref, mask). */
+  drawStencil: Array<{ test: boolean; func: number; ref: number; mask: number }>;
 }
 
 export interface StubGlOptions {
@@ -60,7 +64,11 @@ const REAL_CONSTANTS: Record<string, number> = {
 };
 
 export function createStubGl(width = 64, height = 64, opts: StubGlOptions = {}): StubGl {
-  const log: StubGlLog = { clears: [], programsCreated: 0, programSwitches: 0, draws: 0, linkWaits: 0 };
+  const log: StubGlLog = { clears: [], programsCreated: 0, programSwitches: 0, draws: 0, linkWaits: 0, clearStencilValues: [], drawStencil: [] };
+  let stencilClear = 0;
+  let stencilTest = false;
+  let stencilFunc = { func: 0, ref: 0, mask: 0xffffffff };
+  const drew = (): void => { log.draws++; log.drawStencil.push({ test: stencilTest, ...stencilFunc }); };
   const exts = new Set(opts.extensions ?? []);
   /** Linked programs whose result nobody has asked for yet. */
   const unwaited = new WeakSet<object>();
@@ -112,11 +120,15 @@ export function createStubGl(width = 64, height = 64, opts: StubGlOptions = {}):
     createProgram: () => { log.programsCreated++; return {}; },
     linkProgram: (program: object) => { unwaited.add(program); },
     useProgram: () => { log.programSwitches++; },
-    clear: (mask: number) => { log.clears.push(mask); },
-    drawElements: () => { log.draws++; },
-    drawArrays: () => { log.draws++; },
-    drawElementsInstanced: () => { log.draws++; },
-    drawArraysInstanced: () => { log.draws++; },
+    clear: (mask: number) => { log.clears.push(mask); log.clearStencilValues.push(stencilClear); },
+    clearStencil: (s: number) => { stencilClear = s; },
+    enable: (cap: number) => { if (cap === C('STENCIL_TEST')) stencilTest = true; },
+    disable: (cap: number) => { if (cap === C('STENCIL_TEST')) stencilTest = false; },
+    stencilFunc: (func: number, ref: number, mask: number) => { stencilFunc = { func, ref, mask }; },
+    drawElements: drew,
+    drawArrays: drew,
+    drawElementsInstanced: drew,
+    drawArraysInstanced: drew,
     createShader: () => ({}),
     createBuffer: () => ({}),
     createTexture: () => ({}),
@@ -150,7 +162,10 @@ export function createStubGl(width = 64, height = 64, opts: StubGlOptions = {}):
 
   return {
     gl: proxy, canvas, log,
-    reset() { log.clears.length = 0; log.programsCreated = 0; log.programSwitches = 0; log.draws = 0; log.linkWaits = 0; },
+    reset() {
+      log.clears.length = 0; log.programsCreated = 0; log.programSwitches = 0; log.draws = 0; log.linkWaits = 0;
+      log.clearStencilValues.length = 0; log.drawStencil.length = 0;
+    },
   };
 }
 

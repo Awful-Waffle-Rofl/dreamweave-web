@@ -248,7 +248,8 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, objectCellDrawn, type SurfaceView} from './world/buildingCells.js';
+  applySurfaceCellVisibility, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+import { setCellStencilClip } from './world/PortalPunch.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -2949,6 +2950,14 @@ async function main() {
   let surfaceCellZeroFrames = 0;          // debounce for transient containment misses
   // CORE.14.b.1 — reused per-frame view state for portal gating (alloc-free)
   let surfacePortalGatingEnabled = true; // acDebug A/B toggle for verification
+  // BUG.cell-floor-terrain-fight - building cells seen from outdoors draw only inside their punched
+  // doorway (buildingCells.SurfaceCellClip); acDebug.setDoorwayClip is the A/B toggle.
+  let surfaceCellClipEnabled = true;
+  const surfaceCellClip: SurfaceCellClip<THREE.Object3D> = { enabled: true, set: (mesh, on) => { setCellStencilClip(mesh, on); } };
+  /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
+  function releaseSurfaceCellClips(): void {
+    for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
+  }
   const surfaceCamPos = new THREE.Vector3();
   const surfacePvs = new Set<number>();
   const surfaceView: SurfaceView = {
@@ -2969,7 +2978,7 @@ async function main() {
   function updateSurfaceCellVisibility(acX: number, acY: number, acZ: number): void {
     // The sealed-interior toggle owns global visibility while it is active
     // (landscape hidden) — do not fight its hidden-object bookkeeping.
-    if (!landblockObjects.landscapeVisible) return;
+    if (!landblockObjects.landscapeVisible) { releaseSurfaceCellClips(); return; }
 
     let found = 0;
     if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
@@ -3021,8 +3030,9 @@ async function main() {
     const cam = sceneManager.camera;
     cam.updateMatrixWorld();
     cameraGateView(cam, surfaceView);
+    surfaceCellClip.enabled = surfaceCellClipEnabled;
     applySurfaceCellVisibility(surfaceCellRegistry, playerBlockKey, surfacePvs,
-      surfacePortalGatingEnabled ? surfaceView : undefined);
+      surfacePortalGatingEnabled ? surfaceView : undefined, surfaceCellClip);
   }
   // BUG.bunker-terrain-over-stairs — retail keys its indoor draw on the
   // VIEWER's cell (SmartBox::RenderNormalMode @ 00453aa0): with the camera in
@@ -17456,6 +17466,34 @@ async function main() {
       },
       /** CORE.14.b.1 — A/B toggle for the doorway-gate rule (verification). */
       setPortalGating: (on: boolean) => { surfacePortalGatingEnabled = !!on; return surfacePortalGatingEnabled; },
+      /**
+       * BUG.cell-floor-terrain-fight - every loaded building doorway (AC world coords): its block, centre, the
+       * plane normal pointing to the side it opens from, whether its punch is complete (clips its cells), and
+       * how many of its cells are drawn and held to the punch now.
+       */
+      doorways: () => {
+        const out: Array<{ block: number; x: number; y: number; z: number; nx: number; ny: number; nz: number; complete: boolean; polys: number; cells: number[]; drawn: number; clipped: number }> = [];
+        for (const [blockKey, block] of surfaceCellRegistry) {
+          for (const gate of block.gates ?? []) {
+            const p = gate.polys[0];
+            const sign = p && !p.requirePositive ? -1 : 1;
+            let drawn = 0, clipped = 0;
+            for (const c of gate.cells) {
+              const m = block.meshes.get(c);
+              if (m?.visible) drawn++;
+              if (m && m.userData.portalPunchClip === true) clipped++;
+            }
+            out.push({
+              block: blockKey, x: p?.center.x ?? NaN, y: p?.center.y ?? NaN, z: p?.center.z ?? NaN,
+              nx: (p?.plane.nx ?? 0) * sign, ny: (p?.plane.ny ?? 0) * sign, nz: (p?.plane.nz ?? 0) * sign,
+              complete: !!gate.punchComplete, polys: gate.polys.length, cells: gate.cells, drawn, clipped,
+            });
+          }
+        }
+        return out;
+      },
+      /** BUG.cell-floor-terrain-fight - A/B: hold outdoor-seen building cells to their punched doorways (default on). */
+      setDoorwayClip: (on: boolean) => { surfaceCellClipEnabled = !!on; return surfaceCellClipEnabled; },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
