@@ -112,6 +112,25 @@ export function fovForViewDistanceRatio(fovDeg: number, ratio: number): number {
   return Math.min(179, (half * 360) / Math.PI);
 }
 
+/** Smallest near plane (metres) the portal zoom may shrink to. */
+export const ZOOM_NEAR_FLOOR = 1e-4;
+
+/**
+ * The near-plane distance that keeps the near clip's screen footprint what it
+ * is at the game's own FOV when the vertical FOV changes from `baseFovDeg` to
+ * `zoomedFovDeg`: near scales by tan(base/2) / tan(zoomed/2). Without this the
+ * portal-arrival zoom (up to 179 degrees) clips floor geometry closer than the
+ * fixed near plane, and that clipped region covers a large share of the screen
+ * and shows the clear colour. The price is depth precision, confined to the
+ * zoom's brief duration, when distant geometry is compressed to the centre.
+ * Clamped to [ZOOM_NEAR_FLOOR, baseNear]; never grows past the base.
+ */
+export function nearForFovChange(baseNear: number, baseFovDeg: number, zoomedFovDeg: number): number {
+  const scaled = (baseNear * Math.tan((baseFovDeg * Math.PI) / 360)) / Math.tan((zoomedFovDeg * Math.PI) / 360);
+  if (!Number.isFinite(scaled)) return baseNear;
+  return Math.min(baseNear, Math.max(ZOOM_NEAR_FLOOR, scaled));
+}
+
 /** What the renderer and HUD should show at one moment. */
 export interface TeleportAnimFrame {
   state: TeleportAnimState;
