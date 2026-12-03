@@ -14,6 +14,7 @@
  * Every engine test drives the real AgentApi and RoutineEngine on the FakeHost (tests/_harness/agentFake.ts).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PropertyFloat, PropertyInt, SkillId } from '../packages/shared/src/index.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { NAV_IDLE_MS } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { generateLoadout, type LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
@@ -130,6 +131,9 @@ describe('buildAutoProfile', () => {
     expect(p.settings?.EnableLooting).toBe(false);
     expect(p.settings?.AttackDistance).toBe(10);
     expect(p.settings?.EnableNav).toBe(false);
+    // Fletching is auto-play's own (ammoCraftStep): VTank's AutoCraftItems stays off.
+    expect(p.settings?.AutoCraftItems).toBe(false);
+    expect(p.settings?.DreamWeaveAmmoCraft).toBe(true);
     expect(p.routes).toEqual([]);
     expect(p.navRoute).toBeUndefined();
     expect(p.vtank?.items).toEqual(loadout.items);
@@ -232,6 +236,28 @@ describe('Auto Fight on the real engine', () => {
   };
   const monster = (guid: number, y: number, over: Record<string, unknown> = {}) => host.add({ guid, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y, ...over });
   const attacked = (g: number) => host.sent.some((x) => x.startsWith(`attack ${g.toString(16)} `));
+
+  it('heals through VTank recharge below 75% health (kit on yourself at 70%, none at 80%)', async () => {
+    melee();
+    const KIT = 0x50000a30;
+    host.inv = [...host.inv, { guid: KIT, name: 'Healing Kit', where: 'main pack', stack: 3 }] as never;
+    host.appraisalDatas.set(KIT, {
+      int: { [PropertyInt.BoosterEnum]: 2, [PropertyInt.BoostValue]: 100, [PropertyInt.ItemUseable]: 2228232, [PropertyInt.Structure]: 50 },
+      float: { [PropertyFloat.HealkitMod]: 1.6 }, string: {}, bool: {}, did: {}, spells: [],
+    });
+    host.appraised.push(KIT);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(HEAVY, 'Heavy Weapons'), { ...skill(SkillId.Healing, 'Healing'), base: 400, buffed: 400 }];
+    host.me.health = { current: 35, max: 50 }; // 70 %
+    api.routine.start(buildAutoProfile({ items: [], consumables: ['Healing Kit'], unexamined: [] }));
+    await step(3000);
+    expect(host.sent.some((x) => x.startsWith(`usewith ${KIT.toString(16)} `) || x === `use ${KIT.toString(16)}`), api.routine.history().join('\n')).toBe(true);
+    api.routine.stop();
+    host.sent.length = 0;
+    host.me.health = { current: 40, max: 50 }; // 80 %
+    api.routine.start(buildAutoProfile({ items: [], consumables: ['Healing Kit'], unexamined: [] }));
+    await step(3000);
+    expect(host.sent.filter((x) => x.startsWith('use'))).toEqual([]);
+  });
 
   it('melee: a monster at 9.5 m with an open line is attacked', async () => {
     melee();

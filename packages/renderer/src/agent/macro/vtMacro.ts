@@ -38,7 +38,8 @@ import { blowPoints, buildCombatFamilies, indexMonsterTable, petUnusable, planCo
 import { FellowManager } from './fellowManager.ts';
 import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
-import { idleCraftCategory, indexRecipes, planCraft, type CraftRow } from './craftPlan.ts';
+import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftStep } from './craftPlan.ts';
+import { planAmmoCraft } from '../../dreamweave/autoplay/ammoCraft.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
@@ -285,6 +286,11 @@ export class VtMacro {
       const s = step.split;
       return { label: `craft: ${step.why}`, run: async () => { const r = this.api.splitStack(s.guid, 1); this.craftAt = r.ok ? this.now() - 2000 : this.now(); return r; } };
     }
+    return this.runCraft(step);
+  }
+
+  /** One craft: the parts used on each other, then the server's "chance of success" confirmation answered. */
+  private runCraft(step: CraftStep): VtStep {
     return { label: `craft: ${step.why}`, run: async () => {
       this.craftAt = this.now();
       const res = this.api.useOn(step.first.guid, step.second.guid);
@@ -297,6 +303,32 @@ export class VtMacro {
       }
       return res;
     } };
+  }
+
+  /**
+   * DreamWeave fork, auto-play only (profile.ts sets DreamWeaveAmmoCraft): when carried ammo for the wielded launcher runs
+   * low, craft the best ammo the character can make at 75%+ (ammoCraft.ts). Read straight from the settings, not through
+   * opt(): that throws for a name vtOption does not know. Shares craftStep's recipe load, 3 s gate and peace-mode switch.
+   */
+  private ammoCraftStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, stance: Stance): VtStep | null {
+    const flag = Object.entries(settings).find(([k]) => k.toLowerCase() === 'dreamweaveammocraft');
+    if (!flag || flag[1] !== true) return null;
+    if (!this.recipes) {
+      if (!this.recipesAsked) { this.recipesAsked = true; void this.api.craftTable().then((t) => { this.recipes = indexRecipes(t ?? []); }); }
+      return null;
+    }
+    if (!this.recipes.size || this.now() - this.craftAt < 3000 || this.api.packSlots()?.free === 0) return null;
+    const step = planAmmoCraft({
+      recipes: this.recipes, skills: this.api.skillList(),
+      items: this.api.inventory().map((i) => ({
+        guid: i.guid, name: i.name, where: i.where,
+        ...(i.stack !== undefined ? { stack: i.stack } : {}), ...(i.itemType !== undefined ? { itemType: i.itemType } : {}),
+        ...(i.ammoType !== undefined ? { ammoType: i.ammoType } : {}), ...(i.fits !== undefined ? { fits: i.fits } : {}), ...(i.slot !== undefined ? { slot: i.slot } : {}),
+      })),
+    });
+    if (!step) return null;
+    if (stance !== 'peace') return { label: `craft: to make ${step.result}: switching to peace mode`, run: () => this.switchMode(p, 'peace') };
+    return this.runCraft(step);
   }
   /** Monsters a spell couldn't reach ("no line of fire"), set aside until then (VTank moves on to another target). */
   private blocked = new Map<number, number>();
@@ -1391,7 +1423,7 @@ export class VtMacro {
     // 8. Nothing to fight: crafting (AutoCraftItems, in peace mode), SpellCompMin-Idle pea splitting and
     // the idle buff top-off (IdleBuffTopoff: VTank's BuffSelfIdle, after Attack).
     if (hasTarget) return null;
-    const craft = this.craftStep(p, settings, stance, ctx.idle);
+    const craft = this.craftStep(p, settings, stance, ctx.idle) ?? this.ammoCraftStep(p, settings, stance);
     if (craft) return craft;
     if (!ctx.idle) return null;
     // VTank's idle band: SplitPeasIdle, CraftFoodIdle, RefillPetChargesIdle, then BuffSelfIdle.

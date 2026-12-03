@@ -2,11 +2,16 @@
  * Auto-play ammo fletching planner (docs/superpowers/specs/2026-12-02-autoplay-fletching-design.md).
  */
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlanSkill } from '../packages/shared/src/index.ts';
 import { FLETCHING_SKILL, indexRecipes, type CraftRow } from '../packages/renderer/src/agent/macro/craftPlan.ts';
 import EOL from '../packages/renderer/src/agent/macro/crafts/eol.ts';
 import { AMMO_TYPE_BY_NAME } from '../packages/renderer/src/dreamweave/autoplay/ammoTypes.ts';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { ALL_MODULES_OFF, emptyVtankData } from '../packages/shared/src/routines/index.ts';
+import type { RoutineProfile } from '../packages/shared/src/index.ts';
+import { buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
+import { FakeHost, run } from './_harness/agentFake.ts';
 import { fletchChance, planAmmoCraft, type AmmoCraftItem } from '../packages/renderer/src/dreamweave/autoplay/ammoCraft.ts';
 
 const rows = JSON.parse(EOL) as CraftRow[];
@@ -88,5 +93,64 @@ describe('planAmmoCraft (auto-play fletching, owner rules 2026-12-02)', () => {
     const { ammoType: _a, ...unexamined } = bow;
     expect(() => plan([unexamined, ...parts], fletcher(300))).not.toThrow();
     expect(plan([unexamined, ...parts], fletcher(300))).toBeNull();
+  });
+});
+
+describe('auto-play crafts ammo (vtMacro, through the agent API)', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  const HEADS = 0x50000a10, SHAFTS = 0x50000a11;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    (host as unknown as { craftTable: () => Promise<CraftRow[]> }).craftTable = async () => rows;
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => fletcher(120);
+    (host as unknown as Record<string, unknown>).spellTableData = () => ({ spells: new Map() });
+    host.inv = [
+      { guid: 0x50000a01, name: 'Yew Longbow', where: 'equipped', slot: 'MissileWeapon', itemType: 0x100, ammoType: 1 },
+      { guid: HEADS, name: 'Bundle of Arrowheads', where: 'main pack', stack: 1 },
+      { guid: SHAFTS, name: 'Bundle of Arrowshafts', where: 'main pack', stack: 1 },
+    ] as never;
+    // The success confirmation the server pops after the use: the macro answers Yes.
+    const use = host.useWithTarget.bind(host);
+    host.useWithTarget = (a: number, b: number) => { const r = use(a, b); host.dialogList.push({ text: 'You have a 90 percent chance of using Bundle of Arrowheads on Bundle of Arrowshafts.', buttons: ['Yes', 'No'] }); return r; };
+  });
+  afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
+  const step = async (ms: number) => { for (let t = 0; t < ms; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
+  const loadout = { items: [], consumables: [], unexamined: [] };
+  const usewith = () => host.sent.filter((x) => x.startsWith('usewith'));
+
+  it('crafts between fights and answers the success dialog', async () => {
+    api.routine.start(buildAutoProfile(loadout));
+    await step(3000);
+    expect(host.sent).toContain(`usewith ${HEADS.toString(16)} ${SHAFTS.toString(16)}`);
+    expect(host.dialogList).toEqual([]);
+  });
+
+  it('full pack: no craft', async () => {
+    host.freeSlots = 0;
+    api.routine.start(buildAutoProfile(loadout));
+    await step(3000);
+    expect(usewith()).toEqual([]);
+  });
+
+  it('3 s gate: with the ingredients left in place, no second craft within 2900 ms', async () => {
+    api.routine.start(buildAutoProfile(loadout));
+    for (let i = 0; i < 60 && !usewith().length; i++) await step(100);
+    expect(usewith()).toHaveLength(1);
+    host.sent.length = 0;
+    await step(2800);
+    expect(usewith()).toEqual([]);
+    await step(1500);
+    expect(usewith().length).toBeGreaterThanOrEqual(1); // positive control: the gate opens again
+  });
+
+  it('other profiles unchanged: the same inventory under a VTank profile with no consumables does not craft', async () => {
+    const data = emptyVtankData();
+    const other = { name: 'Other', modules: { ...ALL_MODULES_OFF, combat: true, buffs: true, vitals: true }, initialState: 'Default', states: [{ name: 'Default', rules: [] }], loot: [], buffSets: [], routes: [], macro: true, settings: { EnableBuffing: false }, vtank: data } as RoutineProfile;
+    api.routine.start(other);
+    await step(3000);
+    expect(usewith()).toEqual([]);
   });
 });

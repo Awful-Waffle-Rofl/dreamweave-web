@@ -24,7 +24,8 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEn
     ...(patrol ? { navRoute: patrol.name } : {}),
     macro: true,
     ruleFiring: 'once',
-    settings: { EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol },
+    // AutoCraftItems off: VTank's item crafting is replaced by the macro's ammoCraftStep (DreamWeaveAmmoCraft, vtMacro.ts).
+    settings: { EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: true },
     vtank: { ...emptyVtankData(), items: [...loadout.items], consumables: [...loadout.consumables] },
   };
 }
