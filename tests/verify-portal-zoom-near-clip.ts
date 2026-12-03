@@ -1,0 +1,54 @@
+/**
+ * Portal arrival zoom: the world camera's near plane scales with the FOV so the
+ * floor beside the camera is not clipped (a black band at ~179 degrees).
+ */
+import { describe, it, expect } from 'vitest';
+import { SceneManager, RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
+import { nearForFovChange, ZOOM_NEAR_FLOOR } from '../packages/renderer/src/effects/PortalSpaceModel.js';
+
+const tanHalf = (deg: number): number => Math.tan((deg * Math.PI) / 360);
+
+describe('nearForFovChange', () => {
+  it('returns the base near at equal FOVs', () => {
+    expect(nearForFovChange(0.1, 70, 70)).toBeCloseTo(0.1, 12);
+  });
+  it('scales by tan ratio for a 179 degree zoom from 70', () => {
+    const want = (0.1 * Math.tan((35 * Math.PI) / 180)) / Math.tan((89.5 * Math.PI) / 180);
+    expect(Math.abs(nearForFovChange(0.1, 70, 179) - want)).toBeLessThan(1e-9);
+  });
+  it('clamps to the floor and never exceeds the base', () => {
+    expect(nearForFovChange(0.1, 1, 179.9999999)).toBe(ZOOM_NEAR_FLOOR);
+    expect(nearForFovChange(0.1, 70, 30)).toBe(0.1);
+  });
+});
+
+describe('SceneManager portal zoom near plane', () => {
+  /** Screen |y_ndc| of a floor point h below the camera, just past the near plane. */
+  function floorNdc(sm: SceneManager, h: number): number {
+    const f = 1 / tanHalf(sm.camera.fov);
+    return (h * f) / sm.camera.near;
+  }
+
+  it('shrinks near so floor geometry beyond it projects off-screen', () => {
+    const sm = new SceneManager();
+    sm.resize(1600, 900);
+    const baseFov = sm.camera.fov;
+    sm.setViewDistanceRatio(1000);
+    expect(sm.camera.fov).toBeGreaterThan(170);
+    expect(sm.camera.near).toBeLessThan(0.001);
+    expect(floorNdc(sm, 2)).toBeGreaterThanOrEqual(1);
+    sm.setViewDistanceRatio(null);
+    expect(sm.camera.near).toBe(RETAIL_ZNEAR);
+    expect(sm.camera.near).toBe(0.1);
+    expect(sm.camera.fov).toBeCloseTo(baseFov, 9);
+  });
+
+  it('keeps the near scaled across a resize mid-zoom', () => {
+    const sm = new SceneManager();
+    sm.resize(1600, 900);
+    sm.setViewDistanceRatio(1000);
+    sm.resize(1000, 900);
+    expect(sm.camera.near).toBeLessThan(0.001);
+    expect(floorNdc(sm, 2)).toBeGreaterThanOrEqual(1);
+  });
+});

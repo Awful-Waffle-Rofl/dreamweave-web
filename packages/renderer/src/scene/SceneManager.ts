@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mirrorCameraX, installMirrorAwareCulling, type MirrorCullingRenderer } from './WorldMirror.js';
 import { retailVerticalFovDeg } from './RetailCamera.js';
-import { fovForViewDistanceRatio } from '../effects/PortalSpaceModel.js';
+import { fovForViewDistanceRatio, nearForFovChange } from '../effects/PortalSpaceModel.js';
 import { ProgramRetention, type RetainableProgram } from './ProgramRetention.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
@@ -132,6 +132,7 @@ export class SceneManager {
     // hidden top-level objects (HiddenSubtreeMatrixSkip.ts).
     installHiddenSubtreeMatrixSkip(this.scene);
     this.gameFovDeg = fov;
+    this.baseNear = near;
     this.camera = new THREE.PerspectiveCamera(fov, 1, near, far);
     // CORE.18 — the world is built with AC (x,y,z) → three (x,z,y), a
     // reflection; the world camera carries the one compensating mirror.
@@ -251,9 +252,21 @@ export class SceneManager {
   private applyGameFov(): void {
     const v = retailVerticalFovDeg(this.gameFovDeg, this.aspect);
     if (v !== null) {
-      this.camera.fov = this.viewDistanceRatio === null ? v : fovForViewDistanceRatio(v, this.viewDistanceRatio);
+      if (this.viewDistanceRatio === null) {
+        this.camera.fov = v;
+        this.camera.near = this.baseNear;
+      } else {
+        const zoomed = fovForViewDistanceRatio(v, this.viewDistanceRatio);
+        this.camera.fov = zoomed;
+        // The portal zoom opens the FOV to ~179 degrees; scale the near plane with it so
+        // the floor beside the camera is not clipped to the clear colour.
+        this.camera.near = nearForFovChange(this.baseNear, v, zoomed);
+      }
     }
   }
+
+  /** The un-zoomed near plane (constructor config or RETAIL_ZNEAR). */
+  private baseNear: number;
 
   /** SmartBox::SetOverrideFovDistance as g / v; null restores the game's own projection. */
   private viewDistanceRatio: number | null = null;
