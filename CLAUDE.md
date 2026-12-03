@@ -134,9 +134,10 @@ Read `NOTICE.md` for what this fork is and is not.
      The first run on a fresh profile imports the game files first (about 23 s).
      With the attached Windows Edge, keep the game files on the Windows drive: `AC_DW_FILES_DIR=/mnt/c/...` (the tool
      reads it from WSL) plus `AC_DW_FILES_DIR_BROWSER=C:\...` (the same folder as Edge spells it, e.g.
-     `C:\Turbine\Asheron's Call`). With `AC_DW_FILES_DIR=~/ace-dats` the default mapping (`wslpath -w`, a
-     `\\wsl.localhost` path; `tools/lib/dw-game-files.ts:130-140`) imported every file as empty and the login stopped
-     there [obs PR #149 live runs, "first-run import failed: client_portal.dat: the file is empty"].
+     `C:\Turbine\Asheron's Call`). With `AC_DW_FILES_DIR=~/ace-dats` and no `AC_DW_FILES_DIR_BROWSER`, Edge imported
+     every file as empty and the login stopped there [obs PR #149 live runs, "first-run import failed: client_portal.dat:
+     the file is empty"]. The agent's shell had `WSL_DISTRO_NAME` unset, so `browserDirFor`
+     (`tools/lib/dw-game-files.ts:133-142`) handed Edge the Linux path unmapped [obs `echo $WSL_DISTRO_NAME`, empty].
   5. Stop Vite and Edge by PID (Edge: the processes whose command line names the temp profile); leave a server and
      bridge you did not start running [obs live runs, PR #107].
 - When several agents or sessions may use the live stack at once, every live session (Vite, Edge and the login) also:
