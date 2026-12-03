@@ -508,6 +508,10 @@ export const warmPendingJs = (look: SceneLook | null): string => `(() => {
   // (Classic frees it, and every capture task ends in Classic). The mirror's gate and H read the field: on a half-built
   // field the gate sees a fraction of the water, and the shore and flow textures go on changing inside the capture task.
   if (wa && wa.field && typeof wa.field === 'object' && wa.field.idle === false) return false;
+  // The water sky capture compiles its programs asynchronously before its first full refresh (water/skyCapture.ts): until
+  // they are ready the reflection is the gradient, so a capture now would compare gradient against gradient.
+  const sk = wa ? wa.sky : null;
+  if (sk && typeof sk === 'object' && (sk.pendingCompiles > 0 || sk.reason === 'compiling')) return false;
   const m = wa ? wa.mirror : null;
   if (!m || typeof m !== 'object') return true;
   // Settled: nothing in flight, and the last frame's outcome is a steady one (rendered, reused, or a gate skip). A

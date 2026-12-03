@@ -760,12 +760,12 @@ describe('water installer: the field, the patch and the mirror wired together', 
 
   // ---------------------------------------------------------------- the real sky reflection (plan step 5)
 
-  /** A stub renderer for the sky capture: counts renders, keeps the state it is given. */
+  /** A stub renderer for the sky capture: counts renders and compiles (each settles at once), keeps the state it is given. */
   function skyRenderer() {
     let target: unknown = null; let face = 0; let mip = 0; let alpha = 1;
     const clear = new THREE.Color();
     const r = {
-      renders: 0,
+      renders: 0, compiles: 0,
       info: { render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 } },
       autoClear: true, autoClearColor: true, autoClearDepth: true, autoClearStencil: true, xr: { enabled: false },
       getRenderTarget: () => target, getActiveCubeFace: () => face, getActiveMipmapLevel: () => mip,
@@ -774,6 +774,7 @@ describe('water installer: the field, the patch and the mirror wired together', 
       setClearColor(c: THREE.Color, a = 1) { clear.copy(c); alpha = a; },
       getDrawingBufferSize: (o: THREE.Vector2) => o.set(1600, 1000), getPixelRatio: () => 1,
       render() { r.renders++; },
+      compileAsync() { r.compiles++; return { then(ok: () => void) { ok(); } }; },
     };
     return r;
   }
@@ -797,8 +798,12 @@ describe('water installer: the field, the patch and the mirror wired together', 
       r.ctrl.setPreset('medium');
       const cap = r.feature().sky!;
       expect(cap).not.toBeNull();
+      // The first capture frame compiles the capture's programs and renders nothing: no cube yet, so the gradient.
       r.hook().before!(r.ctx());
-      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value]).toEqual([6, 1, cap.texture]);
+      expect([r.gl.compiles, r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value]).toEqual([1, 0, 0, null]);
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { sky: unknown }).sky).toMatchObject({ reason: 'compiling', refreshes: 0, compiles: 1 });
+      r.hook().before!(r.ctx());
+      expect([r.gl.compiles, r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value]).toEqual([1, 6, 1, cap.texture]);
       expect((r.debug.info()[WATER_DEBUG_INFO] as { sky: unknown }).sky).toMatchObject({ reason: 'captured', refreshes: 1, faces: 6, size: 128 });
       r.hook().after!(r.ctx());
       expect(waterUniforms.dwWaSkyOn.value).toBe(0); // nothing outside the Enhanced frame samples it
@@ -865,6 +870,7 @@ describe('water installer: the field, the patch and the mirror wired together', 
       r.hook().before!(r.ctx());
       expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, r.feature().sky!.report().reason]).toEqual([n, 0, 'switch']);
       r.debug.set(WATER_SKY_SWITCHES.capture, true);
+      r.hook().before!(r.ctx()); // the capture's first frame: its programs compile
       r.hook().before!(r.ctx());
       expect([r.gl.renders - n, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
     } finally { r.inst.uninstall(); }

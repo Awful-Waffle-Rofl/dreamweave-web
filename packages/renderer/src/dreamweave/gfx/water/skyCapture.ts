@@ -20,8 +20,18 @@
  * weather, environs override), a time-of-day step over WATER_SKY_TOD_JUMP, the clock running backwards, or the camera
  * moving over WATER_SKY_MOVE_M in one frame. Mipmaps are generated on face 5 only, as three's CubeCamera.update does.
  *
- * The capture is synchronous (as haze's): an async compile gate would leave gfx-ab's one-task A/B comparing gradient
- * against gradient. Renderer state it restores: render target, cube face, mip level, xr.enabled, autoClear and its
+ * Program compiles are gated, as the High mirror's are. The live fullMs (the slowest full refresh so far) read 0.7 ms
+ * after the first noon capture, 5.2 ms after the first High one, 9.4 ms after the first night one, and no later capture
+ * of an already-seen look raised it (stills7, 2026-12-03). Hypothesis, not measured per face (no GPU here): each rise was
+ * a frame paying three's synchronous program compile for materials drawn into the cube target for the first time (the
+ * High sky's programs, then the moons and stars at night). So before a
+ * capture frame renders, the visible materials (id and version) and the light signature are checked against the ones
+ * already compiled (no allocation). Anything new starts `compileAsync` with the cube target bound (so the programs are
+ * the ones the capture will draw with) and renders nothing that frame: the old cube stays bound (before the first cube,
+ * dwWaSkyOn stays 0 and the gradient shows), and the first frame after the compile resolves does the full refresh. A
+ * material hidden and shown again (the Veil at dawn and dusk) is still known and costs no frame. `lastFullMs` beside
+ * `fullMs` tells a steady full refresh from the slowest one. gfx-ab's warm waits on `pendingCompiles` (WARM_PENDING_JS), so its
+ * one-task A/B still compares a finished cube. The renders themselves are synchronous. Renderer state it restores: render target, cube face, mip level, xr.enabled, autoClear and its
  * colour/depth/stencil flags, clear colour and alpha, and `info.render` (the frame's telemetry counts only the world).
  *
  * No allocation per frame: the layer list, the sources object, the options, the face list and the report are reused.
@@ -42,6 +52,9 @@ export const WATER_SKY_MOVE_M = 100;
 
 /** Consecutive failed captures after which the capture gives up (the weight stays 0 until the capture is rebuilt). */
 export const WATER_SKY_MAX_FAILURES = 3;
+
+/** three's per-material id (declared on Material at runtime, missing from its type). */
+function matId(m: THREE.Material): number { return (m as unknown as { id: number }).id; }
 
 /** What a frame renders: all six faces, one face, or nothing. */
 export type WaterSkyStep = 'full' | 0 | 1 | 2 | 3 | 4 | 5 | 'none';
@@ -82,7 +95,7 @@ export class WaterSkySchedule {
 
 /** The renderer surface the capture uses (structural, so tests pass a stub). */
 export type WaterSkyRenderer = Pick<THREE.WebGLRenderer,
-  'info' | 'getRenderTarget' | 'setRenderTarget' | 'getActiveCubeFace' | 'getActiveMipmapLevel' | 'render'
+  'info' | 'getRenderTarget' | 'setRenderTarget' | 'getActiveCubeFace' | 'getActiveMipmapLevel' | 'render' | 'compileAsync'
   | 'getClearColor' | 'getClearAlpha' | 'setClearColor' | 'getDrawingBufferSize' | 'getPixelRatio'
 > & { autoClear: boolean; autoClearColor: boolean; autoClearDepth: boolean; autoClearStencil: boolean; xr: { enabled: boolean } };
 
@@ -95,6 +108,8 @@ export interface WaterSkySink {
 /** Why the last `before` did or did not capture. */
 export type WaterSkyReason =
   | 'captured' | 'held' | 'probe' | 'off' | 'switch' | 'no-sky' | 'sky-hidden' | 'sealed' | 'nowater' | 'override' | 'camera'
+  /** The capture's programs are compiling (compileAsync): nothing rendered, the old cube kept. */
+  | 'compiling'
   /** A capture threw: the next frame retries in full; after WATER_SKY_MAX_FAILURES in a row the capture stays off. */
   | 'error';
 
@@ -109,6 +124,12 @@ export interface WaterSkyReport {
   cpuMs: number;
   /** The slowest full refresh so far (ms). */
   fullMs: number;
+  /** The latest full refresh (ms). */
+  lastFullMs: number;
+  /** 1 while a program compile for the capture is in flight (gfx-ab's warm waits for 0). */
+  pendingCompiles: number;
+  /** Compiles started so far (one per new visible material and light set). */
+  compiles: number;
   size: number;
 }
 
@@ -146,6 +167,25 @@ export class WaterSkyCapture {
   /** Captures that threw in a row; at WATER_SKY_MAX_FAILURES the capture is dead. */
   private failures = 0;
   private dead = false;
+  /**
+   * Programs known compiled for the capture: material id -> version, valid for the light signature `compiledLights`
+   * (NaN: none yet). A light set change makes every program new; a material hidden again is still known.
+   */
+  private readonly compiled = new Map<number, number>();
+  private compiledLights = Number.NaN;
+  private compiling = false;
+  /** This frame's visible materials (reused array) and light signature, filled by scanVisit. */
+  private readonly seen: THREE.Material[] = [];
+  private lights = 0;
+  /** Bound once: records a visible drawable's material(s), or folds a light into the light signature. */
+  private readonly scanVisit = (o: THREE.Object3D): void => {
+    const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    if (m) {
+      if (Array.isArray(m)) { for (let i = 0; i < m.length; i++) this.seen.push(m[i]); } else this.seen.push(m);
+    } else if ((o as THREE.Light).isLight === true) {
+      this.lights = (Math.imul(this.lights, 31) + ((o as THREE.Light).type.length * 7 + (o as THREE.Light).type.charCodeAt(0))) | 0;
+    }
+  };
   readonly schedule = new WaterSkySchedule();
   readonly target: THREE.WebGLCubeRenderTarget;
   readonly cubeCamera: THREE.CubeCamera;
@@ -188,7 +228,7 @@ export class WaterSkyCapture {
     this.empty.name = 'dw_water_sky_probe';
     this.src = { layers: this.layers, ambient: null, sun: null };
     this.opts = { stars: this.starScale, exclude: true };
-    this.rep = { reason: 'off', refreshes: 0, faces: 0, cpuMs: 0, fullMs: 0, size: this.size };
+    this.rep = { reason: 'off', refreshes: 0, faces: 0, cpuMs: 0, fullMs: 0, lastFullMs: 0, pendingCompiles: 0, compiles: 0, size: this.size };
   }
 
   get switches(): Readonly<WaterSkySwitches> { return this.sw; }
@@ -209,6 +249,49 @@ export class WaterSkyCapture {
   get faceCameras(): readonly THREE.Camera[] { return this.cubeCamera.children as THREE.Camera[]; }
 
   report(): Readonly<WaterSkyReport> { return this.rep; }
+
+  /** True when every visible material of `root` has a compiled program for the current light set. */
+  private allCompiled(root: THREE.Object3D): boolean {
+    this.seen.length = 0;
+    this.lights = 17;
+    root.traverseVisible(this.scanVisit);
+    if (this.lights !== this.compiledLights) return false;
+    for (let i = 0; i < this.seen.length; i++) {
+      const m = this.seen[i];
+      if (this.compiled.get(matId(m)) !== m.version) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Start compiling `root`'s programs for the capture (cube target bound, as the render will have it) unless they are
+   * all compiled. Returns true when the capture must wait (nothing rendered this frame).
+   */
+  private compileGate(r: WaterSkyRenderer, root: THREE.Object3D): boolean {
+    if (this.allCompiled(root)) return false;
+    if (this.compiling) return true;
+    const lights = this.lights;
+    const mats = this.seen.map((m) => [matId(m), m.version] as const); // allocates once per compile, not per frame
+    const prevTarget = r.getRenderTarget(), prevFace = r.getActiveCubeFace(), prevMip = r.getActiveMipmapLevel();
+    let pending: Promise<unknown>;
+    try {
+      r.setRenderTarget(this.target, 0, 0);
+      pending = r.compileAsync(root, this.cubeCamera.children[0] as THREE.Camera);
+    } finally {
+      r.setRenderTarget(prevTarget, prevFace, prevMip);
+    }
+    this.compiling = true;
+    this.rep.pendingCompiles = 1;
+    this.rep.compiles++;
+    const done = (): void => {
+      this.compiling = false;
+      this.rep.pendingCompiles = 0;
+      if (lights !== this.compiledLights) { this.compiled.clear(); this.compiledLights = lights; }
+      for (const [id, v] of mats) this.compiled.set(id, v);
+    };
+    pending.then(done, done);
+    return true;
+  }
 
   private skip(reason: WaterSkyReason): void {
     this.rep.reason = reason;
@@ -249,6 +332,7 @@ export class WaterSkyCapture {
     if (step !== 'none') {
       const t0 = this.now();
       const from = step === 'full' ? 0 : step, to = step === 'full' ? 5 : step;
+      let waiting = false;
       try {
         this.at.set(e[12], e[13], e[14]);
         const r = ctx.renderer as unknown as WaterSkyRenderer;
@@ -264,7 +348,8 @@ export class WaterSkyCapture {
           this.starScale.pixelRatio = fFrame > 0 ? r.getPixelRatio() * (this.size / 2) / fFrame : 0;
           this.view.begin(this.src as SkyCaptureSources, this.opts);
           try {
-            this.renderFaces(r, this.view.root, from, to, env.skyBackground());
+            waiting = this.compileGate(r, this.view.root);
+            if (!waiting) this.renderFaces(r, this.view.root, from, to, env.skyBackground());
           } finally {
             this.view.end();
             this.layers[0] = null; this.layers[1] = null; this.layers[2] = null;
@@ -282,10 +367,17 @@ export class WaterSkyCapture {
         return;
       }
       this.failures = 0;
+      if (waiting) {
+        // Programs compiling: nothing rendered; the next frame after they are ready redraws all six faces.
+        this.schedule.reset();
+        rep.reason = 'compiling';
+        this.sink.on.value = this.ready ? 1 : 0;
+        return;
+      }
       const ms = this.now() - t0;
       rep.cpuMs = ms;
       rep.faces += to - from + 1;
-      if (step === 'full') { rep.refreshes++; rep.fullMs = Math.max(rep.fullMs, ms); this.ready = true; }
+      if (step === 'full') { rep.refreshes++; rep.fullMs = Math.max(rep.fullMs, ms); rep.lastFullMs = ms; this.ready = true; }
       this.sink.cube.value = this.texture;
     }
     rep.reason = this.sw.probe ? 'probe' : step === 'none' ? 'held' : 'captured';

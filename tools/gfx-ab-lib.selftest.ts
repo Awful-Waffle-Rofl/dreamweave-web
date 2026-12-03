@@ -223,6 +223,10 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
     seq.push(poll());
     eq('warm: a terrain block count that changes between polls holds the capture; two equal readings release it', seq, [false, false, true, false, true]);
   }
+  eq('warm: a water sky capture compiling its programs (count in flight, or a compiling frame) holds the capture; a held or off one does not',
+    [page({ water: { sky: { reason: 'held', pendingCompiles: 1 }, mirror: null } }).ready, page({ water: { sky: { reason: 'compiling', pendingCompiles: 0 }, mirror: null } }).ready,
+      page({ water: { sky: { reason: 'held', pendingCompiles: 0 }, mirror: null } }).ready, page({ water: { sky: { reason: 'off', pendingCompiles: 0 }, mirror: null } }).ready,
+      page({ water: { sky: null, mirror: null } }).ready], [false, false, true, true, true]);
   eq('warm: a nothing-to-draw mirror (no reflectable, nothing compiling) is settled', page({ water: { mirror: { reason: 'nothing-to-draw', pendingCompiles: 0 } } }).ready, true);
   eq('warm: a mirror with nothing in flight, or no mirror built, is ready', [page({ water: { mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready, page({ water: { mirror: null, field: null } }).ready], [true, true]);
   const mi = (window: unknown) => runInNewContext(MIRROR_INFO_JS, { window });
