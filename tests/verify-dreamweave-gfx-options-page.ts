@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/gameui.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { createGfxSettings } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { configString } from '../packages/renderer/src/ui/OptionsStrings.js';
 
 const gate = vi.hoisted(() => ({ open: true }));
 vi.mock('../packages/renderer/src/dreamweave/gfx/GfxSettings.js', async (importOriginal) => {
@@ -74,9 +75,11 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     for (let i = 1; i < top.length; i++) expect(before(top[i - 1], top[i])).toBe(true);
     // The display rows follow the section header, and the light gap sits right after Multiple Pass Alpha,
     // ahead of the tier buttons.
-    // Graphics is the Config page's last section header; the display rows come directly under it.
-    const headers = [...panel.querySelectorAll('.options-section-header')];
-    expect(top[0].previousElementSibling).toBe(headers[headers.length - 1]);
+    // The display rows come directly under the Graphics Options header.
+    const gfxHeader = [...panel.querySelectorAll('.options-section-header')]
+      .find((h) => h.querySelector(`[data-ac-run-text="${configString('graphicsSection')}"]`));
+    expect(gfxHeader).toBeTruthy();
+    expect(top[0].previousElementSibling).toBe(gfxHeader);
     const gap = panel.querySelector('.options-gap')!;
     expect(gap).toBeTruthy();
     expect(top[3].nextElementSibling).toBe(gap);
