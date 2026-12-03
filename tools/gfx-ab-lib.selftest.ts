@@ -622,14 +622,27 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const wb = w.browser; closeOwnPageWithBrowser(wb, w.created, w.host, 40);
   const t0 = Date.now(); await exitAfterClosingOwnPages(1, w.host);
   eq('attach, wedged close: the failure exit still exits 1 within the bound', [w.exits, Date.now() - t0 < 1000], [[1], true]);
-  // two attached sessions in one process: one exiting handler closes both pages
-  const t1 = mk(), t2 = mk();
-  const shared: SignalHost = t1.host;
-  await openOwnAttachedPage(t1.browser, shared);
-  await openOwnAttachedPage(t2.browser, shared);
-  t1.handlers.SIGTERM[0](); // one signal reaches one handler: that one must close both
-  await new Promise((r) => setTimeout(r, 5));
-  eq('two attached sessions: the exiting handler closes BOTH created pages before exit', [[...t1.calls, ...t2.calls].sort(), t1.exits], [['close:created', 'close:created'], [130]]);
+  // two attached sessions in one process, a REAL emit: Node copies the listener list and calls every handler in order (each once-handler removes itself first)
+  const twoSessions = async (toolHandler: boolean, sig: 'uncaughtException' | 'SIGTERM') => {
+    const t1 = mk(), t2 = mk();
+    for (const t of [t1, t2]) (t.created as { isClosed: () => boolean }).isClosed = () => false; // a page that never reports closed: only the memoised close keeps it to ONE page.close
+    const shared: SignalHost = t1.host;
+    if (toolHandler) shared.once(sig, () => {}); // the tool's own handler, registered BEFORE the helper as gfx-ab does
+    await openOwnAttachedPage(t1.browser, shared);
+    await openOwnAttachedPage(t2.browser, shared);
+    const printed: unknown[] = []; const re = console.error; console.error = (...a: unknown[]) => { printed.push(...a); };
+    const err = new Error('top-level throw');
+    [...t1.handlers[sig]].forEach((w) => w(sig === 'uncaughtException' ? err : undefined));
+    await new Promise((r) => setTimeout(r, 30));
+    console.error = re;
+    return { closes: [...t1.calls, ...t2.calls], exits: t1.exits, printed, err };
+  };
+  for (const sig of ['uncaughtException', 'SIGTERM'] as const) {
+    const withTool = await twoSessions(true, sig);
+    eq(`two attached sessions + a tool ${sig} handler (real emit): both pages closed once each, no print, no exit`, [withTool.closes, withTool.exits, withTool.printed], [['close:created', 'close:created'], [], []]);
+    const noTool = await twoSessions(false, sig);
+    eq(`two attached sessions, no tool handler, ${sig} (real emit): one close per page, one exit${sig === 'uncaughtException' ? ', one print' : ''}`, [noTool.closes, noTool.exits, noTool.printed], [['close:created', 'close:created'], [sig === 'uncaughtException' ? 1 : 130], sig === 'uncaughtException' ? [noTool.err] : []]);
+  }
   const d = mk();
   await openOwnAttachedPage(d.browser, d.host);
   d.handlers.SIGTERM.forEach((w) => w());

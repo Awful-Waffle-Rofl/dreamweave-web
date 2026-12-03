@@ -321,8 +321,11 @@ export interface SignalHost { once(sig: HostSignal, fn: (arg?: unknown) => void)
  */
 /** Per signal host: the bounded closers of every page an attached session in this process owns, so ONE exiting handler waits for all of them. */
 const ownPageClosers = new WeakMap<object, Set<() => Promise<void>>>();
-/** Per signal host: how many of OUR handlers are registered per signal, so another attached session's handler is not mistaken for the tool's own. */
-const ownHandlerCount = new WeakMap<object, Record<string, number>>();
+/**
+ * Per signal host: OUR registered handlers per signal (so another attached session's handler is not mistaken for the tool's own) and whether one of
+ * them has already taken the exit (so two sessions print and exit once, not twice).
+ */
+const ownHandlers = new WeakMap<object, { bySig: Record<string, Set<(arg?: unknown) => void>>; exiting: boolean }>();
 const closeAllOwnPages = (host: object): Promise<unknown> => Promise.all([...(ownPageClosers.get(host) ?? [])].map((c) => c()));
 
 /**
@@ -337,11 +340,13 @@ export async function exitAfterClosingOwnPages(code: number, host: SignalHost = 
 export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost, closeTimeoutMs = 3000): () => void {
   const origClose = browser.close.bind(browser);
   const closePage = async (): Promise<void> => { if (!(page.isClosed?.() ?? false)) await page.close({ runBeforeUnload: false }).catch(() => {}); };
-  const closePageBounded = async (): Promise<void> => {
+  let bounded: Promise<void> | undefined; // memoised: every caller (each session's handler, the failure exit) shares one close
+  const closePageBounded = (): Promise<void> => bounded ??= (async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([closePage(), new Promise<void>((r) => { timer = setTimeout(r, closeTimeoutMs); })]);
     if (timer) clearTimeout(timer);
-  };
+  })();
+  const state = ownHandlers.get(host) ?? ownHandlers.set(host, { bySig: {}, exiting: false }).get(host)!;
   const closers = ownPageClosers.get(host) ?? ownPageClosers.set(host, new Set()).get(host)!;
   closers.add(closePageBounded);
   browser.close = async () => { off(); await closePage(); return origClose(); };
@@ -349,21 +354,22 @@ export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: Closable
   const handlers = sigs.map((sig) => {
     // An uncaught throw (a tool's top-level await failing) would otherwise end the process with the page still open; it is reported, then exits 1.
     const fn = (arg?: unknown): void => {
-      // read now: this listener has already removed itself, the tool's has not run yet. Handlers of OTHER attached sessions in this process are ours, not the tool's.
-      const toolOwnsExit = host.listenerCount(sig) - ((ownHandlerCount.get(host)?.[sig] ?? 1) - 1) > 0;
-      if (sig === 'uncaughtException' && !toolOwnsExit) console.error(arg);
-      void closeAllOwnPages(host).finally(() => { if (!toolOwnsExit) host.exit(sig === 'uncaughtException' ? 1 : 130); });
+      // Drop ourselves first (a once-listener is already gone from listenerCount), so what is left of the count beyond OUR other sessions' handlers is the tool's.
+      state.bySig[sig]?.delete(fn);
+      const toolOwnsExit = host.listenerCount(sig) - (state.bySig[sig]?.size ?? 0) > 0;
+      if (toolOwnsExit) { void closeAllOwnPages(host); return; }
+      if (state.exiting) return; // another session's handler already took the exit: it closes every owned page and exits once
+      state.exiting = true;
+      if (sig === 'uncaughtException') console.error(arg);
+      void closeAllOwnPages(host).finally(() => host.exit(sig === 'uncaughtException' ? 1 : 130));
     };
     (host.prependOnceListener ?? host.once).call(host, sig, fn);
-    const counts = ownHandlerCount.get(host) ?? ownHandlerCount.set(host, {}).get(host)!;
-    counts[sig] = (counts[sig] ?? 0) + 1;
+    (state.bySig[sig] ??= new Set()).add(fn);
     return [sig, fn] as const;
   });
-  let registered = true;
   function off(): void {
     closers.delete(closePageBounded);
-    for (const [sig, fn] of handlers) host.removeListener(sig, fn);
-    if (registered) { registered = false; const counts = ownHandlerCount.get(host); if (counts) for (const [sig] of handlers) counts[sig]--; }
+    for (const [sig, fn] of handlers) { host.removeListener(sig, fn); state.bySig[sig]?.delete(fn); }
   }
   return () => { off(); browser.close = origClose; };
 }
