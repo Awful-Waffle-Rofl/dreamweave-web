@@ -14,10 +14,11 @@ import { MARGIN_M, farState } from '../packages/renderer/src/dreamweave/gfx/haze
 import { createHazeInstaller } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import {
   HORIZON_DEBUG_INFO, HORIZON_DEBUG_SWITCH, HORIZON_FRAME_BUDGET_MS, HORIZON_HOOK_ID, HORIZON_HYSTERESIS_BLOCKS, HORIZON_MAX_SECTORS_PER_FRAME,
-  HORIZON_REACH_INFLATE_M, HORIZON_RETRY_MS, HORIZON_ROOT_NAME, HORIZON_SECTOR_BLOCKS, HORIZON_SHED_HIDE_S, createHorizonInstaller, horizonOuterM,
+  HORIZON_REACH_INFLATE_M, HORIZON_RETRY_MS, HORIZON_ROOT_NAME, HORIZON_SECTOR_BLOCKS, HORIZON_SHED_HIDE_S, RING_COLOR_ANCHOR, RING_COLOR_CLAMP,
+  RING_COLOR_CLAMP_KEY, clampRingVertexColour, createHorizonInstaller, createRingMaterial, horizonOuterM,
 } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
 import { HORIZON_FALLBACK_COLOR, LAND_PENDING, averageRgbaLinear, createLandHeights } from '../packages/renderer/src/dreamweave/gfx/horizon/landHeights.js';
-import { applyRetailLighting, retailLightingKindOf } from '../packages/renderer/src/models/RetailLighting.js';
+import { LANDSCAPE_DEFINE, applyRetailLighting, retailLightingCacheKey, retailLightingKindOf, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
 import { LAND_DETAIL_CACHE_KEY, detailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
@@ -916,5 +917,74 @@ describe('horizon data source', () => {
     badTm.init({ hasFile: () => true, getReader: () => 0 }, { read: () => { throw new Error('bad'); } });
     expect(badTm.readBlock(TerrainManager.blockToFileId(1, 1))).toEqual({ kind: 'absent' });
     expect(badTm.readBlockData(TerrainManager.blockToFileId(1, 1))).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Final-review fix wave.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Run a material's onBeforeCompile on three's own Lambert shaders, as three does on a program-cache miss. */
+function compileLambert(m: THREE.Material) {
+  const shader = {
+    uniforms: {} as Record<string, THREE.IUniform>,
+    vertexShader: THREE.ShaderLib.lambert.vertexShader,
+    fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
+  };
+  m.onBeforeCompile(shader as never, null as never);
+  return shader;
+}
+
+describe('I1: the ring clamps its vertex colour in its own program (blue dots)', () => {
+  it('the ring program carries the clamp in place of three\'s colour chunk, after the retail landscape patch', () => {
+    const mat = createRingMaterial();
+    const s = compileLambert(mat);
+    expect(s.fragmentShader).toContain(RING_COLOR_CLAMP);
+    expect(s.fragmentShader).not.toContain(RING_COLOR_ANCHOR);
+    expect(s.fragmentShader).toContain(`#define ${LANDSCAPE_DEFINE}`); // the retail landscape patch still ran
+    expect(retailLightingKindOf(mat)).toBe('landscape');
+    // control: an ordinary retail landscape material keeps three's unclamped chunk
+    expect(compileLambert(applyRetailLighting(new THREE.MeshLambertMaterial({ vertexColors: true }), 'landscape')).fragmentShader).toContain(RING_COLOR_ANCHOR);
+  });
+
+  it('the program cache key adds the clamp key and still follows the live shader-extension key', () => {
+    const mat = createRingMaterial();
+    const k0 = mat.customProgramCacheKey();
+    expect(k0.startsWith(retailLightingCacheKey('landscape'))).toBe(true);
+    expect(k0.endsWith(`|${RING_COLOR_CLAMP_KEY}`)).toBe(true);
+    try {
+      setRetailShaderExtension(() => {}, 'probe');
+      const k1 = mat.customProgramCacheKey();
+      expect(k1).not.toBe(k0);
+      expect(k1).toContain('|dw:probe');
+      expect(k1.endsWith(`|${RING_COLOR_CLAMP_KEY}`)).toBe(true);
+    } finally {
+      setRetailShaderExtension(null);
+    }
+  });
+
+  it('the clamp is chained: the retail shader extension (the Enhanced steps) still runs inside the ring program', () => {
+    let seen = 0;
+    try {
+      setRetailShaderExtension((_s, kind) => { if (kind === 'landscape') seen++; }, 'count');
+      compileLambert(createRingMaterial());
+      expect(seen).toBe(1);
+    } finally {
+      setRetailShaderExtension(null);
+    }
+  });
+
+  it('clampRingVertexColour throws when three\'s anchor is missing', () => {
+    expect(() => clampRingVertexColour('void main() { gl_FragColor = vec4( 1.0 ); }')).toThrow(/color_fragment/);
+  });
+
+  it('the installed ring meshes use that material', () => {
+    const r = horizonRig();
+    r.enable(); r.settle();
+    const mat = r.meshes()[0]!.material as THREE.Material;
+    expect(mat.customProgramCacheKey().endsWith(`|${RING_COLOR_CLAMP_KEY}`)).toBe(true);
+    expect(compileLambert(mat).fragmentShader).toContain(RING_COLOR_CLAMP);
+    r.effects(NO_EFFECTS);
+    resetFar();
   });
 });

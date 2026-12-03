@@ -94,6 +94,44 @@ export const HORIZON_REACH_INFLATE_M = HORIZON_HYSTERESIS_BLOCKS * 192;
 /** How often sectors waiting on a pending block or drawn with a fallback colour are retried, ms. */
 export const HORIZON_RETRY_MS = 250;
 
+/** three's Lambert colour chunk (`diffuseColor.rgb *= vColor` with vertex colours), which the ring's program replaces. */
+export const RING_COLOR_ANCHOR = '#include <color_fragment>';
+/**
+ * The ring's colour line: the vertex colour clamped to 0..1. The ring is the only landscape material whose albedo is an
+ * unclamped varying; on MSAA sliver triangles along far ridges the varying is evaluated outside the triangle and overshoots
+ * past 1 and below 0, the sRGB encode then multiplies the negatives by 12.92, and a channel past the composite's light-source
+ * ramp trips its restore (GfxPipeline.ts DW_SOURCE_RAMP), which drew pure blue dots with a bloom halo (final review I1).
+ */
+export const RING_COLOR_CLAMP = 'diffuseColor.rgb *= clamp( vColor.rgb, 0.0, 1.0 );';
+/** Program cache key suffix for the clamp (the ring must never share a program with an unclamped landscape material). */
+export const RING_COLOR_CLAMP_KEY = 'dwRingClamp';
+
+/** Replace the colour chunk with the clamped line. Throws when three's anchor is missing (a three upgrade moved it). */
+export function clampRingVertexColour(fragmentShader: string): string {
+  if (!fragmentShader.includes(RING_COLOR_ANCHOR)) throw new Error('horizon: the Lambert fragment shader lost its color_fragment anchor');
+  return fragmentShader.replace(RING_COLOR_ANCHOR, RING_COLOR_CLAMP);
+}
+
+/**
+ * The ring's lit material: vertex colours, FrontSide, polygon offset, retail-lit as the landscape kind without the landscape
+ * detail pass, and the colour clamp chained AFTER the retail patch (applyRetailLighting assigns its own onBeforeCompile; the
+ * shader registry's rekey only sets needsUpdate, it never reassigns it). The cache key calls the previous key function on
+ * every call, because the retail key carries the live shader-extension key.
+ */
+export function createRingMaterial(): THREE.MeshLambertMaterial {
+  const mat = applyRetailLighting(new THREE.MeshLambertMaterial({
+    vertexColors: true, side: THREE.FrontSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4,
+  }), 'landscape', undefined, { landscapeDetail: false });
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile.call(mat, shader, renderer);
+    shader.fragmentShader = clampRingVertexColour(shader.fragmentShader);
+  };
+  mat.customProgramCacheKey = () => `${prevKey.call(mat)}|${RING_COLOR_CLAMP_KEY}`;
+  return mat;
+}
+
 type Tier = keyof typeof HAZE_FOG_TARGET_M;
 const isTier = (t: string): t is Tier => t === 'low' || t === 'medium' || t === 'high';
 const cheb = (a: { x: number; y: number }, b: { x: number; y: number }): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
@@ -164,9 +202,7 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
 
     const material = (): THREE.Material => {
       if (probeOn) return (probeMat ??= new THREE.MeshBasicMaterial({ color: 0xff00ff, fog: false, side: THREE.FrontSide }));
-      return (litMat ??= applyRetailLighting(new THREE.MeshLambertMaterial({
-        vertexColors: true, side: THREE.FrontSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4,
-      }), 'landscape', undefined, { landscapeDetail: false }));
+      return (litMat ??= createRingMaterial());
     };
 
     const dropMesh = (b: Built | undefined): void => {
