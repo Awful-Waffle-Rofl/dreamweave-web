@@ -1365,6 +1365,16 @@ export class SkyboxRenderer {
     this.fog.far = s.far;
   }
 
+  /**
+   * Run a fog tick now, out of cadence, without stepping an environs override's transition (updateTimeOfDay does the same):
+   * for a fog extension whose new value must reach the fog before the next tick (haze snapping its fog end in when the
+   * horizon ring that held it out is gone). A no-op while sealed or without a DAT sky, where no fog tick runs either.
+   */
+  reapplyFog(): void {
+    if (this.sealedInterior || !this.hasDatSky()) return;
+    this.fogTick(false);
+  }
+
   /** The active EnvironChange override (null = none). */
   get environOverrideState(): Readonly<EnvironOverride> | null {
     return this.environOverride;

@@ -1,4 +1,5 @@
 import { LandblockMesh } from './LandblockMesh.js';
+import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
  * TerrainManager — manages loading/unloading of terrain landblocks
@@ -20,6 +21,15 @@ export interface CellLandblockData {
   terrain?: number[];
 }
 
+/**
+ * A read-only block read (TerrainManager.readBlock): `absent` (no such file, no cell.dat yet, or unreadable bytes),
+ * `pending` (the file exists in a streamed DAT but is not resident yet: the read missed and the store is fetching it), or
+ * the block's data.
+ */
+export type CellLandblockRead = { kind: 'absent' } | { kind: 'pending' } | { kind: 'data'; data: CellLandblockData };
+const READ_ABSENT: CellLandblockRead = Object.freeze({ kind: 'absent' });
+const READ_PENDING: CellLandblockRead = Object.freeze({ kind: 'pending' });
+
 export interface DatDatabaseLike {
   hasFile(fileId: number): boolean;
   getReader(fileId: number): any;
@@ -33,6 +43,8 @@ export class TerrainManager {
   private loadRadius: number;
   /** The radius the last update() loaded the grid at (0 before the first): setLoadRadius takes effect only on the next update. */
   private loadedRadius = 0;
+  /** The centre block of the last update()'s grid (null before the first). */
+  private loadedCentre: { blockX: number; blockY: number } | null = null;
   private loadedBlocks: Map<number, LandblockMesh> = new Map();
   private cellDb: DatDatabaseLike | null = null;
   private landblockReader: CellLandblockReader | null = null;
@@ -155,7 +167,39 @@ export class TerrainManager {
     }
 
     this.loadedRadius = r;
+    this.loadedCentre = { blockX, blockY };
     return { loaded, unloaded };
+  }
+
+  /**
+   * The centre block of the grid the last update() loaded (null before the first): the block the loaded square is centred on.
+   * A plain field read.
+   */
+  getLoadedCentre(): { blockX: number; blockY: number } | null {
+    return this.loadedCentre;
+  }
+
+  /**
+   * DreamWeave horizon ring: read one landblock's raw heights and terrain words WITHOUT loading it (no mesh is built and
+   * nothing is cached here; the caller caches), with the reason for a missing block (from the far-terrain spike's
+   * readBlockData, spike/far-terrain 1b94cb1). `absent`: no cell.dat yet, no such file, or a read that threw with no miss.
+   * A streamed DAT answers a read of a file that exists but is not resident with null (getReader then throws) and records a
+   * miss (DatMiss.ts): that is `pending`. A throw with no miss recorded is a bad block, `absent`, so a corrupt file can never
+   * hold a caller waiting forever.
+   */
+  readBlock(fileId: number): CellLandblockRead {
+    if (!this.cellDb || !this.landblockReader || !this.cellDb.hasFile(fileId)) return READ_ABSENT;
+    const epoch = datMissEpoch();
+    try {
+      return { kind: 'data', data: this.landblockReader.read(this.cellDb.getReader(fileId)) };
+    } catch {
+      return noDatMissSince(epoch) ? READ_ABSENT : READ_PENDING;
+    }
+  }
+
+  /** The land height table (undefined: heights are raw * 2). */
+  getLandHeightTable(): Float32Array | undefined {
+    return this.landHeightTable;
   }
 
   /** Get a loaded landblock mesh by file ID */
@@ -172,5 +216,6 @@ export class TerrainManager {
   clear(): void {
     this.loadedBlocks.clear();
     this.loadedRadius = 0;
+    this.loadedCentre = null;
   }
 }

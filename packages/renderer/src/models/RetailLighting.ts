@@ -866,7 +866,11 @@ export function setRetailShaderExtension(fn: RetailShaderExtension | null, cache
   }
 }
 
-export function applyRetailLighting<T extends THREE.Material>(material: T, kind: RetailLightingKind, detail?: DetailKind): T {
+export function applyRetailLighting<T extends THREE.Material>(
+  material: T, kind: RetailLightingKind, detail?: DetailKind,
+  // DreamWeave horizon ring: `landscapeDetail: false` leaves the webac#23 landscape pass out of a far-only landscape material.
+  opts?: { landscapeDetail?: boolean },
+): T {
   // PERF (2026-09-30): three draws a transparent DoubleSide material in two
   // passes (back faces, then front), setting needsUpdate before each, which
   // re-runs the whole program lookup (getParameters / getProgramCacheKey)
@@ -883,7 +887,7 @@ export function applyRetailLighting<T extends THREE.Material>(material: T, kind:
   const detailUniforms = detail ? detailTexturing.uniformsFor(detail) : null;
   // webac#23 — every landscape program carries the landscape pass in an era whose client had it
   // (EraWorldRules.landscapeDetailTextures, set before the terrain is built); elsewhere none.
-  const landDetail = kind === 'landscape' && !detail && detailTexturing.landscapeAvailable
+  const landDetail = kind === 'landscape' && !detail && detailTexturing.landscapeAvailable && opts?.landscapeDetail !== false
     ? detailTexturing.landscapeUniformsFor() : null;
   const skyDiffuse = kind === 'sky' ? skyDiffuseUniform(material) : null;
   const partSphere = kind === 'cellobject' ? installPartSphere(material) : null;
