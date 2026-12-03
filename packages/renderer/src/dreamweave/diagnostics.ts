@@ -65,12 +65,19 @@ export function resetDiagnosticsParam(search: string = pageSearch()): void {
   pageParam = diagParamOn(search);
 }
 
+/**
+ * The console the lines go to. Read through this name, not as `console.info(...)`: a deployed build drops
+ * `console.info` calls as pure (vite.config.ts diagBuild), and `?diag=1` must still print on a deployed page.
+ */
+const diagConsole: Pick<Console, 'info'> = console;
+const toConsole = (line: string): void => { diagConsole.info(line); };
+
 /** Where diagnostics lines go: the console, unless a test captures them. */
-let lineSink: (line: string) => void = (line) => { console.info(line); };
+let lineSink: (line: string) => void = toConsole;
 
 /** Test hook: capture the lines (null: back to the console). */
 export function setDiagnosticLineSink(sink: ((line: string) => void) | null): void {
-  lineSink = sink ?? ((line) => { console.info(line); });
+  lineSink = sink ?? toConsole;
 }
 
 /** The endpoint's last path segment (`/client-preworld` -> `client-preworld`), or `event`. */

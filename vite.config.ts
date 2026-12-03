@@ -3,6 +3,7 @@ import { resolve } from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { headFromStatPlugin } from './tools/lib/vite-head-from-stat';
 import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no-reload';
+import { diagBuild, diagBuildConfig } from './tools/lib/diag-build';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { applyEdition } from './tools/lib/edition-html.mjs';
 
@@ -53,11 +54,15 @@ function editionHtml(edition: 'webac' | 'dreamweave' | null): Plugin {
 export default defineConfig(({ command }) => {
   const buildId = resolveBuildId(command);
   const edition = resolveEdition();
+  // DreamWeave fork: whether this bundle keeps its debug and diagnostics code (tools/lib/diag-build.ts).
+  const diag = diagBuildConfig(diagBuild(command, edition));
   return {
   define: {
     'import.meta.env.VITE_ACJS_BUILD_ID': JSON.stringify(buildId),
     ...(edition ? { 'import.meta.env.VITE_ACJS_EDITION': JSON.stringify(edition) } : {}),
+    ...diag.define,
   },
+  ...(diag.esbuild ? { esbuild: diag.esbuild } : {}),
   // headFromStatPlugin: a dev HEAD for a DAT answers from stat instead of
   // reading all 926 MB through sirv (OPS.vite-head-dat-stall).
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket

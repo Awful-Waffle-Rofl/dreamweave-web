@@ -144,6 +144,7 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { diagnosticsOn } from './dreamweave/diagnostics.js';
+import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -511,7 +512,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a } from './telemetry/MainThreadCost.js';
+import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a, programKindLabel } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -2228,12 +2229,17 @@ async function main() {
   const cameraController = new CameraController(sceneManager.camera);
   /** PERF.slow-first-minute-diagnostics — WebGL programs three.js created (telemetry/MainThreadCost.ts). */
   // PERF.firefox-cover-compile-stall — which frame created (and so linked) which programs (__ac.compileTrace).
-  const compileTrace = new CompileTrace();
+  // DreamWeave fork: dev and probe builds only (dreamweave/diagBuild.ts); a deployed bundle carries no trace and no draw wrapper.
+  const compileTrace = DW_DIAG_BUILD ? new CompileTrace() : null;
   // TELEM.first-minute-after-cover-programs — each program's kind, and whether its object was in the world at the cover lift.
   const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
-  if (diagOn) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
-  const programCreations = new ProgramCreationCounter((p, existing) => compileTrace.noteProgram(p, existing));
-  if (sceneManager.renderer) compileTrace.wrapRenderer(sceneManager.renderer);
+  if (diagOn && compileTrace) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
+  // DreamWeave fork: with no trace, `?diag=1`'s first-minute report still gets each program's kind (with no draw to name its object).
+  const programCreations = new ProgramCreationCounter((p, existing) => {
+    if (compileTrace) compileTrace.noteProgram(p, existing);
+    else if (diagOn) programKinds.note(programKindLabel(p), null);
+  });
+  if (sceneManager.renderer) compileTrace?.wrapRenderer(sceneManager.renderer);
   // PERF.p1-warm-timeline - debug pages only: textures / geometries the world's own draw uploaded first (__ac.firstDrawUploads).
   const firstDrawUploads = debugGlobalsEnabled() ? new FirstDrawUploads() : null;
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics
@@ -2269,7 +2275,7 @@ async function main() {
       return n;
     },
   });
-  programCreations.sample(sceneManager.renderer?.info);
+  if (compileTrace || diagOn) programCreations.sample(sceneManager.renderer?.info); // DreamWeave fork: hooked only when something reads it
 
   // ── Rebindable keyboard system (VISUAL.127) ────────────────────────────
   // One registry drives BOTH movement (via CameraController.keyTranslator) and
@@ -2722,9 +2728,9 @@ async function main() {
       coverBatches: isDreamWeave() && warmSliceOn(),
     });
     const warm = rendererWarmup;
-    compileTrace.warmedMaterial = m => warm.compiledMaterial(m);
+    if (compileTrace) compileTrace.warmedMaterial = m => warm.compiledMaterial(m);
     // PERF.p1-warm-timeline - debug pages only: each late program's material signature and object ancestry.
-    if (debugGlobalsEnabled()) {
+    if (compileTrace && debugGlobalsEnabled()) {
       compileTrace.materialInfo = (o, m) => ({
         signature: fnv1a(programSignature(o as THREE.Object3D, m as THREE.Material)), ancestry: ancestryKind(o as THREE.Object3D),
       });
@@ -21276,7 +21282,7 @@ async function main() {
   function frameStep(draw: boolean, frameTime?: number) {
     const workStart = performance.now();
     framePhases.begin(workStart);
-    compileTrace.frameBegin();
+    compileTrace?.frameBegin();
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
@@ -22447,7 +22453,7 @@ async function main() {
       }
     }
     framePhases.mark(PHASE.render);
-    compileTrace.frameEnd({
+    compileTrace?.frameEnd({
       at: performance.now(), workMs: performance.now() - workStart,
       warmupMs: framePhases.frameMs[PHASE.warmup], renderMs: framePhases.frameMs[PHASE.render],
       covered: gameUI.portalSpaceCovering, worldHidden: gameUI.worldHiddenByPortalSpace,
@@ -22476,7 +22482,7 @@ async function main() {
   }
 
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
-  if (warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, worldStarted: () => frontDoorHandoff.marks.enterAt !== null || gameStarted, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
+  if (DW_DIAG_BUILD && warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, worldStarted: () => frontDoorHandoff.marks.enterAt !== null || gameStarted, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
 
   animate();
 
