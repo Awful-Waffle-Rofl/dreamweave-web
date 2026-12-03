@@ -85,6 +85,12 @@ export interface EnvironOverride {
   ambientLevel: number;
 }
 
+/**
+ * Optional fog-distance rewrite (Enhanced Graphics haze). Receives the
+ * keyframe near/far; an environs override still blends over its result.
+ */
+export type FogExtension = (retail: { near: number; far: number }) => { near: number; far: number };
+
 /** LScape::UseTime's `m_override_transition += ___real_3d23d70a` (0.04f) per tick. */
 export const ENVIRON_OVERRIDE_TRANSITION_STEP = Math.fround(0.04);
 
@@ -451,6 +457,16 @@ export class SkyboxRenderer {
   private environOverride: EnvironOverride | null = null;
   /** LScape::m_override_transition. */
   private overrideTransition = 0;
+  /** Null = retail fog distances. */
+  private fogExtension: FogExtension | null = null;
+  /** The last fog tick's world_fog, see `worldFogActive`. */
+  private worldFogOn = true;
+  /**
+   * What the last EXTENDED fog tick would have shown without the extension (the keyframe near/far through the same
+   * override blend at the same transition), plus what it did show. null when the last fog tick ran with no extension.
+   * restoreRetailFog writes it back when no fog tick will run to do so (sealed interior, distance fog off).
+   */
+  private lastRetailFog: { near: number; far: number; shownNear: number; shownFar: number } | null = null;
   /**
    * DECOMP.lighting-tick-cadence — retail Timer::cur_time (seconds of
    * update() time) and LScape's static next_tick / next_light_tick.
@@ -1327,9 +1343,40 @@ export class SkyboxRenderer {
     this.setFogOverrideActive(override !== null);
   }
 
+  /** Install or clear (null = retail) the fog-distance extension; takes effect on the next fog tick. */
+  setFogExtension(ext: FogExtension | null): void {
+    this.fogExtension = ext;
+  }
+
+  /**
+   * Put the fog distances the last extended fog tick replaced back on the fog object now, without a tick: the values that
+   * tick computed for retail (same keyframe, same override blend and transition, which is not stepped again). For a
+   * caller that cleared the extension while no fog tick runs (a sealed interior skips the tick, DisableDistanceFog skips
+   * the fog branch), so the fog does not keep the extended distances. A no-op when no extended tick is on record (Classic
+   * never sets an extension) or when something else has written the fog distances since (a device-fog reset, an
+   * unextended tick).
+   */
+  restoreRetailFog(): void {
+    const s = this.lastRetailFog;
+    this.lastRetailFog = null;
+    if (!s || !this.fog) return;
+    if (this.fog.near !== s.shownNear || this.fog.far !== s.shownFar) return;
+    this.fog.near = s.near;
+    this.fog.far = s.far;
+  }
+
   /** The active EnvironChange override (null = none). */
   get environOverrideState(): Readonly<EnvironOverride> | null {
     return this.environOverride;
+  }
+
+  /**
+   * The last fog tick found world fog in both bracketing keyframes (SkyDesc::GetWorldFog yields nothing when either has
+   * world_fog = 0, and the tick then leaves the fog as it was). True before any tick. The EoL portal.dat has no
+   * world_fog = 0 keyframe in any day group (232 keyframes surveyed, 2026-12-02); era DATs may.
+   */
+  get worldFogActive(): boolean {
+    return this.worldFogOn;
   }
 
   /** LScape::m_override_transition (0 → ≥1 in 0.04 steps). */
@@ -1616,23 +1663,37 @@ export class SkyboxRenderer {
   private fogTick(advanceTransition: boolean): void {
     if (!this.fogEnabled) return;
     const { prev, next, frac } = findTimeSlot(this.activeDayGroup!.skyTime, this.timeOfDay);
-    if (!prev.worldFog || !next.worldFog) return;
+    this.worldFogOn = !!prev.worldFog && !!next.worldFog;
+    if (!this.worldFogOn) return;
     lerpColor(this.tmpFogColor, argbToColor(prev.worldFogColor), argbToColor(next.worldFogColor), frac);
     let fogNear = lerp(prev.minWorldFog, next.minWorldFog, frac);
     let fogFar = lerp(prev.maxWorldFog, next.maxWorldFog, frac);
+    // The retail result, kept alongside the extended one for restoreRetailFog.
+    let retailNear = fogNear;
+    let retailFar = fogFar;
+    const extended = this.fogExtension !== null;
+    if (this.fogExtension) {
+      const ext = this.fogExtension({ near: fogNear, far: fogFar });
+      fogNear = ext.near;
+      fogFar = ext.far;
+    }
     const ovr = this.environOverride;
     if (ovr) {
       if (this.overrideTransition >= 1) {
-        fogNear = ovr.fogMin;
-        fogFar = ovr.fogMax;
+        fogNear = retailNear = ovr.fogMin;
+        fogFar = retailFar = ovr.fogMax;
         setRawBytes(this.tmpFogColor, ovr.fogColor);
       } else {
-        blendTowardOverride(this.tmpFogColor, ovr.fogColor, this.overrideTransition);
-        fogNear = fogNear - (fogNear - ovr.fogMin) * this.overrideTransition;
-        fogFar = fogFar - (fogFar - ovr.fogMax) * this.overrideTransition;
+        const tr = this.overrideTransition;
+        blendTowardOverride(this.tmpFogColor, ovr.fogColor, tr);
+        fogNear = fogNear - (fogNear - ovr.fogMin) * tr;
+        fogFar = fogFar - (fogFar - ovr.fogMax) * tr;
+        retailNear = retailNear - (retailNear - ovr.fogMin) * tr;
+        retailFar = retailFar - (retailFar - ovr.fogMax) * tr;
         if (advanceTransition) this.overrideTransition = Math.fround(this.overrideTransition + ENVIRON_OVERRIDE_TRANSITION_STEP);
       }
     }
+    this.lastRetailFog = extended ? { near: retailNear, far: retailFar, shownNear: fogNear, shownFar: fogFar } : null;
 
     // The fog colour bytes are what D3D8 blended into the frame (gamma
     // space). three.js converts fog.color from the working (linear) space to

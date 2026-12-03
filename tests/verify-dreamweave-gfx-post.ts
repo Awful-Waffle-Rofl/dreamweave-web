@@ -39,7 +39,7 @@ function installed() {
     env: () => curEnv,
   });
   const rt: GfxRuntime = {
-    pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {}, debugSwitch: () => () => {}, debugInfo: () => () => {},
+    pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }), onEffects: () => () => {}, debugSwitch: () => () => {}, debugInfo: () => () => {},
   };
   installPost(rt);
   return pipeline;
@@ -593,7 +593,7 @@ describe('Phase 2: bloom leaves the sky out (owner report 2026-12-02: Medium and
       env: () => curEnv,
     });
     const rt: GfxRuntime = {
-      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {},
+      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }), onEffects: () => () => {},
       debugSwitch: (name, fn) => { registered[name] = fn; return () => {}; }, debugInfo: () => () => {},
     };
     const registered: Record<string, (on: boolean) => void> = {};
@@ -780,7 +780,7 @@ describe('Bloom reach (owner report 2026-12-02: the ground shook while standing 
     });
     const registered: Record<string, (on: boolean) => void> = {};
     const rt: GfxRuntime = {
-      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, onEffects: () => () => {},
+      pipeline, shader: { add: () => () => {}, retailOnly: (fn) => fn() }, env: () => curEnv, state: () => ({ chosen: 'high', active: 'high', effects, chosenEffects: effects }), onEffects: () => () => {},
       debugSwitch: (name, fn) => { registered[name] = fn; return () => {}; }, debugInfo: () => () => {},
     };
     const addPass = pipeline.addPass.bind(pipeline);

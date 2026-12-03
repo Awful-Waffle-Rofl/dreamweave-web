@@ -35,7 +35,8 @@
  * Wave B toggles effects with uniforms only (`compile: 'always'`): a step is compiled into every Enhanced
  * program. Wave C adds `compile: { effect }`: such a step is compiled only while the CHOSEN preset (plus
  * overrides) has that effect (`setCompiled`, called by install.ts with GfxState.chosenEffects), so Low and
- * Medium programs stay exactly Wave B's and a shed never recompiles. The cache key lists the compiled ids.
+ * Medium programs stay exactly Wave B's, except the Low-and-up haze step, whose delta verify-dreamweave-gfx-seam.ts
+ * pins, and a shed never recompiles. The cache key lists the compiled ids.
  *
  * Wave C's direct share (compiled only when a compiled step of the program's kind sets `usesDirect`, or
  * `debugForceDirect` is on; otherwise not one character of it is emitted):

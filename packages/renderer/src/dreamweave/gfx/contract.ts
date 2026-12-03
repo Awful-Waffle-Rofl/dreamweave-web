@@ -53,11 +53,13 @@ export interface GfxEffects {
   waterdetail: boolean;
   /** Enhanced water, High: a planar mirror of terrain and buildings on the water in view. */
   watermirror: boolean;
+  /** Distance haze: far terrain and objects fade toward the sky colour, so the view distance reads as atmosphere instead of a hard edge. */
+  haze: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false,
+  water: false, waterdetail: false, watermirror: false, haze: false,
 });
 
 export interface GfxState {

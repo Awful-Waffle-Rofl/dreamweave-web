@@ -22,7 +22,7 @@ import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
   AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
-  rowsForScene, runScenes, variantJs, variantSpec, warmOrder, warmVariantJs,
+  newSceneReport, rowsForScene, runScenes, variantJs, variantSpec, warmOrder, warmVariantJs,
   type CaptureMirrorState, type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -209,13 +209,15 @@ async function teleportTo(page: Page, scene: { teleport: string }, settleMs: num
   await page.waitForTimeout(settleMs);
 }
 
-async function freezeWorld(page: Page, sc: SceneDef): Promise<void> {
+/** Weather off, the day group pinned (SceneDef.dayGroup, else the first group named Sunny), the clock frozen. Returns the pin result (its `name` is the group the sky now has). */
+async function freezeWorld(page: Page, sc: SceneDef): Promise<DayGroupPin> {
   await page.evaluate(`window.__ac.skybox.setWeatherEnabled(false)`);
   const which = sc.dayGroup ?? 'Sunny';
   const pin = (await page.evaluate(`window.acDebug.pinDayGroup(${JSON.stringify(which)})`)) as DayGroupPin | null;
   assertDayGroupPin(pin, sc);
   log(`  day group ${pin.index} "${pin.name}"`);
   await page.evaluate(`window.acDebug.freezeTimeOfDay(${sc.timeOfDay})`);
+  return pin;
 }
 
 async function main(): Promise<number> {
@@ -273,9 +275,9 @@ async function main(): Promise<number> {
     let here = '';
     for (const sc of scenes) {
       if (here !== sc.teleport) { log(`teleport: ${sc.name}`); await teleportTo(page, sc, opts.settleMs); here = sc.teleport; }
-      await freezeWorld(page, sc);
+      const pin = await freezeWorld(page, sc);
       await page.waitForTimeout(2500); // sky / lighting settle after the freeze
-      const rep: SceneReport = { name: sc.name, teleport: sc.teleport, timeOfDay: sc.timeOfDay, rows: [], cost: {} };
+      const rep: SceneReport = newSceneReport(sc, pin);
 
       if (!opts.skipAb) {
         const rows: PlanRow[] = rowsForScene(plan.rows, sc.name);

@@ -24,7 +24,7 @@ import { CUBE_SIZE, POINT_SIZE_FALLBACK_MAX } from './constants.js';
 import { readDome } from './dome.js';
 import type { VeilStars } from './stars.js';
 import { bakeVeil } from './veilBake.js';
-import { createVeilObjects, type VeilObjects } from './veil.js';
+import { createVeilObjects, VEIL_ROOT_NAME, type VeilObjects } from './veil.js';
 
 export const SKY_HOOK_ID = 'sky';
 export const SKY_DEBUG_SWITCH = 'veil';
@@ -33,6 +33,17 @@ export const SKY_DEBUG_PROBE = 'veilProbe';
 /** gfx-ab `fx:sky-probe-stars`: every star fragment draws flat magenta, so a capture shows whether the stars reach the frame. */
 export const SKY_DEBUG_PROBE_STARS = 'veilProbeStars';
 export const SKY_DEBUG_INFO = 'sky';
+
+/**
+ * The Veil's root in `scene`, or null. `before` adds it straight to the scene (not under the sky-object group: a Group
+ * root would sort before the retail base sky box, CLAUDE.md "Enhanced graphics"), so only the scene's own children are
+ * searched. Far haze's sky probe draws it with the sky group; it is visible only between this hook's `before` and
+ * `after`, so a reader must run its own `before` after this one (GFX_FEATURES installs haze after the Veil).
+ */
+export function veilRootIn(scene: THREE.Object3D): THREE.Object3D | null {
+  for (const c of scene.children) if (c.name === VEIL_ROOT_NAME) return c;
+  return null;
+}
 
 /** Where the build's parts come from; tests replace them. */
 export interface SkyInstallerDeps {

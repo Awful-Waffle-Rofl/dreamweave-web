@@ -1,0 +1,74 @@
+/**
+ * Far haze, fog reach math: how far the fog may be pushed out given the tier target and how far terrain is
+ * actually loaded, the scaled fog start, the camera far plane, an eased fog end, and the shared far state the
+ * horizon effect writes and haze reads. Pure: no three.js, no DOM.
+ */
+
+/** Per-tier fog end target, metres, for the reference retail fog end HAZE_REFERENCE_FAR_M (scaled by scaledTarget). */
+export const HAZE_FOG_TARGET_M: Readonly<Record<'low' | 'medium' | 'high', number>> = { low: 3000, medium: 4500, high: 6000 };
+
+/**
+ * The retail fog end the tier targets are written for: the Sunny day value, 2400 m. Targets scale with the retail fog end
+ * (owner ruling, 2026-12-02), so a short retail fog stays proportionally short: at night (retail 400 m) the targets are
+ * 500 / 750 / 1000 m, not the day's 3000 / 4500 / 6000.
+ */
+export const HAZE_REFERENCE_FAR_M = 2400;
+
+/** A tier target scaled to the current retail fog end: tierTarget x retailFar / HAZE_REFERENCE_FAR_M. */
+export function scaledTarget(tierTarget: number, retailFar: number): number {
+  return (tierTarget * retailFar) / HAZE_REFERENCE_FAR_M;
+}
+
+/** One landblock (192 m): terrain edge slack kept inside the fog, and the far plane's slack past it. */
+export const MARGIN_M = 192;
+
+/**
+ * The fog end to use (`target` is already scaled by scaledTarget). With a loaded ring, exactly min(target, ringOuterM - MARGIN_M): the fog must hide the ring's
+ * edge, so there is no retail floor. Without a ring, max(retailFar, min(target, blocks*192 - 192)) where blocks is
+ * min(drawDistanceBlocks, loadedDrawDistanceBlocks): the grid edge that is actually loaded and drawn, so after a teleport
+ * or a draw-distance raise the fog never eases out over an unloaded front. Haze never shortens the retail fog.
+ */
+export function effectiveFogEnd(i: {
+  retailFar: number; target: number; drawDistanceBlocks: number; loadedDrawDistanceBlocks?: number; ringOuterM: number | null;
+}): number {
+  if (i.ringOuterM !== null) return Math.min(i.target, i.ringOuterM - MARGIN_M);
+  const blocks = Math.min(i.drawDistanceBlocks, i.loadedDrawDistanceBlocks ?? i.drawDistanceBlocks);
+  return Math.max(i.retailFar, Math.min(i.target, blocks * MARGIN_M - MARGIN_M));
+}
+
+/** Fog start scaled in proportion to the fog end. */
+export function scaledFogNear(retailNear: number, retailFar: number, newFar: number): number {
+  return retailNear * (newFar / retailFar);
+}
+
+/**
+ * Camera far plane for a fog end: past the fog end by MARGIN_M, and never below `retailPlane`, the camera's own far plane as
+ * haze found it (retail RETAIL_ZFAR, 4000), so haze can only ever push the plane out and Classic's plane never moves.
+ */
+export function farPlaneFor(fogEnd: number, retailPlane: number): number {
+  return Math.max(retailPlane, fogEnd + MARGIN_M);
+}
+
+/** Linear ease of a value toward a target at |target - start| / seconds per second. Starts at the retail Sunny fog end. */
+export class FogEase {
+  private cur = 2400;
+  private from = 2400;
+  private to = 2400;
+  constructor(private readonly seconds = 1.0) {}
+  set(target: number): void {
+    this.from = this.cur;
+    this.to = target;
+  }
+  step(dt: number): number {
+    if (!(dt > 0)) return this.cur;
+    if (!(this.seconds > 0)) { this.cur = this.to; return this.cur; }
+    const d = (Math.abs(this.to - this.from) / this.seconds) * dt;
+    this.cur = this.cur < this.to ? Math.min(this.to, this.cur + d) : Math.max(this.to, this.cur - d);
+    return this.cur;
+  }
+  get value(): number { return this.cur; }
+  snap(v: number): void { this.cur = this.from = this.to = v; }
+}
+
+/** Shared mutable far state: the horizon installer writes the ring edge and reads the fog end; haze writes the fog end. */
+export const farState: { ringOuterM: number | null; fogEndM: number } = { ringOuterM: null, fogEndM: 2400 };
