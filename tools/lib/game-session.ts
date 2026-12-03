@@ -360,6 +360,22 @@ export async function routeRuntimeConfig(page: Page, body: string): Promise<void
   await page.route('**/config.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
 }
 
+/**
+ * The page-load order of a perf run that may carry a runtime config. --door: the one-time file import runs on a door-off load of the same
+ * profile (the served config's `frontDoor: true` would put the door's boot screen where the import expects the first-run screen), THEN the
+ * runtime-config route is installed, THEN the door URL loads and sees it. Without --door nothing is routed (a runtime config only applies
+ * with --door) and the target loads before the import. An already-imported profile still gets the route before the door load.
+ */
+export async function prepareDoorPage<R>(page: Page, opts: { door: boolean; runtimeConfigBody: string | null; importOffUrl: string; targetUrl: string; importFn: () => Promise<R> }): Promise<R> {
+  await page.goto(opts.door ? opts.importOffUrl : opts.targetUrl, { waitUntil: 'domcontentloaded' });
+  const result = await opts.importFn();
+  if (opts.door) {
+    if (opts.runtimeConfigBody) await routeRuntimeConfig(page, opts.runtimeConfigBody);
+    await page.goto(opts.targetUrl, { waitUntil: 'domcontentloaded' });
+  }
+  return result;
+}
+
 /** launchBrowser's flags for a persistent profile (the same set: real GPU or SwiftShader, muted, optional local-network bypass). */
 export function persistentLaunchArgs(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP'>): string[] {
   const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : [])];

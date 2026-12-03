@@ -74,7 +74,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DOOR_MARKS_JS, PERF_CHARACTER, loadRuntimeConfigBody, routeRuntimeConfig, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
+import { DOOR_MARKS_JS, PERF_CHARACTER, loadRuntimeConfigBody, prepareDoorPage, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
 import { WARM_CENSUS_JS, doorArgs, doorPasswordError } from './lib/perf-measure-lib.ts';
 import { profileArea } from './lib/profile-area.ts';
@@ -120,12 +120,13 @@ const session = watchSessionEvents(page);
 const cdp = await page.context().newCDPSession(page);
 // A door URL names no account, so the goto hook claims nothing: claim it here, before the first load (a held account exits 75).
 if (door.on) await claimAccountOrExit({ url: LOGIN_URL }, browser);
-if (runtimeConfigBody) await routeRuntimeConfig(page, runtimeConfigBody);
-// --door: the one-time game-file import runs on a door-off load of the same profile (the door's own boot screen is not driven), then the door loads.
-await page.goto(door.on ? doorUrl({ door: false, cb: 'loginhitch' }) : TARGET_URL, { waitUntil: 'domcontentloaded' });
-// DreamWeave edition + AC_DW_FILES_DIR: import the operator's local game files through the first-run screen BEFORE the profile starts (the import is not part of the login).
-const dwImport = await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
-if (door.on) await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+// --door: the one-time game-file import runs on a door-off load of the same profile (the door's own boot screen is not driven), then the
+// --runtime-config route is installed (never active during the import), then the door loads. DreamWeave edition + AC_DW_FILES_DIR: the import
+// feeds the operator's local game files through the first-run screen BEFORE the profile starts (it is not part of the login).
+const dwImport = await prepareDoorPage(page, {
+  door: door.on, runtimeConfigBody, importOffUrl: doorUrl({ door: false, cb: 'loginhitch' }), targetUrl: TARGET_URL,
+  importFn: () => importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; }),
+});
 let t0Page = 0, t1Page = 0, measureStartWall = 0, navsAtStart = 0;
 /** The profiler and the CPU throttle start here: right after the page load for a URL login, right before the Play click for --door. */
 const beginMeasure = async (): Promise<void> => {
