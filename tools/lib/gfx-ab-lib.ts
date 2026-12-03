@@ -230,8 +230,8 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
 });
 
 /**
- * Switches the harness sets for EVERY variant (capture and cost), under the variant's own `debug` (a variant may still
- * move one with `+<switch>=0`). They change load timing, never a frame's content once loaded, so they are kept out of
+ * Switches the harness sets for every CAPTURE variant (the pixel A/B), under the variant's own `debug` (a variant may
+ * still move one with `+<switch>=0`). The cost phase sets COST_HARNESS_DEBUG instead. They change load timing, never a frame's content once loaded, so they are kept out of
  * VariantSpec and the mirror key, and a reset puts them back to DEBUG_DEFAULTS (the shipped value).
  * - waterFieldSync: the water field ingests every loaded block when it is (re)made (on a switch, outside any frame)
  *   instead of 1 ms per frame. Classic frees the field and every capture task ends in Classic, so without it a task's
@@ -239,9 +239,16 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
  * - foliageMipsSync: cut-out coverage-mip builds are never put off by their wall-clock window (the too-big rule stays),
  *   so whether a tree texture draws its coverage chain or the box chain no longer depends on machine speed. Suspected
  *   (not proven) cause of the intermittent river-noon `medium` vs `fx:high-shed` failure in water-live4, whose differing
- *   pixels were all in one tree crown.
+ *   pixels were all in one tree crown. Captures only: it would move pending builds into the cost phase's timed warm
+ *   render (warmMs, a measured metric), which shipped play caps at 4 ms of builds.
  */
 export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true });
+/**
+ * The cost phase's harness switches (warmVariantJs). waterFieldSync loads on the preset switch, before warmMs's timer
+ * starts. foliageMipsSync is left out, and because applyVariant resets every switch the new variant does not want, a
+ * cost warm after a capture turns it back off before anything is timed.
+ */
+export const COST_HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true });
 
 /**
  * The High water mirror's render-CPU levers (water/index.ts WATER_MIRROR_SWITCHES), each OFF in shipped High (which re-renders the
@@ -340,11 +347,12 @@ const resetDebug = (defaults) => {
   }
   if (first) throw first;
 };
-const applyVariant = (gfx, spec, defaults) => {
+const applyVariant = (gfx, spec, defaults, harness) => {
   const touched = window.__gfxabDebug || (window.__gfxabDebug = {});
-  // The harness switches need the debug tools (a build without them has nothing to switch: it is skipped, not failed).
+  // The harness switches (the capture set unless the caller names one) need the debug tools (a build without them has
+  // nothing to switch: it is skipped, not failed).
   const hasDebug = !!(window.__ac && window.__ac.gfxDebug && typeof window.__ac.gfxDebug.set === 'function');
-  const want = Object.assign({}, hasDebug ? ${JSON.stringify(HARNESS_DEBUG)} : {}, spec.debug || {});
+  const want = Object.assign({}, hasDebug ? (harness || ${JSON.stringify(HARNESS_DEBUG)}) : {}, spec.debug || {});
   for (const name of Object.keys(touched)) {
     if (name in want) continue;
     if (!(name in defaults)) throw new Error('no default known for debug switch ' + name);
@@ -387,7 +395,7 @@ export const variantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIAN
  * stands in for the compile time of whatever programs the variant needs). Answers { active, warmMs }.
  */
 export const warmVariantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS}
-  applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)});
+  applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)}, ${JSON.stringify(COST_HARNESS_DEBUG)});
   const t0 = performance.now(); window.__ac.sceneManager.render(); const warmMs = performance.now() - t0;
   return { active: window.__ac.gfx.get().active, warmMs };
 })()`;

@@ -364,6 +364,19 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   throwsInPage('a switch with no known default is refused', () => p.run(variantJs({ ...variantSpec('classic'), debug: { bogusSwitch: true } })));
   const w = p.run(warmVariantJs(variantSpec('fx:shadows-opaque'))) as { active: string; warmMs: number };
   eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
+}
+{
+  // The cost phase never times with foliageMipsSync: a cost warm right after a capture turns it off before its render,
+  // and keeps waterFieldSync (which loads on the switch, before the timer).
+  const p = fakePage((c) => setDbg(c)); const calls = p.calls;
+  p.run(variantJs(variantSpec('fx:waterdetail')));
+  calls.length = 0;
+  p.run(warmVariantJs(variantSpec('high')));
+  const beforeRender = calls.slice(0, calls.indexOf('render'));
+  eq('cost warm after a capture: foliageMipsSync off and waterFieldSync on, both before the timed render', [beforeRender.filter((c) => c.startsWith('set:')), calls.includes('render')], [['set:foliageMipsSync=false', 'set:waterFieldSync=true'], true]);
+  calls.length = 0;
+  p.run(warmVariantJs(variantSpec('medium')));
+  eq('a second cost warm sets only the cost harness switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true']);
   eq('the warm render comes after the switch, not before', p.calls.indexOf('render') > p.calls.indexOf('preset:high'), true);
 }
 {
