@@ -56,7 +56,7 @@
   - `75% boundary`: `fletchChance(100, 63) >= 0.75` and `fletchChance(100, 64) < 0.75`.
   - `highest difficulty wins`: bow + `Bundle of Arrowheads`, `Bundle of Greater Arrowheads`, `Bundle of Arrowshafts`, skill 157 -> `result: 'Greater Arrow'`; skill 156 -> `result: 'Arrow'`.
   - `launcher filter`: crossbow + arrowheads + `Bundle of Arrowshafts` only -> `null`; add `Bundle of Quarrelshafts` -> `result: 'Quarrel'`.
-  - `special launcher`: bow + `Bundle of Chorizite Arrowheads` + `Bundle of Arrowshafts` (skill 400) -> null when the Chorizite result's AmmoType is not 1 (assert via the table, whichever value it holds, that the planner returns a result only when it equals the launcher's).
+  - `special launcher`: `Bundle of Chorizite Arrowheads` + `Bundle of Arrowshafts` (row 3959, difficulty 120), skill 400: with the plain bow (`ammoType 1`) -> `null`; with a launcher of `ammoType 64` (Chorizite Arrow's value in the fixture) -> `result: 'Chorizite Arrow'`.
   - `head upgrades never run`: bow + `Fire Oil` + `Bundle of Arrowheads`, no shafts, skill 400 -> `null`.
   - `untrained makes nothing`: skill 300 untrained -> `null`.
   - `restock threshold`: packed `Arrow` stack 199 (`fits: 'MissileAmmo'`, `ammoType: 1`) -> a step; 200 -> `null`; equipped `Arrow` 150 + packed 50 -> `null`.
