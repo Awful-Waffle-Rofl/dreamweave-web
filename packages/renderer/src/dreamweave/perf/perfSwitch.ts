@@ -61,8 +61,9 @@ export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 /** `?drainslice=`: the session gate's backlog drains in budgeted frame slices (dreamweave/perf/DrainSlice.ts). */
 export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SLICE_DREAMWEAVE_DEFAULT);
 
-/** W1 (batched cover warm, dw-web-warmup-split-design 7.1): the DreamWeave default, off until measured (M1). */
-export const WARM_SLICE_DREAMWEAVE_DEFAULT = false;
+/** W1 (batched cover warm, dw-web-warmup-split-design 7.1): on in DreamWeave after M1 on the front-door path
+ *  (worst login frame -54% at L4, -58% at L1, no hard fail; dw-web-warm-m1-results.md). `?warmslice=0` turns it off. */
+export const WARM_SLICE_DREAMWEAVE_DEFAULT = true;
 
 /** `?warmslice=`: the cover warm compiles the scene in budgeted batches and gates its sweep (RendererWarmupOptions.coverBatches). */
 export const warmSliceOn: () => boolean = pagePerfSwitch('warmslice', WARM_SLICE_DREAMWEAVE_DEFAULT);
