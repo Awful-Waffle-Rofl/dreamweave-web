@@ -44,6 +44,8 @@
 
 export const VITALS_STACKED_WINDOW_ID = 11;
 export const INDICATORS_WINDOW_ID = 12;
+/** The indicator strip's width in design px (its root 0x10000610 has min = max = 150x30). */
+export const INDICATORS_STRIP_WIDTH = 150;
 export const RADAR_WINDOW_ID = 14;
 /**
  * CORE.5.b.d — the EoL bottom-right toolbar window (root HUD child

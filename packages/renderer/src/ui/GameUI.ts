@@ -241,7 +241,7 @@ import type { GameplayOptionsData, ChatWindowOptions } from '@ac/network';
 import type { FloatyChatWindowDef } from './FloatyChatModel.js';
 import {
   VITALS_STACKED_WINDOW_ID, VITALS_SIDE_BY_SIDE_WINDOW_ID,
-  INDICATORS_WINDOW_ID, RADAR_WINDOW_ID,
+  INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
   loadFloatyWindowStates, saveFloatyWindowState, FLOATY_LOCKED_BORDER_TEXTURES,
   TOOLBAR_WINDOW_ID, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS,
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
@@ -249,7 +249,7 @@ import {
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
-import { FPS_ELEMENT_ID } from './FramerateMeter.js';
+import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
 
 /**
  * The nine body-region armour slots of the paperdoll's "Slots" view
@@ -11482,6 +11482,7 @@ export class GameUI {
     const handle = lr.render(0x2100000f, host, { subtreeElementId: 0x10000037, omitChildIds: omit, width: W, height: H });
     if (!handle) { host.remove(); return; }
     handle.resizeSubtree?.(W, H);
+    placeFramerateMeter(handle); // out from under the indicator strip; the reflow resets it, so after every one
     for (const el of host.querySelectorAll<HTMLElement>('*')) el.style.pointerEvents = 'none';
     handle.setVisible(FPS_ELEMENT_ID, this.framerateText !== null);
     if (this.framerateText !== null) handle.setText(FPS_ELEMENT_ID, this.framerateText);
@@ -11507,7 +11508,10 @@ export class GameUI {
 
   /** The window changed size: the view (and its frame) follows it. */
   private resizeViewportFrame(): void {
-    if (this.viewportFrameHandle) this.viewportFrameHandle.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
+    const h = this.viewportFrameHandle;
+    if (!h) return;
+    h.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
+    placeFramerateMeter(h);
   }
 
   private hudLogicalWidth(): number {
@@ -12283,7 +12287,7 @@ export class GameUI {
     // only — its root 0x10000610 has min = max = 150x30). Default (0,0).
     const geo = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - 150)) : 0;
+    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - INDICATORS_STRIP_WIDTH)) : 0;
     const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - 30)) : 0;
     if (hasPos) this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
 
@@ -12292,7 +12296,7 @@ export class GameUI {
     this.indicatorsContainer = container;
     Object.assign(container.style, {
       position: 'absolute', top: `${y}px`, left: `${x}px`,
-      width: '150px', height: '30px',
+      width: `${INDICATORS_STRIP_WIDTH}px`, height: '30px',
       pointerEvents: 'auto', zIndex: '11',
     });
 

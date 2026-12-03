@@ -493,6 +493,7 @@ import { RetailCommandSystem, type TellCandidate } from './chat/commands/index.j
 import { LocalChatGate, speakerInHearingRange } from './chat/LocalChatGate.js';
 import { recruitFellow, recruitPress, dismissFellow, type FellowshipStep } from './ui/FellowshipPanelActions.js';
 import { FramerateMeter, framerateMeterTemplate } from './ui/FramerateMeter.js';
+import { framerateStartsShown } from './dreamweave/framerateDefault.js';
 import { string2command } from './chat/commands/RetailCommandStrings.js';
 import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
 import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig } from './config/RuntimeConfig.js';
@@ -15840,6 +15841,8 @@ async function main() {
     };
     const turbineChatNames: Record<number, string> = { 1: 'Allegiance', 2: 'General', 3: 'Trade', 4: 'LFG', 5: 'Roleplay', 6: 'Society', 10: 'Olthoi' };
     let showFramerate = false;
+    // DreamWeave: config.json `showFramerate` starts the meter shown (dreamweave/framerateDefault.ts); `@framerate` still toggles it.
+    if (framerateStartsShown(runtimeConfig)) { showFramerate = true; framerate().setShown(true); }
     const retailCommands = new RetailCommandSystem({
       print: (text, chatType, windowId) => {
         const body = text.endsWith('\n') ? text.slice(0, -1) : text;

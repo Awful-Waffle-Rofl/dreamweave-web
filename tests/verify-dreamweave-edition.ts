@@ -197,6 +197,17 @@ describe('the DreamWeave CSP', () => {
       expect(resolveRuntimeConfig({ edition: 'dreamweave', chargenCatalogUrl: '//x.example/c' }, '', false).chargenCatalogUrl).toBeUndefined();
     });
 
+    it('the FPS meter flag: written by the entrypoint only for an env file that says showFramerate true (the stage one), never for prod', () => {
+      expect(run({ ACJS_ENV: 'dreamweave-stage' }).config.showFramerate).toBe(true);
+      expect(run({ ACJS_ENV: 'dreamweave-stage' }).raw).toMatch(/,"showFramerate":true\}\n$/);
+      expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('showFramerate');
+      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave' }).config).not.toHaveProperty('showFramerate');
+      // An ambient SHOW_FRAMERATE in the container's environment must never reach a config.json (only the env file sets it).
+      expect(run({ ACJS_ENV: 'dreamweave', SHOW_FRAMERATE: '1' }).config).not.toHaveProperty('showFramerate');
+      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', SHOW_FRAMERATE: '1' }).config).not.toHaveProperty('showFramerate');
+      expect(run({ ACJS_ENV: 'dreamweave-stage', SHOW_FRAMERATE: '0' }).config.showFramerate).toBe(true);
+    });
+
     it('the front door flag: absent by default, written when ACJS_FRONT_DOOR=1, identical to the static release; never for the upstream edition', () => {
       expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('frontDoor');
       const on = run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '1' }).config;
