@@ -11,13 +11,18 @@
  *    `initTexture`, with a byte estimate (`textureBytes`). Each is bucketed by WHEN it happened - `pre` (before the world was
  *    ever covered), `covered` (the tunnel on screen), `visible` (after the first uncover) - and, for the covered bucket, by
  *    whether the texture EXISTED BEFORE the tunnel (`preexisting`: region and terrain textures built at world init) or is
- *    `new` (made after it began). Existence is by `Texture.id`, which three hands out in creation order: the census takes a
- *    probe id when it first sees the world covered and every id at or below it pre-dates the tunnel.
+ *    `new` (made after it began). Existence is by `Texture.id`, which three hands out in creation order. Two probes are taken:
+ *    at the first frame the portal covers the world (`textureIdAtCover`, 28-170 ms after startGame in the first live runs) and at
+ *    the first observation of the world having started (`textureIdAtWorld`, `deps.worldStarted`). The world-time split is the one
+ *    a pre-world warm can address; the cover-time split counts what startGame's own synchronous work made as pre-existing.
  *  - Programs created, bucketed pre / covered / visible by the covered state when the call began, and by ORIGIN of the object
  *    that owns the material (`originOf`): terrain, sky, marker, landblock, server, other. A program no scene material points at
  *    (a faded variant, a paper-doll draw) is `other`.
  *  - R1 (design section 11): sky and quest-marker programs compiled before Enhanced Graphics installed and compiled AGAIN after
  *    it (same material, a different program key). `r1.confirmed` is that, per material.
+ *
+ * Programs are found per wrapped call and attributed by walking the scene AND the call's root (a warm batch root holds objects the
+ * scene does not): a program no walked material points at is `other`.
  *
  * Cost: a program scan per wrapped call (a few hundred entries) and one scene walk when new programs appear. It runs only with the
  * switch on, so no default run pays it.
@@ -87,6 +92,8 @@ export interface WarmCensusDeps {
   scene: THREE.Object3D;
   /** gameUI.portalSpaceCovering: the same cover signal the renderer warm-up uses. */
   covered: () => boolean;
+  /** True once startGame has run (main.ts gameStarted): the world-time texture probe is taken at its first observation. Absent = no world probe. */
+  worldStarted?: () => boolean;
   skyRoot: () => THREE.Object3D | null;
   markerRoot: () => THREE.Object3D | null;
   /** True once Enhanced Graphics is installed (window.__ac.gfxDebug is set at the end of installEnhancedGraphics). */
@@ -112,7 +119,10 @@ export interface WarmCensusReadings {
   uncoverAt: number | null;
   /** The texture id probe taken at the first covered observation: ids at or below it existed before the tunnel. */
   textureIdAtCover: number | null;
-  uploads: { pre: UploadBucket; coveredPreexisting: UploadBucket; coveredNew: UploadBucket; visible: UploadBucket };
+  /** The same probe taken when the world was first seen started (deps.worldStarted); null until then or without the dep. */
+  textureIdAtWorld: number | null;
+  /** coveredPreexisting / coveredNew split at the cover-time probe; the ...AtWorld pair splits the same uploads at the world-time probe. */
+  uploads: { pre: UploadBucket; coveredPreexisting: UploadBucket; coveredNew: UploadBucket; coveredPreexistingAtWorld: UploadBucket; coveredNewAtWorld: UploadBucket; visible: UploadBucket };
   programs: { pre: number; covered: number; visible: number; byOriginCovered: Record<ProgramOrigin, number>; byOriginVisible: Record<ProgramOrigin, number>; byOriginPre: Record<ProgramOrigin, number> };
   r1: { skyMarkerBeforeGfx: number; skyMarkerAfterGfx: number; materialsCompiledTwice: number; confirmed: boolean; gfxInstalledAt: number | null };
   /** Programs created, with their owning origin (the last 200: the audit trail behind the counts). */
@@ -126,8 +136,8 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
   const r = deps.renderer;
   const now = deps.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
   const reading: WarmCensusReadings = {
-    coverStartedAt: null, uncoverAt: null, textureIdAtCover: null,
-    uploads: { pre: newUpload(), coveredPreexisting: newUpload(), coveredNew: newUpload(), visible: newUpload() },
+    coverStartedAt: null, uncoverAt: null, textureIdAtCover: null, textureIdAtWorld: null,
+    uploads: { pre: newUpload(), coveredPreexisting: newUpload(), coveredNew: newUpload(), coveredPreexistingAtWorld: newUpload(), coveredNewAtWorld: newUpload(), visible: newUpload() },
     programs: { pre: 0, covered: 0, visible: 0, byOriginCovered: originCounts(), byOriginVisible: originCounts(), byOriginPre: originCounts() },
     r1: { skyMarkerBeforeGfx: 0, skyMarkerAfterGfx: 0, materialsCompiledTwice: 0, confirmed: false, gfxInstalledAt: null },
     trail: [],
@@ -136,10 +146,12 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
   for (const p of r.info.programs ?? []) known.add(p);
   /** material uuid -> program keys seen for it while it belonged to the sky or the marker, with the gfx flag at the time. */
   const skyMarkerSeen = new Map<string, Array<{ key: string; gfx: boolean }>>();
+  const bytesCounted = new WeakSet<object>();
   let everCovered = false;
   let phaseNow: CensusPhase = 'pre';
 
   const refreshPhase = (): CensusPhase => {
+    if (reading.textureIdAtWorld === null && deps.worldStarted?.()) reading.textureIdAtWorld = new THREE.Texture().id;
     const c = deps.covered();
     if (c) {
       if (!everCovered) {
@@ -157,7 +169,7 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
   };
 
   /** New programs since the last scan, each with the first scene material that points at it. */
-  const scanNew = (via: string, phase: CensusPhase): void => {
+  const scanNew = (via: string, phase: CensusPhase, root: THREE.Object3D | null): void => {
     const programs = r.info.programs;
     if (!programs) return;
     let fresh: CensusProgram[] | null = null;
@@ -165,14 +177,17 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
     if (!fresh) return;
     const roots: OriginRoots = { sky: deps.skyRoot(), marker: deps.markerRoot() };
     const byProgram = new Map<unknown, { origin: ProgramOrigin; uuid: string }>();
-    deps.scene.traverse((o) => {
+    const walk = (o: THREE.Object3D): void => {
       const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
       if (!mat) return;
       for (const m of Array.isArray(mat) ? mat : [mat]) {
         const cp = r.properties.get(m).currentProgram;
         if (cp && !byProgram.has(cp)) byProgram.set(cp, { origin: originOf(o, roots), uuid: m.uuid });
       }
-    });
+    };
+    deps.scene.traverse(walk);
+    if (root && root !== deps.scene) root.traverse(walk); // a warm batch root lists objects the scene walk may not reach
+
     const gfx = deps.gfxInstalled();
     for (const p of fresh) {
       const hit = byProgram.get(p);
@@ -203,7 +218,8 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
     wrapped.push([name, orig]);
     (r as unknown as Record<string, unknown>)[name] = function (this: unknown, ...a: unknown[]): unknown {
       const phase = refreshPhase();
-      try { return orig.apply(this === undefined ? r : this, a); } finally { scanNew(name, phase); }
+      const root = a[0] instanceof THREE.Object3D ? a[0] : null;
+      try { return orig.apply(this === undefined ? r : this, a); } finally { scanNew(name, phase, root); }
     };
   };
   wrap('compile'); wrap('compileAsync'); wrap('render');
@@ -213,15 +229,25 @@ export function installWarmCensus(deps: WarmCensusDeps): WarmCensus {
   r.initTexture = function (this: unknown, texture: THREE.Texture): void {
     const phase = refreshPhase();
     const props = r.properties.get(texture);
-    const uploads = texture.version > 0 && props.__version !== texture.version && texture.image != null;
+    const image = texture.image as { complete?: boolean } | null | undefined;
+    // three uploads only a texture with data, a finished image and a version it has not uploaded (WebGLTextures.setTexture2D).
+    const uploads = texture.version > 0 && props.__version !== texture.version && texture.image != null && image?.complete !== false;
     const t0 = now();
     try { origInit.call(this === undefined ? r : this, texture); } finally {
       if (uploads) {
         const ms = now() - t0;
-        const bucket = phase === 'pre' ? reading.uploads.pre
-          : phase === 'visible' ? reading.uploads.visible
-            : texture.id <= (reading.textureIdAtCover ?? -1) ? reading.uploads.coveredPreexisting : reading.uploads.coveredNew;
-        bucket.n++; bucket.ms = round(bucket.ms + ms); bucket.bytes += textureBytes(texture);
+        // A Source shared by several textures is one image in memory: its bytes count once (n and ms still count each upload).
+        const src = (texture as THREE.Texture & { source?: object }).source;
+        const firstOfSource = !src || !bytesCounted.has(src);
+        if (src) bytesCounted.add(src);
+        const bytes = firstOfSource ? textureBytes(texture) : 0;
+        const add = (b: UploadBucket): void => { b.n++; b.ms = round(b.ms + ms); b.bytes += bytes; };
+        if (phase === 'pre') add(reading.uploads.pre);
+        else if (phase === 'visible') add(reading.uploads.visible);
+        else {
+          add(texture.id <= (reading.textureIdAtCover ?? -1) ? reading.uploads.coveredPreexisting : reading.uploads.coveredNew);
+          if (reading.textureIdAtWorld !== null) add(texture.id <= reading.textureIdAtWorld ? reading.uploads.coveredPreexistingAtWorld : reading.uploads.coveredNewAtWorld);
+        }
       }
     }
   };

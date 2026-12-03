@@ -1050,6 +1050,8 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('doorArgs: no --door', doorArgs(['--gpu']), { on: false, selectDwellMs: 3000 });
   eq('doorArgs: --door defaults the dwell to 3000 ms', doorArgs(['--door']), { on: true, selectDwellMs: 3000 });
   eq('doorArgs: values', doorArgs(['--door', '--select-dwell', '0', '--profile-dir', 'P', '--character', 'Perf Bench']), { on: true, selectDwellMs: 0, profileDir: 'P', character: 'Perf Bench' });
+  eq('doorArgs: --profile-dir works without --door (URL-path run on the door runs\' profile)', doorArgs(['--profile-dir', 'P']), { on: false, selectDwellMs: 3000, profileDir: 'P' });
+  eq('doorArgs: --runtime-config needs --door', typeof doorArgs(['--runtime-config', 'c.json']).error, 'string');
   eq('doorArgs: --select-dwell without --door is an error', typeof doorArgs(['--select-dwell', '5']).error, 'string');
   eq('doorArgs: a non-number dwell is an error', typeof doorArgs(['--door', '--select-dwell', 'x']).error, 'string');
   eq('doorArgs: a flag swallowing the next flag is an error', typeof doorArgs(['--door', '--profile-dir', '--gpu']).error, 'string');
@@ -1067,13 +1069,13 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('doorAction: selected + Play enabled -> ready', doorAction(snap({ cards: [{ guid: '2', name: 'B', selected: true, deleted: false }], playEnabled: true }), want, { submitted: true }).kind, 'ready');
   eq('doorAction: absent character -> fail', doorAction(snap({ cards: [{ guid: '1', name: 'A', selected: false, deleted: false }] }), want, { submitted: true }).kind, 'fail');
   eq('DOOR_MAX_ATTEMPTS is 3', DOOR_MAX_ATTEMPTS, 3);
-  eq('handoffMeasures: windows A and B, suspend, doll loop', handoffMeasures({ playAt: 100, releasedAt: 3100, worldAt: 5100.5, suspendMs: 6.25, dollFramesAtRelease: 10, dollFramesAtWorld: 10 }),
-    { 'handoff.waitMs': 3000, 'handoff.connectWindowMs': 2000.5, 'door.suspendMs': 6.3, 'door.previewLoopAtState3': 0, 'door.dollFramesAfterRelease': 0 });
-  eq('handoffMeasures: the doll drew frames -> 1', handoffMeasures({ playAt: 0, releasedAt: 1, worldAt: 2, suspendMs: 0, dollFramesAtRelease: 5, dollFramesAtWorld: 9 })['door.previewLoopAtState3'], 1);
+  eq('handoffMeasures: window A, window B to onEnterWorld, enter round trip, release-to-world, suspend, doll frames', handoffMeasures({ playAt: 100, releasedAt: 3100, enterAt: 4600.5, worldAt: 5100.5, suspendMs: 6.25, dollFramesAtPlay: 2, dollFramesAtRelease: 10, dollFramesAtWorld: 10 }),
+    { 'handoff.waitMs': 3000, 'handoff.connectWindowMs': 1500.5, 'handoff.enterMs': 500, 'handoff.releaseToWorldMs': 2000.5, 'door.suspendMs': 6.3, 'door.dollFramesPlay2Release': 8, 'door.dollFramesRelease2World': 0 });
+  eq('handoffMeasures: no enterAt (an older file) leaves the split rows null, never the old span', [handoffMeasures({ playAt: 0, releasedAt: 1, worldAt: 2 })['handoff.connectWindowMs'], handoffMeasures({ playAt: 0, releasedAt: 1, worldAt: 2 })['handoff.releaseToWorldMs']], [null, 1]);
   eq('handoffMeasures: a URL login (no marks) is all null', Object.values(handoffMeasures(null)).every((v) => v === null), true);
   eq('warmCensusMeasures: no census is all null', Object.values(warmCensusMeasures(null)).every((v) => v === null), true);
   const wc = warmCensusMeasures({ uploads: { coveredPreexisting: { n: 2, ms: 50.5, bytes: 4096 }, coveredNew: { n: 1, ms: 3, bytes: 64 }, pre: { n: 0, ms: 0, bytes: 0 }, visible: { n: 4, ms: 9, bytes: 8 } }, programs: { pre: 1, covered: 5, visible: 2, byOriginCovered: { terrain: 3, sky: 1, other: 1 }, byOriginVisible: { landblock: 2 } }, r1: { skyMarkerBeforeGfx: 3, skyMarkerAfterGfx: 3, materialsCompiledTwice: 3, confirmed: true } });
   eq('warmCensusMeasures: uploads, programs by origin and R1', [wc['warm.coverUploadPreexistingMs'], wc['warm.coverUploadPreexistingBytes'], wc['warm.coverUploadNewN'], wc['warm.visibleUploadN'], wc['warm.programsCreatedCovered'], wc['warm.programsCreatedCovered.terrain'], wc['warm.programsCreatedCovered.server'], wc['warm.programsCreatedVisible.landblock'], wc['warm.r1.confirmed']], [50.5, 4096, 1, 4, 5, 3, null, 2, 1]);
-  eq('measureKind: door.previewLoopAtState3 and warm.r1.confirmed are outcomes, handoff.waitMs a cost', [measureKind('door.previewLoopAtState3'), measureKind('warm.r1.confirmed'), measureKind('handoff.waitMs')], ['outcome', 'outcome', 'cost']);
+  eq('measureKind: warm.r1.confirmed is an outcome, handoff.waitMs a cost', [measureKind('warm.r1.confirmed'), measureKind('handoff.waitMs')], ['outcome', 'cost']);
 }
 process.exit(fail ? 1 : 0);

@@ -13,7 +13,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadDomWindow } from './_harness/dom.js';
 import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
-import { ACE_RELEASE_MS, FrontDoorHandoff } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
+import { mountFrontDoor, withDollProbe } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
+import { setDebugGlobalsEnabledForTest } from '../packages/renderer/src/utils/debugGlobals.js';
+import { ACE_RELEASE_MS, FrontDoorHandoff, frontDoorHandoff } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
 import type { LookPreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/select/selectView.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import type { CharacterSlot } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
@@ -25,10 +27,10 @@ import {
   PROGRAM_ORIGINS, installWarmCensus, originOf, textureBytes, type CensusProgram, type CensusRenderer,
 } from '../packages/renderer/src/dreamweave/perf/WarmCensus.js';
 import {
-  DOOR_MARKS_JS, DOOR_MAX_ATTEMPTS, DOOR_SELECTORS, DOOR_SNAPSHOT_JS, doorAction, doorUrl, driveDoor, persistentLaunchArgs, withParams, gameUrl,
+  DOOR_MARKS_JS, DOOR_MAX_ATTEMPTS, DOOR_RELEASE_MS, launchModeOf, runtimeConfigBody, DOOR_SELECTORS, DOOR_SNAPSHOT_JS, doorAction, doorUrl, driveDoor, persistentLaunchArgs, withParams, gameUrl,
   type DoorSnapshot,
 } from '../tools/lib/game-session.ts';
-import { doorArgs, handoffMeasures, loginHitchMeasures, measureKind, warmCensusMeasures } from '../tools/lib/perf-measure-lib.ts';
+import { doorArgs, doorPasswordError, handoffMeasures, loginHitchMeasures, measureKind, warmCensusMeasures } from '../tools/lib/perf-measure-lib.ts';
 
 afterEach(() => { resetReturnWiring(); resetEdition(); vi.restoreAllMocks(); });
 
@@ -216,7 +218,10 @@ describe('doorAction (pure)', () => {
 });
 
 describe('the hand-off marks and the rows they give', () => {
-  it('window A, window B, door.suspend() and the doll loop, from one Play to the world', async () => {
+  const sess = { username: 'perfacjs', password: 'perfacjs', accountName: 'perfacjs', characters: [], slotCount: 11, likelyCreated: false, notice: null };
+  const listOf = [{ id: String(TALMOR), name: 'Perf Bench', deleteTime: 0 }];
+
+  it('window A, window B (to onEnterWorld), the enter round trip, door.suspend() and the doll, from one Play to the world', async () => {
     const r = await doorRig();
     await r.page.fill(DOOR_SELECTORS.account, 'perfacjs');
     await r.page.fill(DOOR_SELECTORS.password, 'perfacjs');
@@ -224,36 +229,53 @@ describe('the hand-off marks and the rows they give', () => {
     await r.clock.advance(500);
     void r.h.takeLogin();
     r.doll.frames = 100;
-    r.h.onPlay(slot(TALMOR, 'Perf Bench'), { username: 'perfacjs', password: 'perfacjs', accountName: 'perfacjs', characters: [], slotCount: 11, likelyCreated: false, notice: null });
+    r.h.onPlay(slot(TALMOR, 'Perf Bench'), sess);
     await r.clock.advance(ACE_RELEASE_MS + 5); // window A: the hand-off waits for the door's idle(), ACE_RELEASE_MS after its sign-in session
     expect(r.h.marks.releasedAt).not.toBeNull();
-    r.doll.frames = 100; // the doll drew nothing since the release: loop stopped
-    await r.clock.advance(2500); // window B
-    r.h.characterList([{ id: String(TALMOR), name: 'Perf Bench', deleteTime: 0 }], { resuming: false });
+    expect(r.h.marks.enterAt).toBeNull();
+    r.doll.frames = 100;
+    await r.clock.advance(1800); // window B: connect, login, list, the 500 ms auto-enter timer
+    r.h.characterList(listOf, { resuming: false });
+    r.h.noteEnterWorld();
+    r.h.noteEnterWorld(); // a second call (a re-enter) never moves the mark
+    await r.clock.advance(700); // the enter-world round trip and the world pack wait
     r.h.worldEntered();
     const m = r.h.marks;
     const rows = handoffMeasures(m);
     expect(rows['handoff.waitMs']).toBe(m.releasedAt! - m.playAt!);
     expect(rows['handoff.waitMs']).toBeGreaterThan(0);
     expect(rows['handoff.waitMs']).toBeLessThanOrEqual(ACE_RELEASE_MS);
-    expect(rows['handoff.connectWindowMs']).toBe(m.worldAt! - m.releasedAt!);
-    expect(rows['handoff.waitMs']! + rows['handoff.connectWindowMs']!).toBe(ACE_RELEASE_MS + 5 + 2500);
+    expect(rows['handoff.connectWindowMs']).toBe(m.enterAt! - m.releasedAt!);
+    expect(rows['handoff.connectWindowMs']).toBeGreaterThanOrEqual(1800); // the release landed at or before the clock reached the advance
+    expect(rows['handoff.enterMs']).toBe(700);
+    expect(rows['handoff.releaseToWorldMs']).toBe(m.worldAt! - m.releasedAt!);
+    expect(rows['handoff.connectWindowMs']! + rows['handoff.enterMs']!).toBe(rows['handoff.releaseToWorldMs']);
+    expect(rows['handoff.waitMs']! + rows['handoff.releaseToWorldMs']!).toBe(m.worldAt! - m.playAt!);
     expect(rows['door.suspendMs']).toBe(0); // the manual clock does not move inside suspend()
-    expect(rows['door.previewLoopAtState3']).toBe(0);
-    expect(rows['door.dollFramesAfterRelease']).toBe(0);
+    expect(rows['door.dollFramesPlay2Release']).toBe(0);
+    expect(rows['door.dollFramesRelease2World']).toBe(0);
   });
 
-  it('door.previewLoopAtState3 is 1 when the doll drew frames between the release and the startGame frame', async () => {
+  it('the doll rows count frames drawn between Play and the release, and between the release and the startGame frame', async () => {
     const r = await doorRig();
     void r.h.takeLogin();
-    r.h.onPlay(slot(TALMOR, 'Perf Bench'), { username: 'perfacjs', password: 'perfacjs', accountName: 'perfacjs', characters: [], slotCount: 11, likelyCreated: false, notice: null });
+    r.doll.frames = 10;
+    r.h.onPlay(slot(TALMOR, 'Perf Bench'), sess);
+    r.doll.frames += 7; // drawn while the hand-off waits (window A)
     await r.clock.advance(ACE_RELEASE_MS + 5);
-    r.doll.frames += 40;
-    r.h.characterList([{ id: String(TALMOR), name: 'Perf Bench', deleteTime: 0 }], { resuming: false });
+    r.doll.frames += 40; // drawn after the release
+    r.h.characterList(listOf, { resuming: false });
+    r.h.noteEnterWorld();
     r.h.worldEntered();
     const rows = handoffMeasures(r.h.marks);
-    expect(rows['door.previewLoopAtState3']).toBe(1);
-    expect(rows['door.dollFramesAfterRelease']).toBe(40);
+    expect(rows['door.dollFramesPlay2Release']).toBe(7);
+    expect(rows['door.dollFramesRelease2World']).toBe(40);
+  });
+
+  it('noteEnterWorld before any Play stamps nothing (the door off, or an engine-side enter with no Play)', () => {
+    const h = new FrontDoorHandoff({ perfNow: () => 5 });
+    h.noteEnterWorld();
+    expect(h.marks.enterAt).toBeNull();
   });
 
   it('suspendMs is the time door.suspend() itself takes', () => {
@@ -273,23 +295,29 @@ describe('the hand-off marks and the rows they give', () => {
     for (const v of [null, undefined, 3, [], {}]) {
       const rows = handoffMeasures(v);
       expect(Object.values(rows).every((x) => x === null)).toBe(true);
-      expect(Object.keys(rows).sort()).toEqual(['door.dollFramesAfterRelease', 'door.previewLoopAtState3', 'door.suspendMs', 'handoff.connectWindowMs', 'handoff.waitMs']);
+      expect(Object.keys(rows).sort()).toEqual(['door.dollFramesPlay2Release', 'door.dollFramesRelease2World', 'door.suspendMs', 'handoff.connectWindowMs', 'handoff.enterMs', 'handoff.releaseToWorldMs', 'handoff.waitMs']);
     }
-    expect(handoffMeasures({ playAt: 10, releasedAt: 3010, worldAt: 4510.25, suspendMs: 12.34, dollFramesAtRelease: null, dollFramesAtWorld: null }))
-      .toEqual({ 'handoff.waitMs': 3000, 'handoff.connectWindowMs': 1500.3, 'door.suspendMs': 12.3, 'door.previewLoopAtState3': null, 'door.dollFramesAfterRelease': null });
+    expect(handoffMeasures({ playAt: 10, releasedAt: 3010, enterAt: 4510.25, worldAt: 5210.5, suspendMs: 12.34, dollFramesAtPlay: null, dollFramesAtRelease: null, dollFramesAtWorld: null }))
+      .toEqual({ 'handoff.waitMs': 3000, 'handoff.connectWindowMs': 1500.3, 'handoff.enterMs': 700.3, 'handoff.releaseToWorldMs': 2200.5, 'door.suspendMs': 12.3, 'door.dollFramesPlay2Release': null, 'door.dollFramesRelease2World': null });
+    // an older result file with no enterAt gives null for the split rows, never the old span under the new name
+    expect(handoffMeasures({ playAt: 0, releasedAt: 3000, worldAt: 5000 })).toMatchObject({ 'handoff.connectWindowMs': null, 'handoff.enterMs': null, 'handoff.releaseToWorldMs': 2000 });
   });
 
   it('loginHitchMeasures carries the new rows, and the state-like ones are outcomes (never read as a time)', () => {
-    const m = loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], handoff: { playAt: 0, releasedAt: 3000, worldAt: 5000, suspendMs: 4, dollFramesAtRelease: 10, dollFramesAtWorld: 90 }, warmCensus: { uploads: { coveredPreexisting: { n: 3, ms: 80, bytes: 1000 }, coveredNew: { n: 1, ms: 5, bytes: 10 }, pre: { n: 0, ms: 0, bytes: 0 }, visible: { n: 0, ms: 0, bytes: 0 } }, programs: { pre: 1, covered: 7, visible: 2, byOriginCovered: { terrain: 4, sky: 1, marker: 0, landblock: 1, server: 0, other: 1 }, byOriginVisible: { terrain: 0, sky: 0, marker: 0, landblock: 2, server: 0, other: 0 } }, r1: { skyMarkerBeforeGfx: 2, skyMarkerAfterGfx: 2, materialsCompiledTwice: 2, confirmed: true } } });
+    const b = { n: 0, ms: 0, bytes: 0 };
+    const m = loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], handoff: { playAt: 0, releasedAt: 3000, enterAt: 4600, worldAt: 5000, suspendMs: 4, dollFramesAtPlay: 1, dollFramesAtRelease: 10, dollFramesAtWorld: 90 }, warmCensus: { uploads: { coveredPreexisting: { n: 3, ms: 80, bytes: 1000 }, coveredNew: { n: 1, ms: 5, bytes: 10 }, coveredPreexistingAtWorld: { n: 2, ms: 60, bytes: 700 }, coveredNewAtWorld: { n: 2, ms: 25, bytes: 310 }, pre: b, visible: b }, programs: { pre: 1, covered: 7, visible: 2, byOriginCovered: { terrain: 4, sky: 1, marker: 0, landblock: 1, server: 0, other: 1 }, byOriginVisible: { terrain: 0, sky: 0, marker: 0, landblock: 2, server: 0, other: 0 } }, r1: { skyMarkerBeforeGfx: 2, skyMarkerAfterGfx: 2, materialsCompiledTwice: 2, confirmed: true } } });
     expect(m['handoff.waitMs']).toBe(3000);
-    expect(m['handoff.connectWindowMs']).toBe(2000);
-    expect(m['door.previewLoopAtState3']).toBe(1);
+    expect(m['handoff.connectWindowMs']).toBe(1600);
+    expect(m['handoff.enterMs']).toBe(400);
+    expect(m['door.dollFramesPlay2Release']).toBe(9);
+    expect(m['door.dollFramesRelease2World']).toBe(80);
     expect(m['warm.coverUploadPreexistingMs']).toBe(80);
+    expect(m['warm.coverUploadPreexistingAtWorldMs']).toBe(60);
+    expect(m['warm.coverUploadNewAtWorldBytes']).toBe(310);
     expect(m['warm.coverUploadNewN']).toBe(1);
     expect(m['warm.programsCreatedCovered.terrain']).toBe(4);
     expect(m['warm.programsCreatedVisible']).toBe(2);
     expect(m['warm.r1.confirmed']).toBe(1);
-    expect(measureKind('door.previewLoopAtState3')).toBe('outcome');
     expect(measureKind('warm.r1.confirmed')).toBe('outcome');
     expect(measureKind('handoff.waitMs')).toBe('cost');
     const none = loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', stateSequence: [] });
@@ -297,6 +325,41 @@ describe('the hand-off marks and the rows they give', () => {
     expect(none['warm.programsCreatedCovered']).toBeNull();
     expect(none['warm.r1.confirmed']).toBeNull();
     expect(warmCensusMeasures(null)['warm.coverUploadPreexistingMs']).toBeNull();
+  });
+
+  it('F7: the real mountFrontDoor publishes window.__dwFrontDoor.marks, which the harness reader (DOOR_MARKS_JS) can read', async () => {
+    const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const g = globalThis as Record<string, unknown>;
+    const had = Object.prototype.hasOwnProperty.call(g, 'window'), prior = g.window;
+    g.window = win;
+    setDebugGlobalsEnabledForTest(true);
+    try {
+      mountFrontDoor({ bridgeUrl: 'wss://relay.test/relay', doc: win.document as Document, onPlay: () => undefined, overrides: { prefill: async () => null } });
+      const published = win.__dwFrontDoor as { marks: Record<string, unknown> } | undefined;
+      expect(published).toBeDefined();
+      expect(published!.marks).toMatchObject({ playAt: null, releasedAt: null, enterAt: null, worldAt: null });
+      // the page script the harness runs reads the same object through window
+      const read = new Function('window', `return ${DOOR_MARKS_JS}`)(win);
+      expect(read).toMatchObject({ playAt: null });
+    } finally {
+      setDebugGlobalsEnabledForTest(null);
+      if (had) g.window = prior; else delete g.window;
+    }
+  });
+
+  it('F7: withDollProbe hands the hand-off a reader of the doll\'s draw count and returns the doll unchanged', () => {
+    let probe: (() => number) | null = null;
+    const doll = { debug: { frames: () => 42 } };
+    const made = withDollProbe(() => doll, { setDollProbe: (fn: () => number) => { probe = fn; } })(null as never);
+    expect(made).toBe(doll);
+    expect(probe).not.toBeNull();
+    expect(probe!()).toBe(42);
+    doll.debug.frames = () => 43;
+    expect(probe!()).toBe(43);
+  });
+
+  it('the harness release spacing is the hand-off\'s ACE_RELEASE_MS', () => {
+    expect(DOOR_RELEASE_MS).toBe(ACE_RELEASE_MS);
   });
 
   it('DOOR_MARKS_JS reads the marks the page exposes, and null when there is no door', async () => {
@@ -312,6 +375,11 @@ describe('tool arguments and URLs', () => {
     expect(doorArgs(['--door'])).toEqual({ on: true, selectDwellMs: 3000 });
     expect(doorArgs(['--door', '--select-dwell', '0', '--profile-dir', 'C:\\p', '--character', 'Perf Bench'])).toEqual({ on: true, selectDwellMs: 0, profileDir: 'C:\\p', character: 'Perf Bench' });
     expect(doorArgs(['--select-dwell', '500']).error).toMatch(/only applies with --door/);
+    expect(doorArgs(['--runtime-config', 'c.json']).error).toMatch(/only applies with --door/);
+    expect(doorArgs(['--door', '--runtime-config', 'c.json'])).toMatchObject({ on: true, runtimeConfig: 'c.json' });
+    // --profile-dir works without --door: a URL-path run on the door runs' warm profile is the like-for-like comparison
+    expect(doorArgs(['--profile-dir', 'C:\\p'])).toEqual({ on: false, selectDwellMs: 3000, profileDir: 'C:\\p' });
+    expect(doorArgs(['--profile-dir']).error).toMatch(/needs a value/);
     expect(doorArgs(['--door', '--select-dwell', 'soon']).error).toMatch(/whole milliseconds/);
     expect(doorArgs(['--door', '--select-dwell', '-5']).error).toMatch(/whole milliseconds/);
     expect(doorArgs(['--door', '--select-dwell']).error).toMatch(/needs a value/);
@@ -330,6 +398,22 @@ describe('tool arguments and URLs', () => {
     const login = gameUrl({ env, role: 'perf', params: [['arrivalslice', '1']], platform: 'linux' });
     expect(login).toBe('http://localhost:3171/?ace&bridge=ws://127.0.0.1:9090&account=perfacjs&password=perfacjs&arrivalslice=1');
     expect(withParams('http://h/?a=1&b=2', [['a', '9']])).toBe('http://h/?b=2&a=9');
+  });
+
+  it('openSession takes the persistent path whenever userDataDir is set (door or URL path), attach wins, else fresh', () => {
+    expect(launchModeOf({ userDataDir: 'C:\\p' })).toBe('persistent');
+    expect(launchModeOf({})).toBe('fresh');
+    expect(launchModeOf({ attach: 'http://localhost:9222' })).toBe('attach');
+    expect(launchModeOf({ attach: 'http://localhost:9222', userDataDir: 'C:\\p' })).toBe('attach');
+  });
+
+  it('--door needs AC_PASSWORD; the runtime config body must be a JSON object', () => {
+    expect(doorPasswordError({})).toMatch(/AC_PASSWORD/);
+    expect(doorPasswordError({ AC_PASSWORD: '' })).toMatch(/AC_PASSWORD/);
+    expect(doorPasswordError({ AC_PASSWORD: 'x' })).toBeNull();
+    expect(JSON.parse(runtimeConfigBody('{ "frontDoor": true, "chargenSetUrl": "/chargen/v1/" }'))).toEqual({ frontDoor: true, chargenSetUrl: '/chargen/v1/' });
+    expect(() => runtimeConfigBody('[1]')).toThrow(/JSON object/);
+    expect(() => runtimeConfigBody('nope')).toThrow();
   });
 
   it('persistentLaunchArgs: muted always, the real GPU flags only with gpu', () => {
@@ -403,8 +487,8 @@ class FakeGl implements CensusRenderer {
   readonly properties = { get: (o: object) => { let p = this.props.get(o); if (!p) { p = {}; this.props.set(o, p); } return p; } };
   constructor(readonly scene: THREE.Object3D) {}
   initTexture(t: THREE.Texture): void { this.calls.push('init'); const p = this.properties.get(t); if (t.version > 0 && p.__version !== t.version) { p.__version = t.version; this.uploaded.push(t); } }
-  private build(): void {
-    this.scene.traverse((o) => {
+  private build(root?: THREE.Object3D): void {
+    const visit = (o: THREE.Object3D): void => {
       const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
       if (!mat) return;
       const key = `${mat.uuid}|${this.gfx ? 'gfx' : 'classic'}`;
@@ -413,17 +497,19 @@ class FakeGl implements CensusRenderer {
       if (cur?.cacheKey === key) return;
       const prog: CensusProgram = { id: this.programs.length + 1, name: mat.type, cacheKey: key };
       this.programs.push(prog); p.currentProgram = prog;
-    });
+    };
+    this.scene.traverse(visit);
+    if (root && root !== this.scene) root.traverse(visit); // three compiles the root it is handed, in or out of the scene
   }
-  compile(...a: unknown[]): unknown { this.calls.push('compile'); this.build(); return a; }
-  compileAsync(...a: unknown[]): unknown { this.calls.push('compileAsync'); this.compile(); return Promise.resolve(a); }
+  compile(...a: unknown[]): unknown { this.calls.push('compile'); this.build(a[0] instanceof THREE.Object3D ? a[0] : undefined); return a; }
+  compileAsync(...a: unknown[]): unknown { this.calls.push('compileAsync'); this.compile(...a); return Promise.resolve(a); }
   render(...a: unknown[]): unknown { this.calls.push('render'); this.build(); return a; }
 }
 
 function censusRig() {
   const scene = new THREE.Scene();
   const gl = new FakeGl(scene);
-  const state = { covered: false, gfx: false };
+  const state = { covered: false, gfx: false, world: false };
   const frames: Array<() => void> = [];
   const sky = new THREE.Group(); const marker = new THREE.Group(); marker.name = 'quest-marker-warmup';
   scene.add(sky, marker);
@@ -433,7 +519,7 @@ function censusRig() {
   const bag: Record<string, unknown> = {};
   let currentBag = bag;
   const census = installWarmCensus({
-    renderer: gl, scene, covered: () => state.covered, skyRoot: () => sky, markerRoot: () => marker, gfxInstalled: () => state.gfx,
+    renderer: gl, scene, covered: () => state.covered, worldStarted: () => state.world, skyRoot: () => sky, markerRoot: () => marker, gfxInstalled: () => state.gfx,
     now: () => (t += 1), frames: { request: (cb) => { frames.push(cb); return frames.length; } }, bag: () => currentBag,
   });
   const frame = (): void => { const cbs = frames.splice(0); for (const f of cbs) f(); };
@@ -465,6 +551,57 @@ describe('the warm census', () => {
     expect(r.gl.uploaded).toHaveLength(4);
     expect(r.census.readings.coverStartedAt).not.toBeNull();
     expect(r.census.readings.uncoverAt).not.toBeNull();
+  });
+
+  it('F4: a texture made between the cover edge and the world start is covered-new at the world-time split, pre-existing at the cover-time split', () => {
+    const r = censusRig();
+    const early = r.tex();
+    r.state.covered = true; r.frame(); // cover-time probe
+    const between = r.tex(); // made by startGame's own work, after the cover edge
+    r.state.world = true; r.frame(); // world-time probe
+    const late = r.tex();
+    for (const t of [early, between, late]) r.gl.initTexture(t);
+    const x = r.census.readings;
+    expect(x.textureIdAtWorld).toBeGreaterThan(x.textureIdAtCover!);
+    // cover-time split: the texture made after the cover edge is already "new" ...
+    expect(x.uploads.coveredPreexisting.n).toBe(1);
+    expect(x.uploads.coveredNew.n).toBe(2);
+    // ... and the world-time split moves the in-between one to pre-existing: only `late` is created after the world began
+    expect(x.uploads.coveredPreexistingAtWorld.n).toBe(2);
+    expect(x.uploads.coveredNewAtWorld.n).toBe(1);
+  });
+
+  it('F4: without the worldStarted dep (or before the world starts) the world-time probe stays null and its buckets stay empty', () => {
+    const r = censusRig();
+    r.state.covered = true; r.frame();
+    r.gl.initTexture(r.tex());
+    expect(r.census.readings.textureIdAtWorld).toBeNull();
+    expect(r.census.readings.uploads.coveredNewAtWorld.n).toBe(0);
+    expect(r.census.readings.uploads.coveredPreexistingAtWorld.n).toBe(0);
+  });
+
+  it('F6: a warm root that is not in the scene still attributes its programs by origin (a terrain mesh counts as terrain)', () => {
+    const r = censusRig();
+    r.state.covered = true; r.frame();
+    const outside = new THREE.Group();
+    const terrain = r.add(outside, 'terrainpool');
+    r.gl.compile(outside);
+    expect(terrain.material).toBeDefined();
+    const p = r.census.readings.programs;
+    expect(p.covered).toBe(1);
+    expect(p.byOriginCovered).toMatchObject({ terrain: 1, other: 0 });
+  });
+
+  it('F9b: an image still loading uploads nothing, and a Source shared by two textures counts its bytes once', () => {
+    const r = censusRig();
+    const loading = new THREE.Texture({ width: 16, height: 16, complete: false } as never); loading.needsUpdate = true;
+    r.gl.initTexture(loading);
+    expect(r.census.readings.uploads.pre.n).toBe(0);
+    const a = r.tex(); const b = a.clone(); b.needsUpdate = true; // clone shares a's Source
+    expect(b.source).toBe(a.source);
+    r.gl.initTexture(a); r.gl.initTexture(b);
+    expect(r.census.readings.uploads.pre.n).toBe(2);
+    expect(r.census.readings.uploads.pre.bytes).toBe(1024);
   });
 
   it('counts programs by phase and origin, once each, from compile, compileAsync and render', () => {
@@ -536,7 +673,7 @@ describe('the warm census', () => {
     expect(Object.hasOwn(fresh, 'warmCensus')).toBe(true);
     const read = fresh.warmCensus as Record<string, any>;
     expect(JSON.parse(JSON.stringify(read))).toEqual(read);
-    expect(Object.keys(read).sort()).toEqual(['coverStartedAt', 'programs', 'r1', 'textureIdAtCover', 'trail', 'uncoverAt', 'uploads']);
+    expect(Object.keys(read).sort()).toEqual(['coverStartedAt', 'programs', 'r1', 'textureIdAtCover', 'textureIdAtWorld', 'trail', 'uncoverAt', 'uploads']);
     // and the page-side reader the harness uses sees it through the same getter
     expect(warmCensusMeasures(read)['warm.programsCreatedCovered']).toBe(0);
   });

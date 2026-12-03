@@ -15505,6 +15505,7 @@ async function main() {
 
     // Override onEnterWorld to send to ACE server
     gameUI.callbacks.onEnterWorld = async (slot: CharacterSlot) => {
+      frontDoorHandoff.noteEnterWorld(); // perf mark only (handoff.ts HandoffMarks.enterAt)
       hudPrewarm.stop();   // Play pressed: character select is still the current screen until showGame
       // BUG.ac1999-in-world-enter-retry — one enter at a time, never from the
       // world: retail's EnterGame was refused while its Entering World dialog
@@ -22506,7 +22507,7 @@ async function main() {
   }
 
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
-  if (warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
+  if (warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, worldStarted: () => gameStarted, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
 
   animate();
 

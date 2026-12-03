@@ -340,6 +340,25 @@ export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: Closable
   return () => { off(); browser.close = origClose; };
 }
 
+/** How openSession launches: over CDP (`attach`), in a persistent profile whenever `userDataDir` is set (door or URL path alike), else a fresh one. */
+export function launchModeOf(opts: Pick<SessionOptions, 'attach' | 'userDataDir'>): 'attach' | 'persistent' | 'fresh' {
+  return opts.attach ? 'attach' : opts.userDataDir ? 'persistent' : 'fresh';
+}
+
+/**
+ * Serve a JSON file as the page's /config.json (RUNTIME_CONFIG_PATH), so a --door run can carry a runtime config the dev server does not
+ * (chargenSetUrl / chargenCatalogUrl, which mount the select doll). The file must be a JSON object; it replaces the served config. Capability only.
+ */
+export function runtimeConfigBody(text: string): string {
+  const v = JSON.parse(text) as unknown;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('--runtime-config must be a JSON object');
+  return JSON.stringify(v);
+}
+export async function routeRuntimeConfig(page: Page, file: string): Promise<void> {
+  const body = runtimeConfigBody(readFileSync(file, 'utf8'));
+  await page.route('**/config.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
+}
+
 /** launchBrowser's flags for a persistent profile (the same set: real GPU or SwiftShader, muted, optional local-network bypass). */
 export function persistentLaunchArgs(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP'>): string[] {
   const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : [])];
@@ -373,13 +392,14 @@ async function launchPersistentSession(opts: SessionOptions): Promise<{ browser:
 export async function openSession(opts: SessionOptions = {}): Promise<{ browser: Browser; page: Page }> {
   let browser: Browser;
   let page: Page;
-  if (opts.attach) {
-    browser = await chromium.connectOverCDP(opts.attach);
+  const mode = launchModeOf(opts);
+  if (mode === 'attach') {
+    browser = await chromium.connectOverCDP(opts.attach!);
     const ctx = browser.contexts()[0] ?? (await browser.newContext());
     page = await ctx.newPage();
     closeOwnPageWithBrowser(browser, page);
     if (opts.viewport) await page.setViewportSize(opts.viewport);
-  } else if (opts.userDataDir) {
+  } else if (mode === 'persistent') {
     ({ browser, page } = await launchPersistentSession(opts));
   } else {
     browser = await launchBrowser(opts);

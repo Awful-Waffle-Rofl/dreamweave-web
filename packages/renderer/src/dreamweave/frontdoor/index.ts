@@ -49,6 +49,18 @@ export function chargenBaseUrl(setUrl: string | null | undefined): string {
   return m ? m[1] : '/';
 }
 
+/**
+ * Wrap the select doll's factory so the hand-off's perf marks can read the doll's draw count (handoff.ts HandoffMarks; perf only,
+ * the doll is returned unchanged). `handoff` is a seam for the test.
+ */
+export function withDollProbe<D extends { debug: { frames(): number } }>(make: (canvas: HTMLCanvasElement) => D, handoff: Pick<typeof frontDoorHandoff, 'setDollProbe'> = frontDoorHandoff): (canvas: HTMLCanvasElement) => D {
+  return (canvas) => {
+    const doll = make(canvas);
+    handoff.setDollProbe(() => doll.debug.frames());
+    return doll;
+  };
+}
+
 /** Mount the front door over the page and return its API. */
 export function mountFrontDoor(o: MountOptions): FrontDoor {
   const server = edition();
@@ -67,11 +79,7 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     } : undefined),
     // The select screen's doll needs the hosted set: offered whenever the creator is (same runtime config). Only this
     // doll also reads worn gear the set lacks from the player's own portal.dat, once their game files are ready.
-    selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? (canvas) => {
-      const doll = createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl), localPortal: createLocalPortal() });
-      frontDoorHandoff.setDollProbe(() => doll.debug.frames()); // perf marks only (handoff.ts HandoffMarks)
-      return doll;
-    } : undefined),
+    selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? withDollProbe((canvas) => createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl), localPortal: createLocalPortal() })) : undefined),
     selection: o.overrides?.selection,
     onPlay: o.onPlay,
     prefill: o.overrides?.prefill ?? (async () => {

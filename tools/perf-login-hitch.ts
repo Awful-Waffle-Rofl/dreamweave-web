@@ -26,15 +26,15 @@
  * --door (renderer warm-up split W0): sign in through the FRONT DOOR, the path players use, instead of a URL login (which skips the door:
  * dreamweave/frontdoor/handoff.ts hookSkipsDoor). The page is `?frontDoor=1&bridge=<AC_BRIDGE>` with no account or password; the game files are
  * imported first on a door-off load of the same profile (use --profile-dir for a profile that keeps them); the driver (tools/lib/game-session.ts
- * driveDoor) types the account (AC_ACCOUNT / PERF_ACCOUNT) and password, presses Continue, picks the character by name (--character, default
+ * driveDoor) types the account (AC_ACCOUNT / PERF_ACCOUNT) and password (AC_PASSWORD, required), presses Continue, picks the character by name (--character, default
  * PERF_CHARACTER), waits until the engine is parked behind the door, dwells --select-dwell ms (default 3000), then starts the profiler and the
  * CPU throttle and presses Play. The account lock is claimed up front (the URL names no account, so the goto hook would not). Extra rows:
- * handoff.waitMs (window A, Play -> runLauncher resolves), handoff.connectWindowMs (window B, runLauncher resolves -> startGame), door.suspendMs,
- * door.previewLoopAtState3 (perf-measure-lib.ts handoffMeasures); with `--param warmcensus=1` also the warm.* census rows (warmCensusMeasures).
+ * handoff.waitMs (window A, Play -> runLauncher resolves), handoff.connectWindowMs (window B, runLauncher resolves -> onEnterWorld), door.suspendMs,
+ * handoff.enterMs, handoff.releaseToWorldMs, door.dollFramesPlay2Release, door.dollFramesRelease2World (perf-measure-lib.ts handoffMeasures); with `--param warmcensus=1` also the warm.* census rows (warmCensusMeasures).
  * In door mode the recorders keep only what started at or after the profiler start (the door's own time before Play is not measured), and the
  * throttle starts at Play, so the door and the engine's boot run at full speed.
  *
- * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name] [--restore-loc '<teleloc args>'] [--expect-models N] [--param k=v ...] [--door [--select-dwell ms] [--profile-dir path] [--character name]]
+ * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name] [--restore-loc '<teleloc args>'] [--expect-models N] [--param k=v ...] [--door [--select-dwell ms] [--character name] [--runtime-config file.json]] [--profile-dir path]
  * --param k=v (repeatable): appends k=v to the game URL (e.g. --param arrivalslice=1), for every tool that builds its URL with gameUrl.
  * The result also carries contentSize.atState5 (state 5's first frame, with shownBlocks / shownModels) and contentSize.settled (SETTLED_OFFSET_MS
  * after state 0): the rows `perf-compare --gate arrival` gates on.
@@ -74,9 +74,9 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DOOR_MARKS_JS, PERF_CHARACTER, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
+import { DOOR_MARKS_JS, PERF_CHARACTER, routeRuntimeConfig, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
-import { WARM_CENSUS_JS, doorArgs } from './lib/perf-measure-lib.ts';
+import { WARM_CENSUS_JS, doorArgs, doorPasswordError } from './lib/perf-measure-lib.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { FIRST_DRAW_UPLOADS_JS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, SETTLED_WAIT_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
@@ -101,7 +101,9 @@ if (door.error) { console.error(`[perf-login-hitch] ${door.error}`); process.exi
 const LOGIN_URL = gameUrl({ cb: 'loginhitch', role: 'perf' });
 const TARGET_URL = door.on ? doorUrl({ door: true, cb: 'loginhitch' }) : LOGIN_URL;
 const ACCOUNT = accountOf(LOGIN_URL) ?? '';
-const ACCOUNT_PASSWORD = new URL(LOGIN_URL).searchParams.get('password') ?? ACCOUNT;
+const pwError = door.on ? doorPasswordError(process.env) : null;
+if (pwError) { console.error(`[perf-login-hitch] ${pwError}`); process.exit(2); }
+const ACCOUNT_PASSWORD = process.env.AC_PASSWORD ?? '';
 assertLocalTarget('perf-login-hitch', TARGET_URL);
 
 // Long Animation Frames, long tasks, the per-rAF portal state and the content-size samples: joined with `;` (loginHitchInitScript).
@@ -114,6 +116,7 @@ const session = watchSessionEvents(page);
 const cdp = await page.context().newCDPSession(page);
 // A door URL names no account, so the goto hook claims nothing: claim it here, before the first load (a held account exits 75).
 if (door.on) await claimAccountOrExit({ url: LOGIN_URL }, browser);
+if (door.on && door.runtimeConfig) await routeRuntimeConfig(page, door.runtimeConfig);
 // --door: the one-time game-file import runs on a door-off load of the same profile (the door's own boot screen is not driven), then the door loads.
 await page.goto(door.on ? doorUrl({ door: false, cb: 'loginhitch' }) : TARGET_URL, { waitUntil: 'domcontentloaded' });
 // DreamWeave edition + AC_DW_FILES_DIR: import the operator's local game files through the first-run screen BEFORE the profile starts (the import is not part of the login).

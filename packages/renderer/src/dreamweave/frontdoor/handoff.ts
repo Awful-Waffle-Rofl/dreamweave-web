@@ -71,7 +71,8 @@ export type LeaveDecision = 'old' | 'door' | 'already';
 /**
  * Perf marks (tools/perf-login-hitch.ts --door): page times in `performance.now()` ms, null until they happen.
  * window A is `playAt` -> `releasedAt` (Play pressed until runLauncher resolves: the door's idle() plus ACE_RELEASE_MS);
- * window B is `releasedAt` -> `worldAt` (runLauncher resolved until the startGame frame calls worldEntered).
+ * window B is `releasedAt` -> `enterAt` (runLauncher resolved until the engine's onEnterWorld override runs, via `noteEnterWorld`);
+ * `enterAt` -> `worldAt` is the enter-world round trip and the world pack wait up to the startGame frame (`worldEntered`).
  * `suspendMs` is `door.suspend()` inside that frame. The doll fields are the select doll's draw count (preview kit
  * `debug.frames()`, via `setDollProbe`) at each mark; null with no doll.
  */
@@ -80,6 +81,8 @@ export interface HandoffMarks {
   takeLoginAt: number | null;
   playAt: number | null;
   releasedAt: number | null;
+  /** The engine's onEnterWorld override ran (numbers only: noteEnterWorld). */
+  enterAt: number | null;
   worldAt: number | null;
   suspendMs: number | null;
   dollFramesAtPlay: number | null;
@@ -128,7 +131,7 @@ export class FrontDoorHandoff {
   private readonly releaseMs: number;
   private readonly perfNow: () => number;
   private dollProbe: (() => number | null) | null = null;
-  private readonly perfMarks: HandoffMarks = { takeLoginAt: null, playAt: null, releasedAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: null, dollFramesAtRelease: null, dollFramesAtWorld: null };
+  private readonly perfMarks: HandoffMarks = { takeLoginAt: null, playAt: null, releasedAt: null, enterAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: null, dollFramesAtRelease: null, dollFramesAtWorld: null };
 
   constructor(deps: HandoffDeps = {}) {
     this.perfNow = deps.perfNow ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -153,6 +156,8 @@ export class FrontDoorHandoff {
   get marks(): Readonly<HandoffMarks> { return { ...this.perfMarks }; }
   /** The select doll's draw counter (frontdoor/index.ts wires the preview kit's `debug.frames()`); null result = no doll. */
   setDollProbe(fn: (() => number | null) | null): void { this.dollProbe = fn; }
+  /** main.ts, at the top of the onEnterWorld override: stamps the perf mark only (window B ends here). Inert otherwise. */
+  noteEnterWorld(): void { if (this.perfMarks.playAt !== null && this.perfMarks.enterAt === null) this.perfMarks.enterAt = this.perfNow(); }
   private doll(): number | null { try { return this.dollProbe ? this.dollProbe() : null; } catch { return null; } }
 
   /** main.ts: what an enter that stopped making progress does (leaveForLauncher with the message). */
@@ -162,7 +167,7 @@ export class FrontDoorHandoff {
   readonly onPlay = (slot: CharacterSlot, session: Readonly<Session>): void => {
     if (!this.door || this.phase !== 'door') return;
     this.cancelRefresh(); // a re-list starting now would be a headless login beside the engine's
-    Object.assign(this.perfMarks, { playAt: this.perfNow(), releasedAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: this.doll(), dollFramesAtRelease: null, dollFramesAtWorld: null });
+    Object.assign(this.perfMarks, { playAt: this.perfNow(), releasedAt: null, enterAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: this.doll(), dollFramesAtRelease: null, dollFramesAtWorld: null });
     this.pending = { username: session.username, password: session.password, guid: slot.guid, name: slot.name };
     this.phase = 'pending';
     this.gen++;
