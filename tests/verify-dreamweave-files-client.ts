@@ -34,6 +34,46 @@ function harness() {
 }
 
 describe('GameFilesClient', () => {
+  it('a job result with handlesHeld drops the worker: the next call spawns a fresh one', async () => {
+    const { client, workers } = harness();
+    const job = client.start({ source: 'mega', consent: true });
+    await tick();
+    workers[0].emit({ type: 'result', id: workers[0].lastId(), result: { ok: false, status: 'cancelled', perFile: [], state: null, handlesHeld: true } });
+    expect((await job).status).toBe('cancelled');
+    expect(workers[0].terminated).toBe(true);
+    void client.readState();
+    expect(workers.length).toBe(2);
+    expect(workers[1].posted[0]).toMatchObject({ type: 'read-state' });
+  });
+
+  it('a cancel with discard still pending keeps the worker until its own result; a handlesHeld discard result then drops it', async () => {
+    const { client, workers } = harness();
+    const job = client.start({ source: 'mega', consent: true });
+    await tick();
+    const jobId = workers[0].lastId();
+    const cancel = client.cancel({ discard: true });
+    const cancelId = workers[0].lastId();
+    workers[0].emit({ type: 'result', id: jobId, result: { ok: false, status: 'cancelled', perFile: [], state: null, handlesHeld: true } });
+    await job;
+    expect(workers[0].terminated).toBe(false);
+    workers[0].emit({ type: 'command', id: cancelId, result: { ok: true, handlesHeld: true } });
+    expect((await cancel).ok).toBe(true);
+    expect(workers[0].terminated).toBe(true);
+    void client.sweep();
+    expect(workers.length).toBe(2);
+  });
+
+  it('a result without handlesHeld keeps the worker', async () => {
+    const { client, workers } = harness();
+    const job = client.start({ source: 'mega', consent: true });
+    await tick();
+    workers[0].emit({ type: 'result', id: workers[0].lastId(), result: { ok: false, status: 'cancelled', perFile: [], state: null } });
+    await job;
+    void client.readState();
+    expect(workers.length).toBe(1);
+    expect(workers[0].terminated).toBe(false);
+  });
+
   it('refuses a mega start without consent and posts nothing', async () => {
     const { client, workers } = harness();
     const r = await client.start({ source: 'mega', consent: false as unknown as true });

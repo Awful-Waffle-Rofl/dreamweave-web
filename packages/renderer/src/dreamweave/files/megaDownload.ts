@@ -47,7 +47,7 @@ import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore, StoredFile } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
 import { FatalDownloadError, guardWrite, isMegaPermanentError, isStorageWriteError, storageFailureMessage } from './errors.js';
-import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep } from './throttle.js';
+import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep, boundedSettle, untilAborted, type SettleOutcome } from './throttle.js';
 import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, FilePhase, FileProgress, MegaStartOptions, ThrottleOptions } from './types.js';
 import { FolderTargetError, isFolderTargetError, isStorageLocked } from './errors.js';
 import { assertFolderWritable, folderOutputTarget, opfsOutputTarget, type FolderOutputTarget, type OutputSink, type OutputTarget } from './outputTarget.js';
@@ -105,10 +105,19 @@ export interface MegaDownloadDeps {
   samplePins?: Readonly<Record<DatRole, string | null>>;
   /** Folder target: bytes buffered per createWritable write (default 4 MiB; tests use less). */
   folderWriteBatchBytes?: number;
+  /** Give up a download-URL resolve (the mega API call) that has not answered for this long (not counted while paused). */
+  resolveTimeoutMs?: number;
+  /** After the run ends, how long each best-effort cleanup step (spool close, final state save, heartbeat end) may take. */
+  cleanupTimeoutMs?: number;
+  /** After an abort, how long the pipeline may take to unwind before run() stops waiting for it and returns. */
+  abortGraceMs?: number;
 }
 
 const HEADER_PROBE_BYTES = 1024;
 const DEFAULT_STALL_MS = 30_000;
+const DEFAULT_RESOLVE_MS = 60_000;
+const DEFAULT_CLEANUP_MS = 3000;
+const DEFAULT_ABORT_GRACE_MS = 10_000;
 const INFLATE_CHUNK = 4 * 1024 * 1024;
 const RATE_WINDOW_MS = 5000;
 
@@ -141,6 +150,8 @@ export class MegaDownload {
   private resumedBytes = 0;
   private samples: Array<[number, number]> = [];
   private target: Promise<MegaDownloadTarget> | null = null;
+  /** Aborts the resolve behind `target` (its signal is linked to the run's). */
+  private targetCtl: AbortController | null = null;
   private keeper: StateKeeper | null = null;
   private rootError: unknown = null;
   private readonly output: OutputTarget;
@@ -152,6 +163,10 @@ export class MegaDownload {
   private readonly overwrite: boolean;
   /** Folder target: roles whose finished copy is in OPFS. The run leaves those copies and their records alone. */
   private readonly opfsHeld = new Set<DatRole>();
+  /** A storage step was abandoned at its bound (or the backstop gave up): reported as AcquisitionResult.handlesHeld. */
+  private handlesHeld = false;
+  /** run() has returned: anything the pipeline opens or finishes later is cleaned up by the late cleanup. */
+  private returned = false;
 
   constructor(private readonly deps: MegaDownloadDeps, opts: MegaStartOptions) {
     if (opts?.consent !== true) throw new Error('the download needs the player\'s consent first');
@@ -203,12 +218,18 @@ export class MegaDownload {
     if (signal.aborted) ctl.abort();
     const timer = this.deps.progressIntervalMs === 0 ? null : setInterval(() => this.emit(), this.deps.progressIntervalMs ?? 250);
     let heartbeat: ReturnType<typeof setInterval> | null = null;
-    try {
+    let heartbeatStarted = false;
+    // The pipeline proper. Its awaits on storage and the network watch the signal, but one that does not (a hung
+    // browser call) must still not keep a cancel from ending the run: abortWins stops waiting after abortGraceMs.
+    const body = async (): Promise<AcquisitionResult> => {
       this.setStatus('checking');
       if (this.folder) await assertFolderWritable(this.folder.handle);
       await this.prepare(storagePersisted, ctl.signal);
       if (this.session && this.works.length > 0) {
+        heartbeatStarted = true;
         await this.session.startHeartbeat();
+        // run() may already have returned (abortWins): never leave a heartbeat timer behind it.
+        if (ctl.signal.aborted) throw new AbortedError();
         const session = this.session;
         heartbeat = setInterval(() => { void session.beat(); }, this.deps.heartbeatMs ?? SIDECAR_HEARTBEAT_MS);
       }
@@ -231,25 +252,81 @@ export class MegaDownload {
       if (this.session) await this.session.bind();
       this.setStatus('complete');
       return this.result(true);
+    };
+    const running = body();
+    // Late cleanup: if the backstop returned before the pipeline unwound, close whatever it still opened once it
+    // settles (a spool handle pushed by a prepare that resolved after run() returned).
+    void running.then(() => {}, () => {}).then(() => { if (this.returned) this.closeLateSpools(); });
+    let out!: AcquisitionResult;
+    try {
+      out = await this.abortWins(running, ctl.signal);
     } catch (e) {
       const err = this.rootError ?? e;
       if (isAbort(err) && signal.aborted) {
         this.status = 'cancelled';
-        return this.result(false, 'The download was stopped. It will continue from where it left off next time.');
+        out = this.result(false, 'The download was stopped. It will continue from where it left off next time.');
+      } else {
+        this.status = 'error';
+        out = this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : isStorageLocked(err) ? 'storage-locked' : undefined);
       }
-      this.status = 'error';
-      return this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : isStorageLocked(err) ? 'storage-locked' : undefined);
     } finally {
       if (timer) clearInterval(timer);
       if (heartbeat) clearInterval(heartbeat);
       signal.removeEventListener('abort', onOuterAbort);
+      // Make sure nothing still running keeps going (abortWins may have returned before the pipeline unwound).
+      ctl.abort();
+      // Best effort and bounded: a storage call that never answers must not keep run() from returning. A step that
+      // times out is simply not done (the spool handle stays with the browser, state.json keeps its last good save).
+      const bound = this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS;
       for (const w of this.works) {
-        if (w.spool) { await w.spool.close().catch(() => {}); w.spool = null; }
+        const spool = w.spool;
+        w.spool = null;
+        if (spool) await this.cleanup(spool.close(), bound);
       }
-      await this.keeper?.save().catch(() => {});
-      if (heartbeat) await this.session!.endHeartbeat();
+      if (this.keeper) {
+        await this.cleanup(this.keeper.save(), bound);
+        // Saves queued behind a hung one never run later, over another run's state.json.
+        this.keeper.retire();
+      }
+      if (heartbeatStarted) await this.cleanup(this.session!.endHeartbeat(), bound);
+      this.returned = true;
+      // A spool the pipeline opened while the cleanup above ran (the body settles on its own time).
+      this.closeLateSpools();
       this.emit();
     }
+    if (this.handlesHeld) out.handlesHeld = true;
+    return out;
+  }
+
+  /** A bounded best-effort storage step; one still running at its bound marks the run handlesHeld. */
+  private async cleanup(p: Promise<unknown>, bound: number = this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS): Promise<SettleOutcome> {
+    const r = await boundedSettle(p, bound);
+    if (r === 'timeout') this.handlesHeld = true;
+    return r;
+  }
+
+  /** After run() returned: close any spool the pipeline opened or kept since (best effort, nobody waits). */
+  private closeLateSpools(): void {
+    for (const w of this.works) {
+      const spool = w.spool;
+      w.spool = null;
+      if (spool) void spool.close().catch(() => {});
+    }
+  }
+
+  /**
+   * Settles as `p` does; but once `signal` aborts, waits at most abortGraceMs more for it and then rejects with
+   * AbortedError, leaving `p` to finish (or hang) on its own. The backstop behind the per-await abort races.
+   */
+  private abortWins<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+    const grace = this.deps.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
+    return new Promise<T>((resolve, reject) => {
+      let t: ReturnType<typeof setTimeout> | null = null;
+      const onAbort = () => { t = setTimeout(() => { p.catch(() => {}); this.handlesHeld = true; reject(new AbortedError()); }, grace); };
+      const done = () => { if (t) clearTimeout(t); signal.removeEventListener('abort', onAbort); };
+      if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });
+      p.then((v) => { done(); resolve(v); }, (e) => { done(); reject(e); });
+    });
   }
 
   private result(ok: boolean, error?: string, errorCode?: FolderTargetError['code'] | 'storage-locked'): AcquisitionResult {
@@ -259,7 +336,7 @@ export class MegaDownload {
   /** Load state, decide what is left, restore resume progress, check free space. */
   private async prepare(storagePersisted: boolean | null | undefined, signal: AbortSignal): Promise<void> {
     const { store } = this.deps;
-    const keeper = this.keeper = await StateKeeper.load(store, this.archive.pins);
+    const keeper = this.keeper = await untilAborted(StateKeeper.load(store, this.archive.pins), signal);
     const state = keeper.state;
     if (storagePersisted !== undefined) state.storagePersisted = storagePersisted;
     let presentBytes = 0;
@@ -273,26 +350,27 @@ export class MegaDownload {
         // Left behind by a run that stopped between the sidecar write and dropping the OPFS record (a finished OPFS
         // copy's record is not ours to drop).
         if (prev && !this.opfsHeld.has(pin.role)) delete state.files[pin.role];
-        await store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {});
+        await untilAborted(store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {}), signal);
         continue;
       }
-      if (!this.folder && prev?.complete && (await store.size(OPFS_DATS_DIR, pin.name)) === prev.size) {
+      if (!this.folder && prev?.complete && (await untilAborted(store.size(OPFS_DATS_DIR, pin.name), signal)) === prev.size) {
         this.skipped.push({ role: pin.role, name: pin.name, phase: 'skipped', bytesDone: pin.compressedSize, bytesTotal: pin.compressedSize, written: prev.size, writtenTotal: prev.size });
         if (prev.source === 'mega') this.resumedBytes += pin.compressedSize;
         // A spool left behind by a run that died between "complete" and the spool delete.
-        await store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {});
+        await untilAborted(store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {}), signal);
         continue;
       }
       const spoolName = spoolNameFor(pin.name);
       let resume = prev?.source === 'mega' && prev.resume && prev.resume.compressedSize === pin.compressedSize && prev.resume.rangeSize === this.rangeSize
         ? prev.resume : null;
       if (!resume) {
-        await store.remove(OPFS_WORK_DIR, spoolName);
+        await untilAborted(store.remove(OPFS_WORK_DIR, spoolName), signal);
         resume = { kind: 'mega', dataStart: null, compressedSize: pin.compressedSize, rangeSize: this.rangeSize, rangesDone: [] };
       }
       // A folder download never writes dreamweave/dats/v1: an OPFS file left by an unfinished OPFS run is junk.
-      if (this.folder && prev && !prev.complete) await store.remove(OPFS_DATS_DIR, pin.name);
-      const spool = await store.open(OPFS_WORK_DIR, spoolName);
+      if (this.folder && prev && !prev.complete) await untilAborted(store.remove(OPFS_DATS_DIR, pin.name), signal);
+      // A spool open abandoned by a cancel that answers later is closed at once (nobody else will).
+      const spool = await untilAborted(store.open(OPFS_WORK_DIR, spoolName), signal, (late) => { void late.close().catch(() => {}); });
       const spoolSize = await spool.getSize();
       // A range only counts if its bytes are really in the spool (OPFS can be cleared under us).
       const done = new Set(resume.rangesDone.filter((i) => Math.min(pin.compressedSize, (i + 1) * this.rangeSize) <= spoolSize));
@@ -312,18 +390,37 @@ export class MegaDownload {
       const check = checkStorage(await this.deps.estimate(), needBytes - presentBytes);
       if (!check.ok) throw new FatalDownloadError(check.error);
     }
-    await keeper.save();
+    await untilAborted(keeper.save(), signal);
   }
 
-  /** One resolve in flight, shared by every concurrent caller; cleared on failure so a later attempt asks again. */
+  /**
+   * One resolve in flight, shared by every concurrent caller; cleared on failure so a later attempt asks again. Each
+   * resolve has its own AbortController, linked to `signal`, so a stalled one can be aborted alone (dropTarget).
+   */
   private getTarget(signal: AbortSignal): Promise<MegaDownloadTarget> {
     if (!this.target) {
       const resolve = this.deps.resolveTarget ?? ((s: AbortSignal) => resolveMegaDownload(this.deps.fetch, s));
-      const t = resolve(signal);
+      const c = new AbortController();
+      const onOuter = () => c.abort();
+      if (signal.aborted) c.abort(); else signal.addEventListener('abort', onOuter, { once: true });
+      const t = resolve(c.signal);
       this.target = t;
-      t.catch(() => { if (this.target === t) this.target = null; });
+      this.targetCtl = c;
+      t.then(() => signal.removeEventListener('abort', onOuter), () => {
+        signal.removeEventListener('abort', onOuter);
+        if (this.target === t) { this.target = null; this.targetCtl = null; }
+      });
     }
     return this.target;
+  }
+
+  /** Forget `t` (if it is still the current resolve) and abort it, so the next attempt asks mega again. */
+  private dropTarget(t: Promise<MegaDownloadTarget>): void {
+    if (this.target !== t) return;
+    const c = this.targetCtl;
+    this.target = null;
+    this.targetCtl = null;
+    c?.abort();
   }
 
   /**
@@ -332,7 +429,9 @@ export class MegaDownload {
    *
    * Each attempt has its own AbortController, linked to `signal`, and a stall
    * watchdog: if no body bytes arrive for stallTimeoutMs the attempt is aborted
-   * and retried. The watchdog is stopped while the download is paused.
+   * and retried. The watchdog is stopped while the download is paused. The download-URL resolve has a watchdog of
+   * its own (resolveTimeoutMs): a mega API call that never answers is aborted and counts as a failed attempt.
+   * Every await here gives way to the attempt's signal, even a fetch or a body read that ignores it.
    */
   private async fetchBytes(start: number, end: number, signal: AbortSignal, onBytes: (n: number) => void): Promise<Uint8Array> {
     assertAllowedRange(start, end, this.archive.forbiddenFromOffset);
@@ -345,14 +444,24 @@ export class MegaDownload {
       await this.gate.wait(signal);
       let target: MegaDownloadTarget;
       const targetPromise = this.getTarget(signal);
+      const resolveMs = this.deps.resolveTimeoutMs ?? DEFAULT_RESOLVE_MS;
+      const resolveCtl = new AbortController();
+      const onOuterResolve = () => resolveCtl.abort();
+      signal.addEventListener('abort', onOuterResolve, { once: true });
+      let resolveStalled = false;
+      const resolveWatch = new StallWatch(this.gate, resolveMs, () => { resolveStalled = true; this.dropTarget(targetPromise); resolveCtl.abort(); });
       try {
-        target = await targetPromise;
+        resolveWatch.start();
+        target = await untilAborted(targetPromise, resolveCtl.signal);
       } catch (e) {
         // A permanent mega answer (link removed, archive changed...) stops at once with mega's own text.
         if (signal.aborted) throw new AbortedError();
         if (isMegaPermanentError(e)) throw e;
-        lastErr = e;
+        lastErr = resolveStalled ? new Error(`mega did not answer for ${Math.round(resolveMs / 1000)} s`) : e;
         continue;
+      } finally {
+        resolveWatch.stop();
+        signal.removeEventListener('abort', onOuterResolve);
       }
       const attemptCtl = new AbortController();
       const onOuter = () => attemptCtl.abort();
@@ -363,17 +472,19 @@ export class MegaDownload {
       let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       try {
         watch.start();
-        const res = await this.deps.fetch(target.url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal: attemptCtl.signal });
+        // A fetch that ignores its signal is let go (a late response's body is cancelled).
+        const res = await untilAborted(this.deps.fetch(target.url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal: attemptCtl.signal }), attemptCtl.signal,
+          (late) => { void late.body?.cancel().catch(() => {}); });
         if (res.status === 509) {
-          await res.body?.cancel().catch(() => {});
+          if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
           throw new FatalDownloadError('Mega\'s download quota for this connection is used up. Try again in a few hours.');
         }
         if (res.status === 200) {
-          await res.body?.cancel().catch(() => {});
+          if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
           throw new FatalDownloadError('Mega ignored the byte-range request, so the download cannot continue safely.');
         }
         if (res.status !== 206 || !res.body) {
-          await res.body?.cancel().catch(() => {});
+          if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
           // The temporary URL may have expired: resolve a fresh one next attempt.
           // Only if no other attempt has already replaced the URL this one used.
           if ((res.status === 403 || res.status === 404 || res.status === 410) && this.target === targetPromise) this.target = null;
@@ -383,7 +494,8 @@ export class MegaDownload {
         reader = res.body.getReader();
         for (;;) {
           await this.gate.wait(signal);
-          const { done, value } = await reader.read();
+          // Raced against the attempt: a body that ignores the abort must not outlive the stall watchdog or a cancel.
+          const { done, value } = await untilAborted(reader.read(), attemptCtl.signal);
           if (done) break;
           if (got + value.length > len) throw new Error('mega sent more bytes than requested');
           buf.set(value, got);
@@ -404,7 +516,8 @@ export class MegaDownload {
       } finally {
         watch.stop();
         signal.removeEventListener('abort', onOuter);
-        if (reader) { await reader.cancel().catch(() => {}); }
+        // Bounded: cancelling a body whose source never answers can wait forever.
+        if (reader) await boundedSettle(reader.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
         attemptCtl.abort();
       }
     }
@@ -433,7 +546,7 @@ export class MegaDownload {
         return;
       }
     }));
-    await this.keeper!.save();
+    await untilAborted(this.keeper!.save(), ctl.signal);
   }
 
   private async download(dec: MegaDecryptor, ctl: AbortController): Promise<void> {
@@ -467,8 +580,10 @@ export class MegaDownload {
       if (!w.spool) throw new AbortedError();
       const spool = w.spool;
       try {
-        await guardWrite(spoolNameFor(w.pin.name), () => spool.write(plain, r.spoolOffset));
-        await guardWrite(spoolNameFor(w.pin.name), () => spool.flush());
+        // Raced against the abort: a write or flush that never returns must not hold up a cancel. An abandoned one
+        // throws here, so its range is never marked done.
+        await untilAborted(guardWrite(spoolNameFor(w.pin.name), () => spool.write(plain, r.spoolOffset)), signal);
+        await untilAborted(guardWrite(spoolNameFor(w.pin.name), () => spool.flush()), signal);
       } catch (e) {
         if (isStorageWriteError(e)) throw await this.storageFailed(w, e);
         throw e;
@@ -479,7 +594,8 @@ export class MegaDownload {
       w.inflight -= mine;
       mine = 0;
       this.arrivals.notify();
-      await this.keeper!.save();
+      // The range is durable; only its record waits on this save (a later save, or the final one, also carries it).
+      await untilAborted(this.keeper!.save(), signal);
     } finally {
       w.inflight -= mine;
     }
@@ -517,7 +633,7 @@ export class MegaDownload {
           if (w.phase !== 'error') w.phase = w.done.size * this.rangeSize >= csize ? 'inflating' : 'downloading';
           const n = Math.min(avail, INFLATE_CHUNK);
           const buf = new Uint8Array(n);
-          const got = await w.spool.read(buf, pos);
+          const got = await untilAborted(w.spool.read(buf, pos), signal);
           if (got !== n) throw new Error(`the partial download is unreadable (read ${got} of ${n} bytes)`);
           pos += n;
           return buf;
@@ -528,12 +644,13 @@ export class MegaDownload {
           // thrown away. OPFS: the partial file stays incomplete in state.json and is rewritten on resume.)
           if (signal.aborted) throw new AbortedError();
           hasher.update(chunk);
-          await out.write(chunk, w.written);
+          await untilAborted(out.write(chunk, w.written), signal);
           w.written += chunk.length;
         },
       });
     } catch (e) {
-      await out.abort();
+      // Bounded: an abort of a sink whose write hung can hang too. The file is never committed either way.
+      await this.cleanup(out.abort());
       if (isAbort(e) || signal.aborted) throw isAbort(e) ? e : new AbortedError();
       // A storage failure (space, a locked file) or a folder permission lost: the spool and resume record are still good. Keep them.
       if (isStorageWriteError(e)) throw await this.storageFailed(w, e);
@@ -544,13 +661,14 @@ export class MegaDownload {
     const sha = hasher.digestHex();
     if (!matchesPin(w.pin.role, w.written, sha, this.archive.pins)) {
       // Never committed: a folder never shows this file under its name.
-      await out.abort();
+      await this.cleanup(out.abort());
       await this.failEntry(w, sha, `${w.pin.name} from the community archive does not match the expected file (SHA-256 ${sha}), so it was deleted. Try again; if it happens again the archive has changed.`);
     }
     try {
-      await out.commit();
+      // Raced: a commit (flush and close) that never returns must not hold up a cancel. Abandoned, nothing is recorded.
+      await untilAborted(out.commit(), signal);
     } catch (e) {
-      await out.abort();
+      await this.cleanup(out.abort());
       if (isStorageWriteError(e)) throw await this.storageFailed(w, e);
       throw e;
     }
@@ -565,9 +683,10 @@ export class MegaDownload {
       Object.assign(w.file, { sha256: sha, pinned: true, complete: true, resume: null, error: null });
     }
     w.phase = 'done';
-    await this.keeper!.save();
+    // Raced against the abort; an abandoned save throws here, so the spool is only removed after a save that happened.
+    await untilAborted(this.keeper!.save(), signal);
     if (w.spool) { await w.spool.close().catch(() => {}); w.spool = null; }
-    await store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name));
+    await untilAborted(store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name)), signal);
     this.emit();
   }
 
@@ -581,7 +700,8 @@ export class MegaDownload {
     w.phase = 'error';
     w.error = message;
     w.file.error = message;
-    await this.keeper!.save().catch(() => {});
+    // Best effort and bounded: the run stops with this message whether or not the record could be saved.
+    await this.cleanup(this.keeper!.save());
     return new FatalDownloadError(message);
   }
 
@@ -592,7 +712,7 @@ export class MegaDownload {
     w.error = message;
     if (w.spool) { await w.spool.close().catch(() => {}); w.spool = null; }
     await this.output.discardFailed(w.pin.name);
-    await store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name)).catch(() => {});
+    await this.cleanup(store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name)));
     Object.assign(w.file, { sha256: sha, pinned: false, complete: false, resume: null, error: message });
     w.done.clear();
     await this.keeper!.save();

@@ -85,6 +85,12 @@ export interface AcquisitionResult {
   busy?: true;
   /** Set when a folder download stopped for a reason the page acts on (errors.ts FolderTargetErrorCode). */
   errorCode?: FolderTargetErrorCode | 'storage-locked';
+  /**
+   * Set when the run ended without every storage step finishing: the abort backstop gave up on the pipeline, or a
+   * cleanup step (closing a file, the final state save) was still running at its bound. A file handle may still be
+   * held, so the page drops this worker and the next job gets a fresh one (GameFilesClient).
+   */
+  handlesHeld?: true;
 }
 
 /** Result of a command that is not a job (cancel with discard, sweep). */
@@ -94,6 +100,8 @@ export interface CommandResult {
   busy?: true;
   /** For sweep: what was removed. */
   removed?: string[];
+  /** Cancel: the cancelled job ended with handles possibly held (AcquisitionResult.handlesHeld); the page drops the worker. */
+  handlesHeld?: true;
 }
 
 /** Per-file outcome of importing the player's own files. */

@@ -9,7 +9,7 @@
  * removing the browser copy, cancel with discard, and the work-directory sweep.
  */
 import { isStorageLocked } from './errors.js';
-import { MegaDownload, discardPartialDownloads } from './megaDownload.js';
+import { MegaDownload, discardPartialDownloads, type MegaDownloadDeps } from './megaDownload.js';
 import { importLocalFiles } from './localImport.js';
 import { sweepWorkDir } from './sweep.js';
 import { moveBrowserCopyToFolder, removeBrowserCopy, type MoveDeps, type RemoveCopyDeps } from './folderMove.js';
@@ -24,6 +24,8 @@ import type { DatStateV1 } from './state.js';
 
 export const LOCK_NAME = DATS_LOCK_NAME;
 export const BUSY_MESSAGE = 'The game files are already being downloaded or copied in another tab or window.';
+/** A refusal from a worker whose last job may still hold a storage handle: the page starts a fresh worker and retries. */
+export const WORKER_SPENT_MESSAGE = 'The download helper is restarting. Try again.';
 
 export interface LockManagerLike {
   request<T>(name: string, opts: { ifAvailable: boolean }, cb: (lock: unknown) => Promise<T>): Promise<T>;
@@ -41,6 +43,8 @@ export interface WorkerCoreDeps {
   move?: Omit<MoveDeps, 'store' | 'onProgress' | 'gate'>;
   /** Test seams of "Remove browser copy" (folderMove.ts); default vouch = datSource.vouchesForBrowserCopy. */
   removeCopy?: RemoveCopyDeps;
+  /** Test seams of the mega download (a synthetic archive, a resolve, short bounds); the worker uses the defaults. */
+  mega?: Partial<Omit<MegaDownloadDeps, 'store' | 'fetch' | 'estimate' | 'onProgress' | 'gate'>>;
 }
 
 const busyJob = (): AcquisitionResult => ({ ok: false, status: 'error', error: BUSY_MESSAGE, perFile: [], state: null, busy: true });
@@ -49,6 +53,13 @@ const busyMove = (): MoveResult => failedMove(BUSY_MESSAGE, true);
 
 export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promise<void> {
   let store: Promise<GameFileStore> | null = null;
+  /**
+   * A job of this worker ended with handlesHeld (a storage handle may still be held): from then on every job, sweep
+   * and cancel-with-discard is refused (busy, so the page retries) and carries handlesHeld, so the page drops this
+   * worker and the retry runs in a fresh one. Nothing touches the files here again.
+   */
+  let spent = false;
+  const spentRefusal = <T extends object>(r: T): T => ({ ...r, error: WORKER_SPENT_MESSAGE, busy: true, handlesHeld: true });
   interface Job { abort: AbortController; mega: MegaDownload | null; gate: PauseGate; done: Promise<void> }
   let job: Job | null = null;
   const getStore = () => (store ??= deps.openStore().catch((e) => { store = null; throw e; }));
@@ -70,6 +81,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
     refused: () => R,
     failed: (error: string, locked: boolean) => R,
   ): Promise<void> {
+    if (spent) { deps.post({ type: 'result', id, result: spentRefusal(refused()) }); return; }
     if (job) { deps.post({ type: 'result', id, result: refused() }); return; }
     const abort = new AbortController();
     const gate = new PauseGate();
@@ -81,6 +93,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       const s = await getStore();
       const onProgress = (progress: AcquisitionProgress) => deps.post({ type: 'progress', progress });
       result = await exclusive<R>(() => work(s, mine, onProgress), refused);
+      if ((result as { handlesHeld?: true }).handlesHeld) spent = true;
     } catch (e) {
       result = failed((e as Error)?.message ?? String(e), isStorageLocked(e));
     } finally {
@@ -98,7 +111,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       case 'import-local': {
         await runJob<AcquisitionResult>(msg.id, async (s, mine, onProgress) => {
           if (msg.type === 'start-mega') {
-            const mega = new MegaDownload({ store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, msg.options);
+            const mega = new MegaDownload({ ...deps.mega, store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, msg.options);
             mine.mega = mega;
             return mega.run(mine.abort.signal, msg.storagePersisted);
           }
@@ -115,7 +128,8 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         // A job of its own (it hashes the folder's files first), so cancel stops it and nothing else runs meanwhile.
         let result: RemoveCopyResult;
         const refused = (): RemoveCopyResult => ({ ok: false, busy: true, error: BUSY_MESSAGE });
-        if (job) result = refused();
+        if (spent) result = spentRefusal(refused());
+        else if (job) result = refused();
         else {
           const abort = new AbortController();
           const gate = new PauseGate();
@@ -145,11 +159,16 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         if (msg.discard) {
           // Our own job releases its handles and the lock first; another tab's job makes us refuse.
           if (running) await running.done;
-          try {
-            const s = await getStore();
-            result = await exclusive<CommandResult>(async () => { await discardPartialDownloads(s); return { ok: true }; }, () => ({ ok: false, busy: true, error: BUSY_MESSAGE }));
-          } catch (e) {
-            result = { ok: false, error: (e as Error)?.message ?? String(e) };
+          // The job may still hold a handle (or an earlier one did): discard nothing here; the page drops this worker
+          // (GameFilesClient) and retries the discard in a fresh one.
+          if (spent) result = spentRefusal({ ok: false });
+          else {
+            try {
+              const s = await getStore();
+              result = await exclusive<CommandResult>(async () => { await discardPartialDownloads(s); return { ok: true }; }, () => ({ ok: false, busy: true, error: BUSY_MESSAGE }));
+            } catch (e) {
+              result = { ok: false, error: (e as Error)?.message ?? String(e) };
+            }
           }
         }
         deps.post({ type: 'command', id: msg.id, result });
@@ -157,7 +176,8 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       }
       case 'sweep': {
         let result: CommandResult;
-        if (job) result = { ok: false, busy: true, error: BUSY_MESSAGE };
+        if (spent) result = spentRefusal({ ok: false });
+        else if (job) result = { ok: false, busy: true, error: BUSY_MESSAGE };
         else {
           try {
             const s = await getStore();
