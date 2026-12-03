@@ -74,7 +74,9 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     for (let i = 1; i < top.length; i++) expect(before(top[i - 1], top[i])).toBe(true);
     // The display rows follow the section header, and the light gap sits right after Multiple Pass Alpha,
     // ahead of the tier buttons.
-    expect(before(panel.querySelector('.options-section-header')!, top[0])).toBe(true);
+    // Graphics is the Config page's last section header; the display rows come directly under it.
+    const headers = [...panel.querySelectorAll('.options-section-header')];
+    expect(top[0].previousElementSibling).toBe(headers[headers.length - 1]);
     const gap = panel.querySelector('.options-gap')!;
     expect(gap).toBeTruthy();
     expect(top[3].nextElementSibling).toBe(gap);
