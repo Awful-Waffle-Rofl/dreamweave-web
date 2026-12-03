@@ -143,6 +143,10 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { diagnosticsOn } from './dreamweave/diagnostics.js';
+import { WorldSession } from './dreamweave/worldSession.js';
+import { frameSignals } from './dreamweave/frameSignals.js';
+import { buildReporters } from './dreamweave/buildReporters.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
@@ -269,7 +273,7 @@ import { buildCreatureExaminePage } from './ui/examine/CreatureAppraisalText.js'
 import { createExamineResolvers } from './ui/examine/examineResolvers.js';
 import { RateLimitedWarn } from './utils/RateLimitedWarn.js';
 import { LandblockObjectStreamer, ringContentReadings } from './world/LandblockObjectStreamer.js';
-import { StaticScriptDriver } from './world/StaticScriptDriver.js';
+import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
 import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
@@ -495,6 +499,7 @@ import { RetailCommandSystem, type TellCandidate } from './chat/commands/index.j
 import { LocalChatGate, speakerInHearingRange } from './chat/LocalChatGate.js';
 import { recruitFellow, recruitPress, dismissFellow, type FellowshipStep } from './ui/FellowshipPanelActions.js';
 import { FramerateMeter, framerateMeterTemplate } from './ui/FramerateMeter.js';
+import { framerateStartsShown } from './dreamweave/framerateDefault.js';
 import { string2command } from './chat/commands/RetailCommandStrings.js';
 import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
 import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig } from './config/RuntimeConfig.js';
@@ -508,7 +513,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick, fnv1a } from './telemetry/MainThreadCost.js';
+import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -941,6 +946,8 @@ let preworldChargenStep: () => ChargenStepName | null = () => null;
 let clearChargenDraft: () => void = () => {};
 /** RELEASE.first-minute — the first minute in the world, and the session's end (telemetry/WorldReporter.ts); set at boot. */
 let worldReporter: WorldReporter | null = null;
+/** DreamWeave fork: whether a world session is up, with or without the reporter (the lost-graphics notice reads it). */
+const worldSession = new WorldSession(() => worldReporter);
 /** OBS.automation-usage — whether players use the plugin bar and routines (telemetry/AutomationReporter.ts); set at boot. */
 let automationReporter: AutomationReporter | null = null;
 /** TELEMETRY.portal-use-failed — a portal tried that did nothing, and the normal path's timing (telemetry/PortalUseReporter.ts). */
@@ -1451,8 +1458,13 @@ async function main() {
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
   if (isDreamWeave()) enableRetailExtensionTracking();
 
+  // DreamWeave fork: the diagnostics switch (dreamweave/diagnostics.ts), read once. Off (the DreamWeave default, `?diag=1`
+  // turns it on), the reporters below are never built: error capture stays, and everything that steers behaviour.
+  const diagOn = diagnosticsOn();
+  netHandlerCost.enabled = streamHandlerCost.enabled = diagOn;
   // OBS.login-refusal-identity — this browser profile's random id (telemetry/LoginTags.ts), read once for every reporter.
-  const pageBrowserId = browserId(realLocalStorage());
+  // DreamWeave fork: only with diagnostics on (dreamweave/diagnostics.ts); off, nothing is written to the player's storage.
+  const pageBrowserId = diagOn ? browserId(realLocalStorage()) : undefined;
   errorReporter = new ErrorReporter({
     endpoint: ErrorReporter.endpointFor(runtimeConfig.bridgeUrl),
     build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
@@ -1463,102 +1475,36 @@ async function main() {
   });
   errorReporter.install(window);
   errorReporter.watchCanvas(canvas);
-  preworldReporter = new PreworldReporter({
-    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-    era: () => activeEra.id,
-    server: () => preworldServer(),
-    screen: () => preworldScreen(),
-    chargenStep: () => preworldChargenStep(),
-    loginRefusals: loginRefusalMemory,
-    browserId: pageBrowserId,
-  });
-  preworldReporter.install(window, document);
-  worldReporter = new WorldReporter({
-    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-    trace: preworldReporter.trace,
-    era: () => activeEra.id,
-    server: () => preworldServer(),
-  });
-  worldReporter.setSources({
-    errors: () => errorReporter?.reportCount ?? 0,
-    dpr: () => window.devicePixelRatio,
-    canvas: () => ({ width: canvas.clientWidth, height: canvas.clientHeight }),
-    hidden: () => document.visibilityState === 'hidden',
-  });
-  // PERF.slow-first-minute-diagnostics — the main-thread work outside frameStep (telemetry/MainThreadCost.ts).
-  worldReporter.setHandlerMeters(netHandlerCost, streamHandlerCost);
-  worldReporter.install(window, document, canvas);
+  // DreamWeave fork: the other reporters only with diagnostics on; upstream's construction, unchanged, is in dreamweave/buildReporters.ts.
+  if (diagOn) {
+    ({ preworldReporter, worldReporter, automationReporter, portalUseReporter, objsendReporter, moveLimiterReporter, refusalReporter } = buildReporters({
+      win: window, doc: document, canvas, nav: navigator, bridgeUrl: runtimeConfig.bridgeUrl,
+      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+      era: () => activeEra.id, server: () => preworldServer(), screen: () => preworldScreen(), chargenStep: () => preworldChargenStep(),
+      loginRefusals: loginRefusalMemory, browserId: pageBrowserId, errors: () => errorReporter?.reportCount ?? 0,
+      netHandlerCost, streamHandlerCost,
+      portalSnapshot: (guid) => portalSnapshot(guid),
+      objsendEnabled: () => activeEra.login.protocol !== 'ac1999',
+      objsendSnapshot: () => objsendSnapshot(),
+      heldGuids: () => serverObjectManager?.getAllObjects().keys() ?? [],
+      moveLimiterContext: () => ({ sources: moveLimiterSources(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent() }),
+      scrub: (text) => scrubNames(text, knownObjectNames(playerState.name,
+        serverObjectManager?.getAllObjects().values() ?? [], playerState.inventory.getAll(), playerState.equipment.getAll())),
+    }));
+  }
   // BUG.webgl-lost-no-notice — a game context the browser never gives back gets a notice with Reload.
   new ContextLostNotice(canvas, {
     doc: document,
-    inWorld: () => worldReporter?.inWorld ?? false,
+    inWorld: () => worldSession.inWorld, // DreamWeave fork: kept without the reporter (dreamweave/worldSession.ts)
     onShown: () => worldReporter?.lostNoticeShownNow(),
     onReload: () => { worldReporter?.lostNoticeReloadNow(); preworldReporter?.leavingForReload('context_lost'); },
   });
-  // PERF.slow-minute-power-evidence — battery / mains power, asked once now and never awaited.
-  worldReporter.readBattery(navigator as Navigator & { getBattery?: () => Promise<unknown> });
-  automationReporter = new AutomationReporter({
-    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-    trace: preworldReporter.trace,
-    era: () => activeEra.id,
-    server: () => preworldServer(),
-  });
-  automationReporter.install(window, document);
-  portalUseReporter = new PortalUseReporter({
-    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-    trace: preworldReporter.trace,
-    era: () => activeEra.id,
-    server: () => preworldServer(),
-    snapshot: (guid) => portalSnapshot(guid),
-  });
-  portalUseReporter.install(window, document);
-  objsendReporter = new ObjsendReporter({
-    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-    trace: preworldReporter.trace,
-    era: () => activeEra.id,
-    server: () => preworldServer(),
-    // ACE and the ACE-based classic servers have @objsend; the AC1999 server has no equivalent.
-    enabled: () => activeEra.login.protocol !== 'ac1999',
-    snapshot: () => objsendSnapshot(),
-    heldGuids: () => serverObjectManager?.getAllObjects().keys() ?? [],
-  });
-  objsendReporter.install(window, document);
-  moveLimiterReporter = new MoveLimiterReporter({
-    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-    trace: preworldReporter.trace,
-    era: () => activeEra.id,
-    server: () => preworldServer(),
-    context: () => ({ sources: moveLimiterSources(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent() }),
-  });
-  moveLimiterReporter.install(window, document);
-  { const ml = moveLimiterReporter; worldReporter.onSessionStart(() => ml.sessionStarted()); }
-  refusalReporter = new RefusalReporter({
-    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-    trace: preworldReporter.trace,
-    era: () => activeEra.id,
-    server: () => preworldServer(),
-    // Every name the client knows (the world's objects, the pack, the paperdoll, creatures, players,
-    // ours) becomes '_' in the template (TELEMETRY.refusal-name-keying: pack and worn items too).
-    scrub: (text) => scrubNames(text, knownObjectNames(playerState.name,
-      serverObjectManager?.getAllObjects().values() ?? [], playerState.inventory.getAll(), playerState.equipment.getAll())),
-  });
-  refusalReporter.install(window, document);
-  { const rr = refusalReporter; worldReporter.onSessionEnd(() => rr.flush()); }
-  // Its world sessions are the world reporter's (every exit, the drop's and the closed tab's included).
-  { const ar = automationReporter; worldReporter.onSessionStart(() => ar.enteredWorld()); worldReporter.onSessionEnd((exit) => ar.worldLeft(exit)); }
 
   // RELEASE.capability-check — before the patch screen downloads anything.
   // RELEASE.preworld-boot-stage — each await below names its boot stage on the reporter.
   // BUG.webgl-crash-block-wait — after a graphics crash the screen waits out Chromium's 2-minute
   // block quietly and the boot goes on by itself (boot/Capability.ts runCapabilityGate).
-  preworldReporter.bootStage('capability');
+  preworldReporter?.bootStage('capability');
   const capReporter = preworldReporter;
   const capErrors = errorReporter;
   let dwSoftwareGpu = false; // DreamWeave Enhanced Graphics: software rendering pins Classic (set by the probe below)
@@ -1572,7 +1518,7 @@ async function main() {
       // (scene/RenderScale.ts), decided before any renderer exists. Software rendering is reported
       // (caps: software_gpu), never shown: some players have no GPU to turn on.
       setRenderAdaptConfig(renderAdaptFor(env));
-      capReporter.capabilityIssues([...issues.map(p => p.id), ...(env.softwareGpu ? ['software_gpu'] : [])]);
+      capReporter?.capabilityIssues([...issues.map(p => p.id), ...(env.softwareGpu ? ['software_gpu'] : [])]);
       dwSoftwareGpu = env.softwareGpu === true;
       dwGpuClass = env.gpuClass ?? 'unknown';
       dwDeviceMemoryGb = env.deviceMemoryGb;
@@ -1585,17 +1531,17 @@ async function main() {
         capErrors.report('boot', `unsupported browser: ${issues.filter(p => p.hard).map(p => p.id).join(', ')}${wf ? ` (${wf.cause})` : ''}`,
           { webglCause: wf?.cause ?? null, webglStatus: wf?.status ?? null });
       }
-      capReporter.bootStage('capability_prompt');
+      capReporter?.bootStage('capability_prompt');
     },
     show: (issues, recovered) => showCapabilityScreen(document, issues, undefined, recovered),
     canCreateWebGl2: () => browserCanCreateWebGl2(document),
     timers: { setTimeout: (fn, ms) => window.setTimeout(fn, ms), now: () => performance.now() },
     waited: (r) => {
       console.warn(`[AC] WebGL 2 after a graphics crash: ${r.recovered ? 'back' : 'still blocked'} after ${Math.round(r.waitedMs / 1000)} s`);
-      capReporter.webglWait(r.recovered ? 'recovered' : 'gave_up', r.waitedMs);
+      capReporter?.webglWait(r.recovered ? 'recovered' : 'gave_up', r.waitedMs);
     },
   });
-  preworldReporter.bootStage('era');
+  preworldReporter?.bootStage('era');
 
   // ── Era: which DAT set this page load uses (era/EraBoot.ts) ──
   {
@@ -1654,7 +1600,7 @@ async function main() {
   if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
   // F5: the gate resolves only once the files are ready; read the stored account for a one-click return (no-op outside DreamWeave; dreamweave/return/wiring.ts).
   await returnFilesReady();
-  preworldReporter.bootStage('patch_check');
+  preworldReporter?.bootStage('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch
   // text is its own p23 "Update progress" until the first DDD event.
@@ -1740,7 +1686,7 @@ async function main() {
     onPatchEvent({ kind: 'interrogation' });
     interrogations = await interrogate();
     noteWholeCache(interrogations);
-    preworldReporter.bootStage('patch_download');
+    preworldReporter?.bootStage('patch_download');
     const wholeBytes = interrogations.reduce((sum, i) => sum + (i.source === 'network' ? Math.max(i.size, 0) : 0), 0);
     // An era's own world set (AC1999) boots beside the interface set, not after it:
     // its boot packs are small, and waiting in line cost ~30 s on a cold edge (2026-10-06).
@@ -1758,7 +1704,7 @@ async function main() {
     onPatchEvent({ kind: 'interrogation' });
     interrogations = await interrogate();
     noteWholeCache(interrogations);
-    preworldReporter.bootStage('patch_download');
+    preworldReporter?.bootStage('patch_download');
   }
   if (patchCancelled) throw patchAbortError();
   const patchExpectedBytes = interrogations.reduce((sum, i) => sum + (i.source === 'network' ? Math.max(i.size, 0) : 0), 0);
@@ -1854,7 +1800,7 @@ async function main() {
   // has no text of its own (retail sits on this line until UseTime queues
   // the character screen).
   onPatchEvent({ kind: 'end' });
-  preworldReporter.bootStage('side_tables');
+  preworldReporter?.bootStage('side_tables');
   await new Promise(r => setTimeout(r, 50));
 
   // The era's missing features (era/EraFeatures.ts): fixed for the page load.
@@ -1889,7 +1835,7 @@ async function main() {
   const weenieAttackTypes = weenieSideTables.attackTypes;
   const weenieWeaponTimes = weenieSideTables.weaponTimes;
 
-  preworldReporter.bootStage('dat_parse');
+  preworldReporter?.bootStage('dat_parse');
   const cellDb = worldStreamingDats ? worldStreamingDats.cell : new DatDatabase(cellBuf!);
   const langDb = streamed ? streamed.local : langBuf ? new DatDatabase(langBuf) : null;
   const worldPortalDb = worldPortalBuf ? new DatDatabase(worldPortalBuf)
@@ -2263,7 +2209,7 @@ async function main() {
   }
 
   // ── Scene setup ─────────────────────────────────────────────────
-  preworldReporter.bootStage('renderer_init');
+  preworldReporter?.bootStage('renderer_init');
   await new Promise(r => setTimeout(r, 50));
 
   // VISUAL.fog-sky-tint-towns — D3D linear range fog (RetailFog.ts), before any program compiles.
@@ -2287,7 +2233,7 @@ async function main() {
   const compileTrace = new CompileTrace();
   // TELEM.first-minute-after-cover-programs — each program's kind, and whether its object was in the world at the cover lift.
   const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
-  compileTrace.kinds = programKinds;
+  if (diagOn) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
   const programCreations = new ProgramCreationCounter((p, existing) => compileTrace.noteProgram(p, existing));
   if (sceneManager.renderer) compileTrace.wrapRenderer(sceneManager.renderer);
   // PERF.p1-warm-timeline - debug pages only: textures / geometries the world's own draw uploaded first (__ac.firstDrawUploads).
@@ -2520,7 +2466,7 @@ async function main() {
   // character select; they build once it is resident (streamedWorldReady,
   // awaited before chargen and before entering the world). Whole DATs: now.
   const deferredWorldInit: Array<{ label: string; run: () => void }> = [];
-  preworldReporter.bootStage('world_init');
+  preworldReporter?.bootStage('world_init');
   // A warm profile had the world packs locally and boot loaded them: build now (+ the sky's closure first).
   const worldInline = !worldStreamingDats || worldStreamingDats.worldPacksResident();
   if (worldStreamingDats && worldInline) {
@@ -5991,9 +5937,9 @@ async function main() {
   // gmDataPatchUI::UseTime queues the character screen only once BOTH levels
   // are 1.0: the patch is done above, the connect probe settles here (its
   // 3 s timeout bounds a dead bridge).
-  preworldReporter.bootStage('bridge_probe');
+  preworldReporter?.bootStage('bridge_probe');
   await connectProbe;
-  preworldReporter.bootStage('ui_init');
+  preworldReporter?.bootStage('ui_init');
   if (patchCancelled) throw patchAbortError();
   patchScreenActive = false;
   if (quietPatchTimer !== null) { clearTimeout(quietPatchTimer); quietPatchTimer = null; }
@@ -6355,7 +6301,7 @@ async function main() {
     // After the 1999 version line, which must stay the first chat line.
     if (isDreamWeave()) dwSlowPrompt?.onWorldEntered();
     drainHandover.onEnteredWorld();
-    worldReporter?.enteredWorld(worldResumePending);
+    worldSession.enteredWorld(worldResumePending);
     // A run carries on through the automatic resume of its own character; any other entry is a new login, where
     // VirindiTank's macro starts off (RoutineEngine.enteredWorld). After the session start, so its stop is in this summary.
     try { agentLoginTap?.enteredWorld(aceCharGuid, worldResumePending); } catch (e) { console.warn('[AC] routine world-entry check threw', e); }
@@ -6793,7 +6739,7 @@ async function main() {
     if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
-    worldReporter?.left('disconnected');
+    worldSession.left('disconnected');
     // Combat/target chain — same 4-step clear as FAITHFUL.459-461 plus the
     // FAITHFUL.463 melee-approach trio.
     currentTargetGuid = null;
@@ -8966,6 +8912,7 @@ async function main() {
   const { connection: aceConnection, inWorker: netInWorker } = createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
     search: window.location.search,
     loginProfile: loginCase.profile(activeEra.login),
+    eventDiag: diagOn, // DreamWeave fork: off, the worker's diagnostics ride its 250 ms snapshot, not every message
     inThread: (url) => createConnection(url, { loginProfile: loginCase.profile(activeEra.login) }),
   });
   /** BUG.login-credential-case — the connection logs in with the password case loginCase holds now. */
@@ -8993,7 +8940,7 @@ async function main() {
     preworldReporter?.connectAttempt(accountTag(connectUrl, account));
     // OBS.login-after-refusal — the credentials as typed (connect()'s arguments; the connection applies the
     // password's wire case itself), so a case retry (LoginCaseFallback) is not a changed password.
-    void loginRefusalMemory.attempt(connectUrl, account, password);
+    if (preworldReporter) void loginRefusalMemory.attempt(connectUrl, account, password); // its only reader; none with diagnostics off
   });
   sessionConnected = () => aceConnection.isConnected;
   // BUG.multi-tab-login-pingpong — one session per account + server across
@@ -9027,7 +8974,7 @@ async function main() {
   installUnloadSessionClose(window, {
     module: gameUI, connection: aceConnection,
     reporter: {
-      pageUnloading: () => { preworldReporter?.pageUnloading(); worldReporter?.left('closed_tab'); },
+      pageUnloading: () => { preworldReporter?.pageUnloading(); worldSession.left('closed_tab'); },
       pageRestored: () => preworldReporter?.pageRestored(),
     },
     after: () => pageStorage('session').setItem('aceDisconnectTime', Date.now().toString()),
@@ -9246,7 +9193,7 @@ async function main() {
     sessionLifecycle.noteDisconnected();
     // TELEMETRY.account-taken-endcause — our own deliberate disconnect (a world still up here ends
     // by our hand, not a drop); a no-op when the session already ended.
-    worldReporter?.left('disconnected', { endCause: 'local' });
+    worldSession.left('disconnected', { endCause: 'local' });
     if (gameStarted || gameplayUi.isShown) teardownWorldState();
     aceConnection.disconnect();
     gameUI.hideDisconnectedScreen();
@@ -9342,7 +9289,7 @@ async function main() {
     if (!sessionLifecycle.inWorld) preworldReporter?.dropped(null, cause, net);
     const verdict = handleUnexpectedDrop({
       lifecycle: sessionLifecycle,
-      reportLeft: () => worldReporter?.left('disconnected', { endCause: cause, net }),
+      reportLeft: () => worldSession.left('disconnected', { endCause: cause, net }),
       teardownWorld: () => {
         linkCheck.stop();
         if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -9496,7 +9443,7 @@ async function main() {
     if (doorTakesOver) {
       // DreamWeave front door: a world that had started to come up (a failed or timed-out enter) is torn down as
       // raiseServerDied does; no enter may fire later; the password lives in the door's session, not here.
-      worldReporter?.left('disconnected', { endCause: 'local' }); // named before teardownWorldState, as raiseServerDied does
+      worldSession.left('disconnected', { endCause: 'local' }); // named before teardownWorldState, as raiseServerDied does
       if (gameStarted || gameplayUi.isShown) teardownWorldState();
       autoEnterTimer.cancel();
       acePassword = '';
@@ -9546,7 +9493,7 @@ async function main() {
     cancelProvenLoginRetry();
     worldResumePending = false;
     drainHandover.reset();
-    worldReporter?.left('disconnected', endCause ? { endCause, net } : undefined);
+    worldSession.left('disconnected', endCause ? { endCause, net } : undefined);
     sessionLifecycle.noteDisconnected();
     sessionLifecycle.endResume();
     if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -13989,7 +13936,7 @@ async function main() {
         sessionLifecycle.noteLoggedOut();
         // VirindiTank's macro ends with the login (RoutineEngine.loggedOut): stopped before the session's summary goes.
         try { agentLoginTap?.loggedOut(); } catch (e) { console.warn('[AC] routine logout stop threw', e); }
-        worldReporter?.left('logout');
+        worldSession.left('logout');
         gameUI.noteLogOffExecuted(); // ExecuteLogOff: logOffRequested = false
         magTools?.loggedOut();
         if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -15876,6 +15823,8 @@ async function main() {
     };
     const turbineChatNames: Record<number, string> = { 1: 'Allegiance', 2: 'General', 3: 'Trade', 4: 'LFG', 5: 'Roleplay', 6: 'Society', 10: 'Olthoi' };
     let showFramerate = false;
+    // DreamWeave: config.json `showFramerate` starts the meter shown (dreamweave/framerateDefault.ts); `@framerate` still toggles it.
+    if (framerateStartsShown(runtimeConfig)) { showFramerate = true; framerate().setShown(true); }
     const retailCommands = new RetailCommandSystem({
       print: (text, chatType, windowId) => {
         const body = text.endsWith('\n') ? text.slice(0, -1) : text;
@@ -19712,7 +19661,7 @@ async function main() {
       if (event.endCause === 'server_silent' || event.endCause === 'client_suspended' || event.endCause === 'socket_closed') {
         console.warn(`[AC:NET] Session ended (${event.endCause}${event.closeCode ? ` ${event.closeCode}` : ''}) — connection diagnostics: ${JSON.stringify(dropNet)}`);
       }
-      worldReporter?.left('disconnected', { endCause: event.endCause, closeCode: event.closeCode, net: dropNet });
+      worldSession.left('disconnected', { endCause: event.endCause, closeCode: event.closeCode, net: dropNet });
       sessionLifecycle.noteDisconnected();
       // A teardown that throws must not swallow the drop (the listener loop only logs it): the
       // resume or the Disconnected screen below still runs.
@@ -20698,7 +20647,7 @@ async function main() {
     const sessionEventGate: GatedEventQueue<ConnectionEvent> = new GatedEventQueue<ConnectionEvent>({
       slicer: drainSlicer,
       // PERF.slow-first-minute-diagnostics — every handled event's synchronous cost, by type / opcode.
-      dispatch: (e) => netHandlerCost.time(() => connectionEventOp(e), () => onSessionEvent(e)),
+      dispatch: meteredDispatch(netHandlerCost, (e: ConnectionEvent) => onSessionEvent(e)),
       passThrough: (e) => {
         if (e.type === 'disconnected') { sessionEventGate.clear(); dddStatus.end(); releaseGateBackgroundHold(); }
         return SESSION_LIFECYCLE.has(e.type);
@@ -21354,7 +21303,7 @@ async function main() {
    * PERF.slow-first-minute-diagnostics — frameStep's time by phase (telemetry/MainThreadCost.ts
    * FRAME_PHASES): one performance.now() at the end of each phase, read by WorldReporter.frame.
    */
-  const framePhases = new FramePhaseTimer();
+  const framePhases = new FramePhaseTimer(undefined, diagOn); // DreamWeave fork: off with diagnostics off (no clock reads)
   const frameMark = (phase: number): void => framePhases.mark(phase);
   /** PERF.routine-phase-split — the routine tick's parts (ROUTINE_PHASES), added to the frame's. */
   const frameRoutineParts = (ms: ArrayLike<number>): void => framePhases.addRoutine(ms);
@@ -22221,7 +22170,9 @@ async function main() {
       // ...and no CPhysics::UseTime (physics scripts, particle systems) either.
       if (!cellsBlocking) {
         spellEffects.update(dt);
-        staticScripts.sync();
+        // PERF.static-script-stagger - a block crossing's burst of DefaultScript starts spreads over frames, nearest first;
+        // under the portal cover an arrival still starts them all at once.
+        staticScripts.sync(staticScriptStartBudget(gameUI.portalSpaceCovering, playerWorldX, playerWorldZ));
         staticAnimations.update(dt);
         physicsScriptPlayer.update(dt);
       }
@@ -22541,14 +22492,16 @@ async function main() {
     // RELEASE.first-minute — counters only (WorldReporter.frame); the world counts as drawn once no portal space covers it.
     const frameWorkMs = performance.now() - workStart;
     autoPlayHud?.setVisible(gameStarted && !gameUI.portalSpaceCovering);
-    if (draw) worldReporter?.frame(now, gameStarted && !gameUI.portalSpaceCovering, frameWorkMs, framePhases.frameMs, framePhases.routineMs);
     // PERF.render-adapt — dynamic resolution measures only frames that drew the world in a visible tab;
     // the frame's CPU work tells it when the CPU, not the pixel count, sets the frame (PERF.render-adapt-cpu-bound).
+    // DreamWeave fork: through frameSignals, which feeds them with or without the reporter (dreamweave/frameSignals.ts).
     if (draw) {
-      const worldDrawn = gameStarted && !gameUI.portalSpaceCovering
-        && !gameUI.worldHiddenByPortalSpace && document.visibilityState === 'visible';
-      sceneManager.dynamicResolution?.frame(now, worldDrawn, frameWorkMs);
-      dwSlowPrompt?.frameAt(now, worldDrawn); // after the controller's own frame, so its window median is current
+      const worldShown = gameStarted && !gameUI.portalSpaceCovering;
+      frameSignals({ world: worldReporter, dynamicResolution: sceneManager.dynamicResolution, slowPrompt: dwSlowPrompt }, {
+        now, workMs: frameWorkMs, worldShown,
+        worldDrawn: worldShown && !gameUI.worldHiddenByPortalSpace && document.visibilityState === 'visible',
+        phases: framePhases.frameMs, routineParts: framePhases.routineMs,
+      });
     }
     // SceneTool::UpdateFPSCounter runs after every flip; gmSmartBoxUI::UseTime redraws the meter each frame.
     if (framerateMeter) {

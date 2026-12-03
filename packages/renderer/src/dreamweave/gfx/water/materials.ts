@@ -231,15 +231,15 @@ export function createWaterPatchFeature(
         const cam = ctx.camera;
         cam.updateMatrixWorld();
         const e = cam.matrixWorld.elements;
-        // One input object per feature, refilled each frame (no per-frame literal). The sky objects and the indoor
-        // test are read only where the moon glint can draw (Medium and High, the switch on).
+        // One input object per feature, refilled each frame (no per-frame literal). The sky objects are read only where
+        // the moon glint can draw (Medium and High, the switch on); the indoor test always (the night look reads it too).
         const inp = frameInputs;
         inp.time = ctx.env.cloudTime(); inp.activeLevel = active;
         inp.cameraX = e[12]; inp.cameraY = e[13]; inp.cameraZ = e[14];
         inp.sky = ctx.env.skyColors(); inp.sun = ctx.env.sun();
         const moons = moonGlint && active >= 2;
         inp.skyObjects = moons ? ctx.env.skyObjects() : null;
-        inp.indoors = moons && (ctx.env.indoorView() || ctx.env.sealedInterior());
+        inp.indoors = ctx.env.indoorView() || ctx.env.sealedInterior();
         writeWaterFrameUniforms(inp, shared);
       } catch (err) {
         waterUniformsOff(shared);

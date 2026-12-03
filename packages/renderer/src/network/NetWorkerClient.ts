@@ -36,15 +36,18 @@ const EMPTY_DIAG: NetDiagnostics = {
 export class NetWorkerClient implements NetConnection {
   private listeners: ConnectionListener[] = [];
   private snap: NetSnapshot = { connected: false, link: { connected: false, secondsSinceLastPacket: 0 }, at: 0, loss: 0 };
+  /** The last snapshot that carried diagnostics, and when it was sampled (DreamWeave fork: not every event's does, NetCommand init `eventDiag`). */
+  private diag: NetDiagnostics | null = null;
+  private diagAt = 0;
   private url: string;
   private _datIterations = { portal: 0, cell: 0, language: 0 };
   private _loginProfile: LoginProfile;
 
-  constructor(private readonly endpoint: NetWorkerEndpoint, url: string, opts: { loginProfile?: LoginProfile } = {}) {
+  constructor(private readonly endpoint: NetWorkerEndpoint, url: string, opts: { loginProfile?: LoginProfile; eventDiag?: boolean } = {}) {
     this.url = url;
     this._loginProfile = opts.loginProfile ?? EOR_LOGIN_PROFILE;
     endpoint.addEventListener('message', (ev) => this.receive(ev.data));
-    this.post({ t: 'init', url, loginProfile: opts.loginProfile });
+    this.post({ t: 'init', url, loginProfile: opts.loginProfile, ...(opts.eventDiag === false ? { eventDiag: false } : {}) });
   }
 
   private post(cmd: NetCommand, transfer?: Transferable[]): void {
@@ -53,6 +56,7 @@ export class NetWorkerClient implements NetConnection {
 
   private receive(reply: NetReply): void {
     this.snap = reply.snap;
+    if (reply.snap.diag) { this.diag = reply.snap.diag; this.diagAt = reply.snap.at; }
     if (reply.t !== 'event') return;
     for (const listener of this.listeners) {
       try {
@@ -134,8 +138,8 @@ export class NetWorkerClient implements NetConnection {
    * page), not that the values went stale on their own.
    */
   getDiagnostics(now: number = Date.now()): NetDiagnostics {
-    const d = this.snap.diag ?? EMPTY_DIAG;
-    return { ...d, snapAgeMs: this.snap.at > 0 ? Math.max(0, Math.round(now - this.snap.at)) : null };
+    const d = this.diag ?? EMPTY_DIAG;
+    return { ...d, snapAgeMs: this.diagAt > 0 ? Math.max(0, Math.round(now - this.diagAt)) : null };
   }
 
   on(listener: ConnectionListener): void { this.listeners.push(listener); }
@@ -149,13 +153,13 @@ export class NetWorkerClient implements NetConnection {
  */
 export function createNetConnection(
   url: string,
-  opts: { loginProfile?: LoginProfile; search?: string; inThread: (url: string) => NetConnection },
+  opts: { loginProfile?: LoginProfile; search?: string; eventDiag?: boolean; inThread: (url: string) => NetConnection },
 ): { connection: NetConnection; inWorker: boolean } {
   const params = new URLSearchParams(opts.search ?? '');
   if (params.get('networker') !== '0' && typeof Worker !== 'undefined') {
     try {
       const worker = new Worker(new URL('./net.worker.ts', import.meta.url), { type: 'module', name: 'acjs-net' });
-      return { connection: new NetWorkerClient(worker, url, { loginProfile: opts.loginProfile }), inWorker: true };
+      return { connection: new NetWorkerClient(worker, url, { loginProfile: opts.loginProfile, eventDiag: opts.eventDiag }), inWorker: true };
     } catch (err) {
       console.warn('[AC] network worker unavailable — running the connection on the page:', err);
     }

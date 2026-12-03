@@ -21,9 +21,9 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, pinSceneTier, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, pinSceneTier, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   newSceneReport, rowsForScene, runScenes, variantJs, variantSpec, warmOrder, warmVariantJs,
-  type CaptureMirrorState, type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
+  type CaptureMirrorState, type CaptureSkyState, type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 
@@ -61,7 +61,7 @@ const PRECHECK_JS = `(() => {
  * Every capture of one capture task in ONE task (frozen clock, nothing else moves): per capture, apply the variant, then captureOne
  * (CAPTURE_ONE_JS: one warm render, as a pipeline may allocate on its first frame, then render + read, re-read while the half-rate mirror
  * reused an image from before the task), with the water mirror's report (MIRROR_INFO_JS: did the mirror draw in that capture). Then the pixel stats of every row, computed in the page so the 5 MB buffers never cross the CDP pipe. `pixelDiffStats`
- * is spliced in as source. Leaves Classic with every effect off. Returns { stats, mirrors, w, h } or { err }.
+ * is spliced in as source. Leaves Classic with every effect off. Returns { stats, mirrors, skies, w, h } or { err } (skies: SKY_INFO_JS per capture).
  * With `keep`, the buffers stay in window.__gfxabCaps for pngJs. With `look`, every capture uses that fixed view (SceneDef.look).
  */
 const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Array<{ a: string; b: string }>, keep: boolean, look: SceneLook | null = null, hideSky = false): string => `(() => {
@@ -74,14 +74,14 @@ const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Arra
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   let unaim = () => {}; let unhide = () => {};
   const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
-  const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {}; const mirrors = {};
+  const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {}; const mirrors = {}; const skies = {};
   try {
     unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h); // inside the try: the finally puts the view back even if aiming throws
     unhide = hideSkyEmitters(${hideSky ? 'true' : 'false'}); // SceneDef.skyEmitters: the one part of a frozen sky that differs between runs
-    for (const c of caps) { applyVariant(gfx, c.spec, defaults); const r = captureOne(() => sm.render(), grab, () => ${MIRROR_INFO_JS}); got[c.name] = r.px; mirrors[c.name] = r.mirror; }
+    for (const c of caps) { applyVariant(gfx, c.spec, defaults); const r = captureOne(() => sm.render(), grab, () => ${MIRROR_INFO_JS}); got[c.name] = r.px; mirrors[c.name] = r.mirror; skies[c.name] = ${SKY_INFO_JS}; }
     const stats = rows.map((r) => pixelDiffStats(got[r.a], got[r.b]));
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}
-    return { stats, mirrors, w, h };
+    return { stats, mirrors, skies, w, h };
   } catch (e) { return { err: String(e && e.message || e) }; }
   finally { try { unhide(); } catch (_) {} try { unaim(); } catch (_) {} ${RESTORE_CLASSIC_JS} } // the view back, then Classic, every effect off, every debug switch back at its default
 })()`;
@@ -250,7 +250,7 @@ async function main(): Promise<number> {
   process.once('SIGTERM', onSignal);
 
   try {
-    const entered = await enterWorld({ ...sessionArgs(), gpu: opts.gpu, viewport: opts.viewport ?? undefined, timeoutMs: 420_000, settleMs: 5000, createCharacter: process.env.CHAR, role: 'perf', needsStaff: true });
+    const entered = await enterWorld({ ...sessionArgs(), gpu: opts.gpu, timing: !opts.skipCost, viewport: opts.viewport ?? undefined, timeoutMs: 420_000, settleMs: 5000, createCharacter: process.env.CHAR, role: 'perf', needsStaff: true });
     browser = entered.browser;
     page = entered.page;
     const pre = (await page.evaluate(PRECHECK_JS)) as { ok: boolean; why?: string; renderer: string; dpr: number; timer: boolean; dynamicRes: boolean };
@@ -301,9 +301,9 @@ async function main(): Promise<number> {
           const pg = page;
           await warmCaptureTask({ evaluate: (js) => pg.evaluate(js), waitFor: (js) => waitFor(pg, js, { timeoutMs: 60_000, pollMs: 250, reloadEveryMs: 0 }) }, warmOrder(task), sc.look ?? null, sc.name);
           if (task.lead.length === 0) await page.evaluate(variantJs(variantSpec('classic')));
-          const r = (await page.evaluate(capturesJs(task.order.map((name) => ({ name, spec: variantSpec(name) })), taskRows.map((x) => ({ a: x.a, b: x.b })), opts.png, sc.look ?? null, sc.skyEmitters === 'hidden'))) as { stats?: PixelDiffStats[]; mirrors?: Record<string, CaptureMirrorState['mirror']>; err?: string };
+          const r = (await page.evaluate(capturesJs(task.order.map((name) => ({ name, spec: variantSpec(name) })), taskRows.map((x) => ({ a: x.a, b: x.b })), opts.png, sc.look ?? null, sc.skyEmitters === 'hidden'))) as { stats?: PixelDiffStats[]; mirrors?: Record<string, CaptureMirrorState['mirror']>; skies?: Record<string, CaptureSkyState | null>; err?: string };
           if (!r.stats) throw new Error(`${sc.name}: ${r.err ?? 'no result'}`);
-          for (const name of task.order) captures.push({ task: ti, name, mirror: r.mirrors?.[name] ?? null });
+          for (const name of task.order) captures.push({ task: ti, name, mirror: r.mirrors?.[name] ?? null, sky: r.skies?.[name] ?? null });
           task.rows.forEach((ri, k) => { results[ri] = rowVerdict(rows[ri], r.stats![k], criteria); });
           if (opts.png) {
             const dir = join(outDir, opts.label);

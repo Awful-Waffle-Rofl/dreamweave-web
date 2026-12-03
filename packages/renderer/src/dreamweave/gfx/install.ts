@@ -95,9 +95,10 @@ export interface GfxDebugTools {
   forceDirect(on: boolean): void;
   /**
    * A named switch (GFX_DEBUG_SWITCHES, plus whatever the phases register through GfxRuntime.debugSwitch).
-   * Returns true when applied, false for an unknown name (never throws for one: gfx-ab fails loudly on false).
+   * Returns true when applied, false for an unknown name (never throws for one: gfx-ab fails loudly on false). A numeric
+   * value (GfxRuntime.debugValue) takes a finite number and refuses anything else (false).
    */
-  set(name: string, on: boolean): boolean;
+  set(name: string, on: boolean | number): boolean;
   /**
    * Every named report: `scaffold` and `shader` always, plus the phases' (GfxRuntime.debugInfo; Phase 4's
    * per-cascade report is `shadows`, absent until it registers).
@@ -181,6 +182,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
     state: () => controller.get(),
     onEffects: (fn) => fanout.subscribe(fn),
     debugSwitch: (name, fn) => debug.addSwitch(name, fn),
+    debugValue: (name, fn) => debug.addValue(name, fn),
     debugInfo: (name, fn) => debug.addInfo(name, fn),
   };
 

@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, type SignalHost } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, REAP_PEEK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
@@ -14,10 +14,11 @@ import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, MIRROR_KEY_EXEMPT, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
+setTimeout(() => { console.error('selftest watchdog: still running after 60 s (a leaked ref timer or a hang)'); process.exit(1); }, 60_000).unref();
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -105,11 +106,21 @@ eq('fx:watermirror-fullrate: high, ONLY watermirror on, the full-rate switch on 
 eq('fx:watermirror-all-levers: high, ONLY watermirror on, quarter res and terrain only on the shipped half rate (full rate stays off)', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true }]);
 eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
 eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water, haze and horizon probes off; the water moon glint on; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync and foliageMipsSync, off as shipped)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water, haze and horizon probes off; the water moon glint and sky capture on, the sky probe, full rate and wall clock off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync, foliageMipsSync and waterSkySyncCompile, off as shipped; the water night look values as shipped: body 0.35, cap 0.3, boost 0.35)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false, waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35 });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
 throws('a modifier with a value other than 0 or 1', () => variantSpec('high+bloomInputCap=2'));
+eq('waterSkySyncCompile: set for every capture variant (the synchronous capture task cannot wait out a compile), never for the cost phase (it measures the shipped gate), and it compiles nothing',
+  [HARNESS_DEBUG.waterSkySyncCompile, 'waterSkySyncCompile' in COST_HARNESS_DEBUG, DEBUG_DEFAULTS.waterSkySyncCompile, MIRROR_KEY_EXEMPT.includes('waterSkySyncCompile')], [true, false, false, true]);
+throws('a boolean switch with a fractional value', () => variantSpec('high+bloomInputCap=0.5'));
+eq('a numeric debug value takes a number: the night look tunables, beside a boolean switch',
+  [variantSpec('medium+waterNightBody=0.3+waterNightReflBoost=0.45+waterMoonGlint=0').debug, variantSpec('high+waterReflCap=1').debug],
+  [{ waterNightBody: 0.3, waterNightReflBoost: 0.45, waterMoonGlint: false }, { waterReflCap: 1 }]);
+throws('a numeric value with junk', () => variantSpec('medium+waterNightBody=0.3x'));
+throws('a numeric value with no digits', () => variantSpec('medium+waterNightBody=.'));
+eq('the night look values compile nothing: they share the High mirror key', [mirrorKey('high+waterNightBody=0.2+waterReflCap=0.8+waterNightReflBoost=0.5'), MIRROR_KEY_EXEMPT.filter((k) => /Night|ReflCap/.test(k))],
+  [mirrorKey('high'), ['waterNightBody', 'waterReflCap', 'waterNightReflBoost']]);
 throws('a modifier on an unknown capture', () => variantSpec('ultra+bloomInputCap=0'));
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
 eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
@@ -225,6 +236,10 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
     seq.push(poll());
     eq('warm: a terrain block count that changes between polls holds the capture; two equal readings release it', seq, [false, false, true, false, true]);
   }
+  eq('warm: a water sky capture compiling its programs (count in flight, or a compiling frame) holds the capture; a held or off one does not',
+    [page({ water: { sky: { reason: 'held', pendingCompiles: 1 }, mirror: null } }).ready, page({ water: { sky: { reason: 'compiling', pendingCompiles: 0 }, mirror: null } }).ready,
+      page({ water: { sky: { reason: 'held', pendingCompiles: 0 }, mirror: null } }).ready, page({ water: { sky: { reason: 'off', pendingCompiles: 0 }, mirror: null } }).ready,
+      page({ water: { sky: null, mirror: null } }).ready], [false, false, true, true, true]);
   eq('warm: a nothing-to-draw mirror (no reflectable, nothing compiling) is settled', page({ water: { mirror: { reason: 'nothing-to-draw', pendingCompiles: 0 } } }).ready, true);
   eq('warm: a mirror with nothing in flight, or no mirror built, is ready', [page({ water: { mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready, page({ water: { mirror: null, field: null } }).ready], [true, true]);
   const mi = (window: unknown) => runInNewContext(MIRROR_INFO_JS, { window });
@@ -363,19 +378,19 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   p.run(variantJs(variantSpec('fx:shadows-opaque')));
   p.run(variantJs(variantSpec('classic')));
   eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; the harness switch (waterFieldSync) is set for every variant', calls,
-    ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:shadowAlphaCasters=false', 'preset:high', 'effects',
-      'set:shadowAlphaCasters=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'preset:classic', 'effects']);
+    ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:shadowAlphaCasters=false', 'preset:high', 'effects',
+      'set:shadowAlphaCasters=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'preset:classic', 'effects']);
   calls.length = 0;
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
-  eq('the end-of-run reset puts the harness switch back to the shipped default (off)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=false']);
+  eq('the end-of-run reset puts the harness switch back to the shipped default (off)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=false', 'set:waterSkySyncCompile=false']);
   calls.length = 0;
   p.run(variantJs(variantSpec('fx:water+waterFieldSync=0')));
-  eq('a variant can still move a harness switch (+waterFieldSync=0)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=true']);
+  eq('a variant can still move a harness switch (+waterFieldSync=0)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true']);
 }
 {
   const calls: string[] = []; const p = fakePage(setDbg(calls));
   p.run(variantJs(variantSpec('fx:lights-static'))); p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('fx:raw')));
-  eq('weaponLights restores to true; a repeated variant re-sets its switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:weaponLights=false', 'set:weaponLights=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:forceRawLight=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:forceRawLight=true']);
+  eq('weaponLights restores to true; a repeated variant re-sets its switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:weaponLights=false', 'set:weaponLights=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:forceRawLight=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:forceRawLight=true']);
 }
 {
   const calls: string[] = []; const p = fakePage({ forceRawLight: (on: boolean) => calls.push(`raw:${on}`), weaponLights: (on: boolean) => calls.push(`wl:${on}`) });
@@ -427,7 +442,7 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   calls.length = 0;
   p.run(warmVariantJs(variantSpec('high')));
   const beforeRender = calls.slice(0, calls.indexOf('render'));
-  eq('cost warm after a capture: foliageMipsSync off and waterFieldSync on, both before the timed render', [beforeRender.filter((c) => c.startsWith('set:')), calls.includes('render')], [['set:foliageMipsSync=false', 'set:waterFieldSync=true'], true]);
+  eq('cost warm after a capture: foliageMipsSync off and waterFieldSync on, both before the timed render', [beforeRender.filter((c) => c.startsWith('set:')), calls.includes('render')], [['set:foliageMipsSync=false', 'set:waterSkySyncCompile=false', 'set:waterFieldSync=true'], true]);
   calls.length = 0;
   p.run(warmVariantJs(variantSpec('medium')));
   eq('a second cost warm sets only the cost harness switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true']);
@@ -650,10 +665,203 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   eq('attach, SIGTERM: the created page is closed, the browser is not disconnected by the handler, exit 130', [d.calls, d.exits], [['close:created'], [130]]);
 }
 
+// --- orphan-page cleanup: a stale heartbeat tag is reaped; fresh, untagged and unreadable pages are never touched ---
+{
+  type Peek = { owner: { tool: string; beat: number } | null; now: number; game: boolean };
+  const fp = (name: string, peek: Peek | 'throw' | 'hang', closed: string[], opts: { closeHangs?: boolean } = {}) => ({
+    name,
+    evaluate: async (): Promise<unknown> => { if (peek === 'throw') throw new Error('navigating'); if (peek === 'hang') return new Promise(() => {}); return peek; },
+    close: async (): Promise<void> => { if (opts.closeHangs) return new Promise<void>(() => {}); closed.push(name); },
+  });
+  const NOW = 1_000_000;
+  const br = (...pages: ReturnType<typeof fp>[]) => ({ contexts: () => [{ pages: () => pages.slice(0, 1) }, { pages: () => pages.slice(1) }] });
+  const logs: string[] = [];
+  const reap = (b: ReturnType<typeof br>, o: { budgetMs?: number } = {}) => reapOrphanPages(b, { recheckMs: 5, ...o, log: (l) => logs.push(l) });
+
+  const closed1: string[] = [];
+  const r1 = await reap(br(fp('stale', { owner: { tool: 'gfx-ab', beat: NOW - 90_000 }, now: NOW, game: true }, closed1)));
+  eq('reap: a stale tagged page is closed, one log line names the tool and the staleness', [closed1, r1.reaped, logs], [['stale'], [{ tool: 'gfx-ab', staleMs: 90_000 }], ['[orphan] closed a page left by gfx-ab: no heartbeat for 90 s']]);
+  const closed2: string[] = [];
+  const r2 = await reap(br(fp('fresh', { owner: { tool: 'measure-perf', beat: NOW - 10_000 }, now: NOW, game: true }, closed2)));
+  eq('reap: a fresh tagged page (another live session) is kept and counted live with its tool', [closed2, r2.live.map((l) => l.tool)], [[], ['measure-perf']]);
+  const closed3: string[] = [];
+  const r3 = await reap(br(fp('owner-tab', { owner: null, now: NOW, game: true }, closed3), fp('docs', { owner: null, now: NOW, game: false }, closed3)));
+  eq('reap: an untagged page is never closed (a game tab is counted live, a non-game page is not counted)', [closed3, r3.live.map((l) => l.tool)], [[], [null]]);
+  const closed4: string[] = [];
+  const r4 = await reap(br(fp('boom', 'throw', closed4), fp('stale2', { owner: { tool: 'x', beat: 0 }, now: NOW, game: true }, closed4)));
+  eq('reap: a page that throws on evaluate is skipped, the rest of the pass still runs (pages in every context)', [closed4, r4.reaped.length], [['stale2'], 1]);
+  const closed5: string[] = [];
+  const t5 = Date.now();
+  const r5 = await reap(br(fp('hung', 'hang', closed5), fp('stale3', { owner: { tool: 'x', beat: 0 }, now: NOW, game: true }, closed5)), { budgetMs: 60 });
+  eq('reap: the pass is bounded when evaluate hangs, and still reaps the readable stale page', [Date.now() - t5 < 1000, closed5, r5.reaped.length], [true, ['stale3'], 1]);
+  const t6 = Date.now();
+  await reap(br(fp('hungclose', { owner: { tool: 'x', beat: 0 }, now: NOW, game: true }, [], { closeHangs: true })), { budgetMs: 60 });
+  eq('reap: the pass is bounded when close hangs', Date.now() - t6 < 1000, true);
+  const closed7: string[] = [];
+  const mal = await reap(br(fp('badtag', { owner: { tool: 'x', beat: 'soon' as unknown as number }, now: NOW, game: true }, closed7)));
+  eq('reap: a malformed tag (non-numeric beat) is not trusted as stale: kept', [closed7, mal.reaped.length], [[], 0]);
+}
+
+// --- a stalled owner is not a dead one: the beat is re-read before a close; a reused tab never keeps a dead run's tag ---
+{
+  const closed: string[] = [];
+  let reads = 0;
+  const page = { evaluate: async () => { reads++; return { owner: { tool: 'gfx-ab', beat: reads === 1 ? 0 : 500_000 }, now: 1_000_000, game: true }; }, close: async () => { closed.push('p'); } };
+  const r = await reapOrphanPages({ contexts: () => [{ pages: () => [page] }] }, { recheckMs: 5, log: () => {} });
+  eq('reap: a stale beat that moved on the re-read (a stalled owner woke up) is NOT closed, and counts live', [closed, reads, r.live.length, r.reaped.length], [[], 2, 1, 0]);
+  const t0 = Date.now(); let reads2 = 0;
+  const q = { evaluate: async () => { reads2++; return { owner: { tool: 'x', beat: 0 }, now: 1_000_000, game: true }; }, close: async () => {} };
+  await reapOrphanPages({ contexts: () => [{ pages: () => [q] }] }, { recheckMs: 80, log: () => {} });
+  eq('reap: an unchanged stale beat is re-read only after the recheck delay, then closed', [reads2, Date.now() - t0 >= 70], [2, true]);
+  eq('reap: the budget fits the recheck (1.5 beats) with room for reads and the close', [REAP_RECHECK_MS, REAP_RECHECK_MS < REAP_BUDGET_MS - 1000, REAP_RECHECK_MS === OWNER_HEARTBEAT_MS * 1.5], [7500, true, true]);
+}
+{
+  // the real page-side scripts, run in a vm "page": a dead run's tag on a reused tab, then a later session's reap
+  let clock = 1_000;
+  const mkPage = (name: string, closed: string[]) => {
+    const sb: Record<string, unknown> = { document: { getElementById: () => ({}) }, Date: { now: () => clock } };
+    sb.window = sb;
+    return { sb, name, evaluate: async (js: string) => runInNewContext(js, sb), close: async () => { closed.push(name); }, isClosed: () => false };
+  };
+  const closed: string[] = [];
+  const dead = mkPage('reused', closed);
+  const hb = startOwnerHeartbeat(dead, 'measure-perf', 1_000_000); // run A: tags the page once, then dies (the interval never fires)
+  hb();
+  eq('vm: the real heartbeat script tags the page with tool, startedAt and beat from the page clock', [(dead.sb.__dwRunOwner as { tool: string; beat: number }).tool, (dead.sb.__dwRunOwner as { beat: number }).beat], ['measure-perf', 1_000]);
+  clock += 20_000; // run A dead 20 s: still fresh, a reap keeps it live
+  const first = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, log: () => {} });
+  eq('vm: the real peek script reads the tag; a 20 s-old tag is kept and live (tool measure-perf)', [closed, first.live.map((l) => l.tool)], [[], ['measure-perf']]);
+  const picked = chooseReusablePage([dead], first.live, () => true);
+  eq('reuse: a live tagged page (another session\'s) is not chosen for reuse', picked === undefined, true);
+  const fresh = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, staleMs: 10_000_000, log: () => {} });
+  void fresh;
+  // Had it been chosen anyway (the scan missed it), the tag is cleared before the run uses it
+  await clearOwnerTag(dead);
+  clock += 120_000; // a third session attaches long after run A died
+  const later = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, log: () => {} });
+  eq('reuse: a reused tab whose dead-run tag was cleared is NOT reaped by a later session (it is the owner\'s untagged tab)', [closed, later.live.length], [[], 1]);
+  const ctl = mkPage('control', closed);
+  startOwnerHeartbeat(ctl, 'x', 1_000_000)();
+  clock += 120_000;
+  await reapOrphanPages({ contexts: () => [{ pages: () => [ctl] }] }, { recheckMs: 1, log: () => {} });
+  eq('control: the same page WITHOUT the clear is reaped (so the clear is what saves it)', closed, ['control']);
+  eq('reuse: chooseReusablePage still takes an untagged game page and skips non-game ones', [chooseReusablePage(['a', 'b'], [], (p) => p === 'b'), chooseReusablePage(['a'], [{ page: 'a' as never, tool: null }], () => true)], ['b', 'a']);
+}
+
+// --- a hung non-orphan page costs its own short peek bound, not the whole budget ---
+{
+  const closed: string[] = [];
+  const hung = { evaluate: () => new Promise<never>(() => {}), close: async () => { closed.push('hung'); } };
+  const t0 = Date.now();
+  const r = await reapOrphanPages({ contexts: () => [{ pages: () => [hung] }] }, { peekMs: 60, budgetMs: 5000, log: () => {} });
+  const ms = Date.now() - t0;
+  eq('reap: one hung non-orphan page ends the pass after its own peek bound (not the overall budget); skipped: not closed, not live', [ms < 1000, closed, r.live.length, r.reaped.length], [true, [], 0, 0]);
+  eq('reap: the default peek bound is 2 s, well under the 10 s budget', [REAP_PEEK_MS, REAP_PEEK_MS < REAP_BUDGET_MS], [2000, true]);
+}
+
+// --- the heartbeat: tags right away, refreshes, and stops when its page closes ---
+{
+  const evals: string[] = [];
+  let closeCb: (() => void) | undefined; let isClosed = false;
+  const page = { evaluate: async (js: string) => { evals.push(js); }, close: async () => {}, isClosed: () => isClosed, on: (_e: 'close', fn: () => void) => { closeCb = fn; } };
+  const realSI = globalThis.setInterval; let made: { hasRef(): boolean } | undefined;
+  (globalThis as { setInterval: unknown }).setInterval = ((fn: () => void, ms: number) => { const t = realSI(fn, ms); made = t as unknown as { hasRef(): boolean }; return t; }) as unknown as typeof setInterval;
+  const stop = startOwnerHeartbeat(page, 'unit-tool', 20);
+  (globalThis as { setInterval: unknown }).setInterval = realSI;
+  eq('heartbeat: the interval is unref\'d (it must never keep the tool alive)', made?.hasRef(), false);
+  eq('heartbeat: the tag is set right after creation (tool name, page clock, no PID)', [evals.length, /__dwRunOwner = \{ runId:/.test(evals[0]), evals[0].includes('"unit-tool"'), evals[0].includes('Date.now()')], [1, true, true, true]);
+  await new Promise((r) => setTimeout(r, 130));
+  const refreshed = evals.length;
+  eq('heartbeat: beat is refreshed on the interval', refreshed >= 3, true);
+  closeCb?.(); isClosed = true;
+  await new Promise((r) => setTimeout(r, 30));
+  const afterClose = evals.length;
+  await new Promise((r) => setTimeout(r, 100));
+  eq('heartbeat: it stops when the page closes (no evaluate after the close event)', evals.length, afterClose);
+  stop();
+  // closed without the event (CDP drop): the next tick sees isClosed() and stops
+  const evals2: string[] = []; let closed2 = false;
+  const p2 = { evaluate: async (js: string) => { evals2.push(js); }, close: async () => {}, isClosed: () => closed2 };
+  startOwnerHeartbeat(p2, 't', 20);
+  closed2 = true;
+  await new Promise((r) => setTimeout(r, 100));
+  eq('heartbeat: a page that reports closed without an event also stops it', evals2.length, 1);
+  // a page whose evaluate hangs gets ONE pending evaluate, not one per tick
+  let pending = 0;
+  const p4 = { evaluate: () => { pending++; return new Promise(() => {}); }, close: async () => {} };
+  const stop4 = startOwnerHeartbeat(p4, 't', 20);
+  await new Promise((r) => setTimeout(r, 120));
+  stop4();
+  eq('heartbeat: a hung evaluate is not stacked (one in flight)', pending, 1);
+  // evaluate that rejects (navigating) never throws out of the interval
+  let rej = 0;
+  const p3 = { evaluate: async () => { rej++; throw new Error('Execution context was destroyed'); }, close: async () => {} };
+  const stop3 = startOwnerHeartbeat(p3, 't', 20);
+  await new Promise((r) => setTimeout(r, 80));
+  stop3();
+  eq('heartbeat: a rejecting evaluate is swallowed and retried', rej >= 2, true);
+}
+
+// --- a timing run warns about other live game pages and still proceeds; a quiet browser prints nothing ---
+{
+  const mkBrowser = (peek: (name: string) => unknown, names: string[]) => {
+    const closed: string[] = []; let created = 0;
+    const pages = names.map((name) => ({ name, evaluate: async () => peek(name), close: async () => { closed.push(name); }, isClosed: () => false }));
+    const ownPage = { evaluate: async () => undefined, close: async () => {}, isClosed: () => false };
+    const browser = { close: async () => {}, contexts: () => [{ newPage: async () => { created++; return ownPage; }, pages: () => pages }], newContext: async () => ({ newPage: async () => ownPage }) };
+    return { browser, closed, created: () => created };
+  };
+  const peeks: Record<string, unknown> = {
+    live: { owner: { tool: 'gfx-ab', beat: 99_000 }, now: 100_000, game: true },
+    tab: { owner: null, now: 100_000, game: true },
+    old: { owner: { tool: 'x', beat: 1 }, now: 100_000, game: true },
+  };
+  const noSig = { once() {}, removeListener() {}, listenerCount: () => 0, exit() {} } as unknown as SignalHost;
+  const warns: string[] = []; const logs2: string[] = [];
+  const t = mkBrowser((n) => peeks[n], ['live', 'tab', 'old']);
+  const page = await openOwnAttachedPage(t.browser, noSig, { tool: 'measure-perf', timing: true, recheckMs: 5, warn: (w) => warns.push(w), log: (l) => logs2.push(l) });
+  eq('timing run: other live game pages are counted (fresh tag + untagged game tab, not the reaped orphan), the warning names them', [warns.length, /2 other game page/.test(warns[0] ?? ''), /gfx-ab, untagged tab/.test(warns[0] ?? ''), /skewed/.test(warns[0] ?? '')], [1, true, true, true]);
+  eq('timing run: it warns and still proceeds (own page opened), the orphan is reaped, the others untouched', [t.created(), t.closed, page !== undefined], [1, ['old'], true]);
+  const pageMark = { close: async () => {} };
+  const w2: string[] = [];
+  await openOwnAttachedPage(mkBuild(), noSig, { tool: 'capture-ui-screens', recheckMs: 5, warn: (w) => w2.push(w), log: () => {} });
+  eq('a non-timing run never warns', w2.length, 0);
+  const w3: string[] = [];
+  await openOwnAttachedPage(mkBrowser((n) => peeks[n], ['old']).browser, noSig, { tool: 'measure-perf', timing: true, recheckMs: 5, warn: (w) => w3.push(w), log: () => {} });
+  eq('a timing run with no other live page prints no warning', w3.length, 0);
+  eq('warnIfOtherLivePages excludes the page being measured', warnIfOtherLivePages([{ page: { close: async () => {} }, tool: null }], 'm', [], () => {}) === 1 && warnIfOtherLivePages([{ page: pageMark, tool: null }], 'm', [pageMark], () => {}) === 0, true);
+  function mkBuild() { return mkBrowser((n) => peeks[n], ['live', 'tab']).browser; }
+}
+eq('toolNameOf: the script basename without extension', [toolNameOf(['node', '/a/b/measure-perf.ts']), toolNameOf(['node'])], ['measure-perf', 'node']);
+
+// --- launch mode does nothing; the attach tools and the timing runs are wired ---
+{
+  const gs = readFileSync(new URL('./lib/game-session.ts', import.meta.url), 'utf8');
+  const open = gs.slice(gs.indexOf('export async function openSession'));
+  const attachBranch = open.slice(open.indexOf("if (mode === 'attach') {"), open.indexOf("} else if (mode === 'persistent')"));
+  const rest = open.replace(attachBranch, '').slice(0, open.indexOf('\n}\n'));
+  eq('launch mode: openSession touches the orphan helpers only inside its attach branch', [/openOwnAttachedPage\(browser, undefined, \{ timing: opts\.timing \}\)/.test(attachBranch), /reapOrphanPages|startOwnerHeartbeat|openOwnAttachedPage|warnIfOtherLivePages/.test(rest)], [true, false]);
+  const oa = gs.slice(gs.indexOf('export async function openOwnAttachedPage'), gs.indexOf('export async function openOwnAttachedPage') + 900);
+  eq('openOwnAttachedPage: reaps BEFORE it creates its own page, and tags the page it creates', [oa.indexOf('reapOrphanPages') < oa.indexOf('newPage()'), oa.indexOf('startOwnerHeartbeat') > oa.indexOf('newPage()')], [true, true]);
+  for (const [f, tool, timing] of [['measure-perf.ts', 'measure-perf', true], ['capture-ui-screens.ts', 'capture-ui-screens', false]] as const) {
+    const src = readFileSync(new URL(`./${f}`, import.meta.url), 'utf8');
+    const att = src.slice(src.indexOf('if (ATTACH) {'), src.indexOf('} else if (GPU)') > 0 ? src.indexOf('} else if (GPU)') : src.indexOf('} else {\n    browser = await chromium.launch'));
+    eq(`${f}: the attach branch reaps orphans before choosing a tab, tags the page it opens, ${timing ? 'and warns about other live pages' : 'and never warns (not a timing run)'}`,
+      [att.indexOf('reapOrphanPages(browser)') > 0, att.indexOf('reapOrphanPages(browser)') < att.indexOf('const existing'), att.includes(`startOwnerHeartbeat(page, '${tool}')`), att.includes('warnIfOtherLivePages(')], [true, true, true, timing]);
+    eq(`${f}: a reused tab skips other sessions' live tagged pages and has any dead run's tag cleared`, [/const existing = chooseReusablePage\(ctx\.pages\(\), otherLive,/.test(att), att.includes('await clearOwnerTag(existing)')], [true, true]);
+    const launch = src.slice(src.indexOf(timing ? '} else {\n    browser = await chromium.launch' : '} else if (GPU)'), src.indexOf('page.setDefaultTimeout') > 0 ? src.indexOf('page.setDefaultTimeout') : src.indexOf('attachCrashAlarms(page)'));
+    eq(`${f}: the launch branches do nothing for orphans`, /reapOrphanPages|startOwnerHeartbeat|warnIfOtherLivePages/.test(launch), false);
+  }
+  const hitch = readFileSync(new URL('./perf-login-hitch.ts', import.meta.url), 'utf8');
+  eq('perf-login-hitch is a timing run (openSession gets timing: true)', /attach: sess\.attach, timing: true/.test(hitch), true);
+  const ab = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
+  eq('gfx-ab: a run that does the frame-cost phase is a timing run; --skip-cost (pixels only) is not', /timing: !opts\.skipCost/.test(ab), true);
+}
+
 // --- the tools that attach themselves must wire the helper (a reused game tab is left alone, a created one is closed) ---
 for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   const src = readFileSync(new URL(`./${f}`, import.meta.url), 'utf8');
-  eq(`${f}: a page it creates in attach mode is tied to closeOwnPageWithBrowser`, /page = await ctx\.newPage\(\);\s*(\/\/[^\n]*\s*)*closeOwnPageWithBrowser\(browser, page\);/.test(src), true);
+  eq(`${f}: a page it creates in attach mode is tied to closeOwnPageWithBrowser`, /page = await ctx\.newPage\(\);\s*(\/\/[^\n]*\s*)*(startOwnerHeartbeat\(page, '[\w-]+'\);\s*)?closeOwnPageWithBrowser\(browser, page\);/.test(src), true);
   eq(`${f}: the failure exit goes through exitAfterClosingOwnPages, not a bare process.exit(1)`, /\.catch\(async \(\w+\) => \{ console\.error\(\w+\); await exitAfterClosingOwnPages\(1\); \}\);/.test(src), true);
 }
 
@@ -737,7 +945,21 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   eq('water rows: fx:water vs fx:waterdetail (differs, differs, any, any, identical)', pair('fx:water', 'fx:waterdetail'), [['differs', null], ['differs', null], ['any', null], ['any', null], ['identical', null]]);
   eq('water rows: fx:waterdetail vs fx:watermirror (differs, differs, any, identical, identical)', pair('fx:waterdetail', 'fx:watermirror'), [['differs', null], ['differs', null], ['any', null], ['identical', null], ['identical', null]]);
   eq('water rows: medium vs fx:high-shed (identical, identical, any, any, identical)', pair('medium', 'fx:high-shed'), [['identical', null], ['identical', null], ['any', null], ['any', null], ['identical', null]]);
-  eq('water: 32 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [32, true]);
+  eq('water: 48 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [48, true]);
+  const skyRows = WATER_ROWS.filter((r) => /waterSky/.test(`${r.a ?? ''} ${r.b}`)).map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver ?? null]);
+  eq('water sky reflection rows: presets against the gradient (report only), the probe proves the cube reaches Medium and High, Low never samples it, the gates', skyRows, [
+    ['holtburg-river-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null],
+    ['holtburg-river-night', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-night', 'medium+waterSkyCapture=0', 'medium', 'any', null],
+    ['holtburg-river-noon', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-noon', 'high+waterSkyCapture=0', 'high', 'any', null],
+    ['holtburg-river-night', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-night', 'high+waterSkyCapture=0', 'high', 'any', null],
+    ['holtburg-river-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1], ['coast-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1],
+    ['coast-noon', 'high', 'high+waterSkyProbe=1', 'differs', null],
+    ['holtburg-river-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null], ['coast-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
+    ['coast-night', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
+    ['dungeon', 'medium', 'medium+waterSkyCapture=0', 'identical', null],
+    ['coast-noon', 'fx:high-shed', 'fx:high-shed+waterSkyCapture=0', 'differs', null],
+  ]);
+  eq('water sky rows: the shed variant keeps its chosen High with the switch moved', [variantSpec('fx:high-shed+waterSkyCapture=0').chosen, variantSpec('fx:high-shed+waterSkyCapture=0').debug], ['high', { waterSkyCapture: false }]);
   const night = WATER_ROWS.filter((r) => r.scene.endsWith('-night'));
   eq('water night rows: every moon-glint pair has its glint-off control on the same capture, report only; Low is identical with the switch off', [
     night.filter((r) => r.a?.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.b, r.expect]),
@@ -793,6 +1015,15 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   eq('markdown: a gated build shows the water on screen at H, projected / visible, in percent', mdG.includes('| occluded | false | 0 | 4.66 / 0.18 |'), true);
   const mdOff = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:waterdetail', mirror: { reason: 'off', rendered: false, pendingCompiles: 0, projectedFraction: 0.1027, visibleFraction: 0 } }])] });
   eq('markdown: a row the gate did not decide (off) shows no share: the fractions are a stale estimate there', mdOff.includes('| off | false | 0 | - |'), true);
+  const skyRow = { reason: 'held', pendingCompiles: 0, compiles: 2, compileMs: 1.5, compileTimeouts: 0, fullMs: 9.4, lastFullMs: 0.7 };
+  const mdS = renderMarkdown({ ...report, scenes: [capRep([{ task: 0, name: 'high', mirror: null, sky: skyRow }, { task: 0, name: 'classic', mirror: null, sky: null }])] });
+  eq('markdown: the in-task sky table lists compile and refresh costs for each capture with a sky capture, and only those',
+    [mdS.includes('## Water sky capture inside the capture task'), mdS.includes('| river | 0 | high | held | 0 | 2 | 1.500 | 0 | 9.400 | 0.700 |'), mdS.includes('| river | 0 | classic | ')], [true, true, false]);
+  const si = (window: unknown) => runInNewContext(SKY_INFO_JS, { window });
+  eq('SKY_INFO_JS: the sky capture\'s compile and refresh costs; null without debug tools, water or a capture', [
+    si({ __ac: { gfxDebug: { info: () => ({ water: { sky: { ...skyRow, refreshes: 3, faces: 18, cpuMs: 0, size: 128 } } }) } } }),
+    si({ __ac: {} }), si({ __ac: { gfxDebug: { info: () => ({ water: { sky: null } }) } } }),
+  ], [skyRow, null, null]);
   eq('verdict: a mirror the visibility gate skipped (occluded, too-little) is a real skip, not a harness failure', overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0 } }, { task: 1, name: 'fx:watermirror-fullrate', mirror: { reason: 'too-little', rendered: false, pendingCompiles: 0 } }])], 'water').pass, true);
 
   const cs = (cpu: number[], busy: number[]) => costSummary([{ frameMs: [16], renderCpuMs: cpu, gpuMs: [1], busyGpuMs: busy }]);
@@ -935,6 +1166,7 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
 }
 
 eq('mirrorKey: the moon glint switch compiles nothing, so it shares the mirror key (one warm, one task)', [mirrorKey('fx:watermirror') !== null, mirrorKey('fx:watermirror+waterMoonGlint=0') === mirrorKey('fx:watermirror')], [true, true]);
+eq('mirrorKey: the sky reflection switches compile nothing, so they share the High mirror key', ['high+waterSkyCapture=0', 'high+waterSkyProbe=1', 'high+waterSkyFullRate=1', 'high+waterSkyWallClock=1'].map((c) => mirrorKey(c) === mirrorKey('high')), [true, true, true, true]);
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

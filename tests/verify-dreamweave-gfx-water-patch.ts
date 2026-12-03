@@ -23,20 +23,21 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { recordTerrainMaterial, resetWaterMaterialsForTests, waterMaterials } from '../packages/renderer/src/dreamweave/gfx/water/registry.js';
 import {
-  countAnchor, GLSL_WA_CLAMP_OUT, GLSL_WA_FOAM_ALPHA, GLSL_WA_FOAM_RGB, landFoamComposite, patchWaterFragment,
+  countAnchor, GLSL_WA_CLAMP_OUT, GLSL_WA_FOAM_ALPHA, GLSL_WA_FOAM_RGB, GLSL_WA_SKY_AT, GLSL_WA_TINT_WEIGHT, landFoamComposite, patchWaterFragment,
   WATER_MAP_ANCHOR, WATER_MAP_CALL, waterFragmentPars, WATER_PARS_ANCHOR, WATER_SHADE_ANCHOR, WATER_SHADE_CALL, WaterAnchorError,
   waterAnchorsFor, waterClampOut, type WaterPatchOptions,
 } from '../packages/renderer/src/dreamweave/gfx/water/patch.js';
 import { createWaterPatchFeature, createWaterPatchLifecycle, patchesAt } from '../packages/renderer/src/dreamweave/gfx/water/materials.js';
 import {
   positiveMod, setWaterFieldSource, WATER_CELLS_DUMMY, WATER_FIELD_DUMMY, WATER_MIRROR_DUMMY, WATER_TINTS,
-  waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, writeWaterFrameUniforms,
+  waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, waterUniformsOff, writeWaterFrameUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
-import { createWaterInstaller, WATER_FIELD_SYNC_SWITCH, WATER_MIRROR_SWITCHES, type WaterFeature, type WaterInstallerOptions } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { createWaterInstaller, WATER_FIELD_SYNC_SWITCH, WATER_MIRROR_SWITCHES, WATER_SKY_SWITCHES, type WaterFeature, type WaterInstallerOptions } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
 import { WATER_MIRROR_QUARTER_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
-import { WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
+import { WATER_MIRROR_SCALE, WATER_REFL_TINT, WATER_REFL_TINT_SKY } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { glslFunction } from './_harness/glslEval.ts';
+import { glslFunction, type GVal } from './_harness/glslEval.ts';
+import { WATER_SKY_UNIFORMS } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { createStubRenderer } from './_harness/stubGl.ts';
 
 // ---------------------------------------------------------------- fixtures
@@ -473,7 +474,7 @@ function undeclaredDwWa(fs: string): string[] {
   const code = fs.replace(/\/\/.*$/gm, '');
   const used = new Set([...code.matchAll(/\bdwWa\w*/g)].map((m) => m[0]));
   const declared = new Set<string>();
-  for (const m of code.matchAll(/\b(?:uniform\s+)?(?:float|vec[234]|mat[34]|sampler2D|void|int)\s+(dwWa\w*)/g)) declared.add(m[1]);
+  for (const m of code.matchAll(/\b(?:uniform\s+)?(?:float|vec[234]|mat[34]|sampler2D|samplerCube|void|int)\s+(dwWa\w*)/g)) declared.add(m[1]);
   return [...used].filter((n) => !declared.has(n)).sort();
 }
 
@@ -618,7 +619,7 @@ describe('water installer: the field, the patch and the mirror wired together', 
       expect(waterUniforms.dwWaField.value).toBe(f.vertexTexture);
       expect(waterUniforms.dwWaFieldXf.value.z).toBe(1 / f.size);
       const info = r.debug.info()[WATER_DEBUG_INFO] as Record<string, unknown>;
-      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'fieldSync', 'level', 'mirror', 'patched', 'probe', 'suffixes', 'terrainBlocks']);
+      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'fieldSync', 'level', 'mirror', 'night', 'patched', 'probe', 'sky', 'suffixes', 'terrainBlocks']);
       expect(info.terrainBlocks).toBe(r.env.blocks.size); // the loaded terrain, which gfx-ab's warm waits to hold still
       r.env.blocks.set(0x7e7fffff, lakeBlock());
       expect((r.debug.info()[WATER_DEBUG_INFO] as { terrainBlocks: number }).terrainBlocks).toBe(2);
@@ -755,6 +756,193 @@ describe('water installer: the field, the patch and the mirror wired together', 
       uninstalled = true;
       expect([r.feature().field, r.feature().mirror, gone2]).toEqual([null, null, ['vertex']]);
     } finally { if (!uninstalled) r.inst.uninstall(); }
+  });
+
+  // ---------------------------------------------------------------- the real sky reflection (plan step 5)
+
+  /**
+   * A stub renderer for the sky capture: counts renders and compiles, keeps the state it is given. Its program cache
+   * outlives a capture (as three's does): a compile makes programs for the materials it has none for, linked once the
+   * compile settles (when its `then` is registered); a material already compiled is linked at once.
+   */
+  function skyRenderer() {
+    let target: unknown = null; let face = 0; let mip = 0; let alpha = 1;
+    const clear = new THREE.Color();
+    const made = new Set<THREE.Material>(), unlinked = new Set<THREE.Material>();
+    const r = {
+      renders: 0, compiles: 0,
+      info: { render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 } },
+      autoClear: true, autoClearColor: true, autoClearDepth: true, autoClearStencil: true, xr: { enabled: false },
+      getRenderTarget: () => target, getActiveCubeFace: () => face, getActiveMipmapLevel: () => mip,
+      setRenderTarget(t: unknown, f = 0, m = 0) { target = t; face = f; mip = m; },
+      getClearColor: (o: THREE.Color) => o.copy(clear), getClearAlpha: () => alpha,
+      setClearColor(c: THREE.Color, a = 1) { clear.copy(c); alpha = a; },
+      getDrawingBufferSize: (o: THREE.Vector2) => o.set(1600, 1000), getPixelRatio: () => 1,
+      render() { r.renders++; },
+      compileAsync(root: THREE.Object3D) {
+        r.compiles++;
+        const fresh: THREE.Material[] = [];
+        root.traverseVisible((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && !made.has(m)) { made.add(m); unlinked.add(m); fresh.push(m); } });
+        return { then(ok: () => void) { for (const m of fresh) unlinked.delete(m); ok(); } };
+      },
+      extensions: { has: () => true },
+      properties: { get: (m: THREE.Material) => (made.has(m) ? { programs: new Map([['k', { isReady: () => !unlinked.has(m) }]]) } : {}) },
+    };
+    return r;
+  }
+  /** wiredRig with a sky group in the env, and a frame context drawn with the stub renderer. */
+  function skyRig() {
+    const r = wiredRig();
+    const group = new THREE.Group();
+    group.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())); // something the capture compiles
+    (r.env as { skyObjects: () => THREE.Object3D | null }).skyObjects = () => group;
+    const gl = skyRenderer();
+    const ctx = (): GfxFrameContext => ({ ...frameCtx(r.env), renderer: gl as unknown as THREE.WebGLRenderer });
+    return { ...r, group, gl, ctx };
+  }
+
+  it('sky capture: made only while compiled at 2 or higher, never at compiled Low, and NO_EFFECTS disposes its target', () => {
+    const r = skyRig();
+    try {
+      r.ctrl.setPreset('low');
+      for (let i = 0; i < 3; i++) r.hook().before!(r.ctx());
+      expect([r.feature().sky, r.gl.renders, waterUniforms.dwWaSkyOn.value]).toEqual([null, 0, 0]);
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { sky: unknown }).sky).toBeNull();
+      r.ctrl.setPreset('medium');
+      const cap = r.feature().sky!;
+      expect(cap).not.toBeNull();
+      // The first capture frame compiles the capture's programs and renders nothing: no cube yet, so the gradient.
+      r.hook().before!(r.ctx());
+      expect([r.gl.compiles, r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value]).toEqual([1, 0, 0, null]);
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { sky: unknown }).sky).toMatchObject({ reason: 'compiling', refreshes: 0, compiles: 1 });
+      r.hook().before!(r.ctx());
+      expect([r.gl.compiles, r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value]).toEqual([1, 6, 1, cap.texture]);
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { sky: unknown }).sky).toMatchObject({ reason: 'captured', refreshes: 1, faces: 6, size: 128 });
+      r.hook().after!(r.ctx());
+      expect(waterUniforms.dwWaSkyOn.value).toBe(0); // nothing outside the Enhanced frame samples it
+      let disposed = 0;
+      cap.target.addEventListener('dispose', () => { disposed++; });
+      r.ctrl.setPreset('classic');
+      expect([disposed, r.feature().sky, waterUniforms.dwWaSkyCube.value, waterUniforms.dwWaSkyOn.value]).toEqual([1, null, null, 0]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: a shed High -> Medium -> Low recompiles nothing; at active Low nothing is captured and the weight is 0', () => {
+    /** three's per-material program cache (as the program-cache describe below): a compile only on a key miss. */
+    const compiles = new WeakMap<THREE.Material, Map<string, Record<string, THREE.IUniform>>>();
+    const draw = (m: THREE.Material): Record<string, THREE.IUniform> => {
+      let progs = compiles.get(m);
+      if (!progs) { progs = new Map(); compiles.set(m, progs); }
+      const key = m.customProgramCacheKey();
+      if (!progs.has(key)) progs.set(key, compile(m).uniforms);
+      return progs.get(key)!;
+    };
+    const r = skyRig();
+    const sea = terrainMaterial(SEA_BASE);
+    try {
+      r.ctrl.setPreset('high');
+      r.hook().before!(r.ctx());
+      const u = draw(sea);
+      expect([u.dwWaSkyCube, u.dwWaSkyOn]).toEqual([waterUniforms.dwWaSkyCube, waterUniforms.dwWaSkyOn]);
+      const pinned = { version: sea.version, obc: sea.onBeforeCompile, key: sea.customProgramCacheKey(), progs: compiles.get(sea)!.size };
+      for (const p of ['medium', 'low'] as const) {
+        r.ctrl.shedTo(p);
+        r.hook().before!(r.ctx());
+        expect(draw(sea)).toBe(u);
+        expect({ version: sea.version, obc: sea.onBeforeCompile, key: sea.customProgramCacheKey(), progs: compiles.get(sea)!.size }).toEqual(pinned);
+      }
+      // Active Low: the capture still exists (compiled High) but renders nothing and weighs 0.
+      const n = r.gl.renders;
+      for (let i = 0; i < 3; i++) { r.hook().before!(r.ctx()); expect(waterUniforms.dwWaSkyOn.value).toBe(0); }
+      expect(r.gl.renders).toBe(n);
+      expect(r.feature().sky!.report().reason).toBe('off');
+      // Back up to Medium: a full refresh at once.
+      r.ctrl.shedTo('medium');
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders - n, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: the three switches reach it, outlive a Classic round trip, and the capture switch off is the gradient', () => {
+    const r = skyRig();
+    try {
+      expect(r.debug.set(WATER_SKY_SWITCHES.probe, true)).toBe(true); // before any capture exists
+      r.ctrl.setPreset('medium');
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: false, wallClock: false, syncCompile: false });
+      expect(r.debug.set(WATER_SKY_SWITCHES.fullRate, true)).toBe(true);
+      expect(r.debug.set('waterSkyWallClock', true)).toBe(true); // the gfx-ab harness switches, by their names
+      expect(r.debug.set('waterSkySyncCompile', true)).toBe(true);
+      r.ctrl.setPreset('classic');
+      r.ctrl.setPreset('high');
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: true, wallClock: true, syncCompile: true });
+      r.debug.set(WATER_SKY_SWITCHES.syncCompile, false);
+      r.debug.set(WATER_SKY_SWITCHES.probe, false);
+      r.debug.set(WATER_SKY_SWITCHES.fullRate, false);
+      r.debug.set(WATER_SKY_SWITCHES.wallClock, false);
+      expect(r.feature().sky!.switches.wallClock).toBe(false);
+      expect(r.debug.set(WATER_SKY_SWITCHES.capture, false)).toBe(true);
+      const n = r.gl.renders;
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, r.feature().sky!.report().reason]).toEqual([n, 0, 'switch']);
+      r.debug.set(WATER_SKY_SWITCHES.capture, true);
+      r.hook().before!(r.ctx()); // the capture's first frame: its programs compile
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders - n, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('the hook runs drain, patch, sky capture, mirror in that order, and its after turns the sky weight off before the mirror', () => {
+    const r = skyRig();
+    try {
+      r.ctrl.setPreset('high');
+      const f = r.feature();
+      const order: string[] = [];
+      const wrap = <T extends object>(o: T, k: keyof T, name: string): void => {
+        const fn = (o[k] as unknown as (...a: unknown[]) => unknown).bind(o);
+        (o as Record<keyof T, unknown>)[k] = (...a: unknown[]) => { order.push(name); return fn(...a); };
+      };
+      wrap(f.field!, 'drain', 'drain');
+      wrap(f.patch, 'before', 'patch');
+      wrap(f.sky!, 'before', 'sky');
+      wrap(f.mirror!, 'before', 'mirror');
+      wrap(f.sky!, 'after', 'sky.after');
+      wrap(f.mirror!, 'after', 'mirror.after');
+      r.hook().before!(r.ctx());
+      r.hook().after!(r.ctx());
+      expect(order).toEqual(['drain', 'patch', 'sky', 'mirror', 'sky.after', 'mirror.after']);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: rebuilt by a Classic round trip, its programs already linked, it renders on its first frame (gfx-ab one-task A/B)', () => {
+    const r = skyRig();
+    try {
+      r.ctrl.setPreset('medium');
+      r.hook().before!(r.ctx()); // compiles
+      r.hook().before!(r.ctx()); // first cube
+      expect([r.gl.compiles, r.gl.renders]).toEqual([1, 6]);
+      // As gfx-ab's capture task: Classic, then a preset with the capture, then one frame and the grab, all inside one
+      // synchronous page call where no promise can settle. The rebuilt capture must not wait on one.
+      r.ctrl.setPreset('classic');
+      r.ctrl.setPreset('high');
+      r.ctrl.shedTo('medium');
+      const cap = r.feature().sky!;
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value === cap.texture, cap.report().reason]).toEqual([12, 1, true, 'captured']);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: no water block in the field means no capture', () => {
+    const r = skyRig();
+    try {
+      r.env.blocks.clear();
+      r.ctrl.setPreset('medium');
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, r.feature().sky!.report().reason]).toEqual([0, 0, 'nowater']);
+      r.env.blocks.set(0x7f7fffff, lakeBlock());
+      r.hook().before!(r.ctx());
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
+    } finally { r.inst.uninstall(); }
   });
 });
 
@@ -908,5 +1096,70 @@ describe('water mirror: program lookups of shared materials (stub GL)', () => {
     expect([frame(false), frame(false)]).toEqual([0, 0]); // main scene alone: no lookup
     const mirrored = [frame(true), frame(true), frame(true)];
     expect(mirrored).toEqual([2, 2, 2]); // one lookup per render, every mirrored frame
+  });
+});
+
+describe('water sky reflection: the GLSL (tiers 2 and 3)', () => {
+  it('tiers 2 and 3 declare dwWaSkyCube (samplerCube) and dwWaSkyOn (float) once each and use the helper for refl; tier 1 names neither', () => {
+    expect(WATER_SKY_UNIFORMS).toEqual({ dwWaSkyCube: 'samplerCube', dwWaSkyOn: 'float' });
+    for (const tier of [2, 3] as const) {
+      const pars = waterFragmentPars(tier);
+      for (const [n, t] of Object.entries(WATER_SKY_UNIFORMS)) expect(pars.split(`uniform ${t} ${n};`).length - 1, n).toBe(1);
+      expect(pars.split(GLSL_WA_SKY_AT).length - 1).toBe(1);
+      expect(pars.split('vec3 refl = dwWaSkyAt( r );').length - 1).toBe(1);
+      expect(pars).not.toContain('vec3 refl = dwWaSky( r.y );');
+      expect(pars.split(`${GLSL_WA_TINT_WEIGHT} * ( 1.0 - mw )`).length - 1).toBe(1);
+    }
+    const low = waterFragmentPars(1);
+    expect(low).not.toMatch(/dwWaSkyCube|dwWaSkyOn|dwWaSkyAt/);
+    expect(low).toContain('vec3 refl = dwWaSky( r.y );');
+  });
+
+  // dwWaSky's own result is a stand-in here: the claim is that the helper hands it back untouched at dwWaSkyOn 0.
+  const names: Record<string, GVal> = { dwWaSkyOn: 0, dwWaSkyCube: 0 };
+  const lookups: number[][] = [];
+  const CUBE = [0.9, 0.1, 0.4, 1];
+  const skyAt = glslFunction(GLSL_WA_SKY_AT, {
+    names,
+    fns: {
+      dwWaSky: (y) => [0.25 + 0.001 * (y as number), 0.3, 0.35],
+      textureCube: (_s, dir) => { lookups.push([...(dir as number[])]); return CUBE; },
+    },
+  });
+
+  it('dwWaSkyOn 0 returns the gradient exactly and never samples the cube; 1 is the cube; between blends', () => {
+    const r = [0.3, 0.5, -0.81];
+    names.dwWaSkyOn = 0; lookups.length = 0;
+    expect(skyAt(r)).toEqual([0.25 + 0.001 * 0.5, 0.3, 0.35]);
+    expect(lookups).toHaveLength(0);
+    names.dwWaSkyOn = 1;
+    expect((skyAt(r) as number[]).map((v) => +v.toFixed(12))).toEqual([0.9, 0.1, 0.4]);
+    names.dwWaSkyOn = 0.5;
+    const half = skyAt(r) as number[];
+    expect(half[1]).toBeCloseTo(0.2, 12);
+    // The lookup is the world reflect direction, no flip: x and z as given.
+    expect(lookups[0]).toEqual([0.3, 0.5, -0.81]);
+  });
+
+  it('a ray below the horizon is lifted to it (never a below-horizon texel, never the zero vector)', () => {
+    names.dwWaSkyOn = 1; lookups.length = 0;
+    skyAt([0.6, -0.2, 0.7]);
+    skyAt([0, -1, 0]);
+    expect(lookups[0]).toEqual([0.6, 0.0001, 0.7]);
+    expect(lookups[1]).toEqual([0, 0.0001, 0]);
+  });
+
+  it('the hue tint weight is WATER_REFL_TINT at dwWaSkyOn 0 (today\'s look) and WATER_REFL_TINT_SKY at 1', () => {
+    expect([WATER_REFL_TINT, WATER_REFL_TINT_SKY]).toEqual([0.6, 0.2]);
+    const w = glslFunction(`float w( float dwWaSkyOn ) { return ${GLSL_WA_TINT_WEIGHT}; }`);
+    expect(w(0)).toBe(WATER_REFL_TINT);
+    expect(w(1) as number).toBeCloseTo(WATER_REFL_TINT_SKY, 15);
+  });
+
+  it('the singletons: the cube starts null, the weight 0, and turning water off zeroes the weight', () => {
+    expect(waterUniforms.dwWaSkyCube.value).toBeNull();
+    waterUniforms.dwWaSkyOn.value = 1;
+    waterUniformsOff();
+    expect(waterUniforms.dwWaSkyOn.value).toBe(0);
   });
 });

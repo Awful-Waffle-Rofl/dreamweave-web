@@ -1897,8 +1897,9 @@ describe('Water seam: the installer', () => {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold', 'water']]);
       const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
       expect(Object.keys(debug.info()).sort()).toEqual(['scaffold', 'shader', 'water']);
-      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly', 'waterFieldSync', 'waterMoonGlint', 'waterMirror'].map((n) => debug.set(n, false)))
-        .toEqual([true, true, true, true, true, true, false]);
+      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly', 'waterFieldSync', 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock', 'waterMirror'].map((n) => debug.set(n, false)))
+        .toEqual([true, true, true, true, true, true, true, true, true, true, false]);
+      debug.set('waterSkyCapture', true); // its shipped value
     } finally { inst.uninstall(); }
   });
 });

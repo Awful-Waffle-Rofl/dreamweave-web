@@ -113,7 +113,7 @@ let runtimeConfigBody: string | null = null;
 if (door.on && door.runtimeConfig) {
   try { runtimeConfigBody = loadRuntimeConfigBody(door.runtimeConfig); } catch (e) { console.error(`[perf-login-hitch] --runtime-config: ${(e as Error).message}`); process.exit(2); }
 }
-const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT, ...(door.profileDir ? { userDataDir: door.profileDir } : {}) });
+const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timing: true, timeoutMs: 420000, initScript: INIT, ...(door.profileDir ? { userDataDir: door.profileDir } : {}) });
 let navs = 0;
 page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
 const session = watchSessionEvents(page);

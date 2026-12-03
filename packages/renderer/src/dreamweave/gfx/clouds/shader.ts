@@ -129,7 +129,7 @@ export function patchCloudFragment(fs: string): string {
 	}`;
   const scatter = `${MULTIPLY}
 	if ( dwCloudOn > 0.5 ) {
-		float dwMu = max( dot( normalize( - vViewPosition ), dwCloudSunDir ), 0.0 );
+		float dwMu = max( dot( normalize( - vViewPosition ), mat3( viewMatrix ) * dwCloudSunDir ), 0.0 );
 		diffuseColor.rgb *= 1.0 + ${glslFloat(CLOUD_SCATTER_GAIN)} * dwCloudSun * dwCloudThin * pow( dwMu, ${glslFloat(CLOUD_SCATTER_POWER)} );
 	}`;
   const probe = `${OPAQUE}

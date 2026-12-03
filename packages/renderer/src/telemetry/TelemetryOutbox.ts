@@ -48,6 +48,7 @@
  */
 
 import { telemetryAllowed } from '../dreamweave/edition.js';
+import { diagnosticLine } from '../dreamweave/diagnostics.js';
 
 /** A transport: returns a promise when it can tell a failed send (rejects then); anything else is ignored. */
 export type TelemetrySend = (url: string, body: string) => unknown;
@@ -171,6 +172,8 @@ export class TelemetryOutbox {
    * carries the same one, so the bridge can drop a repeat.
    */
   post(url: string, body: string): void {
+    // DreamWeave fork: nothing is sent, so nothing is stamped or parsed either; with `?diag=1` the event is a console line instead.
+    if (!telemetryAllowed()) { diagnosticLine(url, body); return; }
     const stamped = withEventId(body);
     this.attempt({ url, body: stamped, firstFailedAt: Number.NaN, kept: keptOutcome(stamped) });
   }
