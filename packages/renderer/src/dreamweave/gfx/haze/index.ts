@@ -250,7 +250,7 @@ export function createHazeInstaller(
       const tier = rt.state().active;
       return {
         on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar) : null,
-        fogEnd: ease.value, far: rt.env().camera()?.far ?? null, retailNear,
+        fogEnd: ease.value, fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM, far: rt.env().camera()?.far ?? null, retailNear,
         colour: colourReason, probeRefreshes: refreshes, hazeProbe: probeSwitch, hazeOn: uniforms.dwHazeOn.value,
       };
     });

@@ -1295,6 +1295,9 @@ describe('haze colour: review fixes (environs fade, gated probe, rendering camer
       expect([trans, r.u().dwHazeOn!.value]).toEqual([trans, want]);
     }
     expect(r.infos.haze!()).toMatchObject({ colour: 'override' });
+    // The report carries the fog goal and the ring it used (logged per capture by the live tools).
+    expect(r.infos.haze!()).toMatchObject({ fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM });
+    expect(typeof (r.infos.haze!() as { fogGoal: unknown }).fogGoal).toBe('number');
     r.w.override = false; r.w.trans = 0; // clearing snaps back, as retail does
     r.frame();
     expect(r.u().dwHazeOn!.value).toBe(1);

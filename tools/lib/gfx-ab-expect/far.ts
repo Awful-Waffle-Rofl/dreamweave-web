@@ -67,7 +67,10 @@ export const FARSHADING_MIN_PCT = 0.05;
  */
 /** fx:horizon against fx:horizon-probe: the ring draws (a ring that never builds leaves these identical). */
 export const HORIZON_PROBE_MIN_PCT = 0.6;
-/** low against medium: Medium's ring (and its longer haze reach) moves the far frame. */
+/**
+ * low against medium: Medium moves the far frame. This does NOT isolate the ring (Medium also adds ao, bloom, lights and
+ * waterdetail); the probe row above is the ring's own test.
+ */
 export const MEDIUM_VS_LOW_MIN_PCT = 2;
 
 export const FAR_TABLE: GfxExpectTable = {
@@ -93,11 +96,12 @@ export const FAR_TABLE: GfxExpectTable = {
     },
     {
       scene: 'far-hill', a: 'low', b: 'medium', expect: 'differs', minPctOver: MEDIUM_VS_LOW_MIN_PCT,
-      note: 'Medium adds the ring, so its fog reaches further',
+      note: 'Medium moves the far frame (ring plus ao, bloom, lights, waterdetail: not a ring-only test; the probe row is)',
     },
     { scene: 'far-hill-sunset', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'any', note: 'the ring at dusk: report only' },
     { scene: 'far-hill-night', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'any', note: 'the ring at night: report only' },
-    { scene: 'dungeon', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'identical', note: 'a sealed interior hides the ring' },
+    // gfx-ab rows compare pixels only; it cannot assert on the debug report (horizon.reason === 'sealed') at a capture.
+    { scene: 'dungeon', a: 'fx:horizon', b: 'fx:horizon-probe', expect: 'identical', note: 'nothing leaks into a sealed interior' },
     { scene: 'far-hill-sunset', a: 'fx:haze', b: 'fx:haze-probe', expect: 'any', note: 'the probe at dusk: report only' },
     { scene: 'far-hill-sunset', a: 'fx:none', b: 'fx:haze', expect: 'any', note: 'the haze colour at dusk: report only' },
     { scene: 'far-hill-night', a: 'fx:haze', b: 'fx:haze-probe', expect: 'any', note: 'the probe at night: report only' },

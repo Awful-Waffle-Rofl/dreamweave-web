@@ -393,6 +393,21 @@ describe('horizon installer', () => {
     expect(r.info().sectors).toBe(0);
   });
 
+  it('a move rebuilds the sectors whose blocks just entered the hole first: no ring or skirt vertex inside the new hole after the next frames', () => {
+    // Behind them in the queue sit older stale sectors: a 2-block move recentres the anchor and restales the far edge, and a
+    // few frames later most of it still waits. The next 1-block move's near sectors are newer, so oldest-first alone would
+    // build the whole far edge before them, and the old near sectors would keep their skirt wall inside the drawn grid.
+    const r = horizonRig({ eff: 8 });
+    r.enable(); r.settle();
+    r.w.centre = { x: 102, y: 100 };
+    for (let f = 0; f < 6; f++) r.frame();
+    expect(r.info().queue as number).toBeGreaterThan(6); // the far edge is still queued
+    r.w.centre = { x: 103, y: 100 };
+    const inside = (): number => vertexBlocks(r.meshes()).filter(([x, y]) => x > 103 - 8 && x < 103 + 9 && y > 100 - 8 && y < 100 + 9).length;
+    for (let f = 0; f < 3; f++) r.frame();
+    expect(inside()).toBe(0);
+  });
+
   it('a one-block move: the gap sectors at once, then at most the 2 ms budget a frame (1 ms a sector: 2); the old ring and ringOuterM stay', () => {
     const r = horizonRig();
     r.enable(); r.settle();

@@ -19,7 +19,8 @@
  *
  * Rebuild: a sector's content is fully decided by which of its blocks are in the ring and which of their sides border the hole
  * (the skirt, ringGeometry.ts) - its mask - so only sectors whose mask
- * changed are queued, oldest first, then nearest the centre. Each frame spends at most HORIZON_FRAME_BUDGET_MS (measured from
+ * changed are queued: first those holding blocks that just entered the hole (their old mesh draws inside the drawn grid), then
+ * oldest first, then nearest the centre. Each frame spends at most HORIZON_FRAME_BUDGET_MS (measured from
  * the start of the hook, planning included) and at most HORIZON_MAX_SECTORS_PER_FRAME sectors, so no frame rebuilds the
  * whole ring, and a sector's old mesh stays drawn until its new one is built. One exception: the sectors holding blocks that
  * were inside the OLD hole and are outside the new one (nothing draws there now: the terrain left and the old ring had a
@@ -259,12 +260,25 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
           }
         }
       }
+      // Entering: sectors holding blocks the new hole holds and the old one did not. Their old mesh still draws ring (and the
+      // skirt) inside the drawn grid now, so they go to the head of the queue, ahead of older stale work (still budgeted).
+      const entering = new Set<number>();
+      if (old && built.size > 0) {
+        for (let bx = Math.max(0, c.x - inner); bx <= Math.min(RING_WORLD_BLOCKS - 1, c.x + inner); bx++) {
+          for (let by = Math.max(0, c.y - inner); by <= Math.min(RING_WORLD_BLOCKS - 1, c.y + inner); by++) {
+            if (cheb({ x: bx, y: by }, { x: old.cx, y: old.cy }) <= old.inner) continue;
+            const k = sectorOf(bx, by);
+            if (stale.has(k) && built.has(k)) entering.add(k);
+          }
+        }
+      }
       epoch++;
       const dist = (k: number): number => {
         const sx = Math.floor(k / SECTORS), sy = k % SECTORS;
         return Math.hypot((sx + 0.5) * HORIZON_SECTOR_BLOCKS - c.x - 0.5, (sy + 0.5) * HORIZON_SECTOR_BLOCKS - c.y - 0.5);
       };
-      const order = (p: number, q: number): number => (stale.get(p)! - stale.get(q)!) || (dist(p) - dist(q));
+      const order = (p: number, q: number): number =>
+        (Number(entering.has(q)) - Number(entering.has(p))) || (stale.get(p)! - stale.get(q)!) || (dist(p) - dist(q));
       for (const k of urgent) stale.delete(k);
       staleSince = stale;
       queue = [...stale.keys()].sort(order);
