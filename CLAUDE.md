@@ -137,6 +137,9 @@ Read `NOTICE.md` for what this fork is and is not.
      `\\wsl.localhost` path, and Edge reads every dat there as an empty file ("the file is empty"), so the import
      fails (`tools/lib/dw-game-files.ts:130-140` maps the path; the failure was seen in the run-hitch and framerate
      live runs, PRs #144 and #146).
+     DreamWeave pages collect diagnostics (reporters, `framePhases`, per-event network diagnostics) only with `?diag=1`
+     once PR #152 lands; the tool URL builders in `tools/lib/game-session.ts` add it unless the URL or a `--param`
+     names `diag`, so a hand-built URL measures the player-shaped page with none of that data.
   5. Stop Vite and Edge by PID (Edge: the processes whose command line names the temp profile); leave a server and
      bridge you did not start running [obs live runs, PR #107].
 - When several agents or sessions may use the live stack at once, every live session (Vite, Edge and the login) also:
