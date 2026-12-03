@@ -18,8 +18,9 @@ import { ACCOUNT_RECORD_KEPT, forgetSignedInAccount, getAccount, memoryBackend, 
 import { DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { emptyState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bootEntry.js';
+import { mountFrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
 import { createFrontDoor, FRONT_DOOR_Z, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
-import { AccountFlow, normalizeAccountName } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
+import { AccountFlow, normalizeAccountName, offerBrowserCredential } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
 import { FilesFlow, rowsFrom, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { START_COPY, TODO_COPY, HEADER_COPY, SELECT_COPY, fmtEta } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
@@ -238,23 +239,29 @@ describe('saveSignedInAccount: the v1 record, written after a login', () => {
 // -------------------------------------------------------------------------
 // AccountFlow against a fake list/save.
 
-function accountHarness(outcome: ListOutcome | (() => Promise<ListOutcome>), over: { stored?: { username: string } | null; saveFails?: boolean | string } = {}) {
+function accountHarness(outcome: ListOutcome | (() => Promise<ListOutcome>), over: { stored?: { username: string } | null; saveFails?: boolean | string; offerFails?: 'throw' | 'reject' } = {}) {
   const store = createStore();
   const shown: string[] = [];
   const saves: Array<[string, string, string]> = [];
   const forgets: Array<[string, string]> = [];
   const listCalls: Array<{ username: string; password: string; url: string }> = [];
+  const offers: Array<[string, string]> = [];
   const flow = new AccountFlow(store, {
     server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay',
     list: async (o) => { listCalls.push({ username: o.username, password: o.password, url: o.url }); return typeof outcome === 'function' ? outcome() : outcome; },
     save: async (s, u, p) => { if (over.saveFails) throw new Error(typeof over.saveFails === 'string' ? over.saveFails : 'no storage'); saves.push([s, u, p]); },
     forget: async (s, u) => { forgets.push([s, u]); },
+    offerCredential: (u, p) => {
+      offers.push([u, p]);
+      if (over.offerFails === 'throw') throw new Error('no credential api');
+      if (over.offerFails === 'reject') return Promise.reject(new Error('refused'));
+    },
     getStored: async () => (over.stored ? ({ username: over.stored.username } as never) : null),
     show: (v) => { shown.push(v); store.update((s) => ({ ...s, view: v })); },
     welcomeDelayMs: 0,
   });
   const fill = (name: string, password: string, remember = true) => { flow.setName(name); flow.setPassword(password); flow.setRemember(remember); };
-  return { store, flow, shown, saves, forgets, listCalls, fill };
+  return { store, flow, shown, saves, forgets, listCalls, offers, fill };
 }
 const LISTED_NONE: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', characters: [], slotCount: 11 };
 const LISTED_TWO: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] };
@@ -386,6 +393,36 @@ describe('AccountFlow: Continue', () => {
     expect(off.saves).toEqual([]);
     expect(off.store.get().session).toMatchObject({ username: 'lanternrunner', password: 'pw-off' }); // this tab only
   });
+
+  it('offers the browser password manager the signed-in login when Remember me is on, never when off or on a failure', async () => {
+    const on = accountHarness(LISTED_TWO);
+    on.fill('  LanternRunner ', 'pw-on', true);
+    await on.flow.continue();
+    expect(on.offers).toEqual([['lanternrunner', 'pw-on']]); // the name as ACE stores it, so a later fill signs in the same account
+
+    const off = accountHarness(LISTED_TWO);
+    off.fill('lanternrunner', 'pw-off', false);
+    await off.flow.continue();
+    expect(off.offers).toEqual([]);
+
+    const wrong = accountHarness({ kind: 'failed', reason: 'credentials_refused' });
+    wrong.fill('lanternrunner', 'nope', true);
+    await wrong.flow.continue();
+    expect(wrong.offers).toEqual([]);
+  });
+
+  for (const how of ['throw', 'reject'] as const) {
+    it(`an offer that fails (${how}) does not block the sign-in`, async () => {
+      const h = accountHarness(LISTED_TWO, { offerFails: how });
+      h.fill('lanternrunner', 'pw', true);
+      await h.flow.continue();
+      await ticks(2); // let a rejected promise settle: an unhandled rejection would fail the run
+      expect(h.offers).toEqual([['lanternrunner', 'pw']]);
+      expect(h.saves).toEqual([['dreamweave', 'lanternrunner', 'pw']]);
+      expect(h.shown).toEqual(['character']);
+      expect(h.store.get().account.busy).toBe(false);
+    });
+  }
 
   it('a save that fails does not block the sign-in; the next view gets a notice', async () => {
     const h = accountHarness(LISTED_TWO, { saveFails: true });
@@ -629,6 +666,51 @@ async function signIn(r: Rig, name = 'lanternrunner', pw = 'hunter2hunter2') {
   await ticks(10);
 }
 
+describe('offerBrowserCredential', () => {
+  class FakePasswordCredential { constructor(readonly data: { id: string; password: string; name?: string }) {} }
+  const fakeWin = (store: (c: unknown) => Promise<unknown>) => ({ PasswordCredential: FakePasswordCredential, navigator: { credentials: { store } } }) as unknown as Window;
+
+  it('stores a PasswordCredential with the account name and password', async () => {
+    const stored: unknown[] = [];
+    const ok = await offerBrowserCredential(fakeWin(async (c) => { stored.push(c); return c; }), 'lanternrunner', 'hunter2');
+    expect(ok).toBe(true);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toBeInstanceOf(FakePasswordCredential);
+    expect((stored[0] as FakePasswordCredential).data).toEqual({ id: 'lanternrunner', password: 'hunter2', name: 'lanternrunner' });
+  });
+
+  it('is a quiet no-op where the browser has no Credential Management API, and swallows a refusal', async () => {
+    expect(await offerBrowserCredential(null, 'a', 'b')).toBe(false);
+    expect(await offerBrowserCredential({ navigator: {} } as unknown as Window, 'a', 'b')).toBe(false); // Firefox, Safari: no PasswordCredential
+    expect(await offerBrowserCredential({ navigator: { credentials: { store: async () => null } } } as unknown as Window, 'a', 'b')).toBe(false);
+    expect(await offerBrowserCredential(fakeWin(async () => { throw new Error('NotAllowedError'); }), 'a', 'b')).toBe(false);
+    const throwingCtor = { PasswordCredential: class { constructor() { throw new TypeError('bad credential data'); } }, navigator: { credentials: { store: async () => null } } } as unknown as Window;
+    expect(await offerBrowserCredential(throwingCtor, 'a', 'b')).toBe(false);
+  });
+
+  it('mountFrontDoor wires it: a real sign-in through the Start form reaches navigator.credentials.store', async () => {
+    const { win, doc } = await dom();
+    const stored: FakePasswordCredential[] = [];
+    win.PasswordCredential = FakePasswordCredential;
+    Object.defineProperty(win.navigator, 'credentials', { configurable: true, value: { store: async (c: FakePasswordCredential) => { stored.push(c); return c; } } });
+    const door = mountFrontDoor({
+      bridgeUrl: 'wss://relay.test/relay', doc, onPlay: () => undefined,
+      overrides: { prefill: async () => null, account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 0 } },
+    });
+    try {
+      await ticks(2);
+      for (const [id, v] of [['dwfd-acct', 'LanternRunner'], ['dwfd-pw', 'hunter2hunter2']] as const) {
+        const input = doc.getElementById(id) as HTMLInputElement;
+        input.value = v;
+        input.dispatchEvent(new win.Event('input', { bubbles: true }));
+      }
+      doc.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+      await ticks(10);
+      expect(stored.map((c) => c.data)).toEqual([expect.objectContaining({ id: 'lanternrunner', password: 'hunter2hunter2' })]);
+    } finally { door.dispose(); }
+  });
+});
+
 describe('the Start screen', () => {
   it('renders the design: heading, intro, both cards, the choose state, the footer; mounted first in <body> at the boot-notice tier', async () => {
     const r = await rig();
@@ -639,6 +721,11 @@ describe('the Start screen', () => {
     expect(r.door.root.style.zIndex).toBe(String(ZLayer.BOOT_NOTICE));
     expect(FRONT_DOOR_Z).toBeGreaterThan(ZLayer.DEBUG_OVERLAY); // above the boot loading overlay it must be seen over
     expect(r.doc.getElementById('dwfd-pw')!.getAttribute('type')).toBe('password');
+    // Password managers and form history key on name + autocomplete: without a name, picking a saved account name fills only that field.
+    expect(q<HTMLInputElement>(r, 'input[name="username"]').id).toBe('dwfd-acct');
+    expect(q<HTMLInputElement>(r, 'input[name="password"]').id).toBe('dwfd-pw');
+    expect(r.doc.getElementById('dwfd-acct')!.getAttribute('autocomplete')).toBe('username');
+    expect(r.doc.getElementById('dwfd-pw')!.getAttribute('autocomplete')).toBe('current-password');
     expect((r.doc.getElementById('dwfd-acct') as HTMLInputElement).placeholder).toBe(START_COPY.accountNamePlaceholder);
     expect(q<HTMLInputElement>(r, '.dwfd-check input').checked).toBe(true); // Remember me defaults on
   });

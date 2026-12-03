@@ -10,6 +10,7 @@ import { listCharactersHeadless } from '../onboarding/headlessSession.js';
 import { createCharacterPreview, createLocalPortal, createLookPreview } from './preview/index.js';
 import { createForSession } from './creator/create.js';
 import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor.js';
+import { offerBrowserCredential } from './accountFlow.js';
 import type { FilesClientLike } from './filesFlow.js';
 import { frontDoorHandoff } from './handoff.js';
 import { exposeDebugGlobal } from '../../utils/debugGlobals.js';
@@ -70,7 +71,7 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
   const client = o.client ?? ((): FilesClientLike => (own ??= new GameFilesClient()));
   return createFrontDoor({
     doc: o.doc,
-    account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, ...o.overrides?.account },
+    account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, offerCredential: (u, p) => offerBrowserCredential((o.doc ?? document).defaultView, u, p), ...o.overrides?.account },
     files: { client, pick: () => pickGameFiles(), ...o.overrides?.files },
     creator: o.overrides?.creator ?? (o.catalogUrl ? {
       loadCatalog: () => fetchCatalog(o.catalogUrl!),
