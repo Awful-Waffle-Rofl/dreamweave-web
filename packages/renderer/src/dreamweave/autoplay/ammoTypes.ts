@@ -1,6 +1,6 @@
 /**
- * Result name -> AmmoType (PropertyInt 50; 0 = not launcher ammo), for every result of the era's
- * Fletching recipes. Taken once from the local ace_world: weenie_properties_int type 50.
+ * Result name -> AmmoType (PropertyInt 50; 0 = not launcher ammo), for the ammo results of the era's
+ * Fletching recipes (other results, such as oil-wrapped heads, are absent and read as 0). Taken once from the local ace_world: weenie_properties_int type 50.
  * Fixture of record: tests/fixtures/dreamweave-ammo-types-eol.json (the test pins them equal).
  * Keys are lower-cased.
  */
@@ -216,3 +216,108 @@ export const AMMO_TYPE_BY_NAME: ReadonlyMap<string, number> = new Map(ENTRIES);
 export function ammoTypeOfName(name: string): number {
   return AMMO_TYPE_BY_NAME.get(name.toLowerCase()) ?? 0;
 }
+
+/**
+ * Result name -> wield requirement (PropertyInt 158 type, 159 skill, 160 difficulty), for the results that have one.
+ * Requirement 1 = Skill (buffed), 2 = RawSkill (base), 8 = Training (difficulty 3 = specialized).
+ * Fixture of record: tests/fixtures/dreamweave-ammo-wield-eol.json (the test pins them equal). Keys are lower-cased.
+ */
+const WIELD_ENTRIES: Array<[string, number, number, number]> = [
+  ["bloodletter arrow", 2, 47, 100],
+  ["bloodletter atlatl dart", 2, 47, 100],
+  ["bloodletter quarrel", 2, 47, 100],
+  ["burning sands arrow", 2, 47, 270],
+  ["burning sands atlatl dart", 2, 47, 270],
+  ["burning sands bolt", 2, 47, 270],
+  ["burning sands spike", 2, 47, 310],
+  ["deadly acid arrow", 2, 47, 230],
+  ["deadly acid atlatl dart", 2, 47, 230],
+  ["deadly acid quarrel", 2, 47, 230],
+  ["deadly acid spike", 2, 47, 280],
+  ["deadly armor piercing arrow", 2, 47, 230],
+  ["deadly armor piercing atlatl dart", 2, 47, 230],
+  ["deadly armor piercing quarrel", 2, 47, 230],
+  ["deadly arrow", 2, 47, 270],
+  ["deadly atlatl dart", 2, 47, 230],
+  ["deadly barbed arrow", 2, 47, 230],
+  ["deadly barbed atlatl dart", 2, 47, 230],
+  ["deadly barbed quarrel", 2, 47, 230],
+  ["deadly blunt arrow", 2, 47, 230],
+  ["deadly blunt atlatl dart", 2, 47, 230],
+  ["deadly blunt quarrel", 2, 47, 230],
+  ["deadly blunt spike", 2, 47, 280],
+  ["deadly broad spike", 2, 47, 280],
+  ["deadly broadhead arrow", 2, 47, 270],
+  ["deadly broadhead atlatl dart", 2, 47, 230],
+  ["deadly broadhead quarrel", 2, 47, 230],
+  ["deadly chorizite arrow", 2, 47, 230],
+  ["deadly chorizite atlatl dart", 2, 47, 230],
+  ["deadly chorizite quarrel", 2, 47, 230],
+  ["deadly fire arrow", 2, 47, 230],
+  ["deadly fire atlatl dart", 2, 47, 230],
+  ["deadly fire quarrel", 2, 47, 230],
+  ["deadly fire spike", 2, 47, 280],
+  ["deadly frog crotch arrow", 2, 47, 230],
+  ["deadly frog crotch atlatl dart", 2, 47, 230],
+  ["deadly frog crotch quarrel", 2, 47, 230],
+  ["deadly frost arrow", 2, 47, 230],
+  ["deadly frost atlatl dart", 2, 47, 230],
+  ["deadly frost quarrel", 2, 47, 230],
+  ["deadly frost spike", 2, 47, 280],
+  ["deadly lightning arrow", 2, 47, 230],
+  ["deadly lightning atlatl dart", 2, 47, 230],
+  ["deadly lightning quarrel", 2, 47, 230],
+  ["deadly lightning spike", 2, 47, 280],
+  ["deadly prismatic arrow", 8, 37, 3],
+  ["deadly prismatic atlatl dart", 8, 37, 3],
+  ["deadly prismatic quarrel", 8, 37, 3],
+  ["deadly quarrel", 2, 47, 230],
+  ["deadly spike", 2, 47, 280],
+  ["fleshripper arrow", 2, 47, 250],
+  ["fleshripper atlatl dart", 2, 47, 250],
+  ["fleshripper quarrel", 2, 47, 250],
+  ["gear blade slashing arrow", 2, 47, 270],
+  ["gear blade slashing atlatl dart", 2, 47, 270],
+  ["gear blade slashing bolt", 2, 47, 270],
+  ["greater acid spike", 2, 47, 250],
+  ["greater blunt spike", 2, 47, 250],
+  ["greater broad spike", 2, 47, 250],
+  ["greater deadly armor piercing arrow", 2, 47, 270],
+  ["greater deadly armor piercing atlatl dart", 2, 47, 270],
+  ["greater deadly armor piercing quarrel", 2, 47, 270],
+  ["greater deadly atlatl dart", 2, 47, 270],
+  ["greater deadly blunt arrow", 2, 47, 270],
+  ["greater deadly blunt atlatl dart", 2, 47, 270],
+  ["greater deadly blunt quarrel", 2, 47, 270],
+  ["greater deadly blunt spike", 2, 47, 310],
+  ["greater deadly broad spike", 2, 47, 310],
+  ["greater deadly broadhead atlatl dart", 2, 47, 270],
+  ["greater deadly broadhead quarrel", 2, 47, 270],
+  ["greater deadly frog crotch arrow", 2, 47, 270],
+  ["greater deadly frog crotch atlatl dart", 2, 47, 270],
+  ["greater deadly frog crotch quarrel", 2, 47, 270],
+  ["greater deadly quarrel", 2, 47, 270],
+  ["greater deadly spike", 2, 47, 310],
+  ["greater fire spike", 2, 47, 250],
+  ["greater frost spike", 2, 47, 250],
+  ["greater lightning spike", 2, 47, 250],
+  ["greater prismatic arrow", 2, 37, 350],
+  ["greater prismatic atlatl dart", 2, 37, 350],
+  ["greater prismatic quarrel", 2, 37, 350],
+  ["greater spike", 2, 47, 250],
+  ["olthoi acid arrow", 2, 47, 270],
+  ["olthoi acid atlatl dart", 2, 47, 270],
+  ["olthoi acid bolt", 2, 47, 270],
+  ["prismatic arrow", 2, 37, 250],
+  ["prismatic atlatl dart", 2, 37, 250],
+  ["prismatic quarrel", 2, 37, 250],
+  ["raider lightning arrow", 2, 47, 270],
+  ["raider lightning atlatl dart", 2, 47, 270],
+  ["raider lightning bolt", 2, 47, 270],
+  ["soulrender arrow", 2, 47, 290],
+  ["soulrender atlatl dart", 2, 47, 290],
+  ["soulrender quarrel", 2, 47, 290],
+];
+
+export interface AmmoWield { requirement: number; skill: number; difficulty: number }
+export const AMMO_WIELD_BY_NAME: ReadonlyMap<string, AmmoWield> = new Map(WIELD_ENTRIES.map(([n, requirement, skill, difficulty]) => [n, { requirement, skill, difficulty }]));

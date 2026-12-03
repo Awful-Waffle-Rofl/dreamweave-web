@@ -39,7 +39,7 @@ import { FellowManager } from './fellowManager.ts';
 import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
 import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftStep } from './craftPlan.ts';
-import { planAmmoCraft } from '../../dreamweave/autoplay/ammoCraft.ts';
+import { ammoCraftEnabled, ammoCraftFor } from '../../dreamweave/autoplay/ammoCraft.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
@@ -305,27 +305,15 @@ export class VtMacro {
     } };
   }
 
-  /**
-   * DreamWeave fork, auto-play only (profile.ts sets DreamWeaveAmmoCraft): when carried ammo for the wielded launcher runs
-   * low, craft the best ammo the character can make at 75%+ (ammoCraft.ts). Read straight from the settings, not through
-   * opt(): that throws for a name vtOption does not know. Shares craftStep's recipe load, 3 s gate and peace-mode switch.
-   */
+  /** DreamWeave fork, auto-play only (profile.ts sets DreamWeaveAmmoCraft): the planning lives in dreamweave/autoplay/ammoCraft.ts. */
   private ammoCraftStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, stance: Stance): VtStep | null {
-    const flag = Object.entries(settings).find(([k]) => k.toLowerCase() === 'dreamweaveammocraft');
-    if (!flag || flag[1] !== true) return null;
+    if (!ammoCraftEnabled(settings)) return null;
     if (!this.recipes) {
       if (!this.recipesAsked) { this.recipesAsked = true; void this.api.craftTable().then((t) => { this.recipes = indexRecipes(t ?? []); }); }
       return null;
     }
     if (!this.recipes.size || this.now() - this.craftAt < 3000 || this.api.packSlots()?.free === 0) return null;
-    const step = planAmmoCraft({
-      recipes: this.recipes, skills: this.api.skillList(),
-      items: this.api.inventory().map((i) => ({
-        guid: i.guid, name: i.name, where: i.where,
-        ...(i.stack !== undefined ? { stack: i.stack } : {}), ...(i.itemType !== undefined ? { itemType: i.itemType } : {}),
-        ...(i.ammoType !== undefined ? { ammoType: i.ammoType } : {}), ...(i.fits !== undefined ? { fits: i.fits } : {}), ...(i.slot !== undefined ? { slot: i.slot } : {}),
-      })),
-    });
+    const step = ammoCraftFor({ settings, specialAmmo: this.specialAmmo, recipes: this.recipes, skills: this.api.skillList(), inventory: this.api.inventory() });
     if (!step) return null;
     if (stance !== 'peace') return { label: `craft: to make ${step.result}: switching to peace mode`, run: () => this.switchMode(p, 'peace') };
     return this.runCraft(step);

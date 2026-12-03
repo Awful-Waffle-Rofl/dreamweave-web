@@ -237,7 +237,7 @@ describe('Auto Fight on the real engine', () => {
   const monster = (guid: number, y: number, over: Record<string, unknown> = {}) => host.add({ guid, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y, ...over });
   const attacked = (g: number) => host.sent.some((x) => x.startsWith(`attack ${g.toString(16)} `));
 
-  it('heals through VTank recharge below 75% health (kit on yourself at 70%, none at 80%)', async () => {
+  it('heals through VTank recharge below 75% health (kit at 74%, none at 76%)', async () => {
     melee();
     const KIT = 0x50000a30;
     host.inv = [...host.inv, { guid: KIT, name: 'Healing Kit', where: 'main pack', stack: 3 }] as never;
@@ -247,13 +247,13 @@ describe('Auto Fight on the real engine', () => {
     });
     host.appraised.push(KIT);
     (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(HEAVY, 'Heavy Weapons'), { ...skill(SkillId.Healing, 'Healing'), base: 400, buffed: 400 }];
-    host.me.health = { current: 35, max: 50 }; // 70 %
+    host.me.health = { current: 37, max: 50 }; // 74 %
     api.routine.start(buildAutoProfile({ items: [], consumables: ['Healing Kit'], unexamined: [] }));
     await step(3000);
     expect(host.sent.some((x) => x.startsWith(`usewith ${KIT.toString(16)} `) || x === `use ${KIT.toString(16)}`), api.routine.history().join('\n')).toBe(true);
     api.routine.stop();
     host.sent.length = 0;
-    host.me.health = { current: 40, max: 50 }; // 80 %
+    host.me.health = { current: 38, max: 50 }; // 76 %
     api.routine.start(buildAutoProfile({ items: [], consumables: ['Healing Kit'], unexamined: [] }));
     await step(3000);
     expect(host.sent.filter((x) => x.startsWith('use'))).toEqual([]);
