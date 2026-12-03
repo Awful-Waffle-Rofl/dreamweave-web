@@ -34,6 +34,13 @@ export interface AccountFlowDeps {
   show(view: ViewId): void;
   /** True when the creator is wired: an account with no characters then opens it straight after sign-in. */
   creatorAvailable?: boolean;
+  /**
+   * Offer the browser's password manager the credentials that just signed in (offerBrowserCredential). Sign-in runs
+   * over the relay WebSocket and the form's submit is cancelled, so the browser never sees a navigation or a fetch it
+   * could treat as a successful login: without this it never saves the password, and picking a remembered account name
+   * later fills only that one field. Called only when Remember me is on; never awaited, and a failure is ignored.
+   */
+  offerCredential?(username: string, password: string): Promise<unknown> | void;
   /** How long the "Welcome! We created..." line stays before the view changes. */
   welcomeDelayMs?: number;
 }
@@ -47,6 +54,24 @@ export function resultForFailure(reason: FailureReason): AccountResult {
   if (reason === 'credentials_refused') return { kind: 'wrongPassword' };
   if (reason === 'account_in_use') return { kind: 'error', message: TODO_COPY.accountInUse };
   return { kind: 'error', message: fill(TODO_COPY.signInFailed, { reason: TODO_COPY.reasons[reason] }) };
+}
+
+/**
+ * Store a signed-in login in the browser's password manager through the Credential Management API, where the browser
+ * has one (Chromium: `PasswordCredential`). The browser shows its own save prompt, so the player still decides.
+ * Resolves false when the API is missing or refuses; never throws. The claim screen has its own copy
+ * (return/claimScreen.ts defaultStoreCredential), which throws instead: keep the two in step.
+ */
+export async function offerBrowserCredential(win: Window | null | undefined, username: string, password: string): Promise<boolean> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const w = win as any;
+  const Ctor = w?.PasswordCredential;
+  const store = w?.navigator?.credentials?.store;
+  if (typeof Ctor !== 'function' || typeof store !== 'function') return false;
+  try {
+    await w.navigator.credentials.store(new Ctor({ id: username, password, name: username }));
+    return true;
+  } catch { return false; }
 }
 
 export class AccountFlow {
@@ -80,6 +105,7 @@ export class AccountFlow {
     const likelyCreated = outcome.characters.length === 0 && !(stored && stored.username === username);
     let notice: string | null = null;
     if (this.store.get().account.remember) { // read now: the box may have changed while the login ran
+      try { void Promise.resolve(this.deps.offerCredential?.(username, password)).catch(() => undefined); } catch { /* the browser's prompt is optional */ }
       try { await this.deps.save(this.deps.server, username, password); } catch (e) {
         notice = e instanceof Error && e.message === ACCOUNT_RECORD_KEPT ? TODO_COPY.recordKept : TODO_COPY.rememberFailed;
       }
