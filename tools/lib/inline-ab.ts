@@ -20,6 +20,36 @@
  */
 import type { Page } from 'playwright';
 
+/**
+ * Particle objects by name: the particle half of the census's calibration exclusion
+ * (tools/lib/draw-census-lib.ts CALIBRATION_EXCLUDE): `particles_<id>` emitter groups (effects/SpellEffects.ts) and
+ * `particle_gfx<n>` meshes (effects/ParticleSystem.ts).
+ */
+export const PARTICLE_NAME_SOURCE = '^(particles?_|particle_gfx)';
+
+/**
+ * Page task: hide every visible particle object (PARTICLE_NAME_SOURCE) and remember it in window.__abParticlesHidden
+ * (added to on each call: emitters spawned since are caught by the next). Returns how many it hid now.
+ */
+export function hideParticlesTask(): string {
+  return `(() => {
+    const re = new RegExp(${JSON.stringify(PARTICLE_NAME_SOURCE)});
+    const held = window.__abParticlesHidden ??= new Set();
+    let n = 0;
+    window.__ac.sceneManager.scene.traverse((o) => { if (o.visible && re.test(o.name)) { o.visible = false; held.add(o); n++; } });
+    return n;
+  })()`;
+}
+
+/** Page task: show again every particle object hideParticlesTask hid. Returns how many. */
+export function restoreParticlesTask(): string {
+  return `(() => {
+    const held = window.__abParticlesHidden; if (!held) return 0;
+    let n = 0; for (const o of held) { o.visible = true; n++; }
+    held.clear(); return n;
+  })()`;
+}
+
 /** A 32 px grid cell of changed pixels (GL origin: x right, y up from the bottom row). */
 export interface PixelCluster { x0: number; y0: number; x1: number; y1: number; n: number; maxD: number;
   /** Up to 12 changed pixels with both frames' RGB (first = second argument of the comparison). */
@@ -51,6 +81,14 @@ export interface PixelLocate {
    * changed any diff pixel. Every mesh restoring the same pixels points away from the meshes themselves.
    */
   hiddenShown?: { tried: number; anyEffect: number; of: number; top: Array<{ path: string; restored: number; material: string }> };
+  /**
+   * With a diff: three's sorted render lists (renderer.renderLists, the scene's first list) after an A render and
+   * after a B render. Per list: items, sort keys that are not finite (groupOrder / renderOrder / z: a comparator that
+   * returns NaN is not a total order, so the sorted order then depends on what else is in the list), adjacent pairs
+   * the stock comparator puts out of order, and the position and keys of each last-writer object.
+   */
+  sortCheck?: Record<'a' | 'b', Record<'opaque' | 'transparent', { items: number; nonFinite: string[]; nonFiniteCount: number; outOfOrder: number;
+    writers: Array<{ id: number; index: number; groupOrder: number; renderOrder: number; z: number }> }>>;
 }
 
 export interface PixelResult { yaw: number; px: number; nonBlackPct: number; diff: number; maxD: number; sameModeRepeatDiff: number; callsA: number; callsB: number; frozen?: boolean; locate?: PixelLocate }
@@ -219,6 +257,36 @@ export function pixelAbTask(o: PixelABOptions): string {
               cl.lastWriter = { a: la, b: lb };
             }
           } finally { R.renderBufferDirect = rbd; limit = Infinity; }
+          // The render lists' sort keys, A then B.
+          const writerIds = new Set();
+          for (const cl of r.locate.diffClusters.slice(0, 2)) for (const lw of [cl.lastWriter && cl.lastWriter.a, cl.lastWriter && cl.lastWriter.b]) {
+            if (lw && lw.path) { const m = /#(\\d+)$/.exec(lw.path); if (m) writerIds.add(+m[1]); }
+          }
+          const fin = (v) => typeof v === 'number' && Number.isFinite(v);
+          const painter = (p, q) => p.groupOrder !== q.groupOrder ? p.groupOrder - q.groupOrder : p.renderOrder !== q.renderOrder ? p.renderOrder - q.renderOrder
+            : p.material.id !== q.material.id ? p.material.id - q.material.id : p.materialVariant !== q.materialVariant ? p.materialVariant - q.materialVariant
+            : p.z !== q.z ? p.z - q.z : p.id - q.id; // three r186 WebGLRenderLists painterSortStable
+          const reverse = (p, q) => p.groupOrder !== q.groupOrder ? p.groupOrder - q.groupOrder : p.renderOrder !== q.renderOrder ? p.renderOrder - q.renderOrder
+            : p.z !== q.z ? q.z - p.z : p.id - q.id;
+          const listKeys = () => {
+            const rl = sm.renderer.renderLists && sm.renderer.renderLists.get(sm.scene, 0);
+            const out = {};
+            for (const [name, cmp] of [['opaque', painter], ['transparent', reverse]]) {
+              const items = rl ? rl[name] : [];
+              const bad = []; let badN = 0, ooo = 0; const writers = [];
+              items.forEach((it, i) => {
+                if (!fin(it.groupOrder) || !fin(it.renderOrder) || !fin(it.z)) { badN++; if (bad.length < 8) bad.push((it.object.name || it.object.type) + '#' + it.object.id + ' g' + it.groupOrder + ' r' + it.renderOrder + ' z' + it.z); }
+                if (i > 0 && !(cmp(items[i - 1], it) <= 0)) ooo++;
+                if (writerIds.has(it.object.id)) writers.push({ id: it.object.id, index: i, groupOrder: it.groupOrder, renderOrder: it.renderOrder, z: it.z });
+              });
+              out[name] = { items: items.length, nonFinite: bad, nonFiniteCount: badN, outOfOrder: ooo, writers };
+            }
+            return out;
+          };
+          window.__abSet(false); grab(); const ka = listKeys();
+          window.__abSet(true); grab(); const kb = listKeys();
+          window.__abSet(false);
+          r.locate.sortCheck = { a: ka, b: kb };
           grab();
         }
         if (HIDDEN_KEY && diff) {
@@ -271,6 +339,15 @@ export async function pixelAB(page: Page, yaws: number[], log = (s: string) => c
       log(`   pureRepeatDiff ${locate.pureRepeatDiff} (A drawn twice, no B between)`);
       log(`   stateDiff ${locate.stateDiffCount} (JS state changed between A and A')`);
       for (const d of locate.stateDiff) log(`     ${d}`);
+      if (locate.sortCheck) {
+        for (const side of ['a', 'b'] as const) {
+          for (const list of ['opaque', 'transparent'] as const) {
+            const k = locate.sortCheck[side][list];
+            log(`   sort ${side.toUpperCase()} ${list}: ${k.items} items, ${k.nonFiniteCount} non-finite keys, ${k.outOfOrder} adjacent pairs out of order${k.nonFinite.length ? ' e.g. ' + k.nonFinite.join('; ') : ''}`);
+            for (const w of k.writers) log(`     writer #${w.id} at ${w.index}: g ${w.groupOrder} r ${w.renderOrder} z ${w.z}`);
+          }
+        }
+      }
       if (locate.hiddenShown) {
         const hs = locate.hiddenShown;
         log(`   hiddenShown: ${hs.anyEffect}/${hs.tried} B-hidden meshes changed a diff pixel when shown alone; ${hs.top.length} put any of the ${hs.of} back`);

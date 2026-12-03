@@ -6,7 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { pixelAbTask, type PixelLocate } from '../tools/lib/inline-ab.js';
+import { PARTICLE_NAME_SOURCE, hideParticlesTask, pixelAbTask, restoreParticlesTask, type PixelLocate } from '../tools/lib/inline-ab.js';
+import { CALIBRATION_EXCLUDE } from '../tools/lib/draw-census-lib.js';
 
 const W = 64, H = 64;
 /** Pixel (40, 40) (GL origin) follows the clock; (20, 20) follows Math.random. */
@@ -52,6 +53,11 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
     scene, camera,
     renderer: {
       getContext: () => gl, info: { render: { get calls() { return calls; } } },
+      // A three-shaped render list of the visible objects (the wall's z is NaN: a key no comparator can order).
+      renderLists: { get: () => ({
+        opaque: [],
+        transparent: [other, wall, sticky].filter((o) => o.visible).map((o, i) => ({ object: o, id: o.id, groupOrder: 0, renderOrder: 0, z: o === wall ? NaN : 10 - i, material: o.material })),
+      }) },
       renderBufferDirect: (_c: unknown, _s: unknown, _g: unknown, _m: unknown, o: THREE.Object3D, _group?: unknown) => {
         if (o === wall) frame[(10 * W + 10) * 4] = 200;
         if (o === sticky) frame[(30 * W + 30) * 4] = leaky.version % 2 ? 50 : 60;
@@ -164,5 +170,44 @@ describe('pixelAB locate: the pixels and the draw that writes them', () => {
     const { a, b } = cl.lastWriter!;
     expect([a!.k, a!.draws, a!.path.split('/').pop()!.split('#')[0], a!.before, a!.final]).toEqual([3, 4, 'wall', [128, 128, 128], [200, 128, 128]]);
     expect([b!.k, b!.draws, b!.material]).toEqual([0, 3, '(clear)']);
+  });
+});
+
+describe('particle hiding for the A/B (PARTICLES=hide)', () => {
+  it('hides every visible particle object by name, catches later emitters, and restores exactly what it hid', () => {
+    const scene = new THREE.Scene();
+    const mk = (name: string, visible = true) => { const o = new THREE.Group(); o.name = name; o.visible = visible; scene.add(o); return o; };
+    const emitter = mk('particles_32000829'), gfx = mk('particle_gfx3'), off = mk('particles_3200002f', false), wall = mk('envcell_a9b40106');
+    const page = { __ac: { sceneManager: { scene } } } as Record<string, unknown>;
+    const run = (t: string): number => new Function('window', `return ${t}`)(page);
+    expect(run(hideParticlesTask())).toBe(2);
+    expect([emitter.visible, gfx.visible, off.visible, wall.visible]).toEqual([false, false, false, true]);
+    const late = mk('particles_3200046a');
+    expect(run(hideParticlesTask())).toBe(1);
+    expect(run(restoreParticlesTask())).toBe(3);
+    expect([emitter.visible, gfx.visible, late.visible, off.visible, wall.visible]).toEqual([true, true, true, false, true]); // off stays off
+    expect(run(restoreParticlesTask())).toBe(0);
+  });
+
+  it('matches only names the census already excludes as particles', () => {
+    const re = new RegExp(PARTICLE_NAME_SOURCE);
+    for (const n of ['particles_32000829', 'particle_gfx0', 'particle_x']) {
+      expect(re.test(n)).toBe(true);
+      expect(CALIBRATION_EXCLUDE.test(n)).toBe(true);
+    }
+    for (const n of ['envcell_a9b40106', 'blendmerge', 'static_script_1', 'nameparticles_1']) expect(re.test(n)).toBe(false);
+  });
+});
+
+describe('pixelAB locate: render-list sort keys', () => {
+  it('reports non-finite sort keys and where each last writer sits, after A and after B', () => {
+    const r = run(fakePage({ still: true, hides: true }), { locate: true });
+    const sc = r.locate!.sortCheck!;
+    expect(sc.a.transparent.items).toBe(3);
+    expect(sc.a.transparent.nonFiniteCount).toBe(1);
+    expect(sc.a.transparent.nonFinite[0]).toMatch(/^wall#\d+ g0 r0 zNaN$/);
+    expect(sc.a.transparent.writers.map((w) => w.index)).toEqual([1]);
+    expect(sc.b.transparent.items).toBe(2); // B hides the wall
+    expect(sc.b.transparent.nonFiniteCount).toBe(0);
   });
 });

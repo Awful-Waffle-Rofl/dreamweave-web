@@ -27,14 +27,14 @@
  * (1-13 px) on both presets, before this freeze. Exit 0 all pass, 1 a row failed, 2 the page lacks the debug hooks.
  *
  * Usage (env): AC_URL / AC_BASE / AC_ACCOUNT as tools/lib/game-session.ts; TELE; INDOOR_TELE ('' skips the indoor
- * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; SETTLE_MS=30000; FREEZE=1; LOCATE=1; CONTROL=nulls; TAG names the output
+ * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; SETTLE_MS=30000; FREEZE=1; LOCATE=1; CONTROL=nulls; PARTICLES=hide|show; TAG names the output
  * file; --attach [endpoint] / AC_ATTACH attaches to a running browser.
  *   npx tsx tools/probe-doorway-cull-ab.ts
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
-import { pixelAB, type PixelResult } from './lib/inline-ab.ts';
+import { hideParticlesTask, pixelAB, restoreParticlesTask, type PixelResult } from './lib/inline-ab.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
 import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
 
@@ -49,10 +49,18 @@ const TAG = process.env.TAG ?? 'holtburg';
 const FREEZE = process.env.FREEZE !== '0';
 const LOCATE = process.env.LOCATE !== '0';
 const CONTROL = process.env.CONTROL ?? '';
+/**
+ * PARTICLES=hide (default): every particle object is hidden for the captures (hidden again right before each heading's
+ * renders, shown again after each row). Coincident additive particle emitters swap their final blend order when ANY
+ * unrelated draw is added or removed (CONTROL=nulls reproduced the 1-level yaw-210 diffs with zero-pixel draws, live
+ * 2026-12-03), so with particles drawn the A/B cannot tell the cull from that. PARTICLES=show keeps them.
+ */
+const PARTICLES = process.env.PARTICLES ?? 'hide';
+if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
 if (CONTROL !== '' && CONTROL !== 'nulls') throw new Error(`CONTROL=${CONTROL}: the only control is 'nulls'`);
 
 
-interface Row { preset: string; pose: 'outdoor' | 'indoor'; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; control?: string; nullDraws?: Record<number, number> }
+interface Row { preset: string; pose: 'outdoor' | 'indoor'; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
 
 // --attach [endpoint] / AC_ATTACH attach to a running browser (the live-stack Edge); otherwise launch on the GPU.
 const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
@@ -85,14 +93,18 @@ try {
         const active = await page.evaluate('window.__ac.gfx.get().active') as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
         const nullCounts = new Map<number, number>();
+        const particlesHidden = new Map<number, number>();
         const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`), {
           freeze: FREEZE, locate: LOCATE, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
-          beforeCapture: CONTROL ? async (yaw) => {
+          beforeCapture: async (yaw) => {
+            if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
+            if (!CONTROL) return;
             const n = await page.evaluate(buildNullDrawsTask(DOORWAY_CULLED_KEY)) as number;
             nullCounts.set(yaw, n);
             console.log(`[${preset} ${pose}] CONTROL nulls at ${yaw}: ${n} null draws (B shows them, the cull stays off)`);
-          } : undefined,
+          },
         });
+        if (PARTICLES === 'hide') await page.evaluate(restoreParticlesTask());
         if (CONTROL) await page.evaluate(`(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; })()`);
         const after = await page.evaluate(`(() => ({ indoorView: window.__ac.sceneManager.indoorView !== null, stats: window.acDebug.setDoorwayRectCull(true) }))()`) as { indoorView: boolean; stats: unknown };
         const why: string[] = [];
@@ -112,16 +124,17 @@ try {
         const pass = why.length === 0;
         if (!pass) code = 1;
         console.log(`[${preset} ${pose}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
-        rows.push({ preset, pose, indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
+        rows.push({ preset, pose, indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
       }
     }
   }
 } finally {
+  await page.evaluate(restoreParticlesTask()).catch(() => {});
   await page.evaluate(`(() => { try { window.acDebug.setDoorwayRectCull(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
   await browser.close();
 }
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/doorway-cull-ab-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}.json`);
-writeFileSync(file, JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, rows }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, particles: PARTICLES, rows }, null, 1) + '\n');
 console.log('wrote', file, code === 0 ? 'ALL PASS' : code === 1 ? 'FAILED' : 'NO HOOKS');
 process.exit(code);
