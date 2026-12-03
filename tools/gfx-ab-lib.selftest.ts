@@ -105,7 +105,7 @@ eq('fx:watermirror-fullrate: high, ONLY watermirror on, the full-rate switch on 
 eq('fx:watermirror-all-levers: high, ONLY watermirror on, quarter res and terrain only on the shipped half rate (full rate stays off)', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true }]);
 eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
 eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water and haze probes off; the water moon glint on; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync and foliageMipsSync, off as shipped)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water and haze probes off; the water moon glint and sky capture on, the sky probe and full rate off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync and foliageMipsSync, off as shipped)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
@@ -650,7 +650,21 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   eq('water rows: fx:water vs fx:waterdetail (differs, differs, any, any, identical)', pair('fx:water', 'fx:waterdetail'), [['differs', null], ['differs', null], ['any', null], ['any', null], ['identical', null]]);
   eq('water rows: fx:waterdetail vs fx:watermirror (differs, differs, any, identical, identical)', pair('fx:waterdetail', 'fx:watermirror'), [['differs', null], ['differs', null], ['any', null], ['identical', null], ['identical', null]]);
   eq('water rows: medium vs fx:high-shed (identical, identical, any, any, identical)', pair('medium', 'fx:high-shed'), [['identical', null], ['identical', null], ['any', null], ['any', null], ['identical', null]]);
-  eq('water: 32 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [32, true]);
+  eq('water: 48 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [48, true]);
+  const skyRows = WATER_ROWS.filter((r) => /waterSky/.test(`${r.a ?? ''} ${r.b}`)).map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver ?? null]);
+  eq('water sky reflection rows: presets against the gradient (report only), the probe proves the cube reaches Medium and High, Low never samples it, the gates', skyRows, [
+    ['holtburg-river-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null],
+    ['holtburg-river-night', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-night', 'medium+waterSkyCapture=0', 'medium', 'any', null],
+    ['holtburg-river-noon', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-noon', 'high+waterSkyCapture=0', 'high', 'any', null],
+    ['holtburg-river-night', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-night', 'high+waterSkyCapture=0', 'high', 'any', null],
+    ['holtburg-river-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1], ['coast-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1],
+    ['coast-noon', 'high', 'high+waterSkyProbe=1', 'differs', null],
+    ['holtburg-river-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null], ['coast-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
+    ['coast-night', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
+    ['dungeon', 'medium', 'medium+waterSkyCapture=0', 'identical', null],
+    ['coast-noon', 'fx:high-shed', 'fx:high-shed+waterSkyCapture=0', 'differs', null],
+  ]);
+  eq('water sky rows: the shed variant keeps its chosen High with the switch moved', [variantSpec('fx:high-shed+waterSkyCapture=0').chosen, variantSpec('fx:high-shed+waterSkyCapture=0').debug], ['high', { waterSkyCapture: false }]);
   const night = WATER_ROWS.filter((r) => r.scene.endsWith('-night'));
   eq('water night rows: every moon-glint pair has its glint-off control on the same capture, report only; Low is identical with the switch off', [
     night.filter((r) => r.a?.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.b, r.expect]),
@@ -848,6 +862,7 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
 }
 
 eq('mirrorKey: the moon glint switch compiles nothing, so it shares the mirror key (one warm, one task)', [mirrorKey('fx:watermirror') !== null, mirrorKey('fx:watermirror+waterMoonGlint=0') === mirrorKey('fx:watermirror')], [true, true]);
+eq('mirrorKey: the sky reflection switches compile nothing, so they share the High mirror key', ['high+waterSkyCapture=0', 'high+waterSkyProbe=1', 'high+waterSkyFullRate=1'].map((c) => mirrorKey(c) === mirrorKey('high')), [true, true, true]);
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

@@ -33,6 +33,13 @@
  * lies at the moon's azimuth, as far below the horizon as the moon is above it, and the Medium ripples spread it by about
  * 12 deg; so the night looks aim west-north-west and well down (Moon A's path at 22-46 deg below the horizon). Midnight
  * (0.0) has no moon up at all (Moon B at -19 deg). The framing is the same mock-camera estimate as the noon scenes.
+ *
+ * The real sky reflection (Medium and High, plan /mnt/c/Users/danie/Documents/dw-web-water-real-sky-plan.md): the cube
+ * holds the sky the frame draws, so it is visible only under the `medium` and `high` PRESETS (`fx:waterdetail` turns on no
+ * Veil, clouds or sky detail). Its rows compare each preset with the capture switched off (`+waterSkyCapture=0`, the
+ * gradient), prove the cube reaches the frame (`+waterSkyProbe=1`: magenta faces), and that Low never samples it. Cost:
+ *   npx tsx tools/gfx-ab.ts --expect water --cost-variants medium,medium+waterSkyCapture=0,medium+waterSkyFullRate=1
+ * (Classic is always measured too); the full-rate row bounds a frame that renders all six faces.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectRow, GfxExpectTable } from './types.ts';
@@ -116,6 +123,26 @@ export const WATER_ROWS: readonly GfxExpectRow[] = [
   { scene: RIVER_NIGHT, a: 'fx:watermirror+waterMoonGlint=0', b: 'fx:watermirror', expect: 'any', note: 'the moon glint on High: hidden only where the mirror image covers the water' },
   { scene: COAST_NIGHT_NAME, a: 'fx:watermirror+waterMoonGlint=0', b: 'fx:watermirror', expect: 'any', note: 'the moon glint on the High sea' },
   { scene: RIVER_NIGHT, a: 'fx:water', b: 'fx:water+waterMoonGlint=0', expect: 'identical', note: 'Low has no moon glint: the switch changes nothing' },
+  // the real sky reflection: each preset against the gradient (report only until the owner's noon and night renders)
+  { scene: RIVER, a: 'medium+waterSkyCapture=0', b: 'medium', expect: 'any', note: 'Medium reflects the real sky (clouds, sun) instead of the fog gradient' },
+  { scene: COAST, a: 'medium+waterSkyCapture=0', b: 'medium', expect: 'any', note: 'the Medium sea reflects the real sky' },
+  { scene: RIVER_NIGHT, a: 'medium+waterSkyCapture=0', b: 'medium', expect: 'any', note: 'Medium at night: the Veil glow, stars and moons in the river' },
+  { scene: COAST_NIGHT_NAME, a: 'medium+waterSkyCapture=0', b: 'medium', expect: 'any', note: 'the Medium sea at night reflects the Veil and the moons (the moon reflection must sit inside the glint path toward Moon A)' },
+  { scene: RIVER, a: 'high+waterSkyCapture=0', b: 'high', expect: 'any', note: 'High: the real sky where the mirror image does not cover the water' },
+  { scene: COAST, a: 'high+waterSkyCapture=0', b: 'high', expect: 'any', note: 'the High sea: the real sky beyond the mirrored cliff' },
+  { scene: RIVER_NIGHT, a: 'high+waterSkyCapture=0', b: 'high', expect: 'any', note: 'High at night against the gradient' },
+  { scene: COAST_NIGHT_NAME, a: 'high+waterSkyCapture=0', b: 'high', expect: 'any', note: 'the High sea at night against the gradient' },
+  // the cube reaches the frame: its faces cleared magenta show through the Fresnel term
+  { scene: RIVER, a: 'medium', b: 'medium+waterSkyProbe=1', expect: 'differs', minPctOver: WATER_VS_CLASSIC_MIN_PCT, note: 'the sky cube reaches the Medium river (a capture that never binds leaves these identical)' },
+  { scene: COAST, a: 'medium', b: 'medium+waterSkyProbe=1', expect: 'differs', minPctOver: WATER_VS_CLASSIC_MIN_PCT, note: 'the sky cube reaches the Medium sea' },
+  { scene: COAST, a: 'high', b: 'high+waterSkyProbe=1', expect: 'differs', note: 'the sky cube reaches the High sea, where the mirror leaves it uncovered' },
+  // Low never samples the cube (its program does not even declare it)
+  { scene: RIVER, a: 'fx:water', b: 'fx:water+waterSkyProbe=1', expect: 'identical', note: 'Low keeps the gradient: the sky probe changes nothing' },
+  { scene: COAST, a: 'fx:water', b: 'fx:water+waterSkyProbe=1', expect: 'identical', note: 'Low keeps the gradient at the coast' },
+  { scene: COAST_NIGHT_NAME, a: 'fx:water', b: 'fx:water+waterSkyProbe=1', expect: 'identical', note: 'Low keeps the gradient at night' },
+  // gates
+  { scene: DUNGEON, a: 'medium', b: 'medium+waterSkyCapture=0', expect: 'identical', note: 'a sealed interior captures no sky' },
+  { scene: COAST, a: 'fx:high-shed', b: 'fx:high-shed+waterSkyCapture=0', expect: 'differs', note: 'a shed High (Medium active) still reflects the real sky: the capture follows the ACTIVE level' },
 ];
 
 export const WATER_TABLE: GfxExpectTable = {

@@ -278,7 +278,7 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
-  waterMoonGlint: true,
+  waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false,
 });
 
 /**
@@ -705,10 +705,13 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
  * `ready`); a variant with another compiled step set re-installs the retail extension, which bumps every retail-lit material (install.ts
  * `rekey`, RetailLighting.ts setRetailShaderExtension), and Classic destroys the mirror outright (water/index.ts). So a mirror capture
  * shows the mirror only when nothing between its live warm and its capture changed this key: the chosen effects plus every debug switch
- * except MIRROR_KEY_EXEMPT (the levers and the moon glint switch, which compile nothing).
+ * except MIRROR_KEY_EXEMPT (the levers, the moon glint switch and the sky reflection switches, which compile nothing).
  */
-/** Debug switches that compile nothing, so they never split a mirror key: the levers and the water moon glint (a uniform). */
-export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint']);
+/**
+ * Debug switches that compile nothing, so they never split a mirror key: the levers, the water moon glint and the water sky
+ * reflection's three switches (uniforms and the capture's own render).
+ */
+export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate']);
 
 export function mirrorKey(c: GfxCapture | string): string | null {
   const spec = variantSpec(c);
