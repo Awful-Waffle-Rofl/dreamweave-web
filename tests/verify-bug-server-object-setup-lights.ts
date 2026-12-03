@@ -66,7 +66,7 @@ describe('ObjectLights — CPartArray::InitLights / DestroyLights', () => {
     expect(tracked).toEqual([pl]);
     expect(pl.intensity).toBe(3);
     expect(pl.distance).toBeCloseTo(8 * RETAIL_LIGHT_RANGE_ADJUST, 6);
-    expect(pl.decay).toBe(1); // hardware light
+    expect(pl.decay).toBe(3); // hardware light; decay carries its DAT intensity (retailDynamicLightDecay)
     expect(pl.color.r).toBeCloseTo(0xc8 / 255, 6);
     expect(pl.color.g).toBeCloseTo(0x96 / 255, 6);
     expect(pl.color.b).toBeCloseTo(0x64 / 255, 6);

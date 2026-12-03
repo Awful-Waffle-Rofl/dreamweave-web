@@ -157,6 +157,7 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
+import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
@@ -10091,6 +10092,7 @@ async function main() {
     };
     // DreamWeave: a remote player's attack and cast nodes do not move it either (dreamweave/world/actionRootMotion.ts).
     wireActionRootMotion(isDreamWeave(), { objects: serverObjectManager });
+    wireSpellLightTint(isDreamWeave(), serverObjectManager);
     serverObjectManager.onObjectCreated = (obj) => {
       // Mag-Tools' corpse and player trackers.
       magTools?.objectSeen(obj.guid);
