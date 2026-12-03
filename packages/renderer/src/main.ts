@@ -145,6 +145,7 @@ import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
+import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
@@ -22662,6 +22663,13 @@ async function main() {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
+    // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
+    const horizonLand = createLandHeights({
+      readBlockData: (id) => terrainManager.readBlockData(id),
+      landHeightTable: () => terrainManager.getLandHeightTable(),
+      texGidOf: (t) => regionDesc?.terrainInfo.landSurfaces.texMerge?.terrainDesc.find((d) => d.terrainType === t)?.terrainTex.texGID,
+      rgbaOf: (gid) => textureManager.getRGBA(gid),
+    });
     const env = createGfxWorldEnv({
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
       playerRoot: () => playerModel, equipment: () => playerState.equipment,
@@ -22673,6 +22681,7 @@ async function main() {
       // Far haze clamps its fog end to what is drawn: deferred arrival terrain draws nothing until its flush.
       loadedDrawDistance: () => (terrainRenderer.pendingVisualCount > 0 ? 0 : terrainManager.getLoadedRadius()),
       terrainHost: () => terrainRenderer,
+      landHeights: () => horizonLand,
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.

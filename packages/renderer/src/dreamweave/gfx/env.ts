@@ -7,6 +7,9 @@ import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
+import type { GfxLandHeights } from './horizon/landHeights.js';
+
+export type { GfxLandHeights } from './horizon/landHeights.js';
 
 /**
  * One loaded landblock's terrain as the water field reads it (structural: TerrainManager's LandblockMesh).
@@ -114,6 +117,13 @@ export interface GfxWorldEnv {
   worldFogActive(): boolean;
   /** The terrain renderer's far-shading switch (TerrainRenderer.setFullResFarNormals), or null before it exists. */
   terrainHost(): { setFullResFarNormals(on: boolean): void } | null;
+  /**
+   * The read-only landblock source the horizon ring builds from (horizon/landHeights.ts: TerrainManager.readBlockData, which
+   * neither loads nor caches a block, and the terrain types' mean texture colours), or null before the world exists.
+   */
+  landHeights(): GfxLandHeights | null;
+  /** The centre block of the loaded terrain grid (TerrainManager.getLoadedCentre), or null before the first terrain update. */
+  terrainCentre(): { x: number; y: number } | null;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
@@ -153,6 +163,8 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   dayGroup: () => -1,
   worldFogActive: () => true,
   terrainHost: () => null,
+  landHeights: () => null,
+  terrainCentre: () => null,
 });
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
@@ -170,7 +182,12 @@ export interface GfxWorldEnvSources {
   /** SceneManager (its indoorView field). Absent: never indoors. */
   indoorView?: () => unknown;
   /** TerrainManager. Absent: no blocks. */
-  terrain?: () => { getLoadedMeshes(): ReadonlyMap<number, GfxTerrainBlock>; getLoadRadius(): number } | null | undefined;
+  terrain?: () => {
+    getLoadedMeshes(): ReadonlyMap<number, GfxTerrainBlock>; getLoadRadius(): number;
+    getLoadedCentre?(): { blockX: number; blockY: number } | null;
+  } | null | undefined;
+  /** The horizon ring's landblock source (horizon/landHeights.ts createLandHeights). Absent: none. */
+  landHeights?: () => GfxLandHeights | null;
   /** The mirror's sources. Absent: nothing to reflect. */
   reflectables?: () => GfxReflectables;
   /** The scene manager's camera, fog and map-view state (structural: env.ts never imports SceneManager). */
@@ -191,6 +208,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
       setFogExtension: (e) => src.skybox.setFogExtension!(e),
       ...(typeof src.skybox.restoreRetailFog === 'function' ? { restoreRetailFog: () => src.skybox.restoreRetailFog!() } : {}),
     } : null;
+  let lastCentre: { x: number; y: number } | null = null;
   return {
     sun: () => src.skybox.directionalLight ?? null,
     sealedInterior: () => src.skybox.isSealedInterior,
@@ -228,6 +246,14 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
     reflectables: () => src.reflectables?.() ?? EMPTY_REFLECTABLES,
     terrainHost: () => src.terrainHost?.() ?? null,
+    landHeights: () => src.landHeights?.() ?? null,
+    terrainCentre: () => {
+      // Read every frame by the horizon ring: hand back the same object while the centre is unchanged.
+      const c = src.terrain?.()?.getLoadedCentre?.();
+      if (!c) return null;
+      if (!lastCentre || lastCentre.x !== c.blockX || lastCentre.y !== c.blockY) lastCentre = { x: c.blockX, y: c.blockY };
+      return lastCentre;
+    },
   };
 }
 

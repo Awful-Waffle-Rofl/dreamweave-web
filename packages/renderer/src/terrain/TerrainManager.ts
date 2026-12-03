@@ -33,6 +33,8 @@ export class TerrainManager {
   private loadRadius: number;
   /** The radius the last update() loaded the grid at (0 before the first): setLoadRadius takes effect only on the next update. */
   private loadedRadius = 0;
+  /** The centre block of the last update()'s grid (null before the first). */
+  private loadedCentre: { blockX: number; blockY: number } | null = null;
   private loadedBlocks: Map<number, LandblockMesh> = new Map();
   private cellDb: DatDatabaseLike | null = null;
   private landblockReader: CellLandblockReader | null = null;
@@ -155,7 +157,31 @@ export class TerrainManager {
     }
 
     this.loadedRadius = r;
+    this.loadedCentre = { blockX, blockY };
     return { loaded, unloaded };
+  }
+
+  /**
+   * The centre block of the grid the last update() loaded (null before the first): the block the loaded square is centred on.
+   * A plain field read.
+   */
+  getLoadedCentre(): { blockX: number; blockY: number } | null {
+    return this.loadedCentre;
+  }
+
+  /**
+   * DreamWeave horizon ring: read one landblock's raw heights and terrain words WITHOUT loading it (no mesh is built and
+   * nothing is cached here; the caller caches). Null when the manager has no cell.dat yet, the block is absent, or the read
+   * throws. Copied from the far-terrain spike (spike/far-terrain 1b94cb1).
+   */
+  readBlockData(fileId: number): CellLandblockData | null {
+    if (!this.cellDb || !this.landblockReader || !this.cellDb.hasFile(fileId)) return null;
+    try { return this.landblockReader.read(this.cellDb.getReader(fileId)); } catch { return null; }
+  }
+
+  /** The land height table (undefined: heights are raw * 2). */
+  getLandHeightTable(): Float32Array | undefined {
+    return this.landHeightTable;
   }
 
   /** Get a loaded landblock mesh by file ID */
@@ -172,5 +198,6 @@ export class TerrainManager {
   clear(): void {
     this.loadedBlocks.clear();
     this.loadedRadius = 0;
+    this.loadedCentre = null;
   }
 }

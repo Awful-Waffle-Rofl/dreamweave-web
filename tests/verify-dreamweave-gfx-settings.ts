@@ -38,6 +38,13 @@ describe('presets', () => {
     expect(presetEffects('classic').farShading).toBe(false);
     for (const p of ['low', 'medium', 'high'] as const) expect(presetEffects(p).farShading).toBe(true);
   });
+  it('horizon is on for Medium and High only (owner): off in Classic, Low and NO_EFFECTS', () => {
+    expect(NO_EFFECTS.horizon).toBe(false);
+    expect(presetEffects('classic').horizon).toBe(false);
+    expect(presetEffects('low').horizon).toBe(false);
+    expect(presetEffects('medium').horizon).toBe(true);
+    expect(presetEffects('high').horizon).toBe(true);
+  });
   it('default to classic with no effects', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
     expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS });
@@ -47,8 +54,8 @@ describe('presets', () => {
     const want: Record<GfxPreset, string[]> = {
       classic: [],
       low: ['aniso', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'sky', 'skydetail', 'water'],
-      medium: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'lights', 'sky', 'skydetail', 'water', 'waterdetail'],
-      high: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'lights', 'shadows', 'sky', 'skydetail', 'smoothing', 'water', 'waterdetail', 'watermirror'],
+      medium: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'sky', 'skydetail', 'water', 'waterdetail'],
+      high: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'smoothing', 'water', 'waterdetail', 'watermirror'],
     };
     for (const p of GFX_PRESET_ORDER) {
       c.setPreset(p, { persist: false });
@@ -279,13 +286,13 @@ describe('chosenEffects (Wave C: what compiles)', () => {
     c.setPreset('high', { persist: false });
     expect(on(c.get().chosenEffects)).toEqual(on(presetEffects('high')));
     c.setEffects({ smoothing: false }, { persist: false });
-    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
     expect(c.shed()).toBe(true);
     expect(c.get().active).toBe('medium');
-    expect(on(c.get().effects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail']); // override still applies on top; the shed drops watermirror
+    expect(on(c.get().effects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail']); // override still applies on top; the shed drops watermirror
     c.shed();
     expect(on(c.get().effects)).toEqual(['aniso', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'shadows', 'sky', 'skydetail', 'water']);
-    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
     expect(Object.isFrozen(c.get().chosenEffects)).toBe(true);
   });
 

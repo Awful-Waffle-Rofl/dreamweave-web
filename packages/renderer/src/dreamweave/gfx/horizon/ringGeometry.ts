@@ -51,6 +51,22 @@ export interface RingSectorGeometry {
   indices: Uint32Array;
 }
 
+/** Blocks 0 .. RING_WORLD_BLOCKS - 1 on each axis can be in the ring. */
+export const RING_WORLD_BLOCKS = WORLD_BLOCKS;
+
+/**
+ * Whether block (bx, by) is in the ring for this centre, hole and reach: outside the inner square (Chebyshev distance from
+ * the centre block above innerRadiusBlocks) and with its nearest point within outerRadiusM of the centre block's MIDPOINT.
+ * The one predicate buildRingSector and the installer's sector masks share. World bounds and data presence are not tested.
+ */
+export function ringIncludesBlock(bx: number, by: number, c: { x: number; y: number }, innerRadiusBlocks: number, outerRadiusM: number): boolean {
+  if (Math.max(Math.abs(bx - c.x), Math.abs(by - c.y)) <= innerRadiusBlocks) return false;
+  const px = c.x * BLOCK_M + BLOCK_M / 2, pz = c.y * BLOCK_M + BLOCK_M / 2;
+  const dx = Math.max(bx * BLOCK_M - px, 0, px - (bx + 1) * BLOCK_M);
+  const dz = Math.max(by * BLOCK_M - pz, 0, pz - (by + 1) * BLOCK_M);
+  return Math.hypot(dx, dz) <= outerRadiusM;
+}
+
 export function buildRingSector(i: RingSectorInput): RingSectorGeometry {
   const { centerBlock: c, sector } = i;
   const x0 = Math.max(0, sector.x0), y0 = Math.max(0, sector.y0);
@@ -62,15 +78,10 @@ export function buildRingSector(i: RingSectorInput): RingSectorGeometry {
   const gw = nbx * STEP + 1, gh = nby * STEP + 1;
   const vmap = new Int32Array(Math.max(0, gw * gh)).fill(-1);
   let vcount = 0, bcount = 0;
-  const cx0 = c.x * BLOCK_M, cz0 = c.y * BLOCK_M;
   for (let bx = x0; bx < x1; bx++) {
     for (let by = y0; by < y1; by++) {
-      if (Math.max(Math.abs(bx - c.x), Math.abs(by - c.y)) <= i.innerRadiusBlocks) continue;
-      // Reach: nearest point of the block to the MIDPOINT of the centre block (not the camera position).
-      const px = cx0 + BLOCK_M / 2, pz = cz0 + BLOCK_M / 2;
-      const dx = Math.max(bx * BLOCK_M - px, 0, px - (bx + 1) * BLOCK_M);
-      const dz = Math.max(by * BLOCK_M - pz, 0, pz - (by + 1) * BLOCK_M);
-      if (Math.hypot(dx, dz) > i.outerRadiusM) continue;
+      // Hole, and reach from the MIDPOINT of the centre block (not the camera position).
+      if (!ringIncludesBlock(bx, by, c, i.innerRadiusBlocks, i.outerRadiusM)) continue;
       const data = i.heightsAt(bx, by);
       if (!data) continue;
       blocks[(bx - x0) * nby + (by - y0)] = data;
