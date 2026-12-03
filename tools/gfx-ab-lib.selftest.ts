@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, reapOrphanPages, startOwnerHeartbeat, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
@@ -18,6 +18,7 @@ import {
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
+setTimeout(() => { console.error('selftest watchdog: still running after 60 s (a leaked ref timer or a hang)'); process.exit(1); }, 60_000).unref();
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -661,7 +662,7 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const NOW = 1_000_000;
   const br = (...pages: ReturnType<typeof fp>[]) => ({ contexts: () => [{ pages: () => pages.slice(0, 1) }, { pages: () => pages.slice(1) }] });
   const logs: string[] = [];
-  const reap = (b: ReturnType<typeof br>, o: { budgetMs?: number } = {}) => reapOrphanPages(b, { ...o, log: (l) => logs.push(l) });
+  const reap = (b: ReturnType<typeof br>, o: { budgetMs?: number } = {}) => reapOrphanPages(b, { recheckMs: 5, ...o, log: (l) => logs.push(l) });
 
   const closed1: string[] = [];
   const r1 = await reap(br(fp('stale', { owner: { tool: 'gfx-ab', beat: NOW - 90_000 }, now: NOW, game: true }, closed1)));
@@ -687,12 +688,62 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   eq('reap: a malformed tag (non-numeric beat) is not trusted as stale: kept', [closed7, mal.reaped.length], [[], 0]);
 }
 
+// --- a stalled owner is not a dead one: the beat is re-read before a close; a reused tab never keeps a dead run's tag ---
+{
+  const closed: string[] = [];
+  let reads = 0;
+  const page = { evaluate: async () => { reads++; return { owner: { tool: 'gfx-ab', beat: reads === 1 ? 0 : 500_000 }, now: 1_000_000, game: true }; }, close: async () => { closed.push('p'); } };
+  const r = await reapOrphanPages({ contexts: () => [{ pages: () => [page] }] }, { recheckMs: 5, log: () => {} });
+  eq('reap: a stale beat that moved on the re-read (a stalled owner woke up) is NOT closed, and counts live', [closed, reads, r.live.length, r.reaped.length], [[], 2, 1, 0]);
+  const t0 = Date.now(); let reads2 = 0;
+  const q = { evaluate: async () => { reads2++; return { owner: { tool: 'x', beat: 0 }, now: 1_000_000, game: true }; }, close: async () => {} };
+  await reapOrphanPages({ contexts: () => [{ pages: () => [q] }] }, { recheckMs: 80, log: () => {} });
+  eq('reap: an unchanged stale beat is re-read only after the recheck delay, then closed', [reads2, Date.now() - t0 >= 70], [2, true]);
+  eq('reap: the budget fits the recheck (1.5 beats) with room for reads and the close', [REAP_RECHECK_MS, REAP_RECHECK_MS < REAP_BUDGET_MS - 1000, REAP_RECHECK_MS === OWNER_HEARTBEAT_MS * 1.5], [7500, true, true]);
+}
+{
+  // the real page-side scripts, run in a vm "page": a dead run's tag on a reused tab, then a later session's reap
+  let clock = 1_000;
+  const mkPage = (name: string, closed: string[]) => {
+    const sb: Record<string, unknown> = { document: { getElementById: () => ({}) }, Date: { now: () => clock } };
+    sb.window = sb;
+    return { sb, name, evaluate: async (js: string) => runInNewContext(js, sb), close: async () => { closed.push(name); }, isClosed: () => false };
+  };
+  const closed: string[] = [];
+  const dead = mkPage('reused', closed);
+  const hb = startOwnerHeartbeat(dead, 'measure-perf', 1_000_000); // run A: tags the page once, then dies (the interval never fires)
+  hb();
+  eq('vm: the real heartbeat script tags the page with tool, startedAt and beat from the page clock', [(dead.sb.__dwRunOwner as { tool: string; beat: number }).tool, (dead.sb.__dwRunOwner as { beat: number }).beat], ['measure-perf', 1_000]);
+  clock += 20_000; // run A dead 20 s: still fresh, a reap keeps it live
+  const first = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, log: () => {} });
+  eq('vm: the real peek script reads the tag; a 20 s-old tag is kept and live (tool measure-perf)', [closed, first.live.map((l) => l.tool)], [[], ['measure-perf']]);
+  const picked = chooseReusablePage([dead], first.live, () => true);
+  eq('reuse: a live tagged page (another session\'s) is not chosen for reuse', picked === undefined, true);
+  const fresh = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, staleMs: 10_000_000, log: () => {} });
+  void fresh;
+  // Had it been chosen anyway (the scan missed it), the tag is cleared before the run uses it
+  await clearOwnerTag(dead);
+  clock += 120_000; // a third session attaches long after run A died
+  const later = await reapOrphanPages({ contexts: () => [{ pages: () => [dead] }] }, { recheckMs: 1, log: () => {} });
+  eq('reuse: a reused tab whose dead-run tag was cleared is NOT reaped by a later session (it is the owner\'s untagged tab)', [closed, later.live.length], [[], 1]);
+  const ctl = mkPage('control', closed);
+  startOwnerHeartbeat(ctl, 'x', 1_000_000)();
+  clock += 120_000;
+  await reapOrphanPages({ contexts: () => [{ pages: () => [ctl] }] }, { recheckMs: 1, log: () => {} });
+  eq('control: the same page WITHOUT the clear is reaped (so the clear is what saves it)', closed, ['control']);
+  eq('reuse: chooseReusablePage still takes an untagged game page and skips non-game ones', [chooseReusablePage(['a', 'b'], [], (p) => p === 'b'), chooseReusablePage(['a'], [{ page: 'a' as never, tool: null }], () => true)], ['b', 'a']);
+}
+
 // --- the heartbeat: tags right away, refreshes, and stops when its page closes ---
 {
   const evals: string[] = [];
   let closeCb: (() => void) | undefined; let isClosed = false;
   const page = { evaluate: async (js: string) => { evals.push(js); }, close: async () => {}, isClosed: () => isClosed, on: (_e: 'close', fn: () => void) => { closeCb = fn; } };
+  const realSI = globalThis.setInterval; let made: { hasRef(): boolean } | undefined;
+  (globalThis as { setInterval: unknown }).setInterval = ((fn: () => void, ms: number) => { const t = realSI(fn, ms); made = t as unknown as { hasRef(): boolean }; return t; }) as unknown as typeof setInterval;
   const stop = startOwnerHeartbeat(page, 'unit-tool', 20);
+  (globalThis as { setInterval: unknown }).setInterval = realSI;
+  eq('heartbeat: the interval is unref\'d (it must never keep the tool alive)', made?.hasRef(), false);
   eq('heartbeat: the tag is set right after creation (tool name, page clock, no PID)', [evals.length, /__dwRunOwner = \{ runId:/.test(evals[0]), evals[0].includes('"unit-tool"'), evals[0].includes('Date.now()')], [1, true, true, true]);
   await new Promise((r) => setTimeout(r, 130));
   const refreshed = evals.length;
@@ -710,6 +761,13 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   closed2 = true;
   await new Promise((r) => setTimeout(r, 100));
   eq('heartbeat: a page that reports closed without an event also stops it', evals2.length, 1);
+  // a page whose evaluate hangs gets ONE pending evaluate, not one per tick
+  let pending = 0;
+  const p4 = { evaluate: () => { pending++; return new Promise(() => {}); }, close: async () => {} };
+  const stop4 = startOwnerHeartbeat(p4, 't', 20);
+  await new Promise((r) => setTimeout(r, 120));
+  stop4();
+  eq('heartbeat: a hung evaluate is not stacked (one in flight)', pending, 1);
   // evaluate that rejects (navigating) never throws out of the interval
   let rej = 0;
   const p3 = { evaluate: async () => { rej++; throw new Error('Execution context was destroyed'); }, close: async () => {} };
@@ -736,15 +794,15 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const noSig = { once() {}, removeListener() {}, listenerCount: () => 0, exit() {} } as unknown as SignalHost;
   const warns: string[] = []; const logs2: string[] = [];
   const t = mkBrowser((n) => peeks[n], ['live', 'tab', 'old']);
-  const page = await openOwnAttachedPage(t.browser, noSig, { tool: 'measure-perf', timing: true, warn: (w) => warns.push(w), log: (l) => logs2.push(l) });
+  const page = await openOwnAttachedPage(t.browser, noSig, { tool: 'measure-perf', timing: true, recheckMs: 5, warn: (w) => warns.push(w), log: (l) => logs2.push(l) });
   eq('timing run: other live game pages are counted (fresh tag + untagged game tab, not the reaped orphan), the warning names them', [warns.length, /2 other game page/.test(warns[0] ?? ''), /gfx-ab, untagged tab/.test(warns[0] ?? ''), /skewed/.test(warns[0] ?? '')], [1, true, true, true]);
   eq('timing run: it warns and still proceeds (own page opened), the orphan is reaped, the others untouched', [t.created(), t.closed, page !== undefined], [1, ['old'], true]);
   const pageMark = { close: async () => {} };
   const w2: string[] = [];
-  await openOwnAttachedPage(mkBuild(), noSig, { tool: 'capture-ui-screens', warn: (w) => w2.push(w), log: () => {} });
+  await openOwnAttachedPage(mkBuild(), noSig, { tool: 'capture-ui-screens', recheckMs: 5, warn: (w) => w2.push(w), log: () => {} });
   eq('a non-timing run never warns', w2.length, 0);
   const w3: string[] = [];
-  await openOwnAttachedPage(mkBrowser((n) => peeks[n], ['old']).browser, noSig, { tool: 'measure-perf', timing: true, warn: (w) => w3.push(w), log: () => {} });
+  await openOwnAttachedPage(mkBrowser((n) => peeks[n], ['old']).browser, noSig, { tool: 'measure-perf', timing: true, recheckMs: 5, warn: (w) => w3.push(w), log: () => {} });
   eq('a timing run with no other live page prints no warning', w3.length, 0);
   eq('warnIfOtherLivePages excludes the page being measured', warnIfOtherLivePages([{ page: { close: async () => {} }, tool: null }], 'm', [], () => {}) === 1 && warnIfOtherLivePages([{ page: pageMark, tool: null }], 'm', [pageMark], () => {}) === 0, true);
   function mkBuild() { return mkBrowser((n) => peeks[n], ['live', 'tab']).browser; }
@@ -765,6 +823,7 @@ eq('toolNameOf: the script basename without extension', [toolNameOf(['node', '/a
     const att = src.slice(src.indexOf('if (ATTACH) {'), src.indexOf('} else if (GPU)') > 0 ? src.indexOf('} else if (GPU)') : src.indexOf('} else {\n    browser = await chromium.launch'));
     eq(`${f}: the attach branch reaps orphans before choosing a tab, tags the page it opens, ${timing ? 'and warns about other live pages' : 'and never warns (not a timing run)'}`,
       [att.indexOf('reapOrphanPages(browser)') > 0, att.indexOf('reapOrphanPages(browser)') < att.indexOf('const existing'), att.includes(`startOwnerHeartbeat(page, '${tool}')`), att.includes('warnIfOtherLivePages(')], [true, true, true, timing]);
+    eq(`${f}: a reused tab skips other sessions' live tagged pages and has any dead run's tag cleared`, [/const existing = chooseReusablePage\(ctx\.pages\(\), otherLive,/.test(att), att.includes('await clearOwnerTag(existing)')], [true, true]);
     const launch = src.slice(src.indexOf(timing ? '} else {\n    browser = await chromium.launch' : '} else if (GPU)'), src.indexOf('page.setDefaultTimeout') > 0 ? src.indexOf('page.setDefaultTimeout') : src.indexOf('attachCrashAlarms(page)'));
     eq(`${f}: the launch branches do nothing for orphans`, /reapOrphanPages|startOwnerHeartbeat|warnIfOtherLivePages/.test(launch), false);
   }

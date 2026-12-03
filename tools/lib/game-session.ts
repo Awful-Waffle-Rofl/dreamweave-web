@@ -440,7 +440,10 @@ async function launchPersistentSession(opts: SessionOptions): Promise<{ browser:
 /** Orphan-page cleanup for a shared attached browser. A tool tags the page it opens with a heartbeat; a later attaching run closes pages whose heartbeat went stale. */
 export const OWNER_HEARTBEAT_MS = 5000;
 export const OWNER_STALE_MS = 60_000;
-export const REAP_BUDGET_MS = 5000;
+/** Re-read a stale beat after this long before closing (a stalled owner event loop must not look dead): 1.5 beats. */
+export const REAP_RECHECK_MS = OWNER_HEARTBEAT_MS * 1.5;
+/** Fits the recheck (7.5 s) plus the reads and the close. Only an actual orphan pays the recheck wait; a quiet browser finishes in milliseconds. */
+export const REAP_BUDGET_MS = 10_000;
 export interface OwnerPage extends ClosablePage {
   evaluate?(fn: unknown, arg?: unknown): Promise<unknown>;
   on?(event: 'close', fn: () => void): unknown;
@@ -461,10 +464,13 @@ export function toolNameOf(argv: string[] = process.argv): string {
 export function startOwnerHeartbeat(page: OwnerPage, tool: string, intervalMs = OWNER_HEARTBEAT_MS): () => void {
   if (typeof page.evaluate !== 'function') return () => {};
   const runId = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  let busy = false; // an evaluate still pending (a hung page): do not queue another every tick
   const beat = (): void => {
     if (page.isClosed?.() ?? false) { stop(); return; }
+    if (busy) return;
+    busy = true;
     void Promise.resolve(page.evaluate!(`(() => { const w = window; const o = w.__dwRunOwner; const n = Date.now();
-      if (o && o.runId === ${JSON.stringify(runId)}) o.beat = n; else w.__dwRunOwner = { runId: ${JSON.stringify(runId)}, tool: ${JSON.stringify(tool)}, startedAt: n, beat: n }; })()`)).catch(() => {});
+      if (o && o.runId === ${JSON.stringify(runId)}) o.beat = n; else w.__dwRunOwner = { runId: ${JSON.stringify(runId)}, tool: ${JSON.stringify(tool)}, startedAt: n, beat: n }; })()`)).catch(() => {}).finally(() => { busy = false; });
   };
   const timer = setInterval(beat, intervalMs);
   timer.unref?.();
@@ -483,8 +489,8 @@ const PEEK_JS = '({ owner: window.__dwRunOwner ?? null, now: Date.now(), game: !
  * the page's own clock. Untagged pages and fresh-beat pages are never closed; a page that throws on evaluate is skipped. The whole pass is
  * bounded by `budgetMs`. `live` lists the game pages that remain (fresh tag, or untagged with a game canvas). Never blocks on another session.
  */
-export async function reapOrphanPages(browser: { contexts(): Array<{ pages?(): OwnerPage[] }> }, opts: { staleMs?: number; budgetMs?: number; log?: (s: string) => void } = {}): Promise<ReapResult> {
-  const { staleMs = OWNER_STALE_MS, budgetMs = REAP_BUDGET_MS, log = console.log } = opts;
+export async function reapOrphanPages(browser: { contexts(): Array<{ pages?(): OwnerPage[] }> }, opts: { staleMs?: number; budgetMs?: number; recheckMs?: number; log?: (s: string) => void } = {}): Promise<ReapResult> {
+  const { staleMs = OWNER_STALE_MS, budgetMs = REAP_BUDGET_MS, recheckMs = REAP_RECHECK_MS, log = console.log } = opts;
   const out: ReapResult = { reaped: [], live: [] };
   let done = false;
   const pages = browser.contexts().flatMap((c) => c.pages?.() ?? []);
@@ -496,10 +502,18 @@ export async function reapOrphanPages(browser: { contexts(): Array<{ pages?(): O
     if (o && typeof o === 'object' && typeof o.beat === 'number' && typeof peek.now === 'number') {
       const age = peek.now - o.beat;
       if (age > staleMs) {
+        // Re-read once after ~1.5 beats: an owner whose event loop stalled (suspend, a long sync call, a clock step) beats again; only a still-unchanged beat is dead.
+        await new Promise<void>((r) => setTimeout(r, recheckMs));
+        if (done) return;
+        let again: typeof peek;
+        try { again = (await page.evaluate!(PEEK_JS)) as typeof peek; } catch { return; }
+        const o2 = again && typeof again === 'object' ? again.owner : null;
+        if (!o2 || typeof o2.beat !== 'number' || typeof again!.now !== 'number' || done) return;
+        if (o2.beat !== o.beat || again!.now - o2.beat <= staleMs) { out.live.push({ page, tool: String(o2.tool) }); return; }
         try { await page.close({ runBeforeUnload: false }); } catch { return; }
         if (done) return;
-        out.reaped.push({ tool: String(o.tool), staleMs: age });
-        log(`[orphan] closed a page left by ${String(o.tool)}: no heartbeat for ${Math.round(age / 1000)} s`);
+        out.reaped.push({ tool: String(o.tool), staleMs: again!.now - o2.beat });
+        log(`[orphan] closed a page left by ${String(o.tool)}: no heartbeat for ${Math.round((again!.now - o2.beat) / 1000)} s`);
       } else out.live.push({ page, tool: String(o.tool) });
     } else if (peek.game) out.live.push({ page, tool: null });
   });
@@ -508,6 +522,16 @@ export async function reapOrphanPages(browser: { contexts(): Array<{ pages?(): O
   if (timer) clearTimeout(timer);
   done = true;
   return { reaped: [...out.reaped], live: [...out.live] };
+}
+
+/** The game page an attached tool may reuse: a game URL that is NOT another session's live tagged page (those belong to that session). */
+export function chooseReusablePage<P>(pages: readonly P[], live: readonly LivePage[], isGame: (p: P) => boolean): P | undefined {
+  return pages.find((p) => isGame(p) && !live.some((l) => (l.page as unknown) === p && l.tool !== null));
+}
+
+/** A reused tab is the owner's: drop any tag a dead run left on it, so no later session reaps it while this run (or the owner) uses it. Never throws. */
+export async function clearOwnerTag(page: OwnerPage): Promise<void> {
+  try { await page.evaluate?.('delete window.__dwRunOwner'); } catch { /* navigating or gone */ }
 }
 
 /** For a timing run: warn (never refuse) that other game pages are live, so the timings may be skewed. Returns the count. */
@@ -528,9 +552,9 @@ export interface AttachableBrowser<P extends ClosablePage> extends ClosableBrows
  * tool owns, tag it with a heartbeat and tie its lifetime to the run (closeOwnPageWithBrowser): browser.close(), SIGINT / SIGTERM and an
  * uncaught exception all close it. Only this page: the owner's tabs and other sessions' live pages are never touched.
  */
-export async function openOwnAttachedPage<P extends ClosablePage>(browser: AttachableBrowser<P>, host?: SignalHost, opts: { tool?: string; timing?: boolean; log?: (s: string) => void; warn?: (s: string) => void } = {}): Promise<P> {
+export async function openOwnAttachedPage<P extends ClosablePage>(browser: AttachableBrowser<P>, host?: SignalHost, opts: { tool?: string; timing?: boolean; recheckMs?: number; log?: (s: string) => void; warn?: (s: string) => void } = {}): Promise<P> {
   const tool = opts.tool ?? toolNameOf();
-  const { live } = await reapOrphanPages(browser, { log: opts.log });
+  const { live } = await reapOrphanPages(browser, { log: opts.log, recheckMs: opts.recheckMs });
   if (opts.timing) warnIfOtherLivePages(live, tool, [], opts.warn);
   const ctx = browser.contexts()[0] ?? (await browser.newContext());
   const page = await ctx.newPage();

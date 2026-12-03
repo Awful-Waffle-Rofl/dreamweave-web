@@ -17,7 +17,7 @@
  */
 
 import { chromium, type Page } from 'playwright';
-import { assertHealthy, attachCrashAlarms, closeOwnPageWithBrowser, exitAfterClosingOwnPages, reapOrphanPages, startOwnerHeartbeat, warnIfOtherLivePages, deleteObjects, launchBrowser } from './lib/game-session.js';
+import { assertHealthy, attachCrashAlarms, closeOwnPageWithBrowser, exitAfterClosingOwnPages, reapOrphanPages, startOwnerHeartbeat, warnIfOtherLivePages, chooseReusablePage, clearOwnerTag, deleteObjects, launchBrowser } from './lib/game-session.js';
 import { CAMERA_RESET_JS, cameraZoomToJs } from './lib/camera-pins.js';
 import { isBlankWorld } from './screen-regression-lib.js';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
@@ -588,12 +588,13 @@ async function run(): Promise<void> {
     console.log(`[capture] attaching over CDP: ${ATTACH_ENDPOINT}`);
     browser = await chromium.connectOverCDP(ATTACH_ENDPOINT);
     // Close pages other runs orphaned (stale heartbeat), before looking for a tab to reuse; never blocks on a live session.
-    await reapOrphanPages(browser);
+    const { live: otherLive } = await reapOrphanPages(browser);
     const ctx = browser.contexts()[0] ?? (await browser.newContext());
-    const existing = ctx.pages().find((p) => isGameUrl(p.url()));
+    const existing = chooseReusablePage(ctx.pages(), otherLive, (p) => isGameUrl(p.url()));
     if (existing) {
       page = existing;
       ownPage = false;
+      await clearOwnerTag(existing); // a dead run's tag on a reused tab would let a later session reap it mid-run
       console.log(`[capture] reusing open game tab: ${page.url()}`);
     } else {
       page = await ctx.newPage();
