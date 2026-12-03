@@ -74,5 +74,14 @@ export function createSpellbookSearchField(doc: Document, opts: SpellbookSearchF
   });
   // The panel's own press handling must not steal the caret.
   input.addEventListener('mousedown', (e) => e.stopPropagation());
+  // A press anywhere else (the 3D world, another panel) hands the keyboard back
+  // to the game: the canvas is not focusable, so the browser would otherwise
+  // leave the caret here and WASD would type into the search.
+  const onOutsidePress = (e: Event): void => {
+    if (!input.isConnected) { doc.removeEventListener('mousedown', onOutsidePress, true); return; }
+    if (e.target !== input) input.blur();
+  };
+  input.addEventListener('focus', () => doc.addEventListener('mousedown', onOutsidePress, true));
+  input.addEventListener('blur', () => doc.removeEventListener('mousedown', onOutsidePress, true));
   return input;
 }

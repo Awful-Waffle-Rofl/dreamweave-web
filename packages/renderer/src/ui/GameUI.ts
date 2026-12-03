@@ -21205,7 +21205,7 @@ export class GameUI {
   private scrollSpellbookRowIntoView(spellId: number): void {
     const row = this.magicPanel?.querySelector<HTMLElement>(`[data-spell-id="${spellId}"]`);
     const list = row?.parentElement;
-    if (!row || !list) return;
+    if (!row || !list || row.style.display === 'none') return; // hidden by the DreamWeave search
     const top = row.offsetTop;
     const bottom = top + (row.offsetHeight || 32);
     if (top < list.scrollTop) list.scrollTop = top;
@@ -21504,10 +21504,11 @@ export class GameUI {
       // enclosing one is the magic panel's, whose desc has no 0x10000344.
       this.setDatLabel(row, 0x10000344, spell.name, { justify: 'near', layout: 0x21000037 });
 
-      row.addEventListener('click', () => {
+      let examinedAt = -Infinity;
+      row.addEventListener('click', (e) => {
         // A spell UIItem under an armed Examine mode is examined
         // (HandleTargetedUseLeftClick → ExecuteTargetModeForSpell).
-        if (this.spellTargetModeClick?.(spell.id)) return;
+        if (this.spellTargetModeClick?.(spell.id)) { examinedAt = e.timeStamp; return; }
         // gmSpellbookUI::SetSelected @ 0048b540 (msg 0x1c, dwParam1 7/8):
         // each row's SetSelectedState(row.spellID == id), then
         // m_selectedSpellID = id. The list is not rebuilt, so its scroll
@@ -21523,6 +21524,7 @@ export class GameUI {
       if (searchShown) {
         row.addEventListener('dblclick', (e) => {
           e.preventDefault();
+          if (e.timeStamp - examinedAt < 1000) return; // the double-click's first click examined the spell
           if (spellbookDoubleClickAction(spell.id, this.spellBarTabSpellIds(this.activeSpellBarTab)) === 'append') {
             this.dropSpellOnBar(spell, -1);
           }
@@ -21571,9 +21573,12 @@ export class GameUI {
       searchRow.appendChild(search);
       magicContent.appendChild(searchRow);
       if (searchFocus) {
+        // A rebuild can run twice in one turn (the second sees no focused field): focus the live one.
         queueMicrotask(() => {
-          search.focus();
-          search.setSelectionRange(searchFocus.start, searchFocus.end);
+          const live = this.magicPanel?.querySelector<HTMLInputElement>('[data-spellbook-search]');
+          if (!live || live === document.activeElement) return;
+          live.focus();
+          live.setSelectionRange(searchFocus.start, searchFocus.end);
         });
       }
     }
