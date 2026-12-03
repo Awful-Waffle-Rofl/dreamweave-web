@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, REAP_PEEK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
@@ -732,6 +732,17 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   await reapOrphanPages({ contexts: () => [{ pages: () => [ctl] }] }, { recheckMs: 1, log: () => {} });
   eq('control: the same page WITHOUT the clear is reaped (so the clear is what saves it)', closed, ['control']);
   eq('reuse: chooseReusablePage still takes an untagged game page and skips non-game ones', [chooseReusablePage(['a', 'b'], [], (p) => p === 'b'), chooseReusablePage(['a'], [{ page: 'a' as never, tool: null }], () => true)], ['b', 'a']);
+}
+
+// --- a hung non-orphan page costs its own short peek bound, not the whole budget ---
+{
+  const closed: string[] = [];
+  const hung = { evaluate: () => new Promise<never>(() => {}), close: async () => { closed.push('hung'); } };
+  const t0 = Date.now();
+  const r = await reapOrphanPages({ contexts: () => [{ pages: () => [hung] }] }, { peekMs: 60, budgetMs: 5000, log: () => {} });
+  const ms = Date.now() - t0;
+  eq('reap: one hung non-orphan page ends the pass after its own peek bound (not the overall budget); skipped: not closed, not live', [ms < 1000, closed, r.live.length, r.reaped.length], [true, [], 0, 0]);
+  eq('reap: the default peek bound is 2 s, well under the 10 s budget', [REAP_PEEK_MS, REAP_PEEK_MS < REAP_BUDGET_MS], [2000, true]);
 }
 
 // --- the heartbeat: tags right away, refreshes, and stops when its page closes ---

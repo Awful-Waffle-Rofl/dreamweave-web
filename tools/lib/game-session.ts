@@ -444,6 +444,8 @@ export const OWNER_STALE_MS = 60_000;
 export const REAP_RECHECK_MS = OWNER_HEARTBEAT_MS * 1.5;
 /** Fits the recheck (7.5 s) plus the reads and the close. Only an actual orphan pays the recheck wait; a quiet browser finishes in milliseconds. */
 export const REAP_BUDGET_MS = 10_000;
+/** The first read of each page is bounded on its own: a hung page (a frozen background tab) is skipped after this, so it never costs the whole budget. */
+export const REAP_PEEK_MS = 2000;
 export interface OwnerPage extends ClosablePage {
   evaluate?(fn: unknown, arg?: unknown): Promise<unknown>;
   on?(event: 'close', fn: () => void): unknown;
@@ -489,14 +491,15 @@ const PEEK_JS = '({ owner: window.__dwRunOwner ?? null, now: Date.now(), game: !
  * the page's own clock. Untagged pages and fresh-beat pages are never closed; a page that throws on evaluate is skipped. The whole pass is
  * bounded by `budgetMs`. `live` lists the game pages that remain (fresh tag, or untagged with a game canvas). Never blocks on another session.
  */
-export async function reapOrphanPages(browser: { contexts(): Array<{ pages?(): OwnerPage[] }> }, opts: { staleMs?: number; budgetMs?: number; recheckMs?: number; log?: (s: string) => void } = {}): Promise<ReapResult> {
-  const { staleMs = OWNER_STALE_MS, budgetMs = REAP_BUDGET_MS, recheckMs = REAP_RECHECK_MS, log = console.log } = opts;
+export async function reapOrphanPages(browser: { contexts(): Array<{ pages?(): OwnerPage[] }> }, opts: { staleMs?: number; budgetMs?: number; recheckMs?: number; peekMs?: number; log?: (s: string) => void } = {}): Promise<ReapResult> {
+  const { staleMs = OWNER_STALE_MS, budgetMs = REAP_BUDGET_MS, recheckMs = REAP_RECHECK_MS, peekMs = REAP_PEEK_MS, log = console.log } = opts;
   const out: ReapResult = { reaped: [], live: [] };
   let done = false;
   const pages = browser.contexts().flatMap((c) => c.pages?.() ?? []);
   const work = pages.map(async (page) => {
     let peek: { owner?: Partial<RunOwnerTag> | null; now?: number; game?: boolean } | null;
-    try { peek = (await page.evaluate!(PEEK_JS)) as typeof peek; } catch { return; }
+    let peekTimer: ReturnType<typeof setTimeout> | undefined;
+    try { peek = (await Promise.race([page.evaluate!(PEEK_JS), new Promise<null>((r) => { peekTimer = setTimeout(() => r(null), peekMs); })])) as typeof peek; } catch { return; } finally { if (peekTimer) clearTimeout(peekTimer); }
     if (!peek || typeof peek !== 'object' || done) return;
     const o = peek.owner;
     if (o && typeof o === 'object' && typeof o.beat === 'number' && typeof peek.now === 'number') {
