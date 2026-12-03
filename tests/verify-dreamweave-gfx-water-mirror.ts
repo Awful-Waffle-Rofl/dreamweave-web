@@ -343,6 +343,17 @@ describe('water mirror pass: skips render nothing', () => {
   });
 });
 
+describe('water mirror pass: nothing to draw', () => {
+  it('every gate passed, nothing compiling, no reflectable at all: nothing-to-draw (settled), never compiling forever', async () => {
+    const s = setup();
+    const empty = { env: { reflectables: () => ({ version: 9, terrain: [], buildings: [] }) } };
+    for (let f = 1; f <= 4; f++) { s.mirror.before(s.ctx(f, empty)); s.mirror.after(); }
+    await flush();
+    expect(s.mirror.report()).toMatchObject({ reason: 'nothing-to-draw', pendingCompiles: 0, rendered: false });
+    expect([s.r.renders.length, s.uniforms.mirrorOn.value]).toEqual([0, 0]);
+  });
+});
+
 describe('water mirror pass: the carrier', () => {
   it('never proxies the water roles 1-2; land bases, land overlays and buildings are proxied', () => {
     const s = setup();

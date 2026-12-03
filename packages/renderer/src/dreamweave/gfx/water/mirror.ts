@@ -110,7 +110,9 @@ export type MirrorReason =
   /** The visibility gate: the water at H covers too little of the screen even with nothing in front of it... */
   | 'too-little'
   /** ...or would cover enough, but the terrain hides it. */
-  | 'occluded';
+  | 'occluded'
+  /** Every gate passed and nothing is compiling, but no proxy is visible: no reflectable in the carrier. */
+  | 'nothing-to-draw';
 
 /** `__ac.gfxDebug.info().water.mirror`. */
 export interface MirrorReport {
@@ -355,7 +357,8 @@ export class WaterMirror {
       this.sync(ctx);
       const drew = this.render(renderer, ctx, camera, h, w, hgt);
       rep.pendingCompiles = this.pending;
-      if (!drew) { this.skip('compiling'); return; }
+      // Nothing drawn: still compiling, or (nothing in flight) no visible proxy at all, which no wait will change.
+      if (!drew) { this.skip(this.pending > 0 ? 'compiling' : 'nothing-to-draw'); return; }
     }
     // Bound only now: anything above that throws leaves the uniforms off.
     mirrorTextureMatrix(this.imageVP, camera.matrixWorld, this.sink.mirrorMat.value);

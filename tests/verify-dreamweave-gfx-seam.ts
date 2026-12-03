@@ -37,6 +37,7 @@ import { installShadows } from '../packages/renderer/src/dreamweave/gfx/shadows/
 import { installSmooth } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installFoliage } from '../packages/renderer/src/dreamweave/gfx/foliage/index.js';
+import { MIP_BUILD_BUDGET } from '../packages/renderer/src/dreamweave/gfx/foliage/mipCoverage.js';
 import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
@@ -1719,6 +1720,25 @@ describe('Water seam: the world env sources', () => {
   });
 });
 
+describe('gfx-ab harness switches: wired through gfxDebug.set (tools/lib/gfx-ab-lib.ts HARNESS_DEBUG)', () => {
+  it('foliageMipsSync drives MIP_BUILD_BUDGET.sync and waterFieldSync the water field sync flag, both ways', () => {
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installFoliage, installWater], debugBag: bag });
+    try {
+      const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+      const water = () => (debug.info().water as { fieldSync: boolean }).fieldSync;
+      expect([MIP_BUILD_BUDGET.sync, water()]).toEqual([false, false]); // shipped: both off
+      expect([debug.set('foliageMipsSync', true), debug.set('waterFieldSync', true)]).toEqual([true, true]);
+      expect([MIP_BUILD_BUDGET.sync, water()]).toEqual([true, true]);
+      expect([debug.set('foliageMipsSync', false), debug.set('waterFieldSync', false)]).toEqual([true, true]);
+      expect([MIP_BUILD_BUDGET.sync, water()]).toEqual([false, false]);
+    } finally {
+      MIP_BUILD_BUDGET.sync = false;
+      inst.uninstall();
+    }
+  });
+});
+
 describe('Water seam: the installer', () => {
   it('registers no step, pass or stage: one frame hook (water), one report (water), the probe and three mirror lever switches', () => {
     const bag: Record<string, unknown> = {};
@@ -1727,8 +1747,8 @@ describe('Water seam: the installer', () => {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds]).toEqual([[], [], [], ['scaffold', 'water']]);
       const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
       expect(Object.keys(debug.info()).sort()).toEqual(['scaffold', 'shader', 'water']);
-      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly', 'waterMirror'].map((n) => debug.set(n, false)))
-        .toEqual([true, true, true, true, false]);
+      expect(['waterProbe', 'waterMirrorQuarterRes', 'waterMirrorFullRate', 'waterMirrorTerrainOnly', 'waterFieldSync', 'waterMirror'].map((n) => debug.set(n, false)))
+        .toEqual([true, true, true, true, true, false]);
     } finally { inst.uninstall(); }
   });
 });

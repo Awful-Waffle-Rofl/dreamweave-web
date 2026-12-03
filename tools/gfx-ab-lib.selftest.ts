@@ -11,7 +11,7 @@ import type { GfxCapture } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -192,6 +192,19 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
     [page({ water: { mirror: { reason: 'compiling', pendingCompiles: 0 } } }).ready, page({ water: { mirror: { reason: 'error', pendingCompiles: 0 } } }).ready,
       page({ water: { mirror: { reason: 'reused', pendingCompiles: 74 } } }).ready, page({ water: { mirror: { reason: 'occluded', pendingCompiles: 0 } } }).ready,
       page({ water: { mirror: { reason: 'too-little', pendingCompiles: 0 } } }).ready, page({ water: { mirror: { reason: 'reused', pendingCompiles: 0 } } }).ready], [false, false, false, true, true, true]);
+  {
+    // Terrain still streaming in: the warm waits for two equal readings of the loaded block count, across polls.
+    const window: Record<string, unknown> = {};
+    let blocks = 10;
+    const poll = (): boolean => { (window as { __ac: unknown }).__ac = { sceneManager: { render: () => {} }, gfxDebug: { info: () => ({ water: { terrainBlocks: blocks, field: { idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } }) } }; return runInNewContext(WARM_PENDING_JS, { window }) as boolean; };
+    const seq: boolean[] = [poll()];
+    blocks = 14; seq.push(poll()); // still streaming
+    seq.push(poll()); // held: 14 twice
+    blocks = 15; seq.push(poll());
+    seq.push(poll());
+    eq('warm: a terrain block count that changes between polls holds the capture; two equal readings release it', seq, [false, false, true, false, true]);
+  }
+  eq('warm: a nothing-to-draw mirror (no reflectable, nothing compiling) is settled', page({ water: { mirror: { reason: 'nothing-to-draw', pendingCompiles: 0 } } }).ready, true);
   eq('warm: a mirror with nothing in flight, or no mirror built, is ready', [page({ water: { mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready, page({ water: { mirror: null, field: null } }).ready], [true, true]);
   const mi = (window: unknown) => runInNewContext(MIRROR_INFO_JS, { window });
   eq('MIRROR_INFO_JS: reason, rendered and pending compiles; null without debug tools, water or a mirror', [
@@ -299,6 +312,26 @@ const fakePage = (mkDbg: Dbg | ((calls: string[]) => Dbg)) => {
   return { calls, run, renders: () => renders };
 };
 const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: string, on: boolean) => { calls.push(`set:${n}=${on}`); return refuse.includes(n) ? false : true; } });
+// --- the tail of a run: no debug switch is left set on the page ---
+{
+  const state: Record<string, boolean> = {};
+  const p = fakePage((c) => ({ set: (n: string, on: boolean) => { c.push(`set:${n}=${on}`); state[n] = on; return true; } }));
+  // A run's page actions in order: the opening Classic (gfx-ab.ts), a capture task's warm, the task's end, a cost warm,
+  // the cost phase's closing Classic, then the cleanup's END_OF_RUN_JS.
+  p.run(variantJs(variantSpec('classic')));
+  p.run(variantJs(variantSpec('fx:watermirror-fullrate')));
+  p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
+  p.run(variantJs(variantSpec('classic')));
+  p.run(warmVariantJs(variantSpec('high')));
+  p.run(variantJs(variantSpec('classic')));
+  eq('before the cleanup the closing Classic leaves the harness switch on (what END_OF_RUN_JS is for)', state.waterFieldSync, true);
+  const left = p.run(END_OF_RUN_JS) as string[];
+  eq('END_OF_RUN_JS: every switch the run set is back at its shipped default, none left set', [Object.entries(state).filter(([n, on]) => on !== DEBUG_DEFAULTS[n]).map(([n]) => n), left.length], [[], 0]);
+  const runner = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
+  const cleanup = runner.slice(runner.indexOf('const cleanup = async'), runner.indexOf('const onSignal'));
+  eq('gfx-ab.ts cleanup runs END_OF_RUN_JS before it closes the page', [cleanup.indexOf('page.evaluate(END_OF_RUN_JS)') > 0, cleanup.indexOf('page.evaluate(END_OF_RUN_JS)') < cleanup.indexOf('page.close()')], [true, true]);
+}
+
 {
   const p = fakePage(undefined); p.run(variantJs(variantSpec('classic'))); // no gfxDebug at all, no switch needed
   eq('a variant with no debug switch needs no gfxDebug', p.calls, ['preset:classic', 'effects']);

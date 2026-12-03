@@ -618,7 +618,11 @@ describe('water installer: the field, the patch and the mirror wired together', 
       expect(waterUniforms.dwWaField.value).toBe(f.vertexTexture);
       expect(waterUniforms.dwWaFieldXf.value.z).toBe(1 / f.size);
       const info = r.debug.info()[WATER_DEBUG_INFO] as Record<string, unknown>;
-      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'level', 'mirror', 'patched', 'probe', 'suffixes']);
+      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'fieldSync', 'level', 'mirror', 'patched', 'probe', 'suffixes', 'terrainBlocks']);
+      expect(info.terrainBlocks).toBe(r.env.blocks.size); // the loaded terrain, which gfx-ab's warm waits to hold still
+      r.env.blocks.set(0x7e7fffff, lakeBlock());
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { terrainBlocks: number }).terrainBlocks).toBe(2);
+      r.env.blocks.delete(0x7e7fffff);
       expect(info.field).toMatchObject({ blocks: 1, size: f.size, generation: gen + 1 });
       // gfx-ab's warm (tools/lib/gfx-ab-lib.ts WARM_PENDING_JS) waits on this flag: the field's ingest is not finished.
       expect(typeof (info.field as { idle?: unknown }).idle).toBe('boolean');

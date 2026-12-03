@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, camVertex, cellSmooth, cellSmoothTaps, encodeShore, fieldSize, fieldTexelIndex, fieldUv, isWaterType } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { WaterField, idOf, summarize } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
-import { createWaterFieldTextures } from '../packages/renderer/src/dreamweave/gfx/water/fieldTexture.js';
+import { createWaterFieldTextures, FIELD_DRAIN_ALL_MAX_UNITS } from '../packages/renderer/src/dreamweave/gfx/water/fieldTexture.js';
 import { TerrainCollision } from '../packages/shared/src/index.js';
 
 const LAND = 0x01, RUN = 0x10, LAKE = 0x11;
@@ -639,6 +639,25 @@ describe('dwWaCellSmooth, through its JS mirror (contract.ts cellSmooth)', () =>
     expect(uv[0][1] * N).toBeCloseTo(-0.5, 9);
     // Halfway between that centre and its neighbour (0, -1).
     expect(cellSmooth(xf, -0.2 * FIELD_SPACING_M, -0.7 * FIELD_SPACING_M, tap)).toBeCloseTo(0.5, 12);
+  });
+});
+
+describe('drainAll (the waterFieldSync debug switch)', () => {
+  const lake = (): GfxTerrainBlock => makeBlock(0, 0, () => LAKE, () => 0);
+  const env = (n: number) => {
+    const blocks = new Map<number, GfxTerrainBlock>();
+    for (let i = 0; i < n; i++) blocks.set(idOf(100 + (i % 5), 100 + Math.floor(i / 5)), lake());
+    return { terrainBlocks: () => blocks, terrainLoadRadius: () => 2 };
+  };
+  it('finishes a field in one call, and throws rather than spin past its unit cap', () => {
+    const ok = createWaterFieldTextures(env(25));
+    expect(ok.drainAll()).toBeGreaterThan(25);
+    expect([ok.idle, ok.field.blockCount()]).toEqual([true, 25]);
+    ok.dispose();
+    const capped = createWaterFieldTextures(env(25), { drainAllMaxUnits: 10 });
+    expect(() => capped.drainAll()).toThrow(/did not finish within 10 units/);
+    capped.dispose();
+    expect(FIELD_DRAIN_ALL_MAX_UNITS).toBeGreaterThan(100 * 5300); // two orders above a radius-25 field
   });
 });
 

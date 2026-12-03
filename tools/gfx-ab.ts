@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, DEBUG_DEFAULTS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   rowsForScene, runScenes, variantJs, variantSpec, warmOrder, warmVariantJs,
   type CaptureMirrorState, type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
@@ -231,6 +231,8 @@ async function main(): Promise<number> {
     // With --attach, browser.close() only disconnects: the page this run opened would stay open in the user's browser as a full,
     // unthrottled game client, logging into the same account and rendering on the same GPU as every later run (10 were found
     // open after a day of runs, hanging the browser and skewing every frame-cost number). Close it explicitly.
+    // Every debug switch back to its shipped value first (best effort: the page may already be gone).
+    if (page) await page.evaluate(END_OF_RUN_JS).catch(() => {});
     if (page) await page.close().catch(() => {});
     page = null;
     if (browser) await browser.close().catch(() => {});

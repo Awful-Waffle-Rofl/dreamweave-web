@@ -137,6 +137,10 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
 
     rt.debugInfo(WATER_DEBUG_INFO, () => ({
       ...patch.info(),
+      // The waterFieldSync switch, and the terrain blocks the world has loaded (still streaming in while it changes:
+      // gfx-ab's warm waits for two equal readings).
+      fieldSync,
+      terrainBlocks: rt.env().terrainBlocks().size,
       field: field
         ? { blocks: field.field.blockCount(), queue: field.queued, idle: field.idle, size: field.size, generation: field.generation, lastMs: fieldMs, syncMs }
         : null,

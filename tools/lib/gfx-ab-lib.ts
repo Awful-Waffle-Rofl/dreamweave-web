@@ -443,6 +443,12 @@ export const warmPendingJs = (look: SceneLook | null): string => `(() => {
   const i = d.info();
   if (Object.keys(i).some((k) => i[k] !== null && typeof i[k] === 'object' && i[k].pending === true)) return false;
   const wa = i.water && typeof i.water === 'object' ? i.water : null;
+  // Terrain still streaming in: the loaded block count must read the same on two consecutive polls.
+  if (wa && typeof wa.terrainBlocks === 'number') {
+    const prev = window.__gfxabTerrainBlocks;
+    window.__gfxabTerrainBlocks = wa.terrainBlocks;
+    if (prev !== wa.terrainBlocks) return false;
+  }
   // The water field ingests the loaded blocks a budgeted slice per frame (1 ms), from scratch whenever water is turned on
   // (Classic frees it, and every capture task ends in Classic). The mirror's gate and H read the field: on a half-built
   // field the gate sees a fraction of the water, and the shore and flow textures go on changing inside the capture task.
@@ -453,6 +459,12 @@ export const warmPendingJs = (look: SceneLook | null): string => `(() => {
   // 'compiling' or 'error' frame is not, even with the count at 0; a warm that never settles fails at the timeout.
   return !(m.pendingCompiles > 0) && m.reason !== 'compiling' && m.reason !== 'error';
 })()`;
+/**
+ * The last page action of a run (gfx-ab.ts cleanup, best effort, before the page closes): every debug switch the run
+ * set, the harness switches included, back to DEBUG_DEFAULTS (the shipped values). Answers the switches still set.
+ */
+export const END_OF_RUN_JS = `(() => { ${APPLY_VARIANT_JS} try { resetDebug(${JSON.stringify(DEBUG_DEFAULTS)}); } catch (_) {} return Object.keys(window.__gfxabDebug || {}); })()`;
+
 /** The warm step for a scene without a fixed view (and the cost phase, which measures the live view). */
 export const WARM_PENDING_JS = warmPendingJs(null);
 
@@ -936,7 +948,7 @@ export function renderMarkdown(r: Report): string {
     const pct = (x: number | undefined) => (x === undefined ? '-' : f(100 * x, 2));
     for (const m of mirrors) {
       // The shares are the gate's last estimate: only a row the gate decided (or let through) is about this view.
-      const gated = ['rendered', 'reused', 'compiling', 'occluded', 'too-little'].includes(m.mirror!.reason);
+      const gated = ['rendered', 'reused', 'compiling', 'occluded', 'too-little', 'nothing-to-draw'].includes(m.mirror!.reason);
       const share = m.mirror!.visibleFraction === undefined || !gated ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
       out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} | ${share} |`);
     }
