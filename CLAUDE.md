@@ -94,6 +94,15 @@ Read `NOTICE.md` for what this fork is and is not.
   `--timeout-ms`. On a timeout, SIGINT or SIGTERM a Windows browser is stopped and its `%TEMP%\glsl-check-*` folder
   removed, which takes a few seconds, so keep the outer `timeout -k` grace at 30 s. A new patch family adds a provider
   to `PROVIDERS` in that file. Its pure parts and exit codes have a selftest: `npx tsx tools/glsl-compile-check.selftest.ts`.
+- Perf checks follow the tiered standard in `docs/performance-budgets.md` ("Perf testing standard"): every
+  renderer/world/streaming/gfx PR runs `npx tsx tools/draw-census.ts --check` (Node, seconds, no live stack); a
+  live run happens only when the cost is of a kind the census cannot see, using that section's one-line table, in
+  its own worktree and account, in the background with a time budget; the full `measure-perf --ratchet` and
+  `perf-soak` run once per batch, not per PR.
+- Some gfx code budgets its per-frame work by wall time (the horizon ring builds against a 2 ms budget), so a
+  Node render of the same scene is not deterministic unless the clock is virtual: two draw-census runs differed by
+  1-2 `dw-horizon-sector` draws until `tools/lib/draw-census-lib.ts` replaced `performance.now` during a run [obs
+  draw-census build, 2026-12-03]. Any new Node tool that renders and compares counts needs the same clock.
 
 ## Enhanced graphics (dreamweave/gfx)
 

@@ -16,6 +16,55 @@ visual change — if the screenshots differ, it's not a perf fix, it's a
 regression. If a genuine fidelity/perf tradeoff ever seems necessary, file it
 with evidence and STOP — Jake decides.
 
+## Perf testing standard: which check a change runs (2026-12-03)
+
+Live GPU runs cost a game server, a browser, an account lock and often 30+ minutes each, and they
+block other sessions. Most renderer changes move counted work (draw calls, scene nodes walked,
+render passes), which a browser-free check measures exactly in seconds. So a change runs the
+cheapest tier that can see its cost, and live runs are the exception, not the close-out ritual.
+
+**Tier 0 - every PR touching renderer, world, streaming or gfx code. Required, no live stack.**
+- `npx tsx tools/draw-census.ts --check`: draws per heading by bucket, matrix-walk node visits and
+  render passes per preset at Holtburg, from the real DATs and the shipped scene code (Node only,
+  local, deterministic). Exit 3 means a count rose: fix it, or land the rise deliberately with
+  `--update-baseline` and put the diff in the PR body. A fall prints "improved": update the
+  baseline in the same PR so the gain is locked in.
+- A function-level CPU fix also gets an operation-count vitest (work removed, output identical),
+  the shape of the 2026-11-15 fixes below, mutation-proved: break the fix, watch the test fail.
+- The fidelity covenant above is unchanged: a fix that can change pixels still needs its pixel A/B.
+
+**Tier 1 - one narrow live run, only when the cost is of a kind the census cannot see.**
+The census does not see GC and allocation, game-code JS (animation, physics, network, UI, picking),
+GPU shader / fill / overdraw cost, texture upload and program-link stalls, particles, nametags,
+moving or spawning objects, dynamic resolution, or time of day and weather. A change whose cost is
+one of those runs the narrowest tool once:
+
+| change | run |
+|---|---|
+| new or changed shader, new GPU pass, gfx effect | `tools/gfx-ab.ts --skip-ab --scenes holtburg-noon --presets <touched> --frames 120 --rounds 1` |
+| per-frame game-code JS | `tools/perf-profile.ts --secs 6 --throttle 4 --yaw 210` |
+| hitches, streaming, loading | `tools/hitch-probe.ts` at the one POI the change touches |
+| memory, caches, disposal | `tools/perf-soak.ts --stops 3` |
+
+Rules for every live run: its own pinned worktree, its own account (`AC_ACCOUNT`, or the tool's
+default `PERF_ACCOUNT` in tools/lib/account-lock.ts, never an account a person is playing on),
+started in the background with a stated time budget, and one live run at a time on the machine.
+
+**Tier 2 - once per batch, not per PR.** The full `tools/measure-perf.ts --ratchet --throttle 4`
+and `tools/perf-soak.ts --stops 8` run once over a batch of merged perf-relevant work (before a
+release round, or when a batch of renderer PRs has landed), from one worktree at origin/main. A
+regression found there is bisected with Tier 0 first, because the census answers in seconds.
+
+**After release:** compare prod telemetry's per-phase work (`workMedianMs` and the phase split)
+for the release's sessions against the previous release. That is the only number that comes from
+players' own hardware.
+
+**Keeping the census honest.** It mirrors main.ts's world wiring, so it can drift from the game.
+`tools/draw-census-live.ts` re-calibrates it against the in-browser draw census (12 headings at
+Holtburg; total within 5% per heading, buckets of 20+ draws within 10% or 5 draws). Re-run it when
+the census JSON warns that its calibration is more than 50 commits old, and whenever a change
+alters how main.ts builds the world.
+
 ## Bars
 
 **Real GPU (the actual bar, measured on the dev machine, visible tab):**
@@ -220,8 +269,9 @@ parameter that is churning.
   NEVER compare frame times across renderers. Render metrics, `renderJs`
   and the census ARE comparable; `estimatedRealGpu` is the fps-flavoured
   number to quote.
-- Any cycle touching renderer/world/streaming code runs it with `--ratchet`
-  before close; exit code 2 (a >10% regression on any budget metric, or a
+- It is a Tier 2 (once per batch) run under the testing standard above, not a
+  per-PR close-out; per PR, `tools/draw-census.ts --check` is the gate. When it
+  does run with `--ratchet`, exit code 2 (a >10% regression on any budget metric, or a
   `no-baseline` verdict at a new location) blocks the close until explained
   or fixed. Quote the `estimatedRealGpu` fps and the census deltas in the
   close note, not just draw calls.
@@ -315,7 +365,7 @@ parameter that is churning.
 
 ## Memory soak + CPU profile (2026-09-30)
 
-- `npx tsx tools/perf-soak.ts --stops 8` (real GPU; on AC or above 20% battery: Chrome's Energy Saver caps fps at 30 only at 20% or lower by default, and the 2026-09-30 flat 30 fps was at 10% battery) runs before closing any task that touched renderer/world/streaming code, and as the PERF discovery lens. **Budget:** at the end of the route (after the forced GC), GPU textures and geometries must be within 25% of their start, and the process-tree RSS must not grow more than 1 GB. A metric that climbs at every stop and stays up is a leak: find its owner (docs/perf-pass-2026-09-30.md has the Texture.needsUpdate stack-hook recipe) and fix it the same cycle.
+- `npx tsx tools/perf-soak.ts --stops 8` (real GPU; on AC or above 20% battery: Chrome's Energy Saver caps fps at 30 only at 20% or lower by default, and the 2026-09-30 flat 30 fps was at 10% battery) runs once per batch of renderer/world/streaming work (Tier 2 of the testing standard above; `--stops 3` for a single memory-touching change), and as the PERF discovery lens. **Budget:** at the end of the route (after the forced GC), GPU textures and geometries must be within 25% of their start, and the process-tree RSS must not grow more than 1 GB. A metric that climbs at every stop and stays up is a leak: find its owner (docs/perf-pass-2026-09-30.md has the Texture.needsUpdate stack-hook recipe) and fix it the same cycle.
 - `npx tsx tools/perf-profile.ts` gives the top main-thread self-time functions and the per-process RSS split (renderer / browser / GPU, and the ArrayBuffer backing store). Use it for any fps or hitch finding before changing code.
 - Commit both JSONs under verification/perf/ with the cycle's evidence.
 
