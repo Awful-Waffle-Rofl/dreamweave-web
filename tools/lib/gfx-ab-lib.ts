@@ -5,6 +5,7 @@
  */
 import { NO_EFFECTS, type GfxEffects, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+import { TIER_ROWS } from '../../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { EXPECT_TABLES, resolveExpect, type GfxCapture, type GfxExpectation, type GfxExpectRow, type GfxSceneSel } from './gfx-ab-expect/index.ts';
 
 export const ALL_PRESETS: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
@@ -36,6 +37,13 @@ export interface SceneDef {
    * between two logins and drifted within each, and was identical in both with the emitters hidden (HIDE_SKY_EMITTERS_JS).
    */
   skyEmitters?: 'hidden';
+  /**
+   * The graphics tier whose option rows (qualityTiers.ts TIER_ROWS: texture detail, filtering, draw distance, detail
+   * textures, degrade) the scene is captured under, so its frames match what a player on that tier sees. Applied once
+   * after the teleport, before any warm (pinSceneTier), with the restream and the HiFi DAT mount waited out; the
+   * profile's own options come back at the end of the run (END_OF_RUN_JS). Unset: the profile's options, as before.
+   */
+  textureTier?: GfxPreset;
 }
 
 export interface SceneLook { az: number; alt: number; hfov: number }
@@ -510,7 +518,86 @@ export const warmPendingJs = (look: SceneLook | null): string => `(() => {
  * The last page action of a run (gfx-ab.ts cleanup, best effort, before the page closes): every debug switch the run
  * set, the harness switches included, back to DEBUG_DEFAULTS (the shipped values). Answers the switches still set.
  */
-export const END_OF_RUN_JS = `(() => { ${APPLY_VARIANT_JS} try { resetDebug(${JSON.stringify(DEBUG_DEFAULTS)}); } catch (_) {} return Object.keys(window.__gfxabDebug || {}); })()`;
+/**
+ * Page-side, spliced in: the option rows a tier pins, through the page's own setters (the ones GameUI's Config rows call;
+ * nothing is saved to the profile). `save` reads the live values so the run can put them back.
+ */
+export const TIER_OPTIONS_JS = `const gfxabTierOptions = {
+  save: (ac) => {
+    const v = ac.textureSamplerPrefs.values;
+    return {
+      tex: { textureFiltering: v.textureFiltering, landscapeTextureDetail: v.landscapeTextureDetail, environmentTextureDetail: v.environmentTextureDetail },
+      building: ac.detailTexturing.isEnabled, landscape: ac.detailTexturing.isLandscapeEnabled,
+      degrade: { ...ac.degradeLod.prefs }, draw: ac.landscapeDrawDistance,
+    };
+  },
+  apply: (ac, r) => {
+    ac.setTexturePrefs({ textureFiltering: r.textureFiltering, landscapeTextureDetail: r.landscapeTextureDetail, environmentTextureDetail: r.environmentTextureDetail });
+    ac.setDetailTexturing(r.buildingDetailTextures);
+    ac.setLandscapeDetailTexturing(r.landscapeDetailTextures);
+    ac.setDegradePrefs({ adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias, degradeDistance: r.degradeDistance });
+    ac.setLandscapeDrawDistance(r.landscapeDrawDistance);
+  },
+  restore: (ac, p) => {
+    ac.setTexturePrefs(p.tex);
+    ac.setDetailTexturing(p.building);
+    ac.setLandscapeDetailTexturing(p.landscape);
+    ac.setDegradePrefs(p.degrade);
+    ac.setLandscapeDrawDistance(p.draw);
+  },
+};`;
+
+/** The rows a tier pins, as the page setters take them (TIER_ROWS: every row, whether or not the era's menu shows it). */
+export function tierRows(tier: GfxPreset): Readonly<Record<string, number | boolean>> {
+  return TIER_ROWS[tier];
+}
+
+/**
+ * Page expression: pin `tier`'s option rows. The first pin of a run saves the profile's live options in
+ * window.__gfxabTierPrior (a later scene's pin keeps that first save); the settled wait starts over.
+ */
+export const applyTextureTierJs = (tier: GfxPreset): string => `(() => { ${TIER_OPTIONS_JS}
+  const ac = window.__ac;
+  if (!window.__gfxabTierPrior) window.__gfxabTierPrior = gfxabTierOptions.save(ac);
+  gfxabTierOptions.apply(ac, ${JSON.stringify(tierRows(tier))});
+  delete window.__gfxabTierBlocks;
+  return true;
+})()`;
+
+/**
+ * Page expression, polled: the pinned tier has settled. Very High environment textures need the HiFi DAT mounted (the
+ * setter starts the mount), and the draw distance restreams terrain: the loaded terrain block count must read the same on
+ * two polls in a row (polled a second apart), as WARM_PENDING_JS's rule does.
+ */
+export const textureTierSettledJs = (tier: GfxPreset): string => `(() => {
+  const ac = window.__ac;
+  if (${tierRows(tier).environmentTextureDetail === 0 ? 'true' : 'false'} && !ac.textureSamplerPrefs.highResMounted) return false;
+  const d = ac.gfxDebug; const w = d && typeof d.info === 'function' ? d.info().water : null;
+  const n = w && typeof w.terrainBlocks === 'number' ? w.terrainBlocks : null;
+  if (n === null) return true;
+  const last = window.__gfxabTierBlocks; window.__gfxabTierBlocks = n;
+  return last === n && n > 0;
+})()`;
+
+/**
+ * Pin a scene's textureTier (SceneDef.textureTier) and wait for it to settle. A scene without one: nothing at all, as
+ * before. False when the wait timed out.
+ */
+export async function pinSceneTier(page: WarmPage, sc: Pick<SceneDef, 'textureTier'>): Promise<boolean> {
+  if (!sc.textureTier) return true;
+  await page.evaluate(applyTextureTierJs(sc.textureTier));
+  return page.waitFor(textureTierSettledJs(sc.textureTier));
+}
+
+/**
+ * End of run: every debug switch back at its default, then (best effort) the options a textureTier pin replaced back
+ * to the profile's own. Returns the switches left set.
+ */
+export const END_OF_RUN_JS = `(() => { ${APPLY_VARIANT_JS} ${TIER_OPTIONS_JS}
+  try { resetDebug(${JSON.stringify(DEBUG_DEFAULTS)}); } catch (_) {}
+  try { const p = window.__gfxabTierPrior; if (p) { delete window.__gfxabTierPrior; gfxabTierOptions.restore(window.__ac, p); } } catch (_) {}
+  return Object.keys(window.__gfxabDebug || {});
+})()`;
 
 /** The warm step for a scene without a fixed view (and the cost phase, which measures the live view). */
 export const WARM_PENDING_JS = warmPendingJs(null);

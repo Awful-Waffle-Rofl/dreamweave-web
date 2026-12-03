@@ -7,13 +7,14 @@ import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
-import { WATER_ROWS } from './lib/gfx-ab-expect/water.ts';
+import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
+import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
 import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -757,6 +758,78 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const control = EXPECT_TABLES.skybright.flatMap((t) => t.rows).find((r) => r.b === 'fx:bloom+bloomSkyMask=0' && r.expect === 'differs');
   const controlScene = skyScenes.find((sc) => sc.name === control?.scene);
   eq('skybright control: on a bright Sunny group (4), emitters hidden, floor 1', [control?.scene, controlScene?.dayGroup, controlScene?.skyEmitters, control?.minPctOver], ['holtburg-noon-clouds-bright', 4, 'hidden', 1]);
+}
+
+// --- SceneDef.textureTier: a scene's tier option rows, pinned after the teleport and put back at the end of the run ---
+{
+  const fakeAc = () => {
+    const calls: unknown[][] = [];
+    const ac = {
+      calls,
+      textureSamplerPrefs: { values: { textureFiltering: 1, landscapeTextureDetail: 2, environmentTextureDetail: 1, extra: 9 }, highResMounted: false },
+      detailTexturing: { isEnabled: false, isLandscapeEnabled: false },
+      degradeLod: { prefs: { degradeDistance: 50, adaptiveDegradeBias: 0, adaptiveDegrade: true } },
+      landscapeDrawDistance: 8,
+      blocks: 40,
+      gfxDebug: { info: () => ({ water: { terrainBlocks: ac.blocks } }) },
+      setTexturePrefs: (p: unknown) => calls.push(['tex', p]),
+      setDetailTexturing: (on: unknown) => calls.push(['building', on]),
+      setLandscapeDetailTexturing: (on: unknown) => calls.push(['landscape', on]),
+      setDegradePrefs: (p: unknown) => calls.push(['degrade', p]),
+      setLandscapeDrawDistance: (n: unknown) => calls.push(['draw', n]),
+    };
+    return ac;
+  };
+  const run = (window: Record<string, unknown>, js: string) => JSON.parse(JSON.stringify(runInNewContext(js, { window, Math }) ?? null));
+  const ac = fakeAc(); const window: Record<string, unknown> = { __ac: ac };
+  const H = TIER_ROWS.high;
+  run(window, applyTextureTierJs('high'));
+  eq('textureTier: the High rows reach every page setter, in one pass', JSON.parse(JSON.stringify(ac.calls)), [
+    ['tex', { textureFiltering: H.textureFiltering, landscapeTextureDetail: H.landscapeTextureDetail, environmentTextureDetail: H.environmentTextureDetail }],
+    ['building', H.buildingDetailTextures], ['landscape', H.landscapeDetailTextures],
+    ['degrade', { adaptiveDegrade: H.adaptiveDegrade, adaptiveDegradeBias: H.adaptiveDegradeBias, degradeDistance: H.degradeDistance }],
+    ['draw', H.landscapeDrawDistance],
+  ]);
+  eq('textureTier: tierRows is the qualityTiers table itself', tierRows('high'), TIER_ROWS.high);
+  const prior = { tex: { textureFiltering: 1, landscapeTextureDetail: 2, environmentTextureDetail: 1 }, building: false, landscape: false, degrade: { degradeDistance: 50, adaptiveDegradeBias: 0, adaptiveDegrade: true }, draw: 8 };
+  eq('textureTier: the first pin saves the profile\'s live options', JSON.parse(JSON.stringify(window.__gfxabTierPrior)), prior);
+  ac.landscapeDrawDistance = 15; ac.textureSamplerPrefs.values.landscapeTextureDetail = 0;
+  run(window, applyTextureTierJs('medium'));
+  eq('textureTier: a later scene\'s pin keeps the first save (the profile\'s, not the previous scene\'s)', JSON.parse(JSON.stringify(window.__gfxabTierPrior)), prior);
+  // Settled: High wants the HiFi DAT mounted, then the same terrain count on two polls in a row.
+  const w2: Record<string, unknown> = { __ac: fakeAc() }; const ac2 = w2.__ac as ReturnType<typeof fakeAc>;
+  run(w2, applyTextureTierJs('high'));
+  const settled = () => run(w2, textureTierSettledJs('high'));
+  eq('textureTier settled: not before the HiFi DAT is mounted', [settled(), settled()], [false, false]);
+  ac2.textureSamplerPrefs.highResMounted = true;
+  const polls = [settled(), settled()];
+  ac2.blocks = 55;
+  polls.push(settled(), settled());
+  eq('textureTier settled: then two equal terrain counts in a row (a restream resets it)', polls, [false, true, false, true]);
+  run(w2, applyTextureTierJs('high'));
+  eq('textureTier settled: a new pin forgets the last count', settled(), false);
+  const w3: Record<string, unknown> = { __ac: fakeAc() };
+  run(w3, applyTextureTierJs('medium'));
+  eq('textureTier settled: Medium (environment detail not Very High) needs no HiFi DAT', [run(w3, textureTierSettledJs('medium')), run(w3, textureTierSettledJs('medium'))], [false, true]);
+  // End of run: the saved options go back through the same setters, once; no pin, no setter call.
+  ac.calls.length = 0;
+  run(window, END_OF_RUN_JS);
+  eq('END_OF_RUN_JS: puts the profile\'s options back after a pin, and forgets them', [JSON.parse(JSON.stringify(ac.calls)), '__gfxabTierPrior' in window], [[
+    ['tex', prior.tex], ['building', false], ['landscape', false], ['degrade', prior.degrade], ['draw', 8],
+  ], false]);
+  ac.calls.length = 0;
+  run(window, END_OF_RUN_JS);
+  eq('END_OF_RUN_JS: with no pin it touches no option', ac.calls.length, 0);
+  // pinSceneTier: a scene without textureTier does nothing at all; with one, the pin then the settled wait.
+  const seen: string[] = [];
+  const page = { evaluate: async (js: string) => { seen.push(js === applyTextureTierJs('high') ? 'apply:high' : 'other'); return true; }, waitFor: async (js: string) => { seen.push(js === textureTierSettledJs('high') ? 'wait:high' : 'other'); return true; } };
+  const none = await pinSceneTier(page, {});
+  eq('pinSceneTier: no textureTier, no page call at all', [none, seen.length], [true, 0]);
+  const one = await pinSceneTier(page, { textureTier: 'high' });
+  eq('pinSceneTier: with one, the pin and then the settled wait', [one, seen], [true, ['apply:high', 'wait:high']]);
+  const timedOut = await pinSceneTier({ evaluate: async () => true, waitFor: async () => false }, { textureTier: 'high' });
+  eq('pinSceneTier: a wait that times out answers false (the runner throws)', timedOut, false);
+  eq('textureTier: every water scene pins High (the owner\'s setting); the stock scenes pin nothing', [WATER_TABLE.scenes!.map((sc) => sc.textureTier), SCENES.map((sc) => sc.textureTier ?? null)], [['high', 'high', 'high', 'high', 'high'], SCENES.map(() => null)]);
 }
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }

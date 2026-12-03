@@ -22,7 +22,9 @@
  *    Standing on the low shore at local (6, 66), cell cx 0, cy 2 -> 3 = 0x03, z = 1.0, looking north-north-west (az 345, 100 degrees
  *    wide) the frame holds open sea, the 170 m cliff of 0xE7D4 about 400 m out (bearing about 335) and, at its right edge, the 94 m
  *    hills of 0xE8D2 about 50 m out.
- * Dusk is a clock of 0.72 (noon is 0.5; the sun is low).
+ * Dusk is a clock of 0.72 (noon is 0.5; the sun is low). Every water scene pins the High tier's option rows (textureTier:
+ * Very High landscape and environment texture detail, anisotropic filtering, draw distance 15 and detail textures on),
+ * the owner's own setting, so the captures use the texture path players on High see.
  *
  * Night (the moon glint, owner ruling 2026-12-03): the same two places at a clock of 0.16, before dawn. Measured on the EoL
  * DATs (headless SkyboxRenderer, every day group alike): the moons are up only between 0.02 and 0.23, and at 0.16 Moon A
@@ -38,28 +40,28 @@ import type { GfxExpectRow, GfxExpectTable } from './types.ts';
 /** The Holtburg-area river at noon: the bank looking across the 28 m water to the far bank. */
 export const HOLTBURG_RIVER_NOON: SceneDef = {
   name: 'holtburg-river-noon', teleport: '@teleloc 0xADB4002B [140 66 31.5] 0.8290 0 0 0.5592', timeOfDay: 0.5,
-  look: { az: 292, alt: -4, hfov: 80 },
+  look: { az: 292, alt: -4, hfov: 80 }, textureTier: 'high',
 };
 /** The 0 m sea coast at noon, looking across the water toward the cliff. */
 export const COAST_NOON: SceneDef = {
   name: 'coast-noon', teleport: '@teleloc 0xE8D20003 [6 66 1] 0.9914 0 0 0.1305', timeOfDay: 0.5,
-  look: { az: 345, alt: 0, hfov: 100 },
+  look: { az: 345, alt: 0, hfov: 100 }, textureTier: 'high',
 };
 /** The same coast at dusk (the low sun: the glint and sky tint). */
 export const COAST_DUSK: SceneDef = {
   name: 'coast-dusk', teleport: '@teleloc 0xE8D20003 [6 66 1] 0.9914 0 0 0.1305', timeOfDay: 0.72,
-  look: { az: 345, alt: 0, hfov: 100 },
+  look: { az: 345, alt: 0, hfov: 100 }, textureTier: 'high',
 };
 
 /** The river before dawn, both moons up over the water (the moon glint). */
 export const HOLTBURG_RIVER_NIGHT: SceneDef = {
   name: 'holtburg-river-night', teleport: '@teleloc 0xADB4002B [140 66 31.5] 0.8290 0 0 0.5592', timeOfDay: 0.16,
-  look: { az: 305, alt: -25, hfov: 80 },
+  look: { az: 305, alt: -25, hfov: 80 }, textureTier: 'high',
 };
 /** The coast before dawn, looking out to sea under the moons. */
 export const COAST_NIGHT: SceneDef = {
   name: 'coast-night', teleport: '@teleloc 0xE8D20003 [6 66 1] 0.9914 0 0 0.1305', timeOfDay: 0.16,
-  look: { az: 320, alt: -20, hfov: 100 },
+  look: { az: 320, alt: -20, hfov: 100 }, textureTier: 'high',
 };
 
 /** The judged floors (percent of pixels over the tolerance), from the plan's table. */

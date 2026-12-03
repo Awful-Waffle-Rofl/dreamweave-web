@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, pinSceneTier, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   newSceneReport, rowsForScene, runScenes, variantJs, variantSpec, warmOrder, warmVariantJs,
   type CaptureMirrorState, type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
@@ -276,6 +276,11 @@ async function main(): Promise<number> {
     for (const sc of scenes) {
       if (here !== sc.teleport) { log(`teleport: ${sc.name}`); await teleportTo(page, sc, opts.settleMs); here = sc.teleport; }
       const pin = await freezeWorld(page, sc);
+      // SceneDef.textureTier: the tier's option rows, the restream and any HiFi DAT mount waited out before any warm.
+      const pg = page;
+      const tierPage = { evaluate: (js: string) => pg.evaluate(js), waitFor: (js: string) => waitFor(pg, js, { timeoutMs: 180_000, pollMs: 1000, reloadEveryMs: 0 }) };
+      if (!(await pinSceneTier(tierPage, sc))) throw new Error(`${sc.name}: texture tier ${sc.textureTier} did not settle in 180 s`);
+      if (sc.textureTier) log(`  texture tier ${sc.textureTier}`);
       await page.waitForTimeout(2500); // sky / lighting settle after the freeze
       const rep: SceneReport = newSceneReport(sc, pin);
 
