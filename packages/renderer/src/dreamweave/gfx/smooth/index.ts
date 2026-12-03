@@ -35,7 +35,9 @@
  *   `min( soft, retail )`, so the bound holds for any falloff and intensity, not only the ones tested.
  * Overlapping pool lights combine as `1 - ( 1 - a ) ( 1 - b )` per channel (`dwPxAdd`) instead of adding and
  * clamping, so where two torches' pools meet the light keeps thinning instead of flattening at white.
- * Hardware (dynamic) lights keep retail's `N.L / d` (0 on faces turned away) and fade out over the last quarter of
+ * DAT dynamic lights (`decay` above DAT_DYNAMIC_DECAY_THRESHOLD: an object's Setup light, a spell projectile's
+ * among them) take a soft knee over their own range instead, so their colour survives (PX_DYN_GAIN).
+ * Other hardware (dynamic) lights (the viewer light) keep retail's `N.L / d` (0 on faces turned away) and fade out over the last quarter of
  * their range instead of the cut; under the 1999 rule they keep its signed wrap. The vertex stage is untouched: Classic, Low and Medium still evaluate the retail term per vertex.
  *
  * The 1999 point rule: the uniform `dwPx1999` (set every frame from `pointLightRule.value`) selects the rule's range
@@ -51,7 +53,7 @@
  */
 import type * as THREE from 'three';
 import {
-  GLSL_POINT_LIGHT_STRUCT, RETAIL_LIGHT_POINT_RANGE, RETAIL_LIGHT_RANGE_ADJUST, RETAIL_STATIC_RANGE_SCALE, pointLightRule,
+  DAT_DYNAMIC_DECAY_THRESHOLD, GLSL_POINT_LIGHT_STRUCT, RETAIL_LIGHT_POINT_RANGE, RETAIL_LIGHT_RANGE_ADJUST, RETAIL_STATIC_RANGE_SCALE, pointLightRule,
 } from '../../../models/RetailLighting.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
@@ -86,6 +88,17 @@ export const PX_POOL_EXTRA_MAX_M = 4;
 export const PX_POOL_CORE = 0.45;
 /** The DAT intensity the gain is tuned at (every torch measured carries 100). */
 export const PX_POOL_REF_INTENSITY = 100;
+/**
+ * The gain of a DAT dynamic light (an object's Setup light: a spell projectile, a torch-bearer; `decay` carries its
+ * DAT intensity, see `retailDynamicLightDecay`). Retail's hardware term is `colour * I * N.L / d` with I = 100, so
+ * every channel saturates out to most of the range: on High that drew a flat white disc with a fade ring on the
+ * ceiling over a Flame Bolt ("spotlight", owner 2026-12-03), and the per-channel clamp turned any colour white.
+ * The DAT dynamic light now takes the soft pool's shape over its own range (no extra reach):
+ * `colour * ( 1 - exp( - PX_DYN_GAIN * ( I / 100 ) * max( N.L, 0 ) * W / ( 1 + ( d / C )^2 ) ) )`, which keeps the
+ * light's hue (one scalar per light, no per-channel clamp) and thins over metres: a falloff-8 bolt 2 m under a
+ * ceiling gives about 0.85 straight above it, about 0.3 five metres out and under 0.1 at eight.
+ */
+export const PX_DYN_GAIN = 2.5;
 /** A hardware light fades out from this fraction of its range to its range (retail cuts at the range). */
 export const PX_POOL_FADE_START = 0.75;
 /**
@@ -134,6 +147,13 @@ export const SMOOTH_POOL_FN = `	vec3 dwPxPool( const in PointLight light, const 
 		}
 		float R = r99 > 0.5 ? light.distance * ${glslFloat(RANGE_1999)} : light.distance;
 		if ( d >= R ) return vec3( 0.0 );
+		if ( light.decay > ${glslFloat(DAT_DYNAMIC_DECAY_THRESHOLD)} && r99 < 0.5 ) {
+			float xd = d / R;
+			float Wd = ( 1.0 - xd * xd ) * ( 1.0 - xd * xd );
+			float kd = d / ( ${glslFloat(PX_POOL_CORE)} * R );
+			float fd = 1.0 - exp( - ${glslFloat(PX_DYN_GAIN / PX_POOL_REF_INTENSITY)} * light.decay * max( nl, 0.0 ) * Wd / ( 1.0 + kd * kd ) );
+			return ( light.color / light.decay ) * fd;
+		}
 		float fade = 1.0 - smoothstep( ${glslFloat(PX_POOL_FADE_START)} * R, R, d );
 		return light.color * fade * ( r99 > 0.5 ? max( ( nl + ${glslFloat(WRAP_BIAS)} ) / ${glslFloat(WRAP_SCALE)}, 0.0 ) / max( d * d, 1.0 ) : max( nl, 0.0 ) / d );
 	}
@@ -184,6 +204,14 @@ export function pxPoolLight(light: PxPoolLight, p: readonly [number, number, num
   }
   const R = rule1999 ? light.distance * RANGE_1999 : light.distance;
   if (d >= R) return zero;
+  if (light.decay > DAT_DYNAMIC_DECAY_THRESHOLD && !rule1999) {
+    const x = d / R;
+    const W = (1 - x * x) * (1 - x * x);
+    const k = d / (PX_POOL_CORE * R);
+    const I = light.decay;
+    const f = 1 - Math.exp(-(PX_DYN_GAIN / PX_POOL_REF_INTENSITY) * I * Math.max(nl, 0) * W / (1 + k * k));
+    return [light.color[0] / I * f, light.color[1] / I * f, light.color[2] / I * f];
+  }
   const fade = 1 - smooth(PX_POOL_FADE_START * R, R, d);
   const g = fade * (rule1999 ? Math.max((nl + WRAP_BIAS) / WRAP_SCALE, 0) / Math.max(d * d, 1) : Math.max(nl, 0) / d);
   return [light.color[0] * g, light.color[1] * g, light.color[2] * g];

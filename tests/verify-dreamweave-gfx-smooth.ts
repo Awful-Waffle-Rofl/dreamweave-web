@@ -20,7 +20,7 @@ import {
   SMOOTH_POOL_FN, SMOOTH_STEP_ID, type PxPoolLight,
 } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
 import {
-  ac1999PointLight, applyRetailLighting, pointLightRule, retailHardwarePointLight, retailLightRange, retailStaticLightDecay,
+  ac1999PointLight, applyRetailLighting, pointLightRule, retailDynamicLightDecay, retailHardwarePointLight, retailLightRange, retailStaticLightDecay,
   retailStaticPointLight, setRetailShaderExtension, type Rgb,
 } from '../packages/renderer/src/models/RetailLighting.js';
 import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
@@ -259,6 +259,9 @@ const staticLight = (pos: Rgb, falloff: number, intensity = 100, colour: Rgb = W
   position: pos, color: [colour[0] * intensity, colour[1] * intensity, colour[2] * intensity], distance: retailLightRange(falloff), decay: retailStaticLightDecay(intensity),
 });
 const UP: Rgb = [0, 1, 0];
+/** A DAT dynamic light (an object's Setup light: decay = its intensity, colour = raw x intensity), as ObjectLights builds it. */
+const datDynamicLight = (position: Rgb, falloff: number, I = 100, raw: Rgb = [1, 1, 1]): PxPoolLight =>
+  ({ position, color: [raw[0] * I, raw[1] * I, raw[2] * I], distance: retailLightRange(falloff), decay: retailDynamicLightDecay(I) });
 const FLOOR = (x: number): Rgb => [x, 0, 0];
 /** Sample a profile along +x on the floor (normal up) at `step` metres, from 0 to `to`. */
 function profile(fn: (p: Rgb) => number, to: number, step = 0.01): number[] {
@@ -288,6 +291,7 @@ describe('Phase 5: the soft pool term', () => {
     for (const falloff of [2, 4, 7]) for (const I of [100, 37]) {
       lights.push(staticLight([0, 0, 0], falloff, I));
       lights.push({ position: [0, 0, 0], color: [0.9 * I / 40, 0.7 * I / 40, 0.5 * I / 40], distance: retailLightRange(falloff), decay: I === 100 ? 1 : 0 });
+      lights.push(datDynamicLight([0, 0, 0], falloff, I)); // a spell projectile's Setup light (the soft dynamic branch)
     }
     const dirs: Rgb[] = [[0, 1, 0], [0.6, 0.8, 0], [1, 0, 0], [0.6, -0.8, 0], [-0.3, 0, 0.9539392014169457], [-0.6, 0.8, 0], [-1, 0, 0]];
     let checked = 0, nonZero = 0;
@@ -449,6 +453,41 @@ describe('Phase 5: the soft pool term', () => {
     const hw: PxPoolLight = { position: lp, color: [2.25, 2.25, 2.25], distance: 15, decay: 1 };
     expect(pxPoolLight(hw, [15, 0, 0], N)[0]).toBe(0);
     expect(pxPoolLight(hw, [14.99, 0, 0], N)[0]).toBeLessThan(1e-4);
+  });
+
+  it('a spell projectile\'s light (DAT dynamic, I 100) under a ceiling: no white disc, its colour kept, thinning over metres (owner, 2026-12-03)', () => {
+    // A Flame Bolt (falloff 8) 2 m under the ceiling, tinted orange. The ceiling faces down at it.
+    const ORANGE: Rgb = [1.0, 0.55, 0.22], DOWN: Rgb = [0, -1, 0];
+    const L = datDynamicLight([0, -2, 0], 8, 100, ORANGE);
+    const at = (x: number): Rgb => pxPoolLight(L, FLOOR(x), DOWN);
+    // Retail's hardware term saturates every channel out to most of the range: white, a flat disc.
+    const retail = (x: number): number => Math.min(1, retailHardwarePointLight(FLOOR(x), DOWN, [0, -2, 0], ORANGE, 100, 8)[2]);
+    expect(retail(0)).toBe(1); expect(retail(6)).toBe(1);
+    const prof: number[] = [];
+    for (let x = 0; x <= 12; x += 0.05) {
+      const c = at(x);
+      prof.push(c[0]);
+      if (c[0] > 0) { // the hue survives: every channel in the tint's proportion, none saturated
+        expect([x, c[1] / c[0], c[2] / c[0]]).toEqual([x, expect.closeTo(0.55, 9), expect.closeTo(0.22, 9)]);
+        expect(c[0]).toBeLessThan(1);
+      }
+    }
+    for (let i = 1; i < prof.length; i++) expect(prof[i]).toBeLessThanOrEqual(prof[i - 1] + 1e-12);
+    expect(at(0)[0]).toBeGreaterThan(0.7);
+    expect(at(5)[0]).toBeGreaterThan(0.15); expect(at(5)[0]).toBeLessThan(0.5);
+    expect(at(8)[0]).toBeLessThan(0.12);
+    // No plateau: from 90 % to 10 % of the peak spans metres, not a rim.
+    const peak = prof[0], i90 = prof.findIndex((v) => v < 0.9 * peak), i10 = prof.findIndex((v) => v < 0.1 * peak);
+    expect((i10 - i90) * 0.05).toBeGreaterThan(4);
+    // Faces turned away stay dark (retail's N.L).
+    expect(pxPoolLight(L, FLOOR(1), [0, 1, 0])[0]).toBe(0);
+  });
+
+  it('a DAT dynamic light keeps the 1999 rule\'s term, and the viewer light (decay 1) is not one', () => {
+    const lp: Rgb = [0, 2, 0], L = datDynamicLight(lp, 8, 100);
+    for (const x of [0, 1, 3]) expect([x, pxPoolLight(L, FLOOR(x), UP, true)[0]]).toEqual([x, expect.closeTo(ac1999PointLight(FLOOR(x), UP, lp, 100, 8), 4)]);
+    expect(retailDynamicLightDecay(100)).toBe(100);
+    expect(retailDynamicLightDecay(0.5)).toBe(2); // a DAT light below the tag's floor still reads as one
   });
 
   it('a hardware light (the viewer light) is retail\'s N.L / d inside three quarters of its range', () => {

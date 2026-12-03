@@ -239,6 +239,20 @@ export function isRetailStaticLightDecay(decay: number): boolean {
   return decay < 0;
 }
 
+/**
+ * A DAT dynamic light (an object's Setup light, `state & 1` clear: a spell projectile, a torch-bearer) carries
+ * `decay = intensity` (at least DAT_DYNAMIC_DECAY_MIN), so Enhanced Graphics' per-pixel pool can tell it from the
+ * viewer light (decay 1) and recover its raw colour. Nothing else reads a positive decay: the retail term ignores
+ * it for hardware lights, and three's built-in materials take the D3D attenuation (`d3dLightsParsBegin`), which
+ * has no exponent.
+ */
+export const DAT_DYNAMIC_DECAY_MIN = 2;
+/** A positive decay above this marks a DAT dynamic light (the viewer light and other hardware lights keep 1). */
+export const DAT_DYNAMIC_DECAY_THRESHOLD = 1.5;
+export function retailDynamicLightDecay(intensity: number): number {
+  return Math.max(DAT_DYNAMIC_DECAY_MIN, Math.abs(intensity));
+}
+
 /** The env-cell static range as a fraction of the three.js `distance` (= the hardware Range). */
 export const RETAIL_STATIC_RANGE_SCALE = RETAIL_STATIC_LIGHT_FACTOR / RETAIL_LIGHT_RANGE_ADJUST;
 

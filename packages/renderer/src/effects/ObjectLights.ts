@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
-import { CELL_LIGHTING_KEY, eraLightColor, retailLightRange, retailStaticLightDecay } from '../models/RetailLighting.js';
+import { CELL_LIGHTING_KEY, eraLightColor, lightColourRule, retailDynamicLightDecay, retailLightRange, retailStaticLightDecay } from '../models/RetailLighting.js';
 
 /**
  * ObjectLights — a physics object's own Setup lights (BUG.server-object-setup-lights).
@@ -180,6 +180,7 @@ export function initObjectLights(
   lights: Iterable<LightInfo>,
   isStatic: boolean,
   sink: ObjectLightSink | null = defaultSink,
+  tint: ObjectLightTint = null,
 ): THREE.PointLight[] {
   destroyObjectLights(root, sink);
   const made: THREE.PointLight[] = [];
@@ -196,11 +197,12 @@ export function initObjectLights(
     // PrimD3DRender::config_hardware_light @ 0059ad30 — Diffuse = raw colour
     // bytes × intensity, Range = falloff × rangeAdjust (1.5), attenuation 1/d.
     // A static light carries the −intensity class tag (RetailLighting).
+    // A dynamic light's decay carries its DAT intensity (retailDynamicLightDecay) for the High per-pixel pool.
     const pl = new THREE.PointLight(
-      eraLightColor(info.color), // 1999: white at its intensity (lightColourRule)
+      tintedLightColor(info.color, tint), // 1999: white at its intensity (lightColourRule)
       info.intensity,
       retailLightRange(info.falloff),
-      isStatic ? retailStaticLightDecay(info.intensity) : 1,
+      isStatic ? retailStaticLightDecay(info.intensity) : retailDynamicLightDecay(info.intensity),
     );
     const o = info.viewerSpaceLocation.origin;
     pl.position.set(o.x / s, o.z / s, o.y / s); // AC (x,y,z) → three (x,z,y)
@@ -222,6 +224,19 @@ export function initObjectLights(
   if (made.length > 0) objectLights.set(root, made);
   if (holder instanceof ObjectLightCarrier) holder.sync();
   return made;
+}
+
+/**
+ * A colour (rgb 0..1) that replaces a WHITE DAT light's colour, or null. DreamWeave passes one for a spell
+ * projectile, whose Setup light is white in the dat for most elements (Flame, Frost, Force Bolt: 0xffffffff), so
+ * its glow takes the spell's colour. A coloured DAT light keeps its own colour, and the 1999 rule keeps white.
+ */
+export type ObjectLightTint = readonly [number, number, number] | null;
+
+/** The light's colour: the era's colour, or `tint` for a white DAT light under the colour rule. */
+export function tintedLightColor(argb: number, tint: ObjectLightTint): THREE.Color {
+  if (tint && (argb & 0xffffff) === 0xffffff && lightColourRule.value === 'rgb') return new THREE.Color().setRGB(tint[0], tint[1], tint[2]);
+  return eraLightColor(argb);
 }
 
 /** `CPartArray::DestroyLights` — remove the object's lights (and release them from the pool). */
@@ -250,10 +265,11 @@ export function syncObjectLights(
   lights: ReadonlyMap<number, LightInfo> | undefined,
   physicsState: number,
   sink: ObjectLightSink | null = defaultSink,
+  tint: ObjectLightTint | (() => ObjectLightTint) = null,
 ): void {
   const want = hasLightingOn(physicsState) && !!lights && lights.size > 0;
   const have = objectLightsOf(root).length > 0;
-  if (want && !have) initObjectLights(root, lights!.values(), (physicsState & PhysicsState.Static) !== 0, sink);
+  if (want && !have) initObjectLights(root, lights!.values(), (physicsState & PhysicsState.Static) !== 0, sink, typeof tint === 'function' ? tint() : tint);
   else if (!want && have) destroyObjectLights(root, sink);
 }
 

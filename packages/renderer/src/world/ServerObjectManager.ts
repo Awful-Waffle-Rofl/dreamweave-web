@@ -45,7 +45,7 @@ import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInterior
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
-import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw } from '../effects/ObjectLights.js';
+import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, type ObjectLightTint } from '../effects/ObjectLights.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
@@ -1072,6 +1072,9 @@ export class ServerObjectManager {
 
   /** An object's sequence was built (tryInitAnimation): the edition may configure it (DreamWeave: dreamweave/world/actionRootMotion.ts). */
   onAnimatedObjectReady: ((obj: ServerObject, mm: MotionManager) => void) | null = null;
+
+  /** The colour a white object light takes, per object (DreamWeave: dreamweave/gfx/lights/spellLightTint.ts). null: the dat's. */
+  objectLightTint: ((obj: ServerObject) => ObjectLightTint) | null = null;
 
   /**
    * Optional callback invoked just before a ServerObject's mesh is removed
@@ -2275,7 +2278,8 @@ export class ServerObjectManager {
     if (!obj.mesh || !obj.setupId) return;
     let lights;
     try { lights = this.setupModelRenderer.loadSetupModel(obj.setupId)?.lights; } catch { lights = undefined; }
-    syncObjectLights(obj.mesh, lights, obj.physicsState);
+    const tintOf = this.objectLightTint;
+    syncObjectLights(obj.mesh, lights, obj.physicsState, undefined, tintOf ? () => tintOf(obj) : null);
   }
 
   /**
