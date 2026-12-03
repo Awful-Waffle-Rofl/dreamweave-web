@@ -20,6 +20,7 @@ import {
   FIELD_STILL, FIELD_VERTEX_TEXEL_OFFSET, RUNNING_WATER_TYPE, WATER_MATERIAL_UNIFORMS, WATER_NOISE_PERIOD_M, WATER_UNIFORMS,
   type WaterLevel, type WaterUniformName,
 } from './contract.js';
+import { writeWaterMoonUniforms, type WaterMoonUniforms } from './moonGlint.js';
 
 // ------------------------------------------------------------------------------------------------ dummies
 
@@ -48,8 +49,11 @@ export const WATER_MIRROR_DUMMY: THREE.DataTexture = dummy([0, 0, 0, 0]);
 
 // ------------------------------------------------------------------------------------------------ singletons
 
-/** The shared uniform objects, by name (every WATER_UNIFORMS name except the per-material WATER_MATERIAL_UNIFORMS). */
-export interface WaterSharedUniforms {
+/**
+ * The shared uniform objects, by name (every WATER_UNIFORMS name except the per-material WATER_MATERIAL_UNIFORMS, and the
+ * WATER_MOON_UNIFORMS, which only tier 2 and 3 programs declare).
+ */
+export interface WaterSharedUniforms extends WaterMoonUniforms {
   dwWaTime: { value: number };
   dwWaLevel: { value: number };
   dwWaMirrorOn: { value: number };
@@ -92,6 +96,10 @@ export const waterUniforms: Readonly<WaterSharedUniforms> = Object.freeze({
   dwWaMirrorH: { value: 0 },
   dwWaCeil: { value: DW_LIGHT_CEILING_HDR },
   dwWaProbe: { value: 0 },
+  dwWaMoonDir0: { value: new THREE.Vector3(0, 1, 0) },
+  dwWaMoon0: { value: new THREE.Vector3() },
+  dwWaMoonDir1: { value: new THREE.Vector3(0, 1, 0) },
+  dwWaMoon1: { value: new THREE.Vector3() },
 });
 
 // Every shared contract name has a singleton (the per-material ones do not): a contract change fails loudly at load.
@@ -178,7 +186,7 @@ export function positiveMod(a: number, n: number): number {
   return ((a % n) + n) % n;
 }
 
-/** What the writer reads each frame (structural, so tests pass plain objects). */
+/** What the writer reads each frame (structural, so tests pass plain objects; the frame hook reuses one, frameInputs). */
 export interface WaterFrameInputs {
   /** env.cloudTime(): seconds of the sky's cloud clock (held by freezeTimeOfDay). */
   readonly time: number;
@@ -192,7 +200,14 @@ export interface WaterFrameInputs {
   readonly sky: GfxSkyColors | null;
   /** env.sun(), or null (no glint). */
   readonly sun: THREE.DirectionalLight | null;
+  /** env.skyObjects(), the moons' group (moonGlint.ts), or null/absent: no moon glint. */
+  readonly skyObjects?: THREE.Object3D | null;
+  /** env.indoorView() or env.sealedInterior(): no moon glint. */
+  readonly indoors?: boolean;
 }
+
+/** WaterFrameInputs with every field writable: the frame hook's one reused input object. */
+export type WaterFrameInputsMut = { -readonly [K in keyof WaterFrameInputs]: WaterFrameInputs[K] };
 
 const tmpDir = new THREE.Vector3();
 const tmpTarget = new THREE.Vector3();
@@ -224,6 +239,9 @@ export function writeWaterFrameUniforms(inp: WaterFrameInputs, u: Readonly<Water
   } else {
     u.dwWaSun.value.set(0, 0, 0);
   }
+  // The moon glint is Medium and High only: below that the colours stay 0 and the sky is never scanned.
+  if (inp.activeLevel >= 2) writeWaterMoonUniforms(inp.skyObjects ?? null, inp.indoors === true, inp.cameraX, inp.cameraY, inp.cameraZ, u);
+  else { u.dwWaMoon0.value.set(0, 0, 0); u.dwWaMoon1.value.set(0, 0, 0); }
   const src = fieldSource;
   if (src) {
     const xf = src.xf(inp.cameraX, inp.cameraZ);
@@ -244,6 +262,8 @@ export function writeWaterFrameUniforms(inp: WaterFrameInputs, u: Readonly<Water
 export function waterUniformsOff(u: Readonly<WaterSharedUniforms> = waterUniforms): void {
   u.dwWaLevel.value = 0;
   u.dwWaSun.value.set(0, 0, 0);
+  u.dwWaMoon0.value.set(0, 0, 0);
+  u.dwWaMoon1.value.set(0, 0, 0);
   u.dwWaField.value = WATER_FIELD_DUMMY;
   u.dwWaCells.value = WATER_CELLS_DUMMY;
   u.dwWaFieldXf.value.set(0, 0, 1, FIELD_VERTEX_TEXEL_OFFSET);

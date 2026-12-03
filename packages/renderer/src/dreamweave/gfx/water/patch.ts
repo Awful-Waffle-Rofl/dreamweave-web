@@ -22,10 +22,12 @@
  * Level 0 returns the retail sample and the retail colour unchanged.
  */
 import {
-  FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterUniformDecl,
+  FIELD_SPACING_M, WATER_DEFINES, WATER_NOISE_PERIOD_M, WATER_ROLE, WATER_UNIFORMS, waterMoonUniformDecls, waterUniformDecl,
   type WaterLevel, type WaterRole, type WaterUniformName,
 } from './contract.js';
-import { WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX, WATER_REFL_TINT } from './constants.js';
+import {
+  WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_L1_SKY_MIX, WATER_MOON_GLINT_POWER, WATER_REFL_TINT,
+} from './constants.js';
 
 // ------------------------------------------------------------------------------------------------ anchors
 
@@ -154,12 +156,21 @@ const [FOAM_LO, FOAM_HI] = WATER_FOAM_BAND;
 const FOAM_MID = (FOAM_LO + FOAM_HI) / 2;
 
 /**
- * The file-scope GLSL (uniforms and functions), the same text for every role and tier: the preprocessor picks the
- * parts by DW_WA_ROLE, DW_WA_TIER and DW_WA_RUNNING. Reads three's `viewMatrix` and `vViewPosition`, the map
- * uniforms (`map`, `acMipBias`), and the retail helpers `sRGBTransferOETF` / `acSRGBToLinear`.
+ * The moon glint (tiers 2 and 3 only, beside the sun glint and like it hidden by the mirror's coverage): one specular
+ * lobe per moon, WATER_MOON_GLINT_POWER wide, times the moon's glint colour (moonGlint.ts writes 0 for a hidden moon).
  */
-export function waterFragmentPars(): string {
-  return `${waterUniformDecls()}
+export const GLSL_WA_MOON_GLINT = `\tdl2 += ( pow( max( dot( r, dwWaMoonDir0 ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * dwWaMoon0 + pow( max( dot( r, dwWaMoonDir1 ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * dwWaMoon1 ) * ( 1.0 - mw );\n`;
+
+/**
+ * The file-scope GLSL (uniforms and functions). One text per tier group: the preprocessor picks the parts by
+ * DW_WA_ROLE, DW_WA_TIER and DW_WA_RUNNING, and tiers 2 and 3 alone also carry the moon glint's uniform declarations
+ * and its term, so the tier 1 (Low) text is exactly the text it had before the moon glint. Reads three's `viewMatrix`
+ * and `vViewPosition`, the map uniforms (`map`, `acMipBias`), and the retail helpers `sRGBTransferOETF` /
+ * `acSRGBToLinear`. `tier` defaults to 3 (the full text).
+ */
+export function waterFragmentPars(tier: WaterPatchTier = 3): string {
+  const moon = tier >= 2;
+  return `${waterUniformDecls()}${moon ? `\n${waterMoonUniformDecls()}` : ''}
 #define DW_WA_PERIOD ${f(WATER_NOISE_PERIOD_M)}
 #define DW_WA_SPACING ${f(FIELD_SPACING_M)}
 vec3 dwWaRel() {
@@ -293,7 +304,7 @@ void dwWaShade( inout vec3 outgoing, inout float alpha, vec3 light ) {
 	refl *= mix( vec3( 1.0 ), d / max( max( d.r, max( d.g, d.b ) ), 0.05 ), ${f(WATER_REFL_TINT)} * ( 1.0 - mw ) );
 	float fr = min( dwWaSchlick( dot( N, V ) ), ${f(WATER_FRESNEL_MAX)} );
 	vec3 dl2 = mix( d, refl, fr ) + pow( max( dot( r, dwWaSunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * dwWaSun * ( 1.0 - mw );
-	#if ${WATER_DEFINES.role} == 2
+${moon ? GLSL_WA_MOON_GLINT : ''}	#if ${WATER_DEFINES.role} == 2
 	float fw = dwWaFoamWeight( alpha, np, dist ) * ( 1.0 - dwWaCellSmooth( rel ) ) * dwWaFoam;
 	dl2 = mix( dl2, clamp( ${v3(L.foamColor)} * light, 0.0, 1.0 ), fw );
 	#endif
@@ -321,7 +332,7 @@ export function patchWaterFragment(fragmentShader: string, o: WaterPatchOptions)
     if (n !== 1) throw new WaterAnchorError(a, n);
   }
   let out = fragmentShader
-    .replace(WATER_PARS_ANCHOR, () => `${waterFragmentPars()}${WATER_PARS_ANCHOR}`)
+    .replace(WATER_PARS_ANCHOR, () => `${waterFragmentPars(o.tier)}${WATER_PARS_ANCHOR}`)
     .replace(WATER_SHADE_ANCHOR, () => `${WATER_SHADE_CALL}${WATER_SHADE_ANCHOR}`);
   if (o.role !== WATER_ROLE.landOverlay) out = out.replace(WATER_MAP_ANCHOR, () => WATER_MAP_CALL);
   return waterDefinesHeader(o) + out;

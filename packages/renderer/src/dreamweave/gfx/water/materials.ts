@@ -31,6 +31,7 @@ import { patchWaterFragment, type WaterPatchOptions, type WaterPatchRole, type W
 import { waterMaterials, type WaterMaterialRecord, type WaterMaterialRegistry } from './registry.js';
 import {
   waterFoamUniformOf, waterTintUniformOf, waterUniforms, waterUniformsOff, writeWaterFrameUniforms, type WaterSharedUniforms,
+  type WaterFrameInputsMut,
 } from './uniforms.js';
 
 type CompileHook = THREE.Material['onBeforeCompile'];
@@ -198,6 +199,8 @@ export interface WaterPatchFeature {
   before(ctx: GfxFrameContext): void;
   /** The `waterProbe` debug switch. */
   setProbe(on: boolean): void;
+  /** The `waterMoonGlint` debug switch (on by default; off writes no moon glint, the gfx-ab control). */
+  setMoonGlint(on: boolean): void;
   /** The patch part of `__ac.gfxDebug.info().water`. */
   info(): { level: WaterLevel; compiled: WaterLevel; patched: number; failed: number; suffixes: string[]; error: string | null; probe: boolean };
 }
@@ -207,6 +210,10 @@ export function createWaterPatchFeature(
   shared: Readonly<WaterSharedUniforms> = waterUniforms,
 ): WaterPatchFeature {
   let active: WaterLevel = 0;
+  let moonGlint = true;
+  const frameInputs: WaterFrameInputsMut = {
+    time: 0, activeLevel: 0, cameraX: 0, cameraY: 0, cameraZ: 0, sky: null, sun: null, skyObjects: null, indoors: false,
+  };
   return {
     lifecycle,
     get active() { return active; },
@@ -224,17 +231,23 @@ export function createWaterPatchFeature(
         const cam = ctx.camera;
         cam.updateMatrixWorld();
         const e = cam.matrixWorld.elements;
-        writeWaterFrameUniforms({
-          time: ctx.env.cloudTime(), activeLevel: active,
-          cameraX: e[12], cameraY: e[13], cameraZ: e[14],
-          sky: ctx.env.skyColors(), sun: ctx.env.sun(),
-        }, shared);
+        // One input object per feature, refilled each frame (no per-frame literal). The sky objects and the indoor
+        // test are read only where the moon glint can draw (Medium and High, the switch on).
+        const inp = frameInputs;
+        inp.time = ctx.env.cloudTime(); inp.activeLevel = active;
+        inp.cameraX = e[12]; inp.cameraY = e[13]; inp.cameraZ = e[14];
+        inp.sky = ctx.env.skyColors(); inp.sun = ctx.env.sun();
+        const moons = moonGlint && active >= 2;
+        inp.skyObjects = moons ? ctx.env.skyObjects() : null;
+        inp.indoors = moons && (ctx.env.indoorView() || ctx.env.sealedInterior());
+        writeWaterFrameUniforms(inp, shared);
       } catch (err) {
         waterUniformsOff(shared);
         throw err;
       }
     },
     setProbe(on) { shared.dwWaProbe.value = on ? 1 : 0; },
+    setMoonGlint(on) { moonGlint = on; },
     info() {
       const es = lifecycle.entries();
       return {

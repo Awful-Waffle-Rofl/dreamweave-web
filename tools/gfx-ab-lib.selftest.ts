@@ -7,13 +7,14 @@ import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
-import { WATER_ROWS } from './lib/gfx-ab-expect/water.ts';
+import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
+import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
 import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -104,7 +105,7 @@ eq('fx:watermirror-fullrate: high, ONLY watermirror on, the full-rate switch on 
 eq('fx:watermirror-all-levers: high, ONLY watermirror on, quarter res and terrain only on the shipped half rate (full rate stays off)', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true }]);
 eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
 eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water and haze probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync and foliageMipsSync, off as shipped)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water and haze probes off; the water moon glint on; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync and foliageMipsSync, off as shipped)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
@@ -631,15 +632,16 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
 {
   const w = EXPECT_TABLES.water;
   const table = w[w.length - 1];
-  eq('water: the table adds exactly the three scenes, by name', table.scenes?.map((s) => s.name), ['holtburg-river-noon', 'coast-noon', 'coast-dusk']);
+  eq('water: the table adds exactly the five scenes, by name', table.scenes?.map((s) => s.name), ['holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-river-night', 'coast-night']);
+  eq('water: the night scenes stand where the noon ones do, at 0.16 (both moons up, before the dawn glint ramp)', [table.scenes![3].teleport === table.scenes![0].teleport, table.scenes![4].teleport === table.scenes![1].teleport, table.scenes![3].timeOfDay, table.scenes![4].timeOfDay], [true, true, 0.16, 0.16]);
   eq('water: every scene is a @teleloc with a full cell id, finite coordinates and a look', table.scenes?.every((s) => /^@teleloc 0x[0-9A-F]{8} \[-?[\d.]+ -?[\d.]+ -?[\d.]+\] -?[\d.]+ 0 0 -?[\d.]+$/.test(s.teleport) && !!s.look), true);
   eq('water: the outdoor cell index of each teleloc is cx * 8 + cy + 1 of its own x and y', table.scenes?.map((s) => {
     const m = /^@teleloc 0x[0-9A-F]{4}([0-9A-F]{4}) \[(-?[\d.]+) (-?[\d.]+) /.exec(s.teleport)!;
     return parseInt(m[1], 16) === Math.floor(+m[2] / 24) * 8 + Math.floor(+m[3] / 24) + 1;
-  }), [true, true, true]);
+  }), [true, true, true, true, true]);
   eq('water: the two coast scenes share a place and differ only by the clock', [table.scenes![1].teleport === table.scenes![2].teleport, table.scenes![1].timeOfDay, table.scenes![2].timeOfDay], [true, 0.5, 0.72]);
   const known = [...runScenes('water').map((s) => s.name)];
-  eq('water: runScenes carries the three stock scenes and the three water ones', known, ['holtburg-noon', 'holtburg-midnight', 'dungeon', 'holtburg-river-noon', 'coast-noon', 'coast-dusk']);
+  eq('water: runScenes carries the three stock scenes and the five water ones', known, ['holtburg-noon', 'holtburg-midnight', 'dungeon', 'holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-river-night', 'coast-night']);
   eq('water: every row names a known scene', WATER_ROWS.every((r) => known.includes(r.scene)), true);
   const sceneNames = ['holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-noon', 'dungeon'];
   const pair = (a: string, b: string) => sceneNames.map((n) => { const r = WATER_ROWS.find((x) => x.scene === n && (x.a ?? 'classic') === a && x.b === b); return r ? [r.expect, r.minPctOver ?? null] : null; });
@@ -648,7 +650,16 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   eq('water rows: fx:water vs fx:waterdetail (differs, differs, any, any, identical)', pair('fx:water', 'fx:waterdetail'), [['differs', null], ['differs', null], ['any', null], ['any', null], ['identical', null]]);
   eq('water rows: fx:waterdetail vs fx:watermirror (differs, differs, any, identical, identical)', pair('fx:waterdetail', 'fx:watermirror'), [['differs', null], ['differs', null], ['any', null], ['identical', null], ['identical', null]]);
   eq('water rows: medium vs fx:high-shed (identical, identical, any, any, identical)', pair('medium', 'fx:high-shed'), [['identical', null], ['identical', null], ['any', null], ['any', null], ['identical', null]]);
-  eq('water: 25 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [25, true]);
+  eq('water: 32 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [32, true]);
+  const night = WATER_ROWS.filter((r) => r.scene.endsWith('-night'));
+  eq('water night rows: every moon-glint pair has its glint-off control on the same capture, report only; Low is identical with the switch off', [
+    night.filter((r) => r.a?.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.b, r.expect]),
+    night.filter((r) => r.b.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.expect]),
+    variantSpec('fx:waterdetail+waterMoonGlint=0').debug,
+  ], [[
+    ['holtburg-river-night', 'fx:waterdetail+waterMoonGlint=0', 'fx:waterdetail', 'any'], ['coast-night', 'fx:waterdetail+waterMoonGlint=0', 'fx:waterdetail', 'any'],
+    ['holtburg-river-night', 'fx:watermirror+waterMoonGlint=0', 'fx:watermirror', 'any'], ['coast-night', 'fx:watermirror+waterMoonGlint=0', 'fx:watermirror', 'any'],
+  ], [['holtburg-river-night', 'fx:water', 'identical']], { waterMoonGlint: false }]);
   const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
   eq('water: the plan keeps classic@end identical on every scene (base row)', plan.rows.filter((r) => r.b === 'classic@end').map((r) => [r.scene, r.expect]), [['*', 'identical']]);
   eq('water: captureOrder over the river scene lists the probe and the shed variant between classic and classic@end', (() => { const o = captureOrder(rowsForScene(plan.rows, 'holtburg-river-noon')); return [o[0], o[o.length - 1], o.includes('fx:water-probe'), o.includes('fx:high-shed')]; })(), ['classic', 'classic@end', true, true]);
@@ -748,6 +759,95 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const controlScene = skyScenes.find((sc) => sc.name === control?.scene);
   eq('skybright control: on a bright Sunny group (4), emitters hidden, floor 1', [control?.scene, controlScene?.dayGroup, controlScene?.skyEmitters, control?.minPctOver], ['holtburg-noon-clouds-bright', 4, 'hidden', 1]);
 }
+
+// --- SceneDef.textureTier: a scene's tier option rows, pinned after the teleport and put back at the end of the run ---
+{
+  const fakeAc = () => {
+    const calls: unknown[][] = [];
+    const ac = {
+      calls,
+      textureSamplerPrefs: { values: { textureFiltering: 1, landscapeTextureDetail: 2, environmentTextureDetail: 1, extra: 9 }, highResMounted: false },
+      detailTexturing: { isEnabled: false, isLandscapeEnabled: false },
+      degradeLod: { prefs: { degradeDistance: 50, adaptiveDegradeBias: 0, adaptiveDegrade: true } },
+      landscapeDrawDistance: 8,
+      blocks: 40,
+      gfxDebug: { info: () => ({ water: { terrainBlocks: ac.blocks } }) },
+      setTexturePrefs: (p: unknown) => calls.push(['tex', p]),
+      setDetailTexturing: (on: unknown) => calls.push(['building', on]),
+      setLandscapeDetailTexturing: (on: unknown) => calls.push(['landscape', on]),
+      setDegradePrefs: (p: unknown) => calls.push(['degrade', p]),
+      setLandscapeDrawDistance: (n: unknown) => calls.push(['draw', n]),
+    };
+    return ac;
+  };
+  const run = (window: Record<string, unknown>, js: string) => JSON.parse(JSON.stringify(runInNewContext(js, { window, Math }) ?? null));
+  const ac = fakeAc(); const window: Record<string, unknown> = { __ac: ac };
+  const H = TIER_ROWS.high;
+  run(window, applyTextureTierJs('high'));
+  eq('textureTier: the High rows reach every page setter, in one pass', JSON.parse(JSON.stringify(ac.calls)), [
+    ['tex', { textureFiltering: H.textureFiltering, landscapeTextureDetail: H.landscapeTextureDetail, environmentTextureDetail: H.environmentTextureDetail }],
+    ['building', H.buildingDetailTextures], ['landscape', H.landscapeDetailTextures],
+    ['degrade', { adaptiveDegrade: H.adaptiveDegrade, adaptiveDegradeBias: H.adaptiveDegradeBias, degradeDistance: H.degradeDistance }],
+    ['draw', H.landscapeDrawDistance],
+  ]);
+  eq('textureTier: tierRows is the qualityTiers table itself', tierRows('high'), TIER_ROWS.high);
+  const prior = { tex: { textureFiltering: 1, landscapeTextureDetail: 2, environmentTextureDetail: 1 }, building: false, landscape: false, degrade: { degradeDistance: 50, adaptiveDegradeBias: 0, adaptiveDegrade: true }, draw: 8 };
+  eq('textureTier: the first pin saves the profile\'s live options', JSON.parse(JSON.stringify(window.__gfxabTierPrior)), prior);
+  ac.landscapeDrawDistance = 15; ac.textureSamplerPrefs.values.landscapeTextureDetail = 0;
+  run(window, applyTextureTierJs('medium'));
+  eq('textureTier: a later scene\'s pin keeps the first save (the profile\'s, not the previous scene\'s)', JSON.parse(JSON.stringify(window.__gfxabTierPrior)), prior);
+  // Settled: High wants the HiFi DAT mounted, then the same terrain count on two polls in a row.
+  const w2: Record<string, unknown> = { __ac: fakeAc() }; const ac2 = w2.__ac as ReturnType<typeof fakeAc>;
+  run(w2, applyTextureTierJs('high'));
+  const settled = () => run(w2, textureTierSettledJs('high'));
+  eq('textureTier settled: not before the HiFi DAT is mounted', [settled(), settled()], [false, false]);
+  ac2.textureSamplerPrefs.highResMounted = true;
+  const polls = [settled(), settled()];
+  ac2.blocks = 55;
+  polls.push(settled(), settled());
+  eq('textureTier settled: then two equal terrain counts in a row (a restream resets it)', polls, [false, true, false, true]);
+  run(w2, applyTextureTierJs('high'));
+  eq('textureTier settled: a new pin forgets the last count', settled(), false);
+  const w3: Record<string, unknown> = { __ac: fakeAc() };
+  run(w3, applyTextureTierJs('medium'));
+  eq('textureTier settled: Medium (environment detail not Very High) needs no HiFi DAT', [run(w3, textureTierSettledJs('medium')), run(w3, textureTierSettledJs('medium'))], [false, true]);
+  // End of run: the saved options go back through the same setters, once; no pin, no setter call.
+  ac.calls.length = 0;
+  run(window, END_OF_RUN_JS);
+  eq('END_OF_RUN_JS: puts the profile\'s options back after a pin, and forgets them', [JSON.parse(JSON.stringify(ac.calls)), '__gfxabTierPrior' in window], [[
+    ['tex', prior.tex], ['building', false], ['landscape', false], ['degrade', prior.degrade], ['draw', 8],
+  ], false]);
+  ac.calls.length = 0;
+  run(window, END_OF_RUN_JS);
+  eq('END_OF_RUN_JS: with no pin it touches no option', ac.calls.length, 0);
+  // pinSceneTier: a scene without textureTier does nothing at all; with one, the pin then the settled wait.
+  const seen: string[] = [];
+  const page = { evaluate: async (js: string) => { seen.push(js === applyTextureTierJs('high') ? 'apply:high' : 'other'); return true; }, waitFor: async (js: string) => { seen.push(js === textureTierSettledJs('high') ? 'wait:high' : 'other'); return true; } };
+  const none = await pinSceneTier(page, {});
+  eq('pinSceneTier: no textureTier, no pin and no wait (only the restore of an earlier pin, a no-op without one)', [none, seen], [true, ['other']]);
+  seen.length = 0;
+  const one = await pinSceneTier(page, { textureTier: 'high' });
+  eq('pinSceneTier: with one, the pin and then the settled wait', [one, seen], [true, ['apply:high', 'wait:high']]);
+  const timedOut = await pinSceneTier({ evaluate: async () => true, waitFor: async () => false }, { textureTier: 'high' });
+  eq('pinSceneTier: a wait that times out answers false (the runner throws)', timedOut, false);
+  {
+    // A pinned scene, then an untiered one: the untiered scene gets the profile's options back, not the pin.
+    const ac4 = fakeAc(); const w4: Record<string, unknown> = { __ac: ac4 };
+    const page4 = { evaluate: async (js: string) => run(w4, js), waitFor: async () => true };
+    await pinSceneTier(page4, { textureTier: 'high' });
+    ac4.calls.length = 0;
+    await pinSceneTier(page4, {});
+    eq('pinSceneTier: an untiered scene after a pinned one restores the profile\'s options and forgets the save', [JSON.parse(JSON.stringify(ac4.calls)), '__gfxabTierPrior' in w4], [[
+      ['tex', prior.tex], ['building', false], ['landscape', false], ['degrade', prior.degrade], ['draw', 8],
+    ], false]);
+    ac4.calls.length = 0;
+    await pinSceneTier(page4, {});
+    eq('pinSceneTier: a second untiered scene touches no option', ac4.calls.length, 0);
+  }
+  eq('textureTier: every water scene pins High (the owner\'s setting); the stock scenes pin nothing', [WATER_TABLE.scenes!.map((sc) => sc.textureTier), SCENES.map((sc) => sc.textureTier ?? null)], [['high', 'high', 'high', 'high', 'high'], SCENES.map(() => null)]);
+}
+
+eq('mirrorKey: the moon glint switch compiles nothing, so it shares the mirror key (one warm, one task)', [mirrorKey('fx:watermirror') !== null, mirrorKey('fx:watermirror+waterMoonGlint=0') === mirrorKey('fx:watermirror')], [true, true]);
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');
