@@ -148,6 +148,7 @@ describe('worker tunnel protocol: message order', () => {
     expect(init.msg).toMatchObject({ type: 'init', mainTimeOrigin: MAIN_ORIGIN, cssW: 800, cssH: 600, dpr: 1 });
     expect(rig.side.inbox[2].msg).toEqual({
       type: 'begin', animStartMs: 10_000, gameFovDeg: 75, ambientScaleAtMount: 1.25, cssW: 800, cssH: 600, clock: { kind: 'live' },
+      mount: expect.any(Number),
     });
     const v = rig.side.inbox[3].msg;
     expect(v).toMatchObject({ type: 'view', nowMs: 10_016, ambientScale: 1.25 });
@@ -344,6 +345,99 @@ describe('worker tunnel draw loop', () => {
     expect(rig.side.target!.ambientAtMount).toEqual([1.25]);
     expect(rig.side.target!.draws.at(-1)!.ambient).toBe(1.9);
     t.dispose();
+  });
+});
+
+describe('worker tunnel first frame (GameUI keeps the overlay hidden until it)', () => {
+  it("the worker posts 'drawn' once per mount, after the mount's first draw; whenFirstFrame fires then, never before", () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(0);
+    expect(fired).toBe(0); // begun, nothing drawn yet
+    tick(t, 10_016);
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(1);
+    expect(fired).toBe(1);
+    rig.mainNow = 10_033; rig.stepFrame();
+    tick(t, 10_050);
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(1);
+    let late = 0;
+    t.whenFirstFrame!(() => { late++; });
+    expect(late).toBe(1); // already drawn: at once
+    t.dispose();
+    // The next mount reports its own first frame.
+    const next = mount();
+    let again = 0;
+    next.whenFirstFrame!(() => { again++; });
+    tick(next, 10_100);
+    expect(again).toBe(1);
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(2);
+    next.dispose();
+  });
+
+  it('a main-stalled drawn message holds the waiter until it is delivered', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    rig.holdMain = true;
+    tick(t, 10_016);
+    expect(fired).toBe(0);
+    rig.holdMain = false;
+    rig.deliverMain();
+    expect(fired).toBe(1);
+    t.dispose();
+  });
+
+  it('a swap to the main-thread renderer before the first frame releases the waiter after its first render', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    rig.side.core.onContextLost();
+    expect(fired).toBe(0); // swapped, nothing drawn on the main thread yet
+    tick(t, 10_016);
+    expect(rig.fallbacks[0].renders).toBe(1);
+    expect(fired).toBe(1);
+    tick(t, 10_033);
+    expect(fired).toBe(1);
+    t.dispose();
+  });
+
+  it("the previous mount's late drawn does not release the next mount", () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const a = mount();
+    rig.holdMain = true;
+    tick(a, 10_016); // A drawn, its message held
+    a.dispose();
+    const b = mount();
+    let fired = 0;
+    b.whenFirstFrame!(() => { fired++; });
+    rig.holdMain = false;
+    rig.deliverMain(); // A's drawn arrives while B is attached
+    expect(fired).toBe(0);
+    tick(b, 10_050);
+    expect(fired).toBe(1);
+    b.dispose();
+  });
+
+  it('a waiter left at dispose never fires', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    rig.holdMain = true;
+    tick(t, 10_016);
+    t.dispose();
+    rig.holdMain = false;
+    rig.deliverMain();
+    expect(fired).toBe(0);
   });
 });
 

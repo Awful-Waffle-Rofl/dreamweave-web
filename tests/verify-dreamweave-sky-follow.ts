@@ -257,6 +257,40 @@ describe('DreamWeave sky follow: the clouds stay fixed over the world', () => {
   });
 });
 
+describe('DreamWeave sky follow: the cloud cover over time is retail\'s (owner report 2026-12-02, "very dense since the cloud update")', () => {
+  // Retail anchors the dome at the viewer's landblock corner; the follow anchors it on the viewer and adds the parallax. For a
+  // viewer standing still the texel overhead must then differ from retail's by one constant shift only, and move at the same
+  // texVelocity per second: the same clouds pass overhead at the same pace, with the same clear spells between them.
+  it('standing still, the zenith texel scrolls at texVelocity per second in both editions and differs from retail by a constant', () => {
+    const cam = new THREE.Vector3(32532, 94, 34461); // Holtburg, mid-landblock
+    const zenith = new THREE.Vector3(0, 1, 0);
+    const run = (dw: boolean): THREE.Vector2[] => {
+      resetEdition();
+      if (dw) DW();
+      const sky = skyWith([CLOUD]);
+      const out: THREE.Vector2[] = [];
+      for (let i = 0; i < 40; i++) {
+        sky.update(i === 0 ? 0 : 37.3);
+        sky.updateSkyObjectPositions(cam);
+        out.push(texelAlong(sky, cam, zenith).texel);
+      }
+      return out;
+    };
+    const retail = run(false), ours = run(true);
+    const shift = new THREE.Vector2(wrapDiff(ours[0].x, retail[0].x), wrapDiff(ours[0].y, retail[0].y));
+    for (let i = 1; i < retail.length; i++) {
+      // the same pace: one step is 37.3 s of texVelocity in both
+      for (const seq of [retail, ours]) {
+        expect(wrapDiff(seq[i].x, seq[i - 1].x)).toBeCloseTo(wrapDiff(37.3 * CLOUD.velX, 0), 4);
+        expect(wrapDiff(seq[i].y, seq[i - 1].y)).toBeCloseTo(wrapDiff(37.3 * CLOUD.velY, 0), 4);
+      }
+      // and the same pattern, shifted once
+      expect(wrapDiff(ours[i].x, retail[i].x)).toBeCloseTo(shift.x, 4);
+      expect(wrapDiff(ours[i].y, retail[i].y)).toBeCloseTo(shift.y, 4);
+    }
+  });
+});
+
 describe('upstream edition: retail landblock anchoring is unchanged', () => {
   it('the sky meshes still snap 192 m (48 scene units) at the landblock line', () => {
     const sky = skyWith([CLOUD]);

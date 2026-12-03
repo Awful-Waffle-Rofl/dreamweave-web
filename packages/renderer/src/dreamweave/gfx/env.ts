@@ -57,8 +57,14 @@ export interface GfxWorldEnv {
   skyObjects(): THREE.Object3D | null;
   /** The in-game time of day, 0 = midnight, 0.5 = noon (SkyboxRenderer.currentTimeOfDay). */
   timeOfDay(): number;
+  /** SkyboxRenderer.alwaysDaylight: the Always Daylight option is on (the sun light is GetLighting(0.5) whatever the clock). */
+  alwaysDaylight(): boolean;
   /** Seconds of retail cloud scroll (SkyboxRenderer.cloudTime; held by freezeTimeOfDay), 0 before the sky exists. */
   cloudTime(): number;
+  /** The absolute game day the day group was chosen for (SkyboxRenderer.currentAbsoluteDay; steps at midnight), 0 before the sky exists. */
+  absoluteDay(): number;
+  /** Weather is drawn (SkyboxRenderer.isWeatherEnabled; off, every weather sky object is hidden). True before the sky exists. */
+  weatherEnabled(): boolean;
   /** The indoor-view multipass is drawing (SceneManager.indoorView is non-null), including its outside backdrop pass. */
   indoorView(): boolean;
   /** The world ambient light (SkyboxRenderer.ambient), or null when there is none. */
@@ -86,7 +92,10 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   ownItemUiEffects: () => undefined,
   skyObjects: () => null,
   timeOfDay: () => 0.5,
+  alwaysDaylight: () => false,
   cloudTime: () => 0,
+  absoluteDay: () => 0,
+  weatherEnabled: () => true,
   indoorView: () => false,
   ambient: () => null,
   skyColors: () => null,
@@ -98,7 +107,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
   skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
-    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly cloudTime?: number;
+    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
@@ -121,7 +130,10 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     playerRoot: () => src.playerRoot() ?? null,
     skyObjects: () => src.skybox.skyObjectsGroup ?? null,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,
+    alwaysDaylight: () => src.skybox.alwaysDaylight ?? false,
     cloudTime: () => src.skybox.cloudTime ?? 0,
+    absoluteDay: () => src.skybox.currentAbsoluteDay ?? 0,
+    weatherEnabled: () => src.skybox.isWeatherEnabled ?? true,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
     ambient: () => src.skybox.ambient ?? null,

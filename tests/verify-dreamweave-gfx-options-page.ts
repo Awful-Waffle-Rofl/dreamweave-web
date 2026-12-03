@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/gameui.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { createGfxSettings } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { configString } from '../packages/renderer/src/ui/OptionsStrings.js';
 
 const gate = vi.hoisted(() => ({ open: true }));
 vi.mock('../packages/renderer/src/dreamweave/gfx/GfxSettings.js', async (importOriginal) => {
@@ -60,6 +61,32 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     gate.open = true;
     H.ui.showOptionsConfigPage(false);
     expect(hasTiers()).toBe(true);
+    H.ui.toggleOptionsPanel();
+  });
+  it('gate open: Full Screen, Sync, Screen Brightness and Multiple Pass Alpha sit above the tier buttons, then a gap, then the tier rows', () => {
+    gate.open = true;
+    H.ui.showOptionsConfigPage(false);
+    const panel = H.ui.optionsPanel!;
+    const tiers = panel.querySelector('[data-dw-gfx-tiers]')!;
+    const row = (k: string): Element => panel.querySelector(`[data-option-key="${k}"]`)!;
+    const before = (a: Node, b: Node): boolean => !!(a.compareDocumentPosition(b) & 4);
+    const top = ['fullScreen', 'syncWithRefreshRate', 'screenBrightness', 'multiPassAlpha'].map(row);
+    for (const el of top) expect(el).toBeTruthy();
+    for (let i = 1; i < top.length; i++) expect(before(top[i - 1], top[i])).toBe(true);
+    // The display rows follow the section header, and the light gap sits right after Multiple Pass Alpha,
+    // ahead of the tier buttons.
+    // The display rows come directly under the Graphics Options header.
+    const gfxHeader = [...panel.querySelectorAll('.options-section-header')]
+      .find((h) => h.querySelector(`[data-ac-run-text="${configString('graphicsSection')}"]`));
+    expect(gfxHeader).toBeTruthy();
+    expect(top[0].previousElementSibling).toBe(gfxHeader);
+    const gap = panel.querySelector('.options-gap')!;
+    expect(gap).toBeTruthy();
+    expect(top[3].nextElementSibling).toBe(gap);
+    expect(before(gap, tiers)).toBe(true);
+    const landscape = row('landscapeTextureDetail');
+    expect(landscape).toBeTruthy();
+    expect(before(tiers, landscape)).toBe(true);
     H.ui.toggleOptionsPanel();
   });
   it('showOptionsConfigPage(false) opens Config without saving the tab; the default path saves it', () => {

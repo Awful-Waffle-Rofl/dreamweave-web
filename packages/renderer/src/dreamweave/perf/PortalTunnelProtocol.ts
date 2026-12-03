@@ -29,6 +29,8 @@
  *   ready / failed(reason)   after assets (failed may also follow a later miss).
  *   stats                    about every 500 ms while drawing: presented frame
  *                            times on the main clock.
+ *   drawn                    once per mount, after its first frame is drawn
+ *                            (GameUI keeps the overlay hidden until then).
  *   lost / restored          the worker's WebGL context (never sent for the
  *                            deliberate release on dispose).
  */
@@ -63,6 +65,8 @@ export interface TunnelBeginMsg {
   cssW: number;
   cssH: number;
   clock: TunnelClockMode;
+  /** This mount's number (PortalTunnelProxy), echoed in its `drawn`; absent from older senders. */
+  mount?: number;
 }
 
 export interface TunnelViewMsg {
@@ -90,10 +94,12 @@ export type MainToWorker =
 export interface TunnelReadyMsg { type: 'ready' }
 export interface TunnelFailedMsg { type: 'failed'; reason: string }
 export interface TunnelStatsMsg { type: 'stats'; frames: number[] }
+/** The mount's first frame is drawn (sent once per begin, carrying that begin's `mount`). */
+export interface TunnelDrawnMsg { type: 'drawn'; mount?: number }
 export interface TunnelLostMsg { type: 'lost' }
 export interface TunnelRestoredMsg { type: 'restored' }
 
-export type WorkerToMain = TunnelReadyMsg | TunnelFailedMsg | TunnelStatsMsg | TunnelLostMsg | TunnelRestoredMsg;
+export type WorkerToMain = TunnelReadyMsg | TunnelFailedMsg | TunnelStatsMsg | TunnelDrawnMsg | TunnelLostMsg | TunnelRestoredMsg;
 
 /** How often the worker posts its presented frames while drawing (ms). */
 export const TUNNEL_STATS_INTERVAL_MS = 500;

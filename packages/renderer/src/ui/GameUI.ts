@@ -19,9 +19,10 @@ import type { InventoryItem, EquippedItem, SpellDefinition, NameFilterRules, Tab
 import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, spellbookOrder, spellbookNameOrder, spellbookSchoolBit, toggleSpellbookFilter, spellbookDeleteConfirmText, spellbookFilterOptions, spellbookPageSplit, type SpellbookFilterOptions } from './spellbookFilter.js';
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
-import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE } from '../effects/PortalSpaceModel.js';
+import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE, worldViewDistanceRatio } from '../effects/PortalSpaceModel.js';
 import { portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
 import { createPortalSpaceTunnel, type PortalSpaceTunnel } from '../dreamweave/perf/portalTunnelFactory.js';
+import { PortalTunnelReveal } from '../dreamweave/perf/PortalTunnelReveal.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
@@ -542,6 +543,7 @@ import { PanelPressGuard } from './PanelPressGuard.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
+import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -2479,6 +2481,8 @@ export class GameUI {
   private spellbookSelectedSpellId = 0;
   /** The row whose `selected` state is set (UIItem_SetState 0x1000001c on ItemList_Flush clears it). */
   private spellbookHighlightedSpellId = 0;
+  /** DreamWeave: the spellbook search text (dreamweave/ui/spellbookSearch.ts), kept across panel rebuilds. */
+  private spellbookSearchQuery = '';
   /** BUG.spellbook-school-filter-single-select — the character's
    *  SpellbookFilters bitmask (schools + levels, ui/spellbookFilter.ts).
    *  Round-trips with the server via GameActionSpellbookFilter /
@@ -6654,6 +6658,8 @@ export class GameUI {
 
   // ── Portal Space transition ─────────────────────────────────────
   private portalSpaceOverlay: HTMLDivElement | null = null;
+  /** Hides a worker-drawn tunnel's overlay until its first frame is drawn (dreamweave/perf/PortalTunnelReveal.ts). */
+  private readonly tunnelReveal = new PortalTunnelReveal();
   private portalSpaceRenderer: PortalSpaceTunnel | null = null;
   private envCellRenderer: import('../world/EnvCellRenderer.js').EnvCellRenderer | null = null;
 
@@ -6854,8 +6860,9 @@ export class GameUI {
       this.portalSpaceRenderer.render();
     }
     // Outside the tunnel the override moves the WORLD view (SmartBox::
-    // SetOverrideFovDistance): the world fade-in zoom.
-    this.uiHost?.setViewDistanceRatio?.(!f.tunnelVisible ? f.viewDistanceRatio : null);
+    // SetOverrideFovDistance): the world fade-in zoom. Under the fade-out the
+    // world already draws at the zoom's start (worldViewDistanceRatio).
+    this.uiHost?.setViewDistanceRatio?.(worldViewDistanceRatio(f));
     if (f.tunnelHidden) {
       this.unmountPortalSpaceTunnel();
       this.playUISound(Sound.UI_ExitPortal);
@@ -6906,7 +6913,9 @@ export class GameUI {
         if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
       };
       psRenderer.startAnimation();
+      this.tunnelReveal.mount(overlay, psRenderer);
     } catch (err) {
+      this.tunnelReveal.unmount();
       console.error('[AC] Portal space renderer failed:', err);
     }
     const onResize = () => this.portalSpaceRenderer?.resize(window.innerWidth, window.innerHeight);
@@ -6915,6 +6924,7 @@ export class GameUI {
   }
 
   private unmountPortalSpaceTunnel(): void {
+    this.tunnelReveal.unmount();
     if (this.portalSpaceRenderer) {
       this.portalSpaceRenderer.dispose();
       this.portalSpaceRenderer = null;
@@ -6962,6 +6972,16 @@ export class GameUI {
   /** The chargen wizard's current page (RELEASE.preworld-outcomes reports it when a player leaves chargen). */
   get chargenStep(): CreateStep {
     return this.wizard.currentStep;
+  }
+
+  /**
+   * The tunnel has begun but is not on screen yet: the overlay is not mounted,
+   * or is hidden until a worker-drawn tunnel's first frame
+   * (PortalTunnelReveal). The world canvas must keep its last frame meanwhile,
+   * so main.ts holds the renderer warm-up (its passes draw into that canvas).
+   */
+  get portalTunnelRevealPending(): boolean {
+    return this.tunnelUp && !(this.portalSpaceOverlay !== null && this.tunnelReveal.shown);
   }
 
   get worldHiddenByPortalSpace(): boolean {
@@ -21202,7 +21222,7 @@ export class GameUI {
   private scrollSpellbookRowIntoView(spellId: number): void {
     const row = this.magicPanel?.querySelector<HTMLElement>(`[data-spell-id="${spellId}"]`);
     const list = row?.parentElement;
-    if (!row || !list) return;
+    if (!row || !list || row.style.display === 'none') return; // hidden by the DreamWeave search
     const top = row.offsetTop;
     const bottom = top + (row.offsetHeight || 32);
     if (top < list.scrollTop) list.scrollTop = top;
@@ -21252,6 +21272,10 @@ export class GameUI {
   }
 
   private renderMagicPanelFresh(): void {
+    // DreamWeave: a rebuild (a learned spell, a filter pick) keeps the caret in the search field.
+    const focused = document.activeElement as HTMLInputElement | null;
+    const searchFocus = focused?.tagName === 'INPUT' && focused.dataset?.spellbookSearch === '1'
+      ? { start: focused.selectionStart, end: focused.selectionEnd } : null;
     if (this.magicPanelHandle) {
       this.magicPanelHandle.close();
       this.magicPanelHandle = null;
@@ -21428,9 +21452,11 @@ export class GameUI {
     // VISUAL.ac1999-hidden-element-gaps — without filters (1999) the list
     // takes the 1999 split: 32 px more, over an 81 px footer (spellbookPageSplit).
     const pageSplit = spellbookPageSplit(337 + pageDH, this.eraSupports('spellbookFilters'));
-    const spellListH = pageSplit.listH;
+    // DreamWeave: the search row sits under the list, directly above the "Schools:" footer.
+    const searchShown = isDreamWeave();
+    const spellListH = pageSplit.listH - (searchShown ? SPELLBOOK_SEARCH_HEIGHT : 0);
     const magicContent = document.createElement('div');
-    Object.assign(magicContent.style, { position: 'relative', overflow: 'hidden', width: '300px', height: `${spellListH}px` });
+    Object.assign(magicContent.style, { position: 'relative', overflow: 'hidden', width: '300px', height: `${pageSplit.listH}px` });
 
     // ── Spell list area: from layout 0x21000032 element 0x10000295 at (0,0) 280x224 ──
     const spellList = document.createElement('div');
@@ -21470,6 +21496,8 @@ export class GameUI {
       const row = document.createElement('div');
       Object.assign(row.style, { position: 'relative', width: '280px', height: '32px', cursor: 'pointer' });
       row.dataset.spellId = String(spell.id);
+      row.dataset.spellName = spell.name;
+      if (searchShown && !spellMatchesSearch(spell.name, this.spellbookSearchQuery)) row.style.display = 'none';
       if (!lr.render(0x21000037, row, { subtreeElementId: 0x10000343 })) continue;
       const overlay = row.querySelector<HTMLElement>('[data-element-id="0x10000342"]');
       const isHighlighted = (): boolean => spell.id === this.spellbookHighlightedSpellId;
@@ -21493,10 +21521,11 @@ export class GameUI {
       // enclosing one is the magic panel's, whose desc has no 0x10000344.
       this.setDatLabel(row, 0x10000344, spell.name, { justify: 'near', layout: 0x21000037 });
 
-      row.addEventListener('click', () => {
+      let examinedAt = -Infinity;
+      row.addEventListener('click', (e) => {
         // A spell UIItem under an armed Examine mode is examined
         // (HandleTargetedUseLeftClick → ExecuteTargetModeForSpell).
-        if (this.spellTargetModeClick?.(spell.id)) return;
+        if (this.spellTargetModeClick?.(spell.id)) { examinedAt = e.timeStamp; return; }
         // gmSpellbookUI::SetSelected @ 0048b540 (msg 0x1c, dwParam1 7/8):
         // each row's SetSelectedState(row.spellID == id), then
         // m_selectedSpellID = id. The list is not rebuilt, so its scroll
@@ -21508,6 +21537,16 @@ export class GameUI {
           if (ov) ov.style.display = Number(r.dataset.spellId) === spell.id ? '' : 'none';
         }
       });
+      // DreamWeave: a double-click adds the spell to the open spell bar tab (appended; a spell already there stays put).
+      if (searchShown) {
+        row.addEventListener('dblclick', (e) => {
+          e.preventDefault();
+          if (e.timeStamp - examinedAt < 1000) return; // the double-click's first click examined the spell
+          if (spellbookDoubleClickAction(spell.id, this.spellBarTabSpellIds(this.activeSpellBarTab)) === 'append') {
+            this.dropSpellOnBar(spell, -1);
+          }
+        });
+      }
       // UIElement_ItemList::ListenToElementMessage @ 004e4d50, message 8
       // on a spell UIItem (itemID 0, spellID set): ClientUISystem::ExamineSpell.
       row.addEventListener('contextmenu', (e) => {
@@ -21531,6 +21570,35 @@ export class GameUI {
     magicContent.appendChild(spellList);
     magicContent.appendChild(sbCol);
     this.bindDatScrollbarWidget(sbCol, spellList, 32, false);
+    if (searchShown) {
+      const searchRow = document.createElement('div');
+      Object.assign(searchRow.style, {
+        position: 'absolute', left: '4px', top: `${spellListH + 2}px`, width: '292px', height: `${SPELLBOOK_SEARCH_HEIGHT - 4}px`,
+        pointerEvents: 'auto',
+      });
+      const search = createSpellbookSearchField(document, {
+        value: this.spellbookSearchQuery,
+        onInput: (query) => {
+          this.spellbookSearchQuery = query;
+          for (const r of spellList.querySelectorAll<HTMLElement>('[data-spell-id]')) {
+            r.style.display = spellMatchesSearch(r.dataset.spellName ?? '', query) ? '' : 'none';
+          }
+          spellList.scrollTop = 0;
+          spellList.dispatchEvent(new Event('scroll'));
+        },
+      });
+      searchRow.appendChild(search);
+      magicContent.appendChild(searchRow);
+      if (searchFocus) {
+        // A rebuild can run twice in one turn (the second sees no focused field): focus the live one.
+        queueMicrotask(() => {
+          const live = this.magicPanel?.querySelector<HTMLInputElement>('[data-spellbook-search]');
+          if (!live || live === document.activeElement) return;
+          live.focus();
+          live.setSelectionRange(searchFocus.start, searchFocus.end);
+        });
+      }
+    }
 
     // ── Footer: DAT element 0x10000297 ((0,224) authored 300x113, T2B1 —
     // rides the reflowed page bottom; slate plate 0x06002722 is its own
@@ -30434,6 +30502,21 @@ export class GameUI {
       // (dreamweave/gfx/tierButtons.ts); the retail layout below stays for every other edition.
       if (this.gfxUiOn()) {
         this.addSectionHeader(content, configString('graphicsSection'));
+        // Display settings the tiers never set come first (owner rulings 2026-12-02), then a light gap,
+        // then the tier buttons and the rows they cover.
+        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
+          (on) => this.applyFullScreen(on));
+        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
+        this.addSliderRow(content, configString('screenBrightness'),
+          this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
+          configString('dark'), configString('bright'), (v) => {
+            this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
+          }, 'screenBrightness');
+        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
+        const gfxGap = document.createElement('div');
+        gfxGap.className = 'options-gap';
+        Object.assign(gfxGap.style, { height: '8px', width: '100%', flexShrink: '0' });
+        content.appendChild(gfxGap);
         const tierWorld = this.clientRules.world;
         const tierRows = visibleTierRows(tierWorld);
         const landTierHost = this.uiHost?.landscapeDetailAvailable;
@@ -30480,15 +30563,6 @@ export class GameUI {
               this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
             }, 'degradeDistance');
         }
-        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
-          (on) => this.applyFullScreen(on));
-        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
-        this.addSliderRow(content, configString('screenBrightness'),
-          this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
-          configString('dark'), configString('bright'), (v) => {
-            this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
-          }, 'screenBrightness');
-        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
       } else {
         // ── Graphics Options ──
         this.addSectionHeader(content, configString('graphicsSection'));

@@ -39,6 +39,8 @@ export interface TunnelHostListener {
   onWorkerUnusable(why: TunnelSwapReason): void;
   /** The worker posted presented frames (it is drawing). */
   onStats(): void;
+  /** The worker drew the first frame of mount `mount` (a stale one, from a mount already gone, is the listener's to ignore). */
+  onDrawn(mount: number | undefined): void;
 }
 
 export interface TunnelHostDeps {
@@ -214,6 +216,9 @@ export class PortalTunnelHost {
       case 'stats':
         this.deps.onFrames(msg.frames);
         this.listener?.onStats();
+        return;
+      case 'drawn':
+        this.listener?.onDrawn(msg.mount);
         return;
       case 'lost':
         this.lostValue = true;
