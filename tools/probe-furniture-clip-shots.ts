@@ -16,12 +16,14 @@
  * Exit 0 every pair comparable (and the indoor view active at the indoor pose); 1 otherwise; 2 the page lacks the debug hooks.
  *
  * Usage (env): as tools/probe-doorway-cull-ab.ts (AC_URL / AC_BASE / AC_ACCOUNT, --attach / AC_ATTACH, TELE,
- * INDOOR_TELE ('' skips it), YAWS, PRESETS='classic,high', TIME_OF_DAY=0.5, SETTLE_MS=30000, TAG).
+ * INDOOR_TELE ('' skips it), YAWS, PRESETS='classic,high', TIME_OF_DAY=0.5, SETTLE_MS=30000, PARTICLES=hide|show, TAG).
+ * Every capture runs with the page's clocks frozen (inline-ab frozenTask).
  *   npx tsx tools/probe-furniture-clip-shots.ts
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
+import { frozenTask, hideParticlesTask, restoreParticlesTask } from './lib/inline-ab.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
@@ -31,19 +33,29 @@ const PRESETS = (process.env.PRESETS ?? 'classic,high').split(',').map((s) => s.
 const TIME_OF_DAY = Number(process.env.TIME_OF_DAY ?? 0.5);
 const SETTLE_MS = Number(process.env.SETTLE_MS ?? 30000);
 const TAG = process.env.TAG ?? 'holtburg';
+/**
+ * PARTICLES=hide (default): particle objects are hidden for each capture and shown again after it. Coincident additive
+ * emitters swap their blend order when any unrelated draw changes (the doorway-cull control, live 2026-12-03), so with
+ * them drawn the before/after pair moves by 1 level where they overlap. PARTICLES=show keeps them.
+ */
+const PARTICLES = process.env.PARTICLES ?? 'hide';
+if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
 
-/** One capture task: before (clip off), after (clip on), before again; PNGs as data URLs and the pixel counts. */
-const CAPTURE_JS = `(() => {
+/**
+ * One capture task, with the page's clocks stopped and Math.random replaying one stream per render (inline-ab
+ * frozenTask, as pixelAB's freeze): before (clip off), after (clip on), before again; PNGs as data URLs and the counts.
+ */
+const CAPTURE_JS = frozenTask(`(reseed) => {
   const sm = window.__ac.sceneManager; const gl = sm.renderer.getContext(); const canvas = sm.renderer.domElement;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   const grab = (clip) => {
     const stats = window.acDebug.setFurnitureClip(clip);
-    sm.render();
+    reseed(); sm.render();
     const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     return { px, png: canvas.toDataURL('image/png'), calls: sm.renderer.info.render.calls, stats };
   };
   // Warm both sides first (a first draw may compile or upload).
-  window.acDebug.setFurnitureClip(true); sm.render(); window.acDebug.setFurnitureClip(false); sm.render();
+  window.acDebug.setFurnitureClip(true); reseed(); sm.render(); window.acDebug.setFurnitureClip(false); reseed(); sm.render();
   const a = grab(false), b = grab(true), c = grab(false);
   window.acDebug.setFurnitureClip(true);
   let diff = 0, maxD = 0, repeat = 0;
@@ -54,10 +66,10 @@ const CAPTURE_JS = `(() => {
   }
   return { w, h, diff, maxD, sameModeRepeatDiff: repeat, callsBefore: a.calls, callsAfter: b.calls, statsAfter: b.stats,
     indoorView: sm.indoorView !== null, before: a.png, after: b.png };
-})()`;
+}`);
 
 interface Shot { preset: string; pose: 'outdoor' | 'indoor'; yaw: number; w: number; h: number; diff: number; maxD: number; sameModeRepeatDiff: number;
-  callsBefore: number; callsAfter: number; statsAfter: unknown; indoorView: boolean; files: [string, string]; ok: boolean; why: string[] }
+  callsBefore: number; callsAfter: number; statsAfter: unknown; indoorView: boolean; particlesHidden: number; files: [string, string]; ok: boolean; why: string[] }
 
 const outDir = resolve(REPO, `verification/perf/furniture-clip-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}`);
 mkdirSync(outDir, { recursive: true });
@@ -98,7 +110,10 @@ try {
         for (const yaw of yaws) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${yaw * Math.PI / 180})`);
           await page.waitForTimeout(2500);
-          const r = await page.evaluate(CAPTURE_JS) as Omit<Shot, 'preset' | 'pose' | 'yaw' | 'files' | 'ok' | 'why'> & { before: string; after: string };
+          const hid = PARTICLES === 'hide' ? await page.evaluate(hideParticlesTask()) as number : 0;
+          let r: Omit<Shot, 'preset' | 'pose' | 'yaw' | 'files' | 'ok' | 'why' | 'particlesHidden'> & { before: string; after: string };
+          try { r = await page.evaluate(CAPTURE_JS) as typeof r; }
+          finally { if (PARTICLES === 'hide') await page.evaluate(restoreParticlesTask()); }
           const stem = `${preset}-${pose}-${yaw}`;
           const files: [string, string] = [writePng(`${stem}-before.png`, r.before), writePng(`${stem}-after.png`, r.after)];
           const why: string[] = [];
@@ -107,16 +122,17 @@ try {
           const ok = why.length === 0;
           if (!ok) code = 1;
           const { before: _b, after: _a, ...rest } = r;
-          shots.push({ preset, pose, yaw, ...rest, files, ok, why });
+          shots.push({ preset, pose, yaw, ...rest, particlesHidden: hid, files, ok, why });
           console.log(`[${preset} ${pose} ${yaw}] ${ok ? 'OK' : 'CHECK'} changed ${r.diff} px (maxD ${r.maxD}) calls ${r.callsBefore} -> ${r.callsAfter} ${why.join('; ')}`);
         }
       }
     }
   }
 } finally {
+  await page.evaluate(restoreParticlesTask()).catch(() => {});
   await page.evaluate(`(() => { try { window.acDebug.setFurnitureClip(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
   await browser.close();
 }
-writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, shots }, null, 1) + '\n');
+writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
 console.log('wrote', outDir, code === 0 ? 'ALL COMPARABLE' : code === 1 ? 'SEE CHECK LINES' : 'NO HOOKS');
 process.exit(code);
