@@ -20,7 +20,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, adminCommand, enterWorld } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { pixelAB, type PixelResult } from './lib/inline-ab.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
@@ -34,7 +34,8 @@ const TAG = process.env.TAG ?? 'holtburg';
 
 interface Row { preset: string; pose: 'outdoor' | 'indoor'; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[] }
 
-const { browser, page } = await enterWorld({ gpu: true, timeoutMs: 420000 });
+// --attach [endpoint] / AC_ATTACH attach to a running browser (the live-stack Edge); otherwise launch on the GPU.
+const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
 const rows: Row[] = [];
 let code = 0;
 try {
