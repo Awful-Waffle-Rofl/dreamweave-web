@@ -19,7 +19,8 @@
  *
  * Sky reflection switches: `waterSkyCapture` (ON as shipped; off = the gradient, no capture), `waterSkyProbe` (the cube's
  * faces clear magenta with nothing drawn, proving the cube reaches the frame) and `waterSkyFullRate` (six faces every
- * frame, for cost measurement).
+ * frame, for cost measurement), plus the gfx-ab harness switch `waterSkyWallClock` (the refresh schedule on the wall
+ * clock, because gfx-ab freezes the cloud clock).
  *
  * Classic costs nothing: the field textures and the mirror are made on the first compiled level above 0 and disposed
  * when it returns to 0 (Classic, and uninstall, which emits NO_EFFECTS). The sky capture is made only while the COMPILED
@@ -47,7 +48,7 @@ export const WATER_MOON_GLINT_SWITCH = 'waterMoonGlint';
 
 /** Debug switches of the real sky reflection (water/skyCapture.ts). */
 export const WATER_SKY_SWITCHES = Object.freeze({
-  capture: 'waterSkyCapture', probe: 'waterSkyProbe', fullRate: 'waterSkyFullRate',
+  capture: 'waterSkyCapture', probe: 'waterSkyProbe', fullRate: 'waterSkyFullRate', wallClock: 'waterSkyWallClock',
 } as const);
 
 /** Debug switch: a (re)created water field drains to idle at once (gfx-ab; off = the shipped per-frame budget). */
@@ -92,7 +93,7 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
 
     // ---------------------------------------------------------------- the real sky reflection
     let sky: WaterSkyCapture | null = null;
-    const skySwitches: WaterSkySwitches = { capture: true, probe: false, fullRate: false };
+    const skySwitches: WaterSkySwitches = { capture: true, probe: false, fullRate: false, wallClock: false };
     const setSky = (p: Partial<WaterSkySwitches>): void => { Object.assign(skySwitches, p); sky?.setSwitches(p); };
     /** Whether any loaded block has water, re-read from the field summaries only when the field changes. */
     let presentKey = NaN;
@@ -185,6 +186,7 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
     rt.debugSwitch(WATER_SKY_SWITCHES.capture, (on) => setSky({ capture: on }));
     rt.debugSwitch(WATER_SKY_SWITCHES.probe, (on) => setSky({ probe: on }));
     rt.debugSwitch(WATER_SKY_SWITCHES.fullRate, (on) => setSky({ fullRate: on }));
+    rt.debugSwitch(WATER_SKY_SWITCHES.wallClock, (on) => setSky({ wallClock: on }));
     rt.debugSwitch(WATER_FIELD_SYNC_SWITCH, (on) => { fieldSync = on; if (on && field) drainAll(field); });
 
     rt.debugInfo(WATER_DEBUG_INFO, () => ({

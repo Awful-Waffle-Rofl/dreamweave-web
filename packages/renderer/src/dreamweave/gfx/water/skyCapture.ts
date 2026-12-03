@@ -40,6 +40,9 @@ export const WATER_SKY_TOD_JUMP = 0.01;
 /** A camera move (metres) larger than this between two frames is a full refresh (a teleport). */
 export const WATER_SKY_MOVE_M = 100;
 
+/** Consecutive failed captures after which the capture gives up (the weight stays 0 until the capture is rebuilt). */
+export const WATER_SKY_MAX_FAILURES = 3;
+
 /** What a frame renders: all six faces, one face, or nothing. */
 export type WaterSkyStep = 'full' | 0 | 1 | 2 | 3 | 4 | 5 | 'none';
 
@@ -91,7 +94,9 @@ export interface WaterSkySink {
 
 /** Why the last `before` did or did not capture. */
 export type WaterSkyReason =
-  | 'captured' | 'held' | 'probe' | 'off' | 'switch' | 'no-sky' | 'sky-hidden' | 'sealed' | 'nowater' | 'override' | 'camera';
+  | 'captured' | 'held' | 'probe' | 'off' | 'switch' | 'no-sky' | 'sky-hidden' | 'sealed' | 'nowater' | 'override' | 'camera'
+  /** A capture threw: the next frame retries in full; after WATER_SKY_MAX_FAILURES in a row the capture stays off. */
+  | 'error';
 
 /** `__ac.gfxDebug.info().water.sky`. */
 export interface WaterSkyReport {
@@ -124,6 +129,12 @@ export interface WaterSkySwitches {
   probe: boolean;
   /** `waterSkyFullRate`: six faces every frame (cost measurement). */
   fullRate: boolean;
+  /**
+   * `waterSkyWallClock` (gfx-ab harness): the schedule runs on the wall clock instead of the sky's cloud clock. gfx-ab
+   * freezes the time of day, which holds the cloud clock (SkyboxRenderer), so without it the cost phase would see no
+   * refresh cycle at all and read the shipped capture's cost as near zero.
+   */
+  wallClock: boolean;
 }
 
 interface InfoRender { calls: number; triangles: number; points: number; lines: number; frame: number }
@@ -131,7 +142,10 @@ interface InfoRender { calls: number; triangles: number; points: number; lines: 
 const PROBE_COLOR = new THREE.Color(1, 0, 1);
 
 export class WaterSkyCapture {
-  private readonly sw: WaterSkySwitches = { capture: true, probe: false, fullRate: false };
+  private readonly sw: WaterSkySwitches = { capture: true, probe: false, fullRate: false, wallClock: false };
+  /** Captures that threw in a row; at WATER_SKY_MAX_FAILURES the capture is dead. */
+  private failures = 0;
+  private dead = false;
   readonly schedule = new WaterSkySchedule();
   readonly target: THREE.WebGLCubeRenderTarget;
   readonly cubeCamera: THREE.CubeCamera;
@@ -180,11 +194,12 @@ export class WaterSkyCapture {
   get switches(): Readonly<WaterSkySwitches> { return this.sw; }
 
   /**
-   * Set debug switches. A change of `probe` or `capture` makes the next frame a full refresh: under freezeTimeOfDay the
+   * Set debug switches. A change of `probe`, `capture` or `wallClock` makes the next frame a full refresh: under freezeTimeOfDay the
    * cloud clock stands still and no cycle would ever start, so gfx-ab's A/B needs the whole cube redrawn at once.
    */
   setSwitches(p: Partial<WaterSkySwitches>): void {
-    if ((p.probe !== undefined && p.probe !== this.sw.probe) || (p.capture !== undefined && p.capture !== this.sw.capture)) this.schedule.reset();
+    const changed = (k: keyof WaterSkySwitches): boolean => p[k] !== undefined && p[k] !== this.sw[k];
+    if (changed('probe') || changed('capture') || changed('wallClock')) this.schedule.reset();
     Object.assign(this.sw, p);
   }
 
@@ -208,6 +223,7 @@ export class WaterSkyCapture {
     const env = ctx.env;
     if (active < 2) return this.skip('off');
     if (!this.sw.capture) return this.skip('switch');
+    if (this.dead) return this.skip('error');
     const sky = env.skyObjects();
     if (!sky) return this.skip('no-sky');
     if (!sky.visible) return this.skip('sky-hidden');
@@ -227,32 +243,45 @@ export class WaterSkyCapture {
     const e = cam.matrixWorld.elements;
     const veil = ctx.scene ? veilRootIn(ctx.scene) : null;
     const sig = sky.id * 4 + (veil && veil.visible ? 2 : 0) + (env.weatherEnabled() ? 1 : 0);
-    let step = this.schedule.next(env.cloudTime(), env.timeOfDay(), env.dayGroup(), sig, e[12], e[13], e[14]);
+    const clock = this.sw.wallClock ? this.now() / 1000 : env.cloudTime();
+    let step = this.schedule.next(clock, env.timeOfDay(), env.dayGroup(), sig, e[12], e[13], e[14]);
     if (this.sw.fullRate) step = 'full';
     if (step !== 'none') {
       const t0 = this.now();
-      this.at.set(e[12], e[13], e[14]);
-      const r = ctx.renderer as unknown as WaterSkyRenderer;
       const from = step === 'full' ? 0 : step, to = step === 'full' ? 5 : step;
-      if (this.sw.probe) {
-        this.renderFaces(r, this.empty, from, to, PROBE_COLOR);
-      } else {
-        this.layers[0] = env.skyGradient(); this.layers[1] = sky; this.layers[2] = veil;
-        this.src.ambient = env.skyAmbient(); this.src.sun = env.sun();
-        // The Veil's star splats in cube texels: frame focal length H / (2 tan(fov / 2)) device pixels against the cube
-        // face's N / 2, so a star covers the same angle it does in the frame (veil.ts splatParams keeps its flux).
-        r.getDrawingBufferSize(this.buf);
-        const fFrame = this.buf.y / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2));
-        this.starScale.pixelRatio = fFrame > 0 ? r.getPixelRatio() * (this.size / 2) / fFrame : 0;
-        this.view.begin(this.src as SkyCaptureSources, this.opts);
-        try {
-          this.renderFaces(r, this.view.root, from, to, env.skyBackground());
-        } finally {
-          this.view.end();
-          this.layers[0] = null; this.layers[1] = null; this.layers[2] = null;
-          this.src.ambient = null; this.src.sun = null;
+      try {
+        this.at.set(e[12], e[13], e[14]);
+        const r = ctx.renderer as unknown as WaterSkyRenderer;
+        if (this.sw.probe) {
+          this.renderFaces(r, this.empty, from, to, PROBE_COLOR);
+        } else {
+          this.layers[0] = env.skyGradient(); this.layers[1] = sky; this.layers[2] = veil;
+          this.src.ambient = env.skyAmbient(); this.src.sun = env.sun();
+          // The Veil's star splats in cube texels: frame focal length H / (2 tan(fov / 2)) device pixels against the cube
+          // face's N / 2, so a star covers the same angle it does in the frame (veil.ts splatParams keeps its flux).
+          r.getDrawingBufferSize(this.buf);
+          const fFrame = this.buf.y / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2));
+          this.starScale.pixelRatio = fFrame > 0 ? r.getPixelRatio() * (this.size / 2) / fFrame : 0;
+          this.view.begin(this.src as SkyCaptureSources, this.opts);
+          try {
+            this.renderFaces(r, this.view.root, from, to, env.skyBackground());
+          } finally {
+            this.view.end();
+            this.layers[0] = null; this.layers[1] = null; this.layers[2] = null;
+            this.src.ambient = null; this.src.sun = null;
+          }
         }
+      } catch (err) {
+        // The schedule already counted this step as done: forget it, so the next frame retries in full instead of the
+        // cube waiting for a cycle that may never complete (and a first capture that threw would leave the sky off for good).
+        this.schedule.reset();
+        this.sink.on.value = 0;
+        rep.reason = 'error';
+        if (++this.failures >= WATER_SKY_MAX_FAILURES) this.dead = true;
+        console.warn('[gfx water sky] capture failed', err);
+        return;
       }
+      this.failures = 0;
       const ms = this.now() - t0;
       rep.cpuMs = ms;
       rep.faces += to - from + 1;

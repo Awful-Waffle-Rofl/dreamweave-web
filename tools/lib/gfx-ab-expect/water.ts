@@ -33,13 +33,24 @@
  * lies at the moon's azimuth, as far below the horizon as the moon is above it, and the Medium ripples spread it by about
  * 12 deg; so the night looks aim west-north-west and well down (Moon A's path at 22-46 deg below the horizon). Midnight
  * (0.0) has no moon up at all (Moon B at -19 deg). The framing is the same mock-camera estimate as the noon scenes.
+ * The river's first look (az 305, alt -25) aimed mostly at the grass of the near bank: live, its mirror projected 4.21%
+ * and the moon-glint row changed 0.004% of the frame. It now looks along the river (az 270, alt -6, the live sweep's
+ * water-rich range az 250-290 [flicker6b]): an offline terrain ray-march from the scene's chase-camera estimate puts
+ * water on 19.9% of the screen there (9.9% at the old look), with Moon B's azimuth (295) inside the 80 degree view.
+ * Moon A's glint path (22-46 deg below the horizon) stays below this frame. The coast night look already shows water on
+ * about 34% of the screen by the same ray-march, so it is unchanged.
  *
  * The real sky reflection (Medium and High, plan /mnt/c/Users/danie/Documents/dw-web-water-real-sky-plan.md): the cube
  * holds the sky the frame draws, so it is visible only under the `medium` and `high` PRESETS (`fx:waterdetail` turns on no
  * Veil, clouds or sky detail). Its rows compare each preset with the capture switched off (`+waterSkyCapture=0`, the
  * gradient), prove the cube reaches the frame (`+waterSkyProbe=1`: magenta faces), and that Low never samples it. Cost:
- *   npx tsx tools/gfx-ab.ts --expect water --cost-variants medium,medium+waterSkyCapture=0,medium+waterSkyFullRate=1
- * (Classic is always measured too); the full-rate row bounds a frame that renders all six faces.
+ *   npx tsx tools/gfx-ab.ts --expect water --cost-variants medium,medium+waterSkyCapture=0,medium+waterSkyWallClock=1,medium+waterSkyFullRate=1
+ * (Classic is always measured too). gfx-ab freezes the time of day, which holds the sky's cloud clock, so plain `medium`
+ * never starts a refresh cycle and reads the capture as nearly free; `+waterSkyWallClock=1` runs the schedule on the wall
+ * clock instead, which is the shipped cost. `+waterSkyFullRate=1` renders all six faces every frame (the worst frame).
+ * The amortised shipped cost per frame is, with F the frame rate and f1 the CPU time of one face (fullRate's time / 6):
+ *   cost_per_frame = 6 * f1 / (WATER_SKY_CYCLE_S * F)    (one six-face cycle per 0.5 s)
+ * and no single frame pays more than f1, except the rare full refresh (6 * f1).
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectRow, GfxExpectTable } from './types.ts';
@@ -63,7 +74,7 @@ export const COAST_DUSK: SceneDef = {
 /** The river before dawn, both moons up over the water (the moon glint). */
 export const HOLTBURG_RIVER_NIGHT: SceneDef = {
   name: 'holtburg-river-night', teleport: '@teleloc 0xADB4002B [140 66 31.5] 0.8290 0 0 0.5592', timeOfDay: 0.16,
-  look: { az: 305, alt: -25, hfov: 80 }, textureTier: 'high',
+  look: { az: 270, alt: -6, hfov: 80 }, textureTier: 'high',
 };
 /** The coast before dawn, looking out to sea under the moons. */
 export const COAST_NIGHT: SceneDef = {

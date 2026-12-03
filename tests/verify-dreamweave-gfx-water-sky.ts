@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  WATER_SKY_CYCLE_S, WATER_SKY_MOVE_M, WATER_SKY_SIZE, WATER_SKY_TOD_JUMP, WaterSkyCapture, WaterSkySchedule, type WaterSkySink,
+  WATER_SKY_CYCLE_S, WATER_SKY_MAX_FAILURES, WATER_SKY_MOVE_M, WATER_SKY_SIZE, WATER_SKY_TOD_JUMP, WaterSkyCapture, WaterSkySchedule, type WaterSkySink,
 } from '../packages/renderer/src/dreamweave/gfx/water/skyCapture.js';
 import { createVeilObjects } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -250,7 +250,9 @@ describe('water sky: capture', () => {
     expect(r.cap.report().refreshes).toBe(3);
   });
 
-  it('allocates nothing per frame over 50 frames (cycles and a full refresh included)', () => {
+  // mathObjectsMadeBy counts Vector3, Color and Matrix4 constructions only (not arrays or closures): the reused
+  // arrays are pinned by identity in the capture view's own test.
+  it('constructs no Vector3, Color or Matrix4 per frame over 50 frames (cycles and a full refresh included)', () => {
     const r = rig();
     r.cap.before(r.ctx(), 2); // warm
     const ctxs = Array.from({ length: 50 }, () => r.ctx());
@@ -264,6 +266,75 @@ describe('water sky: capture', () => {
     });
     expect(made).toEqual({ vector3: 0, color: 0, matrix4: 0 });
     expect(r.s.calls.length).toBeGreaterThan(20);
+  });
+
+  it('a capture that throws is retried in full on the next frame; three in a row stop it', () => {
+    const r = rig();
+    const render = r.s.r.render;
+    let throws = 1;
+    r.s.r.render = (root, cam) => { if (throws > 0) { throws--; throw new Error('lost context'); } render(root, cam); };
+    const warn = console.warn; console.warn = () => {};
+    try {
+      r.cap.before(r.ctx(), 2); // the first full refresh throws on its first face
+      expect([r.sink.on.value, r.cap.report().reason, r.cap.report().refreshes]).toEqual([0, 'error', 0]);
+      r.cap.before(r.ctx(), 2); // the cloud clock has not moved: only the reset schedule makes this a full refresh
+      expect([r.s.calls.length, r.sink.on.value, r.cap.report().reason, r.cap.report().refreshes]).toEqual([6, 1, 'captured', 1]);
+      // Three failures in a row: dead, no more renders, weight 0.
+      expect(WATER_SKY_MAX_FAILURES).toBe(3);
+      const r2 = rig();
+      const render2 = r2.s.r.render;
+      let n2 = 0;
+      r2.s.r.render = (root, cam) => { n2++; if (n2 <= 3) throw new Error('lost context'); render2(root, cam); };
+      for (let i = 0; i < 3; i++) r2.cap.before(r2.ctx(), 2);
+      expect(n2).toBe(3);
+      for (let i = 0; i < 5; i++) r2.cap.before(r2.ctx(), 2);
+      expect([n2, r2.sink.on.value, r2.cap.report().reason]).toEqual([3, 0, 'error']);
+      // A success in between resets the count: fail, succeed, fail, fail is still alive.
+      const r3 = rig();
+      const render3 = r3.s.r.render;
+      let fail = false;
+      r3.s.r.render = (root, cam) => { if (fail) throw new Error('x'); render3(root, cam); };
+      fail = true; r3.cap.before(r3.ctx(), 2); // 1 failure
+      fail = false; r3.cap.before(r3.ctx(), 2); // success: the count goes back to 0
+      expect(r3.cap.report().reason).toBe('captured');
+      fail = true; r3.st.tod = 0.6; r3.cap.before(r3.ctx(), 2); r3.cap.before(r3.ctx(), 2); // 2 failures in a row
+      expect(r3.cap.report().reason).toBe('error');
+      fail = false;
+      r3.cap.before(r3.ctx(), 2);
+      expect([r3.sink.on.value, r3.cap.report().reason]).toEqual([1, 'captured']);
+    } finally { console.warn = warn; }
+  });
+
+  it('the Veil turning visible changes the sky signature: a full refresh; an unchanged Veil is not one', () => {
+    const r = rig();
+    r.cap.before(r.ctx(), 2);
+    r.s.calls.length = 0;
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(0); // unchanged
+    r.veil.root.visible = false;
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(6);
+    r.s.calls.length = 0;
+    r.veil.root.visible = true;
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(6);
+  });
+
+  it('waterSkyWallClock: the schedule runs on the wall clock, so cycles run while the cloud clock is frozen', () => {
+    const r = rig(); // its `now` advances 0.25 ms per read; the cloud clock (st.t) stays 0
+    r.cap.before(r.ctx(), 2);
+    r.s.calls.length = 0;
+    for (let i = 0; i < 40; i++) r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(0); // frozen cloud clock: no cycle
+    r.cap.setSwitches({ wallClock: true });
+    r.cap.before(r.ctx(), 2);
+    expect(r.s.calls).toHaveLength(6); // switching the clock is a full refresh
+    r.s.calls.length = 0;
+    // 0.5 s of wall clock is 2000 reads of the rig's clock: bump it by driving frames until a cycle shows up.
+    let frames = 0;
+    while (r.s.calls.length === 0 && frames < 3000) { r.cap.before(r.ctx(), 2); frames++; }
+    expect(r.s.calls.map((c) => c.face)).toEqual([0]);
+    expect(frames).toBeGreaterThan(100);
   });
 
   it('dispose releases the cube from the sink', () => {

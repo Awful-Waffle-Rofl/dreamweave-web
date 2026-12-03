@@ -2,6 +2,10 @@
  * Counts three.js math objects constructed while `fn` runs: a prototype setter on the first field each constructor
  * assigns (`Vector3.x`, `Color.r`, `Matrix4.elements`) counts the first assignment on each new instance. The setters are
  * removed again whatever `fn` throws. Used by the no-per-frame-allocation tests (water moon glint, sky capture).
+ *
+ * MATH OBJECTS ONLY: arrays, closures, plain objects and every other allocation are invisible to it, so a zero here
+ * proves no Vector3, Color or Matrix4 was made, not that nothing was allocated. Pair it with identity checks on the
+ * reused arrays (as the sky capture view's test does).
  */
 import * as THREE from 'three';
 

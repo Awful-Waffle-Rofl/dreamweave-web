@@ -850,13 +850,16 @@ describe('water installer: the field, the patch and the mirror wired together', 
     try {
       expect(r.debug.set(WATER_SKY_SWITCHES.probe, true)).toBe(true); // before any capture exists
       r.ctrl.setPreset('medium');
-      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: false });
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: false, wallClock: false });
       expect(r.debug.set(WATER_SKY_SWITCHES.fullRate, true)).toBe(true);
+      expect(r.debug.set('waterSkyWallClock', true)).toBe(true); // the gfx-ab harness switch, by its name
       r.ctrl.setPreset('classic');
       r.ctrl.setPreset('high');
-      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: true });
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: true, wallClock: true });
       r.debug.set(WATER_SKY_SWITCHES.probe, false);
       r.debug.set(WATER_SKY_SWITCHES.fullRate, false);
+      r.debug.set(WATER_SKY_SWITCHES.wallClock, false);
+      expect(r.feature().sky!.switches.wallClock).toBe(false);
       expect(r.debug.set(WATER_SKY_SWITCHES.capture, false)).toBe(true);
       const n = r.gl.renders;
       r.hook().before!(r.ctx());
@@ -864,6 +867,28 @@ describe('water installer: the field, the patch and the mirror wired together', 
       r.debug.set(WATER_SKY_SWITCHES.capture, true);
       r.hook().before!(r.ctx());
       expect([r.gl.renders - n, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('the hook runs drain, patch, sky capture, mirror in that order, and its after turns the sky weight off before the mirror', () => {
+    const r = skyRig();
+    try {
+      r.ctrl.setPreset('high');
+      const f = r.feature();
+      const order: string[] = [];
+      const wrap = <T extends object>(o: T, k: keyof T, name: string): void => {
+        const fn = (o[k] as unknown as (...a: unknown[]) => unknown).bind(o);
+        (o as Record<keyof T, unknown>)[k] = (...a: unknown[]) => { order.push(name); return fn(...a); };
+      };
+      wrap(f.field!, 'drain', 'drain');
+      wrap(f.patch, 'before', 'patch');
+      wrap(f.sky!, 'before', 'sky');
+      wrap(f.mirror!, 'before', 'mirror');
+      wrap(f.sky!, 'after', 'sky.after');
+      wrap(f.mirror!, 'after', 'mirror.after');
+      r.hook().before!(r.ctx());
+      r.hook().after!(r.ctx());
+      expect(order).toEqual(['drain', 'patch', 'sky', 'mirror', 'sky.after', 'mirror.after']);
     } finally { r.inst.uninstall(); }
   });
 

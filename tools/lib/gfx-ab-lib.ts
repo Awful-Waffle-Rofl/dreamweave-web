@@ -278,7 +278,7 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
-  waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false,
+  waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false,
 });
 
 /**
@@ -709,9 +709,9 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
  */
 /**
  * Debug switches that compile nothing, so they never split a mirror key: the levers, the water moon glint and the water sky
- * reflection's three switches (uniforms and the capture's own render).
+ * reflection's four switches (uniforms, the capture's own render, and its schedule's clock).
  */
-export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate']);
+export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([...WATER_MIRROR_LEVER_SWITCHES, 'waterMoonGlint', 'waterSkyCapture', 'waterSkyProbe', 'waterSkyFullRate', 'waterSkyWallClock']);
 
 export function mirrorKey(c: GfxCapture | string): string | null {
   const spec = variantSpec(c);
