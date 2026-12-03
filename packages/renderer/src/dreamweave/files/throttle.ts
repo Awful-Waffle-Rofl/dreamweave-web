@@ -18,6 +18,36 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
   });
 }
 
+/**
+ * Settles as `p` does, or rejects with AbortedError as soon as `signal` aborts, whichever comes first. `p` itself is not
+ * stopped: once abandoned its outcome is dropped (a late rejection is swallowed, a late value goes to `onLate`, for
+ * example to cancel a response body nobody will read). Used on awaits that do not watch the signal themselves (a
+ * storage call, a body read), so a cancel never waits on them.
+ */
+export function untilAborted<T>(p: Promise<T>, signal: AbortSignal, onLate?: (value: T) => void): Promise<T> {
+  const drop = () => { p.then((v) => { try { onLate?.(v); } catch { /* best effort */ } }, () => {}); };
+  if (signal.aborted) { drop(); return Promise.reject(new AbortedError()); }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { drop(); reject(new AbortedError()); };
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      (e) => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
+
+/**
+ * Best-effort cleanup wait: true when `p` fulfilled within `ms`, false when it rejected or is still running after `ms`
+ * (it is left to finish on its own). Never rejects. A false result never means the operation happened.
+ */
+export function boundedSettle(p: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const t = setTimeout(() => resolve(false), ms);
+    p.then(() => { clearTimeout(t); resolve(true); }, () => { clearTimeout(t); resolve(false); });
+  });
+}
+
 export class PauseGate {
   private waiters: Array<() => void> = [];
   private listeners = new Set<(paused: boolean) => void>();
