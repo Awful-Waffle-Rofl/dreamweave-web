@@ -11,6 +11,8 @@
  *     after the prewarm, applying the layout's media and painting its labels reads cache only.
  * (f) ACFontRenderer.prewarmTint never grows a cache past its limit.
  * (g) The readings object has exactly the documented fields.
+ * (h) W2a (`startWhen`, under `?preworldwarm=`): it starts while the front door holds the screen (a REAL
+ *     FrontDoorHandoff), a screen change does not stop it while the door holds it, and it still stops at the tunnel.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
@@ -24,6 +26,7 @@ import { UITextureLoader } from '../packages/renderer/src/ui/UITextureLoader.ts'
 import { LayoutRenderer, restingStateOf, type LayoutPrewarmStep } from '../packages/renderer/src/ui/LayoutRenderer.ts';
 import { TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { MediaType, type LayoutDescData, type ElementDesc, type StateDesc, type BaseProperty } from '@ac/dat-parser/file-types/LayoutDesc.js';
+import { FrontDoorHandoff, type HandoffDoor } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow();
@@ -60,7 +63,7 @@ interface Rig {
 function rig(o: {
   on?: boolean; screen?: string; layouts?: 'none' | 'missing-first' | 'ok';
   targets?: number; textures?: number; sheets?: number; stepMs?: number; resolveMs?: number; sliceMs?: number;
-  inputPendingAfter?: number; intlMs?: number; idleMs?: number; blocked?: () => boolean;
+  inputPendingAfter?: number; intlMs?: number; idleMs?: number; blocked?: () => boolean; startWhen?: () => boolean;
   throwIn?: 'intl' | 'layout' | 'resolve';
   /** Cost (ms) of the i-th texture step of a layout, and of a sheet step; default `stepMs`. */
   textureMs?: (i: number) => number; sheetMs?: number;
@@ -102,6 +105,7 @@ function rig(o: {
     now: () => clock.t,
     schedule: (run) => { const e = { run: () => run(o.idleMs === undefined ? undefined : { timeRemaining: () => o.idleMs as number }), cancelled: false }; queue.push(e); r.scheduled++; return () => { e.cancelled = true; }; },
     blocked: o.blocked,
+    startWhen: o.startWhen,
     inputPending: o.inputPendingAfter === undefined ? undefined : (() => clock.t >= (o.inputPendingAfter as number)),
     warmIntl: () => { if (o.throwIn === 'intl') throw new Error('intl boom'); r.intl++; clock.t += o.intlMs ?? 0; },
   };
@@ -193,7 +197,7 @@ describe('HudPrewarm - slices', () => {
 
   it('the readings object has exactly the documented fields', () => {
     const r = rig();
-    expect(Object.keys(r.prewarm.readings).sort()).toEqual(['fontSheets', 'layouts', 'slices', 'state', 'textures', 'workMs']);
+    expect(Object.keys(r.prewarm.readings).sort()).toEqual(['fontSheets', 'layouts', 'slices', 'startedIn', 'state', 'textures', 'workMs']);
   });
 });
 
@@ -383,6 +387,80 @@ describe('HudPrewarm - select screen only, once per page', () => {
     r.prewarm.detach();
     expect(r.prewarm.readings.state).toBe('stopped');
     expect(r.screens.listenerCount).toBe(0);
+  });
+});
+
+describe('HudPrewarm - W2a: startWhen (the front door holds the screen)', () => {
+  class Door implements HandoffDoor { suspend() {} resume() {} async refresh() {} idle() { return Promise.resolve(); } dispose() {} }
+  const okLayouts: HudPrewarmLayouts = {
+    getResolvedLayout: (id) => ({ id, displayWidth: 1, displayHeight: 1, elements: new Map() } as LayoutDescData),
+    prewarmLayout: () => ({ next: () => ({ done: true, value: undefined }) }),
+  };
+
+  it('starts at attach on another screen when startWhen holds, and records it started on the door', () => {
+    const r = rig({ screen: 'loading', startWhen: () => true });
+    expect(r.prewarm.readings.state).toBe('running');
+    expect(r.prewarm.readings.startedIn).toBe('door');
+    r.flushAll();
+    expect(r.prewarm.readings.state).toBe('done');
+  });
+
+  it('control: the same screens without startWhen do not start it; select does, and records select', () => {
+    const r = rig({ screen: 'loading' });
+    expect(r.prewarm.readings).toMatchObject({ state: 'idle', startedIn: null });
+    r.screens.go('character-select');
+    expect(r.prewarm.readings.startedIn).toBe('select');
+  });
+
+  it('a screen change while the door holds the screen does not stop it; once the door has handed over, leaving stops it', () => {
+    let holds = true;
+    const r = rig({ screen: 'loading', startWhen: () => holds, stepMs: 3, targets: 3 });
+    r.flushOne();
+    r.screens.go('disconnected');
+    expect(r.prewarm.readings.state).toBe('running');
+    r.screens.go('character-select'); // the engine's connecting screen (window B): no restart, still running
+    expect(r.prewarm.readings.state).toBe('running');
+    holds = false;
+    r.screens.go('game');
+    expect(r.prewarm.readings.state).toBe('stopped');
+  });
+
+  it('a screen change starts it when startWhen turned true after attach', () => {
+    let holds = false;
+    const r = rig({ screen: 'loading', startWhen: () => holds });
+    expect(r.prewarm.readings.state).toBe('idle');
+    holds = true;
+    r.screens.go('loading');
+    expect(r.prewarm.readings.startedIn).toBe('door');
+  });
+
+  it('main.ts wiring: installHudPrewarm with startWhen = a REAL FrontDoorHandoff\'s holdsScreen starts while the door is up', () => {
+    const handoff = new FrontDoorHandoff({ setTimer: () => 0, clearTimer: () => {}, now: () => 0 });
+    handoff.attach(new Door());
+    expect(handoff.holdsScreen()).toBe(true);
+    const screens = new FakeScreens(undefined);
+    const game = { ui: screens, portalSpaceState: TeleportAnimState.Off };
+    const queue: Array<() => void> = [];
+    let t = 0;
+    const p = installHudPrewarm(okLayouts, game, { on: true, now: () => (t += 0.1), schedule: (run) => { queue.push(() => run()); return () => {}; }, warmIntl: () => {}, startWhen: () => handoff.holdsScreen() });
+    expect(p.readings).toMatchObject({ state: 'running', startedIn: 'door' });
+    // The tunnel still stops it (blocked), whatever the door says.
+    game.portalSpaceState = TeleportAnimState.Tunnel;
+    queue.shift()!();
+    expect(p.readings.state).toBe('stopped');
+  });
+
+  it('main.ts wiring with the switch off (no startWhen): the door holding the screen starts nothing', () => {
+    const handoff = new FrontDoorHandoff({ setTimer: () => 0, clearTimer: () => {}, now: () => 0 });
+    handoff.attach(new Door());
+    const p = installHudPrewarm(okLayouts, { ui: new FakeScreens(undefined), portalSpaceState: TeleportAnimState.Off }, { on: true, schedule: () => () => {} });
+    expect(p.readings).toMatchObject({ state: 'idle', startedIn: null });
+  });
+
+  it('?hudprewarm=0 (on: false) still turns it off with startWhen holding', () => {
+    const r = rig({ on: false, screen: 'loading', startWhen: () => true });
+    expect(r.prewarm.readings.state).toBe('idle');
+    expect(r.queue).toHaveLength(0);
   });
 });
 

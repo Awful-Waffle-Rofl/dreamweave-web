@@ -996,6 +996,32 @@ function hudPrewarmMeasures(hp: unknown): RunMeasures {
   const h = (hp && typeof hp === 'object' && !Array.isArray(hp) ? hp : {}) as Record<string, unknown>;
   out['hudPrewarm.state'] = typeof h.state === 'string' && Object.hasOwn(HUD_PREWARM_STATE, h.state) ? HUD_PREWARM_STATE[h.state as keyof typeof HUD_PREWARM_STATE] : null;
   for (const k of HUD_PREWARM_FIELDS) out[`hudPrewarm.${k}`] = num(h[k]);
+  // W2a: what started it (startedIn: 'door' = the front door held the screen, 'select' = the select screen); null before it started or on an older build.
+  out['hudPrewarm.startedIn'] = typeof h.startedIn === 'string' && Object.hasOwn(HUD_PREWARM_STARTED_IN, h.startedIn) ? HUD_PREWARM_STARTED_IN[h.startedIn as keyof typeof HUD_PREWARM_STARTED_IN] : null;
+  return out;
+}
+/** hudPrewarm.startedIn names as numbers for the row. */
+const HUD_PREWARM_STARTED_IN = { door: 1, select: 2 } as const;
+
+/** preWorldWarm.state names (PreWorldWarmState in packages/renderer/src/dreamweave/perf/PreWorldWarm.ts) as numbers; an unknown name gives null. */
+const PRE_WORLD_WARM_STATE = { idle: 0, running: 1, waiting: 2, done: 3, stopped: 4, skipped: 5, failed: 6 } as const;
+/** preWorldWarm.window names (PreWorldWindow): the door (D), the release wait after Play (A), the connect window (B). */
+const PRE_WORLD_WARM_WINDOW = { D: 1, A: 2, B: 3 } as const;
+/**
+ * The numeric readings of window.__ac.preWorldWarm, in order (`state` and `window` are mapped by the tables above). keysReadyAtMs and tunnelAtMs
+ * are page times (performance.now), not durations; preWorldWarm.keysToTunnelMs is derived from them (null unless both are numbers).
+ */
+export const PRE_WORLD_WARM_FIELDS = ['texturesUploaded', 'programsBefore', 'programsAfter', 'keysReadyAtMs', 'tunnelAtMs', 'pendingAtTunnel', 'maxSliceMs', 'workMs', 'slices', 'rounds'] as const;
+
+/** The `preWorldWarm.*` measures (window.__ac.preWorldWarm read after login). Every row is null when the switch was off, or the build or the file has none. */
+function preWorldWarmMeasures(pw: unknown): RunMeasures {
+  const out: RunMeasures = {};
+  const p = (pw && typeof pw === 'object' && !Array.isArray(pw) ? pw : {}) as Record<string, unknown>;
+  out['preWorldWarm.state'] = typeof p.state === 'string' && Object.hasOwn(PRE_WORLD_WARM_STATE, p.state) ? PRE_WORLD_WARM_STATE[p.state as keyof typeof PRE_WORLD_WARM_STATE] : null;
+  out['preWorldWarm.window'] = typeof p.window === 'string' && Object.hasOwn(PRE_WORLD_WARM_WINDOW, p.window) ? PRE_WORLD_WARM_WINDOW[p.window as keyof typeof PRE_WORLD_WARM_WINDOW] : null;
+  for (const k of PRE_WORLD_WARM_FIELDS) out[`preWorldWarm.${k}`] = num(p[k]);
+  const k0 = out['preWorldWarm.keysReadyAtMs'], t0 = out['preWorldWarm.tunnelAtMs'];
+  out['preWorldWarm.keysToTunnelMs'] = k0 !== null && t0 !== null ? t0 - k0 : null;
   return out;
 }
 
@@ -1134,6 +1160,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   Object.assign(out, drainMeasures(j.drain ?? cs?.atState5?.drain));
   Object.assign(out, hudPrewarmMeasures(j.hudPrewarm));
   Object.assign(out, warmSliceMeasures(j.rendererWarmup));
+  Object.assign(out, preWorldWarmMeasures(j.preWorldWarm));
   Object.assign(out, hudPanelMeasures(j.hudPresence));
   Object.assign(out, handoffMeasures(j.handoff));
   Object.assign(out, warmCensusMeasures(j.warmCensus));
@@ -1230,7 +1257,7 @@ export function median(xs: number[]): number | null {
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
-const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|warm\.r1\.confirmed|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
+const OUTCOME_ROW = /^(?:hudPrewarm\.(?:state|startedIn)|preWorldWarm\.(?:state|window|texturesUploaded|programsBefore|programsAfter|keysReadyAtMs|tunnelAtMs|keysToTunnelMs|pendingAtTunnel|rounds)|warm\.coverMode|hud\.panels(?:Present|Missing)|warm\.r1\.confirmed|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
 /**
  * The exact rows: `content.[<stop>.]ringCollisionKeys@state5` and `content.[<stop>.]terrainMeshes@state5`. Both are read at state 5's first frame: the ring hold keeps
  * the tunnel until every ring block is shown, so the ring is complete there. ringCollisionKeys counts the collision keys of the 3x3 ARRIVAL RING's blocks only

@@ -123,6 +123,8 @@ export class FrontDoorHandoff {
   private enterTimer: unknown = null;
   private refreshTimer: unknown = null;
   private abortFn: ((message: string) => void) | null = null;
+  /** The chosen character's `indoors` from the door's summaries, at Play; null with no summary (dreamweave/perf/PreWorldWarm.ts). */
+  private indoorsHint: boolean | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (t: unknown) => void;
   private readonly now: () => number;
@@ -151,6 +153,8 @@ export class FrontDoorHandoff {
   preWorld(): boolean { return this.door !== null && (this.phase === 'connecting' || this.phase === 'entering'); }
   /** The door is on screen and the engine has no session (Play not taken yet): late session events are not ours. */
   holdsScreen(): boolean { return this.door !== null && (this.phase === 'door' || this.phase === 'pending'); }
+  /** The character Play was pressed on is indoors (its summary card says so); null before Play or with no summary. */
+  chosenIndoors(): boolean | null { return this.indoorsHint; }
 
   /** The perf marks of the last Play (a copy; see HandoffMarks). */
   get marks(): Readonly<HandoffMarks> { return { ...this.perfMarks }; }
@@ -169,6 +173,7 @@ export class FrontDoorHandoff {
     this.cancelRefresh(); // a re-list starting now would be a headless login beside the engine's
     Object.assign(this.perfMarks, { playAt: this.perfNow(), releasedAt: null, enterAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: this.doll(), dollFramesAtRelease: null, dollFramesAtWorld: null });
     this.pending = { username: session.username, password: session.password, guid: slot.guid, name: slot.name };
+    this.indoorsHint = session.summaries?.characters.find((c) => c.guid === slot.guid)?.indoors ?? null;
     this.phase = 'pending';
     this.gen++;
     this.armEnterTimer();
@@ -254,6 +259,7 @@ export class FrontDoorHandoff {
     this.door = null;
     this.pending = null;
     this.waiter = null;
+    this.indoorsHint = null;
     d?.dispose();
   }
 
@@ -267,6 +273,7 @@ export class FrontDoorHandoff {
     this.phase = 'door';
     this.target = null;
     this.pending = null;
+    this.indoorsHint = null;
     this.gen++;
     door.resume({ notice, engineEnded });
     // The account is listed again once the server has let go of the engine's session (ACE_RELEASE_MS).

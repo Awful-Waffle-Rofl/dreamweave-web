@@ -878,6 +878,24 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   const oc = compareRuns([{ ...req0, 'hudPrewarm.state': 2 }, { ...req0, 'hudPrewarm.state': 3 }], [{ ...req0, 'hudPrewarm.state': 2 }], 0.1, ['a', 'b']);
   eq('hudPrewarm.state under compareRuns: comparable, listed as an outcome row, not a cost', [oc.comparable, oc.rows.find((r) => r.measure === 'hudPrewarm.state')?.kind], [true, 'outcome']);
 }
+// --- W2: preWorldWarm.* and hudPrewarm.startedIn ---
+{
+  const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
+  const pw = { state: 'done', window: 'B', texturesUploaded: 61, programsBefore: 5, programsAfter: 9, keysReadyAtMs: 1000.5, tunnelAtMs: 2500.5, pendingAtTunnel: 0, maxSliceMs: 12.25, workMs: 80, slices: 67, rounds: 1 };
+  const keys = ['preWorldWarm.state', 'preWorldWarm.window', 'preWorldWarm.texturesUploaded', 'preWorldWarm.programsBefore', 'preWorldWarm.programsAfter', 'preWorldWarm.keysReadyAtMs', 'preWorldWarm.tunnelAtMs', 'preWorldWarm.pendingAtTunnel', 'preWorldWarm.maxSliceMs', 'preWorldWarm.workMs', 'preWorldWarm.slices', 'preWorldWarm.rounds', 'preWorldWarm.keysToTunnelMs'];
+  const m = tl({ preWorldWarm: pw });
+  eq('preWorldWarm.*: present values are read (state done = 3, window B = 3, keysToTunnelMs derived)', keys.map((k) => m[k]), [3, 3, 61, 5, 9, 1000.5, 2500.5, 0, 12.25, 80, 67, 1, 1500]);
+  eq('preWorldWarm.state names map to numbers, idle 0 to failed 6', ['idle', 'running', 'waiting', 'done', 'stopped', 'skipped', 'failed'].map((s) => tl({ preWorldWarm: { ...pw, state: s } })['preWorldWarm.state']), [0, 1, 2, 3, 4, 5, 6]);
+  eq('preWorldWarm.window names map D 1, A 2, B 3; null and unknown give null', ['D', 'A', 'B', null, 'C', 'toString'].map((w) => tl({ preWorldWarm: { ...pw, window: w } })['preWorldWarm.window']), [1, 2, 3, null, null, null]);
+  eq('preWorldWarm.*: absent (the switch off) is null on every row, never 0', keys.map((k) => tl({})[k]), keys.map(() => null));
+  eq('preWorldWarm.*: null / array / string / number readings are null', [null, [], 'x', 7].map((v) => keys.map((k) => tl({ preWorldWarm: v })[k]).every((x) => x === null)), [true, true, true, true]);
+  eq('preWorldWarm.keysToTunnelMs is null when either time is missing (no keys-ready seen, or no tunnel seen)', [tl({ preWorldWarm: { ...pw, keysReadyAtMs: null } })['preWorldWarm.keysToTunnelMs'], tl({ preWorldWarm: { ...pw, tunnelAtMs: null } })['preWorldWarm.keysToTunnelMs']], [null, null]);
+  eq('preWorldWarm.*: malformed fields are null, others still read', [tl({ preWorldWarm: { ...pw, state: 'weird' } })['preWorldWarm.state'], tl({ preWorldWarm: { ...pw, texturesUploaded: '61' } })['preWorldWarm.texturesUploaded'], tl({ preWorldWarm: { ...pw, state: 'weird' } })['preWorldWarm.slices']], [null, null, 67]);
+  eq('preWorldWarm: only maxSliceMs, workMs and slices are costs; states, windows, counts and page times are outcomes', keys.map((k) => measureKind(k)), ['outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'cost', 'cost', 'cost', 'outcome', 'outcome']);
+  const hp = { state: 'done', layouts: 14, textures: 60, fontSheets: 3, workMs: 212.5, slices: 9 };
+  eq('hudPrewarm.startedIn: door 1, select 2; null, absent or unknown give null', [{ ...hp, startedIn: 'door' }, { ...hp, startedIn: 'select' }, { ...hp, startedIn: null }, hp, { ...hp, startedIn: 'x' }].map((h) => tl({ hudPrewarm: h })['hudPrewarm.startedIn']), [1, 2, null, null, null]);
+  eq('hudPrewarm.startedIn is an outcome row', measureKind('hudPrewarm.startedIn'), 'outcome');
+}
 {
   const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
   const all = Object.fromEntries(HUD_PANEL_IDS.map((id) => [id, true]));

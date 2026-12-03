@@ -389,6 +389,34 @@ export class TerrainRenderer {
     this.useTerrainBlend = this.terrainAlphaTextures.size > 0;
   }
 
+  /**
+   * DreamWeave pre-world warm (dreamweave/perf/PreWorldWarm.ts): the region's terrain textures built by
+   * buildTerrainMaterials / buildTerrainBlendOverlays / buildRoadOverlays (base maps, alpha maps, the road base),
+   * each once. A pure read: nothing is created, registered or uploaded.
+   */
+  regionWarmSet(): THREE.Texture[] {
+    const out = new Set<THREE.Texture>();
+    for (const m of this.terrainMaterials.values()) {
+      const map = (m as THREE.MeshLambertMaterial).map;
+      if (map) out.add(map);
+    }
+    for (const t of this.terrainBaseTextures.values()) out.add(t);
+    for (const t of this.terrainAlphaTextures.values()) out.add(t);
+    for (const t of this.roadAlphaTextures.values()) out.add(t);
+    if (this.roadBaseTex) out.add(this.roadBaseTex);
+    return [...out];
+  }
+
+  /**
+   * DreamWeave pre-world warm: one probe mesh (BaseTerrainPool.probeMesh) per base terrain material that exists now,
+   * fine and reduced-LOD, so compiling the probes builds the programs the base pool meshes will draw with. The
+   * materials are the real ones (shared, never changed); the probes are never added to the scene.
+   */
+  warmProbes(): THREE.Mesh[] {
+    const mats = new Set<THREE.Material>([...this.terrainMaterials.values(), ...this.coarseTerrainMaterials.values()]);
+    return [...mats].map((m) => BaseTerrainPool.probeMesh(m));
+  }
+
   /** Global draw-rank bands for pooled overlay buckets: blend layers first
    *  (rank = layer index), then the opaque full-road bucket, then alpha road
    *  layers — mirroring the per-landblock creation order (blend group before

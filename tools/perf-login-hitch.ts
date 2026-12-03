@@ -66,7 +66,7 @@
  * RE-PARK BEFORE EVERY CYCLE: a measuring batch must put the character back at the same spot before each run (`@exitinstance`, then the
  * `@teleloc`, e.g. tools/perf-park.ts --cmd '@teleloc ...'), or pass --restore-loc, and pass --expect-models so a run that was moved anyway
  * is refused. Do not assume the park survives between runs or cycles: any other client or session on the account can move it.
- * Also records window.__ac.hudPrewarm (rows hudPrewarm.*) and a HUD panel existence check (rows hud.panelsPresent / hud.panelsMissing; the
+ * Also records window.__ac.hudPrewarm (rows hudPrewarm.*), window.__ac.preWorldWarm (rows preWorldWarm.*) and a HUD panel existence check (rows hud.panelsPresent / hud.panelsMissing; the
  * ids are HUD_PANEL_IDS, not the on-demand power bar; `hudPanelsMissing` lists them). tunnelTotalMs runs from the first tunnel state seen
  * (state 3 + 4, or state 4 alone when HUD-first is off); loaf.state3WorstMs is the worst covered frame in state 3 (null with no state 3).
  * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 73 = the lock directory
@@ -190,6 +190,8 @@ const hudPresence = await page.evaluate(HUD_PRESENCE_JS).catch(() => null) as Re
 // --door: the hand-off's perf marks (window.__dwFrontDoor.marks); the warm census (window.__ac.warmCensus, only with ?warmcensus=1). Null when absent.
 const handoff = await page.evaluate(DOOR_MARKS_JS).catch(() => null) as Record<string, number | null> | null;
 const warmCensus = await page.evaluate(WARM_CENSUS_JS).catch(() => null) as Record<string, unknown> | null;
+// window.__ac.preWorldWarm (W2, ?preworldwarm=; rows preWorldWarm.*), read after login; null with the switch off or on an older build.
+const preWorldWarm = await page.evaluate('(() => { try { const a = window.__ac; return a && a.preWorldWarm ? JSON.parse(JSON.stringify(a.preWorldWarm)) : null; } catch (e) { return null; } })()').catch(() => null);
 const endT = await page.evaluate('performance.now()') as number;
 const readsDoneWall = Date.now();
 let restoreSent = false;
@@ -306,6 +308,7 @@ const out = {
   drain: contentWin?.atState5?.drain ?? null,
   // window.__ac.hudPrewarm after login (rows hudPrewarm.*), the HUD panel existence reading (rows hud.panelsPresent / hud.panelsMissing) and the missing ids.
   hudPrewarm,
+  preWorldWarm,
   hudPresence,
   hudPanelsMissing: hudPanels(hudPresence)?.missing ?? null,
   expectModels: expectModels.n ?? null,

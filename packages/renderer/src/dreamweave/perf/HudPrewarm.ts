@@ -8,7 +8,8 @@
  * first-call Intl setup behind toLocaleString. All of it is idle CPU at select. This module fills those very
  * caches (it calls the same methods render does, so the keys are the ones renderHUD hits) and draws nothing.
  *
- * Rules: runs only while the character-select screen is shown, in idle-time slices of at most 8 ms of work,
+ * Rules: runs only while the character-select screen is shown (or, with `startWhen`, W2a, while the front door
+ * holds the screen), in idle-time slices of at most 8 ms of work,
  * stops at once when select is left or Play is pressed (the tunnel opens while currentScreen is still
  * character-select), and runs at most once per page. A slice takes another step only when the last step's
  * class (intl, layout, texture, sheet; announced before the step runs), at its decaying average cost, still fits in the budget left (and in the
@@ -50,6 +51,8 @@ export interface HudPrewarmReadings {
   /** Total ms spent inside slices. */
   workMs: number;
   slices: number;
+  /** What started it: 'door' (startWhen, the front door holding the screen), 'select' (the select screen), null before. */
+  startedIn: 'door' | 'select' | null;
 }
 
 const SWITCH_OFF = new Set(['0', 'false', 'off', 'no']);
@@ -122,6 +125,11 @@ export interface HudPrewarmDeps {
   schedule: (run: (deadline?: { timeRemaining(): number }) => void) => () => void;
   /** True once the tunnel is open (the player pressed Play): the prewarm stops for good. */
   blocked?: () => boolean;
+  /**
+   * W2a (`?preworldwarm=`): also start (at attach or any screen change) while this is true, and do not stop on a
+   * screen change while it is: main.ts passes the front door's holdsScreen, so the prewarm runs behind the door.
+   */
+  startWhen?: () => boolean;
   /** True while the browser has input waiting: the slice ends early. */
   inputPending?: () => boolean;
   /** The first-call Intl setup (default `(0).toLocaleString()`). */
@@ -146,6 +154,7 @@ export class HudPrewarm {
   /** The class the run announced for the step its next call does (null before the first call). */
   private pending: StepClass | null = null;
   private started = false;
+  private startedIn: HudPrewarmReadings['startedIn'] = null;
   private cancel: (() => void) | null = null;
   private units: Generator<StepClass, void, void> | null = null;
   private readonly onScreen = (screen: string | undefined): void => this.screenChanged(screen);
@@ -162,14 +171,16 @@ export class HudPrewarm {
       fontSheets: this.fontSheets,
       workMs: this.workMs,
       slices: this.slices,
+      startedIn: this.startedIn,
     };
   }
 
-  /** Begin watching the screen: starts now when select is already up. */
+  /** Begin watching the screen: starts now when select is already up (or startWhen holds). */
   attach(): void {
     if (!this.deps.on) return;
     this.deps.screens.on('screen-change', this.onScreen);
-    if (this.deps.screens.currentScreen === 'character-select') this.start();
+    if (this.deps.screens.currentScreen === 'character-select') this.start('select');
+    else if (this.deps.startWhen?.()) this.start('door');
   }
 
   /** Stop watching (page teardown, tests). */
@@ -179,13 +190,15 @@ export class HudPrewarm {
   }
 
   private screenChanged(screen: string | undefined): void {
-    if (screen === 'character-select') this.start();
+    if (screen === 'character-select') this.start('select');
+    else if (this.deps.startWhen?.()) this.start('door');
     else this.stop();
   }
 
-  private start(): void {
+  private start(by: 'door' | 'select'): void {
     if (this.started) return;   // once per page, whether it finished, was stopped or was skipped
     this.started = true;
+    this.startedIn = by;
     if (!this.deps.layouts) { this.state = 'skipped'; return; }
     this.state = 'running';
     this.units = this.run(this.deps.layouts);

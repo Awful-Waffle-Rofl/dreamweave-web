@@ -166,6 +166,26 @@ export class BaseTerrainPool {
     for (const entry of this.entries.values()) if (entry.mesh) entry.mesh.visible = visible;
   }
 
+  /**
+   * DreamWeave pre-world warm (dreamweave/perf/PreWorldWarm.ts): a one-triangle mesh shaped like this pool's mesh for
+   * `material` (the same attributes and object flags), never added to the scene, so renderer.compile builds the program
+   * the pool mesh will draw with. The caller disposes its geometry.
+   */
+  static probeMesh(material: THREE.Material): THREE.Mesh {
+    const slice: BlockSlice = {
+      ox: 0, oy: 0, oz: 0,
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+      uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+      indices: new Uint16Array([0, 1, 2]),
+    };
+    const mesh = new THREE.Mesh(BaseTerrainPool.buildGeometry([slice], new THREE.Vector3()), material);
+    mesh.name = `${BASE_TERRAIN_POOL_NAME}-probe`;
+    mesh.renderOrder = TERRAIN_RENDER_ORDER;
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+
   /** Pool meshes currently in the scene (tests/verification). */
   get meshes(): THREE.Mesh[] {
     const out: THREE.Mesh[] = [];

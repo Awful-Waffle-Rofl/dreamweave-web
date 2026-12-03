@@ -74,3 +74,13 @@ export const warmSliceOn: () => boolean = pagePerfSwitch('warmslice', WARM_SLICE
  */
 export const WARM_CENSUS_DREAMWEAVE_DEFAULT = false;
 export const warmCensusOn: () => boolean = pagePerfSwitch('warmcensus', WARM_CENSUS_DREAMWEAVE_DEFAULT);
+
+/** W2 (pre-world warm on the front door): the DreamWeave default, off until measured (M1). */
+export const PRE_WORLD_WARM_DREAMWEAVE_DEFAULT = false;
+
+/**
+ * `?preworldwarm=`: region textures, then (once the light count and the Enhanced Graphics key are set) the sky,
+ * marker and terrain programs, warmed before the tunnel opens (dreamweave/perf/PreWorldWarm.ts); also starts the
+ * HUD prewarm while the front door holds the screen.
+ */
+export const preWorldWarmOn: () => boolean = pagePerfSwitch('preworldwarm', PRE_WORLD_WARM_DREAMWEAVE_DEFAULT);

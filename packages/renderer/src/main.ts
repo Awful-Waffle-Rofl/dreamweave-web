@@ -159,9 +159,10 @@ import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { drainSliceOn, warmCensusOn, warmSliceOn, preWorldWarmOn } from './dreamweave/perf/perfSwitch.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
+import { installPreWorldWarm } from './dreamweave/perf/PreWorldWarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
@@ -7193,8 +7194,22 @@ async function main() {
     if (document.visibilityState === 'hidden') gameUI.flushChatOptionsSave();
   });
 
+  // DreamWeave perf (W2, ?preworldwarm=, off by default): region textures, then the sky, marker and terrain programs once
+  // the keys are set (preWorldKeysReady, after installEnhancedGraphics), before the tunnel (dreamweave/perf/PreWorldWarm.ts).
+  // Both lets are declared here: the job's closures run from now on, before any later const exists.
+  let preWorldKeysReady = false;
+  let preWorldMarkerWarm: THREE.Object3D | null = null;
+  const preWorldWarm = isDreamWeave() && preWorldWarmOn() ? installPreWorldWarm({
+    renderer: sceneManager.renderer, scene: sceneManager.scene, camera: sceneManager.camera,
+    terrain: terrainRenderer, door: frontDoorHandoff,
+    keysReady: () => preWorldKeysReady, sky: () => skybox.skyObjectsGroup, marker: () => preWorldMarkerWarm,
+    retainPrograms: () => { sceneManager.programRetention.retainNew(); },
+    gameStarted: () => gameStarted, tunnelOpen: () => gameUI.portalSpaceState !== TeleportAnimState.Off,
+    software: () => dwSoftwareGpu,
+  }) : null;
   // DreamWeave perf (HUD build split, PR 5): warm the HUD's caches while character select is up (null layouts = no dats yet: skipped).
-  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI);
+  // W2a: with ?preworldwarm= it also starts while the front door holds the screen.
+  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI, preWorldWarm ? { startWhen: () => frontDoorHandoff.holdsScreen() } : {});
 
   // NO-DEAD-ENDS for older worlds (docs/ac1999-support-scope.md Phase 5):
   // the era fixes the features this page load's world lacks; their controls
@@ -15507,6 +15522,7 @@ async function main() {
     gameUI.callbacks.onEnterWorld = async (slot: CharacterSlot) => {
       frontDoorHandoff.noteEnterWorld(); // perf mark only (handoff.ts HandoffMarks.enterAt)
       hudPrewarm.stop();   // Play pressed: character select is still the current screen until showGame
+      preWorldWarm?.stop(); // W2: the round ends here; a return to the door runs it again
       // BUG.ac1999-in-world-enter-retry — one enter at a time, never from the
       // world: retail's EnterGame was refused while its Entering World dialog
       // was up. A second request (a later CharacterList's auto-enter, a second
@@ -21250,6 +21266,7 @@ async function main() {
     const warm = questMarkers.warmupObject();
     sceneManager.scene.add(warm);
     rendererWarmup?.precompile(warm);
+    preWorldMarkerWarm = warm; // W2: compiled again once the keys are set (PreWorldWarm)
   }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
@@ -22556,6 +22573,8 @@ async function main() {
     get drain() { return drainDebugReadings(drainSlicer); },
     /** DreamWeave perf (HUD prewarm at character select) - state and counts. */
     get hudPrewarm() { return hudPrewarm.readings; },
+    /** DreamWeave perf (W2, ?preworldwarm=) - the pre-world warm job's readings; null with the switch off. */
+    get preWorldWarm() { return preWorldWarm?.readings ?? null; },
     /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
     firstDrawUploads,
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
@@ -22668,6 +22687,7 @@ async function main() {
       }),
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
+    preWorldKeysReady = true; // W2: the light total (first frameStep) and the gfx key are set: PreWorldWarm may compile
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';
