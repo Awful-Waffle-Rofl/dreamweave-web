@@ -35,7 +35,7 @@ import {
   WATER_MIRROR_SCALE, WATER_MIRROR_SCORE_MIN_D_M,
 } from './constants.js';
 import { waterMaterials, type WaterMaterialRegistry } from './registry.js';
-import { WaterEntryTable, WaterVisibilityEstimator, type VisibleWaterEstimate, type WaterHeightSampler } from './mirrorVisibility.js';
+import { WaterEntryTable, WaterVisibilityEstimator, type VisibleWaterEstimate, type WaterHeightSampler, type WaterVisRefine } from './mirrorVisibility.js';
 import {
   applyObliqueNearPlane, mirrorTargetSize, mirrorTextureMatrix, mirrorViewProjection, pickMirrorHeight,
   heightKey, reflectCamera,
@@ -76,6 +76,14 @@ export const WATER_MIRROR_MIN_SCORE = 1 / (192 * 192);
 export const WATER_MIRROR_VISIBLE_ON = 0.01;
 /** Once on, the mirror stays on until the visible share drops below this (hysteresis: no flicker at the edge). */
 export const WATER_MIRROR_VISIBLE_OFF = 0.006;
+/**
+ * The estimate's borderline top-up (mirrorVisibility.ts WaterVisRefine): under twice the on threshold (where an off or
+ * an on can still happen; above it the decision is on either way), sampling continues until one sample is worth at most
+ * half the off threshold, so a single sample can no longer carry the estimate across both thresholds at once. Without it
+ * a grazing river view (water 2.2% of the screen inside block boxes covering 53%) read 1/48 or 0/48 samples, 1.11% or
+ * 0, and the gate turned off with the river still on screen.
+ */
+export const WATER_MIRROR_REFINE: WaterVisRefine = Object.freeze({ below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2 });
 /** The camera moves at least this far (metres) before the gate re-evaluates. */
 export const WATER_MIRROR_GATE_MOVE_M = 0.25;
 /** Or a rotation element changes by this much (about 0.1 degree), or the projection changes at all. */
@@ -469,7 +477,7 @@ export class WaterMirror {
       this.visOn = false; this.visReason = 'too-little';
     } else {
       // Sampling may stop once the water is clearly in sight (twice the on threshold): only borderline views pay in full.
-      const e = this.vis.estimate(this.table, this.currentH, this.pv, this.camPos, this.terrain ? this.terrain.sampler() : null, this.visOut, 2 * WATER_MIRROR_VISIBLE_ON);
+      const e = this.vis.estimate(this.table, this.currentH, this.pv, this.camPos, this.terrain ? this.terrain.sampler() : null, this.visOut, 2 * WATER_MIRROR_VISIBLE_ON, WATER_MIRROR_REFINE);
       rep.projectedFraction = e.projected;
       rep.visibleFraction = e.visible;
       const threshold = this.visOn ? WATER_MIRROR_VISIBLE_OFF : WATER_MIRROR_VISIBLE_ON;

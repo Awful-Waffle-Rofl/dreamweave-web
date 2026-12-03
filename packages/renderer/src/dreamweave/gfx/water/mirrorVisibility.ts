@@ -21,6 +21,11 @@
  *    tested: the bank there stands at about H). visible = (rectangles' screen area) * (counted samples) / samples,
  *    and projected is recomputed the same way from the samples on water at H, in sight or not (so visible <= projected:
  *    the fill-weighted area of step 1, an even-spread assumption, could read lower than the sampled visible share).
+ * 3. borderline top-up (optional `refine`, the mirror's WATER_MIRROR_REFINE): when the visible share after the base
+ *    samples is under `refine.below`, sampling continues along the same sequence until one sample is worth at most
+ *    `refine.perSample` of the screen, capped at WATER_VIS_MAX_SAMPLES. Each sample is worth boxes / k, and thin water in
+ *    large block boxes (a river crossing blocks corner to corner, seen at a grazing angle) made that as coarse as the
+ *    thresholds themselves.
  * No allocation per call once the entry buffers have grown to the scene. Cost (the mirror's gate timing test): the
  * entries are flat arrays (WaterEntryTable, reloaded only on a field change), the entries at H are kept until H or
  * the table changes, each rectangle is tested against the six clip planes by its centre and half extents before any
@@ -54,6 +59,14 @@ export interface VisibleWaterEstimate {
 
 /** Line-of-sight points per evaluation (fixed: the cost is bounded by samples * steps height lookups). */
 export const WATER_VIS_SAMPLES = 48;
+/**
+ * The most samples a borderline estimate may top up to (see `refine`). The resolution rule asks for boxShare / (OFF / 2)
+ * samples; at a grazing river view the block boxes cover about half the screen (offline holtburg-river-night: 53%), which
+ * asks for 177. 256 covers boxes up to 77% of the screen at full resolution, and its cost stays inside the gate budget:
+ * measured on that view (no early stop), 48 samples 0.006 ms, 192 0.018 ms, 384 0.038 ms median, so about 0.025 ms at
+ * 256, paid only by borderline views.
+ */
+export const WATER_VIS_MAX_SAMPLES = 256;
 /** The fewest samples an early stop (estimate's `stopAbove`) may rest on. */
 export const WATER_VIS_MIN_SAMPLES = 16;
 /**
@@ -159,6 +172,16 @@ export class WaterEntryTable {
   }
 }
 
+/**
+ * The borderline top-up of estimate(): when the visible estimate after the base samples is under `below`, sampling
+ * continues until one sample is worth at most `perSample` of the screen (the mirror passes 2 x its on threshold and half
+ * its off threshold, water/mirror.ts WATER_MIRROR_REFINE).
+ */
+export interface WaterVisRefine {
+  readonly below: number;
+  readonly perSample: number;
+}
+
 export class WaterVisibilityEstimator {
   readonly samples: number;
   readonly steps: number;
@@ -207,7 +230,7 @@ export class WaterVisibilityEstimator {
    */
   estimate(
     water: Iterable<WaterBlockSummary> | WaterEntryTable, h: number, pv: THREE.Matrix4, cam: THREE.Vector3,
-    terrain: WaterHeightSampler | null, out: VisibleWaterEstimate, stopAbove?: number,
+    terrain: WaterHeightSampler | null, out: VisibleWaterEstimate, stopAbove?: number, refine?: WaterVisRefine,
   ): VisibleWaterEstimate {
     const table = water instanceof WaterEntryTable ? water : this.own.load(water);
     if (table !== this.rectsFrom || table.loads !== this.rectsLoad || h !== this.rectsH) this.loadRects(table, h);
@@ -247,25 +270,18 @@ export class WaterVisibilityEstimator {
     if (!terrain || boxes <= 0 || this.samples <= 0) { out.visible = out.projected; return out; }
 
     this.inv.copy(pv).invert();
-    const n = this.samples;
-    let clear = 0, wet = 0;
-    let k = 0;
-    for (; k < n; k++) {
-      // Clearly enough already: every prefix of the R3 sequence is spread over the whole screen share, so a prefix's
-      // estimate is a fair one, and open water (the costly case: every line of sight marched to the end) stops early.
-      if (stopAbove !== undefined && k >= WATER_VIS_MIN_SAMPLES && boxes * (clear / k) >= stopAbove) break;
-      // Which entry: by the cumulative screen share (a binary search: hundreds of entries can be on screen).
-      const u = frac(0.5 + k * A3) * boxes;
-      let lo = 0, hi = this.entries - 1;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (u < this.cum[mid]) hi = mid; else lo = mid + 1; }
-      const ei = lo;
-      // Where in it: a fan triangle by area, then a uniform point in that triangle.
-      const r1 = frac(0.5 + (k + 1) * A1), r2 = frac(0.5 + (k + 1) * A2);
-      this.pointIn(ei, r1, r2);
-      const r = this.reaches(this.px, this.py, h, cam, terrain);
-      if (r !== DRY) wet++;
-      if (r === CLEAR) clear++;
+    this.wet = 0; this.clear = 0;
+    let k = this.sample(0, this.samples, boxes, h, cam, terrain, stopAbove);
+    // Borderline top-up: with every sample worth boxes / k of the screen, a view whose water is a thin strip inside large
+    // block boxes reads in steps as coarse as the thresholds themselves (offline holtburg-river-night: 1.1% per sample
+    // against a 1% on threshold, so one sample decided the gate and a sideways walk toggled it 3 times where the true share
+    // crossed once). Below `refine.below`, the same sequence continues (not restarted: the first k points stay, so the
+    // estimate only gains resolution) until a sample is worth at most `refine.perSample`, capped at WATER_VIS_MAX_SAMPLES.
+    if (refine && k === this.samples && boxes * (this.clear / k) < refine.below) {
+      const want = Math.min(WATER_VIS_MAX_SAMPLES, Math.ceil(boxes / refine.perSample));
+      if (want > k) k = this.sample(k, want, boxes, h, cam, terrain, stopAbove);
     }
+    const wet = this.wet, clear = this.clear;
     out.samples = k;
     out.water = wet;
     out.clear = clear;
@@ -275,6 +291,33 @@ export class WaterVisibilityEstimator {
     out.projected = Math.min(1, boxes * (wet / k));
     out.visible = Math.min(1, boxes * (clear / k));
     return out;
+  }
+
+  private wet = 0;
+  private clear = 0;
+  /**
+   * Samples `from` .. `to` - 1 of the R3 sequence, adding to this.wet / this.clear; returns the count reached (an early
+   * stop at `stopAbove` ends it sooner).
+   */
+  private sample(from: number, to: number, boxes: number, h: number, cam: THREE.Vector3, terrain: WaterHeightSampler, stopAbove: number | undefined): number {
+    let k = from;
+    for (; k < to; k++) {
+      // Clearly enough already: every prefix of the R3 sequence is spread over the whole screen share, so a prefix's
+      // estimate is a fair one, and open water (the costly case: every line of sight marched to the end) stops early.
+      if (stopAbove !== undefined && k >= WATER_VIS_MIN_SAMPLES && boxes * (this.clear / k) >= stopAbove) break;
+      // Which entry: by the cumulative screen share (a binary search: hundreds of entries can be on screen).
+      const u = frac(0.5 + k * A3) * boxes;
+      let lo = 0, hi = this.entries - 1;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (u < this.cum[mid]) hi = mid; else lo = mid + 1; }
+      const ei = lo;
+      // Where in it: a fan triangle by area, then a uniform point in that triangle.
+      const r1 = frac(0.5 + (k + 1) * A1), r2 = frac(0.5 + (k + 1) * A2);
+      this.pointIn(ei, r1, r2);
+      const r = this.reaches(this.px, this.py, h, cam, terrain);
+      if (r !== DRY) this.wet++;
+      if (r === CLEAR) this.clear++;
+    }
+    return k;
   }
 
   /**
