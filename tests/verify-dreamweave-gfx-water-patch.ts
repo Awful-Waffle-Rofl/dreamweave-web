@@ -658,6 +658,36 @@ describe('water installer: the field, the patch and the mirror wired together', 
     } finally { r.inst.uninstall(); }
   });
 
+  it('the mirror reads the live field: a still camera evaluates the gate once, a load-radius change once more', () => {
+    const r = wiredRig();
+    try {
+      r.ctrl.setPreset('high');
+      // Over the lake (height 10, block 0x7f7f: world x and z 0x7f * 192 + 0..192), looking along it.
+      const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 4000);
+      camera.position.set(0x7f * 192 + 20, 14, 0x7f * 192 + 20);
+      camera.lookAt(camera.position.x + 100, 10, camera.position.z + 100);
+      camera.updateMatrixWorld(true);
+      const effects = { ...presetEffects('high'), watermirror: true };
+      const { renderer } = createStubRenderer(64, 64); // the gate lets this view through: the mirror renders
+      let frame = 1;
+      const run = (n: number): void => {
+        for (let i = 0; i < n; i++) {
+          const ctx = { ...frameCtx(r.env), renderer, camera, effects, frame: frame++ };
+          r.hook().before!(ctx); r.hook().after!(ctx);
+        }
+      };
+      const evals = (): number => r.feature().mirror!.report().gateEvaluations;
+      run(8);
+      expect(r.feature().mirror!.report().H).toBe(10);
+      expect(evals()).toBe(1);
+      const gen = r.feature().field!.generation;
+      r.env.radius = 2; // reallocates the field (generation + 1) and re-ingests the block
+      run(8);
+      expect(r.feature().field!.generation).toBe(gen + 1);
+      expect(evals()).toBe(2);
+    } finally { r.inst.uninstall(); }
+  });
+
   it('Classic allocates nothing: no field (no N-sized texture) and no mirror until water is compiled; both go at level 0 and on uninstall', () => {
     const r = wiredRig();
     let radiusReads = 0;
@@ -800,6 +830,12 @@ describe('water patch: review fixes in the GLSL', () => {
     const fn = pars.slice(pars.indexOf('float dwWaCellSmooth('), pars.indexOf('float dwWaCellSmooth(') + 700);
     expect(fn.match(/texture2D\( dwWaCells/g)?.length).toBe(4);
     expect(fn).toContain('- 0.5;');
+    // The JS mirror (contract.ts cellSmooth, tested in the field tests) follows exactly these taps and this blend.
+    for (const anchor of ['vec2 p = dwWaFieldXf.xy + rel.xz / DW_WA_SPACING - 0.5;', 'vec2 i = floor( p );', 'vec2 t = p - i;',
+      'float a = texture2D( dwWaCells, ( i + vec2( 0.5, 0.5 ) ) * z ).r;', 'float b = texture2D( dwWaCells, ( i + vec2( 1.5, 0.5 ) ) * z ).r;',
+      'float c = texture2D( dwWaCells, ( i + vec2( 0.5, 1.5 ) ) * z ).r;', 'float d = texture2D( dwWaCells, ( i + vec2( 1.5, 1.5 ) ) * z ).r;',
+      'return mix( mix( a, b, t.x ), mix( c, d, t.x ), t.y );']) expect(countAnchor(fn, anchor), anchor).toBe(1);
+    expect(pars).not.toContain('dwWaCellAt'); // the unfiltered single tap is gone
   });
 
   it('the mirror colour is un-premultiplied by its coverage before the mix (no silhouette halo)', () => {

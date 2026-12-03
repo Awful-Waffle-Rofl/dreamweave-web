@@ -399,19 +399,65 @@ export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h) => {
 };`;
 
 /**
- * Page expression for the warm-until-ready step: render one frame, then true when no `gfxDebug.info()` report says `pending: true`
+ * Page expression for the warm-until-ready step: render one frame (aimed along the scene's `look` when it has one, and
+ * put back in the same task: the water mirror's visibility gate compiles nothing for a view without water, so a warm
+ * from the default chase view would leave the capture task, which aims, still compiling), then true when no `gfxDebug.info()` report says `pending: true`
  * (a feature building asynchronously, e.g. the Veil's bake) and the water mirror has no program compile in flight
  * (`info().water.mirror.pendingCompiles > 0`: its proxies stay hidden until `compileAsync` resolves, which can only happen between
  * frames, never inside the one-task capture). A build without the debug tools has nothing pending.
  */
-export const WARM_PENDING_JS = `(() => {
-  const ac = window.__ac; ac.sceneManager.render();
+export const warmPendingJs = (look: SceneLook | null): string => `(() => {
+  ${AIM_CAMERA_JS}
+  const ac = window.__ac; const sm = ac.sceneManager; const look = ${JSON.stringify(look)};
+  let unaim = () => {};
+  try {
+    if (look) { const gl = sm.renderer.getContext(); unaim = aimCamera(sm.camera, look, gl.drawingBufferWidth, gl.drawingBufferHeight); }
+    sm.render();
+  } finally { unaim(); }
   const d = ac.gfxDebug; if (!d || typeof d.info !== 'function') return true;
   const i = d.info();
   if (Object.keys(i).some((k) => i[k] !== null && typeof i[k] === 'object' && i[k].pending === true)) return false;
   const m = i.water && typeof i.water === 'object' ? i.water.mirror : null;
   return !(m && typeof m === 'object' && m.pendingCompiles > 0);
 })()`;
+/** The warm step for a scene without a fixed view (and the cost phase, which measures the live view). */
+export const WARM_PENDING_JS = warmPendingJs(null);
+
+/** What warmCaptureTask needs of the page (gfx-ab.ts binds these to Playwright; the selftest to fakes). */
+export interface WarmPage {
+  evaluate(js: string): Promise<unknown>;
+  /** Poll the expression until it is true; false on the timeout. */
+  waitFor(js: string): Promise<boolean>;
+}
+
+/**
+ * Warm one capture task until ready: each capture in `order` (warmOrder: the lead last) is switched to, then warmed
+ * until nothing is pending, every warm frame aimed along the scene's `look` exactly as the capture task aims. The
+ * aim is load-bearing: the water mirror's visibility gate compiles nothing for a view without water in sight, so a warm
+ * from the default chase view left the aimed capture task compiling (live water-live3: river-noon, coast-noon and
+ * coast-dusk read `compiling` with 89-90 pending, and the river mirror row failed at 0.000%).
+ */
+export async function warmCaptureTask(page: WarmPage, order: readonly GfxCapture[], look: SceneLook | null, scene: string): Promise<void> {
+  const warmJs = warmPendingJs(look);
+  for (const name of order) {
+    await page.evaluate(variantJs(variantSpec(name)));
+    if (!(await page.waitFor(warmJs))) throw new Error(`${scene}: ${name} still pending after 60 s`);
+  }
+}
+
+/**
+ * Page-side, spliced into the capture task: `captureOne(render, grab, info)` takes one capture's frame. One frame, then
+ * the grab (a frame of its own), then the mirror report. At half rate (the shipped default) the grab frame may reuse
+ * the mirror image instead of rendering one; that is only a picture of THIS view if the image was rendered inside the
+ * task, i.e. the frame just before was 'rendered'. A reuse of an image from before the task (another view: the warm's
+ * live frames) is grabbed again, until the mirror renders or 3 retries are spent. Returns { px, mirror }.
+ */
+export const CAPTURE_ONE_JS = `const captureOne = (render, grab, info) => {
+  render();
+  let prev = info(); let px = grab(); let m = info();
+  for (let i = 0; i < 3 && m && m.reason === 'reused' && !(prev && prev.reason === 'rendered'); i++) { prev = m; px = grab(); m = info(); }
+  return { px, mirror: m };
+};`;
 
 /**
  * Page expression: the water mirror's report (`gfxDebug.info().water.mirror`), or null (no debug tools, no water, mirror not built).
@@ -856,7 +902,9 @@ export function renderMarkdown(r: Report): string {
     out.push('| scene | task | capture | reason | rendered | pending compiles | water on screen % (projected / visible) |', '|---|---:|---|---|---|---:|---|');
     const pct = (x: number | undefined) => (x === undefined ? '-' : f(100 * x, 2));
     for (const m of mirrors) {
-      const share = m.mirror!.visibleFraction === undefined ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
+      // The shares are the gate's last estimate: only a row the gate decided (or let through) is about this view.
+      const gated = ['rendered', 'reused', 'compiling', 'occluded', 'too-little'].includes(m.mirror!.reason);
+      const share = m.mirror!.visibleFraction === undefined || !gated ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
       out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} | ${share} |`);
     }
   }

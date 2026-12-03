@@ -185,10 +185,8 @@ vec3 dwWaNoised( vec2 p, float n ) {
 vec4 dwWaFieldAt( vec3 rel ) {
 	return texture2D( dwWaField, ( dwWaFieldXf.xy + rel.xz / DW_WA_SPACING + dwWaFieldXf.w ) * dwWaFieldXf.z );
 }
-float dwWaCellAt( vec3 rel ) {
-	return texture2D( dwWaCells, ( dwWaFieldXf.xy + rel.xz / DW_WA_SPACING ) * dwWaFieldXf.z ).r;
-}
-// The cell map bilinearly filtered between cell centres (four taps: the texture itself stays nearest). Foam gated on the
+// The cell map bilinearly filtered between cell centres (four taps: the texture itself stays nearest; JS mirror:
+// contract.ts cellSmooth). Foam gated on the
 // raw cell value stops dead at a cell edge, a hard straight seam through the shore blend; this weight is 0.5 on the edge
 // from both sides, so the land overlay's foam and the water overlay's foam meet without a step.
 float dwWaCellSmooth( vec3 rel ) {

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, encodeShore, fieldSize, fieldTexelIndex, fieldUv, isWaterType } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
+import { FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, camVertex, cellSmooth, cellSmoothTaps, encodeShore, fieldSize, fieldTexelIndex, fieldUv, isWaterType } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
 import { WaterField, idOf, summarize } from '../packages/renderer/src/dreamweave/gfx/water/field.js';
 import { createWaterFieldTextures } from '../packages/renderer/src/dreamweave/gfx/water/fieldTexture.js';
 import { TerrainCollision } from '../packages/shared/src/index.js';
@@ -593,6 +593,52 @@ describe('terrain lookups for the mirror visibility gate', () => {
     f.removeBlock(idOf(100, 100)); // not there: no change
     while (f.step()) { /* drain */ }
     expect(f.version - v0).toBe(3);
+  });
+});
+
+describe('dwWaCellSmooth, through its JS mirror (contract.ts cellSmooth)', () => {
+  const N = fieldSize(1);
+  /** A nearest, repeat-wrapped read of an N x N cell texture whose texel (tx, tz) holds cellOf(tx, tz). */
+  const texture = (cellOf: (tx: number, tz: number) => number) => (u: number, v: number): number => {
+    const wrap = (a: number): number => ((Math.floor(a * N) % N) + N) % N;
+    return cellOf(wrap(u), wrap(v));
+  };
+  const xfAt = (cx: number, cz: number): [number, number, number, number] => { const [x, z] = camVertex(cx, cz, N); return [x, z, 1 / N, 0.5]; };
+
+  it('is 0.5 exactly on the edge between a water cell and a land cell, from either side, and 1 / 0 at their centres', () => {
+    const tap = texture((tx) => (tx <= 10 ? 1 : 0)); // cells 0..10 water, 11.. land (wrapping back to water at N)
+    const xf = xfAt(0, 0);
+    const at = (vx: number): number => cellSmooth(xf, vx * FIELD_SPACING_M, 5.5 * FIELD_SPACING_M, tap);
+    expect(at(11)).toBe(0.5); // the edge itself
+    expect(at(10.5)).toBe(1);
+    expect(at(11.5)).toBe(0);
+    expect(at(11 - 1e-6)).toBeCloseTo(0.5, 5);
+    expect(at(11 + 1e-6)).toBeCloseTo(0.5, 5);
+    expect(at(10.75)).toBeCloseTo(0.75, 12);
+  });
+
+  it('the taps land on texel centres, in GLSL order, and wrap across the torus seam', () => {
+    const xf = xfAt(0, 0);
+    const { uv, t } = cellSmoothTaps(xf, (N - 0.25) * FIELD_SPACING_M, 3 * FIELD_SPACING_M);
+    // p = N - 0.75 in x: the taps straddle cells N - 1 and N (= 0 on the torus).
+    const texels = (q: [number, number][]) => q.map(([u, v]) => [Math.round(u * N * 1e9) / 1e9, Math.round(v * N * 1e9) / 1e9]);
+    expect(texels(uv)).toEqual([[N - 0.5, 2.5], [N + 0.5, 2.5], [N - 0.5, 3.5], [N + 0.5, 3.5]]);
+    expect(t).toEqual([0.25, 0.5]);
+    const tap = texture((tx) => (tx === N - 1 ? 1 : 0)); // only the last column is water
+    expect(cellSmooth(xf, N * FIELD_SPACING_M, 3 * FIELD_SPACING_M, tap)).toBe(0.5); // the seam edge: N - 1 | 0
+    expect(cellSmooth(xf, (N - 0.5) * FIELD_SPACING_M, 3 * FIELD_SPACING_M, tap)).toBe(1);
+  });
+
+  it('negative positions (a camera near the field origin looking back across it) read the wrapped cells', () => {
+    const xf: [number, number, number, number] = [0.2, 0.2, 1 / N, 0.5];
+    const tap = texture((tx, tz) => (tx === N - 1 && tz === N - 1 ? 1 : 0));
+    // Position 0.2 - 0.7 = -0.5 cells in both axes: the centre of cell (-1, -1), which is (N - 1, N - 1) on the torus.
+    expect(cellSmooth(xf, -0.7 * FIELD_SPACING_M, -0.7 * FIELD_SPACING_M, tap)).toBeCloseTo(1, 12);
+    const { uv } = cellSmoothTaps(xf, -0.7 * FIELD_SPACING_M, -0.7 * FIELD_SPACING_M);
+    expect(uv[0][0] * N).toBeCloseTo(-0.5, 9); // a negative uv: the texture's repeat wrap takes it to texel N - 1
+    expect(uv[0][1] * N).toBeCloseTo(-0.5, 9);
+    // Halfway between that centre and its neighbour (0, -1).
+    expect(cellSmooth(xf, -0.2 * FIELD_SPACING_M, -0.7 * FIELD_SPACING_M, tap)).toBeCloseTo(0.5, 12);
   });
 });
 

@@ -2,6 +2,7 @@
  * Self-test for tools/lib/gfx-ab-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/gfx-ab-lib.selftest.ts   (exit 1 on a failed check)
  */
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
@@ -10,7 +11,7 @@ import type { GfxCapture } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, COST_DELTAS, DEBUG_DEFAULTS, MIRROR_INFO_JS, WARM_PENDING_JS, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -134,6 +135,55 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   eq('warm: a pending report holds the capture; it renders a frame each poll', page({ sky: { pending: true, state: 'baking' }, shader: {} }), { ready: false, renders: 1 });
   eq('warm: nothing pending (or no reports, or no debug tools) is ready', [page({ sky: { pending: false }, scaffold: { dwRawLight: 0 }, x: null }).ready, page({}).ready, page({}, false).ready], [true, true, true]);
   eq('warm: a mirror compile in flight holds the capture (the mirror reports pendingCompiles, not pending)', page({ water: { mirror: { reason: 'compiling', pendingCompiles: 3, rendered: false } } }), { ready: false, renders: 1 });
+  {
+    // The warm frame is aimed along the scene's look, as the capture is, and the view is put back in the same task.
+    const log: string[] = [];
+    const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z, set(a: number, b: number, c: number) { this.x = a; this.y = b; this.z = c; }, clone() { return v3(this.x, this.y, this.z); }, copy(o: { x: number; y: number; z: number }) { this.set(o.x, o.y, o.z); } });
+    const mk = (throwOnRender = false) => {
+      const camera = {
+        position: v3(1, 2, 3), up: v3(0, 0, 1), fov: 50, aimed: false,
+        quaternion: { clone() { return { tag: 'saved' }; }, copy() { camera.aimed = false; log.push('restored'); } },
+        updateProjectionMatrix() {}, updateMatrixWorld() {}, lookAt() { camera.aimed = true; log.push('aimed'); },
+      };
+      const window = { __ac: {
+        sceneManager: { camera, renderer: { getContext: () => ({ drawingBufferWidth: 200, drawingBufferHeight: 100 }) },
+          render: () => { log.push(camera.aimed ? `render aimed fov ${camera.fov.toFixed(3)}` : 'render unaimed'); if (throwOnRender) throw new Error('boom'); } },
+        gfxDebug: { info: () => ({}) },
+      } };
+      return { window, camera };
+    };
+    const look = { az: 90, alt: -5, hfov: 90 };
+    const a = mk();
+    const ready = runInNewContext(warmPendingJs(look), { window: a.window, Math });
+    const vfov = (2 * Math.atan(Math.tan(Math.PI / 4) * 100 / 200) * 180 / Math.PI).toFixed(3);
+    eq('warm with a look: the frame renders aimed (the capture\'s fov), then the view is put back', [ready, log, a.camera.fov, a.camera.up.z], [true, ['aimed', `render aimed fov ${vfov}`, 'restored'], 50, 1]);
+    log.length = 0;
+    const b = mk();
+    runInNewContext(warmPendingJs(null), { window: b.window, Math });
+    eq('warm without a look: renders the live view, touches nothing', log, ['render unaimed']);
+    eq('WARM_PENDING_JS is the no-look warm', WARM_PENDING_JS, warmPendingJs(null));
+    // The warm step of a capture task (warmCaptureTask, what gfx-ab.ts runs): every polled warm frame is aimed along the
+    // scene's look. Live water-live3 warmed from the default view and three water scenes captured `compiling`.
+    const evaluated: string[] = [], waited: string[] = [];
+    await warmCaptureTask({ evaluate: async (js) => { evaluated.push(js); return 'high'; }, waitFor: async (js) => { waited.push(js); return true; } }, ['fx:waterdetail', 'fx:watermirror'], look, 'coast-noon');
+    eq('warmCaptureTask: one switch and one warm wait per capture, in order', [evaluated.length, waited.length, evaluated[1].includes('"watermirror":true')], [2, 2, true]);
+    const aimedRenders = waited.map((js) => { log.length = 0; runInNewContext(js, { window: mk().window, Math }); return log.slice(); });
+    eq('warmCaptureTask: every warm frame renders aimed along the scene look, then puts the view back', aimedRenders, waited.map(() => ['aimed', `render aimed fov ${vfov}`, 'restored']));
+    waited.length = 0;
+    await warmCaptureTask({ evaluate: async () => 'high', waitFor: async (js) => { waited.push(js); return true; } }, ['fx:watermirror'], null, 'holtburg-noon');
+    eq('warmCaptureTask: a scene without a look warms the live view', waited, [WARM_PENDING_JS]);
+    let err = '';
+    try { await warmCaptureTask({ evaluate: async () => 'high', waitFor: async () => false }, ['fx:watermirror'], look, 'river'); } catch (e) { err = String((e as Error).message); }
+    eq('warmCaptureTask: a warm that never settles fails, naming the scene and capture', err, 'river: fx:watermirror still pending after 60 s');
+    const runner = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
+    eq('gfx-ab.ts warms each capture task through warmCaptureTask with the scene look, and nowhere waits on the unaimed warm inside it',
+      [/await warmCaptureTask\([^;]*warmOrder\(task\), sc\.look \?\? null, sc\.name\)/.test(runner), (runner.match(/waitFor\(page, WARM_PENDING_JS/g) ?? []).length], [true, 1]);
+    log.length = 0;
+    const c = mk(true);
+    let threw = false;
+    try { runInNewContext(warmPendingJs(look), { window: c.window, Math }); } catch { threw = true; }
+    eq('warm with a look: a render that throws still puts the view back', [threw, log.at(-1), c.camera.fov], [true, 'restored', 50]);
+  }
   eq('warm: a mirror with nothing in flight, or no mirror built, is ready', [page({ water: { mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready, page({ water: { mirror: null, field: null } }).ready], [true, true]);
   const mi = (window: unknown) => runInNewContext(MIRROR_INFO_JS, { window });
   eq('MIRROR_INFO_JS: reason, rendered and pending compiles; null without debug tools, water or a mirror', [
@@ -164,6 +214,22 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
   let threw = false;
   try { aim(bad, { az: 10, alt: 10, hfov: 80 }, 100, 100); } catch { threw = true; }
   eq('aim: a throw part-way puts the fov and rotation back before rethrowing', [threw, bad.fov, calls.some((c) => JSON.stringify(c) === '["restoreQ","saved"]')], [true, 50, true]);
+}
+
+// --- captureOne: a half-rate reuse is only accepted for an image rendered inside the task ---
+{
+  const one = runInNewContext(`${CAPTURE_ONE_JS}; captureOne`, {}) as (r: () => void, g: () => string, i: () => unknown) => { px: string; mirror: { reason: string } | null };
+  /** A mirror that answers the given reasons frame by frame; each frame (render or grab) takes the next. */
+  const run = (reasons: Array<string | null>) => {
+    let f = -1; const frames: string[] = [];
+    const r = one(() => { f++; frames.push('render'); }, () => { f++; frames.push('grab'); return `px${f}`; }, () => (reasons[f] === null ? null : { reason: reasons[f] }));
+    return { frames, px: r.px, reason: r.mirror && r.mirror.reason };
+  };
+  eq('captureOne: rendered, then reused inside the task: one grab, accepted', run(['rendered', 'reused']), { frames: ['render', 'grab'], px: 'px1', reason: 'reused' });
+  eq('captureOne: reused (an image from before the task), then rendered: one grab', run(['reused', 'rendered']), { frames: ['render', 'grab'], px: 'px1', reason: 'rendered' });
+  eq('captureOne: a grab that reuses a stale image is grabbed again until the mirror renders', run(['compiling', 'reused', 'rendered']), { frames: ['render', 'grab', 'grab'], px: 'px2', reason: 'rendered' });
+  eq('captureOne: no mirror, or a skip, is one grab', [run([null, null]).frames, run(['occluded', 'occluded']).frames], [['render', 'grab'], ['render', 'grab']]);
+  eq('captureOne: gives up after 3 retries (the report then says reused)', run(['reused', 'reused', 'reused', 'reused', 'reused', 'reused']).frames.length, 5);
 }
 
 // --- captureOrder: classic first, classic@end last, each once ---
@@ -540,6 +606,8 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   eq('markdown: the in-task mirror table lists each capture with a mirror, and only those', [mdM.includes('## Water mirror inside the capture task'), mdM.includes('| river | 1 | fx:watermirror | rendered | true | 0 | - |'), mdM.includes('| river | 0 | classic |')], [true, true, false]);
   const mdG = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0, projectedFraction: 0.0466, visibleFraction: 0.0018 } }])] });
   eq('markdown: a gated build shows the water on screen at H, projected / visible, in percent', mdG.includes('| occluded | false | 0 | 4.66 / 0.18 |'), true);
+  const mdOff = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:waterdetail', mirror: { reason: 'off', rendered: false, pendingCompiles: 0, projectedFraction: 0.1027, visibleFraction: 0 } }])] });
+  eq('markdown: a row the gate did not decide (off) shows no share: the fractions are a stale estimate there', mdOff.includes('| off | false | 0 | - |'), true);
   eq('verdict: a mirror the visibility gate skipped (occluded, too-little) is a real skip, not a harness failure', overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0 } }, { task: 1, name: 'fx:watermirror-fullrate', mirror: { reason: 'too-little', rendered: false, pendingCompiles: 0 } }])], 'water').pass, true);
 
   const cs = (cpu: number[], busy: number[]) => costSummary([{ frameMs: [16], renderCpuMs: cpu, gpuMs: [1], busyGpuMs: busy }]);

@@ -73,7 +73,7 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('w
     const frustum = new THREE.Frustum().setFromProjectionMatrix(pv);
     const sums = field.summaries();
     const best = scoreWaterHeights(sums, camera.position, (b) => frustum.intersectsBox(b), WATER_MIRROR_SCORE_MIN_D_M)[0];
-    const out = { projected: 0, visible: 0, samples: 0, clear: 0 };
+    const out = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
     if (!best) return { h: null, ...out }; // no water in view at all: the mirror reports nowater
     new WaterVisibilityEstimator().estimate(sums, best.height, pv, camera.position, field, out, stop);
     return { h: best.height, ...out };
@@ -90,6 +90,19 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('w
     for (let az = 0; az < 360; az += 30) {
       const g = gate({ ...HOLTBURG_NOON, look: { az, alt: -5, hfov: 2 * Math.atan(Math.tan(Math.PI / 4) * W / H) * 180 / Math.PI } });
       expect(g.visible, `az ${az}`).toBeLessThan(WATER_MIRROR_VISIBLE_OFF);
+    }
+  });
+
+  it('visible never exceeds projected on the real terrain (live water-live3 read coast-noon at 16.77% projected, 24.18% visible)', () => {
+    for (const [name, sc] of [['holtburg', HOLTBURG_NOON], ['river', RIVER_NOON], ['coast', COAST_NOON]] as const) {
+      for (const stop of [undefined, 2 * WATER_MIRROR_VISIBLE_ON]) {
+        for (let az = 0; az < 360; az += 45) {
+          const g = gate({ ...sc, look: { az, alt: sc.look?.alt ?? -5, hfov: sc.look?.hfov ?? 100 } }, stop);
+          expect(g.visible, `${name} az ${az}`).toBeLessThanOrEqual(g.projected + 1e-12);
+        }
+        const g = gate(sc, stop);
+        expect(g.visible, name).toBeLessThanOrEqual(g.projected + 1e-12);
+      }
     }
   });
 

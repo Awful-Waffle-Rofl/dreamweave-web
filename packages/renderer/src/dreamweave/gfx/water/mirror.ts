@@ -35,10 +35,10 @@ import {
   WATER_MIRROR_SCALE, WATER_MIRROR_SCORE_MIN_D_M,
 } from './constants.js';
 import { waterMaterials, type WaterMaterialRegistry } from './registry.js';
-import { WaterVisibilityEstimator, type VisibleWaterEstimate, type WaterHeightSampler } from './mirrorVisibility.js';
+import { WaterEntryTable, WaterVisibilityEstimator, type VisibleWaterEstimate, type WaterHeightSampler } from './mirrorVisibility.js';
 import {
   applyObliqueNearPlane, mirrorTargetSize, mirrorTextureMatrix, mirrorViewProjection, pickMirrorHeight,
-  reflectCamera, scoreWaterHeights,
+  heightKey, reflectCamera,
 } from './mirrorMath.js';
 
 // ------------------------------------------------------------------------------------------------ levers and tunables
@@ -125,12 +125,14 @@ export interface MirrorReport {
   /**
    * The visibility gate's last estimate for the water at H (water/mirrorVisibility.ts): the screen share it would cover
    * with nothing in front (projected) and the share in sight over the terrain (visible), 0..1; both 0 before any
-   * evaluation and when there is no H. `gateMs` is the CPU time of the last evaluation and `gateEvaluations` counts them
-   * (a still camera over an unchanged field evaluates once).
+   * evaluation and when there is no H. `gateMs` is the CPU time of the last evaluation, `gateScoreMs` the part of it
+   * spent choosing H (the entry table reload on a field change, and the score), and `gateEvaluations` counts them (a
+   * still camera over an unchanged field evaluates once).
    */
   projectedFraction: number;
   visibleFraction: number;
   gateMs: number;
+  gateScoreMs: number;
   gateEvaluations: number;
   /**
    * Distinct materials in the image bound now: set by each carrier render, CARRIED on a reused frame (renderEvery 2,
@@ -262,17 +264,19 @@ export class WaterMirror {
   private readonly clearColor = new THREE.Color();
   private readonly black = new THREE.Color(0, 0, 0);
   private readonly bufSize = new THREE.Vector2();
-  private readonly frustum = new THREE.Frustum();
   private readonly pv = new THREE.Matrix4();
   private readonly camPos = new THREE.Vector3();
   private readonly rep: MirrorReport = {
     rendered: false, reason: 'off', H: null, size: [0, 0], calls: 0, triangles: 0, cpuMs: 0, pendingCompiles: 0, sharedMaterials: 0,
-    projectedFraction: 0, visibleFraction: 0, gateMs: 0, gateEvaluations: 0,
+    projectedFraction: 0, visibleFraction: 0, gateMs: 0, gateScoreMs: 0, gateEvaluations: 0,
   };
   private readonly drawnMaterials = new Set<THREE.Material>();
   private readonly terrain: WaterTerrainSource | null;
   private readonly vis = new WaterVisibilityEstimator();
-  private readonly visOut: VisibleWaterEstimate = { projected: 0, visible: 0, samples: 0, clear: 0 };
+  /** The summaries as flat arrays, reloaded when the terrain version changes (every evaluation without a terrain source). */
+  private readonly table = new WaterEntryTable();
+  private tableVersion = NaN;
+  private readonly visOut: VisibleWaterEstimate = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
   /** The gate's state: on (render), or the reason it is off. Kept between evaluations for the hysteresis. */
   private visOn = false;
   private visReason: MirrorReason = 'too-little';
@@ -332,7 +336,9 @@ export class WaterMirror {
     const h = this.currentH;
     rep.H = h;
     if (h === null) { this.skip('nowater'); return; }
-    if (this.camPos.y <= h + WATER_MIRROR_MIN_CLEARANCE_M) { this.skip('below'); return; }
+    // The live camera height, not the one cached at the last evaluation: a camera can sink below the water by less
+    // than the move epsilon.
+    if (camera.matrixWorld.elements[13] <= h + WATER_MIRROR_MIN_CLEARANCE_M) { this.skip('below'); return; }
     // Before any carrier work: a skipped frame syncs no proxy and renders nothing, so the shared terrain and building
     // materials take no extra program lookup in the main pass either.
     if (!this.visOn) { this.skip(this.visReason); return; }
@@ -383,6 +389,9 @@ export class WaterMirror {
     this.builtFor = { reflectables: -1, materials: -1, buildings: true };
     this.currentH = null;
     this.evalVersion = NaN; // re-evaluate on the next frame
+    this.tableVersion = NaN;
+    this.visOn = false; // a fresh start turns on at WATER_MIRROR_VISIBLE_ON, never carries the old state's off threshold
+    this.visReason = 'too-little';
     for (const { mat, instanced } of this.queue) {
       const g = this.gates.get(mat);
       if (g && g[instanced ? 1 : 0]?.state === Gate.Pending) g[instanced ? 1 : 0] = undefined;
@@ -439,17 +448,23 @@ export class WaterMirror {
     const t0 = this.now();
     this.camPos.setFromMatrixPosition(camera.matrixWorld);
     this.pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    this.frustum.setFromProjectionMatrix(this.pv);
-    const summaries = this.summaries();
-    const scores = scoreWaterHeights(summaries, this.camPos, (b) => this.frustum.intersectsBox(b), WATER_MIRROR_SCORE_MIN_D_M);
+    const version = this.terrain ? this.terrain.version() : NaN;
+    if (!(version === this.tableVersion)) { this.table.load(this.summaries()); this.tableVersion = version; } // NaN: always
+    // scoreWaterHeights (mirrorMath.ts) over the flat table: the same frustum test and score.
+    const scores = this.table.score(this.pv, this.camPos, WATER_MIRROR_SCORE_MIN_D_M);
+    const prevH = this.currentH;
     this.currentH = pickMirrorHeight(scores, this.currentH, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_HYSTERESIS);
     const rep = this.rep;
+    rep.gateScoreMs = this.now() - t0;
+    // A different plane is different water: it must earn WATER_MIRROR_VISIBLE_ON on its own, not ride the old plane's
+    // hysteresis down to WATER_MIRROR_VISIBLE_OFF.
+    if (prevH !== null && this.currentH !== null && heightKey(prevH) !== heightKey(this.currentH)) this.visOn = false;
     if (this.currentH === null) {
       rep.projectedFraction = 0; rep.visibleFraction = 0;
       this.visOn = false; this.visReason = 'too-little';
     } else {
       // Sampling may stop once the water is clearly in sight (twice the on threshold): only borderline views pay in full.
-      const e = this.vis.estimate(summaries, this.currentH, this.pv, this.camPos, this.terrain ? this.terrain.sampler() : null, this.visOut, 2 * WATER_MIRROR_VISIBLE_ON);
+      const e = this.vis.estimate(this.table, this.currentH, this.pv, this.camPos, this.terrain ? this.terrain.sampler() : null, this.visOut, 2 * WATER_MIRROR_VISIBLE_ON);
       rep.projectedFraction = e.projected;
       rep.visibleFraction = e.visible;
       const threshold = this.visOn ? WATER_MIRROR_VISIBLE_OFF : WATER_MIRROR_VISIBLE_ON;
