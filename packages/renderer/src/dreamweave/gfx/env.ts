@@ -112,6 +112,8 @@ export interface GfxWorldEnv {
   dayGroup(): number;
   /** The sky's last fog tick applied world fog (SkyboxRenderer.worldFogActive: both keyframes have world_fog); true without a sky. */
   worldFogActive(): boolean;
+  /** The terrain renderer's far-shading switch (TerrainRenderer.setFullResFarNormals), or null before it exists. */
+  terrainHost(): { setFullResFarNormals(on: boolean): void } | null;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
@@ -150,6 +152,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   fogOverrideTransition: () => 0,
   dayGroup: () => -1,
   worldFogActive: () => true,
+  terrainHost: () => null,
 });
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
@@ -177,6 +180,8 @@ export interface GfxWorldEnvSources {
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
   loadedDrawDistance?: () => number;
+  /** The terrain renderer (far shading). Absent: no host. */
+  terrainHost?: () => { setFullResFarNormals(on: boolean): void } | null | undefined;
 }
 
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
@@ -222,6 +227,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     terrainBlocks: () => src.terrain?.()?.getLoadedMeshes() ?? EMPTY_BLOCKS,
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
     reflectables: () => src.reflectables?.() ?? EMPTY_REFLECTABLES,
+    terrainHost: () => src.terrainHost?.() ?? null,
   };
 }
 

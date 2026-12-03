@@ -1080,6 +1080,36 @@ export class TerrainRenderer {
     return !seams || a.dir === b.dir;
   }
 
+  private fullResNormals = false;
+
+  /** Whether reduced-LOD blocks take full-resolution vertex normals (Enhanced Graphics far shading). Off by default. */
+  get fullResFarNormals(): boolean {
+    return this.fullResNormals;
+  }
+
+  /**
+   * Far shading: light reduced-LOD blocks (side under 8) from the full-resolution normals. A changed value rebuilds exactly
+   * the loaded reduced blocks through the LOD rebuild path (full-detail blocks and an unchanged value never rebuild).
+   */
+  setFullResFarNormals(on: boolean): void {
+    if (this.fullResNormals === on) return;
+    this.fullResNormals = on;
+    let rebuilt = 0;
+    for (const id of [...this.meshes.keys()]) {
+      const lod = this.blockLods.get(id);
+      if (!lod || lod.sideCells === 8) continue;
+      this.removeBlockVisuals(id);
+      this.buildBlockVisuals(id, lod);
+      rebuilt++;
+    }
+    if (rebuilt === 0) return;
+    if (this.pendingVisualCount > 0) this.deferredFlush = true;
+    else {
+      this.basePool.flush();
+      this.overlayPool.flush();
+    }
+  }
+
   /** The LOD a loaded block is drawn at (tests/verification). */
   getBlockLod(fileId: number): BlockLod | undefined {
     return this.blockLods.get(fileId);
@@ -1117,7 +1147,7 @@ export class TerrainRenderer {
         ? this.createMultiMaterialMesh(lbMesh)
         : new THREE.Mesh(TerrainRenderer.toBufferGeometry(lbMesh.geometry), this.material);
     } else {
-      const reduced = buildLandblockLod(lbMesh.source, lod);
+      const reduced = buildLandblockLod(lbMesh.source, lod, { fullResNormals: this.fullResNormals });
       view = {
         side: lod.sideCells, positions: reduced.geometry.positions,
         cellTerrainTypes: reduced.cellTerrainTypes, cellRoadMasks: reduced.cellRoadMasks,
