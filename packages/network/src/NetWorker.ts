@@ -61,7 +61,12 @@ export interface NetSnapshot {
 }
 
 export type NetCommand =
-  | { t: 'init'; url: string; loginProfile?: LoginProfile }
+  /**
+   * `eventDiag` false (DreamWeave fork, diagnostics off: renderer dreamweave/diagnostics.ts): a message-traffic
+   * event's snapshot leaves out `diag`; the 250 ms snapshot and the connection's lifecycle events still carry it.
+   * Absent or true: every event carries it (upstream).
+   */
+  | { t: 'init'; url: string; loginProfile?: LoginProfile; eventDiag?: boolean }
   | { t: 'set'; datIterations?: NetConnection['datIterations']; loginProfile?: LoginProfile }
   | { t: 'setUrl'; url: string }
   | { t: 'connect'; account: string; password: string }
@@ -86,26 +91,42 @@ export interface NetPort {
 export const NET_SNAPSHOT_INTERVAL_MS = 250;
 
 /**
+ * DreamWeave fork: the per-message events whose snapshot can leave `diag` out (NetCommand init `eventDiag` false).
+ * Everything else (connected, disconnected, error, the server's timeout, login retries, handover...) is rare and
+ * is where the page reads the diagnostics for a drop's end cause, so it keeps a fresh sample.
+ */
+export const MESSAGE_TRAFFIC_EVENTS: ReadonlySet<string> = new Set([
+  'message', 'gameEvent', 'objectCreate', 'playerCreate', 'timeSync', 'dddDataMessage',
+]);
+
+/** Whether an event of `type` goes out with the connection's diagnostics (`eventDiag`: the init command's, default true). */
+export function eventCarriesDiag(eventDiag: boolean, type: string): boolean {
+  return eventDiag || !MESSAGE_TRAFFIC_EVENTS.has(type);
+}
+
+/**
  * Run a ClientConnection behind `port` (a worker's `self`, or one end of a
  * MessageChannel in tests). Returns a stop function (clears the snapshot timer).
  */
 export function hostClientConnection(port: NetPort): () => void {
   let conn: NetConnection | null = null;
-  const snapshot = (): NetSnapshot => {
+  let eventDiag = true;
+  const snapshot = (withDiag = true): NetSnapshot => {
     const now = Date.now();
     return {
       connected: conn?.isConnected ?? false,
       link: conn ? conn.getLinkStatus(now) : { connected: false, secondsSinceLastPacket: 0 },
       at: now,
       loss: conn?.getPacketLossPercentage() ?? 0,
-      ...(conn ? { diag: conn.getDiagnostics(now) } : {}),
+      ...(conn && withDiag ? { diag: conn.getDiagnostics(now) } : {}),
     };
   };
   port.addEventListener('message', (ev) => {
     const cmd = ev.data;
     if (cmd.t === 'init') {
       conn = createConnection(cmd.url, cmd.loginProfile ? { loginProfile: cmd.loginProfile } : {});
-      conn.on((event) => port.postMessage({ t: 'event', event, snap: snapshot() }));
+      eventDiag = cmd.eventDiag !== false;
+      conn.on((event) => port.postMessage({ t: 'event', event, snap: snapshot(eventCarriesDiag(eventDiag, event.type)) }));
       return;
     }
     if (!conn) return;
@@ -123,7 +144,8 @@ export function hostClientConnection(port: NetPort): () => void {
       case 'text': conn.sendBridgeText(cmd.text); break;
       case 'handover': conn.handover(); break;
     }
-    port.postMessage({ t: 'snap', snap: snapshot() });
+    // A command's snapshot (every outgoing message is one) carries `diag` only where events do.
+    port.postMessage({ t: 'snap', snap: snapshot(eventDiag) });
   });
   const timer = setInterval(() => { if (conn) port.postMessage({ t: 'snap', snap: snapshot() }); }, NET_SNAPSHOT_INTERVAL_MS);
   return () => clearInterval(timer);

@@ -25,6 +25,8 @@
  *   AC_ATTACH     CDP endpoint to attach to instead of launching (--attach)
  *   --param k=v   (repeatable, argv) extra URL param on every gameUrl, e.g. `--param arrivalslice=1`: a query cannot ride on AC_BASE
  *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.
+ *                 `diag=1` is added unless the URL or a --param names `diag` (withToolDiagnostics): `--param diag=0`
+ *                 runs the DreamWeave page with its diagnostics off, as players get it.
  *   AC_DW_FILES_DIR  (DreamWeave edition only, opt-in) a directory holding the operator's OWN local game files; when set, enterWorld /
  *                 enterCharSelect feed them to the first-run screen's file input (importDreamWeaveFilesIfRequested). Unset = nothing changes.
  *   AC_DW_FILES_DIR_BROWSER  with --attach: the same directory as the ATTACHED browser spells it (e.g. C:\dw-files). Unset = `wslpath -w` of
@@ -202,6 +204,17 @@ export interface UrlOptions {
   params?: Array<[string, string]>;
 }
 
+/**
+ * DreamWeave fork: the tools read the page's diagnostics (`__ac.framePhases`, the first-minute reporters, the network
+ * worker's per-event diagnostics), which the DreamWeave edition keeps off unless the URL has `?diag=1`
+ * (packages/renderer/src/dreamweave/diagnostics.ts). So a tool's URL asks for them, unless the URL or a `--param diag=`
+ * already says (`--param diag=0` measures the page as players get it). Upstream pages ignore the param.
+ */
+export function withToolDiagnostics(url: string, params: Array<[string, string]>): Array<[string, string]> {
+  if (params.some(([k]) => k === 'diag') || /[?&]diag=/.test(url)) return params;
+  return [['diag', '1'], ...params];
+}
+
 /** paramArgs for the tools: a bad `--param` prints one line and exits 2, the tools' usage convention. */
 function paramArgsOrExit(): Array<[string, string]> {
   try { return paramArgs(); } catch (e) { console.error(`[game-session] ${(e as Error).message}`); return process.exit(2); }
@@ -250,7 +263,7 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (!autoenter && !/[?&]autoenter=/.test(url)) url += `${sep()}autoenter=false`;
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
   // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
-  return withParams(url, opts.params ?? paramArgsOrExit());
+  return withParams(url, opts.params ?? withToolDiagnostics(url, paramArgsOrExit()));
 }
 
 /** `url` with each [k, v] appended, replacing the same key when the URL already carries it (the last value of a repeated key wins). */
@@ -275,7 +288,7 @@ export function doorUrl(opts: { door: boolean; cb?: string; env?: NodeJS.Process
   const bridge = env.AC_BRIDGE ?? 'ws://localhost:9090';
   let url = `${base}?${opts.door ? 'frontDoor=1&' : ''}bridge=${bridge}`;
   if (opts.cb) url += `&cb=${encodeURIComponent(opts.cb)}`;
-  return withParams(url, opts.params ?? paramArgsOrExit());
+  return withParams(url, opts.params ?? withToolDiagnostics(url, paramArgsOrExit()));
 }
 
 /** `--gpu` / `--attach [endpoint]` from argv, with the env fallbacks. */
