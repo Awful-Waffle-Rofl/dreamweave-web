@@ -270,6 +270,7 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
+  waterMoonGlint: true,
 });
 
 /**

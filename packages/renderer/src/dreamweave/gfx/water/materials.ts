@@ -198,6 +198,8 @@ export interface WaterPatchFeature {
   before(ctx: GfxFrameContext): void;
   /** The `waterProbe` debug switch. */
   setProbe(on: boolean): void;
+  /** The `waterMoonGlint` debug switch (on by default; off writes no moon glint, the gfx-ab control). */
+  setMoonGlint(on: boolean): void;
   /** The patch part of `__ac.gfxDebug.info().water`. */
   info(): { level: WaterLevel; compiled: WaterLevel; patched: number; failed: number; suffixes: string[]; error: string | null; probe: boolean };
 }
@@ -207,6 +209,7 @@ export function createWaterPatchFeature(
   shared: Readonly<WaterSharedUniforms> = waterUniforms,
 ): WaterPatchFeature {
   let active: WaterLevel = 0;
+  let moonGlint = true;
   return {
     lifecycle,
     get active() { return active; },
@@ -228,6 +231,7 @@ export function createWaterPatchFeature(
           time: ctx.env.cloudTime(), activeLevel: active,
           cameraX: e[12], cameraY: e[13], cameraZ: e[14],
           sky: ctx.env.skyColors(), sun: ctx.env.sun(),
+          skyObjects: moonGlint ? ctx.env.skyObjects() : null, indoors: ctx.env.indoorView() || ctx.env.sealedInterior(),
         }, shared);
       } catch (err) {
         waterUniformsOff(shared);
@@ -235,6 +239,7 @@ export function createWaterPatchFeature(
       }
     },
     setProbe(on) { shared.dwWaProbe.value = on ? 1 : 0; },
+    setMoonGlint(on) { moonGlint = on; },
     info() {
       const es = lifecycle.entries();
       return {

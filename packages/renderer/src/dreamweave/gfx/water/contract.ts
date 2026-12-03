@@ -119,6 +119,27 @@ export function waterUniformDecl(name: WaterUniformName): string {
   return `uniform ${WATER_UNIFORMS[name]} ${name};`;
 }
 
+/**
+ * The moon glint's uniforms (shared singletons, like the sun's), declared ONLY in tier 2 and 3 programs: the tier 1 (Low)
+ * program text stays exactly what it was before the moon glint (patch.ts waterFragmentPars). Values:
+ * - dwWaMoonDir0 / dwWaMoonDir1: unit world-space direction TOWARD Moon A (0x01001f67) / Moon B (0x01001f6a), the disc
+ *   as drawn this frame.
+ * - dwWaMoon0 / dwWaMoon1: that moon's glint colour, already faded by its elevation; 0 while it is hidden, below the
+ *   horizon, indoors or in a sealed interior.
+ */
+export const WATER_MOON_UNIFORMS = Object.freeze({
+  dwWaMoonDir0: 'vec3',
+  dwWaMoon0: 'vec3',
+  dwWaMoonDir1: 'vec3',
+  dwWaMoon1: 'vec3',
+} as const);
+export type WaterMoonUniformName = keyof typeof WATER_MOON_UNIFORMS;
+
+/** The GLSL declarations of the moon uniforms, in order. */
+export function waterMoonUniformDecls(): string {
+  return (Object.keys(WATER_MOON_UNIFORMS) as WaterMoonUniformName[]).map((n) => `uniform ${WATER_MOON_UNIFORMS[n]} ${n};`).join('\n');
+}
+
 // ------------------------------------------------------------------------------------------------ field encoding
 
 /** Vertex spacing of the field (the terrain's cell size), metres. */

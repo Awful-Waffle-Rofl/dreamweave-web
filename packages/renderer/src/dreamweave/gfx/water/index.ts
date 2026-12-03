@@ -33,6 +33,9 @@ export const WATER_MIRROR_SWITCHES = Object.freeze({
   quarterRes: 'waterMirrorQuarterRes', fullRate: 'waterMirrorFullRate', terrainOnly: 'waterMirrorTerrainOnly',
 } as const);
 
+/** Debug switch: the moon glint (on as shipped; off = no moon glint, gfx-ab's control for the night rows). */
+export const WATER_MOON_GLINT_SWITCH = 'waterMoonGlint';
+
 /** Debug switch: a (re)created water field drains to idle at once (gfx-ab; off = the shipped per-frame budget). */
 export const WATER_FIELD_SYNC_SWITCH = 'waterFieldSync';
 
@@ -129,6 +132,7 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
     });
 
     rt.debugSwitch(WATER_DEBUG_PROBE, (on) => patch.setProbe(on));
+    rt.debugSwitch(WATER_MOON_GLINT_SWITCH, (on) => patch.setMoonGlint(on));
     rt.debugSwitch(WATER_MIRROR_SWITCHES.quarterRes, (on) => setLever({ scale: on ? WATER_MIRROR_QUARTER_SCALE : WATER_MIRROR_SCALE }));
     // Shipped High re-renders the mirror every 2nd frame (owner ruling 2026-12-02); the switch measures the full-rate cost.
     rt.debugSwitch(WATER_MIRROR_SWITCHES.fullRate, (on) => setLever({ renderEvery: on ? 1 : WATER_MIRROR_LEVERS.renderEvery }));
