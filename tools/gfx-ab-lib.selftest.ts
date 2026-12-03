@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, openOwnAttachedPage, redactSecrets, type SignalHost } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
@@ -598,22 +598,50 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   eq('attach, normal exit: the created page is closed, then the CDP link disconnects; the owner tab is untouched', a.calls, ['close:created', 'browser-disconnect']);
   const b = mk();
   await openOwnAttachedPage(b.browser, b.host);
-  const orig = b.browser.close; void orig;
-  // error path: a tool's body throws and it exits through browser.close in a catch/finally
-  await (async () => { try { throw new Error('boom'); } catch { await b.browser.close(); } })();
-  eq('attach, error path (catch -> browser.close): the created page is still closed, the owner tab is not', b.calls, ['close:created', 'browser-disconnect']);
+  await exitAfterClosingOwnPages(1, b.host);
+  eq('attach, failure exit (exitAfterClosingOwnPages): the created page is closed BEFORE the exit, owner tab untouched', [b.calls, b.exits], [['close:created'], [1]]);
   const c = mk();
   await openOwnAttachedPage(c.browser, c.host);
-  const realErr = console.error; console.error = () => {};
-  c.handlers.uncaughtException.forEach((w) => w(new Error('top-level throw')));
+  const printed: unknown[] = []; const realErr = console.error; console.error = (...a: unknown[]) => { printed.push(...a); };
+  const boom = new Error('top-level throw');
+  c.handlers.uncaughtException.forEach((w) => w(boom));
   await new Promise((r) => setTimeout(r, 5));
   console.error = realErr;
-  eq('attach, uncaught exception: the created page is closed (owner tab untouched) and the process exits 1', [c.calls, c.exits], [['close:created'], [1]]);
+  eq('attach, uncaught exception: the created page is closed (owner tab untouched), the error is printed, exit 1', [c.calls, c.exits, printed], [['close:created'], [1], [boom]]);
+  const o = mk();
+  await openOwnAttachedPage(o.browser, o.host);
+  o.host.once('uncaughtException', () => {}); // the tool owns uncaught errors: the helper must neither print nor exit
+  const printed2: unknown[] = []; console.error = (...a: unknown[]) => { printed2.push(...a); };
+  o.handlers.uncaughtException[0](boom);
+  await new Promise((r) => setTimeout(r, 5));
+  console.error = realErr;
+  eq('attach, uncaught exception with a tool handler present: page closed, no print, no exit', [o.calls, o.exits, printed2], [['close:created'], [], []]);
+  // a wedged CDP link: page.close never settles, the failure exit must still end (bounded)
+  const w = mk();
+  (w.created as { close: () => Promise<void> }).close = () => new Promise<void>(() => {});
+  const wb = w.browser; closeOwnPageWithBrowser(wb, w.created, w.host, 40);
+  const t0 = Date.now(); await exitAfterClosingOwnPages(1, w.host);
+  eq('attach, wedged close: the failure exit still exits 1 within the bound', [w.exits, Date.now() - t0 < 1000], [[1], true]);
+  // two attached sessions in one process: one exiting handler closes both pages
+  const t1 = mk(), t2 = mk();
+  const shared: SignalHost = t1.host;
+  await openOwnAttachedPage(t1.browser, shared);
+  await openOwnAttachedPage(t2.browser, shared);
+  t1.handlers.SIGTERM[0](); // one signal reaches one handler: that one must close both
+  await new Promise((r) => setTimeout(r, 5));
+  eq('two attached sessions: the exiting handler closes BOTH created pages before exit', [[...t1.calls, ...t2.calls].sort(), t1.exits], [['close:created', 'close:created'], [130]]);
   const d = mk();
   await openOwnAttachedPage(d.browser, d.host);
   d.handlers.SIGTERM.forEach((w) => w());
   await new Promise((r) => setTimeout(r, 5));
   eq('attach, SIGTERM: the created page is closed, the browser is not disconnected by the handler, exit 130', [d.calls, d.exits], [['close:created'], [130]]);
+}
+
+// --- the tools that attach themselves must wire the helper (a reused game tab is left alone, a created one is closed) ---
+for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
+  const src = readFileSync(new URL(`./${f}`, import.meta.url), 'utf8');
+  eq(`${f}: a page it creates in attach mode is tied to closeOwnPageWithBrowser`, /page = await ctx\.newPage\(\);\s*(\/\/[^\n]*\s*)*closeOwnPageWithBrowser\(browser, page\);/.test(src), true);
+  eq(`${f}: the failure exit goes through exitAfterClosingOwnPages, not a bare process.exit(1)`, /\.catch\(async \(\w+\) => \{ console\.error\(\w+\); await exitAfterClosingOwnPages\(1\); \}\);/.test(src), true);
 }
 
 // --- failure branches that end the process: the page must be closed (awaited) BEFORE process.exit ---

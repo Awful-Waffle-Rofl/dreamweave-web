@@ -17,7 +17,7 @@
  */
 
 import { chromium, type Page } from 'playwright';
-import { assertHealthy, attachCrashAlarms, closeOwnPageWithBrowser, deleteObjects, launchBrowser } from './lib/game-session.js';
+import { assertHealthy, attachCrashAlarms, closeOwnPageWithBrowser, exitAfterClosingOwnPages, deleteObjects, launchBrowser } from './lib/game-session.js';
 import { CAMERA_RESET_JS, cameraZoomToJs } from './lib/camera-pins.js';
 import { isBlankWorld } from './screen-regression-lib.js';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
@@ -566,9 +566,6 @@ async function capturePreWorld(page: Page): Promise<string[]> {
   return done;
 }
 
-/** Set once an attached run owns a page: the failure exit closes it (and disconnects) before process.exit. */
-let closeOwnedPageOnError: (() => Promise<unknown>) | null = null;
-
 async function run(): Promise<void> {
   mkdirSync(OUT, { recursive: true });
   // Remote/cloud containers pin a pre-installed browser at a fixed path whose
@@ -598,9 +595,9 @@ async function run(): Promise<void> {
       console.log(`[capture] reusing open game tab: ${page.url()}`);
     } else {
       page = await ctx.newPage();
-      // An attached browser outlives the run: browser.close() only disconnects, so close the page this run opened on every exit (signal, uncaught throw too).
+      // An attached browser outlives the run: browser.close() only disconnects, so close the page this run opened on every exit (signal, uncaught throw, failure exit via exitAfterClosingOwnPages).
+      // Called directly (not openOwnAttachedPage) because this tool keeps its reuse-an-existing-game-tab branch.
       closeOwnPageWithBrowser(browser, page);
-      { const attached = browser; closeOwnedPageOnError = () => attached.close(); }
     }
     console.log('[capture] keep the game tab visible/frontmost — hidden tabs throttle rAF');
   } else if (GPU) {
@@ -811,4 +808,4 @@ async function run(): Promise<void> {
   await browser.close();
 }
 
-run().catch(async (e) => { console.error(e); await closeOwnedPageOnError?.().catch(() => {}); process.exit(1); });
+run().catch(async (e) => { console.error(e); await exitAfterClosingOwnPages(1); });

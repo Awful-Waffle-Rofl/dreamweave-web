@@ -311,7 +311,7 @@ export interface SignalHost { once(sig: HostSignal, fn: (arg?: unknown) => void)
 /**
  * A CDP-attached browser belongs to someone else: browser.close() only disconnects, so the page this tool opened would keep rendering
  * (a whole game client on the shared GPU; ten of them hung the measuring Edge). Make browser.close() close that page first, and close it on
- * SIGINT / SIGTERM too, and on an uncaught exception (exit 1) (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
+ * SIGINT / SIGTERM too (the exiting handler waits for every page this process owns, so two attached sessions both close), and on an uncaught exception (exit 1) (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
  *
  * Signal order matters. A tool (gfx-ab) registers its own `process.once` cleanup BEFORE it opens the session, and a `once` listener removes
  * itself when it starts. This handler is therefore PREPENDED: it runs first, while the tool's handler is still registered, sees
@@ -319,6 +319,21 @@ export interface SignalHost { once(sig: HostSignal, fn: (arg?: unknown) => void)
  * tool handler it exits 130 itself. The page close is raced against `closeTimeoutMs` (default 3 s): when the CDP link is dead page.close()
  * never settles, and the process must still end on the first Ctrl-C.
  */
+/** Per signal host: the bounded closers of every page an attached session in this process owns, so ONE exiting handler waits for all of them. */
+const ownPageClosers = new WeakMap<object, Set<() => Promise<void>>>();
+/** Per signal host: how many of OUR handlers are registered per signal, so another attached session's handler is not mistaken for the tool's own. */
+const ownHandlerCount = new WeakMap<object, Record<string, number>>();
+const closeAllOwnPages = (host: object): Promise<unknown> => Promise.all([...(ownPageClosers.get(host) ?? [])].map((c) => c()));
+
+/**
+ * The failure exit of a tool that attached to someone else's browser: close every page this process opened (each close bounded, so a wedged CDP
+ * link cannot hang it) and only then exit `code`. Use it in place of a bare `process.exit(code)`.
+ */
+export async function exitAfterClosingOwnPages(code: number, host: SignalHost = process as unknown as SignalHost): Promise<void> {
+  await closeAllOwnPages(host);
+  host.exit(code);
+}
+
 export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost, closeTimeoutMs = 3000): () => void {
   const origClose = browser.close.bind(browser);
   const closePage = async (): Promise<void> => { if (!(page.isClosed?.() ?? false)) await page.close({ runBeforeUnload: false }).catch(() => {}); };
@@ -327,19 +342,29 @@ export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: Closable
     await Promise.race([closePage(), new Promise<void>((r) => { timer = setTimeout(r, closeTimeoutMs); })]);
     if (timer) clearTimeout(timer);
   };
+  const closers = ownPageClosers.get(host) ?? ownPageClosers.set(host, new Set()).get(host)!;
+  closers.add(closePageBounded);
   browser.close = async () => { off(); await closePage(); return origClose(); };
   const sigs = ['SIGINT', 'SIGTERM', 'uncaughtException'] as const;
   const handlers = sigs.map((sig) => {
     // An uncaught throw (a tool's top-level await failing) would otherwise end the process with the page still open; it is reported, then exits 1.
     const fn = (arg?: unknown): void => {
-      const toolOwnsExit = host.listenerCount(sig) > 0; // read now: this listener has already removed itself, the tool's has not run yet
+      // read now: this listener has already removed itself, the tool's has not run yet. Handlers of OTHER attached sessions in this process are ours, not the tool's.
+      const toolOwnsExit = host.listenerCount(sig) - ((ownHandlerCount.get(host)?.[sig] ?? 1) - 1) > 0;
       if (sig === 'uncaughtException' && !toolOwnsExit) console.error(arg);
-      void closePageBounded().finally(() => { if (!toolOwnsExit) host.exit(sig === 'uncaughtException' ? 1 : 130); });
+      void closeAllOwnPages(host).finally(() => { if (!toolOwnsExit) host.exit(sig === 'uncaughtException' ? 1 : 130); });
     };
     (host.prependOnceListener ?? host.once).call(host, sig, fn);
+    const counts = ownHandlerCount.get(host) ?? ownHandlerCount.set(host, {}).get(host)!;
+    counts[sig] = (counts[sig] ?? 0) + 1;
     return [sig, fn] as const;
   });
-  function off(): void { for (const [sig, fn] of handlers) host.removeListener(sig, fn); }
+  let registered = true;
+  function off(): void {
+    closers.delete(closePageBounded);
+    for (const [sig, fn] of handlers) host.removeListener(sig, fn);
+    if (registered) { registered = false; const counts = ownHandlerCount.get(host); if (counts) for (const [sig] of handlers) counts[sig]--; }
+  }
   return () => { off(); browser.close = origClose; };
 }
 
