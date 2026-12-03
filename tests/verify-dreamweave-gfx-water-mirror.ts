@@ -8,6 +8,9 @@
  * run inside retailOnly, water roles are never proxied, a new material stays hidden until its compileAsync resolves,
  * `after` zeroes and binds the dummy, and the every-2nd-frame lever renders on alternate frames only.
  */
+import { createShadowsPhase } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { addSunAimHook } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
+import { angleDeg, skyWithSun } from './_harness/sunDisc.js';
 import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -376,6 +379,26 @@ describe('water mirror pass: the carrier', () => {
     expect(sun.intensity).toBe(1.2);
     expect(s.mirror.carrier.fog).toBe(s.w.scene.fog);
     expect(s.mirror.carrier.background).toBeNull();
+  });
+
+  it('on High with the sun aimed at the disc (shadows/sunAim.ts), the proxy sun carries the aimed direction; retail after', async () => {
+    const s = setup();
+    const f = await warm(s);
+    const viewer = new THREE.Vector3(0, 20, 0);
+    const { group, expected } = skyWithSun(viewer, 133.46, 20);
+    const phase = createShadowsPhase();
+    const hook = addSunAimHook({ pipeline: { addFrameHook: () => () => {} } as never }, phase.frame);
+    const retailPos = s.w.sun.position.clone();
+    const ctx = s.ctx(f, { effects: { ...HIGH, shadows: true }, env: { skyObjects: () => group } });
+    hook.before(ctx); // the aim hook runs before water's (GFX_FEATURES order)
+    try {
+      s.mirror.before(ctx);
+    } finally { hook.after(); }
+    const proxy = s.mirror.carrier.children.find((o) => (o as THREE.DirectionalLight).isDirectionalLight) as THREE.DirectionalLight;
+    const proxyDir = new THREE.Vector3().setFromMatrixPosition(proxy.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(proxy.target.matrixWorld));
+    expect(angleDeg(proxyDir, expected)).toBeLessThan(1e-6);
+    expect(angleDeg(proxyDir, retailPos)).toBeGreaterThan(5);
+    expect(s.w.sun.position.toArray()).toEqual(retailPos.toArray());
   });
 });
 

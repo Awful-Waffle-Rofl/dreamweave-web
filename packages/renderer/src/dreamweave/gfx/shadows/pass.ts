@@ -24,14 +24,16 @@ import * as THREE from 'three';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import {
   SH_BLEND_BAND_M, SH_DEPTH_BIAS_M, SH_FAR_END_M, SH_FAR_EVERY, SH_FREE_AFTER_MS, SH_MAP_SIZE, SH_NEAR_SPLIT_M,
-  SH_NORMAL_OFFSET_TEXELS, SH_PULLBACK_M, SH_SUN_STEP_DEG,
+  SH_AIM_Y_FADE, SH_NORMAL_OFFSET_TEXELS, SH_PULLBACK_M, SH_STRENGTH_FLOOR, SH_SUN_KEY_HYSTERESIS_DEG, SH_SUN_STEP_DEG,
 } from './constants.js';
 import { hideNearOnly, showNearOnly } from './casters.js';
 import {
   fitCascade, lightBasis, newCascadeFit, quantizeSunDir, shadowsActive, shadowStrength, sliceSphere,
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
-import { sunAimFor } from './sunAim.js';
+import { blendAim, sunAimFor } from './sunAim.js';
+
+const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
 
 /** The renderer surface the pass uses (structural, so tests pass a stub). */
 export type ShadowRenderer = Pick<THREE.WebGLRenderer,
@@ -151,6 +153,10 @@ export class ShadowFrame {
   private sunKey = Number.NaN;
   /** Whether this frame's gate aimed the sun at the disc (sunAim.ts). */
   private aimOn = false;
+  /** The fully aimed direction sunAimFor wrote this frame (blended into sunRaw by its weight). */
+  private readonly aimDir = new THREE.Vector3();
+  /** How many times the quantized sun key changed (each forces a far-cascade redraw; tests). */
+  sunKeyChanges = 0;
   /** The `sunAim` debug switch: false keeps retail's direction for the cascades, the strength and the world draw. */
   aimEnabled = true;
   private readonly clearColor = new THREE.Color();
@@ -216,17 +222,25 @@ export class ShadowFrame {
     this.gateFrame = ctx.frame;
     const sun = ctx.env.sun();
     let strength = 0;
-    let aimOn = false;
+    let aimW = 0;
     if (sun && ctx.effects.shadows) {
       this.sunRaw.subVectors(sun.position, sun.target.position);
       if (this.sunRaw.lengthSq() > 0) {
         this.sunRaw.normalize();
         // High aims the sun at the visible disc (sunAim.ts): the cascades, the strength and the world draw all use it.
-        aimOn = this.aimEnabled && sunAimFor(ctx, this.sunRaw, this.sunRaw);
-        strength = shadowStrength(this.sunRaw.y, sun.intensity);
+        // The aimed share fades by the disc (SH_AIM_Y_FADE), the retail share by retail's band, blended by the weight.
+        aimW = this.aimEnabled ? sunAimFor(ctx, this.sunRaw, this.aimDir) : 0;
+        if (aimW > 0) {
+          const s = aimW * shadowStrength(this.aimDir.y, sun.intensity, SH_AIM_Y_FADE)
+            + (1 - aimW) * shadowStrength(this.sunRaw.y, sun.intensity);
+          strength = s < SH_STRENGTH_FLOOR ? 0 : s;
+          blendAim(this.sunRaw, this.aimDir, aimW, this.sunRaw);
+        } else {
+          strength = shadowStrength(this.sunRaw.y, sun.intensity);
+        }
       }
     }
-    this.aimOn = aimOn;
+    this.aimOn = aimW > 0;
     const persp = (ctx.camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
     this.strength = strength;
     this.gateOn = persp && shadowsActive(ctx.effects.shadows, ctx.env.sealedInterior(), strength);
@@ -256,8 +270,11 @@ export class ShadowFrame {
     camera.updateMatrixWorld();
     ctx.env.playerRoot()?.updateWorldMatrix(true, true);
 
-    const key = quantizeSunDir(this.sunRaw, SH_SUN_STEP_DEG, this.sunQ);
-    if (key !== this.sunKey) { this.sunKey = key; lightBasis(this.sunQ, this.basis); this.farAge = Infinity; }
+    // Requantize only once the sun has left the held direction by SH_SUN_KEY_HYSTERESIS_DEG (see the constant).
+    if (Number.isNaN(this.sunKey) || this.sunRaw.angleTo(this.sunQ) > SUN_KEY_HYSTERESIS_RAD) {
+      const key = quantizeSunDir(this.sunRaw, SH_SUN_STEP_DEG, this.sunQ);
+      if (key !== this.sunKey) { this.sunKey = key; this.sunKeyChanges++; lightBasis(this.sunQ, this.basis); this.farAge = Infinity; }
+    }
     this.fitSpheres(camera);
     fitCascade(camera.matrixWorld, this.nearSphere, this.basis, this.near.size, SH_PULLBACK_M, this.near.fit);
     this.near.place(this.basis);

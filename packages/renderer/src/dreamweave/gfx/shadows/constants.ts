@@ -55,12 +55,20 @@ export const SH_SUN_STEP_DEG = 0.25;
 
 /** How dark a fully shadowed surface's direct (sun) share gets: 0.72 removes 72% of it (the spike's approved value). */
 export const SH_STRENGTH = 0.72;
+/** The dusk fade: strength ramps with the sun's elevation (the y of its unit direction) over this range. */
+export const SH_SUN_Y_FADE: readonly [number, number] = [0.02, 0.15];
 /**
- * The dusk fade: strength ramps with the sun's elevation (the y of its unit direction) over this range: sin 5 deg to
- * sin 15 deg. The sun here is the aimed one (sunAim.ts), i.e. the disc, so shadows fade out as the disc sets instead
- * of stretching to grazing length (a 15 deg sun throws a shadow 3.7x the caster's height, a 5 deg one 11x).
+ * The dusk fade while the sun is aimed at the disc (sunAim.ts): sin 5 deg to sin 15 deg of the disc's elevation, so
+ * shadows fade out as the disc sets instead of stretching to grazing length (a 15 deg sun throws a shadow 3.7x the
+ * caster's height, a 5 deg one 11x). The retail path keeps SH_SUN_Y_FADE.
  */
-export const SH_SUN_Y_FADE: readonly [number, number] = [Math.sin((5 * Math.PI) / 180), Math.sin((15 * Math.PI) / 180)];
+export const SH_AIM_Y_FADE: readonly [number, number] = [Math.sin((5 * Math.PI) / 180), Math.sin((15 * Math.PI) / 180)];
+/**
+ * The shadow basis keeps its quantized sun direction until the sun has moved this far (degrees) from it, so a sun
+ * hovering on a SH_SUN_STEP_DEG boundary (the aimed disc moves with the camera's height) does not flip the basis and
+ * force far-cascade redraws frame after frame.
+ */
+export const SH_SUN_KEY_HYSTERESIS_DEG = 0.4;
 /** A strength below this counts as off (no map at all): the last minutes of dusk are not worth a caster pass. */
 export const SH_STRENGTH_FLOOR = 0.04;
 /** Sun intensity (DAT dir_bright) at and above which the strength is full. */
