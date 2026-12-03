@@ -26,8 +26,9 @@
  *    `refine.perSample` of the screen and at least `refine.minSamples` are taken, capped at WATER_VIS_MAX_SAMPLES.
  *    Each sample is worth boxes / k, and thin water in large block boxes (a river crossing blocks corner to corner,
  *    seen at a grazing angle) made that as coarse as the thresholds themselves. The early stop (`stopAbove`) can still
- *    end the top-up before it reaches `minSamples`, but only past WATER_VIS_MIN_SAMPLES (above the base samples, so it
- *    never pre-empts the base estimate) or, for open water with half its samples in sight, WATER_VIS_OPEN_STOP_SAMPLES.
+ *    end the top-up before it reaches `minSamples`: the plain stop only past WATER_VIS_MIN_SAMPLES (above the base
+ *    samples, so it never pre-empts the base estimate), and the open-water stop (half the samples in sight) already at
+ *    WATER_VIS_OPEN_STOP_SAMPLES, which does end the base estimate early.
  * No allocation per call once the entry buffers have grown to the scene. Cost (the mirror's gate timing test): the
  * entries are flat arrays (WaterEntryTable, reloaded only on a field change), the entries at H are kept until H or
  * the table changes, each rectangle is tested against the six clip planes by its centre and half extents before any
@@ -266,7 +267,8 @@ export class WaterVisibilityEstimator {
   /**
    * The estimate for the water at `h`, seen through `pv` (projection * view) from `cam`. `terrain` null skips the
    * line-of-sight test (visible = projected). With `stopAbove`, sampling stops once at least WATER_VIS_MIN_SAMPLES
-   * samples put the estimate at or above it (the caller's decision is already made). Given a WaterEntryTable, the
+   * samples, or WATER_VIS_OPEN_STOP_SAMPLES with half of them in sight, put the estimate at or above it (the caller's
+   * decision is already made). Given a WaterEntryTable, the
    * entries at H are kept between calls until the table reloads or H changes. Writes into and returns `out`.
    */
   estimate(
