@@ -146,6 +146,7 @@ import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './
 import { diagnosticsOn } from './dreamweave/diagnostics.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
+import { buildReporters } from './dreamweave/buildReporters.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
@@ -1472,90 +1473,22 @@ async function main() {
   });
   errorReporter.install(window);
   errorReporter.watchCanvas(canvas);
+  // DreamWeave fork: the other reporters only with diagnostics on; upstream's construction, unchanged, is in dreamweave/buildReporters.ts.
   if (diagOn) {
-    preworldReporter = new PreworldReporter({
-      endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
+    ({ preworldReporter, worldReporter, automationReporter, portalUseReporter, objsendReporter, moveLimiterReporter, refusalReporter } = buildReporters({
+      win: window, doc: document, canvas, nav: navigator, bridgeUrl: runtimeConfig.bridgeUrl,
       build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-      era: () => activeEra.id,
-      server: () => preworldServer(),
-      screen: () => preworldScreen(),
-      chargenStep: () => preworldChargenStep(),
-      loginRefusals: loginRefusalMemory,
-      browserId: pageBrowserId,
-    });
-    preworldReporter.install(window, document);
-    worldReporter = new WorldReporter({
-      endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-      trace: preworldReporter.trace,
-      era: () => activeEra.id,
-      server: () => preworldServer(),
-    });
-    worldReporter.setSources({
-      errors: () => errorReporter?.reportCount ?? 0,
-      dpr: () => window.devicePixelRatio,
-      canvas: () => ({ width: canvas.clientWidth, height: canvas.clientHeight }),
-      hidden: () => document.visibilityState === 'hidden',
-    });
-    // PERF.slow-first-minute-diagnostics — the main-thread work outside frameStep (telemetry/MainThreadCost.ts).
-    worldReporter.setHandlerMeters(netHandlerCost, streamHandlerCost);
-    worldReporter.install(window, document, canvas);
-    // PERF.slow-minute-power-evidence — battery / mains power, asked once now and never awaited.
-    worldReporter.readBattery(navigator as Navigator & { getBattery?: () => Promise<unknown> });
-    automationReporter = new AutomationReporter({
-      endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-      trace: preworldReporter.trace,
-      era: () => activeEra.id,
-      server: () => preworldServer(),
-    });
-    automationReporter.install(window, document);
-    portalUseReporter = new PortalUseReporter({
-      endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-      trace: preworldReporter.trace,
-      era: () => activeEra.id,
-      server: () => preworldServer(),
-      snapshot: (guid) => portalSnapshot(guid),
-    });
-    portalUseReporter.install(window, document);
-    objsendReporter = new ObjsendReporter({
-      endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-      trace: preworldReporter.trace,
-      era: () => activeEra.id,
-      server: () => preworldServer(),
-      // ACE and the ACE-based classic servers have @objsend; the AC1999 server has no equivalent.
-      enabled: () => activeEra.login.protocol !== 'ac1999',
-      snapshot: () => objsendSnapshot(),
+      era: () => activeEra.id, server: () => preworldServer(), screen: () => preworldScreen(), chargenStep: () => preworldChargenStep(),
+      loginRefusals: loginRefusalMemory, browserId: pageBrowserId, errors: () => errorReporter?.reportCount ?? 0,
+      netHandlerCost, streamHandlerCost,
+      portalSnapshot: (guid) => portalSnapshot(guid),
+      objsendEnabled: () => activeEra.login.protocol !== 'ac1999',
+      objsendSnapshot: () => objsendSnapshot(),
       heldGuids: () => serverObjectManager?.getAllObjects().keys() ?? [],
-    });
-    objsendReporter.install(window, document);
-    moveLimiterReporter = new MoveLimiterReporter({
-      endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-      trace: preworldReporter.trace,
-      era: () => activeEra.id,
-      server: () => preworldServer(),
-      context: () => ({ sources: moveLimiterSources(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent() }),
-    });
-    moveLimiterReporter.install(window, document);
-    { const ml = moveLimiterReporter; worldReporter.onSessionStart(() => ml.sessionStarted()); }
-    refusalReporter = new RefusalReporter({
-      endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
-      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-      trace: preworldReporter.trace,
-      era: () => activeEra.id,
-      server: () => preworldServer(),
-      // Every name the client knows (the world's objects, the pack, the paperdoll, creatures, players,
-      // ours) becomes '_' in the template (TELEMETRY.refusal-name-keying: pack and worn items too).
+      moveLimiterContext: () => ({ sources: moveLimiterSources(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent() }),
       scrub: (text) => scrubNames(text, knownObjectNames(playerState.name,
         serverObjectManager?.getAllObjects().values() ?? [], playerState.inventory.getAll(), playerState.equipment.getAll())),
-    });
-    refusalReporter.install(window, document);
-    { const rr = refusalReporter; worldReporter.onSessionEnd(() => rr.flush()); }
-    // Its world sessions are the world reporter's (every exit, the drop's and the closed tab's included).
-    { const ar = automationReporter; worldReporter.onSessionStart(() => ar.enteredWorld()); worldReporter.onSessionEnd((exit) => ar.worldLeft(exit)); }
+    }));
   }
   // BUG.webgl-lost-no-notice — a game context the browser never gives back gets a notice with Reload.
   new ContextLostNotice(canvas, {
