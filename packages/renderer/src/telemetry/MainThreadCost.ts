@@ -70,23 +70,27 @@ export class FramePhaseTimer {
   /** Frames begun so far: a reader sampling frameMs once per animation frame (tools/measure-perf.ts) tells a new frame from one it already counted. */
   frames = 0;
   private last = 0;
-  constructor(private readonly clock: () => number = () => performance.now()) {}
+  /** DreamWeave fork: `enabled` false (diagnostics off, dreamweave/diagnostics.ts) makes every call a no-op: no clock reads. */
+  constructor(private readonly clock: () => number = () => performance.now(), readonly enabled = true) {}
 
-  begin(at: number = this.clock()): void {
+  begin(at?: number): void {
+    if (!this.enabled) return;
     this.frames++;
     this.frameMs.fill(0);
     this.routineMs.fill(0);
-    this.last = at;
+    this.last = at ?? this.clock();
   }
 
   /** A routine tick's ms by part (RoutineEngine.tickMs), added to this frame's. */
   addRoutine(ms: ArrayLike<number>): void {
+    if (!this.enabled) return;
     const n = Math.min(ms.length, this.routineMs.length);
     for (let i = 0; i < n; i++) { const v = ms[i]; if (v > 0 && Number.isFinite(v)) this.routineMs[i] += v; }
   }
 
   /** The time since the previous mark (or begin) belongs to `phase`. */
   mark(phase: number): void {
+    if (!this.enabled) return;
     const t = this.clock();
     this.frameMs[phase] += t - this.last;
     this.last = t;
@@ -152,6 +156,8 @@ export class HandlerMeter {
   calls = 0;
   longestMs = 0;
   longestOp: string | null = null;
+  /** DreamWeave fork: false (diagnostics off, dreamweave/diagnostics.ts) makes time() a plain call: no clock, no op name. */
+  enabled = true;
   constructor(private readonly clock: () => number = () => performance.now()) {}
 
   reset(): void {
@@ -173,7 +179,7 @@ export class HandlerMeter {
 
   /** Run `fn`, adding its time under `op` (a function is called only for a new longest). */
   time<T>(op: string | (() => string), fn: () => T): T {
-    if (depth > 0) return fn();
+    if (depth > 0 || !this.enabled) return fn();
     depth++;
     const t0 = this.clock();
     try {
@@ -189,6 +195,14 @@ export class HandlerMeter {
 export const netHandlerCost = new HandlerMeter();
 /** Streamed-DAT landings (DatStore) and rebuilds on arrival (StreamingDats / RetryOnArrival). */
 export const streamHandlerCost = new HandlerMeter();
+
+/**
+ * DreamWeave fork: a connection-event dispatch timed by `meter` when it is on, else `f` itself (no closure per
+ * event). Decided once, when the dispatch is built.
+ */
+export function meteredDispatch<E extends { type: string; data?: unknown }>(meter: HandlerMeter, f: (e: E) => void): (e: E) => void {
+  return meter.enabled ? (e) => meter.time(() => connectionEventOp(e), () => f(e)) : f;
+}
 
 /** The op token of a connection event: its type, with a message's opcode or a game event's type in hex. */
 export function connectionEventOp(e: { type: string; data?: unknown }): string {
