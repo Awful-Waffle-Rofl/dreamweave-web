@@ -60,6 +60,9 @@ Read `NOTICE.md` for what this fork is and is not.
   open dats through `tests/_harness/dat.ts` (`dataPath`); many older tests resolve `../dat/...` directly.
   For a run that must exercise them, symlink `dat` in the worktree root to a dat folder (in WSL,
   `ln -s ~/ace-dats dat`), compare the skip count against a run without it, and remove the link afterwards.
+  `ACJS_DAT_DIR` must name the folder that holds `client_portal.dat` itself (in WSL, `~/ace-dats`), not a folder
+  containing `dat/`: `dataPath` strips the `dat/` segment (`tests/_harness/dat.ts:53`), so a wrong value skips
+  the DAT tests and the run still prints passed [obs PR #124 review].
 - Some tests call a `PreviewFigures` method on a hand-built `this` (`PreviewFigures.prototype.<method>.call({...}, ...)`). When
   such a method starts reading a new field or calling a private helper, those stubs throw, and the preview controller
   turns the throw into an `unavailable` status that a weak assertion can miss. Before changing a `PreviewFigures`
@@ -112,6 +115,18 @@ Read `NOTICE.md` for what this fork is and is not.
      The first run on a fresh profile imports the game files first (about 23 s).
   5. Stop Vite and Edge by PID (Edge: the processes whose command line names the temp profile); leave a server and
      bridge you did not start running [obs live runs, PR #107].
+- When several agents or sessions may use the live stack at once, every live session (Vite, Edge and the login) also:
+  - runs inside `flock /tmp/dw-live-stack.lock <cmd>`, so only one holds the stack at a time;
+  - checks that its Vite and Edge ports are free with `ss -ltn` before starting, and picks other ports if not.
+    A `/dev/tcp` probe of a closed port can hang for minutes under WSL mirrored networking. A busy port means
+    another session's Vite or Edge, and attaching to it drives that session's browser;
+  - sets `AC_ACCOUNT_WAIT=600` (seconds), because the test accounts are locked per tool and exit 75 means another
+    tool holds the account (`tools/lib/game-session.ts:42`); tools outside the stack lock still take accounts;
+  - stops only the PIDs it started.
+  Three agents and another session's agent collided on ports 3217/3218 and on both test accounts without these
+  [obs PRs #118, #122, #124 friction reports, 2026-12-02].
+- After changing a gfx-ab table, rerun every test file that imports it, not only the selftest: a moved control row
+  failed `tests/verify-dreamweave-gfx-post.ts` while the selftest and the hygiene test passed [obs PR #124 re-review].
 
 ## Shell
 
