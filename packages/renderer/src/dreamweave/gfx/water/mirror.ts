@@ -35,7 +35,7 @@ import {
   WATER_MIRROR_SCALE, WATER_MIRROR_SCORE_MIN_D_M,
 } from './constants.js';
 import { waterMaterials, type WaterMaterialRegistry } from './registry.js';
-import { WaterEntryTable, WaterVisibilityEstimator, type VisibleWaterEstimate, type WaterHeightSampler, type WaterVisRefine } from './mirrorVisibility.js';
+import { WATER_VIS_MAX_SAMPLES, WaterEntryTable, WaterVisibilityEstimator, type VisibleWaterEstimate, type WaterHeightSampler, type WaterVisRefine } from './mirrorVisibility.js';
 import {
   applyObliqueNearPlane, mirrorTargetSize, mirrorTextureMatrix, mirrorViewProjection, pickMirrorHeight,
   heightKey, reflectCamera,
@@ -82,8 +82,16 @@ export const WATER_MIRROR_VISIBLE_OFF = 0.006;
  * half the off threshold, so a single sample can no longer carry the estimate across both thresholds at once. Without it
  * a grazing river view (water 2.2% of the screen inside block boxes covering 53%) read 1/48 or 0/48 samples, 1.11% or
  * 0, and the gate turned off with the river still on screen.
+ *
+ * And always to the cap (`minSamples`): a borderline view whose boxes are small passes the per-sample rule at 48
+ * samples, yet their noise spans the whole hysteresis band, so the gate followed the noise. Far water from the Holtburg
+ * hilltop (offline, the DAT test in verify-dreamweave-gfx-water-gate-dats.ts) toggled 8 times on a 0.25 degree turn sweep
+ * where the true share never crossed a threshold; with the cap it toggles 0 times. Cost: only borderline evaluations
+ * (a moving camera, estimate under 2%) pay up to 192 samples instead of 48.
  */
-export const WATER_MIRROR_REFINE: WaterVisRefine = Object.freeze({ below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2 });
+export const WATER_MIRROR_REFINE: WaterVisRefine = Object.freeze({
+  below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2, minSamples: WATER_VIS_MAX_SAMPLES,
+});
 /** The camera moves at least this far (metres) before the gate re-evaluates. */
 export const WATER_MIRROR_GATE_MOVE_M = 0.25;
 /** Or a rotation element changes by this much (about 0.1 degree), or the projection changes at all. */

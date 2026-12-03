@@ -862,7 +862,33 @@ describe('water mirror: the visibility gate', () => {
     est.estimate(table, 28, pv, cam.position, field, o, undefined, { below: 1, perSample: 1e-6 });
     expect(o.samples).toBe(WATER_VIS_MAX_SAMPLES);
     expect(WATER_VIS_MAX_SAMPLES).toBe(192); // 192 x 0.003 = 57.6% of the screen at full resolution (the real need: about 177)
-    expect(WATER_MIRROR_REFINE).toEqual({ below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2 });
+    expect(WATER_MIRROR_REFINE).toEqual({ below: 2 * WATER_MIRROR_VISIBLE_ON, perSample: WATER_MIRROR_VISIBLE_OFF / 2, minSamples: WATER_VIS_MAX_SAMPLES });
+  });
+
+  it('a borderline estimate rests on the cap, not on what one sample is worth: the per-sample rule alone stops short of it', () => {
+    // The noise half of the top-up (WaterVisRefine.minSamples): with few samples the count of clear ones varies by about
+    // as much as the whole hysteresis band, so the gate followed the noise (far water from the Holtburg hilltop toggled 8
+    // times on a slow turn, verify-dreamweave-gfx-water-gate-dats.ts). Every thin-river view under the top-up's bound,
+    // with no early stop, takes WATER_VIS_MAX_SAMPLES; the per-sample rule alone asks for fewer at some of them.
+    const sc = SCENES.thinRiver;
+    const field = fieldOf(sc.heightAt, sc.typeAt);
+    const table = new WaterEntryTable().load(field.summaries());
+    const est = new WaterVisibilityEstimator();
+    const o = { projected: 0, visible: 0, samples: 0, water: 0, clear: 0 };
+    const pv = new THREE.Matrix4();
+    const resolutionOnly = { below: WATER_MIRROR_REFINE.below, perSample: WATER_MIRROR_REFINE.perSample };
+    let borderline = 0, shortOfCap = 0;
+    for (let k = 0; k <= 80; k++) {
+      const cam = thinRiverCamera((k - 40) * 0.25);
+      pv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+      est.estimate(table, 28, pv, cam.position, field, o, undefined, resolutionOnly);
+      if (o.samples <= WATER_VIS_SAMPLES) continue; // not topped up: over the bound after the base samples
+      borderline++;
+      if (o.samples < WATER_VIS_MAX_SAMPLES) shortOfCap++;
+      est.estimate(table, 28, pv, cam.position, field, o, undefined, WATER_MIRROR_REFINE);
+      expect(o.samples, `k ${k}`).toBe(WATER_VIS_MAX_SAMPLES);
+    }
+    expect([borderline > 0, shortOfCap > 0]).toEqual([true, true]);
   });
 
   it('a lone far pond is skipped as too little, even in plain sight', () => {
@@ -1095,7 +1121,7 @@ describe('water mirror: the visibility gate', () => {
     expect(timeGate(25)).toBeLessThan(process.env.CI ? 2 : 0.15);
   });
 
-  /** The borderline case: two thin-river positions where the top-up runs (89 and 101 samples; no early stop). */
+  /** The borderline case: two thin-river positions where the top-up runs (to the cap, 192 samples; no early stop). */
   const timeBorderline = (R: number) => {
     const sc = SCENES.thinRiver;
     const field = fieldOf(sc.heightAt, sc.typeAt, R);

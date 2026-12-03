@@ -23,7 +23,7 @@
  *    the fill-weighted area of step 1, an even-spread assumption, could read lower than the sampled visible share).
  * 3. borderline top-up (optional `refine`, the mirror's WATER_MIRROR_REFINE): when the visible share after the base
  *    samples is under `refine.below`, sampling continues along the same sequence until one sample is worth at most
- *    `refine.perSample` of the screen, capped at WATER_VIS_MAX_SAMPLES. Each sample is worth boxes / k, and thin water in
+ *    `refine.perSample` of the screen and at least `refine.minSamples` are taken, capped at WATER_VIS_MAX_SAMPLES. Each sample is worth boxes / k, and thin water in
  *    large block boxes (a river crossing blocks corner to corner, seen at a grazing angle) made that as coarse as the
  *    thresholds themselves.
  * No allocation per call once the entry buffers have grown to the scene. Cost (the mirror's gate timing test): the
@@ -189,6 +189,17 @@ export class WaterEntryTable {
 export interface WaterVisRefine {
   readonly below: number;
   readonly perSample: number;
+  /**
+   * The fewest samples a borderline estimate rests on, whatever `perSample` asks for (capped at WATER_VIS_MAX_SAMPLES).
+   * `perSample` bounds what ONE sample is worth, but not the sampling noise: a far lake seen over broken hills (offline
+   * at 42.3N 33.3E, Holtburg, radius 15) has its block boxes at about 8% of the screen, so `perSample` asks for only 26
+   * samples and the base 48 stand; with about a quarter of the water samples in sight, the count of clear samples
+   * varies by about 2 from one view to the next, about 0.35% of the screen, as wide as the gate's whole hysteresis band
+   * (0.6% to 1%). The estimate then swung 0.48% to 2.18% over a 30 degree turn while a 4096-sample estimate held
+   * 1.04% to 1.3%, and the mirror switched on and off as the camera moved (owner report 2026-12-03, "water in the
+   * distance is flashing").
+   */
+  readonly minSamples?: number;
 }
 
 export class WaterVisibilityEstimator {
@@ -285,9 +296,10 @@ export class WaterVisibilityEstimator {
     // block boxes reads in steps as coarse as the thresholds themselves (offline holtburg-river-night: 1.1% per sample
     // against a 1% on threshold, so one sample decided the gate and a sideways walk toggled it 3 times where the true share
     // crossed once). Below `refine.below`, the same sequence continues (not restarted: the first k points stay, so the
-    // estimate only gains resolution) until a sample is worth at most `refine.perSample`, capped at WATER_VIS_MAX_SAMPLES.
+    // estimate only gains resolution) until a sample is worth at most `refine.perSample`, and to at least
+    // `refine.minSamples` (the sampling noise, not only one sample's worth), capped at WATER_VIS_MAX_SAMPLES.
     if (refine && k === this.samples && boxes * (this.clear / k) < refine.below) {
-      const want = Math.min(WATER_VIS_MAX_SAMPLES, Math.ceil(boxes / refine.perSample));
+      const want = Math.min(WATER_VIS_MAX_SAMPLES, Math.max(refine.minSamples ?? 0, Math.ceil(boxes / refine.perSample)));
       if (want > k) k = this.sample(k, want, boxes, h, cam, terrain, stopAbove);
     }
     const wet = this.wet, clear = this.clear;
