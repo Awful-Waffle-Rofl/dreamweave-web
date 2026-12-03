@@ -97,10 +97,9 @@ Low equals the shipped retail defaults except Adaptive Degrade (on, as a fresh p
 "Extreme" draw distance (25) is never set by a tier; a player can still pick it by hand.
 
 Rows the tier does NOT touch: Full Screen, Sync with Refresh Rate, Screen Brightness (display
-preferences, not quality), and Multiple Pass Alpha (persisted, no reader). In the merged section Full
-Screen, Sync with Refresh Rate and Multiple Pass Alpha sit above the tier buttons, followed by a light gap
-(owner ruling 2026-12-02), and Screen Brightness stays below the tier-covered rows, so everything between
-the tier buttons and Screen Brightness is what the tier sets.
+preferences, not quality), and Multiple Pass Alpha (persisted, no reader). In the merged section they sit
+above the tier buttons, followed by a light gap (owner rulings 2026-12-02), so everything below the tier
+buttons is what the tier sets.
 
 ### Tier selection state
 
@@ -118,6 +117,7 @@ the tier buttons and Screen Brightness is what the tier sets.
 Graphics Options
   Full Screen ...................... [x]
   Sync with Refresh Rate ........... [x]
+  Screen Brightness ................ ---o---
   Multiple Pass Alpha .............. [x]
                                                 (light gap)
   [ Classic ][  Low  ][ Medium ][  High  ]      (Custom)
@@ -130,7 +130,6 @@ Graphics Options
   Adaptive Degrade ................. [x]
   Adaptive Degrade Bias ............ ---o---
   Degrade Distance ................. ---o---    (era-only)
-  Screen Brightness ................ ---o---
 ```
 
 The "Rendering Quality Options" header and the "Enhanced Graphics" dropdown row are removed (the buttons
