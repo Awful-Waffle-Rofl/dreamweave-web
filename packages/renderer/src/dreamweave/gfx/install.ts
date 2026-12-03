@@ -115,10 +115,13 @@ export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights
  * disc right after the lamps read their daylight gain from the retail light, so the clouds' forward scatter, the water glint, the
  * High mirror and the world draw all see the disc. Far haze comes after every sky layer: its sky probe renders in its own
  * `before` and must see the sky as this frame draws it (the Veil shown, the retail dome hidden, the clouds thinned by clear
- * nights, haze/index.ts). The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM to choose
- * its fog end, so the ring publishes this frame's value first and haze never runs a frame behind it (a lag of one frame
- * could let haze push the fog out over ring the horizon had just dropped, after a teleport). The ring reads nothing haze
- * writes in `before` (it reads farState.fogEndM, which the sky's fog tick writes through haze's extension).
+ * nights, haze/index.ts). The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
+ * farState.ringDrawnM, so the ring publishes this frame's values first and haze never runs a frame behind them. Install order
+ * alone does not keep the fog off a dropped ring: haze's ease takes 1 s. What does is ringDrawnM: when a teleport drops the
+ * ring, both values are null in the same frame and haze snaps its fog end in to its goal and re-applies the fog at once
+ * (haze/index.ts, SkyboxRenderer.reapplyFog). The ring does read what haze writes in `before`, one frame late:
+ * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
+ * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
  * Water is LAST so its frame hook (the High mirror) runs after every other phase has set up the frame, far haze's camera
  * far plane included.
  */

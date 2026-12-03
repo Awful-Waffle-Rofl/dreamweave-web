@@ -91,10 +91,11 @@ export const HORIZON_SHED_HIDE_S = 5;
 /** The reach anchor follows the terrain centre once it is this far from it (Chebyshev, blocks); further at once = a teleport. */
 export const HORIZON_HYSTERESIS_BLOCKS = 2;
 /**
- * The reach's inflation over the published radius, so a ring anchored up to the hysteresis away still covers it. At 2 blocks
- * the anchor midpoint can be 2 x sqrt(2) x 192 = 543 m away diagonally; the published fog end sits 2 x MARGIN_M inside the
- * published radius and the camera at most 136 m from its block's midpoint, so the fog circle needs 543 + 136 - 384 = 295 m and
- * the circle at the published radius minus one margin needs 543 - 192 = 351 m: both within 384.
+ * The reach's inflation over the published radius, so a ring anchored up to the hysteresis away still covers the FOG. At 2
+ * blocks the anchor midpoint can be 2 x sqrt(2) x 192 = 543 m away diagonally; the published fog end sits 2 x MARGIN_M inside
+ * the published radius and the camera at most 136 m from its block's midpoint, so the circle the fog shows needs
+ * 543 + 136 - 384 = 295 m, within 384. That is the binding bound. A wider circle (the published radius less one margin,
+ * around the camera) would need 543 + 136 - 192 = 487 m and is NOT covered at the worst diagonal offset; it is beyond the fog.
  */
 export const HORIZON_REACH_INFLATE_M = HORIZON_HYSTERESIS_BLOCKS * 192;
 /** How often sectors waiting on a pending block or drawn with a fallback colour are retried, ms. */

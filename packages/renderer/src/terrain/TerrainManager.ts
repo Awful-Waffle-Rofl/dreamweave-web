@@ -181,18 +181,11 @@ export class TerrainManager {
 
   /**
    * DreamWeave horizon ring: read one landblock's raw heights and terrain words WITHOUT loading it (no mesh is built and
-   * nothing is cached here; the caller caches). Null when the manager has no cell.dat yet, the block is absent, or the read
-   * throws. Copied from the far-terrain spike (spike/far-terrain 1b94cb1).
-   */
-  readBlockData(fileId: number): CellLandblockData | null {
-    const r = this.readBlock(fileId);
-    return r.kind === 'data' ? r.data : null;
-  }
-
-  /**
-   * readBlockData with the reason for a missing block. A streamed DAT answers a read of a file that exists but is not resident
-   * with null (getReader then throws) and records a miss (DatMiss.ts): that is `pending`. A throw with no miss recorded is a
-   * bad block, `absent`, so a corrupt file can never hold a caller waiting forever.
+   * nothing is cached here; the caller caches), with the reason for a missing block (from the far-terrain spike's
+   * readBlockData, spike/far-terrain 1b94cb1). `absent`: no cell.dat yet, no such file, or a read that threw with no miss.
+   * A streamed DAT answers a read of a file that exists but is not resident with null (getReader then throws) and records a
+   * miss (DatMiss.ts): that is `pending`. A throw with no miss recorded is a bad block, `absent`, so a corrupt file can never
+   * hold a caller waiting forever.
    */
   readBlock(fileId: number): CellLandblockRead {
     if (!this.cellDb || !this.landblockReader || !this.cellDb.hasFile(fileId)) return READ_ABSENT;

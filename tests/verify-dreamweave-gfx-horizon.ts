@@ -1,6 +1,6 @@
 /**
  * Enhanced Graphics horizon ring: sector geometry (dreamweave/gfx/horizon/ringGeometry), the data source (landHeights,
- * TerrainManager.readBlockData) and the time-sliced installer (horizon/index).
+ * TerrainManager.readBlock) and the time-sliced installer (horizon/index).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { RING_SAMPLE_CELLS, RING_SINK_M, RING_SKIRT_M, buildRingSector, ringIncludesBlock, type RingBlockData, type RingSectorInput } from '../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
@@ -889,24 +889,23 @@ describe('horizon data source', () => {
     expect(averageRgbaLinear(new Uint8Array([188, 188, 188, 255]))![0]).toBeCloseTo(0.5029, 3);
   });
 
-  it('TerrainManager.readBlock / readBlockData read without loading or caching; getLandHeightTable; getLoadedCentre after update', () => {
+  it('TerrainManager.readBlock reads without loading or caching; getLandHeightTable; getLoadedCentre after update', () => {
     const table = new Float32Array(256);
     const tm = new TerrainManager({ loadRadius: 1, landHeightTable: table });
-    expect(tm.readBlockData(1)).toBeNull(); // not initialised
-    expect(tm.readBlock(1)).toEqual({ kind: 'absent' });
+    expect(tm.readBlock(1)).toEqual({ kind: 'absent' }); // not initialised
     let reads = 0;
     const present = new Set([TerrainManager.blockToFileId(10, 10), TerrainManager.blockToFileId(50, 50)]);
     tm.init({ hasFile: (id) => present.has(id), getReader: (id) => id }, {
       read: () => { reads++; return { heights: Array(81).fill(1), terrain: Array(81).fill(0) }; },
     });
     expect(tm.getLoadedCentre()).toBeNull();
-    const d = tm.readBlockData(TerrainManager.blockToFileId(50, 50));
-    expect(d?.heights.length).toBe(81);
+    const d = tm.readBlock(TerrainManager.blockToFileId(50, 50));
+    expect(d.kind === 'data' ? d.data.heights.length : -1).toBe(81);
     expect(tm.readBlock(TerrainManager.blockToFileId(50, 50)).kind).toBe('data');
     expect(reads).toBe(2); // not cached
     expect(tm.getMesh(TerrainManager.blockToFileId(50, 50))).toBeUndefined();
     expect(tm.getLoadedMeshes().size).toBe(0);
-    expect(tm.readBlockData(TerrainManager.blockToFileId(51, 50))).toBeNull();
+    expect(tm.readBlock(TerrainManager.blockToFileId(51, 50))).toEqual({ kind: 'absent' });
     expect(tm.getLandHeightTable()).toBe(table);
     tm.update(10 * 192 + 5, 10 * 192 + 5);
     expect(tm.getLoadedCentre()).toEqual({ blockX: 10, blockY: 10 });
@@ -918,11 +917,9 @@ describe('horizon data source', () => {
     const pendingTm = new TerrainManager();
     pendingTm.init({ hasFile: () => true, getReader: () => { noteDatMiss(); throw new Error('not resident'); } }, { read: () => ({ heights: [] }) });
     expect(pendingTm.readBlock(TerrainManager.blockToFileId(1, 1))).toEqual({ kind: 'pending' });
-    expect(pendingTm.readBlockData(TerrainManager.blockToFileId(1, 1))).toBeNull();
     const badTm = new TerrainManager();
     badTm.init({ hasFile: () => true, getReader: () => 0 }, { read: () => { throw new Error('bad'); } });
     expect(badTm.readBlock(TerrainManager.blockToFileId(1, 1))).toEqual({ kind: 'absent' });
-    expect(badTm.readBlockData(TerrainManager.blockToFileId(1, 1))).toBeNull();
   });
 });
 

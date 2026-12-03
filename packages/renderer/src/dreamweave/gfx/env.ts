@@ -119,7 +119,7 @@ export interface GfxWorldEnv {
   /** The terrain renderer's far-shading switch (TerrainRenderer.setFullResFarNormals), or null before it exists. */
   terrainHost(): { setFullResFarNormals(on: boolean): void } | null;
   /**
-   * The read-only landblock source the horizon ring builds from (horizon/landHeights.ts: TerrainManager.readBlockData, which
+   * The read-only landblock source the horizon ring builds from (horizon/landHeights.ts: TerrainManager.readBlock, which
    * neither loads nor caches a block, and the terrain types' mean texture colours), or null before the world exists.
    */
   landHeights(): GfxLandHeights | null;
