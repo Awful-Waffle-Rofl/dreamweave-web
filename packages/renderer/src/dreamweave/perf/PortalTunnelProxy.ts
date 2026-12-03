@@ -41,6 +41,12 @@ export interface PortalSpaceTunnel {
   resize(width: number, height: number): void;
   rebuildIfIncomplete(): boolean;
   dispose(): void;
+  /**
+   * Run `cb` once this tunnel's first frame is drawn. Only a tunnel drawn
+   * off the main thread has it; one drawn by render() itself is on screen
+   * with the page's own frame.
+   */
+  whenFirstFrame?(cb: () => void): void;
 }
 
 /** What GameUI knows that the worker needs: the animation state and whether the clock is pinned. */
@@ -83,6 +89,9 @@ export const WATCHDOG_MS = 1500;
 /** And the least wall time with no worker stats before it may swap (ms), whatever the frame count. */
 export const WATCHDOG_SWAP_MS = 2500;
 
+/** Numbers each mount, so a `drawn` the previous mount's worker posted late cannot release the next one's waiters. */
+let nextMount = 1;
+
 export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener {
   private readonly animClock: PortalAnimClock;
   private readonly ambientAtMount: number;
@@ -96,6 +105,11 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
   private watchdogId: number | null = null;
   private overdueFrames = 0;
   private lastStatsAt = 0;
+  private firstFrameDrawn = false;
+  private readonly mount = nextMount++;
+  /** Swapped to the main-thread renderer before the first frame: release after its first render. */
+  private firstFrameOnRender = false;
+  private firstFrameWaiters: Array<() => void> = [];
   readonly domElement: HTMLCanvasElement;
 
   constructor(
@@ -136,9 +150,30 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
       type: 'begin', animStartMs: nowMs, gameFovDeg: this.args.gameFovDeg, ambientScaleAtMount: this.ambientAtMount,
       cssW: this.width, cssH: this.height,
       clock: pinned ? { kind: 'pinned', ms: this.clock() } : { kind: 'live' },
+      mount: this.mount,
     });
     this.onStats();
     this.armWatchdog();
+  }
+
+  whenFirstFrame(cb: () => void): void {
+    if (this.firstFrameDrawn) cb();
+    else this.firstFrameWaiters.push(cb);
+  }
+
+  /** The first frame is drawn (by the worker, or the main-thread renderer that took over): release the waiters once. */
+  private firstFrame(): void {
+    if (this.firstFrameDrawn) return;
+    this.firstFrameDrawn = true;
+    const waiters = this.firstFrameWaiters;
+    this.firstFrameWaiters = [];
+    for (const cb of waiters) cb();
+  }
+
+  /** TunnelHostListener: the worker drew this mount's first frame. */
+  onDrawn(mount: number | undefined): void {
+    if (this.disposed || this.fallbackValue || mount !== this.mount) return;
+    this.firstFrame();
   }
 
   /** TunnelHostListener: the worker presented frames. */
@@ -189,7 +224,11 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
     if (this.disposed) return;
     // PortalSpaceRenderer.render runs the hooks inside its draw; so does this tick.
     this.animClock.runHooks();
-    if (this.fallbackValue) { this.fallbackValue.render(); return; }
+    if (this.fallbackValue) {
+      this.fallbackValue.render();
+      if (this.firstFrameOnRender) { this.firstFrameOnRender = false; this.firstFrame(); }
+      return;
+    }
     this.host.post({
       type: 'view', nowMs: this.clock(), snapshot: this.game.snapshot(),
       frame: { rollDeg: this.rollDeg, viewDistanceRatio: this.viewDistanceRatio },
@@ -230,11 +269,14 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
       fb.domElement.style.cssText = placeholder.style.cssText;
       parent.replaceChild(fb.domElement, placeholder);
     }
+    // The main-thread renderer draws in render(), with the page's own frame: release after its first one.
+    if (!this.firstFrameDrawn) this.firstFrameOnRender = true;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.firstFrameWaiters = [];
     this.stopWatchdog();
     this.animClock.stop();
     this.host.detach(this);
