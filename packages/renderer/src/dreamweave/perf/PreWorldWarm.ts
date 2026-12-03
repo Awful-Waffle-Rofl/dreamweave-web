@@ -154,7 +154,9 @@ export function compileUnitsOf(root: THREE.Object3D | null): THREE.Object3D[] {
   root.traverse((o) => {
     if (!isDrawable(o)) return;
     const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[];
-    const key = `${(Array.isArray(mat) ? mat : [mat]).map((m) => m.uuid).join(',')}|${uploadKind(o)}`;
+    // The colour attribute's itemSize keys vertexColors / vertexAlphas (a 4-component colour is its own program).
+    const colors = (o as THREE.Mesh).geometry?.attributes.color?.itemSize ?? 0;
+    const key = `${(Array.isArray(mat) ? mat : [mat]).map((m) => m.uuid).join(',')}|${uploadKind(o)}|${colors}`;
     if (seen.has(key)) return;
     seen.add(key);
     out.push(o);

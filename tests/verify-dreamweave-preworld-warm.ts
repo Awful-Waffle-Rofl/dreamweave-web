@@ -31,7 +31,7 @@ import { ProgramRetention, type RetainableProgram } from '../packages/renderer/s
 import { programSignature, PARALLEL_COMPILE_EXT, WarmBatchRoot } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import {
-  installPreWorldWarm, PRE_WORLD_WARM_POLL_MS, PRE_WORLD_WARM_MAX_DEFERS, PRE_WORLD_WARM_SLICE_MS,
+  installPreWorldWarm, compileUnitsOf, PRE_WORLD_WARM_POLL_MS, PRE_WORLD_WARM_MAX_DEFERS, PRE_WORLD_WARM_SLICE_MS,
   type PreWorldWarm, type PreWorldWarmDeps, type PreWorldDeadline,
 } from '../packages/renderer/src/dreamweave/perf/PreWorldWarm.js';
 import { perfSwitchOn, PRE_WORLD_WARM_DREAMWEAVE_DEFAULT } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
@@ -829,6 +829,19 @@ describe('(n) FrontDoorHandoff.onPhase', () => {
     expect(r.job.readings.state).toBe('done');
     await r.play();
     expect(r.job.readings.rounds).toBe(1);
+  });
+});
+
+describe('(o) compileUnitsOf', () => {
+  it('two meshes sharing a material but differing in colour itemSize (vertexAlphas) are two units; same itemSize is one', () => {
+    const scene = new THREE.Scene();
+    const g = new THREE.Group();
+    scene.add(g);
+    const mat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    const geo = (size: number) => { const b = new THREE.PlaneGeometry(1, 1); b.setAttribute('color', new THREE.BufferAttribute(new Float32Array(4 * size), size)); return b; };
+    g.add(new THREE.Mesh(geo(3), mat), new THREE.Mesh(geo(4), mat), new THREE.Mesh(geo(3), mat));
+    expect(compileUnitsOf(g)).toHaveLength(2);
+    expect(programSignature(g.children[0], mat)).not.toBe(programSignature(g.children[1], mat));
   });
 });
 

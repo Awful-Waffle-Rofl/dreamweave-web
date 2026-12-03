@@ -203,6 +203,35 @@ describe('the hand-off controller: Play to the world', () => {
   });
 });
 
+describe('the hand-off controller: phase listeners (onPhase)', () => {
+  it('a throwing listener breaks neither the hand-off nor the listeners after it', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { h, door, clock } = rig();
+    h.attach(door);
+    const seen: string[] = [];
+    h.onPhase(() => { throw new Error('listener boom'); });
+    h.onPhase((p) => seen.push(p));
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    expect(h.state()).toBe('pending');
+    expect(clock.pending()).toBeGreaterThan(0); // the enter timer was armed after the throwing listener ran
+    const a = ask(h);
+    await clock.advance(0);
+    expect(a.got).not.toBeNull();
+    expect(h.state()).toBe('connecting');
+    expect(h.characterList(ENGINE_LIST, { resuming: false })).toMatchObject({ kind: 'enter' });
+    expect(h.state()).toBe('entering');
+    h.worldEntered();
+    expect(h.state()).toBe('world');
+    expect(h.leaving()).toBe('door');
+    void h.takeLogin();
+    expect(h.state()).toBe('door');
+    expect(door.calls).toContain('suspend');
+    expect(door.calls).toContain('resume');
+    expect(seen).toEqual(['pending', 'connecting', 'entering', 'world', 'door']);
+    expect(err).toHaveBeenCalled();
+  });
+});
+
 describe('the hand-off controller: ACE\'s termination window', () => {
   it('after the engine left, Play is handed over only ACE_RELEASE_MS after the leave', async () => {
     const { h, door, clock } = await inWorld();

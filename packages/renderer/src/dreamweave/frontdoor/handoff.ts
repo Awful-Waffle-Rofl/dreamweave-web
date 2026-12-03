@@ -118,6 +118,7 @@ export class FrontDoorHandoff {
   private set phase(p: HandoffPhase) {
     if (p === this.phaseNow) return;
     this.phaseNow = p;
+    // Listeners must not change the phase: a re-entrant notification would deliver the phases out of order.
     for (const fn of [...this.phaseListeners]) {
       try { fn(p); } catch (e) { console.error('[DreamWeave] a hand-off phase listener threw', e); }
     }
