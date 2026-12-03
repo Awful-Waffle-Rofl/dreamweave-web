@@ -84,7 +84,7 @@ export interface AcquisitionResult {
   /** Set when the job was refused because another job holds the files (this tab or another). */
   busy?: true;
   /** Set when a folder download stopped for a reason the page acts on (errors.ts FolderTargetErrorCode). */
-  errorCode?: FolderTargetErrorCode;
+  errorCode?: FolderTargetErrorCode | 'storage-locked';
   /**
    * Set when the run ended without every storage step finishing: the abort backstop gave up on the pipeline, or a
    * cleanup step (closing a file, the final state save) was still running at its bound. A file handle may still be

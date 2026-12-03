@@ -41,6 +41,8 @@ export interface MoveDeps {
   /** Wall-clock time for the sidecar and the binding (default Date.now). */
   wallNow?: () => number;
   heartbeatMs?: number;
+  /** The page-stable owner id for the sidecar marker (FolderSessionDeps.owner). */
+  owner?: string;
   saveBinding?: (b: FolderBindingV1) => Promise<void>;
   samplePins?: Readonly<Record<DatRole, string | null>>;
   /** Bytes buffered per createWritable write (default 4 MiB). */
@@ -86,7 +88,7 @@ class FolderMove {
       const folder = folderOutputTarget(h, this.deps.folderWriteBatchBytes);
       await assertFolderWritable(h);
       const specs = await this.browserCopy();
-      session = new FolderSession(folder, { pins: this.pins, wallNow: this.deps.wallNow, saveBinding: this.deps.saveBinding, samplePins: this.deps.samplePins });
+      session = new FolderSession(folder, { pins: this.pins, wallNow: this.deps.wallNow, saveBinding: this.deps.saveBinding, samplePins: this.deps.samplePins, owner: this.deps.owner });
       await session.prepare(specs, { signal, overwrite: false, replaceHint: 'choose another folder' });
       kept = specs.filter((s) => session!.vouched.has(s.role)).map((s) => s.role);
       this.items = specs.map((spec) => {

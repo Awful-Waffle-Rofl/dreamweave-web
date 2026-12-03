@@ -251,12 +251,12 @@ export function folderDownloadNotice(r: AcquisitionResult, folderName: string): 
  * starts with the folder target. Never passes `overwrite`.
  */
 export async function startFolderDownload(
-  client: Pick<GameFilesClient, 'start'>,
+  client: Pick<GameFilesClient, 'start'> & { ownerId?: string },
   handle: FolderTargetHandle,
   o: { onStarting?: () => void; deps?: FolderRouteDeps } = {},
 ): Promise<FolderDownloadOutcome> {
   let busy: boolean;
-  try { busy = await (o.deps?.inProgress ?? ((h: FolderTargetHandle) => folderDownloadInProgress(h)))(handle); } catch { busy = false; }
+  try { busy = await (o.deps?.inProgress ?? ((h: FolderTargetHandle) => folderDownloadInProgress(h, { exceptOwner: client.ownerId })))(handle); } catch { busy = false; }
   if (busy) return { kind: 'notice', notice: { folderName: handle.name, text: fill(FOLDER_COPY.folderBusy, { name: handle.name }), useFiles: false }, result: null };
   o.onStarting?.();
   const result = await client.start({ source: 'mega', consent: true, target: { kind: 'folder', handle } });

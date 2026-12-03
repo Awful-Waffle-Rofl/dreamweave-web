@@ -53,7 +53,13 @@ export function filesPlayable(f: FilesState): boolean {
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
   | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice; download?: DownloadFolderNotice }
-  | { kind: 'downloading'; source: 'mega' | 'local' | 'move'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
+  | { kind: 'downloading'; source: 'mega' | 'local' | 'move'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[];
+      /** Smoothed bytes per second (shown when > 0). */
+      rateBps?: number;
+      /** No progress for a while (FilesFlow's stall check): the panel offers "Restart download". */
+      stalled?: boolean; idleSeconds?: number;
+      /** Cancel was pressed: the button reads "Stopping..." until the run ends (or is forced to). */
+      stopping?: boolean }
   | { kind: 'ready'; persistWarning: boolean; move?: MoveView };
 
 /** What the account card shows under the Continue button. */

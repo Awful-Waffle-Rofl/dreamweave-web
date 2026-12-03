@@ -92,13 +92,24 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     const barFill = bar.firstElementChild as HTMLElement;
     const list = h(doc, 'ul', 'dwfd-rows');
     const cancel = button(doc, C.cancelDownload, { kind: 'ghost', onClick: () => { void files.cancel(); } });
-    wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, list, message(doc, 'info', C.keepGoing), cancel);
+    const restart = button(doc, C.restartDownload, { kind: 'secondary', onClick: () => { void files.restartDownload(); } });
+    const stalledNote = h(doc, 'div');
+    const keepGoing = message(doc, 'info', C.keepGoing);
+    wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, list, keepGoing, stalledNote, h(doc, 'div', 'dwfd-own-actions', restart, cancel));
     filesHost.replaceChildren(wrap);
     return (f) => {
       if (f.kind !== 'downloading') return;
       pct.textContent = `${f.pct}%`;
+      const speed = f.rateBps !== undefined && f.rateBps > 0 ? ` · ${fill(C.downloadSpeed, { n: (f.rateBps / (1024 * 1024)).toFixed(1) })}` : '';
       const eta = f.etaSeconds === null ? '' : ` · ${fmtEta(f.etaSeconds)}`;
-      detail.textContent = f.bytesTotal > 0 ? `${fmtMb(f.bytesDone)} of ${fmtMb(f.bytesTotal)} MB${eta}` : '';
+      detail.textContent = f.bytesTotal > 0 ? `${fmtMb(f.bytesDone)} of ${fmtMb(f.bytesTotal)} MB${speed}${eta}` : '';
+      const stalled = !!f.stalled && !f.stopping;
+      const minutes = Math.max(1, Math.floor((f.idleSeconds ?? 0) / 60));
+      stalledNote.replaceChildren(...(stalled ? [message(doc, 'error', fill(C.downloadStalled, { time: `${minutes} min` }))] : []));
+      keepGoing.hidden = !!f.stalled;
+      restart.hidden = !stalled;
+      cancel.textContent = f.stopping ? C.stoppingDownload : C.cancelDownload;
+      cancel.disabled = !!f.stopping;
       bar.setAttribute('aria-valuenow', String(f.pct));
       barFill.style.width = `${f.pct}%`;
       list.replaceChildren(...f.rows.map((r) => {

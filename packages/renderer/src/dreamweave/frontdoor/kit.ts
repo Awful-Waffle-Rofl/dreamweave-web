@@ -130,6 +130,7 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-btn-primary{background:var(--dw-gold);color:var(--dw-on-gold)}
 .dwfd-btn-primary:hover:not(:disabled){background:var(--dw-gold-light)}
 .dwfd-btn-primary:disabled{background:var(--dw-disabled-bg);color:var(--dw-disabled-text);cursor:not-allowed}
+.dwfd-btn[hidden]{display:none}
 .dwfd-btn[data-busy="1"]{gap:10px}
 .dwfd-btn-spin{width:16px;height:16px;border-radius:50%;border:2.5px solid currentColor;border-top-color:transparent;box-sizing:border-box;flex:none;animation:dwfd-spin .8s linear infinite}
 @keyframes dwfd-spin{to{transform:rotate(360deg)}}

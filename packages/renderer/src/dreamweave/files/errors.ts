@@ -66,6 +66,16 @@ export function isOutOfSpace(e: unknown): boolean {
   return (e as { name?: string })?.name === 'QuotaExceededError';
 }
 
+/**
+ * True when a storage failure means another handle still holds the file (the previous worker's OPFS access handle or
+ * file lock was not released yet): NoModificationAllowedError, InvalidStateError or NotReadableError, at any depth of
+ * a StorageWriteError's cause chain. A retry shortly after can succeed.
+ */
+export function isStorageLocked(e: unknown): boolean {
+  const name = isStorageWriteError(e) ? storageCauseName(e) : (e as { name?: string })?.name;
+  return name === 'NoModificationAllowedError' || name === 'InvalidStateError' || name === 'NotReadableError';
+}
+
 const RESTART_HINT = 'Start the download again; it continues where it stopped.';
 
 /**

@@ -67,12 +67,12 @@ export type MoveOutcome =
  * refused before anything starts; otherwise `onStarting` runs and the move starts.
  */
 export async function startMove(
-  client: Pick<MoveClient, 'moveToFolder'>,
+  client: Pick<MoveClient, 'moveToFolder'> & { ownerId?: string },
   handle: FolderTargetHandle,
   o: { onStarting?: () => void; deps?: MoveRouteDeps } = {},
 ): Promise<MoveOutcome> {
   let busy: boolean;
-  try { busy = await (o.deps?.inProgress ?? ((h: FolderTargetHandle) => folderDownloadInProgress(h)))(handle); } catch { busy = false; }
+  try { busy = await (o.deps?.inProgress ?? ((h: FolderTargetHandle) => folderDownloadInProgress(h, { exceptOwner: client.ownerId })))(handle); } catch { busy = false; }
   if (busy) return { kind: 'problem', text: fill(FOLDER_COPY.folderBusy, { name: handle.name }), folderName: handle.name, result: null };
   o.onStarting?.();
   const r = await client.moveToFolder({ handle });
