@@ -213,6 +213,13 @@ export function createHazeInstaller(
           ? effectiveFogEnd({ retailFar, target: scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar), drawDistanceBlocks: env.effectiveDrawDistance(), loadedDrawDistanceBlocks: env.loadedDrawDistance(), ringOuterM: farState.ringOuterM })
           : retailFar;
         if (Math.abs(goal - target) >= 1) { target = goal; ease.set(goal); }
+        if (engaged && farState.ringOuterM === null && farState.ringDrawnM === null && ease.value > goal + 1) {
+          // No horizon ring is drawn (a teleport dropped it, or none was ever built) and the fog still reaches past the grid
+          // edge it now has to hide: snap in, and re-apply the fog now rather than on the next tick. A shed keeps easing,
+          // because the ring stays drawn (ringDrawnM set) until the ease is done.
+          ease.snap(goal);
+          host.reapplyFog?.();
+        }
         farState.fogGoalM = target; farState.fogGoalRingM = farState.ringOuterM;
         if (!engaged) { host.setFogExtension(extension); engaged = true; fresh = true; holdLeft = 0; /* applied kept: the fog may still show the last value until the next tick */ }
       } else {

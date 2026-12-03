@@ -71,13 +71,19 @@ export class FogEase {
 }
 
 /**
- * Shared mutable far state. The horizon installer writes the ring edge (`ringOuterM`); haze writes the rest.
+ * Shared mutable far state. The horizon installer writes the ring edges (`ringOuterM`, `ringDrawnM`); haze writes the rest.
+ * - `ringOuterM`: the ring radius haze may push its fog to (published only for complete, current ring).
+ * - `ringDrawnM`: the outer radius of the complete ring still on screen (kept while a move rebuilds it and through a shed);
+ *   null before a ring is complete, once it is dropped (a teleport, teardown) and while it is hidden. With both null, haze snaps a fog end that is above its goal instead of easing it
+ *   (haze/index.ts), because nothing past the grid edge is drawn any more.
  * - `fogEndM`: the fog end the fog actually shows (the extension's last returned far, on the sky's fog-tick cadence).
  * - `fogGoalM`: the fog end haze is easing toward (retail while haze is released or easing back).
  * - `fogGoalRingM`: the ringOuterM haze computed that goal with (null: a no-ring goal, or haze released).
  * The horizon ring, after a shed, hides once its edge is unpublished, haze's goal no longer uses it (fogGoalRingM null), and
  * the fog shown has reached that goal: |fogEndM - fogGoalM| < 1 (horizon/index.ts).
  */
-export const farState: { ringOuterM: number | null; fogEndM: number; fogGoalM: number; fogGoalRingM: number | null } = {
-  ringOuterM: null, fogEndM: 2400, fogGoalM: 2400, fogGoalRingM: null,
+export const farState: {
+  ringOuterM: number | null; ringDrawnM: number | null; fogEndM: number; fogGoalM: number; fogGoalRingM: number | null;
+} = {
+  ringOuterM: null, ringDrawnM: null, fogEndM: 2400, fogGoalM: 2400, fogGoalRingM: null,
 };

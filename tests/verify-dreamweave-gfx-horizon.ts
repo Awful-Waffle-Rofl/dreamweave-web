@@ -23,6 +23,7 @@ import { LAND_DETAIL_CACHE_KEY, detailTexturing } from '../packages/renderer/src
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
+import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 const hRaw = (bx: number, by: number, gx: number, gy: number): number => (bx * 7 + by * 13 + gx * 3 + gy * 5) % 200;
 function block(bx: number, by: number, table?: Float32Array): RingBlockData {
@@ -228,7 +229,8 @@ type Tier = 'low' | 'medium' | 'high';
 type Hook = { id: string; before?: (c: unknown) => void; after?: (c: unknown) => void };
 type Listener = (e: Readonly<GfxEffects>, env: GfxWorldEnv, chosen: Readonly<GfxEffects>) => void;
 
-interface RigOpts { tier?: Tier; eff?: number; loaded?: number; cost?: number; withHaze?: boolean }
+/** tickMs: the sky's fog tick cadence (0, the default: a tick after every frame; SkyboxRenderer ticks every 0.8 s). */
+interface RigOpts { tier?: Tier; eff?: number; loaded?: number; cost?: number; withHaze?: boolean; tickMs?: number }
 
 function horizonRig(o: RigOpts = {}) {
   const scene = new THREE.Scene();
@@ -247,7 +249,8 @@ function horizonRig(o: RigOpts = {}) {
   const env: GfxWorldEnv = {
     ...NULL_ENV, landHeights: () => land, terrainCentre: () => w.centre, effectiveDrawDistance: () => w.eff,
     loadedDrawDistance: () => w.loaded, mapView: () => w.map, sealedInterior: () => w.sealed, distanceFogEnabled: () => w.fog,
-    fogHost: () => ({ setFogExtension: (e) => { fogExt = e as typeof fogExt; } }),
+    // reapplyFog runs a fog tick now, as SkyboxRenderer.reapplyFog does.
+    fogHost: () => ({ setFogExtension: (e) => { fogExt = e as typeof fogExt; }, reapplyFog: () => { fogExt?.({ near: 150, far: 2400 }); } }),
   };
   const hooks: Hook[] = [];
   const switches: Record<string, (on: boolean) => void> = {};
@@ -262,6 +265,7 @@ function horizonRig(o: RigOpts = {}) {
     debugSwitch: (n: string, fn: (on: boolean) => void) => { switches[n] = fn; return () => {}; },
   };
   let t = 0;
+  let nextTick = 0;
   let builds = 0;
   const builtSectors: Array<RingSectorInput['sector']> = [];
   const cost = o.cost ?? 1;
@@ -278,7 +282,7 @@ function horizonRig(o: RigOpts = {}) {
     for (const h of hooks) h.before?.(ctx);
     inFrame?.();
     for (const h of [...hooks].reverse()) h.after?.(ctx);
-    if (fogExt) fogExt({ near: 150, far: 2400 });
+    if (fogExt && (!o.tickMs || t >= nextTick)) { fogExt({ near: 150, far: 2400 }); nextTick = t + (o.tickMs ?? 0); }
     return builds - b0;
   };
   const info = () => infos[HORIZON_DEBUG_INFO]!() as Record<string, unknown>;
@@ -328,7 +332,9 @@ function vertexBlocks(meshes: THREE.Mesh[]): Array<[number, number]> {
   return out;
 }
 
-const resetFar = (): void => { farState.ringOuterM = null; farState.fogEndM = 2400; farState.fogGoalM = 2400; farState.fogGoalRingM = null; };
+const resetFar = (): void => {
+  farState.ringOuterM = null; farState.ringDrawnM = null; farState.fogEndM = 2400; farState.fogGoalM = 2400; farState.fogGoalRingM = null;
+};
 
 describe('horizon installer', () => {
   afterEach(resetFar);
@@ -986,5 +992,85 @@ describe('I1: the ring clamps its vertex colour in its own program (blue dots)',
     expect(compileLambert(mat).fragmentShader).toContain(RING_COLOR_CLAMP);
     r.effects(NO_EFFECTS);
     resetFar();
+  });
+});
+
+describe('I2: a teleport snaps the fog in to the grid edge; a shed still eases', () => {
+  afterEach(resetFar);
+
+  it('Medium dd 15 with real haze, teleport +20 with the loaded radius kept: the fog never shows past the grid edge while the new ring builds', () => {
+    // The sky ticks its fog every 0.8 s, as SkyboxRenderer does: the snap must reach the fog without waiting for one.
+    const r = horizonRig({ eff: 15, loaded: 15, withHaze: true, tickMs: 800 });
+    r.enable('medium');
+    for (let i = 0; i < 80; i++) r.frame(undefined, 50);
+    expect([farState.ringOuterM, farState.fogEndM]).toEqual([4884, 4500]);
+    expect(farState.ringDrawnM).toBe(4884);
+    const gridEdge = 15 * 192 - 192;
+    r.w.centre = { x: 120, y: 100 };
+    let frames = 0;
+    let unpublished = 0;
+    do {
+      r.frame(undefined, 16);
+      frames++;
+      // While no ring is published (the new one is incomplete), the fog shown may not reach past the grid edge.
+      if (farState.ringOuterM === null) { unpublished++; expect(farState.fogEndM, `frame ${frames}`).toBeLessThanOrEqual(gridEdge); }
+    } while (r.info().pending === true && frames < 400);
+    expect(unpublished).toBeGreaterThan(3); // the new ring really took several frames
+    expect(farState.ringOuterM).toBe(4884);
+    for (let i = 0; i < 40; i++) r.frame(undefined, 50);
+    expect(farState.fogEndM).toBe(4500); // and the fog eases back out over the new ring
+    r.effects(NO_EFFECTS);
+  });
+
+  it('ringDrawnM: set while the ring is drawn and during a shed, null when hidden, dropped or torn down', () => {
+    const r = horizonRig();
+    r.enable(); r.settle();
+    expect(farState.ringDrawnM).toBe(4884);
+    r.w.map = true; r.frame();
+    expect(farState.ringDrawnM).toBeNull();
+    r.w.map = false; r.frame();
+    expect(farState.ringDrawnM).toBe(4884);
+    farState.fogEndM = 4500; farState.fogGoalM = 4500; farState.fogGoalRingM = 4884;
+    r.w.tier = 'low'; r.effects(presetEffects('low'));
+    r.frame();
+    expect([farState.ringOuterM, farState.ringDrawnM]).toEqual([null, 4884]); // a shed keeps it: haze eases
+    r.enable('medium'); r.settle();
+    r.w.centre = { x: 140, y: 60 }; r.frame(); // a teleport drops the ring; the new one is partial
+    expect(r.meshes().length).toBeGreaterThan(0);
+    expect(farState.ringDrawnM).toBeNull();
+    r.settle();
+    expect(farState.ringDrawnM).toBe(4884);
+    r.effects(NO_EFFECTS);
+    expect(farState.ringDrawnM).toBeNull();
+  });
+});
+
+describe('SkyboxRenderer.reapplyFog', () => {
+  it('runs a fog tick now: a changed extension value reaches the fog without waiting for the tick cadence; a no-op while sealed', () => {
+    const desc = {
+      tickSize: 0.8, lightTickSize: 15,
+      dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: [
+        { begin: 0, worldFog: 1, minWorldFog: 100, maxWorldFog: 400, worldFogColor: 0xff101010, dirBright: 0, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 0.2, ambColor: 0, skyObjReplace: [] },
+        { begin: 0.5, worldFog: 1, minWorldFog: 150, maxWorldFog: 2400, worldFogColor: 0xff808080, dirBright: 1, dirHeading: 0, dirPitch: 60, dirColor: 0, ambBright: 0.5, ambColor: 0, skyObjReplace: [] },
+      ] }],
+    } as never;
+    const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
+    const fog = new THREE.Fog(0x000000, 1, 2);
+    sky.setFog(fog);
+    sky.setSceneBackground(new THREE.Color(0, 0, 0));
+    sky.noteLandscapeLoaded();
+    let far = 6000;
+    sky.setFogExtension(() => ({ near: 300, far }));
+    sky.update(0.016);
+    expect(fog.far).toBe(6000);
+    far = 2688;
+    sky.reapplyFog();
+    expect(fog.far).toBe(2688);
+    sky.setSealedInterior(true);
+    const sealedFar = fog.far;
+    far = 5000;
+    sky.reapplyFog();
+    expect(fog.far).toBe(sealedFar); // no fog tick runs sealed, and reapplyFog does not run one either
+    expect(sealedFar).not.toBe(5000);
   });
 });

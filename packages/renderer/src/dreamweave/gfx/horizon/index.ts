@@ -36,7 +36,9 @@
  *   a pending block, and the centre is within the hysteresis of that ring's anchor (completeCentre);
  * - null otherwise: first engage, after a teleport, during an arrival, while hidden, with no source, with the effect off.
  * Haze then clamps its fog to the grid edge, so the fog never exposes unbuilt ring. GFX_FEATURES installs this BEFORE haze,
- * so haze reads this frame's value. Sectors waiting on a pending block, and sectors drawn with HORIZON_FALLBACK_COLOR for a
+ * so haze reads this frame's value. farState.ringDrawnM is the outer radius of the COMPLETE ring still on screen (kept while a
+ * move rebuilds it and through a shed; null before completion, after a teleport's drop and while hidden): with both null,
+ * haze SNAPS a fog end above its goal instead of easing it over ring that is no longer there (final review I2). Sectors waiting on a pending block, and sectors drawn with HORIZON_FALLBACK_COLOR for a
  * terrain colour not known yet, are re-queued every HORIZON_RETRY_MS (the fallback ones once a colour resolves).
  *
  * Visibility: the ring root (a plain Object3D, never a Group: CLAUDE.md renderOrder trap) is shown only between this hook's
@@ -185,6 +187,8 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
     /** The last ring that was complete and is still drawn: its published outer and its anchor (null: none). */
     let completeOuter: number | null = null;
     let completeCentre: { x: number; y: number } | null = null;
+    /** The outer radius of the complete ring on screen, as last published to farState.ringDrawnM while shown (null: none). */
+    let drawnOuter: number | null = null;
     let wanted = false;
     let hazeOn = false;
     let shedding = false;
@@ -223,6 +227,8 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       tris = 0;
       completeOuter = null;
       completeCentre = null;
+      drawnOuter = null;
+      farState.ringDrawnM = null; // nothing past the grid edge is drawn now: haze snaps its fog in (haze/index.ts)
     };
 
     const teardown = (): void => {
@@ -424,7 +430,8 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
         const inert = !hazeOn || !env.distanceFogEnabled() || env.sealedInterior();
         const eased = farState.fogGoalRingM === null && Math.abs(farState.fogEndM - farState.fogGoalM) < 1;
         if (inert || eased || t0 - shedStart >= HORIZON_SHED_HIDE_S * 1000) { teardown(); reason = 'off'; return; }
-        if (!hidden) show(ctx);
+        if (hidden) farState.ringDrawnM = null; // set again on the next shown frame; haze is guarded in map view anyway
+        else { show(ctx); farState.ringDrawnM = drawnOuter; }
         return;
       }
       const tier = rt.state().active;
@@ -432,12 +439,14 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       const c = env.terrainCentre();
       if (hidden || !isTier(tier) || !src || !c) {
         farState.ringOuterM = null;
+        farState.ringDrawnM = null;
         reason = hidden ?? 'no-source';
         return;
       }
       if (env.loadedDrawDistance() === 0 && env.effectiveDrawDistance() > 0) {
         // An arrival's terrain is pending: nothing is drawn yet, so plan nothing (the hole would be 0, then rebuilt).
         farState.ringOuterM = null;
+        farState.ringDrawnM = null;
         reason = 'arrival';
         return;
       }
@@ -473,6 +482,9 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
           ? Math.min(completeOuter, outer) : null;
       reason = complete ? 'complete' : 'building';
       show(ctx);
+      // The COMPLETE ring still on screen: a partial ring building after a teleport does not hold the fog out.
+      drawnOuter = root.children.length > 0 ? completeOuter : null;
+      farState.ringDrawnM = drawnOuter;
     };
 
     const after = (): void => { root.visible = false; };
@@ -498,7 +510,7 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       wanted, shedding, reason, pending: wanted && (reason === 'init' || reason === 'building' || reason === 'arrival'),
       sectors: root.children.length, desired: plan?.desired.size ?? 0, queue: queue.length, inner: plan?.inner ?? null,
       reach: plan?.reach ?? null, centre: plan ? [plan.cx, plan.cy] : null, anchor: anchor ? [anchor.x, anchor.y] : null,
-      ringOuterM: farState.ringOuterM, completeOuter, completeCentre: completeCentre ? [completeCentre.x, completeCentre.y] : null,
+      ringOuterM: farState.ringOuterM, ringDrawnM: farState.ringDrawnM, completeOuter, completeCentre: completeCentre ? [completeCentre.x, completeCentre.y] : null,
       pendingSectors: pendingKeys.size, fallbackSectors: fallbackKeys.size, tris, reads, cached: cache.size,
       lastFrameSectors, lastUrgent, lastFrameMs, maxFrameMs, horizonProbe: probeOn,
     }));

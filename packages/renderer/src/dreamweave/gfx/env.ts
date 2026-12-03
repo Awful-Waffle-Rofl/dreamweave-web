@@ -95,8 +95,9 @@ export interface GfxWorldEnv {
   /**
    * The fog host (SkyboxRenderer), or null before the sky exists. `restoreRetailFog` (when the host has it) writes the
    * retail distances the last extended fog tick replaced back on the fog object now, for when no fog tick will run.
+   * `reapplyFog` (when the host has it) runs a fog tick now, so a changed extension value reaches the fog at once.
    */
-  fogHost(): { setFogExtension(ext: FogExtension | null): void; restoreRetailFog?(): void } | null;
+  fogHost(): { setFogExtension(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void } | null;
   /** False while DisableDistanceFog (or the fog system) has nulled scene.fog. */
   distanceFogEnabled(): boolean;
   /** Map View is on (SceneManager.isFogSystemDisabled). */
@@ -172,7 +173,7 @@ export interface GfxWorldEnvSources {
   skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
-    setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; readonly skyObject?: THREE.Object3D | null;
+    setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void; readonly skyObject?: THREE.Object3D | null;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
     readonly worldFogActive?: boolean };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
@@ -207,6 +208,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     ? {
       setFogExtension: (e) => src.skybox.setFogExtension!(e),
       ...(typeof src.skybox.restoreRetailFog === 'function' ? { restoreRetailFog: () => src.skybox.restoreRetailFog!() } : {}),
+      ...(typeof src.skybox.reapplyFog === 'function' ? { reapplyFog: () => src.skybox.reapplyFog!() } : {}),
     } : null;
   let lastCentre: { x: number; y: number } | null = null;
   return {
