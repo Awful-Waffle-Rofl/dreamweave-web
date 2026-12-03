@@ -29,6 +29,11 @@ const CAUSES: Array<[string, RegExp]> = [
   ['landblock object streaming (streamAround / pump)', /^(streamAround|pump) src\/world\/LandblockObjectStreamer/],
   ['terrain rebuild on block crossing (TerrainRenderer.update)', /^update src\/terrain\/TerrainRenderer/],
   ['server messages (onSessionEvent)', /^onSessionEvent /],
+  // PERF.play-warm-batch: the warm-up's play-time compile + upload draw of newly streamed subtrees (frame phase 'warmup').
+  // Before that fix it ran one compileAsync per subtree and was the 0.25-3.4 s block-crossing hitch, missing from this table.
+  ['renderer warm-up during play (RendererWarmup.warmAddedDuringPlay)', /^warmAddedDuringPlay src\/scene\/RendererWarmup/],
+  ['renderer warm-up, all (RendererWarmup.tick; parent of the row above)', /^tick src\/scene\/RendererWarmup/],
+  ['three.js compileAsync, any caller (WebGLRenderer.compileAsync)', /^WebGLRenderer\.compileAsync /],
   // Arrival causes (perf-login-hitch / arrival world-load design): the pieces of the frozen frame under the portal tunnel.
   // TerrainRenderer.update above is the terrain grid build startGame and teleports run synchronously. startGame contains the
   // terrain, feedTerrainCollision and loadNow rows: it is a parent, not a sibling, like onSessionEvent is of startGame.
