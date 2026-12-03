@@ -22449,7 +22449,8 @@ async function main() {
     // and scissored warm passes; during play, newly streamed subtrees get an
     // async compile + a 1x1 geometry-upload draw.
     framePhases.mark(PHASE.lod);
-    rendererWarmup?.tick(now);
+    // DreamWeave: not while the tunnel is up but not yet on screen (its warm passes would blank the world canvas's last frame).
+    if (!gameUI.portalTunnelRevealPending) rendererWarmup?.tick(now);
     framePhases.mark(PHASE.warmup);
 
     // Render 3D scene — retail SmartBox::Draw @ 00455570 draws nothing while

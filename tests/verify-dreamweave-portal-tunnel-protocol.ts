@@ -347,6 +347,76 @@ describe('worker tunnel draw loop', () => {
   });
 });
 
+describe('worker tunnel first frame (GameUI keeps the overlay hidden until it)', () => {
+  it("the worker posts 'drawn' once per mount, after the mount's first draw; whenFirstFrame fires then, never before", () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(0);
+    expect(fired).toBe(0); // begun, nothing drawn yet
+    tick(t, 10_016);
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(1);
+    expect(fired).toBe(1);
+    rig.mainNow = 10_033; rig.stepFrame();
+    tick(t, 10_050);
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(1);
+    let late = 0;
+    t.whenFirstFrame!(() => { late++; });
+    expect(late).toBe(1); // already drawn: at once
+    t.dispose();
+    // The next mount reports its own first frame.
+    const next = mount();
+    let again = 0;
+    next.whenFirstFrame!(() => { again++; });
+    tick(next, 10_100);
+    expect(again).toBe(1);
+    expect(rig.side.outbox.filter((m) => m.type === 'drawn')).toHaveLength(2);
+    next.dispose();
+  });
+
+  it('a main-stalled drawn message holds the waiter until it is delivered', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    rig.holdMain = true;
+    tick(t, 10_016);
+    expect(fired).toBe(0);
+    rig.holdMain = false;
+    rig.deliverMain();
+    expect(fired).toBe(1);
+    t.dispose();
+  });
+
+  it('a swap to the main-thread renderer before the first frame releases the waiter (it draws with the page)', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    rig.side.core.onContextLost();
+    expect(fired).toBe(1);
+    t.dispose();
+  });
+
+  it('a waiter left at dispose never fires', () => {
+    setup();
+    tele.begin(TeleportAnimState.Tunnel, mainNowMs / 1000);
+    const t = mount();
+    let fired = 0;
+    t.whenFirstFrame!(() => { fired++; });
+    rig.holdMain = true;
+    tick(t, 10_016);
+    t.dispose();
+    rig.holdMain = false;
+    rig.deliverMain();
+    expect(fired).toBe(0);
+  });
+});
+
 describe('worker tunnel context loss', () => {
   it('lost mid-tunnel: the main-thread renderer takes over with the same animation start, in the same place', () => {
     setup();

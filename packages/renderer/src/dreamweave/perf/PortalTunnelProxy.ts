@@ -41,6 +41,12 @@ export interface PortalSpaceTunnel {
   resize(width: number, height: number): void;
   rebuildIfIncomplete(): boolean;
   dispose(): void;
+  /**
+   * Run `cb` once this tunnel's first frame is drawn. Only a tunnel drawn
+   * off the main thread has it; one drawn by render() itself is on screen
+   * with the page's own frame.
+   */
+  whenFirstFrame?(cb: () => void): void;
 }
 
 /** What GameUI knows that the worker needs: the animation state and whether the clock is pinned. */
@@ -96,6 +102,8 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
   private watchdogId: number | null = null;
   private overdueFrames = 0;
   private lastStatsAt = 0;
+  private firstFrameDrawn = false;
+  private firstFrameWaiters: Array<() => void> = [];
   readonly domElement: HTMLCanvasElement;
 
   constructor(
@@ -139,6 +147,26 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
     });
     this.onStats();
     this.armWatchdog();
+  }
+
+  whenFirstFrame(cb: () => void): void {
+    if (this.firstFrameDrawn) cb();
+    else this.firstFrameWaiters.push(cb);
+  }
+
+  /** The first frame is drawn (by the worker, or the main-thread renderer that took over): release the waiters once. */
+  private firstFrame(): void {
+    if (this.firstFrameDrawn) return;
+    this.firstFrameDrawn = true;
+    const waiters = this.firstFrameWaiters;
+    this.firstFrameWaiters = [];
+    for (const cb of waiters) cb();
+  }
+
+  /** TunnelHostListener: the worker drew this mount's first frame. */
+  onDrawn(): void {
+    if (this.disposed || this.fallbackValue) return;
+    this.firstFrame();
   }
 
   /** TunnelHostListener: the worker presented frames. */
@@ -230,11 +258,14 @@ export class PortalTunnelProxy implements PortalSpaceTunnel, TunnelHostListener 
       fb.domElement.style.cssText = placeholder.style.cssText;
       parent.replaceChild(fb.domElement, placeholder);
     }
+    // The main-thread renderer draws with the page's own frames from here on.
+    this.firstFrame();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.firstFrameWaiters = [];
     this.stopWatchdog();
     this.animClock.stop();
     this.host.detach(this);

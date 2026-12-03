@@ -22,6 +22,7 @@ import { contractProgressText, contractTimedText, contractRepeatLeft, type Contr
 import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE, worldViewDistanceRatio } from '../effects/PortalSpaceModel.js';
 import { portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
 import { createPortalSpaceTunnel, type PortalSpaceTunnel } from '../dreamweave/perf/portalTunnelFactory.js';
+import { PortalTunnelReveal } from '../dreamweave/perf/PortalTunnelReveal.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
@@ -6654,6 +6655,8 @@ export class GameUI {
 
   // ── Portal Space transition ─────────────────────────────────────
   private portalSpaceOverlay: HTMLDivElement | null = null;
+  /** Hides a worker-drawn tunnel's overlay until its first frame is drawn (dreamweave/perf/PortalTunnelReveal.ts). */
+  private readonly tunnelReveal = new PortalTunnelReveal();
   private portalSpaceRenderer: PortalSpaceTunnel | null = null;
   private envCellRenderer: import('../world/EnvCellRenderer.js').EnvCellRenderer | null = null;
 
@@ -6907,7 +6910,9 @@ export class GameUI {
         if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
       };
       psRenderer.startAnimation();
+      this.tunnelReveal.mount(overlay, psRenderer);
     } catch (err) {
+      this.tunnelReveal.unmount();
       console.error('[AC] Portal space renderer failed:', err);
     }
     const onResize = () => this.portalSpaceRenderer?.resize(window.innerWidth, window.innerHeight);
@@ -6916,6 +6921,7 @@ export class GameUI {
   }
 
   private unmountPortalSpaceTunnel(): void {
+    this.tunnelReveal.unmount();
     if (this.portalSpaceRenderer) {
       this.portalSpaceRenderer.dispose();
       this.portalSpaceRenderer = null;
@@ -6963,6 +6969,16 @@ export class GameUI {
   /** The chargen wizard's current page (RELEASE.preworld-outcomes reports it when a player leaves chargen). */
   get chargenStep(): CreateStep {
     return this.wizard.currentStep;
+  }
+
+  /**
+   * The tunnel has begun but is not on screen yet: the overlay is not mounted,
+   * or is hidden until a worker-drawn tunnel's first frame
+   * (PortalTunnelReveal). The world canvas must keep its last frame meanwhile,
+   * so main.ts holds the renderer warm-up (its passes draw into that canvas).
+   */
+  get portalTunnelRevealPending(): boolean {
+    return this.tunnelUp && !(this.portalSpaceOverlay !== null && this.tunnelReveal.shown);
   }
 
   get worldHiddenByPortalSpace(): boolean {
