@@ -6,10 +6,12 @@ import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { WATER_ROWS } from './lib/gfx-ab-expect/water.ts';
+import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
+import type { GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, HIDE_SKY_EMITTERS_JS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -485,6 +487,28 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
   eq('water: the plan keeps classic@end identical on every scene (base row)', plan.rows.filter((r) => r.b === 'classic@end').map((r) => [r.scene, r.expect]), [['*', 'identical']]);
   eq('water: captureOrder over the river scene lists the probe and the shed variant between classic and classic@end', (() => { const o = captureOrder(rowsForScene(plan.rows, 'holtburg-river-noon')); return [o[0], o[o.length - 1], o.includes('fx:water-probe'), o.includes('fx:high-shed')]; })(), ['classic', 'classic@end', true, true]);
+}
+
+{
+  // SceneDef.skyEmitters: the capture task hides the live sky emitters and shows exactly those again afterwards.
+  const emitters = [{ object3D: { visible: true } }, { object3D: { visible: false } }, { object3D: { visible: true } }];
+  const window = { __ac: { physicsScriptPlayer: { skyEmitters: new Set(emitters) } } };
+  const hide = runInNewContext(`${HIDE_SKY_EMITTERS_JS} hideSkyEmitters`, { window }) as (h: boolean) => () => void;
+  const vis = () => emitters.map((e) => e.object3D.visible);
+  const noop = hide(false);
+  eq('skyEmitters: hide off changes nothing', vis(), [true, false, true]);
+  noop();
+  const show = hide(true);
+  eq('skyEmitters: hide on hides every shown sky emitter', vis(), [false, false, false]);
+  show();
+  eq('skyEmitters: the restore shows only the ones it hid', vis(), [true, false, true]);
+  eq('skyEmitters: the noon cloud scene (skybright\'s control row) hides them', HOLTBURG_NOON_CLOUDS.skyEmitters, 'hidden');
+  // Every scene a sky table declares judges the sky, so each hides the emitters; the skybright control sits on a group bright enough to bloom.
+  const skyScenes = (['clouds', 'sky', 'skydetail', 'skybright'] as const).flatMap((id) => (EXPECT_TABLES[id] as readonly GfxExpectTable[]).flatMap((t) => t.scenes ?? []));
+  eq('skyEmitters: every sky-table scene hides them', skyScenes.filter((sc) => sc.skyEmitters !== 'hidden').map((sc) => sc.name), []);
+  const control = EXPECT_TABLES.skybright.flatMap((t) => t.rows).find((r) => r.b === 'fx:bloom+bloomSkyMask=0' && r.expect === 'differs');
+  const controlScene = skyScenes.find((sc) => sc.name === control?.scene);
+  eq('skybright control: on a bright Sunny group (4), emitters hidden, floor 1', [control?.scene, controlScene?.dayGroup, controlScene?.skyEmitters, control?.minPctOver], ['holtburg-noon-clouds-bright', 4, 'hidden', 1]);
 }
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }

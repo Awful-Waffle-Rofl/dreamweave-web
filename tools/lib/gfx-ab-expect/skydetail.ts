@@ -18,15 +18,17 @@ import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectTable } from './types.ts';
 
 const HOLTBURG = '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
+// Every scene here looks at the sky, and the judged floors below are measured there, so each hides the sky-cell emitters
+// (SceneDef.skyEmitters: they spawn on real time and change the sky between runs).
 
 /** Both moons up, the camera on the pair. */
-export const HOLTBURG_NIGHT_MOONS: SceneDef = { name: 'holtburg-night-moons', teleport: HOLTBURG, timeOfDay: 0.08, look: { az: 52, alt: 35, hfov: 70 } };
+export const HOLTBURG_NIGHT_MOONS: SceneDef = { name: 'holtburg-night-moons', teleport: HOLTBURG, timeOfDay: 0.08, look: { az: 52, alt: 35, hfov: 70 }, skyEmitters: 'hidden' };
 /** The same clock, looking away from the moons. */
-export const HOLTBURG_NIGHT_NOMOON: SceneDef = { name: 'holtburg-night-nomoon', teleport: HOLTBURG, timeOfDay: 0.08, look: { az: 232, alt: 35, hfov: 70 } };
+export const HOLTBURG_NIGHT_NOMOON: SceneDef = { name: 'holtburg-night-nomoon', teleport: HOLTBURG, timeOfDay: 0.08, look: { az: 232, alt: 35, hfov: 70 }, skyEmitters: 'hidden' };
 /** Noon, looking up at the sun (up for t 0.16..0.94; at t 0.5 it stands about 75 degrees high in the east). */
-export const HOLTBURG_NOON_SUN: SceneDef = { name: 'holtburg-noon-sun', teleport: HOLTBURG, timeOfDay: 0.5, look: { az: 90, alt: 72, hfov: 60 } };
+export const HOLTBURG_NOON_SUN: SceneDef = { name: 'holtburg-noon-sun', teleport: HOLTBURG, timeOfDay: 0.5, look: { az: 90, alt: 72, hfov: 60 }, skyEmitters: 'hidden' };
 /** Noon, low over the horizon (the dome's gradients). */
-export const HOLTBURG_NOON_DOME: SceneDef = { name: 'holtburg-noon-dome', teleport: HOLTBURG, timeOfDay: 0.5, look: { az: 140, alt: 12, hfov: 80 } };
+export const HOLTBURG_NOON_DOME: SceneDef = { name: 'holtburg-noon-dome', teleport: HOLTBURG, timeOfDay: 0.5, look: { az: 140, alt: 12, hfov: 80 }, skyEmitters: 'hidden' };
 
 /**
  * Measured 2026-12-02 (RTX 4080 SUPER, run skydetail-1, pct over 2/255): noon-dome probe 43.88; night-moons probe 7.69 (the

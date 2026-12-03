@@ -21,9 +21,36 @@ export interface SceneDef {
    * set inside the capture task and put back after it.
    */
   look?: SceneLook;
+  /**
+   * The day group pinned for the scene, by DAT index (the region's day groups, 0-based). Unset pins the first group named Sunny
+   * (index 0). The EoL region carries several Sunny groups with different skies: groups 4 and 5 have a sky bright enough to bloom
+   * by itself at noon (the owner's washout), group 0 does not.
+   */
+  dayGroup?: number;
+  /**
+   * 'hidden': the sky-cell particle emitters (PhysicsScriptPlayer.skyEmitters; at Holtburg the Sunny group's always-on sky
+   * particle spawner, Setup 0x2000714) are hidden for the scene's captures and shown again after them. They emit on real time
+   * with random spawns even while the clock is frozen, so they are the one part of a frozen sky that differs between runs:
+   * measured 2026-12-02 at holtburg-noon-clouds (Classic, the same view), the sky's mean colour differed by up to 40 levels
+   * between two logins and drifted within each, and was identical in both with the emitters hidden (HIDE_SKY_EMITTERS_JS).
+   */
+  skyEmitters?: 'hidden';
 }
 
 export interface SceneLook { az: number; alt: number; hfov: number }
+
+/**
+ * Page code for a capture task: `hideSkyEmitters(hide)` hides every live sky-cell emitter when `hide` is true and returns the
+ * function that shows them again (a no-op when nothing was hidden). The captures render inside one task, so no new emitter
+ * appears between them.
+ */
+export const HIDE_SKY_EMITTERS_JS = `const hideSkyEmitters = (hide) => {
+  const p = hide && window.__ac.physicsScriptPlayer;
+  if (!p) return () => {};
+  const shown = [...p.skyEmitters].filter((s) => s.object3D && s.object3D.visible);
+  for (const s of shown) s.object3D.visible = false;
+  return () => { for (const s of shown) s.object3D.visible = true; };
+};`;
 
 const HOLTBURG = '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 const DUNGEON = '@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0';

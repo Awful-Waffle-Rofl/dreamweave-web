@@ -21,9 +21,9 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, HIDE_SKY_EMITTERS_JS, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   rowsForScene, runScenes, variantJs, variantSpec, warmVariantJs,
-  type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneLook, type SceneReport, type VariantSpec,
+  type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 
@@ -63,23 +63,25 @@ const PRECHECK_JS = `(() => {
  * cross the CDP pipe. `pixelDiffStats` is spliced in as source. Leaves Classic with every effect off. Returns { stats, w, h } or { err }.
  * With `keep`, the buffers stay in window.__gfxabCaps for pngJs. With `look`, every capture uses that fixed view (SceneDef.look).
  */
-const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Array<{ a: string; b: string }>, keep: boolean, look: SceneLook | null = null): string => `(() => {
+const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Array<{ a: string; b: string }>, keep: boolean, look: SceneLook | null = null, hideSky = false): string => `(() => {
   const pixelDiffStats = ${pixelDiffStats.toString()};
   ${APPLY_VARIANT_JS}
   ${AIM_CAMERA_JS}
+  ${HIDE_SKY_EMITTERS_JS}
   const ac = window.__ac; const sm = ac.sceneManager; const gl = sm.renderer.getContext(); const gfx = ac.gfx;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-  let unaim = () => {};
+  let unaim = () => {}; let unhide = () => {};
   const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
   const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {};
   try {
     unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h); // inside the try: the finally puts the view back even if aiming throws
+    unhide = hideSkyEmitters(${hideSky ? 'true' : 'false'}); // SceneDef.skyEmitters: the one part of a frozen sky that differs between runs
     for (const c of caps) { applyVariant(gfx, c.spec, defaults); sm.render(); got[c.name] = grab(); }
     const stats = rows.map((r) => pixelDiffStats(got[r.a], got[r.b]));
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}
     return { stats, w, h };
   } catch (e) { return { err: String(e && e.message || e) }; }
-  finally { try { unaim(); } catch (_) {} ${RESTORE_CLASSIC_JS} } // the view back, then Classic, every effect off, every debug switch back at its default
+  finally { try { unhide(); } catch (_) {} try { unaim(); } catch (_) {} ${RESTORE_CLASSIC_JS} } // the view back, then Classic, every effect off, every debug switch back at its default
 })()`;
 
 /** One kept capture as a PNG data URL (readPixels is bottom-up; the canvas is flipped to match what the screen shows). */
@@ -205,10 +207,14 @@ async function teleportTo(page: Page, scene: { teleport: string }, settleMs: num
   await page.waitForTimeout(settleMs);
 }
 
-async function freezeWorld(page: Page, timeOfDay: number): Promise<void> {
+async function freezeWorld(page: Page, sc: SceneDef): Promise<void> {
   await page.evaluate(`window.__ac.skybox.setWeatherEnabled(false)`);
-  await page.evaluate(`window.acDebug.pinDayGroup('Sunny')`);
-  await page.evaluate(`window.acDebug.freezeTimeOfDay(${timeOfDay})`);
+  const which = sc.dayGroup ?? 'Sunny';
+  const pin = (await page.evaluate(`window.acDebug.pinDayGroup(${JSON.stringify(which)})`)) as { ok: boolean; name: string; index: number };
+  // A pin that did not take leaves whatever group the server clock hashed to, so the scene's sky would differ between runs.
+  if (!pin || !pin.ok) throw new Error(`scene ${sc.name}: day group ${JSON.stringify(which)} did not pin`);
+  log(`  day group ${pin.index} "${pin.name}"`);
+  await page.evaluate(`window.acDebug.freezeTimeOfDay(${sc.timeOfDay})`);
 }
 
 async function main(): Promise<number> {
@@ -264,7 +270,7 @@ async function main(): Promise<number> {
     let here = '';
     for (const sc of scenes) {
       if (here !== sc.teleport) { log(`teleport: ${sc.name}`); await teleportTo(page, sc, opts.settleMs); here = sc.teleport; }
-      await freezeWorld(page, sc.timeOfDay);
+      await freezeWorld(page, sc);
       await page.waitForTimeout(2500); // sky / lighting settle after the freeze
       const rep: SceneReport = { name: sc.name, teleport: sc.teleport, timeOfDay: sc.timeOfDay, rows: [], cost: {} };
 
@@ -279,7 +285,7 @@ async function main(): Promise<number> {
           if (!(await waitFor(page, WARM_PENDING_JS, { timeoutMs: 60_000, pollMs: 250, reloadEveryMs: 0 }))) throw new Error(`${sc.name}: ${name} still pending after 60 s`);
         }
         await page.evaluate(variantJs(variantSpec('classic')));
-        const r = (await page.evaluate(capturesJs(order.map((name) => ({ name, spec: variantSpec(name) })), rows.map((x) => ({ a: x.a, b: x.b })), opts.png, sc.look ?? null))) as { stats?: PixelDiffStats[]; err?: string };
+        const r = (await page.evaluate(capturesJs(order.map((name) => ({ name, spec: variantSpec(name) })), rows.map((x) => ({ a: x.a, b: x.b })), opts.png, sc.look ?? null, sc.skyEmitters === 'hidden'))) as { stats?: PixelDiffStats[]; err?: string };
         if (!r.stats) throw new Error(`${sc.name}: ${r.err ?? 'no result'}`);
         const results: RowResult[] = rows.map((row, i) => rowVerdict(row, r.stats![i], criteria));
         if (opts.png) {

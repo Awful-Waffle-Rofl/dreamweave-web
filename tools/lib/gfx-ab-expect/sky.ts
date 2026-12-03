@@ -22,6 +22,7 @@ import type { GfxExpectTable } from './types.ts';
 export const HOLTBURG_MIDNIGHT_SKY: SceneDef = {
   name: 'holtburg-midnight-sky', teleport: '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785', timeOfDay: 0.02,
   look: { az: 140, alt: 28, hfov: 80 },
+  skyEmitters: 'hidden', // the judged rows' floors depend on the sky (SceneDef.skyEmitters)
 };
 
 /** The judged floor for the sky scene (percent of pixels over the tolerance). */
