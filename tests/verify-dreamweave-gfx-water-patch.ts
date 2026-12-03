@@ -32,7 +32,7 @@ import {
   positiveMod, setWaterFieldSource, WATER_CELLS_DUMMY, WATER_FIELD_DUMMY, WATER_MIRROR_DUMMY, WATER_TINTS,
   waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, writeWaterFrameUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
-import { createWaterInstaller, WATER_MIRROR_SWITCHES, type WaterFeature } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { createWaterInstaller, WATER_FIELD_SYNC_SWITCH, WATER_MIRROR_SWITCHES, type WaterFeature, type WaterInstallerOptions } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
 import { WATER_MIRROR_QUARTER_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
 import { WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -581,14 +581,16 @@ function lakeBlock(): GfxTerrainBlock {
 }
 
 describe('water installer: the field, the patch and the mirror wired together', () => {
-  function wiredRig() {
+  function wiredRig(opts: WaterInstallerOptions = {}, grid = 0) {
     const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost;
     const ctrl = fakeController('classic');
-    const env = { ...NULL_ENV, radius: 1, blocks: new Map<number, GfxTerrainBlock>([[0x7f7fffff, lakeBlock()]]),
+    // grid > 0: a (2 grid + 1)^2 square of lake blocks around 0x7f7f instead of the one.
+    const ids = grid > 0 ? Array.from({ length: (2 * grid + 1) ** 2 }, (_, i) => ((((0x7f - grid + (i % (2 * grid + 1))) << 24) | ((0x7f - grid + Math.floor(i / (2 * grid + 1))) << 16) | 0xffff) >>> 0)) : [0x7f7fffff];
+    const env = { ...NULL_ENV, radius: Math.max(1, grid), blocks: new Map<number, GfxTerrainBlock>(ids.map((id) => [id, lakeBlock()])),
       terrainBlocks: () => env.blocks, terrainLoadRadius: () => env.radius } as GfxWorldEnv & { radius: number; blocks: Map<number, GfxTerrainBlock> };
     let hook: GfxFrameHook | null = null;
     let feature: WaterFeature | null = null;
-    const installer = createWaterInstaller((f) => { feature = f; });
+    const installer = createWaterInstaller((f) => { feature = f; }, opts);
     const capture: GfxFeatureInstaller = (rt) => installer({
       ...rt,
       pipeline: { ...rt.pipeline, addFrameHook: (h) => { hook = h; return rt.pipeline.addFrameHook(h); } },
@@ -657,6 +659,33 @@ describe('water installer: the field, the patch and the mirror wired together', 
       // Off again is the shipped half rate (what gfx-ab's reset to DEBUG_DEFAULTS writes).
       r.debug.set(WATER_MIRROR_SWITCHES.fullRate, false);
       expect(r.feature().mirror!.levers.renderEvery).toBe(2);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('waterFieldSync: off, the field ingests one budget per frame; on, a (re)made field is idle at once, outside any frame', () => {
+    let clock = 0;
+    const r = wiredRig({ field: { now: () => clock++ } }, 2); // a clock 1 ms per read: the 1 ms budget is exactly one unit per frame
+    try {
+      const info = () => r.debug.info()[WATER_DEBUG_INFO] as { field: { queue: number; idle: boolean; blocks: number } | null };
+      r.ctrl.setPreset('medium');
+      r.hook().before!(frameCtx(r.env));
+      const q1 = info().field!.queue;
+      r.hook().before!(frameCtx(r.env));
+      expect([info().field!.idle, q1 - info().field!.queue]).toEqual([false, 1]); // off: the shipped budget, one unit a frame
+      expect(r.debug.set(WATER_FIELD_SYNC_SWITCH, true)).toBe(true); // on with a half-built field: finished at once
+      expect([info().field!.idle, info().field!.blocks]).toEqual([true, 25]);
+      r.ctrl.setPreset('classic'); // frees the field
+      r.ctrl.setPreset('medium'); // a new field: ingested on the switch itself, before any frame
+      expect([info().field!.idle, info().field!.blocks, info().field!.queue]).toEqual([true, 25, 0]);
+      r.hook().before!(frameCtx(r.env));
+      expect(info().field!.idle).toBe(true);
+      r.env.radius = 3; // a load-radius change reallocates the field: with the switch on, the next frame ingests it all
+      r.hook().before!(frameCtx(r.env));
+      expect([info().field!.idle, info().field!.blocks]).toEqual([true, 25]);
+      expect(r.debug.set(WATER_FIELD_SYNC_SWITCH, false)).toBe(true);
+      r.ctrl.setPreset('classic'); r.ctrl.setPreset('medium');
+      r.hook().before!(frameCtx(r.env));
+      expect(info().field!.idle).toBe(false); // off again: back to the budget
     } finally { r.inst.uninstall(); }
   });
 

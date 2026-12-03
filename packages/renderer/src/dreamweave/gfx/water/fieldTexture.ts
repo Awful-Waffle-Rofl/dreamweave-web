@@ -38,6 +38,8 @@ export interface WaterFieldTextures {
   readonly generation: number;
   /** Diff and drain within the budget. Returns the number of units of work done. */
   drain(): number;
+  /** Diff and drain until idle, ignoring the budget (the `waterFieldSync` debug switch). Returns the units done. */
+  drainAll(): number;
   /** True when nothing is queued: every loaded block is ingested and every job has finished. */
   readonly idle: boolean;
   /** Block adds and removes still queued (not counting the field's own shore and flow jobs). */
@@ -127,6 +129,13 @@ export function createWaterFieldTextures(env: WaterFieldEnv, opts: WaterFieldTex
         units++;
         if (now() - t0 >= budgetMs) break;
       }
+      if (units > 0) { tex.vertex.needsUpdate = true; tex.cell.needsUpdate = true; }
+      return units;
+    },
+    drainAll(): number {
+      diff();
+      let units = 0;
+      while (unit()) units++;
       if (units > 0) { tex.vertex.needsUpdate = true; tex.cell.needsUpdate = true; }
       return units;
     },

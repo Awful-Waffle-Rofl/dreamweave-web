@@ -155,9 +155,12 @@ export const MIP_BUILD_NS_PER_TEXEL = 10.5;
 /**
  * The main-thread time builds may take: at most `maxMs` of builds inside one `windowMs` window. A build is started only
  * when its estimate (MIP_BUILD_NS_PER_TEXEL) fits what is left of the window; one whose estimate alone exceeds
- * `maxMs` never runs, and that texture keeps the box chain (counted in `mipStats.tooBig`).
+ * `maxMs` never runs, and that texture keeps the box chain (counted in `mipStats.tooBig`). `sync` (the `foliageMipsSync`
+ * debug switch, gfx-ab only) drops the window: every build that fits `maxMs` runs on the draw that first needs it, so
+ * what a frame shows no longer depends on how much wall-clock time passed between draws. The too-big rule stays, so
+ * the result is the steady state shipped play reaches.
  */
-export const MIP_BUILD_BUDGET = { windowMs: 16, maxMs: 4, now: (): number => performance.now(), start: -Infinity, spent: 0 };
+export const MIP_BUILD_BUDGET = { windowMs: 16, maxMs: 4, now: (): number => performance.now(), start: -Infinity, spent: 0, sync: false };
 
 /** Debug counters (the foliage report): builds done, builds put off by the budget, textures too big to build, restores. */
 export const mipStats = { built: 0, deferred: 0, tooBig: 0, restored: 0, lastBuildMs: 0 };
@@ -249,7 +252,7 @@ export function syncCutoutMips(tex: THREE.Texture, want: boolean): boolean {
   }
   const t0 = b.now();
   if (t0 - b.start > b.windowMs) { b.start = t0; b.spent = 0; }
-  if (b.spent + est > b.maxMs) { mipStats.deferred++; return false; }
+  if (!b.sync && b.spent + est > b.maxMs) { mipStats.deferred++; return false; }
   tex.mipmaps = buildCoverageMipChain(image, refByte);
   // Set before the upload: three keys the GL texture on generateMipmaps, so the key is stable from here on.
   tex.generateMipmaps = false;

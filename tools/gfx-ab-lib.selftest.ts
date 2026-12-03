@@ -102,7 +102,7 @@ eq('fx:watermirror-fullrate: high, ONLY watermirror on, the full-rate switch on 
 eq('fx:watermirror-all-levers: high, ONLY watermirror on, quarter res and terrain only on the shipped half rate (full rate stays off)', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true }]);
 eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
 eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil, cloud, sky-detail and water probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil, cloud, sky-detail and water probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync and foliageMipsSync, off as shipped)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
@@ -308,13 +308,20 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   p.run(variantJs(variantSpec('fx:direct')));
   p.run(variantJs(variantSpec('fx:shadows-opaque')));
   p.run(variantJs(variantSpec('classic')));
-  eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set', calls,
-    ['set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:shadowAlphaCasters=false', 'preset:high', 'effects', 'set:shadowAlphaCasters=true', 'preset:classic', 'effects']);
+  eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; the harness switch (waterFieldSync) is set for every variant', calls,
+    ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:shadowAlphaCasters=false', 'preset:high', 'effects',
+      'set:shadowAlphaCasters=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'preset:classic', 'effects']);
+  calls.length = 0;
+  p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
+  eq('the end-of-run reset puts the harness switch back to the shipped default (off)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=false']);
+  calls.length = 0;
+  p.run(variantJs(variantSpec('fx:water+waterFieldSync=0')));
+  eq('a variant can still move a harness switch (+waterFieldSync=0)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=true']);
 }
 {
   const calls: string[] = []; const p = fakePage(setDbg(calls));
   p.run(variantJs(variantSpec('fx:lights-static'))); p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('fx:raw')));
-  eq('weaponLights restores to true; a repeated variant re-sets its switch', calls.filter((c) => c.startsWith('set:')), ['set:weaponLights=false', 'set:weaponLights=true', 'set:forceRawLight=true', 'set:forceRawLight=true']);
+  eq('weaponLights restores to true; a repeated variant re-sets its switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:weaponLights=false', 'set:weaponLights=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:forceRawLight=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:forceRawLight=true']);
 }
 {
   const calls: string[] = []; const p = fakePage({ forceRawLight: (on: boolean) => calls.push(`raw:${on}`), weaponLights: (on: boolean) => calls.push(`wl:${on}`) });

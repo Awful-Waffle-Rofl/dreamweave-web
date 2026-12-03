@@ -37,11 +37,14 @@ export const installFoliage: GfxFeatureInstaller = (rt) => {
   rt.debugSwitch('foliageAABlend', (on) => { cutoutA2cState.keepRetailBlend = on; });
   rt.debugSwitch('foliageAACentered', (on) => { cutoutA2cState.centered = on; });
   rt.debugSwitch('foliageAAMips', (on) => { cutoutA2cState.mipsOn = on; });
+  // gfx-ab sets it for every variant (tools/lib/gfx-ab-lib.ts HARNESS_DEBUG): coverage-mip builds are never put off by
+  // the wall-clock window, so a capture does not depend on machine speed (mipCoverage.ts MIP_BUILD_BUDGET.sync).
+  rt.debugSwitch('foliageMipsSync', (on) => { MIP_BUILD_BUDGET.sync = on; });
   rt.debugInfo('foliage', () => ({
     active: cutoutA2cActive(cutoutA2cState), effect: cutoutA2cState.effect, debugOn: cutoutA2cState.debugOn,
     keepRetailBlend: cutoutA2cState.keepRetailBlend, canvasMultisampled: cutoutA2cState.canvasMultisampled,
     centered: cutoutA2cState.centered, centeredRamp: centeredRampInstalled(), mipsOn: cutoutA2cState.mipsOn,
-    mips: { ...mipStats, budgetMs: MIP_BUILD_BUDGET.maxMs },
+    mips: { ...mipStats, budgetMs: MIP_BUILD_BUDGET.maxMs, sync: MIP_BUILD_BUDGET.sync },
     hooked: surfaceMaterialHooks.sync === CUTOUT_A2C_HOOK,
   }));
 };

@@ -342,6 +342,24 @@ describe('cut-out edges: coverage-preserving mips (the texture)', () => {
     syncCutoutMips(a, false); syncCutoutMips(b, false);
   });
 
+  it('sync (foliageMipsSync, gfx-ab): a build the window would defer runs at once; a texture too big for the budget still keeps the box chain', () => {
+    let clock = 1000;
+    MIP_BUILD_BUDGET.now = () => clock;
+    MIP_BUILD_BUDGET.maxMs = 4;
+    MIP_BUILD_BUDGET.windowMs = 16;
+    MIP_BUILD_BUDGET.sync = true;
+    try {
+      const a = rgbaTex(8, 8), b = rgbaTex(512, 512), big = rgbaTex(1024, 1024);
+      const deferred = mipStats.deferred;
+      expect(syncCutoutMips(a, true)).toBe(true); // opens the window
+      MIP_BUILD_BUDGET.spent = 3.9; // nearly all spent: the window would put b off
+      clock += 1;
+      expect([syncCutoutMips(b, true), hasCoverageMips(b), mipStats.deferred - deferred]).toEqual([true, true, 0]);
+      expect([syncCutoutMips(big, true), hasCoverageMips(big)]).toEqual([false, false]); // the shipped too-big rule
+      syncCutoutMips(a, false); syncCutoutMips(b, false);
+    } finally { MIP_BUILD_BUDGET.sync = false; }
+  });
+
   it('a texture whose estimate alone exceeds the budget keeps the box chain, counted once (1024x1024 at 4 ms)', () => {
     let clock = 5000;
     MIP_BUILD_BUDGET.now = () => clock;

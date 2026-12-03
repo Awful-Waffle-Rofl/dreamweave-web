@@ -226,8 +226,22 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
-  waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false,
+  waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
 });
+
+/**
+ * Switches the harness sets for EVERY variant (capture and cost), under the variant's own `debug` (a variant may still
+ * move one with `+<switch>=0`). They change load timing, never a frame's content once loaded, so they are kept out of
+ * VariantSpec and the mirror key, and a reset puts them back to DEBUG_DEFAULTS (the shipped value).
+ * - waterFieldSync: the water field ingests every loaded block when it is (re)made (on a switch, outside any frame)
+ *   instead of 1 ms per frame. Classic frees the field and every capture task ends in Classic, so without it a task's
+ *   water captures saw a field still filling in between captures (live water-live3/-live4).
+ * - foliageMipsSync: cut-out coverage-mip builds are never put off by their wall-clock window (the too-big rule stays),
+ *   so whether a tree texture draws its coverage chain or the box chain no longer depends on machine speed. Suspected
+ *   (not proven) cause of the intermittent river-noon `medium` vs `fx:high-shed` failure in water-live4, whose differing
+ *   pixels were all in one tree crown.
+ */
+export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({ waterFieldSync: true, foliageMipsSync: true });
 
 /**
  * The High water mirror's render-CPU levers (water/index.ts WATER_MIRROR_SWITCHES), each OFF in shipped High (which re-renders the
@@ -328,7 +342,9 @@ const resetDebug = (defaults) => {
 };
 const applyVariant = (gfx, spec, defaults) => {
   const touched = window.__gfxabDebug || (window.__gfxabDebug = {});
-  const want = spec.debug || {};
+  // The harness switches need the debug tools (a build without them has nothing to switch: it is skipped, not failed).
+  const hasDebug = !!(window.__ac && window.__ac.gfxDebug && typeof window.__ac.gfxDebug.set === 'function');
+  const want = Object.assign({}, hasDebug ? ${JSON.stringify(HARNESS_DEBUG)} : {}, spec.debug || {});
   for (const name of Object.keys(touched)) {
     if (name in want) continue;
     if (!(name in defaults)) throw new Error('no default known for debug switch ' + name);
