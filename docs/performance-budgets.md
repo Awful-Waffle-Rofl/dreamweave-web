@@ -29,6 +29,10 @@ cheapest tier that can see its cost, and live runs are the exception, not the cl
   local, deterministic). Exit 3 means a count rose: fix it, or land the rise deliberately with
   `--update-baseline` and put the diff in the PR body. A fall prints "improved": update the
   baseline in the same PR so the gain is locked in.
+- What `--check` covers is what its JSON says it covers: read the run's `notModeled` list and calibration
+  line before trusting a green result for a change in one of those areas (a change there is Tier 1). It runs
+  locally only, never in CI (CI has no game files and never will), and needs a `dat/` link in the worktree to a
+  folder of client dats; without one it exits 2. Nothing runs it for you: the PR author does.
 - A function-level CPU fix also gets an operation-count vitest (work removed, output identical),
   the shape of the 2026-11-15 fixes below, mutation-proved: break the fix, watch the test fail.
 - The fidelity covenant above is unchanged: a fix that can change pixels still needs its pixel A/B.
@@ -61,7 +65,11 @@ players' own hardware.
 
 **Keeping the census honest.** It mirrors main.ts's world wiring, so it can drift from the game.
 `tools/draw-census-live.ts` re-calibrates it against the in-browser draw census (12 headings at
-Holtburg; total within 5% per heading, buckets of 20+ draws within 10% or 5 draws). Re-run it when
+Holtburg; total within 5% per heading, buckets of 20+ draws within 10% or 5 draws). A bucket that
+misses for a known, explained reason is excused by name in
+`tests/fixtures/draw-census/calibration-allow-a9b4.json` (one heading and bucket, never a total, and it fails
+again past twice the granted gap); never widen the tolerance instead. First calibration: 2026-12-03, classic at
+LDD 8, all 12 heading totals within 2.2%, one excused frustum-edge bucket. Re-run it when
 the census JSON warns that its calibration is more than 50 commits old, and whenever a change
 alters how main.ts builds the world.
 
