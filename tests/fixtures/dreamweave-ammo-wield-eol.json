@@ -1,0 +1,472 @@
+{
+  "Bloodletter Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 100
+  },
+  "Bloodletter Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 100
+  },
+  "Bloodletter Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 100
+  },
+  "Burning Sands Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Burning Sands Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Burning Sands Bolt": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Burning Sands Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 310
+  },
+  "Deadly Acid Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Acid Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Acid Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Acid Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 280
+  },
+  "Deadly Armor Piercing Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Armor Piercing Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Armor Piercing Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Deadly Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Barbed Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Barbed Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Barbed Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Blunt Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Blunt Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Blunt Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Blunt Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 280
+  },
+  "Deadly Broad Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 280
+  },
+  "Deadly Broadhead Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Deadly Broadhead Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Broadhead Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Chorizite Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Chorizite Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Chorizite Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Fire Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Fire Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Fire Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Fire Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 280
+  },
+  "Deadly Frog Crotch Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Frog Crotch Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Frog Crotch Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Frost Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Frost Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Frost Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Frost Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 280
+  },
+  "Deadly Lightning Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Lightning Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Lightning Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Lightning Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 280
+  },
+  "Deadly Prismatic Arrow": {
+    "requirement": 8,
+    "skill": 37,
+    "difficulty": 3
+  },
+  "Deadly Prismatic Atlatl Dart": {
+    "requirement": 8,
+    "skill": 37,
+    "difficulty": 3
+  },
+  "Deadly Prismatic Quarrel": {
+    "requirement": 8,
+    "skill": 37,
+    "difficulty": 3
+  },
+  "Deadly Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 230
+  },
+  "Deadly Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 280
+  },
+  "Fleshripper Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Fleshripper Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Fleshripper Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Gear Blade Slashing Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Gear Blade Slashing Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Gear Blade Slashing Bolt": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Acid Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Greater Blunt Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Greater Broad Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Greater Deadly Armor Piercing Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Armor Piercing Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Armor Piercing Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Blunt Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Blunt Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Blunt Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Blunt Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 310
+  },
+  "Greater Deadly Broad Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 310
+  },
+  "Greater Deadly Broadhead Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Broadhead Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Frog Crotch Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Frog Crotch Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Frog Crotch Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Greater Deadly Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 310
+  },
+  "Greater Fire Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Greater Frost Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Greater Lightning Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Greater Prismatic Arrow": {
+    "requirement": 2,
+    "skill": 37,
+    "difficulty": 350
+  },
+  "Greater Prismatic Atlatl Dart": {
+    "requirement": 2,
+    "skill": 37,
+    "difficulty": 350
+  },
+  "Greater Prismatic Quarrel": {
+    "requirement": 2,
+    "skill": 37,
+    "difficulty": 350
+  },
+  "Greater Spike": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 250
+  },
+  "Olthoi Acid Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Olthoi Acid Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Olthoi Acid Bolt": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Prismatic Arrow": {
+    "requirement": 2,
+    "skill": 37,
+    "difficulty": 250
+  },
+  "Prismatic Atlatl Dart": {
+    "requirement": 2,
+    "skill": 37,
+    "difficulty": 250
+  },
+  "Prismatic Quarrel": {
+    "requirement": 2,
+    "skill": 37,
+    "difficulty": 250
+  },
+  "Raider Lightning Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Raider Lightning Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Raider Lightning Bolt": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 270
+  },
+  "Soulrender Arrow": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 290
+  },
+  "Soulrender Atlatl Dart": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 290
+  },
+  "Soulrender Quarrel": {
+    "requirement": 2,
+    "skill": 47,
+    "difficulty": 290
+  }
+}
