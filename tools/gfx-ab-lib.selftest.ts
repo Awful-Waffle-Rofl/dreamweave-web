@@ -11,7 +11,7 @@ import type { GfxCapture } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, DEBUG_DEFAULTS, END_OF_RUN_JS, WARM_RESET_JS, MIRROR_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -166,7 +166,15 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
     // scene's look. Live water-live3 warmed from the default view and three water scenes captured `compiling`.
     const evaluated: string[] = [], waited: string[] = [];
     await warmCaptureTask({ evaluate: async (js) => { evaluated.push(js); return 'high'; }, waitFor: async (js) => { waited.push(js); return true; } }, ['fx:waterdetail', 'fx:watermirror'], look, 'coast-noon');
-    eq('warmCaptureTask: one switch and one warm wait per capture, in order', [evaluated.length, waited.length, evaluated[1].includes('"watermirror":true')], [2, 2, true]);
+    eq('warmCaptureTask: first forgets the last warm\'s terrain reading, then one switch and one warm wait per capture, in order', [evaluated[0], evaluated.length, waited.length, (evaluated[2] ?? '').includes('"watermirror":true')], [WARM_RESET_JS, 3, 2, true]);
+    {
+      // A stale reading from the previous warm, equal to this warm's first: without the reset the first poll passes.
+      const window: Record<string, unknown> = { __gfxabTerrainBlocks: 40 };
+      window.__ac = { sceneManager: { render: () => {} }, gfxDebug: { info: () => ({ water: { terrainBlocks: 40, field: { idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } }) } };
+      const polls: boolean[] = [];
+      await warmCaptureTask({ evaluate: async (js) => (js === WARM_RESET_JS ? runInNewContext(js, { window }) : 'high'), waitFor: async (js) => { polls.push(runInNewContext(js, { window, Math }) as boolean); polls.push(runInNewContext(js, { window, Math }) as boolean); return true; } }, ['fx:watermirror'], null, 'river');
+      eq('warmCaptureTask: a stale terrain reading from the last warm does not pass the first poll', polls, [false, true]);
+    }
     const aimedRenders = waited.map((js) => { log.length = 0; runInNewContext(js, { window: mk().window, Math }); return log.slice(); });
     eq('warmCaptureTask: every warm frame renders aimed along the scene look, then puts the view back', aimedRenders, waited.map(() => ['aimed', `render aimed fov ${vfov}`, 'restored']));
     waited.length = 0;

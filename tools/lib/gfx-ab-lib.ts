@@ -482,8 +482,13 @@ export interface WarmPage {
  * from the default chase view left the aimed capture task compiling (live water-live3: river-noon, coast-noon and
  * coast-dusk read `compiling` with 89-90 pending, and the river mirror row failed at 0.000%).
  */
+/** Page expression: forget the terrain block count the last warm read (WARM_PENDING_JS's two-reading rule starts over). */
+export const WARM_RESET_JS = 'delete window.__gfxabTerrainBlocks';
+
 export async function warmCaptureTask(page: WarmPage, order: readonly GfxCapture[], look: SceneLook | null, scene: string): Promise<void> {
   const warmJs = warmPendingJs(look);
+  // A reading left by the previous warm (another scene, another variant) must not count as this warm's first.
+  await page.evaluate(WARM_RESET_JS);
   for (const name of order) {
     await page.evaluate(variantJs(variantSpec(name)));
     if (!(await page.waitFor(warmJs))) throw new Error(`${scene}: ${name} still pending after 60 s`);

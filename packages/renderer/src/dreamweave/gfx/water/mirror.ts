@@ -357,8 +357,10 @@ export class WaterMirror {
       this.sync(ctx);
       const drew = this.render(renderer, ctx, camera, h, w, hgt);
       rep.pendingCompiles = this.pending;
-      // Nothing drawn: still compiling, or (nothing in flight) no visible proxy at all, which no wait will change.
-      if (!drew) { this.skip(this.pending > 0 ? 'compiling' : 'nothing-to-draw'); return; }
+      // Nothing drawn, and why: compiles in flight (they may yet resolve); none in flight but a proxy held back by a
+      // FAILED compile (an error: no wait will fix it, and gfx-ab's warm must not read it as settled); or no proxy held
+      // back at all (nothing to reflect, which no wait changes either).
+      if (!drew) { this.skip(this.pending > 0 ? 'compiling' : this.heldByFailed ? 'error' : 'nothing-to-draw'); return; }
     }
     // Bound only now: anything above that throws leaves the uniforms off.
     mirrorTextureMatrix(this.imageVP, camera.matrixWorld, this.sink.mirrorMat.value);
@@ -483,6 +485,7 @@ export class WaterMirror {
 
   /** Rebuild the proxy set on a version change, then copy this frame's per-object state and gate by compile state. */
   private sync(ctx: GfxFrameContext): void {
+    this.heldByFailed = false;
     const refl = ctx.env.reflectables();
     const b = this.builtFor;
     if (b.reflectables !== refl.version || b.materials !== this.materials.version || b.buildings !== this.levers.buildings) {
@@ -555,6 +558,9 @@ export class WaterMirror {
     this.builtFor = { reflectables: refl.version, materials: this.materials.version, buildings: this.levers.buildings };
   }
 
+  /** This frame's sync held a proxy back on a Failed compile gate. */
+  private heldByFailed = false;
+
   /** Every material of the proxy has a resolved program for its instancing; queue the first compile of any new one. */
   private ready(x: THREE.Mesh, instanced: boolean): boolean {
     let ok = true;
@@ -568,6 +574,7 @@ export class WaterMirror {
         this.queue.push({ mesh: x, mat, instanced });
         ok = false;
       } else if (slot.state !== Gate.Ready) {
+        if (slot.state === Gate.Failed) this.heldByFailed = true;
         ok = false;
       }
     }

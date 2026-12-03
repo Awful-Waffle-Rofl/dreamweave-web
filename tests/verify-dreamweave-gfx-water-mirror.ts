@@ -354,6 +354,21 @@ describe('water mirror pass: nothing to draw', () => {
   });
 });
 
+describe('water mirror pass: every compile rejected', () => {
+  it('reads error (never nothing-to-draw) on the frames after its compiles fail, so a warm cannot call it settled', async () => {
+    const s = setup();
+    s.mirror.before(s.ctx(1)); s.mirror.after();
+    expect(s.mirror.report()).toMatchObject({ reason: 'compiling', pendingCompiles: 3 });
+    for (const c of s.r.compiles) c.reject();
+    await flush();
+    for (let f = 2; f <= 4; f++) {
+      s.mirror.before(s.ctx(f)); s.mirror.after();
+      expect(s.mirror.report(), `frame ${f}`).toMatchObject({ reason: 'error', pendingCompiles: 0, rendered: false });
+    }
+    expect([s.r.renders.length, s.uniforms.mirrorOn.value]).toEqual([0, 0]);
+  });
+});
+
 describe('water mirror pass: the carrier', () => {
   it('never proxies the water roles 1-2; land bases, land overlays and buildings are proxied', () => {
     const s = setup();
