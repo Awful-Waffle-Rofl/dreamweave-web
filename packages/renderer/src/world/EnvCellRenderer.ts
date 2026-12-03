@@ -258,7 +258,7 @@ export class EnvCellRenderer {
     const pos = envCell.position;
     group.position.set(
       worldOffsetX + pos.origin.x,
-      pos.origin.z + 0.05,
+      pos.origin.z,
       worldOffsetZ + pos.origin.y,
     );
     group.quaternion.set(
@@ -469,12 +469,13 @@ export class EnvCellRenderer {
     const worldOffsetZ = landblockY(cellId) * 192;
 
     const pos = envCell.position;
-    // AC Z-up → Three.js Y-up: swap Y and Z, add landblock offsets
-    // Small Y offset (+0.05) prevents z-fighting between building floors
-    // and terrain at the same height (combined with material.polygonOffset)
+    // AC Z-up -> Three.js Y-up: swap Y and Z, add landblock offsets.
+    // BUG.feet-sunk-in-cell-floor - the cell is drawn at its exact frame, as
+    // retail's DrawEnvCell draws it: bodies stand on its physics floor at that
+    // frame (DungeonCollision.addCell), so any drawn offset shows them sunk.
     group.position.set(
       worldOffsetX + pos.origin.x,
-      pos.origin.z + 0.05,         // AC z (up) → Three.js y + z-fight offset
+      pos.origin.z,                // AC z (up) -> Three.js y
       worldOffsetZ + pos.origin.y, // AC y (north) → Three.js z
     );
     group.quaternion.set(

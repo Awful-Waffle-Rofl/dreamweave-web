@@ -67,8 +67,8 @@ describe.skipIf(!datPresent)('VISUAL.holtburg-roof-plank — Holtburg attic stab
     expect(frameZ).toBeGreaterThan(cellZ);
   });
 
-  it('per-object and instanced paths both put it at the frame height (+ the cell group\'s 0.05 m)', () => {
+  it('per-object and instanced paths both put it at the frame height (the cell group draws at its true frame)', () => {
     expect(plainY.length + instancedY.length).toBeGreaterThan(0);
-    for (const y of [...plainY, ...instancedY]) expect(y).toBeCloseTo(frameZ + 0.05, 4);
+    for (const y of [...plainY, ...instancedY]) expect(y).toBeCloseTo(frameZ, 4);
   });
 });
