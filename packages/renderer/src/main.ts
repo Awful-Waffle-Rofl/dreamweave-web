@@ -22665,7 +22665,7 @@ async function main() {
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({
-      readBlockData: (id) => terrainManager.readBlockData(id),
+      readBlock: (id) => terrainManager.readBlock(id),
       landHeightTable: () => terrainManager.getLandHeightTable(),
       texGidOf: (t) => regionDesc?.terrainInfo.landSurfaces.texMerge?.terrainDesc.find((d) => d.terrainType === t)?.terrainTex.texGID,
       rgbaOf: (gid) => textureManager.getRGBA(gid),

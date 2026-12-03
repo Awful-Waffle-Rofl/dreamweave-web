@@ -1,4 +1,5 @@
 import { LandblockMesh } from './LandblockMesh.js';
+import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
  * TerrainManager — manages loading/unloading of terrain landblocks
@@ -19,6 +20,15 @@ export interface CellLandblockData {
   heights: number[];
   terrain?: number[];
 }
+
+/**
+ * A read-only block read (TerrainManager.readBlock): `absent` (no such file, no cell.dat yet, or unreadable bytes),
+ * `pending` (the file exists in a streamed DAT but is not resident yet: the read missed and the store is fetching it), or
+ * the block's data.
+ */
+export type CellLandblockRead = { kind: 'absent' } | { kind: 'pending' } | { kind: 'data'; data: CellLandblockData };
+const READ_ABSENT: CellLandblockRead = Object.freeze({ kind: 'absent' });
+const READ_PENDING: CellLandblockRead = Object.freeze({ kind: 'pending' });
 
 export interface DatDatabaseLike {
   hasFile(fileId: number): boolean;
@@ -175,8 +185,23 @@ export class TerrainManager {
    * throws. Copied from the far-terrain spike (spike/far-terrain 1b94cb1).
    */
   readBlockData(fileId: number): CellLandblockData | null {
-    if (!this.cellDb || !this.landblockReader || !this.cellDb.hasFile(fileId)) return null;
-    try { return this.landblockReader.read(this.cellDb.getReader(fileId)); } catch { return null; }
+    const r = this.readBlock(fileId);
+    return r.kind === 'data' ? r.data : null;
+  }
+
+  /**
+   * readBlockData with the reason for a missing block. A streamed DAT answers a read of a file that exists but is not resident
+   * with null (getReader then throws) and records a miss (DatMiss.ts): that is `pending`. A throw with no miss recorded is a
+   * bad block, `absent`, so a corrupt file can never hold a caller waiting forever.
+   */
+  readBlock(fileId: number): CellLandblockRead {
+    if (!this.cellDb || !this.landblockReader || !this.cellDb.hasFile(fileId)) return READ_ABSENT;
+    const epoch = datMissEpoch();
+    try {
+      return { kind: 'data', data: this.landblockReader.read(this.cellDb.getReader(fileId)) };
+    } catch {
+      return noDatMissSince(epoch) ? READ_ABSENT : READ_PENDING;
+    }
   }
 
   /** The land height table (undefined: heights are raw * 2). */

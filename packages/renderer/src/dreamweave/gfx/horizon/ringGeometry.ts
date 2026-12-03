@@ -35,7 +35,10 @@ export interface RingBlockData {
 }
 
 export interface RingSectorInput {
+  /** The hole's centre block (the loaded terrain grid's centre). */
   centerBlock: { x: number; y: number };
+  /** The block outerRadiusM is measured from (default centerBlock): the installer's anchor, which moves with hysteresis. */
+  reachCenter?: { x: number; y: number };
   innerRadiusBlocks: number;
   outerRadiusM: number;
   /** Block range, x0/y0 inclusive, x1/y1 exclusive. */
@@ -55,13 +58,16 @@ export interface RingSectorGeometry {
 export const RING_WORLD_BLOCKS = WORLD_BLOCKS;
 
 /**
- * Whether block (bx, by) is in the ring for this centre, hole and reach: outside the inner square (Chebyshev distance from
- * the centre block above innerRadiusBlocks) and with its nearest point within outerRadiusM of the centre block's MIDPOINT.
- * The one predicate buildRingSector and the installer's sector masks share. World bounds and data presence are not tested.
+ * Whether block (bx, by) is in the ring for this hole and reach: outside the inner square (Chebyshev distance from the hole
+ * centre `c` above innerRadiusBlocks) and with its nearest point within outerRadiusM of the MIDPOINT of block `reach`
+ * (default `c`). The one predicate buildRingSector and the installer's sector masks share. World bounds and data presence
+ * are not tested.
  */
-export function ringIncludesBlock(bx: number, by: number, c: { x: number; y: number }, innerRadiusBlocks: number, outerRadiusM: number): boolean {
+export function ringIncludesBlock(
+  bx: number, by: number, c: { x: number; y: number }, innerRadiusBlocks: number, outerRadiusM: number, reach: { x: number; y: number } = c,
+): boolean {
   if (Math.max(Math.abs(bx - c.x), Math.abs(by - c.y)) <= innerRadiusBlocks) return false;
-  const px = c.x * BLOCK_M + BLOCK_M / 2, pz = c.y * BLOCK_M + BLOCK_M / 2;
+  const px = reach.x * BLOCK_M + BLOCK_M / 2, pz = reach.y * BLOCK_M + BLOCK_M / 2;
   const dx = Math.max(bx * BLOCK_M - px, 0, px - (bx + 1) * BLOCK_M);
   const dz = Math.max(by * BLOCK_M - pz, 0, pz - (by + 1) * BLOCK_M);
   return Math.hypot(dx, dz) <= outerRadiusM;
@@ -81,7 +87,7 @@ export function buildRingSector(i: RingSectorInput): RingSectorGeometry {
   for (let bx = x0; bx < x1; bx++) {
     for (let by = y0; by < y1; by++) {
       // Hole, and reach from the MIDPOINT of the centre block (not the camera position).
-      if (!ringIncludesBlock(bx, by, c, i.innerRadiusBlocks, i.outerRadiusM)) continue;
+      if (!ringIncludesBlock(bx, by, c, i.innerRadiusBlocks, i.outerRadiusM, i.reachCenter ?? c)) continue;
       const data = i.heightsAt(bx, by);
       if (!data) continue;
       blocks[(bx - x0) * nby + (by - y0)] = data;

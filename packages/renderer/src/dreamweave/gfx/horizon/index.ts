@@ -5,38 +5,53 @@
  *
  * Geometry: the world is cut into sectors of HORIZON_SECTOR_BLOCKS x HORIZON_SECTOR_BLOCKS landblocks on a fixed grid, and each
  * sector holding ring blocks is one mesh built by buildRingSector (ringGeometry.ts) from the read-only landblock source
- * (env.landHeights(): TerrainManager.readBlockData, which neither loads nor caches a block). Block reads are kept in a bounded
- * LRU (HORIZON_BLOCK_CACHE), so a move re-reads nothing already read.
+ * (env.landHeights(): TerrainManager.readBlock, which neither loads nor caches a block). Block reads are kept in a bounded
+ * LRU (HORIZON_BLOCK_CACHE): data and absent blocks only, never a block a streamed DAT has not delivered yet.
  *
- * Placement: centred on the loaded terrain grid's centre block (env.terrainCentre()), holed out to the terrain actually drawn
- * (min(effectiveDrawDistance, loadedDrawDistance) landblocks, Chebyshev, the same square the terrain grid is) and reaching
- * horizonOuterM(tier) = the tier's UNSCALED fog target + 2 x MARGIN_M. Night scales haze's fog end down; the ring is not
- * rebuilt for that, the fog hides the excess.
+ * Placement:
+ * - The HOLE follows the terrain actually drawn: the Chebyshev square of min(effectiveDrawDistance, loadedDrawDistance)
+ *   landblocks around the loaded grid's centre block (env.terrainCentre()), the same square the terrain grid is.
+ * - The REACH is measured from an anchor block that follows the centre with HORIZON_HYSTERESIS_BLOCKS of hysteresis: it
+ *   moves to the centre once the centre is that far from it (Chebyshev). The reach is horizonOuterM(tier) (the tier's
+ *   UNSCALED fog target + 2 x MARGIN_M; night does not rebuild, the fog hides the excess) plus HORIZON_REACH_INFLATE_M, so a
+ *   ring anchored up to the hysteresis away still covers the published circle. So an ordinary one-block move restales only
+ *   the sectors touching the hole; the outer edge is rebuilt once every hysteresis blocks of travel.
  *
- * Rebuild: a sector's content is fully decided by which of its blocks are in the ring (its mask), so when the centre, the hole or
- * the reach changes only the sectors whose mask changed are queued. The queue runs oldest first (then nearest the centre), at
- * most HORIZON_FRAME_BUDGET_MS of building and at most HORIZON_MAX_SECTORS_PER_FRAME sectors a frame, so no frame rebuilds the
- * whole ring. Until a sector's new mesh is built its old one stays drawn. A centre jump of more than HORIZON_TELEPORT_BLOCKS
- * (a teleport) drops the old ring at once instead: it would be drawn in the wrong place.
+ * Rebuild: a sector's content is fully decided by which of its blocks are in the ring (its mask), so only sectors whose mask
+ * changed are queued, oldest first, then nearest the centre. Each frame spends at most HORIZON_FRAME_BUDGET_MS (measured from
+ * the start of the hook, planning included) and at most HORIZON_MAX_SECTORS_PER_FRAME sectors, so no frame rebuilds the
+ * whole ring, and a sector's old mesh stays drawn until its new one is built. One exception: the sectors holding blocks that
+ * were inside the OLD hole and are outside the new one (nothing draws there now: the terrain left and the old ring had a
+ * hole) are built at once, in the same frame, outside the cap and the budget. On a move that is a strip of 1 to 4 sectors;
+ * on a draw-distance DROP it is the whole band between the two radii, a one-off over-budget frame accepted so the published
+ * ring never has a hole in it. A centre more than the hysteresis from the anchor (a teleport) drops the old ring at once.
+ * While an arrival's terrain is pending (loadedDrawDistance 0 with a draw distance set) nothing is planned or built, so the
+ * ring is built once, for the terrain that arrives.
  *
  * farState.ringOuterM (read by haze's frame hook to choose its fog end) is published only for ring that is actually drawn:
- * the outer radius once the ring around the current centre is complete; while a rebuild runs over a previously complete ring,
- * min(that ring's outer, the new outer); null on first engage, after a teleport, while hidden, with no source, and whenever the
- * effect is off. Haze then clamps its fog to the grid edge, so the fog never exposes unbuilt ring. GFX_FEATURES installs this
- * BEFORE haze, so haze reads this frame's value, not last frame's.
+ * - the outer radius once the ring is complete (no sector queued, no sector waiting on a pending block);
+ * - while a rebuild runs, min(the complete ring's outer, the new outer), if a complete ring is still drawn, no sector waits on
+ *   a pending block, and the centre is within the hysteresis of that ring's anchor (completeCentre);
+ * - null otherwise: first engage, after a teleport, during an arrival, while hidden, with no source, with the effect off.
+ * Haze then clamps its fog to the grid edge, so the fog never exposes unbuilt ring. GFX_FEATURES installs this BEFORE haze,
+ * so haze reads this frame's value. Sectors waiting on a pending block, and sectors drawn with HORIZON_FALLBACK_COLOR for a
+ * terrain colour not known yet, are re-queued every HORIZON_RETRY_MS (the fallback ones once a colour resolves).
  *
  * Visibility: the ring root (a plain Object3D, never a Group: CLAUDE.md renderOrder trap) is shown only between this hook's
  * `before` and `after`, so nothing outside an Enhanced frame (Classic, the portal-space renderer) ever draws it. It is hidden in
- * map view and in sealed interiors. Material: MeshLambertMaterial with vertex colours, retail-lit as the `landscape` kind
- * (applyRetailLighting), so it is lit and fogged like terrain and takes the haze sky-matched fog colour (the haze step's kinds
- * are landscape and object). It is sunk RING_SINK_M below the real heights and drawn with a polygon offset, so where it meets or
- * briefly overlaps real terrain the terrain wins the depth test. Debug switch `horizonProbe` draws it flat magenta, unfogged.
+ * map view, in sealed interiors and during an arrival. Material: MeshLambertMaterial with vertex colours, FrontSide (the ring's
+ * triangles face +y, tests pin it), retail-lit as the `landscape` kind (applyRetailLighting, without the landscape detail
+ * pass, which fades to nothing at ring distance), so it is lit and fogged like terrain and takes the haze sky-matched fog
+ * colour (the haze step's kinds are landscape and object). It is sunk RING_SINK_M below the real heights and drawn with a
+ * polygon offset, so where it meets or briefly overlaps real terrain the terrain wins the depth test. Debug switch
+ * `horizonProbe` draws it flat magenta, unfogged.
  *
- * Shed below Medium (effects.horizon false, not NO_EFFECTS): ringOuterM goes null at once so haze's fog end eases in; the ring
- * stays drawn (no rebuilds) until farState.fogEndM, the fog end the fog actually shows, is at or under the drawn grid edge
- * (min(effective, loaded) x 192 - MARGIN_M), or HORIZON_SHED_HIDE_S has passed (haze's no-ring fog end never goes below the
- * retail fog end, which can sit above the grid edge, e.g. 2400 m at draw distance 8), then it is disposed. NO_EFFECTS (Classic
- * or uninstall) disposes everything synchronously inside the listener: frame hooks never run on Classic.
+ * Shed below Medium (effects.horizon false, not NO_EFFECTS): ringOuterM goes null at once and rebuilds stop; the ring stays
+ * drawn until haze has finished easing to a goal computed without it: farState.fogGoalRingM is null (haze's goal no longer
+ * uses a ring; on the first shed frame it still holds last frame's value, because this hook runs before haze's) and
+ * |fogEndM - fogGoalM| < 1 (the fog shown has arrived). With haze inert (effect off, distance fog off, sealed) it hides at
+ * once; HORIZON_SHED_HIDE_S is a backstop. NO_EFFECTS (Classic or uninstall) disposes everything synchronously inside the
+ * listener: frame hooks never run on Classic.
  */
 import * as THREE from 'three';
 import { applyRetailLighting } from '../../../models/RetailLighting.js';
@@ -46,7 +61,7 @@ import type { GfxWorldEnv } from '../env.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import { HAZE_FOG_TARGET_M, MARGIN_M, farState } from '../haze/fogReach.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
-import type { GfxLandHeights } from './landHeights.js';
+import { HORIZON_FALLBACK_COLOR, LAND_PENDING, type GfxLandHeights } from './landHeights.js';
 import { RING_WORLD_BLOCKS, buildRingSector, ringIncludesBlock, type RingBlockData, type RingSectorGeometry, type RingSectorInput } from './ringGeometry.js';
 
 export const HORIZON_HOOK_ID = 'horizon';
@@ -56,21 +71,31 @@ export const HORIZON_DEBUG_INFO = 'horizon';
 export const HORIZON_ROOT_NAME = 'dw-horizon-ring';
 /** Sector side in landblocks (sectors sit on a fixed world grid). */
 export const HORIZON_SECTOR_BLOCKS = 8;
-/** Building time allowed per frame, ms. */
+/** Building time allowed per frame, ms (the hook's whole run, planning included). */
 export const HORIZON_FRAME_BUDGET_MS = 2;
-/** Sectors built per frame at most, however cheap: no frame rebuilds the whole ring. */
+/** Sectors built per frame at most, however cheap: no frame rebuilds the whole ring (uncovered-gap sectors excepted). */
 export const HORIZON_MAX_SECTORS_PER_FRAME = 8;
 /** Landblocks whose heights are kept (a whole High ring is about 3400 blocks; about 0.5 KB each). */
 export const HORIZON_BLOCK_CACHE = 4096;
-/** After a shed, the ring hides at the latest this long after it starts (haze's ease is 1 s, its fog tick about 0.8 s). */
-export const HORIZON_SHED_HIDE_S = 2.5;
-/** A centre move larger than this (Chebyshev, blocks) is a teleport: the old ring is dropped, not kept while rebuilding. */
-export const HORIZON_TELEPORT_BLOCKS = 1;
+/** Backstop: after a shed the ring hides at the latest this long after it starts, whatever haze reports. */
+export const HORIZON_SHED_HIDE_S = 5;
+/** The reach anchor follows the terrain centre once it is this far from it (Chebyshev, blocks); further at once = a teleport. */
+export const HORIZON_HYSTERESIS_BLOCKS = 2;
+/**
+ * The reach's inflation over the published radius, so a ring anchored up to the hysteresis away still covers it. At 2 blocks
+ * the anchor midpoint can be 2 x sqrt(2) x 192 = 543 m away diagonally; the published fog end sits 2 x MARGIN_M inside the
+ * published radius and the camera at most 136 m from its block's midpoint, so the fog circle needs 543 + 136 - 384 = 295 m and
+ * the circle at the published radius minus one margin needs 543 - 192 = 351 m: both within 384.
+ */
+export const HORIZON_REACH_INFLATE_M = HORIZON_HYSTERESIS_BLOCKS * 192;
+/** How often sectors waiting on a pending block or drawn with a fallback colour are retried, ms. */
+export const HORIZON_RETRY_MS = 250;
 
 type Tier = keyof typeof HAZE_FOG_TARGET_M;
 const isTier = (t: string): t is Tier => t === 'low' || t === 'medium' || t === 'high';
+const cheb = (a: { x: number; y: number }, b: { x: number; y: number }): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
-/** The ring's outer radius for a tier: the unscaled fog target plus two margins (the fog end sits a margin inside it). */
+/** The ring's published outer radius for a tier: the unscaled fog target plus two margins (the fog end sits a margin inside it). */
 export function horizonOuterM(tier: Tier): number {
   return HAZE_FOG_TARGET_M[tier] + 2 * MARGIN_M;
 }
@@ -83,7 +108,7 @@ function innerBlocks(env: GfxWorldEnv): number {
 
 const SECTORS = Math.ceil(RING_WORLD_BLOCKS / HORIZON_SECTOR_BLOCKS);
 
-export type HorizonReason = 'off' | 'init' | 'mapView' | 'sealed' | 'no-source' | 'building' | 'complete' | 'shedding';
+export type HorizonReason = 'off' | 'init' | 'mapView' | 'sealed' | 'no-source' | 'arrival' | 'building' | 'complete' | 'shedding';
 
 export interface HorizonInstallerDeps {
   /** Clock in ms (default performance.now). */
@@ -92,8 +117,8 @@ export interface HorizonInstallerDeps {
   build?: (i: RingSectorInput) => RingSectorGeometry;
 }
 
-interface Built { mask: string; mesh: THREE.Mesh | null }
-interface Plan { cx: number; cy: number; inner: number; outer: number; desired: Map<number, string> }
+interface Built { mask: string; mesh: THREE.Mesh | null; fallbackTypes: Set<number> | null }
+interface Plan { cx: number; cy: number; ax: number; ay: number; inner: number; reach: number; desired: Map<number, string> }
 
 export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeatureInstaller {
   const now = deps.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -106,13 +131,21 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
     const built = new Map<number, Built>();
     const cache = new LruMap<number, RingBlockData | null>(HORIZON_BLOCK_CACHE);
     let plan: Plan | null = null;
-    /** Stale sector keys, oldest first, and the epoch each became stale in. */
+    /** The reach anchor (null: none yet). */
+    let anchor: { x: number; y: number } | null = null;
+    /** Stale sector keys, oldest first; staleSince holds exactly the queued keys and the epoch each became stale in. */
     let queue: number[] = [];
     let staleSince = new Map<number, number>();
     let epoch = 0;
-    /** The outer radius of the last ring that was complete around its centre and is still drawn (null: none). */
+    /** Sectors last built with a pending (not yet delivered) block, and sectors drawn with a fallback colour. */
+    const pendingKeys = new Set<number>();
+    const fallbackKeys = new Set<number>();
+    let lastRetry = -Infinity;
+    /** The last ring that was complete and is still drawn: its published outer and its anchor (null: none). */
     let completeOuter: number | null = null;
+    let completeCentre: { x: number; y: number } | null = null;
     let wanted = false;
+    let hazeOn = false;
     let shedding = false;
     let shedStart: number | null = null;
     let probeOn = false;
@@ -123,13 +156,14 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
     let lastFrameMs = 0;
     let maxFrameMs = 0;
     let lastFrameSectors = 0;
+    let lastUrgent = 0;
     let tris = 0;
 
     const material = (): THREE.Material => {
-      if (probeOn) return (probeMat ??= new THREE.MeshBasicMaterial({ color: 0xff00ff, fog: false, side: THREE.DoubleSide }));
+      if (probeOn) return (probeMat ??= new THREE.MeshBasicMaterial({ color: 0xff00ff, fog: false, side: THREE.FrontSide }));
       return (litMat ??= applyRetailLighting(new THREE.MeshLambertMaterial({
-        vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4,
-      }), 'landscape'));
+        vertexColors: true, side: THREE.FrontSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4,
+      }), 'landscape', undefined, { landscapeDetail: false }));
     };
 
     const dropMesh = (b: Built | undefined): void => {
@@ -140,11 +174,16 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       b.mesh = null;
     };
 
+    const unqueueAll = (): void => { queue = []; staleSince = new Map(); };
+
     const dropRing = (): void => {
       for (const b of built.values()) dropMesh(b);
       built.clear();
+      pendingKeys.clear();
+      fallbackKeys.clear();
       tris = 0;
       completeOuter = null;
+      completeCentre = null;
     };
 
     const teardown = (): void => {
@@ -155,18 +194,17 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       litMat?.dispose(); litMat = null;
       probeMat?.dispose(); probeMat = null;
       cache.clear();
-      plan = null; queue = []; staleSince = new Map(); epoch = 0;
+      plan = null; anchor = null; unqueueAll(); epoch = 0; lastRetry = -Infinity;
       shedding = false; shedStart = null;
     };
 
-    const maskOf = (sx: number, sy: number, cx: number, cy: number, inner: number, outer: number): string => {
+    const maskOf = (sx: number, sy: number, c: { x: number; y: number }, inner: number, reach: number, a: { x: number; y: number }): string => {
       const x0 = sx * HORIZON_SECTOR_BLOCKS, y0 = sy * HORIZON_SECTOR_BLOCKS;
       const x1 = Math.min(RING_WORLD_BLOCKS, x0 + HORIZON_SECTOR_BLOCKS), y1 = Math.min(RING_WORLD_BLOCKS, y0 + HORIZON_SECTOR_BLOCKS);
       let m = '', any = false;
-      const c = { x: cx, y: cy };
       for (let bx = x0; bx < x1; bx++) {
         for (let by = y0; by < y1; by++) {
-          const on = ringIncludesBlock(bx, by, c, inner, outer);
+          const on = ringIncludesBlock(bx, by, c, inner, reach, a);
           any ||= on;
           m += on ? '1' : '0';
         }
@@ -174,45 +212,71 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       return any ? m : '';
     };
 
-    const replan = (cx: number, cy: number, inner: number, outer: number): void => {
-      if (plan && Math.max(Math.abs(cx - plan.cx), Math.abs(cy - plan.cy)) > HORIZON_TELEPORT_BLOCKS) {
-        dropRing(); // a teleport: the old ring is in the wrong place, so it is not kept while the new one builds
-        staleSince = new Map();
-      }
-      const reach = Math.ceil(outer / 192) + 1;
+    const sectorOf = (bx: number, by: number): number =>
+      Math.floor(bx / HORIZON_SECTOR_BLOCKS) * SECTORS + Math.floor(by / HORIZON_SECTOR_BLOCKS);
+
+    /** Queue `k` (keeping its stale epoch if it is already queued). */
+    const enqueue = (k: number): void => {
+      if (staleSince.has(k)) return;
+      staleSince.set(k, epoch);
+      queue.push(k);
+    };
+
+    /** Plan the ring for this hole and reach. Returns the uncovered-gap sectors to build at once (see the header). */
+    const replan = (c: { x: number; y: number }, a: { x: number; y: number }, inner: number, reach: number): number[] => {
+      const old = plan;
       const s0 = (v: number): number => Math.max(0, Math.min(SECTORS - 1, Math.floor(v / HORIZON_SECTOR_BLOCKS)));
+      const span = Math.ceil(reach / 192) + 1;
       const desired = new Map<number, string>();
-      for (let sx = s0(cx - reach); sx <= s0(cx + reach); sx++) {
-        for (let sy = s0(cy - reach); sy <= s0(cy + reach); sy++) {
-          const m = maskOf(sx, sy, cx, cy, inner, outer);
+      for (let sx = s0(a.x - span); sx <= s0(a.x + span); sx++) {
+        for (let sy = s0(a.y - span); sy <= s0(a.y + span); sy++) {
+          const m = maskOf(sx, sy, c, inner, reach, a);
           if (m) desired.set(sx * SECTORS + sy, m);
         }
       }
-      plan = { cx, cy, inner, outer, desired };
+      plan = { cx: c.x, cy: c.y, ax: a.x, ay: a.y, inner, reach, desired };
       const stale = new Map<number, number>();
       for (const [k, m] of desired) if ((built.get(k)?.mask ?? '') !== m) stale.set(k, staleSince.get(k) ?? epoch);
       for (const k of built.keys()) if (!desired.has(k)) stale.set(k, staleSince.get(k) ?? epoch);
-      staleSince = stale;
+      // Uncovered gap: blocks the old hole held (so neither the terrain nor the old ring draws them now) that the new ring wants.
+      const urgent = new Set<number>();
+      if (old && built.size > 0) {
+        const oc = { x: old.cx, y: old.cy };
+        for (let bx = Math.max(0, oc.x - old.inner); bx <= Math.min(RING_WORLD_BLOCKS - 1, oc.x + old.inner); bx++) {
+          for (let by = Math.max(0, oc.y - old.inner); by <= Math.min(RING_WORLD_BLOCKS - 1, oc.y + old.inner); by++) {
+            if (!ringIncludesBlock(bx, by, c, inner, reach, a)) continue;
+            const k = sectorOf(bx, by);
+            if (stale.has(k)) urgent.add(k);
+          }
+        }
+      }
       epoch++;
       const dist = (k: number): number => {
         const sx = Math.floor(k / SECTORS), sy = k % SECTORS;
-        const mx = (sx + 0.5) * HORIZON_SECTOR_BLOCKS, my = (sy + 0.5) * HORIZON_SECTOR_BLOCKS;
-        return Math.hypot(mx - cx - 0.5, my - cy - 0.5);
+        return Math.hypot((sx + 0.5) * HORIZON_SECTOR_BLOCKS - c.x - 0.5, (sy + 0.5) * HORIZON_SECTOR_BLOCKS - c.y - 0.5);
       };
-      queue = [...stale.keys()].sort((a, b) => (stale.get(a)! - stale.get(b)!) || (dist(a) - dist(b)));
+      const order = (p: number, q: number): number => (stale.get(p)! - stale.get(q)!) || (dist(p) - dist(q));
+      for (const k of urgent) stale.delete(k);
+      staleSince = stale;
+      queue = [...stale.keys()].sort(order);
+      return [...urgent].sort((p, q) => dist(p) - dist(q));
     };
 
-    /** Build or drop one stale sector. Returns whether it called the builder (counts toward the per-frame cap). */
+    /** Build or drop one sector. Returns whether it called the builder (counts toward the per-frame cap). */
     const processSector = (k: number, src: GfxLandHeights): boolean => {
       const p = plan!;
       staleSince.delete(k);
       const want = p.desired.get(k) ?? '';
       const b = built.get(k);
-      if (!want) { dropMesh(b); built.delete(k); return false; }
+      if (!want) { dropMesh(b); built.delete(k); pendingKeys.delete(k); fallbackKeys.delete(k); return false; }
       const sx = Math.floor(k / SECTORS), sy = k % SECTORS;
       const x0 = sx * HORIZON_SECTOR_BLOCKS, y0 = sy * HORIZON_SECTOR_BLOCKS;
+      let pending = false;
+      let fallback: Set<number> | null = null;
+      // Negatives too: an unknown colour asks the texture source once per build, not once per vertex.
+      const colours = new Map<number, [number, number, number] | null>();
       const g = build({
-        centerBlock: { x: p.cx, y: p.cy }, innerRadiusBlocks: p.inner, outerRadiusM: p.outer,
+        centerBlock: { x: p.cx, y: p.cy }, reachCenter: { x: p.ax, y: p.ay }, innerRadiusBlocks: p.inner, outerRadiusM: p.reach,
         sector: { x0, y0, x1: x0 + HORIZON_SECTOR_BLOCKS, y1: y0 + HORIZON_SECTOR_BLOCKS },
         heightsAt: (bx, by) => {
           const key = bx * 256 + by;
@@ -220,14 +284,24 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
           if (hit !== undefined) return hit;
           reads++;
           const d = src.read(bx, by);
+          if (d === LAND_PENDING) { pending = true; return null; }
           cache.set(key, d);
           return d;
         },
-        colorOf: (t) => src.colorOf(t),
+        colorOf: (t) => {
+          let col = colours.get(t);
+          if (col === undefined && !colours.has(t)) { col = src.colorOf(t); colours.set(t, col); }
+          if (col) return col;
+          (fallback ??= new Set()).add(t);
+          return [HORIZON_FALLBACK_COLOR[0], HORIZON_FALLBACK_COLOR[1], HORIZON_FALLBACK_COLOR[2]];
+        },
       });
-      const entry: Built = b ?? { mask: want, mesh: null };
+      const entry: Built = b ?? { mask: want, mesh: null, fallbackTypes: null };
       entry.mask = want;
+      entry.fallbackTypes = fallback;
       built.set(k, entry);
+      if (pending) pendingKeys.add(k); else pendingKeys.delete(k);
+      if (fallback) fallbackKeys.add(k); else fallbackKeys.delete(k);
       if (g.indices.length === 0) { dropMesh(entry); return true; }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(g.positions, 3));
@@ -237,9 +311,9 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       geo.computeBoundingSphere();
       if (entry.mesh) {
         tris -= (entry.mesh.geometry.index?.count ?? 0) / 3;
-        const old = entry.mesh.geometry;
+        const oldGeo = entry.mesh.geometry;
         entry.mesh.geometry = geo;
-        old.dispose();
+        oldGeo.dispose();
       } else {
         const mesh = new THREE.Mesh(geo, material());
         mesh.name = 'dw-horizon-sector';
@@ -253,6 +327,23 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       return true;
     };
 
+    /** Re-queue sectors waiting on a pending block, and fallback-coloured sectors whose colour has since resolved. */
+    const retry = (t: number, src: GfxLandHeights): void => {
+      if (t - lastRetry < HORIZON_RETRY_MS || (pendingKeys.size === 0 && fallbackKeys.size === 0)) return;
+      lastRetry = t;
+      for (const k of pendingKeys) enqueue(k);
+      const resolved = new Map<number, boolean>();
+      for (const k of fallbackKeys) {
+        const types = built.get(k)?.fallbackTypes;
+        if (!types) continue;
+        for (const ty of types) {
+          let ok = resolved.get(ty);
+          if (ok === undefined) { ok = src.colorOf(ty) !== null; resolved.set(ty, ok); }
+          if (ok) { enqueue(k); break; }
+        }
+      }
+    };
+
     const show = (ctx: GfxFrameContext): void => {
       if (ctx.scene && root.parent !== ctx.scene) ctx.scene.add(root);
       const mat = material();
@@ -262,6 +353,7 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
     };
 
     const before = (ctx: GfxFrameContext): void => {
+      const t0 = now(); // the frame budget covers planning too
       root.visible = false;
       if (!wanted && !shedding) { reason = 'off'; return; }
       const env = rt.env();
@@ -269,10 +361,10 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
       if (shedding) {
         farState.ringOuterM = null;
         reason = 'shedding';
-        const t = now();
-        shedStart ??= t;
-        const gridEdgeM = innerBlocks(env) * 192 - MARGIN_M;
-        if (farState.fogEndM <= gridEdgeM + 0.5 || t - shedStart >= HORIZON_SHED_HIDE_S * 1000) { teardown(); reason = 'off'; return; }
+        shedStart ??= t0;
+        const inert = !hazeOn || !env.distanceFogEnabled() || env.sealedInterior();
+        const eased = farState.fogGoalRingM === null && Math.abs(farState.fogEndM - farState.fogGoalM) < 1;
+        if (inert || eased || t0 - shedStart >= HORIZON_SHED_HIDE_S * 1000) { teardown(); reason = 'off'; return; }
         if (!hidden) show(ctx);
         return;
       }
@@ -284,22 +376,43 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
         reason = hidden ?? 'no-source';
         return;
       }
+      if (env.loadedDrawDistance() === 0 && env.effectiveDrawDistance() > 0) {
+        // An arrival's terrain is pending: nothing is drawn yet, so plan nothing (the hole would be 0, then rebuilt).
+        farState.ringOuterM = null;
+        reason = 'arrival';
+        return;
+      }
       const inner = innerBlocks(env);
-      const outer = horizonOuterM(tier);
-      if (!plan || plan.cx !== c.x || plan.cy !== c.y || plan.inner !== inner || plan.outer !== outer) replan(c.x, c.y, inner, outer);
-      const t0 = now();
+      const reach = horizonOuterM(tier) + HORIZON_REACH_INFLATE_M;
+      if (anchor && cheb(c, anchor) > HORIZON_HYSTERESIS_BLOCKS) {
+        dropRing(); // a teleport: the old ring is in the wrong place, so it is not kept while the new one builds
+        unqueueAll();
+        anchor = null;
+      }
+      if (!anchor || cheb(c, anchor) >= HORIZON_HYSTERESIS_BLOCKS) anchor = { x: c.x, y: c.y };
+      let urgent: number[] = [];
+      if (!plan || plan.cx !== c.x || plan.cy !== c.y || plan.inner !== inner || plan.reach !== reach || plan.ax !== anchor.x || plan.ay !== anchor.y) {
+        urgent = replan(c, anchor, inner, reach);
+      }
+      for (const k of urgent) processSector(k, src); // outside the cap and the budget (see the header)
+      lastUrgent = urgent.length;
+      retry(t0, src);
       let n = 0;
       while (queue.length > 0 && n < HORIZON_MAX_SECTORS_PER_FRAME && now() - t0 < HORIZON_FRAME_BUDGET_MS) {
         if (processSector(queue.shift()!, src)) n++;
       }
       // Empty-sector drops cost nothing: finish any left at the head of the queue so completion is not held a frame for them.
-      while (queue.length > 0 && !plan!.desired.has(queue[0]!) ) processSector(queue.shift()!, src);
-      lastFrameSectors = n;
+      while (queue.length > 0 && !plan!.desired.has(queue[0]!)) processSector(queue.shift()!, src);
+      lastFrameSectors = n + urgent.length;
       lastFrameMs = now() - t0;
-      if (n > 0) maxFrameMs = Math.max(maxFrameMs, lastFrameMs);
-      if (queue.length === 0) completeOuter = outer;
-      farState.ringOuterM = queue.length === 0 ? outer : completeOuter === null ? null : Math.min(completeOuter, outer);
-      reason = queue.length === 0 ? 'complete' : 'building';
+      if (lastFrameSectors > 0) maxFrameMs = Math.max(maxFrameMs, lastFrameMs);
+      const outer = horizonOuterM(tier);
+      const complete = queue.length === 0 && pendingKeys.size === 0;
+      if (complete) { completeOuter = outer; completeCentre = { x: anchor.x, y: anchor.y }; }
+      farState.ringOuterM = complete ? outer
+        : pendingKeys.size === 0 && completeOuter !== null && completeCentre && cheb(c, completeCentre) <= HORIZON_HYSTERESIS_BLOCKS
+          ? Math.min(completeOuter, outer) : null;
+      reason = complete ? 'complete' : 'building';
       show(ctx);
     };
 
@@ -308,6 +421,7 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
     rt.pipeline.addFrameHook({ id: HORIZON_HOOK_ID, before, after });
     rt.debugSwitch(HORIZON_DEBUG_SWITCH, (on) => { probeOn = on; });
     rt.onEffects((e: Readonly<GfxEffects>) => {
+      hazeOn = e.haze;
       if (sameEffects(e, NO_EFFECTS)) { wanted = false; teardown(); reason = 'off'; return; }
       if (e.horizon) {
         if (!wanted && !shedding) reason = 'init';
@@ -322,10 +436,12 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
     });
     rt.debugInfo(HORIZON_DEBUG_INFO, () => ({
       // pending: gfx-ab waits until no report says so before it captures (WARM_PENDING_JS), so a capture sees the whole ring.
-      wanted, shedding, reason, pending: wanted && (reason === 'init' || reason === 'building'),
-      sectors: root.children.length, queue: queue.length, inner: plan?.inner ?? null, outer: plan?.outer ?? null,
-      centre: plan ? [plan.cx, plan.cy] : null, ringOuterM: farState.ringOuterM, completeOuter, tris,
-      reads, cached: cache.size, lastFrameSectors, lastFrameMs, maxFrameMs, horizonProbe: probeOn,
+      wanted, shedding, reason, pending: wanted && (reason === 'init' || reason === 'building' || reason === 'arrival'),
+      sectors: root.children.length, desired: plan?.desired.size ?? 0, queue: queue.length, inner: plan?.inner ?? null,
+      reach: plan?.reach ?? null, centre: plan ? [plan.cx, plan.cy] : null, anchor: anchor ? [anchor.x, anchor.y] : null,
+      ringOuterM: farState.ringOuterM, completeOuter, completeCentre: completeCentre ? [completeCentre.x, completeCentre.y] : null,
+      pendingSectors: pendingKeys.size, fallbackSectors: fallbackKeys.size, tris, reads, cached: cache.size,
+      lastFrameSectors, lastUrgent, lastFrameMs, maxFrameMs, horizonProbe: probeOn,
     }));
   };
 }
