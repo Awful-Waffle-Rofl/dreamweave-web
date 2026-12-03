@@ -10,13 +10,21 @@
  * 1. drains the field (track 1F, water/fieldTexture.ts; at most FIELD_DRAIN_BUDGET_MS per frame);
  * 2. patches late materials and writes the shared uniforms (track 1S, water/materials.ts, water/uniforms.ts), reading
  *    the field through setWaterFieldSource;
- * 3. renders the High mirror (track 1M, water/mirror.ts) into the patch's dwWaMirror* singletons, inside
+ * 3. refreshes the real sky reflection's cube (water/skyCapture.ts; Medium and High, by the ACTIVE level) into the
+ *    dwWaSkyCube / dwWaSkyOn singletons;
+ * 4. renders the High mirror (track 1M, water/mirror.ts) into the patch's dwWaMirror* singletons, inside
  *    rt.shader.retailOnly.
- * Its `after` unbinds the mirror (dwWaMirrorOn 0, the dummy bound), so nothing outside the Enhanced frame samples a
- * stale image.
+ * Its `after` turns the sky cube's weight to 0 and unbinds the mirror (dwWaMirrorOn 0, the dummy bound), so nothing
+ * outside the Enhanced frame samples a stale image.
+ *
+ * Sky reflection switches: `waterSkyCapture` (ON as shipped; off = the gradient, no capture), `waterSkyProbe` (the cube's
+ * faces clear magenta with nothing drawn, proving the cube reaches the frame) and `waterSkyFullRate` (six faces every
+ * frame, for cost measurement).
  *
  * Classic costs nothing: the field textures and the mirror are made on the first compiled level above 0 and disposed
- * when it returns to 0 (Classic, and uninstall, which emits NO_EFFECTS). The mirror's lever settings outlive that.
+ * when it returns to 0 (Classic, and uninstall, which emits NO_EFFECTS). The sky capture is made only while the COMPILED
+ * level is 2 or higher (Low never samples it) and disposed below that. The mirror's lever settings and the sky switches
+ * outlive both.
  */
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
@@ -27,6 +35,7 @@ import { createWaterPatchFeature, type WaterPatchFeature } from './materials.js'
 import { WATER_MIRROR_LEVERS, WATER_MIRROR_QUARTER_SCALE, WaterMirror, type WaterMirrorLevers } from './mirror.js';
 import { WATER_MIRROR_SCALE } from './constants.js';
 import { setWaterFieldSource, WATER_MIRROR_DUMMY, waterUniforms } from './uniforms.js';
+import { WaterSkyCapture, type WaterSkySwitches } from './skyCapture.js';
 
 /** The mirror's lever switches (owner ruling, plan section 8: apply in this order when over budget). */
 export const WATER_MIRROR_SWITCHES = Object.freeze({
@@ -36,6 +45,11 @@ export const WATER_MIRROR_SWITCHES = Object.freeze({
 /** Debug switch: the moon glint (on as shipped; off = no moon glint, gfx-ab's control for the night rows). */
 export const WATER_MOON_GLINT_SWITCH = 'waterMoonGlint';
 
+/** Debug switches of the real sky reflection (water/skyCapture.ts). */
+export const WATER_SKY_SWITCHES = Object.freeze({
+  capture: 'waterSkyCapture', probe: 'waterSkyProbe', fullRate: 'waterSkyFullRate',
+} as const);
+
 /** Debug switch: a (re)created water field drains to idle at once (gfx-ab; off = the shipped per-frame budget). */
 export const WATER_FIELD_SYNC_SWITCH = 'waterFieldSync';
 
@@ -44,11 +58,12 @@ export interface WaterInstallerOptions {
   readonly field?: WaterFieldTexturesOptions;
 }
 
-/** What the installer built, for tests. The field and the mirror exist only while water is compiled. */
+/** What the installer built, for tests. The field and the mirror exist only while water is compiled, the sky capture only while it is compiled at 2 or higher. */
 export interface WaterFeature {
   readonly patch: WaterPatchFeature;
   readonly field: WaterFieldTextures | null;
   readonly mirror: WaterMirror | null;
+  readonly sky: WaterSkyCapture | null;
 }
 
 /** Build the installer; `onCreated` hands tests the three parts. */
@@ -73,6 +88,32 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
     const setLever = (patchLevers: Partial<WaterMirrorLevers>): void => {
       Object.assign(levers, patchLevers);
       if (mirror) Object.assign(mirror.levers, patchLevers);
+    };
+
+    // ---------------------------------------------------------------- the real sky reflection
+    let sky: WaterSkyCapture | null = null;
+    const skySwitches: WaterSkySwitches = { capture: true, probe: false, fullRate: false };
+    const setSky = (p: Partial<WaterSkySwitches>): void => { Object.assign(skySwitches, p); sky?.setSwitches(p); };
+    /** Whether any loaded block has water, re-read from the field summaries only when the field changes. */
+    let presentKey = NaN;
+    let present = false;
+    const waterPresent = (): boolean => {
+      const f = field;
+      if (!f) return false;
+      const key = f.generation * 0x100000000 + f.field.version;
+      if (key !== presentKey) {
+        presentKey = key;
+        present = f.summaries().some((b) => b.heights.length > 0);
+      }
+      return present;
+    };
+    const createSky = (): void => {
+      sky = new WaterSkyCapture({ sink: { cube: waterUniforms.dwWaSkyCube, on: waterUniforms.dwWaSkyOn }, waterPresent });
+      sky.setSwitches(skySwitches);
+    };
+    const destroySky = (): void => {
+      sky?.dispose(); // the weight to 0 and the cube unbound before its target goes
+      sky = null;
     };
 
     const create = (): void => {
@@ -101,17 +142,20 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
       });
     };
     const destroy = (): void => {
+      destroySky();
       setWaterFieldSource(null);
       mirror?.dispose(); // frees its target and proxies; the shared dummy (not its own) stays
       mirror = null;
       field?.dispose();
       field = null;
       fieldMs = 0;
+      presentKey = NaN;
     };
 
     rt.onEffects((e: Readonly<GfxEffects>, _env, chosen) => {
       patch.onEffects(e, chosen);
       if (patch.lifecycle.compiled !== 0) { if (!field) create(); } else if (field) destroy();
+      if (patch.lifecycle.compiled >= 2) { if (!sky) createSky(); } else if (sky) destroySky();
     });
 
     rt.pipeline.addFrameHook({
@@ -126,9 +170,10 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
           fieldMs = performance.now() - t0;
         }
         patch.before(ctx);
+        sky?.before(ctx, patch.active);
         mirror?.before(ctx);
       },
-      after: () => mirror?.after(),
+      after: () => { sky?.after(); mirror?.after(); },
     });
 
     rt.debugSwitch(WATER_DEBUG_PROBE, (on) => patch.setProbe(on));
@@ -137,6 +182,9 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
     // Shipped High re-renders the mirror every 2nd frame (owner ruling 2026-12-02); the switch measures the full-rate cost.
     rt.debugSwitch(WATER_MIRROR_SWITCHES.fullRate, (on) => setLever({ renderEvery: on ? 1 : WATER_MIRROR_LEVERS.renderEvery }));
     rt.debugSwitch(WATER_MIRROR_SWITCHES.terrainOnly, (on) => setLever({ buildings: !on }));
+    rt.debugSwitch(WATER_SKY_SWITCHES.capture, (on) => setSky({ capture: on }));
+    rt.debugSwitch(WATER_SKY_SWITCHES.probe, (on) => setSky({ probe: on }));
+    rt.debugSwitch(WATER_SKY_SWITCHES.fullRate, (on) => setSky({ fullRate: on }));
     rt.debugSwitch(WATER_FIELD_SYNC_SWITCH, (on) => { fieldSync = on; if (on && field) drainAll(field); });
 
     rt.debugInfo(WATER_DEBUG_INFO, () => ({
@@ -149,8 +197,9 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
         ? { blocks: field.field.blockCount(), queue: field.queued, idle: field.idle, size: field.size, generation: field.generation, lastMs: fieldMs, syncMs }
         : null,
       mirror: mirror ? mirror.report() : null,
+      sky: sky ? { ...sky.report() } : null,
     }));
-    onCreated?.({ patch, get field() { return field; }, get mirror() { return mirror; } });
+    onCreated?.({ patch, get field() { return field; }, get mirror() { return mirror; }, get sky() { return sky; } });
   };
 }
 

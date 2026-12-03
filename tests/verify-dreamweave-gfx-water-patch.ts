@@ -32,7 +32,7 @@ import {
   positiveMod, setWaterFieldSource, WATER_CELLS_DUMMY, WATER_FIELD_DUMMY, WATER_MIRROR_DUMMY, WATER_TINTS,
   waterFieldSource, waterFoamUniformOf, waterTintUniformOf, waterUniforms, waterUniformsOff, writeWaterFrameUniforms,
 } from '../packages/renderer/src/dreamweave/gfx/water/uniforms.js';
-import { createWaterInstaller, WATER_FIELD_SYNC_SWITCH, WATER_MIRROR_SWITCHES, type WaterFeature, type WaterInstallerOptions } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
+import { createWaterInstaller, WATER_FIELD_SYNC_SWITCH, WATER_MIRROR_SWITCHES, WATER_SKY_SWITCHES, type WaterFeature, type WaterInstallerOptions } from '../packages/renderer/src/dreamweave/gfx/water/index.js';
 import { WATER_MIRROR_QUARTER_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/mirror.js';
 import { WATER_MIRROR_SCALE, WATER_REFL_TINT, WATER_REFL_TINT_SKY } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import type { GfxTerrainBlock } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -619,7 +619,7 @@ describe('water installer: the field, the patch and the mirror wired together', 
       expect(waterUniforms.dwWaField.value).toBe(f.vertexTexture);
       expect(waterUniforms.dwWaFieldXf.value.z).toBe(1 / f.size);
       const info = r.debug.info()[WATER_DEBUG_INFO] as Record<string, unknown>;
-      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'fieldSync', 'level', 'mirror', 'patched', 'probe', 'suffixes', 'terrainBlocks']);
+      expect(Object.keys(info).sort()).toEqual(['compiled', 'error', 'failed', 'field', 'fieldSync', 'level', 'mirror', 'patched', 'probe', 'sky', 'suffixes', 'terrainBlocks']);
       expect(info.terrainBlocks).toBe(r.env.blocks.size); // the loaded terrain, which gfx-ab's warm waits to hold still
       r.env.blocks.set(0x7e7fffff, lakeBlock());
       expect((r.debug.info()[WATER_DEBUG_INFO] as { terrainBlocks: number }).terrainBlocks).toBe(2);
@@ -756,6 +756,129 @@ describe('water installer: the field, the patch and the mirror wired together', 
       uninstalled = true;
       expect([r.feature().field, r.feature().mirror, gone2]).toEqual([null, null, ['vertex']]);
     } finally { if (!uninstalled) r.inst.uninstall(); }
+  });
+
+  // ---------------------------------------------------------------- the real sky reflection (plan step 5)
+
+  /** A stub renderer for the sky capture: counts renders, keeps the state it is given. */
+  function skyRenderer() {
+    let target: unknown = null; let face = 0; let mip = 0; let alpha = 1;
+    const clear = new THREE.Color();
+    const r = {
+      renders: 0,
+      info: { render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 } },
+      autoClear: true, autoClearColor: true, autoClearDepth: true, autoClearStencil: true, xr: { enabled: false },
+      getRenderTarget: () => target, getActiveCubeFace: () => face, getActiveMipmapLevel: () => mip,
+      setRenderTarget(t: unknown, f = 0, m = 0) { target = t; face = f; mip = m; },
+      getClearColor: (o: THREE.Color) => o.copy(clear), getClearAlpha: () => alpha,
+      setClearColor(c: THREE.Color, a = 1) { clear.copy(c); alpha = a; },
+      getDrawingBufferSize: (o: THREE.Vector2) => o.set(1600, 1000), getPixelRatio: () => 1,
+      render() { r.renders++; },
+    };
+    return r;
+  }
+  /** wiredRig with a sky group in the env, and a frame context drawn with the stub renderer. */
+  function skyRig() {
+    const r = wiredRig();
+    const group = new THREE.Group();
+    (r.env as { skyObjects: () => THREE.Object3D | null }).skyObjects = () => group;
+    const gl = skyRenderer();
+    const ctx = (): GfxFrameContext => ({ ...frameCtx(r.env), renderer: gl as unknown as THREE.WebGLRenderer });
+    return { ...r, group, gl, ctx };
+  }
+
+  it('sky capture: made only while compiled at 2 or higher, never at compiled Low, and NO_EFFECTS disposes its target', () => {
+    const r = skyRig();
+    try {
+      r.ctrl.setPreset('low');
+      for (let i = 0; i < 3; i++) r.hook().before!(r.ctx());
+      expect([r.feature().sky, r.gl.renders, waterUniforms.dwWaSkyOn.value]).toEqual([null, 0, 0]);
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { sky: unknown }).sky).toBeNull();
+      r.ctrl.setPreset('medium');
+      const cap = r.feature().sky!;
+      expect(cap).not.toBeNull();
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, waterUniforms.dwWaSkyCube.value]).toEqual([6, 1, cap.texture]);
+      expect((r.debug.info()[WATER_DEBUG_INFO] as { sky: unknown }).sky).toMatchObject({ reason: 'captured', refreshes: 1, faces: 6, size: 128 });
+      r.hook().after!(r.ctx());
+      expect(waterUniforms.dwWaSkyOn.value).toBe(0); // nothing outside the Enhanced frame samples it
+      let disposed = 0;
+      cap.target.addEventListener('dispose', () => { disposed++; });
+      r.ctrl.setPreset('classic');
+      expect([disposed, r.feature().sky, waterUniforms.dwWaSkyCube.value, waterUniforms.dwWaSkyOn.value]).toEqual([1, null, null, 0]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: a shed High -> Medium -> Low recompiles nothing; at active Low nothing is captured and the weight is 0', () => {
+    /** three's per-material program cache (as the program-cache describe below): a compile only on a key miss. */
+    const compiles = new WeakMap<THREE.Material, Map<string, Record<string, THREE.IUniform>>>();
+    const draw = (m: THREE.Material): Record<string, THREE.IUniform> => {
+      let progs = compiles.get(m);
+      if (!progs) { progs = new Map(); compiles.set(m, progs); }
+      const key = m.customProgramCacheKey();
+      if (!progs.has(key)) progs.set(key, compile(m).uniforms);
+      return progs.get(key)!;
+    };
+    const r = skyRig();
+    const sea = terrainMaterial(SEA_BASE);
+    try {
+      r.ctrl.setPreset('high');
+      r.hook().before!(r.ctx());
+      const u = draw(sea);
+      expect([u.dwWaSkyCube, u.dwWaSkyOn]).toEqual([waterUniforms.dwWaSkyCube, waterUniforms.dwWaSkyOn]);
+      const pinned = { version: sea.version, obc: sea.onBeforeCompile, key: sea.customProgramCacheKey(), progs: compiles.get(sea)!.size };
+      for (const p of ['medium', 'low'] as const) {
+        r.ctrl.shedTo(p);
+        r.hook().before!(r.ctx());
+        expect(draw(sea)).toBe(u);
+        expect({ version: sea.version, obc: sea.onBeforeCompile, key: sea.customProgramCacheKey(), progs: compiles.get(sea)!.size }).toEqual(pinned);
+      }
+      // Active Low: the capture still exists (compiled High) but renders nothing and weighs 0.
+      const n = r.gl.renders;
+      for (let i = 0; i < 3; i++) { r.hook().before!(r.ctx()); expect(waterUniforms.dwWaSkyOn.value).toBe(0); }
+      expect(r.gl.renders).toBe(n);
+      expect(r.feature().sky!.report().reason).toBe('off');
+      // Back up to Medium: a full refresh at once.
+      r.ctrl.shedTo('medium');
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders - n, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: the three switches reach it, outlive a Classic round trip, and the capture switch off is the gradient', () => {
+    const r = skyRig();
+    try {
+      expect(r.debug.set(WATER_SKY_SWITCHES.probe, true)).toBe(true); // before any capture exists
+      r.ctrl.setPreset('medium');
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: false });
+      expect(r.debug.set(WATER_SKY_SWITCHES.fullRate, true)).toBe(true);
+      r.ctrl.setPreset('classic');
+      r.ctrl.setPreset('high');
+      expect({ ...r.feature().sky!.switches }).toEqual({ capture: true, probe: true, fullRate: true });
+      r.debug.set(WATER_SKY_SWITCHES.probe, false);
+      r.debug.set(WATER_SKY_SWITCHES.fullRate, false);
+      expect(r.debug.set(WATER_SKY_SWITCHES.capture, false)).toBe(true);
+      const n = r.gl.renders;
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, r.feature().sky!.report().reason]).toEqual([n, 0, 'switch']);
+      r.debug.set(WATER_SKY_SWITCHES.capture, true);
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders - n, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('sky capture: no water block in the field means no capture', () => {
+    const r = skyRig();
+    try {
+      r.env.blocks.clear();
+      r.ctrl.setPreset('medium');
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value, r.feature().sky!.report().reason]).toEqual([0, 0, 'nowater']);
+      r.env.blocks.set(0x7f7fffff, lakeBlock());
+      r.hook().before!(r.ctx());
+      r.hook().before!(r.ctx());
+      expect([r.gl.renders, waterUniforms.dwWaSkyOn.value]).toEqual([6, 1]);
+    } finally { r.inst.uninstall(); }
   });
 });
 
