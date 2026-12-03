@@ -542,6 +542,7 @@ import { PanelPressGuard } from './PanelPressGuard.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
+import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -2479,6 +2480,8 @@ export class GameUI {
   private spellbookSelectedSpellId = 0;
   /** The row whose `selected` state is set (UIItem_SetState 0x1000001c on ItemList_Flush clears it). */
   private spellbookHighlightedSpellId = 0;
+  /** DreamWeave: the spellbook search text (dreamweave/ui/spellbookSearch.ts), kept across panel rebuilds. */
+  private spellbookSearchQuery = '';
   /** BUG.spellbook-school-filter-single-select — the character's
    *  SpellbookFilters bitmask (schools + levels, ui/spellbookFilter.ts).
    *  Round-trips with the server via GameActionSpellbookFilter /
@@ -21252,6 +21255,10 @@ export class GameUI {
   }
 
   private renderMagicPanelFresh(): void {
+    // DreamWeave: a rebuild (a learned spell, a filter pick) keeps the caret in the search field.
+    const focused = document.activeElement as HTMLInputElement | null;
+    const searchFocus = focused?.tagName === 'INPUT' && focused.dataset?.spellbookSearch === '1'
+      ? { start: focused.selectionStart, end: focused.selectionEnd } : null;
     if (this.magicPanelHandle) {
       this.magicPanelHandle.close();
       this.magicPanelHandle = null;
@@ -21428,9 +21435,11 @@ export class GameUI {
     // VISUAL.ac1999-hidden-element-gaps — without filters (1999) the list
     // takes the 1999 split: 32 px more, over an 81 px footer (spellbookPageSplit).
     const pageSplit = spellbookPageSplit(337 + pageDH, this.eraSupports('spellbookFilters'));
-    const spellListH = pageSplit.listH;
+    // DreamWeave: the search row sits under the list, directly above the "Schools:" footer.
+    const searchShown = isDreamWeave();
+    const spellListH = pageSplit.listH - (searchShown ? SPELLBOOK_SEARCH_HEIGHT : 0);
     const magicContent = document.createElement('div');
-    Object.assign(magicContent.style, { position: 'relative', overflow: 'hidden', width: '300px', height: `${spellListH}px` });
+    Object.assign(magicContent.style, { position: 'relative', overflow: 'hidden', width: '300px', height: `${pageSplit.listH}px` });
 
     // ── Spell list area: from layout 0x21000032 element 0x10000295 at (0,0) 280x224 ──
     const spellList = document.createElement('div');
@@ -21470,6 +21479,8 @@ export class GameUI {
       const row = document.createElement('div');
       Object.assign(row.style, { position: 'relative', width: '280px', height: '32px', cursor: 'pointer' });
       row.dataset.spellId = String(spell.id);
+      row.dataset.spellName = spell.name;
+      if (searchShown && !spellMatchesSearch(spell.name, this.spellbookSearchQuery)) row.style.display = 'none';
       if (!lr.render(0x21000037, row, { subtreeElementId: 0x10000343 })) continue;
       const overlay = row.querySelector<HTMLElement>('[data-element-id="0x10000342"]');
       const isHighlighted = (): boolean => spell.id === this.spellbookHighlightedSpellId;
@@ -21508,6 +21519,15 @@ export class GameUI {
           if (ov) ov.style.display = Number(r.dataset.spellId) === spell.id ? '' : 'none';
         }
       });
+      // DreamWeave: a double-click adds the spell to the open spell bar tab (appended; a spell already there stays put).
+      if (searchShown) {
+        row.addEventListener('dblclick', (e) => {
+          e.preventDefault();
+          if (spellbookDoubleClickAction(spell.id, this.spellBarTabSpellIds(this.activeSpellBarTab)) === 'append') {
+            this.dropSpellOnBar(spell, -1);
+          }
+        });
+      }
       // UIElement_ItemList::ListenToElementMessage @ 004e4d50, message 8
       // on a spell UIItem (itemID 0, spellID set): ClientUISystem::ExamineSpell.
       row.addEventListener('contextmenu', (e) => {
@@ -21531,6 +21551,32 @@ export class GameUI {
     magicContent.appendChild(spellList);
     magicContent.appendChild(sbCol);
     this.bindDatScrollbarWidget(sbCol, spellList, 32, false);
+    if (searchShown) {
+      const searchRow = document.createElement('div');
+      Object.assign(searchRow.style, {
+        position: 'absolute', left: '4px', top: `${spellListH + 2}px`, width: '292px', height: `${SPELLBOOK_SEARCH_HEIGHT - 4}px`,
+        pointerEvents: 'auto',
+      });
+      const search = createSpellbookSearchField(document, {
+        value: this.spellbookSearchQuery,
+        onInput: (query) => {
+          this.spellbookSearchQuery = query;
+          for (const r of spellList.querySelectorAll<HTMLElement>('[data-spell-id]')) {
+            r.style.display = spellMatchesSearch(r.dataset.spellName ?? '', query) ? '' : 'none';
+          }
+          spellList.scrollTop = 0;
+          spellList.dispatchEvent(new Event('scroll'));
+        },
+      });
+      searchRow.appendChild(search);
+      magicContent.appendChild(searchRow);
+      if (searchFocus) {
+        queueMicrotask(() => {
+          search.focus();
+          search.setSelectionRange(searchFocus.start, searchFocus.end);
+        });
+      }
+    }
 
     // ── Footer: DAT element 0x10000297 ((0,224) authored 300x113, T2B1 —
     // rides the reflowed page bottom; slate plate 0x06002722 is its own
