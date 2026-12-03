@@ -9,8 +9,14 @@
  *
  * Keys: a button that keeps focus swallows WASD (the movement keys), and moving is what stops automation, so every
  * button is blurred right after its click.
+ *
+ * The menu's status section, under the toggles (setStatus; owner 2026-12-03): what the run going fights with and what it
+ * carries (weaponPick.ts buildStatusLines), or AUTO_STATUS.off while both toggles are off. It starts collapsed and a click
+ * on its header expands or collapses it; the header never keeps focus (no focus on mousedown, blurred after the click),
+ * so it never takes the movement keys either.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { AUTO_STATUS } from './copy.js';
 
 export const AUTO_HUD_ROOT_ID = 'dw-autoplay-hud';
 const STYLE_ID = 'dw-autoplay-hud-style';
@@ -28,6 +34,8 @@ export interface AutoPlayHud {
   render(s: { fight: boolean; patrol: boolean }): void;
   /** Shown in the world, hidden in portal space and before the world. Cheap to call every frame. */
   setVisible(on: boolean): void;
+  /** The status section's lines (the controller's deps.status); `[]` shows AUTO_STATUS.off. */
+  setStatus(lines: string[]): void;
   dispose(): void;
 }
 
@@ -66,11 +74,23 @@ ${r}.${ACTIVE_CLASS} .dwap-auto{box-shadow:0 0 8px rgba(228,204,131,.55)}
 @media (prefers-reduced-motion:reduce){${r}.${ACTIVE_CLASS} .dwap-auto .dwap-light{animation:none}}
 ${r} .dwap-tray{position:absolute;left:0;top:100%;padding-top:6px}
 ${r} .dwap-tray[hidden]{display:none}
-${r} .dwap-tray-in{display:flex;gap:6px;padding:6px;background:var(--dw-panel);border:1px solid var(--dw-edge);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.55)}
+${r} .dwap-tray-in{display:flex;flex-direction:column;gap:6px;padding:6px;background:var(--dw-panel);border:1px solid var(--dw-edge);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.55)}
 ${r} .dwap-toggle{box-sizing:border-box;width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;background:var(--dw-panel);
   border:1px solid rgba(201,160,74,.35);border-radius:6px;color:rgba(233,225,200,.45)}
 ${r} .dwap-toggle[aria-pressed="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi);box-shadow:0 0 9px rgba(228,204,131,.7),inset 0 0 6px rgba(228,204,131,.25)}
 ${r} .dwap-toggle:hover{color:var(--dw-text);border-color:var(--dw-edge)}
+${r} .dwap-toggles{display:flex;gap:6px}
+${r} .dwap-status{border-top:1px solid rgba(201,160,74,.35);padding-top:4px;min-width:120px;max-width:340px}
+${r} .dwap-status-head{display:flex;align-items:center;gap:4px;width:100%;padding:2px 0;margin:0;background:none;border:0;color:var(--dw-text);font:inherit;text-align:left}
+${r} .dwap-status-head:hover{color:#fff3c4}
+${r} .dwap-chevron{display:inline-block;width:10px;transition:transform .15s ease}
+${r} .dwap-status-head[aria-expanded="true"] .dwap-chevron{transform:rotate(90deg)}
+${r} .dwap-status-body{padding:2px 0 0 14px;user-select:none;white-space:nowrap}
+${r} .dwap-status-body[hidden]{display:none}
+${r} .dwap-status-line{overflow:hidden;text-overflow:ellipsis}
+${r} .dwap-status-line:first-child{color:var(--dw-edge-hi)}
+${r} .dwap-status-off{opacity:.65}
+@media (prefers-reduced-motion:reduce){${r} .dwap-chevron{transition:none}}
 /* No cursor rule: the game's own window-wide cursor (ui/GlobalCursor.ts) stays over these icons, as over every retail control (owner 2026-12-02). */
 `;
 }
@@ -112,6 +132,9 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   const trayIn = doc.createElement('div');
   trayIn.className = 'dwap-tray-in';
   tray.appendChild(trayIn);
+  const toggleRow = doc.createElement('div');
+  toggleRow.className = 'dwap-toggles';
+  trayIn.appendChild(toggleRow);
 
   let state = { fight: false, patrol: false };
   const toggles: Array<{ el: HTMLButtonElement; get(): boolean; set(on: boolean): void }> = [];
@@ -124,12 +147,48 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     b.setAttribute('aria-pressed', 'false');
     b.innerHTML = svg;
     b.addEventListener('click', () => { set(!get()); b.blur(); });
-    trayIn.appendChild(b);
+    toggleRow.appendChild(b);
     toggles.push({ el: b, get, set });
   }
   addToggle('Fight now', SWORD_SVG, 'dwap-fight', () => state.fight, (on) => deps.setFight(on));
   const setPatrol = deps.setPatrol;
   if (setPatrol) addToggle('Patrol', PATROL_SVG, 'dwap-patrol', () => state.patrol, (on) => setPatrol(on));
+
+  // The status section: a header that expands it (collapsed at first), and its lines.
+  const status = doc.createElement('div');
+  status.className = 'dwap-status';
+  const statusHead = doc.createElement('button');
+  statusHead.type = 'button';
+  statusHead.className = 'dwap-status-head';
+  statusHead.setAttribute('aria-expanded', 'false');
+  const chevron = doc.createElement('span');
+  chevron.className = 'dwap-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.textContent = '>';
+  const headText = doc.createElement('span');
+  headText.textContent = AUTO_STATUS.header;
+  statusHead.append(chevron, headText);
+  const statusBody = doc.createElement('div');
+  statusBody.className = 'dwap-status-body';
+  statusBody.hidden = true;
+  statusBody.id = `${AUTO_HUD_ROOT_ID}-status`;
+  statusHead.setAttribute('aria-controls', statusBody.id);
+  status.append(statusHead, statusBody);
+  trayIn.appendChild(status);
+  // Never focused: no focus on mousedown, and blurred after the click (a focused button would take the movement keys).
+  statusHead.addEventListener('mousedown', (e) => { e.preventDefault(); });
+  statusHead.addEventListener('click', () => {
+    const open = statusBody.hidden;
+    statusBody.hidden = !open;
+    statusHead.setAttribute('aria-expanded', open ? 'true' : 'false');
+    statusHead.blur();
+  });
+  function setStatus(lines: string[]): void {
+    const shown = lines.length ? lines : [AUTO_STATUS.off];
+    statusBody.replaceChildren(...shown.map((l) => { const d = doc.createElement('div'); d.className = 'dwap-status-line'; d.textContent = l; return d; }));
+    statusBody.classList.toggle('dwap-status-off', lines.length === 0);
+  }
+  setStatus([]);
 
   function open(on: boolean): void {
     tray.hidden = !on;
@@ -174,6 +233,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   return {
     render,
     setVisible(on: boolean): void { if (root.hidden === on) { root.hidden = !on; if (!on) { pinned = false; hovering = false; sync(); } } },
+    setStatus,
     dispose(): void { doc.removeEventListener('pointerdown', onOutside, true); root.remove(); },
   };
 }

@@ -8,7 +8,7 @@ export const AUTO_COPY = {
   takeover: '[Auto] You took control: Auto Fight is off.',
   teleport: '[Auto] Auto Fight is off after the portal.',
   died: '[Auto] Auto Fight is off: you died.',
-  noWeapon: '[Auto] Nothing to fight with: carry a weapon or caster you are trained in.',
+  noWeapon: '[Auto] Nothing to fight with: wield a weapon you are trained in, or carry a wand you can use.',
   fault: '[Auto] Auto Fight stopped after an error.',
   nothingToAttack: '[Auto] Auto Fight has nothing to attack with: no usable weapon, spell or ammunition.',
   patrolTourIncomplete: '[Auto] Patrol is still reading this dungeon\'s map. Try again in a moment.',
@@ -17,6 +17,24 @@ export const AUTO_COPY = {
 } as const;
 
 export type AutoCopyKey = keyof typeof AUTO_COPY;
+
+/**
+ * The auto-play menu's status section (AutoPlayHud setStatus; lines from weaponPick.ts buildStatusLines), never in chat.
+ * No `[Auto]` prefix: the section sits in the auto-play menu.
+ */
+export const AUTO_STATUS = {
+  /** The section's header (the click that expands and collapses it). */
+  header: 'Status',
+  /** Shown while Fight and Patrol are both off. */
+  off: 'Auto-play is off.',
+  patrolling: (weapon: string): string => `Patrolling with ${weapon}`,
+  fighting: (weapon: string): string => `Fighting with ${weapon}`,
+  wand: (wand: string): string => `Primary Wand: ${wand}`,
+  healingKits: (n: number): string => `Healing kits: ${n}`,
+  /** `ammo` null: none of the launcher's ammunition carried. */
+  ammo: (ammo: string | null, heads: number, shafts: number): string => `Arrows and fletching: ${ammo ?? 'none'}, ${heads} heads, ${shafts} shafts`,
+  tapers: (n: number): string => `Tapers: ${n}`,
+} as const;
 
 /**
  * The routine engine's own reports auto-play says, each as one of its own lines: an allowlist, matched on the engine's

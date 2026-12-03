@@ -1,0 +1,185 @@
+/**
+ * DreamWeave fork, auto-play: what Auto Fight (and Patrol) fights with (owner request 2026-12-03).
+ *
+ * - Primary: the weapon wielded in the main hand at turn-on (melee, launcher or caster), when you are trained in its skill
+ *   (a caster: any magic school trained). Auto-play fights with it and never hops to another carried weapon: the profile
+ *   lists it alone and pins it on the Monsters tab's <DEFAULT> row (profile.ts), so VTank's <AUTO> ladder never runs.
+ * - Wand: one usable caster, the first one on the item quick bar (lowest slot) that you still carry, else the first in the
+ *   pack. Usable: a magic school trained, its appraisal back, and no wield requirement it states unmet (AgentApi
+ *   wieldRequirements, ACE CheckWieldRequirements); one still unexamined after the gather is not usable.
+ * - The wand is fought with only when the primary cannot be: nothing wielded (or its skill untrained), or a launcher with no
+ *   ammunition left for it that fletching cannot make (ammoCraft.ts planAmmoCraft). A caster primary is its own wand.
+ *
+ * Pure: main.ts reads the game into an AutoGear (gear.ts) and the controller decides with these.
+ */
+import type { PlanSkill } from '@ac/shared';
+import type { CraftRow } from '../../agent/macro/craftPlan.js';
+import { carriedAmmo, fletchingStock, planAmmoCraft, type AmmoCraftItem } from './ammoCraft.js';
+import { AUTO_STATUS } from './copy.js';
+
+/** One carried (or wielded) object, as the agent's inventory lists it, with its examined ints when known. */
+export interface GearItem {
+  guid: number;
+  name: string;
+  /** 'equipped', 'pack' or a side pack's name (AgentItem.where). */
+  where: string;
+  /** Equipped: its EquipMask slot names joined by + (AgentItem.slot). */
+  slot?: string;
+  /** Equipped: its EquipMask bits (AgentItem.mask). */
+  mask?: number;
+  stack?: number;
+  /** ACE ItemType bits. */
+  itemType?: number;
+  ammoType?: number;
+  fits?: string;
+  objectDescFlags?: number;
+  /** Examined PropertyInts (WeaponSkill 48, AmmoType 50), when examined. */
+  ints?: Record<number, number>;
+  /** An appraisal has arrived (its wield requirements are then known). */
+  appraised?: boolean;
+  /** Its wield requirements and whether you meet each, where known (AgentApi wieldRequirements). */
+  wieldReqs?: ReadonlyArray<{ met?: boolean }>;
+}
+
+export interface AutoGear {
+  items: GearItem[];
+  /** The item quick bar's object ids by slot (0 = empty), slot 1 first. */
+  quickBar: number[];
+  /** The era's recipes by result (craftPlan indexRecipes); null while unknown. */
+  recipes: Map<string, CraftRow[]> | null;
+}
+
+export interface WeaponChoice {
+  /** The trained main-hand weapon at turn-on, or null. */
+  primary: GearItem | null;
+  /** The usable wand (the primary itself when it is a caster), or null. */
+  wand: GearItem | null;
+  /** What the run fights with: the primary, else the wand; null: nothing (the 'no-weapon' stop). */
+  fightWith: GearItem | null;
+  /** Why fightWith is the wand: no usable primary, or the primary launcher has no ammunition. */
+  reason: 'primary' | 'no-primary' | 'no-ammo' | 'none';
+}
+
+const IT_MELEE = 0x1, IT_MISSILE = 0x100, IT_CASTER = 0x8000;
+/** EquipMask: MeleeWeapon, MissileWeapon, Held (a caster), TwoHanded. Shield (0x200000) is the offhand, a dual-wield weapon's too. */
+const MAIN_HAND_MASK = 0x00100000 | 0x00400000 | 0x01000000 | 0x02000000;
+const MAIN_HAND_SLOT = /(^|\+)(MeleeWeapon|MissileWeapon|Held|TwoHanded)(\+|$)/;
+const P_WEAPON_SKILL = 48, P_AMMO_TYPE = 50;
+/** The magic schools (ACE Skill: Creature 31, Item 32, Life 33, War 34, Void 43). */
+const MAGIC_SKILLS = new Set([31, 32, 33, 34, 43]);
+/** ObjectDescriptionFlags.Healer: a healing kit (defaultLoadout.ts). */
+const FLAG_HEALER = 0x10000;
+
+const trained = (s: PlanSkill | undefined): boolean => !!s && s.training !== 'untrained';
+const isAmmo = (i: GearItem): boolean => (i.fits !== undefined ? /(^|\+)MissileAmmo(\+|$)/.test(i.fits) : /(^|\+)MissileAmmo(\+|$)/.test(i.slot ?? ''));
+export const isCaster = (i: GearItem): boolean => ((i.itemType ?? 0) & IT_CASTER) !== 0;
+export const isLauncher = (i: GearItem): boolean => !isCaster(i) && ((i.itemType ?? 0) & IT_MISSILE) !== 0 && !isAmmo(i);
+const isWeapon = (i: GearItem): boolean => ((i.itemType ?? 0) & (IT_MELEE | IT_MISSILE | IT_CASTER)) !== 0 && !isAmmo(i);
+const anyMagic = (skills: PlanSkill[]): boolean => skills.some((s) => MAGIC_SKILLS.has(s.id) && trained(s));
+
+/** In the main hand: equipped in a main-hand slot (by its mask, else its slot names). */
+function inMainHand(i: GearItem): boolean {
+  if (i.where !== 'equipped') return false;
+  if (i.mask !== undefined && i.mask !== 0) return (i.mask & MAIN_HAND_MASK) !== 0;
+  return MAIN_HAND_SLOT.test(i.slot ?? '');
+}
+
+/** You can fight with it: a caster with a magic school trained, a weapon whose examined skill you are trained in. */
+function trainedFor(i: GearItem, skills: PlanSkill[]): boolean {
+  if (isCaster(i)) return anyMagic(skills);
+  const skill = i.ints?.[P_WEAPON_SKILL];
+  if (skill === undefined) return false;
+  return trained(skills.find((s) => s.id === skill));
+}
+
+/** The weapon in the main hand when you are trained in it; null when nothing is wielded there or it is untrained. */
+export function pickPrimary(items: GearItem[], skills: PlanSkill[]): GearItem | null {
+  const main = items.find((i) => inMainHand(i) && isWeapon(i));
+  return main && trainedFor(main, skills) ? main : null;
+}
+
+/** A caster you can fight with now: a magic school trained, appraised, and no stated wield requirement unmet. */
+export function isUsableCaster(i: GearItem, skills: PlanSkill[]): boolean {
+  if (!isCaster(i) || !anyMagic(skills) || !i.appraised) return false;
+  return !(i.wieldReqs ?? []).some((r) => r.met === false);
+}
+
+/** The wand: the first usable caster on the quick bar (slot order) that you carry, else the first usable one carried. */
+export function pickWand(gear: Pick<AutoGear, 'items' | 'quickBar'>, skills: PlanSkill[]): GearItem | null {
+  const usable = gear.items.filter((i) => isUsableCaster(i, skills));
+  for (const id of gear.quickBar) {
+    if (!id) continue;
+    const hit = usable.find((i) => (i.guid >>> 0) === (id >>> 0));
+    if (hit) return hit;
+  }
+  return usable[0] ?? null;
+}
+
+/** The launcher's AmmoType: from its public description, else its examination. */
+export const launcherAmmoTypeOf = (l: GearItem): number | undefined => l.ammoType ?? l.ints?.[P_AMMO_TYPE];
+
+const asCraftItems = (items: GearItem[]): AmmoCraftItem[] => items.map((i) => ({
+  guid: i.guid, name: i.name, where: i.where,
+  ...(i.stack !== undefined ? { stack: i.stack } : {}), ...(i.itemType !== undefined ? { itemType: i.itemType } : {}),
+  ...(i.ammoType !== undefined ? { ammoType: i.ammoType } : {}), ...(i.fits !== undefined ? { fits: i.fits } : {}), ...(i.slot !== undefined ? { slot: i.slot } : {}),
+}));
+
+/**
+ * The launcher has nothing to shoot: no carried ammunition of its type, and fletching cannot make any (Fletching untrained,
+ * no head and shaft pair at 75%+, or the recipes unknown). A launcher whose AmmoType is unknown is never "out".
+ */
+export function launcherOutOfAmmo(launcher: GearItem, gear: AutoGear, skills: PlanSkill[]): boolean {
+  const type = launcherAmmoTypeOf(launcher);
+  if (!type) return false;
+  const items = asCraftItems(gear.items);
+  if (carriedAmmo(items, type) > 0) return false;
+  if (!gear.recipes) return true;
+  return planAmmoCraft({ recipes: gear.recipes, items, skills }) === null;
+}
+
+/** Primary, wand and what the run fights with (see the file comment). */
+export function chooseWeapons(gear: AutoGear, skills: PlanSkill[]): WeaponChoice {
+  const primary = pickPrimary(gear.items, skills);
+  const wand = primary && isCaster(primary) ? primary : pickWand(gear, skills);
+  if (!primary) return { primary, wand, fightWith: wand, reason: wand ? 'no-primary' : 'none' };
+  if (isLauncher(primary) && wand && launcherOutOfAmmo(primary, gear, skills)) return { primary, wand, fightWith: wand, reason: 'no-ammo' };
+  return { primary, wand, fightWith: primary, reason: 'primary' };
+}
+
+/** The ammunition a launcher fires: the one in the quiver of its type, else the carried stack of its type with the most. */
+function ammoName(launcher: GearItem, items: GearItem[]): string | null {
+  const type = launcherAmmoTypeOf(launcher);
+  if (!type) return null;
+  const ofType = items.filter((i) => isAmmo(i) && (i.ammoType ?? i.ints?.[P_AMMO_TYPE]) === type && (i.stack ?? 1) > 0);
+  const quiver = ofType.find((i) => i.where === 'equipped');
+  if (quiver) return quiver.name;
+  return ofType.reduce<GearItem | null>((best, i) => (!best || (i.stack ?? 1) > (best.stack ?? 1) ? i : best), null)?.name ?? null;
+}
+
+/**
+ * The status lines of a run (owner request 2026-12-03; the auto-play menu's status section), each omitted when its
+ * condition is false:
+ * - what it fights with: "Patrolling with X" (Patrol on) or "Fighting with X";
+ * - "Primary Wand: W" when a wand was found that is not the weapon named in the first line;
+ * - "Healing kits: N" when any is carried: the number of kit objects (stacks summed), as the pack shows them;
+ * - "Arrows and fletching: A, N heads, M shafts" when the primary is a launcher (ammoCraft.ts fletchingStock);
+ * - "Tapers: N" always (Prismatic Taper stacks summed).
+ * Empty when it fights with nothing.
+ */
+export function buildStatusLines(o: { patrol: boolean; choice: WeaponChoice; gear: AutoGear; skills: PlanSkill[] }): string[] {
+  const { choice, gear } = o;
+  const w = choice.fightWith;
+  if (!w) return [];
+  const lines = [o.patrol ? AUTO_STATUS.patrolling(w.name) : AUTO_STATUS.fighting(w.name)];
+  if (choice.wand && choice.wand !== w) lines.push(AUTO_STATUS.wand(choice.wand.name));
+  const kits = gear.items.filter((i) => ((i.objectDescFlags ?? 0) & FLAG_HEALER) !== 0).reduce((n, i) => n + (i.stack ?? 1), 0);
+  if (kits > 0) lines.push(AUTO_STATUS.healingKits(kits));
+  if (choice.primary && isLauncher(choice.primary)) {
+    const type = launcherAmmoTypeOf(choice.primary);
+    const stock = type && gear.recipes ? fletchingStock({ recipes: gear.recipes, items: asCraftItems(gear.items), skills: o.skills, ammoType: type }) : { heads: 0, shafts: 0 };
+    lines.push(AUTO_STATUS.ammo(ammoName(choice.primary, gear.items), stock.heads, stock.shafts));
+  }
+  const tapers = gear.items.filter((i) => /^prismatic tapers?$/i.test(i.name.trim())).reduce((n, i) => n + (i.stack ?? 1), 0);
+  lines.push(AUTO_STATUS.tapers(tapers));
+  return lines;
+}
