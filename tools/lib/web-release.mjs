@@ -69,6 +69,8 @@ export function buildConfig(env) {
       // The front door is opt-in: the key exists only when the env file says `"frontDoor": true`.
       ...(env.frontDoor === true ? { frontDoor: true } : {}),
       ...(chargenSetUrl(env.chargenSetUrl) ? { chargenSetUrl: chargenSetUrl(env.chargenSetUrl) } : {}),
+      // The FPS meter starts shown only where the env file says `"showFramerate": true` (the stage env).
+      ...(env.showFramerate === true ? { showFramerate: true } : {}),
     };
   }
   return {

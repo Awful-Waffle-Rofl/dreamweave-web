@@ -82,6 +82,12 @@ export interface RuntimeConfig {
    */
   frontDoor?: boolean;
   /**
+   * DreamWeave fork: start the retail `@framerate` FPS meter shown on world entry (dreamweave/framerateDefault.ts).
+   * config.json `"showFramerate": true` only (or `?showFramerate=1` where URL overrides are on); the stage env sets it,
+   * the prod env does not. Present only when true, so upstream's config objects stay key for key.
+   */
+  showFramerate?: boolean;
+  /**
    * DreamWeave fork: where the front door's character preview fetches the hosted character-creation set
    * (docs/chargen-set.md): a same-origin path ending `/chargen/v1/`. config.json only. Absent = `/chargen/v1/` on the
    * page's own origin. Same-origin only on purpose: the CSP's connect-src needs no new host for it.
@@ -182,6 +188,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     const catalog = (file as Record<string, unknown>).chargenCatalogUrl;
     if (dreamweave && typeof catalog === 'string' && isChargenCatalogUrl(catalog)) cfg.chargenCatalogUrl = catalog;
     if (dreamweave && (file as Record<string, unknown>).frontDoor === true) cfg.frontDoor = true;
+    if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;
   }
@@ -209,6 +216,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     const bridgeParam = params.get('bridge');
     if (bridgeParam && isWsUrl(bridgeParam)) cfg.bridgeUrl = bridgeParam;
     if (dreamweave && params.get('frontDoor') === '1') cfg.frontDoor = true;
+    if (dreamweave && params.get('showFramerate') === '1') cfg.showFramerate = true;
     // ?datSet=<pointer url> streams that set (dev / probes).
     const datSetParam = params.get('datSet');
     if (!dreamweave && datSetParam && isSetPointerUrl(datSetParam)) cfg.datSet = { manifestUrl: datSetParam };

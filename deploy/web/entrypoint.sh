@@ -36,6 +36,8 @@ if [ -n "${ACJS_ENV:-}" ]; then
   [ -n "${ACJS_CHARGEN_SET_URL:-}" ] || ACJS_CHARGEN_SET_URL="$(env_str "$ENV_FILE" chargenSetUrl)"
   # The front door is opt-in: `"frontDoor": true` in the env file (ACJS_FRONT_DOOR=1 also turns it on).
   [ -n "${ACJS_FRONT_DOOR:-}" ] || { grep -q '^ *"frontDoor": *true' "$ENV_FILE" && ACJS_FRONT_DOOR=1 || true; }
+  # The FPS meter starts shown only where the env file says `"showFramerate": true` (the stage env); no ACJS_* variable.
+  grep -q '^ *"showFramerate": *true' "$ENV_FILE" && SHOW_FRAMERATE=1 || true
 fi
 EDITION="${EDITION:-webac}"
 if [ "$EDITION" = "dreamweave" ]; then
@@ -114,12 +116,14 @@ if [ -n "$CHARGEN_SET_URL" ]; then
   CHARGEN_SET_JSON=",\"chargenSetUrl\":\"$(json_escape "$CHARGEN_SET_URL")\""
 fi
 FRONT_DOOR_JSON=""
+SHOW_FRAMERATE_JSON=""
+[ "${SHOW_FRAMERATE:-}" != "1" ] || SHOW_FRAMERATE_JSON=',"showFramerate":true'
 [ "${ACJS_FRONT_DOOR:-}" != "1" ] || FRONT_DOOR_JSON=',"frontDoor":true'
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
   # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
-  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s}\n' \
-    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" > /srv/config.json
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$SHOW_FRAMERATE_JSON" > /srv/config.json
 else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json

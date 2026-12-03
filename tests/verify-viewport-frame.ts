@@ -62,4 +62,32 @@ describe.skipIf(!hasDats)('the 3D view frame from 0x2100000f (happy-dom + real L
     expect(px(el(0x100006d1).style.left)).toBe(W - 4);
     expect(px(el(0x100006cf).style.top)).toBe(H - 4);
   });
+
+  // BUG.framerate-invisible: the DAT puts the @framerate meter (0x10000047) at (0,0), under the 150x30 indicator strip
+  // (#hud-indicators, z 11, default (0,0)), so the shown meter was covered and `@framerate` appeared to do nothing.
+  describe('the @framerate meter is not covered by the indicator strip', () => {
+    const STRIP_RIGHT = 150; // #hud-indicators width (GameUI.renderIndicatorsStrip)
+    it('shown through setFramerateText it sits right of the strip, and is hidden again with null', () => {
+      W = 1600; H = 900;
+      ui.setFramerateText(null);
+      ui.renderViewportFrame();
+      expect(el(0x10000047).style.display).toBe('none');
+      ui.setFramerateText('FPS: 60.00\nDEG: 0.00');
+      expect(el(0x10000047).style.display).not.toBe('none');
+      expect(px(el(0x10000047).style.left)).toBeGreaterThanOrEqual(STRIP_RIGHT);
+      ui.setFramerateText(null);
+      expect(el(0x10000047).style.display).toBe('none');
+    });
+
+    it('stays right of the strip after a window resize reflow and after the frame is rebuilt while shown', () => {
+      ui.setFramerateText('FPS: 60.00\nDEG: 0.00');
+      W = 1280; H = 720;
+      ui.resizeViewportFrame();
+      expect(px(el(0x10000047).style.left)).toBeGreaterThanOrEqual(STRIP_RIGHT);
+      ui.renderViewportFrame();
+      expect(el(0x10000047).style.display).not.toBe('none');
+      expect(px(el(0x10000047).style.left)).toBeGreaterThanOrEqual(STRIP_RIGHT);
+      ui.setFramerateText(null);
+    });
+  });
 });

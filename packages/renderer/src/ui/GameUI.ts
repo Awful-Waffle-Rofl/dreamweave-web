@@ -249,7 +249,7 @@ import {
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
-import { FPS_ELEMENT_ID } from './FramerateMeter.js';
+import { FPS_ELEMENT_ID, FPS_METER_LEFT } from './FramerateMeter.js';
 
 /**
  * The nine body-region armour slots of the paperdoll's "Slots" view
@@ -11482,12 +11482,19 @@ export class GameUI {
     const handle = lr.render(0x2100000f, host, { subtreeElementId: 0x10000037, omitChildIds: omit, width: W, height: H });
     if (!handle) { host.remove(); return; }
     handle.resizeSubtree?.(W, H);
+    this.placeFramerateMeter(handle);
     for (const el of host.querySelectorAll<HTMLElement>('*')) el.style.pointerEvents = 'none';
     handle.setVisible(FPS_ELEMENT_ID, this.framerateText !== null);
     if (this.framerateText !== null) handle.setText(FPS_ELEMENT_ID, this.framerateText);
     const destroy = handle.destroy.bind(handle);
     handle.destroy = () => { destroy(); host.remove(); };
     this.viewportFrameHandle = handle;
+  }
+
+  /** Move the @framerate meter out from under the indicator strip (FPS_METER_LEFT); the reflow resets it, so run after each one. */
+  private placeFramerateMeter(handle: LayoutHandle): void {
+    const el = handle.elements.get(FPS_ELEMENT_ID);
+    if (el) el.style.left = `${FPS_METER_LEFT}px`;
   }
 
   private framerateText: string | null = null;
@@ -11507,7 +11514,10 @@ export class GameUI {
 
   /** The window changed size: the view (and its frame) follows it. */
   private resizeViewportFrame(): void {
-    if (this.viewportFrameHandle) this.viewportFrameHandle.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
+    const h = this.viewportFrameHandle;
+    if (!h) return;
+    h.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
+    this.placeFramerateMeter(h);
   }
 
   private hudLogicalWidth(): number {

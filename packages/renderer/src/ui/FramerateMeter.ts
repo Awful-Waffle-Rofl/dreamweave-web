@@ -63,6 +63,13 @@ export const FPS_TEXT_COLOR_ARGB = 0xffffffff;
 export const FPS_OUTLINE_COLOR_ARGB = 0xff000000;
 export const FPS_MARGIN_LEFT = 2;
 export const FPS_MARGIN_TOP = 2;
+/**
+ * DreamWeave fix: the meter's x in the 3D view, in design px. The DAT puts it at (0,0), exactly where the HUD's indicator
+ * strip (`#hud-indicators`, 150x30, z 11, default position (0,0)) is drawn, and the 3D view's frame is the back-most HUD
+ * layer, so `@framerate` showed nothing: the strip covered the whole meter. The meter sits just right of the strip
+ * (150 px wide) instead; the strip is movable, but its default is where it covers.
+ */
+export const FPS_METER_LEFT = 152;
 
 /** The ID_SmartBox_FPS fragments from the DAT, else the verbatim fallback. */
 export function framerateMeterTemplate(): readonly string[] {
