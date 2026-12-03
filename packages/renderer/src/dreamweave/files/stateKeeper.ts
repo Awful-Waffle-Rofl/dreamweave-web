@@ -43,6 +43,9 @@ export class StateKeeper {
       this.state.updatedAt = this.now().toISOString();
       const text = serializeDatState(this.state);
       await this.store.writeText(OPFS_WORK_DIR, JOURNAL_FILE_NAME, text);
+      // Retired while the journal write was in flight (it hung and the run moved on): stop before state.json, which a
+      // later run may already have written.
+      if (this.retired) throw new AbortedError();
       await this.store.writeText(OPFS_DATS_DIR, STATE_FILE_NAME, text);
     };
     this.queued.add(drop);
@@ -53,9 +56,14 @@ export class StateKeeper {
 
   /**
    * The owner is done with this keeper (its run ended, possibly while a save hung and was abandoned): saves still
-   * queued never run, and later save() calls reject. A save already writing cannot be recalled and finishes on its
-   * own (journal first, then state.json). Without this, saves queued behind a hung one would write this run's state
-   * whenever the hung one let go, possibly over a later run's state.json.
+   * queued never run, later save() calls reject, and a save whose journal write is in flight stops before state.json.
+   * Without this, a hung save that let go later (and the saves queued behind it) would write this run's state over a
+   * later run's state.json.
+   *
+   * Residual: a journal or state.json write already handed to the store cannot be recalled. A late journal write
+   * replaces the journal with this run's (older) state; state.json, which load() reads first, is untouched, and the
+   * next save of the later run rewrites the journal. A late state.json write (retired after the journal write
+   * finished) can still land; the store has no generation check to refuse it.
    */
   retire(): void {
     this.retired = true;

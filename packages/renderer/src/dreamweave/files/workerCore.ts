@@ -48,7 +48,8 @@ const busyMove = (): MoveResult => failedMove(BUSY_MESSAGE, true);
 
 export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promise<void> {
   let store: Promise<GameFileStore> | null = null;
-  interface Job { abort: AbortController; mega: MegaDownload | null; gate: PauseGate; done: Promise<void> }
+  /** handlesHeld: the job's result said a storage handle may still be held (AcquisitionResult.handlesHeld). */
+  interface Job { abort: AbortController; mega: MegaDownload | null; gate: PauseGate; done: Promise<void>; handlesHeld?: boolean }
   let job: Job | null = null;
   const getStore = () => (store ??= deps.openStore().catch((e) => { store = null; throw e; }));
 
@@ -80,6 +81,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       const s = await getStore();
       const onProgress = (progress: AcquisitionProgress) => deps.post({ type: 'progress', progress });
       result = await exclusive<R>(() => work(s, mine, onProgress), refused);
+      if ((result as { handlesHeld?: true }).handlesHeld) mine.handlesHeld = true;
     } catch (e) {
       result = failed((e as Error)?.message ?? String(e));
     } finally {
@@ -150,6 +152,8 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
           } catch (e) {
             result = { ok: false, error: (e as Error)?.message ?? String(e) };
           }
+          // The page drops this worker after a job that may still hold a handle (GameFilesClient).
+          if (running?.handlesHeld) result = { ...result, handlesHeld: true };
         }
         deps.post({ type: 'command', id: msg.id, result });
         return;

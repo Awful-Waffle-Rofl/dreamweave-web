@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { MegaDownload, type MegaDownloadDeps } from '../packages/renderer/src/dreamweave/files/megaDownload.js';
-import { OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, spoolNameFor } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { JOURNAL_FILE_NAME, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, spoolNameFor } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { parseDatState } from '../packages/renderer/src/dreamweave/files/state.js';
 import { StateKeeper } from '../packages/renderer/src/dreamweave/files/stateKeeper.js';
 import { AdjustableSemaphore, Notifier, PauseGate, RateLimiter, boundedSettle, untilAborted } from '../packages/renderer/src/dreamweave/files/throttle.js';
@@ -20,46 +20,64 @@ const RANGE = 64 * 1024;
 const BOUND_MS = 2000;
 const dat = (name: string) => [...OPFS_DATS_DIR, name].join('/');
 
-type HangPoint = 'spool-write' | 'spool-flush' | 'spool-read' | 'spool-close' | 'output-write' | 'output-open' | 'state-save';
+type HangPoint =
+  | 'spool-open' | 'spool-size' | 'spool-write' | 'spool-flush' | 'spool-read' | 'spool-close'
+  | 'output-open' | 'output-write' | 'output-close' | 'remove' | 'journal-write' | 'state-save';
 
-/** A MemoryStore whose chosen operation never settles from its `from`-th call on (1-based, per point). */
+/**
+ * A MemoryStore whose chosen operations are held from their `from`-th call on (1-based, per point): a held call waits
+ * until release() (never, unless a test releases it) and then does the real work, as a slow disk that answers late.
+ */
 class HangStore extends MemoryStore {
   readonly hit: HangPoint[] = [];
   private counts = new Map<HangPoint, number>();
-  constructor(private readonly point: HangPoint, private readonly from = 1, private readonly onHang: () => void = () => {}) { super(); }
+  private readonly points: readonly HangPoint[];
+  release!: () => void;
+  private readonly gate = new Promise<void>((r) => { this.release = r; });
+  constructor(points: HangPoint | readonly HangPoint[], private readonly from = 1, private readonly onHang: () => void = () => {}, private readonly until = Infinity) {
+    super();
+    this.points = typeof points === 'string' ? [points] : points;
+  }
 
   private hangs(p: HangPoint): boolean {
-    if (p !== this.point) return false;
+    if (!this.points.includes(p)) return false;
     const n = (this.counts.get(p) ?? 0) + 1;
     this.counts.set(p, n);
-    if (n < this.from) return false;
+    if (n < this.from || n > this.until) return false;
     this.hit.push(p);
     this.onHang();
     return true;
   }
 
-  private never<T>(): Promise<T> { return new Promise<T>(() => {}); }
+  /** `op` now, or after release() when point `p` is held. */
+  private held<T>(p: HangPoint, when: boolean, op: () => Promise<T>): Promise<T> {
+    return when && this.hangs(p) ? this.gate.then(op) : op();
+  }
 
   override async open(dir: readonly string[], name: string): Promise<StoredFile> {
-    const spool = dir === OPFS_WORK_DIR || dir.join('/') === OPFS_WORK_DIR.join('/') ? name.endsWith(spoolNameFor('')) : false;
+    const spool = dir.join('/') === OPFS_WORK_DIR.join('/') && name.endsWith(spoolNameFor(''));
     const output = dir.join('/') === OPFS_DATS_DIR.join('/') && name !== STATE_FILE_NAME;
-    if (output && this.hangs('output-open')) return this.never();
-    const f = await super.open(dir, name);
+    const f = await this.held('spool-open', spool, () => this.held('output-open', output, () => super.open(dir, name)));
     return {
-      getSize: () => f.getSize(),
-      read: (dst, at) => (spool && this.hangs('spool-read') ? this.never() : f.read(dst, at)),
-      write: (src, at) => ((spool && this.hangs('spool-write')) || (output && this.hangs('output-write')) ? this.never() : f.write(src, at)),
+      getSize: () => this.held('spool-size', spool, () => f.getSize()),
+      read: (dst, at) => this.held('spool-read', spool, () => f.read(dst, at)),
+      write: (src, at) => this.held('spool-write', spool, () => this.held('output-write', output, () => f.write(src, at))),
       truncate: (n) => f.truncate(n),
-      flush: () => (spool && this.hangs('spool-flush') ? this.never() : f.flush()),
-      close: () => (spool && this.hangs('spool-close') ? this.never() : f.close()),
+      flush: () => this.held('spool-flush', spool, () => f.flush()),
+      close: () => this.held('spool-close', spool, () => this.held('output-close', output, () => f.close())),
     };
   }
 
-  override async writeText(dir: readonly string[], name: string, text: string): Promise<void> {
-    if (name === STATE_FILE_NAME && this.hangs('state-save')) return this.never();
-    return super.writeText(dir, name, text);
+  override remove(dir: readonly string[], name: string): Promise<void> {
+    return this.held('remove', true, () => super.remove(dir, name));
+  }
+
+  override writeText(dir: readonly string[], name: string, text: string): Promise<void> {
+    return this.held('state-save', name === STATE_FILE_NAME, () => this.held('journal-write', name === JOURNAL_FILE_NAME, () => super.writeText(dir, name, text)));
   }
 }
+
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1)); };
 
 function deps(a: SyntheticArchive, store: MemoryStore, fetch: MegaDownloadDeps['fetch'], extra: Partial<MegaDownloadDeps> = {}): MegaDownloadDeps {
   return {
@@ -111,6 +129,10 @@ describe('cancel while a storage call hangs: run() still ends, as cancelled', ()
     ['state-save', 4, RANGE],
     ['spool-read', 1, RANGE],
     ['output-write', 1, RANGE],
+    // Prepare: the spool open, a stale spool's remove, the first state save's journal write.
+    ['spool-open', 1, RANGE],
+    ['remove', 1, RANGE],
+    ['journal-write', 1, RANGE],
   ];
   for (const [point, from, rangeSize] of cases) {
     it(`${point} never settles (${rangeSize / 1024} KiB ranges)`, async () => {
@@ -136,6 +158,62 @@ describe('cancel while a storage call hangs: run() still ends, as cancelled', ()
     expect(store.hit.length).toBeGreaterThan(0);
     expect(r).not.toBe('hung');
     expect((r as AcquisitionResult).status).toBe('cancelled');
+    // The close never finished, so the handle may still be held: the result says so (the page drops the worker).
+    expect((r as AcquisitionResult).handlesHeld).toBe(true);
+  });
+
+  it('an output sink abort that never settles (after its write hung) is bounded and reported as handlesHeld', async () => {
+    const a = syntheticArchive();
+    const kill = new AbortController();
+    const store = new HangStore(['output-write', 'output-close'], 1, () => setTimeout(() => kill.abort(), 20));
+    const r = await within(new MegaDownload(deps(a, store, fakeMega(a.cipher).fetch), { consent: true, rangeSize: RANGE }).run(kill.signal));
+    expect(store.hit).toContain('output-close');
+    expect(r).not.toBe('hung');
+    expect((r as AcquisitionResult).status).toBe('cancelled');
+    expect((r as AcquisitionResult).handlesHeld).toBe(true);
+  });
+
+  it('a spool open abandoned by the cancel that answers later is closed (no handle left open)', async () => {
+    const a = syntheticArchive();
+    const kill = new AbortController();
+    const store = new HangStore('spool-open', 2, () => setTimeout(() => kill.abort(), 20));
+    const r = await within(new MegaDownload(deps(a, store, fakeMega(a.cipher).fetch), { consent: true, rangeSize: RANGE }).run(kill.signal));
+    expect((r as AcquisitionResult).status).toBe('cancelled');
+    store.release();
+    await settle();
+    expect([...store.open_]).toEqual([]);
+  });
+
+  it('a spool kept by a prepare that resumes after the backstop returned is closed by the late cleanup', async () => {
+    const a = syntheticArchive();
+    const kill = new AbortController();
+    // getSize is not raced: the run-wide backstop returns, then prepare resumes and keeps the spool it opened.
+    const store = new HangStore('spool-size', 2, () => setTimeout(() => kill.abort(), 20));
+    const r = await within(new MegaDownload(deps(a, store, fakeMega(a.cipher).fetch, { abortGraceMs: 100 }), { consent: true, rangeSize: RANGE }).run(kill.signal));
+    expect((r as AcquisitionResult).status).toBe('cancelled');
+    expect((r as AcquisitionResult).handlesHeld).toBe(true);
+    expect(store.open_.size).toBeGreaterThan(0);
+    store.release();
+    await settle();
+    expect([...store.open_]).toEqual([]);
+  });
+
+  it('run() retires its state keeper: a save abandoned at the cancel writes no state.json once it lets go', async () => {
+    const a = syntheticArchive();
+    const kill = new AbortController();
+    // The journal write is the first step of a save, so holding it holds the whole save (and every save queued behind
+    // it, including run()'s final bounded one). A state.json write already handed to the store could not be recalled.
+    const store = new HangStore('journal-write', 4, () => setTimeout(() => kill.abort(), 20));
+    const r = await within(new MegaDownload(deps(a, store, fakeMega(a.cipher, { chunk: 16384 }).fetch), { consent: true, rangeSize: RANGE }).run(kill.signal));
+    expect((r as AcquisitionResult).status).toBe('cancelled');
+    expect((r as AcquisitionResult).handlesHeld).toBe(true);
+    const before = store.committed(dat(STATE_FILE_NAME));
+    let lateWrites = 0;
+    store.hooks.beforeWriteText = (path) => { if (path === dat(STATE_FILE_NAME)) lateWrites++; };
+    store.release();
+    await settle();
+    expect(lateWrites).toBe(0);
+    expect(store.committed(dat(STATE_FILE_NAME))).toBe(before);
   });
 
   it('a hang the per-point fixes do not cover (opening the output file) is cut off by the run-wide backstop', async () => {
@@ -148,31 +226,40 @@ describe('cancel while a storage call hangs: run() still ends, as cancelled', ()
     expect((r as AcquisitionResult).status).toBe('cancelled');
   });
 
-  it('a state save abandoned by the cancel never writes over a later run\'s state.json', async () => {
+  it('a retired keeper whose journal write lets go late does not write state.json over a later keeper\'s', async () => {
     const a = syntheticArchive();
-    const store = new MemoryStore();
-    let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
-    const writes: string[] = [];
-    const real = store.writeText.bind(store);
-    let held = false;
-    store.writeText = async (dir, name, text) => {
-      // The first journal write stalls until released (a slow disk), then completes.
-      if (name !== STATE_FILE_NAME && !held) { held = true; await gate; }
-      writes.push(name);
-      return real(dir, name, text);
-    };
+    // Only the first journal write is held (a slow disk); every later one goes straight through.
+    const store = new HangStore('journal-write', 1, () => {}, 1);
+    const first = await StateKeeper.load(store, a.config.pins);
+    const slow = first.save();
+    while (store.hit.length === 0) await new Promise((r) => setTimeout(r, 1));
+    first.retire();
+    // The next run's keeper saves while the first one's journal write is still held.
+    const second = await StateKeeper.load(store, a.config.pins);
+    second.state.storagePersisted = true;
+    await second.save();
+    const after = new TextDecoder().decode(store.committed(dat(STATE_FILE_NAME))!);
+    expect(after).toMatch(/"storagePersisted": true/);
+    store.release();
+    await expect(slow).rejects.toMatchObject({ name: 'AbortError' });
+    await settle();
+    expect(new TextDecoder().decode(store.committed(dat(STATE_FILE_NAME))!)).toBe(after);
+  });
+
+  it('a save still queued when its keeper is retired never runs, and later saves reject', async () => {
+    const a = syntheticArchive();
+    const store = new HangStore('journal-write', 1, () => {}, 1);
     const keeper = await StateKeeper.load(store, a.config.pins);
     const slow = keeper.save();
-    while (!held) await new Promise((r) => setTimeout(r, 1));
-    keeper.state.storagePersisted = true;
+    while (store.hit.length === 0) await new Promise((r) => setTimeout(r, 1));
     const queued = keeper.save();
     keeper.retire();
     await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
-    release();
+    await expect(keeper.save()).rejects.toMatchObject({ name: 'AbortError' });
+    store.release();
     await slow.catch(() => {});
-    // The save that had started finishes (it cannot be recalled); the one still queued never runs.
-    expect(writes.filter((n) => n === STATE_FILE_NAME).length).toBe(1);
+    await settle();
+    expect(store.committed(dat(STATE_FILE_NAME))).toBeUndefined();
   });
 });
 
@@ -281,6 +368,27 @@ describe('mega API resolve', () => {
     const r = await within(run);
     expect(r).not.toBe('hung');
     expect((r as AcquisitionResult).status).toBe('cancelled');
+    // Nothing timed out: no handle is held.
+    expect((r as AcquisitionResult).handlesHeld).toBeUndefined();
+  });
+
+  it('a pause mid-resolve that outlasts resolveTimeoutMs does not count as a stall', async () => {
+    const a = syntheticArchive();
+    const gate = new PauseGate();
+    let calls = 0;
+    const r = await within(new MegaDownload(deps(a, new MemoryStore(), fakeMega(a.cipher).fetch, {
+      gate, resolveTimeoutMs: 100, maxAttempts: 1,
+      resolveTarget: async () => {
+        calls++;
+        gate.pause();
+        setTimeout(() => gate.resume(), 400);
+        await new Promise((res) => setTimeout(res, 300));
+        return { url: 'https://gfs.example.invalid/dl/test', size: a.cipher.length };
+      },
+    }), { consent: true, rangeSize: RANGE }).run(new AbortController().signal), 5000);
+    expect((r as AcquisitionResult).error).toBeUndefined();
+    expect((r as AcquisitionResult).ok).toBe(true);
+    expect(calls).toBe(1);
   });
 
   it('a slow resolve that answers in time is not cut off', async () => {
@@ -313,8 +421,8 @@ describe('throttle waiters queued before the abort (controls: these already reje
     const p = untilAborted(new Promise<number>(() => {}), ctl.signal);
     ctl.abort();
     await rejectsSoon(p);
-    expect(await boundedSettle(new Promise(() => {}), 20)).toBe(false);
-    expect(await boundedSettle(Promise.resolve(1), 20)).toBe(true);
-    expect(await boundedSettle(Promise.reject(new Error('x')), 20)).toBe(false);
+    expect(await boundedSettle(new Promise(() => {}), 20)).toBe('timeout');
+    expect(await boundedSettle(Promise.resolve(1), 20)).toBe('done');
+    expect(await boundedSettle(Promise.reject(new Error('x')), 20)).toBe('failed');
   });
 });

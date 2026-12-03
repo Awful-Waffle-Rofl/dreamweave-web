@@ -47,7 +47,7 @@ import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore, StoredFile } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
 import { FatalDownloadError, guardWrite, isMegaPermanentError, isStorageWriteError, storageFailureMessage } from './errors.js';
-import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep, boundedSettle, untilAborted } from './throttle.js';
+import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep, boundedSettle, untilAborted, type SettleOutcome } from './throttle.js';
 import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, FilePhase, FileProgress, MegaStartOptions, ThrottleOptions } from './types.js';
 import { FolderTargetError, isFolderTargetError } from './errors.js';
 import { assertFolderWritable, folderOutputTarget, opfsOutputTarget, type FolderOutputTarget, type OutputSink, type OutputTarget } from './outputTarget.js';
@@ -161,6 +161,10 @@ export class MegaDownload {
   private readonly overwrite: boolean;
   /** Folder target: roles whose finished copy is in OPFS. The run leaves those copies and their records alone. */
   private readonly opfsHeld = new Set<DatRole>();
+  /** A storage step was abandoned at its bound (or the backstop gave up): reported as AcquisitionResult.handlesHeld. */
+  private handlesHeld = false;
+  /** run() has returned: anything the pipeline opens or finishes later is cleaned up by the late cleanup. */
+  private returned = false;
 
   constructor(private readonly deps: MegaDownloadDeps, opts: MegaStartOptions) {
     if (opts?.consent !== true) throw new Error('the download needs the player\'s consent first');
@@ -247,16 +251,22 @@ export class MegaDownload {
       this.setStatus('complete');
       return this.result(true);
     };
+    const running = body();
+    // Late cleanup: if the backstop returned before the pipeline unwound, close whatever it still opened once it
+    // settles (a spool handle pushed by a prepare that resolved after run() returned).
+    void running.then(() => {}, () => {}).then(() => { if (this.returned) this.closeLateSpools(); });
+    let out!: AcquisitionResult;
     try {
-      return await this.abortWins(body(), ctl.signal);
+      out = await this.abortWins(running, ctl.signal);
     } catch (e) {
       const err = this.rootError ?? e;
       if (isAbort(err) && signal.aborted) {
         this.status = 'cancelled';
-        return this.result(false, 'The download was stopped. It will continue from where it left off next time.');
+        out = this.result(false, 'The download was stopped. It will continue from where it left off next time.');
+      } else {
+        this.status = 'error';
+        out = this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : undefined);
       }
-      this.status = 'error';
-      return this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : undefined);
     } finally {
       if (timer) clearInterval(timer);
       if (heartbeat) clearInterval(heartbeat);
@@ -269,15 +279,36 @@ export class MegaDownload {
       for (const w of this.works) {
         const spool = w.spool;
         w.spool = null;
-        if (spool) await boundedSettle(spool.close(), bound);
+        if (spool) await this.cleanup(spool.close(), bound);
       }
       if (this.keeper) {
-        await boundedSettle(this.keeper.save(), bound);
+        await this.cleanup(this.keeper.save(), bound);
         // Saves queued behind a hung one never run later, over another run's state.json.
         this.keeper.retire();
       }
-      if (heartbeatStarted) await boundedSettle(this.session!.endHeartbeat(), bound);
+      if (heartbeatStarted) await this.cleanup(this.session!.endHeartbeat(), bound);
+      this.returned = true;
+      // A spool the pipeline opened while the cleanup above ran (the body settles on its own time).
+      this.closeLateSpools();
       this.emit();
+    }
+    if (this.handlesHeld) out.handlesHeld = true;
+    return out;
+  }
+
+  /** A bounded best-effort storage step; one still running at its bound marks the run handlesHeld. */
+  private async cleanup(p: Promise<unknown>, bound: number = this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS): Promise<SettleOutcome> {
+    const r = await boundedSettle(p, bound);
+    if (r === 'timeout') this.handlesHeld = true;
+    return r;
+  }
+
+  /** After run() returned: close any spool the pipeline opened or kept since (best effort, nobody waits). */
+  private closeLateSpools(): void {
+    for (const w of this.works) {
+      const spool = w.spool;
+      w.spool = null;
+      if (spool) void spool.close().catch(() => {});
     }
   }
 
@@ -289,7 +320,7 @@ export class MegaDownload {
     const grace = this.deps.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
     return new Promise<T>((resolve, reject) => {
       let t: ReturnType<typeof setTimeout> | null = null;
-      const onAbort = () => { t = setTimeout(() => { p.catch(() => {}); reject(new AbortedError()); }, grace); };
+      const onAbort = () => { t = setTimeout(() => { p.catch(() => {}); this.handlesHeld = true; reject(new AbortedError()); }, grace); };
       const done = () => { if (t) clearTimeout(t); signal.removeEventListener('abort', onAbort); };
       if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true });
       p.then((v) => { done(); resolve(v); }, (e) => { done(); reject(e); });
@@ -303,7 +334,7 @@ export class MegaDownload {
   /** Load state, decide what is left, restore resume progress, check free space. */
   private async prepare(storagePersisted: boolean | null | undefined, signal: AbortSignal): Promise<void> {
     const { store } = this.deps;
-    const keeper = this.keeper = await StateKeeper.load(store, this.archive.pins);
+    const keeper = this.keeper = await untilAborted(StateKeeper.load(store, this.archive.pins), signal);
     const state = keeper.state;
     if (storagePersisted !== undefined) state.storagePersisted = storagePersisted;
     let presentBytes = 0;
@@ -317,26 +348,27 @@ export class MegaDownload {
         // Left behind by a run that stopped between the sidecar write and dropping the OPFS record (a finished OPFS
         // copy's record is not ours to drop).
         if (prev && !this.opfsHeld.has(pin.role)) delete state.files[pin.role];
-        await store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {});
+        await untilAborted(store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {}), signal);
         continue;
       }
-      if (!this.folder && prev?.complete && (await store.size(OPFS_DATS_DIR, pin.name)) === prev.size) {
+      if (!this.folder && prev?.complete && (await untilAborted(store.size(OPFS_DATS_DIR, pin.name), signal)) === prev.size) {
         this.skipped.push({ role: pin.role, name: pin.name, phase: 'skipped', bytesDone: pin.compressedSize, bytesTotal: pin.compressedSize, written: prev.size, writtenTotal: prev.size });
         if (prev.source === 'mega') this.resumedBytes += pin.compressedSize;
         // A spool left behind by a run that died between "complete" and the spool delete.
-        await store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {});
+        await untilAborted(store.remove(OPFS_WORK_DIR, spoolNameFor(pin.name)).catch(() => {}), signal);
         continue;
       }
       const spoolName = spoolNameFor(pin.name);
       let resume = prev?.source === 'mega' && prev.resume && prev.resume.compressedSize === pin.compressedSize && prev.resume.rangeSize === this.rangeSize
         ? prev.resume : null;
       if (!resume) {
-        await store.remove(OPFS_WORK_DIR, spoolName);
+        await untilAborted(store.remove(OPFS_WORK_DIR, spoolName), signal);
         resume = { kind: 'mega', dataStart: null, compressedSize: pin.compressedSize, rangeSize: this.rangeSize, rangesDone: [] };
       }
       // A folder download never writes dreamweave/dats/v1: an OPFS file left by an unfinished OPFS run is junk.
-      if (this.folder && prev && !prev.complete) await store.remove(OPFS_DATS_DIR, pin.name);
-      const spool = await store.open(OPFS_WORK_DIR, spoolName);
+      if (this.folder && prev && !prev.complete) await untilAborted(store.remove(OPFS_DATS_DIR, pin.name), signal);
+      // A spool open abandoned by a cancel that answers later is closed at once (nobody else will).
+      const spool = await untilAborted(store.open(OPFS_WORK_DIR, spoolName), signal, (late) => { void late.close().catch(() => {}); });
       const spoolSize = await spool.getSize();
       // A range only counts if its bytes are really in the spool (OPFS can be cleared under us).
       const done = new Set(resume.rangesDone.filter((i) => Math.min(pin.compressedSize, (i + 1) * this.rangeSize) <= spoolSize));
@@ -442,15 +474,15 @@ export class MegaDownload {
         const res = await untilAborted(this.deps.fetch(target.url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal: attemptCtl.signal }), attemptCtl.signal,
           (late) => { void late.body?.cancel().catch(() => {}); });
         if (res.status === 509) {
-          await res.body?.cancel().catch(() => {});
+          if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
           throw new FatalDownloadError('Mega\'s download quota for this connection is used up. Try again in a few hours.');
         }
         if (res.status === 200) {
-          await res.body?.cancel().catch(() => {});
+          if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
           throw new FatalDownloadError('Mega ignored the byte-range request, so the download cannot continue safely.');
         }
         if (res.status !== 206 || !res.body) {
-          await res.body?.cancel().catch(() => {});
+          if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
           // The temporary URL may have expired: resolve a fresh one next attempt.
           // Only if no other attempt has already replaced the URL this one used.
           if ((res.status === 403 || res.status === 404 || res.status === 410) && this.target === targetPromise) this.target = null;
@@ -616,7 +648,7 @@ export class MegaDownload {
       });
     } catch (e) {
       // Bounded: an abort of a sink whose write hung can hang too. The file is never committed either way.
-      await boundedSettle(out.abort(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
+      await this.cleanup(out.abort());
       if (isAbort(e) || signal.aborted) throw isAbort(e) ? e : new AbortedError();
       // A storage failure (space, a locked file) or a folder permission lost: the spool and resume record are still good. Keep them.
       if (isStorageWriteError(e)) throw await this.storageFailed(w, e);
@@ -627,13 +659,14 @@ export class MegaDownload {
     const sha = hasher.digestHex();
     if (!matchesPin(w.pin.role, w.written, sha, this.archive.pins)) {
       // Never committed: a folder never shows this file under its name.
-      await out.abort();
+      await this.cleanup(out.abort());
       await this.failEntry(w, sha, `${w.pin.name} from the community archive does not match the expected file (SHA-256 ${sha}), so it was deleted. Try again; if it happens again the archive has changed.`);
     }
     try {
-      await out.commit();
+      // Raced: a commit (flush and close) that never returns must not hold up a cancel. Abandoned, nothing is recorded.
+      await untilAborted(out.commit(), signal);
     } catch (e) {
-      await out.abort();
+      await this.cleanup(out.abort());
       if (isStorageWriteError(e)) throw await this.storageFailed(w, e);
       throw e;
     }
@@ -651,7 +684,7 @@ export class MegaDownload {
     // Raced against the abort; an abandoned save throws here, so the spool is only removed after a save that happened.
     await untilAborted(this.keeper!.save(), signal);
     if (w.spool) { await w.spool.close().catch(() => {}); w.spool = null; }
-    await store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name));
+    await untilAborted(store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name)), signal);
     this.emit();
   }
 
@@ -665,7 +698,8 @@ export class MegaDownload {
     w.phase = 'error';
     w.error = message;
     w.file.error = message;
-    await this.keeper!.save().catch(() => {});
+    // Best effort and bounded: the run stops with this message whether or not the record could be saved.
+    await this.cleanup(this.keeper!.save());
     return new FatalDownloadError(message);
   }
 
@@ -676,7 +710,7 @@ export class MegaDownload {
     w.error = message;
     if (w.spool) { await w.spool.close().catch(() => {}); w.spool = null; }
     await this.output.discardFailed(w.pin.name);
-    await store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name)).catch(() => {});
+    await this.cleanup(store.remove(OPFS_WORK_DIR, spoolNameFor(w.pin.name)));
     Object.assign(w.file, { sha256: sha, pinned: false, complete: false, resume: null, error: message });
     w.done.clear();
     await this.keeper!.save();

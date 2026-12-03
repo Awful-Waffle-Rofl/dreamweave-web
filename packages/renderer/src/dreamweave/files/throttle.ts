@@ -37,14 +37,17 @@ export function untilAborted<T>(p: Promise<T>, signal: AbortSignal, onLate?: (va
   });
 }
 
+/** How a bounded cleanup step ended: it finished, it failed, or it was still running when the bound passed. */
+export type SettleOutcome = 'done' | 'failed' | 'timeout';
+
 /**
- * Best-effort cleanup wait: true when `p` fulfilled within `ms`, false when it rejected or is still running after `ms`
- * (it is left to finish on its own). Never rejects. A false result never means the operation happened.
+ * Best-effort cleanup wait: 'done' when `p` fulfilled within `ms`, 'failed' when it rejected, 'timeout' when it was
+ * still running after `ms` (it is left to finish on its own). Never rejects. Only 'done' means the operation happened.
  */
-export function boundedSettle(p: Promise<unknown>, ms: number): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    const t = setTimeout(() => resolve(false), ms);
-    p.then(() => { clearTimeout(t); resolve(true); }, () => { clearTimeout(t); resolve(false); });
+export function boundedSettle(p: Promise<unknown>, ms: number): Promise<SettleOutcome> {
+  return new Promise<SettleOutcome>((resolve) => {
+    const t = setTimeout(() => resolve('timeout'), ms);
+    p.then(() => { clearTimeout(t); resolve('done'); }, () => { clearTimeout(t); resolve('failed'); });
   });
 }
 

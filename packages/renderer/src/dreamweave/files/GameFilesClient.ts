@@ -71,6 +71,8 @@ const ACTIVE: readonly AcquisitionStatus[] = ['checking', 'downloading', 'import
 
 export class GameFilesClient {
   private worker: WorkerLike | null = null;
+  /** The worker reported a job that may still hold a storage handle: drop it once no call is pending. */
+  private workerSpent = false;
   private nextId = 1;
   private readonly pending = new Map<number, { kind: PendingKind; resolve: (v: unknown) => void }>();
   private readonly listeners = new Set<(p: AcquisitionProgress) => void>();
@@ -91,6 +93,7 @@ export class GameFilesClient {
   private workerFailed(w: WorkerLike): void {
     if (this.worker !== w) return;
     this.worker = null;
+    this.workerSpent = false;
     try { w.terminate(); } catch { /* already gone */ }
     if (ACTIVE.includes(this._status)) this._status = 'error';
     const pending = [...this.pending.values()];
@@ -101,6 +104,14 @@ export class GameFilesClient {
       else if (p.kind === 'move') p.resolve({ ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], moved: [], kept: [], browserCopyBytes: 0 } satisfies MoveResult);
       else p.resolve({ ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], state: null } satisfies AcquisitionResult);
     }
+  }
+
+  /** Terminate a worker whose job may still hold a handle; nothing is pending on it. */
+  private dropWorker(w: WorkerLike): void {
+    if (this.worker !== w) return;
+    this.worker = null;
+    this.workerSpent = false;
+    try { w.terminate(); } catch { /* already gone */ }
   }
 
   private ensureWorker(): WorkerLike {
@@ -117,7 +128,11 @@ export class GameFilesClient {
       }
       const p = this.pending.get(m.id);
       this.pending.delete(m.id);
+      // A job (or a cancel with discard) that ended with a handle possibly still held: that handle is only freed with
+      // the worker, so the next call starts a fresh one. Waits until no call is pending (a discard may still run).
+      if (m.type !== 'state' && (m.result as { handlesHeld?: true } | undefined)?.handlesHeld) this.workerSpent = true;
       p?.resolve(m.type === 'state' ? m.state : m.result);
+      if (this.workerSpent && this.pending.size === 0) this.dropWorker(w);
     });
     w.addEventListener('error', () => this.workerFailed(w));
     w.addEventListener('messageerror', () => this.workerFailed(w));
