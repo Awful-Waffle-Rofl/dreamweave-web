@@ -17,7 +17,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import {
-  HudPrewarm, hudPrewarmOn, installHudPrewarm, HUD_PREWARM_DREAMWEAVE_DEFAULT, HUD_PREWARM_SLICE_MS, HUD_PREWARM_TARGETS,
+  HudPrewarm, hudPrewarmOn, installHudPrewarm, hudPrewarmDoorStart, HUD_PREWARM_DREAMWEAVE_DEFAULT, HUD_PREWARM_SLICE_MS, HUD_PREWARM_TARGETS,
   type HudPrewarmLayouts, type HudPrewarmScreens, type HudPrewarmDeps,
 } from '../packages/renderer/src/dreamweave/perf/HudPrewarm.js';
 import { ACFont } from '../packages/dat-parser/src/file-types/ACFont.ts';
@@ -442,7 +442,7 @@ describe('HudPrewarm - W2a: startWhen (the front door holds the screen)', () => 
     const game = { ui: screens, portalSpaceState: TeleportAnimState.Off };
     const queue: Array<() => void> = [];
     let t = 0;
-    const p = installHudPrewarm(okLayouts, game, { on: true, now: () => (t += 0.1), schedule: (run) => { queue.push(() => run()); return () => {}; }, warmIntl: () => {}, startWhen: () => handoff.holdsScreen() });
+    const p = installHudPrewarm(okLayouts, game, { on: true, now: () => (t += 0.1), schedule: (run) => { queue.push(() => run()); return () => {}; }, warmIntl: () => {}, ...hudPrewarmDoorStart(true, () => handoff.holdsScreen()) });
     expect(p.readings).toMatchObject({ state: 'running', startedIn: 'door' });
     // The tunnel still stops it (blocked), whatever the door says.
     game.portalSpaceState = TeleportAnimState.Tunnel;
@@ -453,8 +453,15 @@ describe('HudPrewarm - W2a: startWhen (the front door holds the screen)', () => 
   it('main.ts wiring with the switch off (no startWhen): the door holding the screen starts nothing', () => {
     const handoff = new FrontDoorHandoff({ setTimer: () => 0, clearTimer: () => {}, now: () => 0 });
     handoff.attach(new Door());
-    const p = installHudPrewarm(okLayouts, { ui: new FakeScreens(undefined), portalSpaceState: TeleportAnimState.Off }, { on: true, schedule: () => () => {} });
+    const p = installHudPrewarm(okLayouts, { ui: new FakeScreens(undefined), portalSpaceState: TeleportAnimState.Off }, { on: true, schedule: () => () => {}, ...hudPrewarmDoorStart(false, () => handoff.holdsScreen()) });
     expect(p.readings).toMatchObject({ state: 'idle', startedIn: null });
+  });
+
+  it('hudPrewarmDoorStart (main.ts\'s options choice): startWhen is the given holdsScreen with the pre-world warm on, nothing with it off', () => {
+    const holds = () => true;
+    expect(hudPrewarmDoorStart(true, holds)).toEqual({ startWhen: holds });
+    expect(hudPrewarmDoorStart(true, holds).startWhen).toBe(holds);
+    expect(hudPrewarmDoorStart(false, holds)).toEqual({});
   });
 
   it('?hudprewarm=0 (on: false) still turns it off with startWhen holding', () => {

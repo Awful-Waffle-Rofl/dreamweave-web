@@ -413,8 +413,14 @@ export class TerrainRenderer {
    * materials are the real ones (shared, never changed); the probes are never added to the scene.
    */
   warmProbes(): THREE.Mesh[] {
-    const mats = new Set<THREE.Material>([...this.terrainMaterials.values(), ...this.coarseTerrainMaterials.values()]);
-    return [...mats].map((m) => BaseTerrainPool.probeMesh(m));
+    return [...this.warmProbeMaterials()].map((m) => BaseTerrainPool.probeMesh(m));
+  }
+
+  /** How many probes warmProbes() would make (nothing is built). */
+  warmProbeCount(): number { return this.warmProbeMaterials().size; }
+
+  private warmProbeMaterials(): Set<THREE.Material> {
+    return new Set<THREE.Material>([...this.terrainMaterials.values(), ...this.coarseTerrainMaterials.values()]);
   }
 
   /** Global draw-rank bands for pooled overlay buckets: blend layers first

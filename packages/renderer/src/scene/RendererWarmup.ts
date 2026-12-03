@@ -228,7 +228,7 @@ function collectMaterialTextures(material: THREE.Material, out: Set<THREE.Textur
  * the lights once, from the scene, as compile(scene, camera) does. The
  * objects are never adopted: their parents and matrices are untouched.
  */
-class WarmBatchRoot extends THREE.Object3D {
+export class WarmBatchRoot extends THREE.Object3D {
   items: THREE.Object3D[] = [];
   override traverse(callback: (object: THREE.Object3D) => unknown): void {
     for (const o of this.items) callback(o);

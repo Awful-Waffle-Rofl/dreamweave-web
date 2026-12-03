@@ -161,7 +161,7 @@ import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn, preWorldWarmOn } from './dreamweave/perf/perfSwitch.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
-import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
+import { installHudPrewarm, hudPrewarmDoorStart } from './dreamweave/perf/HudPrewarm.js';
 import { installPreWorldWarm } from './dreamweave/perf/PreWorldWarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
@@ -7209,7 +7209,7 @@ async function main() {
   }) : null;
   // DreamWeave perf (HUD build split, PR 5): warm the HUD's caches while character select is up (null layouts = no dats yet: skipped).
   // W2a: with ?preworldwarm= it also starts while the front door holds the screen.
-  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI, preWorldWarm ? { startWhen: () => frontDoorHandoff.holdsScreen() } : {});
+  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI, hudPrewarmDoorStart(preWorldWarm !== null, () => frontDoorHandoff.holdsScreen()));
 
   // NO-DEAD-ENDS for older worlds (docs/ac1999-support-scope.md Phase 5):
   // the era fixes the features this page load's world lacks; their controls

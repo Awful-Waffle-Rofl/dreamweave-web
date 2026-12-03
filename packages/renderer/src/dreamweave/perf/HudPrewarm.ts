@@ -310,6 +310,14 @@ export function idleSchedule(run: (deadline?: { timeRemaining(): number }) => vo
   return () => clearTimeout(id);
 }
 
+/**
+ * W2a: the installHudPrewarm options main.ts passes. With the pre-world warm installed (`?preworldwarm=`) the prewarm
+ * also starts while the front door holds the screen (`holdsScreen`, FrontDoorHandoff); otherwise none (unchanged).
+ */
+export function hudPrewarmDoorStart(preWorldWarm: boolean, holdsScreen: () => boolean): Partial<HudPrewarmDeps> {
+  return preWorldWarm ? { startWhen: holdsScreen } : {};
+}
+
 /** The slice of GameUI the install reads. */
 export interface HudPrewarmGame {
   readonly ui: HudPrewarmScreens;

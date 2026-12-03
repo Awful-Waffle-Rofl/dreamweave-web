@@ -111,7 +111,17 @@ export const REFRESH_DELAY_MS = ACE_RELEASE_MS;
 
 export class FrontDoorHandoff {
   private door: HandoffDoor | null = null;
-  private phase: HandoffPhase = 'door';
+  private phaseNow: HandoffPhase = 'door';
+  private readonly phaseListeners = new Set<(phase: HandoffPhase) => void>();
+  /** Every phase change is announced (onPhase): dreamweave/perf/PreWorldWarm.ts re-runs on a return to the door. */
+  private get phase(): HandoffPhase { return this.phaseNow; }
+  private set phase(p: HandoffPhase) {
+    if (p === this.phaseNow) return;
+    this.phaseNow = p;
+    for (const fn of [...this.phaseListeners]) {
+      try { fn(p); } catch (e) { console.error('[DreamWeave] a hand-off phase listener threw', e); }
+    }
+  }
   private pending: HandoffLogin | null = null;
   private target: number | null = null;
   private entered: number | null = null;
@@ -153,6 +163,11 @@ export class FrontDoorHandoff {
   preWorld(): boolean { return this.door !== null && (this.phase === 'connecting' || this.phase === 'entering'); }
   /** The door is on screen and the engine has no session (Play not taken yet): late session events are not ours. */
   holdsScreen(): boolean { return this.door !== null && (this.phase === 'door' || this.phase === 'pending'); }
+  /** Call `fn` on every phase change (after it happened); returns the unsubscribe function. */
+  onPhase(fn: (phase: HandoffPhase) => void): () => void {
+    this.phaseListeners.add(fn);
+    return () => { this.phaseListeners.delete(fn); };
+  }
   /** The character Play was pressed on is indoors (its summary card says so); null before Play or with no summary. */
   chosenIndoors(): boolean | null { return this.indoorsHint; }
 

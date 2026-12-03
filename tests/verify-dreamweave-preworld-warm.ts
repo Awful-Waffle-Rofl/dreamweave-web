@@ -20,6 +20,7 @@ import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
+import { BaseTerrainPool } from '../packages/renderer/src/terrain/BaseTerrainPool.js';
 import { LandblockMesh, type LandblockData } from '../packages/renderer/src/terrain/LandblockMesh.js';
 import type { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import type { TexMerge, TMTerrainDesc, RoadAlphaMap, TerrainAlphaMap } from '@ac/dat-parser/file-types/RegionDesc.js';
@@ -27,14 +28,20 @@ import { FrontDoorHandoff, type HandoffDoor } from '../packages/renderer/src/dre
 import type { CharacterSlot, Session } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import type { CharacterSummary } from '../packages/renderer/src/dreamweave/select/summaries.js';
 import { ProgramRetention, type RetainableProgram } from '../packages/renderer/src/scene/ProgramRetention.js';
-import { programSignature, PARALLEL_COMPILE_EXT } from '../packages/renderer/src/scene/RendererWarmup.js';
+import { programSignature, PARALLEL_COMPILE_EXT, WarmBatchRoot } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import {
-  installPreWorldWarm, PRE_WORLD_WARM_POLL_MS, PRE_WORLD_WARM_PARK_MS, type PreWorldWarm, type PreWorldWarmDeps,
+  installPreWorldWarm, PRE_WORLD_WARM_POLL_MS, PRE_WORLD_WARM_MAX_DEFERS, PRE_WORLD_WARM_SLICE_MS,
+  type PreWorldWarm, type PreWorldWarmDeps, type PreWorldDeadline,
 } from '../packages/renderer/src/dreamweave/perf/PreWorldWarm.js';
 import { perfSwitchOn, PRE_WORLD_WARM_DREAMWEAVE_DEFAULT } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 
 const GUID = 1342177282;
+/** The rig's program units: the sky's 3 distinct drawables (a 4th shares a material), the marker's 1, 4 terrain probes. */
+const SKY_UNITS = 3;
+const MARKER_UNITS = 1;
+const PROBES = 4;
+const PROGRAM_UNITS = SKY_UNITS + MARKER_UNITS + PROBES;
 const ticks = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise<void>((r) => setTimeout(r, 0)); };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -122,7 +129,7 @@ const session = (indoors?: boolean): Session => ({
 });
 const slot: CharacterSlot = { guid: GUID, name: "Tal'mor", deleted: false };
 
-function rig(o: { khr?: boolean; software?: boolean; noDoor?: boolean; renderer?: 'none' } = {}) {
+function rig(o: { khr?: boolean; software?: boolean; noDoor?: boolean; renderer?: 'none'; keysFlip?: boolean } = {}) {
   const { renderer, stub } = createStubRenderer(64, 64, { extensions: o.khr ? [PARALLEL_COMPILE_EXT] : [] });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
@@ -130,9 +137,15 @@ function rig(o: { khr?: boolean; software?: boolean; noDoor?: boolean; renderer?
   scene.add(new THREE.AmbientLight(0xffffff, 0.3));
   for (let i = 0; i < 3; i++) scene.add(new THREE.PointLight(0xffffff, 0, 10));
   const tr = terrain(scene);
-  // The sky group and the quest-marker warm object hang in the scene, as main.ts adds them.
+  // The sky group and the quest-marker warm object hang in the scene, as main.ts adds them. The sky holds three
+  // materials (one shared by two meshes) and a light of its own, which a compile rooted at the group would count twice.
   const sky = new THREE.Group();
-  sky.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), applyRetailLighting(new THREE.MeshLambertMaterial({ color: 0x8899aa }), 'object')));
+  const skyLambert = applyRetailLighting(new THREE.MeshLambertMaterial({ color: 0x8899aa }), 'object');
+  sky.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), skyLambert));
+  sky.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x223344, transparent: true })));
+  sky.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshPhongMaterial({ color: 0x445566 })));
+  sky.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), skyLambert));
+  sky.add(new THREE.PointLight(0xffffff, 0, 5));
   scene.add(sky);
   const marker = new THREE.Group();
   marker.add(new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshBasicMaterial({ color: 0xffcc00 })));
@@ -146,7 +159,10 @@ function rig(o: { khr?: boolean; software?: boolean; noDoor?: boolean; renderer?
 
   const retention = new ProgramRetention(() => renderer.info.programs as unknown as RetainableProgram[]);
   const retainSpy = vi.fn(() => { retention.retainNew(); });
-  const world = { keysReady: false, gameStarted: false, tunnel: false, software: o.software ?? false, hidden: false, lost: false };
+  const world = {
+    keysReady: false, gameStarted: false, tunnel: false, software: o.software ?? false, hidden: false, lost: false,
+    input: false, deadline: undefined as PreWorldDeadline | undefined,
+  };
   // The context-loss probe main.ts's real renderer answers through getContext().
   const realGetContext = renderer.getContext.bind(renderer);
   (renderer as unknown as { getContext: () => unknown }).getContext = () => {
@@ -161,17 +177,36 @@ function rig(o: { khr?: boolean; software?: boolean; noDoor?: boolean; renderer?
     keysReady: () => world.keysReady, sky: () => sky, marker: () => marker,
     retainPrograms: retainSpy,
     gameStarted: () => world.gameStarted, tunnelOpen: () => world.tunnel, software: () => world.software,
-    hidden: () => world.hidden,
+    hidden: () => world.hidden, inputPending: () => world.input,
     now: () => clock,
-    schedule: (run) => { const e = { run: () => run(), cancelled: false }; idle.push(e); return () => { e.cancelled = true; }; },
+    schedule: (run) => { const e = { run: () => run(world.deadline), cancelled: false }; idle.push(e); return () => { e.cancelled = true; }; },
     setTimer: (fn, ms) => { const e = { fn, ms, cancelled: false }; timers.push(e); return () => { e.cancelled = true; }; },
   };
   const initTexture = vi.spyOn(renderer, 'initTexture');
-  const compile = vi.spyOn(renderer, 'compile');
+  /** What each compile was handed: the root's items (a WarmBatchRoot) and whether the root itself holds a light. */
+  const compiled: Array<{ items: THREE.Object3D[]; rootLights: number; target: THREE.Object3D | null | undefined }> = [];
+  const realCompile = renderer.compile.bind(renderer);
+  const compile = vi.spyOn(renderer, 'compile').mockImplementation(((root: THREE.Object3D, cam: THREE.Camera, target?: THREE.Scene | null) => {
+    let rootLights = 0;
+    root.traverseVisible((x) => { if ((x as THREE.Light).isLight) rootLights++; });
+    compiled.push({ items: root instanceof WarmBatchRoot ? [...root.items] : [root], rootLights, target });
+    return realCompile(root, cam, target);
+  }) as never);
   const compileAsync = vi.spyOn(renderer, 'compileAsync');
+  /** keysReady; with keysFlip it also changes what the keys are, as the real flip does (the pinned light total, the gfx key). */
+  const keys = () => {
+    world.keysReady = true;
+    if (!o.keysFlip) return;
+    for (let i = 0; i < 2; i++) scene.add(new THREE.PointLight(0xffffff, 0, 10));
+    for (const m of new Set(tr.warmProbes().map((p) => p.material as THREE.Material))) {
+      const base = m.customProgramCacheKey.bind(m);
+      m.customProgramCacheKey = () => `${base()}|gfx`;
+      m.needsUpdate = true;
+    }
+  };
   const job: PreWorldWarm = installPreWorldWarm(deps);
   const r = {
-    renderer, stub, scene, camera, tr, sky, marker, handoff, retention, retainSpy, world, job, idle, timers, initTexture, compile, compileAsync,
+    renderer, stub, scene, camera, tr, sky, marker, handoff, retention, retainSpy, world, job, idle, timers, initTexture, compile, compileAsync, compiled, keys,
     advance(ms: number) { clock += ms; },
     /** Run one pending idle slice (false when none). Each slice costs 1 ms of fake time. */
     slice(): boolean {
@@ -182,6 +217,8 @@ function rig(o: { khr?: boolean; software?: boolean; noDoor?: boolean; renderer?
     },
     slices(max = 500): number { let n = 0; while (n < max && r.slice()) n++; return n; },
     /** One watcher period: the pending watcher timer fires. */
+    /** Timers still pending (not cancelled). */
+    liveTimers(): number { return timers.filter((t) => !t.cancelled).length; },
     tick(): void {
       const live = timers.filter((t) => !t.cancelled);
       timers.length = 0;
@@ -264,38 +301,58 @@ describe('(c) unit 2: programs only after keys-ready', () => {
     expect(r.job.readings.keysReadyAtMs).toBeNull();
   });
 
-  it('keys-ready: the sky, the marker, then one probe per base terrain material, one compile per slice; then done', () => {
+  it('keys-ready: the sky\'s drawables (one per distinct material), the marker, then one probe per base terrain material, one per slice; then done', () => {
     const r = rig();
     r.settle();
     r.world.keysReady = true;
     r.tick(); // the watcher notices and resumes
     expect(r.job.readings.keysReadyAtMs).not.toBeNull();
-    const before = r.compile.mock.calls.length;
+    const skyMeshes = r.sky.children.filter((c) => (c as THREE.Mesh).isMesh);
     r.slice();
-    expect(r.compile.mock.calls.length - before).toBe(1);
-    expect(r.compile.mock.calls[before][0]).toBe(r.sky);
-    r.slice();
-    expect(r.compile.mock.calls[before + 1][0]).toBe(r.marker);
+    expect(r.compiled).toHaveLength(1);
+    expect(r.compiled[0].items).toEqual([skyMeshes[0]]);
     r.settle();
-    const probes = r.compile.mock.calls.slice(before + 2).map((c) => c[0] as THREE.Mesh);
-    expect(probes).toHaveLength(4); // terrain types 1, 2, 0x10, 0x20 (no reduced-LOD materials yet)
-    for (const [i, p] of probes.entries()) {
-      expect(p.parent).toBeNull(); // never attached
-      expect(r.compile.mock.calls[before + 2 + i][2]).toBe(r.scene); // the scene's lights key it
-    }
+    expect(r.compiled.map((c) => c.items.length)).toEqual(new Array(PROGRAM_UNITS).fill(1));
+    expect(r.compiled.slice(0, SKY_UNITS).map((c) => c.items[0])).toEqual(skyMeshes.slice(0, 3)); // the 4th shares the 1st's material
+    expect(r.compiled[SKY_UNITS].items[0].parent).toBe(r.marker);
+    const probes = r.compiled.slice(SKY_UNITS + MARKER_UNITS).map((c) => c.items[0] as THREE.Mesh);
+    expect(probes).toHaveLength(PROBES); // terrain types 1, 2, 0x10, 0x20 (no reduced-LOD materials yet)
+    for (const p of probes) expect(p.parent).toBeNull(); // never attached
+    for (const c of r.compiled) expect(c.target).toBe(r.scene); // the scene's lights key it
     expect(r.stub.log.programsCreated).toBeGreaterThan(0);
     expect(r.job.readings.state).toBe('done');
     expect(r.job.readings.programsBefore).toBe(0);
     expect(r.job.readings.programsAfter).toBe(r.renderer.info.programs!.length);
   });
 
-  it('without KHR_parallel_shader_compile each new program\'s link is waited for in its own slice', () => {
+  it('without KHR_parallel_shader_compile each new program\'s link is waited for, at most one link wait per slice', () => {
+    const r = rig();
+    r.settle();
+    r.world.keysReady = true;
+    r.tick();
+    const perSlice: number[] = [];
+    for (;;) {
+      const w = r.stub.log.linkWaits;
+      if (!r.slice()) break;
+      perSlice.push(r.stub.log.linkWaits - w);
+    }
+    expect(r.job.readings.state).toBe('done');
+    expect(Math.max(...perSlice)).toBeLessThanOrEqual(1);
+    expect(perSlice.filter((n) => n === 1).length).toBeGreaterThanOrEqual(3); // the sky's three materials, one each
+    expect(r.stub.log.linkWaits).toBe(r.stub.log.programsCreated);
+  });
+
+  it('each compile root carries no light of its own and holds only the unit\'s drawable (the sky\'s own light is not counted twice)', () => {
     const r = rig();
     r.settle();
     r.world.keysReady = true;
     r.tick();
     r.settle();
-    expect(r.stub.log.linkWaits).toBe(r.stub.log.programsCreated);
+    expect(r.compiled).toHaveLength(PROGRAM_UNITS);
+    for (const c of r.compiled) {
+      expect(c.rootLights).toBe(0);
+      expect(c.items.every((x) => !(x as THREE.Light).isLight && (x as THREE.Mesh).isMesh)).toBe(true);
+    }
   });
 
   it('with KHR_parallel_shader_compile it uses compileAsync and waits for no link', () => {
@@ -305,13 +362,16 @@ describe('(c) unit 2: programs only after keys-ready', () => {
     r.tick();
     r.settle();
     expect(r.compile).toHaveBeenCalled(); // compileAsync's own synchronous half
-    expect(r.compileAsync).toHaveBeenCalledTimes(2 + 4);
+    expect(r.compileAsync).toHaveBeenCalledTimes(PROGRAM_UNITS);
     expect(r.job.readings.state).toBe('done');
   });
 });
 
 describe('(d) the terrain probe hits the program the real pool mesh draws with', () => {
-  it('programSignature and the geometry attributes match the base pool mesh of the same material', () => {
+  // The probe carries the pool mesh's own material object, so the material half of programSignature matches by
+  // construction; what this pins is the OBJECT half (object kind, attributes) and the object flags. Whether the keys
+  // the probe compiles under are the arrival's keys is the keys-flip case below.
+  it('the probe matches the base pool mesh of the same material on every object-derived program input', () => {
     const scene = new THREE.Scene();
     const tr = terrain(scene);
     tr.update(0x40 * 192 + 96, 0x40 * 192 + 96);
@@ -347,6 +407,30 @@ describe('(d) the terrain probe hits the program the real pool mesh draws with',
     expect(r.renderer.info.programs!.length).toBe(programs);
   });
 
+  it('keys flip at keys-ready (more point lights, a gfx cache-key suffix): after the job the pool meshes still create no program', () => {
+    const r = rig({ keysFlip: true });
+    r.settle();
+    r.keys();
+    r.tick();
+    r.settle();
+    expect(r.job.readings.state).toBe('done');
+    r.tr.update(0x40 * 192 + 96, 0x40 * 192 + 96);
+    const created = r.stub.log.programsCreated;
+    for (const mesh of r.tr.baseTerrainPool.meshes) r.renderer.compile(mesh, r.camera, r.scene);
+    expect(r.stub.log.programsCreated).toBe(created);
+  });
+
+  it('control for the flip: programs compiled under the old keys miss once the keys flip', () => {
+    const r = rig({ keysFlip: true });
+    r.job.dispose();
+    r.tr.update(0x40 * 192 + 96, 0x40 * 192 + 96);
+    for (const mesh of r.tr.baseTerrainPool.meshes) r.renderer.compile(mesh, r.camera, r.scene);
+    r.keys();
+    const created = r.stub.log.programsCreated;
+    for (const mesh of r.tr.baseTerrainPool.meshes) r.renderer.compile(mesh, r.camera, r.scene);
+    expect(r.stub.log.programsCreated).toBeGreaterThan(created);
+  });
+
   it('control: without the job, the same compile of the pool meshes does create programs', () => {
     const r = rig();
     r.job.dispose();
@@ -364,7 +448,7 @@ describe('(e) retention', () => {
     r.world.keysReady = true;
     r.tick();
     r.settle();
-    expect(r.retainSpy).toHaveBeenCalledTimes(2 + 4);
+    expect(r.retainSpy).toHaveBeenCalledTimes(PROGRAM_UNITS);
     expect(r.retention.size).toBe(r.renderer.info.programs!.length);
     for (const p of r.renderer.info.programs as unknown as RetainableProgram[]) expect(p.usedTimes).toBeGreaterThanOrEqual(2);
   });
@@ -380,8 +464,8 @@ describe('(f) the tunnel ends the round', () => {
     r.slice();
     expect(r.job.readings.state).toBe('stopped');
     expect(r.job.readings.tunnelAtMs).not.toBeNull();
-    // 5 textures left, plus the program units not queued yet: sky, marker and 4 probes.
-    expect(r.job.readings.pendingAtTunnel).toBe(set.length - 2 + 2 + 4);
+    // 5 textures left, plus the program units not queued yet: the sky's 3, the marker's 1 and 4 probes.
+    expect(r.job.readings.pendingAtTunnel).toBe(set.length - 2 + PROGRAM_UNITS);
     const calls = r.initTexture.mock.calls.length;
     r.world.keysReady = true;
     r.settle();
@@ -389,15 +473,16 @@ describe('(f) the tunnel ends the round', () => {
     expect(r.compile).not.toHaveBeenCalled();
   });
 
-  it('a tunnel while waiting for keys: the watcher ends the round; a round done first reads pendingAtTunnel 0', () => {
+  it('a tunnel while waiting for keys: the watcher ends the round; a round done first (in B) reads pendingAtTunnel 0', async () => {
     const r = rig();
     r.settle();
     r.world.tunnel = true;
     r.tick();
     expect(r.job.readings.state).toBe('stopped');
-    expect(r.job.readings.pendingAtTunnel).toBe(2 + 4);
+    expect(r.job.readings.pendingAtTunnel).toBe(PROGRAM_UNITS);
 
     const d = rig();
+    await d.play(); // keys are set only after Play (window B), where the round ends before the world
     d.settle();
     d.world.keysReady = true;
     d.tick();
@@ -446,7 +531,7 @@ describe('(g) the door\'s indoors hint', () => {
     r.tick();
     r.settle();
     expect(r.job.readings.state).toBe('done');
-    expect(r.compile).toHaveBeenCalledTimes(2 + 4);
+    expect(r.compile).toHaveBeenCalledTimes(PROGRAM_UNITS);
   });
 
   it('an indoors hint mid-way drops the textures not uploaded yet', async () => {
@@ -580,14 +665,13 @@ describe('(j) windows, the return to the door, readings', () => {
     r.world.gameStarted = true;
     r.world.tunnel = false;
     r.tick();
-    expect(r.timers.at(-1)?.ms).toBe(PRE_WORLD_WARM_PARK_MS); // parked in the world
+    expect(r.liveTimers()).toBe(0); // nothing polls in the world
     expect(r.job.readings.rounds).toBe(1);
-    // Logout: the world is torn down and the door comes back.
+    // Logout: the world is torn down and the door comes back; the hand-off's phase change starts the round.
     r.world.gameStarted = false;
     r.handoff.leaving();
     void r.handoff.takeLogin();
     expect(r.handoff.holdsScreen()).toBe(true);
-    r.tick();
     expect(r.job.readings.rounds).toBe(2);
     expect(r.job.readings.state).toBe('running');
     r.settle();
@@ -613,7 +697,7 @@ describe('(j) windows, the return to the door, readings', () => {
     r.settle();
     for (let i = 0; i < 10; i++) r.tick();
     expect(r.job.readings.rounds).toBe(1);
-    expect(r.timers.at(-1)?.ms).toBe(PRE_WORLD_WARM_POLL_MS);
+    expect(r.liveTimers()).toBe(0); // done on the door: nothing polls until the hand-off's phase changes
   });
 
   it('without a door (a URL login) it still warms, window D until keys-ready and B after', () => {
@@ -631,5 +715,130 @@ describe('(j) windows, the return to the door, readings', () => {
       'keysReadyAtMs', 'maxSliceMs', 'pendingAtTunnel', 'programsAfter', 'programsBefore', 'rounds', 'slices', 'state',
       'texturesUploaded', 'tunnelAtMs', 'window', 'workMs',
     ]);
+  });
+});
+
+describe('(k) idle deadline and pending input (the door\'s forms are live in window D)', () => {
+  it('a short idle deadline defers the unit; a timed-out one runs it', () => {
+    const r = rig();
+    r.world.deadline = { timeRemaining: () => 0.1, didTimeout: false };
+    r.slice();
+    expect(r.initTexture).not.toHaveBeenCalled();
+    expect(r.idle.filter((e) => !e.cancelled)).toHaveLength(1); // rescheduled
+    r.world.deadline = { timeRemaining: () => 0.1, didTimeout: true };
+    r.slice();
+    expect(r.initTexture).toHaveBeenCalledTimes(1);
+  });
+
+  it('a kind never measured needs the full slice budget; once measured, its estimate decides', () => {
+    const r = rig();
+    r.world.deadline = { timeRemaining: () => PRE_WORLD_WARM_SLICE_MS - 0.5, didTimeout: false };
+    r.slice();
+    expect(r.initTexture).not.toHaveBeenCalled();
+    r.world.deadline = { timeRemaining: () => PRE_WORLD_WARM_SLICE_MS, didTimeout: false };
+    r.slice();
+    expect(r.initTexture).toHaveBeenCalledTimes(1);
+    // The rig's units cost 0 ms of its clock, so the texture estimate is now 0: any grant fits.
+    r.world.deadline = { timeRemaining: () => 0.1, didTimeout: false };
+    r.slice();
+    expect(r.initTexture).toHaveBeenCalledTimes(2);
+  });
+
+  it('cannot starve: after PRE_WORLD_WARM_MAX_DEFERS deferrals in a row the next unit runs', () => {
+    const r = rig();
+    r.world.deadline = { timeRemaining: () => 0, didTimeout: false };
+    for (let i = 0; i < PRE_WORLD_WARM_MAX_DEFERS; i++) r.slice();
+    expect(r.initTexture).not.toHaveBeenCalled();
+    r.slice();
+    expect(r.initTexture).toHaveBeenCalledTimes(1);
+  });
+
+  it('pending input defers the unit, and the same bound applies', () => {
+    const r = rig();
+    r.world.input = true;
+    for (let i = 0; i < PRE_WORLD_WARM_MAX_DEFERS; i++) r.slice();
+    expect(r.initTexture).not.toHaveBeenCalled();
+    r.slice();
+    expect(r.initTexture).toHaveBeenCalledTimes(1);
+    r.world.input = false;
+    r.slice();
+    expect(r.initTexture).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('(l) the watcher polls only while it has something to notice', () => {
+  it('waiting for keys: one timer at PRE_WORLD_WARM_POLL_MS', () => {
+    const r = rig();
+    r.settle();
+    expect(r.job.readings.state).toBe('waiting');
+    expect(r.liveTimers()).toBe(1);
+    expect(r.timers.filter((t) => !t.cancelled)[0].ms).toBe(PRE_WORLD_WARM_POLL_MS);
+    expect(PRE_WORLD_WARM_POLL_MS).toBe(250);
+  });
+
+  it('failed: nothing polls', () => {
+    const r = rig();
+    r.settle();
+    r.world.keysReady = true;
+    r.compile.mockImplementation((() => { throw new Error('boom'); }) as never);
+    r.tick();
+    r.settle();
+    expect(r.job.readings.state).toBe('failed');
+    expect(r.liveTimers()).toBe(0);
+    r.job.stop(); // onEnterWorld still calls stop(): it must not start a watcher on a failed job
+    expect(r.liveTimers()).toBe(0);
+  });
+
+  it('done in window B: it polls until the tunnel is seen, then stops', async () => {
+    const r = rig();
+    await r.play();
+    r.settle();
+    r.world.keysReady = true;
+    r.tick();
+    r.settle();
+    expect(r.job.readings.state).toBe('done');
+    expect(r.liveTimers()).toBe(1);
+    r.world.tunnel = true;
+    r.tick();
+    expect(r.job.readings.tunnelAtMs).not.toBeNull();
+    expect(r.job.readings.pendingAtTunnel).toBe(0);
+    expect(r.liveTimers()).toBe(0);
+  });
+});
+
+describe('(n) FrontDoorHandoff.onPhase', () => {
+  it('announces each phase change once, after it happened; unsubscribe stops it', async () => {
+    const r = rig();
+    const seen: string[] = [];
+    const off = r.handoff.onPhase((p) => seen.push(`${p}:${r.handoff.state()}`));
+    await r.play();
+    r.handoff.characterList([{ id: String(GUID), name: "Tal'mor", deleteTime: 0 }], { resuming: false });
+    r.handoff.worldEntered();
+    off();
+    r.handoff.leaving();
+    void r.handoff.takeLogin();
+    expect(seen).toEqual(['pending:pending', 'connecting:connecting', 'entering:entering', 'world:world']);
+  });
+
+  it('Play (door -> pending) after a round finished on the door starts no new round; only a return to the door does', async () => {
+    const r = rig();
+    r.settle();
+    r.world.keysReady = true;
+    r.tick();
+    r.settle();
+    expect(r.job.readings.state).toBe('done');
+    await r.play();
+    expect(r.job.readings.rounds).toBe(1);
+  });
+});
+
+describe('(m) warmProbeCount', () => {
+  it('equals the number of probes warmProbes builds, and builds none', () => {
+    const tr = terrain(new THREE.Scene());
+    const spy = vi.spyOn(BaseTerrainPool, 'probeMesh');
+    expect(tr.warmProbeCount()).toBe(PROBES);
+    expect(spy).not.toHaveBeenCalled();
+    expect(tr.warmProbes()).toHaveLength(tr.warmProbeCount());
+    spy.mockRestore();
   });
 });
