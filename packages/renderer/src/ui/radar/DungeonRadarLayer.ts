@@ -14,7 +14,7 @@
  * Screen convention is projectBlip's (ui/radar/RadarView.ts): dx east, dz SOUTH, heading in compass radians
  * (0 = north, clockwise). Landblock-local y is north, so dz = -(y - py).
  */
-import { layerTint, type DungeonMap, type DungeonMapCell } from '../maps/dungeonMapModel.js';
+import { layerTint, SLICE_MIN_REMAINING_MS, type DungeonMap, type DungeonMapCell } from '../maps/dungeonMapModel.js';
 
 /** The part of Path2D the layer builds with (tests inject a recorder). */
 export interface Path2DLike { moveTo(x: number, y: number): void; lineTo(x: number, y: number): void; closePath(): void }
@@ -100,10 +100,17 @@ export class DungeonRadarLayer {
   /** How many times the tint state was recomputed (a perf probe for tests). */
   tintRecomputes = 0;
 
-  constructor(private readonly map: DungeonMap, makePath: () => Path2DLike = () => new Path2D()) {
+  private cellIter: Iterator<DungeonMapCell> | null;
+  private readonly layerSlot: Map<number, number>;
+
+  /**
+   * `deferBake` leaves the cells unbaked: the caller runs `bakeStep` until it returns true (the radar bakes a big dungeon in
+   * time slices). A layer is not meant to be drawn before that; without `deferBake` the constructor bakes everything.
+   */
+  constructor(private readonly map: DungeonMap, private readonly makePath: () => Path2DLike = () => new Path2D(), deferBake = false) {
     this.landblock = map.landblock;
     this.layerList = [...map.layers.keys()];
-    const layerSlot = new Map(this.layerList.map((l, i) => [l, i]));
+    this.layerSlot = new Map(this.layerList.map((l, i) => [l, i]));
     this.shown = this.layerList.map(() => false);
     this.floorCss = this.layerList.map(() => '');
     this.stairsCss = this.layerList.map(() => '');
@@ -114,11 +121,26 @@ export class DungeonRadarLayer {
     this.cols = Math.max(1, Math.floor(map.maxX / BUCKET) - this.gx0 + 1);
     this.rows = Math.max(1, Math.floor(map.maxY / BUCKET) - this.gy0 + 1);
     this.buckets = Array.from({ length: this.cols * this.rows }, () => []);
-    for (const cell of map.cells.values()) {
-      const e = this.bake(cell, makePath, layerSlot.get(cell.layer)!);
+    this.cellIter = map.cells.values();
+    if (!deferBake) this.bakeStep(() => Infinity);
+  }
+
+  /**
+   * Bakes cells (Path2D geometry and bucket entry) until none is left or `timeRemaining()` falls to SLICE_MIN_REMAINING_MS,
+   * at least one per call, so a call overruns its budget by at most one cell. True when every cell is baked.
+   */
+  bakeStep(timeRemaining: () => number): boolean {
+    const it = this.cellIter;
+    if (!it) return true;
+    for (;;) {
+      const n = it.next();
+      if (n.done) { this.cellIter = null; return true; }
+      const cell = n.value;
+      const e = this.bake(cell, this.makePath, this.layerSlot.get(cell.layer)!);
       const bx0 = Math.floor(cell.minX / BUCKET) - this.gx0; const bx1 = Math.floor(cell.maxX / BUCKET) - this.gx0;
       const by0 = Math.floor(cell.minY / BUCKET) - this.gy0; const by1 = Math.floor(cell.maxY / BUCKET) - this.gy0;
       for (let by = by0; by <= by1; by++) for (let bx = bx0; bx <= bx1; bx++) this.buckets[by * this.cols + bx]!.push(e);
+      if (timeRemaining() <= SLICE_MIN_REMAINING_MS) return false;
     }
   }
 

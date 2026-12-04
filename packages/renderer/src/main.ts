@@ -224,7 +224,7 @@ import { GoArrowRuntime } from './ui/goarrow/goArrowRuntime.js';
 import { UbStore } from './agent/ub/ubSettings.js';
 import { UbMaps } from './ui/maps/UbMaps.js';
 import { createUbMapHost } from './ui/maps/ubMapHost.js';
-import { buildDungeonMap, type DungeonMapSource } from './ui/maps/dungeonMapModel.js';
+import { createDungeonMapBuilder, type DungeonMapSource } from './ui/maps/dungeonMapModel.js';
 import { DungeonRadarLayer } from './ui/radar/DungeonRadarLayer.js';
 import { DungeonLayerBuilder, RadarDungeonInput, RadarDungeonTracker } from './ui/radar/radarDungeonTracker.js';
 import { RadarWeaponState, radarFeedRange } from './ui/radar/radarWeaponState.js';
@@ -21456,18 +21456,21 @@ async function main() {
 
   // The square radar's dungeon map (ui/radar/radarDungeonTracker.ts). It reads the cells through the renderers directly, not
   // through the UB maps host, which exists only where the plugin surfaces are allowed. The map is built off the frame: the
-  // landblock's cells are made resident first (the UB window's ensureDungeon), then built and baked in an idle task.
+  // landblock's cells are made resident first (the UB window's ensureDungeon), then built and baked in idle-time slices (no long task).
   const radarDungeonSource: DungeonMapSource = {
     cellIds: (lb) => dungeonRenderer.findInteriorCells(lb),
     cell: (id) => envCellRenderer.getCellCollisionData(id),
   };
   const radarDungeonBuilder = new DungeonLayerBuilder({
     ensure: worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined,
-    buildMap: (lb) => buildDungeonMap(lb, radarDungeonSource),
-    makeLayer: (map) => new DungeonRadarLayer(map),
+    createMapBuilder: (lb) => createDungeonMapBuilder(lb, radarDungeonSource),
+    makeLayer: (map) => new DungeonRadarLayer(map, undefined, true), // baked in slices by the builder
+    // One slice per idle period (timeRemaining), so a big dungeon builds across frames instead of in one long task. A slice the
+    // browser forced after the timeout (a busy page has no idle time) and the setTimeout fallback get 4 ms, so it still advances.
     schedule: (run) => {
-      const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-      if (ric) ric(run, { timeout: 500 }); else setTimeout(run, 0);
+      const fixed = (): void => { const end = performance.now() + 4; run(() => end - performance.now()); };
+      const ric = (globalThis as { requestIdleCallback?: (cb: (d: { didTimeout: boolean; timeRemaining(): number }) => void, o?: { timeout: number }) => number }).requestIdleCallback;
+      if (ric) ric((d) => { if (d.didTimeout) fixed(); else run(() => d.timeRemaining()); }, { timeout: 200 }); else setTimeout(fixed, 0);
     },
   });
   const radarDungeons = new RadarDungeonInput(

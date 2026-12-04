@@ -107,27 +107,58 @@ describe('RadarDungeonTracker', () => {
 
 describe('DungeonLayerBuilder', () => {
   const map = (lb: number) => ({ landblock: lb }) as unknown as DungeonMap;
-  function make(opts: { ensure?: (lb: number) => Promise<unknown> | undefined } = {}) {
-    const queue: Array<() => void> = [];
-    const mapsBuilt: number[] = [];
+  type Run = (timeRemaining: () => number) => void;
+  /** A map builder that is pending for `mapSteps - 1` steps, then done; a layer that bakes over `bakeSteps` steps. */
+  function make(opts: { ensure?: (lb: number) => Promise<unknown> | undefined; mapSteps?: number; bakeSteps?: number; emptyMap?: boolean } = {}) {
+    const queue: Run[] = [];
+    const log: string[] = [];
+    const mapSteps = opts.mapSteps ?? 1;
+    const bakeSteps = opts.bakeSteps ?? 1;
     const b = new DungeonLayerBuilder({
       ensure: opts.ensure,
-      buildMap: (lb) => { mapsBuilt.push(lb); return map(lb); },
-      makeLayer: (m) => layerFor(m.landblock),
+      createMapBuilder: (lb) => {
+        let n = 0;
+        return { step: () => { log.push(`map ${lb.toString(16)}`); return ++n < mapSteps ? 'pending' : opts.emptyMap ? null : map(lb); } };
+      },
+      makeLayer: (m) => {
+        let n = 0;
+        return { landblock: m.landblock, bakeStep: () => { log.push(`bake ${m.landblock.toString(16)}`); return ++n >= bakeSteps; } } as unknown as DungeonRadarLayer;
+      },
       schedule: (run) => { queue.push(run); },
     });
-    return { b, queue, mapsBuilt, flush: () => { while (queue.length) queue.shift()!(); } };
+    const tr = () => 10;
+    return { b, queue, log, tr, runOne: () => queue.shift()!(tr), flush: () => { while (queue.length) queue.shift()!(tr); } };
   }
   const tick = () => new Promise((r) => setTimeout(r, 0));
 
-  it('the first request returns null and bakes in the scheduled task, not in the frame', () => {
-    const { b, queue, mapsBuilt, flush } = make();
+  it('the first request returns null and builds in scheduled slices, not in the frame', () => {
+    const { b, queue, log, flush } = make({ mapSteps: 3, bakeSteps: 2 });
     expect(b.request(0x01f60000)).toBeNull();
-    expect(mapsBuilt).toEqual([]);
+    expect(log).toEqual([]);
     expect(queue).toHaveLength(1);
     flush();
+    expect(log).toEqual(['map 1f60000', 'map 1f60000', 'map 1f60000', 'bake 1f60000', 'bake 1f60000']);
     expect(b.request(0x01f60000)?.landblock).toBe(0x01f60000);
-    expect(mapsBuilt).toEqual([0x01f60000]);
+  });
+
+  it('each slice is its own scheduled task: one map or bake step per slice when the budget is spent', () => {
+    const { b, queue, runOne } = make({ mapSteps: 4, bakeSteps: 3 });
+    b.request(0x01f60000);
+    let slices = 0;
+    while (queue.length) { runOne(); slices++; }
+    expect(slices).toBe(4 + 3 - 1); // the slice that finishes the map also starts the bake
+  });
+
+  it('the layer is not returned until its bake is complete', () => {
+    const { b, runOne, queue } = make({ bakeSteps: 3 });
+    b.request(0x01f60000);
+    runOne();
+    expect(b.request(0x01f60000)).toBeNull(); // map done, bake step 1 of 3
+    runOne();
+    expect(b.request(0x01f60000)).toBeNull();
+    runOne();
+    expect(queue).toHaveLength(0);
+    expect(b.request(0x01f60000)?.landblock).toBe(0x01f60000);
   });
 
   it('repeated requests for the same landblock never start a second build', () => {
@@ -139,15 +170,15 @@ describe('DungeonLayerBuilder', () => {
   it('waits for the landblock to be made resident before it builds', async () => {
     let resolveEnsure!: () => void;
     const ensured: number[] = [];
-    const { b, queue, mapsBuilt } = make({ ensure: (lb) => { ensured.push(lb); return new Promise<void>((r) => { resolveEnsure = r; }); } });
+    const { b, queue, log } = make({ ensure: (lb) => { ensured.push(lb); return new Promise<void>((r) => { resolveEnsure = r; }); } });
     b.request(0x01f60000);
     await tick();
     expect(queue).toHaveLength(0);
     resolveEnsure();
     await tick();
     expect(queue).toHaveLength(1);
-    queue.shift()!();
-    expect(mapsBuilt).toEqual([0x01f60000]);
+    queue.shift()!(() => 10);
+    expect(log).toEqual(['map 1f60000', 'bake 1f60000']);
     expect(ensured).toEqual([0x01f60000]);
   });
 
@@ -158,57 +189,86 @@ describe('DungeonLayerBuilder', () => {
     expect(queue).toHaveLength(1);
   });
 
-  it('a build for a landblock left meanwhile is discarded', () => {
-    const { b, queue, mapsBuilt } = make();
+  it('a build abandoned on landblock change stops at its next slice and is never returned', () => {
+    const { b, queue, log, runOne } = make({ mapSteps: 3 });
     b.request(0x01f60000);
-    b.request(0x02a30000);
-    queue.splice(0).forEach((run) => run());
-    expect(mapsBuilt).toEqual([0x02a30000]);
+    runOne(); // A: map step 1 of 3, pending
+    b.request(0x02a30000); // the player moved to B
+    const stale = queue.length;
+    expect(stale).toBe(2); // A's next slice and B's first
+    log.length = 0;
+    while (queue.length) runOne();
+    expect(log.some((l) => l === 'map 1f60000' || l === 'bake 1f60000')).toBe(false); // A did no more work
     expect(b.request(0x02a30000)?.landblock).toBe(0x02a30000);
   });
 
+  it('an abandoned build in its bake phase is never returned either', () => {
+    const { b, queue, runOne, log } = make({ bakeSteps: 5 });
+    b.request(0x01f60000);
+    runOne(); // map done, bake 1 of 5
+    b.release();
+    log.length = 0;
+    while (queue.length) runOne();
+    expect(log).toEqual([]);
+    expect(b.request(0x01f60000)).toBeNull(); // a fresh request starts over
+  });
+
   it('release cancels a build in flight and forgets the layer', () => {
-    const { b, queue, mapsBuilt, flush } = make();
+    const { b, flush, log } = make();
     b.request(0x01f60000);
     b.release();
     flush();
-    expect(mapsBuilt).toEqual([]);
+    expect(log).toEqual([]);
     b.request(0x01f60000);
     flush();
     expect(b.request(0x01f60000)).not.toBeNull();
   });
 
   it('a map with no cells (null) leaves the radar without one and is not rebuilt every frame', () => {
-    const queue: Array<() => void> = [];
-    let builds = 0;
-    const b = new DungeonLayerBuilder({ buildMap: () => { builds++; return null; }, makeLayer: () => { throw new Error('unused'); }, schedule: (r) => queue.push(r) });
+    const { b, flush, log } = make({ emptyMap: true });
     b.request(0x01f60000);
-    queue.shift()!();
+    flush();
     for (let i = 0; i < 10; i++) expect(b.request(0x01f60000)).toBeNull();
-    expect(builds).toBe(1);
+    expect(log).toEqual(['map 1f60000']);
   });
 
   it('a throwing builder does not escape into the frame', () => {
-    const queue: Array<() => void> = [];
-    const b = new DungeonLayerBuilder({ buildMap: () => { throw new Error('bad cell'); }, makeLayer: () => { throw new Error('unused'); }, schedule: (r) => queue.push(r) });
+    const queue: Run[] = [];
+    const b = new DungeonLayerBuilder({
+      createMapBuilder: () => ({ step: () => { throw new Error('bad cell'); } }),
+      makeLayer: () => { throw new Error('unused'); },
+      schedule: (r) => queue.push(r),
+    });
     b.request(0x01f60000);
-    expect(() => queue.shift()!()).not.toThrow();
+    expect(() => queue.shift()!(() => 10)).not.toThrow();
     expect(b.request(0x01f60000)).toBeNull();
   });
 
-  it('works end to end behind the tracker: A -> B -> A bakes three times, each only once', () => {
-    const { b, queue, mapsBuilt } = make();
+  it('works end to end behind the tracker: A -> B -> A builds three times, each only once', () => {
+    const { b, flush, log } = make({ mapSteps: 2, bakeSteps: 2 });
     const t = new RadarDungeonTracker((lb) => b.request(lb), () => b.release());
     expect(t.update(DUNGEON_A, 0)).toBeNull();
-    queue.shift()!();
+    flush();
     expect(t.update(DUNGEON_A, 0)?.landblock).toBe(0x01f60000);
     expect(t.update(DUNGEON_B, 0)).toBeNull();
-    queue.shift()!();
+    flush();
     expect(t.update(DUNGEON_B, 0)?.landblock).toBe(0x02a30000);
     expect(t.update(DUNGEON_A, 0)).toBeNull(); // not B's layer, and A is rebuilt
-    queue.shift()!();
+    flush();
     expect(t.update(DUNGEON_A, 0)?.landblock).toBe(0x01f60000);
-    expect(mapsBuilt).toEqual([0x01f60000, 0x02a30000, 0x01f60000]);
+    expect(log.filter((l) => l.startsWith('bake')).length).toBe(6);
+  });
+
+  it('leaving the dungeon mid-build (tracker release) abandons the build', () => {
+    const { b, queue, runOne, log } = make({ mapSteps: 3 });
+    const t = new RadarDungeonTracker((lb) => b.request(lb), () => b.release());
+    t.update(DUNGEON_A, 0);
+    runOne();
+    t.update(OUTDOORS, null);
+    log.length = 0;
+    while (queue.length) runOne();
+    expect(log).toEqual([]);
+    expect(t.update(DUNGEON_A, 0)).toBeNull();
   });
 });
 

@@ -7,12 +7,14 @@
  * while the builder has nothing yet (null means "not ready", see DungeonLayerBuilder); outdoors, in a building
  * interior or on another landblock drops the layer, so coming back to a landblock never reuses a stale one.
  *
- * DungeonLayerBuilder makes the map off the frame: the landblock's cells are made resident first (the UB
- * Dungeon Maps window does the same: host.ensureDungeon), then the geometry is built and baked in a scheduled
- * task (idle time where the host has it), so a player entering a dungeon never waits on the bake and the radar
- * draws without the map until it is ready. A request made after a newer one (or a release) is discarded.
+ * DungeonLayerBuilder makes the map off the frame and in time slices: the landblock's cells are made resident first
+ * (the UB Dungeon Maps window does the same: host.ensureDungeon), then the geometry is built (createDungeonMapBuilder)
+ * and baked (DungeonRadarLayer.bakeStep) a few cells at a time, each slice in its own scheduled task (idle time where
+ * the host has it), so entering even the biggest dungeon never makes a long task and the radar draws without the map
+ * until it is ready. A build abandoned (another landblock requested, or released) stops at its next slice and its
+ * layer is never returned.
  */
-import { isDungeonCell, type DungeonMap } from '../maps/dungeonMapModel.js';
+import { isDungeonCell, type DungeonMapBuilder, type DungeonMap } from '../maps/dungeonMapModel.js';
 import type { DungeonRadarLayer } from './DungeonRadarLayer.js';
 
 export class RadarDungeonTracker {
@@ -54,12 +56,15 @@ export class RadarDungeonTracker {
 export interface DungeonLayerBuilderDeps {
   /** Makes the landblock's cells resident (UB host.ensureDungeon); undefined when everything is already loaded. */
   ensure?: (landblock: number) => Promise<unknown> | undefined;
-  /** The landblock's dungeon map from the resident cells (buildDungeonMap over the cell source), or null. */
-  buildMap: (landblock: number) => DungeonMap | null;
-  /** The baked layer for a map. */
+  /** The landblock's map builder (createDungeonMapBuilder over the cell source). */
+  createMapBuilder: (landblock: number) => DungeonMapBuilder;
+  /** The layer for a finished map, its bake deferred (`new DungeonRadarLayer(map, undefined, true)`); the builder runs bakeStep. */
   makeLayer: (map: DungeonMap) => DungeonRadarLayer;
-  /** Runs the bake later (requestIdleCallback where available), never inside the frame that asked. */
-  schedule: (run: () => void) => void;
+  /**
+   * Runs one slice later, never inside the frame that asked, with the slice's remaining time in ms
+   * (requestIdleCallback's timeRemaining where available, a few ms otherwise).
+   */
+  schedule: (run: (timeRemaining: () => number) => void) => void;
 }
 
 export class DungeonLayerBuilder {
@@ -75,25 +80,33 @@ export class DungeonLayerBuilder {
     this.landblock = landblock;
     this.layer = null;
     const ticket = ++this.ticket;
-    const bake = (): void => {
-      this.deps.schedule(() => {
-        if (ticket !== this.ticket) return;
-        try {
-          const map = this.deps.buildMap(landblock);
-          this.layer = map ? this.deps.makeLayer(map) : null;
-        } catch {
-          this.layer = null; // a bad cell must not break the frame; the radar just draws without the map
+    let mapBuilder: DungeonMapBuilder | null = null;
+    let baking: DungeonRadarLayer | null = null;
+    const slice = (timeRemaining: () => number): void => {
+      if (ticket !== this.ticket) return; // abandoned: another landblock, or released
+      try {
+        if (!baking) {
+          mapBuilder ??= this.deps.createMapBuilder(landblock);
+          const r = mapBuilder.step(timeRemaining);
+          if (r === 'pending') { this.deps.schedule(slice); return; }
+          if (r === null) return; // no cells: the radar draws without a map
+          baking = this.deps.makeLayer(r);
         }
-      });
+        if (!baking.bakeStep(timeRemaining)) { this.deps.schedule(slice); return; }
+        this.layer = baking;
+      } catch {
+        this.layer = null; // a bad cell must not break the frame; the radar just draws without the map
+      }
     };
+    const start = (): void => this.deps.schedule(slice);
     let pending: Promise<unknown> | undefined;
     try { pending = this.deps.ensure?.(landblock); } catch { pending = undefined; }
-    if (pending) pending.then(bake, bake); // a failed load draws what is resident, as the UB window does
-    else bake();
+    if (pending) pending.then(start, start); // a failed load draws what is resident, as the UB window does
+    else start();
     return null;
   }
 
-  /** Forgets the landblock and cancels a build still in flight. */
+  /** Forgets the landblock and abandons a build still in flight. */
   release(): void {
     this.landblock = null;
     this.layer = null;

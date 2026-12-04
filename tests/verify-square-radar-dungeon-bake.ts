@@ -10,8 +10,9 @@ import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.ts';
 import { Environment } from '../packages/dat-parser/src/file-types/Environment.ts';
-import { buildDungeonMap, isDungeonCell, type DungeonMapSource } from '../packages/renderer/src/ui/maps/dungeonMapModel.ts';
+import { buildDungeonMap, createDungeonMapBuilder, isDungeonCell, type DungeonMap, type DungeonMapSource } from '../packages/renderer/src/ui/maps/dungeonMapModel.ts';
 import { DungeonRadarLayer, type Path2DLike } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.ts';
+import { referenceBuildDungeonMap } from './_harness/dungeonMapReference.ts';
 
 const noPath = (): Path2DLike => ({ moveTo() {}, lineTo() {}, closePath() {} });
 
@@ -81,5 +82,36 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('r
     const q = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]!;
     console.log(`sampled ${ms.length} of ${bySize.length} interior landblocks: median ${q(0.5).ms.toFixed(1)} ms (${q(0.5).cells} cells), p90 ${q(0.9).ms.toFixed(1)} ms (${q(0.9).cells} cells), max ${sorted[sorted.length - 1]!.ms.toFixed(1)} ms (${sorted[sorted.length - 1]!.cells} cells)`);
     expect(ms.length).toBeGreaterThan(5);
+  });
+  it('the sliced build and bake of the biggest landblocks equal the ORIGINAL buildDungeonMap, and report the worst single slice', () => {
+    const SLICE_MS = 4;
+    const rows: string[] = [];
+    for (const { lb } of biggest.slice(0, 3)) {
+      const golden = referenceBuildDungeonMap(lb, src)!;
+      const b = createDungeonMapBuilder(lb, src);
+      let worstMap = 0; let mapSlices = 0;
+      let r: DungeonMap | null | 'pending';
+      do {
+        const t0 = performance.now();
+        const end = t0 + SLICE_MS;
+        r = b.step(() => end - performance.now());
+        worstMap = Math.max(worstMap, performance.now() - t0); mapSlices++;
+      } while (r === 'pending');
+      const map = r as DungeonMap;
+      expect(map).toEqual(golden);
+      expect([...map.cells.keys()]).toEqual([...golden.cells.keys()]);
+      expect([...map.layers.keys()]).toEqual([...golden.layers.keys()]);
+      const layer = new DungeonRadarLayer(map, noPath, true);
+      let worstBake = 0; let bakeSlices = 0;
+      for (;;) {
+        const t0 = performance.now();
+        const end = t0 + SLICE_MS;
+        const done = layer.bakeStep(() => end - performance.now());
+        worstBake = Math.max(worstBake, performance.now() - t0); bakeSlices++;
+        if (done) break;
+      }
+      rows.push(`lb ${lb.toString(16).padStart(8, '0')} (${golden.cells.size} cells), ${SLICE_MS} ms slices: map ${mapSlices} slices, worst ${worstMap.toFixed(1)} ms; bake ${bakeSlices} slices, worst ${worstBake.toFixed(1)} ms`);
+    }
+    console.log(rows.join('\n'));
   });
 });
