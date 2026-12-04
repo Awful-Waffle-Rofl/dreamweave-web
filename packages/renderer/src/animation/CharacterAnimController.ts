@@ -603,6 +603,7 @@ export class CharacterAnimController {
     // the air (the release's jump_is_allowed refuses that). A charge begun
     // on the ground with the forward command Ready and no sidestep or turn
     // is a standing long jump.
+    let chargeBegan = false;
     if (input.isJumpHeld && !this._wasJumpHeld && !this._jumpCharging) {
       const forward = this.forwardCommand(input);
       const code = this.jumpChargeIsAllowed(forward);
@@ -613,6 +614,7 @@ export class CharacterAnimController {
         this._jumpCharging = true;
         this._jumpChargeElapsed = 0;
         this._jumpPower = 0;
+        chargeBegan = true;
       } else {
         this.onJumpRefused?.(code);
       }
@@ -621,7 +623,10 @@ export class CharacterAnimController {
 
     // Accumulate power while held — elapsed wall-clock time / duration,
     // matching ClientCombatSystem::GetPowerBarLevel (framerate-independent).
-    if (this._jumpCharging) {
+    // GetPowerBarLevel measures from the build start (the press), so the
+    // press frame's own dt, which elapsed before the press was seen, is not
+    // charge.
+    if (this._jumpCharging && !chargeBegan) {
       if (input.isJumpHeld) {
         this._jumpChargeElapsed += dt;
         this._jumpPower = Math.min(this._jumpChargeElapsed / jumpChargeSeconds(this.currentStanceId), 1.0);

@@ -77,6 +77,31 @@ describe('BUG.jump-charge-frame-dependent — elapsed-time jump charge', () => {
     expect(cac.jumpPower).toBeCloseTo(0.5, 6);
   });
 
+  // GetPowerBarLevel measures from the build start (the CommenceJump press),
+  // so the frame that first sees the key held carries no charge: its dt is
+  // time that passed BEFORE the press was seen. The game loop never passes
+  // dt = 0 on that frame, so a low frame rate or a hitch at the press would
+  // otherwise pre-fill the bar (a 0.2 s frame = a fifth of the bar).
+  it('does not count the press frame dt as charge (elapsed is measured from the press)', () => {
+    const cac = makeController();
+    cac.update(0.2, noInput({ isJumpHeld: true })); // press seen after a 0.2 s frame
+    expect(cac.jumpCharging).toBe(true);
+    expect(cac.jumpPower).toBe(0);
+    cac.update(0.25, noInput({ isJumpHeld: true }));
+    expect(cac.jumpPower).toBeCloseTo(0.25, 6);
+  });
+
+  it('reaches the same power for the same time since the press, whatever the press frame dt', () => {
+    const at60 = makeController();
+    at60.update(1 / 60, noInput({ isJumpHeld: true }));
+    for (let i = 0; i < 30; i++) at60.update(1 / 60, noInput({ isJumpHeld: true })); // 0.5 s held
+    const at10 = makeController();
+    at10.update(1 / 10, noInput({ isJumpHeld: true }));
+    for (let i = 0; i < 5; i++) at10.update(1 / 10, noInput({ isJumpHeld: true })); // 0.5 s held
+    expect(at60.jumpPower).toBeCloseTo(0.5, 6);
+    expect(at10.jumpPower).toBeCloseTo(0.5, 6);
+  });
+
   it('does not charge while jump is not held', () => {
     const cac = makeController();
     for (let i = 0; i < 30; i++) cac.update(1 / 30, noInput());
