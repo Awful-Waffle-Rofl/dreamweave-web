@@ -9,9 +9,9 @@ import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArray
 import type { ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
-import { RemotePhysicsObject, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
+import { landCellAt, MAX_PHYSICS_DISTANCE, RemotePhysicsObject, type PhysPosition, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
 import {
-  remoteBodyShape, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
+  remoteBodyShape, remoteCollider, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteTransitionWorld,
 } from './RemoteTransition.js';
 import type { MovementCreatureObstacles, SlideState } from '../player/OutdoorMovement.js';
@@ -76,6 +76,26 @@ const MOTION_DEAD_WIRE_INDEX = MotionCommand.Dead & 0xFFFF;
  * which holds every sphere and cylsphere).
  */
 const MOVER_OBSTACLE_SLACK = 0.5;
+/** objectsNear's grid cell (m). */
+const OBJECT_GRID_CELL = 4;
+/**
+ * How far an object may have moved since objectsNear's grid was taken this frame and still be found: this much
+ * (m), plus OBJECT_GRID_SPEED m/s over the frame. 30 m/s covers an interpolating body, which closes at twice its
+ * adjusted max speed (InterpolationManager::adjust_offset @ 00555d30); a placement relists the object.
+ */
+const OBJECT_GRID_SLACK = 0.5;
+const OBJECT_GRID_SPEED = 30;
+/** An object wider than this (m) is not binned: objectsNear returns it from every query, so one big object does not widen them all. */
+const OBJECT_GRID_LARGE = 4;
+/**
+ * Below this many objects objectsNear returns them all rather than build its grid. Bench (a frame of moving
+ * creatures): under 32 the two are within 0.02 ms; from 64 the grid is ahead once a quarter or more move.
+ */
+const OBJECT_GRID_MIN_OBJECTS = 32;
+/** How long (s) a blip placement that found no valid position stands for the same server spot while nothing was created, deleted or placed. */
+const PLACEMENT_MISS_HOLD = 0.1;
+/** A world change this far (m) past MAX_PHYSICS_DISTANCE can still touch a blip search (its reach is 4 m). */
+const PLACEMENT_CHANGE_SLACK = 8;
 
 /**
  * Wire index for MotionCommand.Ready. ACE's InterpretedMotionState keeps
@@ -1205,8 +1225,9 @@ export class ServerObjectManager {
 
   /**
    * The objects that may block our character near (wx, wz) — FindObjCollisions'
-   * rules (world/CreatureCollision.ts): ethereal objects and non-PK players
-   * don't block; a HasPhysicsBSP object collides by its part BSPs, any other
+   * rules (world/CreatureCollision.ts blocksLocalPlayer): ethereal objects
+   * don't block, nor do players unless both are PK, both PK-Lite, or either
+   * is impenetrable (Free-PK); a HasPhysicsBSP object collides by its part BSPs, any other
    * by its Setup's cylspheres/spheres × scale. RECON.closed-doors-walkthrough:
    * every object in a cell, not only creatures — a closed door or gate is a
    * BSP-only object. Missiles, held/wielded items and contained items (never
@@ -1429,6 +1450,7 @@ export class ServerObjectManager {
     this.buildObjectMesh(obj, data, isMissile);
 
     this.objects.set(data.guid, obj);
+    this.noteObjectWorldChange(obj.worldX, obj.worldZ);
 
     // BUG.createobject-movement-placement-skipped — apply the object's
     // authoritative initial motion state from the PhysicsDesc Movement blob
@@ -1775,6 +1797,7 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
+    this.noteObjectWorldChange(obj.worldX, obj.worldZ);
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
   }
@@ -1813,6 +1836,7 @@ export class ServerObjectManager {
       obj.mesh = null;
     }
     this.objects.delete(guid);
+    this.noteObjectWorldChange(obj.worldX, obj.worldZ);
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
   }
@@ -2758,6 +2782,8 @@ export class ServerObjectManager {
 
     obj.cellId = cellId;
     this.syncCellLighting(obj);
+    // The spot it leaves counts as a change for a held blip miss (noteObjectPlaced sees only the new one here).
+    this.noteObjectWorldChange(obj.worldX, obj.worldZ, wx, wz);
     obj.worldX = wx;
     obj.worldY = clampedY;
     obj.worldZ = wz;
@@ -3185,6 +3211,9 @@ export class ServerObjectManager {
    * none of their hooks (footsteps, swing sounds) replay at once on return.
    */
   updateAnimations(deltaTime: number): void {
+    this.animationFrame++;
+    this.animationFrameDt = Math.max(0, deltaTime);
+    this.animationTime += this.animationFrameDt;
     if (deltaTime > HUGE_QUANTUM) return;
     const now = performance.now() / 1000;
     const env = this.physicsEnv;
@@ -3313,7 +3342,93 @@ export class ServerObjectManager {
       targetPosition: (id) => this.targetInfo(id)?.pos ?? null,
     };
     body.transition = (to, opts) => this.transitionFor(obj, to, opts);
+    // Every position set (a blip, a snap, a teleport, any edition): objectsNear's grid lists the body there too.
+    body.placed = (p) => this.noteObjectPlaced(obj, p.pos.x, p.pos.y);
+    this.bindCorrections(obj);
   }
+
+  /** The edition's retail correction rules for every body, now and to come (RemotePhysicsObject.corrections); null = none. */
+  setCorrectionPlacement(place: ((obj: ServerObject, at: PhysPosition) => PhysPosition | null) | null): void {
+    this.correctionPlacement = place;
+    for (const obj of this.objects.values()) this.bindCorrections(obj);
+  }
+  private correctionPlacement: ((obj: ServerObject, at: PhysPosition) => PhysPosition | null) | null = null;
+  private bindCorrections(obj: ServerObject): void {
+    const place = this.correctionPlacement;
+    if (obj.physics) {
+      obj.physics.corrections = place ? {
+        place: (at) => {
+          // UseTime @ 00555f20 retries a failed blip every frame. A body boxed in at the same server spot finds
+          // the same nothing until something around it changes, so a miss stands for PLACEMENT_MISS_HOLD s
+          // while no object was created, deleted or placed (each search tests up to a few hundred spots).
+          const miss = this.placementMisses.get(obj);
+          if (miss && miss.gen === this.objectWorldGen && this.animationTime - miss.at < PLACEMENT_MISS_HOLD
+            && miss.cell === at.cell && miss.x === at.pos.x && miss.y === at.pos.y && miss.z === at.pos.z) return null;
+          const p = place(obj, at);
+          if (p) this.placementMisses.delete(obj);
+          else this.placementMisses.set(obj, { cell: at.cell, x: at.pos.x, y: at.pos.y, z: at.pos.z, gen: this.objectWorldGen, at: this.animationTime });
+          return p;
+        },
+      } : null;
+    }
+  }
+  private readonly placementMisses = new WeakMap<ServerObject, { cell: number; x: number; y: number; z: number; gen: number; at: number }>();
+  /**
+   * Bumped when an object is created, deleted or placed where a blip can be: what a held placement miss was
+   * found against. Only a body within MAX_PHYSICS_DISTANCE of us interpolates (and so blips), so a change
+   * farther out (a far object's snap on every position update) leaves the misses standing.
+   */
+  private objectWorldGen = 0;
+  /** A change at render (x, z), or for a move from there to (x2, z2). */
+  private noteObjectWorldChange(x: number, z: number, x2 = x, z2 = z): void {
+    const me = this.localPlayerPosition?.();
+    const range = MAX_PHYSICS_DISTANCE + PLACEMENT_CHANGE_SLACK;
+    if (!me || Math.hypot(me.x - x, me.z - z) <= range || Math.hypot(me.x - x2, me.z - z2) <= range) this.objectWorldGen++;
+  }
+
+  /**
+   * What a remote body's blip placement tests (dreamweave/world/remoteCorrection.ts), around `at` out to
+   * `reach` m: `bodyFree`, whether its spheres there (at the server's height) overlap no object it collides with
+   * (FindObjCollisions @ 0050f050 via moverObstacles: the other objects' real shapes and our character's
+   * spheres); `settle`, the spot reached from `at` through the static world's transition with its ground and
+   * cell, or null when the static world stops the way there. Null when nothing can be tested (no spheres, no
+   * collision world for the cell). `done` releases the registered shapes.
+   */
+  placementProbe(obj: ServerObject, at: PhysPosition, reach: number): {
+    sphereRadius: number;
+    bodyFree(x: number, y: number): boolean;
+    settle(x: number, y: number): PhysPosition | null;
+    done(): void;
+  } | null {
+    const world = this.remoteTransitionWorld;
+    const shape = obj.transitionShape;
+    if (!world || !obj.physics || !shape || !(shape.sphereRadius > 0)) return null;
+    const where = remoteCollider(world, at.cell);
+    if (!where) return null;
+    const collider = (this.placementCollider ??= new DungeonCollision());
+    const obstacles = this.moverObstacles(obj, this.localPlayerPosition?.(), reach + shape.radius + MOVER_OBSTACLE_SLACK);
+    const release = obstacles ? obstacles(collider, at.pos.x, at.pos.y, Infinity) : () => {};
+    const heights = shape.sphereHeights[0] === shape.sphereHeights[1] ? [shape.sphereHeights[0]] : shape.sphereHeights;
+    const r = shape.sphereRadius;
+    return {
+      sphereRadius: r,
+      bodyFree: (x, y) => !collider.spheresOverlap(heights.map((h) => ({ x, y, z: at.pos.z + h, radius: r }))),
+      settle: (x, y) => {
+        const t = remoteTransition(world, {
+          shape, cell: at.cell, from: at.pos, to: { x, y }, airborne: false, edgeSlide: false,
+          slide: { slidingNormal: null }, obstacles: null, wantGround: true,
+        });
+        if (t?.blocked) return null;
+        const z = t?.groundZ ?? at.pos.z;
+        const cell = (at.cell & 0xffff) < 0x100
+          ? landCellAt(x, y)
+          : (where.collider.findCellContaining(x, y, z + shape.sphereHeights[0], at.cell) || at.cell);
+        return { cell: cell >>> 0, pos: { x, y, z }, orient: at.orient };
+      },
+      done: release,
+    };
+  }
+  private placementCollider: DungeonCollision | null = null;
 
   /**
    * BUG.remote-creature-obstacle-collision — the static world remote objects' transitions collide
@@ -3373,7 +3488,7 @@ export class ServerObjectManager {
     return (collider, x, z, range) => {
       const collision = collider as DungeonCollision;
       const blockers: CreatureBlocker[] = [];
-      for (const obj of this.objects.values()) {
+      for (const obj of this.objectsNear(x, z, reach)) {
         if (obj === mover || !obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
         if (this.projectiles.has(obj.guid)) continue;
         if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
@@ -3400,6 +3515,64 @@ export class ServerObjectManager {
       return () => { for (const k of keys) collision.removeKey(k); };
     };
   }
+  /**
+   * The objects within `reach` m plus their own radius of render (x, z): moverObstacles' candidates, from a grid
+   * of every object taken at most once per frame (updateAnimations) rather than a scan of every object per
+   * transition (a scan per transition cost about 1 ms each with 5000 objects). A query reads the cells around it,
+   * widened by the largest radius and OBJECT_GRID_SLACK for what moved since the grid was taken this frame; a
+   * placement that jumps an object mid-frame lists it at its new spot too (`noteObjectPlaced`). An object wider
+   * than OBJECT_GRID_LARGE is returned from every query instead of widening them all, and with fewer than
+   * `objectGridMinObjects` objects every object is returned. The caller still tests each object's distance.
+   */
+  private objectsNear(x: number, z: number, reach: number): Iterable<ServerObject> {
+    if (this.objects.size < this.objectGridMinObjects) return this.objects.values();
+    let g = this.obstacleGrid;
+    if (!g || g.frame !== this.animationFrame) {
+      const cells = new Map<number, ServerObject[]>();
+      const large: ServerObject[] = [];
+      let maxRadius = 0;
+      for (const obj of this.objects.values()) {
+        const radius = Math.max(obj.blockRadius, obj.collisionRadius);
+        if (radius > OBJECT_GRID_LARGE) { large.push(obj); continue; }
+        const k = Math.floor(obj.worldX / OBJECT_GRID_CELL) * 65536 + Math.floor(obj.worldZ / OBJECT_GRID_CELL);
+        const cell = cells.get(k);
+        if (cell) cell.push(obj); else cells.set(k, [obj]);
+        if (radius > maxRadius) maxRadius = radius;
+      }
+      g = this.obstacleGrid = { cells, large, frame: this.animationFrame, maxRadius, relisted: false };
+    }
+    const r = reach + g.maxRadius + OBJECT_GRID_SLACK + OBJECT_GRID_SPEED * this.animationFrameDt;
+    const out: ServerObject[] = g.large.slice();
+    for (let cx = Math.floor((x - r) / OBJECT_GRID_CELL); cx <= Math.floor((x + r) / OBJECT_GRID_CELL); cx++) {
+      for (let cz = Math.floor((z - r) / OBJECT_GRID_CELL); cz <= Math.floor((z + r) / OBJECT_GRID_CELL); cz++) {
+        const cell = g.cells.get(cx * 65536 + cz);
+        if (cell) for (const obj of cell) out.push(obj);
+      }
+    }
+    return g.relisted ? [...new Set(out)] : out;
+  }
+  private obstacleGrid: { cells: Map<number, ServerObject[]>; large: ServerObject[]; frame: number; maxRadius: number; relisted: boolean } | null = null;
+  /** objectsNear builds its grid only from this many objects (OBJECT_GRID_MIN_OBJECTS; tests lower it). */
+  objectGridMinObjects = OBJECT_GRID_MIN_OBJECTS;
+  /** Counts updateAnimations calls (objectsNear's grid is taken once per frame), the frame's time and their sum (s). */
+  private animationFrame = 0;
+  private animationFrameDt = 0;
+  private animationTime = 0;
+  /** An object placed (SetPositionSimple) at render (x, z): objectsNear's grid lists it there as well. */
+  private noteObjectPlaced(obj: ServerObject, x: number, z: number): void {
+    // Where it now is, and where it was: its render position still holds the old spot here on every path that
+    // sets the body before the render position (a blip, a snap, a teleport). applyPublicLocationUpdate moves
+    // the render position first and reports the old spot itself.
+    this.noteObjectWorldChange(obj.worldX, obj.worldZ, x, z);
+    const g = this.obstacleGrid;
+    if (!g || g.frame !== this.animationFrame || g.large.includes(obj)) return;
+    const k = Math.floor(x / OBJECT_GRID_CELL) * 65536 + Math.floor(z / OBJECT_GRID_CELL);
+    const cell = g.cells.get(k);
+    if (cell?.includes(obj)) return;
+    if (cell) cell.push(obj); else g.cells.set(k, [obj]);
+    g.relisted = true;
+  }
+
   /** Our character's PhysicsState (main.ts keeps it; Ethereal while portaling). */
   localPhysicsState: () => number = () => 0;
 

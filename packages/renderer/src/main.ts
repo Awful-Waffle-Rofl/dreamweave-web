@@ -166,6 +166,7 @@ import { DoorwayRectCull, doorwayCullOn, runDoorwayRectCull } from './dreamweave
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
+import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
@@ -10138,6 +10139,8 @@ async function main() {
     };
     // DreamWeave: a remote player's attack and cast nodes do not move it either (dreamweave/world/actionRootMotion.ts).
     wireActionRootMotion(isDreamWeave(), { objects: serverObjectManager });
+    // DreamWeave: remote position corrections collide and blip as retail's do (dreamweave/world/remoteCorrection.ts).
+    wireRemoteCorrection(isDreamWeave(), serverObjectManager);
     wireSpellLightTint(isDreamWeave(), serverObjectManager);
     serverObjectManager.onObjectCreated = (obj) => {
       // Mag-Tools' corpse and player trackers.

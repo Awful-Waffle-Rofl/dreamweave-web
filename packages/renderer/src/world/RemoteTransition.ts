@@ -72,14 +72,20 @@ export interface CollisionParty {
 
 const PK = ObjectDescriptionFlag.PlayerKiller;
 const PKL = ObjectDescriptionFlag.PkLiteStatus;
+/**
+ * `ACCWeenieObject::IsImpenetrable @ 0058c8c0`: the PublicWeenieDesc bit BF_FREE_PKSTATUS (0x200000, ACE's
+ * ObjectDescriptionFlag.FreePkStatus). OBJECTINFO::init sets IS_IMPENETRABLE (0x80) from it for the mover.
+ */
+const IMPENETRABLE = ObjectDescriptionFlag.FreePkStatus;
 
 /**
  * `CPhysicsObj::FindObjCollisions @ 0050f050` from the obstacle's side, for a mover (no viewer,
  * no missile — missiles fly in MissilePhysics):
  *  - an Ethereal obstacle (state 0x4) never stops it, and an Ethereal mover passes every obstacle
  *    that is not Static (state 0x1) (the `local_c` branch: the hit is recorded and passed);
- *  - a player moving into a player is exempt unless both are PK or both PK-Lite (OBJECTINFO
- *    0x100 IsPlayer with the weenie's IsPlayer / IsPK / IsPKLite; the `bVar9` branch);
+ *  - a player moving into a player is exempt unless either is impenetrable, or both are PK or both
+ *    PK-Lite (OBJECTINFO 0x100 IsPlayer / 0x80 IS_IMPENETRABLE with the weenie's IsPlayer /
+ *    IsImpenetrable / IsPK / IsPKLite; the `bVar9` branch);
  *  - every other pair collides: a creature is stopped by creatures and by players alike (retail's
  *    client sets no IgnoreCreatures, OBJECTINFO 0x400, for any object it moves).
  */
@@ -87,6 +93,7 @@ export function moverBlockedBy(mover: CollisionParty, obstacle: CollisionParty):
   if (obstacle.physicsState & PhysicsState.Ethereal) return false;
   if ((mover.physicsState & PhysicsState.Ethereal) && !(obstacle.physicsState & PhysicsState.Static)) return false;
   if ((mover.objectDescFlags & ObjectDescriptionFlag.Player) && (obstacle.objectDescFlags & ObjectDescriptionFlag.Player)) {
+    if ((mover.objectDescFlags & IMPENETRABLE) || (obstacle.objectDescFlags & IMPENETRABLE)) return true;
     const bothPk = (mover.objectDescFlags & PK) !== 0 && (obstacle.objectDescFlags & PK) !== 0;
     const bothPkl = (mover.objectDescFlags & PKL) !== 0 && (obstacle.objectDescFlags & PKL) !== 0;
     return bothPk || bothPkl;

@@ -156,8 +156,12 @@ function isOutdoorCell(cell: number): boolean {
 /** What InterpolationManager / StickyManager need from their object. */
 export interface PositionHost {
   position(): PhysPosition;
-  /** `CPhysicsObj::SetPositionSimple` — snap. */
-  setPositionSimple(p: PhysPosition): void;
+  /**
+   * `CPhysicsObj::SetPositionSimple @ 005162b0`: snap; `sliding` = InterpolationManager's blip, whose
+   * placement may slide (flags 0x1012). False when the placement found no valid position (the object
+   * stays where it stands).
+   */
+  setPositionSimple(p: PhysPosition, sliding?: boolean): boolean;
   /** `CPhysicsObj::set_heading(h, 1)`. */
   setHeading(heading: number): void;
   /** transient_state & Contact. */
@@ -297,7 +301,9 @@ export class InterpolationManager {
     }
     const tail = this.queue[this.queue.length - 1];
     const target = tail ? tail.p : this.blipTo;
-    if (target) this.host.setPositionSimple(target);
+    // UseTime @ 00555f20: SetPositionSimple(pos, 1); a placement that is not OK_SPE returns with the queue and
+    // the fail count kept, so the blip is tried again next frame.
+    if (target && !this.host.setPositionSimple(target, true)) return;
     this.stopInterpolating();
   }
 }
@@ -588,6 +594,17 @@ export class RemotePhysicsObject implements PositionHost {
    */
   transition: ((to: { x: number; y: number }, opts: { airborne: boolean; wantGround: boolean }) => RemoteTransitionResult | null) | null = null;
 
+  /**
+   * The edition's retail correction rules (DreamWeave: dreamweave/world/remoteCorrection.ts), null = none
+   * (an interpolated step is not collided, a blip lands on the server's spot). Set: an interpolated step goes
+   * through `transition` like any other offset (UpdateObjectInternal @ 005156b0), and a blip's sliding
+   * placement is `place` (SetPositionSimple @ 005162b0 -> find_placement_pos @ 0050ba50): the position to
+   * set, or null when no valid position was found.
+   */
+  corrections: { place(at: PhysPosition): PhysPosition | null } | null = null;
+  /** Told of every position set (SetPositionSimple: a blip, a snap, a teleport), in every edition. */
+  placed: ((p: PhysPosition) => void) | null = null;
+
   /** Hooks into the rest of the object. */
   motion: {
     adjustedMaxSpeed(): number;
@@ -624,13 +641,17 @@ export class RemotePhysicsObject implements PositionHost {
 
   // ── PositionHost ──
   position(): PhysPosition { return { cell: this.cell, pos: this.pos, orient: this.orient }; }
-  setPositionSimple(p: PhysPosition): void {
+  setPositionSimple(p0: PhysPosition, sliding = false): boolean {
+    const p = sliding && this.corrections ? this.corrections.place(p0) : p0;
+    if (!p) return false;
     this.cell = p.cell;
     this.pos = { ...p.pos };
     this.orient = { ...p.orient };
     this.inCell = true;
     if (this.contact) this.groundZ = this.pos.z;
     this.resetDraw();
+    this.placed?.(p);
+    return true;
   }
   setHeading(heading: number): void { this.orient = quatForHeading(heading); this.resetDraw(); }
 
@@ -911,17 +932,20 @@ export class RemotePhysicsObject implements PositionHost {
     // BUG.remote-creature-obstacle-collision — UpdateObjectInternal @ 005156b0: a frame that moved
     // goes through CPhysicsObj::transition @ 00512dc0 from where the object stands; a blocked one
     // keeps its origin (set_frame), a slid one ends where the sphere path did. An interpolated step
-    // is not collided again: it heads for a position the server's own transition reached
-    // (RemoteTransition.ts; a node it still cannot reach blips there, InterpolationManager.useTime).
+    // is not collided here unless the edition says so (`corrections`): retail puts it through the same
+    // transition (PositionManager::adjust_offset @ 00555190 folds it into the frame's offset), but
+    // upstream heads for a position the server's own transition reached (RemoteTransition.ts; a node
+    // it still cannot reach blips there, InterpolationManager.useTime).
     let transitGround: number | null = null;
     let transitOnTerrain = true;
-    if (!hidden && !interpolated && !keepOrigin && this.transition) {
+    if (!hidden && (!interpolated || this.corrections) && !keepOrigin && this.transition) {
       const mx = frame.origin.x - this.pos.x, my = frame.origin.y - this.pos.y;
       const want = Math.hypot(mx, my);
       if (want >= F_EPSILON) {
         const r = this.transition({ x: frame.origin.x, y: frame.origin.y }, {
           airborne: !this.contact,
-          wantGround: this.contact && this.onWalkable && !stuck && (this.state & PhysicsState.Gravity) !== 0,
+          // An interpolated step keeps the height its offset gives (toward the node's).
+          wantGround: this.contact && this.onWalkable && !stuck && !interpolated && (this.state & PhysicsState.Gravity) !== 0,
         });
         if (r) {
           if (r.blocked) {
@@ -931,8 +955,11 @@ export class RemotePhysicsObject implements PositionHost {
             quantumMoved.y *= k;
             frame.origin = { x: r.x, y: r.y, z: frame.origin.z };
           }
-          transitGround = r.groundZ;
-          transitOnTerrain = r.onTerrain;
+          // An interpolated step's ground and contact plane stay as they were without the transition.
+          if (!interpolated) {
+            transitGround = r.groundZ;
+            transitOnTerrain = r.onTerrain;
+          }
         }
       }
     }
