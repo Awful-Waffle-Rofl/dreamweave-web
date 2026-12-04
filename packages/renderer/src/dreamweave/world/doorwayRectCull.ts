@@ -408,7 +408,7 @@ export class DoorwayRectCull {
   /** One frame: re-decide every wall mesh of every registered cell (enabled false = release). */
   frame(enabled: boolean, registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
     if (enabled) this.update(registry, camera);
-    else if (this.hidden.length > 0 || this.stats.culled > 0) this.release();
+    else if (this.hidden.length > 0 || this.furnitureHidden.length > 0 || this.stats.culled > 0) this.release();
   }
 
   /** Whether safeFrame has logged a failure (it logs once per cull). */

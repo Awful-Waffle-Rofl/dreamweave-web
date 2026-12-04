@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { PORTAL_PUNCH_STENCIL_BIT, portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
-import { furnitureClipState, furnitureClipped, hookFurnitureMesh, safeSyncFurnitureClip, syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
+import { furnitureClipState, furnitureClipped, hookFurnitureMesh, restoreLeakedFurnitureStencil, safeSyncFurnitureClip, syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { DoorwayRectCull, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 
 /** One material shared by every cell's furniture, as RetailLighting's cellobject variants are. */
@@ -123,6 +123,37 @@ describe('furniture clip: per-draw stencil on shared materials', () => {
     syncFurnitureClip(false, good);
   });
 
+  it('a draw that throws between the hooks: the shared material is put back (never saved clipped as its own)', () => {
+    const mat = new THREE.MeshLambertMaterial();
+    const own = () => [mat.stencilWrite, mat.stencilFunc, mat.stencilRef, mat.stencilFuncMask, mat.stencilWriteMask];
+    const defaults = own();
+    const a = cell('la', true), u = cell('lu', false, 3);
+    for (const c of [a, u]) { c.furniture.material = mat; c.nested.material = mat; }
+    const reg = registry([a.group, u.group]);
+    syncFurnitureClip(true, reg);
+    // The material's own onBeforeRender (as MaterialFactory installs one) throws once, inside the clipped draw.
+    let throwOnce = true;
+    mat.onBeforeRender = () => { if (throwOnce) { throwOnce = false; throw new Error('material hook'); } };
+    const { renderer } = createStubRenderer();
+    const scene = new THREE.Scene();
+    scene.add(a.group);
+    expect(() => renderer.render(scene, cam())).toThrow('material hook');
+    expect(own()).not.toEqual(defaults); // leaked: Equal on the punch bit
+    // A later good draw of the clipped furniture, with no frame start between: after() puts back the OWN values,
+    // not the leaked ones it would have saved.
+    renderer.render(scene, cam());
+    expect(own()).toEqual(defaults);
+    // Leak again, then the frame start (safeSync) heals it before any draw.
+    throwOnce = true;
+    expect(() => renderer.render(scene, cam())).toThrow('material hook');
+    expect(own()).not.toEqual(defaults);
+    safeSyncFurnitureClip(true, reg);
+    expect(own()).toEqual(defaults);
+    expect(drawStencil([u.group]).get('lu_furniture')!.test).toBe(false); // the unclipped cell in the same material
+    expect(restoreLeakedFurnitureStencil()).toBe(0);
+    syncFurnitureClip(false, reg);
+  });
+
   it('hooks only drawn clipped cells, never the cell structure', () => {
     const hidden = cell('h', true);
     hidden.group.visible = false;
@@ -176,6 +207,75 @@ describe('doorway-rectangle cull: furniture of clipped cells', () => {
     cull.afterRender();
     expect([far.furniture.visible, far.nested.visible]).toEqual([true, true]);
     expect(cull.furnitureHiddenCount).toBe(0);
+  });
+
+  it('keeps furniture whose sphere straddles the punch edge (centre outside the widened rect, radius reaching in)', () => {
+    // Centre x 1.5 at depth 10: NDC 0.15, past the punch (0.1) plus the margin; radius ~0.52 reaches NDC ~0.098.
+    const s = cell('st', true, 1.5);
+    s.furniture.geometry = new THREE.BoxGeometry(0.6, 0.6, 0.6);
+    s.nested.visible = false; // only the straddling mesh under test
+    const reg = registry([s.group], [door()]);
+    syncFurnitureClip(true, reg);
+    const cull = new DoorwayRectCull();
+    cull.update(reg, cam());
+    expect(cull.stats.furnitureClipped).toBe(1);
+    expect(s.furniture.visible).toBe(true);
+    // Control: the same mesh shrunk to a point there is culled.
+    s.furniture.geometry = new THREE.BoxGeometry(0.01, 0.01, 0.01);
+    cull.update(reg, cam());
+    expect(s.furniture.visible).toBe(false);
+    cull.afterRender();
+    syncFurnitureClip(false, reg);
+  });
+
+  it('an instanced pool: its instances\' bounding sphere decides (two instances across the edge kept); an emptied pool stays hidden after afterRender', () => {
+    const c = cell('ip', true, 0);
+    c.furniture.visible = false; c.nested.visible = false;
+    const pool = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), shared, 2);
+    pool.name = 'ip_pool';
+    pool.position.set(0, 0, -10);
+    pool.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0.5, 0, 0)); // NDC 0.05: inside the punch
+    pool.setMatrixAt(1, new THREE.Matrix4().makeTranslation(6, 0, 0)); // NDC 0.6: far outside
+    pool.computeBoundingSphere(); // as SceneryInstancePool.publish does
+    c.group.add(pool);
+    c.group.updateMatrixWorld(true);
+    const reg = registry([c.group], [door()]);
+    syncFurnitureClip(true, reg);
+    const cull = new DoorwayRectCull();
+    cull.update(reg, cam());
+    expect(cull.stats.furnitureClipped).toBe(1);
+    expect(pool.visible).toBe(true); // the sphere (centre NDC ~0.325, radius ~2.8) reaches the punch
+    // Both instances far outside: culled for the draw.
+    pool.setMatrixAt(0, new THREE.Matrix4().makeTranslation(5, 0, 0));
+    pool.computeBoundingSphere();
+    cull.update(reg, cam());
+    expect(pool.visible).toBe(false);
+    // The pool empties before the draw ends (publish(count 0) hides it): afterRender must not show it again.
+    pool.count = 0;
+    cull.afterRender();
+    expect(pool.visible).toBe(false);
+    // The pool refills (publish(count 2) shows it), the cull hides it for the draw, and afterRender shows it again.
+    pool.count = 2;
+    pool.visible = true;
+    cull.update(reg, cam());
+    expect(pool.visible).toBe(false);
+    cull.afterRender();
+    expect(pool.visible).toBe(true); // a live pool is shown again
+    syncFurnitureClip(false, reg);
+  });
+
+  it('frame(false) releases a cull that hid only furniture', () => {
+    const far = cell('fo', true, 6);
+    const reg = registry([far.group], [door()]);
+    syncFurnitureClip(true, reg);
+    const cull = new DoorwayRectCull();
+    cull.update(reg, cam());
+    expect(cull.stats.culled).toBe(0); // no wall culled (never drawn: the first-draw rule keeps it)
+    expect(far.furniture.visible).toBe(false);
+    cull.frame(false, reg, cam());
+    expect([far.furniture.visible, far.nested.visible]).toEqual([true, true]);
+    expect(cull.furnitureHiddenCount).toBe(0);
+    syncFurnitureClip(false, reg);
   });
 
   it('keeps furniture that casts a sun shadow (the shadow pass reads visible)', () => {
