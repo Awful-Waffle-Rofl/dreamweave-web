@@ -8,10 +8,10 @@
  * logs in like tools/capture-ui-screens.ts, then types real commands into the
  * main chat entry (#chat-input + Enter — the same path a player uses):
  *   /tell Bogus hi      → spew "Use comma after the name for targeted chat."
- *                         (DoTell @ 363430, 0x1a); chat log untouched
+ *                         (ClientCommunicationSystem::DoTell @ 00577e40, 0x1a); chat log untouched
  *   /friends bogus      → spew "Invalid friends command specified."
- *                         (DoFriends @ 367119, 0x1a)
- *   /clear              → chat emptied, NO notice anywhere (DoClear @ 356590);
+ *                         (ClientCommunicationSystem::DoFriends @ 0057bc00, 0x1a)
+ *   /clear              → chat emptied, NO notice anywhere (ClientCommunicationSystem::DoClear @ 0056e600);
  *                         "[AC] Chat cleared." in the console only
  *   /afk … /afk         → chat "You are now set to away-from-keyboard." /
  *                         "You are no longer set to away-from-keyboard."
@@ -213,7 +213,7 @@ async function compose(): Promise<void> {
 
   const spew: Panel[] = [
     { file: WEB1, label: 'retail (portal-space-web1.jpg, 1328x749): a DisplayStringInfo(0x1a) notice — red, centred in the spew box, top band of the 3D view', x: 364, y: 0, w: 600, h: 60 },
-    { file: TELL, label: 'ours: "/tell Bogus hi" (no comma) → DoTell @ 363430 raises "Use comma after the name for targeted chat." at 0x1a → the same spew box; nothing in chat', x: 484, y: 0, w: 600, h: 60 },
+    { file: TELL, label: 'ours: "/tell Bogus hi" (no comma) → DoTell @ 00577e40 raises "Use comma after the name for targeted chat." at 0x1a → the same spew box; nothing in chat', x: 484, y: 0, w: 600, h: 60 },
   ];
   await page.setContent(`${CSS}<h1>CORE.17.k.a — a client validation failure: retail spew box vs ours (2x crops of the top band)</h1>
     <div class="row">${spew.map((p) => cropCell(p, 2)).join('')}</div>

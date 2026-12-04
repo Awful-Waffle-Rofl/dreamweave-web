@@ -6,7 +6,7 @@
  * - ItemHolder::GetObjectSplitSize @ 00586f00 — the SELECTED object drags
  *   GenItemHolder::splitSize; any other object drags its full stack
  *   (stackSize, 0 → 1).
- * - ItemHolder::AttemptToPlaceInContainer @ 00588120 — splitSize >=
+ * - ItemHolder::AttemptToPlaceInContainer @ 00588140 — splitSize >=
  *   maxSplitSize → UIAttemptPutInContainer, else
  *   UIAttemptSplitToContainer(splitSize).
  * - ACCWeenieObject::UIAttemptWield @ 0058d590 — stackSize > 1 &&

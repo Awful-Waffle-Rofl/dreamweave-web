@@ -1,7 +1,7 @@
 /**
  * @clear — CM_UI::SendNotice_ClearChatBuffer on the GameUI side.
  *
- * Retail ClientCommunicationSystem::DoClear @ 356590 clears the window the
+ * Retail ClientCommunicationSystem::DoClear @ 0056e600 clears the window the
  * command was typed in, or every window for "@clear all", and prints nothing
  * (the handler is driven in verify-retail-commands-text-ui-help.ts; main.ts
  * wires its clearChatBuffer to GameUI.clearChatWindow). FAITHFUL.426's

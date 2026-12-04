@@ -6,9 +6,9 @@
  *  - slider child 0x1000021c → UIOption_Slider 0x1000036e@0x2100003e (class
  *    0x10000037, a UIElement_Scrollbar): element media 0x06001285 = the
  *    120x12 blue→red gradient track, widget child 1 = 0x06001286 (7x12).
- *    UIElement_Scrollbar::UpdateLayout @ 00470ee0 places the widget at
+ *    UIElement_Scrollbar::UpdateLayout @ 004710d0 places the widget at
  *    position × (track − widget) (PositionToWidgetX0Y0 @ 004709a0 over
- *    ComputeActiveSize @ 004702a0); PointToPosition @ 00470240 maps a click
+ *    ComputeActiveSize @ 004702a0); PointToPosition @ 00470890 maps a click
  *    at x to (x − widget/2) / (active − 1). There is no fill bar — the
  *    gradient is drawn full-width whatever the position (chat-options.jpg).
  *    VISUAL3.74 had borrowed the combat bar's 0x21000007 widget (fill

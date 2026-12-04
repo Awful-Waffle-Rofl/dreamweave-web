@@ -3,7 +3,7 @@
  * PortalSpaceModel / PortalSpaceRenderer helpers / GameUI).
  *
  * Ground truth, decompiled EoL client (acclient-decompiled.annotated.c):
- * - gmSmartBoxUI::PostInit @ 004d5f40 — teleportObj = makeObject(GetDIDByEnum
+ * - gmSmartBoxUI::PostInit @ 004d6b60 — teleportObj = makeObject(GetDIDByEnum
  *   (0x10000001)); the CreatureMode viewport 0x10000436: DISTANT_LIGHT 2.0
  *   along (0.3, −1.9, 0.65), camera (0.24, −2.7, 0.88), UseSmartboxFOV.
  * - gmSmartBoxUI::UseTime @ 004d6e30 — set_sequence_animation(GetDIDByEnum

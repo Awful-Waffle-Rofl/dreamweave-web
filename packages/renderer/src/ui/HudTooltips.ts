@@ -383,7 +383,7 @@ export function skillRowTooltip(skill: { formula?: SkillFormulaLike; description
 
 /* ── the spell bar's Cast button ───────────────────────────────────── */
 
-/** gmSpellcastingUI::PostInit @ 004c78d0: m_spellcastButton is 0x100000b2 (the outlined "Cast" text), m_spellName 0x1000048b, m_endowmentIcon 0x100000b1. */
+/** gmSpellcastingUI::PostInit @ 004c5d00: m_spellcastButton is 0x100000b2 (the outlined "Cast" text), m_spellName 0x1000048b, m_endowmentIcon 0x100000b1. */
 export const SPELLBAR_CAST_BUTTON = 0x100000b2;
 export const SPELLBAR_SPELL_NAME_TEXT = 0x1000048b;
 export const SPELLBAR_ENDOWMENT_ICON = 0x100000b1;

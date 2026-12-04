@@ -403,7 +403,7 @@ export function floatyTypeIsActive(filter: number | bigint, textType: number): b
 
 /**
  * CORE.3.d — the retail Chat Options page channel groups
- * (gmChatOptionsUI::InitOptions @ 0049f100 + AddCheckboxBitfield64Option @
+ * (gmChatOptionsUI::InitOptions @ 0049fc60 + AddCheckboxBitfield64Option @
  * 0049eda0, decompiled EoL client). Each checkbox toggles a MASK of
  * ChatMessageType bits inside the per-window 64-bit filter option
  * (0x1000007f). Suffixes match the optionsSettings keys the options panel

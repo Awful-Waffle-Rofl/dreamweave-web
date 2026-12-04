@@ -406,7 +406,7 @@ export type TerrainLandingSource = (x: number, z: number) => {
  * RECON.transition-stepup-stepdown-port.c.a — CLandCell::find_env_collisions
  * → OBJECTINFO::validate_walkable (ACE LandCell.cs:37-66, ObjectInfo.cs:104-155)
  * for the step up's step_down: the transition runs with step_up set, so the
- * check position is not lowered (CTransition::step_down @ 0050b3d0 only lowers
+ * check position is not lowered (CTransition::step_down @ 0050b2a0 only lowers
  * it without step_up). The feet sphere at the destination therefore lands on
  * the terrain only when it is embedded in it, lifted by -zDist, and stays put
  * within EPSILON of it; a sphere above the terrain sets no contact plane, so
@@ -2137,7 +2137,7 @@ export class DungeonCollision {
    * RECON.transition-stepup-stepdown-port.e — the ground the player's body
    * stands on at (worldX, worldZ) after a step whose floor search starts at
    * `fromY` (the last ground plus any step-up lift): the contact plane
-   * CTransition::step_down @ 0050b3d0 finds for the feet sphere
+   * CTransition::step_down @ 0050b2a0 finds for the feet sphere
    * (stepDownContact), else the centre-point floor search (getFloorHeight).
    * A floor under the centre that lies above the contact (getFloorHeight's
    * stair preference) still wins: the sphere overlaps it, and retail's
@@ -2171,7 +2171,7 @@ export class DungeonCollision {
   }
 
   /**
-   * CTransition::step_down @ 0050b3d0 → BSPTREE::step_sphere_down
+   * CTransition::step_down @ 0050b2a0 → BSPTREE::step_sphere_down
    * @ 0053a210 → find_walkable for the BSP sources, for a body whose feet
    * sphere starts at `fromY` + its height: the sphere is lowered by
    * `stepDownHeight` and every walkable polygon it then meets

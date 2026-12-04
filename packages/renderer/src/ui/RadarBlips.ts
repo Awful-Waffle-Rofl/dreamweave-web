@@ -171,7 +171,7 @@ export function showableOnRadar(radarBehavior: number, uiHidden: boolean): boole
  *   ShowAttacking (3): |offset| < reveal distance → yes; no interpreted
  *     motion state → yes; current_style a combat stance → yes; else no
  *   ShowMovement (2): |offset| < reveal distance → yes; get_velocity
- *     (CPhysicsObj +0x14c @ 0x4387a0) not Vector3::is_zero @ 0x4349c0
+ *     (CPhysicsObj +0x14c @ 0x4387a0) not Vector3::is_zero @ 0x50e7b0
  *     (every |axis| < F_EPSILON 0.0002 @ 0x5f7c60) → yes; no interpreted
  *     state → yes; its actions list non-empty (+0x20, 0x4e4210) → yes;
  *     turn_command (+0x18) != 0 → yes; combat stance → yes; else no

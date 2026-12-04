@@ -5,7 +5,7 @@
  *
  * Decompiled EoL client (reference/client-eol/decomp/acclient-decompiled.c):
  *  - ECM_UI::SendNotice_DisplayStringInfo(0x1a, ...) (96 call sites incl.
- *    BeginTeleportAnimation @ 207505) → RecvNotice_DisplayStringInfo
+ *    gmSmartBoxUI::BeginTeleportAnimation @ 004d6300) → RecvNotice_DisplayStringInfo
  *    @ 0056e890 → ClientSystem::AddTextToScroll @ 00563c50 (type 0x1a: no
  *    timestamp, no log file) → SendNotice_DisplayFinalStringInfo(0x1a).
  *  - ChatInterface::ChatInterface @ 004f4550: filter = ~0 & 0xfbffffff — bit

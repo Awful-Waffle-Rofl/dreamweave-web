@@ -1,7 +1,7 @@
 /**
  * SmartBox::HandleReceivedPosition @ 00453fd0 poses an object without
  * animations at the UpdatePosition's placement (CPhysicsObj::SetPlacementFrame);
- * PositionPack::UnPack @ 268792 reads an absent placement id as 0. Ours read
+ * PositionPack::UnPack @ 00516740 reads an absent placement id as 0. Ours read
  * the id and threw it away.
  */
 import { beforeAll, describe, expect, it } from 'vitest';

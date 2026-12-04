@@ -19,7 +19,7 @@ import { renderPixelRatio, renderAdaptConfig, contextAntialias } from '../scene/
  * draws it (the decompiled EoL client): no invented geometry, no fog, no
  * hand-tuned motion.
  *
- * gmSmartBoxUI::PostInit @ 004d5f40 builds it:
+ * gmSmartBoxUI::PostInit @ 004d6b60 builds it:
  * - teleportObj = CPhysicsObj::makeObject(DBObj::GetDIDByEnum(0x10000001))
  *   — DidMapper 0x25000010 maps that enum to Setup 0x02000306, two
  *   half-annulus parts (GfxObj 0x0100080B, the opaque backing 0x08000C32
