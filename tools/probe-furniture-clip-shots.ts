@@ -28,6 +28,12 @@
  * pose changed pixels and none changed a pixel inside the punch; 1 otherwise (a pose with an in-punch change, or the
  * clip changed nothing where the model says it should).
  *
+ * CLIP=object - the same two modes for the server-object clip (dreamweave/world/objectClip.ts): every capture toggles
+ * acDebug.setObjectClip instead (the furniture clip stays on). MODE=shots keeps the shells (the normal view: the pair
+ * is what a player sees change, expected 0 where the shells cover the clipped NPCs and doors); MODE=control hides
+ * them and gives the same in-punch verdict. The default control poses are the park headings where the census culls
+ * the most object parts (h6-h8: 180, 210, 240). Output folders are named object-clip-* instead.
+ *
  * Usage (env): as tools/probe-doorway-cull-ab.ts (AC_URL / AC_BASE / AC_ACCOUNT, --attach / AC_ATTACH, TELE,
  * INDOOR_TELE ('' skips it), YAWS, PRESETS='classic,high', TIME_OF_DAY=0.5, SETTLE_MS=30000, PARTICLES=hide|show, TAG).
  * Every capture runs with the page's clocks frozen (inline-ab frozenTask).
@@ -37,7 +43,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { frozenTask, hideParticlesTask, restoreParticlesTask } from './lib/inline-ab.ts';
-import { furnitureClipControlTask, inPunchVerdict, type ControlCapture } from './lib/furniture-clip-control.ts';
+import { furnitureClipControlTask, inPunchVerdict, type ClipToggle, type ControlCapture } from './lib/furniture-clip-control.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
@@ -54,6 +60,10 @@ const TAG = process.env.TAG ?? 'holtburg';
  */
 const PARTICLES = process.env.PARTICLES ?? 'hide';
 const MODE = process.env.MODE ?? 'shots';
+const CLIP = process.env.CLIP ?? 'furniture';
+if (CLIP !== 'furniture' && CLIP !== 'object') throw new Error(`CLIP=${CLIP}: use furniture or object`);
+/** The acDebug switch every capture flips. */
+const TOGGLE: ClipToggle = CLIP === 'object' ? 'setObjectClip' : 'setFurnitureClip';
 if (MODE !== 'shots' && MODE !== 'control') throw new Error(`MODE=${MODE}: use shots or control`);
 /** HIDE_SHELLS (MODE=control): 1 (default) hides the shell meshes for each capture; 0 keeps them (expect no change). */
 const HIDE_SHELLS = (process.env.HIDE_SHELLS ?? '1') !== '0';
@@ -80,15 +90,15 @@ const CAPTURE_JS = frozenTask(`(reseed) => {
   const sm = window.__ac.sceneManager; const gl = sm.renderer.getContext(); const canvas = sm.renderer.domElement;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   const grab = (clip) => {
-    const stats = window.acDebug.setFurnitureClip(clip);
+    const stats = window.acDebug.${TOGGLE}(clip);
     reseed(); sm.render();
     const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     return { px, png: canvas.toDataURL('image/png'), calls: sm.renderer.info.render.calls, stats };
   };
   // Warm both sides first (a first draw may compile or upload).
-  window.acDebug.setFurnitureClip(true); reseed(); sm.render(); window.acDebug.setFurnitureClip(false); reseed(); sm.render();
+  window.acDebug.${TOGGLE}(true); reseed(); sm.render(); window.acDebug.${TOGGLE}(false); reseed(); sm.render();
   const a = grab(false), b = grab(true), c = grab(false);
-  window.acDebug.setFurnitureClip(true);
+  window.acDebug.${TOGGLE}(true);
   let diff = 0, maxD = 0, repeat = 0;
   for (let i = 0; i < a.px.length; i += 4) {
     let d = 0; for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(a.px[i + k] - b.px[i + k]));
@@ -102,7 +112,7 @@ const CAPTURE_JS = frozenTask(`(reseed) => {
 interface Shot { preset: string; pose: 'outdoor' | 'indoor' | 'control'; yaw: number; w: number; h: number; diff: number; maxD: number; sameModeRepeatDiff: number;
   callsBefore: number; callsAfter: number; statsAfter: unknown; indoorView: boolean; particlesHidden: number; files: [string, string]; ok: boolean; why: string[] }
 
-const outDir = resolve(REPO, `verification/perf/furniture-clip-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}`);
+const outDir = resolve(REPO, `verification/perf/${CLIP}-clip-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}`);
 mkdirSync(outDir, { recursive: true });
 const writePng = (name: string, dataUrl: string): string => {
   const file = resolve(outDir, name);
@@ -124,7 +134,7 @@ let restored: Promise<void> | null = null;
 function restorePage(): Promise<void> {
   restored ??= (async () => {
     await page.evaluate(restoreParticlesTask()).catch(() => {});
-    await page.evaluate(`(() => { try { window.acDebug.setFurnitureClip(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
+    await page.evaluate(`(() => { try { window.acDebug.${TOGGLE}(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
     if (MODE === 'control') await page.evaluate('(() => { try { window.acDebug.setDoorwayRectCull(true); } catch {} })()').catch(() => {});
     await page.evaluate(`(() => {
       const ac = window.__ac, snap = ${JSON.stringify(gfxSnap)};
@@ -140,7 +150,7 @@ for (const [sig, exitCode] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
 try {
   const hooks = await page.evaluate(`(() => {
     const ac = window.__ac, d = window.acDebug;
-    if (!d || typeof d.setFurnitureClip !== 'function') return 'acDebug.setFurnitureClip';
+    if (!d || typeof d[${JSON.stringify(TOGGLE)}] !== 'function') return 'acDebug.${TOGGLE}';
     if (${JSON.stringify(MODE)} === 'control' && typeof d.setDoorwayRectCull !== 'function') return 'acDebug.setDoorwayRectCull';
     if (typeof d.setPlayerYaw !== 'function' || typeof d.freezeTimeOfDay !== 'function') return 'acDebug.setPlayerYaw/freezeTimeOfDay';
     if (!ac || !ac.sceneManager || !ac.gfx || typeof ac.gfx.setPreset !== 'function') return '__ac.sceneManager/gfx';
@@ -191,7 +201,7 @@ try {
           await page.waitForTimeout(2500);
           const hid = PARTICLES === 'hide' ? await page.evaluate(hideParticlesTask()) as number : 0;
           let r: Omit<Shot, 'preset' | 'pose' | 'yaw' | 'files' | 'ok' | 'why' | 'particlesHidden'> & { before: string; after: string };
-          try { r = await page.evaluate(pose === 'control' ? furnitureClipControlTask({ hideShells: HIDE_SHELLS }) : CAPTURE_JS) as typeof r; }
+          try { r = await page.evaluate(pose === 'control' ? furnitureClipControlTask({ hideShells: HIDE_SHELLS, toggle: TOGGLE }) : CAPTURE_JS) as typeof r; }
           finally { if (PARTICLES === 'hide') await page.evaluate(restoreParticlesTask()); }
           const stem = `${preset}-${pose}${pose === 'control' ? '-' + poses.findIndex((p) => p.tele === tele) : ''}-${yaw}`;
           const files: [string, string] = [writePng(`${stem}-before.png`, r.before), writePng(`${stem}-after.png`, r.after)];
@@ -232,6 +242,6 @@ if (MODE === 'control' && code === 0) {
   if (!controlChanged) { code = 1; console.log('[control] FAILED: no pose changed a pixel with only the furniture clip toggled'); }
   else console.log(`[control] OK: ${shots.filter((sh) => sh.ok && sh.diff > 0).length} of ${shots.length} pair(s) changed pixels`);
 }
-writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ mode: MODE, controlPoses: MODE === 'control' ? CONTROL_POSES : undefined, hideShells: MODE === 'control' ? HIDE_SHELLS : undefined, effectsOff: EFFECTS_OFF, controlChanged, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
+writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ mode: MODE, clip: CLIP, controlPoses: MODE === 'control' ? CONTROL_POSES : undefined, hideShells: MODE === 'control' ? HIDE_SHELLS : undefined, effectsOff: EFFECTS_OFF, controlChanged, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
 console.log('wrote', outDir, code === 0 ? 'ALL COMPARABLE' : code === 1 ? 'SEE CHECK LINES' : 'NO HOOKS');
 process.exit(code);

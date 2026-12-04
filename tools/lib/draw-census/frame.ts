@@ -14,6 +14,7 @@ import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceCellClip, type
 import { setCellStencilClip } from '../../../packages/renderer/src/world/PortalPunch.js';
 import { DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled } from '../../../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { syncFurnitureClip } from '../../../packages/renderer/src/dreamweave/world/furnitureClip.js';
+import { syncObjectClip, type ObjectClipObject } from '../../../packages/renderer/src/dreamweave/world/objectClip.js';
 import type { CensusWorld } from './world.js';
 
 /** A camera pose: the default retail rig behind a player at (x, z) facing `yaw`, or a recorded live camera. */
@@ -29,11 +30,17 @@ export interface FrameState {
   /** main.ts currentSurfaceCellId: 0 outdoors. */
   surfaceCellId: number;
   /** The replayed server objects (ServerObjectManager), or null when none are modeled. */
-  objects?: { updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void } | null;
+  objects?: {
+    updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void;
+    getAllObjects(): Map<number, ObjectClipObject>;
+    ownGuids(): readonly number[];
+  } | null;
   /** The DreamWeave doorway-rectangle wall cull (main.ts:22528); default on, as the DreamWeave edition ships it. */
   doorwayCull?: boolean;
   /** The DreamWeave furniture clip (main.ts applyDoorwayRectCull's syncFurnitureClip); default on. */
   furnitureClip?: boolean;
+  /** The DreamWeave server-object clip (main.ts applyDoorwayRectCull's safeSyncObjectClip); default on. */
+  objectClip?: boolean;
 }
 
 /** main.ts:3115-3136 feedTerrainCollision, into a collision of the census's own (the player's ground height). */
@@ -174,6 +181,9 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
   // applyDoorwayRectCull (main.ts:2917-2923): the doorway clip is on and the stub context has a stencil buffer.
   // main.ts applyDoorwayRectCull: the furniture clip's hooks first (dreamweave/world/furnitureClip.ts).
   syncFurnitureClip(st.furnitureClip !== false, lbo.surfaceCellRegistry);
+  // Then the server-object clip, after updateInteriorVisibility above (dreamweave/world/objectClip.ts).
+  syncObjectClip(st.objectClip !== false && !!st.objects, st.objects ? st.objects.getAllObjects().values() : [], lbo.surfaceCellRegistry,
+    st.objects ? st.objects.ownGuids() : []);
   let cull = doorwayCulls.get(world);
   if (!cull) { cull = new DoorwayRectCull(); doorwayCulls.set(world, cull); }
   // The census calls frame(), not main.ts's safeFrame(): a throw here must fail the census run, not be absorbed.

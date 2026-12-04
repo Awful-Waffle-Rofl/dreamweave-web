@@ -199,7 +199,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     });
     streamSettled(world, spot.x, spot.z, 0);
     const feetY = terrainHeightAt(world, spot.x, spot.z);
-    let som: { getAllObjects(): Map<number, unknown>; updateInteriorVisibility(f: (c: number) => boolean | undefined): void } | null = null;
+    let som: InstanceType<typeof import('../packages/renderer/src/world/ServerObjectManager.js').ServerObjectManager> | null = null;
     if (objects) {
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
       const m = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);

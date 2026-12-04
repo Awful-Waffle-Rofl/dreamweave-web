@@ -54,9 +54,15 @@ export interface ControlCapture {
 /**
  * The capture task: `hideShells` hides CONTROL_SHELL_NAME_SOURCE meshes first. The punch mask renders only the
  * visible punch-mark meshes (Always test, Replace on PORTAL_PUNCH_STENCIL_BIT 0x80) in white with no depth test,
- * through a spare layer (31), and every renderer / camera / scene / mesh setting it touches is put back.
+ * through a spare layer (31), and every renderer / camera / scene / mesh setting it touches is put back. `toggle`
+ * names the acDebug switch flipped between the captures (default the furniture clip).
  */
-export function furnitureClipControlTask(o: { hideShells: boolean }): string {
+/** The acDebug switch a control toggles: the furniture clip, or the server-object clip (dreamweave/world/objectClip.ts). */
+export type ClipToggle = 'setFurnitureClip' | 'setObjectClip';
+
+export function furnitureClipControlTask(o: { hideShells: boolean; toggle?: ClipToggle }): string {
+  const toggle: ClipToggle = o.toggle ?? 'setFurnitureClip';
+  if (toggle !== 'setFurnitureClip' && toggle !== 'setObjectClip') throw new Error(`toggle ${String(toggle)}`);
   return frozenTask(`(reseed) => {
   const sm = window.__ac.sceneManager, r = sm.renderer, gl = r.getContext(), canvas = r.domElement;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
@@ -68,13 +74,13 @@ export function furnitureClipControlTask(o: { hideShells: boolean }): string {
       for (const x of hidden) x.visible = false;
     }
     const grab = (clip) => {
-      const stats = window.acDebug.setFurnitureClip(clip);
+      const stats = window.acDebug.${toggle}(clip);
       reseed(); sm.render();
       const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
       return { px, png: canvas.toDataURL('image/png'), calls: r.info.render.calls, stats };
     };
     // Warm both sides first (a first draw may compile or upload).
-    window.acDebug.setFurnitureClip(true); reseed(); sm.render(); window.acDebug.setFurnitureClip(false); reseed(); sm.render();
+    window.acDebug.${toggle}(true); reseed(); sm.render(); window.acDebug.${toggle}(false); reseed(); sm.render();
     const a = grab(false), b = grab(true), c = grab(false);
     // The punch mask.
     // A punch-mark mesh: under a 'portal_punch' group (world/PortalPunch.ts) and drawing the mark pass.
@@ -145,7 +151,7 @@ export function furnitureClipControlTask(o: { hideShells: boolean }): string {
       callsBefore: a.calls, callsAfter: b.calls, statsAfter: b.stats, indoorView: sm.indoorView !== null, before: a.png, after: b.png };
   } finally {
     for (const x of hidden) x.visible = true;
-    window.acDebug.setFurnitureClip(true);
+    window.acDebug.${toggle}(true);
   }
 }`);
 }

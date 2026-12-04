@@ -10,7 +10,8 @@ import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { PORTAL_PUNCH_STENCIL_BIT, portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { furnitureClipState, furnitureClipped, hookFurnitureMesh, restoreLeakedFurnitureStencil, safeSyncFurnitureClip, syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
-import { DoorwayRectCull, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, markWallDrawn, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
+import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 
 /** One material shared by every cell's furniture, as RetailLighting's cellobject variants are. */
 const shared = new THREE.MeshLambertMaterial();
@@ -34,6 +35,7 @@ function cell(name: string, clipped: boolean, x = 0): { group: THREE.Group; furn
   setup.add(nested);
   group.add(wall, furniture, setup);
   group.updateMatrixWorld(true);
+  markWallDrawn(furniture); markWallDrawn(nested); // as after their first frame (the first-draw rule has its own test)
   setCellStencilClip(group, clipped);
   return { group, furniture, nested };
 }
@@ -221,6 +223,26 @@ describe('doorway-rectangle cull: furniture of clipped cells', () => {
     expect(cull.furnitureHiddenCount).toBe(0);
   });
 
+  it('keeps furniture three has never drawn (its first draw uploads it); culls it after that draw', () => {
+    const far = cell('fd', true, 6);
+    const fresh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), shared);
+    fresh.position.set(6, 0, -10);
+    far.group.add(fresh);
+    far.group.updateMatrixWorld(true);
+    markWallDrawn(far.group.getObjectByName('fd_wall')!); // only the fresh furniture is undrawn
+    const reg = registry([far.group], [door()]);
+    syncFurnitureClip(true, reg);
+    const cull = new DoorwayRectCull();
+    cull.update(reg, cam());
+    expect(fresh.visible).toBe(true);
+    expect(cull.stats.keptFirstDraw).toBe(1);
+    fresh.onAfterRender({} as never, {} as never, {} as never, fresh.geometry, shared, null as never); // its first draw
+    cull.update(reg, cam());
+    expect(fresh.visible).toBe(false);
+    cull.afterRender();
+    syncFurnitureClip(false, reg);
+  });
+
   it('keeps furniture whose sphere straddles the punch edge (centre outside the widened rect, radius reaching in)', () => {
     // Centre x 1.5 at depth 10: NDC 0.15, past the punch (0.1) plus the margin; radius ~0.52 reaches NDC ~0.098.
     const s = cell('st', true, 1.5);
@@ -249,6 +271,7 @@ describe('doorway-rectangle cull: furniture of clipped cells', () => {
     pool.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0.5, 0, 0)); // NDC 0.05: inside the punch
     pool.setMatrixAt(1, new THREE.Matrix4().makeTranslation(6, 0, 0)); // NDC 0.6: far outside
     pool.computeBoundingSphere(); // as SceneryInstancePool.publish does
+    markWallDrawn(pool); // as after its first frame
     c.group.add(pool);
     c.group.updateMatrixWorld(true);
     const reg = registry([c.group], [door()]);
@@ -290,15 +313,22 @@ describe('doorway-rectangle cull: furniture of clipped cells', () => {
     syncFurnitureClip(false, reg);
   });
 
-  it('keeps furniture that casts a sun shadow (the shadow pass reads visible)', () => {
+  it('keeps furniture that casts a sun shadow while the shadow pass can draw (it reads visible); a lingering castShadow without the pass is culled', () => {
     const far = cell('far', true, 6);
     far.furniture.castShadow = true;
     const reg = registry([far.group], [door()]);
     syncFurnitureClip(true, reg);
     const cull = new DoorwayRectCull();
+    sunShadowsLive.on = true;
+    try {
+      cull.update(reg, cam());
+      expect(far.furniture.visible).toBe(true);
+      expect(far.nested.visible).toBe(false);
+      cull.afterRender();
+    } finally { sunShadowsLive.on = false; }
+    // Classic after High: castShadow is still set (shadows/index.ts disable clears no flag), but no pass draws.
     cull.update(reg, cam());
-    expect(far.furniture.visible).toBe(true);
-    expect(far.nested.visible).toBe(false);
+    expect([far.furniture.visible, far.nested.visible]).toEqual([false, false]);
     cull.afterRender();
   });
 

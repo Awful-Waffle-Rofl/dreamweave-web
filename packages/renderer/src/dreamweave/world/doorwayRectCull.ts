@@ -32,14 +32,22 @@
  * cell clipped, the furniture clip on) is culled by the same rule, from its world bounding sphere's box (the
  * instance pools keep an InstancedMesh's sphere over its instances current; its matrices are brought up to date
  * first, as animated stabs move). Two differences from the walls: a furniture mesh that casts a sun shadow is
- * kept (the shadow pass reads `visible`, so hiding it would drop its shadow), and the hide lasts ONE draw:
+ * kept while the shadow pass can draw (gfx/shadows/live.ts: the pass reads `visible`, so hiding it would drop its
+ * shadow; `castShadow` alone lingers after shadows leave the effects, so it is not the test), and the hide lasts ONE draw:
  * `afterRender` restores it, because the instance pools and the degrade levels own furniture visibility and
  * write it between frames.
+ *
+ * Server objects (dreamweave/world/objectClip.ts): a part of an object held to the punch (it stands in a clipped
+ * cell, the object clip on) is culled the same way as furniture, for one draw, from its own sphere; parts that cast
+ * a sun shadow while the shadow pass can draw, and skinned parts, are kept. Only parts are hidden, never the object's root, whose `visible` the light
+ * carrier reads (effects/ObjectLights.ts:104-106) and ServerObjectManager.applyVisibility owns.
  */
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../../world/PortalPunch.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
-import { furnitureClipped } from './furnitureClip.js';
+import { furnitureClipped, objectPartClipped } from './furnitureClip.js';
+import { objectClipRoots } from './objectClip.js';
+import { sunShadowsLive } from '../gfx/shadows/live.js';
 
 /** Widening of each punch rectangle, NDC units (0.02 = 1% of the half-width: about 16 px at 1568 wide). */
 export const DOORWAY_CULL_MARGIN_NDC = 0.02;
@@ -161,7 +169,7 @@ export interface DoorwayCullStats {
   keptBehind: number;
   /** Clipped wall meshes kept because their box rectangle meets the widened union. */
   keptOverlap: number;
-  /** Clipped wall meshes kept because three has not drawn them yet (their first draw uploads them). */
+  /** Clipped wall meshes, furniture and object parts kept because three has not drawn them yet (their first draw uploads them). */
   keptFirstDraw: number;
   /** Wall meshes hidden by this update. */
   culled: number;
@@ -170,6 +178,9 @@ export interface DoorwayCullStats {
   /** Clipped furniture meshes considered, and those hidden for this draw. */
   furnitureClipped: number;
   furnitureCulled: number;
+  /** Clipped server-object parts considered, and those hidden for this draw. */
+  objectPartsClipped: number;
+  objectPartsCulled: number;
 }
 
 const punchTriCache = new WeakMap<object, Float64Array | null>();
@@ -361,7 +372,7 @@ export function wallDrawnOnce(mesh: THREE.Object3D): boolean {
 export function markWallDrawn(mesh: THREE.Object3D): void { drawnOnce.add(mesh); }
 
 export class DoorwayRectCull {
-  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0 };
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0 };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
   private hidden: THREE.Object3D[] = [];
@@ -509,14 +520,40 @@ export class DoorwayRectCull {
           const mesh = o as THREE.Mesh;
           if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
           st.furnitureClipped++;
-          if (mesh.castShadow) continue;
+          if (mesh.castShadow && sunShadowsLive.on) continue;
           if (!furnitureNdcRect(mesh, e, rect)) continue;
           if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
+          // As the walls: never before its first draw (that draw uploads it; see wallDrawnOnce).
+          if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           this.furnitureHidden.push(mesh);
           st.furnitureCulled++;
         }
+      }
+    }
+    // 3b. Parts of server objects held to the punch (objectClip.ts lists their roots), for this draw only.
+    for (const root of objectClipRoots) {
+      if (!root.visible) continue;
+      const walk = this.furnitureWalk;
+      walk.length = 0;
+      walk.push(root);
+      while (walk.length > 0) {
+        const o = walk.pop()!;
+        if (!o.visible) continue;
+        for (const c of o.children) walk.push(c);
+        const mesh = o as THREE.Mesh;
+        // Never the root: the light carrier and ServerObjectManager.applyVisibility read the root's `visible`.
+        if (o === root || !mesh.isMesh || !objectPartClipped(mesh)) continue;
+        st.objectPartsClipped++;
+        if ((mesh.castShadow && sunShadowsLive.on) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
+        if (!furnitureNdcRect(mesh, e, rect)) continue;
+        if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
+        if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
+        mesh.visible = false;
+        mesh.userData[CULLED_KEY] = epoch;
+        this.furnitureHidden.push(mesh);
+        st.objectPartsCulled++;
       }
     }
     // 4. Restore what the previous update hid and this one did not.
@@ -534,7 +571,7 @@ export class DoorwayRectCull {
   private resetStats(): void {
     const st = this.stats;
     st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.keptFirstDraw = 0; st.culled = 0; st.unreadablePunch = false;
-    st.furnitureClipped = 0; st.furnitureCulled = 0;
+    st.furnitureClipped = 0; st.furnitureCulled = 0; st.objectPartsClipped = 0; st.objectPartsCulled = 0;
   }
 }
 

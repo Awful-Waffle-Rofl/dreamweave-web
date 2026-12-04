@@ -102,7 +102,8 @@ function cell(x0: number, x1: number, y0: number, y1: number, d: number, clipped
 
 /** Every wall mesh of every registered cell marked drawn, as after the first frames (fixtures that never rendered). */
 function markRegistryDrawn(registry: ReadonlyMap<number, DoorwayCullBlock>): void {
-  for (const b of registry.values()) for (const c of b.meshes.values()) c.traverse((o) => { if (o.userData.cellGeometry) markWallDrawn(o); });
+  // Walls and furniture alike, as after their first frame (the first-draw rule has its own tests).
+  for (const b of registry.values()) for (const c of b.meshes.values()) c.traverse((o) => { if ((o as THREE.Mesh).isMesh) markWallDrawn(o); });
 }
 
 function block(cells: THREE.Object3D[], punches: (THREE.Object3D | { visible: boolean } | null)[]): Map<number, DoorwayCullBlock> {

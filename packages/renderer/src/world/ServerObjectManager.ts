@@ -1063,6 +1063,16 @@ export class ServerObjectManager {
     this.playerGuid = guid;
   }
 
+  /** The player's own guids (CreateObject's and the animated figure's): never clipped or culled (objectClip.ts). */
+  ownGuids(): readonly number[] {
+    const a = this.ownGuidList;
+    a.length = 0;
+    if (this.playerGuid !== 0) a.push(this.playerGuid);
+    if (this.localPlayerGuid !== 0) a.push(this.localPlayerGuid);
+    return a;
+  }
+  private readonly ownGuidList: number[] = [];
+
   /**
    * Optional callback invoked after a ServerObject's mesh is created and
    * added to the scene. Used by the PhysicsScript runtime (FAITHFUL.177) to

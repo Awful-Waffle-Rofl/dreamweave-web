@@ -23,6 +23,7 @@ import { SH_FREE_AFTER_MS, SH_PRUNE_EVERY_FRAMES } from './constants.js';
 import { ShadowFrame, type ShadowFrameOptions } from './pass.js';
 import { createShadowsStep } from './receiver.js';
 import { addSunAimHook, SUN_AIM_DEBUG_SWITCH } from './sunAim.js';
+import { sunShadowsLive } from './live.js';
 
 const anyEffect = (e: Readonly<GfxEffects>): boolean => Object.values(e).some((v) => v === true);
 
@@ -90,6 +91,8 @@ export function createShadowsPhase(opts: ShadowFrameOptions = {}): {
     },
     after() { frame.endFrame(); },
     effects(e) {
+      // The effects in force: the pass draws only with `shadows` (ShadowFrame.gate), so only then may a hidden caster drop a shadow.
+      sunShadowsLive.on = e.shadows === true;
       if (e.shadows) casters.enable();
       else if (!anyEffect(e)) { casters.disable(); frame.free(); }
     },

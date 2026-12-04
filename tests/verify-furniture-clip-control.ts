@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { CONTROL_SHELL_NAME_SOURCE, SPREAD_MAX_DELTA, SPREAD_MAX_DEPTH_PX, furnitureClipControlTask, inPunchVerdict, isControlShellName, type ControlCapture } from '../tools/lib/furniture-clip-control.js';
+import { CONTROL_SHELL_NAME_SOURCE, SPREAD_MAX_DELTA, SPREAD_MAX_DEPTH_PX, furnitureClipControlTask, inPunchVerdict, isControlShellName, type ClipToggle, type ControlCapture } from '../tools/lib/furniture-clip-control.js';
 import { portalPunchMarkMaterial } from '../packages/renderer/src/world/PortalPunch.js';
 
 const W = 8, H = 8;
@@ -82,11 +82,11 @@ function fakePage(opts: { throwOnGrab?: number; throwOnMask?: boolean; leakInPun
   return { window, scene, shell, shellLod, coverStatic, otherStatic, punch, camera, clear, target, isClip: () => clip, currentTarget: () => currentTarget, bg };
 }
 
-function run(page: ReturnType<typeof fakePage>, hideShells: boolean): ControlCapture {
+function run(page: ReturnType<typeof fakePage>, hideShells: boolean, toggle?: ClipToggle): ControlCapture {
   const math = Object.create(Math) as Math;
   const date = { now: () => 1000 };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function('window', 'Date', 'Math', `return ${furnitureClipControlTask({ hideShells })}`)(page.window, date, math);
+  return new Function('window', 'Date', 'Math', `return ${furnitureClipControlTask({ hideShells, toggle })}`)(page.window, date, math);
 }
 
 function expectRestored(p: ReturnType<typeof fakePage>): void {
@@ -163,6 +163,18 @@ describe('furniture clip positive control', () => {
     expect(inPunchVerdict({ ...spread, inPunchBeyondEdge: { ...spread.inPunchBeyondEdge, 8: 1 } }).ok).toBe(false);
     expect(inPunchVerdict({ ...spread, inPunchMax: { ...spread.inPunchMax, d: SPREAD_MAX_DELTA + 1 } }).ok).toBe(false);
     expect(inPunchVerdict({ ...spread, inPunchMax: { ...spread.inPunchMax, noNear: 1 } }).ok).toBe(false);
+  });
+
+  it('toggle setObjectClip (CLIP=object): flips the server-object clip, never the furniture clip, and puts it back on', () => {
+    const p = fakePage();
+    const flip = p.window.acDebug.setFurnitureClip;
+    let furnitureCalls = 0;
+    (p.window.acDebug as Record<string, unknown>) = { setObjectClip: flip, setFurnitureClip: () => { furnitureCalls++; return { on: true }; } };
+    const r = run(p, true, 'setObjectClip');
+    expect([r.diff, r.diffOutPunch, r.diffInPunch]).toEqual([1, 1, 0]);
+    expect(furnitureCalls).toBe(0);
+    expectRestored(p);
+    expect(() => furnitureClipControlTask({ hideShells: true, toggle: 'setNothing' as ClipToggle })).toThrow();
   });
 
   it('shells kept: the shell covers the furniture and the clip changes nothing', () => {
