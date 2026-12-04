@@ -138,6 +138,27 @@ describe('a cast from outside magic mode (AgentApi.enterMagicForCast)', () => {
     expect(host.sent.filter((x) => x.startsWith('cast '))).toEqual([]);
   });
 
+  it('a self() that is null for a few polls after the mode request is no refusal: it keeps waiting, then casts', async () => {
+    const rec = serverStance(host, { delayMs: 60_000 }); // its own answer never comes; the stance below is this test's
+    const real = host.self.bind(host);
+    let requestedAt = -1;
+    const request = host.setCombatMode;
+    host.setCombatMode = (m: string) => { requestedAt = host.now(); request(m); };
+    // Client mode is magic from the request; from 300 ms to 700 ms after it self() has no value (a frame with no position
+    // yet); then the server's stance arrives. The client mode was seen as magic before the gap, so reading the null as
+    // "left magic" would be a refusal.
+    (host as unknown as { self: () => unknown }).self = () => {
+      const dt = requestedAt < 0 ? -1 : host.now() - requestedAt;
+      if (dt >= 300 && dt < 700) return null;
+      if (dt >= 700) { host.me.serverMode = 'magic'; return host.me; }
+      return real();
+    };
+    const r = await settle(api.cast('Heal Self I', 'self'));
+    expect(r.message).not.toMatch(/server refused magic mode/);
+    expect(host.sent.filter((x) => x.startsWith('cast '))).toEqual(['cast 6 self']);
+    expect(rec.castAt[0] - rec.modeAt[0]).toBeGreaterThanOrEqual(700);
+  });
+
   it('a server that never answers: no cast after MAGIC_MODE_WAIT_MS, saying so', async () => {
     serverStance(host, { delayMs: 10 * AgentApi.MAGIC_MODE_WAIT_MS });
     const r = await settle(api.cast('Heal Self I', 'self'), AgentApi.MAGIC_MODE_WAIT_MS + 5000);
