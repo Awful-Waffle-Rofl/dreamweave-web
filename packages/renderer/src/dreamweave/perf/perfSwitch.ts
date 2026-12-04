@@ -75,3 +75,11 @@ export const warmSliceOn: () => boolean = pagePerfSwitch('warmslice', WARM_SLICE
  */
 export const WARM_CENSUS_DREAMWEAVE_DEFAULT = false;
 export const warmCensusOn: () => boolean = pagePerfSwitch('warmcensus', WARM_CENSUS_DREAMWEAVE_DEFAULT);
+
+/**
+ * Nested part skip (scene/HiddenSubtreeMatrixSkip.ts): inside a visible server object, the per-frame matrix walk
+ * does not visit hidden plain meshes (the level-0 meshes DegradeLod swapped out, the unused `lod_N` holders). Pure
+ * CPU work: drawn matrices and pick hits are unchanged. On in DreamWeave; `?partskip=0` turns it off.
+ */
+export const PART_SKIP_DREAMWEAVE_DEFAULT = true;
+export const partSkipOn: () => boolean = pagePerfSwitch('partskip', PART_SKIP_DREAMWEAVE_DEFAULT);

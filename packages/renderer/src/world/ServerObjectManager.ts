@@ -38,6 +38,7 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
 import type { SceneManager } from '../scene/SceneManager.js';
+import { intersectObjectFresh, markNestedSkipRoot } from '../scene/HiddenSubtreeMatrixSkip.js';
 import type { UpdatePositionData, AutonomousPositionData, ObjDescEventData, MovementEventData } from '../network/ServerMessageHandler.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import type { TerrainCollision } from '@ac/shared';
@@ -1461,6 +1462,8 @@ export class ServerObjectManager {
 
       if (obj.mesh) {
         obj.mesh.name = `server_${data.guid.toString(16)}_${data.name}`;
+        // DreamWeave nested part skip (HiddenSubtreeMatrixSkip.ts): its hidden plain parts skip the matrix walk.
+        markNestedSkipRoot(obj.mesh);
         obj.mesh.position.set(obj.worldX, obj.worldY, obj.worldZ);
         // BUG.remote-anim-sound-hooks — the object's sound table is its wire
         // stable_id (CPhysicsObj::set_description @ 00514f40; 0 = none): the
@@ -2016,6 +2019,7 @@ export class ServerObjectManager {
           // does not read objScale; it was dropped here before).
           obj.mesh.scale.setScalar(oldScale);
           obj.mesh.name = `server_${obj.guid.toString(16)}_${obj.name}`;
+          markNestedSkipRoot(obj.mesh);
           obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
           obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
           obj.mesh.userData.setupId = obj.setupId;
@@ -2678,7 +2682,8 @@ export class ServerObjectManager {
 
     for (const obj of this.objects.values()) {
       if (!obj.mesh || !obj.mesh.visible) continue;
-      const intersections = raycaster.intersectObject(obj.mesh, true);
+      // The hit list of three's intersectObject(obj.mesh, true) with the nested part skip's stale parts brought up to date.
+      const intersections = intersectObjectFresh(raycaster, obj.mesh);
       if (intersections.length > 0 && intersections[0].distance < closestDist) {
         closestDist = intersections[0].distance;
         const held = heldCopyGuidAt(intersections[0].object, obj.mesh);

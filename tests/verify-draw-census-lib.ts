@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
-import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
+import { installHiddenSubtreeMatrixSkip, markNestedSkipRoot, setNestedPartSkip, skippedNestedNodeCount } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import {
   CALIBRATION_EXCLUDE, calibrationPasses, censusRows, checkExitCode, compareCalibrationHeading, compareCensus, createVirtualClock,
   CALIBRATION_STALE_COMMITS, calibrationAgeGitArgs, calibrationAgeWarn, calibrationSince,
@@ -234,6 +234,59 @@ describe('matrixWalkVisits matches the shipped hidden-subtree skip', () => {
     let n = 0; frozen.traverse(() => { n++; });
     expect(w.visits).toBe(n + 1);
     expect(w.recomposes).toBe(1); // the scene itself
+  });
+});
+
+describe('matrixWalkVisits matches the shipped nested part skip', () => {
+  const base = THREE.Object3D.prototype.updateMatrix;
+  afterEach(() => { THREE.Object3D.prototype.updateMatrix = base; });
+  class Synced extends THREE.Object3D {
+    override updateMatrixWorld(force?: boolean): void { super.updateMatrixWorld(force); }
+  }
+  const leaf = (): THREE.Mesh => new THREE.Mesh(box(), new THREE.MeshBasicMaterial());
+  const hidden = <T extends THREE.Object3D>(o: T): T => { o.visible = false; return o; };
+  const grp = (...k: THREE.Object3D[]): THREE.Group => { const g = new THREE.Group(); g.add(...k); return g; };
+
+  /** A server object: hidden base leaves, a hidden lod group, a visible lod group, and nodes the skip leaves alone. */
+  function serverObject(tag: boolean): THREE.Group {
+    const part = grp(hidden(leaf()), hidden(leaf()), grp(leaf()), hidden(grp(leaf(), leaf())));
+    const synced = new Synced(); synced.add(hidden(leaf()));
+    const lit = hidden(grp(leaf(), new THREE.PointLight()));
+    const deep = hidden(leaf()); deep.add(leaf());
+    const root = grp(part, grp(hidden(grp(leaf())), synced, lit, deep));
+    if (tag) markNestedSkipRoot(root);
+    return root;
+  }
+
+  for (const on of [true, false]) {
+    it(`counts what the real walk updates (nested skip ${on ? 'on' : 'off'})`, () => {
+      const scene = new THREE.Scene();
+      installHiddenSubtreeMatrixSkip(scene);
+      setNestedPartSkip(scene, on);
+      scene.add(serverObject(true), serverObject(true), serverObject(false), hidden(serverObject(true)));
+      scene.updateMatrixWorld(); // settle the stale flags
+      let calls = 0;
+      THREE.Object3D.prototype.updateMatrix = function (this: THREE.Object3D) { calls++; return base.call(this); };
+      scene.updateMatrixWorld();
+      THREE.Object3D.prototype.updateMatrix = base;
+      const counted = matrixWalkVisits(scene);
+      expect(counted.visits).toBe(calls);
+      expect(counted.recomposes).toBe(calls);
+      // Per tagged visible object: 2 base leaves + a lod group of 2 + a lod group of 1 = 7 nodes not visited.
+      expect(skippedNestedNodeCount(scene)).toBe(on ? 14 : 0);
+    });
+  }
+
+  it('the nested rule removes exactly the skipped nodes from the count', () => {
+    const scene = new THREE.Scene();
+    installHiddenSubtreeMatrixSkip(scene);
+    scene.add(serverObject(true), serverObject(true));
+    setNestedPartSkip(scene, false);
+    const off = matrixWalkVisits(scene).visits;
+    setNestedPartSkip(scene, true);
+    scene.updateMatrixWorld();
+    expect(off - matrixWalkVisits(scene).visits).toBe(skippedNestedNodeCount(scene));
+    expect(skippedNestedNodeCount(scene)).toBe(14);
   });
 });
 

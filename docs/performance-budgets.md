@@ -579,6 +579,13 @@ Measured and rejected:
   `updateWorldMatrix` / `updateMatrix` calls. V8 does the matrix math faster
   than the bookkeeping; the walk's cost is visiting nodes, not arithmetic. Only
   not visiting helps (the 2026-10-31 hidden-subtree skip, freezeStatic).
+- **Nested part skip** (2026-12-03, DreamWeave, `?partskip=0` turns it off): the walk also stops
+  visiting hidden plain meshes inside VISIBLE server objects (DegradeLod's swapped-out level-0 meshes,
+  unused `lod_N` holders; scene/HiddenSubtreeMatrixSkip.ts). Shown again, a part is refreshed by its
+  `visible` accessor; picking (which ray-casts hidden meshes too: three's Raycaster has no visible test)
+  goes through `intersectObjectFresh`, which refreshes a stale part only when the ray can reach its
+  cached bound. Census (Holtburg, classic@ldd8): walk visits 4,924 -> 3,740 at h8, 2,835 -> 2,364 at h0;
+  draws unchanged.
 - **DatLightBudget's per-frame `traverseVisible`** (2.7% self): counting
   external point lights without it needs a hook on every PointLight's
   construction (a prototype setter on `isPointLight`). Its result only sizes

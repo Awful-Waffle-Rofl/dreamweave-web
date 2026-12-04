@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { DRAW_CENSUS_SRC, CENSUS_CATEGORY_SRC, type DrawCensus } from './scene-census.js';
 import { estimateRealGpu, headingBin, HEADING_BINS } from '../perf-ratchet-lib.js';
+import { isNestedSkipRoot, nestedPartSkipActive, nestedSkippable } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 
 export const DRAW_CENSUS_SCHEMA = 3;
 
@@ -64,20 +65,37 @@ export { HEADING_BINS };
 /**
  * Nodes the per-frame matrix walk visits, with the hidden-subtree skip's semantics
  * (scene/HiddenSubtreeMatrixSkip.ts): the scene, every node of a visible top-level child's subtree (or of one
- * whose class overrides updateMatrixWorld), and only the child itself for a hidden one. `recomposes` counts
- * the visited nodes that re-compose their local matrix (matrixAutoUpdate on).
+ * whose class overrides updateMatrixWorld), and only the child itself for a hidden one. With the nested part skip
+ * active on the scene (nestedPartSkipActive), a visible tagged server-object root (isNestedSkipRoot) that does not
+ * override updateMatrixWorld is walked without its nestedSkippable descendants (a hidden plain mesh leaf, or a
+ * hidden plain group of them: neither it nor its children are visited); a node inside it that overrides
+ * updateMatrixWorld walks its whole subtree. `recomposes` counts the visited nodes that re-compose their local
+ * matrix (matrixAutoUpdate on).
  */
 export function matrixWalkVisits(scene: THREE.Object3D): { visits: number; recomposes: number } {
   const base = THREE.Object3D.prototype.updateMatrixWorld;
   let visits = 1, recomposes = scene.matrixAutoUpdate ? 1 : 0;
-  const all = (o: THREE.Object3D): void => {
+  const one = (o: THREE.Object3D): void => {
     visits++;
     if (o.matrixAutoUpdate) recomposes++;
+  };
+  const all = (o: THREE.Object3D): void => {
+    one(o);
     for (const c of o.children) all(c);
   };
+  const tagged = (o: THREE.Object3D): void => {
+    one(o);
+    for (const c of o.children) {
+      if (c.updateMatrixWorld !== base) all(c);
+      else if (!nestedSkippable(c)) tagged(c);
+    }
+  };
+  const nested = nestedPartSkipActive(scene);
   for (const child of scene.children) {
-    if (child.visible || child.updateMatrixWorld !== base) all(child);
-    else { visits++; if (child.matrixAutoUpdate) recomposes++; }
+    if (child.visible || child.updateMatrixWorld !== base) {
+      if (nested && isNestedSkipRoot(child) && child.updateMatrixWorld === base) tagged(child);
+      else all(child);
+    } else one(child);
   }
   return { visits, recomposes };
 }

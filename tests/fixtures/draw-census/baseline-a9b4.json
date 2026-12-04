@@ -3,7 +3,7 @@
  "tool": "draw-census",
  "label": "baseline",
  "generatedAt": "",
- "commit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
+ "commit": "3e14cf147f8e283516f85a62c86384d128dc615c",
  "dats": {
   "portal": {
    "file": "client_portal.dat",
@@ -58,7 +58,7 @@
   "file": "tests/fixtures/draw-census/calibration-a9b4.json",
   "recordedAtCommit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
   "since": "2026-12-03T23:19:16.184Z",
-  "ageCommits": 0,
+  "ageCommits": 1,
   "preset": "classic",
   "ldd": 8,
   "warn": null
@@ -113,8 +113,8 @@
      "distinctMaterials": 191,
      "distinctGeometries": 270,
      "matrixWalk": {
-      "visits": 2823,
-      "recomposes": 2119
+      "visits": 2352,
+      "recomposes": 1648
      }
     },
     {
@@ -153,8 +153,8 @@
      "distinctMaterials": 226,
      "distinctGeometries": 300,
      "matrixWalk": {
-      "visits": 2823,
-      "recomposes": 2119
+      "visits": 2350,
+      "recomposes": 1646
      }
     },
     {
@@ -193,8 +193,8 @@
      "distinctMaterials": 225,
      "distinctGeometries": 295,
      "matrixWalk": {
-      "visits": 2841,
-      "recomposes": 2137
+      "visits": 2350,
+      "recomposes": 1646
      }
     },
     {
@@ -231,8 +231,8 @@
      "distinctMaterials": 173,
      "distinctGeometries": 242,
      "matrixWalk": {
-      "visits": 2843,
-      "recomposes": 2139
+      "visits": 2350,
+      "recomposes": 1646
      }
     },
     {
@@ -273,8 +273,8 @@
      "distinctMaterials": 212,
      "distinctGeometries": 290,
      "matrixWalk": {
-      "visits": 3202,
-      "recomposes": 2488
+      "visits": 2588,
+      "recomposes": 1874
      }
     },
     {
@@ -320,8 +320,8 @@
      "distinctMaterials": 341,
      "distinctGeometries": 427,
      "matrixWalk": {
-      "visits": 3487,
-      "recomposes": 2756
+      "visits": 2851,
+      "recomposes": 2120
      }
     },
     {
@@ -369,8 +369,8 @@
      "distinctMaterials": 650,
      "distinctGeometries": 735,
      "matrixWalk": {
-      "visits": 4755,
-      "recomposes": 3982
+      "visits": 3763,
+      "recomposes": 2990
      }
     },
     {
@@ -418,8 +418,8 @@
      "distinctMaterials": 796,
      "distinctGeometries": 887,
      "matrixWalk": {
-      "visits": 4715,
-      "recomposes": 3945
+      "visits": 3710,
+      "recomposes": 2940
      }
     },
     {
@@ -468,8 +468,8 @@
      "distinctMaterials": 850,
      "distinctGeometries": 916,
      "matrixWalk": {
-      "visits": 4912,
-      "recomposes": 4146
+      "visits": 3728,
+      "recomposes": 2962
      }
     },
     {
@@ -519,8 +519,8 @@
      "distinctMaterials": 470,
      "distinctGeometries": 546,
      "matrixWalk": {
-      "visits": 3649,
-      "recomposes": 2925
+      "visits": 2821,
+      "recomposes": 2097
      }
     },
     {
@@ -569,8 +569,8 @@
      "distinctMaterials": 389,
      "distinctGeometries": 455,
      "matrixWalk": {
-      "visits": 3694,
-      "recomposes": 2965
+      "visits": 2866,
+      "recomposes": 2137
      }
     },
     {
@@ -608,8 +608,8 @@
      "distinctMaterials": 170,
      "distinctGeometries": 233,
      "matrixWalk": {
-      "visits": 3004,
-      "recomposes": 2293
+      "visits": 2433,
+      "recomposes": 1722
      }
     }
    ],
@@ -686,8 +686,8 @@
      "distinctMaterials": 200,
      "distinctGeometries": 290,
      "matrixWalk": {
-      "visits": 2595,
-      "recomposes": 1901
+      "visits": 2301,
+      "recomposes": 1607
      }
     },
     {
@@ -726,8 +726,8 @@
      "distinctMaterials": 234,
      "distinctGeometries": 325,
      "matrixWalk": {
-      "visits": 2595,
-      "recomposes": 1901
+      "visits": 2301,
+      "recomposes": 1607
      }
     },
     {
@@ -766,8 +766,8 @@
      "distinctMaterials": 233,
      "distinctGeometries": 319,
      "matrixWalk": {
-      "visits": 2598,
-      "recomposes": 1904
+      "visits": 2301,
+      "recomposes": 1607
      }
     },
     {
@@ -807,8 +807,8 @@
      "distinctMaterials": 179,
      "distinctGeometries": 268,
      "matrixWalk": {
-      "visits": 2598,
-      "recomposes": 1904
+      "visits": 2301,
+      "recomposes": 1607
      }
     },
     {
@@ -854,8 +854,8 @@
      "distinctMaterials": 223,
      "distinctGeometries": 313,
      "matrixWalk": {
-      "visits": 2862,
-      "recomposes": 2158
+      "visits": 2530,
+      "recomposes": 1826
      }
     },
     {
@@ -903,8 +903,8 @@
      "distinctMaterials": 352,
      "distinctGeometries": 447,
      "matrixWalk": {
-      "visits": 3157,
-      "recomposes": 2436
+      "visits": 2807,
+      "recomposes": 2086
      }
     },
     {
@@ -952,8 +952,8 @@
      "distinctMaterials": 663,
      "distinctGeometries": 758,
      "matrixWalk": {
-      "visits": 4187,
-      "recomposes": 3424
+      "visits": 3642,
+      "recomposes": 2879
      }
     },
     {
@@ -1002,8 +1002,8 @@
      "distinctMaterials": 815,
      "distinctGeometries": 911,
      "matrixWalk": {
-      "visits": 4135,
-      "recomposes": 3375
+      "visits": 3585,
+      "recomposes": 2825
      }
     },
     {
@@ -1052,8 +1052,8 @@
      "distinctMaterials": 910,
      "distinctGeometries": 994,
      "matrixWalk": {
-      "visits": 4284,
-      "recomposes": 3523
+      "visits": 3583,
+      "recomposes": 2822
      }
     },
     {
@@ -1103,8 +1103,8 @@
      "distinctMaterials": 523,
      "distinctGeometries": 615,
      "matrixWalk": {
-      "visits": 3255,
-      "recomposes": 2536
+      "visits": 2749,
+      "recomposes": 2030
      }
     },
     {
@@ -1153,8 +1153,8 @@
      "distinctMaterials": 433,
      "distinctGeometries": 517,
      "matrixWalk": {
-      "visits": 3300,
-      "recomposes": 2576
+      "visits": 2794,
+      "recomposes": 2070
      }
     },
     {
@@ -1196,8 +1196,8 @@
      "distinctMaterials": 175,
      "distinctGeometries": 254,
      "matrixWalk": {
-      "visits": 2718,
-      "recomposes": 2012
+      "visits": 2396,
+      "recomposes": 1690
      }
     }
    ],
@@ -1308,8 +1308,8 @@
      "distinctMaterials": 215,
      "distinctGeometries": 318,
      "matrixWalk": {
-      "visits": 2559,
-      "recomposes": 1857
+      "visits": 2277,
+      "recomposes": 1575
      }
     },
     {
@@ -1377,8 +1377,8 @@
      "distinctMaterials": 249,
      "distinctGeometries": 350,
      "matrixWalk": {
-      "visits": 2559,
-      "recomposes": 1857
+      "visits": 2277,
+      "recomposes": 1575
      }
     },
     {
@@ -1446,8 +1446,8 @@
      "distinctMaterials": 248,
      "distinctGeometries": 347,
      "matrixWalk": {
-      "visits": 2585,
-      "recomposes": 1882
+      "visits": 2303,
+      "recomposes": 1600
      }
     },
     {
@@ -1516,8 +1516,8 @@
      "distinctMaterials": 194,
      "distinctGeometries": 292,
      "matrixWalk": {
-      "visits": 2595,
-      "recomposes": 1882
+      "visits": 2313,
+      "recomposes": 1600
      }
     },
     {
@@ -1593,8 +1593,8 @@
      "distinctMaterials": 238,
      "distinctGeometries": 340,
      "matrixWalk": {
-      "visits": 2859,
-      "recomposes": 2136
+      "visits": 2542,
+      "recomposes": 1819
      }
     },
     {
@@ -1673,8 +1673,8 @@
      "distinctMaterials": 401,
      "distinctGeometries": 507,
      "matrixWalk": {
-      "visits": 3122,
-      "recomposes": 2382
+      "visits": 2805,
+      "recomposes": 2065
      }
     },
     {
@@ -1753,8 +1753,8 @@
      "distinctMaterials": 714,
      "distinctGeometries": 820,
      "matrixWalk": {
-      "visits": 4152,
-      "recomposes": 3370
+      "visits": 3640,
+      "recomposes": 2858
      }
     },
     {
@@ -1832,8 +1832,8 @@
      "distinctMaterials": 865,
      "distinctGeometries": 971,
      "matrixWalk": {
-      "visits": 4083,
-      "recomposes": 3304
+      "visits": 3571,
+      "recomposes": 2792
      }
     },
     {
@@ -1909,8 +1909,8 @@
      "distinctMaterials": 922,
      "distinctGeometries": 1020,
      "matrixWalk": {
-      "visits": 4121,
-      "recomposes": 3346
+      "visits": 3539,
+      "recomposes": 2764
      }
     },
     {
@@ -1985,8 +1985,8 @@
      "distinctMaterials": 538,
      "distinctGeometries": 649,
      "matrixWalk": {
-      "visits": 3091,
-      "recomposes": 2358
+      "visits": 2704,
+      "recomposes": 1971
      }
     },
     {
@@ -2061,8 +2061,8 @@
      "distinctMaterials": 455,
      "distinctGeometries": 558,
      "matrixWalk": {
-      "visits": 3146,
-      "recomposes": 2408
+      "visits": 2759,
+      "recomposes": 2021
      }
     },
     {
@@ -2134,8 +2134,8 @@
      "distinctMaterials": 201,
      "distinctGeometries": 289,
      "matrixWalk": {
-      "visits": 2671,
-      "recomposes": 1951
+      "visits": 2389,
+      "recomposes": 1669
      }
     }
    ],
@@ -2256,8 +2256,8 @@
      "distinctMaterials": 236.5,
      "distinctGeometries": 361.5,
      "matrixWalk": {
-      "visits": 2540,
-      "recomposes": 1814
+      "visits": 2258,
+      "recomposes": 1532
      }
     },
     {
@@ -2331,8 +2331,8 @@
      "distinctMaterials": 271.5,
      "distinctGeometries": 393,
      "matrixWalk": {
-      "visits": 2540,
-      "recomposes": 1814
+      "visits": 2258,
+      "recomposes": 1532
      }
     },
     {
@@ -2406,8 +2406,8 @@
      "distinctMaterials": 270.3,
      "distinctGeometries": 416,
      "matrixWalk": {
-      "visits": 2540,
-      "recomposes": 1814
+      "visits": 2258,
+      "recomposes": 1532
      }
     },
     {
@@ -2482,8 +2482,8 @@
      "distinctMaterials": 216.3,
      "distinctGeometries": 366.8,
      "matrixWalk": {
-      "visits": 2540,
-      "recomposes": 1814
+      "visits": 2258,
+      "recomposes": 1532
      }
     },
     {
@@ -2565,8 +2565,8 @@
      "distinctMaterials": 270.5,
      "distinctGeometries": 406.3,
      "matrixWalk": {
-      "visits": 2804,
-      "recomposes": 2068
+      "visits": 2487,
+      "recomposes": 1751
      }
     },
     {
@@ -2649,8 +2649,8 @@
      "distinctMaterials": 444.3,
      "distinctGeometries": 582,
      "matrixWalk": {
-      "visits": 3066,
-      "recomposes": 2313
+      "visits": 2749,
+      "recomposes": 1996
      }
     },
     {
@@ -2733,8 +2733,8 @@
      "distinctMaterials": 757.8,
      "distinctGeometries": 914.8,
      "matrixWalk": {
-      "visits": 4096,
-      "recomposes": 3301
+      "visits": 3584,
+      "recomposes": 2789
      }
     },
     {
@@ -2816,8 +2816,8 @@
      "distinctMaterials": 906,
      "distinctGeometries": 1033.8,
      "matrixWalk": {
-      "visits": 4027,
-      "recomposes": 3235
+      "visits": 3515,
+      "recomposes": 2723
      }
     },
     {
@@ -2899,8 +2899,8 @@
      "distinctMaterials": 951,
      "distinctGeometries": 1106.8,
      "matrixWalk": {
-      "visits": 4066,
-      "recomposes": 3278
+      "visits": 3484,
+      "recomposes": 2696
      }
     },
     {
@@ -2980,8 +2980,8 @@
      "distinctMaterials": 557.8,
      "distinctGeometries": 718.8,
      "matrixWalk": {
-      "visits": 3036,
-      "recomposes": 2290
+      "visits": 2649,
+      "recomposes": 1903
      }
     },
     {
@@ -3061,8 +3061,8 @@
      "distinctMaterials": 477.5,
      "distinctGeometries": 635,
      "matrixWalk": {
-      "visits": 3091,
-      "recomposes": 2340
+      "visits": 2704,
+      "recomposes": 1953
      }
     },
     {
@@ -3140,8 +3140,8 @@
      "distinctMaterials": 226.8,
      "distinctGeometries": 340.8,
      "matrixWalk": {
-      "visits": 2616,
-      "recomposes": 1883
+      "visits": 2334,
+      "recomposes": 1601
      }
     }
    ],
@@ -3206,8 +3206,8 @@
      "distinctMaterials": 194,
      "distinctGeometries": 282,
      "matrixWalk": {
-      "visits": 2835,
-      "recomposes": 2119
+      "visits": 2364,
+      "recomposes": 1648
      }
     },
     {
@@ -3246,8 +3246,8 @@
      "distinctMaterials": 229,
      "distinctGeometries": 312,
      "matrixWalk": {
-      "visits": 2835,
-      "recomposes": 2119
+      "visits": 2362,
+      "recomposes": 1646
      }
     },
     {
@@ -3286,8 +3286,8 @@
      "distinctMaterials": 228,
      "distinctGeometries": 307,
      "matrixWalk": {
-      "visits": 2853,
-      "recomposes": 2137
+      "visits": 2362,
+      "recomposes": 1646
      }
     },
     {
@@ -3324,8 +3324,8 @@
      "distinctMaterials": 176,
      "distinctGeometries": 254,
      "matrixWalk": {
-      "visits": 2855,
-      "recomposes": 2139
+      "visits": 2362,
+      "recomposes": 1646
      }
     },
     {
@@ -3366,8 +3366,8 @@
      "distinctMaterials": 215,
      "distinctGeometries": 302,
      "matrixWalk": {
-      "visits": 3214,
-      "recomposes": 2488
+      "visits": 2600,
+      "recomposes": 1874
      }
     },
     {
@@ -3413,8 +3413,8 @@
      "distinctMaterials": 344,
      "distinctGeometries": 439,
      "matrixWalk": {
-      "visits": 3499,
-      "recomposes": 2756
+      "visits": 2863,
+      "recomposes": 2120
      }
     },
     {
@@ -3462,8 +3462,8 @@
      "distinctMaterials": 653,
      "distinctGeometries": 747,
      "matrixWalk": {
-      "visits": 4767,
-      "recomposes": 3982
+      "visits": 3775,
+      "recomposes": 2990
      }
     },
     {
@@ -3511,8 +3511,8 @@
      "distinctMaterials": 799,
      "distinctGeometries": 899,
      "matrixWalk": {
-      "visits": 4727,
-      "recomposes": 3945
+      "visits": 3722,
+      "recomposes": 2940
      }
     },
     {
@@ -3561,8 +3561,8 @@
      "distinctMaterials": 853,
      "distinctGeometries": 928,
      "matrixWalk": {
-      "visits": 4924,
-      "recomposes": 4146
+      "visits": 3740,
+      "recomposes": 2962
      }
     },
     {
@@ -3612,8 +3612,8 @@
      "distinctMaterials": 473,
      "distinctGeometries": 558,
      "matrixWalk": {
-      "visits": 3661,
-      "recomposes": 2925
+      "visits": 2833,
+      "recomposes": 2097
      }
     },
     {
@@ -3662,8 +3662,8 @@
      "distinctMaterials": 392,
      "distinctGeometries": 467,
      "matrixWalk": {
-      "visits": 3706,
-      "recomposes": 2965
+      "visits": 2878,
+      "recomposes": 2137
      }
     },
     {
@@ -3701,8 +3701,8 @@
      "distinctMaterials": 173,
      "distinctGeometries": 245,
      "matrixWalk": {
-      "visits": 3016,
-      "recomposes": 2293
+      "visits": 2445,
+      "recomposes": 1722
      }
     }
    ],

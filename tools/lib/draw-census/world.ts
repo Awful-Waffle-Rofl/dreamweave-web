@@ -18,6 +18,8 @@ import { DatReader } from '../../../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../../../packages/dat-parser/src/file-types/RegionDesc.js';
 import { CellLandblock } from '../../../packages/dat-parser/src/file-types/CellLandblock.js';
 import { SceneManager } from '../../../packages/renderer/src/scene/SceneManager.js';
+import { setNestedPartSkip } from '../../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
+import { PART_SKIP_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { installMirrorAwareCulling, type MirrorCullingRenderer } from '../../../packages/renderer/src/scene/WorldMirror.js';
 import { freezeStaticTransform } from '../../../packages/renderer/src/utils/freezeStatic.js';
 import { TextureManager } from '../../../packages/renderer/src/models/TextureManager.js';
@@ -150,6 +152,8 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // main.ts:2220-2226 - the scene manager with the shipped fog; initRenderer touches window, so the stub
   // renderer is assigned instead and given what initRenderer gives it (SceneManager.ts:172-179).
   const sceneManager = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
+  // The nested part skip as the DreamWeave edition ships it (Node is not that edition, so the page switch would read off).
+  setNestedPartSkip(sceneManager.scene, PART_SKIP_DREAMWEAVE_DEFAULT);
   const { renderer, stub } = createStubRenderer(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height, { extensions: CENSUS_GL_EXTENSIONS });
   installMirrorAwareCulling(renderer as unknown as MirrorCullingRenderer);
   renderer.setClearColor(sceneManager.clearColor);
