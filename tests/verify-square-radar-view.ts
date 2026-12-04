@@ -40,6 +40,14 @@ describe('square radar view math', () => {
     expect(resizeFromBottomLeft(s, 0, -40, 1920, 1080).size).toBe(140);
     expect(resizeFromBottomLeft(s, 30, 0, 1920, 1080).size).toBe(150);
     expect(resizeFromBottomLeft(s, -900, 0, 1920, 1080).size).toBe(480);
+    expect(resizeFromBottomLeft(s, -30, 30, 1920, 1080).size).toBe(210);
+    const b = resizeFromBottomLeft({ left: 1000, top: 1000, size: 180 }, -60, 0, 1920, 1080);
+    expect(b.size).toBeGreaterThanOrEqual(120);
+    expect(b.size).toBe(120); // growth capped by screen height; min size wins
+    expect(b.left).toBeGreaterThanOrEqual(0);
+    expect(b.left + b.size).toBeLessThanOrEqual(1920);
+    const off = resizeFromBottomLeft({ left: 2000, top: 0, size: 180 }, 0, 0, 1920, 1080);
+    expect(off.left + off.size).toBeLessThanOrEqual(1920);
     expect(resizeFromBottomLeft({ left: 100, top: 0, size: 180 }, -300, 0, 1920, 1080).left).toBeGreaterThanOrEqual(0);
   });
 });
