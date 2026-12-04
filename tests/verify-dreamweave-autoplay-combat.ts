@@ -19,9 +19,10 @@ import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.t
 import { createEngageFilter, currentEngageRangeM } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import { AutoPlayController } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
-import { STICKY_GRACE_MS, STICKY_HOLD_CAP_MS, STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../packages/renderer/src/dreamweave/autoplay/stickyTarget.ts';
+import { STICKY_ACT_GAP_MS, STICKY_GRACE_MS, STICKY_HOLD_CAP_MS, STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../packages/renderer/src/dreamweave/autoplay/stickyTarget.ts';
 import type { TargetTracker } from '../packages/renderer/src/agent/macro/targetTracker.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
+import { PropertyFloat, PropertyInt, SkillId } from '../packages/shared/src/index.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 const SWORD = 0x50000301;
@@ -96,6 +97,8 @@ describe('StickyTarget caps, progress and the hold note (unit)', () => {
   const mk = () => new StickyTarget(() => t);
   const IN = { inView: true, excluded: false, eligible: true } as const;
   const OUT = { inView: true, excluded: false, eligible: false } as const;
+  /** An assess in the pool while the macro is acting on the commitment (the gap rule is tested apart). */
+  const act = (s: StickyTarget, i: Parameters<StickyTarget['assess']>[0]) => { s.acted(); return s.assess(i); };
   beforeEach(() => { t = 0; });
 
   it('a target that flaps in and out of the pool is let go once its time out of the pool adds up to STICKY_HOLD_CAP_MS', () => {
@@ -118,19 +121,19 @@ describe('StickyTarget caps, progress and the hold note (unit)', () => {
   it('no progress for STICKY_NO_PROGRESS_MS in the pool: stalled; a health change or a blow restarts the clock', () => {
     const s = mk();
     s.commit(1, 'A');
-    expect(s.assess({ ...IN, health: 0.5 })).toBe('use');
+    expect(act(s, { ...IN, health: 0.5 })).toBe('use');
     t = STICKY_NO_PROGRESS_MS - 1;
-    expect(s.assess({ ...IN, health: 0.5 })).toBe('use');
+    expect(act(s, { ...IN, health: 0.5 })).toBe('use');
     t = STICKY_NO_PROGRESS_MS; // the health moved: progress
-    expect(s.assess({ ...IN, health: 0.4 })).toBe('use');
+    expect(act(s, { ...IN, health: 0.4 })).toBe('use');
     t = 2 * STICKY_NO_PROGRESS_MS - 1;
-    expect(s.assess({ ...IN, health: 0.4 })).toBe('use');
+    expect(act(s, { ...IN, health: 0.4 })).toBe('use');
     t = 2 * STICKY_NO_PROGRESS_MS - 1;
-    expect(s.assess({ ...IN, health: 0.4, blowAt: t })).toBe('use'); // a blow landed: progress
+    expect(act(s, { ...IN, health: 0.4, blowAt: t })).toBe('use'); // a blow landed: progress
     t += STICKY_NO_PROGRESS_MS - 1;
-    expect(s.assess({ ...IN, health: 0.4, blowAt: t - (STICKY_NO_PROGRESS_MS - 1) })).toBe('use');
+    expect(act(s, { ...IN, health: 0.4, blowAt: t - (STICKY_NO_PROGRESS_MS - 1) })).toBe('use');
     t += 1;
-    expect(s.assess({ ...IN, health: 0.4, blowAt: t - STICKY_NO_PROGRESS_MS })).toBe('stalled');
+    expect(act(s, { ...IN, health: 0.4, blowAt: t - STICKY_NO_PROGRESS_MS })).toBe('stalled');
     expect(s.guid).toBeNull();
   });
 
@@ -138,21 +141,48 @@ describe('StickyTarget caps, progress and the hold note (unit)', () => {
     const s = mk();
     s.commit(1, 'A');
     t = 5 * STICKY_NO_PROGRESS_MS;
-    expect(s.assess(IN)).toBe('use');
+    expect(act(s, IN)).toBe('use');
   });
 
   it('time out of the pool is not counted against progress', () => {
     const s = mk();
     s.commit(1, 'A');
-    s.assess({ ...IN, health: 0.5 });
+    act(s, { ...IN, health: 0.5 });
     t = 15_000;
+    s.acted();
     expect(s.assess({ ...OUT, health: 0.5 })).toBe('hold');
     t = 17_000;
-    expect(s.assess({ ...IN, health: 0.5 })).toBe('use'); // 15 s in the pool plus 2 s away
+    expect(act(s, { ...IN, health: 0.5 })).toBe('use'); // 15 s in the pool plus 2 s away
     t = 17_000 + 4000;
-    expect(s.assess({ ...IN, health: 0.5 })).toBe('use');
+    expect(act(s, { ...IN, health: 0.5 })).toBe('use');
     t = 17_000 + 6000;
-    expect(s.assess({ ...IN, health: 0.5 })).toBe('stalled');
+    expect(act(s, { ...IN, health: 0.5 })).toBe('stalled');
+  });
+
+  it('time the macro spent on something else does not count: a gap in its actions longer than STICKY_ACT_GAP_MS restarts the clock', () => {
+    const s = mk();
+    s.commit(1, 'A');
+    s.assess({ ...IN, health: 0.5 });
+    t = STICKY_ACT_GAP_MS - 1000; // acting up to 7 s: counted
+    s.acted();
+    t = 2 * STICKY_ACT_GAP_MS; // then 9 s of something else (a heal, a hand walk)
+    expect(s.assess({ ...IN, health: 0.5 })).toBe('use');
+    t += STICKY_NO_PROGRESS_MS - 1;
+    expect(act(s, { ...IN, health: 0.5 })).toBe('use'); // acting again: the clock runs from the restart
+    t += 1;
+    expect(act(s, { ...IN, health: 0.5 })).toBe('stalled');
+  });
+
+  it('idle() (held by the player, dead) restarts the clock too', () => {
+    const s = mk();
+    s.commit(1, 'A');
+    act(s, { ...IN, health: 0.5 });
+    t = STICKY_NO_PROGRESS_MS - 100;
+    s.idle();
+    t += STICKY_NO_PROGRESS_MS - 100;
+    expect(act(s, { ...IN, health: 0.5 })).toBe('use');
+    t += 200;
+    expect(act(s, { ...IN, health: 0.5 })).toBe('stalled');
   });
 
   it('the hold is said once per commitment', () => {
@@ -474,6 +504,100 @@ describe('Auto Fight combat on the real engine', () => {
       for (let i = 0; i < 6; i++) { api.pushChat('You hit Drudge Skulker for 5 points of slashing damage!', 0x14); await fight(5000); }
       expect(swings(B), api.routine.history().join('\n')).toEqual([]);
       expect(swings(A).length).toBeGreaterThan(0);
+    });
+
+    it('a 30 s hand walk after a fight that was making progress does not blacklist the target, and it is swung at again', async () => {
+      melee();
+      monster(A, 27);
+      let h = 0.9;
+      (host as unknown as { targetHealth: () => number | undefined }).targetHealth = () => (host.target ? h : undefined);
+      await controller().setFight(true);
+      for (let i = 0; i < 4; i++) { h -= 0.05; await fight(1000); }
+      expect(swings(A).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      // The player takes over for 30 s (a walk by hand); nothing is fought, the health stays where it was.
+      api.routine.forgetMacroAttack(); // a hand walk cancels the server's attack, as the stop that cancelled it does
+      let walkDone!: () => void;
+      api.routine.handOver('walk', new Promise<void>((ok) => { walkDone = ok; }));
+      await fight(30_000);
+      walkDone();
+      await fight(HAND_GRACE_MS + 500);
+      host.sent.length = 0;
+      for (let i = 0; i < 6; i++) { h -= 0.02; await fight(1000); }
+      expect(api.routine.history().filter((l) => /blacklisted/.test(l)), api.routine.history().join('\n')).toEqual([]);
+      expect(swings(A).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+    });
+
+    it('a long step that is no attack (a 30 s heal) does not blacklist the target either', async () => {
+      melee();
+      const KIT = 0x50000a30;
+      host.inv = [...host.inv, { guid: KIT, name: 'Healing Kit', where: 'main pack', stack: 3 }] as never;
+      host.appraisalDatas.set(KIT, {
+        int: { [PropertyInt.BoosterEnum]: 2, [PropertyInt.BoostValue]: 100, [PropertyInt.ItemUseable]: 2228232, [PropertyInt.Structure]: 50 },
+        float: { [PropertyFloat.HealkitMod]: 1.6 }, string: {}, bool: {}, did: {}, spells: [],
+      });
+      host.appraised.push(KIT);
+      (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(HEAVY, 'Heavy Weapons'), { ...skill(SkillId.Healing, 'Healing'), base: 400, buffed: 400 }];
+      monster(A, 27);
+      let h = 0.9;
+      (host as unknown as { targetHealth: () => number | undefined }).targetHealth = () => (host.target ? h : undefined);
+      api.routine.targetFilter = engage();
+      api.routine.start(buildAutoProfile({ items: [], consumables: ['Healing Kit'], unexamined: [] }));
+      for (let i = 0; i < 4; i++) { h -= 0.05; await fight(1000); }
+      expect(swings(A).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      // The kit takes 30 s to use; health is back up when it is done.
+      let kitDone!: () => void;
+      api.useCarried = async () => { await new Promise<void>((ok) => { kitDone = ok; }); host.me.health = { current: 50, max: 50 }; return { ok: true, message: 'used' }; };
+      host.me.health = { current: 37, max: 50 };
+      await fight(3000);
+      if (!kitDone) throw new Error(api.routine.history().join('\n'));
+      await fight(27_000);
+      kitDone();
+      await fight(500);
+      expect(api.routine.history().some((l) => /recharge:/.test(l)), api.routine.history().join('\n')).toBe(true);
+      host.sent.length = 0;
+      for (let i = 0; i < 6; i++) { h -= 0.02; await fight(1000); }
+      expect(api.routine.history().filter((l) => /blacklisted/.test(l)), api.routine.history().join('\n')).toEqual([]);
+      expect(swings(A).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+    });
+
+    it('a hand pick on a monster out of range waits for it to come in, then takes the commitment', async () => {
+      melee();
+      monster(A, 27);
+      const b = monster(B, 33); // 13 m: outside the engage range
+      await controller().setFight(true);
+      await fight(3000);
+      expect(swings(A).length).toBeGreaterThan(0);
+      host.target = B;
+      api.routine.handOver('attack');
+      await fight(HAND_GRACE_MS + 2000);
+      b.y = 24; // into range, inside the pick's 10 s
+      host.sent.length = 0;
+      await fight(7000);
+      expect(swings(B).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      host.sent.length = 0;
+      await fight(4000);
+      expect(swings(A), 'A is not fought again while B lives').toEqual([]);
+    });
+
+    it('a hand cast on yourself (a buff) is not a pick: the counter does not move, and A stays the target', async () => {
+      melee();
+      monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      const vt = (api.routine as unknown as { vt: { pickedSeq: () => number } }).vt;
+      const before = vt.pickedSeq();
+      host.target = host.me.guid;
+      api.routine.handOver('cast');
+      expect(vt.pickedSeq()).toBe(before);
+      host.sent.length = 0;
+      await fight(HAND_GRACE_MS + 6000);
+      expect(swings(B)).toEqual([]);
+      expect(swings(A).length).toBeGreaterThan(0);
+      // A monster is a pick, and counts.
+      host.target = B;
+      api.routine.handOver('cast');
+      expect(vt.pickedSeq()).toBe(before + 1);
     });
 
     it('a monster the player attacks by hand takes the commitment (their own pick wins)', async () => {

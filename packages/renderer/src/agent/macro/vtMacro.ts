@@ -478,6 +478,11 @@ export class VtMacro {
   private blowAt = new Map<number, number>();
   /** The hand-pick count last acted on (picked / pickedSeq): a newer one moves the sticky target. */
   private seenPickSeq = 0;
+  /** A hand pick not yet in the pool (out of range, no line): applied once it is, dropped when it leaves view or after PENDING_PICK_MS. */
+  private pendingPick: { guid: number; at: number } | null = null;
+  static readonly PENDING_PICK_MS = 10_000;
+  /** The routine is held by the player (a hand walk, cast or attack): the sticky no-progress clock restarts (RoutineEngine). */
+  pauseSticky(): void { this.sticky.idle(); }
   /** Blacklist and ghost notices, said as the next step. */
   private notices: string[] = [];
   /** Monsters a melee routine left alone as out of its walking reach (meleeChaseBar), and when it last said so. */
@@ -1117,7 +1122,7 @@ export class VtMacro {
     const me = snap.me;
     if (!me) return null;
     // Death strips item enchantments (VTank's death handler clears its item timers too).
-    if (me.dead) { this.itemTimers.clear(); this.targets.clear(); this.gate.reset(); this.lastTarget = null; return null; }
+    if (me.dead) { this.itemTimers.clear(); this.targets.clear(); this.gate.reset(); this.lastTarget = null; this.sticky.idle(); return null; }
     this.lastSettings = settings;
     this.itemTimers.bind({ guid: me.guid, name: me.name });
     this.itemTimers.expire();
@@ -1192,8 +1197,14 @@ export class VtMacro {
       const seq = this.pickedSeq?.() ?? 0;
       if (seq !== this.seenPickSeq) {
         this.seenPickSeq = seq;
-        const pm = picked === null ? undefined : monsters.find((m) => m.guid === picked);
-        if (pm) this.sticky.commit(pm.guid, pm.name);
+        this.pendingPick = picked === null ? null : { guid: picked, at: this.now() };
+      }
+      // A pick outside the pool (out of range, no open line yet) waits for it to come in; it is dropped if it leaves view or is not in reach soon.
+      const pend = this.pendingPick;
+      if (pend) {
+        const pm = monsters.find((m) => m.guid === pend.guid);
+        if (pm) { this.sticky.commit(pm.guid, pm.name); this.pendingPick = null; }
+        else if (!seen.some((o) => o.guid === pend.guid) || this.now() - pend.at > VtMacro.PENDING_PICK_MS) this.pendingPick = null;
       }
       const g = this.sticky.guid;
       const so = g === null ? undefined : seen.find((o) => o.guid === g);
@@ -1348,7 +1359,7 @@ export class VtMacro {
         const name = tm?.name;
         if (name && 'target' in c) this.fought.set(c.target, { name, at: this.now() });
         // The monster acted on: the sticky last target, and the one the HP tracker follows.
-        const acted = (guid: number, attack: boolean) => { this.lastTarget = guid; this.lastWasAttack = attack; if (tm) this.targets.engage(guid, tm.name, tm.health); if (sticky && tm) this.sticky.commit(guid, tm.name); };
+        const acted = (guid: number, attack: boolean) => { this.lastTarget = guid; this.lastWasAttack = attack; if (tm) this.targets.engage(guid, tm.name, tm.health); if (sticky && tm) { this.sticky.commit(guid, tm.name); this.sticky.acted(); } };
         // UseBreakableTurnTo: turn to face the monster ourselves before a bolt, arc, streak or martyr (VTank turns with its
         // own movement, which it can drop when it changes its mind, rather than the cast's own turn; within 2° is facing).
         // One turn per monster every 3 s: right beside it (1 m) the bearing never settles within 2°, and the macro had
@@ -1393,7 +1404,7 @@ export class VtMacro {
           if (this.castLog.length > 200) this.castLog.splice(0, this.castLog.length - 200);
           return res;
         } };
-        if (c.kind === 'attack') return { label: `combat: ${c.why}`, run: async () => {
+        if (c.kind === 'attack') { const attackRun = async (): Promise<AgentResult> => {
           // One attack order per target: sending it again restarts the run-up. Then wait for it to end
           // (or 10 s, so recharging gets a look in); a fresh decision on the same target just waits on.
           const since = this.api.currentSeq();
@@ -1446,7 +1457,9 @@ export class VtMacro {
           end ??= about();
           if (end && end.type !== 'vitals-low') this.lastAttack = null;
           return res;
-        } };
+        };
+        // The end of the swing's wait is the last action on the target (the sticky no-progress clock counts from it).
+        return { label: `combat: ${c.why}`, run: () => attackRun().finally(() => { if (sticky) this.sticky.acted(); }) }; }
         // A weapon or mode change ends the server's attack: the next attack order is sent afresh (a grenade or a
         // cast-on-strike weapon is wielded mid-fight for its debuff, then the row's weapon again).
         if (c.kind === 'equip') return { label: `combat: ${c.why}`, run: async () => { this.lastAttack = null; return this.api.equip(c.item.guid, c.offhand ? 'shield' : null); } };

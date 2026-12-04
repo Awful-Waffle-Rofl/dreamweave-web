@@ -16,8 +16,9 @@
  *    own verdicts that it cannot be hit or reached: `excluded`, released at once),
  *  - stays out of the pool (out of range, or no open line) for STICKY_GRACE_MS running, or STICKY_HOLD_CAP_MS in all
  *    (a target that flaps in and out of reach cannot hold the macro still for ever),
- *  - makes no progress (its health does not change and no blow lands) for STICKY_NO_PROGRESS_MS while in the pool: then
- *    it is also blacklisted (TargetTracker.stalled), as a target that cannot be hurt,
+ *  - makes no progress (its health does not change and no blow lands) for STICKY_NO_PROGRESS_MS while in the pool and
+ *    being acted on: then it is also blacklisted (TargetTracker.stalled), as a target that cannot be hurt. Time the macro
+ *    spent on something else (a hand takeover, a heal, a rest, a death) is not counted: the clock restarts after it,
  *  - has nothing to plan against it (its row says leave it alone), or
  *  - is hitting you while it is out of the pool: the macro fights the attacker instead, and the commitment moves to it.
  * The player's own pick (a hand attack or cast) moves the commitment too. A monster nearer, newly aggroed, or of a higher
@@ -29,6 +30,8 @@
 export const STICKY_GRACE_MS = 3000;
 /** The most a commitment is held for in all, across every time it left the pool (ms). */
 export const STICKY_HOLD_CAP_MS = 8000;
+/** The no-progress clock counts only while the macro acts on the commitment: a gap in its actions longer than this (ms) restarts it. */
+export const STICKY_ACT_GAP_MS = 8000;
 /** A commitment in the pool whose health never changes and that no blow lands on is let go (and blacklisted) after this long (ms). */
 export const STICKY_NO_PROGRESS_MS = 20_000;
 
@@ -70,6 +73,8 @@ interface Commitment {
   /** Progress: the last time its health changed or a blow landed (shifted forward by time out of the pool). */
   progressAt: number;
   health: number | undefined;
+  /** The last time the macro acted on it (or was last idle for another reason: idle()). */
+  actedAt: number;
   /** A health has been seen: without one, no progress can be told from none. */
   healthKnown: boolean;
   holdSaid: boolean;
@@ -86,10 +91,21 @@ export class StickyTarget {
   /** The macro acted on this monster (or the player picked it): it is the commitment. Acting again on the same one keeps its clocks. */
   commit(guid: number, name: string): void {
     if (this.target?.guid === guid) { this.target.name = name; return; }
-    this.target = { guid, name, outSince: null, outTotal: 0, progressAt: this.now(), health: undefined, healthKnown: false, holdSaid: false };
+    this.target = { guid, name, outSince: null, outTotal: 0, progressAt: this.now(), actedAt: this.now(), health: undefined, healthKnown: false, holdSaid: false };
   }
 
   release(): void { this.target = null; }
+
+  /** The macro acted on the commitment (a swing, a shot, a cast; and the end of a swing's wait). */
+  acted(): void { if (this.target) this.target.actedAt = this.now(); }
+
+  /** The macro is not acting (a hand takeover, death): the no-progress clock restarts, and counts from the next action. */
+  idle(): void {
+    const t = this.target;
+    if (!t) return;
+    t.progressAt = this.now();
+    t.actedAt = this.now();
+  }
 
   /** True the first time it is asked for a commitment, so a hold is said once and then stays silent. */
   holdFirstTime(): boolean {
@@ -105,6 +121,8 @@ export class StickyTarget {
     if (!t) return 'none';
     const now = this.now();
     if (!i.inView || i.excluded) { this.target = null; return 'none'; }
+    // Not acting on it for a while (a heal run, a rest, a long walk by hand): the no-progress clock starts over.
+    if (now - t.actedAt > STICKY_ACT_GAP_MS) { t.progressAt = now; t.actedAt = now; }
     if (i.health !== undefined) {
       if (t.healthKnown && i.health !== t.health) t.progressAt = now;
       t.health = i.health;

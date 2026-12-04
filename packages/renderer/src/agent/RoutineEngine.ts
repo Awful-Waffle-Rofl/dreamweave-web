@@ -765,7 +765,12 @@ export class RoutineEngine {
     if (!this.handNoted) { this.note(`holding: you took over (${what})`); this.handNoted = true; }
     h.what = what;
     h.until = Math.max(h.until, t + HAND_GRACE_MS);
-    if (what === 'attack' || what === 'cast') { this.handPick = this.api.selectedGuid(); this.handPickN++; }
+    if (what === 'attack' || what === 'cast') {
+      this.handPick = this.api.selectedGuid();
+      // Only a monster is a pick the auto-play sticky target follows: a buff on yourself or a fellow is not (it would otherwise be "a new pick").
+      const sel = this.handPick;
+      if (sel !== null && this.api.nearby(Infinity).some((o) => o.guid === sel && o.kind === 'monster')) this.handPickN++;
+    }
     // The step under way ends at its next action; the macro's own swing wait checks isHeld().
     this.gen++;
     if (done && typeof done.then === 'function') {
@@ -1429,7 +1434,7 @@ export class RoutineEngine {
       return;
     }
     if (this.paused) { this.part(ROUTINE_PHASE.upkeep, () => this.offUpkeep(p, this.settings)); return; }
-    if (this.isHeld()) { this.part(ROUTINE_PHASE.plan, () => this.buffWhileYouWalk(p)); return; }
+    if (this.isHeld()) { this.vt?.pauseSticky(); this.part(ROUTINE_PHASE.plan, () => this.buffWhileYouWalk(p)); return; }
     const t = this.now();
     if (t - this.lastStep < STEP_MS) return;
     this.lastStep = t;
