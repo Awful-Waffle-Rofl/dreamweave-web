@@ -15,6 +15,15 @@
  * Output: verification/perf/furniture-clip-<stamp>-<TAG>/<preset>-<pose>-<yaw>-{before,after}.png and summary.json.
  * Exit 0 every pair comparable (and the indoor view active at the indoor pose); 1 otherwise; 2 the page lacks the debug hooks.
  *
+ * MODE=control - the live POSITIVE control that the clip itself changes pixels. The doorway-rectangle wall cull is
+ * switched OFF for the whole run (acDebug.setDoorwayRectCull(false), restored after), so the cull never hides
+ * furniture and the only toggle is acDebug.setFurnitureClip(false/true): any changed pixel is the stencil clip's.
+ * Poses come from CONTROL_POSES ('<teleloc>|<yaw deg>' entries separated by ';'), required: candidates come from
+ * tools/find-furniture-clip-poses.ts (furniture of a clipped cell on screen outside every punch and not covered by
+ * anything unclipped). At Holtburg it found none (2026-12-03: outside the punches the building shell covers every
+ * clipped furniture sample), so there is no default. Exit 0 when every pair is comparable AND at least one
+ * pose changed pixels; 1 when none did (the control failed: the clip changed nothing where the model says it should).
+ *
  * Usage (env): as tools/probe-doorway-cull-ab.ts (AC_URL / AC_BASE / AC_ACCOUNT, --attach / AC_ATTACH, TELE,
  * INDOOR_TELE ('' skips it), YAWS, PRESETS='classic,high', TIME_OF_DAY=0.5, SETTLE_MS=30000, PARTICLES=hide|show, TAG).
  * Every capture runs with the page's clocks frozen (inline-ab frozenTask).
@@ -39,6 +48,15 @@ const TAG = process.env.TAG ?? 'holtburg';
  * them drawn the before/after pair moves by 1 level where they overlap. PARTICLES=show keeps them.
  */
 const PARTICLES = process.env.PARTICLES ?? 'hide';
+const MODE = process.env.MODE ?? 'shots';
+if (MODE !== 'shots' && MODE !== 'control') throw new Error(`MODE=${MODE}: use shots or control`);
+/** MODE=control poses (tools/find-furniture-clip-poses.ts candidates). No default: none found at Holtburg. */
+const CONTROL_POSES = (process.env.CONTROL_POSES ?? '').split(';').map((e) => e.trim()).filter(Boolean).map((e) => {
+  const [tele, yaw] = e.split('|');
+  if (!tele || !Number.isFinite(Number(yaw))) throw new Error(`CONTROL_POSES entry '${e}': use '<teleloc>|<yaw deg>'`);
+  return { tele: tele.trim(), yaw: Number(yaw) };
+});
+if (MODE === 'control' && CONTROL_POSES.length === 0) throw new Error('MODE=control needs CONTROL_POSES (run tools/find-furniture-clip-poses.ts)');
 if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
 
 /**
@@ -68,7 +86,7 @@ const CAPTURE_JS = frozenTask(`(reseed) => {
     indoorView: sm.indoorView !== null, before: a.png, after: b.png };
 }`);
 
-interface Shot { preset: string; pose: 'outdoor' | 'indoor'; yaw: number; w: number; h: number; diff: number; maxD: number; sameModeRepeatDiff: number;
+interface Shot { preset: string; pose: 'outdoor' | 'indoor' | 'control'; yaw: number; w: number; h: number; diff: number; maxD: number; sameModeRepeatDiff: number;
   callsBefore: number; callsAfter: number; statsAfter: unknown; indoorView: boolean; particlesHidden: number; files: [string, string]; ok: boolean; why: string[] }
 
 const outDir = resolve(REPO, `verification/perf/furniture-clip-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}`);
@@ -86,6 +104,7 @@ try {
   const hooks = await page.evaluate(`(() => {
     const ac = window.__ac, d = window.acDebug;
     if (!d || typeof d.setFurnitureClip !== 'function') return 'acDebug.setFurnitureClip';
+    if (${JSON.stringify(MODE)} === 'control' && typeof d.setDoorwayRectCull !== 'function') return 'acDebug.setDoorwayRectCull';
     if (typeof d.setPlayerYaw !== 'function' || typeof d.freezeTimeOfDay !== 'function') return 'acDebug.setPlayerYaw/freezeTimeOfDay';
     if (!ac || !ac.sceneManager || !ac.gfx || typeof ac.gfx.setPreset !== 'function') return '__ac.sceneManager/gfx';
     return '';
@@ -93,8 +112,15 @@ try {
   if (hooks) { console.error(`[probe-furniture-clip-shots] the page lacks ${hooks} (a build without the furniture clip, or not the DreamWeave edition)`); code = 2; }
   else {
     await page.evaluate(`window.acDebug.freezeTimeOfDay(${TIME_OF_DAY})`);
-    const poses: Array<{ pose: 'outdoor' | 'indoor'; tele: string; yaws: number[] }> = [{ pose: 'outdoor', tele: TELE, yaws: YAWS }];
-    if (INDOOR_TELE) poses.push({ pose: 'indoor', tele: INDOOR_TELE, yaws: [YAWS[0]] });
+    const poses: Array<{ pose: 'outdoor' | 'indoor' | 'control'; tele: string; yaws: number[] }> = [];
+    if (MODE === 'control') {
+      // The wall cull off for the whole run: the furniture clip is the only toggle.
+      await page.evaluate('window.acDebug.setDoorwayRectCull(false)');
+      for (const p of CONTROL_POSES) poses.push({ pose: 'control', tele: p.tele, yaws: [p.yaw] });
+    } else {
+      poses.push({ pose: 'outdoor', tele: TELE, yaws: YAWS });
+      if (INDOOR_TELE) poses.push({ pose: 'indoor', tele: INDOOR_TELE, yaws: [YAWS[0]] });
+    }
     for (const { pose, tele, yaws } of poses) {
       if (tele) await adminCommand(page, tele);
       await page.waitForTimeout(SETTLE_MS);
@@ -114,7 +140,7 @@ try {
           let r: Omit<Shot, 'preset' | 'pose' | 'yaw' | 'files' | 'ok' | 'why' | 'particlesHidden'> & { before: string; after: string };
           try { r = await page.evaluate(CAPTURE_JS) as typeof r; }
           finally { if (PARTICLES === 'hide') await page.evaluate(restoreParticlesTask()); }
-          const stem = `${preset}-${pose}-${yaw}`;
+          const stem = `${preset}-${pose}${pose === 'control' ? '-' + poses.findIndex((p) => p.tele === tele) : ''}-${yaw}`;
           const files: [string, string] = [writePng(`${stem}-before.png`, r.before), writePng(`${stem}-after.png`, r.after)];
           const why: string[] = [];
           if (r.sameModeRepeatDiff !== 0) why.push(`sameModeRepeatDiff ${r.sameModeRepeatDiff}: the scene moved between captures, the pair is not comparable`);
@@ -131,8 +157,16 @@ try {
 } finally {
   await page.evaluate(restoreParticlesTask()).catch(() => {});
   await page.evaluate(`(() => { try { window.acDebug.setFurnitureClip(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
+  if (MODE === 'control') await page.evaluate('(() => { try { window.acDebug.setDoorwayRectCull(true); } catch {} })()').catch(() => {});
   await browser.close();
 }
-writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
+// The positive control: comparable pairs alone are not enough, the clip must have changed some pixel somewhere.
+let controlChanged: boolean | null = null;
+if (MODE === 'control' && code === 0) {
+  controlChanged = shots.some((sh) => sh.ok && sh.diff > 0);
+  if (!controlChanged) { code = 1; console.log('[control] FAILED: no pose changed a pixel with only the furniture clip toggled'); }
+  else console.log(`[control] OK: ${shots.filter((sh) => sh.ok && sh.diff > 0).length} of ${shots.length} pair(s) changed pixels`);
+}
+writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ mode: MODE, controlPoses: MODE === 'control' ? CONTROL_POSES : undefined, controlChanged, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
 console.log('wrote', outDir, code === 0 ? 'ALL COMPARABLE' : code === 1 ? 'SEE CHECK LINES' : 'NO HOOKS');
 process.exit(code);
