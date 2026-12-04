@@ -118,14 +118,14 @@ function hideRootsApply(name: string, rootsJs: string, extra = ''): string {
  */
 function hideRootsRevert(name: string, extra = ''): string {
   return `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: 0, gameOwned: [] };
-    let n = 0; const owned = [];
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: 0, gameOwned: [], replacedByGame: false };
+    let n = 0; const owned = []; let replaced = false;
     for (const [o, v] of rec.prev) {
       if (!o.visible) { if (v) { o.visible = true; n++; } }
       else if (!v) owned.push(o.uuid);
     }
     ${extra}
-    delete S[${JSON.stringify(name)}]; return { restored: n, gameOwned: owned };
+    delete S[${JSON.stringify(name)}]; return { restored: n, gameOwned: owned, replacedByGame: replaced };
   })()`;
 }
 
@@ -351,16 +351,40 @@ const particlesHidden: Ablation = {
   control: { quantity: 'draws per frame under the particle objects', observe: observeDrawsJs(PARTICLE_ROOTS_JS), expect: { kind: 'zero' } },
 };
 
-/** objects.hidden remembers the owning server objects so revert can have the game re-derive each one's visibility (ServerObjectManager.applyVisibility). */
-const OBJECTS_HIDDEN_APPLY = `const som = ${SOM}; if (som) for (const ob of som.getAllObjects().values()) if (ob && ob.mesh && rec.prev.has(ob.mesh)) rec.objs.add(ob);`;
+/**
+ * objects.hidden. Writing `mesh.visible = false` once is NOT enough: the frame loop calls `ServerObjectManager.updateInteriorVisibility` every frame
+ * (main.ts:22541, the stream phase, before the draw), which runs `applyVisibility` on EVERY object (ServerObjectManager.ts:2665-2677, :2309-2318:
+ * `obj.mesh.visible = !hidden && !culled`) and so shows each hidden mesh again before it is drawn. The first live run saw exactly that: 6 of 10 meshes
+ * hidden at apply, 24 draws per frame under them in base AND ablated, and every one visible again at revert (records.json, slice 3: restored 0).
+ * So apply also wraps `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle):
+ * the real method runs, then every non-local-player mesh is hidden again, so the game's per-frame re-derivation lands hidden. A mesh the wrapper sees for
+ * the first time (a spawn) is remembered with the visibility the real method gave it. Revert removes the wrapper (only while it is still the one
+ * installed; otherwise `replacedByGame` refuses the row) and then has the game re-derive each remembered object's visibility.
+ */
+const OBJECTS_HIDDEN_APPLY = `const som = ${SOM};
+    if (som) for (const ob of som.getAllObjects().values()) if (ob && ob.mesh && rec.prev.has(ob.mesh)) rec.objs.add(ob);
+    if (som && !rec.stub) {
+      if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would show the objects again each frame');
+      rec.own = Object.prototype.hasOwnProperty.call(som, 'applyVisibility'); rec.fn = som.applyVisibility;
+      rec.stub = function (ob) {
+        const r = rec.fn.apply(this, arguments);
+        if (ob && ob.mesh && ob.guid !== this.localPlayerGuid) {
+          if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
+          rec.objs.add(ob); ob.mesh.visible = false;
+        }
+        return r;
+      };
+      som.applyVisibility = rec.stub;
+    }`;
 const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
+    if (som && rec.stub) { if (som.applyVisibility === rec.stub) { if (rec.own) som.applyVisibility = rec.fn; else delete som.applyVisibility; } else replaced = true; }
     if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
 
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,
-  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player (creatures, NPCs, items on the ground); their animation still runs unless objects.anim is also on; revert has the game re-derive each object\'s visibility (a culled one stays hidden)', OBJECT_ROOTS_JS,
+  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player (creatures, NPCs, items on the ground) and keeps them hidden against the game\'s per-frame visibility pass (ServerObjectManager.applyVisibility is wrapped while applied); their animation still runs unless objects.anim is also on; revert unwraps it and has the game re-derive each object\'s visibility (a culled one stays hidden)', OBJECT_ROOTS_JS,
     { apply: OBJECTS_HIDDEN_APPLY, revert: OBJECTS_HIDDEN_REVERT }),
   hiddenKind('buildings.hidden', 'hides the pooled building exteriors (bldginst_*) and the streamer\'s building fallback meshes (the ones tagged with the land-cell key); interior EnvCell meshes are not touched', BUILDING_ROOTS_JS),
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
@@ -398,6 +422,7 @@ export function fingerprintTask(): string {
     const c = ac.gameUI && ac.gameUI.container;
     const handles = {
       'serverObjectManager.updateAnimations': own(ac.serverObjectManager, 'updateAnimations') ? idOf(ac.serverObjectManager.updateAnimations) : 'proto',
+      'serverObjectManager.applyVisibility': own(ac.serverObjectManager, 'applyVisibility') ? idOf(ac.serverObjectManager.applyVisibility) : 'proto',
       'gameUI.updateHUD': own(ac.gameUI, 'updateHUD') ? idOf(ac.gameUI.updateHUD) : 'proto',
       'sceneManager.frameHook': idOf(sm.frameHook),
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',

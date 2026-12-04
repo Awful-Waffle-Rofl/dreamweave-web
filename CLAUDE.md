@@ -148,13 +148,21 @@ Read `NOTICE.md` for what this fork is and is not.
   1. Check the bridge: `timeout 5 bash -c 'echo > /dev/tcp/127.0.0.1/9090'` (TCP only; the game's UDP 9000 is the server's).
   2. Serve this worktree: `VITE_ACJS_EDITION=dreamweave ACJS_VITE_NO_RELOAD=1 node node_modules/.bin/vite --port 3215 --strictPort`
      in the background; find its PID with `pgrep -f "vite --port 3215"`.
-  3. Start Windows Edge headless on the real GPU and attach to it: `--headless=new --ignore-gpu-blocklist --use-angle=d3d11
+  3. Start Windows Edge headless on the real GPU and attach to it. Edge is `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
+     (`/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe` from WSL; there is none under `Program Files`)
+     [obs `ls` of both, 2026-12-04]. Flags: `--headless=new --ignore-gpu-blocklist --use-angle=d3d11
      --mute-audio --remote-debugging-port=9345 --user-data-dir=<temp profile> --window-size=1280,800` plus
      `--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2`.
      An attached browser must carry `--mute-audio` itself (`tools/lib/game-session.ts:266`).
   4. `AC_BASE=http://localhost:3215/ AC_BRIDGE=ws://127.0.0.1:9090 AC_DW_FILES_DIR=<dat dir> npx tsx tools/gfx-ab.ts
      --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
-     10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU; exit 3 means an expect row failed.
+     10 minutes). Exit 3 means an expect row failed. gfx-ab logs no renderer line (the `in world; renderer ANGLE (...)`
+     line this step used to promise appears nowhere in `tools/`) [obs grep of `tools/`, 2026-12-04]. `tools/perf-ablate.ts` reads
+     the renderer itself (`tools/lib/perf-renderer.ts`: UNMASKED_RENDERER_WEBGL through the page's renderer, with the canvas size and
+     DPR), logs `[perf-ablate] renderer ANGLE (...) (hardware), canvas WxH, dpr N` right after login, records it as `renderer` in
+     `ablate.json` and prints it in the summary; a software rasteriser (SwiftShader, llvmpipe, Microsoft Basic Render Driver) is
+     refused with exit 3 before the teleport. For any other live tool, read it the same way (`readRenderer` in that file) or check
+     it by hand before trusting a frame time.
      The first run on a fresh profile imports the game files first (about 23 s).
      Point `AC_DW_FILES_DIR` at a Windows copy of the game files and set `AC_DW_FILES_DIR_BROWSER` to the same folder
      in Windows spelling (`C:\...`). A WSL folder such as `~/ace-dats` reaches the attached Edge as a

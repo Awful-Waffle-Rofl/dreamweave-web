@@ -120,7 +120,8 @@ export function buildScenario(s: CaptureState): Record<string, unknown> {
     heading,
     pitch: r2(clamp((num(s.pitchRad, 0) * 180) / Math.PI, -90, 90)),
     // Floored: the pin zooms until the boom is AT OR PAST this value, so rounding down never lands short of the captured notch.
-    cameraDistance: clamp(Math.floor(num(s.cameraDistance, 0) * 100) / 100, 0, 1000),
+    // Capped at the far-limit-reachable boom at this pitch (cameraWarnings says so in the notes): validateScenario refuses a longer one, because the pin could never hold it.
+    cameraDistance: clamp(Math.floor(Math.min(num(s.cameraDistance, 0), farLimitBoom(num(s.pitchRad, 0))) * 100) / 100, 0, 1000),
     preset,
     tier: {
       landscapeDrawDistance: clamp(Math.round(num(s.landscapeDrawDistance, 15)), 1, 64),
@@ -169,7 +170,7 @@ export function cameraWarnings(c: CaptureState['camera'], boom: number, pitchRad
   // Raise/Lower move the pitch without rechecking retail's far limit, so a boom can be held at a pitch the zoom could not reach.
   const reach = farLimitBoom(pitchRad);
   if (Number.isFinite(boom) && boom > reach) {
-    out.push(`Boom ${boom.toFixed(2)} m was reached at a higher camera; it will not replay at this pitch, replay stops at or below ~${reach.toFixed(2)} m (exact notch depends on fps).`);
+    out.push(`Boom ${boom.toFixed(2)} m was reached at a higher camera; it will not replay at this pitch, replay stops at or below ~${reach.toFixed(2)} m (exact notch depends on fps), so the file records that reachable boom instead.`);
   }
   return out;
 }
