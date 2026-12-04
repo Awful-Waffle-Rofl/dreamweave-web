@@ -600,7 +600,7 @@ export class MotionManager {
    * plays the transition as an action, then update() will hold the target cycle.
    * Falls back to requestMotion if no link exists.
    */
-  setForwardMotion(targetMotionId: number, speed = 1.0): boolean {
+  setForwardMotion(targetMotionId: number, speed = 1.0, onActionComplete?: () => void): boolean {
     if (!this.motionTable) return false;
     // A style change's links are not cut by what follows: GetObjectSequence
     // only removes the cyclic tail (remove_cyclic_anims), so a run sent with
@@ -619,7 +619,7 @@ export class MotionManager {
     // last frame and left the next command without a link to play.
     const full = motionCommandFromWireIndex(wireIndex);
     if (full !== undefined && isActionCommand(full)) {
-      this.queueAction(targetMotionId, speed);
+      this.queueAction(targetMotionId, speed, onActionComplete);
       return true;
     }
 

@@ -116,7 +116,7 @@ function motionStanceFromIndex(wireIndex: number): number {
  * CharacterAnimController owns (Ready / walk / run / turn / sidestep / falling
  * / postures) stay its own.
  */
-export function applyServerForwardToLocalPlayer(mm: MotionManager, forwardCmd: number, forwardSpeed: number, fullStanceId: number, sidestepCmd = 0, turnCmd = 0): void {
+export function applyServerForwardToLocalPlayer(mm: MotionManager, forwardCmd: number, forwardSpeed: number, fullStanceId: number, sidestepCmd = 0, turnCmd = 0, onActionDone?: () => void): void {
   // CMotionInterp::move_to_interpreted_state @ 005289c0 applies the server's
   // whole interpreted state before its actions: a sidestep or turn the player
   // was doing and the server's state lacks stops first, so the server's swing
@@ -139,7 +139,7 @@ export function applyServerForwardToLocalPlayer(mm: MotionManager, forwardCmd: n
       else mm.setForwardMotion(key, forwardSpeed);
     } else {
       const alreadyPlaying = mm.isPlayingAction && (mm.motion & 0xFFFF) === forwardCmd;
-      if (!alreadyPlaying) mm.queueAction(key, forwardSpeed);
+      if (!alreadyPlaying) mm.queueAction(key, forwardSpeed, full !== undefined && isActionCommand(full) ? onActionDone : undefined);
     }
   }
   // The server's Ready that ends such a substate (FinishCast's return to
@@ -837,6 +837,19 @@ export class ServerObjectManager {
    * LoseControlToServer — main.ts → CameraController.loseControlToServer.
    */
   onLocalPlayerServerMotion: (() => void) | null = null;
+  /**
+   * MovementManager::unpack_movement @ 00524440 for our own character: every non-autonomous movement first
+   * unsticks it (CPhysicsObj::unstick_from_object), and CMotionInterp::MotionDone @ 00527ec0 unsticks it when an
+   * Action-class motion (a swing) completes. main.ts: player/LocalSticky.ts.
+   */
+  onLocalPlayerUnstick: (() => void) | null = null;
+  /** unpack_movement case 0: the movement sticks our character to this object (CPhysicsObj::stick_to_object @ 005127e0). */
+  onLocalPlayerStick: ((targetGuid: number) => void) | null = null;
+  /**
+   * Remote objects stick to their swing's target (stickObjectTo). Off unless the edition turns it on: DreamWeave
+   * does (main.ts, owner ruling 2026-12-03, PR #166); the upstream edition keeps its old behaviour.
+   */
+  stickySwings = false;
   /**
    * The style of a non-autonomous movement for our own character
    * (CPhysics::SetObjectMovement @ 00509690 applies it to the player like
@@ -2879,6 +2892,7 @@ export class ServerObjectManager {
     if (guid === this.localPlayerGuid) {
       if (parsed.autonomous) return;
       if (live) this.onLocalPlayerServerMotion?.();
+      if (live) this.onLocalPlayerUnstick?.();
       if (isServerMove) {
         // unpack_movement @ 00524440 DoMotions the movement's style first for
         // every object, a MoveTo / TurnTo included (a melee approach begun in peace).
@@ -3024,7 +3038,7 @@ export class ServerObjectManager {
     if (isLocalPlayer && !parsed.autonomous) {
       // The style first: a swing or a reload is keyed to the server's style.
       if (styleIndex > 0 && live) this.onLocalPlayerStyle?.(fullStanceId);
-      applyServerForwardToLocalPlayer(mm, forwardCmd, forwardSpeed, fullStanceId, sidestepCmd, turnCmd);
+      applyServerForwardToLocalPlayer(mm, forwardCmd, forwardSpeed, fullStanceId, sidestepCmd, turnCmd, this.actionMotionDone(guid));
     }
 
     // The object's interpreted motion state (CMotionInterp::
@@ -3062,7 +3076,7 @@ export class ServerObjectManager {
       }
       if (forwardIsAction) {
         // An ACTION-class forward command is a one-shot (setForwardMotion queues it).
-        mm.setForwardMotion(MotionManager.compositeKey(fullStanceId, forwardCmd), forwardSpeed);
+        mm.setForwardMotion(MotionManager.compositeKey(fullStanceId, forwardCmd), forwardSpeed, this.actionMotionDone(guid));
       } else if (hasSubstate) {
         if (obj && mm.activeMotionTable) {
           this.playMotionState(obj, mm);
@@ -3108,8 +3122,39 @@ export class ServerObjectManager {
       if (isLocalPlayer && autonomous) continue;
       this.serverActionStamps.set(guid, stamp);
       const key = MotionManager.compositeKey(fullStanceId, action.command);
-      mm.queueAction(key, action.speed);
+      const full = motionCommandFromWireIndex(action.command);
+      mm.queueAction(key, action.speed, full !== undefined && isActionCommand(full) ? this.actionMotionDone(guid) : undefined);
     }
+
+    // MovementManager::unpack_movement @ 00524440 case 0: after move_to_interpreted_state, a movement carrying a
+    // sticky guid (ACE DoSwingMotion: every swing, the swing's target) sticks the object to it
+    // (CPhysicsObj::stick_to_object @ 005127e0 -> StickyManager::StickTo @ 00555710): it faces the target and
+    // closes to a 0.3 m gap for up to 1 s (world/RemotePhysics.ts StickyManager; our own character:
+    // player/LocalSticky.ts). Its unstick already ran at the top (every movement unsticks first).
+    if (live && parsed.stickyObject) {
+      if (isLocalPlayer) this.onLocalPlayerStick?.(parsed.stickyObject);
+      else this.stickObjectTo(guid, parsed.stickyObject);
+    }
+  }
+
+  /** CPhysicsObj::stick_to_object @ 005127e0 for a remote object: an unknown target is ignored, its radius is its own. */
+  private stickObjectTo(guid: number, targetGuid: number): void {
+    if (!this.stickySwings) return;
+    const body = this.objects.get(guid)?.physics;
+    const t = this.targetInfo(targetGuid);
+    if (!body || !t) return;
+    body.sticky.stickTo(targetGuid >>> 0, t.radius, performance.now() / 1000);
+  }
+
+  /**
+   * CMotionInterp::MotionDone @ 00527ec0: an Action-class motion (0x10000000: a swing, an emote) finishing at
+   * the head of the pending motions unsticks its object (CPhysicsObj::unstick_from_object).
+   */
+  private actionMotionDone(guid: number): () => void {
+    return () => {
+      if (guid === this.localPlayerGuid) this.onLocalPlayerUnstick?.();
+      else this.objects.get(guid)?.physics?.sticky.unStick();
+    };
   }
 
   /** Remove all objects. */
