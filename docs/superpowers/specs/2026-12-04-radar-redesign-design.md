@@ -1,6 +1,7 @@
 # Radar redesign (Rynth-style square radar with dungeon map) - design
 
-Status: draft for owner approval, 2026-12-04.
+Status: approved by owner 2026-12-04 ("Approved build"). Visual mockup: claude.ai artifact
+Tw9bzBn2bQWJBEdRZfHsyU (outdoors, dungeon, chrome boards); where it differs from this doc, this doc wins.
 
 ## Intent
 
@@ -20,7 +21,8 @@ must cost almost nothing, including in the largest dungeons. The perf covenant i
 2. **Retail chrome kept.** The padlock (top-left) and 4-way move icon (top-right corner area) the radar
    draws today (`ui/GameUI.ts:12537-12606`) stay, with the same behaviour: lock stops moving and
    resizing; move icon drags the window.
-3. **Resizable** by a grip in the bottom-right corner.
+3. **Resizable** by a grip in the **bottom-left** corner (owner, 2026-12-04: the radar's default and usual
+   place is the screen's upper right, so it grows down and to the left).
 4. **Scroll-wheel zoom** while the pointer is over the radar.
 5. **No indoor zoom-in.** Retail and the current port switch to a 25 m range in any interior cell
    (`ui/RadarBlips.ts:560-565`); the new radar keeps the player's chosen zoom everywhere.
@@ -101,10 +103,11 @@ on that basis.
 
 - Square canvas area, default 180x180 design px (bigger than the retail 120 so the map is useful;
   orchestrator's call), resizable from 120 to 480, square kept (resize sets both sides to the larger
-  drag axis). The coordinate strip stays underneath, full width.
+  drag axis). The default position is the screen's upper right. The coordinate strip stays underneath, full width.
 - The DAT disc background goes. A drawn frame replaces it: a dark translucent fill, a thin gold border
   in the retail HUD gold, the padlock and move icon in the top corners exactly as today, and a resize
-  grip in the bottom-right corner of the square (hidden while locked).
+  grip in the bottom-left corner of the square (hidden while locked). Dragging it resizes from the
+  bottom-left: the window's top-right corner stays fixed.
 - Compass letters N/E/S/W stay (they rotate with facing) but sit on the square's edge: each letter is
   placed where the ray from centre in its direction meets the square inset by half a letter.
 - The field-of-view wedge (baked into the old art) is drawn as two faint lines from the centre, always
