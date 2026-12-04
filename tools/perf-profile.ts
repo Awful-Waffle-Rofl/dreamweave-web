@@ -5,7 +5,9 @@
  * file:function), and a per-process RSS breakdown of the launched Chromium
  * (browser / GPU / renderer), plus the renderer's JS heap and ArrayBuffer
  * external memory. Writes verification/perf/profile-<utc>.json.
- * Usage: npx tsx tools/perf-profile.ts [--secs 6] [--swiftshader] [--throttle N] [--yaw DEG] [--idle]
+ * Usage: npx tsx tools/perf-profile.ts [--secs 6] [--swiftshader] [--throttle N] [--yaw DEG] [--idle] [--maps DIST_DIR]
+ *   --maps DIR    symbolicate minified frames through the build's .map files under DIR (default dist/web when it exists): `top` then
+ *                 names functions by their ORIGINAL `fn file:line` (tools/lib/perf-profile-lib.ts); `symbolicated` says whether it did.
  *   --throttle N  CDP CPU throttling (N× slower main thread) — a stand-in
  *                 for the low-end laptops behind PERF.integrated-gpu-cpu-bound.
  *   --yaw DEG     face this heading before profiling (Holtburg: 180–240 looks
@@ -17,15 +19,18 @@
  * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
+import { Symbolicator } from './lib/perf-profile-lib.ts';
 const args = process.argv.slice(2);
 const SECS = Number(args[args.indexOf('--secs') + 1]) || 6;
 const THROTTLE = args.includes('--throttle') ? Number(args[args.indexOf('--throttle') + 1]) || 1 : 1;
 const YAW = args.includes('--yaw') ? Number(args[args.indexOf('--yaw') + 1]) : null;
 const IDLE = args.includes('--idle');
+const MAPS = args.includes('--maps') ? resolve(args[args.indexOf('--maps') + 1]) : (existsSync(resolve(REPO, 'dist/web')) ? resolve(REPO, 'dist/web') : null);
+const sym = MAPS ? Symbolicator.fromDir(MAPS) : null;
 const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader'), role: 'perf', needsStaff: true });
 let done = false; page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi Holtburg'); for (let i = 0; i < 90 && !done; i++) await page.waitForTimeout(500); await page.waitForTimeout(5000);
@@ -47,7 +52,7 @@ const byFn = new Map<string, number>();
 for (const n of profile.nodes) {
   const t = self.get(n.id); if (!t) continue;
   const f = n.callFrame; const file = f.url.replace(/^.*\/(src|deps)\//, '$1/').replace(/\?.*$/, '');
-  const key = `${f.functionName || '(anon)'}  ${file}:${f.lineNumber + 1}`;
+  const key = sym && /\/assets\//.test(f.url) ? sym.key(f) : `${f.functionName || '(anon)'}  ${file}:${f.lineNumber + 1}`;
   byFn.set(key, (byFn.get(key) ?? 0) + t);
 }
 const fps = +((await page.evaluate('window.__profFrames') as number) / SECS).toFixed(1);
@@ -65,7 +70,7 @@ const procs = (() => { try {
   const pw = rows.filter((m) => /playwright_chromiumdev_profile|chromium-\d+\/chrome-mac/.test(m[4]) && /Chrom/.test(m[4]));
   return pw.map((m) => ({ type: (/--type=([a-z-]+)/.exec(m[4])?.[1] ?? 'browser'), rssMB: Math.round(Number(m[3]) / 1024) })).sort((a, b) => b.rssMB - a.rssMB).slice(0, 8);
 } catch { return []; } })();
-const out = { secs: SECS, throttle: THROTTLE, yaw: YAW, idle: IDLE, fps, areas, top, heapMB: { used: +(heap.usedSize / 1048576).toFixed(0), total: +(heap.totalSize / 1048576).toFixed(0), backingStore: heap.backingStorageSize ? +(heap.backingStorageSize / 1048576).toFixed(0) : null }, processes: procs };
+const out = { symbolicated: !!sym && sym.hasMaps, secs: SECS, throttle: THROTTLE, yaw: YAW, idle: IDLE, fps, areas, top, heapMB: { used: +(heap.usedSize / 1048576).toFixed(0), total: +(heap.totalSize / 1048576).toFixed(0), backingStore: heap.backingStorageSize ? +(heap.backingStorageSize / 1048576).toFixed(0) : null }, processes: procs };
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/profile-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
