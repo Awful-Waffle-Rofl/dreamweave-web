@@ -13,7 +13,7 @@
  * Retail's CPolygon::pos_hits_sphere @ 005394f0 has no walkable filter, so
  * the feet sphere hits the sloped top and steps up onto it, and the body's
  * ground is the contact plane its feet sphere's step down lands on
- * (CTransition::step_down @ 0050b3d0, find_walkable), not a vertical probe
+ * (CTransition::step_down @ 0050b2a0, find_walkable), not a vertical probe
  * under its centre. A step down that lands the body where it does not fit
  * (StepDown's Placement insert) has no contact plane and the step is refused.
  *

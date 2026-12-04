@@ -8,10 +8,10 @@
  * logs in like tools/capture-ui-screens.ts, then types real commands into the
  * main chat entry (#chat-input + Enter — the same path a player uses):
  *   /tell Bogus hi      → spew "Use comma after the name for targeted chat."
- *                         (DoTell @ 363430, 0x1a); chat log untouched
+ *                         (ClientCommunicationSystem::DoTell @ 00577e40, 0x1a); chat log untouched
  *   /friends bogus      → spew "Invalid friends command specified."
- *                         (DoFriends @ 367119, 0x1a)
- *   /clear              → chat emptied, NO notice anywhere (DoClear @ 356590);
+ *                         (ClientCommunicationSystem::DoFriends @ 0057bc00, 0x1a)
+ *   /clear              → chat emptied, NO notice anywhere (ClientCommunicationSystem::DoClear @ 0056e600);
  *                         "[AC] Chat cleared." in the console only
  *   /afk … /afk         → chat "You are now set to away-from-keyboard." /
  *                         "You are no longer set to away-from-keyboard."

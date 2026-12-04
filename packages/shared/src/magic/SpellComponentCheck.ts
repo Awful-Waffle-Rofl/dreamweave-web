@@ -41,7 +41,7 @@
 /** DualDidMapper holding the spell-component id → WCID map (ACE Spell.SpellComponentDIDs). */
 export const SPELL_COMPONENT_DID_MAPPER_ID = 0x27000002;
 
-/** Verbatim retail text, ClientMagicSystem::CastSpell @ 350254 (spew 0x1a). */
+/** Verbatim retail text, ClientMagicSystem::CastSpell @ 00568040 (spew 0x1a). */
 export const SPELL_COMPONENTS_MISSING_TEXT = "You do not have all of this spell's components";
 
 /**

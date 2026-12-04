@@ -4,9 +4,9 @@
  * Retail (decompiled EoL client) routes text the CLIENT authors three ways:
  *   - spew box: `SendNotice_DisplayStringInfo(0x1a, …)` / `AddTextToScroll(…,
  *     0x1a, …)` — every argument/validation failure of a chat command
- *     (DoTell @ 363430, DoReply @ 363131/363147, DoReTell @ 363301, DoFriends
- *     @ 367119, DoFriendsAdd @ 364592/364635, DoSquelch @ 365356, DoPermit @
- *     363913, DoConsent @ 368933, DoHouse @ 370954, DoAllegiance @ 368645) and
+ *     (ClientCommunicationSystem::DoTell @ 00577e40, ClientCommunicationSystem::DoReply @ 00577910/363147, ClientCommunicationSystem::DoReTell @ 00577bd0, DoFriends
+ *     @ 367119, ClientCommunicationSystem::DoFriendsAdd @ 00578fb0/364635, ClientCommunicationSystem::DoSquelch @ 0057bf50, DoPermit @
+ *     363913, ClientCommunicationSystem::DoConsent @ 0057dda0, ClientCommunicationSystem::DoHouse @ 00580860, ClientCommunicationSystem::DoAllegiance @ 0057d5a0) and
  *     the UI's own pre-checks (cast target @ 350300, portal storm @ 347589+).
  *   - chat (type 0): state confirmations — AFK @ 367940/367945, consent @
  *     368840/368866, "Turbine chat is not available." @ 368724.
@@ -225,7 +225,7 @@ describe('CORE.17.k.a — real GameUI: spew notices stay out of the chat log, ch
     return { ui, rows, chat };
   }
 
-  // BUG.main-chat-shows-error-lines-in-retail: DoTell @ 363430 targets
+  // BUG.main-chat-shows-error-lines-in-retail: ClientCommunicationSystem::DoTell @ 00577e40 targets
   // m_idCurrentCommandSource, so the line ALSO lands in the chat window the
   // command came from (main = 8 by default) despite Errors being off —
   // verification/bug-spew-under-vitals/retail-two-lines.png shows it red in

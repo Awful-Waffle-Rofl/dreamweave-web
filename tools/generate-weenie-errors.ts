@@ -143,7 +143,7 @@ function emit(entries: Entry[]): string {
   // (decomp :360046) for a 0x028A WeenieError carrying it — ACE sends exactly
   // that from Player_Combat.cs:744 (a sword + wand combat-mode change). The
   // AttackDone event's 0x36 end-of-sequence code is a different message that
-  // retail never prints (HandleAttackDoneEvent @ 0056c4d0 has no text), which
+  // retail never prints (HandleAttackDoneEvent @ 0056c500 has no text), which
   // main.ts's onAttackDone honours by never printing.
   const SUPPRESS = new Set<number>([0x0000]);
 

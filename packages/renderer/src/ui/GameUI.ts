@@ -13815,7 +13815,7 @@ export class GameUI {
     if (this.chatHandle) {
       this.applyFloatyBorderLockState(this.chatHandle, 0x10000600);
     }
-    // CORE.17.k.b.b.c.c.a.a.c.a.c — the transaction dock (gmFloatyEnvPanelUI::
+    // CORE.17.k.b.b.c.c.a.a.c.a.c — the transaction dock (gmFloatyCombatPanelUI::
     // UpdateLockedStatus @ 004d48f0): locked art 0x10000663-66a vs the
     // drag / resize borders 0x1000066b-672.
     if (this.transactionDockHandle) {
@@ -15033,7 +15033,7 @@ export class GameUI {
     this.equippedItems = equipped;
     // BUG.ac1999-combat-ammo-count — a wield / unwield / shot changes the combat button's count.
     this.drawCombatAmmoCount();
-    // SpellExamineUI::RecvNotice_UpdateSpellComponents @ 004ac040 →
+    // gmExaminationUI::RecvNotice_UpdateSpellComponents @ 004ac040 →
     // UpdateComponents: the open spell page re-checks which components the
     // player carries.
     if (this.examinePanelHandle && this.examineCurrentPage === 'spell' && this.examineSpellId) {
@@ -31659,7 +31659,7 @@ export class GameUI {
    * bar, drawn full-width whatever the position: chat-options.jpg shows the
    * same gradient under a thumb at the midpoint and one at Opaque) and the
    * widget child 1 (0x06001286, 7x12), which UIElement_Scrollbar::
-   * UpdateLayout @ 00470ee0 places at PositionToWidgetX0Y0 @ 004709a0 =
+   * UpdateLayout @ 004710d0 places at PositionToWidgetX0Y0 @ 004709a0 =
    * position × ComputeActiveSize @ 004702a0 (track − widget widths) — there
    * is no fill bar. VISUAL3.74 had borrowed the 0x21000007 combat-bar
    * widget (fill 0x06001200 + thumb 0x06001923), a thin red tiled bar —
@@ -31703,7 +31703,7 @@ export class GameUI {
     this.sliderSetters.set(track, (v: number) => {
       place((Math.max(min, Math.min(max, v)) - min) / (max - min));
     });
-    // UIElement_Scrollbar::PointToPosition @ 00470240: (x − area.left −
+    // UIElement_Scrollbar::PointToPosition @ 00470890: (x − area.left −
     // widget/2), clamped to [0, active − 1], over (active − 1).
     const setFromX = (clientX: number): void => {
       const r = track.getBoundingClientRect();

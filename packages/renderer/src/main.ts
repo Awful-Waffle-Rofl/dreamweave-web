@@ -13506,7 +13506,7 @@ async function main() {
       },
       onTradeFailure: (data) => {
         // CORE.17.k.c — retail prints NOTHING for a TradeFailure:
-        // ClientTradeSystem::Handle_Trade__Recv_TradeFailure @ 0056d5d0 is
+        // ClientTradeSystem::Handle_Trade__Recv_TradeFailure @ 0056d990 is
         // Trade::RemoveItem + CM_Trade::SendNotice_TradeFailure, and the
         // panel's gmSecureTradeUI::RecvNotice_TradeFailure @ 004ca680 is
         // RemoveAddedItem alone — the item just leaves the trade list. The
@@ -20155,7 +20155,7 @@ async function main() {
             console.log(`[AC] objectCreate 0x${(obj.guid >>> 0).toString(16)} outside a world session — ignored`);
             break;
           }
-          // The weenie now exists (AttemptSendLoginCompleteNotification @ 345886).
+          // The weenie now exists (CPlayerSystem::AttemptSendLoginCompleteNotification @ 00562f20).
           loginCompleteNotifier.noteObjectCreated(obj.guid);
           console.log(`[AC] objectCreate event: guid=0x${obj.guid.toString(16)} name="${obj.name}" hasPos=${!!obj.position} aceCharGuid=0x${(aceCharGuid ?? 0).toString(16)}`);
 
