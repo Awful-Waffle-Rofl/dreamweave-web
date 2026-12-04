@@ -169,7 +169,7 @@ export function cameraWarnings(c: CaptureState['camera'], boom: number, pitchRad
   // Raise/Lower move the pitch without rechecking retail's far limit, so a boom can be held at a pitch the zoom could not reach.
   const reach = farLimitBoom(pitchRad);
   if (Number.isFinite(boom) && boom > reach) {
-    out.push(`Boom ${boom.toFixed(2)} m was reached at a higher camera; it will not replay at this pitch, replay will stop near ${reach.toFixed(2)} m.`);
+    out.push(`Boom ${boom.toFixed(2)} m was reached at a higher camera; it will not replay at this pitch, replay stops at or below ~${reach.toFixed(2)} m (exact notch depends on fps).`);
   }
   return out;
 }

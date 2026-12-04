@@ -401,7 +401,7 @@ export function judgePins(s: PerfScenario, st: PinState): PinReport {
   const wantVisible = (total: number): number => (s.pins.skyEmitters === 'hidden' ? 0 : total);
   add('skyEmitters', s.pins.skyEmitters, st.sky, st.sky !== null && st.sky.visible === wantVisible(st.sky.total));
   const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - 1e-6;
-  add('cameraDistance', s.cameraDistance, st.boom, boomOk, s.cameraDistance > farLimitBoom((s.pitch * Math.PI) / 180) ? 'far-limit' : undefined);
+  add('cameraDistance', s.cameraDistance, st.boom, boomOk, typeof st.boom === 'number' && s.cameraDistance > farLimitBoom((s.pitch * Math.PI) / 180) ? 'far-limit' : undefined);
   add('heading', s.heading, st.yaw, st.yaw !== null && Math.abs(wrapPi(st.yaw - yawForCompass(s.heading))) < 1e-3);
   add('pitch', s.pitch, st.pitch === null ? null : (st.pitch * 180) / Math.PI, st.pitch !== null && Math.abs((st.pitch * 180) / Math.PI - s.pitch) < 0.1);
   return { held: checks.every((c) => c.ok), checks, state: st };

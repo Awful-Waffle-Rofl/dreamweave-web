@@ -11871,8 +11871,8 @@ async function main() {
         // both default to false/off until the first change broadcast.
         const initialAdvocate = desc.propertiesBool.get(PropertyBool.IsAdvocate);
         if (initialAdvocate !== undefined) playerState.isAdvocate = initialAdvocate;
-        // Each login is authoritative for the staff flags (a missing IsPsr is false, not "keep the last character's"); playerIsPsrLead is
-        // PlayerDesc::PlayerIsPSRLead @ 00592fe0 — IsAdmin (0x2c) / IsArch (0x2d).
+        // Each login is authoritative for the staff flags: a missing IsPsr means false, not "keep the last character's".
+        // The returned playerIsPsrLead is PlayerDesc::PlayerIsPSRLead @ 00592fe0 (IsAdmin 0x2c or IsArch 0x2d).
         playerIsPsrLead = applyStaffFlagsFromDesc(playerState, desc);
         playerState.seedSpellComponentsRequired(desc.propertiesBool.get(PropertyBool.SpellComponentsRequired));
 

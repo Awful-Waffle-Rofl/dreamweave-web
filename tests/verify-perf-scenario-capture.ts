@@ -275,7 +275,7 @@ describe('isPlacedObject (shared with the objsend summary)', () => {
 });
 
 /** A PlayerPosition (MovementSync.ts) as syncPositionNow builds it: Holtburg, on the ground. */
-const PLAYER_POSITION: PlayerPosition = { worldX: 84.5 + 0xa9 * 0, worldZ: 7.25, groundY: 94, playerYaw: Math.PI, landblock: 0xa9b4ffff, localX: 84.5, localY: 7.25, localZ: 94, inDungeon: false, onGround: true };
+const PLAYER_POSITION: PlayerPosition = { worldX: 84.5, worldZ: 7.25, groundY: 94, playerYaw: Math.PI, landblock: 0xa9b4ffff, localX: 84.5, localY: 7.25, localZ: 94, inDungeon: false, onGround: true };
 const DEGRADE_PREFS: DegradePrefs = { degradeDistance: 100, adaptiveDegradeBias: 1, adaptiveDegrade: true };
 /** The ServerObjectManager table: every ServerObject field the interface requires, the census fields from OBJECTS. */
 const toServerObject = (o: ObjsendObject): ServerObject => ({
@@ -402,7 +402,7 @@ describe('a boom retail could not reach at the captured pitch (F2 residual)', ()
     perfViewChatHandled('/perfview save v', h.deps);
     const notes = (JSON.parse(h.files[0].text) as { notes: string }).notes;
     expect(notes).toContain('will not replay at this pitch');
-    expect(notes).toContain(`stop near ${stop} m`);
+    expect(notes).toContain(`stops at or below ~${stop} m`);
     expect(h.lines.some((l) => l.includes('will not replay at this pitch') && l.includes(`${stop} m`))).toBe(true);
     expect(validateScenario(JSON.parse(h.files[0].text))).toEqual([]);
   });
@@ -426,5 +426,7 @@ describe('a boom retail could not reach at the captured pitch (F2 residual)', ()
     expect(cam(near, 6)).toMatchObject({ ok: false });
     expect('reason' in cam(near, 6)).toBe(false);
     expect('reason' in cam(far, 14.7)).toBe(false); // held: no reason
+    expect('reason' in judgePins(far, { ...st(0), boom: null }).checks.find((c) => c.pin === 'cameraDistance')!).toBe(false); // unreadable boom: no reason
+    expect(farLimitBoom(2)).toBe(farLimitBoom(Math.PI / 2 - 0.1)); // the pitch is clamped to the camera's limits, as the pin does
   });
 });
