@@ -117,7 +117,7 @@ import {
   type PerfThrottledPass, type PerfWorkStats, type RatchetVerdict,
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested, closeOwnPageWithBrowser, exitAfterClosingOwnPages, reapOrphanPages, startOwnerHeartbeat, warnIfOtherLivePages, chooseReusablePage, clearOwnerTag } from './lib/game-session.js';
+import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, sessionArgs, importDreamWeaveFilesIfRequested, closeOwnPageWithBrowser, exitAfterClosingOwnPages, reapOrphanPages, startOwnerHeartbeat, warnIfOtherLivePages, chooseReusablePage, clearOwnerTag } from './lib/game-session.js';
 import { PERF_ACCOUNT, PERF_CHARACTER, accountOf } from './lib/account-lock.js';
 import { tagArg } from './lib/perf-measure-lib.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
@@ -152,17 +152,15 @@ if (ddIdx > -1) {
     process.exit(1);
   }
 }
-const attachIdx = process.argv.indexOf('--attach');
-const ATTACH = attachIdx > -1;
+// --attach [endpoint] or AC_ATTACH (flag first), read the same way every tool does (sessionArgs).
+const ATTACH_ARG = sessionArgs().attach;
+const ATTACH = !!ATTACH_ARG;
 if (ATTACH && DRAW_DISTANCE !== undefined) {
   // The seed is an addInitScript on a page WE launch; an attached tab keeps
   // whatever its own Options say (recorded as landscapeDrawDistance).
   console.warn('[perf] WARNING: --draw-distance is ignored with --attach (set it in the attached tab\'s Options instead)');
 }
-const ATTACH_ENDPOINT =
-  ATTACH && process.argv[attachIdx + 1] && !process.argv[attachIdx + 1].startsWith('--')
-    ? process.argv[attachIdx + 1]
-    : 'http://localhost:9222';
+const ATTACH_ENDPOINT = ATTACH_ARG || 'http://localhost:9222';
 const RATCHET = process.argv.includes('--ratchet');
 const NO_RESET = process.argv.includes('--no-reset');
 // PERF.4 — --program-keys records every live WebGLProgram's cacheKey after

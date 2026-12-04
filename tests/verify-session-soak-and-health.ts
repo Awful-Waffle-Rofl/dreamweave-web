@@ -4,7 +4,7 @@
  * harness alarm that refuses broken frames (tools/lib/game-session.ts fatalReason).
  */
 import { describe, it, expect } from 'vitest';
-import { frameStats, sessionBudgetBreaches, HITCH_P99_MS, MAX_FRAME_MS, hostSummary, sampleHost, soakCharacterName } from '../tools/perf-soak-lib.ts';
+import { frameStats, sessionBudgetBreaches, HITCH_P99_MS, MAX_FRAME_MS, hostSummary, sampleHost, soakCharacterName, attachedNotes, rssBreaches, soakOkLine } from '../tools/perf-soak-lib.ts';
 import { recordContextEvent, describeCanvas, installContextHealth, type ContextHealth } from '../packages/renderer/src/ui/ContextHealth.ts';
 import { fatalReason } from '../tools/lib/game-session.ts';
 
@@ -110,5 +110,25 @@ describe('soakCharacterName', () => {
   it('never creates one on the default shared account', () => {
     expect(soakCharacterName(undefined)).toBeUndefined();
     expect(soakCharacterName('')).toBeUndefined();
+  });
+});
+
+describe('attached soak (browser on another host)', () => {
+  it('skips what this host cannot see and says so', () => {
+    expect(attachedNotes(true)).toEqual([
+      'process RSS: not measured (attached browser is not on this host)',
+      'host: not sampled (attached browser on another host)',
+    ]);
+    expect(attachedNotes(false)).toEqual([]);
+  });
+  it('checks the 1 GB RSS budget only when launched', () => {
+    expect(rssBreaches({ procRssMB: 500 }, { procRssMB: 1700 }, false).join()).toMatch(/process RSS \+1200 MB/);
+    expect(rssBreaches({ procRssMB: 500 }, { procRssMB: 1700 }, true)).toEqual([]);
+    expect(rssBreaches({ procRssMB: null }, { procRssMB: null }, true)).toEqual([]);
+    expect(rssBreaches({ procRssMB: 500 }, { procRssMB: 900 }, false)).toEqual([]);
+  });
+  it('closes with the RSS caveat only when attached', () => {
+    expect(soakOkLine(false)).toBe('soak budget: OK');
+    expect(soakOkLine(true)).toBe('soak budget: OK (RSS not checked)');
   });
 });

@@ -116,3 +116,24 @@ export function soakCharacterName(account: string | undefined): string | undefin
   const letters = account.toLowerCase().replace(/[0-9]/g, (d) => String.fromCharCode(97 + Number(d))).replace(/[^a-z]/g, '');
   return 'Soak' + letters;
 }
+
+/**
+ * What an ATTACHED soak (the browser runs on another host, e.g. Windows Edge
+ * driven from WSL) can and cannot measure. This host's `ps` cannot see that
+ * browser, so process RSS and host contention are skipped, never reported as
+ * 0 or "host quiet".
+ */
+export function attachedNotes(attached: boolean): string[] {
+  return attached ? ['process RSS: not measured (attached browser is not on this host)', 'host: not sampled (attached browser on another host)'] : [];
+}
+
+/** The 1 GB process-RSS growth breach, or [] (also [] when RSS was not measured). */
+export function rssBreaches(first: { procRssMB?: number | null }, last: { procRssMB?: number | null }, attached: boolean): string[] {
+  if (attached || !first.procRssMB || last.procRssMB == null) return [];
+  return last.procRssMB - first.procRssMB > 1024 ? [`process RSS +${last.procRssMB - first.procRssMB} MB (> 1 GB)`] : [];
+}
+
+/** The closing line of a soak with no breach. */
+export function soakOkLine(attached: boolean): string {
+  return attached ? 'soak budget: OK (RSS not checked)' : 'soak budget: OK';
+}
