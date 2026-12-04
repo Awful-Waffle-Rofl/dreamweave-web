@@ -109,6 +109,30 @@ export function sessionMedians(sessions: SessionFrames): number[] {
   });
 }
 
+/** Sample standard deviation (n - 1). Needs at least 2 values. */
+export function sampleSd(xs: readonly number[]): number {
+  if (xs.length < 2) throw new Error('sampleSd needs at least 2 values');
+  finiteAll(xs, 'sampleSd input');
+  const m = xs.reduce((a, b) => a + b, 0) / xs.length;
+  return Math.sqrt(xs.reduce((a, b) => a + (b - m) * (b - m), 0) / (xs.length - 1));
+}
+
+/**
+ * Pooled within-arm spread of session medians: the square root of the pooled variance of each arm's session medians around that arm's own mean.
+ * The between-arm shift (a real effect) does not enter it, so it measures the noise regime of the run. Every arm needs at least 2 sessions.
+ */
+export function pooledArmSpread(arms: readonly SessionFrames[]): number {
+  let ss = 0, dof = 0;
+  for (const arm of arms) {
+    const m = sessionMedians(arm);
+    if (m.length < 2) throw new Error('pooledArmSpread needs at least 2 sessions per arm');
+    const mean = m.reduce((a, b) => a + b, 0) / m.length;
+    for (const x of m) ss += (x - mean) * (x - mean);
+    dof += m.length - 1;
+  }
+  return Math.sqrt(ss / dof);
+}
+
 /** Seeded PRNG (mulberry32): uniform in [0,1). */
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;

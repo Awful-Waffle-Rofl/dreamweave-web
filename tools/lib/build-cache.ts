@@ -5,11 +5,15 @@
  * dist copied into the cache and the worktree removed. A half-written build is never visible: it is assembled in <sha>.partial and renamed, and a
  * `.complete` marker is written last, so an interrupted build is rebuilt rather than served.
  *
+ * One build lock per sha (`<cache>/.locks/<sha>.lock`, tools/lib/file-lock.ts): two perf-ab runs (or two builds in one process) wanting the same sha serialise, and
+ * the second finds the finished build after the lock and does not build again. The lock is NOT the live measurement lock: builds run before any session.
+ *
  * Every process goes through the injected `exec`, so tests drive the sequence with a fake that creates the files a real build would.
  */
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { withDirLock } from './file-lock.ts';
 
 export const DEFAULT_BUILDS_DIR = join(homedir(), 'perf-lab', 'builds');
 /** vite.config.ts writes here, relative to the worktree root. */
@@ -55,28 +59,32 @@ export async function ensureBuild(rev: string, o: BuildCacheOpts): Promise<Build
   const sha = await resolveSha(rev, o);
   const dir = buildDirOf(sha, cacheDir);
   if (isBuilt(dir)) { log(`[build-cache] ${sha.slice(0, 9)}: cached`); return { sha, dir, cached: true, ms: 0 }; }
-  const work = join(cacheDir, '.work', sha);
-  const partial = `${dir}.partial`;
-  mkdirSync(join(cacheDir, '.work'), { recursive: true });
-  rmSync(work, { recursive: true, force: true });
-  rmSync(partial, { recursive: true, force: true });
-  rmSync(dir, { recursive: true, force: true });
-  log(`[build-cache] ${sha.slice(0, 9)}: building (worktree, npm ci, vite build)`);
-  await must(o.exec, 'git', ['worktree', 'add', '--detach', work, sha], o.repoRoot);
-  try {
-    await must(o.exec, 'npm', ['ci', '--no-audit', '--no-fund'], work);
-    await must(o.exec, 'npx', ['vite', 'build'], work, { ...BUILD_ENV });
-    const dist = join(work, DIST_SUBDIR);
-    if (!existsSync(join(dist, 'index.html'))) throw new Error(`vite build left no ${join(DIST_SUBDIR, 'index.html')} in ${work}`);
-    cpSync(dist, partial, { recursive: true });
-    renameSync(partial, dir);
-    writeFileSync(join(dir, '.complete'), `${sha}\n`);
-  } finally {
-    await o.exec('git', ['worktree', 'remove', '--force', work], { cwd: o.repoRoot }).catch(() => undefined);
+  return withDirLock(join(cacheDir, '.locks', `${sha}.lock`), async () => {
+    // Another holder may have finished this sha while we waited.
+    if (isBuilt(dir)) { log(`[build-cache] ${sha.slice(0, 9)}: cached (built while waiting for the lock)`); return { sha, dir, cached: true, ms: now() - t0 }; }
+    const work = join(cacheDir, '.work', sha);
+    const partial = `${dir}.partial`;
+    mkdirSync(join(cacheDir, '.work'), { recursive: true });
     rmSync(work, { recursive: true, force: true });
     rmSync(partial, { recursive: true, force: true });
-  }
-  const ms = now() - t0;
-  log(`[build-cache] ${sha.slice(0, 9)}: built in ${Math.round(ms / 1000)} s -> ${dir}`);
-  return { sha, dir, cached: false, ms };
+    rmSync(dir, { recursive: true, force: true });
+    log(`[build-cache] ${sha.slice(0, 9)}: building (worktree, npm ci, vite build)`);
+    await must(o.exec, 'git', ['worktree', 'add', '--detach', work, sha], o.repoRoot);
+    try {
+      await must(o.exec, 'npm', ['ci', '--no-audit', '--no-fund'], work);
+      await must(o.exec, 'npx', ['vite', 'build'], work, { ...BUILD_ENV });
+      const dist = join(work, DIST_SUBDIR);
+      if (!existsSync(join(dist, 'index.html'))) throw new Error(`vite build left no ${join(DIST_SUBDIR, 'index.html')} in ${work}`);
+      cpSync(dist, partial, { recursive: true });
+      renameSync(partial, dir);
+      writeFileSync(join(dir, '.complete'), `${sha}\n`);
+    } finally {
+      await o.exec('git', ['worktree', 'remove', '--force', work], { cwd: o.repoRoot }).catch(() => undefined);
+      rmSync(work, { recursive: true, force: true });
+      rmSync(partial, { recursive: true, force: true });
+    }
+    const ms = now() - t0;
+    log(`[build-cache] ${sha.slice(0, 9)}: built in ${Math.round(ms / 1000)} s -> ${dir}`);
+    return { sha, dir, cached: false, ms };
+  }, { holder: 'build-cache' });
 }

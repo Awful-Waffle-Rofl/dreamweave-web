@@ -1,7 +1,13 @@
 /**
  * perf-ab orchestration (plan: docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 4 PR6 and section 7, owner LEAN defaults 2026-12-04).
  * Pure of I/O: the browser, the builds, the floor files and the ablate results come in through `AbDeps`, so every rule here runs against fakes.
- * Every median, CI, floor and verdict is perf-stats (tools/lib/perf-stats.ts); this file computes none of them.
+ * Every median, CI, floor, spread and verdict is perf-stats (tools/lib/perf-stats.ts); this file computes none of them.
+ *
+ * Review round 1 (2026-12-04) additions: an interrupted run (RunStop or any session error, e.g. the preflight skipping mid-run) still returns a result with the
+ * undecided scenarios marked `undecided (interrupted)` and the ORIGINAL exit code; the budget is charged with the whole runSession call (lock wait and preflight
+ * included) and the lock wait is capped at the remaining budget; a floor file that cannot be read is `not-comparable (floor unreadable)`; a missing pixel floor is
+ * `not-comparable (no pixel floor)` up front unless pixels are off; each scenario records armSpread next to the floor's impliedSpread and a run more than
+ * REGIME_RATIO_MAX times noisier than the floor's pool is `not-comparable (floor regime)`; each scenario carries minDetectableMs (the final-look bar).
  *
  * The lean procedure
  *   1. FLOOR: every scenario needs a fresh stored A/A floor (tools/lib/perf-floor.ts). Missing or stale means `not-comparable` (reason says which);
@@ -32,15 +38,16 @@ import type { RecordedFrame } from './perf-frame-recorder.ts';
 import { metricSeries } from './perf-ablate-lib.ts';
 import type { PerfScenario } from './perf-scenario.ts';
 import {
-  type FloorFile, type FloorKeyParts, type FloorStore, buildFloorFile, floorKey, floorStatus,
+  FloorUnreadable, type FloorFile, type FloorKeyParts, type FloorStore, buildFloorFile, floorKey, floorStatus,
 } from './perf-floor.ts';
 import {
-  DEFAULT_MIN_AA_PAIRS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, type NoiseFloor, type PixelEvidence, type StatResult, type Verdict,
+  DEFAULT_MIN_AA_PAIRS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, pooledArmSpread, type NoiseFloor, type PixelEvidence, type StatResult, type Verdict,
 } from './perf-stats.ts';
 
 export const AB_SCHEMA = 1;
 export const START_SESSIONS = 3;
 export const DEFAULT_MAX_SESSIONS = 6;
+/** The per-candidate budget (minutes). Owner decision pending (20 or 35): this constant is the one place it lives. */
 export const DEFAULT_BUDGET_MIN = 20;
 export const DEFAULT_AA_BUDGET_MIN = 45;
 export const DEFAULT_MIN_TARGET_MS = 0.5;
@@ -53,6 +60,7 @@ export const DEFAULT_SEED = 20261204;
  * Interim looks (before the last allowed one) judge against floor * this. Calibrated by tools/perf-ab.selftest.ts (the A/A false-positive rate
  * of the whole procedure, two scenarios, stays at or below 5%); the number and the measured rates are recorded in the plan doc, section 7.
  */
+/** Owner decision pending (pool 10 with 2.5 / 1.5, or pool 20 with 2.0 / 1.0): INTERIM_FLOOR_MULT, FINAL_FLOOR_MULT and DEFAULT_AA_POOL (perf-floor.ts) are the three places it lives. */
 export const INTERIM_FLOOR_MULT = 2.5;
 /** The last allowed look judges against floor * this: it absorbs the estimation error of a floor pooled from about 10 A/A sessions (see the selftest). */
 export const FINAL_FLOOR_MULT = 1.5;
@@ -74,7 +82,15 @@ export const GOTO_OVERHEAD_S = 15;
 export const PROFILE_WINDOW_S = 10;
 export const PIXEL_CAPTURE_S = 5;
 
-export type AbVerdict = Verdict | 'screened-out' | 'undecided (budget)';
+/**
+ * A run whose within-arm session spread exceeds this multiple of the floor pool's own spread is not comparable with that floor.
+ * Review asked for 1.5; the calibration (tools/perf-ab.selftest.ts, PERF_AB_REGIME) measured that limit false-alarming on 27.8% of null runs from the pool's
+ * OWN regime (3 sessions per arm give a noisy spread estimate), against 7.2% at 2.0 and 1.8% at 2.5. At 2.0 the guard still fires on 64% of runs whose session
+ * sd is doubled, which together with the multipliers holds the doubled-sd false-positive rate at or under 5%. One constant: 1.5 is a one-line change.
+ */
+export const REGIME_RATIO_MAX = 2.0;
+
+export type AbVerdict = Verdict | 'screened-out' | 'undecided (budget)' | 'undecided (interrupted)';
 export type Side = 'base' | 'cand';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -105,6 +121,8 @@ export interface SessionRequest {
   profile: boolean;
   /** The pixel capture: true only for the first session of each arm (every `--aa` session), never with --no-pixels. */
   pixels: boolean;
+  /** The longest the session may wait for the live-stack lock, seconds: min(600, the remaining budget). */
+  lockWaitSecs: number;
 }
 
 export interface SessionRun {
@@ -161,6 +179,10 @@ export interface LookInput {
   finalMult: number;
   seed: number;
   iters: number;
+  /** The floor pool's own spread (perf-floor impliedSpread). Absent: no regime guard. */
+  impliedSpread?: number | null;
+  /** The regime limit (default REGIME_RATIO_MAX). */
+  regimeMax?: number;
 }
 
 export interface LookOutput {
@@ -169,9 +191,29 @@ export interface LookOutput {
   decided: boolean;
   verdict: Verdict | null;
   why: string;
+  /** Pooled within-arm spread of session medians (perf-stats pooledArmSpread) and its ratio to the floor pool's spread. */
+  armSpread: number;
+  regimeRatio: number | null;
 }
 
+/**
+ * One look. The decision rules are in the file header; on top of them, a decided TIMING verdict (not the pixel ones, not an already-not-comparable one)
+ * is replaced by not-comparable when the run's within-arm spread is more than REGIME_RATIO_MAX times the spread of the pool the floor came from: the floor
+ * would then be too optimistic for this run's noise and a decisive verdict could not be trusted. Undecided looks are not guarded (more sessions follow).
+ */
 export function decideLook(i: LookInput): LookOutput {
+  const out = decideCore(i);
+  const armSpread = pooledArmSpread([i.base, i.cand]);
+  const regimeRatio = i.impliedSpread && i.impliedSpread > 0 ? armSpread / i.impliedSpread : null;
+  const timing = out.verdict === 'improved' || out.verdict === 'regressed' || out.verdict === 'neutral';
+  const limit = i.regimeMax ?? REGIME_RATIO_MAX;
+  if (out.decided && timing && regimeRatio !== null && regimeRatio > limit) {
+    return { ...out, verdict: 'not-comparable', why: `floor regime: the sessions' own spread (${armSpread.toFixed(3)} ms) is ${regimeRatio.toFixed(2)}x the spread of the pool the floor came from (${i.impliedSpread!.toFixed(3)} ms), over the ${limit}x limit`, armSpread, regimeRatio };
+  }
+  return { ...out, armSpread, regimeRatio };
+}
+
+function decideCore(i: LookInput): Omit<LookOutput, 'armSpread' | 'regimeRatio'> {
   const opts = { seed: i.seed, iters: i.iters, pixels: i.pixels };
   const stat = compareArms(i.base, i.cand, i.floor, opts);
   if (stat.verdict === 'not-comparable') return { stat, decided: true, verdict: 'not-comparable', why: stat.reason ?? 'not comparable' };
@@ -243,6 +285,8 @@ export interface AbConfig {
   bootIters: number;
   interimMult: number;
   finalMult: number;
+  /** The regime-guard ratio limit (default REGIME_RATIO_MAX). */
+  regimeMax?: number;
   /** Constant estimate of one session's wall ms before any is observed (default from the scenarios' measure windows). */
   estimateSessionMs?: number;
   /** Skip the per-phase breakdown (a bootstrap per phase): the calibration simulation does not read it. */
@@ -253,8 +297,9 @@ export interface AbDeps {
   scenarios: PerfScenario[];
   runSession: SessionRunner;
   floors: FloorStore;
-  /** The machine part of every floor key (perf-floor machineFingerprint) and the hash of a scenario's settings. */
+  /** The machine part of every floor key (perf-floor machineFingerprint), the build-environment part (buildEnvHash) and the hash of a scenario's settings. */
   machine: string;
+  buildEnv: string;
   settingsHash: (s: PerfScenario) => string;
   /** Percent of (unmasked) pixels that differ between two captures. */
   comparePixels: (a: Buffer, b: Buffer) => number;
@@ -262,6 +307,8 @@ export interface AbDeps {
   /** Runs once, after the floors and the screening, right before the first session (the CLI builds the shas and starts the static server here). */
   beforeSessions?: () => Promise<void>;
   now: () => Date;
+  /** Monotonic-enough ms clock the budget is measured with (default Date.now). */
+  clock?: () => number;
   log: (s: string) => void;
 }
 
@@ -275,6 +322,12 @@ export interface AbScenarioResult {
   sessionsPerArm: number;
   /** The primary metric (per-frame work): the plain perf-stats comparison at the last look. Absent when fewer than 3 sessions per arm ran. */
   frame?: StatResult;
+  /** The smallest effect this run can resolve: the final-look bar, finalMult x the stored floor (ms per frame). A neutral verdict says nothing below it. */
+  minDetectableMs?: number;
+  /** Pooled within-arm spread of session medians at the last look, the spread of the pool the floor came from, and their ratio (the regime guard). */
+  armSpread?: number;
+  impliedSpread?: number | null;
+  regimeRatio?: number | null;
   phases?: Record<string, PhaseDelta>;
   /** One capture per arm: indicative, not a statistic. */
   profileMovers?: ProfileMover[];
@@ -285,6 +338,8 @@ export interface AbScenarioResult {
   context?: { base: Record<string, unknown>; cand: Record<string, unknown> };
   decidedAtSessionsPerArm?: number;
 }
+
+export interface Interruption { reason: string; exitCode: number }
 
 export interface AbResult {
   schema: typeof AB_SCHEMA;
@@ -297,17 +352,21 @@ export interface AbResult {
   verdict: AbVerdict;
   scenarios: Record<string, AbScenarioResult>;
   sessions: { side: Side; index: number; wallMs: number }[];
-  budget: { budgetMs: number; spentMs: number; stoppedBy: 'decided' | 'max-sessions' | 'budget' | 'no-live-scenario' };
+  budget: { budgetMs: number; spentMs: number; stoppedBy: 'decided' | 'max-sessions' | 'budget' | 'no-live-scenario' | 'interrupted' };
+  /** Set when a session (or the screening run) stopped the run: the reason and the exit code the CLI keeps. */
+  interrupted: Interruption | null;
   notes: string[];
 }
 
 const NOTES = [
   'deltaMs is candidate minus base in ms per frame of the primary metric (per-frame WORK time, the frame phases summed): NEGATIVE means the candidate is faster.',
   'every number is perf-stats: the CI resamples whole SESSIONS, and a verdict needs the CI to exclude 0 AND |delta| above the stored A/A floor.',
-  'sessions run in the ABBA sequence in pairs; the run starts at 3 per arm and adds one pair at a time while undecided. Interim looks use floor x the calibrated multiplier (optional stopping inflates false positives); the last allowed look uses the plain floor.',
+  'sessions run in the ABBA sequence in pairs; the run starts at 3 per arm and adds one pair at a time while undecided. Interim looks use floor x the calibrated interim multiplier and the last allowed look floor x the final multiplier (optional stopping inflates false positives; the multipliers also absorb the floor pool\'s estimation error).',
+  'minDetectableMs is the final-look bar (final multiplier x floor): a neutral verdict cannot resolve effects below it, and the screening ablate (slice noise inside one session) resolves much smaller costs than this A/B does.',
+  'the calibrated false-positive bound (tools/perf-ab.selftest.ts) covers the PERF path only; pixels-changed has its own A/A p99 floor and is not part of that bound.',
   'the CPU profile and the pixel capture happen once per arm (first session of each). profileMovers is one capture per arm: indicative, not a statistic.',
   'counts under context are never cost.',
-  'budget is charged with session wall time and a screening ablate run, not with builds or lock waits.',
+  'budget is charged with the whole session call (lock wait, preflight, login, windows) and a screening ablate run, not with builds.',
 ];
 
 function expectWcids(s: PerfScenario): string[] { return Object.keys(s.population.expect?.byWcid ?? {}); }
@@ -317,9 +376,14 @@ function popTol(s: PerfScenario): number { return s.population.expect?.tolerance
 export function overallVerdict(vs: readonly AbVerdict[]): AbVerdict {
   if (vs.length === 0) return 'not-comparable';
   if (vs.every((v) => v === 'screened-out')) return 'screened-out';
-  const order: AbVerdict[] = ['regressed', 'pixels-changed', 'improved', 'undecided (budget)', 'undecidable', 'not-comparable', 'neutral'];
+  const order: AbVerdict[] = ['regressed', 'pixels-changed', 'improved', 'undecided (interrupted)', 'undecided (budget)', 'undecidable', 'not-comparable', 'neutral'];
   for (const o of order) if (vs.includes(o)) return o;
   return 'neutral';
+}
+
+function interruption(e: unknown): Interruption {
+  if (e instanceof RunStop) return { reason: e.message, exitCode: e.exitCode };
+  return { reason: (e as Error)?.message ?? String(e), exitCode: 2 };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -329,66 +393,54 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
   if (!Number.isInteger(cfg.startSessions) || cfg.startSessions < MIN_SESSIONS_PER_ARM) throw new Error(`start sessions must be an integer >= ${MIN_SESSIONS_PER_ARM}, got ${cfg.startSessions}`);
   if (!Number.isInteger(cfg.maxSessions) || cfg.maxSessions < cfg.startSessions) throw new Error(`max sessions (${cfg.maxSessions}) must be at least the start (${cfg.startSessions})`);
   const log = deps.log;
+  const clock = deps.clock ?? Date.now;
   const now = deps.now();
   const sc = deps.scenarios;
   const res: Record<string, AbScenarioResult> = {};
-  const live = new Set<string>(); // scenarios still being measured: floor present, not screened out, not dead, not yet decided
+  const live = new Set<string>(); // scenarios still being measured: floor usable, not screened out, not dead, not yet decided
   const floors = new Map<string, { file: FloorFile; floor: NoiseFloor }>();
   let spent = 0;
 
   // 1. floors
   for (const s of sc) {
-    const parts: FloorKeyParts = { machine: deps.machine, scenario: s.name, settingsHash: deps.settingsHash(s), sessionsPerArm: cfg.startSessions };
+    const parts: FloorKeyParts = { machine: deps.machine, scenario: s.name, settingsHash: deps.settingsHash(s), buildEnv: deps.buildEnv, sessionsPerArm: cfg.startSessions };
     const key = floorKey(parts);
-    const file = deps.floors.read(key);
+    let file: FloorFile | null;
+    try { file = deps.floors.read(key); } catch (e) {
+      if (!(e instanceof FloorUnreadable)) throw e;
+      res[s.name] = { verdict: 'not-comparable', reason: `floor unreadable: ${e.message} (rebuild it with --aa)`, sessionsPerArm: 0 };
+      log(`[perf-ab] ${s.name}: not-comparable (${res[s.name].reason})`);
+      continue;
+    }
     const st = floorStatus(file, now);
     if (st.state !== 'fresh' || !file || !file.floor) {
       res[s.name] = { verdict: 'not-comparable', reason: st.state === 'stale' ? `floor stale: ${st.reason}` : `floor ${st.state}: ${st.reason}`, sessionsPerArm: 0 };
       log(`[perf-ab] ${s.name}: not-comparable (${res[s.name].reason})`);
       continue;
     }
+    if (!cfg.noPixels && file.pixelAaFloorPct === null) {
+      res[s.name] = { verdict: 'not-comparable', reason: 'no pixel floor: the stored A/A floor has no pixel floor (it was built with --no-pixels or has too few captures); rebuild it with --aa, or pass --no-pixels to skip the pixel check', sessionsPerArm: 0 };
+      log(`[perf-ab] ${s.name}: not-comparable (${res[s.name].reason})`);
+      continue;
+    }
     floors.set(s.name, { file, floor: file.floor });
     live.add(s.name);
-    res[s.name] = { verdict: 'neutral', reason: '', sessionsPerArm: 0, floor: { key, value: file.floor.value, pairs: file.floor.pairs, sessionsPerArm: file.floor.sessionsPerArm, startedAt: file.startedAt } };
-  }
-
-  // 2. screening
-  if (cfg.screen && live.size) {
-    const sd = deps.screen;
-    if (!sd) throw new Error('--screen needs screening deps');
-    for (const s of sc) {
-      if (!live.has(s.name)) continue;
-      const maxAge = SCREEN_MAX_AGE_DAYS * 86_400_000;
-      let ev = sd.latest(s.name, cfg.screen, maxAge, now);
-      if (!ev) {
-        log(`[perf-ab] ${s.name}: no ${cfg.screen} ablate result under ${SCREEN_MAX_AGE_DAYS} days old; running perf-ablate with ${SCREEN_SLICES} slices`);
-        const r = await sd.runAblate(s.name, cfg.screen, SCREEN_SLICES);
-        spent += r.wallMs;
-        if (r.exitCode !== 0) throw new RunStop(r.exitCode, `the screening perf-ablate run for ${s.name} / ${cfg.screen} exited ${r.exitCode}`);
-        ev = sd.latest(s.name, cfg.screen, maxAge, now);
-        if (!ev) throw new RunStop(3, `the screening perf-ablate run for ${s.name} / ${cfg.screen} left no usable row (refused or missing)`);
-      }
-      res[s.name].screen = { ablation: cfg.screen, costMs: ev.costMs, costCi95: ev.costCi95, minTargetMs: cfg.minTargetMs, source: ev.file };
-      if (ev.costCi95[1] < cfg.minTargetMs) {
-        live.delete(s.name);
-        res[s.name].verdict = 'screened-out';
-        res[s.name].reason = `the targeted cost (${cfg.screen}) is at most ${ev.costCi95[1].toFixed(3)} ms per frame (CI upper bound), below the ${cfg.minTargetMs} ms threshold: the A/B was skipped`;
-        log(`[perf-ab] ${s.name}: screened-out (${res[s.name].reason})`);
-      }
-    }
+    res[s.name] = {
+      verdict: 'neutral', reason: '', sessionsPerArm: 0, minDetectableMs: cfg.finalMult * file.floor.value, impliedSpread: file.impliedSpread,
+      floor: { key, value: file.floor.value, pairs: file.floor.pairs, sessionsPerArm: file.floor.sessionsPerArm, startedAt: file.startedAt },
+    };
   }
 
   const sessionsLog: AbResult['sessions'] = [];
   let stoppedBy: AbResult['budget']['stoppedBy'] = 'no-live-scenario';
+  let interrupted: Interruption | null = null;
   const base: SessionRun[] = [];
   const cand: SessionRun[] = [];
   const refFp = new Map<string, Fingerprint | null>();
   const pixelEv: Record<string, { baseAt: Buffer; candAt: Buffer; masked: { base: number; cand: number } } | undefined> = {};
   const profiles: Record<string, { base?: Record<string, number>; cand?: Record<string, number> }> = {};
   let maxSessionMs = cfg.estimateSessionMs ?? sessionWallEstimateS(sc, {}) * 1000;
-  const sceneNames = sc.filter((s) => live.has(s.name)).map((s) => s.name);
   const scenByName = new Map(sc.map((s) => [s.name, s]));
-
   const seriesOf = (arm: SessionRun[], name: string): number[][] => arm.map((r) => r.scenarios[name].workFrames);
 
   const drop = (name: string, reason: string): void => {
@@ -419,82 +471,135 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
     return { diffPct: deps.comparePixels(p.baseAt, p.candAt), aaFloorPct: aa ?? Number.NaN };
   };
 
-  let pair = 0;
-  let perArm = 0;
-  if (live.size) {
-    await deps.beforeSessions?.();
-    stoppedBy = 'max-sessions';
-    const arms = { base: base, cand: cand };
-    for (;;) {
-      // budget: an estimated pair must still fit
-      if (spent + 2 * maxSessionMs > cfg.budgetMs) { stoppedBy = 'budget'; break; }
-      for (const side of pairOrder(pair)) {
-        const arm = arms[side];
-        const first = arm.length === 0;
-        const run = await deps.runSession({
-          side, sha: side === 'base' ? cfg.base : cfg.cand, index: arm.length, scenarios: sc.filter((s) => live.has(s.name)),
-          profile: first, pixels: first && !cfg.noPixels,
-        });
-        arm.push(run);
-        spent += run.wallMs;
-        maxSessionMs = Math.max(maxSessionMs, run.wallMs);
-        sessionsLog.push({ side, index: arm.length - 1, wallMs: run.wallMs });
-        // per-session population gate + heavy captures
-        for (const name of [...live]) {
-          const data = run.scenarios[name];
-          if (!data) { drop(name, `${side} session ${arm.length - 1} returned no data for the scenario`); continue; }
-          const fp = data.fingerprint;
-          if (!fp) { drop(name, `${side} session ${arm.length - 1}: the population could not be read`); continue; }
-          if (!refFp.has(name)) refFp.set(name, fp);
-          else {
-            const s = scenByName.get(name)!;
-            const cmp = comparable(refFp.get(name)!, fp, popTol(s), DEFAULT_MIN_ABS, expectWcids(s));
-            if (!cmp.comparable) { drop(name, `population drift in ${side} session ${arm.length - 1}: ${cmp.reasons.join('; ')}`); continue; }
-          }
-          if (first && data.profile) (profiles[name] ??= {})[side] = data.profile;
-          if (first && data.pixels) {
-            const e = (pixelEv[name] ??= { baseAt: Buffer.alloc(0), candAt: Buffer.alloc(0), masked: { base: 0, cand: 0 } });
-            if (side === 'base') { e.baseAt = data.pixels.png; e.masked.base = data.pixels.maskedPct; } else { e.candAt = data.pixels.png; e.masked.cand = data.pixels.maskedPct; }
-          }
+  try {
+    // 2. screening
+    if (cfg.screen && live.size) {
+      const sd = deps.screen;
+      if (!sd) throw new Error('--screen needs screening deps');
+      for (const s of sc) {
+        if (!live.has(s.name)) continue;
+        const maxAge = SCREEN_MAX_AGE_DAYS * 86_400_000;
+        let ev = sd.latest(s.name, cfg.screen, maxAge, now);
+        if (!ev) {
+          log(`[perf-ab] ${s.name}: no ${cfg.screen} ablate result under ${SCREEN_MAX_AGE_DAYS} days old; running perf-ablate with ${SCREEN_SLICES} slices`);
+          const t0 = clock();
+          let r: { exitCode: number; wallMs: number };
+          try { r = await sd.runAblate(s.name, cfg.screen, SCREEN_SLICES); } catch (e) { spent += clock() - t0; throw e; }
+          spent += Math.max(clock() - t0, r.wallMs);
+          if (r.exitCode !== 0) throw new RunStop(r.exitCode, `the screening perf-ablate run for ${s.name} / ${cfg.screen} exited ${r.exitCode}`);
+          ev = sd.latest(s.name, cfg.screen, maxAge, now);
+          if (!ev) throw new RunStop(3, `the screening perf-ablate run for ${s.name} / ${cfg.screen} left no usable row (refused or missing)`);
         }
-        if (live.size === 0) break;
-      }
-      pair++;
-      perArm = Math.min(base.length, cand.length);
-      if (live.size === 0) { stoppedBy = 'no-live-scenario'; break; }
-      if (perArm < cfg.startSessions) continue;
-      // a look
-      const finalLook = perArm >= cfg.maxSessions;
-      for (const name of [...live]) {
-        const fl = floors.get(name)!;
-        const out = decideLook({ base: seriesOf(base, name), cand: seriesOf(cand, name), floor: fl.floor, pixels: pixelsOf(name), final: finalLook, interimMult: cfg.interimMult, finalMult: cfg.finalMult, seed: cfg.seed, iters: cfg.bootIters });
-        const d = res[name];
-        d.frame = out.stat;
-        d.sessionsPerArm = perArm;
-        if (out.decided) {
-          live.delete(name);
-          d.verdict = out.verdict!;
-          d.reason = out.verdict === 'not-comparable' ? (out.stat.reason ?? out.why) : out.why;
-          d.decidedAtSessionsPerArm = perArm;
-          log(`[perf-ab] ${name}: ${d.verdict} at ${perArm} sessions per arm (${out.why})`);
+        res[s.name].screen = { ablation: cfg.screen, costMs: ev.costMs, costCi95: ev.costCi95, minTargetMs: cfg.minTargetMs, source: ev.file };
+        if (ev.costCi95[1] < cfg.minTargetMs) {
+          live.delete(s.name);
+          res[s.name].verdict = 'screened-out';
+          res[s.name].reason = `the targeted cost (${cfg.screen}) is at most ${ev.costCi95[1].toFixed(3)} ms per frame (CI upper bound), below the ${cfg.minTargetMs} ms threshold: the A/B was skipped`;
+          log(`[perf-ab] ${s.name}: screened-out (${res[s.name].reason})`);
         }
       }
-      if (live.size === 0) { stoppedBy = 'decided'; break; }
-      if (finalLook) break;
     }
-    // budget stop: every undecided scenario gets what was measured
-    if (stoppedBy === 'budget') {
-      for (const name of [...live]) {
-        const d = res[name];
-        d.verdict = 'undecided (budget)';
-        d.sessionsPerArm = Math.min(base.length, cand.length);
-        if (d.sessionsPerArm >= MIN_SESSIONS_PER_ARM) {
-          const fl = floors.get(name)!;
-          d.frame = compareArms(seriesOf(base, name).slice(0, d.sessionsPerArm), seriesOf(cand, name).slice(0, d.sessionsPerArm), fl.floor, { seed: cfg.seed, iters: cfg.bootIters, pixels: pixelsOf(name) });
+
+    // 3. sessions
+    let pair = 0;
+    let perArm = 0;
+    if (live.size) {
+      await deps.beforeSessions?.();
+      stoppedBy = 'max-sessions';
+      const arms = { base, cand };
+      for (;;) {
+        // budget: an estimated pair must still fit
+        if (spent + 2 * maxSessionMs > cfg.budgetMs) { stoppedBy = 'budget'; break; }
+        for (const side of pairOrder(pair)) {
+          const arm = arms[side];
+          const first = arm.length === 0;
+          const t0 = clock();
+          let run: SessionRun;
+          try {
+            run = await deps.runSession({
+              side, sha: side === 'base' ? cfg.base : cfg.cand, index: arm.length, scenarios: sc.filter((s) => live.has(s.name)),
+              profile: first, pixels: first && !cfg.noPixels,
+              lockWaitSecs: Math.max(1, Math.min(600, Math.floor((cfg.budgetMs - spent) / 1000))),
+            });
+          } catch (e) { spent += clock() - t0; throw e; }
+          // The WHOLE call is timed here (lock wait and preflight included), never only what the runner reports about itself.
+          const took = Math.max(clock() - t0, run.wallMs);
+          arm.push(run);
+          spent += took;
+          maxSessionMs = Math.max(maxSessionMs, took);
+          sessionsLog.push({ side, index: arm.length - 1, wallMs: took });
+          // per-session population gate + heavy captures
+          for (const name of [...live]) {
+            const data = run.scenarios[name];
+            if (!data) { drop(name, `${side} session ${arm.length - 1} returned no data for the scenario`); continue; }
+            const fp = data.fingerprint;
+            if (!fp) { drop(name, `${side} session ${arm.length - 1}: the population could not be read`); continue; }
+            if (!refFp.has(name)) refFp.set(name, fp);
+            else {
+              const s = scenByName.get(name)!;
+              const cmp = comparable(refFp.get(name)!, fp, popTol(s), DEFAULT_MIN_ABS, expectWcids(s));
+              if (!cmp.comparable) { drop(name, `population drift in ${side} session ${arm.length - 1}: ${cmp.reasons.join('; ')}`); continue; }
+            }
+            if (first && data.profile) (profiles[name] ??= {})[side] = data.profile;
+            if (first && data.pixels) {
+              const e = (pixelEv[name] ??= { baseAt: Buffer.alloc(0), candAt: Buffer.alloc(0), masked: { base: 0, cand: 0 } });
+              if (side === 'base') { e.baseAt = data.pixels.png; e.masked.base = data.pixels.maskedPct; } else { e.candAt = data.pixels.png; e.masked.cand = data.pixels.maskedPct; }
+            }
+          }
+          if (live.size === 0) break;
         }
-        d.reason = `budget (${Math.round(cfg.budgetMs / 60000)} min) used up after ${d.sessionsPerArm} sessions per arm (${Math.round(spent / 1000)} s spent); an estimated further pair would not fit`;
-        log(`[perf-ab] ${name}: undecided (budget): ${d.reason}`);
+        pair++;
+        perArm = Math.min(base.length, cand.length);
+        if (live.size === 0) { stoppedBy = 'no-live-scenario'; break; }
+        if (perArm < cfg.startSessions) continue;
+        // a look
+        const finalLook = perArm >= cfg.maxSessions;
+        for (const name of [...live]) {
+          const fl = floors.get(name)!;
+          const out = decideLook({
+            base: seriesOf(base, name), cand: seriesOf(cand, name), floor: fl.floor, pixels: pixelsOf(name), final: finalLook,
+            interimMult: cfg.interimMult, finalMult: cfg.finalMult, seed: cfg.seed, iters: cfg.bootIters, impliedSpread: fl.file.impliedSpread, regimeMax: cfg.regimeMax,
+          });
+          const d = res[name];
+          d.frame = out.stat;
+          d.sessionsPerArm = perArm;
+          d.armSpread = out.armSpread;
+          d.regimeRatio = out.regimeRatio;
+          if (out.decided) {
+            live.delete(name);
+            d.verdict = out.verdict!;
+            d.reason = out.why;
+            d.decidedAtSessionsPerArm = perArm;
+            log(`[perf-ab] ${name}: ${d.verdict} at ${perArm} sessions per arm (${out.why})`);
+          }
+        }
+        if (live.size === 0) { stoppedBy = 'decided'; break; }
+        if (finalLook) break;
       }
+    }
+  } catch (e) {
+    interrupted = interruption(e);
+    stoppedBy = 'interrupted';
+    log(`[perf-ab] interrupted: ${interrupted.reason}`);
+  }
+
+  // A stop by budget or by an interruption: every undecided scenario gets what was measured, with the reason.
+  if (stoppedBy === 'budget' || stoppedBy === 'interrupted') {
+    for (const name of [...live]) {
+      const d = res[name];
+      const k = Math.min(base.length, cand.length);
+      d.sessionsPerArm = k;
+      d.verdict = stoppedBy === 'budget' ? 'undecided (budget)' : 'undecided (interrupted)';
+      if (k >= MIN_SESSIONS_PER_ARM) {
+        const fl = floors.get(name)!;
+        d.frame = compareArms(seriesOf(base, name).slice(0, k), seriesOf(cand, name).slice(0, k), fl.floor, { seed: cfg.seed, iters: cfg.bootIters, pixels: pixelsOf(name) });
+        d.armSpread = pooledArmSpread([seriesOf(base, name).slice(0, k), seriesOf(cand, name).slice(0, k)]);
+        d.regimeRatio = fl.file.impliedSpread ? d.armSpread / fl.file.impliedSpread : null;
+      }
+      d.reason = stoppedBy === 'budget'
+        ? `budget (${Math.round(cfg.budgetMs / 60000)} min) used up after ${k} sessions per arm (${Math.round(spent / 1000)} s spent); an estimated further pair would not fit`
+        : `interrupted: ${interrupted!.reason} (after ${k} sessions per arm)`;
+      log(`[perf-ab] ${name}: ${d.verdict}: ${d.reason}`);
     }
   }
 
@@ -524,9 +629,9 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
     schema: AB_SCHEMA, kind: 'ab', label: cfg.label, base: cfg.base, cand: cfg.cand, at: now.toISOString(),
     options: { startSessions: cfg.startSessions, maxSessions: cfg.maxSessions, budgetMin: cfg.budgetMs / 60000, screen: cfg.screen ?? null, minTargetMs: cfg.minTargetMs, noPixels: cfg.noPixels, interimFloorMult: cfg.interimMult, finalFloorMult: cfg.finalMult, seed: cfg.seed },
     verdict: overallVerdict(verdicts), scenarios: res, sessions: sessionsLog,
-    budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy }, notes: NOTES,
+    budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy }, interrupted, notes: NOTES,
   };
-  const exitCode = result.verdict === 'not-comparable' ? 3 : 0;
+  const exitCode = interrupted ? interrupted.exitCode : result.verdict === 'not-comparable' ? 3 : 0;
   return { result, exitCode };
 }
 
@@ -555,67 +660,118 @@ export interface AaResult {
   label: string;
   base: string;
   at: string;
-  floors: Record<string, { key: string; sessions: number; floor: NoiseFloor | null; pixelAaFloorPct: number | null; extended: boolean }>;
+  floors: Record<string, { key: string; sessions: number; floor: NoiseFloor | null; pixelAaFloorPct: number | null; extended: boolean; impliedSpread: number | null; dropped: { index: number; reason: string }[] }>;
   sessions: { index: number; wallMs: number }[];
-  budget: { budgetMs: number; spentMs: number; stoppedBy: 'pool-full' | 'budget' };
+  budget: { budgetMs: number; spentMs: number; stoppedBy: 'pool-full' | 'budget' | 'interrupted' };
+  interrupted: Interruption | null;
 }
 
 /**
  * Build or extend the A/A floors for the scenarios: base-vs-base sessions (every session captures pixels unless noPixels) until each pool holds
- * `pool` sessions or the budget runs out. A fresh floor is extended; a stale or missing one starts over. The pool is saved even when the budget
- * cuts the run short (its floor stays null until 20 distinct splits exist).
+ * `pool` sessions or the budget runs out. A fresh floor is extended; a stale, unreadable or missing one starts over. A session whose population is not
+ * comparable to the pool's first session is dropped and flagged (it would put a different world into the floor). The pool is saved even when the budget
+ * cuts the run short or a session interrupts it (its floor stays null until 20 distinct splits exist), and the read-modify-write of each floor file
+ * runs under that floor's lock.
  */
 export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'comparePixels'> & { floors: AaStore; comparePixels: (a: Buffer, b: Buffer) => number }): Promise<{ result: AaResult; exitCode: number }> {
   if (!Number.isInteger(cfg.sessionsPerArm) || cfg.sessionsPerArm < MIN_SESSIONS_PER_ARM) throw new Error(`--sessions must be an integer >= ${MIN_SESSIONS_PER_ARM} for --aa, got ${cfg.sessionsPerArm}`);
   if (cfg.pool < 2 * cfg.sessionsPerArm) throw new Error(`the A/A pool (${cfg.pool}) must hold at least ${2 * cfg.sessionsPerArm} sessions for arms of ${cfg.sessionsPerArm}`);
   const now = deps.now();
+  const clock = deps.clock ?? Date.now;
+  const log = deps.log;
   const sc = deps.scenarios;
-  const plan = new Map<string, { parts: FloorKeyParts; key: string; existing: FloorFile | null; keep: boolean }>();
+  const readSafe = (key: string): FloorFile | null => {
+    try { return deps.floors.read(key); } catch (e) {
+      if (!(e instanceof FloorUnreadable)) throw e;
+      log(`[perf-ab --aa] ${key}: unreadable (${e.message}); it will be rebuilt`);
+      return null;
+    }
+  };
+  const plan = new Map<string, { parts: FloorKeyParts; key: string; keep: boolean; ref: Fingerprint | null }>();
   for (const s of sc) {
-    const parts: FloorKeyParts = { machine: deps.machine, scenario: s.name, settingsHash: deps.settingsHash(s), sessionsPerArm: cfg.sessionsPerArm };
+    const parts: FloorKeyParts = { machine: deps.machine, scenario: s.name, settingsHash: deps.settingsHash(s), buildEnv: deps.buildEnv, sessionsPerArm: cfg.sessionsPerArm };
     const key = floorKey(parts);
-    const existing = deps.floors.read(key);
+    const existing = readSafe(key);
     const keep = !!existing && floorStatus(existing, now).state !== 'stale';
-    plan.set(s.name, { parts, key, existing, keep });
+    plan.set(s.name, { parts, key, keep, ref: keep ? existing!.refFingerprint : null });
   }
-  const have = Math.min(...sc.map((s) => (plan.get(s.name)!.keep ? plan.get(s.name)!.existing!.sessions.length : 0)));
+  const have = Math.min(...sc.map((s) => (plan.get(s.name)!.keep ? readSafe(plan.get(s.name)!.key)!.sessions.length : 0)));
   const want = Math.max(0, cfg.pool - have);
   const fresh: SessionRun[] = [];
+  const dropped = new Map<string, { index: number; reason: string }[]>(sc.map((s) => [s.name, []]));
+  const kept = new Map<string, number[]>(sc.map((s) => [s.name, []])); // indexes into `fresh` that joined the pool
+  const ref = new Map<string, Fingerprint | null>(sc.map((s) => [s.name, plan.get(s.name)!.ref]));
   let spent = 0;
   let maxMs = sessionWallEstimateS(sc, { pixels: !cfg.noPixels }) * 1000;
   let stoppedBy: AaResult['budget']['stoppedBy'] = 'pool-full';
-  const log = deps.log;
+  let interrupted: Interruption | null = null;
   const sessionsLog: AaResult['sessions'] = [];
-  if (want > 0) await deps.beforeSessions?.();
-  for (let i = 0; i < want; i++) {
-    if (spent + maxMs > cfg.budgetMs) { stoppedBy = 'budget'; break; }
-    const run = await deps.runSession({ side: 'base', sha: cfg.base, index: have + i, scenarios: sc, profile: false, pixels: !cfg.noPixels });
-    fresh.push(run);
-    spent += run.wallMs;
-    maxMs = Math.max(maxMs, run.wallMs);
-    sessionsLog.push({ index: have + i, wallMs: run.wallMs });
+  try {
+    if (want > 0) await deps.beforeSessions?.();
+    for (let i = 0; i < want; i++) {
+      if (spent + maxMs > cfg.budgetMs) { stoppedBy = 'budget'; break; }
+      const t0 = clock();
+      let run: SessionRun;
+      try {
+        run = await deps.runSession({ side: 'base', sha: cfg.base, index: have + i, scenarios: sc, profile: false, pixels: !cfg.noPixels, lockWaitSecs: Math.max(1, Math.min(600, Math.floor((cfg.budgetMs - spent) / 1000))) });
+      } catch (e) { spent += clock() - t0; throw e; }
+      const took = Math.max(clock() - t0, run.wallMs);
+      const idx = fresh.length;
+      fresh.push(run);
+      spent += took;
+      maxMs = Math.max(maxMs, took);
+      sessionsLog.push({ index: have + i, wallMs: took });
+      // population gate: every A/A session must see the same world as the pool's first
+      for (const s of sc) {
+        const fp = run.scenarios[s.name]?.fingerprint ?? null;
+        if (!fp) { dropped.get(s.name)!.push({ index: have + i, reason: 'the population could not be read' }); continue; }
+        const r = ref.get(s.name);
+        if (!r) { ref.set(s.name, fp); kept.get(s.name)!.push(idx); continue; }
+        const cmp = comparable(r, fp, popTol(s), DEFAULT_MIN_ABS, expectWcids(s));
+        if (!cmp.comparable) {
+          const reason = `population not comparable to the pool's first session: ${cmp.reasons.join('; ')}`;
+          dropped.get(s.name)!.push({ index: have + i, reason });
+          log(`[perf-ab --aa] ${s.name}: session ${have + i} dropped (${reason})`);
+          continue;
+        }
+        kept.get(s.name)!.push(idx);
+      }
+    }
+  } catch (e) {
+    interrupted = interruption(e);
+    stoppedBy = 'interrupted';
+    log(`[perf-ab --aa] interrupted: ${interrupted.reason}; the sessions measured so far are saved`);
   }
+  const lockOf = deps.floors.lock ? deps.floors.lock.bind(deps.floors) : <T,>(_k: string, fn: () => Promise<T>): Promise<T> => fn();
   const floorsOut: AaResult['floors'] = {};
   for (const s of sc) {
     const p = plan.get(s.name)!;
-    const poolStart = p.keep ? p.existing!.sessions.length : 0;
-    const newSessions = fresh.map((r) => ({ median: median(r.scenarios[s.name].workFrames), at: now.toISOString(), sha: cfg.base }));
-    // pixel pairs over every capture in the pool
-    const pngs: (Buffer | null)[] = [];
-    for (let i = 0; i < poolStart; i++) pngs.push(deps.floors.readPng(p.key, i));
-    fresh.forEach((r, j) => { const png = r.scenarios[s.name].pixels?.png ?? null; pngs.push(png); if (png) deps.floors.writePng(p.key, poolStart + j, png); });
-    const got = pngs.filter((x): x is Buffer => !!x);
-    const diffs: number[] = [];
-    for (let a = 0; a < got.length; a++) for (let b = a + 1; b < got.length; b++) diffs.push(deps.comparePixels(got[a], got[b]));
-    const file = buildFloorFile({ parts: p.parts, existing: p.existing, now, newSessions, pixelPairDiffs: diffs, seed: cfg.seed });
-    deps.floors.write(file);
-    floorsOut[s.name] = { key: p.key, sessions: file.sessions.length, floor: file.floor, pixelAaFloorPct: file.pixelAaFloorPct, extended: p.keep };
-    log(`[perf-ab --aa] ${s.name}: ${file.sessions.length} pooled sessions, floor ${file.floor ? file.floor.value.toFixed(3) + ' ms' : 'not yet (needs ' + DEFAULT_MIN_AA_PAIRS + ' distinct splits)'}, pixel floor ${file.pixelAaFloorPct === null ? 'none' : file.pixelAaFloorPct.toFixed(4) + ' %'}`);
+    const mine = kept.get(s.name)!.map((j) => fresh[j]);
+    floorsOut[s.name] = await lockOf(p.key, async () => {
+      // Read-modify-write: re-read under the lock, another --aa may have extended the pool since the plan was made.
+      const existing = readSafe(p.key);
+      const keep = !!existing && floorStatus(existing, now).state !== 'stale';
+      const poolStart = keep ? existing!.sessions.length : 0;
+      if (mine.length === 0 && existing) {
+        return { key: p.key, sessions: existing.sessions.length, floor: existing.floor, pixelAaFloorPct: existing.pixelAaFloorPct, extended: keep, impliedSpread: existing.impliedSpread, dropped: dropped.get(s.name)! };
+      }
+      const newSessions = mine.map((r) => ({ median: median(r.scenarios[s.name].workFrames), at: now.toISOString(), sha: cfg.base }));
+      // pixel pairs over every capture in the pool
+      const pngs: (Buffer | null)[] = [];
+      for (let i = 0; i < poolStart; i++) pngs.push(deps.floors.readPng(p.key, i));
+      mine.forEach((r, j) => { const png = r.scenarios[s.name].pixels?.png ?? null; pngs.push(png); if (png) deps.floors.writePng(p.key, poolStart + j, png); });
+      const got = pngs.filter((x): x is Buffer => !!x);
+      const diffs: number[] = [];
+      for (let a = 0; a < got.length; a++) for (let b = a + 1; b < got.length; b++) diffs.push(deps.comparePixels(got[a], got[b]));
+      const file = buildFloorFile({ parts: p.parts, existing, now, newSessions, pixelPairDiffs: diffs, seed: cfg.seed, refFingerprint: ref.get(s.name) ?? null });
+      if (newSessions.length > 0 || !existing) deps.floors.write(file);
+      log(`[perf-ab --aa] ${s.name}: ${file.sessions.length} pooled sessions, floor ${file.floor ? file.floor.value.toFixed(3) + ' ms' : 'not yet (needs ' + DEFAULT_MIN_AA_PAIRS + ' distinct splits)'}, pixel floor (p99) ${file.pixelAaFloorPct === null ? 'none' : file.pixelAaFloorPct.toFixed(4) + ' %'}`);
+      return { key: p.key, sessions: file.sessions.length, floor: file.floor, pixelAaFloorPct: file.pixelAaFloorPct, extended: keep, impliedSpread: file.impliedSpread, dropped: dropped.get(s.name)! };
+    });
   }
-  const result: AaResult = { schema: AB_SCHEMA, kind: 'aa', label: cfg.label, base: cfg.base, at: now.toISOString(), floors: floorsOut, sessions: sessionsLog, budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy } };
-  return { result, exitCode: Object.values(floorsOut).every((f) => f.floor) ? 0 : 3 };
+  const result: AaResult = { schema: AB_SCHEMA, kind: 'aa', label: cfg.label, base: cfg.base, at: now.toISOString(), floors: floorsOut, sessions: sessionsLog, budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy }, interrupted };
+  return { result, exitCode: interrupted ? interrupted.exitCode : Object.values(floorsOut).every((f) => f.floor) ? 0 : 3 };
 }
-
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Report
@@ -627,13 +783,18 @@ export function formatReport(r: AbResult): string[] {
   const L: string[] = [];
   L.push(`perf-ab ${r.base.slice(0, 9)} -> ${r.cand.slice(0, 9)} (${r.label}): ${r.verdict}`);
   L.push(`  sessions: ${r.sessions.length} (${r.budget.stoppedBy}), ${Math.round(r.budget.spentMs / 1000)} s of ${Math.round(r.budget.budgetMs / 1000)} s budget`);
+  if (r.interrupted) L.push(`  INTERRUPTED (exit ${r.interrupted.exitCode}): ${r.interrupted.reason}`);
   for (const [name, s] of Object.entries(r.scenarios)) {
-    const head = s.verdict === 'not-comparable' || s.verdict === 'screened-out' || s.verdict === 'undecided (budget)' ? `${s.verdict} (${s.reason})` : s.verdict;
+    const res = s.minDetectableMs !== undefined ? ` (cannot resolve effects under ~${f3(s.minDetectableMs)} ms)` : '';
+    const head = s.verdict === 'neutral' ? `neutral${res}`
+      : s.verdict === 'undecided (interrupted)' ? `undecided (${s.reason})`
+      : s.verdict === 'not-comparable' || s.verdict === 'screened-out' || s.verdict === 'undecided (budget)' ? `${s.verdict} (${s.reason})` : s.verdict;
     L.push(`  ${name}: ${head}`);
     if (s.frame) {
       L.push(`    work delta ${f3(s.frame.deltaMs)} ms/frame  ci95 [${f3(s.frame.ci95[0])}, ${f3(s.frame.ci95[1])}]  floor ${f3(s.frame.noiseFloorMs)}  at ${s.sessionsPerArm} sessions per arm${s.frame.lowPower ? ' (low power)' : ''}${s.decidedAtSessionsPerArm ? '' : ' (not decided)'}`);
     }
-    if (s.pixels) L.push(`    pixels: ${f3(s.pixels.diffPct)} % differ, A/A floor ${s.pixels.aaFloorPct === null ? 'none (undecidable)' : f3(s.pixels.aaFloorPct) + ' %'}, masked ${f3(s.pixels.maskedPct.base)} % / ${f3(s.pixels.maskedPct.cand)} %`);
+    if (s.minDetectableMs !== undefined) L.push(`    min detectable (final-look bar) ${f3(s.minDetectableMs)} ms/frame${s.armSpread !== undefined ? `; armSpread ${f3(s.armSpread)} ms vs the floor pool's ${s.impliedSpread == null ? '?' : f3(s.impliedSpread)} ms` : ''}`);
+    if (s.pixels) L.push(`    pixels: ${f3(s.pixels.diffPct)} % differ, A/A floor (p99) ${s.pixels.aaFloorPct === null ? 'none (undecidable)' : f3(s.pixels.aaFloorPct) + ' %'}, masked ${f3(s.pixels.maskedPct.base)} % / ${f3(s.pixels.maskedPct.cand)} %`);
     if (s.screen) L.push(`    screen ${s.screen.ablation}: cost ${f3(s.screen.costMs)} ms/frame, CI [${f3(s.screen.costCi95[0])}, ${f3(s.screen.costCi95[1])}], threshold ${s.screen.minTargetMs}`);
     for (const m of (s.profileMovers ?? []).slice(0, 3)) L.push(`    profile (one capture per arm) ${m.fn}: ${f3(m.deltaMsPerFrame)} ms/frame`);
   }

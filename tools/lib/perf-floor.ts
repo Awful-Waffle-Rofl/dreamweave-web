@@ -11,15 +11,22 @@
  * pool keeps `startedAt` (adding sessions never makes old ones younger); a stale pool is rebuilt from scratch by `--aa`, never extended.
  *
  * Pixels: when the A sessions captured pixels, `pixelPairDiffs` holds the pairwise cross-session diff (percent of pixels) between those
- * captures and `pixelAaFloorPct` is their p95 (perf-stats percentile). Fewer than DEFAULT_MIN_AA_PAIRS pairs means null: a verdict that
- * needs pixels is then `undecidable` (perf-stats), never "identical".
+ * captures and `pixelAaFloorPct` is their p99 (perf-stats percentile; a rare pixel verdict wants a high quantile, and the pool gives 45 pairs).
+ * Fewer than DEFAULT_MIN_AA_PAIRS pairs means null: perf-ab then reports `not-comparable (no pixel floor)` up front unless run with --no-pixels.
+ *
+ * Regime: `impliedSpread` is the sample sd of the pool's session medians. A candidate run compares its own within-arm spread with it; a run much noisier
+ * than the pool the floor came from is `not-comparable (floor regime)` (perf-ab-lib decideLook).
+ * `refFingerprint` is the first pooled session's population: later A/A sessions must be comparable to it (perf-ab-lib runAa).
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { BUILD_ENV } from './build-cache.ts';
+import { withDirLock } from './file-lock.ts';
 import { floorOf } from './perf-ablate-lib.ts';
-import { DEFAULT_MIN_AA_PAIRS, MIN_SESSIONS_PER_ARM, percentile, type NoiseFloor } from './perf-stats.ts';
+import type { Fingerprint } from './population.ts';
+import { DEFAULT_MIN_AA_PAIRS, MIN_SESSIONS_PER_ARM, percentile, sampleSd, type NoiseFloor } from './perf-stats.ts';
 import { scenarioTierRows, type PerfScenario } from './perf-scenario.ts';
 
 export const FLOOR_SCHEMA = 1;
@@ -30,10 +37,12 @@ export const DEFAULT_AA_POOL = 10;
 const DAY_MS = 86_400_000;
 
 export interface FloorKeyParts {
-  /** machineFingerprint(): GPU string + host. */
+  /** machineFingerprint(): host + sorted real GPU names + driver versions + Edge version. */
   machine: string;
   scenario: string;
   settingsHash: string;
+  /** buildEnvHash(): the harness build environment the bundles are built with (BUILD_ENV). */
+  buildEnv: string;
   sessionsPerArm: number;
 }
 
@@ -54,6 +63,10 @@ export interface FloorFile {
   sessions: FloorSession[];
   /** The perf-stats noise floor over splits of `sessions`; null while the pool is too small for 20 distinct pairs. */
   floor: NoiseFloor | null;
+  /** Sample sd of the pool's session medians (ms): the noise regime the floor came from. Null while the pool has under 2 sessions. */
+  impliedSpread: number | null;
+  /** The population of the first pooled session: later A/A sessions are held comparable to it. */
+  refFingerprint: Fingerprint | null;
   /** Pairwise A/A pixel diffs (percent of pixels) and their p95; null/empty when no pixels were captured or too few pairs. */
   pixelPairDiffs: number[];
   pixelAaFloorPct: number | null;
@@ -62,9 +75,32 @@ export interface FloorFile {
 export type FloorState = 'missing' | 'stale' | 'fresh';
 export interface FloorStatus { state: FloorState; ageDays: number | null; reason: string }
 
-/** Short stable id of the box: the GPU string the page reports plus the host name. */
-export function machineFingerprint(gpu: string, host: string): string {
-  return createHash('sha1').update(`${host}|${gpu}`).digest('hex').slice(0, 10);
+export interface MachineParts {
+  host: string;
+  /** Real GPU adapter names (any order: sorted here, virtual and remote adapters dropped by `realGpuNames`). */
+  gpus: readonly string[];
+  /** Video driver version(s) of the real adapters, any order. */
+  drivers: readonly string[];
+  /** The browser the sessions run in (the attached Edge's version string). */
+  edge: string;
+}
+
+const VIRTUAL_GPU_RE = /microsoft|remote|virtual|basic render|basic display|indirect display|parsec|vmware|vbox|citrix|rdp/i;
+
+/** The adapter names that are real GPUs, sorted: a remote-desktop or virtual adapter coming and going must not change the machine key. */
+export function realGpuNames(names: readonly string[]): string[] {
+  return [...new Set(names.map((n) => n.trim()).filter((n) => n && !VIRTUAL_GPU_RE.test(n)))].sort();
+}
+
+/** Short stable id of the box: host, real GPUs (sorted), their driver versions (sorted) and the Edge version. A driver or browser update gets a new floor. */
+export function machineFingerprint(m: MachineParts): string {
+  const body = JSON.stringify({ host: m.host, gpus: realGpuNames(m.gpus), drivers: [...new Set(m.drivers.map((d) => d.trim()).filter(Boolean))].sort(), edge: m.edge.trim() });
+  return createHash('sha1').update(body).digest('hex').slice(0, 10);
+}
+
+/** The build environment part of the key: a different harness build (editions, diagnostics) is a different machine for timing purposes. */
+export function buildEnvHash(env: Record<string, string> = BUILD_ENV): string {
+  return createHash('sha1').update(JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 8);
 }
 
 /**
@@ -87,7 +123,7 @@ export function settingsHash(s: PerfScenario): string {
 export function floorKey(p: FloorKeyParts): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(p.scenario)) throw new Error(`floorKey: scenario '${p.scenario}' is not a plain name`);
   if (!Number.isInteger(p.sessionsPerArm) || p.sessionsPerArm < MIN_SESSIONS_PER_ARM) throw new Error(`floorKey: sessionsPerArm must be an integer >= ${MIN_SESSIONS_PER_ARM}, got ${p.sessionsPerArm}`);
-  return `${p.machine}-${p.scenario}-${p.settingsHash}-n${p.sessionsPerArm}`;
+  return `${p.machine}-${p.scenario}-${p.settingsHash}-${p.buildEnv}-n${p.sessionsPerArm}`;
 }
 
 export function floorStatus(f: FloorFile | null, now: Date, maxAgeDays = FLOOR_MAX_AGE_DAYS): FloorStatus {
@@ -99,33 +135,45 @@ export function floorStatus(f: FloorFile | null, now: Date, maxAgeDays = FLOOR_M
   return { state: 'fresh', ageDays, reason: 'fresh' };
 }
 
-/** Where the floors live: the store the tool reads and writes (tests pass an in-memory one). */
+/** A floor file that exists but cannot be used (not JSON, wrong schema or key): a candidate run reports `not-comparable (floor unreadable)`. */
+export class FloorUnreadable extends Error {}
+
+/** Where the floors live: the store the tool reads and writes (tests pass an in-memory one). `read` throws FloorUnreadable for a file that exists but is bad. */
 export interface FloorStore {
   read(key: string): FloorFile | null;
   write(f: FloorFile): void;
+  /** Run fn holding an exclusive lock on the floor (the --aa read-modify-write). */
+  lock?<T>(key: string, fn: () => Promise<T>): Promise<T>;
 }
+
+let tmpCounter = 0;
+/** A temp name no other writer shares (pid + a per-process counter), so concurrent writers cannot rename each other's half-written file. */
+export function uniqueTmpName(path: string): string { return `${path}.${process.pid}.${++tmpCounter}.tmp`; }
 
 export function dirFloorStore(dir = DEFAULT_FLOORS_DIR): FloorStore {
   return {
     read(key) {
       const p = join(dir, `${key}.json`);
       if (!existsSync(p)) return null;
-      const f = JSON.parse(readFileSync(p, 'utf8')) as FloorFile;
-      if (f.schema !== FLOOR_SCHEMA || f.key !== key) throw new Error(`${p}: not a schema ${FLOOR_SCHEMA} floor for key ${key}`);
+      let f: FloorFile;
+      try { f = JSON.parse(readFileSync(p, 'utf8')) as FloorFile; } catch (e) { throw new FloorUnreadable(`${p}: ${(e as Error).message.split('\n')[0]}`); }
+      if (!f || f.schema !== FLOOR_SCHEMA || f.key !== key || !Array.isArray(f.sessions) || typeof f.startedAt !== 'string') throw new FloorUnreadable(`${p}: not a schema ${FLOOR_SCHEMA} floor for key ${key}`);
       return f;
     },
     write(f) {
       mkdirSync(dir, { recursive: true });
       const p = join(dir, `${f.key}.json`);
-      writeFileSync(`${p}.tmp`, JSON.stringify(f, null, 2) + '\n');
-      renameSync(`${p}.tmp`, p);
+      const tmp = uniqueTmpName(p);
+      writeFileSync(tmp, JSON.stringify(f, null, 2) + '\n');
+      renameSync(tmp, p);
     },
+    lock: (key, fn) => withDirLock(join(dir, '.locks', `${key}.lock`), fn, { holder: 'perf-floor' }),
   };
 }
 
 export function memoryFloorStore(initial: FloorFile[] = []): FloorStore & { files: Map<string, FloorFile> } {
   const files = new Map(initial.map((f) => [f.key, f]));
-  return { files, read: (k) => files.get(k) ?? null, write: (f) => { files.set(f.key, JSON.parse(JSON.stringify(f)) as FloorFile); } };
+  return { files, read: (k) => files.get(k) ?? null, write: (f) => { files.set(f.key, JSON.parse(JSON.stringify(f)) as FloorFile); }, lock: (_k, fn) => fn() };
 }
 
 /** The floor of a pool of session medians at `sessionsPerArm`, or null while fewer than DEFAULT_MIN_AA_PAIRS distinct splits exist. */
@@ -133,9 +181,12 @@ export function floorFromPool(medians: readonly number[], sessionsPerArm: number
   try { return floorOf(medians.map((m) => [m]), sessionsPerArm, seed); } catch { return null; }
 }
 
-/** Pixel A/A floor: p95 of the pairwise diffs, or null with fewer than DEFAULT_MIN_AA_PAIRS pairs. */
+/** Quantile of the pairwise A/A pixel diffs that is the pixel floor. */
+export const PIXEL_FLOOR_PERCENTILE = 99;
+
+/** Pixel A/A floor: p99 of the pairwise diffs, or null with fewer than DEFAULT_MIN_AA_PAIRS pairs. */
 export function pixelFloorFromPairs(pairDiffsPct: readonly number[]): number | null {
-  return pairDiffsPct.length >= DEFAULT_MIN_AA_PAIRS ? percentile(pairDiffsPct, 95) : null;
+  return pairDiffsPct.length >= DEFAULT_MIN_AA_PAIRS ? percentile(pairDiffsPct, PIXEL_FLOOR_PERCENTILE) : null;
 }
 
 /**
@@ -144,6 +195,8 @@ export function pixelFloorFromPairs(pairDiffsPct: readonly number[]): number | n
  */
 export function buildFloorFile(args: {
   parts: FloorKeyParts; existing: FloorFile | null; now: Date; newSessions: FloorSession[]; pixelPairDiffs: number[]; seed: number; maxAgeDays?: number;
+  /** The first pooled session's population (kept from `existing` when it is extended). */
+  refFingerprint?: Fingerprint | null;
 }): FloorFile {
   const key = floorKey(args.parts);
   const keep = args.existing && floorStatus(args.existing, args.now, args.maxAgeDays).state !== 'stale' ? args.existing : null;
@@ -153,6 +206,8 @@ export function buildFloorFile(args: {
     startedAt: keep?.startedAt ?? args.now.toISOString(), updatedAt: args.now.toISOString(),
     sessions,
     floor: floorFromPool(sessions.map((s) => s.median), args.parts.sessionsPerArm, args.seed),
+    impliedSpread: sessions.length >= 2 ? sampleSd(sessions.map((s) => s.median)) : null,
+    refFingerprint: keep?.refFingerprint ?? args.refFingerprint ?? null,
     pixelPairDiffs: args.pixelPairDiffs,
     pixelAaFloorPct: pixelFloorFromPairs(args.pixelPairDiffs),
   };

@@ -25,7 +25,7 @@ import { join, resolve } from 'node:path';
 import { ablationByName } from './lib/ablations.ts';
 import { DEFAULT_BUILDS_DIR, ensureBuild, buildDirOf, resolveSha, type Exec } from './lib/build-cache.ts';
 import { comparePngs } from './lib/perf-pixels.ts';
-import { DEFAULT_FLOORS_DIR, DEFAULT_AA_POOL, dirFloorStore, machineFingerprint, settingsHash, type FloorStore } from './lib/perf-floor.ts';
+import { DEFAULT_FLOORS_DIR, DEFAULT_AA_POOL, buildEnvHash, dirFloorStore, machineFingerprint, realGpuNames, settingsHash, type FloorStore } from './lib/perf-floor.ts';
 import {
   DEFAULT_AA_BUDGET_MIN, DEFAULT_BOOT_ITERS, DEFAULT_BUDGET_MIN, DEFAULT_MAX_SCENARIOS, DEFAULT_MAX_SESSIONS, DEFAULT_MIN_TARGET_MS, DEFAULT_SEED, FINAL_FLOOR_MULT,
   INTERIM_FLOOR_MULT, START_SESSIONS, RunStop, formatReport, pickLatestAblate, runAa, runAb,
@@ -152,15 +152,68 @@ const realExec: Exec = (cmd, args, o) => new Promise((resolveP, reject) => {
   c.once('close', (code) => resolveP({ code: code ?? 1, stdout: out }));
 });
 
-/** Host + the Windows video controllers' names (the GPU the attached Edge renders on); 'unknown-gpu' when PowerShell cannot say. */
-export async function machineInfo(): Promise<{ host: string; gpu: string; fingerprint: string }> {
-  let gpu = 'unknown-gpu';
+/** PowerShell query for the machine key: one `name|driverVersion` line per video controller, then the Edge product version on a line of its own after `EDGE=`. */
+export const MACHINE_PS = [
+  "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.DriverVersion }",
+  "$e = @([Environment]::GetFolderPath('ProgramFilesX86'), [Environment]::GetFolderPath('ProgramFiles')) | ForEach-Object { Join-Path $_ 'Microsoft\\Edge\\Application\\msedge.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1",
+  "if ($e) { 'EDGE=' + (Get-Item $e).VersionInfo.ProductVersion }",
+].join('; ');
+
+export interface MachineQuery { gpus: string[]; drivers: string[]; edge: string | null }
+
+/** Parse MACHINE_PS output. Pure. Virtual and remote adapters (and their drivers) are dropped, so a remote-desktop session does not change the key. */
+export function parseMachineQuery(out: string): MachineQuery {
+  const gpus: string[] = [], drivers: string[] = [];
+  let edge: string | null = null;
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('EDGE=')) { edge = line.slice(5).trim() || null; continue; }
+    const [name, driver] = line.split('|');
+    if (realGpuNames([name]).length === 0) continue;
+    gpus.push(name.trim());
+    if (driver?.trim()) drivers.push(driver.trim());
+  }
+  return { gpus, drivers, edge };
+}
+
+/** The attached Edge's debugging endpoint: `--attach [endpoint]`, else AC_ATTACH, else null (a bare --attach is game-session's default). */
+export function attachEndpoint(argv: string[], env: NodeJS.ProcessEnv = process.env): string | null {
+  const i = argv.indexOf('--attach');
+  if (i > -1) return argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : 'http://localhost:9222';
+  return env.AC_ATTACH || null;
+}
+
+/** Host, the real Windows GPU(s) with their driver versions, and the Edge version (the attached browser's own answer when --attach is given, else the installed msedge.exe). */
+export async function machineInfo(argv: string[]): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string; fingerprint: string }> {
+  let q: MachineQuery = { gpus: [], drivers: [], edge: null };
   try {
-    const r = await defaultRun('powershell.exe', ['-NoProfile', '-Command', "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ';'"], 20_000);
-    if (r.code === 0 && r.stdout.trim()) gpu = r.stdout.trim();
-  } catch { /* keep unknown-gpu */ }
+    const r = await defaultRun('powershell.exe', ['-NoProfile', '-Command', MACHINE_PS], 20_000);
+    if (r.code === 0) q = parseMachineQuery(r.stdout);
+  } catch { /* unknown below */ }
+  const endpoint = attachEndpoint(argv);
+  if (endpoint) {
+    try {
+      const j = (await (await fetch(new URL('/json/version', endpoint), { signal: AbortSignal.timeout(3000) })).json()) as { Browser?: string };
+      if (j.Browser) q.edge = j.Browser;
+    } catch { /* keep the installed version */ }
+  }
   const host = hostname();
-  return { host, gpu, fingerprint: machineFingerprint(gpu, host) };
+  const edge = q.edge ?? 'unknown-edge';
+  return { host, gpus: q.gpus.length ? q.gpus : ['unknown-gpu'], drivers: q.drivers, edge, fingerprint: machineFingerprint({ host, gpus: q.gpus.length ? q.gpus : ['unknown-gpu'], drivers: q.drivers, edge }) };
+}
+
+/** Start the static server on `want`, or the next free port above it (a busy port is another session's server, never attached to). */
+export async function startOnFreePort(want: number, root: string, tries = 20): Promise<import('./lib/static-server.ts').StaticServer> {
+  const { startStaticServer } = await import('./lib/static-server.ts');
+  let last: unknown;
+  for (let i = 0; i < tries; i++) {
+    try { return await startStaticServer(want + i, root); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+      last = e;
+    }
+  }
+  throw new Error(`no free port from ${want} to ${want + tries - 1}: ${(last as Error).message}`);
 }
 
 function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => void): ScreenDeps {
@@ -212,8 +265,8 @@ export async function main(argv: string[]): Promise<number> {
   const repoRoot = resolve(import.meta.dirname, '..');
   const scenarios: PerfScenario[] = o.scenarios.map((n) => loadScenario(n));
   const dir = join(o.runsDir, o.label);
-  const m = await machineInfo();
-  log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpu})`);
+  const m = await machineInfo(argv);
+  log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpus.join(', ')}; driver ${m.drivers.join(', ') || '?'}; Edge ${m.edge})`);
   let baseSha: string, candSha: string;
   try {
     baseSha = await resolveSha(o.base, { repoRoot, exec: realExec });
@@ -222,13 +275,13 @@ export async function main(argv: string[]): Promise<number> {
 
   let server: import('./lib/static-server.ts').StaticServer | null = null;
   const prepare = async (): Promise<void> => {
+    // Builds run under the per-sha build lock (build-cache), outside the live measurement lock: each session takes that one itself.
     for (const rev of new Set([baseSha, candSha])) await ensureBuild(rev, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log });
-    const { startStaticServer } = await import('./lib/static-server.ts');
-    server = await startStaticServer(o.port, buildDirOf(baseSha, o.buildsDir));
+    server = await startOnFreePort(o.port, buildDirOf(baseSha, o.buildsDir));
     log(`[perf-ab] static server ${server.url}`);
   };
   const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
-  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server!.setRoot(d), serverUrl: () => server!.url, log });
+  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server!.setRoot(d), serverUrl: () => server!.url, log, live: () => ({}) });
   // Save the pixel captures next to the result as they arrive.
   const runSession: SessionRunner = async (req) => {
     const run = await live(req);
@@ -239,13 +292,14 @@ export async function main(argv: string[]): Promise<number> {
     }
     return run;
   };
-  const common = { scenarios, runSession, machine: m.fingerprint, settingsHash, comparePixels: comparePngs, beforeSessions: prepare, now: () => new Date(), log };
+  const common = { scenarios, runSession, machine: m.fingerprint, buildEnv: buildEnvHash(), settingsHash, comparePixels: comparePngs, beforeSessions: prepare, now: () => new Date(), log };
   try {
     mkdirSync(dir, { recursive: true });
     if (o.aa) {
       const { result, exitCode } = await runAa({ base: baseSha, label: o.label, sessionsPerArm: o.startSessions, pool: o.pool, budgetMs: o.budgetMin * 60_000, noPixels: o.noPixels, seed: o.seed }, { ...common, floors: aaStore(o.floorsDir) });
       writeFileSync(join(dir, 'aa.json'), JSON.stringify(result, null, 2) + '\n');
-      for (const [n, f] of Object.entries(result.floors)) console.log(`aa ${n}: ${f.sessions} pooled sessions, floor ${f.floor ? f.floor.value.toFixed(3) + ' ms (' + f.floor.pairs + ' pairs)' : 'not yet'}, key ${f.key}`);
+      for (const [n, f] of Object.entries(result.floors)) console.log(`aa ${n}: ${f.sessions} pooled sessions, floor ${f.floor ? f.floor.value.toFixed(3) + ' ms (' + f.floor.pairs + ' pairs)' : 'not yet'}${f.dropped.length ? `, ${f.dropped.length} dropped session(s)` : ''}, key ${f.key}`);
+      if (result.interrupted) console.error(`[perf-ab --aa] interrupted (exit ${exitCode}): ${result.interrupted.reason}`);
       return exitCode;
     }
     const cfg: AbConfig = {
@@ -255,7 +309,7 @@ export async function main(argv: string[]): Promise<number> {
     };
     const deps: AbDeps = { ...common, floors: dirFloorStore(o.floorsDir) as FloorStore, screen: o.screen ? screenDeps(o, passthroughArgs(argv), log) : undefined };
     const { result, exitCode } = await runAb(cfg, deps);
-    writeFileSync(join(dir, 'result.json'), JSON.stringify({ ...result, machine: { host: m.host, gpu: m.gpu, fingerprint: m.fingerprint } }, null, 2) + '\n');
+    writeFileSync(join(dir, 'result.json'), JSON.stringify({ ...result, machine: { host: m.host, gpus: m.gpus, drivers: m.drivers, edge: m.edge, fingerprint: m.fingerprint } }, null, 2) + '\n');
     const report = formatReport(result);
     writeFileSync(join(dir, 'report.md'), report.map((l) => (l.startsWith('perf-ab') ? `# ${l}` : l)).join('\n') + '\n');
     if (o.json) console.log(JSON.stringify(result, null, 2)); else for (const l of report) console.log(l);

@@ -11,17 +11,18 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
 import {
-  AbConfig, AbDeps, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, START_SESSIONS, decideLook, formatReport, overallVerdict, pairOrder, pickLatestAblate, runAa, runAb,
+  AbConfig, AbDeps, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_RATIO_MAX, RunStop, START_SESSIONS, decideLook, formatReport, overallVerdict, pairOrder, pickLatestAblate, runAa, runAb,
   runWallEstimateMin, seriesOfFrames, sessionWallEstimateS,
   type ScreenDeps, type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
 } from '../tools/lib/perf-ab-lib.ts';
-import { buildFloorFile, floorKey, floorStatus, memoryFloorStore, settingsHash, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
+import { buildEnvHash, buildFloorFile, dirFloorStore, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
+import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-lock.ts';
 import { ensureBuild, resolveSha, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
 import { comparePngs, encodeCapture } from '../tools/lib/perf-pixels.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
-import { median, mulberry32 } from '../tools/lib/perf-stats.ts';
-import { EXIT_USAGE, parseArgs } from '../tools/perf-ab.ts';
+import { median, mulberry32, percentile } from '../tools/lib/perf-stats.ts';
+import { EXIT_USAGE, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
 import { makeRig } from './_harness/perfRecorderRig.ts';
 
 const rig = makeRig();
@@ -43,7 +44,7 @@ function makeFloor(name: string, ageDays = 0, n = START_SESSIONS): FloorFile {
   const rnd = mulberry32(4242);
   const sessions = Array.from({ length: 10 }, () => ({ median: median(recorded(14, gauss(rnd), 1 + Math.floor(rnd() * 1e6)).workFrames), at: NOW.toISOString(), sha: 'b' }));
   const sc = SC.find((s) => s.name === name)!;
-  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5 });
+  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), buildEnv: 'be', sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5 });
   if (ageDays) { f.startedAt = new Date(NOW.getTime() - ageDays * 86_400_000).toISOString(); }
   return f;
 }
@@ -80,7 +81,7 @@ const CFG: AbConfig = {
 function deps(f: Fake, o: Partial<Omit<AbDeps, 'floors'>> & { floors?: FloorFile[] } = {}): AbDeps {
   const { floors, ...rest } = o;
   return {
-    scenarios: SC, runSession: f.runner, floors: memoryFloorStore(floors ?? FLOORS), machine: 'm', settingsHash,
+    scenarios: SC, runSession: f.runner, floors: memoryFloorStore(floors ?? FLOORS), machine: 'm', buildEnv: 'be', settingsHash,
     comparePixels: (a, b) => (a.equals(b) ? 0 : 5), now: () => NOW, log: () => undefined, ...rest,
   };
 }
@@ -170,8 +171,9 @@ describe('order and the early stops', () => {
 
 describe('heavy captures once per arm', () => {
   it('asks for the profile and pixels only in the first session of each arm, and never with noPixels', async () => {
+    const withPx = FLOORS.map((fl) => ({ ...fl, pixelAaFloorPct: 1, pixelPairDiffs: Array(20).fill(1) }));
     const f = fake([FLOOR_VALUE * 1.8, FLOOR_VALUE * 1.8]);
-    await runAb({ ...CFG, noPixels: false }, deps(f));
+    await runAb({ ...CFG, noPixels: false }, deps(f, { floors: withPx }));
     const heavy = f.requests.filter((r) => r.profile);
     expect(heavy.map((r) => `${r.side}${r.index}`).sort()).toEqual(['base0', 'cand0']);
     expect(f.requests.filter((r) => r.pixels).map((r) => `${r.side}${r.index}`).sort()).toEqual(['base0', 'cand0']);
@@ -187,8 +189,14 @@ describe('heavy captures once per arm', () => {
     expect(result.scenarios[SC[0].name].verdict).toBe('pixels-changed'); // fake png buffers differ: comparePixels says 5 > the 1 % floor
     expect(result.scenarios[SC[0].name].pixels).toMatchObject({ diffPct: 5, aaFloorPct: 1 });
     expect(result.scenarios[SC[0].name].profileMovers![0].deltaMsPerFrame).toBeCloseTo(2, 6);
-    const { result: r2 } = await runAb({ ...CFG, noPixels: false }, deps(fake([0, 0])));
-    expect(r2.scenarios[SC[0].name].verdict).toBe('undecidable');
+    // no pixel floor in the stored floor: reported up front, nobody logs in
+    const g = fake([0, 0]);
+    const { result: r2 } = await runAb({ ...CFG, noPixels: false }, deps(g));
+    expect(r2.scenarios[SC[0].name].verdict).toBe('not-comparable');
+    expect(r2.scenarios[SC[0].name].reason).toMatch(/no pixel floor/);
+    expect(g.requests).toHaveLength(0);
+    // ... and fine with --no-pixels
+    expect((await runAb({ ...CFG, noPixels: true }, deps(fake([0, 0])))).result.verdict).toBe('neutral');
   });
 });
 
@@ -217,7 +225,9 @@ describe('budget', () => {
 
   it('a screening ablate run is charged to the budget', async () => {
     const screen: ScreenDeps = { latest: () => null, runAblate: async () => ({ exitCode: 3, wallMs: 5 }) };
-    await expect(runAb({ ...CFG, screen: 'objects.anim' }, deps(fake([0, 0]), { screen }))).rejects.toThrow(/exited 3/);
+    const stopped = await runAb({ ...CFG, screen: 'objects.anim' }, deps(fake([0, 0]), { screen }));
+    expect(stopped.exitCode).toBe(3);
+    expect(stopped.result.interrupted?.reason).toMatch(/exited 3/);
     let ran = 0;
     const done = new Set<string>();
     const ev = { file: 'x', at: NOW.toISOString(), costMs: 2, costCi95: [1, 3] as [number, number] };
@@ -259,10 +269,9 @@ describe('floors', () => {
   });
 
   it('the key separates machine, scenario, settings and sessions per arm', () => {
-    const p = { machine: 'm', scenario: 'a', settingsHash: 'h', sessionsPerArm: 3 };
-    const keys = new Set([floorKey(p), floorKey({ ...p, machine: 'n' }), floorKey({ ...p, scenario: 'b' }), floorKey({ ...p, settingsHash: 'i' }), floorKey({ ...p, sessionsPerArm: 4 })]);
-    expect(keys.size).toBe(5);
-    expect(machineFingerprint('gpu', 'h1')).not.toBe(machineFingerprint('gpu', 'h2'));
+    const p = { machine: 'm', scenario: 'a', settingsHash: 'h', buildEnv: 'e', sessionsPerArm: 3 };
+    const keys = new Set([floorKey(p), floorKey({ ...p, machine: 'n' }), floorKey({ ...p, scenario: 'b' }), floorKey({ ...p, settingsHash: 'i' }), floorKey({ ...p, sessionsPerArm: 4 }), floorKey({ ...p, buildEnv: 'f' })]);
+    expect(keys.size).toBe(6);
     const s = structuredClone(SC[0]);
     expect(settingsHash(s)).toBe(settingsHash(SC[0]));
     s.pins.degmul = 2;
@@ -345,7 +354,7 @@ describe('--aa', () => {
     const pngs = new Map<string, Buffer>();
     return Object.assign(s, { readPng: (k: string, i: number) => pngs.get(`${k}/${i}`) ?? null, writePng: (k: string, i: number, b: Buffer) => { pngs.set(`${k}/${i}`, b); }, pngs });
   };
-  const aaDeps = (f: Fake, store: ReturnType<typeof aaStore>) => ({ scenarios: SC, runSession: f.runner, floors: store, machine: 'm', settingsHash, comparePixels: (a: Buffer, b: Buffer) => (a.equals(b) ? 0 : 2), now: () => NOW, log: () => undefined });
+  const aaDeps = (f: Fake, store: ReturnType<typeof aaStore>) => ({ scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: (a: Buffer, b: Buffer) => (a.equals(b) ? 0 : 2), now: () => NOW, log: () => undefined });
   const AA = { base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 };
 
   it('builds a floor from base-vs-base sessions: pool of 10, a real perf-stats floor, every session on the base sha', async () => {
@@ -354,7 +363,7 @@ describe('--aa', () => {
     const { result, exitCode } = await runAa(AA, aaDeps(f, store));
     expect(f.requests).toHaveLength(10);
     expect(f.requests.every((r) => r.side === 'base' && r.sha === 'basesha' && !r.profile)).toBe(true);
-    const file = store.read(floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), sessionsPerArm: 3 }))!;
+    const file = store.read(floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 }))!;
     expect(file.sessions).toHaveLength(10);
     expect(file.floor!.pairs).toBeGreaterThanOrEqual(20);
     expect(file.floor!.sessionsPerArm).toBe(3);
@@ -366,7 +375,7 @@ describe('--aa', () => {
   it('extends a fresh floor (keeps its date and sessions) and rebuilds a stale one from scratch', async () => {
     const store = aaStore();
     await runAa(AA, aaDeps(fake([0, 0]), store));
-    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), sessionsPerArm: 3 });
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     const before = store.read(key)!;
     const f2 = fake([0, 0]);
     const r2 = await runAa({ ...AA, pool: 12 }, aaDeps(f2, store));
@@ -388,7 +397,7 @@ describe('--aa', () => {
     const { exitCode, result } = await runAa({ ...AA, budgetMs: 350_000 }, aaDeps(fake([0, 0], { wallMs: 100_000 }), store));
     expect(exitCode).toBe(3);
     expect(result.budget.stoppedBy).toBe('budget');
-    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), sessionsPerArm: 3 });
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     expect(store.read(key)!.floor).toBeNull();
     expect(floorStatus(store.read(key)!, NOW).state).toBe('missing');
   });
@@ -398,7 +407,7 @@ describe('--aa', () => {
     const f = fake([0, 0]);
     await runAa({ ...AA, noPixels: false }, aaDeps(f, store));
     expect(f.requests.every((r) => r.pixels)).toBe(true);
-    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), sessionsPerArm: 3 });
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     const file = store.read(key)!;
     expect(file.pixelPairDiffs).toHaveLength(45);
     expect(file.pixelAaFloorPct).toBe(0); // the fake captures are identical bytes: every pair diffs 0 %
@@ -518,6 +527,22 @@ describe('static server', () => {
     expect(resolveRequest('/srv/a', '/a%00b')).toBeNull();
   });
 
+  it('startOnFreePort takes the next free port when the wanted one is busy, and never attaches to the busy one', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'perfab-sp-'));
+    try {
+      writeFileSync(join(root, 'index.html'), 'X');
+      const first = await startStaticServer(0, root);
+      try {
+        const busy = Number(new URL(first.url).port);
+        const second = await startOnFreePort(busy, root);
+        try {
+          expect(Number(new URL(second.url).port)).toBeGreaterThan(busy);
+          expect(await (await fetch(second.url)).text()).toBe('X');
+        } finally { await second.close(); }
+      } finally { await first.close(); }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('serves the current root and swaps it between requests, never from a cache', async () => {
     const a = mkdtempSync(join(tmpdir(), 'perfab-s1-')), b = mkdtempSync(join(tmpdir(), 'perfab-s2-'));
     try {
@@ -577,3 +602,286 @@ describe('pixel capture and comparison', () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Review round 1 (2026-12-04): F3-F12
+
+/** A runner that throws `err` on its Nth call (1-based), delegating to `inner` otherwise. */
+function throwingAt(inner: Fake, n: number, err: Error): Fake {
+  let calls = 0;
+  return { requests: inner.requests, runner: async (req) => { if (++calls === n) throw err; return inner.runner(req); } };
+}
+
+describe('F3: an interrupted run still reports what it measured, with the original exit code', () => {
+  it('runAb: RunStop(10) at session 7 gives undecided (interrupted) from the 3 completed pairs and keeps exit 10', async () => {
+    const f = throwingAt(fake([FLOOR_VALUE * 1.8, FLOOR_VALUE * 1.8]), 7, new RunStop(10, 'preflight skipped: the game is open'));
+    const { result, exitCode } = await runAb(CFG, deps(f));
+    expect(exitCode).toBe(10);
+    expect(result.interrupted).toEqual({ reason: 'preflight skipped: the game is open', exitCode: 10 });
+    expect(result.budget.stoppedBy).toBe('interrupted');
+    for (const s of SC) {
+      const r = result.scenarios[s.name];
+      expect(r.verdict).toBe('undecided (interrupted)');
+      expect(r.reason).toMatch(/interrupted: preflight skipped.*after 3 sessions per arm/);
+      expect(r.sessionsPerArm).toBe(3);
+      expect(r.frame).toBeDefined();
+    }
+    expect(result.verdict).toBe('undecided (interrupted)');
+    expect(formatReport(result).join('\n')).toMatch(/INTERRUPTED \(exit 10\)/);
+  });
+
+  it('runAb: an ordinary error before any statistic gives exit 2, no frame, and the scenarios marked', async () => {
+    const f = throwingAt(fake([0, 0]), 2, new Error('browser went away'));
+    const { result, exitCode } = await runAb(CFG, deps(f));
+    expect(exitCode).toBe(2);
+    expect(result.scenarios[SC[0].name]).toMatchObject({ verdict: 'undecided (interrupted)', sessionsPerArm: 0 }); // base session 0 finished, cand session 0 threw: no complete pair
+    expect(result.scenarios[SC[0].name].frame).toBeUndefined();
+    expect(result.interrupted?.reason).toBe('browser went away');
+  });
+
+  it('runAb: a scenario already decided keeps its verdict when a later session is interrupted', async () => {
+    // scenario 0 is decided at the first look (large effect); scenario 1 is not: the 7th session stops the run
+    const f = throwingAt(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 1.8]), 7, new RunStop(10, 'skip'));
+    const { result } = await runAb(CFG, deps(f));
+    expect(result.scenarios[SC[0].name].verdict).toBe('regressed');
+    expect(result.scenarios[SC[1].name].verdict).toBe('undecided (interrupted)');
+  });
+
+  it('runAa: RunStop(10) at session 6 still writes the partial pool, with stoppedBy interrupted and exit 10', async () => {
+    const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
+    const f = throwingAt(fake([0, 0]), 6, new RunStop(10, 'preflight skipped'));
+    const { result, exitCode } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    expect(exitCode).toBe(10);
+    expect(result.budget.stoppedBy).toBe('interrupted');
+    expect(result.interrupted?.reason).toBe('preflight skipped');
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)!.sessions).toHaveLength(5);
+    expect(store.read(key)!.floor).toBeNull();
+  });
+});
+
+describe('F5: the floor regime guard', () => {
+  const floor = FLOORS[0].floor!;
+  const calm = [[10], [10.1], [9.9]];
+  it('a decided timing verdict from sessions much noisier than the floor pool is not-comparable (floor regime)', () => {
+    const noisy = [[10], [13], [7]], noisyC = [[50], [53], [47]]; // a huge shift: decisive on its own, so only the regime guard can stop it
+    const base = { floor, final: false, interimMult: INTERIM_FLOOR_MULT, finalMult: FINAL_FLOOR_MULT, seed: 1, iters: 200 };
+    const calmOut = decideLook({ ...base, base: calm, cand: calm.map(([x]) => [x + FLOOR_VALUE * 4]), impliedSpread: 0.15 });
+    expect(calmOut.verdict).toBe('regressed');
+    expect(calmOut.regimeRatio).not.toBeNull();
+    const out = decideLook({ ...base, base: noisy, cand: noisyC, impliedSpread: FLOORS[0].impliedSpread! * 0.2 });
+    expect(out.decided).toBe(true);
+    expect(out.verdict).toBe('not-comparable');
+    expect(out.why).toMatch(/floor regime/);
+    expect(out.regimeRatio!).toBeGreaterThan(REGIME_RATIO_MAX);
+    // with the spread the pool really had, the same data is judged normally
+    expect(decideLook({ ...base, base: noisy, cand: noisyC, impliedSpread: 3 }).verdict).toBe('regressed');
+    // and without a stored spread there is no guard
+    expect(decideLook({ ...base, base: noisy, cand: noisyC }).verdict).toBe('regressed');
+  });
+
+  it('runAb records armSpread, the pool spread and the ratio next to the floor, and the guard replaces a decisive verdict', async () => {
+    const tiny = FLOORS.map((fl) => ({ ...fl, impliedSpread: 0.001 }));
+    const { result } = await runAb(CFG, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4]), { floors: tiny }));
+    for (const s of SC) {
+      const r = result.scenarios[s.name];
+      expect(r.verdict).toBe('not-comparable');
+      expect(r.reason).toMatch(/floor regime/);
+      expect(r.armSpread).toBeGreaterThan(0);
+      expect(r.impliedSpread).toBe(0.001);
+    }
+    const ok = (await runAb(CFG, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4])))).result.scenarios[SC[0].name];
+    expect(ok.verdict).toBe('regressed');
+    expect(ok.armSpread).toBeGreaterThan(0);
+    expect(ok.impliedSpread).toBe(FLOORS[0].impliedSpread);
+  });
+});
+
+describe('F6: what the A/B can resolve', () => {
+  it('every scenario with a floor carries minDetectableMs = the final multiplier x the floor, and a neutral report says so', async () => {
+    const { result } = await runAb(CFG, deps(fake([0, 0])));
+    const r = result.scenarios[SC[0].name];
+    expect(r.verdict).toBe('neutral');
+    expect(r.minDetectableMs).toBeCloseTo(FINAL_FLOOR_MULT * FLOOR_VALUE, 9);
+    const text = formatReport(result).join('\n');
+    expect(text).toContain(`neutral (cannot resolve effects under ~${(FINAL_FLOOR_MULT * FLOOR_VALUE).toFixed(3)} ms)`);
+    expect(text).toMatch(/min detectable \(final-look bar\)/);
+    expect(result.notes.join(' ')).toMatch(/screening ablate.*resolves much smaller/);
+  });
+});
+
+describe('F7: the machine fingerprint', () => {
+  const base = { host: 'h', gpus: ['NVIDIA GeForce RTX 4080 SUPER', 'AMD Radeon(TM) Graphics'], drivers: ['32.0.16.1088', '32.0.11024.2'], edge: '150.0.1.2' };
+  it('is order-independent and ignores virtual, remote and Microsoft adapters', () => {
+    const fp = machineFingerprint(base);
+    expect(machineFingerprint({ ...base, gpus: [...base.gpus].reverse(), drivers: [...base.drivers].reverse() })).toBe(fp);
+    expect(machineFingerprint({ ...base, gpus: [...base.gpus, 'Microsoft Remote Display Adapter', 'Virtual Desktop Monitor'] })).toBe(fp);
+    expect(realGpuNames(['Microsoft Basic Render Driver', 'Parsec Virtual Display', 'NVIDIA GeForce RTX 4080 SUPER'])).toEqual(['NVIDIA GeForce RTX 4080 SUPER']);
+  });
+  it('changes with the host, a GPU, a driver version or the Edge version', () => {
+    const fp = machineFingerprint(base);
+    expect(new Set([fp, machineFingerprint({ ...base, host: 'h2' }), machineFingerprint({ ...base, drivers: ['32.0.16.1089', '32.0.11024.2'] }), machineFingerprint({ ...base, edge: '150.0.1.3' }), machineFingerprint({ ...base, gpus: [base.gpus[0]] })]).size).toBe(5);
+  });
+  it('parses the PowerShell answer: controllers with drivers, then the Edge line', () => {
+    const q = parseMachineQuery('NVIDIA GeForce RTX 4080 SUPER|32.0.16.1088\r\nMicrosoft Remote Display Adapter|10.0.1\r\nAMD Radeon(TM) Graphics|32.0.11024.2\r\nEDGE=150.0.1.2\r\n');
+    expect(q).toEqual({ gpus: ['NVIDIA GeForce RTX 4080 SUPER', 'AMD Radeon(TM) Graphics'], drivers: ['32.0.16.1088', '32.0.11024.2'], edge: '150.0.1.2' });
+    expect(parseMachineQuery('')).toEqual({ gpus: [], drivers: [], edge: null });
+  });
+  it('the build environment is part of the floor key', () => {
+    expect(buildEnvHash({ A: '1' })).not.toBe(buildEnvHash({ A: '2' }));
+    expect(buildEnvHash({ A: '1', B: '2' })).toBe(buildEnvHash({ B: '2', A: '1' }));
+  });
+});
+
+describe('F8: the pixel floor', () => {
+  it('is the p99 of the A/A pair diffs, and null under 20 pairs', () => {
+    const diffs = Array.from({ length: 45 }, (_, i) => (i === 44 ? 3 : i / 100));
+    expect(pixelFloorFromPairs(diffs)).toBe(percentile(diffs, 99));
+    expect(pixelFloorFromPairs(diffs)!).toBeGreaterThan(percentile(diffs, 95));
+    expect(pixelFloorFromPairs(diffs.slice(0, 19))).toBeNull();
+  });
+});
+
+describe('F9: the budget measures the whole session call', () => {
+  it('charges the clock time of a session (lock wait, preflight) even when the runner reports little', async () => {
+    let t = 0;
+    const inner = fake([0, 0], { wallMs: 1000 });
+    const runner: SessionRunner = async (req) => { t += 400_000; return inner.runner(req); };
+    const { result } = await runAb({ ...CFG, budgetMs: 1_500_000, estimateSessionMs: 1000 }, deps({ requests: inner.requests, runner }, { clock: () => t }));
+    expect(result.budget.stoppedBy).toBe('budget');
+    expect(result.sessions).toHaveLength(2);
+    expect(result.budget.spentMs).toBe(800_000);
+  });
+
+  it('charges a session that throws, and caps each lock wait at the remaining budget', async () => {
+    let t = 0;
+    const inner = fake([0, 0], { wallMs: 100_000 });
+    const waits: number[] = [];
+    const runner: SessionRunner = async (req) => { waits.push(req.lockWaitSecs); t += 250_000; if (inner.requests.length >= 3) throw new RunStop(10, 'x'); return inner.runner(req); };
+    const { result } = await runAb({ ...CFG, budgetMs: 1_200_000 }, deps({ requests: inner.requests, runner }, { clock: () => t }));
+    expect(result.budget.spentMs).toBe(1_000_000); // 3 sessions finished and the 4th threw, 250 s each: the throw is charged too
+    expect(waits).toEqual([600, 600, 600, 450]); // min(600, the remaining budget in s)
+    const g = fake([FLOOR_VALUE * 1.8, FLOOR_VALUE * 1.8], { wallMs: 100_000 });
+    await runAb({ ...CFG, budgetMs: 900_000, estimateSessionMs: 100_000 }, deps(g));
+    expect(g.requests.every((r) => r.lockWaitSecs <= 600 && r.lockWaitSecs >= 1)).toBe(true);
+    expect(g.requests[g.requests.length - 1].lockWaitSecs).toBe(Math.floor((900_000 - 100_000 * (g.requests.length - 1)) / 1000));
+  });
+});
+
+describe('F10 / F11: locks and floor files', () => {
+  const dirs: string[] = [];
+  const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'perfab-lk-')); dirs.push(d); return d; };
+  afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+  const SHA = 'b'.repeat(40);
+
+  it('two concurrent builds of one sha build once and do not clobber each other', async () => {
+    const cache = tmp();
+    const log: string[] = [];
+    let building = 0, maxBuilding = 0;
+    const exec: Exec = async (cmd, args, o) => {
+      log.push(`${cmd} ${args[0]}`);
+      if (cmd === 'git' && args[0] === 'rev-parse') return { code: 0, stdout: `${SHA}\n` };
+      if (cmd === 'git' && args[0] === 'worktree' && args[1] === 'add') { mkdirSync(args[3], { recursive: true }); return { code: 0, stdout: '' }; }
+      if (cmd === 'npx' && args[0] === 'vite') {
+        building++; maxBuilding = Math.max(maxBuilding, building);
+        await new Promise((r) => setTimeout(r, 60));
+        mkdirSync(join(o.cwd, 'dist', 'web'), { recursive: true });
+        writeFileSync(join(o.cwd, 'dist', 'web', 'index.html'), '<html></html>');
+        building--;
+      }
+      return { code: 0, stdout: '' };
+    };
+    const [a, b] = await Promise.all([ensureBuild('rev', { repoRoot: '/r', cacheDir: cache, exec }), ensureBuild('rev', { repoRoot: '/r', cacheDir: cache, exec })]);
+    expect(maxBuilding).toBe(1);
+    expect(log.filter((l) => l === 'npx vite')).toHaveLength(1);
+    expect([a.cached, b.cached].sort()).toEqual([false, true]);
+    expect(existsSync(join(a.dir, 'index.html'))).toBe(true);
+    expect(existsSync(join(cache, '.locks', `${SHA}.lock`))).toBe(false);
+  });
+
+  it('withDirLock serialises callers, reclaims a lock whose owner died, and times out on a live one', async () => {
+    const lock = join(tmp(), 'x.lock');
+    const order: string[] = [];
+    await Promise.all([1, 2].map((n) => withDirLock(lock, async () => { order.push(`in${n}`); await new Promise((r) => setTimeout(r, 40)); order.push(`out${n}`); }, { pollMs: 5 })));
+    expect(order.join()).toMatch(/^in(\d),out\1,in(\d),out\2$/);
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 2 ** 22 + 12345, holder: 'dead' }));
+    expect(tryTakeDirLock(lock)).toBe(true); // dead owner: reclaimed
+    expect(tryTakeDirLock(lock)).toBe(false); // ours, alive
+    await expect(withDirLock(lock, async () => 1, { waitMs: 60, pollMs: 10 })).rejects.toThrow(/could not take the lock/);
+    releaseDirLock(lock);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('floor writes use unique temp names: many concurrent writes leave one valid file and no temp files', async () => {
+    const dir = tmp();
+    const store = dirFloorStore(dir);
+    const f = FLOORS[0];
+    await Promise.all(Array.from({ length: 25 }, () => Promise.resolve().then(() => store.write(f))));
+    expect(store.read(f.key)!.key).toBe(f.key);
+    expect(readdirSync(dir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('temp names are unique per write and carry the pid (another process cannot pick the same one)', () => {
+    const a = uniqueTmpName('/x/f.json'), b = uniqueTmpName('/x/f.json');
+    expect(a).not.toBe(b);
+    expect(a).toContain(`.${process.pid}.`);
+    expect(a.endsWith('.tmp')).toBe(true);
+  });
+
+  it('an unreadable floor file is not-comparable (floor unreadable) in a candidate run, and --aa rebuilds it', async () => {
+    const dir = tmp();
+    const store = dirFloorStore(dir);
+    const key = FLOORS[0].key;
+    writeFileSync(join(dir, `${key}.json`), '{ truncated');
+    const g = fake([0, 0]);
+    const { result } = await runAb(CFG, deps(g, { floors: [] }));
+    expect(result.scenarios[SC[0].name].reason).toMatch(/no floor|missing|stale/i); // control: a missing floor has its own reason
+    const unreadable = await runAb(CFG, { ...deps(g), floors: store });
+    expect(unreadable.result.scenarios[SC[0].name]).toMatchObject({ verdict: 'not-comparable' });
+    expect(unreadable.result.scenarios[SC[0].name].reason).toMatch(/floor unreadable/);
+    expect(unreadable.result.scenarios[SC[1].name].reason).not.toMatch(/floor unreadable/); // the other scenario's floor was simply never written
+  });
+
+  it('--aa takes the floor lock around each floor read-modify-write (the write happens while it is held)', async () => {
+    const mem = memoryFloorStore();
+    const held = new Set<string>();
+    const writesWhileHeld: boolean[] = [];
+    const store = Object.assign(mem, {
+      readPng: () => null, writePng: () => undefined,
+      write: (f: FloorFile) => { writesWhileHeld.push(held.has(f.key)); mem.files.set(f.key, f); },
+      lock: async <T,>(k: string, fn: () => Promise<T>): Promise<T> => { held.add(k); try { return await fn(); } finally { held.delete(k); } },
+    });
+    await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    expect(writesWhileHeld).toEqual([true, true]);
+  });
+
+  it('concurrent --aa runs on one floor lose no update: the read-modify-write runs under the floor lock', async () => {
+    const dir = tmp();
+    const base = dirFloorStore(dir);
+    const pngs = new Map<string, Buffer>();
+    const store = Object.assign(base, { readPng: (k: string, i: number) => pngs.get(`${k}/${i}`) ?? null, writePng: (k: string, i: number, b: Buffer) => { pngs.set(`${k}/${i}`, b); } });
+    const run = (): Promise<unknown> => runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    await Promise.all([run(), run()]);
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)!.sessions).toHaveLength(20);
+    expect(existsSync(join(dir, '.locks', `${key}.lock`))).toBe(false);
+  });
+});
+
+describe('F12: the population gate applies to A/A sessions', () => {
+  it('drops and flags a session whose world differs from the pool first, and the pool carries the first fingerprint', async () => {
+    const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
+    const drift = { ...FP, total: 40, byWcid: { '1': 40 } };
+    const f = fake([0, 0], { fingerprint: (req, name) => (req.index === 3 && name === SC[0].name ? drift : FP) });
+    const { result } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    const a = result.floors[SC[0].name], b = result.floors[SC[1].name];
+    expect(a.sessions).toBe(9);
+    expect(a.dropped).toHaveLength(1);
+    expect(a.dropped[0]).toMatchObject({ index: 3 });
+    expect(a.dropped[0].reason).toMatch(/not comparable to the pool's first session/);
+    expect(b.sessions).toBe(10);
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)!.refFingerprint).toEqual(FP);
+  });
+});

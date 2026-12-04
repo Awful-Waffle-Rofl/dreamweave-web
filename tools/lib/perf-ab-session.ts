@@ -36,8 +36,8 @@ export interface LiveRunnerDeps {
   serverUrl: () => string;
   /** The perf account login and an attached muted Edge (game-session's sessionArgs) are the caller's environment. */
   log: (s: string) => void;
-  /** Extra preflight / lock options (tests of the wiring pass fakes). */
-  live?: PreflightOpts & LockOpts;
+  /** Extra preflight / lock options, read at each session (the CLI needs the static server's port, known only after it starts). */
+  live?: () => PreflightOpts & LockOpts;
 }
 
 const asPerfPage = (page: Page): PerfPage => ({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) });
@@ -107,7 +107,7 @@ export function makeLiveSessionRunner(deps: LiveRunnerDeps): SessionRunner {
       } catch (e) { thrown = e; return 1; } finally {
         await browser.close().catch(() => undefined);
       }
-    }, deps.live ?? {});
+    }, { ...(deps.live?.() ?? {}), waitSecs: req.lockWaitSecs });
     if (thrown) throw thrown;
     if (code !== 0 || !out) throw new RunStop(code, code === 10 ? 'the preflight skipped (the owner is active, or the stack is busy): see the reasons above' : `the live session did not run (exit ${code})`);
     return out;

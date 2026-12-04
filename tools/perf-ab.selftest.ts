@@ -18,25 +18,38 @@
  *
  * Mutation mode: PERF_AB_MUTANT=no-correction runs the same checks with the interim multiplier at 1 (the plain perf-stats verdict at every look).
  * That run MUST exit nonzero (its false-positive rate must exceed the 5% bound); tests/verify-perf-lab-selftests.ts asserts it does.
- * PERF_AB_TRIALS=<n> and PERF_AB_MULT=<x> override the null trial count and the interim multiplier (exploration only).
+ * Knobs (exploration; the defaults are what CI runs): PERF_AB_TRIALS (null trials), PERF_AB_POWER (trials per power effect), PERF_AB_MULT / PERF_AB_FMULT
+ * (interim and final multipliers), PERF_AB_POOL (how many independent A/A floors are simulated, default 300), PERF_AB_POOLSEED (their seed),
+ * PERF_AB_POOL_SESSIONS (sessions pooled into each floor, default the real --aa default), PERF_AB_BUDGET (trials of the budget-bound mode).
  *
- * Time: the default size runs in about 10 s; the trial count is the lever, and the binomial CI printed beside each rate says what that buys.
+ * What it reports and checks:
+ *  - the false-positive rate of the whole procedure (asserted <= 5% by Wilson upper bound), and CONDITIONAL on the floor being one of the lowest 5% / 10%
+ *    of the pool (reported: a low floor is the dangerous case, and the headline rate averages it away; with the default sizes each tail holds roughly
+ *    100 scenario trials, so its interval is wide and it is reported, not asserted);
+ *  - power for +1, +2, +3 and +4 ms, each against a documented band (POWER_BANDS below; a band replaces the old "3 ms is found more often than not");
+ *  - the regime guard (perf-ab-lib REGIME_RATIO_MAX): how often it fires on a null run drawn from the pool's own regime (a false alarm, reported) and, with
+ *    the session spread DOUBLED relative to the pool the floor came from, that either the guard fires or the false-positive rate stays <= 5%;
+ *  - the budget-bound runs: the real DEFAULT_BUDGET_MIN with the sessions charged at sessionWallEstimateS, next to the unbounded ones. The 20 minute
+ *    default stops at 3 sessions per arm (17.0 min estimated; a 4th pair needs 22.3), so these are the numbers a default-budget run actually delivers.
+ *
+ * Time: the default size runs in about 25 s; the trial counts are the lever, and the binomial CI printed beside each rate says what that buys.
  */
 import { COST_KEYS, CONTEXT_KEYS, type RecordedFrame } from './lib/perf-frame-recorder.ts';
 import { makeRig } from '../tests/_harness/perfRecorderRig.ts';
 import {
-  FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, runAb, seriesOfFrames, type AbConfig, type AbDeps, type AbResult, type SessionRunner,
+  DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_RATIO_MAX, runAb, seriesOfFrames, sessionWallEstimateS, type AbConfig, type AbDeps, type AbResult, type SessionRunner,
 } from './lib/perf-ab-lib.ts';
-import { buildFloorFile, floorKey, memoryFloorStore, type FloorFile } from './lib/perf-floor.ts';
+import { DEFAULT_AA_POOL, buildFloorFile, memoryFloorStore, type FloorFile } from './lib/perf-floor.ts';
 import { loadScenario } from './lib/perf-scenario.ts';
 import { mulberry32, median } from './lib/perf-stats.ts';
 
-setTimeout(() => { console.error('selftest watchdog: still running after 90 s'); process.exit(1); }, 90_000).unref();
+setTimeout(() => { console.error('selftest watchdog: still running after 150 s'); process.exit(1); }, 150_000).unref();
 
 const MUTANT = process.env.PERF_AB_MUTANT ?? '';
 if (MUTANT && MUTANT !== 'no-correction') { console.error(`unknown PERF_AB_MUTANT ${MUTANT}`); process.exit(2); }
 const MULT = MUTANT === 'no-correction' ? 1 : Number(process.env.PERF_AB_MULT ?? INTERIM_FLOOR_MULT);
 const FMULT = MUTANT === 'no-correction' ? 1 : Number(process.env.PERF_AB_FMULT ?? FINAL_FLOOR_MULT);
+const REGIME = process.env.PERF_AB_REGIME === undefined ? undefined : Number(process.env.PERF_AB_REGIME);
 const T0 = Date.now();
 let fail = 0;
 const check = (name: string, ok: boolean, detail = ''): void => {
@@ -59,11 +72,11 @@ function gauss(rnd: () => number): number {
 interface Noise { sessionSd: number; center: number }
 const NOISE: Noise[] = [{ sessionSd: 1.0, center: 14 }, { sessionSd: 1.5, center: 12 }];
 const FRAMES = 30;
-/** Sessions in each simulated A/A pool (perf-ab --aa builds 10 by default); PERF_AB_POOL_SESSIONS overrides it for exploration. */
-const POOL_SESSIONS = Number(process.env.PERF_AB_POOL_SESSIONS ?? 10);
+/** Sessions in each simulated A/A pool (the real --aa default); PERF_AB_POOL_SESSIONS overrides it for exploration. */
+const POOL_SESSIONS = Number(process.env.PERF_AB_POOL_SESSIONS ?? DEFAULT_AA_POOL);
 
-function sessionFrames(rig: ReturnType<typeof makeRig>, rnd: () => number, nz: Noise, shiftMs: number): RecordedFrame[] {
-  const offset = gauss(rnd) * nz.sessionSd;
+function sessionFrames(rig: ReturnType<typeof makeRig>, rnd: () => number, nz: Noise, shiftMs: number, sdScale = 1): RecordedFrame[] {
+  const offset = gauss(rnd) * nz.sessionSd * sdScale;
   const phase = rnd() * 2 * Math.PI;
   let x = 0;
   const vals: number[] = [];
@@ -92,7 +105,6 @@ const rig = makeRig();
 const SCEN = [loadScenario('holtburg-town-view'), loadScenario('holtburg-away')];
 const FP = { radiusM: 60, total: 20, byWcid: { '1': 20 }, posHash: 'sim' };
 const SETTINGS = (s: { name: string }): string => `sim-${s.name}`;
-const KEY = (name: string, n: number): string => floorKey({ machine: 'sim', scenario: name, settingsHash: SETTINGS({ name }), sessionsPerArm: n });
 const NOW = new Date('2026-12-04T12:00:00Z');
 const START = 3;
 const MAX = 6;
@@ -105,7 +117,7 @@ function floorPool(count: number, seed: number): FloorFile[][] {
     const row: FloorFile[] = [];
     for (let si = 0; si < SCEN.length; si++) {
       const medians = Array.from({ length: POOL_SESSIONS }, () => ({ median: median(seriesOfFrames(sessionFrames(rig, rnd, NOISE[si], 0)).workFrames), at: NOW.toISOString(), sha: 'base' }));
-      const f = buildFloorFile({ parts: { machine: 'sim', scenario: SCEN[si].name, settingsHash: SETTINGS(SCEN[si]), sessionsPerArm: START }, existing: null, now: NOW, newSessions: medians, pixelPairDiffs: [], seed: 7 + k });
+      const f = buildFloorFile({ parts: { machine: 'sim', scenario: SCEN[si].name, settingsHash: SETTINGS(SCEN[si]), buildEnv: 'sim', sessionsPerArm: START }, existing: null, now: NOW, newSessions: medians, pixelPairDiffs: [], seed: 7 + k });
       if (!f.floor) throw new Error('floor pool: no floor');
       row.push(f);
     }
@@ -115,71 +127,135 @@ function floorPool(count: number, seed: number): FloorFile[][] {
 }
 
 const cfg: AbConfig = {
-  base: 'base', cand: 'cand', label: 'sim', startSessions: START, maxSessions: MAX, budgetMs: 1e12, minTargetMs: 0.5, noPixels: true, seed: 20261204,
-  bootIters: 200, interimMult: MULT, finalMult: FMULT, estimateSessionMs: 160_000, skipPhases: true,
+  base: 'base', cand: 'cand', label: 'sim', startSessions: START, maxSessions: MAX, budgetMs: 1e12 /* unbounded: the budget-bound runs pass their own */, minTargetMs: 0.5, noPixels: true, seed: 20261204,
+  bootIters: 200, interimMult: MULT, finalMult: FMULT, regimeMax: REGIME, estimateSessionMs: 160_000, skipPhases: true,
 };
 
-async function trial(floors: FloorFile[], seed: number, effects: number[]): Promise<AbResult> {
+interface TrialOpts { sdScale?: number; budgetMs?: number }
+
+async function trial(floors: FloorFile[], seed: number, effects: number[], o: TrialOpts = {}): Promise<AbResult> {
   const rnd = mulberry32(seed);
   const runSession: SessionRunner = async (req) => {
     const scenarios: Record<string, ReturnType<typeof seriesOfFrames> & { fingerprint: typeof FP; context: Record<string, unknown> }> = {};
     for (const s of req.scenarios) {
       const si = SCEN.findIndex((x) => x.name === s.name);
-      scenarios[s.name] = { ...seriesOfFrames(sessionFrames(rig, rnd, NOISE[si], req.side === 'cand' ? effects[si] : 0)), fingerprint: FP, context: {} };
+      scenarios[s.name] = { ...seriesOfFrames(sessionFrames(rig, rnd, NOISE[si], req.side === 'cand' ? effects[si] : 0, o.sdScale ?? 1)), fingerprint: FP, context: {} };
     }
-    return { scenarios, wallMs: 160_000 };
+    // The wall a live session of these scenarios takes by the estimator the budget uses (the first session of an arm also profiles).
+    return { scenarios, wallMs: sessionWallEstimateS(req.scenarios, { profile: req.profile }) * 1000 };
   };
   const deps: AbDeps = {
-    scenarios: SCEN, runSession, floors: memoryFloorStore(floors), machine: 'sim', settingsHash: SETTINGS,
+    scenarios: SCEN, runSession, floors: memoryFloorStore(floors), machine: 'sim', buildEnv: 'sim', settingsHash: SETTINGS,
     comparePixels: () => 0, now: () => NOW, log: () => undefined,
   };
-  return (await runAb(cfg, deps)).result;
+  return (await runAb(o.budgetMs === undefined ? cfg : { ...cfg, budgetMs: o.budgetMs }, deps)).result;
 }
 
-const N_NULL = Number(process.env.PERF_AB_TRIALS ?? 800);
+const N_NULL = Number(process.env.PERF_AB_TRIALS ?? 900);
 const N_POWER = Number(process.env.PERF_AB_POWER ?? 100);
-const POOL = 40;
+const N_BUDGET = Number(process.env.PERF_AB_BUDGET ?? 300);
+/** Independent simulated A/A floors per scenario (each built from POOL_SESSIONS recorded sessions): the floor's own estimation error is part of every rate. */
+const POOL = Number(process.env.PERF_AB_POOL ?? 300);
+const POOLSEED = Number(process.env.PERF_AB_POOLSEED ?? 99);
+const BUDGET_MS = DEFAULT_BUDGET_MIN * 60_000;
+/** Power bands (percent of trials, effect on scenario 1 only, session sd 1.0, final+interim multipliers as shipped, pool of 10). Measured 2026-12-04 at the default
+ *  sizes and widened by about two binomial standard errors of the 100-trial power runs so seed changes do not flake; a mutant that loses power or gains it fails. */
+const POWER_BANDS: Record<number, [number, number]> = { 1: [0, 0.25], 2: [0.10, 0.50], 3: [0.35, 0.80], 4: [0.60, 1.0] };
 
-const pool = floorPool(POOL, 99);
+console.log(`floor pool: ${POOL} independent A/A floors per scenario (${POOL_SESSIONS} sessions each, seed ${POOLSEED})`);
+const pool = floorPool(POOL, POOLSEED);
 check('trivial-data guard: every pooled floor is above 0.3 ms and the floors differ', pool.every((r) => r.every((f) => f.floor!.value > 0.3)) && new Set(pool.map((r) => r[0].floor!.value.toFixed(6))).size > POOL / 2, `floor values ${pool.slice(0, 4).map((r) => r.map((f) => f.floor!.value.toFixed(2)).join('/')).join(' ')} ...`);
+check('pool guard: every pooled floor carries the spread of its pool', pool.every((r) => r.every((f) => f.impliedSpread !== null && f.impliedSpread > 0.1)), `spreads ${pool.slice(0, 3).map((r) => r.map((f) => f.impliedSpread!.toFixed(2)).join('/')).join(' ')} ...`);
 
 const decisive = (v: string): boolean => v === 'improved' || v === 'regressed';
+const guarded = (r: AbResult): boolean => SCEN.some((s) => r.scenarios[s.name].verdict === 'not-comparable' && /floor regime/.test(r.scenarios[s.name].reason));
+
+/** Per scenario, the floor values at the 5% and 10% quantiles of the pool: a trial is "low floor" for a scenario when its floor is at or under one. */
+const lowCut = SCEN.map((_, si) => {
+  const v = pool.map((r) => r[si].floor!.value).sort((a, b) => a - b);
+  return { p5: v[Math.max(0, Math.floor(0.05 * v.length) - 1)], p10: v[Math.max(0, Math.floor(0.10 * v.length) - 1)] };
+});
+
+interface NullStats { n: number; anyFp: number; perScen: number[]; used: number; first: number; guardFires: number; low5: [number, number]; low10: [number, number] }
+
+async function nullRun(n: number, seedBase: number, o: TrialOpts = {}): Promise<NullStats> {
+  const st: NullStats = { n, anyFp: 0, perScen: [0, 0], used: 0, first: 0, guardFires: 0, low5: [0, 0], low10: [0, 0] };
+  for (let t = 0; t < n; t++) {
+    const fl = pool[t % POOL];
+    const r = await trial(fl, seedBase + t, [0, 0], o);
+    const vs = SCEN.map((s) => r.scenarios[s.name].verdict);
+    if (vs.some(decisive)) st.anyFp++;
+    vs.forEach((v, i) => {
+      if (decisive(v)) st.perScen[i]++;
+      const fv = fl[i].floor!.value;
+      if (fv <= lowCut[i].p5) { st.low5[0]++; if (decisive(v)) st.low5[1]++; }
+      if (fv <= lowCut[i].p10) { st.low10[0]++; if (decisive(v)) st.low10[1]++; }
+    });
+    st.used += r.sessions.length / 2;
+    if (r.sessions.length === 2 * START) st.first++;
+    if (guarded(r)) st.guardFires++;
+  }
+  return st;
+}
+
+const rate = (k: number, n: number): string => { const [a, b] = wilson(k, n); return `${k}/${n} = ${pct(k / n)}, Wilson 95% [${pct(a)}, ${pct(b)}]`; };
+
+async function powerRun(eff: number, n: number, o: TrialOpts = {}): Promise<{ hit: number; used: number }> {
+  let hit = 0, used = 0;
+  for (let t = 0; t < n; t++) {
+    const r = await trial(pool[t % POOL], 50_000 + t + eff * 1000, [eff, 0], o);
+    if (r.scenarios[SCEN[0].name].verdict === 'regressed') hit++;
+    used += r.sessions.length / 2;
+  }
+  return { hit, used };
+}
 
 async function main(): Promise<void> {
-  // null: base and candidate drawn from one distribution
-  let anyFp = 0;
-  const perScen = [0, 0];
-  let sessionsUsed = 0;
-  let stopped3 = 0;
-  for (let t = 0; t < N_NULL; t++) {
-    const r = await trial(pool[t % POOL], 1000 + t, [0, 0]);
-    const vs = SCEN.map((s) => r.scenarios[s.name].verdict);
-    if (vs.some(decisive)) anyFp++;
-    vs.forEach((v, i) => { if (decisive(v)) perScen[i]++; });
-    sessionsUsed += r.sessions.length / 2;
-    if (r.sessions.length === 2 * START) stopped3++;
-  }
-  const [lo, hi] = wilson(anyFp, N_NULL);
-  console.log(`null (A/A), ${N_NULL} trials, 2 scenarios, interim multiplier ${MULT}, final ${FMULT}${MUTANT ? ` (MUTANT ${MUTANT})` : ''}:`);
-  console.log(`  false-positive rate of the WHOLE procedure (a decisive verdict in either scenario): ${anyFp}/${N_NULL} = ${pct(anyFp / N_NULL)}, Wilson 95% [${pct(lo)}, ${pct(hi)}]`);
-  perScen.forEach((k, i) => { const [a, b] = wilson(k, N_NULL); console.log(`  per scenario ${SCEN[i].name}: ${k}/${N_NULL} = ${pct(k / N_NULL)}, Wilson 95% [${pct(a)}, ${pct(b)}]`); });
-  console.log(`  mean sessions per arm used: ${(sessionsUsed / N_NULL).toFixed(2)}; stopped at the first look (3 per arm): ${pct(stopped3 / N_NULL)}`);
+  // -- null: base and candidate drawn from one distribution, unbounded budget --
+  const nu = await nullRun(N_NULL, 1000);
+  const [lo, hi] = wilson(nu.anyFp, N_NULL);
+  console.log(`null (A/A), ${N_NULL} trials, 2 scenarios, interim multiplier ${MULT}, final ${FMULT}${MUTANT ? ` (MUTANT ${MUTANT})` : ''}, unbounded budget:`);
+  console.log(`  false-positive rate of the WHOLE procedure (a decisive verdict in either scenario): ${rate(nu.anyFp, N_NULL)}`);
+  nu.perScen.forEach((k, i) => console.log(`  per scenario ${SCEN[i].name}: ${rate(k, N_NULL)}`));
+  console.log(`  mean sessions per arm used: ${(nu.used / N_NULL).toFixed(2)}; stopped at the first look (3 per arm): ${pct(nu.first / N_NULL)}`);
+  console.log(`  CONDITIONAL on a low floor (per scenario trials whose floor is in that scenario's lowest 5% / 10% of the pool):`);
+  console.log(`    lowest 5%:  ${rate(nu.low5[1], nu.low5[0])}`);
+  console.log(`    lowest 10%: ${rate(nu.low10[1], nu.low10[0])}`);
+  console.log(`  regime guard fires on a null run from the pool's own regime (false alarms): ${rate(nu.guardFires, N_NULL)}`);
   check('A/A false-positive rate of the whole procedure is at most 5% (Wilson 95% upper bound)', hi <= 0.05, `upper ${pct(hi)}`);
 
-  // power: the effect on scenario 1 only
+  // -- doubled session sd: the pool's floors, sessions twice as noisy --
+  const dbl = await nullRun(Math.min(N_NULL, 600), 7000, { sdScale: 2 });
+  const [dlo, dhi] = wilson(dbl.anyFp, dbl.n);
+  console.log(`null with the session sd DOUBLED (floors from the normal pool), ${dbl.n} trials:`);
+  console.log(`  false-positive rate: ${rate(dbl.anyFp, dbl.n)}; regime guard fired in ${rate(dbl.guardFires, dbl.n)}; mean sessions per arm ${(dbl.used / dbl.n).toFixed(2)}`);
+  check(`doubled session sd: the regime guard fires (>= 50% of runs) or the false-positive rate stays at most 5% (Wilson upper bound), guard limit ${REGIME_RATIO_MAX}x`, dbl.guardFires / dbl.n >= 0.5 || dhi <= 0.05, `fp upper ${pct(dhi)}, guard ${pct(dbl.guardFires / dbl.n)}`);
+  void dlo;
+
+  // -- power: the effect on scenario 1 only, unbounded --
   const powers: number[] = [];
-  for (const eff of N_POWER ? [1, 2, 3] : []) {
-    let hit = 0, used = 0;
-    for (let t = 0; t < N_POWER; t++) {
-      const r = await trial(pool[t % POOL], 50_000 + t + eff * 1000, [eff, 0]);
-      if (r.scenarios[SCEN[0].name].verdict === 'regressed') hit++;
-      used += r.sessions.length / 2;
-    }
-    const [a, b] = wilson(hit, N_POWER);
+  if (N_POWER) for (const eff of [1, 2, 3, 4]) {
+    const { hit, used } = await powerRun(eff, N_POWER);
     powers.push(hit / N_POWER);
-    console.log(`power for a +${eff} ms effect (scenario sd 1.0): ${hit}/${N_POWER} = ${pct(hit / N_POWER)}, Wilson 95% [${pct(a)}, ${pct(b)}] (mean ${(used / N_POWER).toFixed(2)} sessions per arm)`);
+    const [a, b] = POWER_BANDS[eff];
+    console.log(`power for a +${eff} ms effect (scenario sd 1.0): ${rate(hit, N_POWER)} (mean ${(used / N_POWER).toFixed(2)} sessions per arm), band [${pct(a)}, ${pct(b)}]`);
+    check(`power for +${eff} ms is inside its documented band`, hit / N_POWER >= a && hit / N_POWER <= b, `${pct(hit / N_POWER)} vs [${pct(a)}, ${pct(b)}]`);
   }
-  if (N_POWER) check('power rises with the effect and a 3 ms effect is found more often than not', powers[0] <= powers[1] + 0.05 && powers[1] <= powers[2] + 0.05 && powers[2] > 0.5, powers.map(pct).join(' / '));
+
+  // -- budget-bound: the real default budget, sessions charged at the estimator's wall --
+  if (N_BUDGET) {
+    const bn = await nullRun(N_BUDGET, 31_000, { budgetMs: BUDGET_MS });
+    const [, bhi] = wilson(bn.anyFp, bn.n);
+    console.log(`BUDGET-BOUND (${DEFAULT_BUDGET_MIN} min default, ${(sessionWallEstimateS(SCEN) / 60).toFixed(1)} min per plain session): null ${bn.n} trials: false-positive ${rate(bn.anyFp, bn.n)}; mean sessions per arm ${(bn.used / bn.n).toFixed(2)}`);
+    check('budget-bound false-positive rate is at most 5% (Wilson 95% upper bound)', bhi <= 0.05, `upper ${pct(bhi)}`);
+    for (const eff of [2, 3]) {
+      const nb = Math.min(N_POWER || 100, 100);
+      const { hit, used } = await powerRun(eff, nb, { budgetMs: BUDGET_MS });
+      let und = 0;
+      for (let t = 0; t < Math.min(nb, 40); t++) { const r = await trial(pool[t % POOL], 90_000 + t + eff * 1000, [eff, 0], { budgetMs: BUDGET_MS }); if (r.scenarios[SCEN[0].name].verdict === 'undecided (budget)') und++; }
+      console.log(`  budget-bound power for +${eff} ms: ${rate(hit, nb)} (mean ${(used / nb).toFixed(2)} sessions per arm), unbounded was ${powers[eff - 1] === undefined ? '?' : pct(powers[eff - 1])}; undecided (budget) in ${und}/${Math.min(nb, 40)} sampled`);
+    }
+  }
 
   console.log(`${fail ? 'FAILED' : 'passed'} in ${((Date.now() - T0) / 1000).toFixed(1)} s`);
   process.exit(fail ? 1 : 0);
