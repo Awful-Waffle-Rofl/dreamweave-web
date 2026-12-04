@@ -6,7 +6,7 @@
  * tasklist.exe printed the CRLF table below (and the INFO line when nothing matches), `ss -ltn` printed the header plus LISTEN rows,
  * and the bridge `health` reply was {"bridge":"ok","ace":"unknown","sessions":1}. Failure fixtures are the real failure output too:
  * `tasklist.exe /FI "BADFILTER eq x"` exits 1 printing "ERROR: The search filter cannot be recognized.", `ss --bogus` exits 255 with empty stdout,
- * and Get-NetTCPConnection prints one port per line ("135\r\n139\r\n..."), the session query "1\r\n1\r\n". Only numbers and ports are varied per case.
+ * and Get-NetTCPConnection prints one port per line ("135\r\n139\r\n..."), the session query (verified form: active console id, explorer CSV, own id) "1\r\n1\r\n1\r\n". Only numbers and ports are varied per case.
  *
  * Mutation mode: PERF_PREFLIGHT_MUTANT=no-idle runs the same checks with the idle check disabled (idleMinSecs 0), which MUST exit nonzero.
  * The normal run spawns itself with the mutant and requires that, so the idle guard cannot rot silently.
@@ -18,7 +18,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  IDLE_MIN_SECS, makeHealthProbe, parseAcclientCount, parseListeningPorts, preflight, withLiveLock, type HealthProbe, type PreflightOpts, type RunResult, type Runner,
+  IDLE_MIN_SECS, makeHealthProbe, runLive, parseAcclientCount, parseListeningPorts, preflight, withLiveLock, type HealthProbe, type LockOpts, type PreflightOpts, type RunResult, type Runner,
 } from './lib/perf-preflight.ts';
 
 setTimeout(() => { console.error('selftest watchdog: still running after 60 s'); process.exit(1); }, 60_000).unref();
@@ -40,13 +40,13 @@ type Out = string | RunResult;
 interface Env { idle: number | string; tasklist: Out; ss: Out; winPorts?: Out; session?: Out; health: number | 'down' | 'hang' | 'throw'; cpu?: string }
 const ok: Env = { idle: 5000.625, tasklist: TASKLIST_NONE, ss: SS_QUIET, health: 1 };
 const res = (o: Out | undefined, dflt: string): RunResult => (o === undefined ? { code: 0, stdout: dflt } : typeof o === 'string' ? { code: 0, stdout: o } : o);
-function opts(e: Env, extra: PreflightOpts = {}): PreflightOpts {
+function opts(e: Env, extra: PreflightOpts & LockOpts = {}): PreflightOpts & LockOpts {
   const run: Runner = async (cmd, args) => {
     if (cmd === 'powershell.exe') {
       const ps = args[2]!;
       if (ps.includes('GetLastInputInfo')) return { code: 0, stdout: typeof e.idle === 'number' ? idleOut(e.idle) : e.idle };
       if (ps.includes('Get-NetTCPConnection')) return res(e.winPorts, WIN_PORTS);
-      if (ps.includes('SessionId')) return res(e.session, '1\r\n1\r\n');
+      if (ps.includes('SessionId')) return res(e.session, '1\r\n1\r\n1\r\n');
       return { code: 0, stdout: e.cpu ?? '19\r\n' };
     }
     if (cmd === 'tasklist.exe') return res(e.tasklist, '');
@@ -112,9 +112,15 @@ async function main(): Promise<void> {
   // GetLastInputInfo failure and the session guard (finding 3).
   const neg = await preflight(opts({ ...ok, idle: '-1\r\n' }));
   check('idle -1 (GetLastInputInfo failed) is an error, never clear', !neg.ok && neg.errors.some((e) => /GetLastInputInfo failed/.test(e)) && neg.facts.idleSecs === null);
-  const sess = await preflight(opts({ ...ok, session: '0\r\n1\r\n' }));
-  check('a non-interactive PowerShell session is an error and its ids are reported', !sess.ok && sess.errors.some((e) => /session 0 is not the interactive session 1/.test(e)) && sess.facts.psSession === 0 && sess.facts.interactiveSession === 1);
-  check('the interactive session is recorded as a fact', clean.facts.psSession === 1 && clean.facts.interactiveSession === 1);
+  const sess = await preflight(opts({ ...ok, session: '1\r\n1\r\n2\r\n' }));
+  check('PowerShell in another session than the active console is an error, ids reported', !sess.ok && sess.errors.some((e) => /session 2 is not the active console session 1/.test(e)) && sess.facts.psSession === 2 && sess.facts.interactiveSession === 1, JSON.stringify(sess.errors));
+  const multi = await preflight(opts({ ...ok, session: '1\r\n1,2\r\n1\r\n' }));
+  check('explorer in two sessions is an error', !multi.ok && multi.errors.some((e) => /2 sessions \(1,2\)/.test(e)), JSON.stringify(multi.errors));
+  const staleExp = await preflight(opts({ ...ok, session: '1\r\n2\r\n1\r\n' }));
+  check('explorer only in a non-active session is an error', !staleExp.ok && staleExp.errors.some((e) => /explorer\.exe session 2/.test(e)));
+  const junk = await preflight(opts({ ...ok, session: '1\r\n' }));
+  check('a short session reply is an error', !junk.ok && junk.errors.some((e) => /unparseable/.test(e)));
+  check('active 1, ps 1, explorers 1 is ok and recorded', clean.ok && clean.facts.psSession === 1 && clean.facts.interactiveSession === 1);
 
   const loaded = await preflight(opts({ ...ok, cpu: '97\r\n' }));
   check('Windows CPU load is a fact, never a skip', loaded.ok && loaded.facts.windowsCpuPct === 97);
@@ -151,6 +157,25 @@ async function main(): Promise<void> {
   const freePort = await new Promise<number>((res2) => { const s2 = createServer(); s2.listen(0, '127.0.0.1', () => { const p = (s2.address() as { port: number }).port; s2.close(() => res2(p)); }); });
   const refused = await makeHealthProbe(`ws://127.0.0.1:${freePort}`)(2000).then((v) => ({ v }), (e: Error) => ({ err: e.message }));
   check('health probe: a closed port is "down"', 'v' in refused && refused.v === 'down', JSON.stringify(refused));
+
+  // runLive: lock first, then preflight (review 2026-12-04, finding B).
+  const dir0 = mkdtempSync(join(tmpdir(), 'pf-selftest-live-'));
+  const lo0 = { flockFile: join(dir0, 'live.lock'), vitestLockDir: join(dir0, 'vitest.lock'), waitSecs: 1 };
+  try {
+    let heldAtPreflight: boolean | null = null;
+    const o0 = opts(ok, lo0);
+    const inner0 = o0.health!;
+    o0.health = async (ms) => { heldAtPreflight = existsSync(join(lo0.vitestLockDir, 'owner.json')); return inner0(ms); };
+    let ran = false;
+    const code = await runLive(async () => { ran = true; return 0; }, o0);
+    check('runLive: the lock is held when preflight runs', heldAtPreflight === true);
+    check('runLive: a clean preflight runs fn and returns its code', ran && code === 0 && !existsSync(lo0.vitestLockDir));
+    const skip = await runLive(async () => 0, opts({ ...ok, tasklist: TASKLIST_TWO }, lo0));
+    check('runLive: a skip returns 10 without running fn', skip === 10);
+    const err = await runLive(async () => 0, opts({ ...ok, ss: { code: 255, stdout: '' } }, lo0));
+    check('runLive: an error returns 2', err === 2);
+    check('runLive: the lock is free afterwards', !existsSync(lo0.vitestLockDir));
+  } finally { rmSync(dir0, { recursive: true, force: true }); }
 
   // withLiveLock on temp paths (never the real locks).
   const dir = mkdtempSync(join(tmpdir(), 'pf-selftest-'));

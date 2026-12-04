@@ -79,7 +79,11 @@ export interface Comparison {
   samePositions: boolean;
 }
 
-/** Two fingerprints describe the same crowd within tolerance (see the header for the rule). */
+/**
+ * Two fingerprints describe the same crowd within tolerance (see the header for the rule). CALLERS MUST pass the scenario's expected wcids
+ * (`Object.keys(scenario.population.expect.byWcid)`) as `expectWcids`: without them a small expected population can vanish under the
+ * absolute floor of `minAbs` and still read as comparable.
+ */
 export function comparable(a: Fingerprint, b: Fingerprint, tolerancePct: number, minAbs = DEFAULT_MIN_ABS, expectWcids: readonly (string | number)[] = []): Comparison {
   const mustHave = new Set(expectWcids.map(String));
   const reasons: string[] = [];

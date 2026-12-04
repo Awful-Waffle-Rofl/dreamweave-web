@@ -16,6 +16,8 @@
  * `withLiveLock` takes `flock /tmp/dw-live-stack.lock` AND the vitest machine lock (tests/_harness/suite-guard.ts: a mkdir lock with an
  * owner.json, reclaimed when the owner pid is gone) for the whole callback, and sets AC_ACCOUNT_WAIT=600 for child processes.
  *
+ * A localized Windows (non-English tasklist/PowerShell output) fails the output-format checks and reports an error, never green.
+ *
  * Exit-code convention across the perf-lab tools: 10 = preflight skip (EXIT_PREFLIGHT_SKIP; perf-preflight, perf-world-reset and every later live tool).
  *
  * Every external command goes through an injectable runner so the selftest never touches the machine.
@@ -45,8 +47,14 @@ public static double Secs() { LASTINPUTINFO i = new LASTINPUTINFO(); i.cbSize=(u
 "@; Add-Type -TypeDefinition $s; [PfIdle]::Secs()`;
 /** Windows listening TCP ports, one per line. Stop on any error so a failed cmdlet is a nonzero exit. */
 export const WIN_PORTS_PS = "$ErrorActionPreference='Stop'; Get-NetTCPConnection -State Listen | Select-Object -ExpandProperty LocalPort | Sort-Object -Unique";
-/** This PowerShell's session id, then explorer.exe's (the interactive session), one per line. GetLastInputInfo only sees input of its own session. */
-export const SESSION_PS = "$ErrorActionPreference='Stop'; (Get-Process -Id $PID).SessionId; (Get-Process explorer | Select-Object -First 1).SessionId";
+/**
+ * Three lines: the ACTIVE console session id (kernel32 WTSGetActiveConsoleSessionId), a CSV of the distinct sessions explorer.exe runs in, and
+ * this PowerShell's own session id. GetLastInputInfo only sees input of its own session, so it is trusted only when all three agree.
+ */
+export const SESSION_PS = `$ErrorActionPreference='Stop'; $s=@"
+using System; using System.Runtime.InteropServices;
+public static class PfCon { [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId(); }
+"@; Add-Type -TypeDefinition $s; [PfCon]::WTSGetActiveConsoleSessionId(); (Get-Process explorer | Select-Object -ExpandProperty SessionId | Sort-Object -Unique) -join ','; (Get-Process -Id $PID).SessionId`;
 export const CPU_PS = '(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average';
 
 export interface PreflightOpts {
@@ -66,7 +74,7 @@ export interface PreflightFacts {
   idleSecs: number | null;
   acclientProcesses: number | null;
   busyPorts: number[] | null;
-  /** This PowerShell's session id and the interactive (explorer.exe) one; idle time is only trusted when they match. */
+  /** This PowerShell's session id and the active console session id; idle time is only trusted when they match (and explorer.exe is in that one session). */
   psSession: number | null;
   interactiveSession: number | null;
   windowsCpuPct: number | null;
@@ -195,10 +203,14 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
     async () => {
       // The idle reading is only meaningful when this PowerShell runs in the interactive session.
       const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', SESSION_PS], to), to + 500, 'PowerShell session id');
-      const [a, b] = parsePortLines(exited0(r, 'session id query'));
-      if (a === undefined || b === undefined) throw new Error(`session id query: unparseable output ${JSON.stringify(r.stdout.slice(0, 80))}`);
-      facts.psSession = a; facts.interactiveSession = b;
-      if (a !== b) throw new Error(`PowerShell session ${a} is not the interactive session ${b}: GetLastInputInfo would not see the owner's input`);
+      const lines = exited0(r, 'session id query').split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
+      const [active, csv, own] = lines;
+      if (lines.length !== 3 || !/^\d+$/.test(active!) || !/^\d+(,\d+)*$/.test(csv!) || !/^\d+$/.test(own!)) throw new Error(`session id query: unparseable output ${JSON.stringify(r.stdout.slice(0, 80))}`);
+      facts.interactiveSession = Number(active); facts.psSession = Number(own);
+      const explorers = csv!.split(',').map(Number);
+      if (explorers.length > 1) throw new Error(`explorer.exe runs in ${explorers.length} sessions (${csv}): input in other sessions is not visible to GetLastInputInfo`);
+      if (facts.psSession !== facts.interactiveSession) throw new Error(`PowerShell session ${own} is not the active console session ${active}: GetLastInputInfo would not see the owner's input`);
+      if (explorers[0] !== facts.interactiveSession) throw new Error(`explorer.exe session ${csv} is not the active console session ${active}`);
     },
     async () => {
       // A fact for the session record only: failure to read it is not an error.
@@ -286,4 +298,18 @@ export async function withLiveLock<T>(fn: () => Promise<T>, opts: LockOpts = {})
     releaseVitestLock(vdir);
     await flock.release();
   }
+}
+
+/**
+ * THE pattern for a live perf tool: take the live-stack lock FIRST, then preflight, then `fn`. Preflight must run inside the lock, because a
+ * lock wait of up to 600 s makes an earlier reading stale. Returns the process exit code: EXIT_PREFLIGHT_SKIP (10) with the reasons on
+ * stderr, 2 when a check could not run, else whatever `fn` returns. perf-world-reset uses it, and so does every later live tool.
+ */
+export async function runLive(fn: () => Promise<number>, opts: PreflightOpts & LockOpts = {}): Promise<number> {
+  return withLiveLock(async () => {
+    const pf = await preflight(opts);
+    if (pf.reasons.length) { console.error(`preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
+    if (pf.errors.length) { console.error(`preflight could not run:\n  ${pf.errors.join('\n  ')}`); return 2; }
+    return fn();
+  }, opts);
 }

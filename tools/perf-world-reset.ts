@@ -9,10 +9,10 @@
  * (tools/lib/population.ts) every 3 s until two consecutive reads are equal. Prints the settled fingerprint as JSON.
  * Exit 0 settled (and, when the scenario has population.expect, matching it); 2 usage or error; 3 the teleport never arrived, the population
  * never settled, or it settled outside the scenario's expectation (the diff is printed); 10 preflight skip (reasons printed; the perf-lab
- * convention, see lib/perf-preflight.ts). The body runs under preflight() and withLiveLock().
+ * convention, see lib/perf-preflight.ts). The body runs under runLive(): lock first, then preflight, then the reset.
  */
 import { loadScenario } from './lib/perf-scenario.ts';
-import { EXIT_PREFLIGHT_SKIP, preflight, withLiveLock } from './lib/perf-preflight.ts';
+import { runLive } from './lib/perf-preflight.ts';
 import { fingerprint, matchesExpect, readPopulationTask, settlePopulation } from './lib/population.ts';
 import { PROBE_SPAWN_WCIDS } from './lib/probe-spawns.ts';
 
@@ -64,10 +64,7 @@ async function main(): Promise<number> {
   const name = arg('--scenario');
   if (!name) { console.error('usage: perf-world-reset --scenario <name> [--radius m] [--timeout-s n]'); return 2; }
   loadScenario(name); // a bad name fails before the preflight and the lock
-  const pf = await preflight();
-  if (pf.reasons.length) { console.error(`[perf-world-reset] preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
-  if (pf.errors.length) { console.error(`[perf-world-reset] preflight could not run:\n  ${pf.errors.join('\n  ')}`); return 2; }
-  return withLiveLock(reset);
+  return runLive(reset);
 }
 
 main().then((c) => process.exit(c), (e) => { console.error(e); process.exit(2); });
