@@ -322,8 +322,8 @@ import { GameLoop } from './GameLoop.js';
 import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed as motionMaxSpeed } from './world/RemoteMotion.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
-import { headingForYaw, headingOfVector, yawForHeading } from './world/Heading.js';
-import { LocalPlayerSticky } from './player/LocalSticky.js';
+import { headingForYaw, yawForHeading } from './world/Heading.js';
+import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
 import {
   selectNextCompassItem, selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
@@ -5915,6 +5915,7 @@ async function main() {
         combatController.autoAttack = false;
         meleeApproachTarget = resetMeleeChain();
         stopPlayerMoveTo('death'); // death ends a server MoveTo
+        localSticky?.unstick(); // CMotionInterp::HandleExitWorld @ 00527f30 / leaving play: no sticky survives it
         gameUI.hudState.target = null;
         currentTargetGuid = null;
         // BUG.death-doesnt-clear-pending-casts — ACE's Player_Death.cs Die()
@@ -6790,6 +6791,7 @@ async function main() {
     // and use of the resumed session reads "You can only move or use one item at a time".
     inventoryRequests.clear();
     stopPlayerMoveTo('teardown'); // world teardown ends a server MoveTo
+    localSticky?.unstick(); // CMotionInterp::HandleExitWorld @ 00527f30: leaving the world ends a sticky
     pendingTeleport = false;
     lastTeleportArrivalAt = null;
     activeCorrection = null;
@@ -10084,18 +10086,23 @@ async function main() {
       return playerMoveTo;
     };
     serverObjectManager.onLocalPlayerServerMotion = () => cameraController.loseControlToServer();
-    // Our character's StickyManager (player/LocalSticky.ts): unpack_movement's stick / unstick, MotionDone's unstick.
-    localSticky = new LocalPlayerSticky({
-      position: () => playerMovePoint(),
-      heading: () => headingForYaw(cameraController.playerYaw),
-      radius: () => (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
-      maxSpeed: () => motionMaxSpeed(cameraController.runRate),
-      target: (id) => serverObjectManager?.targetInfo(id) ?? null,
-      cancelMoveTo: () => stopPlayerMoveTo('superseded'),
-      now: () => performance.now() / 1000,
-    });
-    serverObjectManager.onLocalPlayerStick = (id) => localSticky?.stickToObject(id);
-    serverObjectManager.onLocalPlayerUnstick = () => localSticky?.unstick();
+    // DreamWeave: the retail swing sticky (player/LocalSticky.ts), our character's and every creature's:
+    // unpack_movement's stick / unstick, MotionDone's unstick. Owner ruling 2026-12-03 (PR #166): the sticky's
+    // slide is server-ordered movement, an exception to "attacks never move the player" (actionRootMotion.ts).
+    if (isDreamWeave()) {
+      localSticky = new LocalPlayerSticky({
+        position: () => playerMovePoint(),
+        heading: () => headingForYaw(cameraController.playerYaw),
+        radius: () => (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
+        maxSpeed: () => motionMaxSpeed(cameraController.runRate),
+        target: (id) => serverObjectManager?.targetInfo(id) ?? null,
+        cancelMoveTo: () => stopPlayerMoveTo('superseded'),
+        now: () => performance.now() / 1000,
+      });
+      serverObjectManager.onLocalPlayerStick = (id) => localSticky?.stickToObject(id);
+      serverObjectManager.onLocalPlayerUnstick = () => localSticky?.unstick();
+      serverObjectManager.stickySwings = true;
+    }
     // The player's stance is the style of the server's movement (retail sets
     // no style on a combat-mode change). A weapon-table guess made a Lugian
     // Hammer, missing from weenie-combat-styles.json, HandCombat: no swings.
@@ -11229,6 +11236,7 @@ async function main() {
           hudState: gameUI.hudState,
           clearAutoAttackChain: () => { meleeApproachTarget = clearAutoAttackChain(combatController); },
           cancelMoveTo: () => stopPlayerMoveTo('teleport'),
+          unstick: () => localSticky?.unstick(),
         });
         console.log('[AC] PlayerTeleport received — awaiting new position');
         // DECOMP.login-complete-timing — NO LoginComplete here. Retail's
@@ -21589,9 +21597,9 @@ async function main() {
       // @ 00555610 ends it after 1 s. The position events report the result (network/MovementSync.ts).
       const stick = localSticky?.step(physDt) ?? null;
       if (stick) {
-        if (stick.turn !== 0) cameraController.playerYaw += (stick.turn * Math.PI) / 180;
-        const slide = Math.hypot(stick.dx, stick.dy);
-        if (slide > 1e-6 && physDt > 0) {
+        const move = applyStickStep(stick, cameraController.playerYaw, physDt);
+        cameraController.playerYaw = move.yaw;
+        if (move.speed > 0) {
           const slid = stepMoveToMotion(
             {
               x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
@@ -21599,7 +21607,7 @@ async function main() {
               jumpVelocityX, jumpVelocityZ,
               slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
             },
-            yawForHeading(headingOfVector(stick.dx, stick.dy)), slide / physDt, physSteps, movementServices,
+            move.moveYaw, move.speed, physSteps, movementServices,
           );
           playerWorldX = slid.x;
           playerWorldZ = slid.z;

@@ -31,7 +31,7 @@
  */
 import { StickyManager, type PhysPosition, type PositionHost } from '../world/RemotePhysics.js';
 import { identityFrame, rotateVector, type SeqV3 } from '../animation/SequenceFrame.js';
-import { headingOfQuat, quatForHeading } from '../world/Heading.js';
+import { headingOfQuat, headingOfVector, quatForHeading, yawForHeading } from '../world/Heading.js';
 
 export interface LocalStickyHost {
   /** The player's position (AC world axes: x east, y north, z up). */
@@ -55,6 +55,29 @@ export interface LocalStickyStep {
   turn: number;
   dx: number;
   dy: number;
+}
+
+/** What main.ts's frame does with one LocalStickyStep (applyStickStep). */
+export interface LocalStickyMove {
+  /** The player's yaw after the heading snap (radians; yaw grows with the compass heading). */
+  yaw: number;
+  /** The yaw to slide along (OutdoorMovement.stepMoveToMotion's direction): the step's own direction. */
+  moveYaw: number;
+  /** The slide speed (m/s) that covers the step in `dt`; 0 = no slide this frame. */
+  speed: number;
+}
+
+/**
+ * One frame's sticky step as the player's yaw and a collided slide: the heading change (degrees, clockwise)
+ * turns the yaw by the same angle, and the world move (toward the target, or away when it stands inside the
+ * 0.3 m gap: StickyManager::adjust_offset @ 00555430's negative step) becomes a direction and the speed
+ * that covers it in `dt`. stepMoveToMotion carries it through collision and leaves an airborne body in place.
+ */
+export function applyStickStep(step: LocalStickyStep, yaw: number, dt: number): LocalStickyMove {
+  const turned = yaw + (step.turn * Math.PI) / 180;
+  const slide = Math.hypot(step.dx, step.dy);
+  if (slide <= 1e-6 || !(dt > 0)) return { yaw: turned, moveYaw: turned, speed: 0 };
+  return { yaw: turned, moveYaw: yawForHeading(headingOfVector(step.dx, step.dy)), speed: slide / dt };
 }
 
 export class LocalPlayerSticky {

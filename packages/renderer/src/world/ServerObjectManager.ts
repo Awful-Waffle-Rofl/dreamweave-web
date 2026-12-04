@@ -845,6 +845,11 @@ export class ServerObjectManager {
   /** unpack_movement case 0: the movement sticks our character to this object (CPhysicsObj::stick_to_object @ 005127e0). */
   onLocalPlayerStick: ((targetGuid: number) => void) | null = null;
   /**
+   * Remote objects stick to their swing's target (stickObjectTo). Off unless the edition turns it on: DreamWeave
+   * does (main.ts, owner ruling 2026-12-03, PR #166); the upstream edition keeps its old behaviour.
+   */
+  stickySwings = false;
+  /**
    * The style of a non-autonomous movement for our own character
    * (CPhysics::SetObjectMovement @ 00509690 applies it to the player like
    * any object's): the server's stance wins over the one the client guessed
@@ -3120,6 +3125,7 @@ export class ServerObjectManager {
 
   /** CPhysicsObj::stick_to_object @ 005127e0 for a remote object: an unknown target is ignored, its radius is its own. */
   private stickObjectTo(guid: number, targetGuid: number): void {
+    if (!this.stickySwings) return;
     const body = this.objects.get(guid)?.physics;
     const t = this.targetInfo(targetGuid);
     if (!body || !t) return;

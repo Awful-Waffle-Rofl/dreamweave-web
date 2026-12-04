@@ -136,15 +136,15 @@ export interface ParsedMovementData {
   actions: ParsedMotionAction[];
 }
 
+/** MotionFlags.StickToObject (ACE MotionFlags.cs; retail unpack_movement's 0x100 of the type ushort). */
+export const MOTION_FLAG_STICK_TO_OBJECT = 0x1;
+
 /**
  * Parse a MovementData blob. `hasHeader` selects the 0xF74C form (6-byte
  * timestamps/autonomous header + DWORD pad) vs the CreateObject PhysicsDesc
  * form (no header). Returns null when the buffer is too short to carry the
  * structure (truncation — matches the old handleMovementEvent early-outs).
  */
-/** MotionFlags.StickToObject (ACE MotionFlags.cs; retail unpack_movement's 0x100 of the type ushort). */
-export const MOTION_FLAG_STICK_TO_OBJECT = 0x1;
-
 export function parseMovementData(bytes: Uint8Array, hasHeader: boolean): ParsedMovementData | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = hasHeader ? 6 : 0; // u16 + u16 + u8 + 1 pad byte

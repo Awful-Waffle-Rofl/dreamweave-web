@@ -21,7 +21,9 @@ import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { headingFromTo, headingOfQuat } from '../packages/renderer/src/world/Heading.js';
-import { LocalPlayerSticky, type LocalStickyHost } from '../packages/renderer/src/player/LocalSticky.js';
+import { LocalPlayerSticky, applyStickStep, type LocalStickyHost } from '../packages/renderer/src/player/LocalSticky.js';
+import { clearTargetOnTeleport } from '../packages/renderer/src/player/teleportTargetClear.js';
+import { headingForYaw, yawForHeading } from '../packages/renderer/src/world/Heading.js';
 import {
   MoveToManager, MoveFlag, defaultMovementParams, type MoveToHost,
 } from '../packages/renderer/src/controllers/MoveToManager.js';
@@ -82,6 +84,25 @@ describe('MovementDataParser: the sticky guid of a swing (unpack_movement @ 0052
     const p = parseMovementData(swingMovement(), true)!;
     expect(p.stickyObject ?? 0).toBe(0);
   });
+  it('the flag with a tail outside 4-7 bytes reads nothing (0, never the bytes of something else)', () => {
+    const whole = swingMovement({ sticky: DRUDGE });
+    // 3 bytes left: a truncated guid.
+    expect(parseMovementData(whole.subarray(0, whole.length - 1), true)!.stickyObject ?? 0).toBe(0);
+    // 8 bytes left: more than a pad and a guid.
+    const long = new Uint8Array(whole.length + 4); long.set(whole); long.set([0xde, 0xad, 0xbe, 0xef], whole.length);
+    expect(parseMovementData(long, true)!.stickyObject ?? 0).toBe(0);
+  });
+  it('the flag on a non-type-0 movement (a TurnToObject) reads no sticky object', () => {
+    const b = new Uint8Array(6 + 4 + 8 + 12 + 4);
+    const v = new DataView(b.buffer);
+    v.setUint8(6, 8); v.setUint8(7, 1); v.setUint16(8, 0x3d, true);
+    v.setUint32(10, DRUDGE, true); v.setFloat32(14, 0, true);
+    v.setUint32(18, 0x1ee0f, true); v.setFloat32(22, 1, true); v.setFloat32(26, 0, true);
+    v.setUint32(30, ME, true);
+    const p = parseMovementData(b, true)!;
+    expect(p.movementType).toBe(8);
+    expect(p.stickyObject ?? 0).toBe(0);
+  });
 });
 
 // ─── The world: a creature and our character, through the real ServerObjectManager ───
@@ -112,12 +133,13 @@ function fakeAnimated() {
   return { entity: { motionManager: mm, update: () => {} }, done };
 }
 
-function rig() {
+function rig(stickySwings = true) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (som as any).buildMesh = () => new THREE.Group();
   som.setPlayerGuid(ME);
+  som.stickySwings = stickySwings; // main.ts: isDreamWeave()
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   const player = { x: BASE_X + 100, y: BASE_Y + 110 };
   som.localPlayerPosition = () => ({ x: player.x, z: player.y, y: 10, radius: 0.45, height: 1.8 });
@@ -178,6 +200,17 @@ describe('a remote creature sticks to the target of its own swing', () => {
     expect(body.sticky.targetId).toBe(ME);
     for (const d of anim.done) d();
     expect(body.sticky.targetId).toBe(0);
+  });
+
+  it('outside DreamWeave (stickySwings off, the default) a creature does not stick', () => {
+    const { som } = rig(false);
+    const obj = som.createObject(data(DRUDGE, 100, 108))!;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    som.registerAnimatedEntity(DRUDGE, fakeAnimated().entity as any);
+    som.handleMovementEvent({ guid: DRUDGE, movementData: swingMovement({ sticky: ME }) } as never);
+    expect(obj.physics!.sticky.targetId).toBe(0);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any).stickySwings).toBe(false);
   });
 
   it('a swing without the sticky flag does not stick', () => {
@@ -245,11 +278,19 @@ function player(opts: { heading?: number; maxSpeed?: number } = {}) {
     now: () => w.now,
   };
   const ls = new LocalPlayerSticky(host);
-  /** One frame as main.ts runs it: the step applied to heading and position, then the timeout. */
+  /**
+   * One frame as main.ts runs it: applyStickStep turns the yaw and gives the slide (direction + speed), which an
+   * uncollided stepMoveToMotion stand-in carries (yaw -> heading -> AC axes), then the timeout.
+   */
   const frame = (dt = 1 / 60) => {
     w.now += dt;
     const s = ls.step(dt);
-    if (s) { w.heading = (((w.heading + s.turn) % 360) + 360) % 360; w.pos = { x: w.pos.x + s.dx, y: w.pos.y + s.dy, z: w.pos.z }; }
+    if (s) {
+      const m = applyStickStep(s, yawForHeading(w.heading), dt);
+      w.heading = headingForYaw(m.yaw);
+      const h = (headingForYaw(m.moveYaw) * Math.PI) / 180;
+      w.pos = { x: w.pos.x + Math.sin(h) * m.speed * dt, y: w.pos.y + Math.cos(h) * m.speed * dt, z: w.pos.z };
+    }
     ls.useTime();
     return s;
   };
@@ -310,6 +351,48 @@ describe('LocalPlayerSticky (StickyManager over our character)', () => {
     ls.unstick();
     expect(ls.targetId).toBe(0);
     expect(frame()).toBeNull();
+  });
+});
+
+describe('applyStickStep: one sticky step as the player yaw and a collided slide (main.ts)', () => {
+  it('a clockwise turn grows the yaw by the same angle (yaw grows with the heading)', () => {
+    const yaw = yawForHeading(10);
+    const m = applyStickStep({ turn: 80, dx: 0, dy: 0 }, yaw, 1 / 60);
+    expect(headingForYaw(m.yaw)).toBeCloseTo(90, 6);
+    expect(m.speed).toBe(0);
+  });
+  it('the slide goes along the step: east step -> heading 90, speed = length / dt', () => {
+    const m = applyStickStep({ turn: 0, dx: 0.5, dy: 0 }, yawForHeading(0), 0.05);
+    expect(headingForYaw(m.moveYaw)).toBeCloseTo(90, 6);
+    expect(m.speed).toBeCloseTo(10, 6);
+    expect(headingForYaw(m.yaw)).toBeCloseTo(0, 6); // the slide does not turn the body
+  });
+  it('a target inside the 0.3 m gap pushes the player back, facing it', () => {
+    const { w, ls } = player({ heading: 0 });
+    w.target = { pos: { x: 101.1, y: 100, z: 0 }, radius: 0.5 }; // 1.1 m apart: a 0.1 m gap
+    ls.stickToObject(DRUDGE);
+    w.now += 1 / 60;
+    const s = ls.step(1 / 60)!;
+    const m = applyStickStep(s, yawForHeading(w.heading), 1 / 60);
+    expect(headingForYaw(m.yaw)).toBeCloseTo(90, 4); // faces the target, east
+    expect(headingForYaw(m.moveYaw)).toBeCloseTo(270, 4); // slides west, away from it
+    expect(m.speed * (1 / 60)).toBeCloseTo(0.2, 4); // back to the 0.3 m gap
+  });
+  it('no dt, no slide', () => {
+    expect(applyStickStep({ turn: 5, dx: 1, dy: 0 }, 0, 0).speed).toBe(0);
+  });
+});
+
+describe('leaving the world ends the sticky (CMotionInterp::HandleExitWorld @ 00527f30)', () => {
+  it('a server teleport unsticks the player (clearTargetOnTeleport)', () => {
+    const { ls } = player();
+    ls.stickToObject(DRUDGE);
+    expect(ls.targetId).toBe(DRUDGE);
+    clearTargetOnTeleport({
+      clearCurrentTarget: () => {}, selectionLighting: { clear: () => {} }, hudState: { target: null },
+      clearAutoAttackChain: () => {}, cancelMoveTo: () => {}, unstick: () => ls.unstick(),
+    });
+    expect(ls.targetId).toBe(0);
   });
 });
 
