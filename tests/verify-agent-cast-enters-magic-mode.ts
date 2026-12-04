@@ -123,6 +123,11 @@ describe('a cast from outside magic mode (AgentApi.enterMagicForCast)', () => {
     expect(host.sent).toEqual(['cast 6 self']);
   });
 
+  it('a host with no server stance (the plain FakeHost) takes the mode request as done: the cast goes out in the same tick, as before the mode step', () => {
+    void api.cast('Heal Self I', 'self'); // no await, no timers: nothing between the call and the send may yield
+    expect(host.sent).toEqual(['mode magic', 'cast 6 self']);
+  });
+
   it('a mode the client refuses (no caster): no request, no cast', async () => {
     (host as unknown as { combatModeRefusal: (m: string) => string | null }).combatModeRefusal = () => 'no caster';
     const r = await settle(api.cast('Heal Self I', 'self'));

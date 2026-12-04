@@ -7825,16 +7825,26 @@ export class AgentApi {
    * refuses magic mode, or the server did, which puts the client back out of it, or it did not answer in
    * MAGIC_MODE_WAIT_MS).
    */
-  private async enterMagicForCast(): Promise<{ refused: string | null; waitedMs: number }> {
+  private enterMagicForCast(): { refused: string | null; waitedMs: number } | Promise<{ refused: string | null; waitedMs: number }> {
     const settled = (): boolean => { const me = this.host.self(); return me?.combatMode === 'magic' && (!me.serverMode || me.serverMode === 'magic'); };
+    // Not an async function on purpose: a cast already in magic mode (or a host with no server stance, which takes the
+    // request as done) goes on in the same tick, as every cast did before this step existed. An extra await here let
+    // a cast queued behind this one reach the busy check before this one was sent (verify-stream-reports-2026-10-18-2030).
     if (settled()) return { refused: null, waitedMs: 0 };
     const t0 = this.host.now();
-    let entered = this.host.self()?.combatMode === 'magic';
+    const entered = this.host.self()?.combatMode === 'magic';
     if (!entered) {
       const no = this.host.combatModeRefusal?.('magic');
       if (no) return { refused: no, waitedMs: 0 };
       this.host.setCombatMode('magic');
+      if (settled()) return { refused: null, waitedMs: this.host.now() - t0 };
     }
+    return this.waitForMagicStance(entered, t0);
+  }
+
+  private async waitForMagicStance(enteredAtStart: boolean, t0: number): Promise<{ refused: string | null; waitedMs: number }> {
+    const settled = (): boolean => { const me = this.host.self(); return me?.combatMode === 'magic' && (!me.serverMode || me.serverMode === 'magic'); };
+    let entered = enteredAtStart;
     const noCaster = (): string => (this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)');
     for (let w = 0; w < AgentApi.MAGIC_MODE_WAIT_MS / 100; w++) {
       if (settled()) return { refused: null, waitedMs: this.host.now() - t0 };
@@ -7937,7 +7947,8 @@ export class AgentApi {
     if (this.host.bodyInAir?.()) return { ok: false, message: `${s.name} not cast: you are still in the air after ${(airWaited / 1000).toFixed(1)} s (a jump or a fall): the server refuses a cast in the air ("You can't do that while in the air!"). Cast once you land` };
     // The cast's own step into magic mode: the client's spell keys no longer enter it for you (retail casts only in
     // magic mode, ClientCombatSystem::OnAction @ 0056d890), and the host's cast refuses outside it.
-    const modeWait = await this.enterMagicForCast();
+    const modeStep = this.enterMagicForCast();
+    const modeWait = modeStep instanceof Promise ? await modeStep : modeStep;
     if (modeWait.refused) return { ok: false, message: `${s.name} not cast: ${modeWait.refused}` };
     const busyWaited = busyWaited0 + airWaited + modeWait.waitedMs;
     // It may have died while we waited.
