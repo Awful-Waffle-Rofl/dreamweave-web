@@ -61,6 +61,13 @@ export const BITMAP_MAX_SIDE = 2048;
 /** The tint key of the bitmap: draw z in this many metres per step (stairs and ramps re-render once per step, not per frame). */
 export const BITMAP_TINT_STEP_M = 0.5;
 
+/**
+ * Wall line width, in device px of the radar, when the map is rendered into the bitmap (1.5, not the vector draw's 1): the bitmap
+ * is resampled when the view rotates, which softens a 1 px line, so the thin lines are drawn a little heavier there. A floor,
+ * like the vector draw's: a wall wider than that in metres keeps its width. Scaled to the bitmap's own pixels when the cap lowers its resolution.
+ */
+export const BITMAP_WALL_WIDTH_PX = 1.5;
+
 /** Tile side (m): cells are merged into one Path2D per tile, layer and kind. */
 const TILE = 48;
 /** Wall and inner-wall widths (m), floored at one device pixel. */
@@ -303,7 +310,8 @@ export class DungeonRadarLayer {
     g.clearRect(0, 0, side, side);
     this.bmpView.px = px; this.bmpView.py = py; this.bmpView.pz = pz; this.bmpView.headingRad = 0;
     this.bmpView.ppm = pB; this.bmpView.half = side / 2; this.bmpView.dpr = 1;
-    this.bmpHasContent = this.drawVector(g, this.bmpView) > 0;
+    // The wall floor in BITMAP px: BITMAP_WALL_WIDTH_PX device px of the radar, whatever resolution the bitmap has.
+    this.bmpHasContent = this.drawVector(g, this.bmpView, (BITMAP_WALL_WIDTH_PX * pB) / (ppm * dpr)) > 0;
   }
   private readonly bmpView: DungeonRadarView = { px: 0, py: 0, pz: 0, headingRad: 0, ppm: 1, half: 1, dpr: 1 };
 
@@ -324,9 +332,9 @@ export class DungeonRadarLayer {
    * Draws the map by vector for `view` (the bitmap's render source, and the unbaked-layer path); the caller's transform,
    * styles and line width come back exactly (the draw is wrapped in save / restore, and touches nothing when no tile is
    * in view). Returns the number of (tile, layer) groups drawn (tiles whose bounds reach the view circle, on a shown
-   * layer); each costs at most 4 canvas calls.
+   * layer); each costs at most 4 canvas calls. Lines are floored at `minLinePx` device px.
    */
-  drawVector(ctx: CanvasRenderingContext2D, view: DungeonRadarView): number {
+  drawVector(ctx: CanvasRenderingContext2D, view: DungeonRadarView, minLinePx = 1): number {
     const { px, py, pz, headingRad, ppm, half, dpr } = view;
     const cos = Math.cos(headingRad); const sin = Math.sin(headingRad);
     const circle = (half / ppm) * Math.SQRT2; // the square's bounding circle (metres): any heading
@@ -361,7 +369,7 @@ export class DungeonRadarLayer {
     const s = ppm * dpr;
     const a = s * cos; const b = -s * sin; const c = -s * sin; const d = -s * cos;
     ctx.setTransform(a, b, c, d, half * dpr - (a * px + c * py), half * dpr - (b * px + d * py));
-    const devPx = 1 / s;
+    const devPx = minLinePx / s; // the floor: `minLinePx` device px (1 by default; the bitmap render asks for more)
     const wallW = Math.max(WALL_W, devPx);
     const thinW = Math.max(THIN_W, devPx);
     for (let slot = 0; slot < slotCount; slot++) {

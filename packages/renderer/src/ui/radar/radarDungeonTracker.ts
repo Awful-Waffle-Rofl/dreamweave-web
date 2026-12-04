@@ -218,8 +218,9 @@ interface SchedulerGlobal {
 /**
  * DungeonLayerBuilderDeps.schedule for a browser: one slice per idle period, with the idle period's own timeRemaining.
  * A slice the browser forced after its timeout (a busy page has no idle time) gets FORCED_SLICE_MS so it still advances,
- * and the slices after it ask for a BUSY_TIMEOUT_MS deadline until one gets real idle time. Without requestIdleCallback (Safari) a slice runs after FALLBACK_SLICE_DELAY_MS with the same fixed budget:
- * the delay is never 0, or the slices would run back to back and starve the page. (Mirrors HudPrewarm's idleSchedule.)
+ * and the slices after it ask for a BUSY_TIMEOUT_MS deadline until one gets real idle time. Without requestIdleCallback
+ * (Safari) a slice runs after FALLBACK_SLICE_DELAY_MS with the same fixed budget: the delay is never 0, or the slices would
+ * run back to back and starve the page. (Mirrors HudPrewarm's idleSchedule.)
  */
 export function createSliceScheduler(
   g: SchedulerGlobal = globalThis as unknown as SchedulerGlobal,

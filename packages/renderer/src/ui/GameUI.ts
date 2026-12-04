@@ -13917,7 +13917,7 @@ export class GameUI {
     const f = this.squareRadarFrame;
     f.ringMeters = ringMeters;
     const d = this.squareRadarDungeon;
-    if (!layer) { f.dungeon = null; d.layer?.dispose?.(); d.layer = null as unknown as DungeonRadarLayer; return; } // the released layer's bitmap and baked paths can be freed
+    if (!layer) { f.dungeon = null; d.layer = null as unknown as DungeonRadarLayer; return; } // the tracker owns the layer's bitmap and disposes it on drop
     d.layer = layer; d.px = px; d.py = py; d.pz = pz;
     f.dungeon = d;
   }
@@ -13930,7 +13930,6 @@ export class GameUI {
   resetSquareRadarInputs(): void {
     this.squareRadarFrame.ringMeters = RING_DEFAULT_METERS;
     this.squareRadarFrame.dungeon = null;
-    this.squareRadarDungeon.layer?.dispose?.(); // the map bitmap goes with the reference
     this.squareRadarDungeon.layer = null as unknown as DungeonRadarLayer;
   }
 

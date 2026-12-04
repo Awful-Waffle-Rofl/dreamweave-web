@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  DungeonRadarLayer, BITMAP_MARGIN, BITMAP_MAX_SIDE, type Path2DLike, type BitmapLike,
+  DungeonRadarLayer, BITMAP_MARGIN, BITMAP_MAX_SIDE, BITMAP_WALL_WIDTH_PX, type Path2DLike, type BitmapLike,
 } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.js';
 import { layerOf, type DungeonMap, type DungeonMapCell, type DungeonMapPoly } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
 
@@ -20,7 +20,7 @@ class RecCtx {
   setTransform(...a: unknown[]) { this.ops.push(['setTransform', ...a]); }
   clearRect(...a: unknown[]) { this.ops.push(['clearRect', ...a]); }
   fill() { this.ops.push(['fill']); }
-  stroke() { this.ops.push(['stroke']); }
+  stroke() { this.ops.push(['stroke', this.lineWidth]); }
   drawImage(...a: unknown[]) { this.ops.push(['drawImage', ...a]); }
   n(op: string): number { return this.ops.filter((o) => o[0] === op).length; }
   last(op: string): unknown[] { const l = [...this.ops].reverse().find((o) => o[0] === op); return l ? l.slice(1) : []; }
@@ -196,6 +196,46 @@ describe('DungeonRadarLayer map bitmap', () => {
     const t = ctx.last('setTransform') as number[];
     // The blit scale a/pB: bitmap px per metre is below the view's, so the drawn scale is above 1 device px per bitmap px.
     expect(Math.hypot(t[0]!, t[1]!)).toBeGreaterThan(1);
+  });
+
+  describe('wall width in the bitmap render (Ruling U)', () => {
+    const wallCell = () => cellOf(1, 0, [floorPoly(0, 0, 20, 20),
+      { kind: 'wall', pts: [0, 0, 20, 0], z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [0, 10, 20, 10], z: 1, a: 0, b: 2 }]);
+    const strokeWidths = (g: RecCtx) => g.ops.filter((o) => o[0] === 'stroke').map((o) => o[1] as number);
+
+    it('is BITMAP_WALL_WIDTH_PX bitmap px (1.5), full and thin walls alike, where the metre widths are thinner', () => {
+      expect(BITMAP_WALL_WIDTH_PX).toBe(1.5);
+      const { layer, made } = rig(mapOf([wallCell()]));
+      const v = view({ px: 10, py: 10, ppm: 1.2, half: 240, dpr: 1 }); // 200-metre-ish zoom: 0.5 m is 0.6 px, 0.3 m is 0.36 px
+      layer.draw(asCtx(new RecCtx()), v);
+      const widths = strokeWidths(made[0]!.ctx);
+      expect(widths).toHaveLength(2); // thin, then full
+      const pB = v.ppm * v.dpr; // not capped: bitmap px per metre = the view's device px per metre
+      for (const w of widths) expect(w * pB).toBeCloseTo(BITMAP_WALL_WIDTH_PX, 9);
+    });
+
+    it('is 1.5 device px of the radar, not of the bitmap, when the size cap lowers the bitmap resolution', () => {
+      const { layer, made } = rig(mapOf([wallCell()]));
+      const v = view({ px: 10, py: 10, ppm: 0.9, half: 480, dpr: 3 }); // needs about 5100 px: capped at 2048; 1.5 px is 0.56 m, over the 0.5 m wall
+      layer.draw(asCtx(new RecCtx()), v);
+      const bmp = made[0]!;
+      expect(bmp.width).toBe(BITMAP_MAX_SIDE);
+      const pB = bmp.width / (2 * rvOf(v) * BITMAP_MARGIN); // the bitmap's own px per metre, below ppm * dpr
+      expect(pB).toBeLessThan(v.ppm * v.dpr);
+      for (const w of strokeWidths(bmp.ctx)) {
+        expect(w * pB).toBeCloseTo((BITMAP_WALL_WIDTH_PX * pB) / (v.ppm * v.dpr), 9); // bitmap px
+        expect(w * v.ppm * v.dpr).toBeCloseTo(BITMAP_WALL_WIDTH_PX, 9); // device px on screen
+      }
+    });
+
+    it('is a floor: a wall wider than that in metres keeps its width zoomed in, and drawVector keeps its 1 px floor', () => {
+      const { layer, made } = rig(mapOf([wallCell()]));
+      layer.draw(asCtx(new RecCtx()), view({ px: 10, py: 10, ppm: 20, half: 240, dpr: 1 })); // 0.5 m = 10 px, 0.3 m = 6 px
+      expect(strokeWidths(made[0]!.ctx)).toEqual([0.3, 0.5]);
+      const vec = new RecCtx();
+      rig(mapOf([wallCell()])).layer.drawVector(asCtx(vec), view({ px: 10, py: 10, ppm: 1.2, half: 240, dpr: 1 }));
+      for (const w of strokeWidths(vec)) expect(w * 1.2).toBeCloseTo(1, 9); // the vector draw is unchanged: one device px
+    });
   });
 
   it('the blit lands every map point where the vector draw puts it (rotation, offset, dpr, a player off the anchor)', () => {
