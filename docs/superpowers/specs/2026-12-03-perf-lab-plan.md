@@ -135,7 +135,7 @@ Ablations run within one build, in one session, as interleaved slices (the `spee
 - CLI:
 
 ```
-perf-ab --base <sha> --cand <sha> --scenarios <set|a,b> [--sessions 4] [--aa]
+perf-ab --base <sha> --cand <sha> --scenarios <set|a,b> [--sessions 4] [--aa]   # --sessions = PER ARM (min 3; 6+ for decisions)
         [--ablate a,b] [--no-pixels] [--serve build|dev] [--label L] [--budget-min 90]
 ```
 
@@ -207,6 +207,8 @@ perf-ab --base <sha> --cand <sha> --scenarios <set|a,b> [--sessions 4] [--aa]
 - Wave 1 (PR1, PR3, PR6a) runs as 3 parallel agents.
 - Wave 2 (PR2, PR4, PR5) runs in parallel too, but their live checks are serialized.
 - Then PR6, PR7, PR8.
+
+Statistics rules (PR6a review, 2026-12-03): `--sessions` is per arm; fewer than 3 sessions per arm is refused, fewer than 6 is flagged low-power. The noise floor needs at least 20 A/A pairs measured at the same sessions-per-arm, or the comparison is `not-comparable`. Pixels with no usable floor give the verdict `undecidable`. Reviewer calibration: the bootstrap CI alone over-reports at 2-4 sessions per arm (A/A false positives 32.8% / 9.9% / 6.8%); the CI-plus-floor conjunction held 0.9-2.9% at 3-8.
 
 ## 5. Invariants for fan-out
 
