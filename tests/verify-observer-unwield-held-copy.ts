@@ -15,9 +15,11 @@
  * record, so the ObjectBlobGate queued the delete for an object that never
  * comes back, and the copy stayed in the hand.
  *
- * Retail: CPhysicsObj::set_parent @ 00515a90 -> leave_world @ 005155a0 zeroes
- * the child's objcell_id, and a child is queued for destruction only with its
- * parent (CPhysicsObj::prepare_to_leave_visibility @ 00511f40).
+ * Retail: a held child sits in its holder's cell (CPhysicsObj::set_parent
+ * @ 00515a90 -> change_cell(parent->cell) -> enter_cell @ 00510ed0) and is
+ * queued for destruction only with its parent
+ * (CPhysicsObj::prepare_to_leave_visibility @ 00511f40). We keep no per-child
+ * cell, so a held item's objCellId is 0 and ObjectMaint judges the holder.
  *
  * The replay below drives the real ServerObjectManager, ObjectBlobGate and
  * PendingPlayScripts with ACE's observer message order (wield: ParentEvent,
@@ -155,7 +157,7 @@ describe('BUG.observer-unwield-held-copy', () => {
   beforeEach(() => { vi.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('a held item enters no cell of its own, whatever position ACE stamps on its create', () => {
+  it('a held item keeps no cell of its own (the holder\'s), whatever position ACE stamps on its create', () => {
     const o = observer();
     o.create(createData(HOLDER));
     o.create(heldItemCreate(SWORD, 1, 7));
@@ -222,6 +224,25 @@ describe('BUG.observer-unwield-held-copy', () => {
     expect(o.copies()).toEqual([]);
     expect(o.som.getObject(CLAWS_R)).toBeUndefined();
     expect(o.som.getObject(CLAWS_L)).toBeUndefined();
+    expect(o.som.getObject(SWORD)).toBeUndefined();
+  });
+
+  it('end to end with a stale cell forced on each held item (as a stale position could leave it): unequip after travelling still clears the hands', () => {
+    const o = observer();
+    o.create(createData(HOLDER));
+    o.wield(SWORD, 1, 3);
+    o.wield(CLAWS_R, 1, 7);
+    o.wield(CLAWS_L, 2, 8);
+    for (const g of [SWORD, CLAWS_R, CLAWS_L]) o.som.getObject(g)!.objCellId = CELL_A;
+    o.moveHolderTo(CELL_B, 20);
+    const inB = (c: number) => (c >>> 0) === CELL_B;
+    o.som.updateObjectMaint(inB, 100);
+    o.som.updateObjectMaint(inB, 140);
+    expect(o.copies()).toEqual([CLAWS_R, CLAWS_L, SWORD].sort());
+    o.unwield(CLAWS_R);
+    o.unwield(CLAWS_L);
+    o.unwield(SWORD);
+    expect(o.copies()).toEqual([]);
     expect(o.som.getObject(SWORD)).toBeUndefined();
   });
 

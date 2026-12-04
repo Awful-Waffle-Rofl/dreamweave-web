@@ -1355,9 +1355,11 @@ export class ServerObjectManager {
       blockRadius: 0,
       collisionHeight: 0,
       cellId: data.position ? (data.position.landblock & 0xFFFF) : 0xFFFF,
-      // CPhysicsObj::set_parent @ 00515a90 → leave_world @ 005155a0 zeroes the
-      // child's objcell_id: a parented object stands in no cell of its own,
-      // and ACE's create for a held item still carries the holder's position.
+      // A held child has no cell of its own here: retail puts it in its holder's
+      // cell (CPhysicsObj::set_parent @ 00515a90 -> change_cell(parent->cell) ->
+      // enter_cell @ 00510ed0), and we keep no per-child cell, so 0 means "the
+      // holder's". ACE's create for a held item carries a snapshot of the
+      // holder's position at that moment, which goes stale as the holder moves.
       objCellId: data.position && !data.physicsParentId ? (data.position.landblock >>> 0) : 0,
       // FAITHFUL.581 — public vital state, 0 until first PublicUpdateVital
       // broadcast for this guid.
@@ -2502,9 +2504,9 @@ export class ServerObjectManager {
       return null;
     };
     for (const obj of this.objects.values()) {
-      // A held item follows its holder alone: CPhysicsObj::set_parent @ 00515a90
-      // → leave_world @ 005155a0 left it in no cell, and a child is queued for
-      // destruction only with its parent (prepare_to_leave_visibility @ 00511f40).
+      // A held item follows its holder alone: its cell is the holder's, and a
+      // child is queued for destruction only with its parent
+      // (CPhysicsObj::prepare_to_leave_visibility @ 00511f40).
       // Reading its own cell (the holder's, as ACE's create stamped it) let the
       // item time out and be released while the holder, and the copy drawn on
       // it, stayed in view: its later DeleteObject then found no record and the
