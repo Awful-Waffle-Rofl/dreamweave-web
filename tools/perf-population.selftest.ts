@@ -5,7 +5,7 @@
  * Mutation mode: PERF_POPULATION_MUTANT=no-gate makes `comparable` always agree; MUST exit nonzero. The normal run requires that.
  */
 import { spawnSync } from 'node:child_process';
-import { comparable as realComparable, fingerprint, matchesExpect, readPopulationJs, readPopulationTask, settlePopulation, type Fingerprint, type PopObject } from './lib/population.ts';
+import { comparable as realComparable, fingerprint, matchesExpect, readPopulationJs, readPopulationTask, settleAndGate, settlePopulation, type Fingerprint, type PopObject } from './lib/population.ts';
 
 setTimeout(() => { console.error('selftest watchdog: still running after 30 s'); process.exit(1); }, 30_000).unref();
 const MUTANT = process.env.PERF_POPULATION_MUTANT ?? '';
@@ -87,6 +87,21 @@ async function main(): Promise<void> {
   let threw = false;
   try { await readPopulationTask({ evaluate: async () => null }); } catch { threw = true; }
   check('page task rejects a reply with no object list', threw);
+
+  // settleAndGate: the shared settle + expectation gate (perf-world-reset, perf-ablate --settle-population).
+  t = 0;
+  const gatePage = (objs: PopObject[]) => ({ evaluate: async () => ({ center: C, objects: objs }), waitForTimeout: async (ms: number) => { t += ms; } });
+  const expect40 = { radiusM: 30, byWcid: { '1234': 40, '143': 10 }, tolerancePct: 10 };
+  const g1 = await settleAndGate(gatePage(base), expect40, { radiusM: 30, timeoutMs: 60_000, now: () => t });
+  check('settleAndGate: a settled population within the expectation is ok', g1.ok && g1.settled && g1.reads === 2 && g1.fingerprint?.total === 50, JSON.stringify({ r: g1.reads, why: g1.reasons }));
+  const g2 = await settleAndGate(gatePage(crowd(40)), expect40, { radiusM: 30, timeoutMs: 60_000, now: () => t });
+  check('settleAndGate: a settled population outside the expectation is not ok and names the wcid', !g2.ok && g2.settled && /wcid 143: 0 vs expected 10/.test(g2.reasons.join()), JSON.stringify(g2.reasons));
+  check('settleAndGate: no expectation means settled is enough', (await settleAndGate(gatePage(crowd(40)), undefined, { radiusM: 30, timeoutMs: 60_000, now: () => t })).ok);
+  let flip = 0;
+  const flappingPage = { evaluate: async () => ({ center: C, objects: crowd(10 + (flip++ % 2) * 20) }), waitForTimeout: async (ms: number) => { t += ms; } };
+  t = 0;
+  const g3 = await settleAndGate(flappingPage, undefined, { radiusM: 30, timeoutMs: 30_000, now: () => t });
+  check('settleAndGate: a population that never settles is not ok', !g3.ok && !g3.settled && /did not settle within 30 s/.test(g3.reasons.join()), JSON.stringify(g3.reasons));
 
   if (!MUTANT) {
     const r = spawnSync('npx', ['tsx', process.argv[1]!], { encoding: 'utf8', timeout: 25_000, env: { ...process.env, PERF_POPULATION_MUTANT: 'no-gate' } });
