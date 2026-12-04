@@ -13099,6 +13099,20 @@ export class GameUI {
           if (!this.optionsSettings.stayInChatMode) {
             chatInput.blur();
           }
+        } else if (e.key === 'Enter') {
+          // Enter on an empty (or whitespace-only) chat line closes the
+          // chat entry: nothing to send, so leave chat mode and give the
+          // movement keys back. Applies even with Stay In Chat Mode on,
+          // since this is the keyboard way out of it. stopPropagation so
+          // the document keydown handler does not resolve this Enter to
+          // Begin Chat and refocus the input. A held Enter's auto-repeat
+          // is swallowed, so holding the key that opened chat does not
+          // close it again.
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.repeat) return;
+          chatInput.value = '';
+          chatInput.blur();
         } else if (e.key === 'Escape') {
           // FAITHFUL.360 — Escape from chat input dismisses the input
           // ONLY (matches retail). Pre-fix the keydown event continued
@@ -16341,6 +16355,13 @@ export class GameUI {
             send();
             e.preventDefault();
             e.stopPropagation();
+          } else if (e.key === 'Enter') {
+            // Empty Enter closes the entry, same as the main chat input.
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.repeat) return;
+            input.value = '';
+            input.blur();
           } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             // CORE.3.d — recall from THIS window's own history buffer
             // (same caret-to-end behavior as the main entry, FAITHFUL.368).
