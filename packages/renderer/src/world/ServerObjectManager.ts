@@ -4200,6 +4200,20 @@ export class ServerObjectManager {
   /** Coarse cull for {@link missileObjectSweep}: no server object's collision reaches further than this (m) from its origin. */
   private static readonly MISSILE_OBJECT_REACH = 20;
 
+  private readonly liveProjectileScratch: ServerObject[] = [];
+
+  /** The missiles in flight (tracked, with a mesh, body still Missile); one reused array. */
+  liveProjectileObjects(): readonly ServerObject[] {
+    const out = this.liveProjectileScratch;
+    out.length = 0;
+    for (const [guid, body] of this.projectiles) {
+      if ((body.state & PhysicsState.Missile) === 0) continue;
+      const obj = this.objects.get(guid);
+      if (obj?.mesh) out.push(obj);
+    }
+    return out;
+  }
+
   /** Check if an object is a tracked projectile. */
   isProjectile(guid: number): boolean {
     return this.projectiles.has(guid);
