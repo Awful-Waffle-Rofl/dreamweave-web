@@ -11,6 +11,12 @@
  * fewer than LOW_POWER_BELOW (6) per arm carry `lowPower: true`. The noise floor must be measured at the
  * same sessions-per-arm as the comparison it is applied to; compareArms refuses a mismatch.
  *
+ * A 20-pair floor (the minimum) sits roughly 5-20% low at the median, and the measured false-positive rate
+ * stays at or below about 3.5% [obs reviewer probe]; use more pairs where the run budget allows.
+ *
+ * Medians of vsync-locked frame intervals are bucketed (16.7 ms steps) and blind to sub-16.7 ms effects, so
+ * perf-ab reports per-frame work/phase time (frameStep, phase ms) as its primary cost metric, not the rAF interval.
+ *
  * Every numeric input must be finite: NaN or Infinity throws instead of producing a silent verdict.
  */
 
@@ -61,7 +67,7 @@ export interface VerdictInput {
 export interface StatResult extends DiffResult {
   noiseFloorMs: number;
   verdict: Verdict;
-  /** Set when verdict is 'not-comparable' because of the statistics layer (floor n mismatch). */
+  /** Always set when verdict is 'not-comparable'. */
   reason?: string;
 }
 
@@ -124,11 +130,6 @@ function resample<T>(xs: readonly T[], rnd: () => number): T[] {
 export interface DiffOptions {
   seed: number;
   iters?: number;
-  /**
-   * SELFTEST MUTATION HOOK ONLY. 'frame' resamples pooled frames instead of sessions, which ignores
-   * autocorrelation; production callers must never set it.
-   */
-  resampleUnit?: 'session' | 'frame';
 }
 
 /**
@@ -148,26 +149,20 @@ export function diffOfMedians(base: SessionFrames, cand: SessionFrames, opts: Di
   const deltaMs = median(c) - median(b);
   const rnd = mulberry32(opts.seed);
   const deltas = new Array<number>(iters);
-  if (opts.resampleUnit === 'frame') {
-    const bf = base.flat();
-    const cf = cand.flat();
-    for (let i = 0; i < iters; i++) deltas[i] = median(resample(cf, rnd)) - median(resample(bf, rnd));
-  } else {
-    for (let i = 0; i < iters; i++) deltas[i] = median(resample(c, rnd)) - median(resample(b, rnd));
-  }
+  for (let i = 0; i < iters; i++) deltas[i] = median(resample(c, rnd)) - median(resample(b, rnd));
   return {
     deltaMs,
     ci95: [percentile(deltas, 2.5), percentile(deltas, 97.5)],
-    lowPower: base.length < LOW_POWER_BELOW || cand.length < LOW_POWER_BELOW,
+    lowPower: Math.min(base.length, cand.length) < LOW_POWER_BELOW,
   };
 }
 
 /** Noise floor = 95th percentile of |A/A delta| over A/A pairs, measured at a stated sessions-per-arm. */
 export function noiseFloor(
   aaDeltasMs: readonly number[],
-  opts: { sessionsPerArm: number; minPairs?: number },
+  opts: { sessionsPerArm: number },
 ): NoiseFloor {
-  const minPairs = opts.minPairs ?? DEFAULT_MIN_AA_PAIRS;
+  const minPairs = DEFAULT_MIN_AA_PAIRS;
   if (!Number.isInteger(opts.sessionsPerArm) || opts.sessionsPerArm < MIN_SESSIONS_PER_ARM) {
     throw new Error(`noiseFloor sessionsPerArm must be an integer >= ${MIN_SESSIONS_PER_ARM}, got ${opts.sessionsPerArm}`);
   }
@@ -193,8 +188,10 @@ export function verdict(v: VerdictInput): Verdict {
 }
 
 /**
- * Diff, floor and verdict in one call, in the shape perf-ab result JSON stores. The floor must have been
- * measured at the same sessions-per-arm as both arms, otherwise the verdict is 'not-comparable'.
+ * Diff, floor and verdict in one call, in the shape perf-ab result JSON stores. The floor is re-validated here
+ * (it may be hand-built or read from JSON). A floor measured at n sessions per arm is conservative for larger
+ * arms, so the SMALLER arm must have at least floor.sessionsPerArm sessions; otherwise the verdict is
+ * 'not-comparable' with a reason. Fewer than MIN_SESSIONS_PER_ARM in either arm throws.
  */
 export function compareArms(
   base: SessionFrames,
@@ -202,14 +199,24 @@ export function compareArms(
   floor: NoiseFloor,
   opts: DiffOptions & { pixels?: PixelEvidence; comparable?: boolean },
 ): StatResult {
+  finite(floor.value, 'floor.value');
+  if (floor.value < 0) throw new Error(`floor.value must be >= 0, got ${floor.value}`);
+  if (!Number.isInteger(floor.pairs) || floor.pairs < DEFAULT_MIN_AA_PAIRS) throw new Error(`floor.pairs must be an integer >= ${DEFAULT_MIN_AA_PAIRS}, got ${floor.pairs}`);
+  if (!Number.isInteger(floor.sessionsPerArm) || floor.sessionsPerArm < MIN_SESSIONS_PER_ARM) {
+    throw new Error(`floor.sessionsPerArm must be an integer >= ${MIN_SESSIONS_PER_ARM}, got ${floor.sessionsPerArm}`);
+  }
   const d = diffOfMedians(base, cand, opts);
-  if (base.length !== floor.sessionsPerArm || cand.length !== floor.sessionsPerArm) {
+  const smaller = Math.min(base.length, cand.length);
+  if (opts.comparable === false) {
+    return { ...d, noiseFloorMs: floor.value, verdict: 'not-comparable', reason: 'comparability gate (population/world) failed' };
+  }
+  if (smaller < floor.sessionsPerArm) {
     return {
       ...d,
       noiseFloorMs: floor.value,
       verdict: 'not-comparable',
-      reason: `noise floor measured at ${floor.sessionsPerArm} sessions per arm, arms have ${base.length} and ${cand.length}`,
+      reason: `noise floor measured at ${floor.sessionsPerArm} sessions per arm, but the smaller arm has only ${smaller}`,
     };
   }
-  return { ...d, noiseFloorMs: floor.value, verdict: verdict({ ...d, noiseFloorMs: floor.value, pixels: opts.pixels, comparable: opts.comparable }) };
+  return { ...d, noiseFloorMs: floor.value, verdict: verdict({ ...d, noiseFloorMs: floor.value, pixels: opts.pixels }) };
 }

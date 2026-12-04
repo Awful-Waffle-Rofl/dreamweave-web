@@ -5,7 +5,7 @@
  * Mutation mode: PERF_STATS_MUTANT=no-floor|frame-resample applies the named mutant to the code under test
  * and runs the same checks, which MUST then exit nonzero.
  *   no-floor        compareArms is handed a noise floor of 0 (equivalent to deleting the floor clause)
- *   frame-resample  the bootstrap resamples pooled frames instead of sessions
+ *   frame-resample  the bootstrap resamples pooled frames instead of sessions (built locally in this file)
  * The normal run also asserts that each mutant makes its guard fail, so the guards cannot rot silently.
  *
  * Fixtures: per-session offset plus AR(1) frames (phi 0.9, strongly autocorrelated). A frame-level
@@ -35,10 +35,10 @@ function gauss(rnd: () => number): number {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd());
 }
 
-interface Fixture { sessionSd: number; center: number; quantise: boolean; drift: number; }
+interface Fixture { sessionSd: number; center: number; quantise: boolean; drift: number; dither?: number; }
 const SIMPLE: Fixture = { sessionSd: 0.4, center: 16, quantise: false, drift: 0 };
-/** Larger session spread, vsync-quantised frames (16.7 ms steps) and a slow drifting baseline. */
-const REALISTIC: Fixture = { sessionSd: 1.5, center: 28, quantise: true, drift: 2 };
+/** Larger session spread, vsync-quantised frames (16.7 ms steps) centred near the 25 ms bucket boundary with per-frame dither, so session medians straddle buckets, plus a slow drifting baseline. */
+const REALISTIC: Fixture = { sessionSd: 1.5, center: 25, quantise: true, drift: 2, dither: 1 };
 
 function makeArm(rnd: () => number, shiftMs: number, n: number, fx: Fixture, frames = 150): SessionFrames {
   const out: SessionFrames = [];
@@ -49,7 +49,7 @@ function makeArm(rnd: () => number, shiftMs: number, n: number, fx: Fixture, fra
     const fr: number[] = [];
     for (let i = 0; i < frames; i++) {
       x = 0.9 * x + gauss(rnd) * 0.5;
-      let v = fx.center + shiftMs + offset + x + fx.drift * Math.sin(phase + (i / frames) * Math.PI);
+      let v = fx.center + shiftMs + offset + x + fx.drift * Math.sin(phase + (i / frames) * Math.PI) + (fx.dither ? (rnd() - 0.5) * 2 * fx.dither : 0);
       if (fx.quantise) v = Math.max(1, Math.round(v / 16.7)) * 16.7;
       fr.push(v);
     }
@@ -59,10 +59,22 @@ function makeArm(rnd: () => number, shiftMs: number, n: number, fx: Fixture, fra
 }
 
 const ITERS = 200;
-const cmp = (base: SessionFrames, cand: SessionFrames, floor: NoiseFloor, seed: number) =>
-  compareArms(base, cand, MUTANT === 'no-floor' ? { ...floor, value: 0 } : floor, {
-    seed, iters: ITERS, resampleUnit: MUTANT === 'frame-resample' ? 'frame' : 'session',
-  });
+/** Frame-level mutant, built locally: the same estimator but resampling pooled frames, which ignores autocorrelation. */
+function frameLevelDiff(base: SessionFrames, cand: SessionFrames, seed: number) {
+  const rnd = mulberry32(seed);
+  const bf = base.flat();
+  const cf = cand.flat();
+  const pick = (xs: number[]) => xs.map(() => xs[Math.floor(rnd() * xs.length)]);
+  const deltas = Array.from({ length: ITERS }, () => median(pick(cf)) - median(pick(bf)));
+  return { deltaMs: median(sessionMedians(cand)) - median(sessionMedians(base)), ci95: [percentile(deltas, 2.5), percentile(deltas, 97.5)] as [number, number] };
+}
+const cmp = (base: SessionFrames, cand: SessionFrames, floor: NoiseFloor, seed: number) => {
+  if (MUTANT === 'frame-resample') {
+    const d = frameLevelDiff(base, cand, seed);
+    return { ...d, verdict: verdict({ ...d, noiseFloorMs: floor.value }) };
+  }
+  return compareArms(base, cand, MUTANT === 'no-floor' ? { ...floor, value: 0 } : floor, { seed, iters: ITERS });
+};
 
 function measuredFloor(n: number, fx: Fixture, seed: number): NoiseFloor {
   const rnd = mulberry32(seed);
@@ -111,6 +123,7 @@ check('CI-coverage guard: A/A CI covers 0 in >=93% (n=6)', coverGuardPass, `cove
 const FLOORR = measuredFloor(4, REALISTIC, 900003);
 const aaReal = trials(100, 0, 500000, 4, REALISTIC, FLOORR);
 check('realistic fixture (sd 1.5, vsync-quantised, drift): A/A neutral in >=95/100 (n=4)', (aaReal.counts.neutral ?? 0) >= 95, `floor ${FLOORR.value.toFixed(2)} ms ${JSON.stringify(aaReal.counts)}`);
+check('realistic fixture floor is > 0 (session medians straddle buckets)', FLOORR.value > 0, `floor ${FLOORR.value.toFixed(2)} ms`);
 const powReal = trials(100, 2, 600000, 4, REALISTIC, FLOORR);
 console.log(`     info: realistic fixture power at +2 ms, n=4: ${JSON.stringify(powReal.counts)}`);
 
@@ -129,7 +142,7 @@ if (!MUTANT) {
   let frameCover = 0;
   for (let t = 0; t < 60; t++) {
     const rnd = mulberry32(400000 + t);
-    const r = diffOfMedians(makeArm(rnd, 0, 6, SIMPLE), makeArm(rnd, 0, 6, SIMPLE), { seed: 31 + t, iters: ITERS, resampleUnit: 'frame' });
+    const r = frameLevelDiff(makeArm(rnd, 0, 6, SIMPLE), makeArm(rnd, 0, 6, SIMPLE), 31 + t);
     if (r.ci95[0] <= 0 && r.ci95[1] >= 0) frameCover++;
   }
   check('mutant frame-resample trips the CI-coverage guard', frameCover < 0.93 * 60, `covered ${frameCover}/60`);
@@ -189,7 +202,18 @@ if (!MUTANT) {
   check('noiseFloor returns value/pairs/sessionsPerArm', nf.pairs === 20 && nf.sessionsPerArm === 4 && Math.abs(nf.value - percentile([1, 1, 1, 1, 5, ...Array(15).fill(0)], 95)) < 1e-9);
   const rnd = mulberry32(21);
   const r = compareArms(makeArm(rnd, 0, 5, SIMPLE, 50), makeArm(rnd, 3, 5, SIMPLE, 50), nf, { seed: 2 });
-  check('floor at n=4 vs arms at n=5 is not-comparable with a reason', r.verdict === 'not-comparable' && /4 sessions per arm.*5 and 5/.test(r.reason ?? ''), r.reason);
+  check('floor at n=4 vs arms 5 and 5 is accepted (floor conservative for larger n)', r.verdict !== 'not-comparable');
+  const r65 = compareArms(makeArm(rnd, 0, 6, SIMPLE, 50), makeArm(rnd, 3, 5, SIMPLE, 50), { ...nf, sessionsPerArm: 5 }, { seed: 2 });
+  check('6-vs-5 against a floor at 5 is accepted; lowPower keyed to the smaller arm', r65.verdict !== 'not-comparable' && r65.lowPower === true);
+  const rSmall = compareArms(makeArm(rnd, 0, 4, SIMPLE, 50), makeArm(rnd, 3, 6, SIMPLE, 50), { ...nf, sessionsPerArm: 5 }, { seed: 2 });
+  check('4-vs-6 against a floor at 5 is not-comparable with a reason', rSmall.verdict === 'not-comparable' && /only 4/.test(rSmall.reason ?? ''), rSmall.reason);
+  throws('2-vs-6 against a floor at 3 is refused', () => compareArms(makeArm(rnd, 0, 2, SIMPLE, 50), makeArm(rnd, 0, 6, SIMPLE, 50), { ...nf, sessionsPerArm: 3 }, { seed: 2 }), /at least 3 sessions/);
+  const rg = compareArms(makeArm(rnd, 0, 5, SIMPLE, 50), makeArm(rnd, 0, 5, SIMPLE, 50), nf, { seed: 2, comparable: false });
+  check('comparable:false is not-comparable with a reason', rg.verdict === 'not-comparable' && !!rg.reason);
+  const a5 = makeArm(rnd, 0, 5, SIMPLE, 50);
+  throws('hand-built floor with 3 pairs is refused', () => compareArms(a5, a5, { value: 1, pairs: 3, sessionsPerArm: 3 }, { seed: 1 }), /floor\.pairs/);
+  throws('hand-built floor with sessionsPerArm 2 is refused', () => compareArms(a5, a5, { value: 1, pairs: 20, sessionsPerArm: 2 }, { seed: 1 }), /floor\.sessionsPerArm/);
+  throws('hand-built floor with NaN value is refused', () => compareArms(a5, a5, { value: NaN, pairs: 20, sessionsPerArm: 3 }, { seed: 1 }), /floor\.value/);
 }
 
 // verdict rules
