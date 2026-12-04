@@ -71,6 +71,8 @@ interface Entry {
   thin: Path2DLike | null;
   /** The cell's bounding circle (landblock metres): centre and radius. */
   cx: number; cy: number; r: number;
+  /** Index of the cell's layer in `layerList` (resolved once, at bake time). */
+  slot: number;
   /** Draw number that last collected it (dedupes a cell that sits in several buckets). */
   stamp: number;
 }
@@ -86,15 +88,26 @@ export class DungeonRadarLayer {
   private readonly rows: number;
   private readonly buckets: Entry[][];
   private readonly layerList: number[];
-  private readonly layerSlot: Map<number, number>;
   /** Per layer slot: the entries collected this draw (lengths reset, arrays reused). */
   private readonly visible: Entry[][];
   private frame = 0;
+  /** Tint-dependent state, recomputed only when the draw z changes (a standing player never recomputes). */
+  private lastPz = Number.NaN;
+  private readonly shown: boolean[];
+  private readonly floorCss: string[];
+  private readonly stairsCss: string[];
+  private readonly wallCss: string[];
+  /** How many times the tint state was recomputed (a perf probe for tests). */
+  tintRecomputes = 0;
 
   constructor(private readonly map: DungeonMap, makePath: () => Path2DLike = () => new Path2D()) {
     this.landblock = map.landblock;
     this.layerList = [...map.layers.keys()];
-    this.layerSlot = new Map(this.layerList.map((l, i) => [l, i]));
+    const layerSlot = new Map(this.layerList.map((l, i) => [l, i]));
+    this.shown = this.layerList.map(() => false);
+    this.floorCss = this.layerList.map(() => '');
+    this.stairsCss = this.layerList.map(() => '');
+    this.wallCss = this.layerList.map(() => '');
     this.visible = this.layerList.map(() => []);
     this.gx0 = Math.floor(map.minX / BUCKET);
     this.gy0 = Math.floor(map.minY / BUCKET);
@@ -102,16 +115,16 @@ export class DungeonRadarLayer {
     this.rows = Math.max(1, Math.floor(map.maxY / BUCKET) - this.gy0 + 1);
     this.buckets = Array.from({ length: this.cols * this.rows }, () => []);
     for (const cell of map.cells.values()) {
-      const e = this.bake(cell, makePath);
+      const e = this.bake(cell, makePath, layerSlot.get(cell.layer)!);
       const bx0 = Math.floor(cell.minX / BUCKET) - this.gx0; const bx1 = Math.floor(cell.maxX / BUCKET) - this.gx0;
       const by0 = Math.floor(cell.minY / BUCKET) - this.gy0; const by1 = Math.floor(cell.maxY / BUCKET) - this.gy0;
       for (let by = by0; by <= by1; by++) for (let bx = bx0; bx <= bx1; bx++) this.buckets[by * this.cols + bx]!.push(e);
     }
   }
 
-  private bake(cell: DungeonMapCell, makePath: () => Path2DLike): Entry {
+  private bake(cell: DungeonMapCell, makePath: () => Path2DLike, slot: number): Entry {
     const e: Entry = {
-      cell, ground: null, stairs: null, walls: null, thin: null,
+      cell, slot, ground: null, stairs: null, walls: null, thin: null,
       cx: (cell.minX + cell.maxX) / 2, cy: (cell.minY + cell.maxY) / 2,
       r: Math.hypot(cell.maxX - cell.minX, cell.maxY - cell.minY) / 2, stamp: 0,
     };
@@ -130,7 +143,11 @@ export class DungeonRadarLayer {
     return e;
   }
 
-  /** Draws the map for `view`; returns the number of cells drawn (those in view on a shown layer). */
+  /**
+   * Draws the map for `view`; the caller's transform, styles and line width come back exactly (the draw is
+   * wrapped in save / restore, and touches nothing when no cell is in view). Returns the number of cells
+   * drawn (those in view on a shown layer).
+   */
   draw(ctx: CanvasRenderingContext2D, view: DungeonRadarView): number {
     const { px, py, pz, headingRad, ppm, half, dpr } = view;
     const stamp = ++this.frame;
@@ -140,7 +157,8 @@ export class DungeonRadarLayer {
     const slotCount = this.layerList.length;
     for (let i = 0; i < slotCount; i++) this.visible[i]!.length = 0;
     // Hidden layers are never collected.
-    const shown = this.shownLayers(pz);
+    if (pz !== this.lastPz) this.retint(pz);
+    const shown = this.shown;
 
     // Buckets the bounding circle touches.
     const bx0 = Math.max(0, Math.floor((px - circle) / BUCKET) - this.gx0);
@@ -156,7 +174,7 @@ export class DungeonRadarLayer {
           if (e.stamp === stamp) continue;
           e.stamp = stamp;
           examined++;
-          const slot = this.layerSlot.get(e.cell.layer)!;
+          const slot = e.slot;
           if (!shown[slot]) continue;
           // The cell's bounding circle against the view square in the player's frame (north up: screen x is
           // east-ish, screen y south-ish; |rx|, |rz| bound it for any heading).
@@ -173,6 +191,7 @@ export class DungeonRadarLayer {
     if (!drawn) return 0;
 
     // One transform: world (x east, y north, landblock metres) -> device px, as projectBlip for dz = -(y - py).
+    ctx.save();
     const s = ppm * dpr;
     const a = s * cos; const b = -s * sin; const c = -s * sin; const d = -s * cos;
     ctx.setTransform(a, b, c, d, half * dpr - (a * px + c * py), half * dpr - (b * px + d * py));
@@ -182,32 +201,31 @@ export class DungeonRadarLayer {
     for (let slot = 0; slot < slotCount; slot++) {
       const list = this.visible[slot]!;
       if (!list.length) continue;
-      const tint = shown[slot]!;
-      const wallCss = css(KINDS.wall, tint);
-      ctx.fillStyle = css(KINDS.floor, tint);
+      ctx.fillStyle = this.floorCss[slot]!;
       for (let i = 0; i < list.length; i++) { const p = list[i]!.ground; if (p) ctx.fill(p as unknown as Path2D); }
-      ctx.fillStyle = css(KINDS.stairs, tint);
+      ctx.fillStyle = this.stairsCss[slot]!;
       for (let i = 0; i < list.length; i++) { const p = list[i]!.stairs; if (p) ctx.fill(p as unknown as Path2D); }
-      ctx.strokeStyle = wallCss;
+      ctx.strokeStyle = this.wallCss[slot]!; // full and thin walls share a colour
       ctx.lineWidth = thinW;
       for (let i = 0; i < list.length; i++) { const p = list[i]!.thin; if (p) ctx.stroke(p as unknown as Path2D); }
-      ctx.strokeStyle = wallCss;
       ctx.lineWidth = wallW;
       for (let i = 0; i < list.length; i++) { const p = list[i]!.walls; if (p) ctx.stroke(p as unknown as Path2D); }
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.restore();
     return drawn;
   }
 
-  private readonly shownScratch: Array<{ mul: number; grey: boolean } | null> = [];
-  /** Per layer slot: its tint, or null when `layerTint` hides it (z is the draw z). */
-  private shownLayers(z: number): Array<{ mul: number; grey: boolean } | null> {
-    const out = this.shownScratch;
-    out.length = this.layerList.length;
+  /** Per layer slot: whether `layerTint` shows it at draw z `z`, and its three colours (strings built here, not per frame). */
+  private retint(z: number): void {
+    this.lastPz = z;
+    this.tintRecomputes++;
     for (let i = 0; i < this.layerList.length; i++) {
       const t = layerTint(z, this.layerList[i]!, false);
-      out[i] = t === 'hidden' ? null : t;
+      this.shown[i] = t !== 'hidden';
+      if (t === 'hidden') continue;
+      this.floorCss[i] = css(KINDS.floor, t);
+      this.stairsCss[i] = css(KINDS.stairs, t);
+      this.wallCss[i] = css(KINDS.wall, t);
     }
-    return out;
   }
 }

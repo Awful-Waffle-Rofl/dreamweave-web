@@ -31,6 +31,9 @@ type Call = { op: string; args: unknown[] };
 class StubCtx {
   calls: Call[] = [];
   private fs = ''; private ss = ''; lineWidth = 1;
+  private stack: Array<[string, string, number]> = [];
+  save() { this.calls.push({ op: 'save', args: [] }); this.stack.push([this.fs, this.ss, this.lineWidth]); }
+  restore() { this.calls.push({ op: 'restore', args: [] }); const t = this.stack.pop(); if (t) [this.fs, this.ss, this.lineWidth] = t; }
   get fillStyle() { return this.fs; } set fillStyle(v: string) { this.fs = v; this.calls.push({ op: '=fillStyle', args: [v] }); }
   get strokeStyle() { return this.ss; } set strokeStyle(v: string) { this.ss = v; this.calls.push({ op: '=strokeStyle', args: [v] }); }
   styles(op: '=fillStyle' | '=strokeStyle') { return this.calls.filter((c) => c.op === op).map((c) => c.args[0] as string); }
@@ -130,16 +133,47 @@ describe('DungeonRadarLayer', () => {
     expect(layer.draw(ctxOf(new StubCtx()), view({ px: 15, py: 15, pz: 30 }))).toBe(9);
   });
 
-  it('transform set once per draw, reset once after', () => {
+  it('transform set once per draw, inside save / restore', () => {
     const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
     const ctx = new StubCtx();
     layer.draw(ctxOf(ctx), view({ px: 20, py: 20 }));
     const first = ctx.calls.findIndex((c) => c.op === 'fill' || c.op === 'stroke');
     const st = ctx.calls.map((c, i) => (c.op === 'setTransform' ? i : -1)).filter((i) => i >= 0);
-    expect(st).toHaveLength(2);
+    expect(st).toHaveLength(1);
     expect(st[0]!).toBeLessThan(first);
-    expect(st[1]).toBe(ctx.calls.length - 1);
-    expect(ctx.calls[st[1]!]!.args).toEqual([1, 0, 0, 1, 0, 0]);
+    expect(ctx.calls.findIndex((c) => c.op === 'save')).toBeLessThan(st[0]!);
+    expect(ctx.ops('save')).toHaveLength(1);
+    expect(ctx.ops('restore')).toHaveLength(1);
+    expect(ctx.calls[ctx.calls.length - 1]!.op).toBe('restore');
+  });
+
+  it('gives the caller its styles and line width back; touches nothing when no cell is in view', () => {
+    const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
+    const ctx = new StubCtx();
+    ctx.fillStyle = 'red'; ctx.strokeStyle = 'blue'; ctx.lineWidth = 7;
+    layer.draw(ctxOf(ctx), view({ px: 20, py: 20 }));
+    expect([ctx.fillStyle, ctx.strokeStyle, ctx.lineWidth]).toEqual(['red', 'blue', 7]);
+    const far = new StubCtx();
+    expect(layer.draw(ctxOf(far), view({ px: 5000, py: 5000 }))).toBe(0);
+    expect(far.calls).toHaveLength(0);
+  });
+
+  it('recomputes tint colours only when pz changes', () => {
+    const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
+    expect(layer.tintRecomputes).toBe(0);
+    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0 }));
+    expect(layer.tintRecomputes).toBe(1);
+    // Same pz, even with a different position and heading: no recompute.
+    layer.draw(ctxOf(new StubCtx()), view({ px: 21, py: 19, pz: 0, headingRad: 1 }));
+    layer.draw(ctxOf(new StubCtx()), view({ px: 22, py: 20, pz: 0 }));
+    expect(layer.tintRecomputes).toBe(1);
+    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 6 }));
+    expect(layer.tintRecomputes).toBe(2);
+    // The recomputed colours are the ones for the new pz (a floor one layer below: darkened).
+    const ctx = new StubCtx();
+    layer.draw(ctxOf(ctx), view({ px: 20, py: 20, pz: 6 }));
+    expect(ctx.styles('=fillStyle')[0]).toBe('rgba(72, 86, 101, 0.24)');
+    expect(layer.tintRecomputes).toBe(2);
   });
 
   it('no allocation per draw', () => {
@@ -172,6 +206,15 @@ describe('DungeonRadarLayer', () => {
       expect(got.x).toBeCloseTo(want.x, 6);
       expect(got.y).toBeCloseTo(want.y, 6);
     }
+    // dpr 2: the same projectBlip point, scaled by 2 (pins the half * dpr translation).
+    for (const [h, dEast, dNorth] of cases) {
+      const ctx = new StubCtx();
+      layer.draw(ctxOf(ctx), { ...v(h), dpr: 2 });
+      const got = applyTransform(ctx.ops('setTransform')[0]!.args, px + dEast, py + dNorth);
+      const want = projectBlip(dEast, -dNorth, h, 50, 100)!;
+      expect(got.x).toBeCloseTo(want.x * 2, 6);
+      expect(got.y).toBeCloseTo(want.y * 2, 6);
+    }
     // Pinned directly: above centre means smaller canvas y.
     for (const [h, dEast, dNorth] of [[0, 0, 10], [Math.PI / 2, 10, 0]] as const) {
       const ctx = new StubCtx();
@@ -195,6 +238,13 @@ describe('DungeonRadarLayer', () => {
     expect(d).toBeCloseTo(-2, 9);
     // 0.5 m and 0.3 m, floored at one device pixel (0.5 world units at ppm*dpr = 2).
     expect(widths).toEqual([0.5, 0.5]);
+    // Zoomed in (ppm >= 4, dpr 1): one device pixel is under the metre widths, so those apply: thin 0.3, wall 0.5.
+    const ctx4 = new StubCtx();
+    const w4: number[] = [];
+    const orig4 = ctx4.stroke.bind(ctx4);
+    ctx4.stroke = (p: unknown) => { w4.push(ctx4.lineWidth); orig4(p); };
+    layer.draw(ctxOf(ctx4), view({ px: 5, py: 5, ppm: 4, half: 90, dpr: 1 }));
+    expect(w4).toEqual([0.3, 0.5]);
   });
 
   it('map colours are the pinned ones, tinted by layerTint on top', () => {
@@ -210,7 +260,8 @@ describe('DungeonRadarLayer', () => {
     const ctx = new StubCtx();
     new DungeonRadarLayer(mapOf([cell]), pathFactory().make).draw(ctxOf(ctx), view({ px: 5, py: 5, pz: 0 }));
     expect(ctx.styles('=fillStyle')).toEqual(['rgba(120, 144, 168, 0.24)', 'rgba(155, 176, 110, 0.38)']);
-    expect(ctx.styles('=strokeStyle')).toEqual(['rgba(169, 188, 207, 1)', 'rgba(169, 188, 207, 1)']);
+    // Full and thin walls share a colour, assigned once per layer.
+    expect(ctx.styles('=strokeStyle')).toEqual(['rgba(169, 188, 207, 1)']);
     // A floor one layer below the player (d = 6): darkened by 40%, mul 0.6.
     const below = new StubCtx();
     new DungeonRadarLayer(mapOf([cell]), pathFactory().make).draw(ctxOf(below), view({ px: 5, py: 5, pz: 6 }));
