@@ -330,7 +330,11 @@ function chase(c: Chase): ChaseResult {
 }
 
 const P0 = { x: OX + 50, y: OY + 50 };
-/** We run 4 m/s at the creature for 2.5 s and stop (10 m on); the server's view of us trails by up to 1.1 s. */
+/**
+ * We run 4 m/s at the creature for 2.5 s and stop (10 m on); the server's view of us trails by up to 1.1 s.
+ * (A runner of this harness is never collided: at 8 m/s and up a 2.5 s run carries us onto or past the chaser's
+ * spawn, so the capped sweep below stops short of it instead.)
+ */
 const runAtAndStop = (t: number) => ({ x: P0.x, y: P0.y - 4 * Math.min(t, 2.5) });
 const PACK = [{ x: 50, y: 30 }, { x: 51.5, y: 29 }, { x: 48.5, y: 29.5 }];
 
@@ -565,11 +569,15 @@ describe('review: a held step and a placed blip in RemotePhysicsObject (F4, F5)'
 
 // -- Review round 2 --
 
-/** Frames whose move jumped (over 0.3 m) along a segment passing more than 5 cm inside our body. */
-function jumpsThroughUs(path: { x: number; y: number }[], player: (t: number) => { x: number; y: number }): number {
+/**
+ * Frames whose move jumped (over 0.3 m) along a segment passing more than 5 cm inside our body. With
+ * `fromOutside`, only jumps that start outside that depth count (see the capped sweep).
+ */
+function jumpsThroughUs(path: { x: number; y: number }[], player: (t: number) => { x: number; y: number }, fromOutside = false): number {
   let through = 0;
   for (let i = 1; i < path.length; i++) {
     const me = player((i + 1) / 60), a = path[i - 1], b = path[i];
+    if (fromOutside && Math.hypot(a.x - me.x, a.y - me.y) < CONTACT - 0.05) continue;
     const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
     if (len2 <= 0.09) continue;
     const u = Math.max(0, Math.min(1, ((me.x - a.x) * dx + (me.y - a.y) * dy) / len2));
@@ -634,5 +642,58 @@ describe('review round 2: the creature grid is taken again when a body moves by 
     rule.reset = () => { resets++; reset(); };
     som.clear();
     expect(resets).toBe(1);
+  });
+});
+
+// -- Hardening --
+
+/** Frames where a chaser more than 5 cm inside us moved more than 1 mm deeper (measured from where we now are). */
+function pressesIntoUs(path: { x: number; y: number }[], player: (t: number) => { x: number; y: number }): number {
+  let n = 0;
+  for (let i = 1; i < path.length; i++) {
+    const me = player((i + 1) / 60);
+    const before = Math.hypot(path[i - 1].x - me.x, path[i - 1].y - me.y), after = Math.hypot(path[i].x - me.x, path[i].y - me.y);
+    if (after < CONTACT - 0.05 && after < before - 1e-3) n++;
+  }
+  return n;
+}
+
+describe('hardening: a pack chasing a runner who stops 8 m short of their spawn, 3 - 20 m/s', () => {
+  for (const v of [3, 5, 8, 12, 16, 20]) {
+    for (const coarse of [false, true]) {
+      it(`${v} m/s${coarse ? ', ACE-stepped server' : ''}: none jumps through us or ends inside us`, () => {
+        // From y 50 to y 38 (the pack spawns about y 29 - 30), at v m/s.
+        const player = (t: number) => ({ x: P0.x, y: P0.y - v * Math.min(t, 12 / v) });
+        const on = chase({ player, attacks: true, coarse, chasers: PACK, rule: true });
+        // This harness's runner is never collided: at 3 m/s we run into a chaser already standing at us and
+        // overlap it by our own move (0.75 m deep), and its blip from there, starting almost at our centre, has
+        // no side of us to keep to. What the rule owns is the chaser's move: from outside us it never jumps
+        // through us, it never goes deeper into us, and once we stand still none is left inside us.
+        const stop = 12 / v;
+        for (const path of on.path) {
+          expect(jumpsThroughUs(path, player, true)).toBe(0);
+          expect(pressesIntoUs(path, player)).toBe(0);
+          path.forEach((p, i) => {
+            const t = (i + 1) / 60;
+            if (t > stop + 1) expect(Math.hypot(p.x - P0.x, p.y - player(t).y) - CONTACT).toBeGreaterThan(-0.01);
+          });
+        }
+      });
+    }
+  }
+});
+
+describe('hardening: a blip from a body it touches that does not cross it', () => {
+  it('is left as the server placed it', () => {
+    const me = { x: OX + 50, y: OY + 50 };
+    const som = rig(() => me);
+    const rule = remoteBodyContact(som);
+    // Touching us from the south; the blip goes 2 m west and a little south, away from us.
+    const obj = spawn(som, 0x80000b41, 50, 50 - CONTACT - 0.001);
+    expect(rule.place(obj, { x: OX + 48, y: OY + 50 - CONTACT - 0.3 })).toBeNull();
+    // Control: the same blip carried across us is stopped at us.
+    const across = rule.place(obj, { x: OX + 50, y: OY + 52 });
+    expect(across).not.toBeNull();
+    expect(across!.y - OY).toBeLessThan(50);
   });
 });
