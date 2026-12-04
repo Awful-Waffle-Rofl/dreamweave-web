@@ -99,6 +99,8 @@ export interface PerfScenario {
   notes?: string;
 }
 
+/** The slack the boom pin allows below the wanted boom (judgePins), and the check rule allows above the far-limit-reachable one. */
+export const BOOM_TOLERANCE_M = 1e-6;
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const NUM = '-?\\d+(?:\\.\\d+)?';
 export const TELEPORT_RE = new RegExp(`^@teleloc 0x[0-9A-Fa-f]{8} \\[${NUM} ${NUM} ${NUM}\\] ${NUM} ${NUM} ${NUM} ${NUM}$`);
@@ -150,6 +152,12 @@ export function validateScenario(raw: unknown): string[] {
   if (isNum(raw.heading) && raw.heading === 360) e.add('heading', 'must be below 360 (0 = north)');
   num(e, 'pitch', raw.pitch, -90, 90);
   num(e, 'cameraDistance', raw.cameraDistance, 0, 1000);
+  if (isNum(raw.pitch) && isNum(raw.cameraDistance) && raw.pitch >= -90 && raw.pitch <= 90) {
+    // The pin zooms by wheel notches and retail's far limit stops it (judgePins' 'far-limit'): a boom past farLimitBoom at this pitch can never be pinned.
+    // That is the limit itself; the notches stop at or below it (the first live run's zoom stopped at 10.036 m of 11.007 m), so a boom just under it may still fall short.
+    const reach = farLimitBoom((raw.pitch * Math.PI) / 180);
+    if (raw.cameraDistance > reach + BOOM_TOLERANCE_M) e.add('cameraDistance', `${raw.cameraDistance} is past the far-limit-reachable boom at pitch ${raw.pitch} (${reach.toFixed(3)} m, retail's CAMERA_FAR_LIMIT): the zoom stops short of it, so the pin could never hold it`);
+  }
   if (typeof raw.preset !== 'string' || !GFX_PRESET_ORDER.includes(raw.preset as GfxPreset)) e.add('preset', `must be one of ${GFX_PRESET_ORDER.join(', ')}`);
   if (raw.notes !== undefined && typeof raw.notes !== 'string') e.add('notes', 'must be a string');
 
@@ -400,7 +408,7 @@ export function judgePins(s: PerfScenario, st: PinState): PinReport {
   add('dayGroup', g, st.group, st.group?.pinned === true && (typeof g === 'number' ? st.group.index === g : st.group.name === g));
   const wantVisible = (total: number): number => (s.pins.skyEmitters === 'hidden' ? 0 : total);
   add('skyEmitters', s.pins.skyEmitters, st.sky, st.sky !== null && st.sky.visible === wantVisible(st.sky.total));
-  const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - 1e-6;
+  const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - BOOM_TOLERANCE_M;
   add('cameraDistance', s.cameraDistance, st.boom, boomOk, typeof st.boom === 'number' && s.cameraDistance > farLimitBoom((s.pitch * Math.PI) / 180) ? 'far-limit' : undefined);
   add('heading', s.heading, st.yaw, st.yaw !== null && Math.abs(wrapPi(st.yaw - yawForCompass(s.heading))) < 1e-3);
   add('pitch', s.pitch, st.pitch === null ? null : (st.pitch * 180) / Math.PI, st.pitch !== null && Math.abs((st.pitch * 180) / Math.PI - s.pitch) < 0.1);

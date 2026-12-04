@@ -651,7 +651,7 @@ describe('AutoPlayHud status section', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
     const doc = win.document as Document;
-    const hud = createAutoPlayHud(doc, doc.body, { setFight: () => {}, setPatrol: () => {} });
+    const hud = createAutoPlayHud(doc, doc.body, { setRun: () => {} });
     hud.setVisible(true);
     const root = doc.getElementById(AUTO_HUD_ROOT_ID) as HTMLElement;
     const trayIn = root.querySelector('.dwap-tray-in') as HTMLElement;
@@ -659,7 +659,7 @@ describe('AutoPlayHud status section', () => {
     const head = status.querySelector('.dwap-status-head') as HTMLButtonElement;
     const body = status.querySelector('.dwap-status-body') as HTMLElement;
     const lines = () => [...body.querySelectorAll('.dwap-status-line')].map((d) => d.textContent);
-    // Below the Fight and Patrol toggles, in the same menu.
+    // Below the Attack and Nav switches, in the same panel.
     expect([...trayIn.children].map((e) => e.className)).toEqual(['dwap-toggles', 'dwap-status']);
     expect(trayIn.querySelector('.dwap-toggles .dwap-fight')).not.toBeNull();
     expect(head.textContent).toContain(AUTO_STATUS.header);

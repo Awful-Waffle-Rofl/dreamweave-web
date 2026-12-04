@@ -2,7 +2,7 @@
  * perf-ablate - cost attribution by object kind (plan: docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 3 and PR4).
  *
  *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-ms 400]
- *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--json]
+ *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json]
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *
  * One login, `gotoScenarioTask` (the scenario's pins), then ONE standing-still session of interleaved slices: base, ablation, base, ablation ...
@@ -15,13 +15,16 @@
  * Writes <runs-dir>/<label>/ablate.json (default runs dir /home/danie/perf-lab/runs).
  *
  * Exit codes (the perf-lab convention, tools/lib/perf-preflight.ts): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
- * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the teleport never landed, a pin did not
+ * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the page renders on a software rasteriser
+ * (SwiftShader, llvmpipe, Microsoft Basic Render Driver: tools/lib/perf-renderer.ts), the teleport never landed, a pin did not
  * hold, the population did not settle or match, or a row was refused; 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
  *
  * LIVE WIRING (plan section 5): the live path runs under `runLive` (tools/lib/perf-preflight.ts): the live-stack lock and the vitest lock first, then the
  * preflight (Windows idle time, bridge sessions, acclient.exe, ports), then the session; the lock is held until the session is closed. The preflight
  * facts are recorded in ablate.json. `--settle-population` runs the population lib's settle and expectation gate (perf-world-reset's) after the teleport
- * and before the first slice, and records the settled fingerprint. A live run still needs, from the caller, a muted attached Edge (--mute-audio) and
+ * and before the first slice, and records the settled fingerprint. `--attended` is for the OWNER at the machine: the preflight's Windows-idle minimum becomes 0
+ * (every other check still runs) and `attended: true` is recorded in ablate.json and the summary, so a number taken with a person at the keyboard is never
+ * mistaken for an unattended one. The WebGL renderer string, canvas size and DPR are recorded too, with the base work ms per frame. A live run still needs, from the caller, a muted attached Edge (--mute-audio) and
  * AC_DW_FILES_DIR_BROWSER in Windows spelling.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,6 +37,7 @@ import {
 } from './lib/perf-ablate-lib.ts';
 import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
+import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinReport } from './lib/perf-scenario.ts';
 
@@ -56,6 +60,8 @@ export interface AblateOptions {
   json: boolean;
   /** Run perf-world-reset's settle and expectation gate after the teleport and before the first slice (the population lib's settleAndGate). */
   settlePopulation: boolean;
+  /** The owner is at the machine: the preflight's idle minimum is 0 (everything else still runs) and the run is marked `attended`. */
+  attended: boolean;
 }
 
 export const EXIT_USAGE = 64;
@@ -123,7 +129,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'list', 'settle-population'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'list', 'settle-population', 'attended'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
@@ -161,6 +167,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
     json: flags.get('json') === true,
     settlePopulation: flags.get('settle-population') === true,
+    attended: flags.get('attended') === true,
   };
 }
 
@@ -171,6 +178,12 @@ export interface AblateResult {
   scenario: string;
   at: string;
   options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean };
+  /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
+  attended: boolean;
+  /** The WebGL renderer, canvas size and DPR read AFTER the teleport, the pins and the tier settle: the state the slices ran in (a software renderer is refused before any slice). */
+  renderer: RendererRecord;
+  /** The same read taken right after login, before the teleport (the software check runs on it first). A change between the two is logged as a warning. */
+  rendererAtLogin: RendererRecord;
   /** What the numbers mean. */
   notes: string[];
   primaryMetric: string;
@@ -182,6 +195,8 @@ export interface AblateResult {
   pinsHeldAtEnd: boolean;
   noiseFloors: AblateAnalysis['noiseFloors'];
   baseSlices: number;
+  /** Base work ms per frame: the median over the base slices of each slice's median work (perf-stats). The scale the deltas sit against. */
+  baseWorkMs: number;
   ablations: Record<string, AblationRow & { describe: string }>;
 }
 
@@ -194,6 +209,8 @@ const NOTES = [
   'kinds whose roots are top-level scene children (pooled scenery, statics and buildings, server objects, terrain pools, the retail sky) shed their matrix walk AND their draw submission; particles and the Veil are nested and shed only the submission.',
   'objects.anim stubs ALL of ServerObjectManager.updateAnimations: creature sequences, the local player\'s animation, remote physics, projectiles and default animations. objects.anim.remote keeps the local player\'s.',
   'known limitation: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (indistinguishable from the ablation\'s own hide); objects.hidden is protected because its revert has the game re-derive visibility.',
+  'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. For a remote object the replacement hides the mesh and skips the real call (the real call would set visible true and the hidden-subtree matrix skip would then walk the stale subtree in the stream phase), so the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost, plus every per-frame consumer that gates on mesh.visible (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
+  'renderer is the WebGL renderer string (UNMASKED_RENDERER_WEBGL), canvas size and DPR the run measured on; a software rasteriser is refused. baseWorkMs is the base work ms per frame, the scale the deltas sit against. attended: true means the owner was at the machine (idle minimum 0).',
   'sceneDiff is every scene node that differed between before-apply and after-revert (informational: a live scene changes by itself); restore is the check that refuses.',
 ];
 
@@ -228,10 +245,27 @@ async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: Per
 async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, session: LiveSession): Promise<RunOutcome> {
   const ablations: Ablation[] = opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
+  // The page is in the world after the login: read the renderer FIRST, so a software rasteriser is refused before the teleport and the tier settle.
+  const rendererAtLogin = await readRenderer(session.page);
+  deps.log(`[perf-ablate] renderer ${formatRenderer(rendererAtLogin)}`);
+  const refuseSoftware = (r: RendererRecord): boolean => {
+    if (!r.software) return false;
+    deps.log(`[perf-ablate] the page renders on a software rasteriser (${r.gpu}): frame times say nothing about a real GPU, so the run is refused (attach a hardware-GPU browser)`);
+    return true;
+  };
+  if (refuseSoftware(rendererAtLogin)) return { result: null, exitCode: EXIT_REFUSED };
+  if (rendererAtLogin.gpu === 'unknown') deps.log('[perf-ablate] warning: the context exposes no WEBGL_debug_renderer_info, so the renderer is unverified (a masked renderer is recorded, not refused)');
+  if (opts.attended) deps.log('[perf-ablate] ATTENDED: the preflight idle minimum is 0 (the owner is at the machine); every other check still ran');
   const { arrived, report } = await deps.goto(session.page, scenario);
   if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
   for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
+  // Read again now that the teleport, the pins and the tier settle are done: the canvas size and pixel ratio can change with them (the tier rows, a resize).
+  const renderer = await readRenderer(session.page);
+  if (refuseSoftware(renderer)) return { result: null, exitCode: EXIT_REFUSED };
+  const changed = rendererChanges(rendererAtLogin, renderer);
+  if (changed.length) deps.log(`[perf-ablate] warning: the renderer record changed between login and the settled scenario (${changed.join('; ')}); ablate.json carries both reads, the slices ran in the second`);
+  else deps.log(`[perf-ablate] renderer unchanged after the tier settle`);
   let population: AblateResult['population'] = null;
   if (opts.settlePopulation) {
     const g = await deps.settle(session.page, scenario);
@@ -263,8 +297,8 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
-    notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
-    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, ablations: rows,
+    attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
+    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
@@ -278,7 +312,11 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
 /** One line per ablation (and the work-time floor), for the terminal. */
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
-  const lines = [`perf-ablate ${r.scenario} (${r.label}): ${r.options.slices} slices per arm, primary metric ${r.primaryMetric}, within-session floor ${f ? f.value.toFixed(3) : '?'} ms`];
+  const lines = [
+    `perf-ablate ${r.scenario} (${r.label})${r.attended ? ' ATTENDED (the owner was at the machine; preflight idle minimum 0)' : ''}: ${r.options.slices} slices per arm, primary metric ${r.primaryMetric}, within-session floor ${f ? f.value.toFixed(3) : '?'} ms`,
+    `  renderer ${formatRenderer(r.renderer)}`,
+    `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
+  ];
   for (const [name, row] of Object.entries(r.ablations)) {
     if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED: ${row.reason}`); continue; }
     const w = row.work;
@@ -303,12 +341,14 @@ export interface DefaultDepsContext {
   env?: NodeJS.ProcessEnv;
   /** Lock paths and command stubs for runLive (a test points the locks at temp paths); `ports` defaults to `preflightPorts(argv, env)`. */
   live?: PreflightOpts & LockOpts;
+  /** --attended: the preflight's idle minimum is 0; every other check stays. */
+  attended?: boolean;
 }
 
 export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = {}): PerfAblateDeps {
   const ports = ctx.live?.ports ?? preflightPorts(ctx.argv, ctx.env);
   return {
-    runLive: liveRunner({ ...ctx.live, ports }),
+    runLive: liveRunner({ ...ctx.live, ports, ...(ctx.attended ? { idleMinSecs: 0 } : {}) }),
     closeOwnPages: async () => { const { closeOwnPages } = await import('./lib/game-session.ts'); await closeOwnPages(); },
     openSession: openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s),
     settle: (p, s) => settleAndGate(p, s.population.expect, { radiusM: s.population.expect?.radiusM ?? SETTLE_DEFAULT_RADIUS_M, timeoutMs: SETTLE_TIMEOUT_MS }),
@@ -323,8 +363,8 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   }
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
-  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--json] | --list'); return EXIT_USAGE; }
-  const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log, { argv }));
+  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] | --list'); return EXIT_USAGE; }
+  const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log, { argv, attended: opts.attended }));
   if (result) {
     if (opts.json) console.log(JSON.stringify(result, null, 2));
     else for (const l of formatSummary(result)) console.log(l);

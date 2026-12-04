@@ -219,7 +219,8 @@ describe('replay agreement (the judgePins computations)', () => {
       expect(Math.abs((s.pitch * Math.PI) / 180 - pitchRad) * (180 / Math.PI)).toBeLessThan(0.1);
     }
     for (const boom of [0, 0.5, 4.8333333, 6.4, 6.409999, 10.4349, 14.0000001]) {
-      const s = buildScenario({ ...state({ cameraDistance: boom }), name: 'v', at: AT }) as any;
+      // pitch -45 degrees: every boom here is within the far limit there (21.09 m), so the floor is what is under test, not the far-limit cap
+      const s = buildScenario({ ...state({ cameraDistance: boom, pitchRad: -Math.PI / 4 }), name: 'v', at: AT }) as any;
       expect(s.cameraDistance).toBeLessThanOrEqual(boom);
       expect(boom - s.cameraDistance).toBeLessThan(0.01 + 1e-9);
     }
@@ -405,6 +406,26 @@ describe('a boom retail could not reach at the captured pitch (F2 residual)', ()
     expect(notes).toContain(`stops at or below ~${stop} m`);
     expect(h.lines.some((l) => l.includes('will not replay at this pitch') && l.includes(`${stop} m`))).toBe(true);
     expect(validateScenario(JSON.parse(h.files[0].text))).toEqual([]);
+    // the file records the reachable boom, not the captured one: validateScenario refuses a boom past the far limit, and the pin could never hold it
+    expect((JSON.parse(h.files[0].text) as { cameraDistance: number }).cameraDistance).toBe(Math.floor(farLimitBoom(0) * 100) / 100);
+    expect(notes).toContain('the file records that reachable boom instead');
+  });
+  it('a captured boom past the limit is capped at the reachable one in buildScenario, and a reachable one is kept as captured', () => {
+    expect(buildScenario({ ...state({ cameraDistance: 14.61, pitchRad: 0 }), name: 'v', at: AT }).cameraDistance).toBe(10.44);
+    expect(buildScenario({ ...state({ cameraDistance: 9.876, pitchRad: 0 }), name: 'v', at: AT }).cameraDistance).toBe(9.87);
+    expect(buildScenario({ ...state({ cameraDistance: 14, pitchRad: (-45 * Math.PI) / 180 }), name: 'v', at: AT }).cameraDistance).toBe(14);
+  });
+  it('sweeping raw pitches (rounding to 0.01 degree moves the far limit) a capped capture always validates, for a far boom and for a boom just inside the limit', () => {
+    let capped = 0;
+    for (let d = -95; d <= 95; d += 0.0137) {
+      const pitchRad = (d * Math.PI) / 180;
+      for (const boom of [1000, farLimitBoom(pitchRad) + 0.004, farLimitBoom(pitchRad) - 0.004]) {
+        const s = buildScenario({ ...state({ cameraDistance: boom, pitchRad }), name: 'v', at: AT });
+        expect(validateScenario(s), `pitch ${d} boom ${boom}`).toEqual([]);
+        if ((s.cameraDistance as number) < boom) capped++;
+      }
+    }
+    expect(capped).toBeGreaterThan(1000); // the sweep exercises the cap, not just reachable booms
   });
   it('a reachable boom (14 m at -45 degrees; the default view) has no warning', () => {
     for (const [boom, pitchDeg] of [[14, -45], [6.4, 0], [farLimitBoom(0) - 0.01, 0]]) {

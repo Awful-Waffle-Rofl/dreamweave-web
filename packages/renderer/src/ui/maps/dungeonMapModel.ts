@@ -165,17 +165,34 @@ export function farthestPair(pts: number[]): [number, number] {
   return [a, b];
 }
 
-/** The whole dungeon (UB Dungeon.LoadCells): every interior cell of the landblock, by layer. Null when it has none. */
-export function buildDungeonMap(landblock: number, src: DungeonMapSource): DungeonMap | null {
+/** A slice stops once this many ms or fewer remain (the next cell would not fit a frame's idle time). */
+export const SLICE_MIN_REMAINING_MS = 2;
+
+/**
+ * The map built in time slices (the radar builds a big dungeon without a long task; the UB window runs it to completion
+ * through buildDungeonMap). Each step does at least one cell, then more while `timeRemaining()` is above
+ * SLICE_MIN_REMAINING_MS, so a step overruns its budget by at most one cell. The first step also lists the landblock's
+ * cells (src.cellIds). Returns 'pending' until every cell is done, then the finished map (null when it has no cells);
+ * stepping a finished builder returns that result again.
+ */
+export interface DungeonMapBuilder {
+  step(timeRemaining: () => number): DungeonMap | null | 'pending';
+}
+
+export function createDungeonMapBuilder(landblock: number, src: DungeonMapSource): DungeonMapBuilder {
   const cells = new Map<number, DungeonMapCell>();
   const layers = new Map<number, DungeonMapCell[]>();
   let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
-  for (const id of src.cellIds(landblock)) {
+  let ids: number[] | null = null;
+  let next = 0;
+  let result: DungeonMap | null | undefined;
+
+  const addCell = (id: number): void => {
     let g: DungeonCellGeometry | null = null;
     try { g = src.cell(id); } catch { g = null; }
-    if (!g) continue;
+    if (!g) return;
     const c = buildDungeonCell(id, g);
-    if (!c.polys.length) continue;
+    if (!c.polys.length) return;
     cells.set(id, c);
     const l = layers.get(c.layer);
     if (l) l.push(c); else layers.set(c.layer, [c]);
@@ -186,10 +203,36 @@ export function buildDungeonMap(landblock: number, src: DungeonMapSource): Dunge
       }
     }
     minZ = Math.min(minZ, c.z); maxZ = Math.max(maxZ, c.z);
-  }
-  if (!cells.size) return null;
-  const sorted = new Map([...layers].sort((a, b) => a[0] - b[0]));
-  return { landblock: landblock & 0xffff0000, cells, layers: sorted, minX, maxX, minY, maxY, minZ, maxZ };
+  };
+  const finish = (): DungeonMap | null => {
+    if (!cells.size) return null;
+    const sorted = new Map([...layers].sort((a, b) => a[0] - b[0]));
+    return { landblock: landblock & 0xffff0000, cells, layers: sorted, minX, maxX, minY, maxY, minZ, maxZ };
+  };
+
+  return {
+    step(timeRemaining) {
+      if (result !== undefined) return result;
+      if (ids === null) {
+        ids = src.cellIds(landblock);
+        if (timeRemaining() <= SLICE_MIN_REMAINING_MS) return 'pending'; // listing the cells used the slice
+      }
+      while (next < ids.length) {
+        addCell(ids[next++]!);
+        if (timeRemaining() <= SLICE_MIN_REMAINING_MS) break;
+      }
+      if (next < ids.length) return 'pending';
+      result = finish();
+      return result;
+    },
+  };
+}
+
+/** The whole dungeon (UB Dungeon.LoadCells): every interior cell of the landblock, by layer. Null when it has none. */
+export function buildDungeonMap(landblock: number, src: DungeonMapSource): DungeonMap | null {
+  const builder = createDungeonMapBuilder(landblock, src);
+  const done = (): number => Infinity; // never pending: runs to completion
+  return builder.step(done) as DungeonMap | null;
 }
 
 /**

@@ -22,6 +22,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
@@ -112,6 +113,8 @@ describe('GAP.36 — HUD vitals ornaments + radar frame (behavioral)', () => {
       render: (layoutId: number, parent: HTMLElement) => makeHandle(layoutId, parent),
       renderPanel: (layoutId: number, parent: HTMLElement) => makeHandle(layoutId, parent),
     };
+    // The square radar is the end-of-retail default now; the radar tests below pin the DAT disc radar, which the 1999 era keeps.
+    ui.setClientRules({ ...eraClientRules(null), squareRadar: false });
     ui.renderHUD();
   });
   afterAll(() => {

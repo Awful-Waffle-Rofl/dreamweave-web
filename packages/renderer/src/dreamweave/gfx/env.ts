@@ -53,6 +53,8 @@ export interface GfxWorldEnv {
   loadSetupModel(id: number): SetupModel | null;
   /** Every server object known now (ServerObjectManager.getAllObjects), or none before login. */
   serverObjects(): Iterable<ServerObject>;
+  /** The missiles in flight (ServerObjectManager.liveProjectileObjects: tracked projectiles that still have the Missile bit), or none. */
+  liveProjectiles(): Iterable<ServerObject>;
   /** The local player's model root, or null before it exists. */
   playerRoot(): THREE.Object3D | null;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
@@ -136,6 +138,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   sealedInterior: () => false,
   loadSetupModel: () => null,
   serverObjects: () => [],
+  liveProjectiles: () => [],
   playerRoot: () => null,
   ownItemUiEffects: () => undefined,
   skyObjects: () => null,
@@ -177,7 +180,7 @@ export interface GfxWorldEnvSources {
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
     readonly worldFogActive?: boolean };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
-  serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
+  serverObjects: () => { getAllObjects(): Map<number, ServerObject>; liveProjectileObjects?(): Iterable<ServerObject> } | null | undefined;
   playerRoot: () => THREE.Object3D | null | undefined;
   equipment: () => { getAll(): ReadonlyArray<{ id: number; uiEffects?: number }> } | null | undefined;
   /** SceneManager (its indoorView field). Absent: never indoors. */
@@ -216,6 +219,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     sealedInterior: () => src.skybox.isSealedInterior,
     loadSetupModel: (id) => src.setupModels.loadSetupModel(id),
     serverObjects: () => src.serverObjects()?.getAllObjects().values() ?? [],
+    liveProjectiles: () => src.serverObjects()?.liveProjectileObjects?.() ?? [],
     playerRoot: () => src.playerRoot() ?? null,
     skyObjects: () => src.skybox.skyObjectsGroup ?? null,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,

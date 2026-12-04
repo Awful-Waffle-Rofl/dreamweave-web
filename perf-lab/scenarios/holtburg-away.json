@@ -4,7 +4,7 @@
   "teleport": "@teleloc 0xA8B5000B [36 60 28] -0.9239 0 0 -0.3827",
   "heading": 315,
   "pitch": -8,
-  "cameraDistance": 12,
+  "cameraDistance": 10,
   "preset": "high",
   "tier": {
     "landscapeDrawDistance": 15,

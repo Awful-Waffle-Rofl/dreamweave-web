@@ -23,7 +23,7 @@
 import { FRAME_PHASES } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import {
   type NoiseFloor, type StatResult, type Verdict,
-  DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor,
+  DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor, sessionMedians,
 } from './perf-stats.ts';
 import {
   type FrameRecording, type RecordedFrame, costOf, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
@@ -260,6 +260,8 @@ export interface AblateAnalysis {
   noiseFloors: Record<string, { value: number; pairs: number; sessionsPerArm: number }>;
   ablations: Record<string, AblationRow>;
   baseSlices: number;
+  /** The base work ms per frame (the primary metric): the median over the base slices of each slice's median (perf-stats sessionMedians, the unit diffOfMedians compares). The scale the deltas sit against. */
+  baseWorkMs: number;
 }
 
 function ctxMedian(frames: readonly RecordedFrame[], key: 'drawCalls' | 'triangles'): number | null {
@@ -336,5 +338,6 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
     }
     rows[abl.name] = row;
   }
-  return { noiseFloors, ablations: rows, baseSlices: baseRecords.length };
+  const baseWorkMs = median(sessionMedians(baseRecords.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
+  return { noiseFloors, ablations: rows, baseSlices: baseRecords.length, baseWorkMs };
 }

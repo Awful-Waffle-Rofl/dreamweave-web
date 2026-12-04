@@ -7,7 +7,10 @@
  * and the real `FramePhaseTimer` with its phase order. Imitated, with the source each shape follows:
  *   - ServerObjectManager: `getAllObjects()` (world/ServerObjectManager.ts:1202), `localPlayerGuid`, `animatedObjects` (:777) and a PROTOTYPE method
  *     `updateAnimations(dt)` (:3187), which the frame loop calls as an instance method (main.ts:22041). A server mesh is named `server_<guid hex>_<name>`
- *     (:1487) and sits directly under the scene.
+ *     (:1487) and sits directly under the scene. EVERY frame the loop calls `updateInteriorVisibility` (main.ts:22541, ServerObjectManager.ts:2665), which
+ *     runs the private `applyVisibility` (:2309) on every object, the local player's included, and so rewrites each `mesh.visible` before the draw: the fake does
+ *     the same in `tick` (stream phase), which is what the first live run's objects.hidden ablation lost to. A mesh shown again after the scene walk
+ *     left its subtree stale is charged the forced subtree matrix update of HiddenSubtreeMatrixSkip's `visible` setter, at matrixPerNode per node.
  *   - GameUI: `container` (ui/GameUI.ts:1553) and the prototype method `updateHUD()` (:14084), called each frame (main.ts:22537).
  *   - SceneManager: `scene`, `camera`, `renderer`, `frameHook` (a field, null by default) and `render()` (scene/SceneManager.ts:362, :378, :384).
  *   - WebGLRenderer: `render(scene, camera)` on the prototype, `renderBufferDirect(camera, scene, geometry, material, object, group)` an OWN property (three),
@@ -46,7 +49,18 @@ export interface WorldSpec {
   classic?: boolean;
   /** Interior EnvCell meshes in loadedBuildingMeshes (they sit in that list beside the building fallbacks, LandblockObjectStreamer.ts:818). */
   cellMeshes?: number;
+  /** How many of the remote objects the game has culled (applyVisibility keeps their mesh hidden): the first live run had 4 of 10. */
+  culled?: number;
+  /** The WebGL renderer string the fake context answers for UNMASKED_RENDERER_WEBGL (a real GPU by default). */
+  gpu?: string;
+  /** The canvas drawing-buffer size and the window's devicePixelRatio the page reports. */
+  canvas?: { width: number; height: number };
+  dpr?: number;
+  /** The context has no WEBGL_debug_renderer_info extension (a masked renderer). */
+  maskedGpu?: boolean;
 }
+
+export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)';
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
@@ -60,7 +74,7 @@ export interface FakeWorld {
   scene: THREE.Scene;
   clock: () => number;
   som: {
-    getAllObjects(): Map<number, FakeObject>; updateAnimations(dt: number): void; applyVisibility(o: FakeObject): void;
+    getAllObjects(): Map<number, FakeObject>; updateAnimations(dt: number): void; applyVisibility(o: FakeObject): void; updateInteriorVisibility(): void;
     calls: number; animatedObjects: Map<number, { steps: number; update(dt: number): void }>; localPlayerGuid: number;
   };
   gameUI: { container: { style: { visibility: string }; tagName: string }; updateHUD(): void; calls: number };
@@ -92,6 +106,29 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     advance(FAKE_COSTS.matrixPerNode * matrixWalkVisits(this).visits);
     skipWalk.call(this, force);
   };
+  // HiddenSubtreeMatrixSkip's `visible` setter forces a subtree matrix update when a top-level child that the walk left stale is shown again
+  // (HiddenSubtreeMatrixSkip.ts:70-81): charge it where it happens, one matrixPerNode per node of the subtree (the child included). The setter's
+  // condition is read from the module's own marks (its STALE symbol, set by the walk that skipped the subtree), so a renamed mark fails loudly in the
+  // harness test rather than silently charging nothing. The scene's `childadded` hook (installed above) wraps first; this listener wraps its setter.
+  const chargedSetters = new WeakSet<THREE.Object3D>();
+  const countNodes = (o: THREE.Object3D): number => { let n = 1; for (const c of o.children) n += countNodes(c); return n; };
+  const chargeForcedWalk = (child: THREE.Object3D): void => {
+    if (chargedSetters.has(child)) return;
+    const d = Object.getOwnPropertyDescriptor(child, 'visible');
+    if (!d || !d.get || !d.set) return;
+    chargedSetters.add(child);
+    const get = d.get; const set = d.set;
+    Object.defineProperty(child, 'visible', {
+      ...d,
+      set(this: THREE.Object3D, v: boolean) {
+        const stale = Object.getOwnPropertySymbols(this).find((x) => x.description === 'acSubtreeStale');
+        if (v && !get.call(this) && stale && (this as unknown as Record<symbol, unknown>)[stale] === true) advance(FAKE_COSTS.matrixPerNode * countNodes(this));
+        set.call(this, v);
+      },
+    });
+  };
+  for (const c of scene.children) chargeForcedWalk(c);
+  scene.addEventListener('childadded', (e) => chargeForcedWalk((e as unknown as { child: THREE.Object3D }).child));
   const camera = new THREE.PerspectiveCamera();
   const add = (o: THREE.Object3D): void => { scene.add(o); };
 
@@ -121,7 +158,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (animated) animatedObjects.set(guid, new FakeAnimated());
   };
   addObject(ME, 'Perf Bench', 'player_character', true);
-  for (let i = 0; i < spec.objects; i++) { const guid = 0x80000000 + i; addObject(guid, `Drudge ${i}`, `server_${guid.toString(16)}_Drudge ${i}`, i < spec.animated); }
+  for (let i = 0; i < spec.objects; i++) {
+    const guid = 0x80000000 + i; addObject(guid, `Drudge ${i}`, `server_${guid.toString(16)}_Drudge ${i}`, i < spec.animated);
+    if (i < (spec.culled ?? 0)) { const o = objects.get(guid)!; o.hiddenByGame = true; o.mesh.visible = false; }
+  }
 
   class FakeServerObjectManager {
     localPlayerGuid = ME;
@@ -131,8 +171,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     calls = 0;
     animClock = 0;
     getAllObjects(): typeof objects { return this.objects; }
-    /** :2285 (private): the mesh is drawn unless the game hides or culls the object. */
+    /** :2309 (private): the mesh is drawn unless the game hides or culls the object. */
     applyVisibility(o: FakeObject): void { if (o.mesh) o.mesh.visible = !o.hiddenByGame; }
+    /** :2665, called once per frame by the loop (main.ts:22541): applyVisibility for EVERY object with a mesh. */
+    updateInteriorVisibility(): void { for (const o of this.objects.values()) { if (!o.mesh) continue; this.applyVisibility(o); } }
     updateProjectiles(_dt: number): void { /* :3649 */ }
     updateAnimations(dt: number): void {
       this.calls++; this.animClock += dt; advance(FAKE_COSTS.animBase);
@@ -150,8 +192,18 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const gameUI = new FakeGameUI();
 
+  const canvas = spec.canvas ?? { width: 1568, height: 775 };
   class FakeRenderer {
     info = { render: { calls: 0, triangles: 0 } };
+    /** three's `domElement` (the canvas) and `getContext()`: what the renderer record reads (WEBGL_debug_renderer_info, 0x9246 = UNMASKED_RENDERER_WEBGL). */
+    domElement = { width: canvas.width, height: canvas.height };
+    getPixelRatio(): number { return spec.dpr ?? 1; }
+    getContext(): { getExtension(n: string): unknown; getParameter(p: number): unknown } {
+      return {
+        getExtension: (n: string) => (n === 'WEBGL_debug_renderer_info' && !spec.maskedGpu ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null),
+        getParameter: (p: number) => (p === 0x9246 ? (spec.gpu ?? FAKE_GPU) : null),
+      };
+    }
     // three assigns renderBufferDirect in its constructor, so it is an OWN property.
     renderBufferDirect = (_camera: unknown, _scene: unknown, _geometry: unknown, _material: unknown, _object: unknown, _group: unknown): void => { this.info.render.calls++; this.info.render.triangles += 12; advance(FAKE_COSTS.draw); };
     render(s: THREE.Scene, cam: THREE.Camera): void {
@@ -175,6 +227,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   const framePhases = new FramePhaseTimer(() => clock, true);
   const win: Record<string, any> = {
+    devicePixelRatio: spec.dpr ?? 1,
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI,
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
@@ -197,6 +250,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     framePhases.mark(PHASE.physics);
     som.updateAnimations(1 / 60);
     framePhases.mark(PHASE.anim);
+    som.updateInteriorVisibility(); // main.ts:22541: every frame, before the draw, in the stream phase
+    framePhases.mark(PHASE.stream);
     gameUI.updateHUD();
     framePhases.mark(PHASE.hud);
     sceneManager.render();

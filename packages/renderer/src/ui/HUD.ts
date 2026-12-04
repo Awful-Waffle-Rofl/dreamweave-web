@@ -9,6 +9,7 @@
 import { CombatMode, VitalId } from '@ac/shared';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from './MapMarkers.js';
 import type { PlayerState } from '../player/PlayerState.js';
+import type { RadarDot } from './RadarBlips.js';
 
 export interface VitalBarState {
   /** Current value. */
@@ -156,7 +157,7 @@ export class HUD {
    * 65%), `shape` a RadarBlipShape (see RadarBlips.ts), `name` the tooltip
    * text when the mouse rests on the blip.
    */
-  radarDots: { dx: number; dz: number; color: string; guid: number; dy?: number; shape?: number; name?: string }[] = [];
+  radarDots: RadarDot[] = [];
 
   /** GUID of the currently selected target (for radar highlight ring). */
   selectedTargetGuid: number = 0;

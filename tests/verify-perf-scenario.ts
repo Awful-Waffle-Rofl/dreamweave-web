@@ -16,6 +16,7 @@ import {
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
+import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
 const SEEDS = ['a9b4-census', 'dungeon-1', 'holtburg-away', 'holtburg-town-view'];
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
@@ -128,6 +129,39 @@ describe('validateScenario rejects malformed files', () => {
     expect(bad((s) => { s.tier.adaptiveDegrade = 1; })[0]).toMatch(/^tier.adaptiveDegrade:/);
     expect(bad((s) => { s.population.expect = { radiusM: 60, byWcid: { x: 1 }, tolerancePct: 10 }; })[0]).toMatch(/key must be a decimal wcid/);
     expect(bad((s) => { s.population.expect = { radiusM: 60, byWcid: { 1234: 3 }, tolerancePct: 10 }; })).toEqual([]);
+  });
+  it('cameraDistance beyond the far-limit-reachable boom at the scenario\'s pitch is refused (the first live run pinned 12 at pitch -8 and got 10.036)', () => {
+    const reach = farLimitBoom((-8 * Math.PI) / 180);
+    expect(reach).toBeCloseTo(11.007, 3); // the limit; the live zoom stopped a notch short of it, at 10.036
+    const refused = bad((s) => { s.cameraDistance = 12; });
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatch(/^cameraDistance: 12 is past the far-limit-reachable boom at pitch -8 \(11\.007 m/);
+    expect(bad((s) => { s.cameraDistance = reach + 0.001; })[0]).toMatch(/^cameraDistance:/);
+    expect(bad((s) => { s.cameraDistance = reach; })).toEqual([]); // exactly the limit is not refused (the pin tolerates 1e-6)
+    expect(bad((s) => { s.cameraDistance = 10; })).toEqual([]);
+    expect(bad((s) => { s.cameraDistance = 0; })).toEqual([]); // 0 = the default boom
+    // the reach moves with the pitch, and the rule reads the scenario's own pitch: 12 m is past the limit at -8 (11.007) but within it at -20 (12.472) and past it at 0 (10.440)
+    expect(bad((s) => { s.pitch = -20; s.cameraDistance = 12; })).toEqual([]);
+    expect(bad((s) => { s.pitch = 0; s.cameraDistance = 12; })[0]).toMatch(/^cameraDistance: 12 is past the far-limit-reachable boom at pitch 0 \(10\.440 m/);
+  });
+  it('a boom the rule accepts is a boom the pin judge accepts when the zoom reaches the limit, and one it refuses fails the pin as far-limit', () => {
+    const reach = farLimitBoom((seed().pitch * Math.PI) / 180);
+    const base = runApply(seed(), fakeWindow());
+    const boomCheck = (boom: number, got: number) => judgePins({ ...seed(), cameraDistance: boom }, { ...base, boom: got }).checks.find((c) => c.pin === 'cameraDistance')!;
+    expect(validateScenario({ ...seed(), cameraDistance: 10 })).toEqual([]);
+    expect(boomCheck(10, 10.036250030825835).ok).toBe(true); // what the live zoom landed on
+    expect(validateScenario({ ...seed(), cameraDistance: 12 })).toHaveLength(1);
+    const c = boomCheck(12, reach); // the live run: want 12, the zoom stopped at the far limit
+    expect(c.ok).toBe(false);
+    expect(c.reason).toBe('far-limit');
+  });
+  it('every shipped scenario holds a boom the zoom can reach at its own pitch', () => {
+    for (const n of SEEDS) {
+      const sc = loadScenario(n);
+      expect(sc.cameraDistance, n).toBeLessThanOrEqual(farLimitBoom((sc.pitch * Math.PI) / 180) + 1e-6);
+    }
+    expect(loadScenario('holtburg-town-view').cameraDistance).toBe(10);
+    expect(loadScenario('holtburg-away').cameraDistance).toBe(10);
   });
   it('quaternion must be unit length and agree with the heading', () => {
     expect(bad((s) => { s.teleport = '@teleloc 0xA8B5000B [36 60 28] 0.5 0 0 -0.5'; })[0]).toMatch(/unit length/);

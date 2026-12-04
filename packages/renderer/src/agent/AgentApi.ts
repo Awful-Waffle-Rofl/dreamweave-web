@@ -37,6 +37,7 @@ import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './soci
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
+import { FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsStandTurn, rollingRadius, steerDt, stepHeading } from '../dreamweave/autoplay/steer.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
@@ -633,6 +634,13 @@ export interface WalkOptions {
    * jumpAcross 0, and the fallback searches (the search ladder, the wide search) carry no jumps.
    */
   noDrops?: boolean;
+  /**
+   * DreamWeave fork (auto-play Patrol outdoors): a leg of a route that goes on to the next point. A point to map
+   * coordinates on the landscape counts as reached within a run's reach (steer.ts rollingRadius), is never turned back for
+   * after being run past, is not slowed to a walk for, and the keys are left held on arrival (released by tick() after
+   * ROLL_HOLD_MS unless a walk takes over). Ignored indoors, on a drop or leap, for a following walk and for an object goal.
+   */
+  rolling?: boolean;
   /**
    * Follow the target (a player): walk to within `within` of them, stand while they are that near, and set off
    * again whenever they move off, until `durationMs` has passed. VirindiTank's Follow nav / UtilityBelt's
@@ -1708,6 +1716,15 @@ export class AgentApi {
   static readonly OVERSHOOT_PAST_M = 1;
   /** The last metres go at a walk when a run between two looks would land more than this short of `within` past the goal. */
   static readonly STRIDE_SLOW_MARGIN_M = 1;
+  /**
+   * DreamWeave fork (auto-play, set by the routine engine from the run's DreamWeaveSteerTurn setting): a walk steers at the
+   * client's turn rate (steer.ts stepHeading) instead of assigning the heading it wants every tick.
+   */
+  steerTurns = false;
+  /** When the walk last steered (host ms), for the time its next step covers; null: none yet. */
+  private steerAt: number | null = null;
+  /** A rolling leg arrived with W held: tick() lets go at `until` unless a walk has taken over (steer.ts ROLL_HOLD_MS). */
+  private rollHold: { until: number } | null = null;
   private lastDialogCount = 0;
   private dyingSeen = new Set<number>();
   /** Objects that left the client's world lately, by guid: their name, when, and whether they were seen to die. */
@@ -3463,7 +3480,7 @@ export class AgentApi {
    * task it runs as). Retail's Auto Target only selects the next attacker (AttackRequest.autoTarget); the chain is the
    * agent's own opt-in, so a tank's every kill needn't wait on a fresh ac_attack (Bulwark, Sclavus camp, 2026-10-16).
    */
-  private chain: { guid: number; opts: { height?: AttackHeightName; power?: number | 'bar' }; label: string } | null = null;
+  private chain: { guid: number; opts: { height?: AttackHeightName | 'bar'; power?: number | 'bar' }; label: string } | null = null;
   /** The chain's answer for the last kill it saw (several paths see one death): dead guid → its note. */
   private chainSaid: { dead: number; note: string } | null = null;
 
@@ -7492,6 +7509,7 @@ export class AgentApi {
     // sent three identical standing MoveToStates until the repeat cap dropped the rest.
     const own = !!this.task || AgentApi.STOP_RELEASES.some((k) => this.agentKeys.has(k)) || attacking || this.chain !== null;
     this.cancelTask('stopped');
+    this.rollHold = null;
     for (const k of AgentApi.STOP_RELEASES) this.key(k, false);
     // The server's approach to a melee target (its MoveTo after the attack request) runs on with no key held: letting go
     // of keys stopped nothing, and Bulwark ran on 16–19 m after stop_moving (Mountain Keep, 2026-10-16 16:57Z). Retail's
@@ -7815,6 +7833,48 @@ export class AgentApi {
     return { ok: false, message: `${s.name} not cast${tg && tg !== this.host.self()?.guid ? ` at ${this.nameOf(tg)}` : ''}: ${note}` };
   }
 
+  /** How long a cast waits for the server to put you in magic mode (the stance change it asked for) before giving up (ms). */
+  static readonly MAGIC_MODE_WAIT_MS = 5000;
+  /**
+   * A cast from outside magic mode asks for magic mode first and goes out only once the server has taken it: the
+   * client's mode is magic AND the mode the server last reported is magic (the stance change itself, AgentSelf.serverMode;
+   * a host that reports none is trusted on the client's mode). Never a fixed timer. A change already asked for (the
+   * attack path's own switch, a toggle) is waited for the same way, not asked again. `refused` says why not (the client
+   * refuses magic mode, or the server did, which puts the client back out of it, or it did not answer in
+   * MAGIC_MODE_WAIT_MS).
+   */
+  private enterMagicForCast(): { refused: string | null; waitedMs: number } | Promise<{ refused: string | null; waitedMs: number }> {
+    const settled = (): boolean => { const me = this.host.self(); return me?.combatMode === 'magic' && (!me.serverMode || me.serverMode === 'magic'); };
+    // Not an async function on purpose: a cast already in magic mode (or a host with no server stance, which takes the
+    // request as done) goes on in the same tick, as every cast did before this step existed. An extra await here let
+    // a cast queued behind this one reach the busy check before this one was sent (verify-stream-reports-2026-10-18-2030).
+    if (settled()) return { refused: null, waitedMs: 0 };
+    const t0 = this.host.now();
+    const entered = this.host.self()?.combatMode === 'magic';
+    if (!entered) {
+      const no = this.host.combatModeRefusal?.('magic');
+      if (no) return { refused: no, waitedMs: 0 };
+      this.host.setCombatMode('magic');
+      if (settled()) return { refused: null, waitedMs: this.host.now() - t0 };
+    }
+    return this.waitForMagicStance(entered, t0);
+  }
+
+  private async waitForMagicStance(enteredAtStart: boolean, t0: number): Promise<{ refused: string | null; waitedMs: number }> {
+    const settled = (): boolean => { const me = this.host.self(); return me?.combatMode === 'magic' && (!me.serverMode || me.serverMode === 'magic'); };
+    let entered = enteredAtStart;
+    const noCaster = (): string => (this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)');
+    for (let w = 0; w < AgentApi.MAGIC_MODE_WAIT_MS / 100; w++) {
+      if (settled()) return { refused: null, waitedMs: this.host.now() - t0 };
+      // A self() that is momentarily null (a frame with no position yet) is no verdict: keep waiting.
+      const mode = this.host.self()?.combatMode;
+      if (mode === 'magic') entered = true;
+      else if (mode !== undefined && entered) return { refused: `the server refused magic mode${noCaster()}`, waitedMs: this.host.now() - t0 };
+      await sleep(100);
+    }
+    return { refused: `the server didn't put you in magic mode in ${AgentApi.MAGIC_MODE_WAIT_MS / 1000} s${noCaster()}`, waitedMs: this.host.now() - t0 };
+  }
+
   /** Casts asked for and not yet answered (yours sent together): each waits for the one before (waitNotBusy). */
   private castCallsOpen = 0;
   /** One cast; `info` (the repeat's) learns whether it went out and what came back, and can stop it before it goes. */
@@ -7903,7 +7963,12 @@ export class AgentApi {
     // 2026-10-19 16:11:35Z); the same spells cast a few seconds later landed.
     const airWaited = this.host.bodyInAir?.() ? await this.waitLanded() : 0;
     if (this.host.bodyInAir?.()) return { ok: false, message: `${s.name} not cast: you are still in the air after ${(airWaited / 1000).toFixed(1)} s (a jump or a fall): the server refuses a cast in the air ("You can't do that while in the air!"). Cast once you land` };
-    const busyWaited = busyWaited0 + airWaited;
+    // The cast's own step into magic mode: the client's spell keys no longer enter it for you (retail casts only in
+    // magic mode, ClientCombatSystem::OnAction @ 0056d890), and the host's cast refuses outside it.
+    const modeStep = this.enterMagicForCast();
+    const modeWait = modeStep instanceof Promise ? await modeStep : modeStep;
+    if (modeWait.refused) return { ok: false, message: `${s.name} not cast: ${modeWait.refused}` };
+    const busyWaited = busyWaited0 + airWaited + modeWait.waitedMs;
     // It may have died while we waited.
     if (tg) { const why = gone(tg); if (why) return { ok: false, targetGone: true, message: why }; }
     // Or moved out of reach while we waited (the range was checked before the wait): said here, not sent for the bare
@@ -10208,6 +10273,12 @@ export class AgentApi {
     // task-done it read as the player's walk being cut off. Arcanist's walk_to Claude Bulwark got "walking to Claude
     // Bulwark: interrupted (replaced by walking to Claude Bulwark)": her routine's Follow walk, replaced by that very
     // walk_to, which went on and arrived (Sand Shallow, 2026-10-19 13:58:47Z; the hold had applied).
+    // A rolling leg's held run (WalkOptions.rolling) is for the next walk only: any other task lets go of it at once.
+    if (this.rollHold && extra.kind !== 'walk') {
+      this.rollHold = null;
+      this.key('KeyW', false);
+      this.key('ShiftLeft', false);
+    }
     this.taskStarting = true;
     try { this.cancelTask(`replaced by ${label}`); } finally { this.taskStarting = false; }
     const n = ++this.tasksStarted;
@@ -10904,6 +10975,13 @@ export class AgentApi {
     }
     // Following: the duration is the limit (standing beside the leader is not running out of time).
     const follow = opts.follow && targetGuid ? { durationMs: Math.min(Math.max(opts.follow.durationMs, 5000), AgentApi.WALK_MAX_MS), untilStopped: !!opts.follow.untilStopped } : null;
+    // A rolling leg (WalkOptions.rolling): a map-coordinate point that a route goes on from, never a range, a follow or a flee.
+    const rolling = !!opts.rolling && !!coords && !follow && !rangedWithin && !opts.flee;
+    // The run's speed (m/s) as measured between ticks while rolling, and the host time of the last measurement.
+    let rollSpeed = 0;
+    // When the body's position last changed (host ms): the real host's self() is the last SENT movement frame, about 1 Hz
+    // (MovementSync), so the metres between two changes cover the time between those changes, not one tick.
+    let rollMovedAt: number | null = null;
     // The way to a moving target planned again as it moves (a follow's, or a walk asked to track: WalkOptions.track).
     const tracks = !!follow || (!!opts.track && !!targetGuid);
     // Following until they stop: since when you have stood beside them, and where they stood then.
@@ -12038,6 +12116,10 @@ export class AgentApi {
       lastAt = me.g;
       /** How near the stretch run since the last tick came to `p` (horizontal metres). */
       const onTheWay = (p: { x: number; y: number }): number => Math.min(Math.hypot(p.x - me.g.x, p.y - me.g.y), segmentDistance(p, tickFrom, me.g));
+      if (rolling && moved > 0.05 && moved <= PORTAL_JUMP_M) {
+        if (!wasSlow && rollMovedAt !== null && now > rollMovedAt) rollSpeed = moved / ((now - rollMovedAt) / 1000);
+        rollMovedAt = now;
+      }
       if (moved <= PORTAL_JUMP_M) travelled += moved;
       if (underAttackFrom && moved <= PORTAL_JUMP_M) fledM = Math.max(fledM, Math.hypot(me.g.x - underAttackFrom.x, me.g.y - underAttackFrom.y));
       if (moved > PORTAL_JUMP_M && d > 50) {
@@ -12543,7 +12625,11 @@ export class AgentApi {
       // A player (a fellow) is reached on their floor whatever the range: "within=8" of Bulwark 6 m down through a floor
       // opening is not beside him, and "arrived" read as being with him while still on the floor above (Arcanist's
       // report, Mountain Keep, 2026-10-17 08:15Z).
-      let arrivedNow = rangedWithin && !goalIsPlayer ? Math.hypot(near, dz) <= within : near <= within && Math.abs(dz) < AgentApi.FLOOR_APART_M;
+      // A rolling leg on the landscape (WalkOptions.rolling) reaches its point a run's reach early (steer.ts rollingRadius), so the
+      // turn toward the next point is made before it, and the run is never turned back for it or slowed to a walk for it.
+      const rolls = rolling && !jumping && !feats.drops.length && !feats.jumps && (me.s.cell & 0xffff) < 0x100 && ((goalLocal()?.cell ?? me.s.cell) & 0xffff) < 0x100;
+      const arriveWithin = rolls ? rollingRadius(within, rollSpeed) : within;
+      let arrivedNow = rangedWithin && !goalIsPlayer ? Math.hypot(near, dz) <= within : near <= arriveWithin && Math.abs(dz) < AgentApi.FLOOR_APART_M;
       // Gone well past it between two looks (a slow frame at a run, or it walking toward you): turn back for it, not
       // "arrived (9.1 m away, run past it a little)" with the fellow 12 m off on the next observe (Arcanist to Bulwark,
       // Mountain Keep, 2026-10-16 16:44:22Z and 16:46:29Z). OVERSHOOT_TURNS times, then the pass counts, as before.
@@ -12552,7 +12638,7 @@ export class AgentApi {
       // Keep, 2026-10-17 21:45:21Z and 21:49:16Z); you mean to stand beside them.
       // Not a player: turned back once the run has gone OVERSHOOT_PAST_M past reach, the stride slowed to a walk for it
       // (strideSlow): the cell walks above stopped 3.1–3.2 m from the middle with "within 2" (OVERSHOOT_M was 3 past it).
-      if (arrivedNow && !rangedWithin && !follow && !jumping && d > within + (goalIsPlayer ? AgentApi.PLAYER_PAST_M : AgentApi.OVERSHOOT_PAST_M) && overshoots < AgentApi.OVERSHOOT_TURNS) {
+      if (arrivedNow && !rolls && !rangedWithin && !follow && !jumping && d > within + (goalIsPlayer ? AgentApi.PLAYER_PAST_M : AgentApi.OVERSHOOT_PAST_M) && overshoots < AgentApi.OVERSHOOT_TURNS) {
         overshoots++;
         arrivedNow = false;
         prev = null;
@@ -12589,7 +12675,8 @@ export class AgentApi {
         if ((feats.drops.length || feats.jumps) && !settleAt) { release(); settleAt = { until: now + AgentApi.LANDING_SETTLE_MS, z: me.s.z }; return null; }
         if (settleAt && now < settleAt.until) return null;
         if (fallFrom !== null) return null; // still falling
-        release();
+        // A rolling arrival leaves the keys held for the next leg (tick() lets go after ROLL_HOLD_MS if none takes over).
+        if (rolls) { this.rollHold = { until: now + ROLL_HOLD_MS }; this.trace(`walk: rolling arrival, reach ${arriveWithin.toFixed(1)} m (run ${rollSpeed.toFixed(1)} m/s)`); } else release();
         // A player the client has let go (not placed lately, and not beside you on your floor) is only where they were:
         // arriving there is not reaching them. Said as it is, not "arrived (0.1 m away)".
         const tgo = goalIsPlayer && targetGuid ? this.host.object(targetGuid) : null;
@@ -12599,7 +12686,7 @@ export class AgentApi {
         }
         const d3 = Math.hypot(d, dz);
         const shown = rangedWithin ? d3 : d;
-        const past = shown > within + 0.5 ? ', run past it a little (the walk saw it go by between two looks)' : '';
+        const past = rolls ? (shown > within + 0.5 ? ', rolled on through it' : '') : shown > within + 0.5 ? ', run past it a little (the walk saw it go by between two looks)' : '';
         const floor = rangedWithin && Math.abs(dz) >= AgentApi.FLOOR_APART_M ? `, ${Math.abs(dz).toFixed(0)} m ${dz > 0 ? 'above' : 'below'} it` : '';
         // The line of fire to a monster (or with line=true, to anything): said when it is shut, so a cast isn't the first to find out.
         const goalMonster = !!targetGuid && !!((goalLocal()?.itemType ?? 0) & IT.Creature) && classify(goalLocal()!, this.host.isAttackable(targetGuid)) === 'monster';
@@ -13337,7 +13424,15 @@ export class AgentApi {
       const aim = takeoff ?? legs[0] ?? (doorDetour ? { x: doorDetour.x, y: doorDetour.y } : null) ?? route[0] ?? farRoute[0] ?? partial ?? gl;
       const da = Math.hypot(aim.x - me.g.x, aim.y - me.g.y);
       chordGuard(me, aim, moved);
-      this.host.setYaw(compassToYaw(bearing(me.g, aim)));
+      // Steered at the client's turn rate when the run asks for it (steerTurns); a big turn is made standing (needsStandTurn:
+      // indoors any turn over 30 degrees, on the landscape one from standing over 60 or from a run over 120).
+      const wasRunning = this.agentKeys.has('KeyW');
+      const steered = this.steerToward(bearing(me.g, aim), now, me.heading);
+      if (this.steerTurns && needsStandTurn((me.s.cell & 0xffff) >= 0x100, steered.before, steered.remaining, wasRunning)) {
+        this.key('KeyW', false);
+        best = Infinity; bestAt = now;
+        return null;
+      }
       // Never into a portal the walk wasn't sent to (portalGuard): within a portal's disk and heading nearer it, let go
       // and plan again from here (the planner's probe only leads out of a disk); its disk on the next metres ahead, walk.
       // Bulwark ran past a waypoint 2.8 m from the Holtburg Wilderness Settlement Portal and through it (2026-10-16).
@@ -13376,7 +13471,7 @@ export class AgentApi {
       // A run between two looks long enough to carry the body more than its reach past the goal (a slow frame: the page
       // looked every ~0.5 s and Bulwark's 11 m/s run went 3.1–3.2 m past 0x029E0135, 0x029F016E and 0x029F011E, "run past
       // it a little" each time, 2026-10-18 04:35–04:50Z): the last metres at a walk, whose stride stays inside the reach.
-      const strideSlow = !follow && aim === gl && runStride > 0 && da < runStride - within + AgentApi.STRIDE_SLOW_MARGIN_M;
+      const strideSlow = !follow && !rolls && aim === gl && runStride > 0 && da < runStride - within + AgentApi.STRIDE_SLOW_MARGIN_M;
       const slow = pg?.kind === 'near' || (portalGoal !== null && aim === gl && da < within + AgentApi.APPROACH_WALK_M) || (legs[1]?.jump && da < 3) || (takeoff && da < 3) || (preciseStep && aim === gl && da < 3) || toPlayer
         || (overshoots > 0 && aim === gl && da < within + AgentApi.APPROACH_WALK_M + AgentApi.OVERSHOOT_M) || strideSlow;
       // The run's stride, measured only while running (a walk's is no measure of the next run's).
@@ -13556,10 +13651,13 @@ export class AgentApi {
     // task-done is all the player hears of how it ended. Arcanist's flee follow took 13 hits for 62 damage and its
     // task-done said only "walked on through a hit for 0 damage" (2026-10-17 18:42:21–18:42:55Z). A hand-on to the next
     // walk of a chain (lostFellow, rejoinFellow) gets them at the chain's end.
+    // A new walk takes over a rolling leg's held keys, and starts its steering from the nominal tick.
+    this.rollHold = null;
+    this.steerAt = null;
     return this.startTask(label, (now) => {
       const r = walkStep(now);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
-    }, release, {
+    }, () => { if (!this.rollHold) release(); }, {
       kind: 'walk', ...(opts.quietDone ? { quiet: true } : {}),
       ...(opts.enterPortal ? { enterPortal: () => targetGuid } : {}),
       // The straight distance and direction left to the goal (not along the route): what a player reads off the map.
@@ -13615,6 +13713,46 @@ export class AgentApi {
       this.trace(`walk: ${lost.name} went out of sight; on to where they were last placed`);
       return this.walkToLastSeen(lost, sub, then).then((x) => ({ ...x, message: `${r.message} on the way: ${x.message}` }));
     });
+  }
+
+  /**
+   * One step of the walk's steering toward compass bearing `wantDeg` from heading `curDeg`. Without steerTurns the heading is
+   * assigned at once, as ever. With it the heading turns at the client's turn rate over the time since the last step
+   * (steer.ts stepHeading), at the run's rate while W is held. Returns the degrees off the wanted heading before the step and
+   * still to turn after it. `curDeg` is the live heading (the host's self().yaw is the camera's playerYaw, not the ~1 Hz
+   * last-sent frame the position comes from).
+   */
+  private steerToward(wantDeg: number, now: number, curDeg: number): { before: number; remaining: number } {
+    if (!this.steerTurns) { this.host.setYaw(compassToYaw(wantDeg)); return { before: 0, remaining: 0 }; }
+    const dt = steerDt(this.steerAt, now);
+    this.steerAt = now;
+    const before = Math.abs(relDeg(wantDeg - curDeg));
+    const s = stepHeading(curDeg, wantDeg, dt, this.agentKeys.has('KeyW'));
+    this.host.setYaw(compassToYaw(s.deg));
+    return { before, remaining: s.remaining };
+  }
+
+  /**
+   * Face object `toward` (an id) for a cast: with steerTurns, at the client's standing turn rate (steer.ts stepHeading) until
+   * within FACE_WITHIN_DEG of it, then exactly; giving up after FACE_TIMEOUT_MS to turn the rest at once. Without steerTurns,
+   * or for anything but an object id, turn() as ever. `live`: false ends it (the order was replaced).
+   */
+  async faceAtRate(toward: number | string, live: () => boolean = () => true): Promise<AgentResult> {
+    if (!this.steerTurns || typeof toward !== 'number' || !AgentApi.isObjectId(toward)) return this.turn(toward);
+    const end = this.host.now() + FACE_TIMEOUT_MS;
+    let last: number | null = null;
+    for (;;) {
+      const me = this.me(), o = this.host.object(toward);
+      if (!me || !o || !o.cell) return this.turn(toward);
+      const want = bearing(me.g, toGlobal(o.cell, o.x, o.y));
+      const now = this.host.now();
+      const s = stepHeading(me.heading, want, steerDt(last, now), false);
+      last = now;
+      if (s.remaining <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
+      this.host.setYaw(compassToYaw(s.deg));
+      if (now >= end || !live()) return live() ? this.turn(toward) : { ok: false, message: 'turn interrupted' };
+      await sleep(100);
+    }
   }
 
   /**
@@ -14680,7 +14818,8 @@ export class AgentApi {
           if (!(await closeIn(far)) || !live()) return;
           continue;
         }
-        this.turn(guid);
+        await this.faceAtRate(guid, live);
+        if (!live()) return;
         const r = await this.castRepeat(pick.spell.id, guid, { untilHealth: 0, maxCasts: 100, maxMs: 120_000 }, { keepOnAttackers: true });
         if (/stopped: interrupted/.test(r.message.split('\n')[0])) return; // another order (or a pull breaking off) ended it
         if (dead()) {
@@ -14999,14 +15138,15 @@ export class AgentApi {
   /**
    * `power`: the power / accuracy bar for the swings (0..1), or 'bar' for the
    * combat bar's own setting (VirindiTank with AutoAttackPower off). Default 0.6.
+   * `height`: high, medium or low, or 'bar' for the combat bar's own attack height, re-read at every send (auto-play).
    */
-  attack(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } } = {}): AgentResult {
+  attack(target: TargetArg, opts: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } } = {}): AgentResult {
     const r = this.attackNow(target, opts);
     if (!r.ok && opts.next) this.chain = null;
     return r.ok && opts.next ? { ...r, message: `${r.message}\n  next=true: when it dies, the next monster on you (or on a fellow within ${AgentApi.CHAIN_FELLOW_M} m) is attacked, and the target-died event says which` } : r;
   }
 
-  private attackNow(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } }): AgentResult {
+  private attackNow(target: TargetArg, opts: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } }): AgentResult {
     let g: number | null;
     if (target === null || target === undefined) {
       const tg = this.host.targetGuid();
@@ -15096,9 +15236,15 @@ export class AgentApi {
     // (a creature under half your height gets a Low swing, as a 1999 player learns: HARNESS.agent-attack-height-1999),
     // else the combat bar's.
     const bodies = this.host.bodyHeights?.(guid) ?? null;
-    let height: AttackHeightName = AgentApi.reachHeights.get(name.toLowerCase()) ?? opts.height
+    // 'bar' (auto-play's DreamWeaveBarHeight, attackBar.ts): the combat bar's own height, read again each tick of the attack, with
+    // neither the learned height nor the size-based Low swing.
+    const barHeight = opts.height === 'bar';
+    const askedHeight = opts.height === 'bar' ? undefined : opts.height;
+    let height: AttackHeightName = barHeight ? this.host.attackHeight?.() ?? 'medium' : AgentApi.reachHeights.get(name.toLowerCase()) ?? askedHeight
       ?? (bodies ? attackHeightForSize(bodies.target, bodies.self) : null) ?? this.host.attackHeight?.() ?? 'medium';
-    const power = Math.min(Math.max((opts.power === 'bar' ? this.host.attackPower?.() : opts.power) ?? 0.6, 0), 1);
+    // 'bar': read again at every send (powerNow), so a player who moves the slider mid-fight is not put back to its value at the order.
+    const powerNow = (): number => Math.min(Math.max((opts.power === 'bar' ? this.host.attackPower?.() : opts.power) ?? 0.6, 0), 1);
+    const power = powerNow();
     this.host.select(guid);
     this.attackTarget = guid;
     // This order's own number: the fight task it replaces (an earlier attack on the same target) lets go of the target only
@@ -15196,9 +15342,10 @@ export class AgentApi {
       // The height of a swing that reached it is kept for its kind, the killing blow's too (a one-hit kill ends the
       // task on its death before the swing check below sees the line: a rabbit killed by its first low swing, 2026-10-13).
       const noteReach = (): void => {
-        if (this.events.some((e) => e.seq > lastCombatSeq && e.type === 'chat' && e.text.startsWith('(combat)') && swingReached(e.text, name))) AgentApi.reachHeights.set(name.toLowerCase(), height);
+        if (!barHeight && this.events.some((e) => e.seq > lastCombatSeq && e.type === 'chat' && e.text.startsWith('(combat)') && swingReached(e.text, name))) AgentApi.reachHeights.set(name.toLowerCase(), height);
       };
       void this.startTask(`attacking ${name}`, (now) => {
+        if (barHeight) height = this.host.attackHeight?.() ?? height;
         if (this.host.isDying(guid) || (!this.host.object(guid) && this.dyingSeen.has(guid))) {
           noteReach();
           const next = this.afterKill(guid);
@@ -15325,7 +15472,8 @@ export class AgentApi {
         // other heights, as a player does on the combat bar, before calling the target gone: the first height gets the
         // usual three ends, each other height one swing. ACE never ends a swing with 0 and no line (no cone height test;
         // its gone-target ends are ActionCancelled), so this never runs there.
-        if (!ranged && whiffs >= (quietHeights === 0 ? AgentApi.EMPTY_ATTACKS_TO_STOP : 1) && ++quietHeights < 3) {
+        // Not in bar mode (auto-play): the player's bar is never moved. Swings that hit nothing end through the empty-attack rule below.
+        if (!ranged && !barHeight && whiffs >= (quietHeights === 0 ? AgentApi.EMPTY_ATTACKS_TO_STOP : 1) && ++quietHeights < 3) {
           nextHeight(`swings at ${name} hit nothing at ${height} height`, now);
           return null;
         }
@@ -15348,7 +15496,7 @@ export class AgentApi {
             return { ok: false, message: `the server cancelled ${cancels} attacks on ${name} with no swing (ActionCancelled): ${blocked}` };
           }
         }
-        const everyHeight = !ranged && quietHeights >= 3;
+        const everyHeight = !ranged && !barHeight && quietHeights >= 3;
         if (everyHeight || empty >= AgentApi.EMPTY_ATTACKS_TO_STOP) {
           const n = everyHeight ? this.attackDones.filter((d) => d.at >= start).length : empty;
           this.host.cancelAttack();
@@ -15362,7 +15510,7 @@ export class AgentApi {
         const fresh = this.events.filter((e) => e.seq > lastCombatSeq && e.type === 'chat' && e.text.startsWith('(combat)'));
         if (fresh.length || this.attackDones.some((d) => d.swung && d.at > lastActivity)) lastActivity = now;
         lastCombatSeq = this.seqN;
-        if (fresh.some((e) => swingReached(e.text, name))) { quietSince = null; quietHeights = 0; AgentApi.reachHeights.set(name.toLowerCase(), height); }
+        if (fresh.some((e) => swingReached(e.text, name))) { quietSince = null; quietHeights = 0; if (!barHeight) AgentApi.reachHeights.set(name.toLowerCase(), height); }
         // Once the server has cancelled an attack on it (an error code, no swing), it isn't swinging at all: the height
         // isn't what's wrong, so the heights are not cycled (see CANCELS_TO_STOP).
         // Only once the server has finished a swing at this height (an AttackDone 0: both servers send one between repeat
@@ -15370,7 +15518,8 @@ export class AgentApi {
         // after the attack request) and no swing has been made: Bulwark's attack on a Commander 3–4 m off was switched to
         // "high" 5.5 s in with no swing yet, and the cancel that switch sends drew the server's "Action cancelled!" (ACE
         // answers a cancelled approach so), Shreth camp 0x5779, 2026-10-17 11:54:01–07Z.
-        else if (this.host.self()?.combatMode === 'melee' && !this.host.busy() && this.withinMeleeReach(guid) && !this.attackDones.some((d) => d.at >= start && d.cancel)
+        // (not in bar mode: the heights are not cycled, the player's bar stays where it is)
+        else if (!barHeight && this.host.self()?.combatMode === 'melee' && !this.host.busy() && this.withinMeleeReach(guid) && !this.attackDones.some((d) => d.at >= start && d.cancel)
           && this.attackDones.some((d) => d.at >= start && d.seq >= heightSeq && d.swung)) {
           quietSince ??= now;
           if (now - quietSince >= AgentApi.QUIET_SWING_MS && ++quietHeights >= 3) {
@@ -15429,7 +15578,7 @@ export class AgentApi {
         if (!sent || now - idleSince >= 1500) {
           sent = true; idleSince = null;
           if (sentAt === null) { sentAt = now; sentDist = dist3(); }
-          this.host.attack(guid, power, height); this.motionStopAt = this.host.now(); this.lastCombatActAt = this.host.now(); this.lastAttackSentAt = this.host.now();
+          this.host.attack(guid, opts.power === 'bar' ? powerNow() : power, height); this.motionStopAt = this.host.now(); this.lastCombatActAt = this.host.now(); this.lastAttackSentAt = this.host.now();
         }
         return null;
       // Interrupted by another task: stop watching. A vanished target stays watched for objectRemoved
@@ -16213,6 +16362,12 @@ export class AgentApi {
     }
     if (!on) { this.idleTick(marks); return; }
     this.settleCorpse();
+    // A rolling leg's held run (WalkOptions.rolling) that no walk took over: let go.
+    if (this.rollHold && this.host.now() >= this.rollHold.until) {
+      this.rollHold = null;
+      this.key('KeyW', false);
+      this.key('ShiftLeft', false);
+    }
     marks?.routineStart();
     this.routine.tick();
     marks?.routineEnd(this.routine.tickMs);
@@ -16463,7 +16618,7 @@ export class AgentApi {
       jump: (o?: { holdMs?: number; forward?: boolean; walk?: boolean }) => this.jump(o ?? {}),
       stopMoving: () => this.stopMoving(),
       combatMode: (m: string) => this.combatMode(m),
-      attack: (t: TargetArg, o?: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean }) => this.attack(t, o),
+      attack: (t: TargetArg, o?: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean }) => this.attack(t, o),
       // spells= (a list): castList, one after another on one target (ac_cast spells="A, B, C").
       cast: (s: number | string | Array<number | string>, t: TargetArg, o?: CastRepeatOptions | null) => (Array.isArray(s) ? this.castList(s, t)
         : s === '' || s === undefined || s === null ? Promise.resolve({ ok: false, message: 'cast takes spell= (one spell) or spells= (a comma-separated list, cast in order on one target)' })

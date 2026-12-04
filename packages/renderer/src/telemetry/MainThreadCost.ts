@@ -35,7 +35,8 @@ export const FRAME_PHASES = [
   'camera',   // the camera rig and its collision sweeps
   'fx',       // sky, particles, physics scripts, ambient sound, the game-logic tick
   'stream',   // terrain / landblock-object / dungeon-cell streaming, current-cell tracking
-  'hud',      // HUD, panels, radar, selection
+  'radar',    // the radar's dot feed and draw (split out of 'hud' 2026-12-04: the square radar's dungeon map and zoom range)
+  'hud',      // HUD, panels, selection
   'lod',      // degrade levels, pool LOD, the DAT light budget
   'warmup',   // RendererWarmup: texture uploads, compileAsync
   'render',   // the indoor view + renderer.render

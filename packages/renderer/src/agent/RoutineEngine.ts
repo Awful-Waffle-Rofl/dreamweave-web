@@ -543,6 +543,8 @@ export class RoutineEngine {
     this.settings = { ...MACRO_DEFAULTS };
     this.coverSaid.clear();
     for (const [k, v] of Object.entries(profile.settings ?? {})) this.settings[vtCanonicalName(k)] = v;
+    // DreamWeave fork (auto-play profile): every walk of this run steers at the client's turn rate (steer.ts).
+    this.api.steerTurns = truthySetting(this.settings.DreamWeaveSteerTurn);
     // VirindiTank's Auto-Navigation and Looting profiles: the route and loot set it starts with.
     const navRoute = profile.navRoute ? profile.routes.find((r) => r.name === profile.navRoute) : undefined;
     this.reversed = false;
@@ -584,6 +586,7 @@ export class RoutineEngine {
     // A meta's views go with the run.
     this.views?.closeAll();
     this.profile = null;
+    this.api.steerTurns = false;
     this.api.stopMoving();
     return { ok: true, message: `stopped "${name}"` };
   }
@@ -765,7 +768,12 @@ export class RoutineEngine {
     if (!this.handNoted) { this.note(`holding: you took over (${what})`); this.handNoted = true; }
     h.what = what;
     h.until = Math.max(h.until, t + HAND_GRACE_MS);
-    if (what === 'attack' || what === 'cast') this.handPick = this.api.selectedGuid();
+    if (what === 'attack' || what === 'cast') {
+      this.handPick = this.api.selectedGuid();
+      // Only a monster is a pick the auto-play sticky target follows: a buff on yourself or a fellow is not (it would otherwise be "a new pick").
+      const sel = this.handPick;
+      if (sel !== null && this.api.nearby(Infinity).some((o) => o.guid === sel && o.kind === 'monster')) this.handPickN++;
+    }
     // The step under way ends at its next action; the macro's own swing wait checks isHeld().
     this.gen++;
     if (done && typeof done.then === 'function') {
@@ -815,6 +823,8 @@ export class RoutineEngine {
   private hand: { what: string; until: number; pending: number } | null = null;
   private handNoted = false;
   private handPick: number | null = null;
+  /** How many hand attacks and casts there have been (a new one moves the auto-play sticky target even to the same monster). */
+  private handPickN = 0;
 
   /** Go to a state now (an expression's setmetastate / VTank's /vt setmetastate). */
   goTo(state: string): void {
@@ -1059,11 +1069,12 @@ export class RoutineEngine {
    * Stamped at its end, a bolt's line came 4–9 s after the "turning to face" before it (the cast's whole wind-up, flight
    * and the server's UseDone), and read as a 5–9 s wait before each bolt (Arcanist, Aerbax Haven, 2026-10-18 06:21–07:14Z).
    */
-  private runMacroStep(step: { label: string; run: () => Promise<AgentResult> }): Promise<void> {
+  private runMacroStep(step: { label: string; run: () => Promise<AgentResult>; quiet?: boolean }): Promise<void> {
     const at = this.now(), wall = Date.now();
     return step.run().then((r) => {
       const took = this.now() - at;
       // A refusal's reason is on the lines under "X not cast" (the server's words): kept, as the list cast keeps it.
+      if (step.quiet && r.ok) return;
       this.note(`${step.label}: ${RoutineEngine.resultLine(r)}${RoutineEngine.missedCastNote(r)}${took >= RoutineEngine.MACRO_STEP_TOOK_MS ? ` (took ${(took / 1000).toFixed(1)} s)` : ''}`, wall);
     }).catch((e) => this.failed('macro', e, step.label));
   }
@@ -1389,7 +1400,7 @@ export class RoutineEngine {
     if (!p) return; // the stand-by upkeep: reported, and tried again at its next step
     this.failed('tick', e);
     this.report(`Stopped "${p.name}": it hit an error (${msg}). Check the profile in the VirindiTank window, then start it again.`, 'Errors');
-    try { this.stop(`stopped: error (${msg})`, 'fault'); } catch { this.profile = null; }
+    try { this.stop(`stopped: error (${msg})`, 'fault'); } catch { this.profile = null; this.api.steerTurns = false; }
   }
 
   private tickStep(): void {
@@ -1426,7 +1437,7 @@ export class RoutineEngine {
       return;
     }
     if (this.paused) { this.part(ROUTINE_PHASE.upkeep, () => this.offUpkeep(p, this.settings)); return; }
-    if (this.isHeld()) { this.part(ROUTINE_PHASE.plan, () => this.buffWhileYouWalk(p)); return; }
+    if (this.isHeld()) { this.vt?.pauseSticky(); this.part(ROUTINE_PHASE.plan, () => this.buffWhileYouWalk(p)); return; }
     const t = this.now();
     if (t - this.lastStep < STEP_MS) return;
     this.lastStep = t;
@@ -1605,6 +1616,7 @@ export class RoutineEngine {
     vt.held = () => this.isHeld();
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
+    vt.pickedSeq = () => this.handPickN;
     vt.followLeash = () => this.followLeashNow();
     for (const name of vt.kills()) { this.kills.push({ name, at: this.now() }); this.kills = this.kills.slice(-KILLS_KEPT); this.stats.kills++; }
     return vt;
@@ -1974,7 +1986,10 @@ export class RoutineEngine {
       // VTank's height (map units: metres / 240) says which storey of a dungeon the point is on.
       const hz = route.z?.length === route.points.length ? route.z[i] : null;
       const from = this.api.self()?.pos ?? null;
-      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}) });
+      // DreamWeave fork (auto-play profile DreamWeaveRollingRoute): a plain point of a circular outdoor route is rolled
+      // through (WalkOptions.rolling), not stopped at: no turning back for it, the run held on into the next leg.
+      const rolling = truthySetting(st.DreamWeaveRollingRoute) && route.mode === 'circular' && !this.routeNoDrops && typeof hz !== 'number' && !stopsAt(route, i).length;
+      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}), ...(rolling ? { rolling: true } : {}) });
       const said = r.message.split('\n')[0];
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;

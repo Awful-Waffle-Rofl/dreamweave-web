@@ -197,7 +197,7 @@ function contextFields(b: Record<string, unknown>): Pick<ClientFirstMinuteEvent,
 }
 
 /** frameStep's phases (renderer telemetry/MainThreadCost.ts FRAME_PHASES): phaseMs keeps only these keys. */
-export const FRAME_PHASES = ['nav', 'tags', 'agent', 'routine', 'ub', 'mag', 'physics', 'sweep', 'anim', 'sync', 'camera', 'fx', 'stream', 'hud', 'lod', 'warmup', 'render'] as const;
+export const FRAME_PHASES = ['nav', 'tags', 'agent', 'routine', 'ub', 'mag', 'physics', 'sweep', 'anim', 'sync', 'camera', 'fx', 'stream', 'radar', 'hud', 'lod', 'warmup', 'render'] as const;
 /** phaseMs holds at most this many phases (the renderer sends its ten largest). */
 export const MAX_PHASE_KEYS = 10;
 /** A per-frame phase mean, ms, at most this. */
@@ -341,7 +341,7 @@ export const PORTAL_TRIGGERS = ['use', 'walk_in'] as const;
 export const PORTAL_USE_HELD = ['stale', 'busy', 'decided'] as const;
 /** The renderer's MOVE_TO_ENDS (telemetry/PortalUseReporter.ts) and MOVE_TO_PHASES (controllers/MoveToManager.ts). */
 export const PORTAL_MOVE_ENDS = [
-  'arrived', 'superseded', 'input', 'teleport', 'death', 'teardown', 'target_gone', 'too_far', 'cancelled', 'failed',
+  'arrived', 'superseded', 'input', 'jump', 'teleport', 'death', 'teardown', 'target_gone', 'too_far', 'cancelled', 'failed',
   'running', 'not_started',
 ] as const;
 export const PORTAL_MOVE_PHASES = ['move', 'turn', 'turn_wait', 'no_progress', 'no_contact', 'target_wait'] as const;

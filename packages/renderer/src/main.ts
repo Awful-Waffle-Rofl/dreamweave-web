@@ -49,7 +49,7 @@ import {
   PatchStatusLatch, patchFailureText, showPatchFailureNotice, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
 import { loadDatWithCache, interrogateDat, fetchHeadMeta, OpfsDatBlobStore } from './dat/DatCache.js';
 import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, OptimisticEquipmentTracker, CHARACTER_OPTION_BIT_MAP, resolveAutoWield, autoWieldRetryDue, autoWieldMovingLine, UISlotSide } from '@ac/shared';
-import type { InventoryItem, MtChatSpeech } from '@ac/shared';
+import type { EquippedItem, InventoryItem, MtChatSpeech } from '@ac/shared';
 import { InventoryRequestTracker, InventoryRequest, characterOptionIsSet, ObjectDescriptionFlag, itemTypeLabel, vtVcsCategory } from '@ac/shared';
 import type { AttemptFailedObject } from '@ac/shared';
 import { recordInventoryRequestFromAction, handleAttemptFailed, gateInventoryRequestSend, respondToVendorOpen, type InventoryObjectState } from './inventory/InventoryRequests.js';
@@ -113,7 +113,7 @@ import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
 import { StepSmoother, updateLocalStepLag } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
-import { CharacterAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
+import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
 import { eventToCode } from './input/KeybindRegistry.js';
 import { wheelZoomDirections } from './ui/MouseTurningDefaults.js';
@@ -131,6 +131,8 @@ import { stripOlthoiSuffix } from './chat/OlthoiSuffix.js';
 import { deathTransition } from './player/deathTransition.js';
 import { clearTargetOnTeleport } from './player/teleportTargetClear.js';
 import { applyOwnFirstSpawn } from './player/ownFirstSpawn.js';
+import { runActionEmote } from './player/ActionEmote.js';
+import { agentHostCast } from './agent/agentHostCast.js';
 import { applyLoginSpellbookFilters, spellbookFilterPayload } from './network/spellbookFilterWire.js';
 import { applyDescriptionSkill, applySkillUpdate } from './network/skillState.js';
 import { channelBroadcastToShow } from './chat/ChannelBroadcastLine.js';
@@ -224,6 +226,10 @@ import { GoArrowRuntime } from './ui/goarrow/goArrowRuntime.js';
 import { UbStore } from './agent/ub/ubSettings.js';
 import { UbMaps } from './ui/maps/UbMaps.js';
 import { createUbMapHost } from './ui/maps/ubMapHost.js';
+import { createDungeonMapBuilder, type DungeonMapSource } from './ui/maps/dungeonMapModel.js';
+import { DungeonRadarLayer } from './ui/radar/DungeonRadarLayer.js';
+import { DungeonLayerBuilder, RadarDungeonInput, RadarDungeonTracker, createSliceScheduler } from './ui/radar/radarDungeonTracker.js';
+import { RadarWeaponState, radarFeedRange } from './ui/radar/radarWeaponState.js';
 import type { TinkerRow } from './agent/ub/tinker.js';
 import { checkSpell, spellCheckText } from './agent/metaSpellCheck.js';
 import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
@@ -233,7 +239,7 @@ import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
-import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
+import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
@@ -437,7 +443,7 @@ import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
 import { selfHitUnderRay } from './world/PickOcclusion.js';
 import { WorldHoverFind } from './controllers/WorldHoverFind.js';
-import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken } from './controllers/CombatModeChange.js';
+import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
@@ -569,6 +575,14 @@ const awaitedAppraisals = new Set<number>();
 let recordQuietExamine: ((view: Parameters<GameUI['showExaminationWindow']>[0]) => void) | null = null;
 /** The agent's examinations (agent/itemRecord.ts): automation reads them through agentItemRecord, which adds the public description. */
 const agentAppraisals = new Map<number, AgentAppraisal>();
+/**
+ * The square radar's weapon ring (ui/radar/radarWeaponState.ts): each identify response's RAW weapon profile (agentAppraisals'
+ * maxVelocity already holds appraisedMissileVelocity's 20 m/s stand-in, so it cannot say "unknown"), the weapons already
+ * appraised, and the ring radius. Cleared with the session, so a relog appraises again.
+ */
+const radarWeapons = new RadarWeaponState();
+/** Drops the radar's dungeon layer and abandons its build (set where the radar's dungeon input is built); run at session end. */
+let radarDungeonReset: (() => void) | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
@@ -2447,6 +2461,15 @@ async function main() {
   const motionManager = new MotionManager(worldPortalDb);
   const envCellRenderer = new EnvCellRenderer(worldPortalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
   const dungeonRenderer = new DungeonRenderer(cellDb, envCellRenderer);
+  // The dungeon cells' source and the landblock-residency call, shared by UtilityBelt's Dungeon Maps window (ubMapHost) and the
+  // radar's dungeon map, so the two read the same cells. ensure is undefined until the streaming DATs exist: callers read it
+  // when they are built (as they did the module's `worldStreamingDats` before).
+  const dungeonMapSource: DungeonMapSource = {
+    cellIds: (lb) => dungeonRenderer.findInteriorCells(lb),
+    cell: (id) => envCellRenderer.getCellCollisionData(id),
+  };
+  const ensureDungeonLandblock = (): ((lb: number) => Promise<void>) | undefined =>
+    (worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined);
   const clothingRenderer = new ClothingRenderer(worldPortalDb, setupModelRenderer, modelRenderer, materialFactory);
   const appearanceManager = new AppearanceManager(worldPortalDb);
   const characterModelBuilder = new CharacterModelBuilder(worldPortalDb, setupModelRenderer, clothingRenderer, appearanceManager);
@@ -4949,7 +4972,7 @@ async function main() {
   /** Callback to send GameAction.IdentifyObject to ACE server */
   let sendIdentifyAction: ((guid: number, reappraise?: boolean) => void) | null = null;
   /** Callback to send GameAction.CastTargetedSpell/CastUntargetedSpell to ACE server */
-  let sendCastSpellAction: ((spellId: number, targetGuid: number | null) => void) | null = null;
+  let sendCastSpellAction: ((spellId: number, targetGuid: number | null, enterMagic?: boolean) => void) | null = null;
   /** Callback to send a GameAction to ACE server (generic — set in ACE connection block) */
   /** Sends one GameAction; false when the inventory-request gate refused it (CORE.17.k.c.a.a) — nothing went out. */
   let sendGameAction: ((actionType: GameActionType, payload: Uint8Array) => boolean) | null = null;
@@ -6825,6 +6848,9 @@ async function main() {
     activeCorrection = null;
     // Server objects + our own avatar.
     serverObjectManager?.clear();
+    radarWeapons.reset(); // the radar's weapon-profile cache and its appraisal requests are per character session
+    radarDungeonReset?.(); // and its dungeon layer and any build in flight
+    gameUI.resetSquareRadarInputs(); // the HUD's ring and map input: the next session's HUD starts from the defaults
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its
@@ -9751,7 +9777,7 @@ async function main() {
       });
     };
     const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm });
-    const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); }, setPatrol: (on) => { void autoPlay?.setPatrol(on); }, extraIcons });
+    const hud = createAutoPlayHud(document, document.body, { setRun: (m) => { void autoPlay?.setRun(m.attack, m.nav); }, extraIcons });
     autoPlayHud = hud;
     autoPlay.onChange = (st) => hud.render(st);
     // Patrol's ground markers: the route and its next point, placed by updatePatrolMarkers.
@@ -13129,6 +13155,9 @@ async function main() {
         // Weapon / Armor profiles; Decal-keyed readers (Mag-Tools' item line, loot rules, the macro's ammo pick)
         // look them up as properties (Damage 44, DamageVariance 22, ArmorModVs* 13–19 …), so they are written in.
         const folded = foldAppraisalProfiles(Object.fromEntries(data.propertiesInt ?? []), Object.fromEntries(data.propertiesFloat ?? []), data.weaponProfile, data.armorProfile);
+        // The square radar's weapon ring reads the profile as sent (a 1.0 / 0 velocity is "none stored" there), before
+        // appraisedMissileVelocity below swaps in the 20 m/s throw speed; a failed appraisal's profile (WeaponTime < 0) is no stat.
+        radarWeapons.noteIdentify(data.guid, data.weaponProfile);
         agentAppraisals.set(data.guid >>> 0, {
           int: folded.int, float: folded.float,
           string: Object.fromEntries(data.propertiesString ?? []), bool: Object.fromEntries(data.propertiesBool ?? []),
@@ -15498,35 +15527,42 @@ async function main() {
     // SendUseDoneEvent(None) — so any cast in flight at death is dead too.
     pendingCastHooks.__clearPendingCasts = (): void => pendingCasts.clear();
 
-    // Wire up spell casting for ACE server — auto-switches to Magic mode if needed
-    sendCastSpellAction = (spellId: number, targetGuid: number | null) => {
-      if (combatController.mode !== CombatMode.Magic) {
-        // Retail casts only from the spellcasting bar, which exists only in
-        // magic mode; a mode the client refuses (no caster) is no cast.
-        if (!sendChangeCombatMode(CombatMode.Magic)) {
-          console.log(`[AC] Cast suppressed: spell ${spellId} — magic mode refused`);
-          return;
-        }
-        // The cast waits for the server to take the mode: GDLE and the AC1999
-        // server refuse one with only an ActionCancelled (the client is then
-        // back in the old mode), and a cast sent anyway fails
-        // (MagicGeneralFailure, BUG.ac1999-magic-mode-refused).
-        const castGate = {
-          mode: () => combatController.mode,
-          waiting: () => unconfirmedCombatMode.waiting,
-          schedule: (fn: () => void, ms: number) => { setTimeout(fn, ms); },
-          cast: () => sendCastAction(spellId, targetGuid),
-          suppressed: () => console.log(`[AC] Cast suppressed: spell ${spellId} — not in magic mode (the server refused it)`),
-        };
-        setTimeout(() => castOnceMagicTaken(castGate, 500), 500);
-      } else {
-        sendCastAction(spellId, targetGuid);
+    // Wire up spell casting for ACE server. Retail casts only in magic mode
+    // (ClientCombatSystem::OnAction @ 0056d890 hands the spell actions to
+    // HandleMagicAction only then; the spellcasting bar exists only then), so a
+    // cast outside it sends nothing and changes no stance. `enterMagic` is the
+    // dev probes' (__castSpell / __ac.castSpell) own switch into magic mode:
+    // the player's keys and the automation (AgentApi.enterMagicForCast) never
+    // pass it.
+    sendCastSpellAction = (spellId: number, targetGuid: number | null, enterMagic = false) => {
+      const route = castRoute(combatController.mode, enterMagic);
+      if (route === 'send') { sendCastAction(spellId, targetGuid); return; }
+      if (route === 'ignore') {
+        console.log(`[AC] Cast ignored: spell ${spellId} - not in magic mode (retail casts only in magic mode)`);
+        return;
       }
+      // A mode the client refuses (no caster) is no cast.
+      if (!sendChangeCombatMode(CombatMode.Magic)) {
+        console.log(`[AC] Cast suppressed: spell ${spellId} - magic mode refused`);
+        return;
+      }
+      // The cast waits for the server to take the mode: GDLE and the AC1999
+      // server refuse one with only an ActionCancelled (the client is then
+      // back in the old mode), and a cast sent anyway fails
+      // (MagicGeneralFailure, BUG.ac1999-magic-mode-refused).
+      const castGate = {
+        mode: () => combatController.mode,
+        waiting: () => unconfirmedCombatMode.waiting,
+        schedule: (fn: () => void, ms: number) => { setTimeout(fn, ms); },
+        cast: () => sendCastAction(spellId, targetGuid),
+        suppressed: () => console.log(`[AC] Cast suppressed: spell ${spellId} - not in magic mode (the server refused it)`),
+      };
+      setTimeout(() => castOnceMagicTaken(castGate, 500), 500);
     };
 
     // Debug: expose spell casting for console testing
     exposeDebugGlobal('__castSpell', (spellId: number, targetGuid: number | null = null) => {
-      sendCastSpellAction!(spellId, targetGuid);
+      sendCastSpellAction!(spellId, targetGuid, true);
     });
 
     // Override onCharacterCreated to send to ACE server
@@ -19060,17 +19096,15 @@ async function main() {
         cancelAttack: () => { sendGameAction?.(GameActionType.CancelAttack, new Uint8Array(0)); },
         // ACCWeenieObject::attackInProgress (CommenceAttack → AttackDone): every use and item move is refused meanwhile.
         attacking: () => inventoryRequests.attackInProgress,
-        cast: (spellId, target) => {
-          // The spell bar / spellbook's own cast (component, target and compatibility checks included).
-          if (!magicController.knownSpells.some((s) => s.id === spellId)) return false;
-          selectGuid(target ?? myPlayerGuid ?? aceCharGuid ?? 0);
-          // A target the client could not select (it is gone) is no cast: the spell bar would cast at whatever
-          // is selected, yourself included ("You cannot cast this spell upon yourself", 2026-10-10).
-          if (target !== null && (selectedObjectId() >>> 0) !== (target >>> 0)) return false;
-          agentPrimeMoveState();
-          castPresses.during('agent', () => gameUI['spellCallbacks'].onCastSpell?.(spellId));
-          return true;
-        },
+        cast: agentHostCast({
+          knownSpell: (id) => magicController.knownSpells.some((s) => s.id === id),
+          mode: () => combatController.mode,
+          selfGuid: () => myPlayerGuid ?? aceCharGuid ?? 0,
+          select: (guid) => selectGuid(guid),
+          selectedId: () => selectedObjectId(),
+          prime: () => agentPrimeMoveState(),
+          press: (id) => castPresses.during('agent', () => gameUI['spellCallbacks'].onCastSpell?.(id)),
+        }),
         // The server answered an agent cast "You don't know that spell!" (GDLE / AC1999 WERROR_MAGIC_UNLEARNED_SPELL,
         // SpellcastingManager TryBeginCast's IsSpellKnown check): the mirror held a spell the server's book doesn't.
         // Dropped from the mirror (not from the server's spell bars), so nothing casts it again; MagicUpdateSpell
@@ -19447,10 +19481,10 @@ async function main() {
         self: () => agentHost.self(),
         objects: () => agentHost.objects(),
         icon: (guid) => serverObjectManager?.getObject(guid)?.iconId || undefined,
-        interiorCells: (lb) => dungeonRenderer.findInteriorCells(lb),
-        cellGeometry: (id) => envCellRenderer.getCellCollisionData(id),
+        interiorCells: dungeonMapSource.cellIds,
+        cellGeometry: dungeonMapSource.cell,
         envCellFlags: (id) => envCellRenderer.loadEnvCell(id)?.flags ?? null,
-        ensureLandblock: worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined,
+        ensureLandblock: ensureDungeonLandblock(),
         cellFile: (id) => cellDb.getFileData(id),
         region: () => regionDesc,
         textureRgba: (id) => textureManager.getRGBA(id)?.data ?? null,
@@ -20393,7 +20427,17 @@ async function main() {
                   if (motionTableId) {
                     playerAnimated = new AnimatedEntity(playerModel, worldPortalDb);
                     const ok = playerAnimated.initFromMotionTable(motionTableId);
-                    animController = new CharacterAnimController(playerAnimated.motionManager);
+                    // CMotionInterp::jump @ 00528780: the jump release ends a MoveTo (use-walk, door / portal approach, melee
+                    // charge) before jump_is_allowed, a refused jump included, so it does not resume on landing. Its own
+                    // stop reason, 'jump', tells it from a movement key-down's in the portal telemetry. CommenceJump /
+                    // DoJump refusals: the retail 0x1a lines.
+                    animController = createLocalPlayerAnimController(playerAnimated.motionManager, {
+                      cancelMoveTo: () => stopPlayerMoveTo('jump'),
+                      jumpRefused: (code) => {
+                        const notice = jumpRefusalNotice(code);
+                        if (notice) raiseClientNotice(gameUI, notice);
+                      },
+                    });
                     animController.setStance(MotionStance.NonCombat);
                     // BUG.local-movement-ignores-links — the body moves by the
                     // offset its sequence produces each physics step (start /
@@ -20414,11 +20458,6 @@ async function main() {
                       const table = pm.activeMotionTable;
                       if (!table) return null;
                       return sequenceRootVelocity(table, pm.currentStyleId || table.defaultStyle, st, (id) => pm.loadAnimation(id));
-                    };
-                    // CommenceJump / DoJump refusals: the retail 0x1a lines.
-                    animController.onJumpRefused = (code) => {
-                      const notice = jumpRefusalNotice(code);
-                      if (notice) raiseClientNotice(gameUI, notice);
                     };
                     // GAP.9 — feed the player's CombatManeuverTable so attack
                     // swings resolve through the real DAT data (see
@@ -20911,21 +20950,26 @@ async function main() {
     // an ACTION-class command (0x10000000) runs StopCompletely first — the
     // lists clear, autorun ends, the body stops and a stopped MoveToState
     // goes out — then the emote plays and its own movement event follows.
-    cameraController.takeControlFromServer();
-    stopCompletelyImpl(stopCompletelyDeps);
-    if (animController) animController.playEmote(motion);
-    if (movementSync) {
-      const lbX = Math.floor(playerWorldX / 192) & 0xFF;
-      const lbY = Math.floor(playerWorldZ / 192) & 0xFF;
-      movementSync.sendSoulEmoteMotion(motion, {
-        worldX: playerWorldX, worldZ: playerWorldZ, groundY: currentFeetY(), // GAP.7 — was the jump offset (~0), i.e. underground
-        playerYaw: cameraController.playerYaw,
-        landblock: playerInDungeon ? dungeonLandblockId : ((lbX << 24) | (lbY << 16) | 0xFFFF) >>> 0,
-        localX: playerWorldX - lbX * 192, localY: playerWorldZ - lbY * 192, localZ: playerWorldY,
-        inDungeon: playerInDungeon, surfaceCell: currentSurfaceCellId,
-        onGround: !isPlayerAirborne, // GAP.7 — real contact state for ACE fall physics
-      }, cameraController.isRunning);
-    }
+    runActionEmote({
+      takeControlFromServer: () => cameraController.takeControlFromServer(),
+      stopCompletely: () => stopCompletelyImpl(stopCompletelyDeps),
+      // CMotionInterp::DoInterpretedMotion @ 00528360 refuses an Action-class command with no ground contact, silently.
+      hasContact: () => !isPlayerAirborne,
+      play: (m) => { if (animController) animController.playEmote(m); },
+      send: (motion) => {
+        if (!movementSync) return;
+        const lbX = Math.floor(playerWorldX / 192) & 0xFF;
+        const lbY = Math.floor(playerWorldZ / 192) & 0xFF;
+        movementSync.sendSoulEmoteMotion(motion, {
+          worldX: playerWorldX, worldZ: playerWorldZ, groundY: currentFeetY(), // GAP.7 - was the jump offset (~0), i.e. underground
+          playerYaw: cameraController.playerYaw,
+          landblock: playerInDungeon ? dungeonLandblockId : ((lbX << 24) | (lbY << 16) | 0xFFFF) >>> 0,
+          localX: playerWorldX - lbX * 192, localY: playerWorldZ - lbY * 192, localZ: playerWorldY,
+          inDungeon: playerInDungeon, surfaceCell: currentSurfaceCellId,
+          onGround: !isPlayerAirborne, // GAP.7 - real contact state for ACE fall physics
+        }, cameraController.isRunning);
+      },
+    }, motion);
   };
 
   // BUG.keybind-use-closest-corpse — the command table lives in input/ActionDispatch.ts (tests run
@@ -20935,6 +20979,7 @@ async function main() {
     ui: gameUI,
     camera: cameraController,
     emoteMotion: (id) => emoteMotionForAction.get(id),
+    inMagicMode: () => isMagicMode(combatController.mode),
     triggerEmote: (motion) => triggerEmoteMotion(motion),
     useItemShortcut: (slot, use) => useItemShortcut(slot, use),
     createShortcut: () => {
@@ -21387,7 +21432,7 @@ async function main() {
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
   const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
-  const patrolScratch: RoutePoint[] = [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }];
+  const patrolScratch: RoutePoint[] = createPatrolScratch();
   function updatePatrolMarkers(now: number): void {
     if (now - patrolMarkersAt < 250) return;
     patrolMarkersAt = now;
@@ -21439,6 +21484,29 @@ async function main() {
   const frameMark = (phase: number): void => framePhases.mark(phase);
   /** PERF.routine-phase-split — the routine tick's parts (ROUTINE_PHASES), added to the frame's. */
   const frameRoutineParts = (ms: ArrayLike<number>): void => framePhases.addRoutine(ms);
+
+  // The square radar's dungeon map (ui/radar/radarDungeonTracker.ts). It reads the cells through the renderers directly, not
+  // through the UB maps host, which exists only where the plugin surfaces are allowed. The map is built off the frame: the
+  // landblock's cells are made resident first (the UB window's ensureDungeon), then built and baked in idle-time slices (no long task).
+  const radarDungeonBuilder = new DungeonLayerBuilder({
+    ensure: ensureDungeonLandblock(),
+    createMapBuilder: (lb) => createDungeonMapBuilder(lb, dungeonMapSource),
+    makeLayer: (map) => new DungeonRadarLayer(map, undefined, true), // baked in slices by the builder
+    schedule: createSliceScheduler(), // requestIdleCallback slices, a spaced setTimeout where it is missing (Safari)
+  });
+  const radarDungeonInput = new RadarDungeonInput(
+    new RadarDungeonTracker((lb) => radarDungeonBuilder.request(lb), () => radarDungeonBuilder.release()),
+    (cellId) => envCellRenderer.loadEnvCell(cellId)?.flags ?? null, // read when the cell changes (retried while unresident): loadEnvCell parses the cell
+  );
+  radarDungeonReset = () => radarDungeonInput.reset();
+  const radarWieldedItems = (): readonly EquippedItem[] => playerState.equipment.getAll();
+  const radarAppraise = (guid: number): void => {
+    // A silent appraisal of the wielded launcher / thrown weapon (no Examine window), the pattern of onAppraiseFellow.
+    quietAppraisals.add(guid >>> 0);
+    sendIdentifyAction?.(guid, true);
+  };
+  /** The frame timer's radar bucket for the radar draw inside gameUI.updateHUD (marks the HUD's share before it, the radar's after). */
+  const radarDrawMark = (end: boolean): void => framePhases.mark(end ? PHASE.radar : PHASE.hud);
 
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
@@ -22538,7 +22606,11 @@ async function main() {
         // IsFellowshipLeader), allegiance monarch equality, and mutual
         // PK / PKLite status against the local player.
         const fellowship = gameUI.fellowship;
-        radarFeedCtx.range = radarRangeFor(gameUI.hudState.isIndoors);
+        framePhases.mark(PHASE.hud); // the radar bucket starts here: the feed, the ring and the dungeon map; the draw is marked in gameUI.updateHUD
+        // The square radar feeds its view radius scaled to its corners, indoors and out; the disc radars keep 25 m / 75 m.
+        // radarRangeFor itself still drives speech hearing, tells and the selected-object watch (retail's rule).
+        const squareViewRadius = gameUI.squareRadarViewRadius();
+        radarFeedCtx.range = radarFeedRange(squareViewRadius, radarRangeFor(gameUI.hudState.isIndoors));
         radarFeedCtx.playerWorldX = playerWorldX;
         radarFeedCtx.playerWorldZ = playerWorldZ;
         // Player z for the height-dim rule (gmRadarUI::DrawObjects: |dz| >= 5
@@ -22558,6 +22630,20 @@ async function main() {
         radarVisibility.beginFrame(performance.now() / 1000);
         radarSelectedGuid = selectedObjectId();
         gameUI.hudState.radarDots = radarDotFeed.build(serverObjectManager.getAllObjects().values(), radarFeedCtx);
+        if (squareViewRadius !== null) {
+          // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
+          // cached state: the ring rechecks the wielded items twice a second, the cell's flags are read when the cell changes.
+          // The player's cell and landblock-local position are the live ones (as syncPositionNow / MovementSync.frameOf name
+          // them), not lastSentFrame, which lags a run by metres inside the 1 s position-event window and would slide the map
+          // under the dots.
+          const cellId = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
+          const dungeon = radarDungeonInput.update(cellId, playerWorldX, playerWorldZ, playerFeetY);
+          gameUI.setSquareRadarInputs(
+            radarWeapons.ringMeters(performance.now(), radarWieldedItems, radarAppraise), dungeon,
+            radarDungeonInput.px, radarDungeonInput.py, radarDungeonInput.pz,
+          );
+        }
+        framePhases.mark(PHASE.radar);
         // gmRadarUI::DrawObjects boxes the blip that is ACCWeenieObject::
         // selectedID — the one global selection, however it was made (a pack
         // or chest-strip pick clears currentTargetGuid but not the selection).
@@ -22575,8 +22661,10 @@ async function main() {
       const reappraise = gameUI.examineUseTime(performance.now() / 1000, !combatController.isInCombat);
       if (reappraise && sendIdentifyAction) sendIdentifyAction(reappraise, true);
 
-      // Render HUD DOM updates
-      gameUI.updateHUD();
+      // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
+      // updateHUD also runs between frames, where a mark would charge the idle time to a phase).
+      gameUI.radarDrawMark = radarDrawMark;
+      try { gameUI.updateHUD(); } finally { gameUI.radarDrawMark = null; } // a throwing draw must not leave the hook set for the next call
       framePhases.mark(PHASE.hud);
     }
 
@@ -22810,7 +22898,7 @@ async function main() {
     /** Frame-pacing telemetry: simulated vs wall time (see frameStats above). */
     frameStats: () => ({ ...frameStats }),
     castSpell: (spellId: number, targetGuid: number | null) => {
-      if (sendCastSpellAction) sendCastSpellAction(spellId, targetGuid);
+      if (sendCastSpellAction) sendCastSpellAction(spellId, targetGuid, true);
       else console.warn('[AC] sendCastSpellAction not available (not in ACE mode?)');
     },
     useObject: (guid: number) => { if (sendUseAction) sendUseAction(guid); },

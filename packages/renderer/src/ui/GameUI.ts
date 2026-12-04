@@ -212,6 +212,9 @@ import {
   scaleBlipColor, blipScreenPosition, nearestBlipUnderMouse, bindRadarClickSelect, radarRangeFor, RADAR_PLAYER_MARKER_CSS,
 } from './RadarBlips.js';
 import type { CompassTokenKey } from './RadarCompassTokens.js';
+import { SquareRadar, type SquareRadarFrame } from './radar/SquareRadar.js';
+import { RING_DEFAULT_METERS } from './radar/weaponRing.js';
+import type { DungeonRadarLayer } from './radar/DungeonRadarLayer.js';
 import { targetHealthMeterVisible, toolbarUseButtonDisabled, type SelectionWeenie } from './ToolbarSelection.js';
 import { frameScreenBrightnessFilter } from './ScreenGamma.js';
 import { KeybindRegistry, eventToCode, codeToLabel } from '../input/KeybindRegistry.js';
@@ -2069,6 +2072,19 @@ export class GameUI {
   // (acclient.exe). Retail has NO compass-degrees text — heading is
   // conveyed solely by the rotating N/E/S/W letter tokens.
   private coordCanvas: HTMLCanvasElement | null = null;
+  /** The square radar window (end-of-retail era); null in the 1999 era, which keeps the DAT disc. */
+  private squareRadar: SquareRadar | null = null;
+  /** The square radar's per-frame input, reused so the draw path allocates nothing. Ring and dungeon are wired by main.ts. */
+  private readonly squareRadarFrame: SquareRadarFrame = {
+    dots: [], headingRad: 0, selectedGuid: 0, ringMeters: RING_DEFAULT_METERS, dungeon: null, coordsText: null,
+  };
+  /** The dungeon input the frame points at, reused (setSquareRadarInputs writes into it; nothing allocates per frame). */
+  private readonly squareRadarDungeon: NonNullable<SquareRadarFrame['dungeon']> = { layer: null as unknown as DungeonRadarLayer, px: 0, py: 0, pz: 0 };
+  /**
+   * Cost-bucket hook for the radar draw (main.ts sets it only around the frame's own updateHUD call): `end` false
+   * just before the draw, true just after, so the frame timer can name the radar's share apart from the HUD's.
+   */
+  radarDrawMark: ((end: boolean) => void) | null = null;
   private radarLockButton: HTMLDivElement | null = null;
   private radarDragButton: HTMLDivElement | null = null;
   // CORE.5.e — the four DAT letter-texture tokens riding the radar ring band
@@ -12394,34 +12410,53 @@ export class GameUI {
     this.hudContainer.appendChild(container);
   }
 
-  private renderHUD(): void {
-    const steps = this.renderHUDSteps();
-    while (!steps.next().done) { /* every step, now */ }
+  /**
+   * The square radar window (end-of-retail era): mounts ui/radar/SquareRadar.ts into the HUD. The window
+   * is its own floaty (WindowID 14): position and size persist through the same PlayerModule options as
+   * the other floaty windows (getFloatyWindowGeometry / persistFloatyWindowGeometry), the zoom in
+   * localStorage under the floaty scope. The padlock and move icon keep the ids and DAT textures the disc
+   * radar's had; updateRadarLockedStatus drives them.
+   */
+  private buildSquareRadar(): void {
+    this.lastCoordText = '';
+    const radar = new SquareRadar(this.hudContainer, {
+      storage: pageStorage('local'),
+      scope: this.floatyChatScope,
+      loadGeometry: () => this.getFloatyWindowGeometry(RADAR_WINDOW_ID),
+      saveGeometry: (state) => this.persistFloatyWindowGeometry(RADAR_WINDOW_ID, state),
+      isLocked: () => LayoutRenderer.isUILocked(),
+      toggleLock: () => { this.toggleLockUI(); },
+      onSelect: (guid) => this.callbacks.onRadarObjectClick?.(guid),
+      onHover: (name) => {
+        const canvas = this.squareRadar?.canvas;
+        if (!canvas) return;
+        if (name === null) this.clearHudTooltip(canvas);
+        else this.tagHudTooltip(canvas, name);
+      },
+      screen: () => ({ w: this.hudLogicalWidth(), h: this.hudLogicalHeight() }),
+      pointerScale: () => {
+        const rect = this.hudContainer.getBoundingClientRect();
+        const w = this.hudContainer.offsetWidth, h = this.hudContainer.offsetHeight;
+        return { x: w > 0 && rect.width > 0 ? rect.width / w : 1, y: h > 0 && rect.height > 0 ? rect.height / h : 1 };
+      },
+      renderCoords: (canvas, text) => this.renderACTextToCanvas(canvas, text, AC_COLORS.white, 'center'),
+    });
+    this.squareRadar = radar;
+    this.radarContainer = radar.root;
+    this.radarLockButton = radar.lockButton;
+    this.radarDragButton = radar.moveButton;
+    this.coordCanvas = null; // the strip is the square radar's own canvas, painted from the frame's coordsText
+    tagLayoutElement(radar.lockButton, 0x21000074, 0x10000619);
+    const dragTexUrl = this.getTexURL(0x060074c9);
+    if (dragTexUrl) Object.assign(radar.moveButton.style, { backgroundImage: `url(${dragTexUrl})`, backgroundSize: '100% 100%' });
+    this.updateRadarLockedStatus();
   }
 
-  /** renderHUD as steps: a `yield` only between its top-level sections, in source order (showGameSteps). */
-  private *renderHUDSteps(): Generator<void, void, unknown> {
-    this.hudContainer.innerHTML = '';
-    // The log just emptied out with the layer: until the flush step below finds the new one, lines queue
-    // (addSystemMessage) instead of landing in the old, detached log (a re-login, steps run across frames).
-    this.chatMessages = null;
-
-    // ASSESS: every text canvas below is recreated blank, so the change-
-    // detection caches must reset or updateHUD skips the first redraw —
-    // post-logout re-entry showed bare vital bars with correct state.
-    this.lastHealthText = '';
-    this.lastStaminaText = '';
-    this.lastManaText = '';
-    this.lastCoordText = '';
-
-    // ── Vitals cluster (top-center) + indicator strip (top-left) — CORE.5.b ──
-    this.renderVitalsCluster();
-    yield;
-    this.renderIndicatorsStrip();
-    // ── Spew box (transient notices over the 3D view) — CORE.17.k ──
-    this.renderSpewBox();
-    yield;
-
+  /**
+   * The round 120 px DAT-disc radar (the 1999 era keeps it exactly; end of retail builds the square
+   * radar instead). Moved verbatim out of renderHUDSteps.
+   */
+  private buildDiscRadar(): void {
     // ── Radar (top-right, EoL floaty family) — CORE.5.b.b ──
     // DAT: the EoL root HUD 0x21000005 authors its radar child 0x100006d2
     // (base layout 0x21000074, 120x140) at (680,0) with edges L2/T1 —
@@ -12627,6 +12662,43 @@ export class GameUI {
       this.compassTokenEls[t.key] = tok;
     }
     this.hudContainer.appendChild(radarContainer);
+  }
+
+  private renderHUD(): void {
+    const steps = this.renderHUDSteps();
+    while (!steps.next().done) { /* every step, now */ }
+  }
+
+  /** renderHUD as steps: a `yield` only between its top-level sections, in source order (showGameSteps). */
+  private *renderHUDSteps(): Generator<void, void, unknown> {
+    this.hudContainer.innerHTML = '';
+    // The log just emptied out with the layer: until the flush step below finds the new one, lines queue
+    // (addSystemMessage) instead of landing in the old, detached log (a re-login, steps run across frames).
+    this.chatMessages = null;
+
+    // ASSESS: every text canvas below is recreated blank, so the change-
+    // detection caches must reset or updateHUD skips the first redraw -
+    // post-logout re-entry showed bare vital bars with correct state.
+    this.lastHealthText = '';
+    this.lastStaminaText = '';
+    this.lastManaText = '';
+    this.lastCoordText = '';
+
+    // -- Vitals cluster (top-center) + indicator strip (top-left) - CORE.5.b --
+    this.renderVitalsCluster();
+    yield;
+    this.renderIndicatorsStrip();
+    // -- Spew box (transient notices over the 3D view) - CORE.17.k --
+    this.renderSpewBox();
+    yield;
+
+    // The era's radar: end of retail gets the square, resizable, zoomable window (ui/radar/SquareRadar.ts);
+    // 1999 keeps the DAT disc below exactly (EraClientRules.squareRadar).
+    this.resetSquareRadarInputs();
+    this.squareRadar?.dispose();
+    this.squareRadar = null;
+    if (this.clientRules.squareRadar) this.buildSquareRadar();
+    else this.buildDiscRadar();
 
     // Draw initial radar
     this.drawRadar();
@@ -13787,7 +13859,10 @@ export class GameUI {
       }
       this.radarLockButton.title = locked ? 'Unlock user interface' : 'Lock user interface';
     }
-    if (this.radarDragButton) {
+    if (this.squareRadar) {
+      // Hides the move icon and the resize grip while locked (zoom still works).
+      this.squareRadar.setLocked(locked);
+    } else if (this.radarDragButton) {
       this.radarDragButton.style.display = locked ? 'none' : '';
     }
     // CORE.5.b.c — the LockUI broadcast also swaps every floaty window's
@@ -13828,7 +13903,46 @@ export class GameUI {
     }
   }
 
+  /** The square radar's view radius in metres (its zoom), or null when this era keeps the disc radar. */
+  squareRadarViewRadius(): number | null {
+    return this.squareRadar ? this.squareRadar.viewRadius : null;
+  }
+
+  /**
+   * The square radar's per-frame ring and dungeon map (main.ts): the weapon range ring's radius in metres and, in a
+   * dungeon, its baked layer with the player's landblock-local position (null `layer` outdoors). Writes into
+   * reused objects, so the per-frame call allocates nothing. No-op with the disc radar.
+   */
+  setSquareRadarInputs(ringMeters: number, layer: DungeonRadarLayer | null, px: number, py: number, pz: number): void {
+    const f = this.squareRadarFrame;
+    f.ringMeters = ringMeters;
+    const d = this.squareRadarDungeon;
+    if (!layer) { f.dungeon = null; d.layer = null as unknown as DungeonRadarLayer; return; } // the tracker owns the layer's bitmap and disposes it on drop
+    d.layer = layer; d.px = px; d.py = py; d.pz = pz;
+    f.dungeon = d;
+  }
+
+  /**
+   * Back to the radar's no-session inputs: the default ring and no dungeon map, the layer reference dropped. A new HUD
+   * (renderHUDSteps) and a session's end (main.ts) call it, so a rebuilt or next session's radar never draws the previous
+   * one's map or ring before main.ts's per-frame setSquareRadarInputs has written its own.
+   */
+  resetSquareRadarInputs(): void {
+    this.squareRadarFrame.ringMeters = RING_DEFAULT_METERS;
+    this.squareRadarFrame.dungeon = null;
+    this.squareRadarDungeon.layer = null as unknown as DungeonRadarLayer;
+  }
+
   private drawRadar(): void {
+    const square = this.squareRadar;
+    if (square) {
+      const f = this.squareRadarFrame;
+      f.dots = this.hud.radarDots;
+      f.headingRad = this.hud.headingDegrees * Math.PI / 180;
+      f.selectedGuid = this.hud.selectedTargetGuid;
+      square.draw(f);
+      return;
+    }
     // CORE.5.e — reposition the DAT letter tokens (DOM, independent of the
     // disc canvas) when the heading changed, per gmRadarUI::
     // UpdateCompassTokens' m_fPlayerHeading change gate. The letters
@@ -13925,6 +14039,7 @@ export class GameUI {
    */
   /** gmRadarUI::m_iidObjectUnderMouse — the blip DrawObjects hit-tests under (mx, my) in disc pixels; 0 for none. */
   radarObjectUnderMouse(mx: number, my: number): number {
+    if (this.squareRadar) return this.squareRadar.objectUnderMouse(mx, my);
     return nearestBlipUnderMouse(this.radarBlipHits, mx, my)?.guid ?? 0;
   }
 
@@ -14141,7 +14256,12 @@ export class GameUI {
     // BUG.webac11-radar-1999 — the 1999 client's radar prints no coordinates
     // (EraFeatures 'radarCoordinates'); the map page keeps them.
     const showCoords = this.optionsSettings.showCoordinatesByTheRadar !== false && this.eraSupports('radarCoordinates');
-    if (this.coordCanvas) {
+    if (this.squareRadar) {
+      const cell = this.playerMapCell;
+      const readout = radarCoordinateReadout(cell.x, cell.y, cell.outside, showCoords);
+      this.squareRadarFrame.coordsText = readout.visible ? readout.text : null;
+      if (readout.text !== null) this.lastCoordText = readout.text;
+    } else if (this.coordCanvas) {
       const cell = this.playerMapCell;
       const readout = radarCoordinateReadout(cell.x, cell.y, cell.outside, showCoords);
       this.coordCanvas.style.display = readout.visible ? '' : 'none';
@@ -14168,7 +14288,10 @@ export class GameUI {
     // bottom strip instead (CORE.5.a).
 
     // Redraw radar with updated heading
+    const radarMark = this.radarDrawMark;
+    if (radarMark) radarMark(false);
     this.drawRadar();
+    if (radarMark) radarMark(true);
 
     // Redraw combat mode if it changed
     if (this.hud.combatMode !== this.lastCombatMode) {
@@ -16426,7 +16549,9 @@ export class GameUI {
         this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
       }
     }
-    if (this.radarContainer) {
+    if (this.squareRadar) {
+      this.squareRadar.applyGeometry();
+    } else if (this.radarContainer) {
       const g = this.getFloatyWindowGeometry(RADAR_WINDOW_ID);
       if (typeof g.x === 'number' && typeof g.y === 'number') {
         const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - 120));
@@ -20661,7 +20786,10 @@ export class GameUI {
     };
     place(this.combatBar, COMBAT_WINDOW.windowId);
     place(this.spellBarPanelEl, COMBAT_WINDOW.windowId);
-    place(this.radarContainer, RADAR_WINDOW_ID);
+    // The square radar keeps its own position (a stale left/top would put it back off screen on the next drag):
+    // re-apply its persisted geometry clamped on the new screen, as place() does for the disc.
+    if (this.squareRadar) this.squareRadar.applyGeometry();
+    else place(this.radarContainer, RADAR_WINDOW_ID);
     place(this.indicatorsContainer, INDICATORS_WINDOW_ID);
     place(this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window'), TOOLBAR_WINDOW_ID);
     place(this.powerBarContainer, POWERBAR_WINDOW_ID);
