@@ -5,7 +5,7 @@
  * color|shape|brightness key, so per-frame drawing is a single drawImage.
  */
 import {
-  blipBrightness, blipPixels, scaleBlipColor, selectedPixels, type RadarBlipShape,
+  blipBrightness, blipPixels, RADAR_BLIP_DIM_FACTOR, scaleBlipColor, selectedPixels, type RadarBlipShape,
 } from '../RadarBlips.js';
 
 type Sprite = CanvasImageSource & { width: number; height: number };
@@ -15,51 +15,74 @@ type Canvas2 = HTMLCanvasElement | OffscreenCanvas;
 const SPRITE_RETAIL_PX = 7;
 const CENTER = 3;
 
+/** Inner-array slots: shape*2 + dim for shapes 0..6, then the selected box. */
+const SELECTED_SLOT = 14;
+const SLOTS = 16;
+
 export class RadarSprites {
   private scale = 1;
-  private cache = new Map<string, Sprite>();
+  // colour string -> slot array; hits do no allocation (no key string, no closure)
+  private cache = new Map<string, (Sprite | undefined)[]>();
 
   constructor(private readonly makeCanvas: (w: number, h: number) => Canvas2) {}
 
-  /** Device pixels per retail pixel; a new value drops every cached sprite. */
+  /**
+   * Device pixels per retail pixel, rounded to a whole number >= 1 so the
+   * retail pixels stay crisp at fractional DPR. NaN is ignored. A new value
+   * drops every cached sprite.
+   */
   setScale(devicePxPerRetailPx: number): void {
-    if (devicePxPerRetailPx === this.scale) return;
-    this.scale = devicePxPerRetailPx;
+    if (Number.isNaN(devicePxPerRetailPx)) return;
+    const v = Math.max(1, Math.round(devicePxPerRetailPx));
+    if (v === this.scale) return;
+    this.scale = v;
     this.cache.clear();
   }
 
   /** Sprite side length in device pixels. */
   get size(): number {
-    return Math.ceil(SPRITE_RETAIL_PX * this.scale);
+    return SPRITE_RETAIL_PX * this.scale;
   }
 
   blip(color: string, shape: RadarBlipShape, dy: number): Sprite {
-    const brightness = blipBrightness(dy);
-    const key = `${color}|${shape}|${brightness}`;
-    let s = this.cache.get(key);
-    if (!s) {
-      s = this.paint(scaleBlipColor(color, brightness), blipPixels(shape, CENTER, CENTER));
-      this.cache.set(key, s);
-    }
-    return s;
+    const dim = blipBrightness(dy) < 1 ? 1 : 0;
+    const slot = shape * 2 + dim;
+    const row = this.cache.get(color);
+    const hit = row !== undefined ? row[slot] : undefined;
+    if (hit !== undefined) return hit;
+    return this.build(color, slot, dim, shape);
   }
 
   /** Retail DrawSelected paints the box in the blip's own (brightness-scaled) colour. */
   selectedBox(color: string, dy: number): Sprite {
-    const brightness = blipBrightness(dy);
-    const key = `selected|${color}|${brightness}`;
-    let s = this.cache.get(key);
-    if (!s) {
-      s = this.paint(scaleBlipColor(color, brightness), selectedPixels(CENTER, CENTER));
-      this.cache.set(key, s);
+    const dim = blipBrightness(dy) < 1 ? 1 : 0;
+    const slot = SELECTED_SLOT + dim;
+    const row = this.cache.get(color);
+    const hit = row !== undefined ? row[slot] : undefined;
+    if (hit !== undefined) return hit;
+    return this.build(color, slot, dim, -1);
+  }
+
+  /** Miss path only: allocation is fine here. */
+  private build(color: string, slot: number, dim: number, shape: number): Sprite {
+    let row = this.cache.get(color);
+    if (!row) {
+      row = new Array<Sprite | undefined>(SLOTS).fill(undefined);
+      this.cache.set(color, row);
     }
-    return s;
+    const pixels = shape < 0
+      ? selectedPixels(CENTER, CENTER)
+      : blipPixels(shape as RadarBlipShape, CENTER, CENTER);
+    const sprite = this.paint(scaleBlipColor(color, dim ? RADAR_BLIP_DIM_FACTOR : 1), pixels);
+    row[slot] = sprite;
+    return sprite;
   }
 
   private paint(color: string, pixels: readonly (readonly [number, number])[]): Sprite {
     const size = this.size;
     const canvas = this.makeCanvas(size, size);
-    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (!ctx) throw new Error('RadarSprites: getContext(2d) returned null');
     ctx.fillStyle = color;
     for (const [x, y] of pixels) ctx.fillRect(x * this.scale, y * this.scale, this.scale, this.scale);
     return canvas as Sprite;

@@ -35,7 +35,7 @@ describe('RadarSprites', () => {
     const { made, make } = stubFactory();
     const s = new RadarSprites(make);
     s.setScale(3);
-    const c = Math.floor(s.size / 3 / 2);
+    const c = 3;
     s.blip('#00ff00', RadarBlipShape.ThreatAllegiance, 0);
     const got = made[0].rects.map(r => `${r.x},${r.y},${r.w},${r.h}`).sort();
     const want = blipPixels(RadarBlipShape.ThreatAllegiance, c, c).map(([x, y]) => `${x * 3},${y * 3},3,3`).sort();
@@ -73,5 +73,42 @@ describe('RadarSprites', () => {
     s.selectedBox('#ffffff', 9);
     expect(made[made.length - 1].rects[0].fill).toBe(scaleBlipColor('#ffffff', 0.65));
     expect(s.selectedBox('#ff0000', 9)).not.toBe(a);
+    expect(s.selectedBox('#ff0000', 9)).toBe(s.selectedBox('#ff0000', -6));
+  });
+  it('repeated hits return the same object and build once', () => {
+    const { made, make } = stubFactory();
+    const s = new RadarSprites(make);
+    const a = s.blip('#123456', RadarBlipShape.Fellowship, 1);
+    const sel = s.selectedBox('#123456', 1);
+    for (let i = 0; i < 100; i++) {
+      expect(s.blip('#123456', RadarBlipShape.Fellowship, 2)).toBe(a);
+      expect(s.selectedBox('#123456', 2)).toBe(sel);
+    }
+    expect(made.length).toBe(2);
+  });
+  it('dim boundary matches blipBrightness: 4.99 bright, 5.0 and -6 dim', () => {
+    const { make } = stubFactory();
+    const s = new RadarSprites(make);
+    const bright = s.blip('#ff0000', RadarBlipShape.Default, 0);
+    expect(s.blip('#ff0000', RadarBlipShape.Default, 4.99)).toBe(bright);
+    expect(s.blip('#ff0000', RadarBlipShape.Default, -4.99)).toBe(bright);
+    const dim = s.blip('#ff0000', RadarBlipShape.Default, 5.0);
+    expect(dim).not.toBe(bright);
+    expect(s.blip('#ff0000', RadarBlipShape.Default, -6)).toBe(dim);
+  });
+  it('setScale rounds to whole pixels (min 1) and ignores NaN', () => {
+    const { make } = stubFactory();
+    const s = new RadarSprites(make);
+    s.setScale(1.5);
+    expect(s.size).toBe(14);
+    s.setScale(0.2);
+    expect(s.size).toBe(7);
+    s.setScale(3);
+    s.setScale(NaN);
+    expect(s.size).toBe(21);
+  });
+  it('throws a clear error when the 2D context is unavailable', () => {
+    const s = new RadarSprites(() => ({ width: 7, height: 7, getContext: () => null }) as unknown as HTMLCanvasElement);
+    expect(() => s.blip('#ff0000', RadarBlipShape.Default, 0)).toThrow(/getContext/);
   });
 });
