@@ -1,0 +1,26 @@
+# perf-lab
+
+Inputs for the overnight perf lab (plan: `docs/superpowers/specs/2026-12-03-perf-lab-plan.md`).
+
+- `scenarios/<name>.json` - one measured view each (schema v1: teleport, heading, pitch, camera boom, preset and tier rows, pins, population, measure window, source). The schema, validation and the page-side pin code live in `tools/lib/perf-scenario.ts`; every live perf tool calls its `applyPinsTask` and carries no pin code of its own.
+- `sets.json` - named lists of scenarios (`smoke`, `town`, `nightly`; `"*"` means every scenario file).
+- `ledger.d/` - experiment results; added by a later PR.
+
+Fields and units:
+- `heading`: compass degrees clockwise from north (0 N, 90 E, 180 S). The teleport quaternion must be unit length and face the same way (within 0.5 degrees); `check` enforces both.
+- `pitch`: degrees, + looking up, 0 = the retail default view (written to `CameraController.pitch`, read back after frames run).
+- `cameraDistance`: boom in metres. The pin zooms by wheel notches until the boom is at or past the value, so it never lands short; if retail's far limit stops it short, the pin FAILS. 0 = the default boom.
+- Consumed today: `teleport`, `heading`, `pitch`, `cameraDistance`, `preset`, `tier`, `pins`, `measure.settleMs`. No consumer yet: `population`, `measure.secs` / `throttle` / `motion` and `source` (later PRs read them); `notes` is free text.
+
+Live-run prerequisite: the seeds use the `high` preset, whose Very High environment textures need `client_highres.dat` reachable by the page (`highResMounted`). Without it `goto` waits out the 60 s tier settle and exits 3.
+
+`goto` judges a pure read (`readPinsTask`) taken after frames have run, never the setters' own answers, and counts arrival only when the server has the player in the target cell within 2 m of the target x/y.
+
+```
+npx tsx tools/perf-scenario.ts list
+npx tsx tools/perf-scenario.ts check [name|--all]     # offline
+npx tsx tools/perf-scenario.ts import dwscene-<name>.json
+npx tsx tools/perf-scenario.ts goto <name>            # LIVE, claims the perf account; exit 3 if a pin did not hold
+```
+
+The `holtburg-town-view` position comes from the owner's map coordinates (43.1N 32.6E) through `goCoordsToCell` (`packages/shared/src/goarrow/coordinates.ts`), with z from the terrain height there; its notes say how. Its pitch and boom are placeholders until a captured view replaces them.

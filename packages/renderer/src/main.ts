@@ -163,6 +163,8 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { DoorwayRectCull, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
+import { objectClipOn, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
@@ -321,9 +323,10 @@ import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
 import { GameLoop } from './GameLoop.js';
 import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
-import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity } from './world/RemoteMotion.js';
+import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed as motionMaxSpeed } from './world/RemoteMotion.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
+import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
 import {
   selectNextCompassItem, selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
@@ -2913,7 +2916,13 @@ async function main() {
   // DreamWeave perf - clipped cell walls whose box misses every open punch skip their draw (dreamweave/world/doorwayRectCull.ts).
   const doorwayRectCull = new DoorwayRectCull();
   let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
+  let furnitureClipDebugOn = true; // acDebug.setFurnitureClip A/B toggle (dreamweave/world/furnitureClip.ts)
+  let objectClipDebugOn = true; // acDebug.setObjectClip A/B toggle (dreamweave/world/objectClip.ts)
   function applyDoorwayRectCull(): void {
+    safeSyncFurnitureClip(furnitureClipOn() && furnitureClipDebugOn, surfaceCellRegistry);
+    // After serverObjectManager.updateInteriorVisibility (this frame's live object cells); none before it exists.
+    const som = serverObjectManager;
+    safeSyncObjectClip(objectClipOn() && objectClipDebugOn && som !== null, som ? som.getAllObjects().values() : [], surfaceCellRegistry, som ? som.ownGuids() : []);
     runDoorwayRectCull(doorwayRectCull, {
       pageSwitch: doorwayCullOn(), debugOn: doorwayRectCullDebugOn, clipEnabled: surfaceCellClipEnabled,
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
@@ -3797,6 +3806,8 @@ async function main() {
   // loop turns into movement and the controller's input.
   const playerMoveToMotion = readyMotion();
   let playerMoveTo: MoveToManager | null = null;
+  /** Our character's StickyManager (player/LocalSticky.ts): a server swing's / a charge's stick to its target. */
+  let localSticky: LocalPlayerSticky | null = null;
   /**
    * OBS.portal-use-server-walk-run — the caller cancelling the player's MoveTo on purpose, read by its onComplete
    * for the portal telemetry (moveEnds). Set only for the cancelMoveTo call itself.
@@ -5913,6 +5924,7 @@ async function main() {
         combatController.autoAttack = false;
         meleeApproachTarget = resetMeleeChain();
         stopPlayerMoveTo('death'); // death ends a server MoveTo
+        localSticky?.unstick(); // CMotionInterp::HandleExitWorld @ 00527f30 / leaving play: no sticky survives it
         gameUI.hudState.target = null;
         currentTargetGuid = null;
         // BUG.death-doesnt-clear-pending-casts — ACE's Player_Death.cs Die()
@@ -6788,6 +6800,7 @@ async function main() {
     // and use of the resumed session reads "You can only move or use one item at a time".
     inventoryRequests.clear();
     stopPlayerMoveTo('teardown'); // world teardown ends a server MoveTo
+    localSticky?.unstick(); // CMotionInterp::HandleExitWorld @ 00527f30: leaving the world ends a sticky
     pendingTeleport = false;
     lastTeleportArrivalAt = null;
     activeCorrection = null;
@@ -10062,6 +10075,9 @@ async function main() {
         motionsPending: () => animController?.motionsPending ?? false,
         hasContact: () => !isPlayerAirborne,
         target: (id) => serverObjectManager?.targetInfo(id) ?? null,
+        // MoveToManager::BeginNextNode @ 00529cb0: a Sticky (0x80) MoveTo, ACE's charge, ends stuck to its target.
+        stickTo: (id, radius) => localSticky?.stickTo(id, radius),
+        unstick: () => localSticky?.unstick(),
         // Arrived: report where we stopped at once, so the server's
         // WithinUseRadius poll (Player_Move.cs MoveToChain) sees it.
         onComplete: (status) => {
@@ -10079,6 +10095,23 @@ async function main() {
       return playerMoveTo;
     };
     serverObjectManager.onLocalPlayerServerMotion = () => cameraController.loseControlToServer();
+    // DreamWeave: the retail swing sticky (player/LocalSticky.ts), our character's and every creature's:
+    // unpack_movement's stick / unstick, MotionDone's unstick. Owner ruling 2026-12-03 (PR #166): the sticky's
+    // slide is server-ordered movement, an exception to "attacks never move the player" (actionRootMotion.ts).
+    if (isDreamWeave()) {
+      localSticky = new LocalPlayerSticky({
+        position: () => playerMovePoint(),
+        heading: () => headingForYaw(cameraController.playerYaw),
+        radius: () => (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
+        maxSpeed: () => motionMaxSpeed(cameraController.runRate),
+        target: (id) => serverObjectManager?.targetInfo(id) ?? null,
+        cancelMoveTo: () => stopPlayerMoveTo('superseded'),
+        now: () => performance.now() / 1000,
+      });
+      serverObjectManager.onLocalPlayerStick = (id) => localSticky?.stickToObject(id);
+      serverObjectManager.onLocalPlayerUnstick = () => localSticky?.unstick();
+      serverObjectManager.stickySwings = true;
+    }
     // The player's stance is the style of the server's movement (retail sets
     // no style on a combat-mode change). A weapon-table guess made a Lugian
     // Hammer, missing from weenie-combat-styles.json, HandCombat: no swings.
@@ -11214,6 +11247,7 @@ async function main() {
           hudState: gameUI.hudState,
           clearAutoAttackChain: () => { meleeApproachTarget = clearAutoAttackChain(combatController); },
           cancelMoveTo: () => stopPlayerMoveTo('teleport'),
+          unstick: () => localSticky?.unstick(),
         });
         console.log('[AC] PlayerTeleport received — awaiting new position');
         // DECOMP.login-complete-timing — NO LoginComplete here. Retail's
@@ -13501,7 +13535,7 @@ async function main() {
       },
       onTradeFailure: (data) => {
         // CORE.17.k.c — retail prints NOTHING for a TradeFailure:
-        // ClientTradeSystem::Handle_Trade__Recv_TradeFailure @ 0056d5d0 is
+        // ClientTradeSystem::Handle_Trade__Recv_TradeFailure @ 0056d990 is
         // Trade::RemoveItem + CM_Trade::SendNotice_TradeFailure, and the
         // panel's gmSecureTradeUI::RecvNotice_TradeFailure @ 004ca680 is
         // RemoveAddedItem alone — the item just leaves the trade list. The
@@ -17500,6 +17534,9 @@ async function main() {
       setDoorwayClip: (on: boolean) => { surfaceCellClipEnabled = !!on; return surfaceCellClipEnabled; },
       /** DreamWeave perf - A/B: the doorway-rectangle wall cull (default on); re-applied at once for a direct sceneManager.render(). */
       setDoorwayRectCull: (on: boolean) => { doorwayRectCullDebugOn = !!on; applyDoorwayRectCull(); return { on: doorwayRectCullDebugOn, ...doorwayRectCull.stats }; },
+      /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
+      setFurnitureClip: (on: boolean) => { furnitureClipDebugOn = !!on; applyDoorwayRectCull(); return { on: furnitureClipDebugOn, ...doorwayRectCull.stats }; },
+      setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
@@ -20147,7 +20184,7 @@ async function main() {
             console.log(`[AC] objectCreate 0x${(obj.guid >>> 0).toString(16)} outside a world session — ignored`);
             break;
           }
-          // The weenie now exists (AttemptSendLoginCompleteNotification @ 345886).
+          // The weenie now exists (CPlayerSystem::AttemptSendLoginCompleteNotification @ 00562f20).
           loginCompleteNotifier.noteObjectCreated(obj.guid);
           console.log(`[AC] objectCreate event: guid=0x${obj.guid.toString(16)} name="${obj.name}" hasPos=${!!obj.position} aceCharGuid=0x${(aceCharGuid ?? 0).toString(16)}`);
 
@@ -21567,6 +21604,31 @@ async function main() {
         }
       }
 
+      // ── Our character's StickyManager (player/LocalSticky.ts) ──
+      // CPhysicsObj::UpdatePositionInternal @ 00512c30 → PositionManager::adjust_offset @ 00555190 →
+      // StickyManager::adjust_offset @ 00555430: stuck to a swing's target, the heading snaps to face it
+      // and the body closes to the 0.3 m gap, collided like keyed movement; StickyManager::UseTime
+      // @ 00555610 ends it after 1 s. The position events report the result (network/MovementSync.ts).
+      const stick = localSticky?.step(physDt) ?? null;
+      if (stick) {
+        const move = applyStickStep(stick, cameraController.playerYaw, physDt);
+        cameraController.playerYaw = move.yaw;
+        if (move.speed > 0) {
+          const slid = stepMoveToMotion(
+            {
+              x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
+              inDungeon: playerInDungeon, airborne: isPlayerAirborne,
+              jumpVelocityX, jumpVelocityZ,
+              slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+            },
+            move.moveYaw, move.speed, physSteps, movementServices,
+          );
+          playerWorldX = slid.x;
+          playerWorldZ = slid.z;
+        }
+      }
+      localSticky?.useTime();
+
       // ── Object range checks (CORE.17.k.b.b.c.c.a.a.a) ──
       // CPlayerSystem::UseTime → CalculateObjectRangeChecks once per frame:
       // the slumlord dialog / vendor bar close themselves when their object
@@ -21696,7 +21758,7 @@ async function main() {
         // motion, too loaded) raises its line via onJumpRefused and no
         // jump happens.
         const power = animController.jumpCharging && !cameraController.isJumpHeld
-          ? animController.triggerJump(cameraController)
+          ? animController.triggerJump(cameraController, now / 1000)
           : null;
         if (power !== null) {
           // FAITHFUL.230 — read the actual Jump skill (id 22) rather than
@@ -21802,7 +21864,7 @@ async function main() {
             attackRequest?.commenceJump();
             gameUI.showPowerBar('jump'); jumpBarShown = true;
           }
-          gameUI.setPowerBarFill(animController.jumpPower);
+          gameUI.setPowerBarFill(animController.jumpPowerAt(now / 1000));
         } else if (jumpBarShown) {
           gameUI.hidePowerBar();
           jumpBarShown = false;
@@ -21926,7 +21988,7 @@ async function main() {
           // A server MoveTo or a use approach moves us without input: the
           // character runs (walks inside the move's WalkRunThreshold) like
           // retail's MoveToManager, instead of sliding in the Ready pose.
-          animController.update(dt, playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
+          animController.update(dt, playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController, now / 1000);
         }
         // playerAnimated is now updated by serverObjectManager.updateAnimations(dt)
         // since it's registered in animatedObjects — don't update it twice.
@@ -22532,6 +22594,7 @@ async function main() {
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
       sceneManager.render();
+      if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {
         firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },
           { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);

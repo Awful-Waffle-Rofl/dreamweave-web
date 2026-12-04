@@ -135,7 +135,7 @@ describe('CORE.17.h.a — Chat Options opacity sliders (real GameUI under happy-
     expect(parseInt(thumb.style.left, 10)).toBe(Math.floor((pos / 100) * ACTIVE));
     return pos;
   }
-  /** Mousedown at the x PointToPosition @ 00470240 maps to `fraction`: widget/2 + fraction × (active − 1). */
+  /** Mousedown at the x PointToPosition @ 00470890 maps to `fraction`: widget/2 + fraction × (active − 1). */
   function drag(track: HTMLElement, fraction: number): void {
     track.getBoundingClientRect = () => ({ left: 0, width: TRACK_W, right: TRACK_W, top: 0, bottom: 12, height: 12, x: 0, y: 0, toJSON: () => ({}) });
     track.dispatchEvent(new domWindow.MouseEvent('mousedown', { bubbles: true, clientX: Math.floor(THUMB_W / 2) + fraction * (ACTIVE - 1) }));

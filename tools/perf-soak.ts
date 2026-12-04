@@ -34,8 +34,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { resolve } from 'node:path';
 import type { ConsoleMessage, Page } from 'playwright';
-import { REPO, adminCommand, enterWorld, healthSignals } from './lib/game-session.ts';
-import { frameStats, hostSummary, sampleHost, sessionBudgetBreaches, soakCharacterName, type FrameStats, type SampleHost } from './perf-soak-lib.ts';
+import { REPO, adminCommand, enterWorld, healthSignals, sessionArgs } from './lib/game-session.ts';
+import { frameStats, hostSummary, sampleHost, sessionBudgetBreaches, soakCharacterName, attachedNotes, rssBreaches, soakOkLine, type FrameStats, type SampleHost } from './perf-soak-lib.ts';
 import { hostContention, parsePs, processTree, type HostContention } from './gpu-queue-lib.mjs';
 
 const args = process.argv.slice(2);
@@ -54,7 +54,7 @@ interface Sample {
   t: number; stop: string; phase: string;
   heapMB: number; heapTotalMB: number; busy: number; nodes: number; listeners: number;
   geometries: number; textures: number; programs: number; calls: number; triangles: number;
-  serverObjects: number; sceneChildren: number; scripts: number; fps: number; procRssMB: number;
+  serverObjects: number; sceneChildren: number; scripts: number; fps: number; procRssMB: number | null;
   canvasCreated: number; domCanvases: number; webglLost: number; canvas2dLost: number;
   frames: FrameStats;
   /** What else used the machine at this sample (hostContention). */
@@ -91,7 +91,8 @@ async function settleTeleport(page: Page, cmd: string): Promise<void> {
 }
 
 // A dedicated probe account on a fresh DB has no character yet.
-const { browser, page } = await enterWorld({ gpu: GPU, createCharacter: soakCharacterName(process.env.AC_ACCOUNT), role: 'perf', needsStaff: true });
+const ATTACHED = !!sessionArgs().attach;
+const { browser, page } = await enterWorld({ gpu: GPU, attach: sessionArgs().attach, createCharacter: soakCharacterName(process.env.AC_ACCOUNT), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 await cdp.send('Performance.enable');
 // Our own browser process, asked of the browser itself. Picking "the"
@@ -121,8 +122,8 @@ async function sample(stop: string, phase: string): Promise<void> {
   const health = await healthSignals(page);
   const { frameMs, ...rest } = s;
   samples.push({ t: Math.round(wall), stop, phase, heapMB: +(get('JSHeapUsedSize') / 1048576).toFixed(1), heapTotalMB: +(get('JSHeapTotalSize') / 1048576).toFixed(1), busy: +busy.toFixed(2),
-    nodes: dom.nodes, listeners: dom.jsEventListeners, ...rest, fps: +s.fps.toFixed(1), procRssMB: processTreeRssMB(browserPid),
-    webglLost: health.webglLost, canvas2dLost: health.canvas2dLost, frames: frameStats(frameMs as number[]), host: sampleHost(hostNow(browserPid)) });
+    nodes: dom.nodes, listeners: dom.jsEventListeners, ...rest, fps: +s.fps.toFixed(1), procRssMB: ATTACHED ? null : processTreeRssMB(browserPid),
+    webglLost: health.webglLost, canvas2dLost: health.canvas2dLost, frames: frameStats(frameMs as number[]), host: ATTACHED ? undefined : sampleHost(hostNow(browserPid)) });
 }
 
 /** Open and close every panel with its retail default key. */
@@ -202,9 +203,9 @@ await page.waitForTimeout(2000); await sample('end', 'after-gc');
 const renderer = await page.evaluate(`(() => { const gl = window.__ac.sceneManager.renderer.getContext(); const ext = gl.getExtension('WEBGL_debug_renderer_info'); return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown'; })()`);
 const outDir = resolve(REPO, 'verification/perf'); mkdirSync(outDir, { recursive: true });
 const file = resolve(outDir, `soak-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-writeFileSync(file, JSON.stringify({ renderer, stops: STOPS, visited, minutes: MINUTES, session: SESSION, samples }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ renderer, stops: STOPS, visited, minutes: MINUTES, session: SESSION, ...(ATTACHED ? { attached: true } : {}), samples }, null, 1) + '\n');
 const first = samples[0], last = samples[samples.length - 1];
-const keys: Array<keyof Sample> = ['heapMB', 'procRssMB', 'geometries', 'textures', 'programs', 'serverObjects', 'sceneChildren', 'scripts', 'nodes', 'listeners', 'domCanvases', 'canvasCreated', 'webglLost', 'canvas2dLost'];
+const keys: Array<keyof Sample> = ['heapMB', ...(ATTACHED ? [] : ['procRssMB' as const]), 'geometries', 'textures', 'programs', 'serverObjects', 'sceneChildren', 'scripts', 'nodes', 'listeners', 'domCanvases', 'canvasCreated', 'webglLost', 'canvas2dLost'];
 console.log(`renderer: ${renderer}   stops: ${STOPS}   samples: ${samples.length}`);
 console.log('metric'.padEnd(14) + 'start'.padStart(9) + 'max'.padStart(9) + 'end(gc)'.padStart(9) + '  per-stop idle values');
 for (const k of keys) {
@@ -219,7 +220,8 @@ for (const phase of ['running', 'ui', 'combat', 'chat', 'arrived']) {
   console.log(`frames ${phase.padEnd(8)} worst-window p99 ${p99.toFixed(1)} ms   worst frame ${worst.toFixed(1)} ms   frames > 50 ms: ${hitches}`);
 }
 console.log(`running fps avg ${(run.reduce((a, s) => a + s.fps, 0) / Math.max(1, run.length)).toFixed(1)}  min ${Math.min(...run.map((s) => s.fps)).toFixed(1)}   main-thread busy avg ${(run.reduce((a, s) => a + s.busy, 0) / Math.max(1, run.length)).toFixed(2)}`);
-const host = hostSummary(samples);
+for (const n of attachedNotes(ATTACHED)) console.log(n);
+const host = ATTACHED ? null : hostSummary(samples);
 if (host) console.log(host);
 console.log('wrote', file);
 // Budget (docs/performance-budgets.md): back at the first stop after the
@@ -230,8 +232,8 @@ const firstStop = samples.find((x) => x.stop === ROUTE[0] && x.phase === 'idle')
 const base = (k: 'textures' | 'geometries') => Math.max(first[k], firstStop[k]);
 const breaches: string[] = [];
 for (const k of ['textures', 'geometries'] as const) if (last[k] > base(k) * 1.25) breaches.push(`${k} ${base(k)} → ${last[k]} (> +25%)`);
-if (first.procRssMB && last.procRssMB - first.procRssMB > 1024) breaches.push(`process RSS +${last.procRssMB - first.procRssMB} MB (> 1 GB)`);
+breaches.push(...rssBreaches(first, last, ATTACHED));
 breaches.push(...sessionBudgetBreaches(samples, { firstStop, last }, GPU));
 await browser.close();
 if (breaches.length) { console.log('SOAK BUDGET BREACHED: ' + breaches.join('; ')); process.exit(2); }
-console.log('soak budget: OK');
+console.log(soakOkLine(ATTACHED));

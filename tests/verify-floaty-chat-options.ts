@@ -4,7 +4,7 @@
  * (size + title). (The retail `@title` command itself is the DoTitle port
  * in chat/commands, driven in verify-retail-commands-allegiance-social.ts.)
  *
- * Ground truth: gmChatOptionsUI::InitOptions @ 0049f100 +
+ * Ground truth: gmChatOptionsUI::InitOptions @ 0049fc60 +
  * AddCheckboxBitfield64Option @ 0049eda0 (channel masks, per-window
  * defaults incl. the 64-bit `(0xfbffffff, 0)` main default — Society bit
  * 32 OFF), ChatInterface::TypeIsActive (bit test),

@@ -71,7 +71,7 @@ export interface CensusWorldOptions {
   degrade: CensusDegradePrefs;
   /** Pinned deg_mul (live tools: ?degmul=1, utils/debugTools.ts harnessDegMulPin). */
   degMul: number;
-  /** Render.BuildingDetailTextures for the tier (main.ts:2341 detailTexturing.setEnabled). */
+  /** Render.BuildingDetailTextures for the tier (main.ts:2342 detailTexturing.setEnabled). */
   buildingDetailTextures: boolean;
   /** The sky's day group, pinned (the day hash is wall-clock seeded: SkyboxRenderer ctor). Default 0. */
   dayGroup?: number;
@@ -132,22 +132,22 @@ export interface CensusWorld {
   skybox: SkyboxRenderer;
   viewerLight: THREE.Object3D;
   options: CensusWorldOptions;
-  /** Apply a tier's draw distance (main.ts:3226 applyLandscapeDrawDistance). */
+  /** Apply a tier's draw distance (main.ts:3229 applyLandscapeDrawDistance). */
   setDrawDistance(blocks: number): void;
-  /** Apply a tier's degrade prefs and detail-texture switch (main.ts:2368-2374, :2341). */
+  /** Apply a tier's degrade prefs and detail-texture switch (main.ts:2369-2375, :2342). */
   setDegrade(prefs: CensusDegradePrefs, buildingDetailTextures: boolean): void;
 }
 
 /**
- * Assemble the world. Mirrors main.ts:2220-2226 (SceneManager), :2333-2391 (texture / material / model
- * pipeline, DegradeLod and the deg_mul pin), :2441-2470 (cell renderer, appearance, terrain), :2489-2509
- * (terrain materials), :2514-2561 (instancers and pools), :2569-2592 (physics cache, outdoor collision),
- * :2649-2703 (LandblockObjectStreamer deps), :2744-2786 (sky, lights, viewer light).
+ * Assemble the world. Mirrors main.ts:2221-2227 (SceneManager), :2334-2392 (texture / material / model
+ * pipeline, DegradeLod and the deg_mul pin), :2442-2471 (cell renderer, appearance, terrain), :2490-2510
+ * (terrain materials), :2515-2562 (instancers and pools), :2570-2593 (physics cache, outdoor collision),
+ * :2650-2704 (LandblockObjectStreamer deps), :2745-2787 (sky, lights, viewer light).
  */
 export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): CensusWorld {
   const { portalDb, cellDb, regionDesc } = dats;
 
-  // main.ts:2220-2226 - the scene manager with the shipped fog; initRenderer touches window, so the stub
+  // main.ts:2221-2227 - the scene manager with the shipped fog; initRenderer touches window, so the stub
   // renderer is assigned instead and given what initRenderer gives it (SceneManager.ts:172-179).
   const sceneManager = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
   const { renderer, stub } = createStubRenderer(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height, { extensions: CENSUS_GL_EXTENSIONS });
@@ -156,32 +156,32 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   sceneManager.renderer = renderer;
   sceneManager.resize(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height);
 
-  // main.ts:2333-2334, :2349-2351 - one TextureManager (shared portal; no highres companion: it swaps texels, never draws).
+  // main.ts:2334-2335, :2350-2352 - one TextureManager (shared portal; no highres companion: it swaps texels, never draws).
   const textureManager = new TextureManager(portalDb, 2048, 4096, null);
   const materialFactory = new MaterialFactory(portalDb, textureManager);
   const modelRenderer = new ModelRenderer(portalDb, materialFactory);
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
-  // main.ts:2357-2359, :2368-2391 - degrade prefs from the tier row, deg_mul pinned as the harness pins it.
+  // main.ts:2358-2360, :2369-2392 - degrade prefs from the tier row, deg_mul pinned as the harness pins it.
   const degradeLod = new DegradeLod(portalDb);
   degradeLod.setPrefs({ ...options.degrade });
   degradeLod.controller.pin(options.degMul);
   setupModelRenderer.setDegradeLod(degradeLod);
-  // main.ts:2341 - Render.BuildingDetailTextures before the first detail material compiles.
+  // main.ts:2342 - Render.BuildingDetailTextures before the first detail material compiles.
   detailTexturing.setEnabled(options.buildingDetailTextures);
 
-  // main.ts:2441-2444 - cells and appearance (the server-object path needs the appearance manager).
+  // main.ts:2442-2445 - cells and appearance (the server-object path needs the appearance manager).
   const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
   const appearanceManager = new AppearanceManager(portalDb);
 
-  // main.ts:2455-2468 - the terrain grid at the tier's Landscape Draw Distance (the 1999 radius rule never applies: end of retail).
+  // main.ts:2456-2469 - the terrain grid at the tier's Landscape Draw Distance (the 1999 radius rule never applies: end of retail).
   const ldd = normalizeLandscapeDrawDistance(options.ldd);
   const terrainManager = new TerrainManager({ loadRadius: ldd, landHeightTable: regionDesc.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
-  // main.ts:2470 - DreamWeave Enhanced water records each terrain material's role as it is built.
+  // main.ts:2471 - DreamWeave Enhanced water records each terrain material's role as it is built.
   terrainMaterialHooks.created = recordTerrainMaterial;
 
-  // main.ts:2489-2509 - terrain materials, blend and road overlays, detail surfaces (worldInline: whole DATs).
+  // main.ts:2490-2510 - terrain materials, blend and road overlays, detail surfaces (worldInline: whole DATs).
   const texMerge = regionDesc.terrainInfo.landSurfaces.texMerge;
   if (texMerge) {
     detailTexturing.loadSurfaces(texMerge, textureManager);
@@ -190,16 +190,16 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     terrainRenderer.buildRoadOverlays(texMerge, textureManager);
   }
 
-  // main.ts:2514-2527 - the shared instancer and the root-level pools (frozen once attached).
+  // main.ts:2515-2528 - the shared instancer and the root-level pools (frozen once attached).
   const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
   const poolAdd = (m: THREE.Object3D): void => { sceneManager.add(m); freezeStaticTransform(m); };
   const poolRemove = (m: THREE.Object3D): void => { sceneManager.scene.remove(m); };
   const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
   const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
-  // main.ts:2538-2541 - cell furniture through the shared instancer and the degrade system.
+  // main.ts:2539-2542 - cell furniture through the shared instancer and the degrade system.
   envCellRenderer.setInstancer(sceneryInstancer);
   envCellRenderer.setDegradeLod(degradeLod);
-  // main.ts:2542-2561 - building shells: their own building-pass instancer, detail variants, tracked for the mirror.
+  // main.ts:2543-2562 - building shells: their own building-pass instancer, detail variants, tracked for the mirror.
   const pooledBuildingMeshes = new Set<THREE.Object3D>();
   let pooledBuildingVersion = 0;
   const buildingInstancer = new SceneryInstancer(
@@ -213,7 +213,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     { materialFor: (m) => detailTexturing.variantOf(m, 'building'), lod: degradeLod },
   );
 
-  // main.ts:2569-2587 - per-object physics models (no streamed misses here: whole DATs).
+  // main.ts:2570-2588 - per-object physics models (no streamed misses here: whole DATs).
   const objectPhysicsCache = new Map<number, ObjectPhysicsModel | null>();
   const objectPhysicsSources = {
     loadSetupModel: (id: number) => setupModelRenderer.loadSetupModel(id),
@@ -228,7 +228,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     }
     return m;
   };
-  // main.ts:2592 - the outdoor collision world the streamer registers into (surface-cell containment reads it).
+  // main.ts:2593 - the outdoor collision world the streamer registers into (surface-cell containment reads it).
   const outdoorCollision = new DungeonCollision();
   const warn = { warn: (): void => {} };
   // Census-only: count the entries each shown block hands each pool (the streamer sees the real pool behind it).
@@ -239,7 +239,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     setVisible: (v) => pool.setVisible(v),
   });
 
-  // main.ts:2649-2703 - the landblock object streamer. Not mirrored: staticScripts (particles and sounds only,
+  // main.ts:2650-2704 - the landblock object streamer. Not mirrored: staticScripts (particles and sounds only,
   // excluded from the census), blockData / trackMisses (streamed DATs only), rendererWarmup.noteAdded (compiles,
   // never draws). Unlimited budget (budgetMs) so a pump settles the ring at once, as landblock-content-census does.
   const landblockObjects = new LandblockObjectStreamer({
@@ -271,11 +271,11 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     onCollisionMeshesChanged: () => {},
     loadRadius: ldd,
     budgetMs: 1e9,
-    // main.ts:2702 - the DreamWeave edition reports statics and unloads to the gfx hooks (Phase 3 lights).
+    // main.ts:2703 - the DreamWeave edition reports statics and unloads to the gfx hooks (Phase 3 lights).
     ...gfxStreamerDeps(),
   });
 
-  // main.ts:2746-2772 - sky, sun, ambient, viewer light, fog and background hand-over. The day group is pinned
+  // main.ts:2747-2773 - sky, sun, ambient, viewer light, fog and background hand-over. The day group is pinned
   // (the constructor seeds it from the wall clock) and the phase held, so two runs see the same sky.
   const skybox = new SkyboxRenderer(regionDesc.skyInfo, regionDesc.gameTime);
   skybox.pinDayGroup(options.dayGroup ?? 0);
@@ -287,7 +287,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   sceneManager.scene.add(viewerLight);
   if (sceneManager.scene.fog) skybox.setFog(sceneManager.scene.fog as THREE.Fog);
   if (sceneManager.scene.background instanceof THREE.Color) skybox.setSceneBackground(sceneManager.scene.background);
-  // main.ts:2776-2786 - sky objects (clouds, sun, moons, stars), then the phase re-applied.
+  // main.ts:2777-2787 - sky objects (clouds, sun, moons, stars), then the phase re-applied.
   skybox.initSkyObjects(modelRenderer);
   if (skybox.skyObjectsGroup) sceneManager.scene.add(skybox.skyObjectsGroup);
   skybox.freezeTimeOfDay(options.timeOfDay ?? 0.5);
@@ -300,7 +300,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     get pooledBuildingVersion() { return pooledBuildingVersion; },
     outdoorCollision, entryCounts, skybox, viewerLight, options,
     setDrawDistance(blocks: number): void {
-      // main.ts:3226-3231 applyLandscapeDrawDistance (the frame step re-centres terrain and objects).
+      // main.ts:3229-3234 applyLandscapeDrawDistance (the frame step re-centres terrain and objects).
       const r = normalizeLandscapeDrawDistance(blocks);
       terrainManager.setLoadRadius(r);
       landblockObjects.setLoadRadius(r);
@@ -344,7 +344,7 @@ export interface CensusGfx {
 }
 
 /**
- * Install DreamWeave Enhanced Graphics on the census world and choose `preset` (main.ts:22715-22740): a settings
+ * Install DreamWeave Enhanced Graphics on the census world and choose `preset` (main.ts:22721-22746): a settings
  * store with no storage (persist off, no software pin), the world env from the census world's own sources, and
  * installEnhancedGraphics on the scene manager. No server objects or player unless `serverObjects` is given.
  */

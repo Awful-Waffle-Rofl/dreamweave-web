@@ -109,15 +109,15 @@ const CHAT_CMD = 'ClientCommunicationSystem::Do* AddTextToScroll(…, 0, …) �
 const NOT_RETAIL = 'no ClientCommunicationSystem::Do* handler for this command — our own echo';
 
 export const CLIENT_NOTICES = Object.freeze({
-  // ── /tell, /r, /retell (DoTell @ 363407, DoReply @ 363110, DoReTell @ 363265) ──
+  // ── /tell, /r, /retell (ClientCommunicationSystem::DoTell @ 00577e40, ClientCommunicationSystem::DoReply @ 00577910, ClientCommunicationSystem::DoReTell @ 00577bd0) ──
 
-  // ── /friends (DoFriends @ 367045, DoFriendsAdd @ 364577) ──
+  // ── /friends (ClientCommunicationSystem::DoFriends @ 0057bc00, ClientCommunicationSystem::DoFriendsAdd @ 00578fb0) ──
 
-  // ── /squelch, /unsquelch (DoSquelch, DoUnSquelch @ 367249) ──
+  // ── /squelch, /unsquelch (DoSquelch, ClientCommunicationSystem::DoUnSquelch @ 0057c070) ──
 
-  // ── /permit, /consent (DoPermit @ 363890, DoConsent @ 368810) ──
+  // ── /permit, /consent (ClientCommunicationSystem::DoPermit @ 005785a0, ClientCommunicationSystem::DoConsent @ 0057dda0) ──
 
-  // ── /house, /allegiance (DoHouse @ 370930, DoAllegiance @ 368620) ──
+  // ── /house, /allegiance (ClientCommunicationSystem::DoHouse @ 00580860, ClientCommunicationSystem::DoAllegiance @ 0057d5a0) ──
 
   // ── /chat, /notell, /afk ──
   afkOn: ui('afkOn', 'chat', 'You are now set to away-from-keyboard.', '@ 367940, type 0'),

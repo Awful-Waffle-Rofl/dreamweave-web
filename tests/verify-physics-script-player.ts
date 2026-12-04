@@ -230,7 +230,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     expect(mat.emissiveIntensity).toBe(1);
   });
 
-  it('Transparent hook tweens TRANSLUCENCY (SetTranslucency2 @ 00526c30): 1 → 0 fades in', async () => {
+  it('Transparent hook tweens TRANSLUCENCY (CPhysicsObj::SetTranslucency2 @ 0050fb50): 1 → 0 fades in', async () => {
     const { MeshBasicMaterial, Mesh, BufferGeometry } = await import('three');
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);

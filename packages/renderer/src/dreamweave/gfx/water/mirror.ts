@@ -31,7 +31,7 @@ import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxReflectables } from '../env.js';
 import { WATER_ROLE, type WaterBlockSummary } from './contract.js';
 import {
-  WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_MAX, WATER_MIRROR_MIN_CLEARANCE_M,
+  WATER_MIRROR_CLIP_LIFT_M, WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_MAX, WATER_MIRROR_MIN_CLEARANCE_M,
   WATER_MIRROR_SCALE, WATER_MIRROR_SCORE_MIN_D_M,
 } from './constants.js';
 import { waterMaterials, type WaterMaterialRegistry } from './registry.js';
@@ -641,7 +641,8 @@ export class WaterMirror {
     const mc = this.camera;
     reflectCamera(camera.matrixWorld, h, mc);
     mc.projectionMatrix.copy(camera.projectionMatrix);
-    applyObliqueNearPlane(mc.projectionMatrix, mc.matrixWorldInverse, h);
+    // Clipped just above H, never on it: see WATER_MIRROR_CLIP_LIFT_M (land at exactly H flickered in and out).
+    applyObliqueNearPlane(mc.projectionMatrix, mc.matrixWorldInverse, h + WATER_MIRROR_CLIP_LIFT_M);
     mc.projectionMatrixInverse.copy(mc.projectionMatrix).invert();
     mc.layers.mask = camera.layers.mask;
     mc.near = camera.near; mc.far = camera.far;

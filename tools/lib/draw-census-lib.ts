@@ -410,9 +410,11 @@ export function checkExitCode(r: RatchetResult): number {
 export function formatRatchet(r: RatchetResult, limit = 40): string {
   const lines: string[] = [];
   for (const m of r.mismatch) lines.push(`MISMATCH ${m}`);
-  for (const d of r.rises.slice(0, limit)) lines.push(`RISE  ${d.path}: ${d.baseline} -> ${d.current}`);
+  // matrixWalk visits are a node COUNT, not CPU time (docs/performance-budgets.md "Perf testing standard")
+  const unit = (path: string): string => (path.includes('/matrixWalk/') ? ' (nodes visited: a count, not time)' : '');
+  for (const d of r.rises.slice(0, limit)) lines.push(`RISE  ${d.path}: ${d.baseline} -> ${d.current}${unit(d.path)}`);
   if (r.rises.length > limit) lines.push(`... ${r.rises.length - limit} more rises`);
-  for (const d of r.falls.slice(0, limit)) lines.push(`FALL  ${d.path}: ${d.baseline} -> ${d.current}`);
+  for (const d of r.falls.slice(0, limit)) lines.push(`FALL  ${d.path}: ${d.baseline} -> ${d.current}${unit(d.path)}`);
   if (r.falls.length > limit) lines.push(`... ${r.falls.length - limit} more falls`);
   return lines.join('\n');
 }

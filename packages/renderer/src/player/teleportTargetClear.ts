@@ -13,6 +13,11 @@ export interface TeleportClearTargets {
   /** clearAutoAttackChain(combatController); main stores the returned melee target. */
   clearAutoAttackChain(): void;
   cancelMoveTo?(): void;
+  /**
+   * CPhysicsObj::unstick_from_object: leaving the world ends a sticky (CMotionInterp::HandleExitWorld @ 00527f30),
+   * or the arrival's adjust_offset would drag the player back toward the old target (player/LocalSticky.ts).
+   */
+  unstick?(): void;
 }
 
 export function clearTargetOnTeleport(t: TeleportClearTargets): void {
@@ -21,4 +26,5 @@ export function clearTargetOnTeleport(t: TeleportClearTargets): void {
   t.hudState.target = null;
   t.clearAutoAttackChain();
   t.cancelMoveTo?.();
+  t.unstick?.();
 }

@@ -262,7 +262,7 @@ describe('GAP.41 — Options panel toggles render + round-trip (behavioral)', ()
     // The label cell and the track are siblings in the template row
     // (CORE.17.h.d); the track carries data-slider-label. Drag it by
     // dispatching a mousedown at a mocked clientX/rect to drive the real
-    // onChange handler, not the source text — PointToPosition @ 00470240
+    // onChange handler, not the source text — PointToPosition @ 00470890
     // maps (x − widget/2) over the 112px active span.
     function dragTrack(label: string, fraction: number): void {
       const track = ui.optionsPanel.querySelector(`[data-slider-label="${label}"]`) as HTMLElement;
@@ -324,7 +324,7 @@ describe('GAP.41 — Options panel toggles render + round-trip (behavioral)', ()
     const onState = (key: string): boolean =>
       toggleRows().find((r) => r.dataset.optionKey === key)!.dataset.optionOn === '1';
     // CORE.3.d correction: the main default is the 64-bit `(0xfbffffff, 0)`
-    // (gmChatOptionsUI::InitOptions @ 0049f100, decomp:160115) — Society's
+    // (gmChatOptionsUI::InitOptions @ 0049fc60, decomp:160115) — Society's
     // mask is bit 32 (0x100000000) in the HIGH dword, so it defaults OFF
     // like Errors. Confirmed visually by reference/images/hud/
     // chat-options.jpg (dim bullet on "Society Channel").

@@ -111,7 +111,10 @@ export class CharacterAnimController {
 
   // ── Jump state ──
   private _jumpCharging = false;
-  private _jumpChargeElapsed = 0;
+  /** Seconds: the frame time main.ts passes to update(), else the sum of dt. */
+  private _clock = 0;
+  /** _clock at the press (ClientCombatSystem's build start time). */
+  private _jumpChargeStart = 0;
   private _jumpPower = 0;
   private _airborne = false;
   private _wasJumpHeld = false;
@@ -146,6 +149,17 @@ export class CharacterAnimController {
 
   /** Current jump power 0–1 (read by UI for power bar fill). */
   get jumpPower(): number { return this._jumpPower; }
+
+  /**
+   * GetJumpPowerLevel / GetPowerBarLevel: (now - build start) / duration,
+   * clamped to [0, 1], 0 with no charge. `nowSeconds` is on update()'s clock,
+   * so main.ts can read the power at this frame's time before update() runs.
+   */
+  jumpPowerAt(nowSeconds: number): number {
+    if (!this._jumpCharging) return 0;
+    const level = (nowSeconds - this._jumpChargeStart) / jumpChargeSeconds(this.currentStanceId);
+    return level > 1 ? 1 : level < 0 ? 0 : level;
+  }
 
   /** Whether the character is currently airborne (read by physics). */
   get airborne(): boolean { return this._airborne; }
@@ -570,8 +584,9 @@ export class CharacterAnimController {
    * returned for the launch; on a refusal onJumpRefused gets the code and
    * the result is null.
    */
-  triggerJump(input: CameraController | null = null): number | null {
-    const extent = Math.max(this._jumpPower, MIN_JUMP_EXTENT);
+  triggerJump(input: CameraController | null = null, nowSeconds?: number): number | null {
+    const power = nowSeconds === undefined ? this._jumpPower : this.jumpPowerAt(nowSeconds);
+    const extent = Math.max(power, MIN_JUMP_EXTENT);
     const code = this.jumpIsAllowed(input);
     this._jumpCharging = false;
     this._jumpPower = 0;
@@ -592,7 +607,8 @@ export class CharacterAnimController {
    * Since we have a single animation player (no multi-channel blending),
    * only one motion plays at a time — highest priority wins.
    */
-  update(dt: number, input: CameraController): void {
+  update(dt: number, input: CameraController, nowSeconds?: number): void {
+    this._clock = nowSeconds ?? this._clock + dt;
     // Dead by the server's Dead motion (possibly before our Health=0 update).
     if (this.isDead || this.mm.isDead) return;
 
@@ -611,7 +627,7 @@ export class CharacterAnimController {
           && !input.isStrafingLeft && !input.isStrafingRight
           && !input.isTurningLeft && !input.isTurningRight;
         this._jumpCharging = true;
-        this._jumpChargeElapsed = 0;
+        this._jumpChargeStart = this._clock;
         this._jumpPower = 0;
       } else {
         this.onJumpRefused?.(code);
@@ -619,12 +635,12 @@ export class CharacterAnimController {
     }
     this._wasJumpHeld = input.isJumpHeld;
 
-    // Accumulate power while held — elapsed wall-clock time / duration,
-    // matching ClientCombatSystem::GetPowerBarLevel (framerate-independent).
+    // Power while held: elapsed time since the press / duration, matching
+    // ClientCombatSystem::GetPowerBarLevel (framerate-independent; the press
+    // frame's own dt, which passed before the press was seen, is not charge).
     if (this._jumpCharging) {
       if (input.isJumpHeld) {
-        this._jumpChargeElapsed += dt;
-        this._jumpPower = Math.min(this._jumpChargeElapsed / jumpChargeSeconds(this.currentStanceId), 1.0);
+        this._jumpPower = this.jumpPowerAt(this._clock);
       } else {
         // Space released — jump will be triggered by main.ts (needs physics access)
         // Don't clear here — main.ts reads jumpCharging and calls triggerJump()

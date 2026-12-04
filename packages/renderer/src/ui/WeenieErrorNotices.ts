@@ -23,7 +23,7 @@
  *     ACE <summary> strings we carry for them were never on screen.
  * The map itself is generated from the decomp: @ac/shared WeenieErrorSink.ts.
  *
- * Not text: `ClientCombatSystem::HandleAttackDoneEvent @ 0056c4d0` only
+ * Not text: `ClientCombatSystem::HandleAttackDoneEvent @ 0056c500` only
  * aborts the auto-repeat on a non-zero code, `gmSecureTradeUI::
  * RecvNotice_TradeFailure @ 004ca680` only removes the item, and
  * `ClientAllegianceSystem::Handle_Allegiance__AllegianceUpdateAborted @

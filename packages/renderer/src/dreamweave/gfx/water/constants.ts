@@ -59,6 +59,15 @@ export const WATER_MIRROR_MAX: readonly [number, number] = Object.freeze([1280, 
 export const WATER_MIRROR_FREE_AFTER_MS = 5000;
 /** High: the mirror renders only while the camera is above H by more than this, metres (3.4). */
 export const WATER_MIRROR_MIN_CLEARANCE_M = 0.05;
+/**
+ * High: the mirror's oblique clip plane sits this far above H, metres. Land at exactly the water height lies ON an
+ * unlifted plane (retail heights step 2 m, and a beach or a flat shore block often sits exactly on H), so float
+ * rounding decided, per frame and per triangle, whether it was clipped: whole terrain triangles dropped in and out of
+ * the image as the camera turned, and the water beside the shore flickered with them in square sections between the
+ * mirror image and the sky and glints it replaces (owner, 2026-12-03). Lifted, that land is clipped every frame; land
+ * one height step (2 m) up still reflects. The reflection itself stays about H.
+ */
+export const WATER_MIRROR_CLIP_LIFT_M = 0.05;
 /** High: H scoring, cells / max(d, WATER_MIRROR_SCORE_MIN_D_M)^2 summed per height (3.4). */
 export const WATER_MIRROR_SCORE_MIN_D_M = 48;
 /** High: another height replaces the current H only when its score beats it by this factor (3.4). */

@@ -181,7 +181,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
   objects: ObjectsFixture | null, recorded: LiveRecording['headings'] | null): Promise<RowRun> {
   const { TIER_ROWS } = await import('../packages/renderer/src/dreamweave/gfx/qualityTiers.js');
   const { assembleCensusWorld, openCensusDats, installCensusGfx } = await import('./lib/draw-census/world.js');
-  const { frameStep, placeCamera, streamSettled, terrainHeightAt } = await import('./lib/draw-census/frame.js');
+  const { afterDraw, frameStep, placeCamera, streamSettled, terrainHeightAt } = await import('./lib/draw-census/frame.js');
   const config = spec.config ?? tierConfigRows(TIER_ROWS[spec.preset] as Record<string, unknown>);
   const frames = framesOverride ?? defaultCensusFrames(spec.preset);
   // A fresh virtual clock per row: every wall-time budget in the shipped code reads it (determinism), and a row
@@ -199,7 +199,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     });
     streamSettled(world, spot.x, spot.z, 0);
     const feetY = terrainHeightAt(world, spot.x, spot.z);
-    let som: { getAllObjects(): Map<number, unknown>; updateInteriorVisibility(f: (c: number) => boolean | undefined): void } | null = null;
+    let som: InstanceType<typeof import('../packages/renderer/src/world/ServerObjectManager.js').ServerObjectManager> | null = null;
     if (objects) {
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
       const m = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
@@ -214,7 +214,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     if (spec.preset !== 'classic') gfx.set('waterFieldSync', true);
     const first = recorded?.[0];
     placeCamera(world, first ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: first.matrixWorld, projectionMatrix: first.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw: 0 }, feetY);
-    const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); };
+    const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); afterDraw(world); };
     for (let i = 0; i < SETTLE_FRAMES; i++) step();
     const out: HeadingResult[] = [];
     const n = recorded ? recorded.length : headings;
