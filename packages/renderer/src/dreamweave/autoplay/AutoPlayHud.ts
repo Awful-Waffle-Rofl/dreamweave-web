@@ -1,17 +1,24 @@
 /**
- * DreamWeave auto-play HUD: the upper-left Automations icon, the hover tray of toggle icons (Fight, and Patrol when
- * given), and the light that circles the icon's border while any automation is on.
+ * DreamWeave auto-play HUD (owner 2026-12-04): the upper-left Automations button, a down arrow beside it that opens the
+ * details panel, and the light that circles the button's border while auto-play runs.
  *
  * One small DOM root on body, fixed in the upper-left under the status indicators (#hud-indicators is a 150x30 strip
  * at the HUD's top-left; the vitals plate is centred at the top, the radar top-right, chat along the bottom, so the
- * 36px / 8px corner is free). A row of square icons: Automations first; `extraIcons` (Abilities, Market) follow.
+ * 36px / 8px corner is free). A row: the Automations button with its arrow; `extraIcons` (Abilities, Market) follow.
  * Z order: the HUD toolbar tier, so the chat band sits under it and every panel (1000+) and the tips card over it.
+ *
+ * The master button is the one switch: a click starts auto-play with the enabled modules, or stops it. The details panel
+ * (the arrow's click pins it; an outside pointerdown or Escape closes it) holds two switches, Attack and Nav. They are
+ * PREFERENCES (localStorage `dw-autoplay-attack` / `dw-autoplay-nav`; Attack on and Nav off at first, any other stored
+ * value ignored): they choose what the master button runs, and a stop the controller makes (takeover, portal, death, a
+ * Thread) never changes them. Changing one while auto-play runs restarts the run with the new set (both off stops it).
+ * With neither on, the master button starts nothing and the status section says to enable one.
  *
  * Keys: a button that keeps focus swallows WASD (the movement keys), and moving is what stops automation, so every
  * button is blurred right after its click.
  *
- * The menu's status section, under the toggles (setStatus; owner 2026-12-03): what the run going fights with and what it
- * carries (weaponPick.ts buildStatusLines), or AUTO_STATUS.off while both toggles are off. It starts collapsed and a click
+ * The panel's status section, under the switches (setStatus; owner 2026-12-03): what the run going fights with and what it
+ * carries (weaponPick.ts buildStatusLines), or AUTO_STATUS.off while auto-play is off. It starts collapsed and a click
  * on its header expands or collapses it; the header never keeps focus (no focus on mousedown, blurred after the click),
  * so it never takes the movement keys either.
  */
@@ -22,16 +29,21 @@ export const AUTO_HUD_ROOT_ID = 'dw-autoplay-hud';
 const STYLE_ID = 'dw-autoplay-hud-style';
 const ACTIVE_CLASS = 'dw-autoplay-active';
 
+/** What the master button runs: Attack (Fight) and Nav (Patrol). Neither on is the stop. */
+export interface AutoPlayModules { attack: boolean; nav: boolean }
+
 export interface AutoPlayHudDeps {
-  setFight(on: boolean): void;
-  /** Task 5: the Patrol button renders only when this is given. */
-  setPatrol?(on: boolean): void;
+  /** Starts (or restarts) auto-play with these modules; `{ attack: false, nav: false }` stops it. */
+  setRun(mods: AutoPlayModules): void;
   /** Icons that sit after Automations in the row (Abilities, Market). */
   extraIcons?: HTMLElement[];
 }
 
 export interface AutoPlayHud {
+  /** The controller's state: the master button shows on while either is. Never touches the Attack/Nav preferences. */
   render(s: { fight: boolean; patrol: boolean }): void;
+  /** The stored Attack/Nav preferences. */
+  modules(): AutoPlayModules;
   /** Shown in the world, hidden in portal space and before the world. Cheap to call every frame. */
   setVisible(on: boolean): void;
   /** The status section's lines (the controller's deps.status); `[]` shows AUTO_STATUS.off. */
@@ -44,15 +56,25 @@ const COG_PLAY_SVG =
   + '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M13.5 3h5l.8 3.3 2.2 1 2.9-1.8 3.5 3.5-1.8 2.9 1 2.2L30 14v5l-3.3.8-1 2.2 1.8 2.9-3.5 3.5-2.9-1.8-2.2 1-.8 3.3h-5l-.8-3.3-2.2-1-2.9 1.8-3.5-3.5 1.8-2.9-1-2.2L2 19v-5l3.3-.8 1-2.2-1.8-2.9 3.5-3.5 2.9 1.8 2.2-1z"/>'
   + '<path fill="currentColor" d="M13 11.5v9l8-4.5z"/></svg>';
 
-const SWORD_SVG =
-  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false">'
-  + '<path fill="currentColor" d="M26 3l3 3-12.5 14.5-3-3zM11.5 18.5l2 2-1.5 1.5 3 3-1.5 1.5-3-3-2.5 2.5-2-2L8 21.5l-1.5-1.5 1.5-1.5 3 3z"/></svg>';
+const MORE_SVG =
+  '<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2 3.5l3 3 3-3"/></svg>';
 
-/** Patrol: a pair of footprints (owner: feet). */
-const PATROL_SVG =
-  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><g fill="currentColor">'
-  + '<ellipse cx="10" cy="13" rx="3.6" ry="6"/><ellipse cx="10.4" cy="22.5" rx="2.6" ry="2.4"/>'
-  + '<ellipse cx="22" cy="8" rx="3.6" ry="6"/><ellipse cx="21.6" cy="17.5" rx="2.6" ry="2.4"/></g></svg>';
+/** localStorage keys of the two preferences (`dw-autoplay-` prefix), stored as "1" / "0". */
+export const AUTO_PREF_ATTACK = 'dw-autoplay-attack';
+export const AUTO_PREF_NAV = 'dw-autoplay-nav';
+const PREF_DEFAULT = { [AUTO_PREF_ATTACK]: true, [AUTO_PREF_NAV]: false } as const;
+
+function readPref(win: Window | null, key: typeof AUTO_PREF_ATTACK | typeof AUTO_PREF_NAV): boolean {
+  try {
+    const v = win?.localStorage?.getItem(key);
+    if (v === '1') return true;
+    if (v === '0') return false;
+  } catch { /* storage unavailable: the default */ }
+  return PREF_DEFAULT[key];
+}
+function writePref(win: Window | null, key: string, on: boolean): void {
+  try { win?.localStorage?.setItem(key, on ? '1' : '0'); } catch { /* storage unavailable: kept for this page only */ }
+}
 
 function css(): string {
   const r = `#${AUTO_HUD_ROOT_ID}`;
@@ -72,14 +94,23 @@ ${r}.${ACTIVE_CLASS} .dwap-auto .dwap-light{opacity:1;animation:dwap-spin 2.4s l
 ${r}.${ACTIVE_CLASS} .dwap-auto{box-shadow:0 0 8px rgba(228,204,131,.55)}
 @keyframes dwap-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){${r}.${ACTIVE_CLASS} .dwap-auto .dwap-light{animation:none}}
+${r} .dwap-slot.dwap-main{display:flex;align-items:stretch}
+${r} .dwap-more{box-sizing:border-box;width:16px;height:36px;margin:0 0 0 -1px;padding:0;display:flex;align-items:center;justify-content:center;
+  background:var(--dw-panel);border:1px solid var(--dw-edge);border-radius:0 6px 6px 0;color:var(--dw-edge-hi);font:inherit}
+${r} .dwap-more:hover,${r} .dwap-more:focus-visible,${r} .dwap-more[aria-expanded="true"]{color:#fff3c4;border-color:var(--dw-edge-hi)}
+${r} .dwap-more svg{transition:transform .15s ease}
+${r} .dwap-more[aria-expanded="true"] svg{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){${r} .dwap-more svg{transition:none}}
+${r} .dwap-auto{border-radius:6px 0 0 6px}
 ${r} .dwap-tray{position:absolute;left:0;top:100%;padding-top:6px}
 ${r} .dwap-tray[hidden]{display:none}
 ${r} .dwap-tray-in{display:flex;flex-direction:column;gap:6px;padding:6px;background:var(--dw-panel);border:1px solid var(--dw-edge);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.55)}
-${r} .dwap-toggle{box-sizing:border-box;width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;background:var(--dw-panel);
-  border:1px solid rgba(201,160,74,.35);border-radius:6px;color:rgba(233,225,200,.45)}
-${r} .dwap-toggle[aria-pressed="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi);box-shadow:0 0 9px rgba(228,204,131,.7),inset 0 0 6px rgba(228,204,131,.25)}
+${r} .dwap-toggle{box-sizing:border-box;min-width:120px;height:28px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--dw-panel);
+  border:1px solid rgba(201,160,74,.35);border-radius:6px;color:rgba(233,225,200,.55);font:inherit}
+${r} .dwap-toggle .dwap-state{font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+${r} .dwap-toggle[aria-checked="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi);box-shadow:0 0 9px rgba(228,204,131,.5),inset 0 0 6px rgba(228,204,131,.2)}
 ${r} .dwap-toggle:hover{color:var(--dw-text);border-color:var(--dw-edge)}
-${r} .dwap-toggles{display:flex;gap:6px}
+${r} .dwap-toggles{display:flex;flex-direction:column;gap:6px}
 ${r} .dwap-status{border-top:1px solid rgba(201,160,74,.35);padding-top:4px;min-width:120px;max-width:340px}
 ${r} .dwap-status-head{display:flex;align-items:center;gap:4px;width:100%;padding:2px 0;margin:0;background:none;border:0;color:var(--dw-text);font:inherit;text-align:left}
 ${r} .dwap-status-head:hover{color:#fff3c4}
@@ -111,14 +142,21 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   root.hidden = true;
 
   const slot = doc.createElement('div');
-  slot.className = 'dwap-slot';
+  slot.className = 'dwap-slot dwap-main';
   const icon = doc.createElement('button');
   icon.type = 'button';
   icon.className = 'dwap-icon dwap-auto';
   icon.setAttribute('aria-label', 'Automations');
-  icon.title = 'Automations';
-  icon.setAttribute('aria-haspopup', 'true');
-  icon.setAttribute('aria-expanded', 'false');
+  icon.title = 'Automations: click to turn on or off';
+  icon.setAttribute('aria-pressed', 'false');
+  const more = doc.createElement('button');
+  more.type = 'button';
+  more.className = 'dwap-more';
+  more.setAttribute('aria-label', 'Automation details');
+  more.title = 'Details';
+  more.setAttribute('aria-haspopup', 'true');
+  more.setAttribute('aria-expanded', 'false');
+  more.innerHTML = MORE_SVG;
   const light = doc.createElement('span');
   light.className = 'dwap-light';
   const art = doc.createElement('span');
@@ -136,23 +174,38 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   toggleRow.className = 'dwap-toggles';
   trayIn.appendChild(toggleRow);
 
-  let state = { fight: false, patrol: false };
-  const toggles: Array<{ el: HTMLButtonElement; get(): boolean; set(on: boolean): void }> = [];
-  function addToggle(label: string, svg: string, cls: string, get: () => boolean, set: (on: boolean) => void): void {
+  let running = false;
+  const prefs: AutoPlayModules = { attack: readPref(win, AUTO_PREF_ATTACK), nav: readPref(win, AUTO_PREF_NAV) };
+  const toggles: Array<{ el: HTMLButtonElement; state: HTMLElement; get(): boolean }> = [];
+  function paintToggles(): void {
+    for (const t of toggles) { const on = t.get(); t.el.setAttribute('aria-checked', on ? 'true' : 'false'); t.state.textContent = on ? 'On' : 'Off'; }
+  }
+  function addToggle(label: string, cls: string, key: typeof AUTO_PREF_ATTACK | typeof AUTO_PREF_NAV, field: keyof AutoPlayModules): void {
     const b = doc.createElement('button');
     b.type = 'button';
     b.className = `dwap-toggle ${cls}`;
+    b.setAttribute('role', 'switch');
     b.setAttribute('aria-label', label);
-    b.title = label;
-    b.setAttribute('aria-pressed', 'false');
-    b.innerHTML = svg;
-    b.addEventListener('click', () => { set(!get()); b.blur(); });
+    b.title = `${label}: enabled or disabled`;
+    const name = doc.createElement('span');
+    name.textContent = label;
+    const st = doc.createElement('span');
+    st.className = 'dwap-state';
+    b.append(name, st);
+    b.addEventListener('click', () => {
+      prefs[field] = !prefs[field];
+      writePref(win, key, prefs[field]);
+      paintToggles();
+      // A run going restarts with the new set (both off stops it); nothing runs while the master is off.
+      if (running) deps.setRun({ ...prefs });
+      b.blur();
+    });
     toggleRow.appendChild(b);
-    toggles.push({ el: b, get, set });
+    toggles.push({ el: b, state: st, get: () => prefs[field] });
   }
-  addToggle('Fight now', SWORD_SVG, 'dwap-fight', () => state.fight, (on) => deps.setFight(on));
-  const setPatrol = deps.setPatrol;
-  if (setPatrol) addToggle('Patrol', PATROL_SVG, 'dwap-patrol', () => state.patrol, (on) => setPatrol(on));
+  addToggle('Attack', 'dwap-fight', AUTO_PREF_ATTACK, 'attack');
+  addToggle('Nav', 'dwap-patrol', AUTO_PREF_NAV, 'nav');
+  paintToggles();
 
   // The status section: a header that expands it (collapsed at first), and its lines.
   const status = doc.createElement('div');
@@ -190,28 +243,34 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   }
   setStatus([]);
 
-  function open(on: boolean): void {
-    tray.hidden = !on;
-    icon.setAttribute('aria-expanded', on ? 'true' : 'false');
-  }
-  // The tray is open while hovered or pinned by a click. A tap fires an emulated mouseenter and then the click, so the click
-  // must pin (never toggle against the hover-open state); an outside pointerdown or Escape releases both.
-  let hovering = false;
+  // The details panel is pinned open by the arrow's click; a second click, an outside pointerdown or Escape closes it.
   let pinned = false;
-  const sync = (): void => open(hovering || pinned);
-  slot.addEventListener('mouseenter', () => { hovering = true; sync(); });
-  slot.addEventListener('mouseleave', () => { hovering = false; sync(); });
-  icon.addEventListener('click', () => { if (pinned) { pinned = false; hovering = false; } else { pinned = true; } sync(); icon.blur(); });
+  const sync = (): void => {
+    tray.hidden = !pinned;
+    more.setAttribute('aria-expanded', pinned ? 'true' : 'false');
+  };
+  more.addEventListener('click', () => { pinned = !pinned; sync(); more.blur(); });
+  // The master button: stops a run; starts one with the enabled modules; with neither enabled starts nothing and says so.
+  icon.addEventListener('click', () => {
+    if (running) deps.setRun({ attack: false, nav: false });
+    else if (!prefs.attack && !prefs.nav) {
+      setStatus([AUTO_STATUS.pickModule]);
+      statusBody.hidden = false;
+      statusHead.setAttribute('aria-expanded', 'true');
+      pinned = true; sync();
+    } else deps.setRun({ ...prefs });
+    icon.blur();
+  });
   const onOutside = (e: Event): void => {
-    if (!pinned && !hovering) return;
+    if (!pinned) return;
     if (e.target instanceof (win?.Node ?? Node) && slot.contains(e.target as Node)) return;
-    pinned = false; hovering = false; sync();
+    pinned = false; sync();
   };
   doc.addEventListener('pointerdown', onOutside, true);
-  // Escape closes the tray while a control inside has focus; it is not otherwise bound.
-  slot.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') { pinned = false; hovering = false; sync(); } });
+  // Escape closes the panel while a control inside has focus; it is not otherwise bound.
+  slot.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') { pinned = false; sync(); } });
 
-  slot.append(icon, tray);
+  slot.append(icon, more, tray);
   root.appendChild(slot);
   for (const el of deps.extraIcons ?? []) {
     const s = doc.createElement('div');
@@ -222,17 +281,17 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   host.appendChild(root);
 
   function render(s: { fight: boolean; patrol: boolean }): void {
-    state = { fight: s.fight, patrol: s.patrol };
-    for (const t of toggles) t.el.setAttribute('aria-pressed', t.get() ? 'true' : 'false');
-    const on = s.fight || s.patrol;
-    root.classList.toggle(ACTIVE_CLASS, on);
+    running = s.fight || s.patrol;
+    icon.setAttribute('aria-pressed', running ? 'true' : 'false');
+    root.classList.toggle(ACTIVE_CLASS, running);
     // Static under prefers-reduced-motion: the light stays lit but does not turn.
-    light.style.animationName = on && reduced() ? 'none' : '';
+    light.style.animationName = running && reduced() ? 'none' : '';
   }
 
   return {
     render,
-    setVisible(on: boolean): void { if (root.hidden === on) { root.hidden = !on; if (!on) { pinned = false; hovering = false; sync(); } } },
+    modules: () => ({ ...prefs }),
+    setVisible(on: boolean): void { if (root.hidden === on) { root.hidden = !on; if (!on) { pinned = false; sync(); } } },
     setStatus,
     dispose(): void { doc.removeEventListener('pointerdown', onOutside, true); root.remove(); },
   };

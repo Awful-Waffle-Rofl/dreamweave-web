@@ -210,7 +210,7 @@ describe('the HUD icon row', () => {
   });
   it('puts the icons in the HUD after the Automations icon, Report last', async () => {
     const { doc } = await dom();
-    createAutoPlayHud(doc, doc.body, { setFight: () => {}, setPatrol: () => {}, extraIcons: buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: () => {}, openReport: () => {} }) });
+    createAutoPlayHud(doc, doc.body, { setRun: () => {}, extraIcons: buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: () => {}, openReport: () => {} }) });
     const icons = [...doc.querySelectorAll(`#${AUTO_HUD_ROOT_ID} .dwap-icon`)].map((e) => e.className.replace('dwap-icon ', ''));
     expect(icons).toEqual(['dwap-auto', 'dwap-abilities', 'dwap-market', 'dwap-report']);
   });

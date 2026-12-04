@@ -35,7 +35,7 @@ import type { Route } from '@ac/shared';
 import { parseMapCoords } from '../../agent/AgentApi.js';
 import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
-import { AUTO_COPY, engineReportCopy, type AutoCopyKey } from './copy.js';
+import { AUTO_COPY, AUTO_STATUS, engineReportCopy, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
 import { buildStatusLines, chooseWeapons, firesAmmo, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
 import { isPlayerTakeover } from './takeover.js';
@@ -165,9 +165,83 @@ export class AutoPlayController {
     try { await this.patrolTo(on); } finally { this.inFlight--; }
   }
 
+  /**
+   * The HUD master button's one entry (owner 2026-12-04): run with the enabled modules, or stop. Attack only: Fight; Attack and
+   * Nav: Patrol (with Fight); Nav only: the patrol route walked with combat off; neither: stop. A run going is restarted
+   * quietly with the new set. Nothing here touches the HUD's stored Attack/Nav preferences.
+   */
+  async setRun(attack: boolean, nav: boolean): Promise<void> {
+    this.inFlight++;
+    try {
+      if (!attack && !nav) { this.stop('player'); return; }
+      const navOnlyNow = this.patrol && !this.fight;
+      if (attack && nav) {
+        if (navOnlyNow) this.stop('player');
+        await this.patrolTo(true);
+      } else if (attack) {
+        if (navOnlyNow) this.stop('player');
+        if (this.patrol) await this.patrolTo(false); else await this.fightTo(true);
+      } else {
+        if (this.fight) this.stop('player');
+        await this.navOnlyTo();
+      }
+    } finally { this.inFlight--; }
+  }
+
+  /** Nav only: Patrol on with Fight off; the run walks the route and attacks nothing. */
+  private async navOnlyTo(): Promise<void> {
+    if (this.patrol && !this.fight) return;
+    const planFor = this.deps.patrolPlan;
+    if (!planFor) return;
+    this.flushPortalLine();
+    if (!this.zoneAllows()) return;
+    const gen = ++this.gen;
+    this.setState(false, true);
+    let plan: PatrolPlan | { refused: string };
+    try {
+      this.deps.startRuntime();
+      plan = await planFor.call(this.deps);
+    } catch {
+      if (gen === this.gen) this.stop('fault');
+      return;
+    }
+    if (gen !== this.gen || !this.patrol || this.fight) return;
+    if ('refused' in plan) { this.stop('player'); this.deps.say(plan.refused); return; }
+    const zoneNow = this.deps.threadState();
+    if (zoneNow !== 'outside') {
+      if (zoneNow === 'inside') this.stop('thread');
+      else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
+      return;
+    }
+    const routine = this.deps.routine();
+    if (!routine) { this.stop('fault'); return; }
+    this.beginNav(routine, plan);
+  }
+
+  /** Starts the Nav-only run: the plan's route, no loadout, no weapon, combat module off, no hold (nothing is fought). */
+  private beginNav(routine: RoutineEngine, plan: PatrolPlan): void {
+    this.halt(routine);
+    this.wire(routine);
+    this.reported.clear();
+    this.pendingReports = [];
+    routine.targetFilter = this.deps.engage;
+    routine.resumeNearestAfterFight = false;
+    routine.routeNoDrops = !!plan.noDrops;
+    this.switchWanted = false;
+    this.ammoWatchedAt = this.clock();
+    const r = routine.start(buildAutoProfile({ items: [], consumables: [], unexamined: [] }, plan.route, { combat: false }), 'player');
+    if (!r.ok) { routine.targetFilter = null; routine.routeNoDrops = false; this.stop('fault'); return; }
+    routine.setHold(null);
+    this.running = true;
+    this.run = null;
+    this.startRouteProgress(plan.route, routine);
+    this.emitStatus([AUTO_STATUS.navOnly]);
+  }
+
   private async fightTo(on: boolean): Promise<void> {
     if (!on) { this.stop('player'); return; }
     if (this.fight) return;
+    if (this.patrol) this.stop('player'); // a Nav-only run: Attack on is a new run, not a Patrol with Fight
     this.flushPortalLine();
     if (!this.zoneAllows()) return;
     const gen = ++this.gen;
@@ -178,6 +252,7 @@ export class AutoPlayController {
   private async patrolTo(on: boolean): Promise<void> {
     if (!on) {
       if (!this.patrol) return;
+      if (!this.fight) { this.stop('player'); return; }
       const gen = ++this.gen;
       this.setState(true, false);
       await this.launch(gen, null);
