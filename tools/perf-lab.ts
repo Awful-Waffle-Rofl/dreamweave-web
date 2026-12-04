@@ -12,7 +12,7 @@
  * its children's codes (0 / 3 result written, 10 preflight skip: wait and retry, anything else: recorded as verdict "error").
  */
 import { spawn as nodeSpawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DEFAULT_BUDGET_MIN } from './lib/perf-ab-lib.ts';
@@ -66,6 +66,8 @@ export interface LedgerEntry {
   decision: Decision;
   reason: string;
   exitCode?: number;
+  /** Copied from result.json: the run was cut short (preflight skip or error mid-run) even though its verdict may be a decided one. */
+  interrupted?: { reason: string; exitCode: number };
   logTail?: string;
   retryWhy?: string;
 }
@@ -101,7 +103,7 @@ export function readLedger(dir = LEDGER_DIR): { file: string; entry: LedgerEntry
   if (!existsSync(dir)) return [];
   const out: { file: string; entry: LedgerEntry }[] = [];
   for (const f of readdirSync(dir).filter((n) => n.endsWith('.json')).sort()) {
-    out.push({ file: join(dir, f), entry: JSON.parse(readFileSync(join(dir, f), 'utf8')) as LedgerEntry });
+    try { out.push({ file: join(dir, f), entry: JSON.parse(readFileSync(join(dir, f), 'utf8')) as LedgerEntry }); } catch (e) { console.error(`[perf-lab] ledger: skipping unreadable ${join(dir, f)}: ${(e as Error).message}`); }
   }
   return out;
 }
@@ -116,13 +118,19 @@ export function newestById(all: readonly { file: string; entry: LedgerEntry }[])
   return m;
 }
 
+let ledgerTmpCounter = 0;
 export function writeLedgerEntry(e: LedgerEntry, dir = LEDGER_DIR): string {
   mkdirSync(dir, { recursive: true });
-  // Exclusive create on the final name (a temp file renamed over an existing one would silently replace it); EEXIST takes the next suffix.
-  for (let n = 1; ; n++) {
-    const file = join(dir, n === 1 ? `${e.date}-${e.id}.json` : `${e.date}-${e.id}-${n}.json`);
-    try { writeFileSync(file, JSON.stringify(e, null, 2) + '\n', { flag: 'wx' }); return file; } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
-  }
+  // Write a temp file completely, then hard-link it to the final name: link fails with EEXIST rather than replacing, and the final name
+  // never shows a partial file. EEXIST takes the next suffix.
+  const tmp = join(dir, `.${e.id}.${process.pid}.${++ledgerTmpCounter}.tmp`);
+  writeFileSync(tmp, JSON.stringify(e, null, 2) + '\n');
+  try {
+    for (let n = 1; ; n++) {
+      const file = join(dir, n === 1 ? `${e.date}-${e.id}.json` : `${e.date}-${e.id}-${n}.json`);
+      try { linkSync(tmp, file); return file; } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
+    }
+  } finally { unlinkSync(tmp); }
 }
 
 export interface CheckResult { code: number; blocking: LedgerEntry[]; message: string }
@@ -235,7 +243,7 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
   const deadline = parseUntil(o.until, start);
   const windowH = (deadline.getTime() - start.getTime()) / 3_600_000;
   log(`perf-lab night: now ${localTime(start)}, deadline ${localTime(deadline)} (${windowH.toFixed(1)} h window)`);
-  if (windowH > MAX_WINDOW_H && !o.yes) { log(`refused: the --until window is ${windowH.toFixed(1)} h, longer than ${MAX_WINDOW_H} h; pass --yes if that is intended`); return { code: EXIT_USAGE, plan: [], recorded: [], stopped: 'window too long', spawned: 0 }; }
+  if (windowH > MAX_WINDOW_H && !o.yes) { log(`refused: starting ${localTime(start)}, --until ${o.until} gives deadline ${localTime(deadline)}, a ${windowH.toFixed(1)} h window, longer than ${MAX_WINDOW_H} h; pass --yes if that is intended`); return { code: EXIT_USAGE, plan: [], recorded: [], stopped: 'window too long', spawned: 0 }; }
   if (!(o.skipWaitMin >= 1)) { log('refused: --skip-wait-min must be >= 1'); return { code: EXIT_USAGE, plan: [], recorded: [], stopped: 'bad skip-wait', spawned: 0 }; }
   const nightDate = localDate(start);
   const backlog = readBacklog(o.backlogFile);
@@ -277,9 +285,10 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     const fresh = readBacklog(o.backlogFile);
     const target = fresh.entries.find((x) => x.id === e.id);
     // an error leaves the entry queued so the next night retries it; any result (even a partial one) closes it
-    if (target && entry.verdict !== 'error') { target.status = 'done'; writeBacklogAtomic(fresh, o.backlogFile); }
-    errorsInARow = entry.verdict === 'error' ? errorsInARow + 1 : 0;
-    if (errorsInARow >= MAX_CONSECUTIVE_ERRORS) { out.stopped = `${errorsInARow} consecutive errors (last: ${e.id}, exit ${res.code}); the stack is probably broken`; break; }
+    const failed = entry.verdict === 'error' || !!entry.interrupted;
+    if (target && !failed) { target.status = 'done'; writeBacklogAtomic(fresh, o.backlogFile); }
+    errorsInARow = failed ? errorsInARow + 1 : 0;
+    if (errorsInARow >= MAX_CONSECUTIVE_ERRORS) { out.stopped = `${errorsInARow} consecutive failed attempts (error or interrupted) (last: ${e.id}, exit ${res.code}); the stack is probably broken`; break; }
   }
   if (out.stopped) log(`perf-lab night: stopped, ${out.stopped}`);
   return out;
@@ -301,7 +310,8 @@ export function ledgerFromRun(e: BacklogEntry, label: string, res: SpawnResult, 
     try { r = JSON.parse(readFileSync(resultPath, 'utf8')) as AbResultLike; } catch { r = null; }
   }
   if (r) {
-    return { ...base, base: r.base ?? base.base, cand: r.cand ?? null, result: join(basename(runsDir), label, 'result.json'), verdict: r.verdict ?? 'unknown', perScenario: summariseResult(r) };
+    const intr = r.interrupted ? { interrupted: r.interrupted } : {};
+    return { ...base, ...intr, base: r.base ?? base.base, cand: r.cand ?? null, result: join(basename(runsDir), label, 'result.json'), verdict: r.verdict ?? 'unknown', perScenario: summariseResult(r) };
   }
   return { ...base, reason: `perf-ab exited ${res.code}${res.code === 0 || res.code === EXIT_CHECK_FAILED ? ' without a readable result.json' : ' and wrote no readable result.json'}`, logTail: res.tail.slice(-LOG_TAIL_CHARS) };
 }
@@ -314,12 +324,29 @@ export const PIPE_GRACE_MS = 2_000;
  * -> Edge) dies too, and the result resolves on 'exit', not 'close': 'close' waits for every holder of the stdio pipes, which a surviving
  * grandchild keeps open. After the exit the pipes get PIPE_GRACE_MS to drain and are then destroyed.
  */
+const liveGroups = new Set<number>();
+let stderrGuarded = false;
+
+/** Ctrl-C or a kill of the runner no longer reaches a detached child, so on a signal: TERM every live group, KILL after the grace, then exit 130/143. */
+export async function shutdownOnSignal(sig: 'SIGINT' | 'SIGTERM', o: { graceMs?: number; exit?: (code: number) => void } = {}): Promise<void> {
+  const signal = (x: NodeJS.Signals) => { for (const g of liveGroups) { try { process.kill(-g, x); } catch { /* gone */ } } };
+  signal('SIGTERM');
+  await new Promise((r) => setTimeout(r, o.graceMs ?? KILL_GRACE_MS));
+  signal('SIGKILL');
+  (o.exit ?? ((c: number) => process.exit(c)))(sig === 'SIGINT' ? 130 : 143);
+}
+export function installSignalHandlers(): void {
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { void shutdownOnSignal(sig); });
+}
+
 export function realSpawner(budgetMin: number, opts: { timeoutMs?: number; killGraceMs?: number; pipeGraceMs?: number; cwd?: string; quiet?: boolean } = {}): Spawner {
   const timeoutMs = opts.timeoutMs ?? (budgetMin + 25) * 60_000;
   const killGrace = opts.killGraceMs ?? KILL_GRACE_MS;
   const pipeGrace = opts.pipeGraceMs ?? PIPE_GRACE_MS;
+  if (!stderrGuarded) { stderrGuarded = true; process.stderr.on('error', () => { /* a closed log pipe must not crash a night */ }); }
   return (cmd, args) => new Promise((resolveRun) => {
     const child = nodeSpawn(cmd, args, { cwd: opts.cwd ?? REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    if (child.pid) liveGroups.add(child.pid);
     let tail = '';
     let done = false;
     const timers: NodeJS.Timeout[] = [];
@@ -334,6 +361,9 @@ export function realSpawner(budgetMin: number, opts: { timeoutMs?: number; killG
       if (done) return;
       done = true;
       for (const t of timers) clearTimeout(t);
+      // reap anything still in the group (a grandchild that ignored SIGTERM, or one left behind by a normal exit): it would keep the live-stack lock
+      killGroup('SIGKILL');
+      if (child.pid) liveGroups.delete(child.pid);
       child.stdout?.destroy();
       child.stderr?.destroy();
       resolveRun({ code, tail: tail + extra });
@@ -425,7 +455,6 @@ function budgetNote(c: Card): string {
   if (!r) return c.entry.verdict === 'error' ? `no result: ${c.entry.reason}` : 'no result.json';
   const parts: string[] = [];
   if (r.budget) parts.push(`stopped by ${r.budget.stoppedBy}, ${f2(r.budget.spentMs / 60_000)} of ${f2(r.budget.budgetMs / 60_000)} min spent`);
-  if (r.interrupted) parts.push(`interrupted (exit ${r.interrupted.exitCode}): ${r.interrupted.reason}`);
   const decided = Object.entries(r.scenarios ?? {}).filter(([, s]) => s.decidedAtSessionsPerArm !== undefined).map(([n, s]) => `${n} decided at ${s.decidedAtSessionsPerArm}/arm`);
   if (decided.length) parts.push(`early stop: ${decided.join(', ')}`);
   return parts.join('; ') || 'n/a';
@@ -447,7 +476,7 @@ export function renderMarkdown(date: string, cards: Card[]): string {
   const L: string[] = [`# perf-lab night ${date}`, '', `${cards.length} experiment(s). Delta is candidate minus base in ms per frame of per-frame work: negative is faster.`, ''];
   for (const c of cards) {
     const e = c.entry;
-    L.push(`## ${e.id}: ${e.verdict} (${e.decision})`, '', `- Hypothesis: ${e.hypothesis}`, `- Evidence: ${e.evidence.join('; ')}`, `- Branch / PR: ${e.branch ?? 'n/a'} / ${e.pr ?? 'n/a'}`, `- Base ${e.base ?? 'n/a'}, candidate ${e.cand ?? 'n/a'}`, `- Budget: ${budgetNote(c)}`);
+    L.push(`## ${e.id}: ${e.verdict} (${e.decision})`, '', ...(e.interrupted ? [`**interrupted: ${e.interrupted.reason}** (exit ${e.interrupted.exitCode}); the entry stays queued`, ''] : []), `- Hypothesis: ${e.hypothesis}`, `- Evidence: ${e.evidence.join('; ')}`, `- Branch / PR: ${e.branch ?? 'n/a'} / ${e.pr ?? 'n/a'}`, `- Base ${e.base ?? 'n/a'}, candidate ${e.cand ?? 'n/a'}`, `- Budget: ${budgetNote(c)}`);
     for (const r of scenarioRows(c)) {
       L.push(`- ${r.name}: ${r.verdict}, delta ${r.delta} ms (ci95 ${r.ci}), floor ${r.floor} ms, minDetectableMs ${r.mdm}, ${r.sessions} sessions/arm, pixels ${r.pixels}${r.note ? `. ${r.note}` : ''}`);
     }
@@ -469,6 +498,7 @@ export function renderHtml(date: string, cards: Card[]): string {
     const rows = scenarioRows(c);
     const notes = rows.filter((r) => r.note).map((r) => `<div class="note">${esc(r.name)}: ${esc(r.note)}</div>`).join('');
     return `<section class="card"><h2>${esc(e.id)} <span class="v-${slug(e.verdict)}">${esc(e.verdict)}</span></h2>
+${e.interrupted ? `<div class="note"><b>interrupted: ${esc(e.interrupted.reason)}</b> (exit ${esc(e.interrupted.exitCode)}); the entry stays queued</div>` : ''}
 <p><b>Hypothesis:</b> ${esc(e.hypothesis)}</p>
 <p><b>Evidence:</b> ${e.evidence.map(esc).join('; ')}</p>
 <p><b>Branch / PR:</b> ${esc(e.branch ?? 'n/a')} / ${esc(e.pr ?? 'n/a')}<br><b>Base</b> <code>${esc(e.base ?? 'n/a')}</code> <b>candidate</b> <code>${esc(e.cand ?? 'n/a')}</code></p>
@@ -555,6 +585,7 @@ export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: 
         spawn: deps.spawn ?? realSpawner(o.budgetMin),
         clock: deps.clock ?? { now: () => new Date(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) },
       };
+      installSignalHandlers();
       return (await runNight(o, full)).code;
     }
     if (cmd === 'report') {

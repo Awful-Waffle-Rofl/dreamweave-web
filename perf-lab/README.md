@@ -65,7 +65,7 @@ What the numbers mean (review round 1, 2026-12-04):
 npx tsx tools/perf-lab.ts backlog check
 npx tsx tools/perf-lab.ts night --dry-run [--until 07:00] [--max-candidates N] [--runs-dir D]   # plan only, spawns nothing
 npx tsx tools/perf-lab.ts night [--until 07:00] [--skip-wait-min 10]                           # LIVE (through perf-ab)
-npx tsx tools/perf-lab.ts report --night 2026-12-05      # ~/perf-lab/nights/<date>.md and .html
+npx tsx tools/perf-lab.ts report --night 2026-12-04      # the date the night STARTED (a night that starts 22:00 on the 4th and ends 07:00 on the 5th is 2026-12-04); writes ~/perf-lab/nights/<date>.md and .html
 npx tsx tools/perf-lab.ts ledger check <id|text> [--retry --why "<reason>"]   # exit 3 when shelved or rejected
 npx tsx tools/perf-lab.ts ledger decide <id> accepted|rejected|shelved --reason "<text>"
 ```

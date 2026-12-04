@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
-  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
+  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, shutdownOnSignal, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
   type Clock, type LedgerEntry, type NightOptions, type SpawnResult, type Spawner,
 } from '../tools/perf-lab.ts';
 
@@ -283,8 +283,8 @@ describe('night review fixes', () => {
     const r = rig([queued('a1'), queued('a2'), queued('a3')], () => ({ code: 2 }));
     const out = await run(r);
     expect(r.calls).toHaveLength(2);
-    expect(out.stopped).toMatch(/2 consecutive errors/);
-    expect(r.log.join('\n')).toMatch(/stopped, 2 consecutive errors/);
+    expect(out.stopped).toMatch(/2 consecutive failed attempts/);
+    expect(r.log.join('\n')).toMatch(/stopped, 2 consecutive failed attempts/);
     expect(JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries.map((x: { status: string }) => x.status)).toEqual(['queued', 'queued', 'queued']);
     // a good run between errors resets the count
     const mixed = rig([queued('a1'), queued('a2'), queued('a3'), queued('a4')], (n) => (n % 2 ? { code: 2 } : { code: 0, result: abResult() }));
@@ -316,6 +316,7 @@ describe('night review fixes', () => {
     expect(out.code).toBe(64);
     expect(r.calls).toHaveLength(0);
     expect(r.log.join('\n')).toMatch(/deadline 2026-12-05 22:00 \(24\.0 h window\)/);
+    expect(r.log.join('\n')).toMatch(/refused: starting 2026-12-04 22:00, --until 22:00 gives deadline 2026-12-05 22:00/);
     const ok = rig([queued('a1')], () => ({ code: 0, result: abResult() }), { until: '22:00', yes: true });
     expect((await run(ok)).code).toBe(0);
     expect(ok.calls).toHaveLength(1);
@@ -335,14 +336,44 @@ describe('night review fixes', () => {
     expect(seen).toBe(false);
     expect(readLedger(r.ledgerDir)[0].entry.verdict).toBe('error');
   });
-  it('F8: an interrupted run keeps its partial result and the exit code; error only without a readable result', async () => {
-    const r = rig([queued('a1'), queued('a2')], (n) => (n === 1 ? { code: 75, result: abResult({ verdict: 'undecided (interrupted)' }) } : { code: 2, result: abResult({ verdict: 'undecided (interrupted)' }) }));
+  const INTR = { reason: 'preflight skip mid-run', exitCode: 10 };
+  it('F8/N4: an interrupted run keeps its partial result, exit code and interruption, and stays queued; error only without a readable result', async () => {
+    const r = rig([queued('a1'), queued('a2')], (n) => (n === 1 ? { code: 75, result: abResult({ verdict: 'undecided (interrupted)', interrupted: INTR }) } : { code: 2, result: abResult({ verdict: 'undecided (interrupted)', interrupted: INTR }) }));
     await run(r);
     const es = readLedger(r.ledgerDir).map((x) => x.entry);
     expect(es.map((e) => e.verdict)).toEqual(['undecided (interrupted)', 'undecided (interrupted)']);
     expect(es.map((e) => e.exitCode)).toEqual([75, 2]);
+    expect(es[0].interrupted).toEqual(INTR);
     expect(es[0].perScenario['town-40fps']).toBeTruthy();
-    expect(JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries.map((x: { status: string }) => x.status)).toEqual(['done', 'done']);
+    expect(JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries.map((x: { status: string }) => x.status)).toEqual(['queued', 'queued']);
+  });
+  it('N4: a decided verdict with an interrupted run stays queued and still counts as a failed attempt', async () => {
+    const r = rig([queued('a1')], () => ({ code: 75, result: abResult({ verdict: 'improved', interrupted: INTR }) }));
+    await run(r);
+    const [{ entry: e }] = readLedger(r.ledgerDir);
+    expect(e.verdict).toBe('improved');
+    expect(e.interrupted).toEqual(INTR);
+    expect(JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries[0].status).toBe('queued');
+    const html = renderHtml('2026-12-04', [{ entry: e, result: null, pngs: [] }]);
+    expect(html).toContain('interrupted: preflight skip mid-run');
+    expect(renderMarkdown('2026-12-04', [{ entry: e, result: null, pngs: [] }])).toContain('interrupted: preflight skip mid-run');
+  });
+  it('N4: two interrupted runs in a row stop the night', async () => {
+    const r = rig([queued('a1'), queued('a2'), queued('a3')], () => ({ code: 75, result: abResult({ verdict: 'improved', interrupted: INTR }) }));
+    const out = await run(r);
+    expect(r.calls).toHaveLength(2);
+    expect(out.stopped).toMatch(/2 consecutive failed attempts/);
+    expect(JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries.map((x: { status: string }) => x.status)).toEqual(['queued', 'queued', 'queued']);
+  });
+  it('N7: a sleep that overshoots past the deadline records nothing and leaves the entry queued', async () => {
+    const r = rig([queued('a1')], () => ({ code: 10, wallMin: 1 }), { until: '22:50' });
+    r.clock.sleep = function (this: { t: number }, ms: number) { this.t += ms + 5 * 60_000; return Promise.resolve(); };
+    const out = await run(r);
+    expect(r.calls).toHaveLength(1);
+    expect(out.recorded).toEqual([]);
+    expect(readLedger(r.ledgerDir)).toHaveLength(0);
+    expect(out.stopped).toMatch(/would overrun/);
+    expect(JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries[0].status).toBe('queued');
   });
   it('F9: a queued id is blocked only by its own ledger entry, not by another entry mentioning it; an empty query is refused', async () => {
     const r = rig([queued('mesh')], () => ({ code: 0, result: abResult() }));
@@ -378,11 +409,38 @@ describe('F2 realSpawner', () => {
     const res = await sp('sh', ['-c', `sleep 20 & echo $! > ${pidFile}; echo hello; exit 7`]);
     const took = Date.now() - t0;
     const gc = Number(readFileSync(pidFile, 'utf8').trim());
-    try {
-      expect(res.code).toBe(7);
-      expect(res.tail).toContain('hello');
-      expect(took).toBeLessThan(5000);
-    } finally { try { process.kill(gc, 'SIGKILL'); } catch { /* gone */ } }
+    expect(res.code).toBe(7);
+    expect(res.tail).toContain('hello');
+    expect(took).toBeLessThan(5000);
+    // N2: a normal exit leaves no group member behind (no cleanup in this test: the spawner must have reaped it)
+    expect(await waitDead(gc)).toBe(true);
+  });
+  it('N2: a grandchild that ignores SIGTERM is SIGKILLed before the promise resolves', async () => {
+    const d = tmp();
+    const pidFile = join(d, 'gc.pid');
+    const sp = realSpawner(1, { timeoutMs: 300, killGraceMs: 60_000, pipeGraceMs: 300, cwd: d, quiet: true });
+    const res = await sp('sh', ['-c', `sh -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 40' & wait`]);
+    expect(res.tail).toContain('hard timeout');
+    const gc = Number(readFileSync(pidFile, 'utf8').trim());
+    expect(gc).toBeGreaterThan(1);
+    expect(await waitDead(gc)).toBe(true);
+  });
+  it('N1: a signal kills every live child group (TERM, then KILL after the grace) and exits 130 / 143', async () => {
+    const d = tmp();
+    const pidFile = join(d, 'gc.pid');
+    const sp = realSpawner(1, { timeoutMs: 60_000, pipeGraceMs: 300, cwd: d, quiet: true });
+    const running = sp('sh', ['-c', `sh -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 40' & wait`]);
+    for (let i = 0; i < 60 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
+    const gc = Number(readFileSync(pidFile, 'utf8').trim());
+    expect(alive(gc)).toBe(true);
+    const codes: number[] = [];
+    await shutdownOnSignal('SIGINT', { graceMs: 300, exit: (c) => codes.push(c) });
+    expect(codes).toEqual([130]);
+    expect(await waitDead(gc)).toBe(true);
+    await running;
+    const again: number[] = [];
+    await shutdownOnSignal('SIGTERM', { graceMs: 10, exit: (c) => again.push(c) });
+    expect(again).toEqual([143]);
   });
 });
 
@@ -408,5 +466,18 @@ describe('report and backlog formatting review fixes', () => {
     expect(z.length).toBe(a.length);
     expect(z.filter((l, i) => l !== a[i])).toHaveLength(1);
     expect(formatBacklog({ k: ['a', 'b'] })).toBe('{\n  "k": ["a", "b"]\n}');
+  });
+});
+
+describe('N5 ledger robustness', () => {
+  it('a corrupt file in ledger.d does not break ledger check, decide or report; the entry write leaves no temp file', () => {
+    const dir = tmp();
+    writeLedgerEntry(entry({ id: 'good', decision: 'shelved', reason: 'r' }), dir);
+    writeFileSync(join(dir, '2026-12-04-broken.json'), '{"id": "brok');
+    expect(ledgerCheck('good', { dir }).code).toBe(EXIT_CHECK_FAILED);
+    expect(ledgerDecide('good', 'rejected', 'x', dir).code).toBe(0);
+    const rep = writeReport('2026-12-04', { ledgerDir: dir, runsDir: join(dir, 'runs'), nightsDir: join(dir, 'n') });
+    expect(rep.cards).toBe(1);
+    expect(readdirSync(dir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
 });
