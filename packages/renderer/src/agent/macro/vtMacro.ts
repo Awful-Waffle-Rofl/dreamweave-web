@@ -40,6 +40,7 @@ import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './re
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
 import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftStep } from './craftPlan.ts';
 import { ammoCraftEnabled, ammoCraftFor } from '../../dreamweave/autoplay/ammoCraft.ts';
+import { barHeightEnabled } from '../../dreamweave/autoplay/attackBar.ts';
 import { STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../../dreamweave/autoplay/stickyTarget.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
@@ -1944,7 +1945,9 @@ function landed(before: number | null, after: number | null): boolean {
 }
 
 /** VirindiTank's DefaultMeleeAttackHeight (1 High, 2 Medium, 3 Low) as the combat bar's height. */
-export function vtAttackHeight(settings: Record<string, string | number | boolean>): 'high' | 'medium' | 'low' {
+export function vtAttackHeight(settings: Record<string, string | number | boolean>): 'high' | 'medium' | 'low' | 'bar' {
+  // DreamWeave fork, auto-play (attackBar.ts): the player's own bar height, not DefaultMeleeAttackHeight.
+  if (barHeightEnabled(settings)) return 'bar';
   const v = Number(settings.DefaultMeleeAttackHeight);
   return v === 1 ? 'high' : v === 3 ? 'low' : 'medium';
 }

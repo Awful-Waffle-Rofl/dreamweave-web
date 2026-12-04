@@ -43,10 +43,11 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { comba
     // AutoCraftItems off: VTank's item crafting is replaced by the macro's ammoCraftStep (DreamWeaveAmmoCraft, vtMacro.ts).
     // AutoAttackPower and UseRecklessness off: every swing and shot takes the power / accuracy bar the player set (attackPower.ts
     // answers 'bar', AgentApi.attack reads the combat bar), never VTank's own full bar or its 0.11-0.9 Recklessness clamp.
+    // DreamWeaveBarHeight: the swing height is the combat bar's too (attackBar.ts), not DefaultMeleeAttackHeight or a size-based Low swing.
     // DreamWeaveStickyTarget: the fight stays on one monster until it dies or cannot be hit (stickyTarget.ts).
     settings: {
       EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: opts.combat !== false, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO,
-      AutoAttackPower: false, UseRecklessness: false, DreamWeaveStickyTarget: true,
+      AutoAttackPower: false, UseRecklessness: false, DreamWeaveStickyTarget: true, DreamWeaveBarHeight: true,
       // Every walk steers at the client's turn rate, not by snapping the heading (dreamweave/autoplay/steer.ts); an outdoor route (no heights: a
       // dungeon tour has them, and walks doorway by doorway) is rolled through, its points reached a run's reach early.
       DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: !!patrol && !patrol.z,

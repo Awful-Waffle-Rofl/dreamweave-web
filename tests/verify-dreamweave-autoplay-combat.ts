@@ -295,6 +295,100 @@ describe('Auto Fight combat on the real engine', () => {
     });
   });
 
+  describe('A2: the player\'s bar height (owner ruling 2026-12-04)', () => {
+    const G = 0x80001201;
+    const heightOf = (x: string): string => x.split(' ')[3];
+    const small = () => { (host as unknown as { bodyHeights: () => { target: number; self: number } }).bodyHeights = () => ({ target: 0.3, self: 1.8 }); };
+
+    it('the auto profile sets DreamWeaveBarHeight', () => {
+      expect(buildAutoProfile({ items: [], consumables: [], unexamined: [] }).settings?.DreamWeaveBarHeight).toBe(true);
+    });
+
+    it('melee: every swing is at the bar\'s height (High stays High), not DefaultMeleeAttackHeight (Medium)', async () => {
+      melee();
+      host.barHeight = 'high';
+      monster(G, 27);
+      await controller().setFight(true);
+      await fight(4000);
+      const s = swings(G);
+      expect(s.length, api.routine.history().join('\n')).toBeGreaterThan(1);
+      for (const x of s) expect(heightOf(x)).toBe('high');
+    });
+
+    it('melee: a small creature gets no automatic Low swing; the bar\'s Medium stays Medium', async () => {
+      melee();
+      small();
+      host.barHeight = 'medium';
+      monster(G, 27);
+      await controller().setFight(true);
+      await fight(4000);
+      const s = swings(G);
+      expect(s.length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      for (const x of s) expect(heightOf(x)).toBe('medium');
+    });
+
+    it('AgentApi.attack with height \'bar\': a small creature (under half your height) is swung at at the bar\'s height, not the automatic Low', async () => {
+      melee();
+      small();
+      host.barHeight = 'high';
+      monster(G, 27);
+      api.attack(G, { height: 'bar', power: 'bar', far: true });
+      await fight(3000);
+      const s = swings(G);
+      expect(s.length).toBeGreaterThan(0);
+      for (const x of s) expect(heightOf(x)).toBe('high');
+    });
+
+    it('missile: every shot is at the bar\'s height (High stays High)', async () => {
+      bow();
+      host.barHeight = 'high';
+      monster(G, 70);
+      await controller(70).setFight(true);
+      await fight(5000);
+      const s = swings(G);
+      expect(s.length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      for (const x of s) expect(heightOf(x)).toBe('high');
+    });
+
+    it('a bar height the player changes mid-fight is followed by the next send', async () => {
+      melee();
+      host.barHeight = 'high';
+      monster(G, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      expect(swings(G).length).toBeGreaterThan(0);
+      host.barHeight = 'low';
+      host.sent.length = 0;
+      await fight(4000);
+      const s = swings(G);
+      expect(s.length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      for (const x of s) expect(heightOf(x)).toBe('low');
+    });
+
+    it('a routine that is not auto-play is unchanged: the macro swings at DefaultMeleeAttackHeight, and a plain attack on a small creature is Low', async () => {
+      melee();
+      host.barHeight = 'high';
+      monster(G, 27);
+      const profile = buildAutoProfile({ items: [], consumables: [], unexamined: [] });
+      delete (profile.settings as Record<string, unknown>).DreamWeaveBarHeight;
+      api.routine.targetFilter = engage();
+      api.routine.start(profile);
+      await fight(4000);
+      const s = swings(G);
+      expect(s.length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      for (const x of s) expect(heightOf(x)).toBe('medium');
+      api.routine.stop();
+      // AgentApi.attack without 'bar': the size-based Low swing at a small creature stays.
+      small();
+      host.sent.length = 0;
+      api.attack(G, { far: true });
+      await fight(3000);
+      const t = swings(G);
+      expect(t.length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      expect(heightOf(t[0])).toBe('low');
+    });
+  });
+
   describe('B: one target until it is dead or cannot be hit', () => {
     const A = 0x80001101, B = 0x80001102;
 
@@ -614,6 +708,24 @@ describe('Auto Fight combat on the real engine', () => {
       host.sent.length = 0;
       await fight(5000);
       expect(swings(A), 'A is fought again only after B is dead').toEqual([]);
+    });
+
+    it('the grace is 5 s (owner ruling 2026-12-04): a 4 s absence keeps the target, and the cap leaves room for a second blink', async () => {
+      expect(STICKY_GRACE_MS).toBe(5000);
+      expect(STICKY_HOLD_CAP_MS).toBeGreaterThan(STICKY_GRACE_MS * 2);
+      melee();
+      const a = monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      host.sent.length = 0;
+      a.y = 33;
+      await fight(4000);
+      expect(swings(B), api.routine.history().join('\n')).toEqual([]);
+      a.y = 27;
+      await fight(4000);
+      expect(swings(B), api.routine.history().join('\n')).toEqual([]);
+      expect(swings(A).length).toBeGreaterThan(0);
     });
 
     it('a line that stays shut past the grace lets the target go, and the nearer monster is fought', async () => {

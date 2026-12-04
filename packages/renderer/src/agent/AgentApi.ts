@@ -3480,7 +3480,7 @@ export class AgentApi {
    * task it runs as). Retail's Auto Target only selects the next attacker (AttackRequest.autoTarget); the chain is the
    * agent's own opt-in, so a tank's every kill needn't wait on a fresh ac_attack (Bulwark, Sclavus camp, 2026-10-16).
    */
-  private chain: { guid: number; opts: { height?: AttackHeightName; power?: number | 'bar' }; label: string } | null = null;
+  private chain: { guid: number; opts: { height?: AttackHeightName | 'bar'; power?: number | 'bar' }; label: string } | null = null;
   /** The chain's answer for the last kill it saw (several paths see one death): dead guid → its note. */
   private chainSaid: { dead: number; note: string } | null = null;
 
@@ -15091,14 +15091,16 @@ export class AgentApi {
   /**
    * `power`: the power / accuracy bar for the swings (0..1), or 'bar' for the
    * combat bar's own setting (VirindiTank with AutoAttackPower off). Default 0.6.
+   * `height`: high, medium or low, or 'bar' for the combat bar's own attack height, re-read at every send (auto-play).
+   * `height`: high, medium or low, or 'bar' for the combat bar's own attack height, re-read at every send (auto-play).
    */
-  attack(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } } = {}): AgentResult {
+  attack(target: TargetArg, opts: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } } = {}): AgentResult {
     const r = this.attackNow(target, opts);
     if (!r.ok && opts.next) this.chain = null;
     return r.ok && opts.next ? { ...r, message: `${r.message}\n  next=true: when it dies, the next monster on you (or on a fellow within ${AgentApi.CHAIN_FELLOW_M} m) is attacked, and the target-died event says which` } : r;
   }
 
-  private attackNow(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } }): AgentResult {
+  private attackNow(target: TargetArg, opts: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } }): AgentResult {
     let g: number | null;
     if (target === null || target === undefined) {
       const tg = this.host.targetGuid();
@@ -15188,7 +15190,11 @@ export class AgentApi {
     // (a creature under half your height gets a Low swing, as a 1999 player learns: HARNESS.agent-attack-height-1999),
     // else the combat bar's.
     const bodies = this.host.bodyHeights?.(guid) ?? null;
-    let height: AttackHeightName = AgentApi.reachHeights.get(name.toLowerCase()) ?? opts.height
+    // 'bar' (auto-play's DreamWeaveBarHeight, attackBar.ts): the combat bar's own height, read again each tick of the attack, with
+    // neither the learned height nor the size-based Low swing.
+    const barHeight = opts.height === 'bar';
+    const askedHeight = opts.height === 'bar' ? undefined : opts.height;
+    let height: AttackHeightName = barHeight ? this.host.attackHeight?.() ?? 'medium' : AgentApi.reachHeights.get(name.toLowerCase()) ?? askedHeight
       ?? (bodies ? attackHeightForSize(bodies.target, bodies.self) : null) ?? this.host.attackHeight?.() ?? 'medium';
     // 'bar': read again at every send (powerNow), so a player who moves the slider mid-fight is not put back to its value at the order.
     const powerNow = (): number => Math.min(Math.max((opts.power === 'bar' ? this.host.attackPower?.() : opts.power) ?? 0.6, 0), 1);
@@ -15293,6 +15299,7 @@ export class AgentApi {
         if (this.events.some((e) => e.seq > lastCombatSeq && e.type === 'chat' && e.text.startsWith('(combat)') && swingReached(e.text, name))) AgentApi.reachHeights.set(name.toLowerCase(), height);
       };
       void this.startTask(`attacking ${name}`, (now) => {
+        if (barHeight) height = this.host.attackHeight?.() ?? height;
         if (this.host.isDying(guid) || (!this.host.object(guid) && this.dyingSeen.has(guid))) {
           noteReach();
           const next = this.afterKill(guid);
@@ -16563,7 +16570,7 @@ export class AgentApi {
       jump: (o?: { holdMs?: number; forward?: boolean; walk?: boolean }) => this.jump(o ?? {}),
       stopMoving: () => this.stopMoving(),
       combatMode: (m: string) => this.combatMode(m),
-      attack: (t: TargetArg, o?: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean }) => this.attack(t, o),
+      attack: (t: TargetArg, o?: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean }) => this.attack(t, o),
       // spells= (a list): castList, one after another on one target (ac_cast spells="A, B, C").
       cast: (s: number | string | Array<number | string>, t: TargetArg, o?: CastRepeatOptions | null) => (Array.isArray(s) ? this.castList(s, t)
         : s === '' || s === undefined || s === null ? Promise.resolve({ ok: false, message: 'cast takes spell= (one spell) or spells= (a comma-separated list, cast in order on one target)' })

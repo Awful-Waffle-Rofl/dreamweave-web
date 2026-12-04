@@ -27,9 +27,13 @@
  */
 
 /** How long a commitment that is out of the macro's pool (but in view and not excluded) is held for before it is let go (ms). */
-export const STICKY_GRACE_MS = 3000;
-/** The most a commitment is held for in all, across every time it left the pool (ms). */
-export const STICKY_HOLD_CAP_MS = 8000;
+export const STICKY_GRACE_MS = 5000;
+/**
+ * The most a commitment is held for in all, across every time it left the pool (ms). Over twice the grace (owner ruling
+ * 2026-12-04: grace 5 s), so one full grace and a second blink fit, while a target flapping in and out of reach cannot hold the
+ * macro still for long.
+ */
+export const STICKY_HOLD_CAP_MS = 12_000;
 /** The no-progress clock counts only while the macro acts on the commitment: a gap in its actions longer than this (ms) restarts it. */
 export const STICKY_ACT_GAP_MS = 8000;
 /** A commitment in the pool whose health never changes and that no blow lands on is let go (and blacklisted) after this long (ms). */
