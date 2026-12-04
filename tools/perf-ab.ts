@@ -1,0 +1,348 @@
+/**
+ * perf-ab - base sha against candidate sha on named scenarios, with the owner's LEAN defaults (2026-12-04). Plan:
+ * docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 4 (PR6) and section 7. Procedure and rules: tools/lib/perf-ab-lib.ts header.
+ *
+ *   npx tsx tools/perf-ab.ts --base <rev> --cand <rev> [--scenarios smoke|a,b] [--screen <ablation>] [--min-target-ms 0.5]
+ *                            [--sessions 3] [--max-sessions 6] [--budget-min 35] [--no-pixels] [--allow-wide] [--label L]
+ *   npx tsx tools/perf-ab.ts --aa --base <rev> [--scenarios ...] [--pool 20] [--budget-min 70]     build or extend the stored A/A floors
+ *
+ * --sessions is the START per arm (min 3); --max-sessions the cap (default 6). Scenarios default to the `smoke` set (2); more than 2 is refused unless
+ * --allow-wide. The A/A floor is NEVER built inside a candidate run: a missing or stale one (older than 14 days) is `not-comparable`; --aa builds it.
+ * Builds are cached per sha (tools/lib/build-cache.ts) and served by one static server (tools/lib/static-server.ts).
+ *
+ * LIVE: each session takes the live-stack lock and a fresh preflight (tools/lib/perf-preflight.ts runLive), logs in as the perf account and needs the
+ * usual environment (CLAUDE.md live-stack section): an attached muted Edge (--attach), AC_DW_FILES_DIR and AC_DW_FILES_DIR_BROWSER in Windows spelling.
+ * `--screen` may run perf-ablate as a child BEFORE any lock is taken (the child takes its own).
+ *
+ * Writes <runs-dir>/<label>/result.json (and aa.json for --aa), report.md and the pixel PNGs; default runs dir /home/danie/perf-lab/runs.
+ * Exit codes (perf-lab convention): 0 a result was written; 3 nothing comparable (every scenario not-comparable) or a refused pin / teleport; 10 preflight
+ * skip; 2 preflight or unexpected error; 64 bad arguments; 75 another tool holds the account.
+ */
+import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
+import { hostname, homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { ablationByName } from './lib/ablations.ts';
+import { DEFAULT_BUILDS_DIR, ensureBuild, buildDirOf, resolveSha, type Exec } from './lib/build-cache.ts';
+import { comparePngs } from './lib/perf-pixels.ts';
+import { preflightPorts } from './perf-ablate.ts';
+import { DEFAULT_FLOORS_DIR, DEFAULT_AA_POOL, buildEnvHash, dirFloorStore, machineFingerprint, realGpuNames, settingsHash, type FloorStore } from './lib/perf-floor.ts';
+import {
+  DEFAULT_AA_BUDGET_MIN, DEFAULT_BOOT_ITERS, DEFAULT_BUDGET_MIN, DEFAULT_MAX_SCENARIOS, DEFAULT_MAX_SESSIONS, DEFAULT_MIN_TARGET_MS, DEFAULT_SEED, FINAL_FLOOR_MULT,
+  INTERIM_FLOOR_MULT, START_SESSIONS, RunStop, formatReport, pickLatestAblate, runAa, runAb,
+  type AbConfig, type AbDeps, type AaStore, type ScreenDeps, type SessionRunner,
+} from './lib/perf-ab-lib.ts';
+import { defaultRun } from './lib/perf-preflight.ts';
+import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
+import { listScenarioNames, loadScenario, loadSet, readSets, type PerfScenario } from './lib/perf-scenario.ts';
+
+export const EXIT_USAGE = 64;
+export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
+export const DEFAULT_PORT = 3290;
+export const MIN_AA_POOL = DEFAULT_AA_POOL;
+
+export interface AbOptions {
+  aa: boolean;
+  base: string;
+  cand: string | null;
+  scenarios: string[];
+  startSessions: number;
+  maxSessions: number;
+  budgetMin: number;
+  screen: string | null;
+  minTargetMs: number;
+  pool: number;
+  noPixels: boolean;
+  allowWide: boolean;
+  label: string;
+  runsDir: string;
+  floorsDir: string;
+  buildsDir: string;
+  port: number;
+  seed: number;
+  json: boolean;
+}
+
+export interface ScenarioSource { resolve(spec: string): string[]; known(): string[] }
+export const defaultScenarioSource: ScenarioSource = {
+  known: () => listScenarioNames(),
+  resolve(spec) {
+    const sets = readSets().sets;
+    if (Object.prototype.hasOwnProperty.call(sets, spec)) return loadSet(spec);
+    return spec.split(',').map((s) => s.trim()).filter(Boolean);
+  },
+};
+
+const VALUE_FLAGS = ['base', 'cand', 'scenarios', 'sessions', 'max-sessions', 'budget-min', 'screen', 'min-target-ms', 'pool', 'label', 'runs-dir', 'floors-dir', 'builds-dir', 'port', 'seed', 'serve'];
+const BOOL_FLAGS = ['aa', 'no-pixels', 'allow-wide', 'json'];
+
+/** Parse argv. Throws a one-line message on bad input (exit 64). Flags game-session reads itself (--attach, --gpu, --param) are skipped here. */
+export function parseArgs(argv: string[], src: ScenarioSource = defaultScenarioSource, now: () => Date = () => new Date()): AbOptions {
+  const flags = new Map<string, string | true>();
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
+    const key = a.slice(2);
+    if (BOOL_FLAGS.includes(key)) { flags.set(key, true); continue; }
+    if (key === 'gpu') continue;
+    if (key === 'attach') { if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) i++; continue; }
+    if (key === 'param') { i++; continue; }
+    if (!VALUE_FLAGS.includes(key)) throw new Error(`unknown flag '${a}'`);
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
+    i++;
+    flags.set(key, v);
+  }
+  const str = (k: string): string | undefined => { const v = flags.get(k); return typeof v === 'string' ? v : undefined; };
+  const int = (k: string, dflt: number, min: number): number => {
+    const raw = str(k);
+    if (raw === undefined) return dflt;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min) throw new Error(`--${k} must be an integer >= ${min}, got '${raw}'`);
+    return n;
+  };
+  const num = (k: string, dflt: number, minExclusive: number): number => {
+    const raw = str(k);
+    if (raw === undefined) return dflt;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= minExclusive) throw new Error(`--${k} must be a number > ${minExclusive}, got '${raw}'`);
+    return n;
+  };
+  const aa = flags.get('aa') === true;
+  const base = str('base');
+  if (!base) throw new Error('--base <rev> is required');
+  const cand = str('cand') ?? null;
+  if (aa && cand) throw new Error('--aa measures base against itself: drop --cand');
+  if (!aa && !cand) throw new Error('--cand <rev> is required (or --aa to build a floor)');
+  if (str('serve') !== undefined && str('serve') !== 'build') throw new Error(`--serve ${str('serve')} is not implemented (only 'build': the plan's dev-server fallback is not built)`);
+  const allowWide = flags.get('allow-wide') === true;
+  const names = src.resolve(str('scenarios') ?? 'smoke');
+  if (names.length === 0) throw new Error('--scenarios named no scenario');
+  if (new Set(names).size !== names.length) throw new Error('--scenarios names a scenario twice');
+  const known = new Set(src.known());
+  for (const n of names) if (!known.has(n)) throw new Error(`unknown scenario '${n}' (known: ${[...known].join(', ')})`);
+  if (names.length > DEFAULT_MAX_SCENARIOS && !allowWide) throw new Error(`${names.length} scenarios: at most ${DEFAULT_MAX_SCENARIOS} per candidate by default (lean ruling 2026-12-04); pass --allow-wide for more`);
+  const startSessions = int('sessions', START_SESSIONS, MIN_SESSIONS_PER_ARM);
+  const maxSessions = int('max-sessions', Math.max(DEFAULT_MAX_SESSIONS, startSessions), startSessions);
+  const pool = int('pool', MIN_AA_POOL, MIN_AA_POOL);
+  if (str('pool') !== undefined && !aa) throw new Error('--pool only applies to --aa');
+  if (str('screen') !== undefined && aa) throw new Error('--screen only applies to a candidate run');
+  const screen = str('screen') ?? null;
+  if (screen) ablationByName(screen); // throws for an unknown name
+  const label = str('label') ?? `${aa ? 'aa' : 'ab'}-${base.replace(/[^A-Za-z0-9]/g, '').slice(0, 9)}${cand ? '-' + cand.replace(/[^A-Za-z0-9]/g, '').slice(0, 9) : ''}-${now().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(label)) throw new Error(`--label must be letters, digits, . _ - only, got '${label}'`);
+  return {
+    aa, base, cand, scenarios: names, startSessions, maxSessions,
+    budgetMin: num('budget-min', aa ? DEFAULT_AA_BUDGET_MIN : DEFAULT_BUDGET_MIN, 0),
+    screen, minTargetMs: num('min-target-ms', DEFAULT_MIN_TARGET_MS, 0), pool, noPixels: flags.get('no-pixels') === true, allowWide, label,
+    runsDir: str('runs-dir') ? resolve(str('runs-dir')!) : DEFAULT_RUNS_DIR,
+    floorsDir: str('floors-dir') ? resolve(str('floors-dir')!) : DEFAULT_FLOORS_DIR,
+    buildsDir: str('builds-dir') ? resolve(str('builds-dir')!) : DEFAULT_BUILDS_DIR,
+    port: int('port', DEFAULT_PORT, 1), seed: int('seed', DEFAULT_SEED, 0), json: flags.get('json') === true,
+  };
+}
+
+// -- live helpers ---------------------------------------------------------------------------------------------------------
+
+const realExec: Exec = (cmd, args, o) => new Promise((resolveP, reject) => {
+  const c = spawn(cmd, args, { cwd: o.cwd, env: { ...process.env, ...(o.env ?? {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  c.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  c.stderr.on('data', (d: Buffer) => { out += d.toString(); });
+  c.once('error', reject);
+  c.once('close', (code) => resolveP({ code: code ?? 1, stdout: out }));
+});
+
+/** PowerShell query for the machine key: one `name|driverVersion` line per video controller, then the Edge product version on a line of its own after `EDGE=`. */
+export const MACHINE_PS = [
+  "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.DriverVersion }",
+  "$e = @([Environment]::GetFolderPath('ProgramFilesX86'), [Environment]::GetFolderPath('ProgramFiles')) | ForEach-Object { Join-Path $_ 'Microsoft\\Edge\\Application\\msedge.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1",
+  "if ($e) { 'EDGE=' + (Get-Item $e).VersionInfo.ProductVersion }",
+].join('; ');
+
+export interface MachineQuery { gpus: string[]; drivers: string[]; edge: string | null }
+
+/** Parse MACHINE_PS output. Pure. Virtual and remote adapters (and their drivers) are dropped, so a remote-desktop session does not change the key. */
+export function parseMachineQuery(out: string): MachineQuery {
+  const gpus: string[] = [], drivers: string[] = [];
+  let edge: string | null = null;
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('EDGE=')) { edge = line.slice(5).trim() || null; continue; }
+    const [name, driver] = line.split('|');
+    if (realGpuNames([name]).length === 0) continue;
+    gpus.push(name.trim());
+    if (driver?.trim()) drivers.push(driver.trim());
+  }
+  return { gpus, drivers, edge };
+}
+
+/** The attached Edge's debugging endpoint: `--attach [endpoint]`, else AC_ATTACH, else null (a bare --attach is game-session's default). */
+export function attachEndpoint(argv: string[], env: NodeJS.ProcessEnv = process.env): string | null {
+  const i = argv.indexOf('--attach');
+  if (i > -1) return argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : 'http://localhost:9222';
+  return env.AC_ATTACH || null;
+}
+
+/** Host, the real Windows GPU(s) with their driver versions, and the Edge version (the attached browser's own answer when --attach is given, else the installed msedge.exe). */
+export async function machineInfo(argv: string[]): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string; fingerprint: string }> {
+  let q: MachineQuery = { gpus: [], drivers: [], edge: null };
+  try {
+    const r = await defaultRun('powershell.exe', ['-NoProfile', '-Command', MACHINE_PS], 20_000);
+    if (r.code === 0) q = parseMachineQuery(r.stdout);
+  } catch { /* unknown below */ }
+  const endpoint = attachEndpoint(argv);
+  if (endpoint) {
+    try {
+      const j = (await (await fetch(new URL('/json/version', endpoint), { signal: AbortSignal.timeout(3000) })).json()) as { Browser?: string };
+      if (j.Browser) q.edge = j.Browser;
+    } catch { /* keep the installed version */ }
+  }
+  const host = hostname();
+  const edge = q.edge ?? 'unknown-edge';
+  return { host, gpus: q.gpus.length ? q.gpus : ['unknown-gpu'], drivers: q.drivers, edge, fingerprint: machineFingerprint({ host, gpus: q.gpus.length ? q.gpus : ['unknown-gpu'], drivers: q.drivers, edge }) };
+}
+
+/**
+ * The preflight's busy-port list for perf-ab: perf-ablate's `preflightPorts` (the default Vite and Edge ports minus the game server and the attached Edge the run
+ * itself needs, which are started BEFORE the tool) minus the port of THIS run's own static server (started by the tool, so it is listening by design).
+ */
+export function liveOptsFor(argv: string[], serverUrl: string | null, env: NodeJS.ProcessEnv = process.env): { ports: number[] } {
+  const own = serverUrl ? Number(new URL(serverUrl).port) : null;
+  return { ports: preflightPorts(argv, env).filter((p) => p !== own) };
+}
+
+/** Start the static server on `want`, or the next free port above it (a busy port is another session's server, never attached to). */
+export async function startOnFreePort(want: number, root: string, tries = 20): Promise<import('./lib/static-server.ts').StaticServer> {
+  const { startStaticServer } = await import('./lib/static-server.ts');
+  let last: unknown;
+  for (let i = 0; i < tries; i++) {
+    try { return await startStaticServer(want + i, root); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+      last = e;
+    }
+  }
+  throw new Error(`no free port from ${want} to ${want + tries - 1}: ${(last as Error).message}`);
+}
+
+/** `nice` is on any Linux/macOS; `ionice` only on Linux (util-linux). Windows has neither, so the builds run at normal priority there. */
+export function buildPriority(platform: string = process.platform, exists: (p: string) => boolean = existsSync): { nice: boolean; ionice: boolean } {
+  if (platform === 'win32') return { nice: false, ionice: false };
+  return { nice: true, ionice: ['/usr/bin/ionice', '/bin/ionice'].some(exists) };
+}
+
+function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => void): ScreenDeps {
+  return {
+    latest(scenario, ablation, maxAgeMs, now) {
+      if (!existsSync(o.runsDir)) return null;
+      const results: { file: string; json: unknown }[] = [];
+      for (const d of readdirSync(o.runsDir)) {
+        const f = join(o.runsDir, d, 'ablate.json');
+        if (!existsSync(f)) continue;
+        try { results.push({ file: f, json: JSON.parse(readFileSync(f, 'utf8')) }); } catch { /* unreadable: skipped */ }
+      }
+      return pickLatestAblate(results, scenario, ablation, maxAgeMs, now);
+    },
+    async runAblate(scenario, ablation, slices) {
+      const t0 = Date.now();
+      const label = `screen-${scenario}-${ablation}-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
+      const args = ['tsx', join(resolve(import.meta.dirname, '.'), 'perf-ablate.ts'), '--scenario', scenario, '--ablate', ablation, '--slices', String(slices), '--label', label, '--runs-dir', o.runsDir, ...passthrough];
+      log(`[perf-ab] running: npx ${args.join(' ')}`);
+      const code = await new Promise<number>((resolveP) => { spawn('npx', args, { stdio: 'inherit' }).once('close', (c) => resolveP(c ?? 1)); });
+      return { exitCode: code, wallMs: Date.now() - t0 };
+    },
+  };
+}
+
+function passthroughArgs(argv: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--gpu') out.push('--gpu');
+    else if (argv[i] === '--attach') { out.push('--attach'); if (argv[i + 1] && !argv[i + 1].startsWith('--')) out.push(argv[++i]); }
+    else if (argv[i] === '--param' && argv[i + 1]) { out.push('--param', argv[++i]); }
+  }
+  return out;
+}
+
+function aaStore(dir: string): AaStore {
+  const base = dirFloorStore(dir);
+  return {
+    ...base,
+    readPng(key, i) { const p = join(dir, `${key}.pix`, `${i}.png`); return existsSync(p) ? readFileSync(p) : null; },
+    writePng(key, i, png) { mkdirSync(join(dir, `${key}.pix`), { recursive: true }); writeFileSync(join(dir, `${key}.pix`, `${i}.png`), png); },
+  };
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const log = (s: string): void => { console.error(s); };
+  let o: AbOptions;
+  try { o = parseArgs(argv); } catch (e) { log(`[perf-ab] ${(e as Error).message}`); log('usage: perf-ab --base <rev> --cand <rev> [--scenarios smoke|a,b] [--screen <ablation>] [--sessions 3] [--max-sessions 6] [--budget-min 35] | --aa --base <rev> [--pool 20]'); return EXIT_USAGE; }
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const scenarios: PerfScenario[] = o.scenarios.map((n) => loadScenario(n));
+  const dir = join(o.runsDir, o.label);
+  const m = await machineInfo(argv);
+  log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpus.join(', ')}; driver ${m.drivers.join(', ') || '?'}; Edge ${m.edge})`);
+  let baseSha: string, candSha: string;
+  try {
+    baseSha = await resolveSha(o.base, { repoRoot, exec: realExec });
+    candSha = o.cand ? await resolveSha(o.cand, { repoRoot, exec: realExec }) : baseSha;
+  } catch (e) { log(`[perf-ab] ${(e as Error).message}`); return EXIT_USAGE; }
+
+  // The static server starts BEFORE the procedure so that its origin is known when the floors are compared (a floor measured from another origin is not
+  // comparable: the browser's caches are per origin). Its root is swapped to the session's build; until then it serves the (empty) builds directory.
+  mkdirSync(o.buildsDir, { recursive: true });
+  let server: import('./lib/static-server.ts').StaticServer;
+  try { server = await startOnFreePort(o.port, o.buildsDir); } catch (e) { log(`[perf-ab] ${(e as Error).message}`); return 2; }
+  const origin = new URL(server.url).origin;
+  log(`[perf-ab] static server ${server.url} (origin ${origin})`);
+  // Builds run after the screening (a run whose every scenario is screened out builds nothing) and before the first session, outside the live-stack lock: they take
+  // only the per-sha build lock (build-cache), at low CPU and IO priority, and each session or screening child takes the live lock and a preflight itself.
+  const prepare = async (): Promise<void> => {
+    for (const rev of new Set([baseSha, candSha])) await ensureBuild(rev, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log, lowPriority: buildPriority() });
+  };
+  const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
+  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server.setRoot(d), serverUrl: () => server.url, log, live: () => liveOptsFor(argv, server.url) });
+  // Save the pixel captures next to the result as they arrive.
+  const runSession: SessionRunner = async (req) => {
+    const run = await live(req);
+    for (const [name, d] of Object.entries(run.scenarios)) {
+      if (!d.pixels) continue;
+      mkdirSync(join(dir, 'png'), { recursive: true });
+      writeFileSync(join(dir, 'png', `${req.side}-${req.index}-${name}.png`), d.pixels.png);
+    }
+    return run;
+  };
+  const common = { scenarios, runSession, machine: m.fingerprint, buildEnv: buildEnvHash(), origin, settingsHash, comparePixels: comparePngs, beforeSessions: prepare, now: () => new Date(), log };
+  try {
+    mkdirSync(dir, { recursive: true });
+    if (o.aa) {
+      const { result, exitCode } = await runAa({ base: baseSha, label: o.label, sessionsPerArm: o.startSessions, pool: o.pool, budgetMs: o.budgetMin * 60_000, noPixels: o.noPixels, seed: o.seed }, { ...common, floors: aaStore(o.floorsDir) });
+      writeFileSync(join(dir, 'aa.json'), JSON.stringify(result, null, 2) + '\n');
+      for (const [n, f] of Object.entries(result.floors)) console.log(`aa ${n}: ${f.sessions} pooled sessions, floor ${f.floor ? f.floor.value.toFixed(3) + ' ms (' + f.floor.pairs + ' pairs)' : 'not yet'}${f.dropped.length ? `, ${f.dropped.length} dropped session(s)` : ''}, key ${f.key}`);
+      if (result.interrupted) console.error(`[perf-ab --aa] interrupted (exit ${exitCode}): ${result.interrupted.reason}`);
+      return exitCode;
+    }
+    const cfg: AbConfig = {
+      base: baseSha, cand: candSha, label: o.label, startSessions: o.startSessions, maxSessions: o.maxSessions, budgetMs: o.budgetMin * 60_000,
+      screen: o.screen ?? undefined, minTargetMs: o.minTargetMs, noPixels: o.noPixels, seed: o.seed, bootIters: DEFAULT_BOOT_ITERS,
+      interimMult: INTERIM_FLOOR_MULT, finalMult: FINAL_FLOOR_MULT,
+    };
+    const deps: AbDeps = { ...common, floors: dirFloorStore(o.floorsDir) as FloorStore, screen: o.screen ? screenDeps(o, passthroughArgs(argv), log) : undefined };
+    const { result, exitCode } = await runAb(cfg, deps);
+    writeFileSync(join(dir, 'result.json'), JSON.stringify({ ...result, machine: { host: m.host, gpus: m.gpus, drivers: m.drivers, edge: m.edge, fingerprint: m.fingerprint } }, null, 2) + '\n');
+    const report = formatReport(result);
+    writeFileSync(join(dir, 'report.md'), report.map((l) => (l.startsWith('perf-ab') ? `# ${l}` : l)).join('\n') + '\n');
+    if (o.json) console.log(JSON.stringify(result, null, 2)); else for (const l of report) console.log(l);
+    return exitCode;
+  } catch (e) {
+    if (e instanceof RunStop) { log(`[perf-ab] stopped: ${e.message}`); return e.exitCode; }
+    throw e;
+  } finally {
+    await server.close();
+  }
+}
+
+if (process.argv[1] && /perf-ab\.ts$/.test(process.argv[1])) {
+  void main(process.argv.slice(2)).then((c) => process.exit(c), (e: unknown) => { console.error(`[perf-ab] ${(e as Error).stack ?? String(e)}`); process.exit(2); });
+}
