@@ -15516,7 +15516,7 @@ async function main() {
       }
       // A mode the client refuses (no caster) is no cast.
       if (!sendChangeCombatMode(CombatMode.Magic)) {
-        console.log(`[AC] Cast suppressed: spell ${spellId} — magic mode refused`);
+        console.log(`[AC] Cast suppressed: spell ${spellId} - magic mode refused`);
         return;
       }
       // The cast waits for the server to take the mode: GDLE and the AC1999
@@ -15528,7 +15528,7 @@ async function main() {
         waiting: () => unconfirmedCombatMode.waiting,
         schedule: (fn: () => void, ms: number) => { setTimeout(fn, ms); },
         cast: () => sendCastAction(spellId, targetGuid),
-        suppressed: () => console.log(`[AC] Cast suppressed: spell ${spellId} — not in magic mode (the server refused it)`),
+        suppressed: () => console.log(`[AC] Cast suppressed: spell ${spellId} - not in magic mode (the server refused it)`),
       };
       setTimeout(() => castOnceMagicTaken(castGate, 500), 500);
     };
