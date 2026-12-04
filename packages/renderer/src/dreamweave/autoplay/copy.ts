@@ -25,7 +25,7 @@ export type AutoCopyKey = keyof typeof AUTO_COPY;
 export const AUTO_STATUS = {
   /** The section's header (the click that expands and collapses it). */
   header: 'Status',
-  /** Shown while Fight and Patrol are both off. */
+  /** Shown while auto-play is off. */
   off: 'Auto-play is off.',
   /** `offhand`: the primary set's shield or second weapon, named after the main hand. */
   patrolling: (weapon: string, offhand?: string): string => `Patrolling with ${weapon}${offhand ? ` and ${offhand}` : ''}`,
@@ -34,6 +34,10 @@ export const AUTO_STATUS = {
   healingKits: (n: number): string => `Healing kits: ${n}`,
   /** `ammo` null: none of the launcher's ammunition carried. */
   ammo: (ammo: string | null, heads: number, shafts: number): string => `Arrows and fletching: ${ammo ?? 'none'}, ${heads} heads, ${shafts} shafts`,
+  /** Nav only: the route is walked and nothing is attacked. */
+  navOnly: 'Walking the patrol route (not fighting); healing still works',
+  /** The master button clicked with neither Attack nor Nav enabled. */
+  pickModule: 'Enable Attack or Nav to start auto-play.',
   tapers: (n: number): string => `Tapers: ${n}`,
 } as const;
 

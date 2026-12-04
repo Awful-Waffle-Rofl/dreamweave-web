@@ -173,6 +173,18 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
   heard it, the toggles refuse to start (fail closed).
 - Click-to-move does not exist in the client; mouse movement under mouse-look counts as movement.
 
+## Update 2026-12-04: one master button, Attack and Nav preferences
+
+The separate Fight and Patrol toggles are replaced (owner request). The Automations icon is one on/off button; a down
+arrow beside it opens the details panel, which holds two switches, Attack (was Fight) and Nav (was Patrol), then the
+Status section. Attack and Nav are stored preferences (localStorage `dw-autoplay-attack` / `dw-autoplay-nav`; Attack on and
+Nav off at first), not run state: they choose what the master button runs. Attack only runs Fight; Attack and Nav run
+Patrol; Nav only walks the patrol route with the combat module off (no fighting, no fletching, healing kept); neither
+enabled starts nothing and the Status section says to enable one. Changing a switch while running restarts the run with
+the new set. A stop the controller makes (takeover, portal, death, Thread, fault) turns the master off and leaves the
+preferences as they were. Patrol also draws a line through the next route points in walk order. The refusal lines and the
+Thread rule are unchanged.
+
 ## Left to the builder
 
 Icon art, exact layout and animation of the light, marker look, ring point spacing, dungeon tour

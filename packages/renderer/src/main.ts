@@ -233,7 +233,7 @@ import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
-import { PatrolMarkerOverlay } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
+import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
@@ -9751,7 +9751,7 @@ async function main() {
       });
     };
     const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm });
-    const hud = createAutoPlayHud(document, document.body, { setFight: (on) => { void autoPlay?.setFight(on); }, setPatrol: (on) => { void autoPlay?.setPatrol(on); }, extraIcons });
+    const hud = createAutoPlayHud(document, document.body, { setRun: (m) => { void autoPlay?.setRun(m.attack, m.nav); }, extraIcons });
     autoPlayHud = hud;
     autoPlay.onChange = (st) => hud.render(st);
     // Patrol's ground markers: the route and its next point, placed by updatePatrolMarkers.
@@ -21387,7 +21387,7 @@ async function main() {
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
   const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
-  const patrolScratch: RoutePoint[] = [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }];
+  const patrolScratch: RoutePoint[] = createPatrolScratch();
   function updatePatrolMarkers(now: number): void {
     if (now - patrolMarkersAt < 250) return;
     patrolMarkersAt = now;
