@@ -9,9 +9,9 @@ import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArray
 import type { ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
-import { RemotePhysicsObject, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
+import { landCellAt, RemotePhysicsObject, type PhysPosition, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
 import {
-  remoteBodyShape, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
+  remoteBodyShape, remoteCollider, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteTransitionWorld,
 } from './RemoteTransition.js';
 import type { MovementCreatureObstacles, SlideState } from '../player/OutdoorMovement.js';
@@ -1405,7 +1405,6 @@ export class ServerObjectManager {
     this.buildObjectMesh(obj, data, isMissile);
 
     this.objects.set(data.guid, obj);
-    this.bodyGeneration++;
 
     // BUG.createobject-movement-placement-skipped — apply the object's
     // authoritative initial motion state from the PhysicsDesc Movement blob
@@ -1752,7 +1751,6 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
-    this.bodyGeneration++;
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
   }
@@ -1791,7 +1789,6 @@ export class ServerObjectManager {
       obj.mesh = null;
     }
     this.objects.delete(guid);
-    this.bodyGeneration++;
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
   }
@@ -3112,7 +3109,6 @@ export class ServerObjectManager {
     }
     // The teardown logs itself ("World state torn down"); no burst report.
     this.removals.length = 0;
-    this.remoteBodyContact?.reset();
   }
 
   /**
@@ -3258,25 +3254,67 @@ export class ServerObjectManager {
       targetPosition: (id) => this.targetInfo(id)?.pos ?? null,
     };
     body.transition = (to, opts) => this.transitionFor(obj, to, opts);
-    body.bodies = {
-      clampMove: (from, to) => this.remoteBodyContact?.clampMove(obj, from, to) ?? null,
-      place: (at) => this.remoteBodyContact?.place(obj, at) ?? null,
-      placed: () => { this.bodyGeneration++; },
-    };
+    this.bindCorrections(obj);
   }
 
-  /** What keeps a correction out of bodies (DreamWeave: dreamweave/world/remoteBodyContact.ts); null = nothing. */
-  remoteBodyContact: {
-    clampMove(obj: ServerObject, from: { x: number; y: number }, to: { x: number; y: number }): { x: number; y: number } | null;
-    place(obj: ServerObject, at: { x: number; y: number }): { x: number; y: number } | null;
-    /** Drop anything held from the old world (clear). */
-    reset(): void;
-  } | null = null;
+  /** The edition's retail correction rules for every body, now and to come (RemotePhysicsObject.corrections); null = none. */
+  setCorrectionPlacement(place: ((obj: ServerObject, at: PhysPosition) => PhysPosition | null) | null): void {
+    this.correctionPlacement = place;
+    for (const obj of this.objects.values()) this.bindCorrections(obj);
+  }
+  private correctionPlacement: ((obj: ServerObject, at: PhysPosition) => PhysPosition | null) | null = null;
+  private bindCorrections(obj: ServerObject): void {
+    const place = this.correctionPlacement;
+    if (obj.physics) {
+      obj.physics.corrections = place ? {
+        place: (at) => place(obj, at),
+      } : null;
+    }
+  }
+
   /**
-   * Bumped whenever an object enters or leaves the world or a remote body is placed (a blip, a snap, a
-   * teleport): a reader that indexed the objects' positions (remoteBodyContact's grid) takes them again.
+   * What a remote body's blip placement tests (dreamweave/world/remoteCorrection.ts), around `at` out to
+   * `reach` m: `bodyFree`, whether its spheres there (at the server's height) overlap no object it collides with
+   * (FindObjCollisions @ 0050f050 via moverObstacles: the other objects' real shapes and our character's
+   * spheres); `settle`, the spot reached from `at` through the static world's transition with its ground and
+   * cell, or null when the static world stops the way there. Null when nothing can be tested (no spheres, no
+   * collision world for the cell). `done` releases the registered shapes.
    */
-  bodyGeneration = 0;
+  placementProbe(obj: ServerObject, at: PhysPosition, reach: number): {
+    sphereRadius: number;
+    bodyFree(x: number, y: number): boolean;
+    settle(x: number, y: number): PhysPosition | null;
+    done(): void;
+  } | null {
+    const world = this.remoteTransitionWorld;
+    const shape = obj.transitionShape;
+    if (!world || !obj.physics || !shape || !(shape.sphereRadius > 0)) return null;
+    const where = remoteCollider(world, at.cell);
+    if (!where) return null;
+    const collider = (this.placementCollider ??= new DungeonCollision());
+    const obstacles = this.moverObstacles(obj, this.localPlayerPosition?.(), reach + shape.radius + MOVER_OBSTACLE_SLACK);
+    const release = obstacles ? obstacles(collider, at.pos.x, at.pos.y, Infinity) : () => {};
+    const heights = shape.sphereHeights[0] === shape.sphereHeights[1] ? [shape.sphereHeights[0]] : shape.sphereHeights;
+    const r = shape.sphereRadius;
+    return {
+      sphereRadius: r,
+      bodyFree: (x, y) => !collider.spheresOverlap(heights.map((h) => ({ x, y, z: at.pos.z + h, radius: r }))),
+      settle: (x, y) => {
+        const t = remoteTransition(world, {
+          shape, cell: at.cell, from: at.pos, to: { x, y }, airborne: false, edgeSlide: false,
+          slide: { slidingNormal: null }, obstacles: null, wantGround: true,
+        });
+        if (t?.blocked) return null;
+        const z = t?.groundZ ?? at.pos.z;
+        const cell = (at.cell & 0xffff) < 0x100
+          ? landCellAt(x, y)
+          : (where.collider.findCellContaining(x, y, z + shape.sphereHeights[0], at.cell) || at.cell);
+        return { cell: cell >>> 0, pos: { x, y, z }, orient: at.orient };
+      },
+      done: release,
+    };
+  }
+  private placementCollider: DungeonCollision | null = null;
 
   /**
    * BUG.remote-creature-obstacle-collision — the static world remote objects' transitions collide
