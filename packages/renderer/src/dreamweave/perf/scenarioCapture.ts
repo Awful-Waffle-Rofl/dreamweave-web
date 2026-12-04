@@ -112,16 +112,20 @@ export function buildScenario(s: CaptureState): Record<string, unknown> {
   const preset: GfxPreset = (GFX_PRESET_ORDER as readonly string[]).includes(s.preset) ? (s.preset as GfxPreset) : 'high';
   const degmul = urlNumber(s.search, 'degmul');
   const adapt = urlNumber(s.search, 'renderAdapt');
-  const warnings = cameraWarnings(s.camera, s.cameraDistance, s.pitchRad);
+  // The pitch the FILE holds (degrees rounded to 0.01): the far limit, the boom cap and the warning are all computed from it, the way validateScenario
+  // reads the file, so a boom capped here is never past the limit validateScenario computes from the rounded pitch.
+  const pitchDeg = r2(clamp((num(s.pitchRad, 0) * 180) / Math.PI, -90, 90));
+  const pitchRadFile = (pitchDeg * Math.PI) / 180;
+  const warnings = cameraWarnings(s.camera, s.cameraDistance, pitchRadFile);
   return {
     schema: 1,
     name: s.name,
     teleport: telelocForYaw(s.frame, s.yaw),
     heading,
-    pitch: r2(clamp((num(s.pitchRad, 0) * 180) / Math.PI, -90, 90)),
+    pitch: pitchDeg,
     // Floored: the pin zooms until the boom is AT OR PAST this value, so rounding down never lands short of the captured notch.
     // Capped at the far-limit-reachable boom at this pitch (cameraWarnings says so in the notes): validateScenario refuses a longer one, because the pin could never hold it.
-    cameraDistance: clamp(Math.floor(Math.min(num(s.cameraDistance, 0), farLimitBoom(num(s.pitchRad, 0))) * 100) / 100, 0, 1000),
+    cameraDistance: clamp(Math.floor(Math.min(num(s.cameraDistance, 0), farLimitBoom(pitchRadFile)) * 100) / 100, 0, 1000),
     preset,
     tier: {
       landscapeDrawDistance: clamp(Math.round(num(s.landscapeDrawDistance, 15)), 1, 64),

@@ -9,7 +9,8 @@
  *     `updateAnimations(dt)` (:3187), which the frame loop calls as an instance method (main.ts:22041). A server mesh is named `server_<guid hex>_<name>`
  *     (:1487) and sits directly under the scene. EVERY frame the loop calls `updateInteriorVisibility` (main.ts:22541, ServerObjectManager.ts:2665), which
  *     runs the private `applyVisibility` (:2309) on every object, the local player's included, and so rewrites each `mesh.visible` before the draw: the fake does
- *     the same in `tick`, which is what the first live run's objects.hidden ablation lost to.
+ *     the same in `tick` (stream phase), which is what the first live run's objects.hidden ablation lost to. A mesh shown again after the scene walk
+ *     left its subtree stale is charged the forced subtree matrix update of HiddenSubtreeMatrixSkip's `visible` setter, at matrixPerNode per node.
  *   - GameUI: `container` (ui/GameUI.ts:1553) and the prototype method `updateHUD()` (:14084), called each frame (main.ts:22537).
  *   - SceneManager: `scene`, `camera`, `renderer`, `frameHook` (a field, null by default) and `render()` (scene/SceneManager.ts:362, :378, :384).
  *   - WebGLRenderer: `render(scene, camera)` on the prototype, `renderBufferDirect(camera, scene, geometry, material, object, group)` an OWN property (three),
@@ -105,6 +106,29 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     advance(FAKE_COSTS.matrixPerNode * matrixWalkVisits(this).visits);
     skipWalk.call(this, force);
   };
+  // HiddenSubtreeMatrixSkip's `visible` setter forces a subtree matrix update when a top-level child that the walk left stale is shown again
+  // (HiddenSubtreeMatrixSkip.ts:70-81): charge it where it happens, one matrixPerNode per node of the subtree (the child included). The setter's
+  // condition is read from the module's own marks (its STALE symbol, set by the walk that skipped the subtree), so a renamed mark fails loudly in the
+  // harness test rather than silently charging nothing. The scene's `childadded` hook (installed above) wraps first; this listener wraps its setter.
+  const chargedSetters = new WeakSet<THREE.Object3D>();
+  const countNodes = (o: THREE.Object3D): number => { let n = 1; for (const c of o.children) n += countNodes(c); return n; };
+  const chargeForcedWalk = (child: THREE.Object3D): void => {
+    if (chargedSetters.has(child)) return;
+    const d = Object.getOwnPropertyDescriptor(child, 'visible');
+    if (!d || !d.get || !d.set) return;
+    chargedSetters.add(child);
+    const get = d.get; const set = d.set;
+    Object.defineProperty(child, 'visible', {
+      ...d,
+      set(this: THREE.Object3D, v: boolean) {
+        const stale = Object.getOwnPropertySymbols(this).find((x) => x.description === 'acSubtreeStale');
+        if (v && !get.call(this) && stale && (this as unknown as Record<symbol, unknown>)[stale] === true) advance(FAKE_COSTS.matrixPerNode * countNodes(this));
+        set.call(this, v);
+      },
+    });
+  };
+  for (const c of scene.children) chargeForcedWalk(c);
+  scene.addEventListener('childadded', (e) => chargeForcedWalk((e as unknown as { child: THREE.Object3D }).child));
   const camera = new THREE.PerspectiveCamera();
   const add = (o: THREE.Object3D): void => { scene.add(o); };
 
@@ -226,7 +250,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     framePhases.mark(PHASE.physics);
     som.updateAnimations(1 / 60);
     framePhases.mark(PHASE.anim);
-    som.updateInteriorVisibility(); // main.ts:22541: every frame, before the draw (no phase mark: it costs nothing here)
+    som.updateInteriorVisibility(); // main.ts:22541: every frame, before the draw, in the stream phase
+    framePhases.mark(PHASE.stream);
     gameUI.updateHUD();
     framePhases.mark(PHASE.hud);
     sceneManager.render();

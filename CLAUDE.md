@@ -156,13 +156,11 @@ Read `NOTICE.md` for what this fork is and is not.
      An attached browser must carry `--mute-audio` itself (`tools/lib/game-session.ts:266`).
   4. `AC_BASE=http://localhost:3215/ AC_BRIDGE=ws://127.0.0.1:9090 AC_DW_FILES_DIR=<dat dir> npx tsx tools/gfx-ab.ts
      --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
-     10 minutes). Exit 3 means an expect row failed. gfx-ab logs no renderer line (the `in world; renderer ANGLE (...)`
-     line this step used to promise appears nowhere in `tools/`) [obs grep of `tools/`, 2026-12-04]. `tools/perf-ablate.ts` reads
-     the renderer itself (`tools/lib/perf-renderer.ts`: UNMASKED_RENDERER_WEBGL through the page's renderer, with the canvas size and
-     DPR), logs `[perf-ablate] renderer ANGLE (...) (hardware), canvas WxH, dpr N` right after login, records it as `renderer` in
-     `ablate.json` and prints it in the summary; a software rasteriser (SwiftShader, llvmpipe, Microsoft Basic Render Driver) is
-     refused with exit 3 before the teleport. For any other live tool, read it the same way (`readRenderer` in that file) or check
-     it by hand before trusting a frame time.
+     10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU (`tools/gfx-ab.ts:258`); exit 3 means an
+     expect row failed. `tools/perf-ablate.ts` reads the renderer itself (`tools/lib/perf-renderer.ts`: UNMASKED_RENDERER_WEBGL
+     through the page's renderer, with the canvas size and DPR), logs `[perf-ablate] renderer ANGLE (...) (hardware), canvas WxH,
+     dpr N` right after login, records it as `renderer` in `ablate.json` and prints it in the summary; a software rasteriser
+     (SwiftShader, llvmpipe, Microsoft Basic Render Driver) is refused with exit 3 before the teleport.
      The first run on a fresh profile imports the game files first (about 23 s).
      Point `AC_DW_FILES_DIR` at a Windows copy of the game files and set `AC_DW_FILES_DIR_BROWSER` to the same folder
      in Windows spelling (`C:\...`). A WSL folder such as `~/ace-dats` reaches the attached Edge as a

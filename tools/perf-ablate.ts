@@ -37,7 +37,7 @@ import {
 } from './lib/perf-ablate-lib.ts';
 import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
-import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
+import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinReport } from './lib/perf-scenario.ts';
 
@@ -180,8 +180,10 @@ export interface AblateResult {
   options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean };
   /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
   attended: boolean;
-  /** The WebGL renderer, canvas size and DPR the run measured on (a software renderer is refused before any slice). */
+  /** The WebGL renderer, canvas size and DPR read AFTER the teleport, the pins and the tier settle: the state the slices ran in (a software renderer is refused before any slice). */
   renderer: RendererRecord;
+  /** The same read taken right after login, before the teleport (the software check runs on it first). A change between the two is logged as a warning. */
+  rendererAtLogin: RendererRecord;
   /** What the numbers mean. */
   notes: string[];
   primaryMetric: string;
@@ -207,7 +209,7 @@ const NOTES = [
   'kinds whose roots are top-level scene children (pooled scenery, statics and buildings, server objects, terrain pools, the retail sky) shed their matrix walk AND their draw submission; particles and the Veil are nested and shed only the submission.',
   'objects.anim stubs ALL of ServerObjectManager.updateAnimations: creature sequences, the local player\'s animation, remote physics, projectiles and default animations. objects.anim.remote keeps the local player\'s.',
   'known limitation: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (indistinguishable from the ablation\'s own hide); objects.hidden is protected because its revert has the game re-derive visibility.',
-  'objects.hidden also wraps ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
+  'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. For a remote object the replacement hides the mesh and skips the real call (the real call would set visible true and the hidden-subtree matrix skip would then walk the stale subtree in the stream phase), so the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost, plus every per-frame consumer that gates on mesh.visible (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
   'renderer is the WebGL renderer string (UNMASKED_RENDERER_WEBGL), canvas size and DPR the run measured on; a software rasteriser is refused. baseWorkMs is the base work ms per frame, the scale the deltas sit against. attended: true means the owner was at the machine (idle minimum 0).',
   'sceneDiff is every scene node that differed between before-apply and after-revert (informational: a live scene changes by itself); restore is the check that refuses.',
 ];
@@ -244,15 +246,26 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const ablations: Ablation[] = opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
   // The page is in the world after the login: read the renderer FIRST, so a software rasteriser is refused before the teleport and the tier settle.
-  const renderer = await readRenderer(session.page);
-  deps.log(`[perf-ablate] renderer ${formatRenderer(renderer)}`);
-  if (renderer.software) { deps.log(`[perf-ablate] the page renders on a software rasteriser (${renderer.gpu}): frame times say nothing about a real GPU, so the run is refused (attach a hardware-GPU browser)`); return { result: null, exitCode: EXIT_REFUSED }; }
-  if (renderer.gpu === 'unknown') deps.log('[perf-ablate] warning: the context exposes no WEBGL_debug_renderer_info, so the renderer is unverified');
+  const rendererAtLogin = await readRenderer(session.page);
+  deps.log(`[perf-ablate] renderer ${formatRenderer(rendererAtLogin)}`);
+  const refuseSoftware = (r: RendererRecord): boolean => {
+    if (!r.software) return false;
+    deps.log(`[perf-ablate] the page renders on a software rasteriser (${r.gpu}): frame times say nothing about a real GPU, so the run is refused (attach a hardware-GPU browser)`);
+    return true;
+  };
+  if (refuseSoftware(rendererAtLogin)) return { result: null, exitCode: EXIT_REFUSED };
+  if (rendererAtLogin.gpu === 'unknown') deps.log('[perf-ablate] warning: the context exposes no WEBGL_debug_renderer_info, so the renderer is unverified (a masked renderer is recorded, not refused)');
   if (opts.attended) deps.log('[perf-ablate] ATTENDED: the preflight idle minimum is 0 (the owner is at the machine); every other check still ran');
   const { arrived, report } = await deps.goto(session.page, scenario);
   if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
   for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
+  // Read again now that the teleport, the pins and the tier settle are done: the canvas size and pixel ratio can change with them (the tier rows, a resize).
+  const renderer = await readRenderer(session.page);
+  if (refuseSoftware(renderer)) return { result: null, exitCode: EXIT_REFUSED };
+  const changed = rendererChanges(rendererAtLogin, renderer);
+  if (changed.length) deps.log(`[perf-ablate] warning: the renderer record changed between login and the settled scenario (${changed.join('; ')}); ablate.json carries both reads, the slices ran in the second`);
+  else deps.log(`[perf-ablate] renderer unchanged after the tier settle`);
   let population: AblateResult['population'] = null;
   if (opts.settlePopulation) {
     const g = await deps.settle(session.page, scenario);
@@ -284,7 +297,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
-    attended: opts.attended, renderer, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
+    attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');

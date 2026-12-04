@@ -415,6 +415,18 @@ describe('a boom retail could not reach at the captured pitch (F2 residual)', ()
     expect(buildScenario({ ...state({ cameraDistance: 9.876, pitchRad: 0 }), name: 'v', at: AT }).cameraDistance).toBe(9.87);
     expect(buildScenario({ ...state({ cameraDistance: 14, pitchRad: (-45 * Math.PI) / 180 }), name: 'v', at: AT }).cameraDistance).toBe(14);
   });
+  it('sweeping raw pitches (rounding to 0.01 degree moves the far limit) a capped capture always validates, for a far boom and for a boom just inside the limit', () => {
+    let capped = 0;
+    for (let d = -95; d <= 95; d += 0.0137) {
+      const pitchRad = (d * Math.PI) / 180;
+      for (const boom of [1000, farLimitBoom(pitchRad) + 0.004, farLimitBoom(pitchRad) - 0.004]) {
+        const s = buildScenario({ ...state({ cameraDistance: boom, pitchRad }), name: 'v', at: AT });
+        expect(validateScenario(s), `pitch ${d} boom ${boom}`).toEqual([]);
+        if ((s.cameraDistance as number) < boom) capped++;
+      }
+    }
+    expect(capped).toBeGreaterThan(1000); // the sweep exercises the cap, not just reachable booms
+  });
   it('a reachable boom (14 m at -45 degrees; the default view) has no warning', () => {
     for (const [boom, pitchDeg] of [[14, -45], [6.4, 0], [farLimitBoom(0) - 0.01, 0]]) {
       const s = buildScenario({ ...state({ cameraDistance: boom, pitchRad: (pitchDeg * Math.PI) / 180 }), name: 'v', at: AT });

@@ -51,3 +51,13 @@ export async function readRenderer(page: PerfPage): Promise<RendererRecord> {
 export function formatRenderer(r: RendererRecord): string {
   return `${r.gpu} (${r.software ? 'SOFTWARE' : 'hardware'}), canvas ${r.canvas.width}x${r.canvas.height}, dpr ${r.dpr}${r.pixelRatio === null ? '' : `, renderer pixel ratio ${r.pixelRatio}`}`;
 }
+
+/** What differs between two reads of the renderer (empty = the same): the string, the canvas size, the DPR and the pixel ratio. */
+export function rendererChanges(a: RendererRecord, b: RendererRecord): string[] {
+  const out: string[] = [];
+  if (a.gpu !== b.gpu) out.push(`gpu ${a.gpu} -> ${b.gpu}`);
+  if (a.canvas.width !== b.canvas.width || a.canvas.height !== b.canvas.height) out.push(`canvas ${a.canvas.width}x${a.canvas.height} -> ${b.canvas.width}x${b.canvas.height}`);
+  if (a.dpr !== b.dpr) out.push(`dpr ${a.dpr} -> ${b.dpr}`);
+  if (a.pixelRatio !== b.pixelRatio) out.push(`pixel ratio ${String(a.pixelRatio)} -> ${String(b.pixelRatio)}`);
+  return out;
+}

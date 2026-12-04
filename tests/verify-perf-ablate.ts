@@ -731,6 +731,33 @@ describe('perf-ablate CLI', () => {
     expect(lines.join('\n')).toContain(`renderer ${FAKE_GPU} (hardware), canvas 1568x775, dpr 1.25`);
     expect(logs.join('\n')).toContain(`[perf-ablate] renderer ${FAKE_GPU}`);
   });
+  it('re-reads the renderer after the teleport, pins and tier settle, stores both reads and warns when they differ', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, canvas: { width: 1568, height: 775 }, dpr: 1 });
+    const o = opts({ label: 'rerender', ablate: ['hud.hidden'] });
+    // the tier settle resizes the canvas and the page's pixel ratio changes
+    const { d, logs } = deps(w, { goto: async () => { w.renderer.domElement.width = 1280; w.renderer.domElement.height = 640; w.page.win.devicePixelRatio = 2; return { arrived: true, report: heldReport }; } });
+    expect((await runAblate(o, d)).exitCode).toBe(0);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'rerender', 'ablate.json'), 'utf8'));
+    expect(file.rendererAtLogin).toMatchObject({ canvas: { width: 1568, height: 775 }, dpr: 1 });
+    expect(file.renderer).toMatchObject({ canvas: { width: 1280, height: 640 }, dpr: 2 }); // the state the slices ran in
+    expect(logs.join('\n')).toMatch(/warning: the renderer record changed between login and the settled scenario \(canvas 1568x775 -> 1280x640; dpr 1 -> 2\)/);
+    // an unchanged page: both reads equal, no warning
+    const w2 = createFakeWorld(FULL_WORLD);
+    const o2 = opts({ label: 'rerender2', ablate: ['hud.hidden'] });
+    const r2 = deps(w2);
+    expect((await runAblate(o2, r2.d)).exitCode).toBe(0);
+    const f2 = JSON.parse(readFileSync(join(o2.runsDir, 'rerender2', 'ablate.json'), 'utf8'));
+    expect(f2.renderer).toEqual(f2.rendererAtLogin);
+    expect(r2.logs.join('\n')).not.toMatch(/warning: the renderer record changed/);
+  });
+  it('a renderer that turns into a software one after the settle is refused too', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = opts({ label: 'lateSoft', ablate: ['hud.hidden'] });
+    const { d, logs } = deps(w, { goto: async () => { w.page.win.__ac.sceneManager.renderer.getContext = () => ({ getExtension: () => ({ UNMASKED_RENDERER_WEBGL: 1 }), getParameter: () => 'llvmpipe (LLVM)' }); return { arrived: true, report: heldReport }; } });
+    expect((await runAblate(o, d)).exitCode).toBe(3);
+    expect(logs.join('\n')).toMatch(/software rasteriser \(llvmpipe/);
+    expect(existsSync(join(o.runsDir, 'lateSoft', 'ablate.json'))).toBe(false);
+  });
   it('refuses a software renderer with exit 3 before the teleport, writing no file', async () => {
     for (const gpu of ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)', 'llvmpipe (LLVM 15.0.7, 256 bits)', 'ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)']) {
       const w = createFakeWorld({ ...FULL_WORLD, gpu });
@@ -1267,6 +1294,49 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     // 12 part draws at 0.03 each, plus the matrix walk of the hidden subtrees: more than the noise floor, a clear improvement
     expect(row.work!.deltaMs).toBeLessThan(-12 * FAKE_COSTS.draw * 0.9);
     expect(row.work!.verdict).toBe('improved');
+  });
+  it('the harness charges the forced subtree matrix walk that showing a stale hidden top-level mesh triggers (HiddenSubtreeMatrixSkip.ts:70-81), one matrixPerNode per node', () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = servers(w)[0];
+    o.hiddenByGame = true;
+    w.tick(); // the game hides it, the scene walk skips the hidden subtree and marks it stale
+    expect(o.mesh.visible).toBe(false);
+    const t0 = w.clock();
+    o.mesh.visible = true; // group + 2 parts
+    expect(w.clock() - t0).toBeCloseTo(3 * FAKE_COSTS.matrixPerNode, 9);
+    const t1 = w.clock();
+    o.mesh.visible = true; // already visible: no walk
+    o.mesh.visible = false; // hiding costs nothing
+    expect(w.clock() - t1).toBe(0);
+  });
+  it('the real applyVisibility is NOT called for a remote object while applied (it would show the mesh and force the stale subtree walk), and still is for the local player', async () => {
+    const w = createFakeWorld(LIVE);
+    const calls: number[] = [];
+    const proto = Object.getPrototypeOf(w.som) as { applyVisibility(o: FakeObject): void };
+    const real = proto.applyVisibility;
+    proto.applyVisibility = function (this: unknown, o: FakeObject): void { calls.push(o.guid); real.call(this, o); };
+    const a = ablationByName('objects.hidden');
+    await w.page.evaluate(a.apply);
+    calls.length = 0;
+    for (let i = 0; i < 3; i++) w.tick();
+    expect(calls.filter((g) => g !== w.som.localPlayerGuid)).toEqual([]); // 3 frames of the per-frame pass: only the local player reaches the real method
+    expect(calls.filter((g) => g === w.som.localPlayerGuid)).toHaveLength(3);
+    await w.page.evaluate(a.revert);
+    calls.length = 0;
+    w.tick();
+    expect(calls).toHaveLength(servers(w).length + 1); // restored: the real method sees every object again
+  });
+  it('the row sheds the matrix walk and does not move it into the stream phase: render.matrix + stream is lower than base by the matrix cost of the visible server subtrees', async () => {
+    const { records, ablations } = await record(LIVE, ['objects.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 8 });
+    const row = a.ablations['objects.hidden'];
+    expect(row.refused).toBe(false);
+    // 6 visible server objects (4 are culled in base too), 3 nodes each: the scene walk visits each as one node when hidden, so 2 nodes x 6 are shed.
+    const shed = 6 * 2 * FAKE_COSTS.matrixPerNode;
+    const matrix = row.phases!['render.matrix'].deltaMs; const stream = row.phases!.stream.deltaMs;
+    expect(matrix).toBeCloseTo(-shed, 6);
+    expect(stream).toBeCloseTo(0, 9); // the old wrapper forced a 3-node walk per visible object here (+0.0072 ms)
+    expect(matrix + stream).toBeLessThanOrEqual(-shed + 1e-9);
   });
   it('a game that replaces applyVisibility mid-slice makes revert leave its value alone and refuses the row (replacedByGame)', async () => {
     const w = createFakeWorld(LIVE);

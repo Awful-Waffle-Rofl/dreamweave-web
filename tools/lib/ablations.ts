@@ -24,6 +24,7 @@
  * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (scene/HiddenSubtreeMatrixSkip.ts).
  * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the server-object meshes, the terrain pool meshes,
  * the retail sky) therefore shed their matrix walk AND their draw submission, so their delta is the whole of their cost on those two paths.
+ * objects.hidden additionally sheds the game's per-object applyVisibility work and the per-frame consumers that gate on `mesh.visible` (see its describe).
  * Particles and the Veil are NESTED (or override updateMatrixWorld) and shed only the draw submission: their matrix walk stays in the delta of nothing,
  * i.e. it is NOT measured. None of them sheds the kind's per-frame JS outside the scene (objects.anim and hud.hidden stub those separately).
  *
@@ -356,10 +357,12 @@ const particlesHidden: Ablation = {
  * (main.ts:22541, the stream phase, before the draw), which runs `applyVisibility` on EVERY object (ServerObjectManager.ts:2665-2677, :2309-2318:
  * `obj.mesh.visible = !hidden && !culled`) and so shows each hidden mesh again before it is drawn. The first live run saw exactly that: 6 of 10 meshes
  * hidden at apply, 24 draws per frame under them in base AND ablated, and every one visible again at revert (records.json, slice 3: restored 0).
- * So apply also wraps `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle):
- * the real method runs, then every non-local-player mesh is hidden again, so the game's per-frame re-derivation lands hidden. A mesh the wrapper sees for
- * the first time (a spawn) is remembered with the visibility the real method gave it. Revert removes the wrapper (only while it is still the one
- * installed; otherwise `replacedByGame` refuses the row) and then has the game re-derive each remembered object's visibility.
+ * So apply also replaces `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle):
+ * for a non-local-player object with a mesh the replacement does NOT call the real method (it would set `visible` true, and HiddenSubtreeMatrixSkip's
+ * `visible` setter would then force a subtree matrix update on the stale hidden subtree, HiddenSubtreeMatrixSkip.ts:70-81, moving that walk into the stream
+ * phase): it remembers the mesh's previous `visible` the first time it sees it, writes `visible = false` and returns. Every other call goes to the real
+ * method. Revert removes the replacement (only while it is still the one installed; otherwise `replacedByGame` refuses the row) and then has the real
+ * method re-derive each remembered object's visibility.
  */
 const OBJECTS_HIDDEN_APPLY = `const som = ${SOM};
     if (som) for (const ob of som.getAllObjects().values()) if (ob && ob.mesh && rec.prev.has(ob.mesh)) rec.objs.add(ob);
@@ -367,12 +370,12 @@ const OBJECTS_HIDDEN_APPLY = `const som = ${SOM};
       if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would show the objects again each frame');
       rec.own = Object.prototype.hasOwnProperty.call(som, 'applyVisibility'); rec.fn = som.applyVisibility;
       rec.stub = function (ob) {
-        const r = rec.fn.apply(this, arguments);
         if (ob && ob.mesh && ob.guid !== this.localPlayerGuid) {
           if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
           rec.objs.add(ob); ob.mesh.visible = false;
+          return;
         }
-        return r;
+        return rec.fn.apply(this, arguments);
       };
       som.applyVisibility = rec.stub;
     }`;
@@ -384,7 +387,7 @@ const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,
-  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player (creatures, NPCs, items on the ground) and keeps them hidden against the game\'s per-frame visibility pass (ServerObjectManager.applyVisibility is wrapped while applied); their animation still runs unless objects.anim is also on; revert unwraps it and has the game re-derive each object\'s visibility (a culled one stays hidden)', OBJECT_ROOTS_JS,
+  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player: creatures and NPCs, corpses, projectiles, doors and portals, items on the ground, and the items other players and monsters hold or wield (their copies hang under the holder\'s mesh); the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost (the game\'s per-frame visibility pass is replaced while applied, not wrapped), and also every per-frame consumer that gates on mesh.visible (nametags and quest markers main.ts:21397 and :21465, picking, weapon lights); animation still runs unless objects.anim is also on; revert restores the real method and has the game re-derive each object\'s visibility (a culled one stays hidden)', OBJECT_ROOTS_JS,
     { apply: OBJECTS_HIDDEN_APPLY, revert: OBJECTS_HIDDEN_REVERT }),
   hiddenKind('buildings.hidden', 'hides the pooled building exteriors (bldginst_*) and the streamer\'s building fallback meshes (the ones tagged with the land-cell key); interior EnvCell meshes are not touched', BUILDING_ROOTS_JS),
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
