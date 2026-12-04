@@ -1,0 +1,525 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { RadarBlipShape, RADAR_BLIP_HOVER_DIST_SQ, type RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
+import {
+  SquareRadar, RADAR_STRIP_HEIGHT, RADAR_ZOOM_STORAGE_KEY, type SquareRadarDeps, type SquareRadarFrame,
+} from '../packages/renderer/src/ui/radar/SquareRadar.js';
+import { projectBlip, compassEdgePoint } from '../packages/renderer/src/ui/radar/RadarView.js';
+import type { FloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+
+// happy-dom has no real canvas or Path2D: contexts are recorders.
+
+type Op = [string, ...unknown[]];
+
+class RecCtx {
+  ops: Op[] = [];
+  fillStyle: unknown = ''; strokeStyle: unknown = ''; lineWidth = 1;
+  font = ''; textAlign = ''; textBaseline = '';
+  setTransform(...a: unknown[]) { this.ops.push(['setTransform', ...a]); }
+  clearRect(...a: unknown[]) { this.ops.push(['clearRect', ...a]); }
+  fillRect(...a: unknown[]) { this.ops.push(['fillRect', ...a]); }
+  beginPath() { this.ops.push(['beginPath']); }
+  moveTo(...a: unknown[]) { this.ops.push(['moveTo', ...a]); }
+  lineTo(...a: unknown[]) { this.ops.push(['lineTo', ...a]); }
+  arc(...a: unknown[]) { this.ops.push(['arc', ...a]); }
+  stroke() { this.ops.push(['stroke']); }
+  setLineDash(...a: unknown[]) { this.ops.push(['setLineDash', ...a]); }
+  drawImage(...a: unknown[]) { this.ops.push(['drawImage', ...a]); }
+  fillText(...a: unknown[]) { this.ops.push(['fillText', ...a]); }
+  strokeText(...a: unknown[]) { this.ops.push(['strokeText', ...a]); }
+  of(name: string): Op[] { return this.ops.filter(o => o[0] === name); }
+}
+
+const ctxs = new WeakMap<object, RecCtx>();
+const realGetContext = HTMLCanvasElement.prototype.getContext;
+function ctxOf(c: object): RecCtx {
+  let g = ctxs.get(c);
+  if (!g) { g = new RecCtx(); ctxs.set(c, g); }
+  return g;
+}
+
+interface StubCanvas { width: number; height: number; getContext(): RecCtx }
+const SCREEN = { w: 1280, h: 800 };
+
+function makeStorage(): Storage {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+    setItem: (k: string, v: string) => { m.set(k, String(v)); },
+    removeItem: (k: string) => { m.delete(k); },
+    clear: () => m.clear(),
+    key: () => null,
+    get length() { return m.size; },
+  } as Storage;
+}
+
+function dot(over: Partial<RadarDot> & { guid: number; dx: number; dz: number }): RadarDot {
+  return { dy: 0, color: '#ff0000', shape: RadarBlipShape.Default, name: `obj${over.guid}`, ...over };
+}
+
+function frame(over: Partial<SquareRadarFrame> = {}): SquareRadarFrame {
+  return { dots: [], headingRad: 0, selectedGuid: 0, ringMeters: 75, dungeon: null, coordsText: null, ...over };
+}
+
+interface Harness {
+  radar: SquareRadar; host: HTMLElement; storage: Storage; geo: FloatyWindowState;
+  saved: FloatyWindowState[]; selected: number[]; hovered: (string | null)[];
+  made: StubCanvas[]; toggles: number; locked: { v: boolean };
+  ctx: RecCtx;
+}
+
+let created: SquareRadar[] = [];
+function build(opts: { geo?: FloatyWindowState; storage?: Storage; locked?: boolean; renderCoords?: SquareRadarDeps['renderCoords'] } = {}): Harness {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const storage = opts.storage ?? makeStorage();
+  const geo: FloatyWindowState = opts.geo ?? { x: 1000, y: 0, w: 180 };
+  const saved: FloatyWindowState[] = [];
+  const selected: number[] = [];
+  const hovered: (string | null)[] = [];
+  const made: StubCanvas[] = [];
+  const locked = { v: opts.locked ?? false };
+  const h = { toggles: 0 };
+  const radar = new SquareRadar(host, {
+    storage,
+    loadGeometry: () => ({ ...geo }),
+    saveGeometry: (s) => { saved.push(s); Object.assign(geo, s); },
+    isLocked: () => locked.v,
+    toggleLock: () => { h.toggles++; },
+    onSelect: (g) => selected.push(g),
+    onHover: (n) => hovered.push(n),
+    makeCanvas: ((w: number, hh: number) => {
+      const c: StubCanvas = { width: w, height: hh, getContext: () => ctxOf(c) };
+      made.push(c);
+      return c as unknown as HTMLCanvasElement;
+    }),
+    screen: () => SCREEN,
+    renderCoords: opts.renderCoords,
+  });
+  created.push(radar);
+  return {
+    radar, host, storage, geo, saved, selected, hovered, made,
+    get toggles() { return h.toggles; }, locked, ctx: ctxOf(radar.canvas),
+  } as Harness;
+}
+
+function mouse(type: string, x: number, y: number, extra: MouseEventInit = {}): MouseEvent {
+  return new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true, ...extra });
+}
+
+function drag(target: Element, from: [number, number], to: [number, number]): void {
+  target.dispatchEvent(mouse('mousedown', from[0], from[1]));
+  document.dispatchEvent(mouse('mousemove', to[0], to[1]));
+  document.dispatchEvent(mouse('mouseup', to[0], to[1]));
+}
+
+function setDpr(v: number): void { (window as unknown as { devicePixelRatio: number }).devicePixelRatio = v; }
+
+beforeEach(() => {
+  setDpr(1);
+  (HTMLCanvasElement.prototype as unknown as { getContext: unknown }).getContext = function (this: HTMLCanvasElement) { return ctxOf(this); };
+});
+afterEach(() => {
+  for (const r of created) r.dispose();
+  created = [];
+  (HTMLCanvasElement.prototype as unknown as { getContext: unknown }).getContext = realGetContext;
+  setDpr(1);
+});
+
+describe('SquareRadar zoom', () => {
+  it('a wheel notch multiplies by 1.15, is consumed, persists, and a new instance reads it back', () => {
+    const h = build();
+    expect(h.radar.viewRadius).toBe(75);
+    const ev = new WheelEvent('wheel', { deltaY: 100, cancelable: true, bubbles: true });
+    h.radar.canvas.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(h.radar.viewRadius).toBeCloseTo(86.25, 9);
+    expect(parseFloat(h.storage.getItem(RADAR_ZOOM_STORAGE_KEY)!)).toBeCloseTo(86.25, 9);
+    const again = build({ storage: h.storage });
+    expect(again.radar.viewRadius).toBeCloseTo(86.25, 9);
+  });
+
+  it('the wheel never reaches ancestors (the camera zoom lives above the HUD)', () => {
+    const h = build();
+    let seen = 0;
+    h.host.addEventListener('wheel', () => { seen++; });
+    h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true, bubbles: true }));
+    expect(seen).toBe(0);
+    expect(h.radar.viewRadius).toBeCloseTo(75 / 1.15, 9);
+  });
+
+  it('clamps at 10 and 200 m', () => {
+    const h = build();
+    for (let i = 0; i < 40; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 1, cancelable: true, bubbles: true }));
+    expect(h.radar.viewRadius).toBe(200);
+    for (let i = 0; i < 80; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, cancelable: true, bubbles: true }));
+    expect(h.radar.viewRadius).toBe(10);
+  });
+
+  it('a stored value outside the range or garbage falls back to a clamped or default radius', () => {
+    const s = makeStorage();
+    s.setItem(RADAR_ZOOM_STORAGE_KEY, '9999');
+    expect(build({ storage: s }).radar.viewRadius).toBe(200);
+    s.setItem(RADAR_ZOOM_STORAGE_KEY, 'nope');
+    expect(build({ storage: s }).radar.viewRadius).toBe(75);
+  });
+});
+
+describe('SquareRadar window: position, grip, lock', () => {
+  it('default position is the screen upper right', () => {
+    const h = build({ geo: {} });
+    expect(h.radar.root.style.top).toBe('0px');
+    expect(h.radar.root.style.right).toBe('0px');
+    expect(h.radar.root.style.width).toBe('180px');
+  });
+
+  it('grip drag by (-60, +10) from 180 at left 1000 gives 240, left 940, top fixed, and saves x/y/w/h', () => {
+    const h = build({ geo: { x: 1000, y: 0, w: 180 } });
+    drag(h.radar.grip, [500, 300], [440, 310]);
+    expect(h.radar.side).toBe(240);
+    expect(h.radar.root.style.left).toBe('940px');
+    expect(h.radar.root.style.top).toBe('0px');
+    expect(h.radar.root.style.width).toBe('240px');
+    expect(h.saved).toEqual([{ x: 940, y: 0, w: 240, h: 240 + RADAR_STRIP_HEIGHT }]);
+  });
+
+  it('the top-right corner stays fixed through the whole drag', () => {
+    const h = build({ geo: { x: 1000, y: 40, w: 180 } });
+    h.radar.grip.dispatchEvent(mouse('mousedown', 500, 300));
+    for (const dx of [-10, -40, -90, 20, -300]) {
+      document.dispatchEvent(mouse('mousemove', 500 + dx, 300));
+      const right = parseInt(h.radar.root.style.left, 10) + parseInt(h.radar.root.style.width, 10);
+      expect(right).toBe(1180);
+    }
+    document.dispatchEvent(mouse('mouseup', 200, 300));
+  });
+
+  it('clamps to 120 and 480 and stays on the screen', () => {
+    const big = build({ geo: { x: 1000, y: 0, w: 180 } });
+    drag(big.radar.grip, [500, 300], [500 - 5000, 300]);
+    expect(big.radar.side).toBe(480);
+    expect(big.radar.root.style.left).toBe('700px');
+    const small = build({ geo: { x: 1000, y: 0, w: 180 } });
+    drag(small.radar.grip, [500, 300], [500 + 5000, 300]);
+    expect(small.radar.side).toBe(120);
+    expect(small.radar.root.style.left).toBe('1060px');
+    // against the left screen edge the width cannot grow past the right edge
+    const edge = build({ geo: { x: 0, y: 0, w: 180 } });
+    drag(edge.radar.grip, [500, 300], [500 - 5000, 300]);
+    expect(edge.radar.side).toBe(180);
+    expect(edge.radar.root.style.left).toBe('0px');
+  });
+
+  it('a tall resize near the screen bottom keeps the strip on screen', () => {
+    const h = build({ geo: { x: 1000, y: 600, w: 180 } });
+    drag(h.radar.grip, [500, 300], [500, 300 + 5000]);
+    const top = parseInt(h.radar.root.style.top, 10);
+    expect(top + h.radar.side + RADAR_STRIP_HEIGHT).toBeLessThanOrEqual(SCREEN.h);
+  });
+
+  it('a click on the grip that never moves saves nothing', () => {
+    const h = build();
+    h.radar.grip.dispatchEvent(mouse('mousedown', 5, 5));
+    document.dispatchEvent(mouse('mouseup', 5, 5));
+    expect(h.saved).toEqual([]);
+  });
+
+  it('the move icon drags the window, clamped to the screen, and saves the geometry', () => {
+    const h = build({ geo: { x: 1000, y: 0, w: 180 } });
+    drag(h.radar.moveButton, [500, 300], [450, 330]);
+    expect(h.saved).toEqual([{ x: 950, y: 30, w: 180, h: 180 + RADAR_STRIP_HEIGHT }]);
+    drag(h.radar.moveButton, [500, 300], [500 + 9000, 300 + 9000]);
+    expect(h.saved[1]).toEqual({ x: 1100, y: 800 - 180, w: 180, h: 198 });
+  });
+
+  it('while locked the grip and move icon are hidden, drags do nothing, and the wheel still zooms', () => {
+    const h = build({ geo: { x: 1000, y: 0, w: 180 } });
+    h.radar.setLocked(true);
+    expect(h.radar.grip.style.display).toBe('none');
+    expect(h.radar.moveButton.style.display).toBe('none');
+    h.locked.v = true;
+    drag(h.radar.grip, [500, 300], [400, 300]);
+    drag(h.radar.moveButton, [500, 300], [400, 300]);
+    expect(h.saved).toEqual([]);
+    expect(h.radar.side).toBe(180);
+    h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true, bubbles: true }));
+    expect(h.radar.viewRadius).toBeCloseTo(86.25, 9);
+    h.radar.setLocked(false);
+    expect(h.radar.grip.style.display).toBe('');
+    expect(h.radar.moveButton.style.display).toBe('');
+  });
+
+  it('the padlock calls toggleLock', () => {
+    const h = build();
+    h.radar.lockButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(h.toggles).toBe(1);
+  });
+
+  it('a saved size loads clamped, and applyGeometry re-reads a restored one', () => {
+    const h = build({ geo: { x: 100, y: 50, w: 9999 } });
+    expect(h.radar.side).toBe(480);
+    h.geo.w = 200; h.geo.x = 300; h.geo.y = 60;
+    h.radar.applyGeometry();
+    expect(h.radar.side).toBe(200);
+    expect(h.radar.root.style.left).toBe('300px');
+    expect(h.radar.root.style.top).toBe('60px');
+  });
+});
+
+describe('SquareRadar draw: hit-testing against what was drawn', () => {
+  // size 180, zoom 75 -> half 90, 1.2 px per metre; heading 0 (north up): dz south, so north 70 m is dz -70.
+  it('a dot at the square corner distance is drawn, hovered and clicked', () => {
+    const h = build();
+    // 75 m east and 75 m north is exactly the top-right corner: (180, 0), radius 75 * sqrt 2.
+    h.radar.draw(frame({ dots: [dot({ guid: 7, dx: 75, dz: -75 })] }));
+    h.radar.canvas.dispatchEvent(mouse('mouseup', 180, 0));
+    expect(h.selected).toEqual([7]);
+    h.radar.canvas.dispatchEvent(mouse('mousemove', 178, 2));
+    expect(h.hovered).toEqual(['obj7']);
+  });
+
+  it('click uses today\'s hit radius (RADAR_BLIP_HOVER_DIST_SQ), strictly inside', () => {
+    const h = build();
+    h.radar.draw(frame({ dots: [dot({ guid: 3, dx: 0, dz: 0 })] })); // at the centre (90, 90)
+    const r = Math.sqrt(RADAR_BLIP_HOVER_DIST_SQ);
+    h.radar.canvas.dispatchEvent(mouse('mouseup', 90 + r - 0.01, 90));
+    h.radar.canvas.dispatchEvent(mouse('mouseup', 90 + r + 0.01, 90));
+    expect(h.selected).toEqual([3]);
+  });
+
+  it('a dot outside the square is neither drawn nor clickable', () => {
+    const h = build();
+    const before = h.ctx.of('drawImage').length;
+    h.radar.draw(frame({ dots: [dot({ guid: 9, dx: 80, dz: 0 })] }));
+    h.radar.canvas.dispatchEvent(mouse('mouseup', 180, 90));
+    expect(h.selected).toEqual([]);
+    // only the four compass letters were drawn
+    expect(h.ctx.of('drawImage').length - before).toBe(4);
+  });
+
+  it('hover reports once per blip and clears on leaving', () => {
+    const h = build();
+    h.radar.draw(frame({ dots: [dot({ guid: 4, dx: 0, dz: 0 })] }));
+    h.radar.canvas.dispatchEvent(mouse('mousemove', 90, 90));
+    h.radar.canvas.dispatchEvent(mouse('mousemove', 91, 90));
+    h.radar.canvas.dispatchEvent(mouse('mousemove', 150, 150));
+    expect(h.hovered).toEqual(['obj4', null]);
+  });
+
+  it('projection matches RadarView.projectBlip for many offsets and headings (null outside)', () => {
+    const h = build({ geo: { x: 100, y: 0, w: 300 } }); // half 150
+    const half = 150;
+    let seed = 12345;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    for (const heading of [0, 0.7, 2.1, 3.14159, 5.5]) {
+      const dots: RadarDot[] = [];
+      for (let i = 0; i < 40; i++) dots.push(dot({ guid: i + 1, dx: (rnd() - 0.5) * 200, dz: (rnd() - 0.5) * 200 }));
+      h.radar.draw(frame({ dots, headingRad: heading }));
+      const hits = (h.radar as unknown as { hits: { x: number; y: number; guid: number }[] }).hits;
+      let inside = 0;
+      for (const d of dots) {
+        const p = projectBlip(d.dx, d.dz, heading, 75, half);
+        const hit = hits.find(x => x.guid === d.guid);
+        if (p) {
+          inside++;
+          expect(hit).toBeDefined();
+          expect(hit!.x).toBeCloseTo(p.x, 9);
+          expect(hit!.y).toBeCloseTo(p.y, 9);
+        } else {
+          expect(hit).toBeUndefined();
+        }
+      }
+      expect(hits.length).toBe(inside);
+    }
+  });
+
+  it('dpr 1 -> 2 doubles the backing store and the same CSS position still selects the same guid', () => {
+    const h = build();
+    let widthWrites = 0;
+    let w = 0;
+    Object.defineProperty(h.radar.canvas, 'width', { get: () => w, set: (v: number) => { w = v; widthWrites++; }, configurable: true });
+    Object.defineProperty(h.radar.canvas, 'height', { get: () => w, set: () => { /* square */ }, configurable: true });
+    const f = frame({ dots: [dot({ guid: 11, dx: 30, dz: -20 })] });
+    h.radar.draw(f);
+    expect(w).toBe(180);
+    h.radar.canvas.dispatchEvent(mouse('mouseup', 90 + 36, 90 - 24));
+    expect(h.selected).toEqual([11]);
+    h.radar.draw(f);
+    expect(widthWrites).toBe(1); // same size and dpr: no reallocation
+    setDpr(2);
+    h.radar.draw(f);
+    expect(w).toBe(360);
+    expect(widthWrites).toBe(2);
+    h.radar.canvas.dispatchEvent(mouse('mouseup', 90 + 36, 90 - 24));
+    expect(h.selected).toEqual([11, 11]);
+  });
+
+  it('the window size is untouched by the dpr: CSS size stays 180', () => {
+    const h = build();
+    setDpr(2);
+    h.radar.draw(frame());
+    expect(h.radar.canvas.style.width).toBe('180px');
+    expect(h.radar.root.style.width).toBe('180px');
+  });
+});
+
+describe('SquareRadar draw: no per-frame allocation, ordering, content', () => {
+  it('two consecutive draws of the same frame build no new sprites or canvases', () => {
+    const h = build();
+    const dots = [
+      dot({ guid: 1, dx: 5, dz: 5, color: '#ff0000' }),
+      dot({ guid: 2, dx: -5, dz: 9, color: '#00ff00', shape: RadarBlipShape.ThreatAllegiance, dy: 9 }),
+      dot({ guid: 3, dx: 20, dz: -9, color: '#0000ff' }),
+    ];
+    const f = frame({ dots, selectedGuid: 2, coordsText: '33.6N,56.8E' });
+    h.radar.draw(f);
+    const afterFirst = h.made.length;
+    expect(afterFirst).toBeGreaterThan(0);
+    h.radar.draw(f);
+    h.radar.draw(f);
+    expect(h.made.length).toBe(afterFirst);
+  });
+
+  it('the hit list is reused: draws do not grow or replace the records', () => {
+    const h = build();
+    const f = frame({ dots: [dot({ guid: 1, dx: 5, dz: 5 }), dot({ guid: 2, dx: 6, dz: 6 })] });
+    h.radar.draw(f);
+    const hits = (h.radar as unknown as { hits: unknown[] }).hits;
+    const first = hits[0];
+    h.radar.draw(f);
+    expect((h.radar as unknown as { hits: unknown[] }).hits).toBe(hits);
+    expect(hits[0]).toBe(first);
+    h.radar.draw(frame());
+    expect(hits.length).toBe(0);
+  });
+
+  it('dots are fixed screen size at every zoom: the same sprite, drawn without a size argument', () => {
+    const h = build();
+    const f = frame({ dots: [dot({ guid: 1, dx: 10, dz: 0 })] });
+    h.radar.draw(f);
+    const dotCalls = (ctx: RecCtx) => ctx.of('drawImage').filter(o => (o[1] as StubCanvas).width === 7);
+    const first = dotCalls(h.ctx)[0]!;
+    expect(first.length).toBe(4); // op name, image, x, y: no size argument
+    h.ctx.ops.length = 0;
+    for (let i = 0; i < 6; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, cancelable: true, bubbles: true }));
+    h.radar.draw(f);
+    const second = dotCalls(h.ctx)[0]!;
+    expect(second[1]).toBe(first[1]);
+    expect(second.length).toBe(4);
+  });
+
+  it('draw order: clear, dungeon, FOV lines, ring, dots, selected box, player marker, compass letters', () => {
+    const h = build();
+    const layer = { draw: (_ctx: unknown, v: unknown) => { h.ctx.ops.push(['DUNGEON', v]); return 0; } };
+    const f = frame({
+      dots: [dot({ guid: 5, dx: 4, dz: 4 })], selectedGuid: 5, ringMeters: 40,
+      dungeon: { layer: layer as never, px: 12, py: 34, pz: 56 },
+    });
+    h.radar.draw(f);
+    const names = h.ctx.ops.map(o => o[0] as string);
+    const idx = (n: string, from = 0) => names.indexOf(n, from);
+    const iClear = idx('clearRect');
+    const iDungeon = idx('DUNGEON');
+    const iFov = idx('lineTo');
+    const iRing = idx('arc');
+    const iDots = idx('drawImage');
+    const iMarker = idx('fillRect');
+    expect(iClear).toBeGreaterThanOrEqual(0);
+    expect(iClear).toBeLessThan(iDungeon);
+    expect(iDungeon).toBeLessThan(iFov);
+    expect(iFov).toBeLessThan(iRing);
+    expect(iRing).toBeLessThan(iDots);
+    // blip then selected box (two sprite draws at the same spot), then the marker, then four letters
+    const draws = h.ctx.of('drawImage');
+    expect(draws.length).toBe(2 + 4);
+    expect((draws[0]![1] as StubCanvas).width).toBe(7);
+    expect((draws[1]![1] as StubCanvas).width).toBe(7);
+    expect(draws[0]![2]).toBe(draws[1]![2]);
+    expect(draws[0]![3]).toBe(draws[1]![3]);
+    expect(iDots).toBeLessThan(iMarker);
+    expect(iMarker).toBeLessThan(names.lastIndexOf('drawImage'));
+    for (const d of draws.slice(2)) expect((d[1] as StubCanvas).width).toBe(14);
+  });
+
+  it('the dungeon layer gets the player position, heading, px per metre, half and dpr', () => {
+    setDpr(2);
+    const h = build();
+    const calls: unknown[] = [];
+    const layer = { draw: (_c: unknown, v: unknown) => { calls.push(v); return 0; } };
+    h.radar.draw(frame({ headingRad: 1.25, dungeon: { layer: layer as never, px: 12, py: 34, pz: 56 } }));
+    expect(calls).toEqual([{ px: 12, py: 34, pz: 56, headingRad: 1.25, ppm: 90 / 75, half: 90, dpr: 2 }]);
+  });
+
+  it('ring: 52 m at zoom 75, size 180 strokes an arc of 52 * 90 / 75 CSS px (dashed), none when off the corners', () => {
+    const h = build();
+    h.radar.draw(frame({ ringMeters: 52 }));
+    const arcs = h.ctx.of('arc');
+    expect(arcs.length).toBe(1);
+    expect(arcs[0]![3]).toBeCloseTo(52 * 90 / 75, 9);
+    expect(arcs[0]![1]).toBe(90);
+    expect(arcs[0]![2]).toBe(90);
+    expect(h.ctx.of('setLineDash')[0]![1]).not.toEqual([]);
+    h.ctx.ops.length = 0;
+    // zoomed in far enough that the ring lies beyond the corners
+    for (let i = 0; i < 20; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, cancelable: true, bubbles: true }));
+    h.radar.draw(frame({ ringMeters: 75 }));
+    expect(h.ctx.of('arc').length).toBe(0);
+  });
+
+  it('ring radius follows the dpr in device pixels', () => {
+    setDpr(2);
+    const h = build();
+    h.radar.draw(frame({ ringMeters: 52 }));
+    expect(h.ctx.of('arc')[0]![3]).toBeCloseTo(52 * 90 / 75 * 2, 9);
+  });
+
+  it('compass letters sit where compassEdgePoint puts them for any heading', () => {
+    const h = build();
+    for (const heading of [0, 1, 2.5, 4, 6]) {
+      h.ctx.ops.length = 0;
+      h.radar.draw(frame({ headingRad: heading }));
+      const letters = h.ctx.of('drawImage');
+      expect(letters.length).toBe(4);
+      const dirs: [number, number][] = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // N E S W as (east, south)
+      dirs.forEach(([e, s], i) => {
+        const p = compassEdgePoint(e, s, heading, 90, 7);
+        expect(letters[i]![2]).toBe(Math.round(p.x - 7));
+        expect(letters[i]![3]).toBe(Math.round(p.y - 7));
+      });
+    }
+  });
+
+  it('north is at the top edge at heading 0 and the player marker is the nine-pixel plus at the centre', () => {
+    const h = build();
+    h.radar.draw(frame());
+    const north = h.ctx.of('drawImage')[0]!;
+    expect(north[2]).toBe(83);
+    expect(north[3]).toBe(0);
+    const bars = h.ctx.of('fillRect');
+    expect(bars).toEqual([['fillRect', 88, 90, 5, 1], ['fillRect', 90, 88, 1, 5]]);
+  });
+});
+
+describe('SquareRadar coordinate strip', () => {
+  it('shows only with text, repaints only when the text or width changes, and hides on null', () => {
+    const painted: string[] = [];
+    const h = build({ renderCoords: (_c, t) => { painted.push(t); } });
+    h.radar.draw(frame({ coordsText: null }));
+    expect(h.radar.stripCanvas.style.display).toBe('none');
+    expect(h.radar.root.style.height).toBe('180px');
+    h.radar.draw(frame({ coordsText: '33.6N,56.8E' }));
+    h.radar.draw(frame({ coordsText: '33.6N,56.8E' }));
+    expect(painted).toEqual(['33.6N,56.8E']);
+    expect(h.radar.stripCanvas.style.display).toBe('');
+    expect(h.radar.root.style.height).toBe(`${180 + RADAR_STRIP_HEIGHT}px`);
+    expect(h.radar.stripCanvas.style.top).toBe('180px');
+    h.radar.draw(frame({ coordsText: '33.7N,56.8E' }));
+    expect(painted.length).toBe(2);
+    drag(h.radar.grip, [500, 300], [440, 300]);
+    h.radar.draw(frame({ coordsText: '33.7N,56.8E' }));
+    expect(painted.length).toBe(3); // the strip is full width: a resize repaints it
+    expect(h.radar.stripCanvas.width).toBe(240);
+    h.radar.draw(frame({ coordsText: null }));
+    expect(h.radar.stripCanvas.style.display).toBe('none');
+  });
+});

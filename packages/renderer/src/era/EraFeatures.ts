@@ -422,6 +422,12 @@ export interface EraClientRules {
    */
   radarVisibility: 'eor' | 'ac1999';
   /**
+   * Whether the radar is the square, resizable, zoomable window (ui/radar/SquareRadar.ts). End of
+   * retail ('eor'): yes, the DreamWeave radar redesign. The 1999 client.exe keeps its round 120 px
+   * radar exactly (RadarUI_Update @ 0x527fc0): false.
+   */
+  squareRadar: boolean;
+  /**
    * The default key bindings (input/EraKeymaps.ts; SWEEP1999.input). End of retail ('eor'): the
    * portal KeyMaps 0x14000000 / 0x14000002 (the classic eras' DATs carry the same). The 1999
    * client.exe ('ac1999') has no KeyMap: InputMapper @ 0x0059fe70 loads Default.map
@@ -1265,6 +1271,7 @@ const EOR_CLIENT_RULES: EraClientRules = Object.freeze({
   talismanTargetTypes: TALISMAN_TARGET_TYPES_EOR,
   spellSelfTargetableTypeMask: 0x8107,
   radarVisibility: 'eor' as const, // ACCWeenieObject::InqShowableOnRadar @ 0058c250
+  squareRadar: true,
   keymap: 'eor' as const, // portal KeyMap 0x14000000 + 0x14000002
   combatClickSelect: 'any' as const,
   shortcutDropCheck: 'eor' as const,
@@ -1347,6 +1354,7 @@ const AC1999_CLIENT_RULES: EraClientRules = Object.freeze({
   talismanTargetTypes: TALISMAN_TARGET_TYPES_1999, // @ 0x5e4150
   spellSelfTargetableTypeMask: 0, // UI ObjectCompatibleWithSpellTargetType @ 0x4d20c0
   radarVisibility: 'ac1999' as const, // ACCWeenieObject_InqShowableOnRadar @ 0x4e2f20
+  squareRadar: false, // the 1999 radar stays the round 120 px disc
   keymap: 'ac1999' as const, // Default.map (InputMapper @ 0x0059fe70)
   combatClickSelect: 'attackableOnly' as const, // PanelUI_HandleMouseDownOnObject @ 0x004f83c0
   shortcutDropCheck: 'ac1999' as const, // ShortcutSlot_AcceptDragObject @ 0x00500240

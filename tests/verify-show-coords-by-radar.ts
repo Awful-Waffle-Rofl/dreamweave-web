@@ -25,6 +25,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { formatMapCoord, formatMapCoordParts } from '../packages/shared/src/types.js';
+import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
@@ -69,6 +70,8 @@ describe('CORE.5.a — coords inside the radar frame (requires happy-dom devDep)
     container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     ui = new GameUICtor(container);
+    // The square radar is the end-of-retail default now; this test pins the DAT disc radar, which the 1999 era keeps.
+    ui.setClientRules({ ...eraClientRules(null), squareRadar: false });
     ui.showGame(); // renders the HUD, including the radar container
   });
 

@@ -25,6 +25,7 @@ import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { openDat } from './_harness/dat.js';
+import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 
 const REPO = resolve(__dirname, '..');
 const PORTAL_DAT = resolve(REPO, 'dat/client_portal.dat');
@@ -55,6 +56,8 @@ describe('CORE.17.j — #radar-coord backing plate (happy-dom, real GameUI)', ()
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUICtor(container);
+    // The square radar is the end-of-retail default now; this test pins the DAT disc radar, which the 1999 era keeps.
+    ui.setClientRules({ ...eraClientRules(null), squareRadar: false });
     if (withTexture) ui.uiTextures.set(COORD_PLATE_TILE, FAKE_URL);
     ui.showGame();
     return { ui, container, coord: container.querySelector('#radar-coord') as HTMLElement };
