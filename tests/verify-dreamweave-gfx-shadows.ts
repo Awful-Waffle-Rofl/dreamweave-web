@@ -14,6 +14,7 @@ import {
 import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, installSunAim, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
+import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import {
   aimSunDirection, addSunAimHook, blendAim, discDirection, findSunDisc, SUN_AIM_DEBUG_SWITCH, SUN_AIM_END_RAMP, SUN_AIM_FLOOR_DEG, SUN_AIM_HOOK_ID, sunAimWeight,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
@@ -1278,5 +1279,20 @@ describe('High sun aim: installed', () => {
     for (const id of [CLOUDS_HOOK_ID, WATER_HOOK_ID, 'draw']) expect([id, angleDeg(seen[id], expected) < 1e-6]).toEqual([id, true]);
     expect(angleDeg(glint.dwWaSunDir.value, expected)).toBeLessThan(1e-6);
     expect(sunLight.position.toArray()).toEqual(retailPos.toArray());
+  });
+});
+
+describe('sunShadowsLive: whether the caster pass can draw (gfx/shadows/live.ts)', () => {
+  it('follows the effects in force, not castShadow: on with shadows, off on a shed and on the way back to Classic', () => {
+    const phase = createShadowsPhase();
+    try {
+      phase.effects({ ...NO_EFFECTS, shadows: true });
+      expect(sunShadowsLive.on).toBe(true);
+      phase.effects({ ...NO_EFFECTS, lights: true }); // a shed: other effects stay, shadows go
+      expect(sunShadowsLive.on).toBe(false);
+      phase.effects({ ...NO_EFFECTS, shadows: true });
+      phase.effects(NO_EFFECTS);
+      expect(sunShadowsLive.on).toBe(false);
+    } finally { phase.effects(NO_EFFECTS); }
   });
 });

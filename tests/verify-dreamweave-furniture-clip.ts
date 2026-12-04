@@ -11,6 +11,7 @@ import { createStubRenderer } from './_harness/stubGl.js';
 import { PORTAL_PUNCH_STENCIL_BIT, portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { furnitureClipState, furnitureClipped, hookFurnitureMesh, restoreLeakedFurnitureStencil, safeSyncFurnitureClip, syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { DoorwayRectCull, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
+import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 
 /** One material shared by every cell's furniture, as RetailLighting's cellobject variants are. */
 const shared = new THREE.MeshLambertMaterial();
@@ -290,15 +291,22 @@ describe('doorway-rectangle cull: furniture of clipped cells', () => {
     syncFurnitureClip(false, reg);
   });
 
-  it('keeps furniture that casts a sun shadow (the shadow pass reads visible)', () => {
+  it('keeps furniture that casts a sun shadow while the shadow pass can draw (it reads visible); a lingering castShadow without the pass is culled', () => {
     const far = cell('far', true, 6);
     far.furniture.castShadow = true;
     const reg = registry([far.group], [door()]);
     syncFurnitureClip(true, reg);
     const cull = new DoorwayRectCull();
+    sunShadowsLive.on = true;
+    try {
+      cull.update(reg, cam());
+      expect(far.furniture.visible).toBe(true);
+      expect(far.nested.visible).toBe(false);
+      cull.afterRender();
+    } finally { sunShadowsLive.on = false; }
+    // Classic after High: castShadow is still set (shadows/index.ts disable clears no flag), but no pass draws.
     cull.update(reg, cam());
-    expect(far.furniture.visible).toBe(true);
-    expect(far.nested.visible).toBe(false);
+    expect([far.furniture.visible, far.nested.visible]).toEqual([false, false]);
     cull.afterRender();
   });
 
