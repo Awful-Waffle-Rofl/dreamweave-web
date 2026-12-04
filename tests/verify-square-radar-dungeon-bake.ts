@@ -16,6 +16,21 @@ import { referenceBuildDungeonMap } from './_harness/dungeonMapReference.ts';
 
 const noPath = (): Path2DLike => ({ moveTo() {}, lineTo() {}, closePath() {} });
 
+/** A canvas context that only counts the draw calls (fill and stroke are the per-frame cost the layer is pinned on). */
+function countingCtx() {
+  const c = { fill: 0, stroke: 0, lineWidth: 1, fillStyle: '', strokeStyle: '' };
+  return {
+    c,
+    ctx: {
+      save() {}, restore() {}, setTransform() {},
+      fill() { c.fill++; }, stroke() { c.stroke++; },
+      set lineWidth(v: number) { c.lineWidth = v; }, get lineWidth() { return c.lineWidth; },
+      set fillStyle(v: string) { c.fillStyle = v; }, get fillStyle() { return c.fillStyle; },
+      set strokeStyle(v: string) { c.strokeStyle = v; }, get strokeStyle() { return c.strokeStyle; },
+    } as unknown as CanvasRenderingContext2D,
+  };
+}
+
 describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('radar dungeon map over the end-of-retail DATs', () => {
   let portal: DatDatabase;
   let cell: DatDatabase;
@@ -111,6 +126,33 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('r
         if (done) break;
       }
       rows.push(`lb ${lb.toString(16).padStart(8, '0')} (${golden.cells.size} cells), ${SLICE_MS} ms slices: map ${mapSlices} slices, worst ${worstMap.toFixed(1)} ms; bake ${bakeSlices} slices, worst ${worstBake.toFixed(1)} ms`);
+    }
+    console.log(rows.join('\n'));
+  });
+  it('a frame on the biggest dungeon (0x00D1) costs few canvas calls at 75 m and 200 m, 480 px', () => {
+    expect(biggest[0]!.lb).toBe(0x00d10000);
+    const map = buildDungeonMap(0x00d10000, src)!;
+    const layer = new DungeonRadarLayer(map, noPath);
+    const cells = [...map.cells.values()];
+    const stride = Math.max(1, Math.floor(cells.length / 60));
+    const rows: string[] = [];
+    // The per-cell model made 3,587 (75 m) and 8,471 (200 m) fill + stroke calls at its worst of these spots. The tile model is
+    // bounded by (tiles in view) x (shown layers) x 4: the whole 43-tile, 5-layer dungeon in view is 143 groups, 460 calls.
+    const limits = { 75: { median: 400, worst: 400 }, 200: { median: 400, worst: 500 } } as const;
+    for (const range of [75, 200] as const) {
+      const half = 240; // a 480 px square
+      const calls: number[] = [];
+      for (let i = 0; i < cells.length; i += stride) {
+        const at = cells[i]!;
+        const { c, ctx } = countingCtx();
+        layer.draw(ctx, { px: (at.minX + at.maxX) / 2, py: (at.minY + at.maxY) / 2, pz: at.z, headingRad: i * 0.37, ppm: half / range, half, dpr: 1 });
+        calls.push(c.fill + c.stroke);
+      }
+      calls.sort((a, b) => a - b);
+      const median = calls[Math.floor(calls.length / 2)]!; const worst = calls[calls.length - 1]!;
+      rows.push(`0x00D1 (${cells.length} cells) at ${range} m: fill+stroke calls per frame over ${calls.length} spots: median ${median}, worst ${worst}`);
+      expect(median).toBeLessThanOrEqual(limits[range].median);
+      expect(worst).toBeLessThanOrEqual(limits[range].worst);
     }
     console.log(rows.join('\n'));
   });

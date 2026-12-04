@@ -7,7 +7,7 @@ import type { DungeonMap, DungeonMapCell, DungeonMapPoly } from '../packages/ren
 import { layerOf } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
 import { projectBlip } from '../packages/renderer/src/ui/radar/RadarView.js';
 
-// ── stubs ──
+// -- stubs --
 
 interface StubPath extends Path2DLike { segs: Array<['M' | 'L' | 'Z', number?, number?]> }
 function pathFactory(): { make: () => Path2DLike; made: StubPath[] } {
@@ -44,7 +44,7 @@ class StubCtx {
 }
 const ctxOf = (s: StubCtx) => s as unknown as CanvasRenderingContext2D;
 
-// ── fixtures ──
+// -- fixtures --
 
 function cellOf(id: number, z: number, polys: DungeonMapPoly[]): DungeonMapCell {
   let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
@@ -99,27 +99,68 @@ describe('DungeonRadarLayer', () => {
     expect(ctx.ops('stroke')).toHaveLength(1);
   });
 
-  it('draws only cells in view', () => {
-    // 64 x 63 grid of 10 m cells = 4,032 cells; the player stands at its centre.
-    const map = gridMap(64, 63, 10);
-    const layer = new DungeonRadarLayer(map, pathFactory().make);
+  it('draws only tiles in view: calls follow the tiles the view reaches, not the cells', () => {
+    // 64 x 63 grid of 10 m cells = 4,032 cells in 14 x 14 tiles of 48 m; the player stands at its centre.
+    const layer = new DungeonRadarLayer(gridMap(64, 63, 10), pathFactory().make);
     const ctx = new StubCtx();
     const drawn = layer.draw(ctxOf(ctx), view({ px: 320, py: 315 }));
     expect(drawn).toBeGreaterThan(0);
-    expect(drawn).toBeLessThan(400);
+    expect(drawn).toBeLessThan(40); // not the dungeon's ~200 tiles
+    // One floor path per tile and nothing else in this fixture: one fill per tile drawn.
     expect(ctx.ops('fill')).toHaveLength(drawn);
-    // The bucket query alone already bounds the cells examined (not just the cells drawn).
+    expect(ctx.ops('stroke')).toHaveLength(0);
+    // The tile walk alone is bounded by the tile count, and every drawn tile is within reach of the view circle.
     expect(layer.lastExamined).toBeGreaterThanOrEqual(drawn);
-    expect(layer.lastExamined).toBeLessThan(1000);
+    expect(layer.lastExamined).toBeLessThan(250);
   });
 
-  it('draws the same cells whatever the heading (the view square rotates, its reach does not)', () => {
-    const layer = new DungeonRadarLayer(gridMap(64, 63, 10), pathFactory().make);
-    for (const h of [0, 0.3, Math.PI / 4, 1.2, Math.PI]) {
-      const n = layer.draw(ctxOf(new StubCtx()), view({ px: 320, py: 315, headingRad: h }));
-      expect(n).toBeGreaterThan(200);
-      expect(n).toBeLessThan(400);
+  it('calls per frame do not grow with the cell count', () => {
+    // The same 640 x 630 m footprint as 4,032 cells of 10 m and as 16,128 cells of 5 m: one frame costs about the same.
+    const calls = (map: DungeonMap) => {
+      const ctx = new StubCtx();
+      new DungeonRadarLayer(map, pathFactory().make).draw(ctxOf(ctx), view({ px: 320, py: 315 }));
+      return ctx.ops('fill').length + ctx.ops('stroke').length;
+    };
+    const coarse = calls(gridMap(64, 63, 10));
+    const fine = calls(gridMap(128, 126, 5));
+    expect(coarse).toBeGreaterThan(0);
+    // (Tile bounds differ by a cell's overhang, so a call or two; 4x the cells is not 4x the calls.)
+    expect(Math.abs(fine - coarse)).toBeLessThanOrEqual(3);
+    expect(coarse).toBeLessThan(40);
+    expect(fine).toBeLessThan(40);
+    // Walls and stairs on every cell: still at most 4 calls per tile in view.
+    const rich: DungeonMapCell[] = [];
+    for (let r = 0; r < 63; r++) for (let c = 0; c < 64; c++) {
+      const x = c * 10; const y = r * 10;
+      rich.push(cellOf(r * 64 + c + 1, 0, [floorPoly(x, y, x + 10, y + 10), { kind: 'stairs', pts: [x, y, x + 5, y, x + 5, y + 5], z: 1, a: 0, b: 0 },
+        { kind: 'wall', pts: [x, y, x + 10, y], z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [x, y + 5, x + 10, y + 5], z: 1, a: 0, b: 2 }]));
     }
+    const richCtx = new StubCtx();
+    const drawn = new DungeonRadarLayer(mapOf(rich), pathFactory().make).draw(ctxOf(richCtx), view({ px: 320, py: 315 }));
+    expect(richCtx.ops('fill').length + richCtx.ops('stroke').length).toBe(4 * drawn);
+  });
+
+  it('a cell belongs to one tile (its bounds centre) and the tile reaches the union of its cells\' bounds', () => {
+    // Cell A (x 30..40, y 10..20) makes the tile; cell B (x 5..80, y 2..30, centre (42.5, 16): the same tile) overhangs A on all four sides.
+    const f = pathFactory();
+    const layer = new DungeonRadarLayer(mapOf([cellOf(1, 0, [floorPoly(30, 10, 40, 20)]), cellOf(2, 0, [floorPoly(5, 2, 80, 30)])]), f.make);
+    expect(f.made).toHaveLength(1); // both cells merged into the tile's one floor path
+    expect(f.made[0]!.segs.filter((sg) => sg[0] === 'Z')).toHaveLength(2);
+    // A tiny view (reach 2.5 m, circle 3.5 m) standing inside B but 20+ m outside A, on each side: only the union reaches it.
+    for (const [px, py] of [[6, 15], [79, 15], [40, 3], [40, 29]] as const) {
+      expect(layer.draw(ctxOf(new StubCtx()), view({ px, py, ppm: 4, half: 10 })), `at ${px},${py}`).toBe(1);
+    }
+    // Beyond the union by more than the circle: nothing.
+    for (const [px, py] of [[0, 15], [85, 15], [40, -2], [40, 35]] as const) {
+      expect(layer.draw(ctxOf(new StubCtx()), view({ px, py, ppm: 4, half: 10 })), `at ${px},${py}`).toBe(0);
+    }
+  });
+
+  it('draws the same tiles whatever the heading (the view square rotates, its bounding circle does not)', () => {
+    const layer = new DungeonRadarLayer(gridMap(64, 63, 10), pathFactory().make);
+    const counts = [0, 0.3, Math.PI / 4, 1.2, Math.PI].map((h) => layer.draw(ctxOf(new StubCtx()), view({ px: 320, py: 315, headingRad: h })));
+    expect(counts[0]).toBeGreaterThan(5);
+    expect(new Set(counts).size).toBe(1);
   });
 
   it('hidden layers are skipped', () => {
@@ -130,7 +171,7 @@ describe('DungeonRadarLayer', () => {
     expect(ctx.ops('fill')).toHaveLength(0);
     expect(ctx.ops('stroke')).toHaveLength(0);
     // Control: the same cells at the player's own height draw.
-    expect(layer.draw(ctxOf(new StubCtx()), view({ px: 15, py: 15, pz: 30 }))).toBe(9);
+    expect(layer.draw(ctxOf(new StubCtx()), view({ px: 15, py: 15, pz: 30 }))).toBe(1); // the 9 cells share one tile
   });
 
   it('transform set once per draw, inside save / restore', () => {
@@ -173,6 +214,16 @@ describe('DungeonRadarLayer', () => {
     const ctx = new StubCtx();
     layer.draw(ctxOf(ctx), view({ px: 20, py: 20, pz: 6 }));
     expect(ctx.styles('=fillStyle')[0]).toBe('rgba(72, 86, 101, 0.24)');
+    expect(layer.tintRecomputes).toBe(2);
+  });
+
+  it('a sub-0.1 m change of pz does not recompute the tint; 0.1 m or more does', () => {
+    const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
+    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0 }));
+    expect(layer.tintRecomputes).toBe(1);
+    for (const pz of [0.04, -0.04, 0.02, 0]) layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz })); // walking a flat floor
+    expect(layer.tintRecomputes).toBe(1);
+    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0.2 }));
     expect(layer.tintRecomputes).toBe(2);
   });
 
