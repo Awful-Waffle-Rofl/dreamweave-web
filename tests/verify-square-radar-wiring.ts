@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { EquipMask, getMaxMissileRange, appraisedMissileVelocity } from '@ac/shared';
 import type { EquippedItem } from '@ac/shared';
 import {
-  RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder, createSliceScheduler, FLAGS_RETRY_MS, FORCED_SLICE_MS, FALLBACK_SLICE_DELAY_MS, IDLE_TIMEOUT_MS,
+  RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder, createSliceScheduler, FLAGS_RETRY_MS, FORCED_SLICE_MS, FALLBACK_SLICE_DELAY_MS, IDLE_TIMEOUT_MS, BUSY_TIMEOUT_MS,
 } from '../packages/renderer/src/ui/radar/radarDungeonTracker.js';
 import { RadarWeaponState, radarFeedRange, FEED_CORNER_SLACK, RING_RECHECK_MS, MAX_PROFILES } from '../packages/renderer/src/ui/radar/radarWeaponState.js';
 import { feedRangeFor, projectBlip, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN } from '../packages/renderer/src/ui/radar/RadarView.js';
@@ -34,6 +34,22 @@ describe('RadarDungeonTracker', () => {
     const t = new RadarDungeonTracker((lb) => { built.push(lb); return layerFor(lb); }, () => { released++; });
     return { t, built, released: () => released };
   }
+
+  it('leaving the dungeon (or switching landblock) disposes the dropped layer\'s bitmap', () => {
+    const disposed: number[] = [];
+    const t = new RadarDungeonTracker((lb) => ({ landblock: lb, dispose: () => { disposed.push(lb); } }) as unknown as DungeonRadarLayer);
+    t.update(DUNGEON_A, 0);
+    expect(disposed).toEqual([]);
+    t.update(DUNGEON_B, 0); // another landblock: the first layer goes
+    expect(disposed).toEqual([0x01f60000]);
+    t.update(OUTDOORS, null); // outdoors: the second goes
+    expect(disposed).toEqual([0x01f60000, 0x02a30000]);
+    t.update(DUNGEON_A, 0);
+    t.reset(); // a session's end
+    expect(disposed).toEqual([0x01f60000, 0x02a30000, 0x01f60000]);
+    t.reset();
+    expect(disposed).toHaveLength(3);
+  });
 
   it('outdoors: null, and the builder is never called', () => {
     const { t, built } = make();
@@ -224,6 +240,22 @@ describe('DungeonLayerBuilder', () => {
     b.request(0x01f60000);
     flush();
     expect(b.request(0x01f60000)).not.toBeNull();
+  });
+
+  it('release frees the finished layer\'s map bitmap (dispose), once, and a build still in flight has none to free', () => {
+    const disposed: number[] = [];
+    const b = new DungeonLayerBuilder({
+      createMapBuilder: (lb) => ({ step: () => ({ landblock: lb }) as unknown as DungeonMap }),
+      makeLayer: (m) => ({ landblock: m.landblock, bakeStep: () => true, dispose: () => { disposed.push(m.landblock); } }) as unknown as DungeonRadarLayer,
+      schedule: (run) => { run(() => 10); },
+    });
+    b.request(0x01f60000);
+    expect(b.request(0x01f60000)).not.toBeNull();
+    expect(disposed).toEqual([]);
+    b.release();
+    expect(disposed).toEqual([0x01f60000]);
+    b.release(); // nothing left to free
+    expect(disposed).toEqual([0x01f60000]);
   });
 
   it('a map with no cells (null) leaves the radar without one and is not rebuilt every frame', () => {
@@ -670,6 +702,55 @@ describe('createSliceScheduler', () => {
     createSliceScheduler(f.g, f.now)((tr) => { seen.push(tr()); f.advance(1.5); seen.push(tr()); f.advance(3); seen.push(tr()); });
     f.idle[0]!.cb({ didTimeout: true, timeRemaining: () => 0 });
     expect(seen).toEqual([FORCED_SLICE_MS, FORCED_SLICE_MS - 1.5, FORCED_SLICE_MS - 4.5]);
+  });
+
+  it('after a forced slice the next one asks for the one-frame deadline; a slice that got idle time puts the long one back', () => {
+    const f = fake(true);
+    const schedule = createSliceScheduler(f.g, f.now);
+    schedule(() => {});
+    expect(f.idle[0]!.timeout).toBe(IDLE_TIMEOUT_MS); // nothing known about the page yet
+    f.idle[0]!.cb({ didTimeout: true, timeRemaining: () => 0 });
+    schedule(() => {});
+    expect(f.idle[1]!.timeout).toBe(BUSY_TIMEOUT_MS);
+    f.idle[1]!.cb({ didTimeout: true, timeRemaining: () => 0 });
+    schedule(() => {});
+    expect(f.idle[2]!.timeout).toBe(BUSY_TIMEOUT_MS);
+    f.idle[2]!.cb({ didTimeout: false, timeRemaining: () => 12 }); // the page idled
+    schedule(() => {});
+    expect(f.idle[3]!.timeout).toBe(IDLE_TIMEOUT_MS);
+    expect(BUSY_TIMEOUT_MS).toBeLessThan(IDLE_TIMEOUT_MS);
+  });
+
+  it('a never-idle page runs enough 4 ms slices in 6 s of page time for the biggest dungeon (108 slices) to finish', () => {
+    // A throttled page: its main thread is busy, so an idle callback that timed out runs at the first 50 ms tick after its
+    // deadline (the frame length at throttle 4). Time is simulated; each slice takes the forced 4 ms.
+    let now = 0;
+    const queue: Array<{ due: number; cb: (d: { didTimeout: boolean; timeRemaining(): number }) => void }> = [];
+    const g = {
+      requestIdleCallback: (cb: (d: { didTimeout: boolean; timeRemaining(): number }) => void, o?: { timeout: number }) => { queue.push({ due: now + (o?.timeout ?? 0), cb }); return queue.length; },
+      setTimeout: () => 0,
+    };
+    const TICK = 50; const SLICES_NEEDED = 108; const WINDOW_MS = 6000;
+    const schedule = createSliceScheduler(g, () => now);
+    let slices = 0; let worst = 0;
+    const slice = (tr: () => number): void => {
+      slices++;
+      worst = Math.max(worst, tr()); // the budget the slice is given
+      now += FORCED_SLICE_MS;
+      if (slices < SLICES_NEEDED) schedule(slice);
+    };
+    schedule(slice);
+    let finishedAt = -1;
+    while (queue.length && now <= WINDOW_MS) {
+      const next = queue.shift()!;
+      now = Math.max(now, Math.ceil(next.due / TICK) * TICK); // busy until the next tick at or after its deadline
+      next.cb({ didTimeout: true, timeRemaining: () => 0 });
+      if (slices >= SLICES_NEEDED && finishedAt < 0) finishedAt = now;
+    }
+    expect(slices).toBe(SLICES_NEEDED);
+    expect(finishedAt).toBeGreaterThan(0);
+    expect(finishedAt).toBeLessThanOrEqual(WINDOW_MS);
+    expect(worst).toBeLessThanOrEqual(FORCED_SLICE_MS); // no slice is given more than the forced budget
   });
 
   it('without requestIdleCallback (Safari): a setTimeout of at least 16 ms, never 0, with the fixed budget', () => {

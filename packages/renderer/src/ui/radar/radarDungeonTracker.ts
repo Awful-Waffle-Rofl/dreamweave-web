@@ -53,6 +53,7 @@ export class RadarDungeonTracker {
   private drop(): void {
     if (this.landblock === null) return;
     this.landblock = null;
+    this.layer?.dispose?.(); // frees the layer's map bitmap (a fake layer in a test may have none)
     this.layer = null;
     this.release();
   }
@@ -114,6 +115,7 @@ export class DungeonLayerBuilder {
   /** Forgets the landblock and abandons a build still in flight. */
   release(): void {
     this.landblock = null;
+    this.layer?.dispose?.(); // frees the released layer's map bitmap
     this.layer = null;
     this.ticket++;
   }
@@ -199,6 +201,13 @@ export const FORCED_SLICE_MS = 4;
 export const FALLBACK_SLICE_DELAY_MS = 16;
 /** requestIdleCallback's own deadline: a slice runs within this long even on a page that never idles. */
 export const IDLE_TIMEOUT_MS = 200;
+/**
+ * Once a slice has been FORCED (its idle callback timed out: the page has no idle time), the next slice's deadline is one
+ * frame, not IDLE_TIMEOUT_MS: the largest dungeon (0x00D1) takes about 108 slices, and at 200 ms each a never-idle page
+ * (throttled 4x) showed the map 18-21 s after arrival. Each forced slice is still at most FORCED_SLICE_MS, so the cost
+ * on a busy page is one 4 ms task per frame while the build runs; a slice that gets real idle time puts the long deadline back.
+ */
+export const BUSY_TIMEOUT_MS = 16;
 
 interface IdleDeadlineLike { didTimeout: boolean; timeRemaining(): number }
 interface SchedulerGlobal {
@@ -208,18 +217,22 @@ interface SchedulerGlobal {
 
 /**
  * DungeonLayerBuilderDeps.schedule for a browser: one slice per idle period, with the idle period's own timeRemaining.
- * A slice the browser forced after IDLE_TIMEOUT_MS (a busy page has no idle time) gets FORCED_SLICE_MS so it still
- * advances. Without requestIdleCallback (Safari) a slice runs after FALLBACK_SLICE_DELAY_MS with the same fixed budget:
+ * A slice the browser forced after its timeout (a busy page has no idle time) gets FORCED_SLICE_MS so it still advances,
+ * and the slices after it ask for a BUSY_TIMEOUT_MS deadline until one gets real idle time. Without requestIdleCallback (Safari) a slice runs after FALLBACK_SLICE_DELAY_MS with the same fixed budget:
  * the delay is never 0, or the slices would run back to back and starve the page. (Mirrors HudPrewarm's idleSchedule.)
  */
 export function createSliceScheduler(
   g: SchedulerGlobal = globalThis as unknown as SchedulerGlobal,
   now: () => number = () => performance.now(),
 ): (run: (timeRemaining: () => number) => void) => void {
+  let busy = false; // the last slice was forced: the page has no idle time
   return (run) => {
     const fixed = (): void => { const end = now() + FORCED_SLICE_MS; run(() => end - now()); };
     if (typeof g.requestIdleCallback === 'function') {
-      g.requestIdleCallback((d) => { if (d.didTimeout) fixed(); else run(() => d.timeRemaining()); }, { timeout: IDLE_TIMEOUT_MS });
+      g.requestIdleCallback((d) => {
+        busy = d.didTimeout;
+        if (d.didTimeout) fixed(); else run(() => d.timeRemaining());
+      }, { timeout: busy ? BUSY_TIMEOUT_MS : IDLE_TIMEOUT_MS });
     } else {
       g.setTimeout(fixed, FALLBACK_SLICE_DELAY_MS);
     }
