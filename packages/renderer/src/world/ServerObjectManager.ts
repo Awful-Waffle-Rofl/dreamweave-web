@@ -75,6 +75,14 @@ const MOTION_DEAD_WIRE_INDEX = MotionCommand.Dead & 0xFFFF;
  * which holds every sphere and cylsphere).
  */
 const MOVER_OBSTACLE_SLACK = 0.5;
+/** objectsNear's grid cell (m). */
+const OBJECT_GRID_CELL = 4;
+/**
+ * How far an object may have moved since objectsNear's grid was taken this frame and still be found: this much
+ * (m), plus OBJECT_GRID_SPEED m/s over the frame (a fast run or charge; a placement relists the object).
+ */
+const OBJECT_GRID_SLACK = 0.5;
+const OBJECT_GRID_SPEED = 15;
 
 /**
  * Wire index for MotionCommand.Ready. ACE's InterpretedMotionState keeps
@@ -3126,6 +3134,8 @@ export class ServerObjectManager {
    * none of their hooks (footsteps, swing sounds) replay at once on return.
    */
   updateAnimations(deltaTime: number): void {
+    this.animationFrame++;
+    this.animationFrameDt = Math.max(0, deltaTime);
     if (deltaTime > HUGE_QUANTUM) return;
     const now = performance.now() / 1000;
     const env = this.physicsEnv;
@@ -3267,7 +3277,11 @@ export class ServerObjectManager {
     const place = this.correctionPlacement;
     if (obj.physics) {
       obj.physics.corrections = place ? {
-        place: (at) => place(obj, at),
+        place: (at) => {
+          const p = place(obj, at);
+          if (p) this.noteObjectPlaced(obj, p.pos.x, p.pos.y);
+          return p;
+        },
       } : null;
     }
   }
@@ -3374,7 +3388,7 @@ export class ServerObjectManager {
     return (collider, x, z, range) => {
       const collision = collider as DungeonCollision;
       const blockers: CreatureBlocker[] = [];
-      for (const obj of this.objects.values()) {
+      for (const obj of this.objectsNear(x, z, reach)) {
         if (obj === mover || !obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
         if (this.projectiles.has(obj.guid)) continue;
         if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
@@ -3401,6 +3415,52 @@ export class ServerObjectManager {
       return () => { for (const k of keys) collision.removeKey(k); };
     };
   }
+  /**
+   * The objects within `reach` m plus their own radius of render (x, z): moverObstacles' candidates, from a grid
+   * of every object taken at most once per frame (updateAnimations) rather than a scan of every object per
+   * transition (a scan per transition cost about 1 ms each with 5000 objects). A query reads the cells around it,
+   * widened by the largest radius and OBJECT_GRID_SLACK for what moved since the grid was taken this frame; a
+   * placement that jumps an object mid-frame lists it at its new spot too (`noteObjectPlaced`). The caller still
+   * tests each object's distance.
+   */
+  private objectsNear(x: number, z: number, reach: number): ServerObject[] {
+    let g = this.obstacleGrid;
+    if (!g || g.frame !== this.animationFrame) {
+      const cells = new Map<number, ServerObject[]>();
+      let maxRadius = 0;
+      for (const obj of this.objects.values()) {
+        const k = Math.floor(obj.worldX / OBJECT_GRID_CELL) * 65536 + Math.floor(obj.worldZ / OBJECT_GRID_CELL);
+        const cell = cells.get(k);
+        if (cell) cell.push(obj); else cells.set(k, [obj]);
+        maxRadius = Math.max(maxRadius, obj.blockRadius, obj.collisionRadius);
+      }
+      g = this.obstacleGrid = { cells, frame: this.animationFrame, maxRadius, relisted: false };
+    }
+    const r = reach + g.maxRadius + OBJECT_GRID_SLACK + OBJECT_GRID_SPEED * this.animationFrameDt;
+    const out: ServerObject[] = [];
+    for (let cx = Math.floor((x - r) / OBJECT_GRID_CELL); cx <= Math.floor((x + r) / OBJECT_GRID_CELL); cx++) {
+      for (let cz = Math.floor((z - r) / OBJECT_GRID_CELL); cz <= Math.floor((z + r) / OBJECT_GRID_CELL); cz++) {
+        const cell = g.cells.get(cx * 65536 + cz);
+        if (cell) for (const obj of cell) out.push(obj);
+      }
+    }
+    return g.relisted ? [...new Set(out)] : out;
+  }
+  private obstacleGrid: { cells: Map<number, ServerObject[]>; frame: number; maxRadius: number; relisted: boolean } | null = null;
+  /** Counts updateAnimations calls (objectsNear's grid is taken once per frame), and the frame's time (s). */
+  private animationFrame = 0;
+  private animationFrameDt = 0;
+  /** An object placed mid-frame at render (x, z): objectsNear's grid lists it there as well. */
+  private noteObjectPlaced(obj: ServerObject, x: number, z: number): void {
+    const g = this.obstacleGrid;
+    if (!g || g.frame !== this.animationFrame) return;
+    const k = Math.floor(x / OBJECT_GRID_CELL) * 65536 + Math.floor(z / OBJECT_GRID_CELL);
+    const cell = g.cells.get(k);
+    if (cell?.includes(obj)) return;
+    if (cell) cell.push(obj); else g.cells.set(k, [obj]);
+    g.relisted = true;
+  }
+
   /** Our character's PhysicsState (main.ts keeps it; Ethereal while portaling). */
   localPhysicsState: () => number = () => 0;
 

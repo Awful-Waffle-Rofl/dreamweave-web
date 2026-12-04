@@ -444,6 +444,22 @@ describe('placeCorrection: the server\'s spot if free, else the first free ring 
   });
 });
 
+describe('the object grid transitions read (ServerObjectManager.objectsNear)', () => {
+  it('a body placed mid-frame is found at its new spot in the same frame', () => {
+    const som = rig(() => ({ x: OX + 150, y: OY + 150 }));
+    wireRemoteCorrection(true, som);
+    const jumper = spawn(som, 0x80000e01, 20, 20);
+    som.updateAnimations(1 / 60);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const near = (x: number, y: number) => (som as any).objectsNear(OX + x, OY + y, 1) as ServerObject[];
+    expect(near(40, 40)).not.toContain(jumper);
+    // Its blip (a sliding placement) to (40, 40), 28 m on, after this frame's grid was taken.
+    expect(jumper.physics!.setPositionSimple({ cell: landCellAt(OX + 40, OY + 40), pos: { x: OX + 40, y: OY + 40, z: GROUND }, orient: jumper.physics!.orient }, true)).toBe(true);
+    expect(near(40, 40)).toContain(jumper);
+    expect(near(40, 40).filter((o) => o === jumper).length).toBe(1);
+  });
+});
+
 // -- Whom a correction collides with (FindObjCollisions @ 0050f050) --
 
 describe('scope: whom a correction collides with', () => {
