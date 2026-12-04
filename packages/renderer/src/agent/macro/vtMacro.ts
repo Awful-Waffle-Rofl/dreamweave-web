@@ -40,6 +40,7 @@ import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './re
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
 import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftStep } from './craftPlan.ts';
 import { ammoCraftEnabled, ammoCraftFor } from '../../dreamweave/autoplay/ammoCraft.ts';
+import { StickyTarget, stickyTargetEnabled } from '../../dreamweave/autoplay/stickyTarget.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
@@ -470,6 +471,8 @@ export class VtMacro {
   /** The monster the last combat action went to (VTank's sticky last target; the environment-hit miss goes to it), and whether that was a weapon attack. */
   private lastTarget: number | null = null;
   private lastWasAttack = false;
+  /** DreamWeave fork, auto-play only (profile.ts sets DreamWeaveStickyTarget): the one monster fought until it dies or cannot be hit (stickyTarget.ts). */
+  private readonly sticky = new StickyTarget(() => this.now());
   /** Blacklist and ghost notices, said as the next step. */
   private notices: string[] = [];
   /** Monsters a melee routine left alone as out of its walking reach (meleeChaseBar), and when it last said so. */
@@ -1107,7 +1110,7 @@ export class VtMacro {
     const me = snap.me;
     if (!me) return null;
     // Death strips item enchantments (VTank's death handler clears its item timers too).
-    if (me.dead) { this.itemTimers.clear(); this.targets.clear(); this.gate.reset(); this.lastTarget = null; return null; }
+    if (me.dead) { this.itemTimers.clear(); this.targets.clear(); this.gate.reset(); this.lastTarget = null; this.sticky.release(); return null; }
     this.lastSettings = settings;
     this.itemTimers.bind({ guid: me.guid, name: me.name });
     this.itemTimers.expire();
@@ -1172,6 +1175,18 @@ export class VtMacro {
     const monsters = near.filter((m) => m.dist <= range || m.onFellow);
     const petMonsters = near.filter((m) => m.dist <= petRange);
     const hasTarget = ctx.combat && monsters.length > 0;
+    // DreamWeave fork, auto-play (stickyTarget.ts): the monster fought stays the target until it dies, leaves view, is blacklisted
+    // or set aside, or stays out of reach past its grace. `stuckTo` is the commitment when it is to be planned against alone.
+    const sticky = stickyTargetEnabled(settings);
+    let stuckTo: CombatMonster | null = null;
+    let stickyHold = false;
+    if (sticky) {
+      const g = this.sticky.guid;
+      const here = g === null ? undefined : monsters.find((m) => m.guid === g);
+      const verdict = this.sticky.assess({ inView: g !== null && seen.some((o) => o.guid === g), excluded: g !== null && (this.targets.excluded(g) || this.blocked.has(g)), eligible: !!here });
+      if (verdict === 'use' && here) stuckTo = here;
+      stickyHold = verdict === 'hold';
+    } else this.sticky.release();
 
     // 1. Critical pea splitting (SpellCompMin-Critical: above healing).
     const critical = this.splitStep(p, settings, 'critical');
@@ -1285,16 +1300,25 @@ export class VtMacro {
     // A pet counts every monster within pet range, which may reach past Monster Range.
     if (ctx.combat && petMonsters.length) { const pet = this.petStep(p, settings, combatBase(), petMonsters); if (pet) return pet; }
 
+    // The commitment is out of reach for a moment (a line of fire that closed, a step out of range) with others in reach: wait for it
+    // rather than turn on them, so a blink in the pool does not hand the fight to whichever monster is nearest.
+    if (hasTarget && stickyHold) {
+      const who = this.sticky.name ?? 'the target';
+      return { label: `combat: holding on ${who}`, run: async () => { await new Promise((ok) => setTimeout(ok, 250)); return { ok: true, message: `holding on ${who}: it is out of reach for the moment` }; } };
+    }
     if (hasTarget) {
       const loading = this.monstersLoading;
       if (loading) return { label: 'combat: reading the monster table', run: async () => { await loading; return { ok: true, message: 'monster table read' }; } };
-      const c = planCombat({ ...combatBase(), monsters });
+      const alone = stuckTo ? planCombat({ ...combatBase(), monsters: [stuckTo] }) : null;
+      // Nothing to plan against the commitment alone (its row says leave it): it is let go, and the whole pool is planned.
+      if (stuckTo && !alone) this.sticky.release();
+      const c = alone ?? planCombat({ ...combatBase(), monsters });
       if (c) {
         const tm = monsters.find((m) => m.guid === (c as { target?: number }).target);
         const name = tm?.name;
         if (name && 'target' in c) this.fought.set(c.target, { name, at: this.now() });
         // The monster acted on: the sticky last target, and the one the HP tracker follows.
-        const acted = (guid: number, attack: boolean) => { this.lastTarget = guid; this.lastWasAttack = attack; if (tm) this.targets.engage(guid, tm.name, tm.health); };
+        const acted = (guid: number, attack: boolean) => { this.lastTarget = guid; this.lastWasAttack = attack; if (tm) this.targets.engage(guid, tm.name, tm.health); if (sticky && tm) this.sticky.commit(guid, tm.name); };
         // UseBreakableTurnTo: turn to face the monster ourselves before a bolt, arc, streak or martyr (VTank turns with its
         // own movement, which it can drop when it changes its mind, rather than the cast's own turn; within 2° is facing).
         // One turn per monster every 3 s: right beside it (1 m) the bearing never settles within 2°, and the macro had

@@ -15098,7 +15098,9 @@ export class AgentApi {
     const bodies = this.host.bodyHeights?.(guid) ?? null;
     let height: AttackHeightName = AgentApi.reachHeights.get(name.toLowerCase()) ?? opts.height
       ?? (bodies ? attackHeightForSize(bodies.target, bodies.self) : null) ?? this.host.attackHeight?.() ?? 'medium';
-    const power = Math.min(Math.max((opts.power === 'bar' ? this.host.attackPower?.() : opts.power) ?? 0.6, 0), 1);
+    // 'bar': read again at every send (powerNow), so a player who moves the slider mid-fight is not put back to its value at the order.
+    const powerNow = (): number => Math.min(Math.max((opts.power === 'bar' ? this.host.attackPower?.() : opts.power) ?? 0.6, 0), 1);
+    const power = powerNow();
     this.host.select(guid);
     this.attackTarget = guid;
     // This order's own number: the fight task it replaces (an earlier attack on the same target) lets go of the target only
@@ -15429,7 +15431,7 @@ export class AgentApi {
         if (!sent || now - idleSince >= 1500) {
           sent = true; idleSince = null;
           if (sentAt === null) { sentAt = now; sentDist = dist3(); }
-          this.host.attack(guid, power, height); this.motionStopAt = this.host.now(); this.lastCombatActAt = this.host.now(); this.lastAttackSentAt = this.host.now();
+          this.host.attack(guid, opts.power === 'bar' ? powerNow() : power, height); this.motionStopAt = this.host.now(); this.lastCombatActAt = this.host.now(); this.lastAttackSentAt = this.host.now();
         }
         return null;
       // Interrupted by another task: stop watching. A vanished target stays watched for objectRemoved
