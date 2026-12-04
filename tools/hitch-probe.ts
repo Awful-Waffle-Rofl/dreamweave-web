@@ -360,7 +360,7 @@ function attribute(windows: Array<{ start: number; dur: number }>): { incl: Map<
 const top = (m: Map<string, number>, n: number, scale = 1) => [...m.entries()].filter(([k]) => !/^\(root\)/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${(v * scale).toFixed(0).padStart(6)} ms  ${k}`);
 const pct = (a: number[], p: number) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
 
-const FRAME_PHASES = ['nav', 'tags', 'agent', 'routine', 'ub', 'mag', 'physics', 'sweep', 'anim', 'sync', 'camera', 'fx', 'stream', 'hud', 'lod', 'warmup', 'render'];
+const FRAME_PHASES = ['nav', 'tags', 'agent', 'routine', 'ub', 'mag', 'physics', 'sweep', 'anim', 'sync', 'camera', 'fx', 'stream', 'radar', 'hud', 'lod', 'warmup', 'render'];
 const summaries: Record<string, unknown>[] = [];
 if (RUN_SECS > 0) {
   for (const [name, { t0, t1 }] of phaseTimes) {

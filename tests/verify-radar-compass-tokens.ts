@@ -30,6 +30,7 @@ import {
   computeCompassTokenPositions,
 } from '../packages/renderer/src/ui/RadarCompassTokens.js';
 import { openDat } from './_harness/dat.js';
+import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 
 const DAT_PATH = 'dat/client_local_English.dat';
 const PORTAL_PATH = 'dat/client_portal.dat';
@@ -304,6 +305,8 @@ describe('CORE.5.e/CORE.5.b.b — DOM tokens + floaty radar chrome', () => {
     container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     ui = new mod.GameUI(container);
+    // The square radar is the end-of-retail default now; this test pins the DAT disc radar, which the 1999 era keeps.
+    ui.setClientRules({ ...eraClientRules(null), squareRadar: false });
     ui.showGame();
   });
 

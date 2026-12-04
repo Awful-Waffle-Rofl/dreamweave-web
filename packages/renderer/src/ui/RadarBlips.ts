@@ -425,9 +425,12 @@ export function scaleBlipColor(hex: string, brightness: number): string {
   return `#${ch(16)}${ch(8)}${ch(0)}`;
 }
 
+/** The retail DrawObjects filter works on `range - BLIP_RANGE_INSET`: a feed that must reach a distance `d` is asked for `d + BLIP_RANGE_INSET`. */
+export const BLIP_RANGE_INSET = 1;
+
 /** gmRadarUI::DrawObjects: an object is considered when dx²+dy² < (range-1)². */
 export function blipInRange(dx: number, dz: number, range: number): boolean {
-  const r = range - 1;
+  const r = range - BLIP_RANGE_INSET;
   return dx * dx + dz * dz < r * r;
 }
 

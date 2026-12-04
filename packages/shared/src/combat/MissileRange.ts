@@ -35,8 +35,13 @@ export const DEFAULT_MAX_VELOCITY = 20.0;           // :404
  * Strength estimate (≥ 5.45) with the flag, and the AC1999 server its examiner's (≥ 5.4 m/s), so real values pass.
  */
 export function appraisedMissileVelocity(maxVelocity: number, estimated: number | boolean = 0): number {
-  if (!estimated && (maxVelocity === 1.0 || maxVelocity === 0)) return DEFAULT_MAX_VELOCITY;
+  if (!missileVelocityKnown(maxVelocity, estimated)) return DEFAULT_MAX_VELOCITY;
   return maxVelocity;
+}
+
+/** False exactly when {@link appraisedMissileVelocity} would substitute the stand-in (an un-estimated 1.0 or 0). */
+export function missileVelocityKnown(maxVelocity: number, estimated: number | boolean = 0): boolean {
+  return !(!estimated && (maxVelocity === 1.0 || maxVelocity === 0));
 }
 
 export function getMaxMissileRange(maximumVelocity: number | null | undefined): number {

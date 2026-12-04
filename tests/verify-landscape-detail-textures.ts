@@ -107,7 +107,9 @@ describe('the era rules: AC1999 (its client) and the classic eras (Jake, webac#2
       // …and the rest of the client rules too (the map-note renames aside).
       const { world: _w, mapPanel: _m, ...rest } = r;
       const { world: _ew, mapPanel: _em, ...eorRest } = EOR;
-      expect(rest, id).toEqual(eorRest);
+      // The one other difference: the square radar is end of retail's alone (the classic eras keep the disc).
+      expect(rest.squareRadar, id).toBe(false);
+      expect({ ...rest, squareRadar: true }, id).toEqual(eorRest);
     }
     expect(CLASSIC_LANDSCAPE_DETAIL).toEqual({ fadeMinZ: 10, fadeMaxZ: 50 });
   });
