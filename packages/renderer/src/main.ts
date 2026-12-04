@@ -21755,7 +21755,7 @@ async function main() {
         // motion, too loaded) raises its line via onJumpRefused and no
         // jump happens.
         const power = animController.jumpCharging && !cameraController.isJumpHeld
-          ? animController.triggerJump(cameraController)
+          ? animController.triggerJump(cameraController, now / 1000)
           : null;
         if (power !== null) {
           // FAITHFUL.230 — read the actual Jump skill (id 22) rather than
@@ -21861,7 +21861,7 @@ async function main() {
             attackRequest?.commenceJump();
             gameUI.showPowerBar('jump'); jumpBarShown = true;
           }
-          gameUI.setPowerBarFill(animController.jumpPower);
+          gameUI.setPowerBarFill(animController.jumpPowerAt(now / 1000));
         } else if (jumpBarShown) {
           gameUI.hidePowerBar();
           jumpBarShown = false;
@@ -21985,7 +21985,7 @@ async function main() {
           // A server MoveTo or a use approach moves us without input: the
           // character runs (walks inside the move's WalkRunThreshold) like
           // retail's MoveToManager, instead of sliding in the Ready pose.
-          animController.update(dt, playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
+          animController.update(dt, playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController, now / 1000);
         }
         // playerAnimated is now updated by serverObjectManager.updateAnimations(dt)
         // since it's registered in animatedObjects — don't update it twice.
