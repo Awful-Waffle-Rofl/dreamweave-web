@@ -169,7 +169,7 @@ export interface DoorwayCullStats {
   keptBehind: number;
   /** Clipped wall meshes kept because their box rectangle meets the widened union. */
   keptOverlap: number;
-  /** Clipped wall meshes kept because three has not drawn them yet (their first draw uploads them). */
+  /** Clipped wall meshes, furniture and object parts kept because three has not drawn them yet (their first draw uploads them). */
   keptFirstDraw: number;
   /** Wall meshes hidden by this update. */
   culled: number;
@@ -523,6 +523,8 @@ export class DoorwayRectCull {
           if (mesh.castShadow && sunShadowsLive.on) continue;
           if (!furnitureNdcRect(mesh, e, rect)) continue;
           if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
+          // As the walls: never before its first draw (that draw uploads it; see wallDrawnOnce).
+          if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           this.furnitureHidden.push(mesh);
@@ -547,6 +549,7 @@ export class DoorwayRectCull {
         if ((mesh.castShadow && sunShadowsLive.on) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
         if (!furnitureNdcRect(mesh, e, rect)) continue;
         if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
+        if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
         mesh.visible = false;
         mesh.userData[CULLED_KEY] = epoch;
         this.furnitureHidden.push(mesh);

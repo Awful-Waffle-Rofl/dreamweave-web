@@ -9,7 +9,7 @@
  * (world/ServerObjectManager.ts:2627-2640, called at main.ts:22380) writes `mesh.userData.objCellId` every frame
  * from the object's physics cell (a walking NPC re-finds its cell as it moves) or the server's newest position;
  * syncObjectClip, run after it each frame, maps that id to the registered cell group and records it on the root
- * (OBJECT_CLIP_CELL_KEY), which every part hook reads at draw time. An object that walks out of the door stops being clipped on the next frame.
+ * (setObjectClipCell, a WeakMap, never userData), which every part hook reads at draw time. An object that walks out of the door stops being clipped on the next frame.
  *
  * Mechanism: the per-draw stencil hook of furnitureClip.ts (hookObjectPart), on each part mesh under the object's
  * root, sharing its leak-proof material save / restore and frame-start heal: materials are shared between objects.
@@ -29,7 +29,7 @@
 import * as THREE from 'three';
 import { cellStencilClipped } from '../../world/PortalPunch.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
-import { OBJECT_CLIP_CELL_KEY, hookObjectPart, restoreLeakedFurnitureStencil } from './furnitureClip.js';
+import { hookObjectPart, restoreLeakedFurnitureStencil, setObjectClipCell } from './furnitureClip.js';
 
 /** The DreamWeave edition's default: on (owner ruling 2026-12-03). `?objectclip=0` turns it off. */
 export const OBJECT_CLIP_DREAMWEAVE_DEFAULT = true;
@@ -85,10 +85,10 @@ export function syncObjectClip(on: boolean, objects: Iterable<ObjectClipObject>,
       if (cell && (!cell.visible || !cellStencilClipped(cell))) cell = null;
     }
     if (cell === null) {
-      if (root.userData[OBJECT_CLIP_CELL_KEY] !== undefined) delete root.userData[OBJECT_CLIP_CELL_KEY];
+      setObjectClipCell(root, null);
       continue;
     }
-    root.userData[OBJECT_CLIP_CELL_KEY] = cell;
+    setObjectClipCell(root, cell);
     objectClipRoots.push(root);
     walk.length = 0;
     walk.push(root);

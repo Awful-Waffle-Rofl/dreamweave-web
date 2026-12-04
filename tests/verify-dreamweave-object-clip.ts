@@ -10,9 +10,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { PORTAL_PUNCH_STENCIL_BIT, portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
-import { OBJECT_CLIP_CELL_KEY, objectPartClipped } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
+import { objectClipCellOf, objectPartClipped } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { objectCellGroup, objectClipRoots, objectClipState, safeSyncObjectClip, syncObjectClip, type ObjectClipObject } from '../packages/renderer/src/dreamweave/world/objectClip.js';
-import { DoorwayRectCull, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, markWallDrawn, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
@@ -51,6 +51,7 @@ function object(guid: number, cell: number, x = 0): ObjectClipObject & { mesh: T
   root.position.set(x, 0, -10);
   root.userData.objCellId = cell === 0 ? 0 : ((LB << 16) | cell) >>> 0;
   root.updateMatrixWorld(true);
+  markWallDrawn(body); markWallDrawn(hand); // as after their first frame (the first-draw rule has its own test)
   return { guid, mesh: root, parts: [body, hand] };
 }
 
@@ -109,11 +110,11 @@ describe('object clip: per-draw stencil on shared materials, following the live 
     expectClipped(drawStencil([o.mesh]), o.parts[0].name, true);
     o.mesh.userData.objCellId = (LB << 16 | 0x0031) >>> 0; // walked out into a land cell
     syncObjectClip(true, [o], reg, []);
-    expect(o.mesh.userData[OBJECT_CLIP_CELL_KEY]).toBeUndefined();
+    expect(objectClipCellOf(o.mesh)).toBeNull();
     expectClipped(drawStencil([o.mesh]), o.parts[0].name, false);
     o.mesh.userData.objCellId = (LB << 16 | 0x101) >>> 0;
     syncObjectClip(true, [o], reg, []);
-    expect(o.mesh.userData[OBJECT_CLIP_CELL_KEY]).toBe(c101);
+    expect(objectClipCellOf(o.mesh)).toBe(c101);
     expectClipped(drawStencil([o.mesh]), o.parts[0].name, true);
     // The cell released by the portal pass (unclipped) releases the object at the next draw, before any sync.
     setCellStencilClip(c101, false);
@@ -145,13 +146,25 @@ describe('object clip: per-draw stencil on shared materials, following the live 
     expect(objectClipRoots).toEqual([]);
   });
 
+  it('the recorded cell is not in userData: a clone of the object carries no cell, and its userData serialises small', () => {
+    const { reg, c100 } = world();
+    c100.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial())); // a cell with content
+    const o = object(1, 0x100);
+    syncObjectClip(true, [o], reg, []);
+    expect(objectClipCellOf(o.mesh)).toBe(c100);
+    const copy = o.mesh.clone(true);
+    expect(JSON.stringify(copy.userData)).not.toContain('metadata'); // Object3D.copy JSON-round-trips userData
+    expect(objectClipCellOf(copy)).toBeNull();
+    expect(JSON.stringify(o.mesh.userData)).not.toContain('metadata');
+  });
+
   it('the switch: off draws no stencil test and clears the recorded cell', () => {
     const { reg } = world();
     const o = object(1, 0x100);
     syncObjectClip(true, [o], reg, []);
     syncObjectClip(false, [o], reg, []);
     expect(objectClipState.on).toBe(false);
-    expect(o.mesh.userData[OBJECT_CLIP_CELL_KEY]).toBeUndefined();
+    expect(objectClipCellOf(o.mesh)).toBeNull();
     expectClipped(drawStencil([o.mesh]), o.parts[0].name, false);
   });
 
@@ -222,13 +235,20 @@ describe('doorway-rectangle cull: parts of clipped server objects', () => {
     scene.add(far.mesh, near.mesh);
     const carrier = new ObjectLightCarrier(far.mesh);
     scene.add(carrier);
+    // A part three has never drawn (just built, or a new level): its first draw uploads it, so it is kept.
+    const fresh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), shared);
+    far.mesh.add(fresh);
+    far.mesh.updateMatrixWorld(true);
     syncObjectClip(true, [far, near], reg, []);
     const cull = new DoorwayRectCull();
     cull.update(reg, cam());
+    expect(fresh.visible).toBe(true);
+    expect(cull.stats.keptFirstDraw).toBe(1);
+    far.mesh.remove(fresh);
     expect(far.parts.map((p) => p.visible)).toEqual([false, false]);
     expect(near.parts.map((p) => p.visible)).toEqual([true, true]);
     expect(far.mesh.visible).toBe(true);
-    expect(cull.stats.objectPartsClipped).toBe(4);
+    expect(cull.stats.objectPartsClipped).toBe(5);
     expect(cull.stats.objectPartsCulled).toBe(2);
     carrier.sync();
     expect(carrier.visible).toBe(true);

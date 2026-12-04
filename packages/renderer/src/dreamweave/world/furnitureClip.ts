@@ -38,7 +38,7 @@ export const furnitureClipState = { on: false };
 interface Hook {
   /** The cell group whose clip flag the mesh follows (furniture), or null to follow `root`'s live cell. */
   cell: THREE.Object3D | null;
-  /** A server object's root: its userData[OBJECT_CLIP_CELL_KEY] names the cell group it stands in now (objectClip.ts). */
+  /** A server object's root: objectClipCellOf(root) names the cell group it stands in now (objectClip.ts). */
   root: THREE.Object3D | null;
   /** The switch the hook reads at draw time (furnitureClipState, or objectClip.ts's objectClipState). */
   state: { on: boolean };
@@ -47,15 +47,28 @@ interface Hook {
 }
 
 /**
- * userData key on a server object's root: the cell group (an interior cell of a building) the object stands in now,
- * or absent. objectClip.ts's sync writes it every frame from the object's live cell, so the hook follows the object.
+ * A server object's root -> the cell group (an interior cell of a building) it stands in now; absent when none.
+ * objectClip.ts's sync writes it every frame from the object's live cell, so the hook follows the object. A WeakMap,
+ * never userData: three's Object3D.copy JSON-round-trips userData, so a cell group stored there would be serialised
+ * whole by every clone of the object (main.ts examineFigureClone).
  */
-export const OBJECT_CLIP_CELL_KEY = 'dwObjectClipCell';
+const objectClipCells = new WeakMap<THREE.Object3D, THREE.Object3D>();
+
+/** Record (or with null, clear) the clipped cell group `root` stands in now (objectClip.ts's sync). */
+export function setObjectClipCell(root: THREE.Object3D, cell: THREE.Object3D | null): void {
+  if (cell) objectClipCells.set(root, cell);
+  else objectClipCells.delete(root);
+}
+
+/** The clipped cell group `root` stands in now, or null. */
+export function objectClipCellOf(root: THREE.Object3D): THREE.Object3D | null {
+  return objectClipCells.get(root) ?? null;
+}
 
 /** Whether a hook's next draw is held to the punch bit: its switch on and the cell it follows clipped. */
 function hookClipped(h: Hook): boolean {
   if (!h.state.on) return false;
-  const cell = h.cell ?? (h.root?.userData[OBJECT_CLIP_CELL_KEY] as THREE.Object3D | undefined) ?? null;
+  const cell = h.cell ?? (h.root ? objectClipCells.get(h.root) ?? null : null);
   return cell !== null && cellStencilClipped(cell);
 }
 
@@ -150,10 +163,11 @@ export function hookFurnitureMesh(mesh: THREE.Object3D, cell: THREE.Object3D): v
 
 /**
  * Install the same per-draw hook on one part mesh of a server object (objectClip.ts): it follows the object's live
- * cell (OBJECT_CLIP_CELL_KEY on `root`) under `state`. Shares the material save / restore and the frame-start heal
+ * cell (objectClipCellOf(root)) under `state`. Shares the material save / restore and the frame-start heal
  * with the furniture: one material may be drawn by both.
  */
 export function hookObjectPart(mesh: THREE.Object3D, root: THREE.Object3D, state: { on: boolean }): void {
+  // Permanent: a hooked part keeps this root binding for its life (installHook is idempotent; a part never changes object).
   installHook(mesh, { cell: null, root, state, material: null });
 }
 
