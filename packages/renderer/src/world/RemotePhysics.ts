@@ -156,8 +156,8 @@ function isOutdoorCell(cell: number): boolean {
 /** What InterpolationManager / StickyManager need from their object. */
 export interface PositionHost {
   position(): PhysPosition;
-  /** `CPhysicsObj::SetPositionSimple` — snap. */
-  setPositionSimple(p: PhysPosition): void;
+  /** `CPhysicsObj::SetPositionSimple`: snap; `sliding` = the blip's placement may slide (InterpolationManager::UseTime). */
+  setPositionSimple(p: PhysPosition, sliding?: boolean): void;
   /** `CPhysicsObj::set_heading(h, 1)`. */
   setHeading(heading: number): void;
   /** transient_state & Contact. */
@@ -297,7 +297,7 @@ export class InterpolationManager {
     }
     const tail = this.queue[this.queue.length - 1];
     const target = tail ? tail.p : this.blipTo;
-    if (target) this.host.setPositionSimple(target);
+    if (target) this.host.setPositionSimple(target, true);
     this.stopInterpolating();
   }
 }
@@ -588,6 +588,16 @@ export class RemotePhysicsObject implements PositionHost {
    */
   transition: ((to: { x: number; y: number }, opts: { airborne: boolean; wantGround: boolean }) => RemoteTransitionResult | null) | null = null;
 
+  /**
+   * The edition's body contact (DreamWeave: dreamweave/world/remoteBodyContact.ts), null = none: an
+   * interpolated step clamped against our character and other creatures (`clampMove`, null = unchanged), and
+   * a sliding placement's spot out of them (`place`).
+   */
+  bodies: {
+    clampMove(from: { x: number; y: number }, to: { x: number; y: number }): { x: number; y: number } | null;
+    place(at: { x: number; y: number }): { x: number; y: number } | null;
+  } | null = null;
+
   /** Hooks into the rest of the object. */
   motion: {
     adjustedMaxSpeed(): number;
@@ -624,9 +634,11 @@ export class RemotePhysicsObject implements PositionHost {
 
   // ── PositionHost ──
   position(): PhysPosition { return { cell: this.cell, pos: this.pos, orient: this.orient }; }
-  setPositionSimple(p: PhysPosition): void {
+  setPositionSimple(p: PhysPosition, sliding = false): void {
+    // A sliding placement lands beside a body, not in it (dreamweave/world/remoteBodyContact.ts).
+    const placed = sliding ? this.bodies?.place({ x: p.pos.x, y: p.pos.y }) ?? null : null;
     this.cell = p.cell;
-    this.pos = { ...p.pos };
+    this.pos = placed ? { ...p.pos, x: placed.x, y: placed.y } : { ...p.pos };
     this.orient = { ...p.orient };
     this.inCell = true;
     if (this.contact) this.groundZ = this.pos.z;
@@ -935,6 +947,11 @@ export class RemotePhysicsObject implements PositionHost {
           transitOnTerrain = r.onTerrain;
         }
       }
+    }
+    // An interpolated step is clamped against bodies by the edition (see `bodies`).
+    if (!hidden && interpolated && !keepOrigin && this.bodies) {
+      const c = this.bodies.clampMove({ x: this.pos.x, y: this.pos.y }, { x: frame.origin.x, y: frame.origin.y });
+      if (c) frame.origin = { x: c.x, y: c.y, z: frame.origin.z };
     }
     let outdoor = isOutdoorCell(this.cell);
     if (keepOrigin) {

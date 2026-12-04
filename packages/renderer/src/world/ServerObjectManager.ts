@@ -3254,7 +3254,17 @@ export class ServerObjectManager {
       targetPosition: (id) => this.targetInfo(id)?.pos ?? null,
     };
     body.transition = (to, opts) => this.transitionFor(obj, to, opts);
+    body.bodies = {
+      clampMove: (from, to) => this.remoteBodyContact?.clampMove(obj, from, to) ?? null,
+      place: (at) => this.remoteBodyContact?.place(obj, at) ?? null,
+    };
   }
+
+  /** What keeps a correction out of bodies (DreamWeave: dreamweave/world/remoteBodyContact.ts); null = nothing. */
+  remoteBodyContact: {
+    clampMove(obj: ServerObject, from: { x: number; y: number }, to: { x: number; y: number }): { x: number; y: number } | null;
+    place(obj: ServerObject, at: { x: number; y: number }): { x: number; y: number } | null;
+  } | null = null;
 
   /**
    * BUG.remote-creature-obstacle-collision — the static world remote objects' transitions collide
