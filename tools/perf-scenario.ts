@@ -69,7 +69,8 @@ async function cmdGoto(name: string): Promise<number> {
   const { arrived, report } = await gotoScenarioTask(perfPage, s);
   if (!arrived || !report) { console.error(`[perf-scenario] ${name}: the teleport never reached its target cell and position (within 2 m)`); return 3; }
   for (const l of formatReport(report)) out(`[perf-scenario] ${l}`);
-  // A second PURE read (nothing written): the pins must still hold a moment after the first judgement.
+  // A second PURE read (nothing written) 2 s on: the pins must still hold after more frames have run since the first judgement.
+  await perfPage.waitForTimeout(2000);
   const again = await readPinsTask(perfPage, s);
   if (!report.held || !again.held) { console.error(`[perf-scenario] ${name}: a pin did not hold`); return 3; }
   out(`[perf-scenario] ${name}: every pin held`);

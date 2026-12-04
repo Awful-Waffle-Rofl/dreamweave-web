@@ -241,7 +241,7 @@ function fakeWindow(over: FakeOpts = {}) {
     freezeTimeOfDay: (t: number) => { calls.push(`freezeTimeOfDay ${t}`); ac.skybox.isTimeOfDayFrozen = true; ac.skybox.currentTimeOfDay = t; return {}; },
     setPlayerYaw: (y: number) => { calls.push(`setPlayerYaw ${y.toFixed(6)}`); cameraController.playerYaw = y; return y; },
     sendChat: (t: string) => { calls.push(`sendChat ${t}`); },
-    collisionState: () => ({ loginComplete: true, cellId: over.cell ?? 0xA8B5000B, serverFrame: { x: over.x ?? 36.5, y: over.y ?? 60.5, z: 28 } }),
+    collisionState: () => ({ loginComplete: true, cellId: over.cell ?? 0xA8B5000B, serverFrame: { cellId: over.cell ?? 0xA8B5000B, x: over.x ?? 36.5, y: over.y ?? 60.5, z: 28 } }),
   };
   const win = { __ac: ac, acDebug, location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
   return { win, calls, emitters, gfxState, ac };

@@ -12,6 +12,8 @@ Fields and units:
 - `cameraDistance`: boom in metres. The pin zooms by wheel notches until the boom is at or past the value, so it never lands short; if retail's far limit stops it short, the pin FAILS. 0 = the default boom.
 - Consumed today: `teleport`, `heading`, `pitch`, `cameraDistance`, `preset`, `tier`, `pins`, `measure.settleMs`. No consumer yet: `population`, `measure.secs` / `throttle` / `motion` and `source` (later PRs read them); `notes` is free text.
 
+Live-run prerequisite: the seeds use the `high` preset, whose Very High environment textures need `client_highres.dat` reachable by the page (`highResMounted`). Without it `goto` waits out the 60 s tier settle and exits 3.
+
 `goto` judges a pure read (`readPinsTask`) taken after frames have run, never the setters' own answers, and counts arrival only when the server has the player in the target cell within 2 m of the target x/y.
 
 ```

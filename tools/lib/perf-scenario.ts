@@ -440,7 +440,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
     pitch: safe(() => ac.cameraController.pitch),
     viewPitch: safe(() => ac.cameraController.viewPitch),
     position: safe(() => { const c = dbg.collisionState(), f = c && c.serverFrame; if (!c || c.loginComplete === false || !f) return null;
-      const x = f.x !== undefined ? f.x : f.origin && f.origin.x, y = f.y !== undefined ? f.y : f.origin && f.origin.y;
+      const x = f.x, y = f.y;
       return typeof x === 'number' && typeof y === 'number' ? { cellId: c.cellId >>> 0, x, y } : null; }),
     errors: [],
   };
