@@ -38,4 +38,5 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+// Guarded so tools/perf-world-reset.ts can import PROBE_SPAWN_WCIDS without running the cleanup.
+if (process.argv[1] && /cleanup-probe-spawns\.ts$/.test(process.argv[1])) main().catch((e) => { console.error(e); process.exit(1); });
