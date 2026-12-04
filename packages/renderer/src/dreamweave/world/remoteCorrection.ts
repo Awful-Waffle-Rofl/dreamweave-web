@@ -40,7 +40,9 @@
  *    sliding placement clears both (COLLISIONINFO::init @ 00509d60). The search itself starts with both
  *    cleared. So on sloped ground the offsets are not tilted; the ground is found per spot (step_down below).
  *  - A blip that finds no position is held for 0.1 s at the same server spot while nothing near us is created,
- *    deleted or placed (ServerObjectManager): retail searches again every frame, to the same result.
+ *    deleted or placed (ServerObjectManager). Retail searches again every frame, and ordinary movement of the
+ *    bodies around the spot can open a place within that 0.1 s, so the blip may land up to 0.1 s later than
+ *    retail's would.
  *
  * Where this departs from retail, both approximations of the static-world half of a placement:
  *  - a candidate spot is tested against bodies at the server's height (spheresOverlap), and against the static

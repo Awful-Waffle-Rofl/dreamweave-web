@@ -582,6 +582,18 @@ describe('a blip boxed in: a miss stands until the world around it changes', () 
     t.obj.physics!.setPositionSimple(at(50, 50), true);
     expect(t.probes()).toBe(3);
   });
+
+  it('a creature near the spot moved by a Location update to beyond 104 m of us: the next retry searches again', () => {
+    const t = boxed({ x: OX + 50, y: OY + 90 });
+    t.som.updateAnimations(1 / 60);
+    expect(t.obj.physics!.setPositionSimple(at(50, 50), true)).toBe(false);
+    expect(t.probes()).toBe(1);
+    // PublicUpdatePosition (Location) moves it to (186, 186), about 160 m from us.
+    const moved = t.box[150];
+    t.som.applyPublicLocationUpdate(moved.guid, LB, 186, 186, GROUND, 1, 0, 0, 0);
+    t.obj.physics!.setPositionSimple(at(50, 50), true);
+    expect(t.probes()).toBe(2);
+  });
 });
 
 // -- Whom a correction collides with (FindObjCollisions @ 0050f050) --

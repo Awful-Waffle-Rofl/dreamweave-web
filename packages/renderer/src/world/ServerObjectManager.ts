@@ -2755,6 +2755,8 @@ export class ServerObjectManager {
 
     obj.cellId = cellId;
     this.syncCellLighting(obj);
+    // The spot it leaves counts as a change for a held blip miss (noteObjectPlaced sees only the new one here).
+    this.noteObjectWorldChange(obj.worldX, obj.worldZ, wx, wz);
     obj.worldX = wx;
     obj.worldY = clampedY;
     obj.worldZ = wz;
@@ -3499,7 +3501,9 @@ export class ServerObjectManager {
   private animationTime = 0;
   /** An object placed (SetPositionSimple) at render (x, z): objectsNear's grid lists it there as well. */
   private noteObjectPlaced(obj: ServerObject, x: number, z: number): void {
-    // Where it was (its render position is not yet moved) and where it now is.
+    // Where it now is, and where it was: its render position still holds the old spot here on every path that
+    // sets the body before the render position (a blip, a snap, a teleport). applyPublicLocationUpdate moves
+    // the render position first and reports the old spot itself.
     this.noteObjectWorldChange(obj.worldX, obj.worldZ, x, z);
     const g = this.obstacleGrid;
     if (!g || g.frame !== this.animationFrame || g.large.includes(obj)) return;
