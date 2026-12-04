@@ -1,0 +1,407 @@
+/**
+ * Square radar wiring (Task 6): the dungeon lifecycle, the weapon-ring state, the feed range and the radar
+ * cost bucket. main.ts's frame loop is the consumer; these pin the units it is built from.
+ */
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { EquipMask, getMaxMissileRange, appraisedMissileVelocity } from '@ac/shared';
+import type { EquippedItem } from '@ac/shared';
+import { RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder } from '../packages/renderer/src/ui/radar/radarDungeonTracker.js';
+import { RadarWeaponState, radarFeedRange, RING_RECHECK_MS } from '../packages/renderer/src/ui/radar/radarWeaponState.js';
+import { feedRangeFor, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN } from '../packages/renderer/src/ui/radar/RadarView.js';
+import { RING_DEFAULT_METERS } from '../packages/renderer/src/ui/radar/weaponRing.js';
+import { radarRangeFor } from '../packages/renderer/src/ui/RadarBlips.js';
+import type { DungeonRadarLayer } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.js';
+import type { DungeonMap } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
+import { FRAME_PHASES, PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
+import { FRAME_PHASES as BRIDGE_PHASES } from '../services/ws-tcp-bridge/src/clientWorld';
+
+const REPO = resolve(__dirname, '..');
+const layerFor = (lb: number) => ({ landblock: lb }) as unknown as DungeonRadarLayer;
+const DUNGEON_A = 0x01f60105;
+const DUNGEON_B = 0x02a30110;
+const OUTDOORS = 0xa9b40021;
+const HUT = 0xa9b40105; // interior cell of a surface building
+const SEEN_OUTSIDE = 0x01;
+
+describe('RadarDungeonTracker', () => {
+  function make() {
+    const built: number[] = [];
+    let released = 0;
+    const t = new RadarDungeonTracker((lb) => { built.push(lb); return layerFor(lb); }, () => { released++; });
+    return { t, built, released: () => released };
+  }
+
+  it('outdoors: null, and the builder is never called', () => {
+    const { t, built } = make();
+    for (let i = 0; i < 5; i++) expect(t.update(OUTDOORS, null)).toBeNull();
+    expect(built).toEqual([]);
+  });
+
+  it('a dungeon cell builds once per landblock entry over many updates', () => {
+    const { t, built } = make();
+    const first = t.update(DUNGEON_A, 0);
+    expect(first?.landblock).toBe(0x01f60000);
+    for (let i = 0; i < 50; i++) expect(t.update(0x01f60100 + (i % 7), 0)).toBe(first);
+    expect(built).toEqual([0x01f60000]);
+  });
+
+  it('a building interior (sees the outside) is not a dungeon: null, builder untouched', () => {
+    const { t, built } = make();
+    expect(t.update(HUT, SEEN_OUTSIDE)).toBeNull();
+    expect(built).toEqual([]);
+  });
+
+  it('walking from a dungeon into a building interior drops the layer', () => {
+    const { t, released } = make();
+    expect(t.update(DUNGEON_A, 0)).not.toBeNull();
+    expect(t.update(HUT, SEEN_OUTSIDE)).toBeNull();
+    expect(released()).toBe(1);
+  });
+
+  it('a different dungeon landblock never returns the old layer, and builds the new one once', () => {
+    const { t, built, released } = make();
+    const a = t.update(DUNGEON_A, 0);
+    const b = t.update(DUNGEON_B, 0);
+    expect(b).not.toBe(a);
+    expect(b?.landblock).toBe(0x02a30000);
+    for (let i = 0; i < 10; i++) expect(t.update(DUNGEON_B, 0)).toBe(b);
+    expect(built).toEqual([0x01f60000, 0x02a30000]);
+    expect(released()).toBe(1);
+  });
+
+  it('going back to A rebuilds it (no stale cache from B)', () => {
+    const { t, built } = make();
+    const a1 = t.update(DUNGEON_A, 0);
+    t.update(DUNGEON_B, 0);
+    const a2 = t.update(DUNGEON_A, 0);
+    expect(a2).not.toBe(a1);
+    expect(built).toEqual([0x01f60000, 0x02a30000, 0x01f60000]);
+  });
+
+  it('leaving to the outdoors and returning rebuilds too', () => {
+    const { t, built } = make();
+    t.update(DUNGEON_A, 0);
+    t.update(OUTDOORS, null);
+    t.update(DUNGEON_A, 0);
+    expect(built).toEqual([0x01f60000, 0x01f60000]);
+  });
+
+  it('a builder with nothing yet (null) is asked again on the next update, until it has one', () => {
+    let calls = 0;
+    const t = new RadarDungeonTracker((lb) => (++calls < 3 ? null : layerFor(lb)));
+    expect(t.update(DUNGEON_A, 0)).toBeNull();
+    expect(t.update(DUNGEON_A, 0)).toBeNull();
+    expect(t.update(DUNGEON_A, 0)?.landblock).toBe(0x01f60000);
+    t.update(DUNGEON_A, 0);
+    expect(calls).toBe(3);
+  });
+
+  it('a cell whose flags are not known yet counts as a dungeon (isDungeonCell)', () => {
+    const { t, built } = make();
+    expect(t.update(DUNGEON_A, null)).not.toBeNull();
+    expect(built).toHaveLength(1);
+  });
+});
+
+describe('DungeonLayerBuilder', () => {
+  const map = (lb: number) => ({ landblock: lb }) as unknown as DungeonMap;
+  function make(opts: { ensure?: (lb: number) => Promise<unknown> | undefined } = {}) {
+    const queue: Array<() => void> = [];
+    const mapsBuilt: number[] = [];
+    const b = new DungeonLayerBuilder({
+      ensure: opts.ensure,
+      buildMap: (lb) => { mapsBuilt.push(lb); return map(lb); },
+      makeLayer: (m) => layerFor(m.landblock),
+      schedule: (run) => { queue.push(run); },
+    });
+    return { b, queue, mapsBuilt, flush: () => { while (queue.length) queue.shift()!(); } };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('the first request returns null and bakes in the scheduled task, not in the frame', () => {
+    const { b, queue, mapsBuilt, flush } = make();
+    expect(b.request(0x01f60000)).toBeNull();
+    expect(mapsBuilt).toEqual([]);
+    expect(queue).toHaveLength(1);
+    flush();
+    expect(b.request(0x01f60000)?.landblock).toBe(0x01f60000);
+    expect(mapsBuilt).toEqual([0x01f60000]);
+  });
+
+  it('repeated requests for the same landblock never start a second build', () => {
+    const { b, queue } = make();
+    for (let i = 0; i < 20; i++) b.request(0x01f60000);
+    expect(queue).toHaveLength(1);
+  });
+
+  it('waits for the landblock to be made resident before it builds', async () => {
+    let resolveEnsure!: () => void;
+    const ensured: number[] = [];
+    const { b, queue, mapsBuilt } = make({ ensure: (lb) => { ensured.push(lb); return new Promise<void>((r) => { resolveEnsure = r; }); } });
+    b.request(0x01f60000);
+    await tick();
+    expect(queue).toHaveLength(0);
+    resolveEnsure();
+    await tick();
+    expect(queue).toHaveLength(1);
+    queue.shift()!();
+    expect(mapsBuilt).toEqual([0x01f60000]);
+    expect(ensured).toEqual([0x01f60000]);
+  });
+
+  it('a failed load still builds from what is resident', async () => {
+    const { b, queue } = make({ ensure: () => Promise.reject(new Error('net')) });
+    b.request(0x01f60000);
+    await tick();
+    expect(queue).toHaveLength(1);
+  });
+
+  it('a build for a landblock left meanwhile is discarded', () => {
+    const { b, queue, mapsBuilt } = make();
+    b.request(0x01f60000);
+    b.request(0x02a30000);
+    queue.splice(0).forEach((run) => run());
+    expect(mapsBuilt).toEqual([0x02a30000]);
+    expect(b.request(0x02a30000)?.landblock).toBe(0x02a30000);
+  });
+
+  it('release cancels a build in flight and forgets the layer', () => {
+    const { b, queue, mapsBuilt, flush } = make();
+    b.request(0x01f60000);
+    b.release();
+    flush();
+    expect(mapsBuilt).toEqual([]);
+    b.request(0x01f60000);
+    flush();
+    expect(b.request(0x01f60000)).not.toBeNull();
+  });
+
+  it('a map with no cells (null) leaves the radar without one and is not rebuilt every frame', () => {
+    const queue: Array<() => void> = [];
+    let builds = 0;
+    const b = new DungeonLayerBuilder({ buildMap: () => { builds++; return null; }, makeLayer: () => { throw new Error('unused'); }, schedule: (r) => queue.push(r) });
+    b.request(0x01f60000);
+    queue.shift()!();
+    for (let i = 0; i < 10; i++) expect(b.request(0x01f60000)).toBeNull();
+    expect(builds).toBe(1);
+  });
+
+  it('a throwing builder does not escape into the frame', () => {
+    const queue: Array<() => void> = [];
+    const b = new DungeonLayerBuilder({ buildMap: () => { throw new Error('bad cell'); }, makeLayer: () => { throw new Error('unused'); }, schedule: (r) => queue.push(r) });
+    b.request(0x01f60000);
+    expect(() => queue.shift()!()).not.toThrow();
+    expect(b.request(0x01f60000)).toBeNull();
+  });
+
+  it('works end to end behind the tracker: A -> B -> A bakes three times, each only once', () => {
+    const { b, queue, mapsBuilt } = make();
+    const t = new RadarDungeonTracker((lb) => b.request(lb), () => b.release());
+    expect(t.update(DUNGEON_A, 0)).toBeNull();
+    queue.shift()!();
+    expect(t.update(DUNGEON_A, 0)?.landblock).toBe(0x01f60000);
+    expect(t.update(DUNGEON_B, 0)).toBeNull();
+    queue.shift()!();
+    expect(t.update(DUNGEON_B, 0)?.landblock).toBe(0x02a30000);
+    expect(t.update(DUNGEON_A, 0)).toBeNull(); // not B's layer, and A is rebuilt
+    queue.shift()!();
+    expect(t.update(DUNGEON_A, 0)?.landblock).toBe(0x01f60000);
+    expect(mapsBuilt).toEqual([0x01f60000, 0x02a30000, 0x01f60000]);
+  });
+});
+
+describe('feed range', () => {
+  it('the square radar feeds feedRangeFor(viewRadius) indoors and outdoors (no 25 m switch)', () => {
+    for (const r of [RADAR_ZOOM_MIN, RADAR_ZOOM_DEFAULT, 123, RADAR_ZOOM_MAX]) {
+      for (const indoors of [true, false]) {
+        expect(radarFeedRange(r, radarRangeFor(indoors))).toBe(feedRangeFor(r));
+      }
+    }
+    expect(radarFeedRange(75, radarRangeFor(true))).toBeCloseTo(75 * Math.SQRT2, 9);
+  });
+  it('the disc radars (no square radar) keep today\'s 25 / 75 range', () => {
+    expect(radarFeedRange(null, radarRangeFor(true))).toBe(25);
+    expect(radarFeedRange(null, radarRangeFor(false))).toBe(75);
+  });
+  it('speech and tell range stay the retail rule', () => {
+    expect(radarRangeFor(true)).toBe(25);
+    expect(radarRangeFor(false)).toBe(75);
+  });
+});
+
+describe('RadarWeaponState', () => {
+  const item = (id: number, slot: EquipMask) => ({ id, weenieClassId: id, name: `i${id}`, slot } as unknown as EquippedItem);
+  const bow = item(100, EquipMask.MissileWeapon);
+  const sword = item(200, EquipMask.MeleeWeapon);
+
+  it('asks for a missing profile once, quietly, then uses it', () => {
+    const w = new RadarWeaponState();
+    const asked: number[] = [];
+    expect(w.ringMeters(0, () => [bow], (g) => asked.push(g))).toBe(RING_DEFAULT_METERS);
+    expect(asked).toEqual([100]);
+    // Not asked again, however long it waits.
+    for (let t = 1; t < 20; t++) w.ringMeters(t * RING_RECHECK_MS, () => [bow], (g) => asked.push(g));
+    expect(asked).toEqual([100]);
+    w.noteProfile(100, 24, 0);
+    expect(w.ringMeters(20 * RING_RECHECK_MS, () => [bow], (g) => asked.push(g))).toBe(getMaxMissileRange(24));
+    expect(asked).toEqual([100]);
+  });
+
+  it('a profile arriving updates the ring at once, inside the recheck window', () => {
+    const w = new RadarWeaponState();
+    w.ringMeters(1000, () => [bow], () => {});
+    w.noteProfile(100, 30, 0);
+    expect(w.ringMeters(1001, () => [bow], () => {})).toBe(getMaxMissileRange(30));
+  });
+
+  it('a placeholder velocity keeps the 75 m default, and a stored estimate counts', () => {
+    const w = new RadarWeaponState();
+    w.noteProfile(100, 1.0, 0);
+    expect(w.ringMeters(0, () => [bow], () => {})).toBe(75);
+    w.noteProfile(100, 1.0, 1);
+    expect(w.ringMeters(1, () => [bow], () => {})).toBe(getMaxMissileRange(1.0));
+  });
+
+  it('a melee weapon or no weapon never asks and keeps 75', () => {
+    const w = new RadarWeaponState();
+    const asked: number[] = [];
+    expect(w.ringMeters(0, () => [sword], (g) => asked.push(g))).toBe(75);
+    expect(w.ringMeters(10_000, () => [], (g) => asked.push(g))).toBe(75);
+    expect(asked).toEqual([]);
+  });
+
+  it('reads the equipment at most every RING_RECHECK_MS (no per-frame work)', () => {
+    const w = new RadarWeaponState();
+    let reads = 0;
+    const eq = () => { reads++; return [bow]; };
+    for (let t = 0; t < RING_RECHECK_MS; t += 16) w.ringMeters(t, eq, () => {});
+    expect(reads).toBe(1);
+    w.ringMeters(RING_RECHECK_MS, eq, () => {});
+    expect(reads).toBe(2);
+  });
+
+  it('swapping to a new bow asks for that one', () => {
+    const w = new RadarWeaponState();
+    const asked: number[] = [];
+    w.ringMeters(0, () => [bow], (g) => asked.push(g));
+    w.ringMeters(RING_RECHECK_MS, () => [item(101, EquipMask.MissileWeapon)], (g) => asked.push(g));
+    expect(asked).toEqual([100, 101]);
+  });
+
+  it('reset (a new character session) forgets profiles and requests, so a relog appraises again', () => {
+    const w = new RadarWeaponState();
+    const asked: number[] = [];
+    w.ringMeters(0, () => [bow], (g) => asked.push(g));
+    w.noteProfile(100, 24, 0);
+    w.reset();
+    expect(w.profiles.size).toBe(0);
+    expect(w.requested.size).toBe(0);
+    expect(w.ringMeters(1, () => [bow], (g) => asked.push(g))).toBe(75);
+    expect(asked).toEqual([100, 100]);
+  });
+});
+
+describe('radar cost bucket', () => {
+  it("'radar' sits immediately before 'hud' in FRAME_PHASES", () => {
+    const i = FRAME_PHASES.indexOf('radar');
+    expect(i).toBeGreaterThan(0);
+    expect(FRAME_PHASES[i + 1]).toBe('hud');
+    expect(PHASE.radar).toBe(i);
+  });
+  it('the bridge whitelist knows the phase (a missing name would be dropped from every first_minute report)', () => {
+    expect([...BRIDGE_PHASES]).toEqual([...FRAME_PHASES]);
+  });
+  it('the hitch probe keeps its own copy in step', () => {
+    const src = readFileSync(resolve(REPO, 'tools/hitch-probe.ts'), 'utf8');
+    const m = /const FRAME_PHASES = \[([^\]]*)\]/.exec(src)!;
+    const names = m[1]!.split(',').map((s) => s.trim().replace(/'/g, ''));
+    expect(names).toEqual([...FRAME_PHASES]);
+  });
+});
+
+describe('RadarWeaponState.noteIdentify', () => {
+  it('stores the profile as sent, not the 20 m/s stand-in appraisedMissileVelocity would give', () => {
+    const w = new RadarWeaponState();
+    w.noteIdentify(0x5000_0001, { weaponTime: 20, maxVelocity: 1.0, maxVelocityEstimated: 0 });
+    expect(w.profiles.get(0x5000_0001)).toEqual({ maxVelocity: 1.0, estimated: 0 });
+    expect(appraisedMissileVelocity(1.0, 0)).toBe(20); // the substitution the raw cache must not carry
+    w.noteIdentify(0x5000_0002, { weaponTime: 20, maxVelocity: 24, maxVelocityEstimated: 1 });
+    expect(w.profiles.get(0x5000_0002)).toEqual({ maxVelocity: 24, estimated: 1 });
+  });
+  it('a failed appraisal (WeaponTime < 0), a missing profile, and the unsigned form of a guid', () => {
+    const w = new RadarWeaponState();
+    w.noteIdentify(100, { weaponTime: -1, maxVelocity: 24, maxVelocityEstimated: 0 });
+    w.noteIdentify(101, null);
+    w.noteIdentify(102, undefined);
+    expect(w.profiles.size).toBe(0);
+    w.noteIdentify(-0x7fff_ffff, { weaponTime: 1, maxVelocity: 24 }); // a signed guid is keyed unsigned, the estimate defaults to 0
+    expect(w.profiles.get((-0x7fff_ffff) >>> 0)).toEqual({ maxVelocity: 24, estimated: 0 });
+  });
+  it('a profile for the wielded bow reaches the ring (end to end through noteIdentify)', () => {
+    const w = new RadarWeaponState();
+    const bow = { id: 100, slot: EquipMask.MissileWeapon } as unknown as EquippedItem;
+    w.noteIdentify(100, { weaponTime: 20, maxVelocity: 24, maxVelocityEstimated: 0 });
+    expect(w.ringMeters(0, () => [bow], () => { throw new Error('must not appraise'); })).toBe(getMaxMissileRange(24));
+  });
+});
+
+describe('RadarDungeonInput', () => {
+  function make() {
+    const reads: number[] = [];
+    const built: number[] = [];
+    const tracker = new RadarDungeonTracker((lb) => { built.push(lb); return layerFor(lb); });
+    const input = new RadarDungeonInput(tracker, (id) => { reads.push(id); return id === HUT ? SEEN_OUTSIDE : 0; });
+    return { input, reads, built };
+  }
+
+  it('reads the cell flags once per cell change, never per frame', () => {
+    const { input, reads } = make();
+    for (let i = 0; i < 100; i++) input.update(DUNGEON_A, 100 + i, 200, 0);
+    expect(reads).toEqual([DUNGEON_A]);
+    input.update(DUNGEON_A + 1, 100, 200, 0);
+    input.update(DUNGEON_A + 1, 101, 200, 0);
+    expect(reads).toEqual([DUNGEON_A, DUNGEON_A + 1]);
+  });
+
+  it('never reads a landblock-only id (0xXXYYFFFF) or an outdoor cell as an EnvCell, and a landblock id counts as a dungeon', () => {
+    const { input, reads, built } = make();
+    expect(input.update(0x01f6ffff, 10, 10, 0)?.landblock).toBe(0x01f60000);
+    expect(input.update(0x01f6fffe, 10, 10, 0)?.landblock).toBe(0x01f60000);
+    expect(input.update(OUTDOORS & 0xffff0000 | 0x21, 10, 10, 0)).toBeNull(); // an outdoor land cell
+    expect(input.update(0, 10, 10, 0)).toBeNull();
+    expect(reads).toEqual([]);
+    expect(built).toEqual([0x01f60000]);
+  });
+
+  it('a building interior reads SeenOutside and gets no map', () => {
+    const { input, reads, built } = make();
+    expect(input.update(HUT, 1, 1, 0)).toBeNull();
+    expect(reads).toEqual([HUT]);
+    expect(built).toEqual([]);
+  });
+
+  it('the position is the live world position in the cell\'s landblock frame (192 m per landblock), feet height as z', () => {
+    const { input } = make();
+    // Landblock 0x01F6: lbX 0x01, lbY 0xF6 -> origin (192, 246 * 192) in world metres.
+    input.update(DUNGEON_A, 192 + 30.5, 246 * 192 + 77.25, -12.5);
+    expect(input.px).toBeCloseTo(30.5, 9);
+    expect(input.py).toBeCloseTo(77.25, 9);
+    expect(input.pz).toBe(-12.5);
+    // A landblock far east: 0xA9B4 interior -> origin (169 * 192, 180 * 192).
+    input.update(0xa9b40105, 169 * 192 + 5, 180 * 192 + 6, 1);
+    expect(input.px).toBeCloseTo(5, 9);
+    expect(input.py).toBeCloseTo(6, 9);
+  });
+
+  it('moves with the player every frame while the layer is built once', () => {
+    const { input, built } = make();
+    const a = input.update(DUNGEON_A, 192 + 1, 246 * 192 + 1, 0);
+    const px1 = input.px;
+    const b = input.update(DUNGEON_A, 192 + 9, 246 * 192 + 1, 0);
+    expect(b).toBe(a);
+    expect(input.px).toBeCloseTo(px1 + 8, 9);
+    expect(built).toHaveLength(1);
+  });
+});

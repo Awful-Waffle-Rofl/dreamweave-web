@@ -49,7 +49,7 @@ import {
   PatchStatusLatch, patchFailureText, showPatchFailureNotice, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
 import { loadDatWithCache, interrogateDat, fetchHeadMeta, OpfsDatBlobStore } from './dat/DatCache.js';
 import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, OptimisticEquipmentTracker, CHARACTER_OPTION_BIT_MAP, resolveAutoWield, autoWieldRetryDue, autoWieldMovingLine, UISlotSide } from '@ac/shared';
-import type { InventoryItem, MtChatSpeech } from '@ac/shared';
+import type { EquippedItem, InventoryItem, MtChatSpeech } from '@ac/shared';
 import { InventoryRequestTracker, InventoryRequest, characterOptionIsSet, ObjectDescriptionFlag, itemTypeLabel, vtVcsCategory } from '@ac/shared';
 import type { AttemptFailedObject } from '@ac/shared';
 import { recordInventoryRequestFromAction, handleAttemptFailed, gateInventoryRequestSend, respondToVendorOpen, type InventoryObjectState } from './inventory/InventoryRequests.js';
@@ -224,6 +224,10 @@ import { GoArrowRuntime } from './ui/goarrow/goArrowRuntime.js';
 import { UbStore } from './agent/ub/ubSettings.js';
 import { UbMaps } from './ui/maps/UbMaps.js';
 import { createUbMapHost } from './ui/maps/ubMapHost.js';
+import { buildDungeonMap, type DungeonMapSource } from './ui/maps/dungeonMapModel.js';
+import { DungeonRadarLayer } from './ui/radar/DungeonRadarLayer.js';
+import { DungeonLayerBuilder, RadarDungeonInput, RadarDungeonTracker } from './ui/radar/radarDungeonTracker.js';
+import { RadarWeaponState, radarFeedRange } from './ui/radar/radarWeaponState.js';
 import type { TinkerRow } from './agent/ub/tinker.js';
 import { checkSpell, spellCheckText } from './agent/metaSpellCheck.js';
 import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
@@ -569,6 +573,12 @@ const awaitedAppraisals = new Set<number>();
 let recordQuietExamine: ((view: Parameters<GameUI['showExaminationWindow']>[0]) => void) | null = null;
 /** The agent's examinations (agent/itemRecord.ts): automation reads them through agentItemRecord, which adds the public description. */
 const agentAppraisals = new Map<number, AgentAppraisal>();
+/**
+ * The square radar's weapon ring (ui/radar/radarWeaponState.ts): each identify response's RAW weapon profile (agentAppraisals'
+ * maxVelocity already holds appraisedMissileVelocity's 20 m/s stand-in, so it cannot say "unknown"), the weapons already
+ * appraised, and the ring radius. Cleared with the session, so a relog appraises again.
+ */
+const radarWeapons = new RadarWeaponState();
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
@@ -6825,6 +6835,7 @@ async function main() {
     activeCorrection = null;
     // Server objects + our own avatar.
     serverObjectManager?.clear();
+    radarWeapons.reset(); // the radar's weapon-profile cache and its appraisal requests are per character session
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its
@@ -13129,6 +13140,9 @@ async function main() {
         // Weapon / Armor profiles; Decal-keyed readers (Mag-Tools' item line, loot rules, the macro's ammo pick)
         // look them up as properties (Damage 44, DamageVariance 22, ArmorModVs* 13–19 …), so they are written in.
         const folded = foldAppraisalProfiles(Object.fromEntries(data.propertiesInt ?? []), Object.fromEntries(data.propertiesFloat ?? []), data.weaponProfile, data.armorProfile);
+        // The square radar's weapon ring reads the profile as sent (a 1.0 / 0 velocity is "none stored" there), before
+        // appraisedMissileVelocity below swaps in the 20 m/s throw speed; a failed appraisal's profile (WeaponTime < 0) is no stat.
+        radarWeapons.noteIdentify(data.guid, data.weaponProfile);
         agentAppraisals.set(data.guid >>> 0, {
           int: folded.int, float: folded.float,
           string: Object.fromEntries(data.propertiesString ?? []), bool: Object.fromEntries(data.propertiesBool ?? []),
@@ -21440,6 +21454,35 @@ async function main() {
   /** PERF.routine-phase-split — the routine tick's parts (ROUTINE_PHASES), added to the frame's. */
   const frameRoutineParts = (ms: ArrayLike<number>): void => framePhases.addRoutine(ms);
 
+  // The square radar's dungeon map (ui/radar/radarDungeonTracker.ts). It reads the cells through the renderers directly, not
+  // through the UB maps host, which exists only where the plugin surfaces are allowed. The map is built off the frame: the
+  // landblock's cells are made resident first (the UB window's ensureDungeon), then built and baked in an idle task.
+  const radarDungeonSource: DungeonMapSource = {
+    cellIds: (lb) => dungeonRenderer.findInteriorCells(lb),
+    cell: (id) => envCellRenderer.getCellCollisionData(id),
+  };
+  const radarDungeonBuilder = new DungeonLayerBuilder({
+    ensure: worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined,
+    buildMap: (lb) => buildDungeonMap(lb, radarDungeonSource),
+    makeLayer: (map) => new DungeonRadarLayer(map),
+    schedule: (run) => {
+      const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+      if (ric) ric(run, { timeout: 500 }); else setTimeout(run, 0);
+    },
+  });
+  const radarDungeons = new RadarDungeonInput(
+    new RadarDungeonTracker((lb) => radarDungeonBuilder.request(lb), () => radarDungeonBuilder.release()),
+    (cellId) => envCellRenderer.loadEnvCell(cellId)?.flags ?? null, // read when the cell changes only: loadEnvCell parses the cell
+  );
+  const radarWieldedItems = (): readonly EquippedItem[] => playerState.equipment.getAll();
+  const radarAppraise = (guid: number): void => {
+    // A silent appraisal of the wielded launcher / thrown weapon (no Examine window), the pattern of onAppraiseFellow.
+    quietAppraisals.add(guid >>> 0);
+    sendIdentifyAction?.(guid, true);
+  };
+  /** The frame timer's radar bucket for the radar draw inside gameUI.updateHUD (marks the HUD's share before it, the radar's after). */
+  const radarDrawMark = (end: boolean): void => framePhases.mark(end ? PHASE.radar : PHASE.hud);
+
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
     const workStart = performance.now();
@@ -22538,7 +22581,11 @@ async function main() {
         // IsFellowshipLeader), allegiance monarch equality, and mutual
         // PK / PKLite status against the local player.
         const fellowship = gameUI.fellowship;
-        radarFeedCtx.range = radarRangeFor(gameUI.hudState.isIndoors);
+        framePhases.mark(PHASE.hud); // the radar bucket starts here: the feed, the ring and the dungeon map; the draw is marked in gameUI.updateHUD
+        // The square radar feeds its view radius scaled to its corners, indoors and out; the disc radars keep 25 m / 75 m.
+        // radarRangeFor itself still drives speech hearing, tells and the selected-object watch (retail's rule).
+        const squareViewRadius = gameUI.squareRadarViewRadius();
+        radarFeedCtx.range = radarFeedRange(squareViewRadius, radarRangeFor(gameUI.hudState.isIndoors));
         radarFeedCtx.playerWorldX = playerWorldX;
         radarFeedCtx.playerWorldZ = playerWorldZ;
         // Player z for the height-dim rule (gmRadarUI::DrawObjects: |dz| >= 5
@@ -22558,6 +22605,20 @@ async function main() {
         radarVisibility.beginFrame(performance.now() / 1000);
         radarSelectedGuid = selectedObjectId();
         gameUI.hudState.radarDots = radarDotFeed.build(serverObjectManager.getAllObjects().values(), radarFeedCtx);
+        if (squareViewRadius !== null) {
+          // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
+          // cached state: the ring rechecks the wielded items twice a second, the cell's flags are read when the cell changes.
+          // The player's cell and landblock-local position are the live ones (as syncPositionNow / MovementSync.frameOf name
+          // them), not lastSentFrame, which lags a run by metres inside the 1 s position-event window and would slide the map
+          // under the dots.
+          const cellId = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
+          const dungeon = radarDungeons.update(cellId, playerWorldX, playerWorldZ, playerFeetY);
+          gameUI.setSquareRadarInputs(
+            radarWeapons.ringMeters(performance.now(), radarWieldedItems, radarAppraise), dungeon,
+            radarDungeons.px, radarDungeons.py, radarDungeons.pz,
+          );
+        }
+        framePhases.mark(PHASE.radar);
         // gmRadarUI::DrawObjects boxes the blip that is ACCWeenieObject::
         // selectedID — the one global selection, however it was made (a pack
         // or chest-strip pick clears currentTargetGuid but not the selection).
@@ -22575,8 +22636,11 @@ async function main() {
       const reappraise = gameUI.examineUseTime(performance.now() / 1000, !combatController.isInCombat);
       if (reappraise && sendIdentifyAction) sendIdentifyAction(reappraise, true);
 
-      // Render HUD DOM updates
+      // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
+      // updateHUD also runs between frames, where a mark would charge the idle time to a phase).
+      gameUI.radarDrawMark = radarDrawMark;
       gameUI.updateHUD();
+      gameUI.radarDrawMark = null;
       framePhases.mark(PHASE.hud);
     }
 

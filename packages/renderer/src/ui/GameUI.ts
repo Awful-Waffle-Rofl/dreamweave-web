@@ -214,6 +214,7 @@ import {
 import type { CompassTokenKey } from './RadarCompassTokens.js';
 import { SquareRadar, type SquareRadarFrame } from './radar/SquareRadar.js';
 import { RING_DEFAULT_METERS } from './radar/weaponRing.js';
+import type { DungeonRadarLayer } from './radar/DungeonRadarLayer.js';
 import { targetHealthMeterVisible, toolbarUseButtonDisabled, type SelectionWeenie } from './ToolbarSelection.js';
 import { frameScreenBrightnessFilter } from './ScreenGamma.js';
 import { KeybindRegistry, eventToCode, codeToLabel } from '../input/KeybindRegistry.js';
@@ -2077,6 +2078,13 @@ export class GameUI {
   private readonly squareRadarFrame: SquareRadarFrame = {
     dots: [], headingRad: 0, selectedGuid: 0, ringMeters: RING_DEFAULT_METERS, dungeon: null, coordsText: null,
   };
+  /** The dungeon input the frame points at, reused (setSquareRadarInputs writes into it; nothing allocates per frame). */
+  private readonly squareRadarDungeon: NonNullable<SquareRadarFrame['dungeon']> = { layer: null as unknown as DungeonRadarLayer, px: 0, py: 0, pz: 0 };
+  /**
+   * Cost-bucket hook for the radar draw (main.ts sets it only around the frame's own updateHUD call): `end` false
+   * just before the draw, true just after, so the frame timer can name the radar's share apart from the HUD's.
+   */
+  radarDrawMark: ((end: boolean) => void) | null = null;
   private radarLockButton: HTMLDivElement | null = null;
   private radarDragButton: HTMLDivElement | null = null;
   // CORE.5.e — the four DAT letter-texture tokens riding the radar ring band
@@ -13894,6 +13902,25 @@ export class GameUI {
     }
   }
 
+  /** The square radar's view radius in metres (its zoom), or null when this era keeps the disc radar. */
+  squareRadarViewRadius(): number | null {
+    return this.squareRadar ? this.squareRadar.viewRadius : null;
+  }
+
+  /**
+   * The square radar's per-frame ring and dungeon map (main.ts): the weapon range ring's radius in metres and, in a
+   * dungeon, its baked layer with the player's landblock-local position (null `layer` outdoors). Writes into
+   * reused objects, so the per-frame call allocates nothing. No-op with the disc radar.
+   */
+  setSquareRadarInputs(ringMeters: number, layer: DungeonRadarLayer | null, px: number, py: number, pz: number): void {
+    const f = this.squareRadarFrame;
+    f.ringMeters = ringMeters;
+    if (!layer) { f.dungeon = null; return; }
+    const d = this.squareRadarDungeon;
+    d.layer = layer; d.px = px; d.py = py; d.pz = pz;
+    f.dungeon = d;
+  }
+
   private drawRadar(): void {
     const square = this.squareRadar;
     if (square) {
@@ -14249,7 +14276,10 @@ export class GameUI {
     // bottom strip instead (CORE.5.a).
 
     // Redraw radar with updated heading
+    const radarMark = this.radarDrawMark;
+    if (radarMark) radarMark(false);
     this.drawRadar();
+    if (radarMark) radarMark(true);
 
     // Redraw combat mode if it changed
     if (this.hud.combatMode !== this.lastCombatMode) {

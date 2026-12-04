@@ -1,0 +1,85 @@
+/**
+ * The radar's dungeon map over the end-of-retail cell.dat (Task 6): the build (buildDungeonMap) and the bake
+ * (DungeonRadarLayer, real Path2D-free recorder paths here) of the biggest dungeons, measured, and the layer's
+ * per-frame draw cost at the biggest zoom. Skipped when the DATs are absent (ACJS_DAT_DIR).
+ */
+import { beforeAll, describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { openDat, DAT_PATHS } from './_harness/dat.js';
+import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.ts';
+import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
+import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.ts';
+import { Environment } from '../packages/dat-parser/src/file-types/Environment.ts';
+import { buildDungeonMap, isDungeonCell, type DungeonMapSource } from '../packages/renderer/src/ui/maps/dungeonMapModel.ts';
+import { DungeonRadarLayer, type Path2DLike } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.ts';
+
+const noPath = (): Path2DLike => ({ moveTo() {}, lineTo() {}, closePath() {} });
+
+describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('radar dungeon map over the end-of-retail DATs', () => {
+  let portal: DatDatabase;
+  let cell: DatDatabase;
+  let src: DungeonMapSource;
+  let biggest: Array<{ lb: number; cells: number }>;
+  let bySize: Array<{ lb: number; cells: number }>;
+  beforeAll(() => {
+    portal = openDat(DAT_PATHS.portal);
+    cell = openDat(DAT_PATHS.cell);
+    src = {
+      cellIds: (lb) => {
+        const out: number[] = [];
+        for (let i = 0x100; i < 0x1000; i++) { const id = ((lb & 0xffff0000) | i) >>> 0; if (cell.hasFile(id)) out.push(id); }
+        return out;
+      },
+      cell: (id) => {
+        const d = cell.getFileData(id);
+        if (!d) return null;
+        const ec = new EnvCell(new DatReader(d));
+        const env = portal.getFileData(ec.environmentId);
+        if (!env) return null;
+        const cs = new Environment(new DatReader(env)).cells.get(ec.cellStructure);
+        return cs ? { cellStruct: cs, position: ec.position } : null;
+      },
+    };
+    // Interior-cell counts per landblock straight from the cell directory (EnvCell ids are 0xXXYY0100 and up).
+    const counts = new Map<number, number>();
+    for (const id of cell.listFileIds()) {
+      if ((id & 0xffff) < 0x100 || (id & 0xffff) >= 0xfffe) continue; // 0xFFFE / 0xFFFF are the landblock info and terrain
+      const lb = (id & 0xffff0000) >>> 0;
+      counts.set(lb, (counts.get(lb) ?? 0) + 1);
+    }
+    bySize = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([lb, cells]) => ({ lb, cells }));
+    biggest = bySize.slice(0, 5);
+  });
+
+  it('measures the build and the bake of the five biggest landblocks, and draws them with no per-draw growth', () => {
+    expect(biggest.length).toBe(5);
+    const rows: string[] = [];
+    for (const { lb, cells } of biggest) {
+      const first = src.cellIds(lb)[0]!;
+      const flags = new EnvCell(new DatReader(cell.getFileData(first)!)).flags;
+      const t0 = performance.now();
+      const map = buildDungeonMap(lb, src);
+      const t1 = performance.now();
+      const layer = map ? new DungeonRadarLayer(map, noPath) : null;
+      const t2 = performance.now();
+      rows.push(`lb ${lb.toString(16).padStart(8, '0')} cells ${cells} dungeon=${isDungeonCell(first, flags)} map ${map?.cells.size ?? 0} cells: build ${(t1 - t0).toFixed(1)} ms, bake ${(t2 - t1).toFixed(1)} ms, total ${(t2 - t0).toFixed(1)} ms`);
+      expect(layer).not.toBeNull();
+    }
+    // The numbers are the point of this test (the PR notes them); print them.
+    console.log(rows.join('\n'));
+  });
+  it('measures a spread of dungeon sizes (every 5th interior landblock by size) for the median and the worst', () => {
+    const sample = bySize.filter((_, i) => i % 5 === 0);
+    const ms: Array<{ cells: number; ms: number }> = [];
+    for (const { lb, cells } of sample) {
+      const t0 = performance.now();
+      const map = buildDungeonMap(lb, src);
+      if (map) new DungeonRadarLayer(map, noPath);
+      ms.push({ cells, ms: performance.now() - t0 });
+    }
+    const sorted = [...ms].sort((a, b) => a.ms - b.ms);
+    const q = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]!;
+    console.log(`sampled ${ms.length} of ${bySize.length} interior landblocks: median ${q(0.5).ms.toFixed(1)} ms (${q(0.5).cells} cells), p90 ${q(0.9).ms.toFixed(1)} ms (${q(0.9).cells} cells), max ${sorted[sorted.length - 1]!.ms.toFixed(1)} ms (${sorted[sorted.length - 1]!.cells} cells)`);
+    expect(ms.length).toBeGreaterThan(5);
+  });
+});

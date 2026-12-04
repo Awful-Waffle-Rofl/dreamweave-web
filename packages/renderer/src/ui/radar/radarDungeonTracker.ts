@@ -1,0 +1,138 @@
+/**
+ * The radar's dungeon-map lifecycle (main.ts feeds it the player's cell once a frame).
+ *
+ * RadarDungeonTracker decides WHICH landblock's map the radar shows: only a dungeon cell (isDungeonCell: an
+ * interior cell that does not see outside; a hut or shop interior is not one) gets a map, and the map belongs
+ * to the cell's landblock. Entering a dungeon landblock asks the builder once; staying in it asks again only
+ * while the builder has nothing yet (null means "not ready", see DungeonLayerBuilder); outdoors, in a building
+ * interior or on another landblock drops the layer, so coming back to a landblock never reuses a stale one.
+ *
+ * DungeonLayerBuilder makes the map off the frame: the landblock's cells are made resident first (the UB
+ * Dungeon Maps window does the same: host.ensureDungeon), then the geometry is built and baked in a scheduled
+ * task (idle time where the host has it), so a player entering a dungeon never waits on the bake and the radar
+ * draws without the map until it is ready. A request made after a newer one (or a release) is discarded.
+ */
+import { isDungeonCell, type DungeonMap } from '../maps/dungeonMapModel.js';
+import type { DungeonRadarLayer } from './DungeonRadarLayer.js';
+
+export class RadarDungeonTracker {
+  private landblock: number | null = null;
+  private layer: DungeonRadarLayer | null = null;
+
+  /**
+   * `build` returns the layer for a landblock, or null while it has none yet (asked again on the next update).
+   * `release` runs whenever the tracked landblock is dropped (outdoors, building interior, other landblock).
+   */
+  constructor(
+    private readonly build: (landblock: number) => DungeonRadarLayer | null,
+    private readonly release: () => void = () => {},
+  ) {}
+
+  /** The layer for the player's dungeon landblock, or null outside one. Allocation-free once built. */
+  update(cellId: number, cellFlags: number | null): DungeonRadarLayer | null {
+    if (!isDungeonCell(cellId, cellFlags)) {
+      this.drop();
+      return null;
+    }
+    const landblock = (cellId & 0xffff0000) >>> 0;
+    if (landblock !== this.landblock) {
+      this.drop();
+      this.landblock = landblock;
+    }
+    if (this.layer === null) this.layer = this.build(landblock);
+    return this.layer;
+  }
+
+  private drop(): void {
+    if (this.landblock === null) return;
+    this.landblock = null;
+    this.layer = null;
+    this.release();
+  }
+}
+
+export interface DungeonLayerBuilderDeps {
+  /** Makes the landblock's cells resident (UB host.ensureDungeon); undefined when everything is already loaded. */
+  ensure?: (landblock: number) => Promise<unknown> | undefined;
+  /** The landblock's dungeon map from the resident cells (buildDungeonMap over the cell source), or null. */
+  buildMap: (landblock: number) => DungeonMap | null;
+  /** The baked layer for a map. */
+  makeLayer: (map: DungeonMap) => DungeonRadarLayer;
+  /** Runs the bake later (requestIdleCallback where available), never inside the frame that asked. */
+  schedule: (run: () => void) => void;
+}
+
+export class DungeonLayerBuilder {
+  private landblock: number | null = null;
+  private layer: DungeonRadarLayer | null = null;
+  private ticket = 0;
+
+  constructor(private readonly deps: DungeonLayerBuilderDeps) {}
+
+  /** The layer for `landblock` when it is ready, else null (the first call for a landblock starts the build). */
+  request(landblock: number): DungeonRadarLayer | null {
+    if (landblock === this.landblock) return this.layer;
+    this.landblock = landblock;
+    this.layer = null;
+    const ticket = ++this.ticket;
+    const bake = (): void => {
+      this.deps.schedule(() => {
+        if (ticket !== this.ticket) return;
+        try {
+          const map = this.deps.buildMap(landblock);
+          this.layer = map ? this.deps.makeLayer(map) : null;
+        } catch {
+          this.layer = null; // a bad cell must not break the frame; the radar just draws without the map
+        }
+      });
+    };
+    let pending: Promise<unknown> | undefined;
+    try { pending = this.deps.ensure?.(landblock); } catch { pending = undefined; }
+    if (pending) pending.then(bake, bake); // a failed load draws what is resident, as the UB window does
+    else bake();
+    return null;
+  }
+
+  /** Forgets the landblock and cancels a build still in flight. */
+  release(): void {
+    this.landblock = null;
+    this.layer = null;
+    this.ticket++;
+  }
+}
+
+/**
+ * What the frame loop calls once a frame: the tracker plus the cell's EnvCell flags and the player's landblock-local
+ * position. The flags are read when the cell CHANGES, never per frame (reading one parses the cell), and only for a real
+ * EnvCell id: a landblock-only id (low word 0xFFFE / 0xFFFF, a dungeon's 0xXXYYFFFF) names no cell, so its flags stay
+ * null, which counts as a dungeon (UB's missing-cell branch). Position is from the LIVE world coordinates, in the
+ * landblock frame of `cellId` (MovementSync.frameOf's rule for interiors), so the map cannot lag the dots.
+ */
+export class RadarDungeonInput {
+  /** The player in the tracked landblock's frame, metres; valid after update(). */
+  px = 0;
+  py = 0;
+  pz = 0;
+  private cellId = 0;
+  private flags: number | null = null;
+
+  constructor(
+    private readonly tracker: RadarDungeonTracker,
+    /** The cell's EnvCell flags, or null when the cell is unknown (main.ts: envCellRenderer.loadEnvCell). */
+    private readonly readFlags: (cellId: number) => number | null,
+  ) {}
+
+  /** `cellId` the player's cell (0 outdoors); world x / z in metres (AC x east, AC y north), `feetY` the feet height. */
+  update(cellId: number, worldX: number, worldZ: number, feetY: number): DungeonRadarLayer | null {
+    if (cellId !== this.cellId) {
+      this.cellId = cellId;
+      const low = cellId & 0xffff;
+      this.flags = low >= 0x100 && low < 0xfffe ? this.readFlags(cellId) : null;
+    }
+    this.px = worldX - ((cellId >>> 24) & 0xff) * 192;
+    this.py = worldZ - ((cellId >>> 16) & 0xff) * 192;
+    this.pz = feetY;
+    return this.tracker.update(cellId, this.flags);
+  }
+}
+

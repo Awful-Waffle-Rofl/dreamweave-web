@@ -619,7 +619,7 @@ line through `renderer.render()`, the sum of the page's FramePhaseTimer phases
 (`__ac.framePhases`, read once per frame through its `frames` counter), the
 same quantity prod telemetry reports as `workMedianMs` / `workP95Ms`. It has
 `p50Ms`, `p95Ms`, `meanMs` and `phaseMs` (mean ms per frame in each
-FRAME_PHASES phase: physics, anim, camera, fx, stream, hud, lod, render, ...),
+FRAME_PHASES phase: physics, anim, camera, fx, stream, radar, hud, lod, render, ...),
 so a throttled regression names its phase.
 
 **Ratchet.** The throttled pass ratchets only against earlier throttled passes
