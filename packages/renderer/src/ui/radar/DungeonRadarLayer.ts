@@ -37,15 +37,26 @@ const BUCKET = 24;
 const WALL_W = 0.5;
 const THIN_W = 0.3;
 
-/** A tint's colour: a muted base [r, g, b, a], greyed or darkened as UB's layerTint says. */
+/** The map's colours (plan Global Constraints). Walls, full and thin alike, are opaque. */
+export const DUNGEON_WALL_COLOR = '#a9bccf';
+export const DUNGEON_FLOOR_COLOR = '#7890a8';
+export const DUNGEON_FLOOR_ALPHA = 0.24;
+export const DUNGEON_STAIRS_COLOR = '#9bb06e';
+export const DUNGEON_STAIRS_ALPHA = 0.38;
+
+type Rgba = readonly [number, number, number, number];
+function rgba(hex: string, alpha: number): Rgba {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255, alpha];
+}
 const KINDS = {
-  floor: [78, 88, 104, 0.55],
-  stairs: [104, 114, 130, 0.65],
-  wall: [176, 182, 194, 0.95],
-  thin: [128, 134, 146, 0.85],
+  floor: rgba(DUNGEON_FLOOR_COLOR, DUNGEON_FLOOR_ALPHA),
+  stairs: rgba(DUNGEON_STAIRS_COLOR, DUNGEON_STAIRS_ALPHA),
+  wall: rgba(DUNGEON_WALL_COLOR, 1),
 } as const;
 
-function css(base: readonly [number, number, number, number], tint: { mul: number; grey: boolean }): string {
+/** A kind's colour under a layer tint: greyed or darkened as UB's layerTint says. */
+function css(base: Rgba, tint: { mul: number; grey: boolean }): string {
   let [r, g, b, a] = base;
   if (tint.grey) { r = (r * 151) / 255; g = (g * 151) / 255; b = (b * 151) / 255; a = (a * 121) / 255; }
   r *= tint.mul; g *= tint.mul; b *= tint.mul;
@@ -172,14 +183,15 @@ export class DungeonRadarLayer {
       const list = this.visible[slot]!;
       if (!list.length) continue;
       const tint = shown[slot]!;
+      const wallCss = css(KINDS.wall, tint);
       ctx.fillStyle = css(KINDS.floor, tint);
       for (let i = 0; i < list.length; i++) { const p = list[i]!.ground; if (p) ctx.fill(p as unknown as Path2D); }
       ctx.fillStyle = css(KINDS.stairs, tint);
       for (let i = 0; i < list.length; i++) { const p = list[i]!.stairs; if (p) ctx.fill(p as unknown as Path2D); }
-      ctx.strokeStyle = css(KINDS.thin, tint);
+      ctx.strokeStyle = wallCss;
       ctx.lineWidth = thinW;
       for (let i = 0; i < list.length; i++) { const p = list[i]!.thin; if (p) ctx.stroke(p as unknown as Path2D); }
-      ctx.strokeStyle = css(KINDS.wall, tint);
+      ctx.strokeStyle = wallCss;
       ctx.lineWidth = wallW;
       for (let i = 0; i < list.length; i++) { const p = list[i]!.walls; if (p) ctx.stroke(p as unknown as Path2D); }
     }

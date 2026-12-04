@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { DungeonRadarLayer, type Path2DLike } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.js';
+import {
+  DungeonRadarLayer, type Path2DLike, DUNGEON_WALL_COLOR, DUNGEON_FLOOR_COLOR, DUNGEON_FLOOR_ALPHA,
+  DUNGEON_STAIRS_COLOR, DUNGEON_STAIRS_ALPHA,
+} from '../packages/renderer/src/ui/radar/DungeonRadarLayer.js';
 import type { DungeonMap, DungeonMapCell, DungeonMapPoly } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
 import { layerOf } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
 import { projectBlip } from '../packages/renderer/src/ui/radar/RadarView.js';
@@ -27,7 +30,10 @@ function pathFactory(): { make: () => Path2DLike; made: StubPath[] } {
 type Call = { op: string; args: unknown[] };
 class StubCtx {
   calls: Call[] = [];
-  fillStyle = ''; strokeStyle = ''; lineWidth = 1;
+  private fs = ''; private ss = ''; lineWidth = 1;
+  get fillStyle() { return this.fs; } set fillStyle(v: string) { this.fs = v; this.calls.push({ op: '=fillStyle', args: [v] }); }
+  get strokeStyle() { return this.ss; } set strokeStyle(v: string) { this.ss = v; this.calls.push({ op: '=strokeStyle', args: [v] }); }
+  styles(op: '=fillStyle' | '=strokeStyle') { return this.calls.filter((c) => c.op === op).map((c) => c.args[0] as string); }
   setTransform(...a: unknown[]) { this.calls.push({ op: 'setTransform', args: a }); }
   fill(p: unknown) { this.calls.push({ op: 'fill', args: [p] }); }
   stroke(p: unknown) { this.calls.push({ op: 'stroke', args: [p] }); }
@@ -189,5 +195,30 @@ describe('DungeonRadarLayer', () => {
     expect(d).toBeCloseTo(-2, 9);
     // 0.5 m and 0.3 m, floored at one device pixel (0.5 world units at ppm*dpr = 2).
     expect(widths).toEqual([0.5, 0.5]);
+  });
+
+  it('map colours are the pinned ones, tinted by layerTint on top', () => {
+    expect(DUNGEON_WALL_COLOR).toBe('#a9bccf');
+    expect(DUNGEON_FLOOR_COLOR).toBe('#7890a8');
+    expect(DUNGEON_FLOOR_ALPHA).toBe(0.24);
+    expect(DUNGEON_STAIRS_COLOR).toBe('#9bb06e');
+    expect(DUNGEON_STAIRS_ALPHA).toBe(0.38);
+    const cell = cellOf(1, 0, [floorPoly(0, 0, 10, 10),
+      { kind: 'stairs', pts: [0, 0, 5, 0, 5, 5], z: 1, a: 0, b: 0 },
+      { kind: 'wall', pts: [0, 0, 10, 0], z: 1, a: 0, b: 2 }, { kind: 'ramped', pts: [0, 5, 10, 5], z: 1, a: 0, b: 2 }]);
+    // Same layer as the player: no tint. What reaches the canvas is the pinned colours (floor, stairs; walls for both wall paths).
+    const ctx = new StubCtx();
+    new DungeonRadarLayer(mapOf([cell]), pathFactory().make).draw(ctxOf(ctx), view({ px: 5, py: 5, pz: 0 }));
+    expect(ctx.styles('=fillStyle')).toEqual(['rgba(120, 144, 168, 0.24)', 'rgba(155, 176, 110, 0.38)']);
+    expect(ctx.styles('=strokeStyle')).toEqual(['rgba(169, 188, 207, 1)', 'rgba(169, 188, 207, 1)']);
+    // A floor one layer below the player (d = 6): darkened by 40%, mul 0.6.
+    const below = new StubCtx();
+    new DungeonRadarLayer(mapOf([cell]), pathFactory().make).draw(ctxOf(below), view({ px: 5, py: 5, pz: 6 }));
+    expect(below.styles('=strokeStyle')[0]).toBe('rgba(101, 113, 124, 1)');
+    expect(below.styles('=fillStyle')[0]).toBe('rgba(72, 86, 101, 0.24)');
+    // A layer above the player is a grey wash (151/255 colour, 121/255 alpha).
+    const higher = new StubCtx();
+    new DungeonRadarLayer(mapOf([cellOf(1, 6, cell.polys)]), pathFactory().make).draw(ctxOf(higher), view({ px: 5, py: 5, pz: 0 }));
+    expect(higher.styles('=fillStyle')[0]).toBe('rgba(71, 85, 99, 0.114)');
   });
 });
