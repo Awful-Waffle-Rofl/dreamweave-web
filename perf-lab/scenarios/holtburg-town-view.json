@@ -4,7 +4,7 @@
   "teleport": "@teleloc 0xA8B5000B [36 60 28] 0.3827 0 0 -0.9239",
   "heading": 135,
   "pitch": -8,
-  "cameraDistance": 12,
+  "cameraDistance": 10,
   "preset": "high",
   "tier": {
     "landscapeDrawDistance": 15,
@@ -33,5 +33,5 @@
     "buildId": "seed",
     "at": "2026-12-03T00:00:00.000Z"
   },
-  "notes": "The owner's slow view: map 43.1N 32.6E, facing southeast (compass 135) toward the Holtburg POI (@telepoi holtburg = global 32532, 34567 = the draw-census park spot; the bearing from here is 135.6, computed with goCoordsToGlobal). Cell, x and y come from goCoordsToCell({ns:43.1, ew:32.6}) (packages/shared/src/goarrow/coordinates.ts); z 28 is the terrain height there, recomputed 2026-12-03 from the dat (TerrainManager heights through TerrainCollision.getHeightAt, as the draw census's terrainHeightAt does); the ground within 96 m west and north of the spot is flat 28 and rises to 38 toward the south-east, so z is the dat ground, not a server-confirmed standing height (whether the server snaps z outdoors is unverified). Pitch -8 and cameraDistance 12 are placeholders until a /perfview capture of the owner's own view replaces them."
+  "notes": "The owner's slow view: map 43.1N 32.6E, facing southeast (compass 135) toward the Holtburg POI (@telepoi holtburg = global 32532, 34567 = the draw-census park spot; the bearing from here is 135.6, computed with goCoordsToGlobal). Cell, x and y come from goCoordsToCell({ns:43.1, ew:32.6}) (packages/shared/src/goarrow/coordinates.ts); z 28 is the terrain height there, recomputed 2026-12-03 from the dat (TerrainManager heights through TerrainCollision.getHeightAt, as the draw census's terrainHeightAt does); the ground within 96 m west and north of the spot is flat 28 and rises to 38 toward the south-east, so z is the dat ground, not a server-confirmed standing height (whether the server snaps z outdoors is unverified). Pitch -8 and cameraDistance 10 are placeholders until a /perfview capture of the owner's own view replaces them; 10 is a boom the pin holds: at pitch -8 retail's far limit allows at most 11.007 m (farLimitBoom), and the first live run's wheel-notch zoom stopped at 10.036 m, the last notch before it (12 failed the pin, 2026-12-04)."
 }

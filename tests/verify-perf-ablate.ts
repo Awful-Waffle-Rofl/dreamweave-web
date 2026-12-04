@@ -17,12 +17,14 @@ import {
 import {
   FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
-import { compareArms, diffOfMedians, noiseFloor } from '../tools/lib/perf-stats.ts';
-import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { compareArms, diffOfMedians, median, noiseFloor, sessionMedians } from '../tools/lib/perf-stats.ts';
+import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
-import { FAKE_COSTS, FULL_WORLD, createFakeWorld, type WorldSpec } from './_harness/perfAblateWorld.ts';
+import * as THREE from 'three';
+import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
+import { SOFTWARE_RENDERER_RE, formatRenderer, isSoftwareRenderer, readRenderer } from '../tools/lib/perf-renderer.ts';
 
 const fp = async (w: ReturnType<typeof createFakeWorld>): Promise<SceneFingerprint> => (await w.page.evaluate(fingerprintTask())) as SceneFingerprint;
 const RUN = { sliceMs: 500, settleMs: 100, tolerantFingerprint: false };
@@ -361,7 +363,7 @@ describe('perf-ablate CLI', () => {
   function opts(over: Partial<AblateOptions> = {}): AblateOptions {
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-test-'));
     tmp.push(dir);
-    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, ...over };
+    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, attended: false, ...over };
   }
 
   it('a preflight skip returns 10 and opens no session', async () => {
@@ -661,6 +663,154 @@ describe('perf-ablate CLI', () => {
     w.page.evaluate = realEval;
     expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
   });
+
+  // First live run (2026-12-04) fixes
+  it('--attended parses as a flag and is off by default', () => {
+    expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden'], NOW).attended).toBe(false);
+    expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden', '--attended'], NOW).attended).toBe(true);
+  });
+  /** The fixture commands with the Windows idle time answering `idleSecs`. */
+  const runWithIdle = (idleSecs: number) => async (cmd: string, args: string[]): Promise<{ code: number; stdout: string }> => {
+    if ((args[2] ?? '').includes('GetLastInputInfo')) return { code: 0, stdout: `${idleSecs}\r\n` };
+    return fixtureRun([])(cmd, args);
+  };
+  const idleLive = (w: ReturnType<typeof createFakeWorld>, idleSecs: number, attended: boolean): PerfAblateDeps => {
+    const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-attended-'));
+    tmp.push(lockDir);
+    const live = { flockFile: join(lockDir, 'live.lock'), vitestLockDir: join(lockDir, 'vitest.lock'), waitSecs: 5, run: runWithIdle(idleSecs), health: async () => 1, timeoutMs: 2000 };
+    return { ...deps(w).d, runLive: defaultDeps(() => {}, { argv: [], env: { AC_BASE: 'http://localhost:3215/' }, live, attended }).runLive };
+  };
+  it('--attended sets the preflight idle minimum to 0 and keeps every other check; the run records attended and the summary says so', async () => {
+    const quiet = console.error; console.error = () => {};
+    try {
+      // the owner touched the machine 5 s ago: unattended, that is a skip (idle minimum 1200 s)
+      expect((await runAblate(opts({ label: 'idle-skip', ablate: ['hud.hidden'] }), idleLive(createFakeWorld(FULL_WORLD), 5, false))).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      // attended: the same 5 s idle runs
+      const o = opts({ label: 'attended', ablate: ['hud.hidden'], attended: true });
+      const r = await runAblate(o, idleLive(createFakeWorld(FULL_WORLD), 5, true));
+      expect(r.exitCode).toBe(0);
+      const file = JSON.parse(readFileSync(join(o.runsDir, 'attended', 'ablate.json'), 'utf8'));
+      expect(file.attended).toBe(true);
+      expect(file.preflight.facts.idleSecs).toBe(5); // the reading is still taken and recorded
+      expect(formatSummary(r.result!)[0]).toMatch(/ATTENDED/);
+      // an unattended run says attended: false and the summary carries no ATTENDED mark
+      const o2 = opts({ label: 'unattended', ablate: ['hud.hidden'] });
+      const r2 = await runAblate(o2, idleLive(createFakeWorld(FULL_WORLD), 5000, false));
+      expect(r2.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(join(o2.runsDir, 'unattended', 'ablate.json'), 'utf8')).attended).toBe(false);
+      expect(formatSummary(r2.result!).join('\n')).not.toMatch(/ATTENDED/);
+    } finally { console.error = quiet; }
+  });
+  it('--attended keeps every other preflight check: another bridge session, a running acclient.exe and a busy port still skip', async () => {
+    const quiet = console.error; console.error = () => {};
+    try {
+      const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-attended2-'));
+      tmp.push(lockDir);
+      const mk = (over: { health?: () => Promise<number>; run?: (c: string, a: string[]) => Promise<{ code: number; stdout: string }> }): PerfAblateDeps => {
+        const live = { flockFile: join(lockDir, 'live.lock'), vitestLockDir: join(lockDir, 'vitest.lock'), waitSecs: 5, run: over.run ?? runWithIdle(5), health: over.health ?? (async () => 1), timeoutMs: 2000 };
+        return { ...deps(createFakeWorld(FULL_WORLD)).d, runLive: defaultDeps(() => {}, { argv: [], env: { AC_BASE: 'http://localhost:3215/' }, live, attended: true }).runLive };
+      };
+      const o = (l: string): AblateOptions => opts({ label: l, ablate: ['hud.hidden'], attended: true });
+      expect((await runAblate(o('a1'), mk({ health: async () => 2 }))).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      const acclient = async (cmd: string, args: string[]) => (cmd === 'tasklist.exe' ? { code: 0, stdout: 'Image Name                     PID Session Name        Session#    Mem Usage\r\n========================= ======== ================ =========== ============\r\nacclient.exe                  1234 Console                    1     50,000 K\r\n' } : runWithIdle(5)(cmd, args));
+      expect((await runAblate(o('a2'), mk({ run: acclient }))).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      const busy = async (cmd: string, args: string[]) => (cmd === 'ss' ? { code: 0, stdout: SS([9345]) } : runWithIdle(5)(cmd, args));
+      expect((await runAblate(o('a3'), mk({ run: busy }))).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+    } finally { console.error = quiet; }
+  });
+
+  it('records the WebGL renderer string, canvas size and DPR in ablate.json and prints them in the summary', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, canvas: { width: 1568, height: 775 }, dpr: 1.25 });
+    const o = opts({ label: 'renderer', ablate: ['hud.hidden'] });
+    const { d, logs } = deps(w);
+    const r = await runAblate(o, d);
+    expect(r.exitCode).toBe(0);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'renderer', 'ablate.json'), 'utf8'));
+    expect(file.renderer).toEqual({ gpu: FAKE_GPU, canvas: { width: 1568, height: 775 }, dpr: 1.25, pixelRatio: 1.25, software: false });
+    const lines = formatSummary(r.result!);
+    expect(lines.join('\n')).toContain(`renderer ${FAKE_GPU} (hardware), canvas 1568x775, dpr 1.25`);
+    expect(logs.join('\n')).toContain(`[perf-ablate] renderer ${FAKE_GPU}`);
+  });
+  it('re-reads the renderer after the teleport, pins and tier settle, stores both reads and warns when they differ', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, canvas: { width: 1568, height: 775 }, dpr: 1 });
+    const o = opts({ label: 'rerender', ablate: ['hud.hidden'] });
+    // the tier settle resizes the canvas and the page's pixel ratio changes
+    const { d, logs } = deps(w, { goto: async () => { w.renderer.domElement.width = 1280; w.renderer.domElement.height = 640; w.page.win.devicePixelRatio = 2; return { arrived: true, report: heldReport }; } });
+    expect((await runAblate(o, d)).exitCode).toBe(0);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'rerender', 'ablate.json'), 'utf8'));
+    expect(file.rendererAtLogin).toMatchObject({ canvas: { width: 1568, height: 775 }, dpr: 1 });
+    expect(file.renderer).toMatchObject({ canvas: { width: 1280, height: 640 }, dpr: 2 }); // the state the slices ran in
+    expect(logs.join('\n')).toMatch(/warning: the renderer record changed between login and the settled scenario \(canvas 1568x775 -> 1280x640; dpr 1 -> 2\)/);
+    // an unchanged page: both reads equal, no warning
+    const w2 = createFakeWorld(FULL_WORLD);
+    const o2 = opts({ label: 'rerender2', ablate: ['hud.hidden'] });
+    const r2 = deps(w2);
+    expect((await runAblate(o2, r2.d)).exitCode).toBe(0);
+    const f2 = JSON.parse(readFileSync(join(o2.runsDir, 'rerender2', 'ablate.json'), 'utf8'));
+    expect(f2.renderer).toEqual(f2.rendererAtLogin);
+    expect(r2.logs.join('\n')).not.toMatch(/warning: the renderer record changed/);
+  });
+  it('a renderer that turns into a software one after the settle is refused too', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = opts({ label: 'lateSoft', ablate: ['hud.hidden'] });
+    const { d, logs } = deps(w, { goto: async () => { w.page.win.__ac.sceneManager.renderer.getContext = () => ({ getExtension: () => ({ UNMASKED_RENDERER_WEBGL: 1 }), getParameter: () => 'llvmpipe (LLVM)' }); return { arrived: true, report: heldReport }; } });
+    expect((await runAblate(o, d)).exitCode).toBe(3);
+    expect(logs.join('\n')).toMatch(/software rasteriser \(llvmpipe/);
+    expect(existsSync(join(o.runsDir, 'lateSoft', 'ablate.json'))).toBe(false);
+  });
+  it('refuses a software renderer with exit 3 before the teleport, writing no file', async () => {
+    for (const gpu of ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)', 'llvmpipe (LLVM 15.0.7, 256 bits)', 'ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)']) {
+      const w = createFakeWorld({ ...FULL_WORLD, gpu });
+      const o = opts({ label: 'soft' });
+      let gotoCalls = 0;
+      const { d, logs } = deps(w, { goto: async () => { gotoCalls++; return { arrived: true, report: heldReport }; } });
+      const r = await runAblate(o, d);
+      expect(r.exitCode, gpu).toBe(3);
+      expect(r.result).toBeNull();
+      expect(gotoCalls).toBe(0);
+      expect(logs.join('\n')).toMatch(/software rasteriser/);
+      expect(existsSync(join(o.runsDir, 'soft', 'ablate.json'))).toBe(false);
+    }
+  });
+  it('a masked renderer (no WEBGL_debug_renderer_info) is recorded as unknown and warned about, not refused', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, maskedGpu: true });
+    const o = opts({ label: 'masked', ablate: ['hud.hidden'] });
+    const { d, logs } = deps(w);
+    expect((await runAblate(o, d)).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(o.runsDir, 'masked', 'ablate.json'), 'utf8')).renderer.gpu).toBe('unknown');
+    expect(logs.join('\n')).toMatch(/warning: .*no WEBGL_debug_renderer_info/);
+  });
+  it('isSoftwareRenderer: software names are refused, real GPU strings are not', () => {
+    for (const g of ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)', 'Google SwiftShader', 'llvmpipe (LLVM 17.0.6, 256 bits)', 'softpipe', 'Microsoft Basic Render Driver', 'ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)', 'Mesa Software Rasterizer']) {
+      expect(isSoftwareRenderer(g), g).toBe(true);
+    }
+    for (const g of [FAKE_GPU, 'ANGLE (AMD, AMD Radeon RX 7800 XT (0x0000747E) Direct3D11 vs_5_0 ps_5_0, D3D11)', 'ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)', 'Apple M2', 'unknown']) {
+      expect(isSoftwareRenderer(g), g).toBe(false);
+    }
+    expect(SOFTWARE_RENDERER_RE.flags).toContain('i');
+  });
+  it('readRenderer reads UNMASKED_RENDERER_WEBGL through the page\'s renderer context and formats one line', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, gpu: 'llvmpipe (LLVM 15.0.7, 256 bits)', canvas: { width: 640, height: 480 } });
+    const r = await readRenderer(w.page);
+    expect(r).toMatchObject({ gpu: 'llvmpipe (LLVM 15.0.7, 256 bits)', canvas: { width: 640, height: 480 }, dpr: 1, software: true });
+    expect(formatRenderer(r)).toBe('llvmpipe (LLVM 15.0.7, 256 bits) (SOFTWARE), canvas 640x480, dpr 1, renderer pixel ratio 1');
+  });
+
+  it('stores the base work ms per frame (perf-stats: the median of the base slices\' medians) in ablate.json and prints it', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = opts({ label: 'basework', ablate: ['hud.hidden'] });
+    const r = await runAblate(o, deps(w).d);
+    expect(r.exitCode).toBe(0);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'basework', 'ablate.json'), 'utf8'));
+    const records = JSON.parse(readFileSync(join(o.runsDir, 'basework', 'records.json'), 'utf8')) as SliceRecord[];
+    const base = records.filter((x) => x.step.kind === 'base').map((x) => metricSeries(x.frames, 'work'));
+    expect(file.baseWorkMs).toBe(median(sessionMedians(base)));
+    // the fake world's known cost: physics 0.5 + animation + hud + the render phase (frame hook, matrix walk, draws); well above the 0.5 ms physics alone and below a 16.7 ms vsync frame
+    const animCost = FAKE_COSTS.animBase + FAKE_COSTS.animPerAnimated * (FULL_WORLD.animated + 1);
+    expect(file.baseWorkMs).toBeGreaterThan(0.5 + animCost + FAKE_COSTS.hud);
+    expect(file.baseWorkMs).toBeLessThan(16);
+    expect(formatSummary(r.result!).join('\n')).toContain(`base work ${file.baseWorkMs.toFixed(3)} ms/frame`);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -725,8 +875,8 @@ describe('revert never overwrites what the game did meanwhile (F3)', () => {
     expect(x.mesh.visible).toBe(false);
     const a = ablationByName('objects.hidden');
     await w.page.evaluate(a.apply);
-    x.hiddenByGame = false; w.som.applyVisibility(x); // the game un-culls it mid-slice
-    expect(x.mesh.visible).toBe(true);
+    x.hiddenByGame = false; w.som.applyVisibility(x); // the game un-culls it mid-slice (through the wrapper: the ablation still holds it hidden)
+    expect(x.mesh.visible).toBe(false);
     const info = (await w.page.evaluate(a.revert)) as { gameOwned: string[] };
     expect(x.mesh.visible).toBe(true); // the old code restored the saved `false` here
     expect(info.gameOwned).toContain(x.mesh.uuid);
@@ -1060,7 +1210,7 @@ describe('floor support (F9)', () => {
     const w = createFakeWorld(FULL_WORLD);
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-notes-'));
     try {
-      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false };
+      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false, attended: false };
       const logs: string[] = [];
       const d: PerfAblateDeps = {
         closeOwnPages: async () => {},
@@ -1089,5 +1239,133 @@ describe('exit codes (F8)', () => {
     const { main } = await import('../tools/perf-ablate.ts');
     const silence = console.error; console.error = () => {};
     try { expect(await main(['--scenario', 'x'])).toBe(EXIT_USAGE); } finally { console.error = silence; }
+  });
+});
+
+describe('objects.hidden holds against the game\'s per-frame visibility pass (first live run, 2026-12-04)', () => {
+  /** The first live run's town view: 10 server objects with a mesh, 4 of them culled by the game, so 6 visible at apply. */
+  const LIVE: WorldSpec = { ...FULL_WORLD, objects: 10, animated: 7, culled: 4 };
+  const servers = (w: ReturnType<typeof createFakeWorld>): FakeObject[] => [...w.som.getAllObjects().values()].filter((o) => o.guid !== w.som.localPlayerGuid);
+
+  it('the fake world runs the game\'s per-frame pass: a one-time `visible = false` is shown again before the next draw (the old objects.hidden)', () => {
+    const w = createFakeWorld(LIVE);
+    expect(w.drawsByPrefix('server_', 3)).toBe(6 * 2);
+    for (const o of servers(w)) o.mesh.visible = false; // what the old apply did, once
+    expect(w.drawsByPrefix('server_', 3)).toBe(6 * 2); // 24 before, 24 after in the live run (4 draws per object there)
+  });
+  it('apply keeps every server mesh hidden through the per-frame pass (0 draws), the local player stays, culled ones stay culled, and revert restores the game\'s state', async () => {
+    const w = createFakeWorld(LIVE);
+    const a = ablationByName('objects.hidden');
+    const info = (await w.page.evaluate(a.apply)) as { roots: number; hiddenNow: number; touched: string[] };
+    expect(info).toMatchObject({ roots: 10, hiddenNow: 6 }); // the live run's apply answer
+    expect(w.drawsByPrefix('server_', 5)).toBe(0);
+    expect(w.drawsByPrefix('player_character', 3)).toBe(2);
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    expect(hasOwn(w.som, 'applyVisibility')).toBe(true); // the wrapper is in place while applied
+    const rev = (await w.page.evaluate(a.revert)) as { replacedByGame: boolean };
+    expect(rev.replacedByGame).toBe(false);
+    expect(hasOwn(w.som, 'applyVisibility')).toBe(false); // an own property that was not there before is gone again
+    expect(w.drawsByPrefix('server_', 3)).toBe(6 * 2);
+    expect(servers(w).filter((o) => o.mesh.visible).length).toBe(6);
+    expect(servers(w).filter((o) => o.hiddenByGame).every((o) => !o.mesh.visible)).toBe(true);
+  });
+  it('an object that spawns while applied is hidden by the wrapper and comes back at revert; the control and the restore check hold', async () => {
+    const w = createFakeWorld(LIVE);
+    const a = ablationByName('objects.hidden');
+    await w.page.evaluate(a.apply);
+    const spawn: FakeObject = { guid: 0x80000099, name: 'Spawn', mesh: new THREE.Group(), hiddenByGame: false };
+    spawn.mesh.name = 'server_80000099_Spawn'; spawn.mesh.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));
+    w.scene.add(spawn.mesh); w.som.getAllObjects().set(spawn.guid, spawn);
+    w.som.applyVisibility(spawn); // the spawn path calls applyVisibility (ServerObjectManager.ts:1550 and others)
+    expect(spawn.mesh.visible).toBe(false);
+    expect(w.drawsByPrefix('server_', 3)).toBe(0);
+    await w.page.evaluate(a.revert);
+    expect(spawn.mesh.visible).toBe(true);
+  });
+  it('through the runner and analysis the row is NOT refused and attributes the modelled cost (the live run refused it: ablated quantity reached 24)', async () => {
+    const { records, ablations } = await record(LIVE, ['objects.hidden', 'hud.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 21 });
+    const row = a.ablations['objects.hidden'];
+    expect(row.reason).toBeUndefined();
+    expect(row.refused).toBe(false);
+    expect(Math.max(...row.control.ablated)).toBe(0);
+    expect(Math.min(...row.control.base)).toBe(6 * 2);
+    expect(row.restore.mismatched).toEqual([]);
+    // 12 part draws at 0.03 each, plus the matrix walk of the hidden subtrees: more than the noise floor, a clear improvement
+    expect(row.work!.deltaMs).toBeLessThan(-12 * FAKE_COSTS.draw * 0.9);
+    expect(row.work!.verdict).toBe('improved');
+  });
+  it('the harness charges the forced subtree matrix walk that showing a stale hidden top-level mesh triggers (HiddenSubtreeMatrixSkip.ts:70-81), one matrixPerNode per node', () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = servers(w)[0];
+    o.hiddenByGame = true;
+    w.tick(); // the game hides it, the scene walk skips the hidden subtree and marks it stale
+    expect(o.mesh.visible).toBe(false);
+    const t0 = w.clock();
+    o.mesh.visible = true; // group + 2 parts
+    expect(w.clock() - t0).toBeCloseTo(3 * FAKE_COSTS.matrixPerNode, 9);
+    const t1 = w.clock();
+    o.mesh.visible = true; // already visible: no walk
+    o.mesh.visible = false; // hiding costs nothing
+    expect(w.clock() - t1).toBe(0);
+  });
+  it('the real applyVisibility is NOT called for a remote object while applied (it would show the mesh and force the stale subtree walk), and still is for the local player', async () => {
+    const w = createFakeWorld(LIVE);
+    const calls: number[] = [];
+    const proto = Object.getPrototypeOf(w.som) as { applyVisibility(o: FakeObject): void };
+    const real = proto.applyVisibility;
+    proto.applyVisibility = function (this: unknown, o: FakeObject): void { calls.push(o.guid); real.call(this, o); };
+    const a = ablationByName('objects.hidden');
+    await w.page.evaluate(a.apply);
+    calls.length = 0;
+    for (let i = 0; i < 3; i++) w.tick();
+    expect(calls.filter((g) => g !== w.som.localPlayerGuid)).toEqual([]); // 3 frames of the per-frame pass: only the local player reaches the real method
+    expect(calls.filter((g) => g === w.som.localPlayerGuid)).toHaveLength(3);
+    await w.page.evaluate(a.revert);
+    calls.length = 0;
+    w.tick();
+    expect(calls).toHaveLength(servers(w).length + 1); // restored: the real method sees every object again
+  });
+  it('the row sheds the matrix walk and does not move it into the stream phase: render.matrix + stream is lower than base by the matrix cost of the visible server subtrees', async () => {
+    const { records, ablations } = await record(LIVE, ['objects.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 8 });
+    const row = a.ablations['objects.hidden'];
+    expect(row.refused).toBe(false);
+    // 6 visible server objects (4 are culled in base too), 3 nodes each: the scene walk visits each as one node when hidden, so 2 nodes x 6 are shed.
+    const shed = 6 * 2 * FAKE_COSTS.matrixPerNode;
+    const matrix = row.phases!['render.matrix'].deltaMs; const stream = row.phases!.stream.deltaMs;
+    expect(matrix).toBeCloseTo(-shed, 6);
+    expect(stream).toBeCloseTo(0, 9); // the old wrapper forced a 3-node walk per visible object here (+0.0072 ms)
+    expect(matrix + stream).toBeLessThanOrEqual(-shed + 1e-9);
+  });
+  it('a game that replaces applyVisibility mid-slice makes revert leave its value alone and refuses the row (replacedByGame)', async () => {
+    const w = createFakeWorld(LIVE);
+    const a = ablationByName('objects.hidden');
+    await w.page.evaluate(a.apply);
+    const gameFn = function (this: unknown, o: FakeObject): void { o.mesh.visible = true; };
+    (w.som as unknown as { applyVisibility: unknown }).applyVisibility = gameFn;
+    const rev = (await w.page.evaluate(a.revert)) as { replacedByGame: boolean };
+    expect(rev.replacedByGame).toBe(true);
+    expect((w.som as unknown as { applyVisibility: unknown }).applyVisibility).toBe(gameFn);
+    // and through analysis
+    const world = createFakeWorld(LIVE);
+    const realEval = world.page.evaluate;
+    world.page.evaluate = async (js: string) => {
+      const out = await realEval(js);
+      if (js === a.apply) (world.som as unknown as { applyVisibility: unknown }).applyVisibility = function (this: unknown, o: FakeObject): void { o.mesh.visible = !o.hiddenByGame; };
+      return out;
+    };
+    const records = await runSchedule(world.page, buildSchedule(['objects.hidden'], CYCLES), [a], RUN);
+    const an = analyze(records, [a], { cycles: CYCLES, seed: 4 });
+    expect(an.ablations['objects.hidden'].refused).toBe(true);
+    expect(an.ablations['objects.hidden'].reason).toMatch(/replaced the stubbed property mid-slice|control failed/);
+  });
+  it('a renamed applyVisibility makes apply throw rather than run a vacuous ablation, and the runner leaves nothing behind', async () => {
+    const w = createFakeWorld(LIVE);
+    w.som.updateInteriorVisibility = () => {}; // the renamed world no longer has the per-frame pass either
+    delete (Object.getPrototypeOf(w.som) as Record<string, unknown>).applyVisibility;
+    await expect(runSchedule(w.page, buildSchedule(['objects.hidden'], 3), [ablationByName('objects.hidden')], RUN)).rejects.toThrow(/applyVisibility is missing/);
+    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+    expect(servers(w).filter((o) => !o.hiddenByGame).every((o) => o.mesh.visible)).toBe(true); // the roots the apply hid before it threw are shown again
   });
 });
