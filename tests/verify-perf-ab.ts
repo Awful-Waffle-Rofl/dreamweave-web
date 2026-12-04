@@ -11,11 +11,11 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
 import {
-  AbConfig, AbDeps, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_RATIO_MAX, RunStop, START_SESSIONS, decideLook, formatReport, overallVerdict, pairOrder, pickLatestAblate, runAa, runAb,
+  AbConfig, AbDeps, DEFAULT_AA_BUDGET_MIN, DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_RATIO_MAX, RunStop, START_SESSIONS, decideLook, formatReport, overallVerdict, pairOrder, pickLatestAblate, runAa, runAb,
   runWallEstimateMin, seriesOfFrames, sessionWallEstimateS,
   type ScreenDeps, type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
 } from '../tools/lib/perf-ab-lib.ts';
-import { buildEnvHash, buildFloorFile, dirFloorStore, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
+import { DEFAULT_AA_POOL, buildEnvHash, buildFloorFile, dirFloorStore, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
 import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-lock.ts';
 import { ensureBuild, resolveSha, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
@@ -445,7 +445,7 @@ describe('perf-ab arguments', () => {
   const p = (a: string[]) => parseArgs(a, src, () => NOW);
   it('defaults are the lean ones', () => {
     const o = p(['--base', 'x', '--cand', 'y']);
-    expect(o).toMatchObject({ aa: false, scenarios: ['a', 'b'], startSessions: 3, maxSessions: 6, budgetMin: 20, minTargetMs: 0.5, screen: null, noPixels: false });
+    expect(o).toMatchObject({ aa: false, scenarios: ['a', 'b'], startSessions: 3, maxSessions: 6, budgetMin: 35, minTargetMs: 0.5, screen: null, noPixels: false });
   });
   it('refuses more than 2 scenarios without --allow-wide, fewer than 3 sessions, a missing --cand, and --serve dev', () => {
     expect(() => p(['--base', 'x', '--cand', 'y', '--scenarios', 'a,b,c'])).toThrow(/at most 2 per candidate/);
@@ -456,13 +456,32 @@ describe('perf-ab arguments', () => {
     expect(() => p(['--base', 'x', '--cand', 'y', '--scenarios', 'a,zzz'])).toThrow(/unknown scenario/);
     expect(() => p(['--base', 'x', '--cand', 'y', '--screen', 'nope'])).toThrow();
   });
-  it('--aa: no --cand, a pool of at least 10, a 45 minute default budget, and the real scenario source resolves the smoke set', () => {
+  it('--aa: no --cand, a pool of at least 20 (the owner default), a 70 minute default budget, and the real scenario source resolves the smoke set', () => {
     expect(() => p(['--aa', '--base', 'x', '--cand', 'y'])).toThrow(/drop --cand/);
-    expect(() => p(['--aa', '--base', 'x', '--pool', '8'])).toThrow(/>= 10/);
-    expect(() => p(['--base', 'x', '--cand', 'y', '--pool', '12'])).toThrow(/only applies to --aa/);
-    expect(p(['--aa', '--base', 'x'])).toMatchObject({ aa: true, pool: 10, budgetMin: 45 });
+    expect(() => p(['--aa', '--base', 'x', '--pool', '8'])).toThrow(/>= 20/);
+    expect(() => p(['--base', 'x', '--cand', 'y', '--pool', '24'])).toThrow(/only applies to --aa/);
+    expect(p(['--aa', '--base', 'x'])).toMatchObject({ aa: true, pool: 20, budgetMin: 70 });
     expect(parseArgs(['--base', 'x', '--cand', 'y']).scenarios).toEqual(['holtburg-town-view', 'a9b4-census']);
     expect(EXIT_USAGE).toBe(64);
+  });
+});
+
+describe('owner decisions 2026-12-04 (pool 20 with 2.0 / 1.0, budget 35 min)', () => {
+  const smoke = parseArgs(['--base', 'x', '--cand', 'y']).scenarios.map((n) => loadScenario(n));
+  it('the shipped multipliers and pool', () => {
+    expect([INTERIM_FLOOR_MULT, FINAL_FLOOR_MULT, DEFAULT_AA_POOL, REGIME_RATIO_MAX]).toEqual([2.0, 1.0, 20, 2.0]);
+    expect(smoke).toHaveLength(2);
+  });
+  it('the default candidate budget reaches the per-arm cap: the last pair may start under it', () => {
+    // runAb starts a pair while spent + 2 x the slowest (heavy first) session fits: after 5 per arm that is the 5-per-arm estimate plus two heavy sessions
+    const heavyS = sessionWallEstimateS(smoke, { profile: true, pixels: true });
+    expect(runWallEstimateMin(smoke, 5) + (2 * heavyS) / 60).toBeLessThanOrEqual(DEFAULT_BUDGET_MIN);
+    expect(runWallEstimateMin(smoke, 6)).toBeLessThanOrEqual(DEFAULT_BUDGET_MIN);
+    // and 20 minutes would not have: it stops at 3 per arm
+    expect(runWallEstimateMin(smoke, 4) + (2 * heavyS) / 60).toBeGreaterThan(20);
+  });
+  it('the default --aa budget completes a pool of DEFAULT_AA_POOL sessions at the estimate, with at least 20% slack', () => {
+    expect(DEFAULT_AA_POOL * sessionWallEstimateS(smoke, { pixels: true }) / 60 * 1.2).toBeLessThanOrEqual(DEFAULT_AA_BUDGET_MIN);
   });
 });
 

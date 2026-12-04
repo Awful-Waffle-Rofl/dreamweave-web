@@ -4,7 +4,7 @@
  * A floor file lives at <floors dir>/<key>.json (default /home/danie/perf-lab/floors). The key is machine fingerprint + scenario + settings
  * hash + sessionsPerArm. It holds the per-session `work` MEDIANS of base-vs-base sessions (the pool) and the floor derived from them. The
  * floor is the perf-stats noiseFloor over random disjoint splits of the pool into two arms of `sessionsPerArm` (perf-ablate-lib's floorOf:
- * one implementation of the split-and-floor rule), so a pool of 8-10 sessions gives the 20+ distinct A/A pairs perf-stats demands without
+ * one implementation of the split-and-floor rule), so a pool of 8 or more sessions gives the 20+ distinct A/A pairs perf-stats demands without
  * 40 sessions. A session median stored as a one-element series has the same median, so diffOfMedians sees exactly what it saw live.
  *
  * Age: a floor is FRESH for FLOOR_MAX_AGE_DAYS (14) from `startedAt`, the time its oldest pooled session was measured. Extending a fresh
@@ -32,8 +32,8 @@ import { scenarioTierRows, type PerfScenario } from './perf-scenario.ts';
 export const FLOOR_SCHEMA = 1;
 export const FLOOR_MAX_AGE_DAYS = 14;
 export const DEFAULT_FLOORS_DIR = join(homedir(), 'perf-lab', 'floors');
-/** Pool size `--aa` builds by default for 3 sessions per arm: C(10,3)*C(7,3)/2 = 2100 distinct splits, far above the 20 perf-stats needs. */
-export const DEFAULT_AA_POOL = 10;
+/** Pool size `--aa` builds by default (owner decision 2026-12-04: 20, with the 2.0 / 1.0 multipliers of perf-ab-lib). For 3 sessions per arm that is C(20,3)*C(17,3)/2 distinct splits, far above the 20 perf-stats needs; 190 pairs for the pixel floor. */
+export const DEFAULT_AA_POOL = 20;
 const DAY_MS = 86_400_000;
 
 export interface FloorKeyParts {

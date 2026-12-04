@@ -47,9 +47,17 @@ import {
 export const AB_SCHEMA = 1;
 export const START_SESSIONS = 3;
 export const DEFAULT_MAX_SESSIONS = 6;
-/** The per-candidate budget (minutes). Owner decision pending (20 or 35): this constant is the one place it lives. */
-export const DEFAULT_BUDGET_MIN = 20;
-export const DEFAULT_AA_BUDGET_MIN = 45;
+/**
+ * The per-candidate budget (minutes). Owner decision 2026-12-04: 35. A default 2-scenario run is estimated at 17.0 / 22.3 / 27.7 / 33.0 min for 3 / 4 / 5 / 6
+ * sessions per arm (runWallEstimateMin), and the pre-pair check (2 x the slowest session must still fit) lets the last pair start at 34.0 min, so 35 reaches the cap of 6.
+ */
+export const DEFAULT_BUDGET_MIN = 35;
+/**
+ * The `--aa` budget (minutes): a pool of DEFAULT_AA_POOL (20) sessions of the smoke set with pixels is 20 x 170 s = 56.7 min by sessionWallEstimateS (login 60 s,
+ * per scenario 15 s goto + 15 s settle + 20 s window + 5 s pixels), and 70 leaves about 20% slack for a slower login or a heavier scenario.
+ * tests/verify-perf-ab.ts asserts the margin from the estimator, so a change to the pool or the estimate fails there.
+ */
+export const DEFAULT_AA_BUDGET_MIN = 70;
 export const DEFAULT_MIN_TARGET_MS = 0.5;
 export const DEFAULT_MAX_SCENARIOS = 2;
 export const SCREEN_MAX_AGE_DAYS = 7;
@@ -60,10 +68,10 @@ export const DEFAULT_SEED = 20261204;
  * Interim looks (before the last allowed one) judge against floor * this. Calibrated by tools/perf-ab.selftest.ts (the A/A false-positive rate
  * of the whole procedure, two scenarios, stays at or below 5%); the number and the measured rates are recorded in the plan doc, section 7.
  */
-/** Owner decision pending (pool 10 with 2.5 / 1.5, or pool 20 with 2.0 / 1.0): INTERIM_FLOOR_MULT, FINAL_FLOOR_MULT and DEFAULT_AA_POOL (perf-floor.ts) are the three places it lives. */
-export const INTERIM_FLOOR_MULT = 2.5;
-/** The last allowed look judges against floor * this: it absorbs the estimation error of a floor pooled from about 10 A/A sessions (see the selftest). */
-export const FINAL_FLOOR_MULT = 1.5;
+/** Owner decision 2026-12-04: a pool of 20 A/A sessions with interim x 2.0 and final x 1.0. INTERIM_FLOOR_MULT, FINAL_FLOOR_MULT and DEFAULT_AA_POOL (perf-floor.ts) are the three places it lives. */
+export const INTERIM_FLOOR_MULT = 2.0;
+/** The last allowed look judges against floor * this: it absorbs what is left of the estimation error of a floor pooled from 20 A/A sessions (see the selftest). */
+export const FINAL_FLOOR_MULT = 1.0;
 /**
  * Early NEUTRAL stop: at an interim look, |delta| at or below this fraction of the floor ends the scenario as neutral. A CI-inside-the-floor rule was
  * tried first and never fires at 3-5 sessions per arm (a bootstrap over three session medians spans their whole range, wider than the floor), so the
@@ -85,8 +93,8 @@ export const PIXEL_CAPTURE_S = 5;
 /**
  * A run whose within-arm session spread exceeds this multiple of the floor pool's own spread is not comparable with that floor.
  * Review asked for 1.5; the calibration (tools/perf-ab.selftest.ts, PERF_AB_REGIME) measured that limit false-alarming on 27.8% of null runs from the pool's
- * OWN regime (3 sessions per arm give a noisy spread estimate), against 7.2% at 2.0 and 1.8% at 2.5. At 2.0 the guard still fires on 64% of runs whose session
- * sd is doubled, which together with the multipliers holds the doubled-sd false-positive rate at or under 5%. One constant: 1.5 is a one-line change.
+ * OWN regime (3 sessions per arm give a noisy spread estimate), against 7.2% at 2.0 and 1.8% at 2.5 (measured with the first build's 10-session pool; 2.6% at 2.0 with the 20-session pool). At 2.0 the guard still fires on about 60% of runs whose session
+ * sd is doubled; the doubled-sd false-positive rate with the shipped 2.0 / 1.0 is 7.3% [5.3, 10.1], so the guard is what covers a much noisier regime. One constant: 1.5 is a one-line change.
  */
 export const REGIME_RATIO_MAX = 2.0;
 

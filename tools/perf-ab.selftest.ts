@@ -29,15 +29,16 @@
  *  - power for +1, +2, +3 and +4 ms, each against a documented band (POWER_BANDS below; a band replaces the old "3 ms is found more often than not");
  *  - the regime guard (perf-ab-lib REGIME_RATIO_MAX): how often it fires on a null run drawn from the pool's own regime (a false alarm, reported) and, with
  *    the session spread DOUBLED relative to the pool the floor came from, that either the guard fires or the false-positive rate stays <= 5%;
- *  - the budget-bound runs: the real DEFAULT_BUDGET_MIN with the sessions charged at sessionWallEstimateS, next to the unbounded ones. The 20 minute
- *    default stops at 3 sessions per arm (17.0 min estimated; a 4th pair needs 22.3), so these are the numbers a default-budget run actually delivers.
+ *  - the budget-bound runs: the real DEFAULT_BUDGET_MIN with the sessions charged at sessionWallEstimateS, next to the unbounded ones. The
+ *    default (35 min, owner decision 2026-12-04) reaches the cap of 6 per arm (33.0 min estimated, the last pair may start at 34.0), so the budget never binds and the
+ *    budget-bound numbers equal the unbounded ones; at the old 20 min it stopped at 3 per arm, and the bands would fail.
  *
  * Time: the default size runs in about 25 s; the trial counts are the lever, and the binomial CI printed beside each rate says what that buys.
  */
 import { COST_KEYS, CONTEXT_KEYS, type RecordedFrame } from './lib/perf-frame-recorder.ts';
 import { makeRig } from '../tests/_harness/perfRecorderRig.ts';
 import {
-  DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_RATIO_MAX, runAb, seriesOfFrames, sessionWallEstimateS, type AbConfig, type AbDeps, type AbResult, type SessionRunner,
+  DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_RATIO_MAX, runAb, runWallEstimateMin, seriesOfFrames, sessionWallEstimateS, type AbConfig, type AbDeps, type AbResult, type SessionRunner,
 } from './lib/perf-ab-lib.ts';
 import { DEFAULT_AA_POOL, buildFloorFile, memoryFloorStore, type FloorFile } from './lib/perf-floor.ts';
 import { loadScenario } from './lib/perf-scenario.ts';
@@ -153,14 +154,17 @@ async function trial(floors: FloorFile[], seed: number, effects: number[], o: Tr
 
 const N_NULL = Number(process.env.PERF_AB_TRIALS ?? 900);
 const N_POWER = Number(process.env.PERF_AB_POWER ?? 100);
-const N_BUDGET = Number(process.env.PERF_AB_BUDGET ?? 300);
+const N_BUDGET = Number(process.env.PERF_AB_BUDGET ?? 200);
 /** Independent simulated A/A floors per scenario (each built from POOL_SESSIONS recorded sessions): the floor's own estimation error is part of every rate. */
 const POOL = Number(process.env.PERF_AB_POOL ?? 300);
 const POOLSEED = Number(process.env.PERF_AB_POOLSEED ?? 99);
 const BUDGET_MS = DEFAULT_BUDGET_MIN * 60_000;
-/** Power bands (percent of trials, effect on scenario 1 only, session sd 1.0, final+interim multipliers as shipped, pool of 10). Measured 2026-12-04 at the default
- *  sizes and widened by about two binomial standard errors of the 100-trial power runs so seed changes do not flake; a mutant that loses power or gains it fails. */
-const POWER_BANDS: Record<number, [number, number]> = { 1: [0, 0.25], 2: [0.10, 0.50], 3: [0.35, 0.80], 4: [0.60, 1.0] };
+console.log(`estimated wall (${SCEN.length} scenarios, pixels on, ${DEFAULT_BUDGET_MIN} min budget): ${[3, 4, 5, 6].map((n) => `${n}/arm ${runWallEstimateMin(SCEN, n).toFixed(1)} min`).join(', ')}`);
+/** Power bands (fractions of trials, effect on scenario 1 only, session sd 1.0, shipped defaults: pool 20, multipliers 2.0 / 1.0). Measured 2026-12-04 at the default
+ *  sizes (5% / 43% / 78% / 99%) and widened by about two binomial standard errors of the 100-trial power runs so seed changes do not flake; a mutant that loses power or gains it fails. */
+const POWER_BANDS: Record<number, [number, number]> = { 1: [0, 0.20], 2: [0.28, 0.58], 3: [0.62, 0.92], 4: [0.88, 1.0] };
+/** The 35 minute default budget never binds (the worst case, 6 per arm, is estimated at 33.0 min), so the budget-bound bands are the unbounded ones: a lower default budget would fail them. */
+const BUDGET_POWER_BANDS = POWER_BANDS;
 
 console.log(`floor pool: ${POOL} independent A/A floors per scenario (${POOL_SESSIONS} sessions each, seed ${POOLSEED})`);
 const pool = floorPool(POOL, POOLSEED);
@@ -225,7 +229,7 @@ async function main(): Promise<void> {
   check('A/A false-positive rate of the whole procedure is at most 5% (Wilson 95% upper bound)', hi <= 0.05, `upper ${pct(hi)}`);
 
   // -- doubled session sd: the pool's floors, sessions twice as noisy --
-  const dbl = await nullRun(Math.min(N_NULL, 600), 7000, { sdScale: 2 });
+  const dbl = await nullRun(Math.min(N_NULL, 450), 7000, { sdScale: 2 });
   const [dlo, dhi] = wilson(dbl.anyFp, dbl.n);
   console.log(`null with the session sd DOUBLED (floors from the normal pool), ${dbl.n} trials:`);
   console.log(`  false-positive rate: ${rate(dbl.anyFp, dbl.n)}; regime guard fired in ${rate(dbl.guardFires, dbl.n)}; mean sessions per arm ${(dbl.used / dbl.n).toFixed(2)}`);
@@ -248,12 +252,12 @@ async function main(): Promise<void> {
     const [, bhi] = wilson(bn.anyFp, bn.n);
     console.log(`BUDGET-BOUND (${DEFAULT_BUDGET_MIN} min default, ${(sessionWallEstimateS(SCEN) / 60).toFixed(1)} min per plain session): null ${bn.n} trials: false-positive ${rate(bn.anyFp, bn.n)}; mean sessions per arm ${(bn.used / bn.n).toFixed(2)}`);
     check('budget-bound false-positive rate is at most 5% (Wilson 95% upper bound)', bhi <= 0.05, `upper ${pct(bhi)}`);
-    for (const eff of [2, 3]) {
+    for (const eff of [1, 2, 3, 4]) {
       const nb = Math.min(N_POWER || 100, 100);
       const { hit, used } = await powerRun(eff, nb, { budgetMs: BUDGET_MS });
-      let und = 0;
-      for (let t = 0; t < Math.min(nb, 40); t++) { const r = await trial(pool[t % POOL], 90_000 + t + eff * 1000, [eff, 0], { budgetMs: BUDGET_MS }); if (r.scenarios[SCEN[0].name].verdict === 'undecided (budget)') und++; }
-      console.log(`  budget-bound power for +${eff} ms: ${rate(hit, nb)} (mean ${(used / nb).toFixed(2)} sessions per arm), unbounded was ${powers[eff - 1] === undefined ? '?' : pct(powers[eff - 1])}; undecided (budget) in ${und}/${Math.min(nb, 40)} sampled`);
+      const [a, b] = BUDGET_POWER_BANDS[eff];
+      console.log(`  budget-bound power for +${eff} ms: ${rate(hit, nb)} (mean ${(used / nb).toFixed(2)} sessions per arm), unbounded was ${powers[eff - 1] === undefined ? '?' : pct(powers[eff - 1])}, band [${pct(a)}, ${pct(b)}]`);
+      check(`budget-bound power for +${eff} ms is inside its documented band`, hit / nb >= a && hit / nb <= b, `${pct(hit / nb)} vs [${pct(a)}, ${pct(b)}]`);
     }
   }
 

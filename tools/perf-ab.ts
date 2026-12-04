@@ -3,8 +3,8 @@
  * docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 4 (PR6) and section 7. Procedure and rules: tools/lib/perf-ab-lib.ts header.
  *
  *   npx tsx tools/perf-ab.ts --base <rev> --cand <rev> [--scenarios smoke|a,b] [--screen <ablation>] [--min-target-ms 0.5]
- *                            [--sessions 3] [--max-sessions 6] [--budget-min 20] [--no-pixels] [--allow-wide] [--label L]
- *   npx tsx tools/perf-ab.ts --aa --base <rev> [--scenarios ...] [--pool 10] [--budget-min 45]     build or extend the stored A/A floors
+ *                            [--sessions 3] [--max-sessions 6] [--budget-min 35] [--no-pixels] [--allow-wide] [--label L]
+ *   npx tsx tools/perf-ab.ts --aa --base <rev> [--scenarios ...] [--pool 20] [--budget-min 70]     build or extend the stored A/A floors
  *
  * --sessions is the START per arm (min 3); --max-sessions the cap (default 6). Scenarios default to the `smoke` set (2); more than 2 is refused unless
  * --allow-wide. The A/A floor is NEVER built inside a candidate run: a missing or stale one (older than 14 days) is `not-comparable`; --aa builds it.
