@@ -12,7 +12,10 @@
  * playing: the Ready → Run start link's first slow steps, the Run → Ready
  * stop link's coast after the key is released, and a press made while the
  * stop link still plays waits for it (GetObjectSequence keeps the links and
- * only drops the cyclic tail). The retail A/B capture
+ * only drops the cyclic tail) - unless it is made while the START link is
+ * still playing, when remove_redundant_links @ 0051bf20 drops the stop link
+ * and the second start link and the body keeps running (MotionManager.
+ * removeRedundantLinks). The retail A/B capture
  * (tools/retail-movement-ab.ts) shows exactly that: four 0.5 s run taps cover
  * 7.45 m in retail, 13.2 m when the body moved at the run cycle's averaged
  * velocity from the first frame.
