@@ -36,4 +36,9 @@ describe('perf-lab selftests', () => {
     expect(r.status, r.stdout + r.stderr).toBe(1);
     expect(r.stderr).toMatch(/FAIL A\/A false-positive rate of the whole procedure/);
   }, 150_000);
+  it('perf-ab.selftest.ts exits 1 when the regime handling is removed (a noisier regime then exceeds the false-positive band among reported verdicts)', () => {
+    const r = run('perf-ab.selftest.ts', { PERF_AB_MUTANT: 'no-regime' });
+    expect(r.status, r.stdout + r.stderr).toBe(1);
+    expect(r.stderr).toMatch(/FAIL x2 session sd: the false-positive rate among reported verdicts/);
+  }, 150_000);
 });

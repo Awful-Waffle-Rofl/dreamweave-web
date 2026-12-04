@@ -6,8 +6,11 @@
  * Review round 1 (2026-12-04) additions: an interrupted run (RunStop or any session error, e.g. the preflight skipping mid-run) still returns a result with the
  * undecided scenarios marked `undecided (interrupted)` and the ORIGINAL exit code; the budget is charged with the whole runSession call (lock wait and preflight
  * included) and the lock wait is capped at the remaining budget; a floor file that cannot be read is `not-comparable (floor unreadable)`; a missing pixel floor is
- * `not-comparable (no pixel floor)` up front unless pixels are off; each scenario records armSpread next to the floor's impliedSpread and a run more than
- * REGIME_RATIO_MAX times noisier than the floor's pool is `not-comparable (floor regime)`; each scenario carries minDetectableMs (the final-look bar).
+ * `not-comparable (no pixel floor)` up front unless pixels are off; each scenario records armSpread next to the floor's impliedSpread; each scenario carries minDetectableMs (the final-look bar).
+ * Review round 2 (2026-12-04): a run noisier than the pool its floor came from does not get its verdict rejected (that left 8.7% false positives per run among the
+ * reported verdicts at 2x session sd) but its FLOOR scaled by max(1, armSpread / pool spread) at every look (`REGIME_MODE` 'scale', see RegimeMode); the page origin is
+ * part of a floor's identity (a floor from another origin is `not-comparable (origin changed)`); the builds run before the screening and every session, outside the
+ * live-stack lock; a floor stores the measured mean A/A session wall, which seeds the budget estimate.
  *
  * The lean procedure
  *   1. FLOOR: every scenario needs a fresh stored A/A floor (tools/lib/perf-floor.ts). Missing or stale means `not-comparable` (reason says which);
@@ -91,12 +94,19 @@ export const PROFILE_WINDOW_S = 10;
 export const PIXEL_CAPTURE_S = 5;
 
 /**
- * A run whose within-arm session spread exceeds this multiple of the floor pool's own spread is not comparable with that floor.
- * Review asked for 1.5; the calibration (tools/perf-ab.selftest.ts, PERF_AB_REGIME) measured that limit false-alarming on 27.8% of null runs from the pool's
- * OWN regime (3 sessions per arm give a noisy spread estimate), against 7.2% at 2.0 and 1.8% at 2.5 (measured with the first build's 10-session pool; 2.6% at 2.0 with the 20-session pool). At 2.0 the guard still fires on about 60% of runs whose session
- * sd is doubled; the doubled-sd false-positive rate with the shipped 2.0 / 1.0 is 7.3% [5.3, 10.1], so the guard is what covers a much noisier regime. One constant: 1.5 is a one-line change.
+ * The ratio over which the `reject` and `defer` regime modes act (the shipped `scale` mode does not use it). Review round 2 compared the modes by simulation
+ * (tools/perf-ab.selftest.ts, 1500 trials per noisier regime, numbers in the README): reject 2.0 left 8.7% false positives per run among the REPORTED verdicts at
+ * 2x session sd (a rejected run is dropped from the denominator but the survivors are the unlucky ones), and no limit fixed that.
  */
 export const REGIME_RATIO_MAX = 2.0;
+/**
+ * The regime mode the procedure runs with (see RegimeMode), chosen by simulation (review round 2, priority order: false positives among reported verdicts at 2x
+ * and 1.5x session sd at most 5% per run; false-flag rate in the normal regime at most about 5%; power at +3 ms in the normal regime at least about 70%).
+ * `scale` meets all three (3.3% / 2.9%, 0%, 71.5%); the others tried are in the README.
+ */
+export const REGIME_MODE: RegimeMode = 'scale';
+/** In a `scale` mode the floor is left alone while armSpread / poolSpread is within this. */
+export const REGIME_SCALE_DEAD = 1.0;
 
 export type AbVerdict = Verdict | 'screened-out' | 'undecided (budget)' | 'undecided (interrupted)';
 export type Side = 'base' | 'cand';
@@ -176,6 +186,16 @@ export function runWallEstimateMin(scenarios: readonly Pick<PerfScenario, 'measu
 // ---------------------------------------------------------------------------------------------------------------------
 // One look
 
+/**
+ * How a look reacts to a run noisier than the pool the floor came from (the "regime"):
+ *  - `off`: no reaction (the plain rules);
+ *  - `reject`: a decided timing verdict from a run over the limit is `not-comparable (floor regime)` (the first build's guard);
+ *  - `scale`: the floor is multiplied by max(1, ratio / regimeDead) at every look, so the bars rise with the run's own noise (never below the stored floor);
+ *  - `defer`: at an interim look a decided timing verdict from a run over the limit is NOT taken ("add a pair"); at the final look it is `not-comparable`;
+ *  - `scale+defer`: both.
+ */
+export type RegimeMode = 'off' | 'reject' | 'scale' | 'defer' | 'scale+defer';
+
 export interface LookInput {
   base: number[][];
   cand: number[][];
@@ -187,14 +207,17 @@ export interface LookInput {
   finalMult: number;
   seed: number;
   iters: number;
-  /** The floor pool's own spread (perf-floor impliedSpread). Absent: no regime guard. */
+  /** The floor pool's own spread (perf-floor impliedSpread). Absent: no regime handling. */
   impliedSpread?: number | null;
-  /** The regime limit (default REGIME_RATIO_MAX). */
+  regimeMode?: RegimeMode;
+  /** The ratio over which `reject` / `defer` act (default REGIME_RATIO_MAX). */
   regimeMax?: number;
+  /** `scale` leaves the floor alone while the ratio is within this (default REGIME_SCALE_DEAD). */
+  regimeDead?: number;
 }
 
 export interface LookOutput {
-  /** The plain perf-stats comparison (the floor as stored). */
+  /** The perf-stats comparison against the floor as used at this look (scaled in a `scale` mode). */
   stat: StatResult;
   decided: boolean;
   verdict: Verdict | null;
@@ -202,26 +225,35 @@ export interface LookOutput {
   /** Pooled within-arm spread of session medians (perf-stats pooledArmSpread) and its ratio to the floor pool's spread. */
   armSpread: number;
   regimeRatio: number | null;
+  /** The factor the stored floor was multiplied by at this look (1 unless a `scale` mode applied). */
+  floorScale: number;
 }
 
 /**
- * One look. The decision rules are in the file header; on top of them, a decided TIMING verdict (not the pixel ones, not an already-not-comparable one)
- * is replaced by not-comparable when the run's within-arm spread is more than REGIME_RATIO_MAX times the spread of the pool the floor came from: the floor
- * would then be too optimistic for this run's noise and a decisive verdict could not be trusted. Undecided looks are not guarded (more sessions follow).
+ * One look. The decision rules are in the file header; on top of them the regime mode (RegimeMode) reacts to a run whose within-arm spread differs from the
+ * spread of the pool the floor came from. Only TIMING verdicts are touched (not the pixel ones, not an already-not-comparable one).
  */
 export function decideLook(i: LookInput): LookOutput {
-  const out = decideCore(i);
+  const mode = i.regimeMode ?? REGIME_MODE;
   const armSpread = pooledArmSpread([i.base, i.cand]);
   const regimeRatio = i.impliedSpread && i.impliedSpread > 0 ? armSpread / i.impliedSpread : null;
+  const scaling = (mode === 'scale' || mode === 'scale+defer') && regimeRatio !== null;
+  const floorScale = scaling ? Math.max(1, regimeRatio! / (i.regimeDead ?? REGIME_SCALE_DEAD)) : 1;
+  const out = decideCore(floorScale === 1 ? i : { ...i, floor: { ...i.floor, value: i.floor.value * floorScale } });
   const timing = out.verdict === 'improved' || out.verdict === 'regressed' || out.verdict === 'neutral';
   const limit = i.regimeMax ?? REGIME_RATIO_MAX;
-  if (out.decided && timing && regimeRatio !== null && regimeRatio > limit) {
-    return { ...out, verdict: 'not-comparable', why: `floor regime: the sessions' own spread (${armSpread.toFixed(3)} ms) is ${regimeRatio.toFixed(2)}x the spread of the pool the floor came from (${i.impliedSpread!.toFixed(3)} ms), over the ${limit}x limit`, armSpread, regimeRatio };
+  const over = out.decided && timing && regimeRatio !== null && regimeRatio > limit;
+  const why = `the sessions' own spread (${armSpread.toFixed(3)} ms) is ${regimeRatio?.toFixed(2)}x the spread of the pool the floor came from (${i.impliedSpread?.toFixed(3)} ms), over the ${limit}x limit`;
+  if (over && (mode === 'reject' || ((mode === 'defer' || mode === 'scale+defer') && i.final))) {
+    return { ...out, verdict: 'not-comparable', why: `floor regime: ${why}`, armSpread, regimeRatio, floorScale };
   }
-  return { ...out, armSpread, regimeRatio };
+  if (over && (mode === 'defer' || mode === 'scale+defer')) {
+    return { ...out, decided: false, verdict: null, why: `deferred: ${why}; adding a pair`, armSpread, regimeRatio, floorScale };
+  }
+  return { ...out, armSpread, regimeRatio, floorScale };
 }
 
-function decideCore(i: LookInput): Omit<LookOutput, 'armSpread' | 'regimeRatio'> {
+function decideCore(i: LookInput): Omit<LookOutput, 'armSpread' | 'regimeRatio' | 'floorScale'> {
   const opts = { seed: i.seed, iters: i.iters, pixels: i.pixels };
   const stat = compareArms(i.base, i.cand, i.floor, opts);
   if (stat.verdict === 'not-comparable') return { stat, decided: true, verdict: 'not-comparable', why: stat.reason ?? 'not comparable' };
@@ -293,9 +325,11 @@ export interface AbConfig {
   bootIters: number;
   interimMult: number;
   finalMult: number;
-  /** The regime-guard ratio limit (default REGIME_RATIO_MAX). */
+  /** The regime handling (default REGIME_MODE, REGIME_RATIO_MAX, REGIME_SCALE_DEAD). */
+  regimeMode?: RegimeMode;
   regimeMax?: number;
-  /** Constant estimate of one session's wall ms before any is observed (default from the scenarios' measure windows). */
+  regimeDead?: number;
+  /** Estimate of one session's wall ms before any is observed. Default: the mean A/A session wall stored in the floor files (a measurement), else from the scenarios' measure windows. */
   estimateSessionMs?: number;
   /** Skip the per-phase breakdown (a bootstrap per phase): the calibration simulation does not read it. */
   skipPhases?: boolean;
@@ -308,11 +342,16 @@ export interface AbDeps {
   /** The machine part of every floor key (perf-floor machineFingerprint), the build-environment part (buildEnvHash) and the hash of a scenario's settings. */
   machine: string;
   buildEnv: string;
+  /** The origin (scheme, host, port) this run's page is served from; a stored floor from another origin is not comparable (the browser's caches are per origin). */
+  origin: string;
   settingsHash: (s: PerfScenario) => string;
   /** Percent of (unmasked) pixels that differ between two captures. */
   comparePixels: (a: Buffer, b: Buffer) => number;
   screen?: ScreenDeps;
-  /** Runs once, after the floors and the screening, right before the first session (the CLI builds the shas and starts the static server here). */
+  /**
+   * Runs once, after the floors and BEFORE the screening and every session: the CLI builds the shas here. Builds take only the per-sha build lock, never the
+   * live-stack lock or a preflight, so no live measurement slot is held while they run (each session and the screening child take their own).
+   */
   beforeSessions?: () => Promise<void>;
   now: () => Date;
   /** Monotonic-enough ms clock the budget is measured with (default Date.now). */
@@ -330,18 +369,20 @@ export interface AbScenarioResult {
   sessionsPerArm: number;
   /** The primary metric (per-frame work): the plain perf-stats comparison at the last look. Absent when fewer than 3 sessions per arm ran. */
   frame?: StatResult;
-  /** The smallest effect this run can resolve: the final-look bar, finalMult x the stored floor (ms per frame). A neutral verdict says nothing below it. */
+  /** The smallest effect this run can resolve: the final-look bar, FINAL_FLOOR_MULT (1.0) x the floor in force at the last look (ms per frame; the stored floor, times floorScale when the regime mode scaled it). A neutral verdict says nothing below it. */
   minDetectableMs?: number;
   /** Pooled within-arm spread of session medians at the last look, the spread of the pool the floor came from, and their ratio (the regime guard). */
   armSpread?: number;
   impliedSpread?: number | null;
   regimeRatio?: number | null;
+  /** The factor the stored floor was multiplied by at the last look (1 unless the regime mode scales it). */
+  floorScale?: number;
   phases?: Record<string, PhaseDelta>;
   /** One capture per arm: indicative, not a statistic. */
   profileMovers?: ProfileMover[];
   pixels?: { diffPct: number; aaFloorPct: number | null; maskedPct: { base: number; cand: number } };
   screen?: { ablation: string; costMs: number; costCi95: [number, number]; minTargetMs: number; source: string };
-  floor?: { key: string; value: number; pairs: number; sessionsPerArm: number; startedAt: string };
+  floor?: { key: string; value: number; pairs: number; sessionsPerArm: number; startedAt: string; origin: string | null };
   /** Counts of the last base and candidate session: context only, never cost. */
   context?: { base: Record<string, unknown>; cand: Record<string, unknown> };
   decidedAtSessionsPerArm?: number;
@@ -356,6 +397,8 @@ export interface AbResult {
   base: string;
   cand: string;
   at: string;
+  /** The origin the page was served from (the floors it was compared with came from the same one). */
+  origin: string;
   options: { startSessions: number; maxSessions: number; budgetMin: number; screen: string | null; minTargetMs: number; noPixels: boolean; interimFloorMult: number; finalFloorMult: number; seed: number };
   verdict: AbVerdict;
   scenarios: Record<string, AbScenarioResult>;
@@ -370,7 +413,8 @@ const NOTES = [
   'deltaMs is candidate minus base in ms per frame of the primary metric (per-frame WORK time, the frame phases summed): NEGATIVE means the candidate is faster.',
   'every number is perf-stats: the CI resamples whole SESSIONS, and a verdict needs the CI to exclude 0 AND |delta| above the stored A/A floor.',
   'sessions run in the ABBA sequence in pairs; the run starts at 3 per arm and adds one pair at a time while undecided. Interim looks use floor x the calibrated interim multiplier and the last allowed look floor x the final multiplier (optional stopping inflates false positives; the multipliers also absorb the floor pool\'s estimation error).',
-  'minDetectableMs is the final-look bar (final multiplier x floor): a neutral verdict cannot resolve effects below it, and the screening ablate (slice noise inside one session) resolves much smaller costs than this A/B does.',
+  'minDetectableMs is the final-look bar (FINAL_FLOOR_MULT, 1.0, x the floor in force: the stored floor times floorScale when the run was noisier than the pool the floor came from): a neutral verdict cannot resolve effects below it, and the screening ablate (slice noise inside one session) resolves much smaller costs than this A/B does.',
+  'floorScale is max(1, armSpread / the floor pool\'s spread) at the last look: a run whose sessions are noisier than the A/A pool its floor came from judges against a proportionally higher floor instead of the optimistic stored one.',
   'the calibrated false-positive bound (tools/perf-ab.selftest.ts) covers the PERF path only; pixels-changed has its own A/A p99 floor and is not part of that bound.',
   'the CPU profile and the pixel capture happen once per arm (first session of each). profileMovers is one capture per arm: indicative, not a statistic.',
   'counts under context are never cost.',
@@ -426,6 +470,11 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
       log(`[perf-ab] ${s.name}: not-comparable (${res[s.name].reason})`);
       continue;
     }
+    if (file.origin !== deps.origin) {
+      res[s.name] = { verdict: 'not-comparable', reason: `origin changed: the floor was measured from ${file.origin ?? 'an unrecorded origin'}, this run serves the page from ${deps.origin} (the browser's caches are per origin; free the port or rebuild the floor with --aa)`, sessionsPerArm: 0 };
+      log(`[perf-ab] ${s.name}: not-comparable (${res[s.name].reason})`);
+      continue;
+    }
     if (!cfg.noPixels && file.pixelAaFloorPct === null) {
       res[s.name] = { verdict: 'not-comparable', reason: 'no pixel floor: the stored A/A floor has no pixel floor (it was built with --no-pixels or has too few captures); rebuild it with --aa, or pass --no-pixels to skip the pixel check', sessionsPerArm: 0 };
       log(`[perf-ab] ${s.name}: not-comparable (${res[s.name].reason})`);
@@ -435,7 +484,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
     live.add(s.name);
     res[s.name] = {
       verdict: 'neutral', reason: '', sessionsPerArm: 0, minDetectableMs: cfg.finalMult * file.floor.value, impliedSpread: file.impliedSpread,
-      floor: { key, value: file.floor.value, pairs: file.floor.pairs, sessionsPerArm: file.floor.sessionsPerArm, startedAt: file.startedAt },
+      floor: { key, value: file.floor.value, pairs: file.floor.pairs, sessionsPerArm: file.floor.sessionsPerArm, startedAt: file.startedAt, origin: file.origin },
     };
   }
 
@@ -447,7 +496,9 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
   const refFp = new Map<string, Fingerprint | null>();
   const pixelEv: Record<string, { baseAt: Buffer; candAt: Buffer; masked: { base: number; cand: number } } | undefined> = {};
   const profiles: Record<string, { base?: Record<string, number>; cand?: Record<string, number> }> = {};
-  let maxSessionMs = cfg.estimateSessionMs ?? sessionWallEstimateS(sc, {}) * 1000;
+  // The first estimate of one session's wall: the caller's, else the slowest MEASURED A/A session mean stored in the floors, else the constants' estimate.
+  const measured = [...floors.values()].map((f) => f.file.sessionWallMs).filter((x): x is number => typeof x === 'number' && x > 0);
+  let maxSessionMs = cfg.estimateSessionMs ?? (measured.length ? Math.max(...measured) : sessionWallEstimateS(sc, {}) * 1000);
   const scenByName = new Map(sc.map((s) => [s.name, s]));
   const seriesOf = (arm: SessionRun[], name: string): number[][] => arm.map((r) => r.scenarios[name].workFrames);
 
@@ -480,7 +531,10 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
   };
 
   try {
-    // 2. screening
+    // 2. prepare (builds) before any live slot: the screening child and every session take the live-stack lock themselves
+    if (live.size) await deps.beforeSessions?.();
+
+    // 3. screening
     if (cfg.screen && live.size) {
       const sd = deps.screen;
       if (!sd) throw new Error('--screen needs screening deps');
@@ -508,11 +562,10 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
       }
     }
 
-    // 3. sessions
+    // 4. sessions
     let pair = 0;
     let perArm = 0;
     if (live.size) {
-      await deps.beforeSessions?.();
       stoppedBy = 'max-sessions';
       const arms = { base, cand };
       for (;;) {
@@ -566,13 +619,15 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
           const fl = floors.get(name)!;
           const out = decideLook({
             base: seriesOf(base, name), cand: seriesOf(cand, name), floor: fl.floor, pixels: pixelsOf(name), final: finalLook,
-            interimMult: cfg.interimMult, finalMult: cfg.finalMult, seed: cfg.seed, iters: cfg.bootIters, impliedSpread: fl.file.impliedSpread, regimeMax: cfg.regimeMax,
+            interimMult: cfg.interimMult, finalMult: cfg.finalMult, seed: cfg.seed, iters: cfg.bootIters, impliedSpread: fl.file.impliedSpread, regimeMode: cfg.regimeMode, regimeMax: cfg.regimeMax, regimeDead: cfg.regimeDead,
           });
           const d = res[name];
           d.frame = out.stat;
           d.sessionsPerArm = perArm;
           d.armSpread = out.armSpread;
           d.regimeRatio = out.regimeRatio;
+          d.floorScale = out.floorScale;
+          d.minDetectableMs = cfg.finalMult * fl.floor.value * out.floorScale;
           if (out.decided) {
             live.delete(name);
             d.verdict = out.verdict!;
@@ -634,7 +689,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
 
   const verdicts = sc.map((s) => res[s.name].verdict);
   const result: AbResult = {
-    schema: AB_SCHEMA, kind: 'ab', label: cfg.label, base: cfg.base, cand: cfg.cand, at: now.toISOString(),
+    schema: AB_SCHEMA, kind: 'ab', label: cfg.label, base: cfg.base, cand: cfg.cand, at: now.toISOString(), origin: deps.origin,
     options: { startSessions: cfg.startSessions, maxSessions: cfg.maxSessions, budgetMin: cfg.budgetMs / 60000, screen: cfg.screen ?? null, minTargetMs: cfg.minTargetMs, noPixels: cfg.noPixels, interimFloorMult: cfg.interimMult, finalFloorMult: cfg.finalMult, seed: cfg.seed },
     verdict: overallVerdict(verdicts), scenarios: res, sessions: sessionsLog,
     budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy }, interrupted, notes: NOTES,
@@ -668,6 +723,7 @@ export interface AaResult {
   label: string;
   base: string;
   at: string;
+  origin: string;
   floors: Record<string, { key: string; sessions: number; floor: NoiseFloor | null; pixelAaFloorPct: number | null; extended: boolean; impliedSpread: number | null; dropped: { index: number; reason: string }[] }>;
   sessions: { index: number; wallMs: number }[];
   budget: { budgetMs: number; spentMs: number; stoppedBy: 'pool-full' | 'budget' | 'interrupted' };
@@ -700,7 +756,8 @@ export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'compar
     const parts: FloorKeyParts = { machine: deps.machine, scenario: s.name, settingsHash: deps.settingsHash(s), buildEnv: deps.buildEnv, sessionsPerArm: cfg.sessionsPerArm };
     const key = floorKey(parts);
     const existing = readSafe(key);
-    const keep = !!existing && floorStatus(existing, now).state !== 'stale';
+    const keep = !!existing && floorStatus(existing, now).state !== 'stale' && existing.origin === deps.origin;
+    if (existing && existing.origin !== deps.origin) log(`[perf-ab --aa] ${s.name}: the stored floor came from ${existing.origin ?? 'an unrecorded origin'}, this run serves ${deps.origin}: rebuilding from scratch`);
     plan.set(s.name, { parts, key, keep, ref: keep ? existing!.refFingerprint : null });
   }
   const have = Math.min(...sc.map((s) => (plan.get(s.name)!.keep ? readSafe(plan.get(s.name)!.key)!.sessions.length : 0)));
@@ -755,10 +812,12 @@ export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'compar
   for (const s of sc) {
     const p = plan.get(s.name)!;
     const mine = kept.get(s.name)!.map((j) => fresh[j]);
+    // The wall of EVERY session this call ran counts toward the mean (a dropped one took the time too).
+    const wallMs = sessionsLog.map((x) => x.wallMs);
     floorsOut[s.name] = await lockOf(p.key, async () => {
       // Read-modify-write: re-read under the lock, another --aa may have extended the pool since the plan was made.
       const existing = readSafe(p.key);
-      const keep = !!existing && floorStatus(existing, now).state !== 'stale';
+      const keep = !!existing && floorStatus(existing, now).state !== 'stale' && existing.origin === deps.origin;
       const poolStart = keep ? existing!.sessions.length : 0;
       if (mine.length === 0 && existing) {
         return { key: p.key, sessions: existing.sessions.length, floor: existing.floor, pixelAaFloorPct: existing.pixelAaFloorPct, extended: keep, impliedSpread: existing.impliedSpread, dropped: dropped.get(s.name)! };
@@ -771,13 +830,13 @@ export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'compar
       const got = pngs.filter((x): x is Buffer => !!x);
       const diffs: number[] = [];
       for (let a = 0; a < got.length; a++) for (let b = a + 1; b < got.length; b++) diffs.push(deps.comparePixels(got[a], got[b]));
-      const file = buildFloorFile({ parts: p.parts, existing, now, newSessions, pixelPairDiffs: diffs, seed: cfg.seed, refFingerprint: ref.get(s.name) ?? null });
+      const file = buildFloorFile({ parts: p.parts, existing: keep ? existing : null, now, newSessions, pixelPairDiffs: diffs, seed: cfg.seed, refFingerprint: ref.get(s.name) ?? null, origin: deps.origin, wallMs });
       if (newSessions.length > 0 || !existing) deps.floors.write(file);
       log(`[perf-ab --aa] ${s.name}: ${file.sessions.length} pooled sessions, floor ${file.floor ? file.floor.value.toFixed(3) + ' ms' : 'not yet (needs ' + DEFAULT_MIN_AA_PAIRS + ' distinct splits)'}, pixel floor (p99) ${file.pixelAaFloorPct === null ? 'none' : file.pixelAaFloorPct.toFixed(4) + ' %'}`);
       return { key: p.key, sessions: file.sessions.length, floor: file.floor, pixelAaFloorPct: file.pixelAaFloorPct, extended: keep, impliedSpread: file.impliedSpread, dropped: dropped.get(s.name)! };
     });
   }
-  const result: AaResult = { schema: AB_SCHEMA, kind: 'aa', label: cfg.label, base: cfg.base, at: now.toISOString(), floors: floorsOut, sessions: sessionsLog, budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy }, interrupted };
+  const result: AaResult = { schema: AB_SCHEMA, kind: 'aa', label: cfg.label, base: cfg.base, at: now.toISOString(), origin: deps.origin, floors: floorsOut, sessions: sessionsLog, budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy }, interrupted };
   return { result, exitCode: interrupted ? interrupted.exitCode : Object.values(floorsOut).every((f) => f.floor) ? 0 : 3 };
 }
 

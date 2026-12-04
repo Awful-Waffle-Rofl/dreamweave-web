@@ -271,7 +271,7 @@ function aaStore(dir: string): AaStore {
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   let o: AbOptions;
-  try { o = parseArgs(argv); } catch (e) { log(`[perf-ab] ${(e as Error).message}`); log('usage: perf-ab --base <rev> --cand <rev> [--scenarios smoke|a,b] [--screen <ablation>] [--sessions 3] [--max-sessions 6] [--budget-min 20] | --aa --base <rev> [--pool 10]'); return EXIT_USAGE; }
+  try { o = parseArgs(argv); } catch (e) { log(`[perf-ab] ${(e as Error).message}`); log('usage: perf-ab --base <rev> --cand <rev> [--scenarios smoke|a,b] [--screen <ablation>] [--sessions 3] [--max-sessions 6] [--budget-min 35] | --aa --base <rev> [--pool 20]'); return EXIT_USAGE; }
   const repoRoot = resolve(import.meta.dirname, '..');
   const scenarios: PerfScenario[] = o.scenarios.map((n) => loadScenario(n));
   const dir = join(o.runsDir, o.label);
@@ -283,15 +283,20 @@ export async function main(argv: string[]): Promise<number> {
     candSha = o.cand ? await resolveSha(o.cand, { repoRoot, exec: realExec }) : baseSha;
   } catch (e) { log(`[perf-ab] ${(e as Error).message}`); return EXIT_USAGE; }
 
-  let server: import('./lib/static-server.ts').StaticServer | null = null;
+  // The static server starts BEFORE the procedure so that its origin is known when the floors are compared (a floor measured from another origin is not
+  // comparable: the browser's caches are per origin). Its root is swapped to the session's build; until then it serves the (empty) builds directory.
+  mkdirSync(o.buildsDir, { recursive: true });
+  let server: import('./lib/static-server.ts').StaticServer;
+  try { server = await startOnFreePort(o.port, o.buildsDir); } catch (e) { log(`[perf-ab] ${(e as Error).message}`); return 2; }
+  const origin = new URL(server.url).origin;
+  log(`[perf-ab] static server ${server.url} (origin ${origin})`);
+  // Builds run BEFORE any live measurement slot (perf-ab-lib runAb calls this ahead of the screening and the sessions) and outside the live-stack lock: they take only
+  // the per-sha build lock (build-cache), and each session or screening child takes the live lock and a preflight itself.
   const prepare = async (): Promise<void> => {
-    // Builds run under the per-sha build lock (build-cache), outside the live measurement lock: each session takes that one itself.
     for (const rev of new Set([baseSha, candSha])) await ensureBuild(rev, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log });
-    server = await startOnFreePort(o.port, buildDirOf(baseSha, o.buildsDir));
-    log(`[perf-ab] static server ${server.url}`);
   };
   const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
-  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server!.setRoot(d), serverUrl: () => server!.url, log, live: () => liveOptsFor(argv, server ? server.url : null) });
+  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server.setRoot(d), serverUrl: () => server.url, log, live: () => liveOptsFor(argv, server.url) });
   // Save the pixel captures next to the result as they arrive.
   const runSession: SessionRunner = async (req) => {
     const run = await live(req);
@@ -302,7 +307,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     return run;
   };
-  const common = { scenarios, runSession, machine: m.fingerprint, buildEnv: buildEnvHash(), settingsHash, comparePixels: comparePngs, beforeSessions: prepare, now: () => new Date(), log };
+  const common = { scenarios, runSession, machine: m.fingerprint, buildEnv: buildEnvHash(), origin, settingsHash, comparePixels: comparePngs, beforeSessions: prepare, now: () => new Date(), log };
   try {
     mkdirSync(dir, { recursive: true });
     if (o.aa) {
@@ -328,7 +333,7 @@ export async function main(argv: string[]): Promise<number> {
     if (e instanceof RunStop) { log(`[perf-ab] stopped: ${e.message}`); return e.exitCode; }
     throw e;
   } finally {
-    if (server) await (server as import('./lib/static-server.ts').StaticServer).close();
+    await server.close();
   }
 }
 

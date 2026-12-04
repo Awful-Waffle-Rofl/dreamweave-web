@@ -9,8 +9,8 @@
  * window are separate: sampling perturbs timing.
  *
  * This file is composition over merged, separately tested pieces (perf-scenario, perf-frame-recorder, perf-profile-lib, population, perf-pixels,
- * perf-preflight, game-session) plus the browser. It has no unit test of its own: its first run is perf-ab's first live run, which the orchestrator
- * does. Verified by reading, not by execution: that a static production build loads game files through the DreamWeave import on the local stack
+ * perf-preflight, game-session) plus the browser. The browser part (`liveSessionBody`) has no unit test: its first run is perf-ab's first live run, which the
+ * orchestrator does. The runner around it (lock + preflight options per session, AC_BASE set and restored, errors) is tested through the `body` and `runLive` seams. Verified by reading, not by execution: that a static production build loads game files through the DreamWeave import on the local stack
  * (the plan's "static serving unproven" risk). `--serve dev` is the plan's fallback and is not implemented.
  */
 import { type Page } from 'playwright';
@@ -38,6 +38,9 @@ export interface LiveRunnerDeps {
   log: (s: string) => void;
   /** Extra preflight / lock options, read at each session (the CLI needs the static server's port, known only after it starts). */
   live?: () => PreflightOpts & LockOpts;
+  /** Test seams: the browser part of a session, and the lock-then-preflight wrapper (default perf-preflight runLive). */
+  body?: (a: SessionBodyArgs) => Promise<SessionRun>;
+  runLive?: typeof runLive;
 }
 
 const asPerfPage = (page: Page): PerfPage => ({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) });
@@ -81,32 +84,59 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
   return data;
 }
 
+export interface SessionBodyArgs {
+  req: SessionRequest;
+  dir: string;
+  deps: LiveRunnerDeps;
+}
+
+/** The browser part of one live session (login, scenarios, captures). Overridable in `LiveRunnerDeps.body` so the runner's lock, env and ports handling is testable without a browser. */
+export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Promise<SessionRun> {
+  const t0 = Date.now();
+  const { closeOwnPageWithBrowser, enterWorld, gameUrl, paramArgs, sessionArgs, withToolDiagnostics } = await import('./game-session.ts');
+  const first = req.scenarios[0];
+  const base = gameUrl({ role: 'perf', cb: 'perf-ab', params: [] });
+  const params = withToolDiagnostics(base, [['degmul', String(first.pins.degmul)], ['renderAdapt', String(first.pins.renderAdapt)], ...paramArgs()]);
+  const url = gameUrl({ role: 'perf', cb: 'perf-ab', params });
+  const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ab', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
+  closeOwnPageWithBrowser(browser, page);
+  try {
+    const symbolicator = Symbolicator.fromDir(dir);
+    const scenarios: Record<string, SessionScenarioData> = {};
+    for (const s of req.scenarios) scenarios[s.name] = await measureScenario(page, s, req, symbolicator, deps.log);
+    return { scenarios, wallMs: Date.now() - t0, note: { side: req.side, index: req.index, sha: req.sha } };
+  } finally {
+    await browser.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Run `fn` with AC_BASE pointing at the static server (game-session's gameUrl reads it) and put AC_BASE back afterwards, whatever happens. It must be restored:
+ * the preflight's own-port list (perf-ablate ownPorts) reads AC_BASE as the GAME STACK's port, so a leftover static-server URL from session 1 made
+ * session 2's preflight exclude the static port instead of the stack port (a Vite stack on 3215 then showed as busy and the run skipped).
+ */
+export async function withAcBase<T>(url: string, fn: () => Promise<T>): Promise<T> {
+  const had = Object.prototype.hasOwnProperty.call(process.env, 'AC_BASE');
+  const prev = process.env.AC_BASE;
+  process.env.AC_BASE = url;
+  try { return await fn(); } finally { if (had) process.env.AC_BASE = prev; else delete process.env.AC_BASE; }
+}
+
 /** The live SessionRunner: one login per call, under the live-stack lock and a fresh preflight. */
 export function makeLiveSessionRunner(deps: LiveRunnerDeps): SessionRunner {
+  const body = deps.body ?? liveSessionBody;
+  const runLiveFn = deps.runLive ?? runLive;
   return async (req: SessionRequest): Promise<SessionRun> => {
     let out: SessionRun | undefined;
     let thrown: unknown;
-    const code = await runLive(async () => {
-      const t0 = Date.now();
+    // `live()` is read HERE, before the session sets AC_BASE, so it sees the caller's own environment (the stack's port) on every session.
+    const code = await runLiveFn(async () => {
       const dir = deps.buildDirOf(req.sha);
       deps.setServerRoot(dir);
-      const { closeOwnPageWithBrowser, enterWorld, gameUrl, paramArgs, sessionArgs, withToolDiagnostics } = await import('./game-session.ts');
-      process.env.AC_BASE = deps.serverUrl();
-      const first = req.scenarios[0];
-      const base = gameUrl({ role: 'perf', cb: 'perf-ab', params: [] });
-      const params = withToolDiagnostics(base, [['degmul', String(first.pins.degmul)], ['renderAdapt', String(first.pins.renderAdapt)], ...paramArgs()]);
-      const url = gameUrl({ role: 'perf', cb: 'perf-ab', params });
-      const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ab', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
-      closeOwnPageWithBrowser(browser, page);
       try {
-        const symbolicator = Symbolicator.fromDir(dir);
-        const scenarios: Record<string, SessionScenarioData> = {};
-        for (const s of req.scenarios) scenarios[s.name] = await measureScenario(page, s, req, symbolicator, deps.log);
-        out = { scenarios, wallMs: Date.now() - t0, note: { side: req.side, index: req.index, sha: req.sha } };
+        out = await withAcBase(deps.serverUrl(), () => body({ req, dir, deps }));
         return 0;
-      } catch (e) { thrown = e; return 1; } finally {
-        await browser.close().catch(() => undefined);
-      }
+      } catch (e) { thrown = e; return 1; }
     }, { ...(deps.live?.() ?? {}), waitSecs: req.lockWaitSecs });
     if (thrown) throw thrown;
     if (code !== 0 || !out) throw new RunStop(code, code === 10 ? 'the preflight skipped (the owner is active, or the stack is busy): see the reasons above' : `the live session did not run (exit ${code})`);

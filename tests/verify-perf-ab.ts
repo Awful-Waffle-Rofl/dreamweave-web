@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
 import {
-  AbConfig, AbDeps, DEFAULT_AA_BUDGET_MIN, DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_RATIO_MAX, RunStop, START_SESSIONS, decideLook, formatReport, overallVerdict, pairOrder, pickLatestAblate, runAa, runAb,
+  AbConfig, AbDeps, DEFAULT_AA_BUDGET_MIN, DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_MODE, REGIME_RATIO_MAX, RunStop, START_SESSIONS, decideLook, formatReport, overallVerdict, pairOrder, pickLatestAblate, runAa, runAb,
   runWallEstimateMin, seriesOfFrames, sessionWallEstimateS,
   type ScreenDeps, type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
 } from '../tools/lib/perf-ab-lib.ts';
@@ -20,6 +20,7 @@ import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-l
 import { ensureBuild, resolveSha, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
 import { comparePngs, encodeCapture } from '../tools/lib/perf-pixels.ts';
+import { makeLiveSessionRunner, withAcBase } from '../tools/lib/perf-ab-session.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { median, mulberry32, percentile } from '../tools/lib/perf-stats.ts';
 import { EXIT_USAGE, liveOptsFor, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
@@ -28,6 +29,7 @@ import { makeRig } from './_harness/perfRecorderRig.ts';
 const rig = makeRig();
 const SC = [loadScenario('holtburg-town-view'), loadScenario('holtburg-away')];
 const NOW = new Date('2026-12-04T12:00:00Z');
+const ORIGIN = 'http://127.0.0.1:3290';
 const FP = { radiusM: 60, total: 20, byWcid: { '1': 20 }, posHash: 'x' };
 
 function gauss(rnd: () => number): number { return Math.sqrt(-2 * Math.log(Math.max(rnd(), 1e-12))) * Math.cos(2 * Math.PI * rnd()); }
@@ -44,7 +46,7 @@ function makeFloor(name: string, ageDays = 0, n = START_SESSIONS): FloorFile {
   const rnd = mulberry32(4242);
   const sessions = Array.from({ length: 10 }, () => ({ median: median(recorded(14, gauss(rnd), 1 + Math.floor(rnd() * 1e6)).workFrames), at: NOW.toISOString(), sha: 'b' }));
   const sc = SC.find((s) => s.name === name)!;
-  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), buildEnv: 'be', sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5 });
+  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), buildEnv: 'be', sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5, origin: ORIGIN });
   if (ageDays) { f.startedAt = new Date(NOW.getTime() - ageDays * 86_400_000).toISOString(); }
   return f;
 }
@@ -81,7 +83,7 @@ const CFG: AbConfig = {
 function deps(f: Fake, o: Partial<Omit<AbDeps, 'floors'>> & { floors?: FloorFile[] } = {}): AbDeps {
   const { floors, ...rest } = o;
   return {
-    scenarios: SC, runSession: f.runner, floors: memoryFloorStore(floors ?? FLOORS), machine: 'm', buildEnv: 'be', settingsHash,
+    scenarios: SC, runSession: f.runner, floors: memoryFloorStore(floors ?? FLOORS), machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash,
     comparePixels: (a, b) => (a.equals(b) ? 0 : 5), now: () => NOW, log: () => undefined, ...rest,
   };
 }
@@ -354,7 +356,7 @@ describe('--aa', () => {
     const pngs = new Map<string, Buffer>();
     return Object.assign(s, { readPng: (k: string, i: number) => pngs.get(`${k}/${i}`) ?? null, writePng: (k: string, i: number, b: Buffer) => { pngs.set(`${k}/${i}`, b); }, pngs });
   };
-  const aaDeps = (f: Fake, store: ReturnType<typeof aaStore>) => ({ scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: (a: Buffer, b: Buffer) => (a.equals(b) ? 0 : 2), now: () => NOW, log: () => undefined });
+  const aaDeps = (f: Fake, store: ReturnType<typeof aaStore>) => ({ scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: (a: Buffer, b: Buffer) => (a.equals(b) ? 0 : 2), now: () => NOW, log: () => undefined });
   const AA = { base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 };
 
   it('builds a floor from base-vs-base sessions: pool of 10, a real perf-stats floor, every session on the base sha', async () => {
@@ -669,7 +671,7 @@ describe('F3: an interrupted run still reports what it measured, with the origin
   it('runAa: RunStop(10) at session 6 still writes the partial pool, with stoppedBy interrupted and exit 10', async () => {
     const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
     const f = throwingAt(fake([0, 0]), 6, new RunStop(10, 'preflight skipped'));
-    const { result, exitCode } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    const { result, exitCode } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
     expect(exitCode).toBe(10);
     expect(result.budget.stoppedBy).toBe('interrupted');
     expect(result.interrupted?.reason).toBe('preflight skipped');
@@ -679,38 +681,73 @@ describe('F3: an interrupted run still reports what it measured, with the origin
   });
 });
 
-describe('F5: the floor regime guard', () => {
+describe('F5: noisier than the floor pool (the regime modes)', () => {
   const floor = FLOORS[0].floor!;
   const calm = [[10], [10.1], [9.9]];
-  it('a decided timing verdict from sessions much noisier than the floor pool is not-comparable (floor regime)', () => {
-    const noisy = [[10], [13], [7]], noisyC = [[50], [53], [47]]; // a huge shift: decisive on its own, so only the regime guard can stop it
-    const base = { floor, final: false, interimMult: INTERIM_FLOOR_MULT, finalMult: FINAL_FLOOR_MULT, seed: 1, iters: 200 };
+  const noisy = [[10], [13], [7]], noisyC = [[50], [53], [47]]; // a huge shift: decisive on its own, so only the regime handling can stop it
+  const common = { floor, final: false, interimMult: INTERIM_FLOOR_MULT, finalMult: FINAL_FLOOR_MULT, seed: 1, iters: 200 };
+
+  it('reject (the first build): a decided timing verdict from sessions much noisier than the pool is not-comparable (floor regime)', () => {
+    const base = { ...common, regimeMode: 'reject' as const };
     const calmOut = decideLook({ ...base, base: calm, cand: calm.map(([x]) => [x + FLOOR_VALUE * 4]), impliedSpread: 0.15 });
     expect(calmOut.verdict).toBe('regressed');
     expect(calmOut.regimeRatio).not.toBeNull();
     const out = decideLook({ ...base, base: noisy, cand: noisyC, impliedSpread: FLOORS[0].impliedSpread! * 0.2 });
-    expect(out.decided).toBe(true);
-    expect(out.verdict).toBe('not-comparable');
+    expect(out).toMatchObject({ decided: true, verdict: 'not-comparable' });
     expect(out.why).toMatch(/floor regime/);
     expect(out.regimeRatio!).toBeGreaterThan(REGIME_RATIO_MAX);
-    // with the spread the pool really had, the same data is judged normally
-    expect(decideLook({ ...base, base: noisy, cand: noisyC, impliedSpread: 3 }).verdict).toBe('regressed');
-    // and without a stored spread there is no guard
-    expect(decideLook({ ...base, base: noisy, cand: noisyC }).verdict).toBe('regressed');
+    expect(decideLook({ ...base, base: noisy, cand: noisyC, impliedSpread: 3 }).verdict).toBe('regressed'); // the spread the pool really had: judged normally
+    expect(decideLook({ ...base, base: noisy, cand: noisyC }).verdict).toBe('regressed'); // no stored spread: no handling
   });
 
-  it('runAb records armSpread, the pool spread and the ratio next to the floor, and the guard replaces a decisive verdict', async () => {
+  it('defer: an interim look over the limit adds a pair instead of deciding; the final look over the limit is not-comparable', () => {
+    const base = { ...common, regimeMode: 'defer' as const, base: noisy, cand: noisyC, impliedSpread: FLOORS[0].impliedSpread! * 0.2 };
+    const mid = decideLook(base);
+    expect(mid).toMatchObject({ decided: false, verdict: null });
+    expect(mid.why).toMatch(/deferred/);
+    expect(decideLook({ ...base, final: true })).toMatchObject({ decided: true, verdict: 'not-comparable' });
+  });
+
+  it('scale (shipped): the floor is multiplied by max(1, armSpread / pool spread) at every look, never below the stored floor, and the stat reports it', () => {
+    expect(REGIME_MODE).toBe('scale');
+    const calmOut = decideLook({ ...common, base: calm, cand: calm.map(([x]) => [x + FLOOR_VALUE * 4]), impliedSpread: 3 }); // pool far noisier than this run: no scaling
+    expect(calmOut.floorScale).toBe(1);
+    expect(calmOut.stat.noiseFloorMs).toBeCloseTo(FLOOR_VALUE, 9);
+    expect(calmOut.verdict).toBe('regressed');
+    const pool = 0.4;
+    const out = decideLook({ ...common, base: noisy, cand: noisy.map(([x]) => [x + FLOOR_VALUE * 1.2]), impliedSpread: pool });
+    expect(out.regimeRatio!).toBeCloseTo(out.armSpread / pool, 9);
+    expect(out.floorScale).toBeCloseTo(out.regimeRatio!, 9);
+    expect(out.floorScale).toBeGreaterThan(2);
+    expect(out.stat.noiseFloorMs).toBeCloseTo(FLOOR_VALUE * out.floorScale, 9);
+    // the same shift that clears the plain floor is not decisive against the scaled one (a calm run, a pool 4x calmer still)
+    const quiet = [[10], [10.2], [9.8]], shifted = quiet.map(([x]) => [x + FLOOR_VALUE * 1.5]);
+    const q = { ...common, base: quiet, cand: shifted, impliedSpread: 0.05, final: true };
+    expect(decideLook({ ...q, regimeMode: 'off' }).verdict).toBe('regressed');
+    const scaled = decideLook(q);
+    expect(scaled.floorScale).toBeGreaterThan(3);
+    expect(scaled.verdict).not.toBe('regressed');
+    // a dead zone leaves a modest excess alone
+    expect(decideLook({ ...common, base: noisy, cand: noisy, impliedSpread: pool, regimeDead: 1e6 }).floorScale).toBe(1);
+  });
+
+  it('runAb records armSpread, the pool spread, the ratio and the floor scale next to the floor; minDetectableMs follows the scaled floor', async () => {
     const tiny = FLOORS.map((fl) => ({ ...fl, impliedSpread: 0.001 }));
     const { result } = await runAb(CFG, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4]), { floors: tiny }));
-    for (const s of SC) {
-      const r = result.scenarios[s.name];
-      expect(r.verdict).toBe('not-comparable');
-      expect(r.reason).toMatch(/floor regime/);
+    for (const sc of SC) {
+      const r = result.scenarios[sc.name];
+      expect(r.verdict).not.toBe('regressed'); // the floor was scaled by the huge ratio: the shift no longer clears it
+      expect(r.floorScale).toBeGreaterThan(10);
       expect(r.armSpread).toBeGreaterThan(0);
       expect(r.impliedSpread).toBe(0.001);
+      expect(r.minDetectableMs).toBeCloseTo(FINAL_FLOOR_MULT * FLOOR_VALUE * r.floorScale!, 6);
     }
+    const rej = await runAb({ ...CFG, regimeMode: 'reject' }, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4]), { floors: tiny }));
+    expect(rej.result.scenarios[SC[0].name]).toMatchObject({ verdict: 'not-comparable' });
+    expect(rej.result.scenarios[SC[0].name].reason).toMatch(/floor regime/);
     const ok = (await runAb(CFG, deps(fake([FLOOR_VALUE * 4, FLOOR_VALUE * 4])))).result.scenarios[SC[0].name];
     expect(ok.verdict).toBe('regressed');
+    expect(ok.floorScale).toBe(1);
     expect(ok.armSpread).toBeGreaterThan(0);
     expect(ok.impliedSpread).toBe(FLOORS[0].impliedSpread);
   });
@@ -871,7 +908,7 @@ describe('F10 / F11: locks and floor files', () => {
       write: (f: FloorFile) => { writesWhileHeld.push(held.has(f.key)); mem.files.set(f.key, f); },
       lock: async <T,>(k: string, fn: () => Promise<T>): Promise<T> => { held.add(k); try { return await fn(); } finally { held.delete(k); } },
     });
-    await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
     expect(writesWhileHeld).toEqual([true, true]);
   });
 
@@ -880,7 +917,7 @@ describe('F10 / F11: locks and floor files', () => {
     const base = dirFloorStore(dir);
     const pngs = new Map<string, Buffer>();
     const store = Object.assign(base, { readPng: (k: string, i: number) => pngs.get(`${k}/${i}`) ?? null, writePng: (k: string, i: number, b: Buffer) => { pngs.set(`${k}/${i}`, b); } });
-    const run = (): Promise<unknown> => runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    const run = (): Promise<unknown> => runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
     await Promise.all([run(), run()]);
     const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     expect(store.read(key)!.sessions).toHaveLength(20);
@@ -893,7 +930,7 @@ describe('F12: the population gate applies to A/A sessions', () => {
     const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
     const drift = { ...FP, total: 40, byWcid: { '1': 40 } };
     const f = fake([0, 0], { fingerprint: (req, name) => (req.index === 3 && name === SC[0].name ? drift : FP) });
-    const { result } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    const { result } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
     const a = result.floors[SC[0].name], b = result.floors[SC[1].name];
     expect(a.sessions).toBe(9);
     expect(a.dropped).toHaveLength(1);
@@ -917,5 +954,145 @@ describe('F2: the preflight ignores the ports this run owns', () => {
     expect(liveOptsFor([], 'http://127.0.0.1:3215/', {}).ports).toEqual([9345]);
     // a static server elsewhere changes nothing
     expect(liveOptsFor([], 'http://127.0.0.1:3290/', {}).ports).toEqual([3215, 9345]);
+  });
+});
+
+describe('N1: the live runner restores AC_BASE, so every session excludes the same ports', () => {
+  const STACK = 'http://localhost:3215/';
+  const SERVER = 'http://127.0.0.1:3290/';
+  const run = (): SessionRun => ({ scenarios: {}, wallMs: 1 });
+
+  it('two sessions get the same busy-port list (the static port is excluded, the stack port is not) and AC_BASE is the static server only inside a session', async () => {
+    const saved = process.env.AC_BASE;
+    process.env.AC_BASE = STACK; // the owner's Vite stack, started before the tool
+    try {
+      const ports: number[][] = [];
+      const insideBase: (string | undefined)[] = [];
+      const runner = makeLiveSessionRunner({
+        buildDirOf: () => '/b', setServerRoot: () => undefined, serverUrl: () => SERVER, log: () => undefined,
+        live: () => liveOptsFor([], SERVER),
+        runLive: async (fn, opts) => { ports.push([...(opts?.ports ?? [])]); return fn({} as never); },
+        body: async () => { insideBase.push(process.env.AC_BASE); return run(); },
+      });
+      const req = { side: 'base', sha: 'x', index: 0, scenarios: [], profile: false, pixels: false, lockWaitSecs: 5 } as SessionRequest;
+      await runner(req);
+      expect(process.env.AC_BASE).toBe(STACK);
+      await runner({ ...req, index: 1 });
+      expect(process.env.AC_BASE).toBe(STACK);
+      // Vite 3215 is the stack the run needs (its own, excluded); Edge 9345 is a stranger's if listening
+      expect(ports).toEqual([[9345], [9345]]);
+      expect(insideBase).toEqual([SERVER, SERVER]);
+    } finally { if (saved === undefined) delete process.env.AC_BASE; else process.env.AC_BASE = saved; }
+  });
+
+  it('withAcBase restores an unset variable and a set one, also when the function throws', async () => {
+    const saved = process.env.AC_BASE;
+    try {
+      delete process.env.AC_BASE;
+      await expect(withAcBase('http://a/', async () => { expect(process.env.AC_BASE).toBe('http://a/'); throw new Error('x'); })).rejects.toThrow('x');
+      expect('AC_BASE' in process.env).toBe(false);
+      process.env.AC_BASE = 'http://orig/';
+      await withAcBase('http://a/', async () => undefined);
+      expect(process.env.AC_BASE).toBe('http://orig/');
+    } finally { if (saved === undefined) delete process.env.AC_BASE; else process.env.AC_BASE = saved; }
+  });
+
+  it('a body that throws is rethrown, and a preflight skip is a RunStop with the skip code', async () => {
+    const mk = (code: number | null, err?: Error) => makeLiveSessionRunner({
+      buildDirOf: () => '/b', setServerRoot: () => undefined, serverUrl: () => SERVER, log: () => undefined,
+      runLive: async (fn) => (code === null ? fn({} as never) : code),
+      body: async () => { if (err) throw err; return run(); },
+    });
+    const req = { side: 'base', sha: 'x', index: 0, scenarios: [], profile: false, pixels: false, lockWaitSecs: 5 } as SessionRequest;
+    await expect(mk(null, new Error('boom'))(req)).rejects.toThrow('boom');
+    await expect(mk(10)(req)).rejects.toMatchObject({ exitCode: 10 });
+  });
+});
+
+describe('N2: the page origin', () => {
+  it('a floor measured from another (or an unrecorded) origin is not-comparable (origin changed), and nobody logs in', async () => {
+    const other = FLOORS.map((fl) => ({ ...fl, origin: 'http://127.0.0.1:3291' }));
+    const g = fake([0, 0]);
+    const { result } = await runAb(CFG, deps(g, { floors: other }));
+    for (const sc of SC) {
+      expect(result.scenarios[sc.name].verdict).toBe('not-comparable');
+      expect(result.scenarios[sc.name].reason).toMatch(/origin changed.*3291.*3290/);
+    }
+    expect(g.requests).toHaveLength(0);
+    const unknown = FLOORS.map((fl) => ({ ...fl, origin: null }));
+    expect((await runAb(CFG, deps(fake([0, 0]), { floors: unknown }))).result.scenarios[SC[0].name].reason).toMatch(/origin changed.*unrecorded/);
+  });
+
+  it('result.json carries the origin and each scenario\'s floor origin; a matching floor measures normally', async () => {
+    const { result } = await runAb(CFG, deps(fake([0, 0])));
+    expect(result.origin).toBe(ORIGIN);
+    expect(result.scenarios[SC[0].name].floor!.origin).toBe(ORIGIN);
+    expect(result.verdict).toBe('neutral');
+  });
+
+  it('--aa stores the origin, and a fresh floor from another origin is rebuilt from scratch rather than extended', async () => {
+    const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
+    const mk = (origin: string, f: Fake) => runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    const a = await mk('http://127.0.0.1:3290', fake([0, 0]));
+    expect(a.result.origin).toBe('http://127.0.0.1:3290');
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)!.origin).toBe('http://127.0.0.1:3290');
+    const f2 = fake([0, 0]);
+    const b = await mk('http://127.0.0.1:3291', f2);
+    expect(f2.requests).toHaveLength(10); // a full new pool, not 0 or 2 extra sessions
+    expect(b.result.floors[SC[0].name].extended).toBe(false);
+    expect(store.read(key)!.origin).toBe('http://127.0.0.1:3291');
+    expect(store.read(key)!.sessions).toHaveLength(10);
+  });
+});
+
+describe('F1b: the measured A/A session wall feeds the budget estimate', () => {
+  it('--aa stores the mean wall of its sessions (dropped ones included) and extends it as a running mean', async () => {
+    const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
+    const mk = (pool: number, f: Fake) => runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    await mk(10, fake([0, 0], { wallMs: 100_000 }));
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)).toMatchObject({ sessionWallMs: 100_000, wallSessions: 10 });
+    await mk(12, fake([0, 0], { wallMs: 220_000 }));
+    expect(store.read(key)!.wallSessions).toBe(12);
+    expect(store.read(key)!.sessionWallMs).toBeCloseTo((10 * 100_000 + 2 * 220_000) / 12, 6);
+  });
+
+  it('runAb takes its first session-time estimate from the floor files when the config gives none, and the config still wins', async () => {
+    const slow = FLOORS.map((fl) => ({ ...fl, sessionWallMs: 100_000, wallSessions: 10 }));
+    const fast = FLOORS.map((fl) => ({ ...fl, sessionWallMs: 10_000, wallSessions: 10 }));
+    const noEst = { ...CFG, estimateSessionMs: undefined, budgetMs: 150_000 };
+    // 2 x 100 s does not fit a 150 s budget: nothing runs
+    const a = fake([0, 0], { wallMs: 1000 });
+    const ra = await runAb(noEst, deps(a, { floors: slow }));
+    expect(a.requests).toHaveLength(0);
+    expect(ra.result.budget.stoppedBy).toBe('budget');
+    // 2 x 10 s fits: sessions run (wall 1 s each, so the whole 3-per-arm look fits too)
+    const b = fake([0, 0], { wallMs: 1000 });
+    await runAb(noEst, deps(b, { floors: fast }));
+    expect(b.requests.length).toBeGreaterThanOrEqual(6);
+    // an explicit estimate overrides what the floors say
+    const c = fake([0, 0], { wallMs: 1000 });
+    await runAb({ ...noEst, estimateSessionMs: 1000 }, deps(c, { floors: slow }));
+    expect(c.requests.length).toBeGreaterThanOrEqual(6);
+  });
+});
+
+describe('F10: prepare (the builds) runs before any live measurement slot', () => {
+  it('beforeSessions runs before the screening child and before the first session, and not at all when no scenario is live', async () => {
+    const order: string[] = [];
+    const inner = fake([0, 0]);
+    const runner: SessionRunner = async (req) => { order.push('session'); return inner.runner(req); };
+    const ev = { file: 'x', at: NOW.toISOString(), costMs: 2, costCi95: [1, 3] as [number, number] };
+    const done = new Set<string>();
+    const screen: ScreenDeps = { latest: (sc) => (done.has(sc) ? ev : null), runAblate: async (sc) => { order.push('ablate'); done.add(sc); return { exitCode: 0, wallMs: 5 }; } };
+    await runAb({ ...CFG, screen: 'objects.anim' }, deps({ requests: inner.requests, runner }, { screen, beforeSessions: async () => { order.push('prepare'); } }));
+    expect(order[0]).toBe('prepare');
+    expect(order.filter((x) => x === 'prepare')).toHaveLength(1);
+    expect(order.indexOf('ablate')).toBeGreaterThan(order.indexOf('prepare'));
+    expect(order.indexOf('session')).toBeGreaterThan(order.indexOf('ablate'));
+    const none: string[] = [];
+    await runAb(CFG, deps(fake([0, 0]), { floors: [], beforeSessions: async () => { none.push('prepare'); } }));
+    expect(none).toEqual([]);
   });
 });

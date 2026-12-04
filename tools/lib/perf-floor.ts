@@ -14,8 +14,10 @@
  * captures and `pixelAaFloorPct` is their p99 (perf-stats percentile; a rare pixel verdict wants a high quantile, and the pool gives 45 pairs).
  * Fewer than DEFAULT_MIN_AA_PAIRS pairs means null: perf-ab then reports `not-comparable (no pixel floor)` up front unless run with --no-pixels.
  *
- * Regime: `impliedSpread` is the sample sd of the pool's session medians. A candidate run compares its own within-arm spread with it; a run much noisier
- * than the pool the floor came from is `not-comparable (floor regime)` (perf-ab-lib decideLook).
+ * Regime: `impliedSpread` is the sample sd of the pool's session medians. A candidate run compares its own within-arm spread with it, and a run noisier than
+ * the pool the floor came from judges against the floor scaled by that ratio (perf-ab-lib decideLook, RegimeMode 'scale').
+ * Origin: `origin` is where the pooled sessions' page was served from (scheme, host, port); the browser's caches are per origin, so a run from another origin is
+ * `not-comparable (origin changed)` and --aa rebuilds rather than extends. `sessionWallMs` / `wallSessions` are the running mean wall of the pooled A/A sessions.
  * `refFingerprint` is the first pooled session's population: later A/A sessions must be comparable to it (perf-ab-lib runAa).
  */
 import { createHash } from 'node:crypto';
@@ -67,6 +69,11 @@ export interface FloorFile {
   impliedSpread: number | null;
   /** The population of the first pooled session: later A/A sessions are held comparable to it. */
   refFingerprint: Fingerprint | null;
+  /** The origin (scheme, host, port) the pooled sessions' page was served from: the browser's per-origin caches make timing depend on it. A run from another origin is not comparable. */
+  origin: string | null;
+  /** Mean wall ms of the A/A sessions measured for this pool and how many sessions that mean covers: a candidate run's session-time estimate (perf-ab-lib runAb). */
+  sessionWallMs: number | null;
+  wallSessions: number;
   /** Pairwise A/A pixel diffs (percent of pixels) and their p95; null/empty when no pixels were captured or too few pairs. */
   pixelPairDiffs: number[];
   pixelAaFloorPct: number | null;
@@ -193,10 +200,21 @@ export function pixelFloorFromPairs(pairDiffsPct: readonly number[]): number | n
  * A new floor file from A/A sessions. `existing` (fresh) keeps its startedAt and pool; a stale or absent one starts over (`startedAt` = now).
  * `pixelPairDiffs` is the full pairwise list over the pool's pixel captures (the caller recomputes it from the stored PNGs).
  */
+function mergeWall(keep: FloorFile | null, wallMs: readonly number[]): { sessionWallMs: number | null; wallSessions: number } {
+  const n0 = keep?.sessionWallMs != null ? keep.wallSessions : 0;
+  const n = n0 + wallMs.length;
+  if (n === 0) return { sessionWallMs: null, wallSessions: 0 };
+  return { sessionWallMs: ((keep?.sessionWallMs ?? 0) * n0 + wallMs.reduce((a, b) => a + b, 0)) / n, wallSessions: n };
+}
+
 export function buildFloorFile(args: {
   parts: FloorKeyParts; existing: FloorFile | null; now: Date; newSessions: FloorSession[]; pixelPairDiffs: number[]; seed: number; maxAgeDays?: number;
   /** The first pooled session's population (kept from `existing` when it is extended). */
   refFingerprint?: Fingerprint | null;
+  /** The origin the new sessions were served from. */
+  origin: string;
+  /** Wall ms of each new session (kept as a running mean with the existing pool's). */
+  wallMs?: number[];
 }): FloorFile {
   const key = floorKey(args.parts);
   const keep = args.existing && floorStatus(args.existing, args.now, args.maxAgeDays).state !== 'stale' ? args.existing : null;
@@ -208,6 +226,8 @@ export function buildFloorFile(args: {
     floor: floorFromPool(sessions.map((s) => s.median), args.parts.sessionsPerArm, args.seed),
     impliedSpread: sessions.length >= 2 ? sampleSd(sessions.map((s) => s.median)) : null,
     refFingerprint: keep?.refFingerprint ?? args.refFingerprint ?? null,
+    origin: args.origin,
+    ...mergeWall(keep, args.wallMs ?? []),
     pixelPairDiffs: args.pixelPairDiffs,
     pixelAaFloorPct: pixelFloorFromPairs(args.pixelPairDiffs),
   };
