@@ -40,7 +40,7 @@
  * contact and slides along it; a move out of an overlap is free.
  */
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
-import { moverBlockedBy } from '../../world/RemoteTransition.js';
+import { moverBlockedBy, REMOTE_TRANSITION_RANGE } from '../../world/RemoteTransition.js';
 import type { ServerObject, ServerObjectManager } from '../../world/ServerObjectManager.js';
 
 /** A body a correction must not go into: AC axes, feet at z. */
@@ -56,6 +56,28 @@ export const PLACEMENT_CLEARANCE = 0.01;
 /** Passes over the bodies (a move or a placement pushed off one body can meet a second). */
 const PASSES = 3;
 const EPS = 1e-6;
+/**
+ * A mover this close to a body's surface (or inside it) is in contact: its move may not go inward. At exactly
+ * contact distance the "first touch" root of a move from outside is 0 or slightly negative in floating point,
+ * which skipped the body and let the move enter by a full step.
+ */
+const CONTACT_EPS = 1e-9;
+/**
+ * The longest blip whose straight path is clamped against the bodies (m). A longer one (the fail-count snap to
+ * the queue's tail, a node past the blip distance) is a jump, not a slide: only its landing spot is kept out of
+ * the bodies there, or a body anywhere on a 60 m line would stop it short.
+ */
+export const BLIP_PATH_CLAMP_MAX = 3;
+/** How long a creature grid taken from the world serves the contact queries before it is taken again (ms). */
+const CANDIDATES_TTL_MS = 100;
+/** The creature grid's cell size (m). */
+const GRID_CELL = 8;
+/**
+ * How far a creature may have moved since the grid was taken and still be found (m): 30 m/s over the grid's
+ * 100 ms life, well past a run (12 m/s at run rate 1.5) or a charge. A creature that jumped farther (a blip, a
+ * teleport) is found again at the next grid, at most CANDIDATES_TTL_MS later.
+ */
+const GRID_SLACK = 3;
 
 function overlapsVertically(m: ContactMover, b: ContactBody): boolean {
   return m.z < b.z + b.height && b.z < m.z + m.height;
@@ -89,7 +111,7 @@ export function clampMoveToBodies(
       const R = mover.radius + b.radius;
       const dFrom = Math.hypot(from.x - b.x, from.y - b.y);
       const dTo = Math.hypot(t.x - b.x, t.y - b.y);
-      if (dFrom < R - EPS) {
+      if (dFrom < R + CONTACT_EPS) {
         // Already overlapping: the move loses its part toward the body's centre (it may slide along or move
         // out, never deeper and never across), and stays no nearer than it started.
         const n = outward(b, from, t);
@@ -152,8 +174,20 @@ export function placeBesideBodies(
   at: Planar, from: Planar, mover: ContactMover, bodies: readonly ContactBody[],
 ): { x: number; y: number; moved: boolean } {
   const c = clampMoveToBodies(from, at, mover, bodies);
-  let p = { x: c.x, y: c.y };
-  let moved = c.blocked;
+  const r = pushOutOfBodies(c, from, mover, bodies);
+  return { x: r.x, y: r.y, moved: c.blocked || r.moved };
+}
+
+/**
+ * `p` moved out of every body it overlaps, to that body's nearest surface point (along the line from the body's
+ * centre to `p`; toward `from` when `p` is the centre itself). A long blip's placement, and the last step of a
+ * short one's.
+ */
+export function pushOutOfBodies(
+  p0: Planar, from: Planar, mover: ContactMover, bodies: readonly ContactBody[],
+): { x: number; y: number; moved: boolean } {
+  let p = { x: p0.x, y: p0.y };
+  let moved = false;
   for (let pass = 0; pass < PASSES; pass++) {
     let changed = false;
     for (const b of bodies) {
@@ -183,20 +217,35 @@ export function contactMoverOf(obj: ServerObject): ContactMover | null {
   return { radius: shape.sphereRadius, z: body.pos.z, height: Math.max(obj.collisionHeight, shape.height, shape.sphereRadius * 2) };
 }
 
+/** The world's creatures with a blocking radius (the only objects contactBodiesNear can return, our character aside). */
+export function creatureCandidates(som: ServerObjectManager): ServerObject[] {
+  const out: ServerObject[] = [];
+  for (const obj of som.getAllObjects().values()) {
+    if ((obj.itemType & ItemType.Creature) !== 0 && obj.blockRadius > 0) out.push(obj);
+  }
+  return out;
+}
+
 /**
  * The bodies near `mover` (within `reach` m of `near`, plus their radius) a correction must not carry it into:
- * every other creature in the world with a blocking radius, and our character, each only when it blocks the
- * mover (CPhysicsObj::FindObjCollisions, world/RemoteTransition.ts moverBlockedBy: no Ethereal party, players
- * pass players unless both are PK / PK-Lite).
+ * every other creature with a blocking radius, and our character, each only when it blocks the mover
+ * (CPhysicsObj::FindObjCollisions, world/RemoteTransition.ts moverBlockedBy: no Ethereal party, players pass
+ * players unless both are PK / PK-Lite). A dying creature (its death animation, ServerObjectManager.isDying)
+ * is left out: it is about to be a corpse, and a chaser held off its last spot would stand off from nothing.
+ * (Its own transition still collides with it: BUG.dying-creature-loses-collision.)
  */
-export function contactBodiesNear(som: ServerObjectManager, mover: ServerObject, near: Planar, reach: number): ContactBody[] {
+export function contactBodiesNear(
+  som: ServerObjectManager, mover: ServerObject, near: Planar, reach: number,
+  candidates: readonly ServerObject[] = creatureCandidates(som),
+): ContactBody[] {
   const out: ContactBody[] = [];
   const moverParty = { physicsState: mover.physics?.state ?? mover.physicsState, objectDescFlags: mover.objectDescFlags };
-  for (const obj of som.getAllObjects().values()) {
-    if (obj === mover || !obj.mesh || obj.outOfWorld || obj.wielderId) continue;
+  for (const obj of candidates) {
+    if (obj === mover || (obj.itemType & ItemType.Creature) === 0 || !(obj.blockRadius > 0)) continue;
     const p = obj.physics;
-    if (!p?.inCell || (obj.itemType & ItemType.Creature) === 0 || !(obj.blockRadius > 0)) continue;
-    if (som.isProjectile(obj.guid)) continue;
+    if (!p?.inCell || !obj.mesh || obj.outOfWorld || obj.wielderId) continue;
+    if (Math.hypot(p.pos.x - near.x, p.pos.y - near.y) > reach + obj.blockRadius) continue;
+    if (som.isProjectile(obj.guid) || som.isDying(obj.guid)) continue;
     if (Math.hypot(p.pos.x - near.x, p.pos.y - near.y) > reach + obj.blockRadius) continue;
     if (!moverBlockedBy(moverParty, { physicsState: p.state, objectDescFlags: obj.objectDescFlags })) continue;
     out.push({ x: p.pos.x, y: p.pos.y, z: p.pos.z, radius: obj.blockRadius, height: Math.max(obj.collisionHeight, obj.blockRadius * 2) });
@@ -220,22 +269,67 @@ export interface RemoteBodyContact {
   place(obj: ServerObject, at: Planar): Planar | null;
 }
 
-/** The contact rules over a ServerObjectManager's objects and our character. */
-export function remoteBodyContact(som: ServerObjectManager): RemoteBodyContact {
+/**
+ * The contact rules over a ServerObjectManager's objects and our character. `now` is the clock the creature
+ * list's reuse is timed by (ms; performance.now by default).
+ */
+export function remoteBodyContact(som: ServerObjectManager, now: () => number = () => performance.now()): RemoteBodyContact {
+  // The world's creatures in a grid, taken at most every CANDIDATES_TTL_MS (or when the object count changes)
+  // rather than a scan of every object per correcting creature per frame. A query reads the cells around it,
+  // widened by the largest blocking radius and GRID_SLACK; positions and liveness are read at use.
+  let cache: { grid: Map<number, ServerObject[]>; maxRadius: number; at: number; size: number } | null = null;
+  const key = (cx: number, cy: number) => cx * 65536 + cy;
+  const candidates = (near: Planar, reach: number): ServerObject[] => {
+    const t = now();
+    const size = som.getAllObjects().size;
+    if (!cache || t - cache.at > CANDIDATES_TTL_MS || t < cache.at || size !== cache.size) {
+      const grid = new Map<number, ServerObject[]>();
+      let maxRadius = 0;
+      for (const obj of creatureCandidates(som)) {
+        const p = obj.physics?.pos;
+        if (!p) continue;
+        const k = key(Math.floor(p.x / GRID_CELL), Math.floor(p.y / GRID_CELL));
+        const cell = grid.get(k);
+        if (cell) cell.push(obj); else grid.set(k, [obj]);
+        maxRadius = Math.max(maxRadius, obj.blockRadius);
+      }
+      cache = { grid, maxRadius, at: t, size };
+    }
+    const r = reach + cache.maxRadius + GRID_SLACK;
+    const out: ServerObject[] = [];
+    for (let cx = Math.floor((near.x - r) / GRID_CELL); cx <= Math.floor((near.x + r) / GRID_CELL); cx++) {
+      for (let cy = Math.floor((near.y - r) / GRID_CELL); cy <= Math.floor((near.y + r) / GRID_CELL); cy++) {
+        const cell = cache.grid.get(key(cx, cy));
+        if (cell) for (const obj of cell) out.push(obj);
+      }
+    }
+    return out;
+  };
+  // CPhysicsObj::update_object only moves an object within MAX_PHYSICS_DISTANCE of the player (as
+  // ServerObjectManager.transitionFor): farther ones are not collided.
+  const inRange = (obj: ServerObject): boolean => {
+    const me = som.localPlayerPosition?.();
+    const p = obj.physics!.pos;
+    return !me || Math.hypot(me.x - p.x, me.z - p.y) <= REMOTE_TRANSITION_RANGE;
+  };
   return {
     clampMove(obj, from, to) {
       const mover = contactMoverOf(obj);
-      if (!mover) return null;
+      if (!mover || !inRange(obj)) return null;
       const reach = Math.hypot(to.x - from.x, to.y - from.y) + mover.radius;
-      const r = clampMoveToBodies(from, to, mover, contactBodiesNear(som, obj, from, reach));
+      const r = clampMoveToBodies(from, to, mover, contactBodiesNear(som, obj, from, reach, candidates(from, reach)));
       return r.blocked ? { x: r.x, y: r.y } : null;
     },
     place(obj, at) {
       const mover = contactMoverOf(obj);
-      if (!mover) return null;
+      if (!mover || !inRange(obj)) return null;
       const from = { x: obj.physics!.pos.x, y: obj.physics!.pos.y };
-      const reach = Math.hypot(at.x - from.x, at.y - from.y) + mover.radius;
-      const r = placeBesideBodies(at, from, mover, contactBodiesNear(som, obj, from, reach));
+      const len = Math.hypot(at.x - from.x, at.y - from.y);
+      if (len > BLIP_PATH_CLAMP_MAX) {
+        const r = pushOutOfBodies(at, from, mover, contactBodiesNear(som, obj, at, mover.radius, candidates(at, mover.radius)));
+        return r.moved ? { x: r.x, y: r.y } : null;
+      }
+      const r = placeBesideBodies(at, from, mover, contactBodiesNear(som, obj, from, len + mover.radius, candidates(from, len + mover.radius)));
       return r.moved ? { x: r.x, y: r.y } : null;
     },
   };

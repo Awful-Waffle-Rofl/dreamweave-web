@@ -557,6 +557,8 @@ export class RemotePhysicsObject implements PositionHost {
   private settle: { landZ: number } | null = null;
   /** Elapsed time not yet stepped by the physics (under MIN_QUANTUM). */
   private physicsCarry = 0;
+  /** The surroundings the last update read (a sliding placement re-finds its ground in them). */
+  private lastEnv: RemotePhysicsEnv | null = null;
   /**
    * BUG.ac1999-monster-jitter — the steep terrain face the body is in contact with but cannot stand on
    * (Normal.Z < FLOOR_Z), null on a walkable: it slides down it (see `update`).
@@ -639,6 +641,15 @@ export class RemotePhysicsObject implements PositionHost {
     const placed = sliding ? this.bodies?.place({ x: p.pos.x, y: p.pos.y }) ?? null : null;
     this.cell = p.cell;
     this.pos = placed ? { ...p.pos, x: placed.x, y: placed.y } : { ...p.pos };
+    if (placed && isOutdoorCell(p.cell)) {
+      // Moved off the server's spot on the land: its land cell and the terrain's rise under the move
+      // (a porch or a bridge keeps its height above the land).
+      const env = this.lastEnv;
+      const h0 = env?.terrainHeight(p.pos.x, p.pos.y) ?? null;
+      const h1 = env?.terrainHeight(placed.x, placed.y) ?? null;
+      if (h0 !== null && h1 !== null) this.pos.z += h1 - h0;
+      this.cell = landCellAt(placed.x, placed.y);
+    }
     this.orient = { ...p.orient };
     this.inCell = true;
     if (this.contact) this.groundZ = this.pos.z;
@@ -873,6 +884,7 @@ export class RemotePhysicsObject implements PositionHost {
    */
   update(dt: number, motionOffset: SequenceFrame | null, env: RemotePhysicsEnv, now: number, sequenceStep?: SequenceStepInfo): void {
     if (!(dt > 0)) return;
+    this.lastEnv = env;
     this.resolvePlacement(env, now);
     const startX = this.pos.x, startY = this.pos.y, startZ = this.pos.z, startYaw = yawOf(this.orient);
     const quantumMoved: StepVector = { x: 0, y: 0, z: 0, yaw: 0 };
@@ -923,8 +935,9 @@ export class RemotePhysicsObject implements PositionHost {
     // BUG.remote-creature-obstacle-collision — UpdateObjectInternal @ 005156b0: a frame that moved
     // goes through CPhysicsObj::transition @ 00512dc0 from where the object stands; a blocked one
     // keeps its origin (set_frame), a slid one ends where the sphere path did. An interpolated step
-    // is not collided again: it heads for a position the server's own transition reached
-    // (RemoteTransition.ts; a node it still cannot reach blips there, InterpolationManager.useTime).
+    // skips this static-world transition (it heads for a position the server's own transition
+    // reached; a node it still cannot reach blips there, InterpolationManager.useTime); the edition
+    // may clamp it against bodies instead (`bodies`, below).
     let transitGround: number | null = null;
     let transitOnTerrain = true;
     if (!hidden && !interpolated && !keepOrigin && this.transition) {
@@ -951,7 +964,14 @@ export class RemotePhysicsObject implements PositionHost {
     // An interpolated step is clamped against bodies by the edition (see `bodies`).
     if (!hidden && interpolated && !keepOrigin && this.bodies) {
       const c = this.bodies.clampMove({ x: this.pos.x, y: this.pos.y }, { x: frame.origin.x, y: frame.origin.y });
-      if (c) frame.origin = { x: c.x, y: c.y, z: frame.origin.z };
+      if (c) {
+        // As a blocked transition does: the draw lag keeps only the share of the move that happened.
+        const want = Math.hypot(frame.origin.x - this.pos.x, frame.origin.y - this.pos.y);
+        const k = want > F_EPSILON ? Math.min(1, Math.hypot(c.x - this.pos.x, c.y - this.pos.y) / want) : 1;
+        quantumMoved.x *= k;
+        quantumMoved.y *= k;
+        frame.origin = { x: c.x, y: c.y, z: frame.origin.z };
+      }
     }
     let outdoor = isOutdoorCell(this.cell);
     if (keepOrigin) {

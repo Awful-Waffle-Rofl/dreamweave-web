@@ -21,14 +21,14 @@ import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
+import { landCellAt, RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
 import { WaterMap } from '../packages/shared/src/physics/WaterMap.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { MoveFlag, MoveType } from '../packages/renderer/src/controllers/MoveToManager.js';
 import { identityFrame, type SequenceFrame } from '../packages/renderer/src/animation/SequenceFrame.js';
 import {
-  clampMoveToBodies, placeBesideBodies, wireRemoteBodyContact, type ContactBody, type ContactMover,
+  clampMoveToBodies, placeBesideBodies, remoteBodyContact, wireRemoteBodyContact, type ContactBody, type ContactMover,
 } from '../packages/renderer/src/dreamweave/world/remoteBodyContact.js';
 
 // -- The geometry --
@@ -420,5 +420,145 @@ describe('scope: what the rule leaves alone', () => {
     som.updatePosition({ guid: obj.guid, landblock: LB, x: 50, y: 51.5, z: GROUND, rw: 1, rx: 0, ry: 0, rz: 0, flags: 0x4, positionSequence: 5, teleportSequence: 1 } as never);
     for (let i = 0; i < 60; i++) som.updateAnimations(1 / 60);
     expect(obj.physics!.pos.y - OY).toBeCloseTo(51.5, 2);
+  });
+});
+
+// -- Review round 1 --
+
+/** A seeded linear congruential generator (Numerical Recipes constants): the same angles every run. */
+function lcg(seed: number): () => number {
+  let x = seed >>> 0;
+  return () => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return x / 4294967296; };
+}
+
+describe('review: a mover at contact distance is in contact (F1)', () => {
+  it('a move inward from a hair inside contact distance is held at the surface', () => {
+    for (const eps of [1e-12, 1e-16]) {
+      const from = { x: 0, y: -(R - eps) };
+      const r = clampMoveToBodies(from, { x: 0, y: from.y + 0.2 }, MOVER, [BODY]);
+      expect(r.blocked).toBe(true);
+      expect(Math.hypot(r.x, r.y)).toBeGreaterThanOrEqual(R - 1e-6);
+    }
+  });
+
+  it('120-frame head-on chases from seeded random angles never go 1 mm into the body', () => {
+    // Pre-fix about a third of these runs went in: a clamped stop lands a hair
+    // inside contact distance in floating point, and the next frame's move skipped the body (a full step deep).
+    const rand = lcg(0x5eed);
+    let worst = 0;
+    for (let run = 0; run < 120; run++) {
+      const a = rand() * 2 * Math.PI;
+      let p = { x: Math.cos(a) * 3, y: Math.sin(a) * 3 };
+      for (let f = 0; f < 120; f++) {
+        const h = Math.atan2(-p.y, -p.x);
+        const r = clampMoveToBodies(p, { x: p.x + Math.cos(h) * 0.2, y: p.y + Math.sin(h) * 0.2 }, MOVER, [BODY]);
+        p = { x: r.x, y: r.y };
+        worst = Math.max(worst, R - Math.hypot(p.x, p.y));
+      }
+    }
+    expect(worst).toBeLessThan(1e-3);
+  });
+});
+
+describe('review: the rule through ServerObjectManager (F2, F3, dying)', () => {
+  it('a long blip is a jump: a body on its line does not stop it short, it lands within contact of its target (F2)', () => {
+    const me = { x: OX + 50, y: OY + 50 };
+    const som = rig(() => me);
+    const rule = remoteBodyContact(som);
+    const obj = spawn(som, 0x80000b21, 50, 20);
+    const got = rule.place(obj, { x: OX + 50, y: OY + 80 }) ?? { x: OX + 50, y: OY + 80 };
+    expect(Math.hypot(got.x - (OX + 50), got.y - (OY + 80))).toBeLessThanOrEqual(CONTACT);
+    // Its landing spot is still kept out of a body standing there.
+    const onMe = rule.place(obj, { x: me.x, y: me.y + 0.1 });
+    expect(onMe).not.toBeNull();
+    expect(Math.hypot(onMe!.x - me.x, onMe!.y - me.y)).toBeGreaterThanOrEqual(CONTACT - 1e-6);
+  });
+
+  it('a creature farther than the transition range (96 m) from us is not clamped (F3: no scan for it)', () => {
+    const me = { x: OX + 150, y: OY + 150 };
+    const som = rig(() => me);
+    const rule = remoteBodyContact(som);
+    const far = spawn(som, 0x80000b22, 20, 20);
+    spawn(som, 0x80000b23, 20, 21);
+    expect(rule.clampMove(far, { x: OX + 20, y: OY + 19 }, { x: OX + 20, y: OY + 20.5 })).toBeNull();
+    // Moved within range of us, the same move is held.
+    me.x = OX + 30; me.y = OY + 30;
+    expect(rule.clampMove(far, { x: OX + 20, y: OY + 19 }, { x: OX + 20, y: OY + 20.5 })).not.toBeNull();
+  });
+
+  it('the creature grid it reuses takes in a creature that appears, and finds one that moved since (guard for the F3 reuse)', () => {
+    const me = { x: OX + 80, y: OY + 80 };
+    const som = rig(() => me);
+    let t = 1000;
+    const rule = remoteBodyContact(som, () => t);
+    const mover = spawn(som, 0x80000b24, 20, 18);
+    expect(rule.clampMove(mover, { x: OX + 20, y: OY + 18 }, { x: OX + 20, y: OY + 20.5 })).toBeNull();
+    t += 1;
+    const other = spawn(som, 0x80000b25, 20, 24);
+    expect(rule.clampMove(mover, { x: OX + 20, y: OY + 18 }, { x: OX + 20, y: OY + 20.5 })).toBeNull();
+    // Run up 3 m since the grid was taken (into a grid cell the query would not read without the slack): it is
+    // found where it now stands.
+    t += 50;
+    other.physics!.pos = { ...other.physics!.pos, y: OY + 21 };
+    expect(rule.clampMove(mover, { x: OX + 20, y: OY + 18 }, { x: OX + 20, y: OY + 20.5 })).not.toBeNull();
+  });
+
+  it('a dying creature (its death animation) does not hold a chaser off', () => {
+    const me = { x: OX + 80, y: OY + 80 };
+    const som = rig(() => me);
+    const rule = remoteBodyContact(som);
+    const mover = spawn(som, 0x80000b26, 20, 18);
+    const dying = spawn(som, 0x80000b27, 20, 21);
+    expect(rule.clampMove(mover, { x: OX + 20, y: OY + 18 }, { x: OX + 20, y: OY + 20.5 })).not.toBeNull();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (som as any).dyingObjects.add(dying.guid);
+    expect(som.isDying(dying.guid)).toBe(true);
+    expect(rule.clampMove(mover, { x: OX + 20, y: OY + 18 }, { x: OX + 20, y: OY + 20.5 })).toBeNull();
+  });
+});
+
+describe('review: a held step and a placed blip in RemotePhysicsObject (F4, F5)', () => {
+  const at = (x: number, y: number) => ({ cell: landCellAt(OX + x, OY + y), pos: { x: OX + x, y: OY + y, z: 0 }, orient: { w: 1, x: 0, y: 0, z: 0 } });
+
+  it('a held step is drawn where it is held, not short of it (F4)', () => {
+    const body = new RemotePhysicsObject({ position: at(50, 40), state: PhysicsState.Gravity });
+    body.motion = { ...body.motion, adjustedMaxSpeed: () => 6, maxSpeed: () => 6 };
+    const wall = OY + 41;
+    body.bodies = { clampMove: (_f, to) => (to.y > wall ? { x: to.x, y: wall } : null), place: () => null };
+    body.receivePosition({ ...at(50, 43), contact: true, positionTs: 2 }, 10);
+    // A velocity toward the wall too (a knockback, a slide): its quanta are the drawn steps the clamp cuts short.
+    body.setVelocity({ x: 0, y: 3, z: 0 });
+    const flat: RemotePhysicsEnv = { terrainHeight: () => 0 };
+    // Until its node fails (and it blips), it is held at the wall.
+    let worst = 0, held = 0;
+    for (let i = 0; i < 60 && body.interp.isInterpolating(); i++) {
+      body.update(1 / 30, identityFrame(), flat, i / 30);
+      if (body.interp.isInterpolating() && body.pos.y >= wall - 1e-9) {
+        held++;
+        worst = Math.max(worst, Math.abs(body.drawPosition().y - body.pos.y));
+      }
+    }
+    expect(held).toBeGreaterThan(2);
+    expect(worst).toBeLessThan(0.02);
+  });
+
+  it('a placed blip re-finds its land cell and keeps its height above the land (F5)', () => {
+    // The land rises 2 m west of x = 48 (the cell line between columns 1 and 2).
+    const env: RemotePhysicsEnv = { terrainHeight: (x) => (x < OX + 48 ? 2 : 0) };
+    const body = new RemotePhysicsObject({ position: at(49, 40), state: PhysicsState.Gravity });
+    body.motion = { ...body.motion, adjustedMaxSpeed: () => 6, maxSpeed: () => 6 };
+    const wall = OY + 41;
+    let placed: { x: number; y: number } | null = null;
+    body.bodies = {
+      clampMove: (_f, to) => (to.y > wall ? { x: to.x, y: wall } : null),
+      // The placement slides it 1.5 m west, over the cell line.
+      place: (p) => (placed = { x: p.x - 1.5, y: Math.min(p.y, wall) }),
+    };
+    body.receivePosition({ ...at(49, 43), contact: true, positionTs: 2 }, 10);
+    for (let i = 0; i < 40 && !placed; i++) body.update(1 / 30, identityFrame(), env, i / 30);
+    expect(placed).not.toBeNull();
+    expect(body.cell).toBe(landCellAt(placed!.x, placed!.y));
+    expect(body.cell).not.toBe(landCellAt(OX + 49, OY + 43));
+    expect(body.pos.z).toBeCloseTo(2, 6);
   });
 });
