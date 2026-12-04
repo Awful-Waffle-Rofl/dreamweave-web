@@ -13,7 +13,7 @@
  * size at every zoom (they scale with devicePixelRatio only).
  */
 import {
-  RadarBlipShape, nearestBlipUnderMouse, RADAR_PLAYER_MARKER_CSS, type RadarDot,
+  RadarBlipShape, RADAR_BLIP_HOVER_DIST_SQ, RADAR_PLAYER_MARKER_CSS, type RadarDot,
 } from '../RadarBlips.js';
 import { clampWindowPosition, type FloatyWindowState } from '../FloatyWindowModel.js';
 import { wheelNotches } from '../wheelScroll.js';
@@ -27,8 +27,32 @@ import {
 /** localStorage key of the persisted view radius (the scope, when given, is appended like the floaty-geometry key). */
 export const RADAR_ZOOM_STORAGE_KEY = 'dw.radar.viewRadius';
 
-/** Height of the coordinate strip under the square, design px (as the retail strip). */
+/** Height of the coordinate strip, design px (as the retail strip). It overlays the square's bottom edge. */
 export const RADAR_STRIP_HEIGHT = 18;
+
+/** Frame width, design px: the floaty windows' 5 px border (gmFloatyPanelUI, layout 0x2100006e). */
+export const RADAR_FRAME_WIDTH = 5;
+
+/**
+ * The floaty frame's edge rows, outermost first, as the retail textures paint them (a transparent first row is
+ * skipped by the frame's inset). Unlocked: the interactive Dragbar/Resizebar edge (0x0600612a-d), a double bar.
+ * Locked: the plain locked art (0x060074bf-c2), a single bar.
+ */
+const FRAME_ROWS_UNLOCKED = ['#907854', '#67553b', '#907854', '#000000'] as const;
+const FRAME_ROWS_LOCKED = ['#67553b', '#907854', '#000000'] as const;
+/** The unlocked frame's corner knob (0x06006129): face, highlight, shade. */
+const KNOB_FACE = '#a38455';
+const KNOB_LIGHT = '#b2956a';
+const KNOB_SHADE = '#231e17';
+
+/** The strip's top above the square's bottom edge: clear of the frame and of a compass letter on the bottom edge. */
+export const RADAR_STRIP_TOP_FROM_BOTTOM = RADAR_FRAME_WIDTH + 14 + 14;
+
+/** Device px per retail blip pixel, per devicePixelRatio (rounded, >= 1): 2 at dpr 1, 3 at dpr 2. */
+export const RADAR_BLIP_SCALE = 1.5;
+const HOVER_STROKE = '#ffffff';
+const LABEL_FILL = '#f2e6b3';
+const LABEL_FONT_PX = 11;
 
 const FRAME_BORDER = '#8a7235';
 const FRAME_FILL = 'rgba(10,16,24,0.88)';
@@ -37,6 +61,11 @@ const RING_STROKE = 'rgba(127,214,255,0.55)'; // #7fd6ff at 0.55
 /** Half the field-of-view wedge's opening, radians (the lines always point up). */
 const FOV_HALF_ANGLE = Math.PI / 6;
 const GRIP_SIZE = 16;
+const CORNERS = ['tl', 'tr', 'bl', 'br'] as const;
+
+function frameShadow(rows: readonly string[]): string {
+  return rows.map((c, i) => `inset 0 0 0 ${i + 1}px ${c}`).join(', ');
+}
 const LETTER_BOX = 14; // CSS px; also twice the compass inset
 const LETTERS = ['N', 'E', 'S', 'W'] as const;
 // Compass directions as (east, south) unit vectors, in LETTERS order.
@@ -90,6 +119,8 @@ export class SquareRadar {
   readonly lockButton: HTMLDivElement;
   readonly moveButton: HTMLDivElement;
   readonly grip: HTMLDivElement;
+  readonly border: HTMLDivElement;
+  private readonly knobs: HTMLDivElement[] = [];
 
   private readonly deps: SquareRadarDeps;
   private readonly zoomKey: string;
@@ -118,6 +149,17 @@ export class SquareRadar {
 
   private readonly hits: Hit[] = [];
   private hoverGuid = 0;
+  /** The pointer over the canvas in canvas CSS px (mouseInside false once it leaves); hover is re-picked every draw. */
+  private mouseInside = false;
+  private mouseX = 0;
+  private mouseY = 0;
+  private mouseClientX = 0;
+  private mouseClientY = 0;
+  // The hover label's font (per dpr) and measured width (per name), so a held hover allocates nothing per frame.
+  private labelFont = '';
+  private labelFontDpr = -1;
+  private labelName: string | null = null;
+  private labelWidth = 0;
   // Scratch results for projectBlipRotatedInto / compassEdgeInto, and the dungeon layer's view (reused every frame).
   private readonly proj = { x: 0, y: 0 };
   private readonly edge = { x: 0, y: 0 };
@@ -155,21 +197,36 @@ export class SquareRadar {
     const strip = document.createElement('canvas');
     strip.id = 'radar-coord';
     strip.height = RADAR_STRIP_HEIGHT;
+    // Over the square's bottom edge, no backing bar; a dark outline keeps the text readable on the map.
     Object.assign(strip.style, {
       position: 'absolute', left: '0px', height: `${RADAR_STRIP_HEIGHT}px`, display: 'none',
-      background: 'rgba(0,0,0,0.41)',
+      pointerEvents: 'none', zIndex: '11',
+      filter: 'drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000)',
     });
     this.stripCanvas = strip;
     root.appendChild(strip);
 
-    // Thin gold border drawn over the canvas and strip edges (does not take part in layout).
+    // The floaty frame drawn over the canvas edges (does not take part in layout): the double bar with corner
+    // knobs while unlocked, the single bar while locked (setLocked swaps them, as gmFloatyPanelUI does).
     const border = document.createElement('div');
     border.id = 'radar-frame-border';
     Object.assign(border.style, {
-      position: 'absolute', left: '0px', top: '0px', right: '0px', bottom: '0px',
-      border: `2px solid ${FRAME_BORDER}`, boxSizing: 'border-box', pointerEvents: 'none', zIndex: '11',
+      position: 'absolute', boxSizing: 'border-box', pointerEvents: 'none', zIndex: '11',
     });
+    this.border = border;
     root.appendChild(border);
+    for (const c of CORNERS) {
+      const k = document.createElement('div');
+      k.className = 'radar-frame-knob';
+      Object.assign(k.style, {
+        position: 'absolute', width: `${RADAR_FRAME_WIDTH}px`, height: `${RADAR_FRAME_WIDTH}px`,
+        [c[0] === 't' ? 'top' : 'bottom']: '0px', [c[1] === 'l' ? 'left' : 'right']: '0px',
+        background: KNOB_FACE, boxShadow: `inset 1px 1px 0 ${KNOB_LIGHT}, inset 0 -1px 0 ${KNOB_SHADE}`,
+        pointerEvents: 'none', zIndex: '11',
+      });
+      this.knobs.push(k);
+      root.appendChild(k);
+    }
 
     const lock = document.createElement('div');
     lock.id = 'radar-lock-button';
@@ -194,7 +251,7 @@ export class SquareRadar {
     const grip = document.createElement('div');
     grip.id = 'radar-resize-grip';
     Object.assign(grip.style, {
-      position: 'absolute', left: '2px', width: `${GRIP_SIZE}px`, height: `${GRIP_SIZE}px`,
+      position: 'absolute', left: '0px', bottom: '0px', width: `${GRIP_SIZE}px`, height: `${GRIP_SIZE}px`,
       cursor: 'nesw-resize', zIndex: '12', pointerEvents: 'auto',
       background: `linear-gradient(45deg, ${FRAME_BORDER} 0 12%, transparent 12% 26%, ${FRAME_BORDER} 26% 38%, `
         + `transparent 38% 52%, ${FRAME_BORDER} 52% 64%, transparent 64%)`,
@@ -214,14 +271,17 @@ export class SquareRadar {
     host.appendChild(root);
   }
 
-  /** The view radius: metres from the centre to the square's edge. */
-  get viewRadius(): number { return this.zoom; }
+  /**
+   * The view radius: metres from the centre to the square's edge. The zoom fixes the map scale (it is the radius at
+   * the default size), so a resize changes the range shown, never the scale.
+   */
+  get viewRadius(): number { return this.zoom * this.size / RADAR_SIZE_DEFAULT; }
 
   /** Window side (the canvas's CSS px), design px. */
   get side(): number { return this.size; }
 
-  /** The window's persisted height: the square plus the coordinate strip (the strip's room is always counted). */
-  private get windowHeight(): number { return this.size + RADAR_STRIP_HEIGHT; }
+  /** The window's persisted height: the square (the coordinate strip overlays it). */
+  private get windowHeight(): number { return this.size; }
 
   /** Re-reads the persisted geometry (a PlayerModule restore) and re-applies it, clamped on screen. */
   applyGeometry(): void {
@@ -241,6 +301,11 @@ export class SquareRadar {
   setLocked(locked: boolean): void {
     this.moveButton.style.display = locked ? 'none' : '';
     this.grip.style.display = locked ? 'none' : '';
+    // Locked art leaves its outer two rows transparent, the interactive edge only its outermost one.
+    const inset = locked ? '2px' : '1px';
+    Object.assign(this.border.style, { left: inset, top: inset, right: inset, bottom: inset });
+    this.border.style.boxShadow = frameShadow(locked ? FRAME_ROWS_LOCKED : FRAME_ROWS_UNLOCKED);
+    for (const k of this.knobs) k.style.display = locked ? 'none' : '';
   }
 
   dispose(): void {
@@ -253,8 +318,12 @@ export class SquareRadar {
 
   /** The guid of the blip under (mx, my) in canvas CSS px, from the last draw; 0 for none. */
   objectUnderMouse(mx: number, my: number): number {
-    return nearestBlipUnderMouse(this.hits, mx, my)?.guid ?? 0;
+    // The same pick as the hover: a labelled dot is the one a click selects; an unnamed dot only when none is in reach.
+    return (this.pickAt(mx, my, true) ?? this.pickAt(mx, my, false))?.guid ?? 0;
   }
+
+  /** The guid of the hovered (highlighted, labelled) blip; 0 for none. */
+  get hoveredGuid(): number { return this.hoverGuid; }
 
   // ---- layout -----------------------------------------------------------------------------
 
@@ -262,21 +331,18 @@ export class SquareRadar {
     return this.deps.screen ? this.deps.screen() : { w: window.innerWidth, h: window.innerHeight };
   }
 
-  private visibleHeight(): number { return this.size + (this.stripShown ? RADAR_STRIP_HEIGHT : 0); }
-
   /** Writes size and position to the DOM. Called on size, position or strip changes only. */
   private layout(): void {
     const n = this.size;
     const st = this.root.style;
     st.width = `${n}px`;
-    st.height = `${this.visibleHeight()}px`;
+    st.height = `${n}px`;
     if (this.left === null) { st.left = ''; st.right = '0px'; st.top = `${this.top}px`; }
     else { st.right = ''; st.left = `${this.left}px`; st.top = `${this.top}px`; }
     this.canvas.style.width = `${n}px`;
     this.canvas.style.height = `${n}px`;
-    this.stripCanvas.style.top = `${n}px`;
+    this.stripCanvas.style.top = `${n - RADAR_STRIP_TOP_FROM_BOTTOM}px`;
     this.stripCanvas.style.width = `${n}px`;
-    this.grip.style.top = `${n - GRIP_SIZE - 2}px`;
   }
 
   private persist(): void {
@@ -327,18 +393,54 @@ export class SquareRadar {
 
   private onMouseMove = (e: MouseEvent): void => {
     this.canvasPoint(e, this.pt);
-    const hit = nearestBlipUnderMouse(this.hits, this.pt.x, this.pt.y);
-    const guid = hit && hit.name ? hit.guid : 0;
-    if (guid === this.hoverGuid) return;
-    this.hoverGuid = guid;
-    this.deps.onHover(guid !== 0 && hit ? hit.name : null, e.clientX, e.clientY);
+    this.mouseInside = true;
+    this.mouseX = this.pt.x;
+    this.mouseY = this.pt.y;
+    this.mouseClientX = e.clientX;
+    this.mouseClientY = e.clientY;
+    this.updateHover();
   };
 
   private onMouseLeave = (e: MouseEvent): void => {
-    if (this.hoverGuid === 0) return;
-    this.hoverGuid = 0;
-    this.deps.onHover(null, e.clientX, e.clientY);
+    this.mouseInside = false;
+    this.mouseClientX = e.clientX;
+    this.mouseClientY = e.clientY;
+    this.updateHover();
   };
+
+  /** The named blip nearest the pointer (from the last draw's hits), or null. */
+  private pickHover(): Hit | null {
+    return this.mouseInside ? this.pickAt(this.mouseX, this.mouseY, true) : null;
+  }
+
+  /** The blip nearest (mx, my) in canvas CSS px within the pick reach, which grows with the dots; hover and click share it. */
+  private pickAt(mx: number, my: number, namedOnly: boolean): Hit | null {
+    const hits = this.hits;
+    const dotHalfCss = (this.sprites.size / 2) / (this.backingDpr > 0 ? this.backingDpr : 1);
+    const reach = Math.max(Math.sqrt(RADAR_BLIP_HOVER_DIST_SQ), dotHalfCss + 2);
+    let best: Hit | null = null;
+    let bestD = reach * reach;
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i]!;
+      if (namedOnly && !h.name) continue;
+      const dx = mx - h.x;
+      const dy = my - h.y;
+      const d = dx * dx + dy * dy;
+      if (d < bestD) { bestD = d; best = h; }
+    }
+    return best;
+  }
+
+  /** Re-picks the hovered blip (pointer moved, or the dots moved under a still pointer) and reports a change. */
+  private updateHover(): Hit | null {
+    const hit = this.pickHover();
+    const guid = hit ? hit.guid : 0;
+    if (guid !== this.hoverGuid) {
+      this.hoverGuid = guid;
+      this.deps.onHover(hit ? hit.name : null, this.mouseClientX, this.mouseClientY);
+    }
+    return hit;
+  }
 
   /** gmRadarUI::ListenToElementMessage: a click (any button) on a blip selects it. */
   private onMouseUp = (e: MouseEvent): void => {
@@ -394,10 +496,7 @@ export class SquareRadar {
     let moved = false;
     const onMove = (me: MouseEvent): void => {
       const sc = this.screen();
-      // The strip rides under the square, so the square must leave room for it above the screen bottom.
-      const r = resizeFromBottomLeft(
-        start, (me.clientX - startX) / ps.x, (me.clientY - startY) / ps.y, sc.w, sc.h - RADAR_STRIP_HEIGHT,
-      );
+      const r = resizeFromBottomLeft(start, (me.clientX - startX) / ps.x, (me.clientY - startY) / ps.y, sc.w, sc.h);
       moved = true;
       this.size = r.size;
       this.left = r.left;
@@ -428,7 +527,7 @@ export class SquareRadar {
     const px = Math.max(1, Math.round(this.size * dpr));
     this.canvas.width = px;
     this.canvas.height = px;
-    this.sprites.setScale(dpr);
+    this.sprites.setScale(dpr * RADAR_BLIP_SCALE);
   }
 
   private ensureLetters(dpr: number): void {
@@ -464,8 +563,7 @@ export class SquareRadar {
 
     const size = this.size;
     const half = size / 2;
-    const zoom = this.zoom;
-    const ppm = half / zoom;
+    const ppm = half / this.viewRadius;
     const scale = this.sprites.size / 7; // device px per retail pixel (an integer >= 1)
     const heading = f.headingRad;
     const cosH = Math.cos(-heading);
@@ -512,6 +610,7 @@ export class SquareRadar {
     const dots = f.dots;
     const sel = f.selectedGuid;
     const off = 3 * scale;
+    const inner = RADAR_FRAME_WIDTH + off / dpr;
     const proj = this.proj;
     const sprites = this.sprites;
     for (let i = 0; i < dots.length; i++) {
@@ -519,6 +618,9 @@ export class SquareRadar {
       if (!projectBlipRotatedInto(proj, dot.dx, dot.dz, cosH, sinH, ppm, half)) continue;
       const x = proj.x;
       const y = proj.y;
+      // Dots whose sprite would reach the frame band are not drawn, hovered or clickable (the frame sits above the
+      // canvas, so a sprite there would show cut off). The sprite spans 3 retail px left/up and 4 right/down.
+      if (x < inner || x > size - inner - scale / dpr || y < inner || y > size - inner - scale / dpr) continue;
       const dy = dot.dy ?? 0;
       const dx = Math.round(x * dpr) - off;
       const dyp = Math.round(y * dpr) - off;
@@ -539,7 +641,7 @@ export class SquareRadar {
     ctx.fillRect(cx, cy - 2 * scale, scale, 5 * scale);
 
     // 6. compass letters on the square's edge (inset half a letter), rotating with facing.
-    const inset = LETTER_BOX / 2;
+    const inset = RADAR_FRAME_WIDTH + LETTER_BOX / 2; // inside the frame
     const lbox = Math.max(1, Math.ceil(LETTER_BOX * dpr));
     for (let i = 0; i < 4; i++) {
       compassEdgeInto(this.edge, LETTER_EAST[i]!, LETTER_SOUTH[i]!, heading, half, inset);
@@ -548,6 +650,55 @@ export class SquareRadar {
         Math.round(this.edge.x * dpr - lbox / 2), Math.round(this.edge.y * dpr - lbox / 2),
       );
     }
+
+    // 7. the hovered blip: a ring round it and its name beside it, on top of everything.
+    const hover = this.updateHover();
+    if (hover) this.drawHover(ctx, hover, dpr, scale);
+  }
+
+  private drawHover(ctx: CanvasRenderingContext2D, h: Hit, dpr: number, scale: number): void {
+    ctx.save();
+    // The sprite's centre: it is drawn from round(x*dpr) - 3 retail px and is 7 retail px wide.
+    const x = Math.round(h.x * dpr) + scale / 2;
+    const y = Math.round(h.y * dpr) + scale / 2;
+    const r = 3.5 * scale + 2 * dpr;
+    ctx.lineWidth = Math.max(1, 1.5 * dpr);
+    ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+    ctx.beginPath();
+    ctx.arc(x, y, r + ctx.lineWidth, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = HOVER_STROKE;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (this.labelFontDpr !== dpr) {
+      this.labelFontDpr = dpr;
+      this.labelFont = `bold ${Math.round(LABEL_FONT_PX * dpr)}px sans-serif`;
+      this.labelName = null;
+    }
+    ctx.font = this.labelFont;
+    ctx.textBaseline = 'middle';
+    if (this.labelName !== h.name) { this.labelName = h.name; this.labelWidth = ctx.measureText(h.name).width; }
+    const w = this.labelWidth;
+    const pad = 4 * dpr;
+    const edge = (RADAR_FRAME_WIDTH + 2) * dpr;
+    const W = this.canvas.width;
+    // Right of the dot, or left when it would run past the frame; kept inside the square vertically.
+    let tx = x + r + pad;
+    let align: CanvasTextAlign = 'left';
+    if (tx + w > W - edge) { tx = x - r - pad; align = 'right'; }
+    if (align === 'right' && tx - w < edge) { tx = Math.max(edge, Math.min(W - edge - w, x - w / 2)); align = 'left'; }
+    const half = (LABEL_FONT_PX * dpr) / 2 + dpr;
+    const ty = Math.max(edge + half, Math.min(W - edge - half, y));
+    ctx.textAlign = align;
+    ctx.lineWidth = Math.max(2, 3 * dpr);
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.strokeText(h.name, tx, ty);
+    ctx.fillStyle = LABEL_FILL;
+    ctx.fillText(h.name, tx, ty);
+    ctx.restore();
   }
 
   /** The coordinate strip: shown only with text; the canvas is repainted only when the text or width changed. */

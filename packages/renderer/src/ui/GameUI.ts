@@ -12427,12 +12427,9 @@ export class GameUI {
       isLocked: () => LayoutRenderer.isUILocked(),
       toggleLock: () => { this.toggleLockUI(); },
       onSelect: (guid) => this.callbacks.onRadarObjectClick?.(guid),
-      onHover: (name) => {
-        const canvas = this.squareRadar?.canvas;
-        if (!canvas) return;
-        if (name === null) this.clearHudTooltip(canvas);
-        else this.tagHudTooltip(canvas, name);
-      },
+      // The radar labels the hovered blip on its own canvas (instantly, beside the highlighted dot), so the HUD
+      // tooltip stays off the radar.
+      onHover: () => {},
       screen: () => ({ w: this.hudLogicalWidth(), h: this.hudLogicalHeight() }),
       pointerScale: () => {
         const rect = this.hudContainer.getBoundingClientRect();

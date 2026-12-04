@@ -124,7 +124,7 @@ describe('square radar wiring in GameUI', () => {
     domWindow.document.dispatchEvent(mouse('mousemove', 440, 310));
     domWindow.document.dispatchEvent(mouse('mouseup', 440, 310));
     // 1024 px wide screen: the default right-anchored window sat at left 844; 240 wide keeps right 1024.
-    expect(ui.getFloatyWindowGeometry(14)).toEqual({ x: 784, y: 0, w: 240, h: 258 });
+    expect(ui.getFloatyWindowGeometry(14)).toEqual({ x: 784, y: 0, w: 240, h: 240 });
     expect(q('#hud-radar')!.style.left).toBe('784px');
     expect(q('#hud-radar')!.style.width).toBe('240px');
   });
