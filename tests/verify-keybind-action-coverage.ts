@@ -199,6 +199,7 @@ function recordingHost(): { host: ActionHost; calls: string[] } {
       if (k === 'emoteMotion') return (id: number) => emotes.get(id);
       if (k === 'selectedId') return () => 0x80000001;
       if (k === 'isCorpse') return () => true;
+      if (k === 'inMagicMode') return () => true; // a mode query, not a command (the spell keys act only in magic mode)
       return (..._args: unknown[]) => { calls.push(String(k)); return k === 'selectCycle' ? 0x80000001 : true; };
     },
   });

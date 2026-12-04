@@ -84,6 +84,11 @@ export interface ActionHost extends CorpseCommandDeps {
   triggerEmote(motion: number): void;
   useItemShortcut(slot: number, use: boolean): void;
   createShortcut(): void;
+  /**
+   * The client's combat mode is Magic: ClientCombatSystem::OnAction @ 0056d890 hands the spell actions to
+   * HandleMagicAction only then (a melee / missile mode routes to HandleCombatAction, peace to nothing).
+   */
+  inMagicMode(): boolean;
   /** HandleCombatAction's attack-height press (StartAttackRequest). */
   pressAttackHeight(height: AttackHeightName): void;
   toggleCombatMode(): void;
@@ -132,6 +137,16 @@ export const UNHANDLED_BINDABLE_ACTIONS: Readonly<Record<number, string>> = {
 const SPELL_SLOT_FIRST = ACT.SpellSlot1;
 const SPELL_SLOT_LAST = ACT.SpellSlot12;
 
+/**
+ * HandleMagicAction's cases (@ 0056a6e0): Cast Current Spell, the selection and tab walks (previous, next, first,
+ * last) and Spell Slot 1-12.
+ */
+const MAGIC_ACTIONS: ReadonlySet<number> = new Set([
+  ACT.CastSpell, ACT.NextSpell, ACT.PreviousSpell, ACT.FirstSpell, ACT.LastSpell,
+  ACT.NextSpellTab, ACT.PreviousSpellTab, ACT.FirstSpellTab, ACT.LastSpellTab,
+  ...Array.from({ length: SPELL_SLOT_LAST - SPELL_SLOT_FIRST + 1 }, (_, i) => SPELL_SLOT_FIRST + i),
+]);
+
 /** The Character Settings command's PlayerOption code (OnAction cases 0x17–0x4a), or undefined. */
 export function optionToggleCode(id: number): number | undefined {
   const name = OPTION_KEYBIND_ACTIONS[id];
@@ -164,6 +179,10 @@ export function dispatchGameAction(id: number, h: ActionHost, input: ActionInput
   const { ui, camera } = h;
   const emote = h.emoteMotion(id);
   if (emote !== undefined) { h.triggerEmote(emote); return true; }
+
+  // A magic action outside magic mode does nothing: HandleMagicAction @ 0056a6e0 is reached only in mode 8, and
+  // nothing else binds these ids (ACCmdInterp::OnAction @ 0058b370 has no case for them). The key is consumed.
+  if (MAGIC_ACTIONS.has(id) && !h.inMagicMode()) return true;
 
   if (id >= SPELL_SLOT_FIRST && id <= SPELL_SLOT_LAST) { ui.castFromSpellBar(id - SPELL_SLOT_FIRST); return true; }
 

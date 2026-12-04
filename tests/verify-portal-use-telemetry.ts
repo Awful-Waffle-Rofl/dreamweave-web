@@ -890,6 +890,17 @@ describe('OBS.portal-use-server-walk-run: the server walk our client ran, and wh
     expect(e.moveMs).toBe(1300);
   });
 
+  it("a MoveToPosition the jump release cancelled (CMotionInterp::jump @ 00528780) ends as 'jump', not 'input'", () => {
+    const g = walkRig();
+    g.r.useAttempt(PORTAL_GUID, portalObj, true, null, false);
+    g.serverMove(MoveType.MoveToPosition, moveToPortal());
+    g.run(1300);
+    g.stop('jump'); // CharacterAnimController.onCancelMoveTo -> main.ts stopPlayerMoveTo('jump')
+    g.run(PORTAL_REPLY_MS + 100);
+    const e = failed(g);
+    expect(e.moveEnds).toEqual(['jump']);
+  });
+
   it('a later server movement supersedes the MoveTo (ACE TurnTo after it); a movement without data never started', () => {
     const g = walkRig();
     g.r.useAttempt(PORTAL_GUID, portalObj, true);

@@ -131,6 +131,12 @@ export class CharacterAnimController {
    * retail 0x1a line. GeneralMovementFailure is not reported (retail is silent).
    */
   onJumpRefused: ((code: number) => void) | null = null;
+  /**
+   * CMotionInterp::jump @ 00528780 runs CPhysicsObj::cancel_moveto BEFORE jump_is_allowed, so a jump release
+   * ends an active MoveTo (a use-walk, a door / portal approach, a melee charge) whether or not the jump is then
+   * allowed. triggerJump calls this at that point; main.ts ends the local MoveTo with it.
+   */
+  onCancelMoveTo: (() => void) | null = null;
 
   /**
    * CMotionInterp::standing_longjump: this charge began standing still
@@ -579,7 +585,8 @@ export class CharacterAnimController {
   /**
    * ClientCombatSystem::DoJump @ 0056b110 on the jump release: the extent is
    * the power (at least MIN_JUMP_EXTENT); FinishJump ends the charge and
-   * clears standing_longjump; CMotionInterp::jump runs jump_is_allowed. On
+   * clears standing_longjump; CMotionInterp::jump cancels the MoveTo
+   * (onCancelMoveTo) and then runs jump_is_allowed. On
    * success the character leaves the ground (LeaveGround) and the extent is
    * returned for the launch; on a refusal onJumpRefused gets the code and
    * the result is null.
@@ -587,6 +594,8 @@ export class CharacterAnimController {
   triggerJump(input: CameraController | null = null, nowSeconds?: number): number | null {
     const power = nowSeconds === undefined ? this._jumpPower : this.jumpPowerAt(nowSeconds);
     const extent = Math.max(power, MIN_JUMP_EXTENT);
+    // CMotionInterp::jump @ 00528780: cancel_moveto first, then jump_is_allowed (a refused jump cancels too).
+    this.onCancelMoveTo?.();
     const code = this.jumpIsAllowed(input);
     this._jumpCharging = false;
     this._jumpPower = 0;
@@ -734,4 +743,24 @@ export class CharacterAnimController {
     if (turn && !same(this.applied.turn, turn)) ts.doMotion(turn.motion, turn.speed);
     this.applied = { fwd: { ...fwd }, side: side ? { ...side } : null, turn: turn ? { ...turn } : null };
   }
+}
+
+/** What main.ts gives the local player's controller: the effects its jump release has outside the animation. */
+export interface LocalPlayerJumpHooks {
+  /** CPhysicsObj::cancel_moveto, as CMotionInterp::jump @ 00528780 calls it before jump_is_allowed. */
+  cancelMoveTo(): void;
+  /** A refused jump's WeenieError code (CommenceJump / DoJump's retail 0x1a lines). */
+  jumpRefused(code: number): void;
+}
+
+/**
+ * The local player's controller as main.ts builds it, and as the tests build it: the jump release cancels the local
+ * MoveTo first (a use-walk, a door / portal approach, a melee charge) and a refusal raises its line. Both hooks are
+ * required, so a caller cannot leave the cancel unwired.
+ */
+export function createLocalPlayerAnimController(mm: MotionManager, hooks: LocalPlayerJumpHooks): CharacterAnimController {
+  const c = new CharacterAnimController(mm);
+  c.onCancelMoveTo = () => hooks.cancelMoveTo();
+  c.onJumpRefused = (code) => hooks.jumpRefused(code);
+  return c;
 }

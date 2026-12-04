@@ -262,18 +262,19 @@ export function walkInActs(physicsState: number): boolean {
  * - `arrived`: it completed (CleanUpAndCallWeenie(0): every node done, or none needed: already in range);
  * - `superseded`: a later server movement replaced it (every MoveTo / TurnTo begins with CancelMoveTo);
  * - `input`: the player's movement key took control back (CommandInterpreter TakeControlFromServer);
+ * - `jump`: the jump release cancelled it (CMotionInterp::jump @ 00528780 runs cancel_moveto first, even for a refused jump);
  * - `teleport` / `death` / `teardown`: the teleport, a death, the world ending cancelled it;
  * - `target_gone`: its object vanished (0x37 ObjectGone / 0x38 NoObject); `too_far`: past its fail
  *   distance (0x3D YouChargedTooFar); `cancelled`: ActionCancelled from no named caller; `failed`: any other code;
  * - `running`: still moving at the verdict; `not_started`: the movement carried no MoveTo / TurnTo data.
  */
 export const MOVE_TO_ENDS = [
-  'arrived', 'superseded', 'input', 'teleport', 'death', 'teardown', 'target_gone', 'too_far', 'cancelled', 'failed',
+  'arrived', 'superseded', 'input', 'jump', 'teleport', 'death', 'teardown', 'target_gone', 'too_far', 'cancelled', 'failed',
   'running', 'not_started',
 ] as const;
 export type MoveToEnd = typeof MOVE_TO_ENDS[number];
 /** The callers that stop the player's MoveTo on purpose (main.ts), named in `moveEnds`. */
-export type MoveToStopReason = 'superseded' | 'input' | 'teleport' | 'death' | 'teardown';
+export type MoveToStopReason = 'superseded' | 'input' | 'jump' | 'teleport' | 'death' | 'teardown';
 /** Server movement records kept per event (types / ends), and chain-break action codes. */
 export const MAX_MOVE_RECORDS = 4;
 
