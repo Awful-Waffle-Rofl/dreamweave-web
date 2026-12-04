@@ -240,6 +240,8 @@ export interface AblationRow {
   control: ControlJudgement & { quantity: string; base: number[]; ablated: number[] };
   /** Touched nodes (largest per slice) and the differences on them and on the patched handles across every ablation slice: a mismatch refuses the row. */
   restore: RestoreCheck;
+  /** Keys the real call added to a temporary map and revert merged back (objects.anim.remote): above 0 refuses the row, the run was biased. */
+  mergedKeys: number;
   /** The game replaced a stubbed property mid-slice, so revert left the game's value alone: refuses the row. */
   replacedByGame: boolean;
   /** Whole-scene node differences before apply against after revert, across the ablation slices. INFORMATIONAL: never refuses. */
@@ -298,6 +300,7 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
     const judged = judgeControl(abl.control.expect, baseObs, ablObs);
     const restore: RestoreCheck = { touched: Math.max(0, ...mine.map((r) => r.restore.touched)), mismatched: [...new Set(mine.flatMap((r) => r.restore.mismatched))] };
     const sceneDiff = [...new Set(mine.flatMap((r) => r.sceneDiff))];
+    const mergedKeys = mine.reduce((n, r) => n + ((r.revertInfo as { mergedKeys?: number } | undefined)?.mergedKeys ?? 0), 0);
     const replacedByGame = mine.some((r) => (r.revertInfo as { replacedByGame?: boolean } | undefined)?.replacedByGame === true);
     const first = mine[0];
     const pairedBase = mine.map((r) => records[r.step.index - 1]);
@@ -312,10 +315,11 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
     const row: AblationRow = {
       refused: false,
       control: { ...judged, quantity: abl.control.quantity, base: baseObs, ablated: ablObs },
-      restore, replacedByGame, sceneDiff, slices: mine.length, context,
+      restore, replacedByGame, mergedKeys, sceneDiff, slices: mine.length, context,
     };
     if (mine.length < opts.cycles) { row.refused = true; row.reason = `only ${mine.length} ablation slices recorded, expected ${opts.cycles}`; }
     // A revert that left things changed is the root cause of a later base slice's odd control reading, so these are reported before the control.
+    else if (mergedKeys > 0) { row.refused = true; row.reason = `${mergedKeys} key(s) were added to the swapped maps during the real call and merged back: the ablated frames saw a different population, so the run is biased`; }
     else if (replacedByGame) { row.refused = true; row.reason = 'the game replaced the stubbed property mid-slice: revert left the game\'s value, so base and ablation slices are not comparable'; }
     else if (restore.mismatched.length > 0) { row.refused = true; row.reason = `revert did not restore what the ablation touched: ${restore.mismatched.slice(0, 5).join('; ')}`; }
     else if (!judged.ok) { row.refused = true; row.reason = `control failed: ${judged.reason}`; }

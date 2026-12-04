@@ -27,7 +27,7 @@ The `holtburg-town-view` position comes from the owner's map coordinates (43.1N 
 
 ## Ablations (cost attribution by kind)
 
-Ablation is the only evidence that attributes a shared path (matrix walk, draw submission) to an object kind; counts are context, never cost. `tools/lib/ablations.ts` is the catalog (`objects.anim`, `objects.anim.remote`, `objects.hidden`, `buildings.hidden`, `scenery.hidden`, `statics.hidden`, `terrain.hidden`, `particles.hidden`, `sky.hidden`, `hud.hidden`, `render.null`), each `{name, apply, revert, control}` as page tasks with no game-side code.
+Ablation is the only evidence that attributes a shared path (matrix walk, draw submission) to an object kind; counts are context, never cost. `tools/lib/ablations.ts` is the catalog (`objects.anim`, `objects.anim.remote`, `objects.hidden`, `buildings.hidden`, `scenery.hidden`, `statics.hidden`, `terrain.hidden`, `particles.hidden`, `sky.hidden`, `hud.hidden`, `render.null`), each `{name, apply, revert, control}` as page tasks with no game-side code. Known limitations: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (only `objects.hidden` re-derives visibility through the game); `objects.anim.remote` refuses its row if the real call added entries to the swapped maps (they are merged back and counted).
 
 ```
 npx tsx tools/perf-ablate.ts --list

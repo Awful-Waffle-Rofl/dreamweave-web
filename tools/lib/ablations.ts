@@ -111,6 +111,10 @@ function hideRootsApply(name: string, rootsJs: string, extra = ''): string {
  * Put back only what the ablation itself wrote: a root still hidden (the ablation's own write) goes back to its saved value; a root the game
  * showed meanwhile is left as the game has it, and is reported in `gameOwned` (its state may legitimately differ from the fingerprint taken
  * before apply). `extra` runs after the restore (objects.hidden has the game re-derive each object's visibility).
+ *
+ * KNOWN LIMITATION: a pooled root that was visible at apply (saved `true`) and that the game hides mid-slice is indistinguishable from one the ablation
+ * still holds hidden, so revert shows it again. Only objects.hidden is protected (its revert re-derives visibility through the game); for the pooled
+ * kinds the game's own next write corrects it. The restore check cannot see this (the node ends as it began).
  */
 function hideRootsRevert(name: string, extra = ''): string {
   return `(() => {
@@ -224,12 +228,13 @@ export const PARTICLE_ROOTS_JS = `() => { const re = new RegExp(${JSON.stringify
  * Put a stub in place of one property of `holderJs`'s object. The record keeps whether the property was an own property, its value and the STUB itself;
  * revert puts the saved value back (or deletes the own property) only while the property still holds that stub. When the game replaced it meanwhile
  * (the gfx install rewrites `frameHook`), revert leaves the game's value alone and answers `replacedByGame: true`, which refuses the row.
- * `extraApply` / `extraRevert` run inside the same record (`info`, `rec`, `holder` are in scope).
+ * `precheck` runs before the record exists (a throw there leaves nothing behind); `extra` runs inside it (`info`, `rec`, `holder` are in scope).
  */
-function stubApply(name: string, holderJs: string, prop: string, stubJs: string, extra = ''): string {
+function stubApply(name: string, holderJs: string, prop: string, stubJs: string, extra = '', precheck = ''): string {
   return `(() => {
     const holder = (${holderJs}); if (!holder) throw new Error(${JSON.stringify(name)} + ': the handle is missing');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true, touched: [] };
+    ${precheck}
     const rec = S[${JSON.stringify(name)}] = { own: Object.prototype.hasOwnProperty.call(holder, ${JSON.stringify(prop)}), fn: holder[${JSON.stringify(prop)}], stub: null, swallowed: 0 };
     const info = { stubbed: ${JSON.stringify(prop)}, touched: [] };
     ${extra}
@@ -248,7 +253,7 @@ function stubRevert(name: string, holderJs: string, prop: string, extra = ''): s
       else replaced = true;
     }
     ${extra}
-    delete S[${JSON.stringify(name)}]; return { restored: !replaced, replacedByGame: replaced, swallowed: rec.swallowed, gameOwned: [] };
+    delete S[${JSON.stringify(name)}]; return { restored: !replaced, replacedByGame: replaced, swallowed: rec.swallowed, mergedKeys: rec.merged || 0, gameOwned: [] };
   })()`;
 }
 
@@ -274,21 +279,40 @@ const REMOTE_ANIM_STUB = `function () {
     const rec = window.__perfAbl['objects.anim.remote']; const s = this; const me = s.localPlayerGuid;
     const pick = (m) => { const out = new Map(); if (m && m.has(me)) out.set(me, m.get(me)); return out; };
     const k = { objects: s.objects, animatedObjects: s.animatedObjects, defaultAnims: s.defaultAnims, up: s.updateProjectiles, upOwn: Object.prototype.hasOwnProperty.call(s, 'updateProjectiles') };
-    s.objects = pick(k.objects); s.animatedObjects = pick(k.animatedObjects); s.defaultAnims = new Map(); s.updateProjectiles = function () {};
+    const t = { objects: pick(k.objects), animatedObjects: pick(k.animatedObjects), defaultAnims: new Map() };
+    const picked = { objects: new Set(t.objects.keys()), animatedObjects: new Set(t.animatedObjects.keys()), defaultAnims: new Set() };
+    s.objects = t.objects; s.animatedObjects = t.animatedObjects; s.defaultAnims = t.defaultAnims; s.updateProjectiles = function () {};
     try { return rec.fn.apply(s, arguments); }
-    finally { s.objects = k.objects; s.animatedObjects = k.animatedObjects; s.defaultAnims = k.defaultAnims; if (k.upOwn) s.updateProjectiles = k.up; else delete s.updateProjectiles; rec.swallowed++; }
+    finally {
+      s.objects = k.objects; s.animatedObjects = k.animatedObjects; s.defaultAnims = k.defaultAnims; if (k.upOwn) s.updateProjectiles = k.up; else delete s.updateProjectiles;
+      // Entries the real call ADDED to a temporary map (a spawn handled inside it) belong to the real map: merge them back and count them, so the row is refused rather than silently biased.
+      for (const f of ['objects', 'animatedObjects', 'defaultAnims']) for (const [key, v] of t[f]) if (!picked[f].has(key) && !k[f].has(key)) { k[f].set(key, v); rec.merged = (rec.merged || 0) + 1; }
+      rec.swallowed++;
+    }
   }`;
 
-/** Per-frame `update` calls of the REMOTE animated entities (everything in animatedObjects but the local player's). */
+/**
+ * Per-frame REMOTE work: `update` calls of the remote animated entities (everything in animatedObjects but the local player's) PLUS calls of the
+ * manager's prototype `updateProjectiles`, summed. Both must reach 0; a renamed updateProjectiles would leave the projectile half unobserved, so the
+ * observer throws when it is not a prototype method.
+ */
 const OBSERVE_REMOTE_ANIM_JS = `(async () => {
     ${FRAMES_JS}
     const som = ${SOM}; if (!som || !som.animatedObjects) throw new Error('observe: serverObjectManager.animatedObjects is missing');
+    const proto = Object.getPrototypeOf(som);
+    if (typeof proto.updateProjectiles !== 'function') throw new Error('observe: updateProjectiles is not a prototype method of the server object manager');
     const me = som.localPlayerGuid; const ents = [];
     for (const [g, a] of som.animatedObjects) if (g !== me && a) ents.push({ a, own: Object.prototype.hasOwnProperty.call(a, 'update'), fn: a.update });
     let n = 0;
     for (const e of ents) { const orig = e.fn; e.a.update = function () { n++; return orig.apply(this, arguments); }; }
+    const upOwn = Object.prototype.hasOwnProperty.call(proto, 'updateProjectiles'); const upOrig = proto.updateProjectiles;
+    proto.updateProjectiles = function () { n++; return upOrig.apply(this, arguments); };
     const start = f0();
-    try { await frames(${CONTROL_FRAMES}); } finally { for (const e of ents) { if (e.own) e.a.update = e.fn; else delete e.a.update; } }
+    try { await frames(${CONTROL_FRAMES}); }
+    finally {
+      for (const e of ents) { if (e.own) e.a.update = e.fn; else delete e.a.update; }
+      if (upOwn) proto.updateProjectiles = upOrig; else delete proto.updateProjectiles;
+    }
     return n / ran(start);
   })()`;
 
@@ -296,10 +320,11 @@ const objectsAnimRemote: Ablation = {
   name: 'objects.anim.remote',
   describe: 'runs ServerObjectManager.updateAnimations for the LOCAL PLAYER only: every remote object\'s sequence, remote physics, projectiles and default animations are skipped, the local player\'s animation and physics keep running; the objects still draw',
   apply: stubApply('objects.anim.remote', SOM, 'updateAnimations', REMOTE_ANIM_STUB,
+    `info.animatedObjects = holder.animatedObjects.size;`,
     `for (const f of ['objects', 'animatedObjects', 'defaultAnims']) if (!holder[f] || typeof holder[f].get !== 'function') throw new Error('objects.anim.remote: serverObjectManager.' + f + ' is not a Map');
-    info.animatedObjects = holder.animatedObjects.size;`),
+    if (typeof holder.updateProjectiles !== 'function' || Object.prototype.hasOwnProperty.call(holder, 'updateProjectiles')) throw new Error('objects.anim.remote: serverObjectManager.updateProjectiles is not a prototype method (renamed?), so projectiles could not be silenced');`),
   revert: stubRevert('objects.anim.remote', SOM, 'updateAnimations'),
-  control: { quantity: 'update calls per frame of the REMOTE animated entities', observe: OBSERVE_REMOTE_ANIM_JS, expect: { kind: 'zero' } },
+  control: { quantity: 'remote entity update calls plus updateProjectiles calls per frame', observe: OBSERVE_REMOTE_ANIM_JS, expect: { kind: 'zero' } },
 };
 
 const hudHidden: Ablation = {

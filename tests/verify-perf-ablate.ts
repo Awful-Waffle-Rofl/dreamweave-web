@@ -420,6 +420,27 @@ describe('perf-ablate CLI', () => {
     const o = opts({ label: 'drift', ablate: ['hud.hidden'] });
     expect((await runAblate(o, deps(w, { readPins: async () => drifted }).d)).exitCode).toBe(3);
   });
+  it('N3: a page that crashes on its 4th read exits 1 and leaves a parseable records.partial.json with the 3 slices recorded', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const realEval = w.page.evaluate;
+    let reads = 0;
+    w.page.evaluate = async (js: string) => {
+      if (js.includes('rec.frames.slice()') && ++reads === 4) throw new Error('page crashed');
+      return realEval(js);
+    };
+    const o = opts({ ablate: ['scenery.hidden', 'render.null'], label: 'crash' });
+    const { d, logs } = deps(w);
+    const r = await runAblate(o, d);
+    expect(r.exitCode).toBe(1);
+    const partial = JSON.parse(readFileSync(join(o.runsDir, 'crash', 'records.partial.json'), 'utf8')) as unknown[];
+    expect(Array.isArray(partial)).toBe(true);
+    expect(partial).toHaveLength(3);
+    expect(() => readFileSync(join(o.runsDir, 'crash', 'ablate.json'), 'utf8')).toThrow(/ENOENT/);
+    expect(logs.join('\n')).toMatch(/page crashed.*3 slices saved/s);
+    // nothing of the ablation is left in the page
+    w.page.evaluate = realEval;
+    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -645,11 +666,122 @@ describe('stub revert (F6, F7)', () => {
   it('objects.anim.remote control: observes remote entity steps, above 0 in base and 0 once applied', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const a = ablationByName('objects.anim.remote');
-    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.animated);
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.animated + 1); // remote entity updates plus the one updateProjectiles call
     await w.page.evaluate(a.apply);
     expect(await w.page.evaluate(a.control.observe)).toBe(0);
     await w.page.evaluate(a.revert);
     for (const [, e] of w.som.animatedObjects) expect(hasOwn(e, 'update')).toBe(false); // observer left no own property
+  });
+});
+
+describe('objects.anim.remote: projectiles and swapped maps (N1, N2)', () => {
+  type Proto = { updateProjectiles?: (dt: number) => void; updateProjectilesRenamed?: (dt: number) => void; updateAnimations: (this: unknown, dt: number) => void };
+  /** Mirror a game rename: the method exists under another name and updateAnimations calls that one. */
+  function renameUpdateProjectiles(w: ReturnType<typeof createFakeWorld>): Proto {
+    const proto = Object.getPrototypeOf(w.som) as Proto;
+    proto.updateProjectilesRenamed = proto.updateProjectiles;
+    delete proto.updateProjectiles;
+    proto.updateAnimations = function (this: { animatedObjects: Map<number, { update(dt: number): void }>; updateProjectilesRenamed(dt: number): void }, dt: number): void {
+      for (const [, a] of this.animatedObjects) a.update(dt);
+      this.updateProjectilesRenamed(dt);
+    } as Proto['updateAnimations'];
+    return proto;
+  }
+  it('N1: a renamed updateProjectiles makes apply throw, and leaves nothing behind', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('objects.anim.remote');
+    renameUpdateProjectiles(w);
+    await expect(w.page.evaluate(a.apply)).rejects.toThrow(/updateProjectiles is not a prototype method/);
+    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+    expect(hasOwn(w.som, 'updateAnimations')).toBe(false);
+  });
+  it('N1: an own-property updateProjectiles (already patched) is refused too', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    (w.som as unknown as { updateProjectiles: () => void }).updateProjectiles = () => {};
+    await expect(w.page.evaluate(ablationByName('objects.anim.remote').apply)).rejects.toThrow(/not a prototype method/);
+  });
+  it('N1: through the runner a renamed method fails the schedule with partial records, never a wrong row', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    renameUpdateProjectiles(w);
+    const names = ['objects.anim.remote', 'hud.hidden'];
+    await expect(runSchedule(w.page, buildSchedule(names, CYCLES), names.map(ablationByName), RUN)).rejects.toBeInstanceOf(ScheduleError);
+  });
+  it('N1: the control observes the SUM of remote entity updates and prototype updateProjectiles calls: base above 0, applied 0', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('objects.anim.remote');
+    expect(a.control.quantity).toMatch(/updateProjectiles/);
+    // base: one update per remote entity plus one updateProjectiles call per frame
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.animated + 1);
+    await w.page.evaluate(a.apply);
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    await w.page.evaluate(a.revert);
+    const proto = Object.getPrototypeOf(w.som) as Proto;
+    expect(hasOwn(proto, 'updateProjectiles')).toBe(true);
+    expect(hasOwn(w.som, 'updateProjectiles')).toBe(false);
+  });
+  it('N1: the observer refuses a world whose updateProjectiles is not a prototype method', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    renameUpdateProjectiles(w);
+    await expect(w.page.evaluate(ablationByName('objects.anim.remote').control.observe)).rejects.toThrow(/updateProjectiles is not a prototype method/);
+  });
+  it('N1: a projectile update that still runs while applied fails the control', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('objects.anim.remote');
+    await w.page.evaluate(a.apply);
+    // the game reaches the prototype method without going through the instance property the stub patched (a captured reference, say)
+    const proto = Object.getPrototypeOf(w.som) as Proto;
+    const me = w.som.animatedObjects.get(w.som.localPlayerGuid)!;
+    const meUpdate = Object.getPrototypeOf(me).update as (dt: number) => void;
+    me.update = function (this: unknown, dt: number): void { meUpdate.call(this, dt); proto.updateProjectiles!.call(w.som, dt); } as typeof me.update;
+    const applied = (await w.page.evaluate(a.control.observe)) as number;
+    expect(applied).toBeGreaterThan(0);
+    expect(judgeControl(a.control.expect, [FULL_WORLD.animated + 1], [applied]).ok).toBe(false);
+  });
+
+  // N2: a spawn handled inside the real call lands in a temporary map
+  const NEW_BASE = 0x90000000;
+  /** The manager's private `objects` field (ServerObjectManager.ts:748), which the fake exposes but its type hides. */
+  const objectsOf = (w: ReturnType<typeof createFakeWorld>): Map<number, unknown> => (w.som as unknown as { objects: Map<number, unknown> }).objects;
+  function spawnDuringCall(w: ReturnType<typeof createFakeWorld>): void {
+    const real = objectsOf(w);
+    let n = 0;
+    const me = w.som.animatedObjects.get(w.som.localPlayerGuid)!;
+    const proto = Object.getPrototypeOf(me) as { update(dt: number): void };
+    me.update = function (this: { steps: number }, dt: number): void {
+      proto.update.call(this, dt);
+      if (objectsOf(w) !== real) objectsOf(w).set(NEW_BASE + n++, { guid: NEW_BASE + n, name: 'spawned', mesh: null, hiddenByGame: false });
+    } as typeof me.update;
+  }
+  it('N2: entries the real call adds to a swapped map are merged back and counted at revert', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('objects.anim.remote');
+    const real = objectsOf(w);
+    spawnDuringCall(w);
+    await w.page.evaluate(a.apply);
+    for (let i = 0; i < 3; i++) w.tick();
+    const info = (await w.page.evaluate(a.revert)) as { mergedKeys: number };
+    expect(info.mergedKeys).toBe(3);
+    expect(objectsOf(w)).toBe(real);
+    for (let i = 0; i < 3; i++) expect(real.has(NEW_BASE + i)).toBe(true);
+  });
+  it('N2: with no spawn the merged count is 0 (a clean run is not refused)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('objects.anim.remote');
+    await w.page.evaluate(a.apply);
+    for (let i = 0; i < 3; i++) w.tick();
+    expect(((await w.page.evaluate(a.revert)) as { mergedKeys: number }).mergedKeys).toBe(0);
+  });
+  it('N2: through the runner the row is refused and the reason says the maps were changed', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    spawnDuringCall(w);
+    const names = ['objects.anim.remote', 'hud.hidden'];
+    const ablations = names.map(ablationByName);
+    const records = await runSchedule(w.page, buildSchedule(names, CYCLES), ablations, RUN);
+    const row = analyze(records, ablations, { cycles: CYCLES, seed: 2 }).ablations['objects.anim.remote'];
+    expect(row.refused).toBe(true);
+    expect(row.mergedKeys).toBeGreaterThan(0);
+    expect(row.reason).toMatch(/added to the swapped maps/);
+    expect(analyze(records, ablations, { cycles: CYCLES, seed: 2 }).ablations['hud.hidden'].refused).toBe(false);
   });
 });
 
