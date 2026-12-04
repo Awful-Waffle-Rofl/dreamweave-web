@@ -12,8 +12,9 @@ import { portalPunchMarkMaterial } from '../packages/renderer/src/world/PortalPu
 
 const W = 8, H = 8;
 const OUT_PX = 3, IN_PX = 5; // pixel indices (GL origin)
+const DEEP_PX = 4 * W + 4; // (4, 4): the centre of the deep punch block x, y 2..6
 
-function fakePage(opts: { throwOnGrab?: number; throwOnMask?: boolean; leakInPunch?: boolean } = {}) {
+function fakePage(opts: { throwOnGrab?: number; throwOnMask?: boolean; leakInPunch?: boolean; deep?: boolean } = {}) {
   const scene = new THREE.Scene();
   const bg = new THREE.Color(0x123456);
   scene.background = bg;
@@ -41,6 +42,7 @@ function fakePage(opts: { throwOnGrab?: number; throwOnMask?: boolean; leakInPun
       frame = new Uint8Array(W * H * 4);
       frame.set(shellsShown() ? [10, 10, 10, 255] : clip ? [0, 0, 0, 255] : [200, 100, 50, 255], OUT_PX * 4);
       frame.set(opts.leakInPunch && clip ? [0, 0, 0, 255] : [200, 100, 50, 255], IN_PX * 4);
+      if (opts.deep) frame.set(clip ? [190, 100, 50, 255] : [200, 100, 50, 255], DEEP_PX * 4);
     },
     renderer: {
       getContext: () => ({
@@ -58,7 +60,10 @@ function fakePage(opts: { throwOnGrab?: number; throwOnMask?: boolean; leakInPun
       render: (s: THREE.Scene, c: THREE.Camera) => {
         if (opts.throwOnMask) throw new Error('mask render failed');
         frame = new Uint8Array(W * H * 4);
-        if (s.overrideMaterial && c.layers.mask === (1 << 31) && punch.layers.mask === (1 << 31) && s.background === null) frame.set([255, 255, 255, 255], IN_PX * 4);
+        if (s.overrideMaterial && c.layers.mask === (1 << 31) && punch.layers.mask === (1 << 31) && s.background === null) {
+          frame.set([255, 255, 255, 255], IN_PX * 4);
+          if (opts.deep) for (let y = 2; y <= 6; y++) for (let x = 2; x <= 6; x++) frame.set([255, 255, 255, 255], (y * W + x) * 4);
+        }
       },
     },
   };
@@ -106,6 +111,7 @@ describe('furniture clip positive control', () => {
     expect(r.shellsHidden).toBe(3);
     expect([r.diff, r.diffOutPunch, r.diffInPunch]).toEqual([1, 1, 0]);
     expect([r.punchMarks, r.punchMaskPixels]).toEqual([1, 1]);
+    expect(r.inPunch).toEqual([]);
     expect(r.sameModeRepeatDiff).toBe(0);
     expectRestored(p);
   });
@@ -114,6 +120,19 @@ describe('furniture clip positive control', () => {
     const p = fakePage({ leakInPunch: true });
     const r = run(p, true);
     expect([r.diff, r.diffOutPunch, r.diffInPunch]).toEqual([2, 1, 1]);
+    // The in-punch pixel (5, 0): on the mask edge (depth 1), 2 px from the changed outside pixel (3, 0).
+    expect(r.inPunch).toEqual([{ x: 5, y: 0, d: 200, edge: 1, near: 2 }]);
+    expect(r.inPunchBeyondEdge).toEqual({ 1: 0, 2: 0, 4: 0, 8: 0, 16: 0, 32: 0 });
+    expectRestored(p);
+  });
+
+  it('a change deep inside the punch reports its depth in the mask and its distance to the outside change', () => {
+    const p = fakePage({ deep: true });
+    const r = run(p, true);
+    expect(r.diffInPunch).toBe(1);
+    // (4, 4): 3 px from the nearest unmasked pixel (x or y = 1), 4 px from the outside change at (3, 0).
+    expect(r.inPunch).toEqual([{ x: 4, y: 4, d: 10, edge: 3, near: 4 }]);
+    expect(r.inPunchBeyondEdge).toEqual({ 1: 1, 2: 1, 4: 0, 8: 0, 16: 0, 32: 0 });
     expectRestored(p);
   });
 

@@ -33,6 +33,15 @@ export interface ControlCapture {
   /** Visible punch-mark meshes found, and the pixels their mask covers (no depth test: a superset of the stencil). */
   punchMarks: number; punchMaskPixels: number;
   shellsHidden: number;
+  /**
+   * Every in-punch changed pixel (first 400; GL origin): its delta, how deep inside the punch mask it is (Chebyshev px
+   * to the nearest unmasked pixel, 1 = on the edge) and how far it is from the nearest OUT-of-punch changed pixel.
+   * A screen-space pass (SSAO, bloom, smoothing) spreading the legit outside change shows as shallow, near, small
+   * deltas; furniture drawing differently inside the punch would show deep, far or large ones.
+   */
+  inPunch: Array<{ x: number; y: number; d: number; edge: number; near: number }>;
+  /** In-punch changed pixels deeper than R px inside the mask (the mask eroded by R), R = 1, 2, 4, 8, 16, 32. */
+  inPunchBeyondEdge: Record<string, number>;
   callsBefore: number; callsAfter: number; statsAfter: unknown; indoorView: boolean;
   before: string; after: string;
 }
@@ -96,7 +105,33 @@ export function furnitureClipControlTask(o: { hideShells: boolean }): string {
       if (d) { diff++; maxD = Math.max(maxD, d); if (m) inP++; }
       if (a.px[i] !== c.px[i] || a.px[i + 1] !== c.px[i + 1] || a.px[i + 2] !== c.px[i + 2]) repeat++;
     }
-    return { w, h, diff, diffInPunch: inP, diffOutPunch: diff - inP, maxD, sameModeRepeatDiff: repeat,
+    // In-punch detail: Chebyshev distance fields by BFS (mask edge inward; outside changes outward).
+    const n = w * h, inPunch = [], beyond = { 1: 0, 2: 0, 4: 0, 8: 0, 16: 0, 32: 0 };
+    if (mask !== null && inP > 0) {
+      const bfs = (seed) => {
+        const dist = new Int32Array(n).fill(-1), q = new Int32Array(n); let qh = 0, qt = 0;
+        for (let i = 0; i < n; i++) if (seed(i)) { dist[i] = 0; q[qt++] = i; }
+        while (qh < qt) {
+          const i = q[qh++], x = i % w, y = (i / w) | 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+            const j = Y * w + X; if (dist[j] < 0) { dist[j] = dist[i] + 1; q[qt++] = j; }
+          }
+        }
+        return dist;
+      };
+      const inMask = (i) => (mask[i * 4] | mask[i * 4 + 1] | mask[i * 4 + 2]) !== 0;
+      const delta = (i) => Math.max(Math.abs(a.px[i * 4] - b.px[i * 4]), Math.abs(a.px[i * 4 + 1] - b.px[i * 4 + 1]), Math.abs(a.px[i * 4 + 2] - b.px[i * 4 + 2]));
+      const edge = bfs((i) => !inMask(i));
+      const near = bfs((i) => !inMask(i) && delta(i) > 0);
+      for (let i = 0; i < n; i++) {
+        if (!inMask(i)) continue;
+        const d = delta(i); if (!d) continue;
+        for (const R of [1, 2, 4, 8, 16, 32]) if (edge[i] > R) beyond[R]++;
+        if (inPunch.length < 400) inPunch.push({ x: i % w, y: (i / w) | 0, d, edge: edge[i], near: near[i] });
+      }
+    }
+    return { w, h, diff, diffInPunch: inP, inPunch, inPunchBeyondEdge: beyond, diffOutPunch: diff - inP, maxD, sameModeRepeatDiff: repeat,
       punchMarks: marks.length, punchMaskPixels: maskPx, shellsHidden: hidden.length,
       callsBefore: a.calls, callsAfter: b.calls, statsAfter: b.stats, indoorView: sm.indoorView !== null, before: a.png, after: b.png };
   } finally {

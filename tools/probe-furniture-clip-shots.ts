@@ -57,6 +57,11 @@ const MODE = process.env.MODE ?? 'shots';
 if (MODE !== 'shots' && MODE !== 'control') throw new Error(`MODE=${MODE}: use shots or control`);
 /** HIDE_SHELLS (MODE=control): 1 (default) hides the shell meshes for each capture; 0 keeps them (expect no change). */
 const HIDE_SHELLS = (process.env.HIDE_SHELLS ?? '1') !== '0';
+/**
+ * EFFECTS_OFF (any mode): comma-separated GfxEffects keys turned off after each preset is chosen (not persisted), e.g.
+ * EFFECTS_OFF=ao or EFFECTS_OFF=bloom,smoothing - to find which screen-space pass carries a change across the punch.
+ */
+const EFFECTS_OFF = (process.env.EFFECTS_OFF ?? '').split(',').map((k) => k.trim()).filter(Boolean);
 /** MODE=control poses: the park spot at the finder's top headings with the shells hidden (2026-12-03). */
 const CONTROL_POSES_DEFAULT = [210, 240, 180].map((y) => `${TELE}|${y}`).join(';');
 const CONTROL_POSES = (process.env.CONTROL_POSES ?? CONTROL_POSES_DEFAULT).split(';').map((e) => e.trim()).filter(Boolean).map((e) => {
@@ -140,11 +145,22 @@ try {
         await page.evaluate(`(() => {
           const ac = window.__ac;
           ac.gfx.setPreset(${JSON.stringify(preset)}, { persist: false, clearOverrides: true });
+          const off = ${JSON.stringify(EFFECTS_OFF)};
+          if (off.length) {
+            const known = ac.gfx.get().chosenEffects;
+            for (const k of off) if (!(k in known)) throw new Error('EFFECTS_OFF: no effect ' + k);
+            ac.gfx.setEffects(Object.fromEntries(off.map((k) => [k, false])), { persist: false });
+          }
           if (ac.gfxDebug && typeof ac.gfxDebug.set === 'function') { try { ac.gfxDebug.set('waterMirrorFullRate', true); } catch {} }
         })()`);
         await page.waitForTimeout(5000); // program warm-up after the switch
         const active = await page.evaluate('window.__ac.gfx.get().active') as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
+        if (EFFECTS_OFF.length) {
+          const fx = await page.evaluate('window.__ac.gfx.get().effects') as Record<string, boolean>;
+          const still = EFFECTS_OFF.filter((k) => fx[k]);
+          if (still.length) throw new Error(`EFFECTS_OFF: ${still.join(',')} still in force on ${preset}`);
+        }
         for (const yaw of yaws) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${yaw * Math.PI / 180})`);
           await page.waitForTimeout(2500);
@@ -161,6 +177,12 @@ try {
             const cc = r as unknown as ControlCapture;
             if (cc.diffInPunch > 0) why.push(`diffInPunch ${cc.diffInPunch}: the clip changed pixels inside the punch mask`);
             if (cc.punchMarks === 0) why.push('no visible punch-mark mesh: the in-punch split cannot be checked at this pose');
+            if (cc.diffInPunch > 0) {
+              const ip = cc.inPunch;
+              const maxOf = (f: (q: (typeof ip)[number]) => number) => ip.reduce((m, q) => Math.max(m, f(q)), 0);
+              console.log(`[${preset} control ${yaw}] in-punch detail: max delta ${maxOf((q) => q.d)}, max depth in mask ${maxOf((q) => q.edge)} px, `
+                + `max distance to an outside change ${maxOf((q) => q.near)} px; deeper than R px: ${JSON.stringify(cc.inPunchBeyondEdge)}`);
+            }
             console.log(`[${preset} control ${yaw}] shells hidden ${cc.shellsHidden}, punch marks ${cc.punchMarks} (${cc.punchMaskPixels} px), changed in punch ${cc.diffInPunch}, outside ${cc.diffOutPunch}`);
           }
           const ok = why.length === 0;
@@ -185,6 +207,6 @@ if (MODE === 'control' && code === 0) {
   if (!controlChanged) { code = 1; console.log('[control] FAILED: no pose changed a pixel with only the furniture clip toggled'); }
   else console.log(`[control] OK: ${shots.filter((sh) => sh.ok && sh.diff > 0).length} of ${shots.length} pair(s) changed pixels`);
 }
-writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ mode: MODE, controlPoses: MODE === 'control' ? CONTROL_POSES : undefined, hideShells: MODE === 'control' ? HIDE_SHELLS : undefined, controlChanged, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
+writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ mode: MODE, controlPoses: MODE === 'control' ? CONTROL_POSES : undefined, hideShells: MODE === 'control' ? HIDE_SHELLS : undefined, effectsOff: EFFECTS_OFF, controlChanged, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
 console.log('wrote', outDir, code === 0 ? 'ALL COMPARABLE' : code === 1 ? 'SEE CHECK LINES' : 'NO HOOKS');
 process.exit(code);
