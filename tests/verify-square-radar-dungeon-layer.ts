@@ -1,0 +1,193 @@
+import { describe, it, expect } from 'vitest';
+import { DungeonRadarLayer, type Path2DLike } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.js';
+import type { DungeonMap, DungeonMapCell, DungeonMapPoly } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
+import { layerOf } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
+import { projectBlip } from '../packages/renderer/src/ui/radar/RadarView.js';
+
+// ── stubs ──
+
+interface StubPath extends Path2DLike { segs: Array<['M' | 'L' | 'Z', number?, number?]> }
+function pathFactory(): { make: () => Path2DLike; made: StubPath[] } {
+  const made: StubPath[] = [];
+  return {
+    made,
+    make: () => {
+      const p: StubPath = {
+        segs: [],
+        moveTo(x, y) { p.segs.push(['M', x, y]); },
+        lineTo(x, y) { p.segs.push(['L', x, y]); },
+        closePath() { p.segs.push(['Z']); },
+      };
+      made.push(p);
+      return p;
+    },
+  };
+}
+
+type Call = { op: string; args: unknown[] };
+class StubCtx {
+  calls: Call[] = [];
+  fillStyle = ''; strokeStyle = ''; lineWidth = 1;
+  setTransform(...a: unknown[]) { this.calls.push({ op: 'setTransform', args: a }); }
+  fill(p: unknown) { this.calls.push({ op: 'fill', args: [p] }); }
+  stroke(p: unknown) { this.calls.push({ op: 'stroke', args: [p] }); }
+  ops(op: string) { return this.calls.filter((c) => c.op === op); }
+}
+const ctxOf = (s: StubCtx) => s as unknown as CanvasRenderingContext2D;
+
+// ── fixtures ──
+
+function cellOf(id: number, z: number, polys: DungeonMapPoly[]): DungeonMapCell {
+  let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
+  for (const p of polys) for (let i = 0; i < p.pts.length; i += 2) {
+    minX = Math.min(minX, p.pts[i]!); maxX = Math.max(maxX, p.pts[i]!);
+    minY = Math.min(minY, p.pts[i + 1]!); maxY = Math.max(maxY, p.pts[i + 1]!);
+  }
+  return { id, x: minX, y: minY, z, layer: layerOf(z), polys, minX, maxX, minY, maxY };
+}
+function mapOf(cells: DungeonMapCell[]): DungeonMap {
+  const byId = new Map<number, DungeonMapCell>();
+  const layers = new Map<number, DungeonMapCell[]>();
+  let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+  for (const c of cells) {
+    byId.set(c.id, c);
+    const l = layers.get(c.layer); if (l) l.push(c); else layers.set(c.layer, [c]);
+    minX = Math.min(minX, c.minX); maxX = Math.max(maxX, c.maxX); minY = Math.min(minY, c.minY); maxY = Math.max(maxY, c.maxY);
+    minZ = Math.min(minZ, c.z); maxZ = Math.max(maxZ, c.z);
+  }
+  return { landblock: 0x01f60000, cells: byId, layers: new Map([...layers].sort((a, b) => a[0] - b[0])), minX, maxX, minY, maxY, minZ, maxZ };
+}
+const floorPoly = (x0: number, y0: number, x1: number, y1: number): DungeonMapPoly =>
+  ({ kind: 'floor', pts: [x0, y0, x1, y0, x1, y1, x0, y1], z: 0, a: 0, b: 0 });
+
+function gridMap(cols: number, rows: number, size: number, z = 0): DungeonMap {
+  const cells: DungeonMapCell[] = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    cells.push(cellOf(r * cols + c + 1, z, [floorPoly(c * size, r * size, (c + 1) * size, (r + 1) * size)]));
+  }
+  return mapOf(cells);
+}
+const view = (o: Partial<{ px: number; py: number; pz: number; headingRad: number; ppm: number; half: number; dpr: number }> = {}) =>
+  ({ px: 0, py: 0, pz: 0, headingRad: 0, ppm: 90 / 75, half: 90, dpr: 1, ...o });
+
+/** Apply a recorded setTransform(a, b, c, d, e, f) to a landblock-metre point (canvas convention). */
+function applyTransform(args: unknown[], x: number, y: number): { x: number; y: number } {
+  const [a, b, c, d, e, f] = args as number[];
+  return { x: a! * x + c! * y + e!, y: b! * x + d! * y + f! };
+}
+
+describe('DungeonRadarLayer', () => {
+  it('wall segments keep their true angle', () => {
+    // A 45-degree standing polygon: its two farthest points are (2,2) and (8,8).
+    const wall: DungeonMapPoly = { kind: 'wall', pts: [2, 2, 8, 8, 8.1, 8, 2.1, 2], z: 1, a: 0, b: 2 };
+    const f = pathFactory();
+    const layer = new DungeonRadarLayer(mapOf([cellOf(1, 0, [floorPoly(0, 0, 10, 10), wall])]), f.make);
+    const ctx = new StubCtx();
+    layer.draw(ctxOf(ctx), view({ px: 5, py: 5 }));
+    const wallPaths = f.made.filter((p) => p.segs.length === 2 && p.segs[0]![0] === 'M' && p.segs[1]![0] === 'L');
+    expect(wallPaths).toHaveLength(1);
+    expect(wallPaths[0]!.segs).toEqual([['M', 2, 2], ['L', 8, 8]]);
+    expect(ctx.ops('stroke')).toHaveLength(1);
+  });
+
+  it('draws only cells in view', () => {
+    // 64 x 63 grid of 10 m cells = 4,032 cells; the player stands at its centre.
+    const map = gridMap(64, 63, 10);
+    const layer = new DungeonRadarLayer(map, pathFactory().make);
+    const ctx = new StubCtx();
+    const drawn = layer.draw(ctxOf(ctx), view({ px: 320, py: 315 }));
+    expect(drawn).toBeGreaterThan(0);
+    expect(drawn).toBeLessThan(400);
+    expect(ctx.ops('fill')).toHaveLength(drawn);
+    // The bucket query alone already bounds the cells examined (not just the cells drawn).
+    expect(layer.lastExamined).toBeGreaterThanOrEqual(drawn);
+    expect(layer.lastExamined).toBeLessThan(1000);
+  });
+
+  it('draws the same cells whatever the heading (the view square rotates, its reach does not)', () => {
+    const layer = new DungeonRadarLayer(gridMap(64, 63, 10), pathFactory().make);
+    for (const h of [0, 0.3, Math.PI / 4, 1.2, Math.PI]) {
+      const n = layer.draw(ctxOf(new StubCtx()), view({ px: 320, py: 315, headingRad: h }));
+      expect(n).toBeGreaterThan(200);
+      expect(n).toBeLessThan(400);
+    }
+  });
+
+  it('hidden layers are skipped', () => {
+    const above = gridMap(3, 3, 10, 30); // 30 m above the player: d = -30, hidden
+    const layer = new DungeonRadarLayer(above, pathFactory().make);
+    const ctx = new StubCtx();
+    expect(layer.draw(ctxOf(ctx), view({ px: 15, py: 15, pz: 0 }))).toBe(0);
+    expect(ctx.ops('fill')).toHaveLength(0);
+    expect(ctx.ops('stroke')).toHaveLength(0);
+    // Control: the same cells at the player's own height draw.
+    expect(layer.draw(ctxOf(new StubCtx()), view({ px: 15, py: 15, pz: 30 }))).toBe(9);
+  });
+
+  it('transform set once per draw, reset once after', () => {
+    const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
+    const ctx = new StubCtx();
+    layer.draw(ctxOf(ctx), view({ px: 20, py: 20 }));
+    const first = ctx.calls.findIndex((c) => c.op === 'fill' || c.op === 'stroke');
+    const st = ctx.calls.map((c, i) => (c.op === 'setTransform' ? i : -1)).filter((i) => i >= 0);
+    expect(st).toHaveLength(2);
+    expect(st[0]!).toBeLessThan(first);
+    expect(st[1]).toBe(ctx.calls.length - 1);
+    expect(ctx.calls[st[1]!]!.args).toEqual([1, 0, 0, 1, 0, 0]);
+  });
+
+  it('no allocation per draw', () => {
+    const f = pathFactory();
+    const layer = new DungeonRadarLayer(gridMap(8, 8, 10), f.make);
+    const n = f.made.length;
+    expect(n).toBeGreaterThan(0);
+    layer.draw(ctxOf(new StubCtx()), view({ px: 40, py: 40 }));
+    layer.draw(ctxOf(new StubCtx()), view({ px: 41, py: 40, headingRad: 1 }));
+    expect(f.made.length).toBe(n);
+  });
+
+  it('transform agrees with projectBlip (north is up at heading 0, ahead is up when facing east)', () => {
+    const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
+    const px = 20; const py = 20;
+    const v = (headingRad: number) => view({ px, py, headingRad, ppm: 2, half: 100, dpr: 1 });
+    const cases: Array<[number, number, number]> = [
+      [0, 0, 10], // heading north, point 10 m north (landblock y grows north)
+      [Math.PI / 2, 10, 0], // facing east, point 10 m east
+      [0, 7, -3], [1.1, -6, 9], [Math.PI, 4, 4], [4.2, 12, -8],
+    ];
+    for (const [h, dEast, dNorth] of cases) {
+      const ctx = new StubCtx();
+      layer.draw(ctxOf(ctx), v(h));
+      const t = ctx.ops('setTransform')[0]!;
+      const got = applyTransform(t.args, px + dEast, py + dNorth);
+      // projectBlip: dx east, dz SOUTH, viewRadius = half / ppm = 50 m, half = 100 px.
+      const want = projectBlip(dEast, -dNorth, h, 50, 100)!;
+      expect(want).not.toBeNull();
+      expect(got.x).toBeCloseTo(want.x, 6);
+      expect(got.y).toBeCloseTo(want.y, 6);
+    }
+    // Pinned directly: above centre means smaller canvas y.
+    for (const [h, dEast, dNorth] of [[0, 0, 10], [Math.PI / 2, 10, 0]] as const) {
+      const ctx = new StubCtx();
+      layer.draw(ctxOf(ctx), v(h));
+      const p = applyTransform(ctx.ops('setTransform')[0]!.args, px + dEast, py + dNorth);
+      expect(p.y).toBeLessThan(100);
+      expect(p.x).toBeCloseTo(100, 6);
+    }
+  });
+
+  it('scales the transform by dpr and sizes lines at one device pixel', () => {
+    const layer = new DungeonRadarLayer(mapOf([cellOf(1, 0, [floorPoly(0, 0, 10, 10),
+      { kind: 'wall', pts: [0, 0, 10, 0], z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [0, 5, 10, 5], z: 1, a: 0, b: 2 }])]), pathFactory().make);
+    const ctx = new StubCtx();
+    const widths: number[] = [];
+    const orig = ctx.stroke.bind(ctx);
+    ctx.stroke = (p: unknown) => { widths.push(ctx.lineWidth); orig(p); };
+    layer.draw(ctxOf(ctx), view({ px: 5, py: 5, ppm: 1, half: 90, dpr: 2 }));
+    const [a, , , d] = ctx.ops('setTransform')[0]!.args as number[];
+    expect(a).toBeCloseTo(2, 9);
+    expect(d).toBeCloseTo(-2, 9);
+    // 0.5 m and 0.3 m, floored at one device pixel (0.5 world units at ppm*dpr = 2).
+    expect(widths).toEqual([0.5, 0.5]);
+  });
+});
