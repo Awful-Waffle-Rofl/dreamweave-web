@@ -39,7 +39,7 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
-import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinReport } from './lib/perf-scenario.ts';
+import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
 export const DEFAULT_SLICES = 8;
@@ -193,6 +193,8 @@ export interface AblateResult {
   population: { settled: boolean; reads: number; fingerprint: Fingerprint | null } | null;
   pins: PinReport;
   pinsHeldAtEnd: boolean;
+  /** The pins that no longer held at the end of the run (empty when pinsHeldAtEnd). */
+  endPinFailures: PinCheck[];
   noiseFloors: AblateAnalysis['noiseFloors'];
   baseSlices: number;
   /** Base work ms per frame: the median over the base slices of each slice's median work (perf-stats). The scale the deltas sit against. */
@@ -297,13 +299,14 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
-    attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
+    attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
   const refused = Object.values(rows).some((r) => r.refused);
   const drift = !endPins.held;
+  for (const c of endPins.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
   return { result, exitCode: refused || drift ? EXIT_REFUSED : 0 };
 
