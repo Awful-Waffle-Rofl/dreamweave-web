@@ -164,6 +164,7 @@ import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { DoorwayRectCull, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
+import { objectClipOn, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
@@ -2914,8 +2915,12 @@ async function main() {
   const doorwayRectCull = new DoorwayRectCull();
   let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
   let furnitureClipDebugOn = true; // acDebug.setFurnitureClip A/B toggle (dreamweave/world/furnitureClip.ts)
+  let objectClipDebugOn = true; // acDebug.setObjectClip A/B toggle (dreamweave/world/objectClip.ts)
   function applyDoorwayRectCull(): void {
     safeSyncFurnitureClip(furnitureClipOn() && furnitureClipDebugOn, surfaceCellRegistry);
+    // After serverObjectManager.updateInteriorVisibility (this frame's live object cells); none before it exists.
+    const som = serverObjectManager;
+    safeSyncObjectClip(objectClipOn() && objectClipDebugOn && som !== null, som ? som.getAllObjects().values() : [], surfaceCellRegistry, som ? som.ownGuids() : []);
     runDoorwayRectCull(doorwayRectCull, {
       pageSwitch: doorwayCullOn(), debugOn: doorwayRectCullDebugOn, clipEnabled: surfaceCellClipEnabled,
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
@@ -17502,6 +17507,7 @@ async function main() {
       setDoorwayRectCull: (on: boolean) => { doorwayRectCullDebugOn = !!on; applyDoorwayRectCull(); return { on: doorwayRectCullDebugOn, ...doorwayRectCull.stats }; },
       /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
       setFurnitureClip: (on: boolean) => { furnitureClipDebugOn = !!on; applyDoorwayRectCull(); return { on: furnitureClipDebugOn, ...doorwayRectCull.stats }; },
+      setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
