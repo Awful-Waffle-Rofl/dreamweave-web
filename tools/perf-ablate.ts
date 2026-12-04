@@ -1,7 +1,7 @@
 /**
  * perf-ablate - cost attribution by object kind (plan: docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 3 and PR4).
  *
- *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 12] [--slice-ms 4000] [--settle-ms 400]
+ *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-ms 400]
  *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--json]
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *
@@ -38,7 +38,7 @@ import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/po
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
-export const DEFAULT_SLICES = 12;
+export const DEFAULT_SLICES = 8;
 export const DEFAULT_SLICE_MS = 4000;
 export const DEFAULT_SETTLE_MS = 400;
 export const DEFAULT_SEED = 20261204;
@@ -274,7 +274,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   }
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
-  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 12] [--slice-ms 4000] [--settle-population] [--json] | --list'); return EXIT_USAGE; }
+  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--json] | --list'); return EXIT_USAGE; }
   const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log));
   if (result) {
     if (opts.json) console.log(JSON.stringify(result, null, 2));

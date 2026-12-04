@@ -18,7 +18,7 @@ import {
   FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { compareArms, diffOfMedians, noiseFloor } from '../tools/lib/perf-stats.ts';
-import { EXIT_REFUSED, EXIT_USAGE, defaultDeps, liveRunner, parseArgs, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, liveRunner, parseArgs, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
@@ -316,7 +316,7 @@ describe('perf-ablate CLI', () => {
   const NOW = (): Date => new Date('2026-12-04T10:20:30.000Z');
   it('parses the documented flags and defaults', () => {
     const o = parseArgs(['--scenario', 'holtburg-town-view', '--ablate', 'objects.anim,render.null'], NOW);
-    expect(o).toMatchObject({ scenario: 'holtburg-town-view', ablate: ['objects.anim', 'render.null'], slices: 12, sliceMs: 4000, json: false });
+    expect(o).toMatchObject({ scenario: 'holtburg-town-view', ablate: ['objects.anim', 'render.null'], slices: 8, sliceMs: 4000, json: false });
     expect(o.label).toBe('ablate-holtburg-town-view-20261204T102030Z');
     expect(o.runsDir.endsWith('/perf-lab/runs')).toBe(true);
     expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden', '--slices', '6', '--slice-ms', '1000', '--json', '--label', 'x1'], NOW)).toMatchObject({ slices: 6, sliceMs: 1000, json: true, label: 'x1' });
@@ -927,6 +927,17 @@ describe('floor support (F9)', () => {
     expect(distinctSplits(5, 3)).toBe(0);
     expect(baseSlicesIn(3, 1)).toBe(6);
     expect(baseSlicesIn(12, 4)).toBe(60);
+  });
+  it('the lean default of 8 rounds keeps floor support for 1 to 9 ablations (owner ruling 2026-12-04)', () => {
+    expect(DEFAULT_SLICES).toBe(8);
+    for (let n = 1; n <= 9; n++) {
+      expect(() => assertFloorSupport(DEFAULT_SLICES, n), `${n} ablation(s)`).not.toThrow();
+      expect(distinctSplits(baseSlicesIn(DEFAULT_SLICES, n), DEFAULT_SLICES), `${n} ablation(s)`).toBeGreaterThanOrEqual(20);
+      // and through the CLI with the default --slices
+      const names = ABLATION_NAMES.slice(0, n).join(',');
+      expect(parseArgs(['--scenario', 's', '--ablate', names]).slices).toBe(8);
+    }
+    expect(distinctSplits(baseSlicesIn(8, 1), 8)).toBe(6435); // the tightest case: 16 base slices, C(16,8)/2
   });
   it('refuses a plan whose floor would rest on fewer than 20 distinct splits, before and after the run', async () => {
     expect(() => assertFloorSupport(3, 1)).toThrow(/only 10 distinct base\/base splits/);
