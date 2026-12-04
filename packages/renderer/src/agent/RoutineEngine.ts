@@ -543,6 +543,8 @@ export class RoutineEngine {
     this.settings = { ...MACRO_DEFAULTS };
     this.coverSaid.clear();
     for (const [k, v] of Object.entries(profile.settings ?? {})) this.settings[vtCanonicalName(k)] = v;
+    // DreamWeave fork (auto-play profile): every walk of this run steers at the client's turn rate (steer.ts).
+    this.api.steerTurns = truthySetting(this.settings.DreamWeaveSteerTurn);
     // VirindiTank's Auto-Navigation and Looting profiles: the route and loot set it starts with.
     const navRoute = profile.navRoute ? profile.routes.find((r) => r.name === profile.navRoute) : undefined;
     this.reversed = false;
@@ -584,6 +586,7 @@ export class RoutineEngine {
     // A meta's views go with the run.
     this.views?.closeAll();
     this.profile = null;
+    this.api.steerTurns = false;
     this.api.stopMoving();
     return { ok: true, message: `stopped "${name}"` };
   }
@@ -1397,7 +1400,7 @@ export class RoutineEngine {
     if (!p) return; // the stand-by upkeep: reported, and tried again at its next step
     this.failed('tick', e);
     this.report(`Stopped "${p.name}": it hit an error (${msg}). Check the profile in the VirindiTank window, then start it again.`, 'Errors');
-    try { this.stop(`stopped: error (${msg})`, 'fault'); } catch { this.profile = null; }
+    try { this.stop(`stopped: error (${msg})`, 'fault'); } catch { this.profile = null; this.api.steerTurns = false; }
   }
 
   private tickStep(): void {
@@ -1983,7 +1986,10 @@ export class RoutineEngine {
       // VTank's height (map units: metres / 240) says which storey of a dungeon the point is on.
       const hz = route.z?.length === route.points.length ? route.z[i] : null;
       const from = this.api.self()?.pos ?? null;
-      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}) });
+      // DreamWeave fork (auto-play profile DreamWeaveRollingRoute): a plain point of a circular outdoor route is rolled
+      // through (WalkOptions.rolling), not stopped at: no turning back for it, the run held on into the next leg.
+      const rolling = truthySetting(st.DreamWeaveRollingRoute) && route.mode === 'circular' && !this.routeNoDrops && typeof hz !== 'number' && !stopsAt(route, i).length;
+      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}), ...(rolling ? { rolling: true } : {}) });
       const said = r.message.split('\n')[0];
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;

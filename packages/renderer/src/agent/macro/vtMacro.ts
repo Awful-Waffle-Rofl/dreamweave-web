@@ -1367,7 +1367,7 @@ export class VtMacro {
         const turnedAt = this.turnedAt.get(c.kind === 'cast' ? c.target : -1) ?? -Infinity;
         if (c.kind === 'cast' && c.projectile && tm && Math.abs(tm.relBearing) > 2 && opt(settings, 'UseBreakableTurnTo') === true && this.now() - turnedAt > 3000) {
           this.turnedAt.set(c.target, this.now());
-          return { label: `combat: turning to face ${tm.name} for ${c.spell.name}`, run: async () => this.api.turn(c.target) };
+          return { label: `combat: turning to face ${tm.name} for ${c.spell.name}`, run: async () => this.api.faceAtRate(c.target) };
         }
         if (c.kind === 'use-item') return { label: `combat: ${c.why}`, run: async () => {
           // A caster's own debuff, used on the monster; logged when the server says "<caster> cast <spell> on <monster>".

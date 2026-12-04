@@ -31,6 +31,9 @@ export class FakeHost implements AgentHost {
 
   now = () => this.t;
   screen = () => this.screenName;
+  // NB: the real host's self() is the last SENT movement frame (MovementSync, position events about 1 Hz): its position steps in
+  // metres once a second while its yaw is live. This fake's is continuous; a sim that reads speed or arrival from it should say so
+  // (tests/verify-dreamweave-autoplay-steer.ts wraps self() with a 1 Hz snapshot).
   self = () => this.me;
   /** The server's echo of your position (checkpoints); unset = the host can't say. */
   serverSelfPosition: AgentHost['serverSelfPosition'] = undefined;
