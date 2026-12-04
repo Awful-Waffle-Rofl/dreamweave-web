@@ -14,9 +14,9 @@
  *
  * Writes <runs-dir>/<label>/ablate.json (default runs dir /home/danie/perf-lab/runs).
  *
- * Exit codes: 0 every requested row has a verdict; 2 bad arguments or an unknown scenario; 3 the teleport never landed, a pin did not hold, or a row
- * was refused; 4 the preflight refused (the default preflight always does until the PR5 preflight is wired); 75 another tool holds the account
- * (game-session).
+ * Exit codes (the perf-lab convention, PR5's perf-preflight): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
+ * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the teleport never landed, a pin did not
+ * hold, or a row was refused; 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
  *
  * LIVE WIRING (plan section 5): this PR does not wire the live-stack lock or the preflight. Until PR5's `withLiveLock` / preflight land, a live run
  * needs, from the caller: `flock /tmp/dw-live-stack.lock`, AC_ACCOUNT_WAIT=600, a muted attached Edge (--mute-audio), AC_DW_FILES_DIR_BROWSER in Windows
@@ -27,7 +27,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ABLATIONS, ABLATION_NAMES, ablationByName, type Ablation } from './lib/ablations.ts';
 import {
-  ABLATE_SCHEMA, PRIMARY_METRIC, analyze, buildSchedule, runSchedule,
+  ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, buildSchedule, runSchedule,
   type AblateAnalysis, type AblationRow,
 } from './lib/perf-ablate-lib.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
@@ -52,7 +52,26 @@ export interface AblateOptions {
   json: boolean;
 }
 
-export type Preflight = () => Promise<{ ok: true } | { ok: false; reason: string }>;
+// TODO(PR5): import these from ./lib/perf-preflight.ts once PR5 (perf-lab/preflight) merges and delete the local copies. They mirror
+// tools/lib/perf-preflight.ts on origin/perf-lab/preflight: EXIT_PREFLIGHT_SKIP, PreflightFacts and PreflightResult.
+export const EXIT_PREFLIGHT_SKIP = 10;
+export const EXIT_PREFLIGHT_ERROR = 2;
+export const EXIT_USAGE = 64;
+export const EXIT_REFUSED = 3;
+
+export interface PreflightFacts {
+  bridgeSessions: number | 'down' | null;
+  otherSessions: number | null;
+  idleSecs: number | null;
+  acclientProcesses: number | null;
+  busyPorts: number[] | null;
+  /** This PowerShell's session id and the interactive (explorer.exe) one; idle time is only trusted when they match. */
+  psSession: number | null;
+  interactiveSession: number | null;
+  windowsCpuPct: number | null;
+}
+export interface PreflightResult { ok: boolean; reasons: string[]; errors: string[]; facts: PreflightFacts }
+export type Preflight = () => Promise<PreflightResult>;
 
 export interface LiveSession { page: PerfPage; close(): Promise<void> }
 
@@ -71,9 +90,14 @@ export interface PerfAblateDeps {
   log: (s: string) => void;
 }
 
+const NO_FACTS: PreflightFacts = { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null };
+
+/** The default: a skip. A live run needs the real preflight injected (perf-preflight's `preflight`, PR5). */
 export const REFUSING_PREFLIGHT: Preflight = async () => ({
   ok: false,
-  reason: 'no preflight is wired: perf-ablate refuses to run live until the perf-lab preflight (PR5, tools/lib/perf-preflight.ts: bridge sessions, Windows idle time, acclient.exe, ports, the live-stack lock) is injected',
+  reasons: ['no preflight is wired: perf-ablate refuses to run live until the perf-lab preflight (PR5, tools/lib/perf-preflight.ts: bridge sessions, Windows idle time, acclient.exe, ports, the live-stack lock) is injected'],
+  errors: [],
+  facts: NO_FACTS,
 });
 
 /** Parse argv. Throws a one-line message on bad input (exit 2). */
@@ -109,6 +133,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
   if (new Set(ablate).size !== ablate.length) throw new Error('--ablate names an ablation twice');
   for (const n of ablate) ablationByName(n); // throws for an unknown name
   const slices = int('slices', DEFAULT_SLICES, MIN_SESSIONS_PER_ARM);
+  assertFloorSupport(slices, ablate.length);
   const label = typeof flags.get('label') === 'string' ? (flags.get('label') as string) : `ablate-${scenario}-${now().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(label)) throw new Error(`--label must be letters, digits, . _ - only, got '${label}'`);
   return {
@@ -132,6 +157,8 @@ export interface AblateResult {
   /** What the numbers mean. */
   notes: string[];
   primaryMetric: string;
+  /** What the preflight saw (idle time, bridge sessions, Windows CPU load ...): the session record. */
+  preflight: PreflightResult;
   pins: PinReport;
   pinsHeldAtEnd: boolean;
   noiseFloors: AblateAnalysis['noiseFloors'];
@@ -142,9 +169,12 @@ export interface AblateResult {
 const NOTES = [
   'deltaMs is ablated minus base in ms per frame of the primary metric (work = the frame phases summed): NEGATIVE means the ablated work cost that much.',
   'verdict is perf-stats with the ablated arm as the candidate: improved = ablated frames faster than base by more than the floor and a CI excluding 0 (the kind costs measurable time); neutral = not distinguishable from the within-session noise floor, NOT zero cost.',
+  'the CI and the floor cover slice-to-slice variation inside this ONE session only; they say nothing about session-to-session variation. Use perf-ab for any cross-session claim.',
   'context holds counts (draw calls, triangles, apply info): never cost.',
-  'a refused row failed its control (the effect was not observed, or the base quantity was already 0) or did not restore the scene; it has no deltas.',
-  'hidden kinds shed their matrix walk and their draw submission together (the scene matrix walk skips hidden top-level subtrees).',
+  'a refused row failed its control (the effect was not observed, or the base quantity was already 0), did not restore what it touched, or had a stub replaced by the game mid-slice; it has no deltas.',
+  'kinds whose roots are top-level scene children (pooled scenery, statics and buildings, server objects, terrain pools, the retail sky) shed their matrix walk AND their draw submission; particles and the Veil are nested and shed only the submission.',
+  'objects.anim stubs ALL of ServerObjectManager.updateAnimations: creature sequences, the local player\'s animation, remote physics, projectiles and default animations. objects.anim.remote keeps the local player\'s.',
+  'sceneDiff is every scene node that differed between before-apply and after-revert (informational: a live scene changes by itself); restore is the check that refuses.',
 ];
 
 export interface RunOutcome { result: AblateResult | null; exitCode: number }
@@ -152,19 +182,38 @@ export interface RunOutcome { result: AblateResult | null; exitCode: number }
 /** The whole run against injected deps (the CLI wraps this; the tests call it with a fake page). */
 export async function runAblate(opts: AblateOptions, deps: PerfAblateDeps): Promise<RunOutcome> {
   let scenario: PerfScenario;
-  try { scenario = deps.loadScenario(opts.scenario); } catch (e) { deps.log(`[perf-ablate] ${(e as Error).message}`); return { result: null, exitCode: 2 }; }
+  try { scenario = deps.loadScenario(opts.scenario); } catch (e) { deps.log(`[perf-ablate] ${(e as Error).message}`); return { result: null, exitCode: EXIT_USAGE }; }
   const pre = await deps.preflight();
-  if (!pre.ok) { deps.log(`[perf-ablate] preflight refused: ${pre.reason}`); return { result: null, exitCode: 4 }; }
+  if (!pre.ok) {
+    for (const r of pre.reasons) deps.log(`[perf-ablate] preflight skip: ${r}`);
+    for (const r of pre.errors) deps.log(`[perf-ablate] preflight error: ${r}`);
+    return { result: null, exitCode: pre.reasons.length ? EXIT_PREFLIGHT_SKIP : EXIT_PREFLIGHT_ERROR };
+  }
   const ablations: Ablation[] = opts.ablate.map(ablationByName);
+  const dir = join(opts.runsDir, opts.label);
   const session = await deps.openSession(scenario);
   try {
     const { arrived, report } = await deps.goto(session.page, scenario);
-    if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: 3 }; }
+    if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
     for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
-    if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: 3 }; }
+    if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
     const schedule = buildSchedule(opts.ablate, opts.slices);
     deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
-    const records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true }, deps.log);
+    let records;
+    try {
+      records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true }, deps.log);
+    } catch (e) {
+      if (e instanceof ScheduleError) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'records.partial.json'), JSON.stringify(e.records) + '\n');
+        deps.log(`[perf-ablate] ${e.message}; the active ablation was reverted, ${e.records.length} slices saved to ${join(dir, 'records.partial.json')}`);
+        return { result: null, exitCode: 1 };
+      }
+      throw e;
+    }
+    // The raw slices first: an analysis failure must not lose a 10-minute session.
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'records.json'), JSON.stringify(records) + '\n');
     const endPins = await deps.readPins(session.page, scenario);
     const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
     const rows: AblateResult['ablations'] = {};
@@ -172,17 +221,15 @@ export async function runAblate(opts: AblateOptions, deps: PerfAblateDeps): Prom
     const result: AblateResult = {
       schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
       options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed },
-      notes: NOTES, primaryMetric: PRIMARY_METRIC, pins: report, pinsHeldAtEnd: endPins.held,
+      notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, pins: report, pinsHeldAtEnd: endPins.held,
       noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, ablations: rows,
     };
-    const dir = join(opts.runsDir, opts.label);
-    mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
-    deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')}`);
+    deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
     const refused = Object.values(rows).some((r) => r.refused);
     const drift = !endPins.held;
     if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
-    return { result, exitCode: refused || drift ? 3 : 0 };
+    return { result, exitCode: refused || drift ? EXIT_REFUSED : 0 };
   } finally {
     await session.close();
   }
@@ -221,7 +268,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   }
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
-  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 12] [--slice-ms 4000] [--json] | --list'); return 2; }
+  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 12] [--slice-ms 4000] [--json] | --list'); return EXIT_USAGE; }
   const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log));
   if (result) {
     if (opts.json) console.log(JSON.stringify(result, null, 2));
@@ -233,7 +280,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
 // Run only as the entry point: the tests import parseArgs / runAblate.
 if (process.argv[1] && /perf-ablate\.ts$/.test(process.argv[1])) {
   void main(process.argv.slice(2)).catch((e: unknown) => { console.error(`[perf-ablate] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
-    if (process.argv.includes('--list') || code === 2 || code === 4) process.exit(code);
+    if (process.argv.includes('--list') || code === EXIT_PREFLIGHT_ERROR || code === EXIT_PREFLIGHT_SKIP || code === EXIT_USAGE) process.exit(code);
     const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
     await exitAfterClosingOwnPages(code);
   });

@@ -42,18 +42,28 @@ export interface WorldSpec {
   reshowScenery?: boolean;
   /** Per-frame jitter amplitude, ms. */
   jitterMs?: number;
+  /** Classic graphics: no gfx hook, so SceneManager.frameHook is null (DreamWeave's gfx install sets it). */
+  classic?: boolean;
+  /** Interior EnvCell meshes in loadedBuildingMeshes (they sit in that list beside the building fallbacks, LandblockObjectStreamer.ts:818). */
+  cellMeshes?: number;
 }
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
 export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true };
 
+/** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
+export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean }
+
 export interface FakeWorld {
   page: PerfPage & { win: Record<string, any> };
   scene: THREE.Scene;
   clock: () => number;
-  som: { getAllObjects(): Map<number, { guid: number; name: string; mesh: THREE.Object3D }>; updateAnimations(dt: number): void; calls: number };
-  gameUI: { container: { style: { visibility: string } }; updateHUD(): void; calls: number };
+  som: {
+    getAllObjects(): Map<number, FakeObject>; updateAnimations(dt: number): void; applyVisibility(o: FakeObject): void;
+    calls: number; animatedObjects: Map<number, { steps: number; update(dt: number): void }>; localPlayerGuid: number;
+  };
+  gameUI: { container: { style: { visibility: string }; tagName: string }; updateHUD(): void; calls: number };
   sceneManager: { scene: THREE.Scene; renderer: any; frameHook: ((r: unknown, draw: () => void) => void) | null };
   renderer: any;
   tick(): void;
@@ -89,7 +99,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   for (let i = 0; i < spec.statics; i++) add(mesh(`staticinst_${hex8(0x2000 + i)}`, true));
   const buildingFallbacks: THREE.Object3D[] = [];
   for (let i = 0; i < spec.buildings; i++) add(mesh(`bldginst_${hex8(0x3000 + i)}`, true));
-  if (spec.buildings > 0) { const f = mesh('building_fallback'); add(f); buildingFallbacks.push(f); }
+  // A building fallback carries the land-cell tag (LandblockObjectStreamer.ts:1208); an interior EnvCell mesh does not (:818).
+  if (spec.buildings > 0) { const f = mesh('building_fallback'); f.userData.acLandCell = true; add(f); buildingFallbacks.push(f); }
+  for (let i = 0; i < (spec.cellMeshes ?? 0); i++) { const c = mesh(`envcell_${hex8(0xa8b40100 + i)}`); add(c); buildingFallbacks.push(c); }
   const terrainMeshes: THREE.Mesh[] = [];
   for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); terrainMeshes.push(t); add(t); }
   const skyObject = mesh('');
@@ -99,28 +111,40 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   for (let i = 0; i < spec.particles; i++) { const g = new THREE.Group(); g.name = `particles_${i}`; g.add(mesh(`particle_gfx${i}`)); add(g); }
 
   const ME = 0x50000001;
-  const objects = new Map<number, { guid: number; name: string; mesh: THREE.Object3D }>();
-  const animatedObjects = new Map<number, unknown>();
+  const objects = new Map<number, FakeObject>();
+  // AnimatedEntity: `update(dt, motion)` is a prototype method (the manager steps each entry of animatedObjects, ServerObjectManager.ts:3238).
+  class FakeAnimated { steps = 0; update(_dt: number): void { this.steps++; } }
+  const animatedObjects = new Map<number, FakeAnimated>();
   const addObject = (guid: number, name: string, meshName: string, animated: boolean): void => {
     const g = new THREE.Group(); g.name = meshName; g.add(mesh('part_0')); g.add(mesh('part_1')); add(g);
-    objects.set(guid, { guid, name, mesh: g });
-    if (animated) animatedObjects.set(guid, {});
+    objects.set(guid, { guid, name, mesh: g, hiddenByGame: false });
+    if (animated) animatedObjects.set(guid, new FakeAnimated());
   };
   addObject(ME, 'Perf Bench', 'player_character', true);
   for (let i = 0; i < spec.objects; i++) { const guid = 0x80000000 + i; addObject(guid, `Drudge ${i}`, `server_${guid.toString(16)}_Drudge ${i}`, i < spec.animated); }
 
   class FakeServerObjectManager {
     localPlayerGuid = ME;
-    animatedObjects = animatedObjects;
+    objects = objects;                      // private in the real manager (:748)
+    animatedObjects = animatedObjects;      // :777
+    defaultAnims = new Map<number, unknown>(); // :~790
     calls = 0;
     animClock = 0;
-    getAllObjects(): typeof objects { return objects; }
-    updateAnimations(dt: number): void { this.calls++; this.animClock += dt; advance(FAKE_COSTS.animBase + FAKE_COSTS.animPerAnimated * this.animatedObjects.size); }
+    getAllObjects(): typeof objects { return this.objects; }
+    /** :2285 (private): the mesh is drawn unless the game hides or culls the object. */
+    applyVisibility(o: FakeObject): void { if (o.mesh) o.mesh.visible = !o.hiddenByGame; }
+    updateProjectiles(_dt: number): void { /* :3649 */ }
+    updateAnimations(dt: number): void {
+      this.calls++; this.animClock += dt; advance(FAKE_COSTS.animBase);
+      for (const [, a] of this.animatedObjects) { a.update(dt); advance(FAKE_COSTS.animPerAnimated); }
+      this.updateProjectiles(dt);
+    }
   }
   const som = new FakeServerObjectManager();
 
   class FakeGameUI {
-    container = { style: { visibility: '' } };
+    // GameUI.container is document.body (GameUI.ts:3791 builds it from main.ts:6918's `new GameUI(document.body, ...)`): hiding it blanks the page.
+    container = { style: { visibility: '' }, tagName: 'BODY' };
     calls = 0;
     updateHUD(): void { this.calls++; advance(FAKE_COSTS.hud); }
   }
@@ -141,7 +165,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   class FakeSceneManager {
     scene = scene; camera = camera; renderer = renderer;
     // DreamWeave's gfx install sets a frameHook that wraps the world draw (dreamweave/gfx/install.ts); classic leaves it null.
-    frameHook: ((r: unknown, draw: () => void) => void) | null = (_r, draw) => { advance(FAKE_COSTS.gfxHook); draw(); };
+    frameHook: ((r: unknown, draw: () => void) => void) | null = spec.classic ? null : (_r, draw) => { advance(FAKE_COSTS.gfxHook); draw(); };
     render(): void {
       const draw = (): void => renderer.render(scene, camera);
       if (this.frameHook) this.frameHook(renderer, draw); else draw();

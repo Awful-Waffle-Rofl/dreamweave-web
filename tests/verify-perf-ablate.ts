@@ -11,14 +11,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, ablationByName, diffFingerprints, fingerprintTask, judgeControl,
+  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
-  FLOOR_PAIRS, METRIC_KEYS, analyze, buildSchedule, metricSeries, runSchedule, type SliceRecord,
+  FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { compareArms, diffOfMedians, noiseFloor } from '../tools/lib/perf-stats.ts';
-import { REFUSING_PREFLIGHT, defaultDeps, parseArgs, runAblate, type AblateOptions, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, EXIT_USAGE, REFUSING_PREFLIGHT, defaultDeps, parseArgs, runAblate, type AblateOptions, type PerfAblateDeps, type PreflightResult } from '../tools/perf-ablate.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import { FAKE_COSTS, FULL_WORLD, createFakeWorld, type WorldSpec } from './_harness/perfAblateWorld.ts';
 
@@ -36,7 +36,7 @@ async function record(spec: WorldSpec, names: string[], cycles = CYCLES): Promis
 describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
-      'objects.anim', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'render.null',
+      'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'render.null',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -182,7 +182,7 @@ describe('schedule', () => {
     expect(records.every((r) => r.frames.length > 10)).toBe(true);
     expect(records.filter((r) => r.step.kind === 'base').every((r) => Object.keys(r.observations).sort().join() === 'hud.hidden,objects.anim')).toBe(true);
     expect(records.filter((r) => r.step.kind === 'ablation').every((r) => Object.keys(r.observations).length === 1)).toBe(true);
-    expect(records.filter((r) => r.step.kind === 'ablation').every((r) => r.restoreDiff.length === 0)).toBe(true);
+    expect(records.filter((r) => r.step.kind === 'ablation').every((r) => r.restore.mismatched.length === 0 && r.sceneDiff.length === 0)).toBe(true);
   });
   it('the recorder refuses a page without diagnostics', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -224,6 +224,7 @@ describe('analysis (known cost model)', () => {
     expect(Object.keys(hidden.work!)).toEqual(['deltaMs', 'ci95', 'floorMs', 'lowPower', 'verdict']);
     expect(Object.keys(hidden.phases!).sort()).toEqual(METRIC_KEYS.filter((k) => k !== 'work').sort());
     expect(a.noiseFloors.work).toMatchObject({ pairs: FLOOR_PAIRS, sessionsPerArm: CYCLES });
+    expect(a.noiseFloors.work.pairs).toBeGreaterThanOrEqual(20);
     expect(hidden.work!.lowPower).toBe(false);
   });
 
@@ -282,14 +283,15 @@ describe('analysis (known cost model)', () => {
     const records = await runSchedule(world.page, buildSchedule(['scenery.hidden'], CYCLES), [noopRevert], RUN);
     const a = analyze(records, [noopRevert], { cycles: CYCLES, seed: 5 });
     expect(a.ablations['scenery.hidden'].refused).toBe(true);
-    expect(a.ablations['scenery.hidden'].reason).toMatch(/revert did not restore the scene/);
+    expect(a.ablations['scenery.hidden'].reason).toMatch(/revert did not restore what the ablation touched/);
+    expect(a.ablations['scenery.hidden'].restore.touched).toBe(FULL_WORLD.scenery);
   });
 
   it('refuses to analyse a slice that recorded no frames, and too few cycles', async () => {
-    const { records, ablations } = await record(FULL_WORLD, ['hud.hidden'], 3);
+    const { records, ablations } = await record(FULL_WORLD, ['hud.hidden', 'objects.anim'], 3);
     const empty = records.map((r, i) => (i === 2 ? { ...r, frames: [] } : r));
     expect(() => analyze(empty, ablations, { cycles: 3, seed: 1 })).toThrow(/recorded no frames/);
-    expect(() => analyze(records, ablations, { cycles: 2, seed: 1 })).toThrow(/at least 3/);
+    expect(() => analyze(records, ablations, { cycles: 2, seed: 1 })).toThrow(/distinct base\/base splits|at least 3/);
   });
 });
 
@@ -332,11 +334,13 @@ describe('perf-ablate CLI', () => {
   afterAll(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); });
   const scenario = { name: 'fake-view' } as PerfScenario;
   const heldReport: PinReport = { held: true, checks: [{ pin: 'preset', want: 'high', got: 'high', ok: true }], state: {} as PinState };
+  const FACTS: PreflightResult['facts'] = { bridgeSessions: 1, otherSessions: 0, idleSecs: 4000, acclientProcesses: 0, busyPorts: [], psSession: 1, interactiveSession: 1, windowsCpuPct: 12 };
+  const OK_PREFLIGHT: PreflightResult = { ok: true, reasons: [], errors: [], facts: FACTS };
   function deps(world: ReturnType<typeof createFakeWorld>, over: Partial<PerfAblateDeps> = {}): { d: PerfAblateDeps; logs: string[]; opened: number[] } {
     const logs: string[] = [];
     const opened: number[] = [];
     const d: PerfAblateDeps = {
-      preflight: async () => ({ ok: true }),
+      preflight: async () => OK_PREFLIGHT,
       openSession: async () => { opened.push(1); return { page: world.page, close: async () => {} }; },
       loadScenario: () => scenario,
       goto: async () => ({ arrived: true, report: heldReport }),
@@ -357,15 +361,17 @@ describe('perf-ablate CLI', () => {
     const w = createFakeWorld(FULL_WORLD);
     const { d, logs, opened } = deps(w, { preflight: REFUSING_PREFLIGHT });
     const r = await runAblate(opts(), d);
-    expect(r.exitCode).toBe(4);
+    expect(r.exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+    expect(EXIT_PREFLIGHT_SKIP).toBe(10);
     expect(opened).toEqual([]);
     expect(logs.join('\n')).toMatch(/PR5/);
     expect((await defaultDeps(() => {}).preflight()).ok).toBe(false);
   });
-  it('an unknown scenario exits 2 without opening a session', async () => {
+  it('an unknown scenario exits 64 without opening a session', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const { d, opened } = deps(w, { loadScenario: () => { throw new Error('no such scenario'); } });
-    expect((await runAblate(opts(), d)).exitCode).toBe(2);
+    expect((await runAblate(opts(), d)).exitCode).toBe(EXIT_USAGE);
+    expect(EXIT_USAGE).toBe(64);
     expect(opened).toEqual([]);
   });
   it('a teleport that never lands, or a pin that does not hold, exits 3 with no file', async () => {
@@ -413,5 +419,322 @@ describe('perf-ablate CLI', () => {
     const drifted: PinReport = { held: false, checks: [], state: {} as PinState };
     const o = opts({ label: 'drift', ablate: ['hud.hidden'] });
     expect((await runAblate(o, deps(w, { readPins: async () => drifted }).d)).exitCode).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Review round (PR #181)
+
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+
+describe('hud.hidden is JS only (F1, F11)', () => {
+  it('never touches GameUI.container, which stands for document.body', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    expect(w.gameUI.container.tagName).toBe('BODY');
+    const a = ablationByName('hud.hidden');
+    await w.page.evaluate(a.apply);
+    expect(w.gameUI.container.style.visibility).toBe('');
+    expect(hasOwn(w.gameUI, 'updateHUD')).toBe(true);
+    const before = w.gameUI.calls;
+    for (let i = 0; i < 5; i++) w.tick();
+    expect(w.gameUI.calls).toBe(before); // the real updateHUD no longer runs
+    await w.page.evaluate(a.revert);
+    expect(w.gameUI.container.style.visibility).toBe('');
+    expect(hasOwn(w.gameUI, 'updateHUD')).toBe(false);
+    expect(a.describe).toMatch(/document\.body/);
+  });
+  it('a missing GameUI is a loud failure, not a vacuous pass', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    w.page.win.__ac.gameUI = undefined;
+    await expect(w.page.evaluate(ablationByName('hud.hidden').apply)).rejects.toThrow(/handle is missing/);
+  });
+});
+
+describe('buildings.hidden leaves interior cell meshes alone (F2)', () => {
+  const spec = { ...FULL_WORLD, cellMeshes: 3 };
+  it('hides the pooled exteriors and the tagged fallback, never an EnvCell mesh, and cells keep drawing', async () => {
+    const w = createFakeWorld(spec);
+    const cells = w.scene.children.filter((c) => c.name.startsWith('envcell_'));
+    expect(cells).toHaveLength(3); // the fixture really holds cell meshes in loadedBuildingMeshes
+    expect(w.page.win.__ac.landblockObjects.loadedBuildingMeshes.get(0xa8b4).length).toBe(spec.buildings > 0 ? 4 : 3);
+    const a = ablationByName('buildings.hidden');
+    const before = w.drawsByPrefix('envcell_', 3);
+    expect(before).toBe(3);
+    await w.page.evaluate(a.apply);
+    expect(cells.every((c) => c.visible)).toBe(true);
+    expect(w.scene.children.find((c) => c.name === 'building_fallback')!.visible).toBe(false);
+    expect(w.scene.children.filter((c) => c.name.startsWith('bldginst_') && c.visible)).toHaveLength(0);
+    expect(w.drawsByPrefix('envcell_', 3)).toBe(3);
+    await w.page.evaluate(a.revert);
+    expect(w.scene.children.find((c) => c.name === 'building_fallback')!.visible).toBe(true);
+  });
+  it('the control counts only the exteriors: cell draws do not make a failed hide look unfinished or a vacuous one look real', async () => {
+    const w = createFakeWorld({ ...spec, buildings: 0 }); // no exteriors, no fallback: only cells remain in the list
+    const a = ablationByName('buildings.hidden');
+    expect(await w.page.evaluate(a.control.observe)).toBe(0); // cells do not count as buildings
+  });
+});
+
+describe('revert never overwrites what the game did meanwhile (F3)', () => {
+  const objectByName = (w: ReturnType<typeof createFakeWorld>, n: number): ReturnType<ReturnType<typeof createFakeWorld>['som']['getAllObjects']> extends Map<number, infer V> ? V : never => w.som.getAllObjects().get(0x80000000 + n)!;
+  it('objects.hidden: an object the game un-culled mid-slice stays visible after revert', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const x = objectByName(w, 0);
+    x.hiddenByGame = true; w.som.applyVisibility(x); // culled when the ablation applies
+    expect(x.mesh.visible).toBe(false);
+    const a = ablationByName('objects.hidden');
+    await w.page.evaluate(a.apply);
+    x.hiddenByGame = false; w.som.applyVisibility(x); // the game un-culls it mid-slice
+    expect(x.mesh.visible).toBe(true);
+    const info = (await w.page.evaluate(a.revert)) as { gameOwned: string[] };
+    expect(x.mesh.visible).toBe(true); // the old code restored the saved `false` here
+    expect(info.gameOwned).toContain(x.mesh.uuid);
+  });
+  it('objects.hidden: an object the game culled mid-slice is not shown by the restore', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const y = objectByName(w, 1);
+    const a = ablationByName('objects.hidden');
+    await w.page.evaluate(a.apply);
+    y.hiddenByGame = true; w.som.applyVisibility(y); // culled mid-slice (still hidden by the ablation too)
+    await w.page.evaluate(a.revert);
+    expect(y.mesh.visible).toBe(false); // restoring the saved `true` would draw a culled object
+    // every other object came back
+    expect([...w.som.getAllObjects().values()].filter((o) => o.guid !== w.som.localPlayerGuid && o !== y).every((o) => o.mesh.visible)).toBe(true);
+  });
+  it('pooled meshes: only a mesh still hidden by the ablation is restored; one the game showed is left', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const pool = w.scene.children.filter((c) => c.name.startsWith('sceneryinst_'));
+    const a = ablationByName('scenery.hidden');
+    pool[0].visible = false; // hidden by the game before apply
+    await w.page.evaluate(a.apply);
+    pool[0].visible = true; // the game shows it mid-slice
+    const info = (await w.page.evaluate(a.revert)) as { gameOwned: string[] };
+    expect(pool[0].visible).toBe(true);
+    expect(info.gameOwned).toEqual([pool[0].uuid]);
+    expect(pool.slice(1).every((m) => m.visible)).toBe(true);
+  });
+});
+
+describe('restore check covers touched nodes and handles only (F4)', () => {
+  it('an unrelated node flipping mid-slice does not refuse the row, and shows in sceneDiff', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const names = ['scenery.hidden', 'hud.hidden'];
+    const ablations = names.map(ablationByName);
+    const flipper = w.scene.children.find((c) => c.name.startsWith('staticinst_'))!;
+    const realEval = w.page.evaluate;
+    let n = 0;
+    w.page.evaluate = async (js: string) => {
+      const r = await realEval(js);
+      if (js === ablations[0].revert && n++ === 0) flipper.visible = !flipper.visible; // an unrelated flip lands during the first scenery slice
+      return r;
+    };
+    const records = await runSchedule(w.page, buildSchedule(names, CYCLES), ablations, RUN);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+    const row = a.ablations['scenery.hidden'];
+    expect(row.refused).toBe(false);
+    expect(row.restore.mismatched).toEqual([]);
+    expect(row.restore.touched).toBe(FULL_WORLD.scenery);
+    expect(row.sceneDiff.some((d) => d.includes(flipper.uuid))).toBe(true);
+  });
+  it('restoreCheck: a touched node that differs refuses, a game-owned one does not, a handle id change refuses', () => {
+    const before: SceneFingerprint = { nodes: { a: 1, b: 1, c: 1 }, handles: { h: 'proto' } };
+    const after: SceneFingerprint = { nodes: { a: 0, b: 0, c: 0 }, handles: { h: 'fn2' } };
+    const r = restoreCheck(before, after, { touched: ['a', 'b'] }, { gameOwned: ['b'] });
+    expect(r.touched).toBe(2);
+    expect(r.mismatched).toEqual(['handle h: proto -> fn2', 'node a: visible 1 -> 0']);
+    expect(restoreCheck(before, { nodes: before.nodes, handles: before.handles }, { touched: ['a'] }, {}).mismatched).toEqual([]);
+  });
+});
+
+describe('failure safety (F5)', () => {
+  it('a page that throws mid-slice is left clean: the ablation reverted, the recorder gone, partial records on the error', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const names = ['scenery.hidden', 'render.null'];
+    const ablations = names.map(ablationByName);
+    const before = await fp(w);
+    const realEval = w.page.evaluate;
+    let reads = 0;
+    w.page.evaluate = async (js: string) => {
+      if (js.includes('rec.frames.slice()') && ++reads === 4) throw new Error('page crashed'); // read of the 4th slice: an ablation slice with the ablation in force
+      return realEval(js);
+    };
+    let err: unknown;
+    try { await runSchedule(w.page, buildSchedule(names, CYCLES), ablations, RUN); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ScheduleError);
+    expect((err as ScheduleError).message).toMatch(/slice 3 .*page crashed/);
+    expect((err as ScheduleError).records).toHaveLength(3);
+    w.page.evaluate = realEval;
+    expect(diffFingerprints(before, await fp(w))).toEqual([]);
+    expect(w.page.win.__perfRec).toBeUndefined();
+    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+    expect(hasOwn(w.sceneManager, 'frameHook')).toBe(true);
+  });
+});
+
+describe('stub revert (F6, F7)', () => {
+  it('render.null: a frameHook the game replaced mid-slice is left, and the row is refused', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('render.null');
+    const original = w.sceneManager.frameHook;
+    await w.page.evaluate(a.apply);
+    const gameHook = (_r: unknown, draw: () => void): void => draw();
+    w.sceneManager.frameHook = gameHook; // the gfx install rewrites it
+    const info = (await w.page.evaluate(a.revert)) as { replacedByGame: boolean; restored: boolean };
+    expect(w.sceneManager.frameHook).toBe(gameHook);
+    expect(w.sceneManager.frameHook).not.toBe(original);
+    expect(info).toMatchObject({ replacedByGame: true, restored: false });
+    expect(a.describe).toMatch(/matrix update/);
+    expect(a.describe).toMatch(/gfx hook/);
+
+    // through the runner: the row is refused with a reason that says why
+    const w2 = createFakeWorld(FULL_WORLD);
+    const names = ['render.null', 'hud.hidden'];
+    const ablations = names.map(ablationByName);
+    const realEval = w2.page.evaluate;
+    w2.page.evaluate = async (js: string) => {
+      if (js === a.revert) w2.sceneManager.frameHook = (_r, draw) => draw();
+      return realEval(js);
+    };
+    const records = await runSchedule(w2.page, buildSchedule(names, CYCLES), ablations, RUN);
+    const row = analyze(records, ablations, { cycles: CYCLES, seed: 2 }).ablations['render.null'];
+    expect(row.refused).toBe(true);
+    expect(row.replacedByGame).toBe(true);
+    expect(row.reason).toMatch(/game replaced the stubbed property/);
+  });
+  it('a stub the game left alone is restored, with and without a hook (Classic leaves frameHook null)', async () => {
+    for (const classic of [false, true]) {
+      const w = createFakeWorld({ ...FULL_WORLD, classic });
+      const a = ablationByName('render.null');
+      const original = w.sceneManager.frameHook;
+      expect(original === null).toBe(classic);
+      await w.page.evaluate(a.apply);
+      expect(typeof w.sceneManager.frameHook).toBe('function');
+      const info = (await w.page.evaluate(a.revert)) as { replacedByGame: boolean };
+      expect(info.replacedByGame).toBe(false);
+      expect(w.sceneManager.frameHook).toBe(original);
+    }
+  });
+  it('objects.anim.remote: the local player keeps animating, every remote entity stops, and revert restores all of it', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const me = w.som.animatedObjects.get(w.som.localPlayerGuid)!;
+    const remotes = [...w.som.animatedObjects.entries()].filter(([g]) => g !== w.som.localPlayerGuid).map(([, e]) => e);
+    expect(remotes.length).toBe(FULL_WORLD.animated);
+    const a = ablationByName('objects.anim.remote');
+    const maps = [w.som.getAllObjects(), w.som.animatedObjects, (w.som as unknown as { defaultAnims: Map<number, unknown> }).defaultAnims];
+    await w.page.evaluate(a.apply);
+    const [m0, r0] = [me.steps, remotes.map((r) => r.steps)];
+    for (let i = 0; i < 5; i++) w.tick();
+    expect(me.steps - m0).toBe(5);
+    expect(remotes.map((r) => r.steps)).toEqual(r0);
+    // the real method's private maps were swapped only for the call
+    expect([w.som.getAllObjects(), w.som.animatedObjects, (w.som as unknown as { defaultAnims: Map<number, unknown> }).defaultAnims]).toEqual(maps);
+    expect(w.som.getAllObjects()).toBe(maps[0]);
+    expect(hasOwn(w.som, 'updateProjectiles')).toBe(false);
+    await w.page.evaluate(a.revert);
+    const r1 = remotes.map((r) => r.steps);
+    w.tick();
+    expect(remotes.map((r, i) => r.steps - r1[i])).toEqual(remotes.map(() => 1));
+    expect(a.describe).toMatch(/LOCAL PLAYER only/);
+  });
+  it('objects.anim describes what it stubs (all of updateAnimations, local player included)', () => {
+    expect(ablationByName('objects.anim').describe).toMatch(/ALL of ServerObjectManager\.updateAnimations/);
+    expect(ablationByName('objects.anim').describe).toMatch(/local player/);
+    expect(ablationByName('objects.anim').describe).toMatch(/remote physics/);
+    expect(ablationByName('objects.anim').describe).toMatch(/projectiles/);
+  });
+  it('objects.anim.remote control: observes remote entity steps, above 0 in base and 0 once applied', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('objects.anim.remote');
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.animated);
+    await w.page.evaluate(a.apply);
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    await w.page.evaluate(a.revert);
+    for (const [, e] of w.som.animatedObjects) expect(hasOwn(e, 'update')).toBe(false); // observer left no own property
+  });
+});
+
+describe('Classic (frameHook null) world (F11)', () => {
+  for (const a of ABLATIONS) {
+    it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, classic: true });
+      const before = await fp(w);
+      const base = (await w.page.evaluate(a.control.observe)) as number;
+      await w.page.evaluate(a.apply);
+      const abl = (await w.page.evaluate(a.control.observe)) as number;
+      expect(judgeControl(a.control.expect, [base], [abl]).ok, `${a.name}: base ${base} ablated ${abl}`).toBe(true);
+      await w.page.evaluate(a.revert);
+      expect(diffFingerprints(before, await fp(w))).toEqual([]);
+    });
+  }
+});
+
+describe('floor support (F9)', () => {
+  it('counts distinct base/base splits exactly', () => {
+    expect(distinctSplits(6, 3)).toBe(10);   // C(6,3)*C(3,3)/2
+    expect(distinctSplits(8, 4)).toBe(35);
+    expect(distinctSplits(9, 3)).toBe(840);
+    expect(distinctSplits(5, 3)).toBe(0);
+    expect(baseSlicesIn(3, 1)).toBe(6);
+    expect(baseSlicesIn(12, 4)).toBe(60);
+  });
+  it('refuses a plan whose floor would rest on fewer than 20 distinct splits, before and after the run', async () => {
+    expect(() => assertFloorSupport(3, 1)).toThrow(/only 10 distinct base\/base splits/);
+    expect(() => assertFloorSupport(4, 1)).not.toThrow(); // 35
+    expect(() => parseArgs(['--scenario', 's', '--ablate', 'hud.hidden', '--slices', '3'])).toThrow(/distinct base\/base splits/);
+    expect(() => parseArgs(['--scenario', 's', '--ablate', 'hud.hidden,objects.anim', '--slices', '3'])).not.toThrow(); // 840
+    const series = Array.from({ length: 6 }, (_, i) => [i, i + 1, i + 2]);
+    expect(() => floorOf(series, 3, 1)).toThrow(/only 10 distinct/);
+  });
+  it('the floor is built from distinct splits only (no repeated draws)', () => {
+    const series = Array.from({ length: 8 }, (_, i) => [i * 0.1, i * 0.1 + 0.05, i * 0.1 + 0.02]);
+    const f = floorOf(series, 4, 3); // 35 distinct splits exist: all 35 are found, none twice
+    expect(f.pairs).toBe(35);
+    expect(floorOf(series, 4, 3)).toEqual(f); // deterministic
+    const big = Array.from({ length: 24 }, (_, i) => [i * 0.1]);
+    expect(floorOf(big, 6, 3).pairs).toBe(FLOOR_PAIRS);
+  });
+  it('NOTES state that the CI and floor are within one session only, and the README says so', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-notes-'));
+    try {
+      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false };
+      const logs: string[] = [];
+      const d: PerfAblateDeps = {
+        preflight: async () => ({ ok: true, reasons: [], errors: [], facts: { bridgeSessions: 1, otherSessions: 0, idleSecs: 4000, acclientProcesses: 0, busyPorts: [], psSession: 1, interactiveSession: 1, windowsCpuPct: 7 } }),
+        openSession: async () => ({ page: w.page, close: async () => {} }), loadScenario: () => ({ name: 'fake-view' } as PerfScenario),
+        goto: async () => ({ arrived: true, report: { held: true, checks: [], state: {} as PinState } }), readPins: async () => ({ held: true, checks: [], state: {} as PinState }),
+        now: () => new Date('2026-12-04T00:00:00Z'), log: (x) => logs.push(x),
+      };
+      expect((await runAblate(o, d)).exitCode).toBe(0);
+      const file = JSON.parse(readFileSync(join(dir, 'notes', 'ablate.json'), 'utf8'));
+      expect(file.notes.join('\n')).toMatch(/ONE session only/);
+      expect(file.notes.join('\n')).toMatch(/perf-ab/);
+      expect(file.notes.join('\n')).toMatch(/particles and the Veil are nested and shed only the submission/);
+      expect(file.preflight.facts).toMatchObject({ idleSecs: 4000, windowsCpuPct: 7 });
+      expect(JSON.parse(readFileSync(join(dir, 'notes', 'records.json'), 'utf8'))).toHaveLength(buildSchedule(['hud.hidden'], 6).length);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('exit codes and preflight shape (F8)', () => {
+  it('a preflight with reasons skips (10) even when a check also errored; errors alone exit 2', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-exit-'));
+    try {
+      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'x', runsDir: dir, json: false };
+      const mk = (pre: PreflightResult): PerfAblateDeps => ({
+        preflight: async () => pre, openSession: async () => { throw new Error('must not open'); }, loadScenario: () => ({ name: 'fake-view' } as PerfScenario),
+        goto: async () => ({ arrived: false, report: null }), readPins: async () => ({ held: true, checks: [], state: {} as PinState }), now: () => new Date(), log: () => {},
+      });
+      const facts = (await defaultDeps(() => {}).preflight()).facts;
+      expect((await runAblate(o, mk({ ok: false, reasons: ['owner active'], errors: ['ss failed'], facts }))).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      expect((await runAblate(o, mk({ ok: false, reasons: [], errors: ['ss failed'], facts }))).exitCode).toBe(EXIT_PREFLIGHT_ERROR);
+      expect(EXIT_PREFLIGHT_ERROR).toBe(2);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('bad arguments exit 64 through main', async () => {
+    const { main } = await import('../tools/perf-ablate.ts');
+    const silence = console.error; console.error = () => {};
+    try { expect(await main(['--scenario', 'x'])).toBe(EXIT_USAGE); } finally { console.error = silence; }
   });
 });

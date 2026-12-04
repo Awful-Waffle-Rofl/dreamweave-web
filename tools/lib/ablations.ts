@@ -21,10 +21,11 @@
  * `updateBuildingShells` (main.ts) is a one-line forwarder to `landblockObjects.updateBuildingShells`, which is a bounding-box loop and not a
  * draw cost, so it is not an ablation.
  *
- * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (scene/HiddenSubtreeMatrixSkip.ts), and
- * every pooled mesh, server-object mesh and sky root is a top-level child, so a hidden kind sheds its matrix walk AND its draw submission. A kind's
- * delta is therefore the whole of its frame cost on those two paths, which is what the ablation is for. It does not shed the kind's per-frame JS
- * outside the scene (objects.anim and hud.hidden stub those separately).
+ * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (scene/HiddenSubtreeMatrixSkip.ts).
+ * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the server-object meshes, the terrain pool meshes,
+ * the retail sky) therefore shed their matrix walk AND their draw submission, so their delta is the whole of their cost on those two paths.
+ * Particles and the Veil are NESTED (or override updateMatrixWorld) and shed only the draw submission: their matrix walk stays in the delta of nothing,
+ * i.e. it is NOT measured. None of them sheds the kind's per-frame JS outside the scene (objects.anim and hud.hidden stub those separately).
  *
  * Fidelity: an ablation changes what is drawn on purpose, so none of this may enter a shipping path. It lives only in tools/ and is driven through
  * page.evaluate; there is no game-side code.
@@ -93,22 +94,34 @@ const FRAMES_JS = `const frames = (k) => new Promise((res) => { let i = 0; const
 
 /**
  * Hide every root a page expression `rootsJs` (`() => Object3D[]`) answers. The previous `visible` of each root is saved the first time it is
- * seen, so a root that was already hidden goes back hidden. Re-applying re-hides roots the game showed again and picks up new ones.
+ * seen. Re-applying re-hides roots the game showed again and picks up new ones. Answers the uuids of every root touched (the restore check
+ * compares those nodes, and only those). `extra` runs inside the record (objects.hidden remembers the owning server objects).
  */
-function hideRootsApply(name: string, rootsJs: string): string {
+function hideRootsApply(name: string, rootsJs: string, extra = ''): string {
   return `(() => {
-    const S = (window.__perfAbl ||= {}); const rec = (S[${JSON.stringify(name)}] ||= { prev: new Map() });
+    const S = (window.__perfAbl ||= {}); const rec = (S[${JSON.stringify(name)}] ||= { prev: new Map(), objs: new Set() });
     let hidden = 0;
     for (const o of (${rootsJs})()) { if (!o) continue; if (!rec.prev.has(o)) rec.prev.set(o, o.visible); if (o.visible) hidden++; o.visible = false; }
-    return { roots: rec.prev.size, hiddenNow: hidden };
+    ${extra}
+    return { roots: rec.prev.size, hiddenNow: hidden, touched: [...rec.prev.keys()].map((o) => o.uuid) };
   })()`;
 }
 
-function hideRootsRevert(name: string): string {
+/**
+ * Put back only what the ablation itself wrote: a root still hidden (the ablation's own write) goes back to its saved value; a root the game
+ * showed meanwhile is left as the game has it, and is reported in `gameOwned` (its state may legitimately differ from the fingerprint taken
+ * before apply). `extra` runs after the restore (objects.hidden has the game re-derive each object's visibility).
+ */
+function hideRootsRevert(name: string, extra = ''): string {
   return `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: 0 };
-    let n = 0; for (const [o, v] of rec.prev) { o.visible = v; n++; }
-    delete S[${JSON.stringify(name)}]; return { restored: n };
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: 0, gameOwned: [] };
+    let n = 0; const owned = [];
+    for (const [o, v] of rec.prev) {
+      if (!o.visible) { if (v) { o.visible = true; n++; } }
+      else if (!v) owned.push(o.uuid);
+    }
+    ${extra}
+    delete S[${JSON.stringify(name)}]; return { restored: n, gameOwned: owned };
   })()`;
 }
 
@@ -151,11 +164,11 @@ function observeCallsJs(targetJs: string, method: string): string {
 }
 
 /** Hide a bucket of scene roots: apply, revert and a draws-per-frame control that must reach 0. */
-function hiddenKind(name: string, describe: string, rootsJs: string): Ablation {
+function hiddenKind(name: string, describe: string, rootsJs: string, extra: { apply?: string; revert?: string } = {}): Ablation {
   return {
     name, describe,
-    apply: hideRootsApply(name, rootsJs),
-    revert: hideRootsRevert(name),
+    apply: hideRootsApply(name, rootsJs, extra.apply),
+    revert: hideRootsRevert(name, extra.revert),
     control: { quantity: 'draws per frame under the hidden roots', observe: observeDrawsJs(rootsJs), expect: { kind: 'zero' } },
   };
 }
@@ -175,11 +188,18 @@ export const OBJECT_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The pooled building exteriors, plus the building fallback meshes the streamer keeps (LandblockObjectStreamer.loadedBuildingMeshes). */
+/** The userData key the streamers tag land-cell objects with (DegradeLod.LAND_CELL_KEY; LandblockObjectStreamer.ts:1208 tags the building fallbacks). */
+export const LAND_CELL_KEY = 'acLandCell';
+
+/**
+ * The pooled building exteriors (bldginst_*) plus the building FALLBACK meshes the streamer keeps (loadedBuildingMeshes). That list also holds the
+ * interior EnvCell meshes (LandblockObjectStreamer.ts:200-201, :818), which are not buildings' exteriors and must not be hidden: only members tagged
+ * with the land-cell key (set on the fallbacks at :1208, never on cell meshes) are taken.
+ */
 export const BUILDING_ROOTS_JS = `() => {
   const out = (${poolRoots('bldginst')})();
   const lo = window.__ac.landblockObjects;
-  if (lo && lo.loadedBuildingMeshes) for (const list of lo.loadedBuildingMeshes.values()) for (const m of list) out.push(m);
+  if (lo && lo.loadedBuildingMeshes) for (const list of lo.loadedBuildingMeshes.values()) for (const m of list) if (m && m.userData && m.userData[${JSON.stringify(LAND_CELL_KEY)}] === true) out.push(m);
   return out;
 }`;
 
@@ -201,28 +221,34 @@ export const PARTICLE_ROOTS_JS = `() => { const re = new RegExp(${JSON.stringify
 // Stub ablations
 
 /**
- * Put a stub in place of one property of `holderJs`'s object: records whether the property was an own property and its value, so revert puts back
- * exactly that (the saved value, or no own property when the method lives on the prototype). `extraApply` / `extraRevert` run inside the same record.
+ * Put a stub in place of one property of `holderJs`'s object. The record keeps whether the property was an own property, its value and the STUB itself;
+ * revert puts the saved value back (or deletes the own property) only while the property still holds that stub. When the game replaced it meanwhile
+ * (the gfx install rewrites `frameHook`), revert leaves the game's value alone and answers `replacedByGame: true`, which refuses the row.
+ * `extraApply` / `extraRevert` run inside the same record (`info`, `rec`, `holder` are in scope).
  */
 function stubApply(name: string, holderJs: string, prop: string, stubJs: string, extra = ''): string {
   return `(() => {
     const holder = (${holderJs}); if (!holder) throw new Error(${JSON.stringify(name)} + ': the handle is missing');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true };
-    const rec = S[${JSON.stringify(name)}] = { own: Object.prototype.hasOwnProperty.call(holder, ${JSON.stringify(prop)}), fn: holder[${JSON.stringify(prop)}], swallowed: 0 };
-    holder[${JSON.stringify(prop)}] = (${stubJs});
-    const info = { stubbed: ${JSON.stringify(prop)} };
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true, touched: [] };
+    const rec = S[${JSON.stringify(name)}] = { own: Object.prototype.hasOwnProperty.call(holder, ${JSON.stringify(prop)}), fn: holder[${JSON.stringify(prop)}], stub: null, swallowed: 0 };
+    const info = { stubbed: ${JSON.stringify(prop)}, touched: [] };
     ${extra}
+    rec.stub = (${stubJs});
+    holder[${JSON.stringify(prop)}] = rec.stub;
     return info;
   })()`;
 }
 
 function stubRevert(name: string, holderJs: string, prop: string, extra = ''): string {
   return `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: false };
-    const holder = (${holderJs});
-    if (holder) { if (rec.own) holder[${JSON.stringify(prop)}] = rec.fn; else delete holder[${JSON.stringify(prop)}]; }
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const holder = (${holderJs}); let replaced = false;
+    if (holder) {
+      if (holder[${JSON.stringify(prop)}] === rec.stub) { if (rec.own) holder[${JSON.stringify(prop)}] = rec.fn; else delete holder[${JSON.stringify(prop)}]; }
+      else replaced = true;
+    }
     ${extra}
-    delete S[${JSON.stringify(name)}]; return { restored: true, swallowed: rec.swallowed };
+    delete S[${JSON.stringify(name)}]; return { restored: !replaced, replacedByGame: replaced, swallowed: rec.swallowed, gameOwned: [] };
   })()`;
 }
 
@@ -232,25 +258,61 @@ const SM = `window.__ac.sceneManager`;
 
 const objectsAnim: Ablation = {
   name: 'objects.anim',
-  describe: 'stubs ServerObjectManager.updateAnimations (creature sequences, remote physics, projectiles, default animations); the objects still draw and the animation state is left untouched, so it resumes where it stopped',
+  describe: 'stubs ALL of ServerObjectManager.updateAnimations: creature sequences, the local player\'s own animation, remote physics (body.update and the mesh sync), projectiles and default animations; the objects still draw and no animation state is changed, so it resumes where it stopped',
   apply: stubApply('objects.anim', SOM, 'updateAnimations', `function () { window.__perfAbl['objects.anim'].swallowed++; }`,
     `try { info.animatedObjects = holder.animatedObjects.size; } catch (e) { info.animatedObjects = null; } info.objects = holder.getAllObjects().size;`),
   revert: stubRevert('objects.anim', SOM, 'updateAnimations'),
   control: { quantity: 'real ServerObjectManager.updateAnimations calls per frame', observe: observeCallsJs(SOM, 'updateAnimations'), expect: { kind: 'zero' } },
 };
 
+/**
+ * objects.anim.remote: the same method, run for the local player ONLY. The stub swaps `objects`, `animatedObjects` and `defaultAnims` for maps holding
+ * just the local player's entry and silences `updateProjectiles` for the duration of one real call, then puts every one back (own-ness included) in a
+ * finally. The local player's animation and physics keep running; every remote object, projectile and default animation is skipped.
+ */
+const REMOTE_ANIM_STUB = `function () {
+    const rec = window.__perfAbl['objects.anim.remote']; const s = this; const me = s.localPlayerGuid;
+    const pick = (m) => { const out = new Map(); if (m && m.has(me)) out.set(me, m.get(me)); return out; };
+    const k = { objects: s.objects, animatedObjects: s.animatedObjects, defaultAnims: s.defaultAnims, up: s.updateProjectiles, upOwn: Object.prototype.hasOwnProperty.call(s, 'updateProjectiles') };
+    s.objects = pick(k.objects); s.animatedObjects = pick(k.animatedObjects); s.defaultAnims = new Map(); s.updateProjectiles = function () {};
+    try { return rec.fn.apply(s, arguments); }
+    finally { s.objects = k.objects; s.animatedObjects = k.animatedObjects; s.defaultAnims = k.defaultAnims; if (k.upOwn) s.updateProjectiles = k.up; else delete s.updateProjectiles; rec.swallowed++; }
+  }`;
+
+/** Per-frame `update` calls of the REMOTE animated entities (everything in animatedObjects but the local player's). */
+const OBSERVE_REMOTE_ANIM_JS = `(async () => {
+    ${FRAMES_JS}
+    const som = ${SOM}; if (!som || !som.animatedObjects) throw new Error('observe: serverObjectManager.animatedObjects is missing');
+    const me = som.localPlayerGuid; const ents = [];
+    for (const [g, a] of som.animatedObjects) if (g !== me && a) ents.push({ a, own: Object.prototype.hasOwnProperty.call(a, 'update'), fn: a.update });
+    let n = 0;
+    for (const e of ents) { const orig = e.fn; e.a.update = function () { n++; return orig.apply(this, arguments); }; }
+    const start = f0();
+    try { await frames(${CONTROL_FRAMES}); } finally { for (const e of ents) { if (e.own) e.a.update = e.fn; else delete e.a.update; } }
+    return n / ran(start);
+  })()`;
+
+const objectsAnimRemote: Ablation = {
+  name: 'objects.anim.remote',
+  describe: 'runs ServerObjectManager.updateAnimations for the LOCAL PLAYER only: every remote object\'s sequence, remote physics, projectiles and default animations are skipped, the local player\'s animation and physics keep running; the objects still draw',
+  apply: stubApply('objects.anim.remote', SOM, 'updateAnimations', REMOTE_ANIM_STUB,
+    `for (const f of ['objects', 'animatedObjects', 'defaultAnims']) if (!holder[f] || typeof holder[f].get !== 'function') throw new Error('objects.anim.remote: serverObjectManager.' + f + ' is not a Map');
+    info.animatedObjects = holder.animatedObjects.size;`),
+  revert: stubRevert('objects.anim.remote', SOM, 'updateAnimations'),
+  control: { quantity: 'update calls per frame of the REMOTE animated entities', observe: OBSERVE_REMOTE_ANIM_JS, expect: { kind: 'zero' } },
+};
+
 const hudHidden: Ablation = {
   name: 'hud.hidden',
-  describe: 'stubs GameUI.updateHUD (the per-frame HUD DOM update) and hides the HUD container; the radar feed and selection queries in the same frame phase still run',
-  apply: stubApply('hud.hidden', GAME_UI, 'updateHUD', `function () { window.__perfAbl['hud.hidden'].swallowed++; }`,
-    `const c = holder.container; rec.container = c && c.style ? c : null; if (rec.container) { rec.vis = c.style.visibility; c.style.visibility = 'hidden'; } info.domHidden = !!rec.container;`),
-  revert: stubRevert('hud.hidden', GAME_UI, 'updateHUD', `if (rec.container) rec.container.style.visibility = rec.vis;`),
+  describe: 'stubs GameUI.updateHUD, the per-frame HUD update (JS only: the DOM stays as last painted, and GameUI.container is document.body so nothing is hidden); the radar feed, selection queries and examine timer in the same frame phase still run',
+  apply: stubApply('hud.hidden', GAME_UI, 'updateHUD', `function () { window.__perfAbl['hud.hidden'].swallowed++; }`),
+  revert: stubRevert('hud.hidden', GAME_UI, 'updateHUD'),
   control: { quantity: 'real GameUI.updateHUD calls per frame', observe: observeCallsJs(GAME_UI, 'updateHUD'), expect: { kind: 'zero' } },
 };
 
 const renderNull: Ablation = {
   name: 'render.null',
-  describe: 'skips the whole world draw (SceneManager.frameHook replaced by a no-op: no matrix update inside render, no submission, no post or shadow pass): the null-draw control, everything else in the frame still runs',
+  describe: 'skips the whole world draw: SceneManager.frameHook is replaced by a no-op, so there is no matrix update inside render, no submission, no shadow or post pass and none of the gfx hook\'s own work (Classic, where the hook is null, loses only the draw and the matrix update); everything else in the frame still runs',
   apply: stubApply('render.null', SM, 'frameHook', `function () { window.__perfAbl['render.null'].swallowed++; }`),
   revert: stubRevert('render.null', SM, 'frameHook'),
   control: { quantity: 'draws per frame, whole scene', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: 0.95 } },
@@ -258,22 +320,29 @@ const renderNull: Ablation = {
 
 const particlesHidden: Ablation = {
   name: 'particles.hidden',
-  describe: 'hides every particle object (inline-ab hideParticlesTask: particles_<id> emitter groups and particle_gfx<n> meshes)',
-  apply: `(() => ({ hidden: (${hideParticlesTask()}) }))()`,
-  revert: `(() => ({ restored: (${restoreParticlesTask()}) }))()`,
+  describe: 'hides every particle object (inline-ab hideParticlesTask: particles_<id> emitter groups and particle_gfx<n> meshes); they are nested, so only their draw submission is shed, and revert shows them all again',
+  apply: `(() => { const hidden = (${hideParticlesTask()}); return { hidden, touched: [...(window.__abParticlesHidden || [])].map((o) => o.uuid) }; })()`,
+  revert: `(() => ({ restored: (${restoreParticlesTask()}), gameOwned: [] }))()`,
   control: { quantity: 'draws per frame under the particle objects', observe: observeDrawsJs(PARTICLE_ROOTS_JS), expect: { kind: 'zero' } },
 };
+
+/** objects.hidden remembers the owning server objects so revert can have the game re-derive each one's visibility (ServerObjectManager.applyVisibility). */
+const OBJECTS_HIDDEN_APPLY = `const som = ${SOM}; if (som) for (const ob of som.getAllObjects().values()) if (ob && ob.mesh && rec.prev.has(ob.mesh)) rec.objs.add(ob);`;
+const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
+    if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
 
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
-  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player (creatures, NPCs, items on the ground); their animation still runs unless objects.anim is also on', OBJECT_ROOTS_JS),
-  hiddenKind('buildings.hidden', 'hides the pooled building exteriors (bldginst_*) and the streamer\'s building fallback meshes; interiors (EnvCell) are not touched', BUILDING_ROOTS_JS),
+  objectsAnimRemote,
+  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player (creatures, NPCs, items on the ground); their animation still runs unless objects.anim is also on; revert has the game re-derive each object\'s visibility (a culled one stays hidden)', OBJECT_ROOTS_JS,
+    { apply: OBJECTS_HIDDEN_APPLY, revert: OBJECTS_HIDDEN_REVERT }),
+  hiddenKind('buildings.hidden', 'hides the pooled building exteriors (bldginst_*) and the streamer\'s building fallback meshes (the ones tagged with the land-cell key); interior EnvCell meshes are not touched', BUILDING_ROOTS_JS),
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
   hiddenKind('terrain.hidden', 'hides the terrain pool meshes (base, road and blend overlays); the horizon ring (dw-horizon-sector) is not touched', TERRAIN_ROOTS_JS),
   particlesHidden,
-  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects and the Veil sphere and stars; the scene background colour and fog still apply', SKY_ROOTS_JS),
+  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
   renderNull,
 ];
@@ -329,4 +398,29 @@ export function diffFingerprints(a: SceneFingerprint, b: SceneFingerprint, opts:
   }
   if (!opts.tolerant) for (const uuid of Object.keys(b.nodes)) if (!(uuid in a.nodes)) out.push(`node ${uuid}: added`);
   return out;
+}
+
+export interface RestoreCheck {
+  /** How many scene nodes the ablation wrote (from apply's `touched`). */
+  touched: number;
+  /** Differences on the touched nodes and on the patched handles ONLY; a non-empty list refuses the row. */
+  mismatched: string[];
+}
+
+/**
+ * Did revert put back what apply took? Compares only (a) the touched nodes' `visible` before apply and after revert, except those revert reported as
+ * `gameOwned` (the game changed them mid-slice and revert left its value), and (b) every patched handle's own-ness and function id. An unrelated node
+ * flipping by itself during the slice (a spawn, a streamed block) is not this ablation's business: the whole-scene difference is reported separately as
+ * `diffFingerprints`, informational only.
+ */
+export function restoreCheck(before: SceneFingerprint, after: SceneFingerprint, applyInfo: unknown, revertInfo: unknown): RestoreCheck {
+  const touched = (applyInfo as { touched?: string[] } | null | undefined)?.touched ?? [];
+  const owned = new Set((revertInfo as { gameOwned?: string[] } | null | undefined)?.gameOwned ?? []);
+  const mismatched: string[] = [];
+  for (const k of Object.keys(before.handles)) if (before.handles[k] !== after.handles[k]) mismatched.push(`handle ${k}: ${before.handles[k]} -> ${after.handles[k]}`);
+  for (const u of touched) {
+    if (!(u in before.nodes) || !(u in after.nodes) || owned.has(u)) continue;
+    if (before.nodes[u] !== after.nodes[u]) mismatched.push(`node ${u}: visible ${before.nodes[u]} -> ${after.nodes[u]}`);
+  }
+  return { touched: touched.length, mismatched };
 }

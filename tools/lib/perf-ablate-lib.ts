@@ -13,6 +13,9 @@
  * Primary metric: per-frame WORK time, the sum of the frame's FRAME_PHASES ms (frameStep total), plus each phase and render.matrix / render.submit.
  * The rAF interval is not a metric here: medians of vsync-quantised intervals are blind to sub-16.7 ms effects.
  *
+ * Scope of the statistics (F9): the CI and the floor cover SLICE-TO-SLICE variation inside ONE session. They say nothing about run-to-run or
+ * session-to-session variation (GPU clocks, background load, a different spawn population); a claim across sessions belongs to perf-ab.
+ *
  * Noise floor: each base slice is a unit; 2*cycles or more of them exist (cycles * (m + 1)). The floor is the p95 of |delta| over FLOOR_PAIRS random
  * splits of the base slices into two disjoint arms of `cycles` slices (perf-stats noiseFloor at sessionsPerArm = cycles). The real comparison arms are
  * ADJACENT slices, so a random split sees more drift than they do: the floor is conservative, never optimistic.
@@ -20,12 +23,12 @@
 import { FRAME_PHASES } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import {
   type NoiseFloor, type StatResult, type Verdict,
-  MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor,
+  DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor,
 } from './perf-stats.ts';
 import {
   type FrameRecording, type RecordedFrame, costOf, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
 } from './perf-frame-recorder.ts';
-import { type Ablation, type ControlJudgement, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl } from './ablations.ts';
+import { type Ablation, type ControlJudgement, type RestoreCheck, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl, restoreCheck } from './ablations.ts';
 import type { PerfPage } from './perf-scenario.ts';
 
 export const ABLATE_SCHEMA = 1;
@@ -67,8 +70,15 @@ export interface SliceRecord {
   observations: Record<string, number>;
   applyInfo?: unknown;
   revertInfo?: unknown;
-  /** Fingerprint differences between before-apply and after-revert (empty = restored). */
-  restoreDiff: string[];
+  /** Touched nodes and patched handles, before apply against after revert: a mismatch refuses the row. */
+  restore: RestoreCheck;
+  /** Every scene node that differs between before-apply and after-revert (tolerant of nodes that came or went). INFORMATIONAL: never refuses. */
+  sceneDiff: string[];
+}
+
+/** A run that stopped mid-schedule: the active ablation was reverted first, the slices recorded so far ride along. */
+export class ScheduleError extends Error {
+  constructor(message: string, readonly records: SliceRecord[], readonly slice: number, readonly cause: unknown) { super(message); this.name = 'ScheduleError'; }
 }
 
 export interface RunOptions {
@@ -76,6 +86,34 @@ export interface RunOptions {
   settleMs: number;
   /** Ignore scene nodes that appeared or vanished (a live scene does that by itself); handles and shared nodes are still compared. */
   tolerantFingerprint: boolean;
+}
+
+async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefined, ablations: readonly Ablation[], opts: RunOptions): Promise<SliceRecord> {
+  let before: SceneFingerprint | null = null;
+  let applyInfo: unknown;
+  let appliedAgain: unknown;
+  if (abl) {
+    before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
+    applyInfo = await page.evaluate(abl.apply);
+  }
+  await page.waitForTimeout(opts.settleMs);
+  if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
+  await page.evaluate(resetFrameRecorderTask());
+  await page.waitForTimeout(opts.sliceMs);
+  const rec = (await page.evaluate(readFrameRecorderTask())) as FrameRecording | null;
+  if (!rec) throw new Error('the frame recorder vanished from the page during a slice');
+  const observations: Record<string, number> = {};
+  for (const a of abl ? [abl] : ablations) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
+  let revertInfo: unknown;
+  let restore: RestoreCheck = { touched: 0, mismatched: [] };
+  let sceneDiff: string[] = [];
+  if (abl && before) {
+    revertInfo = await page.evaluate(abl.revert);
+    const after = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
+    restore = restoreCheck(before, after, (appliedAgain as { touched?: string[] } | undefined)?.touched ? appliedAgain : applyInfo, revertInfo);
+    sceneDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
+  }
+  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff };
 }
 
 /**
@@ -92,32 +130,18 @@ export async function runSchedule(
     for (const step of schedule) {
       const abl = step.ablation ? byName.get(step.ablation) : undefined;
       if (step.kind === 'ablation' && !abl) throw new Error(`schedule names an ablation that is not in the catalog run: ${step.ablation}`);
-      let before: SceneFingerprint | null = null;
-      let applyInfo: unknown;
-      if (abl) {
-        before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
-        applyInfo = await page.evaluate(abl.apply);
+      try {
+        out.push(await runSlice(page, step, abl, ablations, opts));
+        const r = out[out.length - 1];
+        log(`slice ${step.index + 1}/${schedule.length} ${step.kind === 'base' ? 'base' : step.ablation} frames ${r.frames.length}`);
+      } catch (e) {
+        // Whatever threw, the active ablation must not be left in force on the page.
+        if (abl) { try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ } }
+        throw new ScheduleError(`slice ${step.index} (${step.kind === 'base' ? 'base' : step.ablation}) failed: ${(e as Error).message}`, out, step.index, e);
       }
-      await page.waitForTimeout(opts.settleMs);
-      if (abl) await page.evaluate(abl.apply);
-      await page.evaluate(resetFrameRecorderTask());
-      await page.waitForTimeout(opts.sliceMs);
-      const rec = (await page.evaluate(readFrameRecorderTask())) as FrameRecording | null;
-      if (!rec) throw new Error('the frame recorder vanished from the page during a slice');
-      const observations: Record<string, number> = {};
-      for (const a of abl ? [abl] : ablations) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
-      let revertInfo: unknown;
-      let restoreDiff: string[] = [];
-      if (abl && before) {
-        revertInfo = await page.evaluate(abl.revert);
-        const after = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
-        restoreDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
-      }
-      out.push({ step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restoreDiff });
-      log(`slice ${step.index + 1}/${schedule.length} ${step.kind === 'base' ? 'base' : step.ablation} frames ${rec.frames.length}`);
     }
   } finally {
-    await page.evaluate(uninstallFrameRecorderTask());
+    try { await page.evaluate(uninstallFrameRecorderTask()); } catch { /* the page may be gone */ }
   }
   return out;
 }
@@ -145,17 +169,55 @@ function shuffled(n: number, rnd: () => number): number[] {
   return idx;
 }
 
-/** The base/base noise floor of one metric: `arm` = slices per arm; needs at least 2*arm base series. */
+function binom(n: number, k: number): bigint {
+  if (k < 0 || k > n) return 0n;
+  let r = 1n;
+  for (let i = 1; i <= k; i++) r = (r * BigInt(n - k + i)) / BigInt(i);
+  return r;
+}
+
+/** How many DISTINCT ways there are to split `base` base slices into two unordered arms of `arm` slices each (the floor's sample space), capped at MAX_SAFE_INTEGER. */
+export function distinctSplits(base: number, arm: number): number {
+  if (!Number.isInteger(base) || !Number.isInteger(arm) || arm < 1 || base < 2 * arm) return 0;
+  const n = (binom(base, arm) * binom(base - arm, arm)) / 2n;
+  return n > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(n);
+}
+
+/** Base slices a schedule of `cycles` cycles of `ablations` ablations records: each cycle has one more base slice than ablation slices. */
+export function baseSlicesIn(cycles: number, ablations: number): number {
+  return cycles * (ablations + 1);
+}
+
+/** Throws unless the floor for this run could be built from at least DEFAULT_MIN_AA_PAIRS distinct base splits. Call it BEFORE a live run: it is a property of the plan. */
+export function assertFloorSupport(cycles: number, ablations: number): void {
+  const n = distinctSplits(baseSlicesIn(cycles, ablations), cycles);
+  if (n < DEFAULT_MIN_AA_PAIRS) {
+    throw new Error(`${cycles} slices per arm with ${ablations} ablation(s) records ${baseSlicesIn(cycles, ablations)} base slices, which allow only ${n} distinct base/base splits for the noise floor (need at least ${DEFAULT_MIN_AA_PAIRS}): raise --slices or ablate more kinds`);
+  }
+}
+
+/**
+ * The base/base noise floor of one metric: `arm` = slices per arm. Samples up to FLOOR_PAIRS DISTINCT splits of the base slices into two disjoint arms
+ * (a repeat of a split adds nothing); refuses when fewer than DEFAULT_MIN_AA_PAIRS distinct splits exist or were found.
+ */
 export function floorOf(baseSeries: readonly number[][], arm: number, seed: number): NoiseFloor {
   if (baseSeries.length < 2 * arm) throw new Error(`noise floor needs at least ${2 * arm} base slices for arms of ${arm}, got ${baseSeries.length}`);
+  const space = distinctSplits(baseSeries.length, arm);
+  if (space < DEFAULT_MIN_AA_PAIRS) throw new Error(`noise floor: only ${space} distinct base/base splits exist for ${baseSeries.length} base slices in arms of ${arm} (need at least ${DEFAULT_MIN_AA_PAIRS})`);
+  const want = Math.min(FLOOR_PAIRS, space);
   const rnd = mulberry32(seed);
+  const seen = new Set<string>();
   const deltas: number[] = [];
-  for (let k = 0; k < FLOOR_PAIRS; k++) {
+  for (let attempt = 0; deltas.length < want && attempt < want * 200; attempt++) {
     const idx = shuffled(baseSeries.length, rnd);
-    const a = idx.slice(0, arm).map((i) => baseSeries[i] as number[]);
-    const b = idx.slice(arm, 2 * arm).map((i) => baseSeries[i] as number[]);
-    deltas.push(diffOfMedians(a, b, { seed: seed + k + 1, iters: MIN_BOOTSTRAP_ITERS }).deltaMs);
+    const a = idx.slice(0, arm).sort((x, y) => x - y);
+    const b = idx.slice(arm, 2 * arm).sort((x, y) => x - y);
+    const key = a[0] < b[0] ? `${a.join(',')}|${b.join(',')}` : `${b.join(',')}|${a.join(',')}`; // unordered: arms are exchangeable
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deltas.push(diffOfMedians(a.map((i) => baseSeries[i] as number[]), b.map((i) => baseSeries[i] as number[]), { seed: seed + deltas.length + 1, iters: MIN_BOOTSTRAP_ITERS }).deltaMs);
   }
+  if (deltas.length < DEFAULT_MIN_AA_PAIRS) throw new Error(`noise floor: found only ${deltas.length} distinct base/base splits (need at least ${DEFAULT_MIN_AA_PAIRS})`);
   return noiseFloor(deltas, { sessionsPerArm: arm });
 }
 
@@ -176,8 +238,12 @@ export interface AblationRow {
   /** Why the row was refused (failed control, revert did not restore, no slices). */
   reason?: string;
   control: ControlJudgement & { quantity: string; base: number[]; ablated: number[] };
-  /** Scene fingerprint differences across every ablation slice (empty = each revert restored the scene). */
-  restore: string[];
+  /** Touched nodes (largest per slice) and the differences on them and on the patched handles across every ablation slice: a mismatch refuses the row. */
+  restore: RestoreCheck;
+  /** The game replaced a stubbed property mid-slice, so revert left the game's value alone: refuses the row. */
+  replacedByGame: boolean;
+  /** Whole-scene node differences before apply against after revert, across the ablation slices. INFORMATIONAL: never refuses. */
+  sceneDiff: string[];
   slices: number;
   /** Primary metric (work), present unless refused. */
   work?: MetricRow;
@@ -213,6 +279,7 @@ function attributionOf(v: Verdict): Attribution {
  */
 export function analyze(records: readonly SliceRecord[], ablations: readonly Ablation[], opts: { cycles: number; seed: number }): AblateAnalysis {
   if (opts.cycles < MIN_SESSIONS_PER_ARM) throw new Error(`need at least ${MIN_SESSIONS_PER_ARM} cycles (slices per arm), got ${opts.cycles}`);
+  assertFloorSupport(opts.cycles, ablations.length);
   for (const r of records) if (r.frames.length === 0) throw new Error(`slice ${r.step.index} (${r.step.kind === 'base' ? 'base' : r.step.ablation}) recorded no frames`);
   const baseRecords = records.filter((r) => r.step.kind === 'base');
   const keys = METRIC_KEYS;
@@ -229,7 +296,9 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
     const baseObs = baseRecords.map((r) => r.observations[abl.name]);
     const ablObs = mine.map((r) => r.observations[abl.name]);
     const judged = judgeControl(abl.control.expect, baseObs, ablObs);
-    const restore = [...new Set(mine.flatMap((r) => r.restoreDiff))];
+    const restore: RestoreCheck = { touched: Math.max(0, ...mine.map((r) => r.restore.touched)), mismatched: [...new Set(mine.flatMap((r) => r.restore.mismatched))] };
+    const sceneDiff = [...new Set(mine.flatMap((r) => r.sceneDiff))];
+    const replacedByGame = mine.some((r) => (r.revertInfo as { replacedByGame?: boolean } | undefined)?.replacedByGame === true);
     const first = mine[0];
     const pairedBase = mine.map((r) => records[r.step.index - 1]);
     const baseFrames = pairedBase.flatMap((r) => r.frames);
@@ -243,11 +312,12 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
     const row: AblationRow = {
       refused: false,
       control: { ...judged, quantity: abl.control.quantity, base: baseObs, ablated: ablObs },
-      restore, slices: mine.length, context,
+      restore, replacedByGame, sceneDiff, slices: mine.length, context,
     };
     if (mine.length < opts.cycles) { row.refused = true; row.reason = `only ${mine.length} ablation slices recorded, expected ${opts.cycles}`; }
-    // A revert that left the scene changed is the root cause of a later base slice's odd control reading, so it is reported first.
-    else if (restore.length > 0) { row.refused = true; row.reason = `revert did not restore the scene: ${restore.slice(0, 5).join('; ')}`; }
+    // A revert that left things changed is the root cause of a later base slice's odd control reading, so these are reported before the control.
+    else if (replacedByGame) { row.refused = true; row.reason = 'the game replaced the stubbed property mid-slice: revert left the game\'s value, so base and ablation slices are not comparable'; }
+    else if (restore.mismatched.length > 0) { row.refused = true; row.reason = `revert did not restore what the ablation touched: ${restore.mismatched.slice(0, 5).join('; ')}`; }
     else if (!judged.ok) { row.refused = true; row.reason = `control failed: ${judged.reason}`; }
     if (!row.refused) {
       const phases: Record<string, MetricRow> = {};
