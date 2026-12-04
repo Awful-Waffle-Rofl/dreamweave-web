@@ -45,6 +45,15 @@ Read `NOTICE.md` for what this fork is and is not.
   client is enabled. Perf tools that log in by URL (`?ace&account=..`) skip the door, so their pre-game numbers
   are not door-path numbers.
 
+## Retail client reference
+
+To check retail behaviour, use the decompiled end-of-retail client and its lookup CLI, not memory and not
+grep: `node reference/client-eol/scripts/decomp.mjs --help` (show, callers, string, vslot, type, opcode,
+cite ...). It covers wire handlers, UI text, physics and formulas. The decomp exists only on machines where
+it was built (`reference/` is gitignored) and must never be committed or published (see `NOTICE.md`). Cite it
+as `Name @ addr`, never as `acclient-decompiled.c:<line>`: line numbers differ between copies, and
+`decomp.mjs cite <file>` checks the existing citations.
+
 ## Tests
 
 - A full `npm test` on a CLEAN `origin/main` already fails about 51 files, because upstream's reference
