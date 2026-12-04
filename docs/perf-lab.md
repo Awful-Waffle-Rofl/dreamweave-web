@@ -4,7 +4,7 @@ How a Claude session turns a measured cost into an overnight experiment the owne
 
 ## 1. A hypothesis starts from a measured cost
 
-Counts are not costs. A backlog entry (`perf-lab/backlog.json`) needs `evidence` that cites a cost: a `perf-ablate` row, a symbolicated profile, or a FramePhaseTimer phase, by its result path. A draw count, an object count or a census row is context, never evidence on its own.
+Counts are not costs. A backlog entry (`perf-lab/backlog.json`) needs `evidence` that cites a cost (`backlog check` only checks that evidence is present; the session adding the entry, and its reviewer, check that it cites a cost): a `perf-ablate` row, a symbolicated profile, or a FramePhaseTimer phase, by its result path. A draw count, an object count or a census row is context, never evidence on its own.
 
 Before adding an entry, run `npx tsx tools/perf-lab.ts ledger check <id|text>`. Exit 3 means the idea was already shelved or rejected; read the prior entry. Retry it only with a reason the earlier run did not have, recorded as `retryWhy`.
 
@@ -19,16 +19,20 @@ A `fidelity: tradeoff` entry (anything that changes what the player sees beyond 
 
 ## 3. Night
 
-`npx tsx tools/perf-lab.ts night --dry-run` first, then `night` as a background call. It runs one candidate at a time through `perf-ab`, never starts one whose 35 minute budget overruns `--until`, and waits and retries when preflight skips (the owner is at the PC, a game session is open, or acclient.exe is running). Never wrap it in `flock` and never run another live tool beside it.
+`npx tsx tools/perf-lab.ts night --dry-run` first, then `night` as a background call. It prints its deadline and refuses a window longer than 14 hours (for example a 15:00 start with the default `--until 07:00`) unless given `--yes`. It runs one candidate at a time through `perf-ab`, never starts one whose 35 minute budget overruns `--until`, and waits and retries when preflight skips (the owner is at the PC, a game session is open, or acclient.exe is running). Never wrap it in `flock` and never run another live tool beside it.
 
 ## 4. Morning
 
-`npx tsx tools/perf-lab.ts report --night <date>` writes `/home/danie/perf-lab/nights/<date>.md` and one self-contained `.html`. The closing block of the session carries one orange line per pending card, copied from the md's `Choices: Accept | Reject` lines.
+`npx tsx tools/perf-lab.ts report --night <date>`, where `<date>` is the date the night STARTED, writes `/home/danie/perf-lab/nights/<date>.md` and one self-contained `.html`. The closing block of the session carries one orange line per pending card, copied from the md's `Choices: Accept | Reject` lines. Cards under "Re-queued" need no decision and get no line.
 
-Read the verdicts the way the report states them:
+Read the verdicts the way the report states them. A card whose run was interrupted is never acted on, whatever its verdict: a run with one decided scenario and one interrupted one reports the decided verdict.
 - `improved` and pixels identical within the A/A floor: open the candidate as a draft PR for the owner.
-- `neutral` or `undecided`: no effect at or above `minDetectableMs`. It is not "no effect".
-- `regressed` or `not-comparable`: shelve it with its numbers and the reason.
-- `error`, or any run marked interrupted: the harness failed, not the idea. The entry stays `queued` for the next night, and two such runs in a row stop the night. Fix the stack before the next night.
+- `pixels-changed`: a tradeoff. It becomes a proposal card, never a PR.
+- `neutral`: nothing at or above `minDetectableMs` was seen. Smaller effects are not ruled out.
+- `undecided (...)`: the run stopped before its last look (budget or interruption). No conclusion either way.
+- `regressed`: shelve it with its numbers and the reason.
+- `screened-out`: in the screen, the upper bound of the targeted cost's 95% CI was below `--min-target-ms`. Shelve it with the screen numbers.
+- `not-comparable` or `undecidable`: nothing was compared (a missing, stale or mismatched A/A floor, the regime guard, or no pixel floor). Read `reason`, rebuild the floor with `perf-ab --aa`, and never shelve the idea for it. The runner leaves the entry `queued`.
+- `error`, or any interrupted run: the entry stays `queued` for the next night, and two such runs in a row stop the night. Usually the stack failed, but a candidate-specific failure (an unresolvable `--base` or `--cand`, a refused pin) repeats every night: if the same entry fails twice, set it back to `idea` and fix it.
 
 Record each owner answer with `ledger decide <id> accepted|rejected|shelved --reason "<text>"` and commit the ledger entry, so the next session does not retry a decided idea.
