@@ -636,11 +636,25 @@ describe('perf-ablate CLI', () => {
     expect(file.ablations['scenery.hidden'].work).toBeUndefined();
     expect(file.ablations['hud.hidden'].refused).toBe(false);
   });
-  it('a pin that no longer holds at the end exits 3', async () => {
+  it('a pin that no longer holds at the end exits 3, logs which pin moved and records it in ablate.json', async () => {
     const w = createFakeWorld(FULL_WORLD);
-    const drifted: PinReport = { held: false, checks: [], state: {} as PinState };
+    const moved = { pin: 'timeOfDay', want: 0.9533, got: 0.97, ok: false };
+    const drifted: PinReport = { held: false, checks: [{ pin: 'preset', want: 'high', got: 'high', ok: true }, moved], state: {} as PinState };
     const o = opts({ label: 'drift', ablate: ['hud.hidden'] });
-    expect((await runAblate(o, deps(w, { readPins: async () => drifted }).d)).exitCode).toBe(3);
+    const { d, logs } = deps(w, { readPins: async () => drifted });
+    expect((await runAblate(o, d)).exitCode).toBe(3);
+    expect(logs).toContain('[perf-ablate] end pin FAIL timeOfDay: want 0.9533 got 0.97');
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'drift', 'ablate.json'), 'utf8'));
+    expect(file.pinsHeldAtEnd).toBe(false);
+    expect(file.endPinFailures).toEqual([moved]);
+  });
+  it('a run whose pins hold at the end records no end pin failures', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = opts({ label: 'held', ablate: ['hud.hidden'] });
+    const { d, logs } = deps(w);
+    expect((await runAblate(o, d)).exitCode).toBe(0);
+    expect(logs.some((l) => l.includes('end pin FAIL'))).toBe(false);
+    expect(JSON.parse(readFileSync(join(o.runsDir, 'held', 'ablate.json'), 'utf8')).endPinFailures).toEqual([]);
   });
   it('N3: a page that crashes on its 4th read exits 1 and leaves a parseable records.partial.json with the 3 slices recorded', async () => {
     const w = createFakeWorld(FULL_WORLD);
