@@ -13,16 +13,16 @@ const eq = (name: string, got: unknown, want: unknown): void => {
   if (g !== w) { fail++; console.error(`FAIL ${name}\n  got  ${g}\n  want ${w}`); } else console.log(`ok   ${name}`);
 };
 
-function fakePage() {
+function fakePage(opts: { enabled?: boolean; noRenderer?: boolean } = {}) {
   let clock = 0;
   const scene = { updateMatrixWorld() { clock += 2; } };           // own method on the instance
   class Renderer { info = { render: { calls: 123, triangles: 4567 } }; render(s: typeof scene) { clock += 1; s.updateMatrixWorld(); clock += 3; } }
   const renderer = new Renderer();                                    // render lives on the prototype: install must not leave an own property
-  class Timer { frames = 0; frameMs = new Float64Array(FRAME_PHASES.length); begin() { this.frames++; this.frameMs.fill(0); } }
-  const fp = new Timer();
+  class Timer { enabled = true; frames = 0; frameMs = new Float64Array(FRAME_PHASES.length); begin() { this.frames++; this.frameMs.fill(0); } }
+  const fp = new Timer(); fp.enabled = opts.enabled ?? true;
   const rafs: Array<(t: number) => void> = [];
   const win: Record<string, unknown> = {
-    __ac: { framePhases: fp, sceneManager: { scene, renderer }, degradeLod: { controller: { degMul: 0.75 } },
+    __ac: { framePhases: fp, sceneManager: { scene, renderer: opts.noRenderer ? null : renderer }, degradeLod: { controller: { degMul: 0.75 } },
       serverObjectManager: { getAllObjects: () => new Map([[1, 1], [2, 2], [3, 3]]) }, contentSize: { objects: 9 } },
   };
   const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: (f: (t: number) => void) => { rafs.push(f); return rafs.length; }, Object, Math, Float64Array };
@@ -62,5 +62,23 @@ eq('uninstall removed the own render property (prototype method back)', Object.p
 eq('uninstall restored FramePhaseTimer.begin (no own property left)', [Object.prototype.hasOwnProperty.call(p.fp, 'begin'), origBegin === undefined], [false, true]);
 eq('recorder handle removed', p.run('window.__perfRec === undefined'), true);
 eq('uninstall twice is a no-op', p.run(uninstallFrameRecorderTask()), false);
+// F2: a disabled FramePhaseTimer would record silent zeros: install throws and wraps nothing.
+{
+  const d = fakePage({ enabled: false }); const orig = d.scene.updateMatrixWorld; let msg = '';
+  try { d.run(installFrameRecorderTask()); } catch (e) { msg = (e as Error).message; }
+  eq('disabled FramePhaseTimer: install throws naming ?diag=1', /\?diag=1/.test(msg), true);
+  eq('disabled FramePhaseTimer: nothing wrapped, no handle', [d.scene.updateMatrixWorld === orig, Object.prototype.hasOwnProperty.call(d.renderer, 'render'), d.run('window.__perfRec === undefined')], [true, false, true]);
+}
+// F7: a missing renderer fails up front; a failure part-way through wrapping unwinds what was wrapped.
+{
+  const d = fakePage({ noRenderer: true }); const orig = d.scene.updateMatrixWorld; let msg = '';
+  try { d.run(installFrameRecorderTask()); } catch (e) { msg = (e as Error).message; }
+  eq('no renderer: install throws, leaves no wrapper', [/renderer/.test(msg), d.scene.updateMatrixWorld === orig, d.run('window.__perfRec === undefined')], [true, true, true]);
+  const u = fakePage(); const origU = u.scene.updateMatrixWorld;
+  Object.defineProperty(u.renderer, 'render', { value: u.renderer.render, writable: false, configurable: true }); // wrapping render throws in strict mode
+  let threw = false;
+  try { u.run('"use strict";' + installFrameRecorderTask()); } catch { threw = true; }
+  eq('wrapping fails part-way: scene wrapper unwound, no handle', [threw, u.scene.updateMatrixWorld === origU, u.run('window.__perfRec === undefined')], [true, true, true]);
+}
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

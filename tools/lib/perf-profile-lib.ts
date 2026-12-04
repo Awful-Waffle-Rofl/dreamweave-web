@@ -7,6 +7,8 @@
  *
  * A function key is `<name> <file>:<line>`; with no map for a frame's script the key is the minified one
  * (`<functionName> <script basename>:<line>`), so symbolicated and raw keys never collide by accident.
+ * V8 callFrame columns point at the `(` that opens the parameter list (for a method, the `(` after its name), so the lookup is the plain
+ * originalPositionFor at that column: the name comes from the map when it has one, else the minified name stays beside the original file:line.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -18,16 +20,9 @@ export interface ProfileNode { id: number; callFrame: ProfileCallFrame; parent?:
 /** A CDP / DevTools CPU profile; timeDeltas are microseconds, timeDeltas[i] being the gap before sample i. */
 export interface CpuProfile { nodes: ProfileNode[]; samples: number[]; timeDeltas: number[] }
 
-/** One map token on a generated line. */
-interface Mapping { gc: number; source: string; line: number; name: string | null }
-
-/** How far past the reported column a named token is searched for, when the exact position carries no name. */
-const NAME_SEARCH_COLS = 24;
-
 /** Maps minified call frames to original `name file:line` keys. Build it from a dist dir (`fromDir`) or a url -> raw map lookup. */
 export class Symbolicator {
   private readonly consumers = new Map<string, SourceMapConsumer | null>();
-  private readonly lines = new Map<string, Map<number, Mapping[]>>();
   private readonly cache = new Map<string, string>();
   constructor(private readonly rawMapFor: (scriptUrl: string) => RawSourceMap | null) {}
 
@@ -57,20 +52,6 @@ export class Symbolicator {
     return c;
   }
 
-  private tokens(url: string, c: SourceMapConsumer): Map<number, Mapping[]> {
-    let m = this.lines.get(url);
-    if (!m) {
-      m = new Map();
-      c.eachMapping((e) => {
-        if (e.source === null || e.originalLine === null) return;
-        const arr = m!.get(e.generatedLine) ?? []; arr.push({ gc: e.generatedColumn, source: e.source, line: e.originalLine, name: e.name ?? null }); m!.set(e.generatedLine, arr);
-      });
-      for (const arr of m.values()) arr.sort((x, y) => x.gc - y.gc);
-      this.lines.set(url, m);
-    }
-    return m;
-  }
-
   /** The function key for a call frame: original `name file:line` when a map covers it, else the minified `name script:line`. */
   key(f: ProfileCallFrame): string {
     const url = f.url ?? '';
@@ -87,13 +68,7 @@ export class Symbolicator {
     const c = f.lineNumber === undefined ? null : this.consumer(url);
     if (c && f.lineNumber !== undefined) {
       const line = f.lineNumber + 1, col = f.columnNumber ?? 0;
-      // V8 reports the function's start, which may sit on `function` / `async` rather than on its name token, and the nearest token BEFORE
-      // it belongs to another function: so look at the tokens from the reported column forward first (a named one for a named function),
-      // and only then fall back to the preceding token.
-      const toks = this.tokens(url, c).get(line) ?? [];
-      const ahead = toks.filter((t) => t.gc >= col && t.gc <= col + NAME_SEARCH_COLS);
-      const pick = ahead.find((t) => t.gc === col && (t.name || !f.functionName)) ?? (f.functionName ? ahead.find((t) => t.name) : undefined) ?? ahead[0];
-      const pos = pick ? { source: pick.source, line: pick.line, name: pick.name } : c.originalPositionFor({ line, column: col });
+      const pos = c.originalPositionFor({ line, column: col });
       if (pos.source && pos.line !== null) {
         const file = pos.source.replace(/^(\.\.\/)+/, '').replace(/^.*?(?=(?:packages|node_modules)\/)/, '');
         return `${pos.name || min} ${file}:${pos.line}`;

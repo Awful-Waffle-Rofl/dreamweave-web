@@ -13,6 +13,10 @@
  * `render.matrix` = time inside scene.updateMatrixWorld while renderer.render runs (three calls it from render); `render.submit` =
  * renderer.render time minus that. Both wrap the instance: install records whether the method was an own property and uninstall
  * puts exactly that back (restores the saved function, or deletes the own property when there was none).
+ * Install throws (before wrapping anything; a failure part-way unwinds what it wrapped) when FramePhaseTimer is disabled: DreamWeave
+ * builds it off without ?diag=1, and every phase would then record 0 ms.
+ * `render.submit` is ALL renderer.render time in the frame (the main pass plus any mirror / post / composite renders), less the
+ * matrix time inside them; `drawCalls` / `triangles` are renderer.info of the LAST render call of the frame (world + post), never a cost.
  *
  * Usage: await page.evaluate(installFrameRecorderTask()); ... await page.evaluate(readFrameRecorderTask()) ...; await page.evaluate(uninstallFrameRecorderTask()).
  */
@@ -43,11 +47,17 @@ export interface FrameRecording {
 export function installFrameRecorderTask(): string {
   return `(() => {
     if (window.__perfRec) return false;
-    const ac = window.__ac; const fp = ac.framePhases; const sm = ac.sceneManager; const scene = sm.scene; const renderer = sm.renderer;
+    const ac = window.__ac; const fp = ac && ac.framePhases; const sm = ac && ac.sceneManager;
+    if (!fp) throw new Error('perf-frame-recorder: window.__ac.framePhases is missing (no diagnostics build?)');
+    if (!fp.enabled) throw new Error('perf-frame-recorder: FramePhaseTimer is disabled, so every phase would record 0 ms; load the page with ?diag=1');
+    if (!sm || !sm.scene || !sm.renderer) throw new Error('perf-frame-recorder: window.__ac.sceneManager has no scene / renderer yet');
+    const scene = sm.scene; const renderer = sm.renderer;
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, tris: 0, stop: false };
-    const wrap = (obj, key, make) => { rec.saved.push({ obj, key, own: own(obj, key), fn: obj[key] }); obj[key] = make(obj[key]); };
+    const unwind = () => { for (let i = rec.saved.length - 1; i >= 0; i--) { const s = rec.saved[i]; if (s.own) s.obj[s.key] = s.fn; else delete s.obj[s.key]; } rec.saved.length = 0; };
+    try {
+    const wrap = (obj, key, make) => { const e = { obj, key, own: own(obj, key), fn: obj[key] }; obj[key] = make(obj[key]); rec.saved.push(e); };
     wrap(scene, 'updateMatrixWorld', (orig) => function () {
       if (rec.depth === 0) return orig.apply(this, arguments);
       const t = performance.now(); const r = orig.apply(this, arguments); rec.matrix += performance.now() - t; return r;
@@ -81,6 +91,7 @@ export function installFrameRecorderTask(): string {
     });
     window.__perfRec = rec;
     return true;
+    } catch (e) { rec.stop = true; unwind(); throw e; }
   })()`;
 }
 
