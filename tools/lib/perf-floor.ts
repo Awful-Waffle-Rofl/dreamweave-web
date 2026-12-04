@@ -17,7 +17,7 @@
  * Regime: `impliedSpread` is the sample sd of the pool's session medians. A candidate run compares its own within-arm spread with it, and a run noisier than
  * the pool the floor came from judges against the floor scaled by that ratio (perf-ab-lib decideLook, RegimeMode 'scale').
  * Origin: `origin` is where the pooled sessions' page was served from (scheme, host, port); the browser's caches are per origin, so a run from another origin is
- * `not-comparable (origin changed)` and --aa rebuilds rather than extends. `sessionWallMs` / `wallSessions` are the running mean wall of the pooled A/A sessions.
+ * `not-comparable (origin changed)` and --aa rebuilds rather than extends. `sessionWallMs` is the median body wall of the pooled A/A sessions (`sessionWalls` holds them).
  * `refFingerprint` is the first pooled session's population: later A/A sessions must be comparable to it (perf-ab-lib runAa).
  */
 import { createHash } from 'node:crypto';
@@ -28,7 +28,7 @@ import { BUILD_ENV } from './build-cache.ts';
 import { withDirLock } from './file-lock.ts';
 import { floorOf } from './perf-ablate-lib.ts';
 import type { Fingerprint } from './population.ts';
-import { DEFAULT_MIN_AA_PAIRS, MIN_SESSIONS_PER_ARM, percentile, sampleSd, type NoiseFloor } from './perf-stats.ts';
+import { DEFAULT_MIN_AA_PAIRS, MIN_SESSIONS_PER_ARM, median, percentile, sampleSd, type NoiseFloor } from './perf-stats.ts';
 import { scenarioTierRows, type PerfScenario } from './perf-scenario.ts';
 
 export const FLOOR_SCHEMA = 1;
@@ -71,9 +71,10 @@ export interface FloorFile {
   refFingerprint: Fingerprint | null;
   /** The origin (scheme, host, port) the pooled sessions' page was served from: the browser's per-origin caches make timing depend on it. A run from another origin is not comparable. */
   origin: string | null;
-  /** Mean wall ms of the A/A sessions measured for this pool and how many sessions that mean covers: a candidate run's session-time estimate (perf-ab-lib runAb). */
+  /** Median body wall ms (login, scenarios, captures; NOT the lock wait or the preflight) of the A/A sessions measured for this pool, and the walls it is the median of: a candidate run's first session-time estimate (perf-ab-lib runAb). */
   sessionWallMs: number | null;
   wallSessions: number;
+  sessionWalls: number[];
   /** Pairwise A/A pixel diffs (percent of pixels) and their p95; null/empty when no pixels were captured or too few pairs. */
   pixelPairDiffs: number[];
   pixelAaFloorPct: number | null;
@@ -200,11 +201,9 @@ export function pixelFloorFromPairs(pairDiffsPct: readonly number[]): number | n
  * A new floor file from A/A sessions. `existing` (fresh) keeps its startedAt and pool; a stale or absent one starts over (`startedAt` = now).
  * `pixelPairDiffs` is the full pairwise list over the pool's pixel captures (the caller recomputes it from the stored PNGs).
  */
-function mergeWall(keep: FloorFile | null, wallMs: readonly number[]): { sessionWallMs: number | null; wallSessions: number } {
-  const n0 = keep?.sessionWallMs != null ? keep.wallSessions : 0;
-  const n = n0 + wallMs.length;
-  if (n === 0) return { sessionWallMs: null, wallSessions: 0 };
-  return { sessionWallMs: ((keep?.sessionWallMs ?? 0) * n0 + wallMs.reduce((a, b) => a + b, 0)) / n, wallSessions: n };
+function mergeWall(keep: FloorFile | null, wallMs: readonly number[]): { sessionWallMs: number | null; wallSessions: number; sessionWalls: number[] } {
+  const walls = [...(keep?.sessionWalls ?? []), ...wallMs].filter((x) => Number.isFinite(x) && x > 0);
+  return { sessionWallMs: walls.length ? median(walls) : null, wallSessions: walls.length, sessionWalls: walls };
 }
 
 export function buildFloorFile(args: {
@@ -213,7 +212,7 @@ export function buildFloorFile(args: {
   refFingerprint?: Fingerprint | null;
   /** The origin the new sessions were served from. */
   origin: string;
-  /** Wall ms of each new session (kept as a running mean with the existing pool's). */
+  /** Body wall ms of each new session (the stored sessionWallMs is the median over the pool's walls). */
   wallMs?: number[];
 }): FloorFile {
   const key = floorKey(args.parts);

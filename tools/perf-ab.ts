@@ -226,6 +226,12 @@ export async function startOnFreePort(want: number, root: string, tries = 20): P
   throw new Error(`no free port from ${want} to ${want + tries - 1}: ${(last as Error).message}`);
 }
 
+/** `nice` is on any Linux/macOS; `ionice` only on Linux (util-linux). Windows has neither, so the builds run at normal priority there. */
+export function buildPriority(platform: string = process.platform, exists: (p: string) => boolean = existsSync): { nice: boolean; ionice: boolean } {
+  if (platform === 'win32') return { nice: false, ionice: false };
+  return { nice: true, ionice: ['/usr/bin/ionice', '/bin/ionice'].some(exists) };
+}
+
 function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => void): ScreenDeps {
   return {
     latest(scenario, ablation, maxAgeMs, now) {
@@ -290,10 +296,10 @@ export async function main(argv: string[]): Promise<number> {
   try { server = await startOnFreePort(o.port, o.buildsDir); } catch (e) { log(`[perf-ab] ${(e as Error).message}`); return 2; }
   const origin = new URL(server.url).origin;
   log(`[perf-ab] static server ${server.url} (origin ${origin})`);
-  // Builds run BEFORE any live measurement slot (perf-ab-lib runAb calls this ahead of the screening and the sessions) and outside the live-stack lock: they take only
-  // the per-sha build lock (build-cache), and each session or screening child takes the live lock and a preflight itself.
+  // Builds run after the screening (a run whose every scenario is screened out builds nothing) and before the first session, outside the live-stack lock: they take
+  // only the per-sha build lock (build-cache), at low CPU and IO priority, and each session or screening child takes the live lock and a preflight itself.
   const prepare = async (): Promise<void> => {
-    for (const rev of new Set([baseSha, candSha])) await ensureBuild(rev, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log });
+    for (const rev of new Set([baseSha, candSha])) await ensureBuild(rev, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log, lowPriority: buildPriority() });
   };
   const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
   const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server.setRoot(d), serverUrl: () => server.url, log, live: () => liveOptsFor(argv, server.url) });

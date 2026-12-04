@@ -6,7 +6,8 @@
  * `.complete` marker is written last, so an interrupted build is rebuilt rather than served.
  *
  * One build lock per sha (`<cache>/.locks/<sha>.lock`, tools/lib/file-lock.ts): two perf-ab runs (or two builds in one process) wanting the same sha serialise, and
- * the second finds the finished build after the lock and does not build again. The lock is NOT the live measurement lock: builds run before any session.
+ * the second finds the finished build after the lock and does not build again. The lock is NOT the live measurement lock: builds run after the screening and before any session.
+ * `npm ci` and `vite build` run under `nice -n 19` (and `ionice -c3` where available) when `lowPriority` is set (the CLI sets it on Linux).
  *
  * Every process goes through the injected `exec`, so tests drive the sequence with a fake that creates the files a real build would.
  */
@@ -29,12 +30,29 @@ export interface BuildCacheOpts {
   exec: Exec;
   log?: (s: string) => void;
   now?: () => number;
+  /**
+   * Run the heavy build commands (`npm ci`, `vite build`) at low CPU and IO priority (`nice -n 19`, plus `ionice -c3` when available), so a build never competes with a
+   * live measurement, the game server or the owner's session. Off by default (tests); the CLI turns it on where `nice` exists.
+   */
+  lowPriority?: LowPriority;
+}
+
+export interface LowPriority { nice: boolean; ionice: boolean }
+
+/** The command line with the low-priority wrappers in front. Pure. */
+export function withPriority(cmd: string, args: string[], p: LowPriority | undefined): { cmd: string; args: string[] } {
+  if (!p || (!p.nice && !p.ionice)) return { cmd, args };
+  const pre: string[] = [];
+  if (p.nice) pre.push('nice', '-n', '19');
+  if (p.ionice) pre.push('ionice', '-c3');
+  return { cmd: pre[0], args: [...pre.slice(1), cmd, ...args] };
 }
 
 export interface BuildResult { sha: string; dir: string; cached: boolean; ms: number }
 
-async function must(exec: Exec, cmd: string, args: string[], cwd: string, env?: Record<string, string>): Promise<string> {
-  const r = await exec(cmd, args, { cwd, env });
+async function must(exec: Exec, cmd: string, args: string[], cwd: string, env?: Record<string, string>, priority?: LowPriority): Promise<string> {
+  const w = withPriority(cmd, args, priority);
+  const r = await exec(w.cmd, w.args, { cwd, env });
   if (r.code !== 0) throw new Error(`${cmd} ${args.join(' ')} exited ${r.code} in ${cwd}: ${r.stdout.slice(-400)}`);
   return r.stdout;
 }
@@ -71,8 +89,8 @@ export async function ensureBuild(rev: string, o: BuildCacheOpts): Promise<Build
     log(`[build-cache] ${sha.slice(0, 9)}: building (worktree, npm ci, vite build)`);
     await must(o.exec, 'git', ['worktree', 'add', '--detach', work, sha], o.repoRoot);
     try {
-      await must(o.exec, 'npm', ['ci', '--no-audit', '--no-fund'], work);
-      await must(o.exec, 'npx', ['vite', 'build'], work, { ...BUILD_ENV });
+      await must(o.exec, 'npm', ['ci', '--no-audit', '--no-fund'], work, undefined, o.lowPriority);
+      await must(o.exec, 'npx', ['vite', 'build'], work, { ...BUILD_ENV }, o.lowPriority);
       const dist = join(work, DIST_SUBDIR);
       if (!existsSync(join(dist, 'index.html'))) throw new Error(`vite build left no ${join(DIST_SUBDIR, 'index.html')} in ${work}`);
       cpSync(dist, partial, { recursive: true });

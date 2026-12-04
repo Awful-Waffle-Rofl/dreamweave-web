@@ -17,13 +17,13 @@ import {
 } from '../tools/lib/perf-ab-lib.ts';
 import { DEFAULT_AA_POOL, buildEnvHash, buildFloorFile, dirFloorStore, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
 import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-lock.ts';
-import { ensureBuild, resolveSha, type Exec } from '../tools/lib/build-cache.ts';
+import { ensureBuild, resolveSha, withPriority, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
 import { comparePngs, encodeCapture } from '../tools/lib/perf-pixels.ts';
 import { makeLiveSessionRunner, withAcBase } from '../tools/lib/perf-ab-session.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { median, mulberry32, percentile } from '../tools/lib/perf-stats.ts';
-import { EXIT_USAGE, liveOptsFor, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
+import { EXIT_USAGE, buildPriority, liveOptsFor, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
 import { makeRig } from './_harness/perfRecorderRig.ts';
 
 const rig = makeRig();
@@ -523,6 +523,33 @@ describe('build cache', () => {
     const b = await ensureBuild('origin/main', { repoRoot: '/repo', cacheDir: cache, exec: execFor(log2) });
     expect(b.cached).toBe(true);
     expect(log2.filter((l) => !l.startsWith('git rev-parse'))).toEqual([]);
+  });
+
+  it('F10: npm ci and vite build run under nice -n 19 (and ionice -c3 where available) when asked, git commands do not', async () => {
+    // the fake build understands the plain commands: unwrap the priority prefix after logging the full line
+    const unwrapped = (log: string[]): Exec => {
+      const inner = execFor([]);
+      return async (cmd, args, o) => {
+        log.push(`${cmd} ${args.join(' ')}${o.env ? ' [' + Object.entries(o.env).map(([k, v]) => `${k}=${v}`).join(' ') + ']' : ''}`);
+        let c = cmd, a = args;
+        if (c === 'nice') { a = a.slice(2); c = a.shift()!; }
+        if (c === 'ionice') { a = a.slice(1); c = a.shift()!; }
+        return inner(c, a, o);
+      };
+    };
+    const log: string[] = [];
+    await ensureBuild('origin/main', { repoRoot: '/repo', cacheDir: tmp(), exec: unwrapped(log), lowPriority: { nice: true, ionice: true } });
+    expect(log.filter((l) => l.startsWith('nice -n 19 ionice -c3 npm ci'))).toHaveLength(1);
+    expect(log.some((l) => l.startsWith('nice -n 19 ionice -c3 npx vite build') && l.includes('VITE_ACJS_EDITION=dreamweave'))).toBe(true);
+    expect(log.some((l) => l.startsWith('git worktree add'))).toBe(true);
+    const log2: string[] = [];
+    await ensureBuild('origin/main', { repoRoot: '/repo', cacheDir: tmp(), exec: unwrapped(log2), lowPriority: { nice: true, ionice: false } });
+    expect(log2.some((l) => l.startsWith('nice -n 19 npm ci'))).toBe(true);
+    expect(log2.some((l) => l.startsWith('nice -n 19 ionice'))).toBe(false);
+    expect(withPriority('npm', ['ci'], undefined)).toEqual({ cmd: 'npm', args: ['ci'] });
+    expect(buildPriority('win32')).toEqual({ nice: false, ionice: false });
+    expect(buildPriority('linux', () => true)).toEqual({ nice: true, ionice: true });
+    expect(buildPriority('linux', () => false)).toEqual({ nice: true, ionice: false });
   });
 
   it('a failed build leaves no servable directory and cleans the worktree', async () => {
@@ -1047,7 +1074,7 @@ describe('N2: the page origin', () => {
 });
 
 describe('F1b: the measured A/A session wall feeds the budget estimate', () => {
-  it('--aa stores the mean wall of its sessions (dropped ones included) and extends it as a running mean', async () => {
+  it('--aa stores the MEDIAN body wall (run.wallMs) of its sessions, dropped ones included, and extends it over the whole pool', async () => {
     const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
     const mk = (pool: number, f: Fake) => runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
     await mk(10, fake([0, 0], { wallMs: 100_000 }));
@@ -1055,7 +1082,21 @@ describe('F1b: the measured A/A session wall feeds the budget estimate', () => {
     expect(store.read(key)).toMatchObject({ sessionWallMs: 100_000, wallSessions: 10 });
     await mk(12, fake([0, 0], { wallMs: 220_000 }));
     expect(store.read(key)!.wallSessions).toBe(12);
-    expect(store.read(key)!.sessionWallMs).toBeCloseTo((10 * 100_000 + 2 * 220_000) / 12, 6);
+    expect(store.read(key)!.sessionWallMs).toBe(100_000); // median of ten 100 s and two 220 s
+    await mk(24, fake([0, 0], { wallMs: 220_000 }));
+    expect(store.read(key)!.sessionWallMs).toBe(220_000); // now 14 of 22 are 220 s
+  });
+
+  it('N4: the stored wall is the session body, not the lock wait and preflight the budget is charged with', async () => {
+    const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
+    let t = 0;
+    const inner = fake([0, 0], { wallMs: 100_000 });
+    const runner: SessionRunner = async (req) => { t += 700_000; return inner.runner(req); }; // 600 s of lock wait + preflight around a 100 s body
+    const { result } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined, clock: () => t });
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)!.sessionWallMs).toBe(100_000);
+    expect(result.budget.spentMs).toBe(7_000_000); // the budget still charges the whole call: 10 x 700 s
+    expect(result.sessions[0].wallMs).toBe(700_000);
   });
 
   it('runAb takes its first session-time estimate from the floor files when the config gives none, and the config still wins', async () => {
@@ -1078,21 +1119,34 @@ describe('F1b: the measured A/A session wall feeds the budget estimate', () => {
   });
 });
 
-describe('F10: prepare (the builds) runs before any live measurement slot', () => {
-  it('beforeSessions runs before the screening child and before the first session, and not at all when no scenario is live', async () => {
+describe('N3 / F10: prepare (the builds) runs after the screening, before the first session, and only for what is still live', () => {
+  const ev = { file: 'x', at: NOW.toISOString(), costMs: 2, costCi95: [1, 3] as [number, number] };
+  it('beforeSessions runs after the screening child and before the first session, once', async () => {
     const order: string[] = [];
     const inner = fake([0, 0]);
     const runner: SessionRunner = async (req) => { order.push('session'); return inner.runner(req); };
-    const ev = { file: 'x', at: NOW.toISOString(), costMs: 2, costCi95: [1, 3] as [number, number] };
     const done = new Set<string>();
     const screen: ScreenDeps = { latest: (sc) => (done.has(sc) ? ev : null), runAblate: async (sc) => { order.push('ablate'); done.add(sc); return { exitCode: 0, wallMs: 5 }; } };
     await runAb({ ...CFG, screen: 'objects.anim' }, deps({ requests: inner.requests, runner }, { screen, beforeSessions: async () => { order.push('prepare'); } }));
-    expect(order[0]).toBe('prepare');
     expect(order.filter((x) => x === 'prepare')).toHaveLength(1);
-    expect(order.indexOf('ablate')).toBeGreaterThan(order.indexOf('prepare'));
-    expect(order.indexOf('session')).toBeGreaterThan(order.indexOf('ablate'));
-    const none: string[] = [];
-    await runAb(CFG, deps(fake([0, 0]), { floors: [], beforeSessions: async () => { none.push('prepare'); } }));
-    expect(none).toEqual([]);
+    expect(order.lastIndexOf('ablate')).toBeLessThan(order.indexOf('prepare'));
+    expect(order.indexOf('prepare')).toBeLessThan(order.indexOf('session'));
+  });
+
+  it('a run whose every scenario is screened out makes zero beforeSessions calls (and logs nobody in)', async () => {
+    let prepares = 0;
+    const g = fake([0, 0]);
+    const small = { ...ev, costMs: 0.01, costCi95: [0, 0.1] as [number, number] };
+    const { result } = await runAb({ ...CFG, screen: 'objects.anim' }, deps(g, { screen: { latest: () => small, runAblate: async () => ({ exitCode: 0, wallMs: 1 }) }, beforeSessions: async () => { prepares++; } }));
+    expect(result.verdict).toBe('screened-out');
+    expect(prepares).toBe(0);
+    expect(g.requests).toHaveLength(0);
+  });
+
+  it('no scenario with a usable floor: zero beforeSessions calls too', async () => {
+    let prepares = 0;
+    await runAb(CFG, deps(fake([0, 0]), { floors: [], beforeSessions: async () => { prepares++; } }));
+    expect(prepares).toBe(0);
   });
 });
+

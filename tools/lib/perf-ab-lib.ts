@@ -9,8 +9,8 @@
  * `not-comparable (no pixel floor)` up front unless pixels are off; each scenario records armSpread next to the floor's impliedSpread; each scenario carries minDetectableMs (the final-look bar).
  * Review round 2 (2026-12-04): a run noisier than the pool its floor came from does not get its verdict rejected (that left 8.7% false positives per run among the
  * reported verdicts at 2x session sd) but its FLOOR scaled by max(1, armSpread / pool spread) at every look (`REGIME_MODE` 'scale', see RegimeMode); the page origin is
- * part of a floor's identity (a floor from another origin is `not-comparable (origin changed)`); the builds run before the screening and every session, outside the
- * live-stack lock; a floor stores the measured mean A/A session wall, which seeds the budget estimate.
+ * part of a floor's identity (a floor from another origin is `not-comparable (origin changed)`); the builds run after the screening and before the first session (a fully
+ * screened-out run builds nothing), outside the live-stack lock; a floor stores the measured mean A/A session wall, which seeds the budget estimate.
  *
  * The lean procedure
  *   1. FLOOR: every scenario needs a fresh stored A/A floor (tools/lib/perf-floor.ts). Missing or stale means `not-comparable` (reason says which);
@@ -349,8 +349,8 @@ export interface AbDeps {
   comparePixels: (a: Buffer, b: Buffer) => number;
   screen?: ScreenDeps;
   /**
-   * Runs once, after the floors and BEFORE the screening and every session: the CLI builds the shas here. Builds take only the per-sha build lock, never the
-   * live-stack lock or a preflight, so no live measurement slot is held while they run (each session and the screening child take their own).
+   * Runs once, after the floors and the screening and before the first session, and only when some scenario is still live (a fully screened-out run builds nothing):
+   * the CLI builds the shas here. Builds take only the per-sha build lock, never the live-stack lock or a preflight (each session takes its own).
    */
   beforeSessions?: () => Promise<void>;
   now: () => Date;
@@ -531,10 +531,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
   };
 
   try {
-    // 2. prepare (builds) before any live slot: the screening child and every session take the live-stack lock themselves
-    if (live.size) await deps.beforeSessions?.();
-
-    // 3. screening
+    // 2. screening
     if (cfg.screen && live.size) {
       const sd = deps.screen;
       if (!sd) throw new Error('--screen needs screening deps');
@@ -561,6 +558,10 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
         }
       }
     }
+
+    // 3. prepare (the builds), only for what is still live: a run whose every scenario is screened out builds nothing. It takes no live-stack lock and no preflight
+    //    (builds take only the per-sha build lock); each session below takes its own.
+    if (live.size) await deps.beforeSessions?.();
 
     // 4. sessions
     let pair = 0;
@@ -812,8 +813,9 @@ export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'compar
   for (const s of sc) {
     const p = plan.get(s.name)!;
     const mine = kept.get(s.name)!.map((j) => fresh[j]);
-    // The wall of EVERY session this call ran counts toward the mean (a dropped one took the time too).
-    const wallMs = sessionsLog.map((x) => x.wallMs);
+    // The body wall (`run.wallMs`: login, scenarios, captures) of EVERY session this call ran counts toward the stored median (a dropped one took the time too). The
+    // budget is charged with `took` (lock wait and preflight included) instead; the floor stores only what a session itself costs.
+    const wallMs = fresh.map((r) => r.wallMs);
     floorsOut[s.name] = await lockOf(p.key, async () => {
       // Read-modify-write: re-read under the lock, another --aa may have extended the pool since the plan was made.
       const existing = readSafe(p.key);

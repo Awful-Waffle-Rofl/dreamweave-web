@@ -173,7 +173,7 @@ const POOLSEED = Number(process.env.PERF_AB_POOLSEED ?? 99);
 const BUDGET_MS = DEFAULT_BUDGET_MIN * 60_000;
 console.log(`estimated wall (${SCEN.length} scenarios, pixels on, ${DEFAULT_BUDGET_MIN} min budget): ${[3, 4, 5, 6].map((n) => `${n}/arm ${runWallEstimateMin(SCEN, n).toFixed(1)} min`).join(', ')}`);
 /** Power bands (fractions of trials, effect on scenario 1 only, session sd 1.0, shipped defaults: pool 20, multipliers 2.0 / 1.0). Measured 2026-12-04 at the default
- *  sizes (5% / 34% / 75% / 98%) and widened by about two binomial standard errors of the 100-trial power runs so seed changes do not flake; a mutant that loses power or gains it fails. */
+ *  sizes (5% / 34% / 75% / 98%; the +3 ms figure is about 68-75%: 68.3% at 300 trials) and widened by about two binomial standard errors of the 100-trial power runs so seed changes do not flake; a mutant that loses power or gains it fails. */
 const POWER_BANDS: Record<number, [number, number]> = { 1: [0, 0.20], 2: [0.20, 0.50], 3: [0.58, 0.88], 4: [0.86, 1.0] };
 /** The 35 minute default budget never binds (the worst case, 6 per arm, is estimated at 33.0 min), so the budget-bound bands are the unbounded ones: a lower default budget would fail them. */
 const BUDGET_POWER_BANDS = POWER_BANDS;
