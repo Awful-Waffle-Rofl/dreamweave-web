@@ -174,6 +174,9 @@ async function main(): Promise<void> {
     check('runLive: a skip returns 10 without running fn', skip === 10);
     const err = await runLive(async () => 0, opts({ ...ok, ss: { code: 255, stdout: '' } }, lo0));
     check('runLive: an error returns 2', err === 2);
+    let gotIdle: number | null = null;
+    await runLive(async (pf) => { gotIdle = pf.facts.idleSecs; return 0; }, opts(ok, lo0));
+    check('runLive: fn receives the clean preflight result (its facts)', gotIdle !== null, String(gotIdle));
     check('runLive: the lock is free afterwards', !existsSync(lo0.vitestLockDir));
   } finally { rmSync(dir0, { recursive: true, force: true }); }
 

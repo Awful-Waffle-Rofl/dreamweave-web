@@ -111,7 +111,7 @@ Ablations run within one build, in one session, as interleaved slices (the `spee
 **PR4 Ablation catalog (scope 2b, engineer).**
 - `tools/lib/ablations.ts`: each entry is `{name, apply, revert, control}`.
 - v1 catalog: `objects.anim` (stub `updateAnimations`), `objects.hidden`, `buildings.hidden`, `scenery.hidden`, `terrain.hidden`, `particles.hidden` (reuses `hideParticlesTask`), `sky.hidden`, `hud.hidden`, and `render.null` (`skipDraw`, the null-draw control).
-- `tools/perf-ablate.ts --scenario <n> --ablate a,b [--slices 12 --slice-ms 4000]` alternates base and ablation slices standing still, adding base/base slice pairs as the within-session floor.
+- `tools/perf-ablate.ts --scenario <n> --ablate a,b [--slices 8 --slice-ms 4000]` (default 8 slices per arm, owner ruling 2026-12-04) alternates base and ablation slices standing still, adding base/base slice pairs as the within-session floor.
 - Each ablation's `control` asserts the effect actually happened: the hidden draw bucket goes to 0, the animation clock stops, or the draw count drops. A failed control refuses the row (exit 3).
 - Verify: a unit test that apply then revert restores the identical scene fingerprint; live: `perf-ablate --scenario holtburg-town-view --ablate objects.anim,objects.hidden,buildings.hidden,render.null`, one run under the live-stack lock.
 
@@ -224,7 +224,7 @@ Statistics rules (PR6a review, 2026-12-03): `--sessions` is per arm; fewer than 
 
 Every live tool (PR1 goto, PR4, PR5, PR6) must use the same:
 - preflight call;
-- `flock /tmp/dw-live-stack.lock`;
+- `flock /tmp/dw-live-stack.lock`, taken by `runLive` from `tools/lib/perf-preflight.ts` (do not wrap a tool in `flock`; `runLive` takes it, and a nested `flock` deadlocks for 600 s);
 - `AC_ACCOUNT_WAIT=600`;
 - muted Edge flags;
 - Windows-spelled `AC_DW_FILES_DIR_BROWSER`;
