@@ -147,3 +147,44 @@ export async function settlePopulation(o: SettleOpts): Promise<SettleResult> {
     await o.sleep(o.intervalMs ?? 3000);
   }
 }
+
+export interface SettleGateOpts {
+  /** Radius of the fingerprint, m (perf-world-reset: the scenario's population.expect.radiusM, else 60). */
+  radiusM: number;
+  timeoutMs: number;
+  /** Gap between reads, ms. Default 3000. */
+  intervalMs?: number;
+  now?: () => number;
+}
+export interface SettleGateResult {
+  /** True when the population settled AND (when the scenario states an expectation) matched it. */
+  ok: boolean;
+  settled: boolean;
+  reads: number;
+  fingerprint: Fingerprint | null;
+  /** Why it failed: the settle timeout, or each wcid outside its expectation. Empty when ok. */
+  reasons: string[];
+}
+
+/**
+ * THE settle-and-expect gate that perf-world-reset and perf-ablate (--settle-population) share: read the population every few seconds until two
+ * consecutive reads agree, then check the scenario's `population.expect` when it has one. A population that never settles, or settles outside the
+ * expectation, is not ok.
+ */
+export async function settleAndGate(
+  page: EvalPage & { waitForTimeout(ms: number): Promise<unknown> },
+  expect: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number } | undefined,
+  o: SettleGateOpts,
+): Promise<SettleGateResult> {
+  const r = await settlePopulation({
+    read: async () => { const p = await readPopulationTask(page); if (!p.center) throw new Error('no player position'); return fingerprint(p.objects, p.center, o.radiusM); },
+    sleep: async (ms) => { await page.waitForTimeout(ms); },
+    timeoutMs: o.timeoutMs, intervalMs: o.intervalMs, now: o.now,
+  });
+  if (!r.settled || !r.fingerprint) return { ok: false, settled: false, reads: r.reads, fingerprint: r.fingerprint, reasons: [`the population did not settle within ${o.timeoutMs / 1000} s`] };
+  if (expect) {
+    const m = matchesExpect(r.fingerprint, expect);
+    if (!m.comparable) return { ok: false, settled: true, reads: r.reads, fingerprint: r.fingerprint, reasons: m.reasons };
+  }
+  return { ok: true, settled: true, reads: r.reads, fingerprint: r.fingerprint, reasons: [] };
+}

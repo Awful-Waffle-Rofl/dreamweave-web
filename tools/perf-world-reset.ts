@@ -13,7 +13,7 @@
  */
 import { loadScenario } from './lib/perf-scenario.ts';
 import { runLive } from './lib/perf-preflight.ts';
-import { fingerprint, matchesExpect, readPopulationTask, settlePopulation } from './lib/population.ts';
+import { settleAndGate } from './lib/population.ts';
 import { PROBE_SPAWN_WCIDS } from './lib/probe-spawns.ts';
 
 const argv = process.argv.slice(2);
@@ -42,18 +42,10 @@ async function reset(): Promise<number> {
       console.log(`[perf-world-reset] pass ${pass}: removed ${n} probe spawn(s)`);
       if (n === 0) break;
     }
-    const r = await settlePopulation({
-      read: async () => { const p = await readPopulationTask(perfPage); if (!p.center) throw new Error('no player position'); return fingerprint(p.objects, p.center, radius); },
-      sleep: (ms) => page.waitForTimeout(ms),
-      timeoutMs,
-    });
+    const r = await settleAndGate(perfPage, s.population.expect, { radiusM: radius, timeoutMs });
     console.log(JSON.stringify({ scenario: name, settled: r.settled, reads: r.reads, fingerprint: r.fingerprint }, null, 2));
-    if (!r.settled || !r.fingerprint) { console.error(`[perf-world-reset] ${name}: the population did not settle within ${timeoutMs / 1000} s`); return 3; }
-    const expect = s.population.expect;
-    if (expect) {
-      const m = matchesExpect(r.fingerprint, expect);
-      if (!m.comparable) { console.error(`[perf-world-reset] ${name}: the settled population does not match the scenario's expectation:\n  ${m.reasons.join('\n  ')}`); return 3; }
-    }
+    if (!r.settled) { console.error(`[perf-world-reset] ${name}: the population did not settle within ${timeoutMs / 1000} s`); return 3; }
+    if (!r.ok) { console.error(`[perf-world-reset] ${name}: the settled population does not match the scenario's expectation:\n  ${r.reasons.join('\n  ')}`); return 3; }
     return 0;
   } finally {
     await browser.close().catch(() => undefined);

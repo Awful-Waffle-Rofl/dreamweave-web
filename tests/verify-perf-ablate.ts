@@ -6,7 +6,7 @@
  * Every assertion about size is against the fake world's KNOWN cost model (FAKE_COSTS), so a test run on trivial data fails: with no animated objects
  * the objects.anim row cannot reach its expected -3.3 ms, and a control that would pass with zero draws everywhere is refused by judgeControl.
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -18,7 +18,9 @@ import {
   FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { compareArms, diffOfMedians, noiseFloor } from '../tools/lib/perf-stats.ts';
-import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, EXIT_USAGE, REFUSING_PREFLIGHT, defaultDeps, parseArgs, runAblate, type AblateOptions, type PerfAblateDeps, type PreflightResult } from '../tools/perf-ablate.ts';
+import { EXIT_REFUSED, EXIT_USAGE, defaultDeps, liveRunner, parseArgs, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
+import type { SettleGateResult } from '../tools/lib/population.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import { FAKE_COSTS, FULL_WORLD, createFakeWorld, type WorldSpec } from './_harness/perfAblateWorld.ts';
 
@@ -336,11 +338,15 @@ describe('perf-ablate CLI', () => {
   const heldReport: PinReport = { held: true, checks: [{ pin: 'preset', want: 'high', got: 'high', ok: true }], state: {} as PinState };
   const FACTS: PreflightResult['facts'] = { bridgeSessions: 1, otherSessions: 0, idleSecs: 4000, acclientProcesses: 0, busyPorts: [], psSession: 1, interactiveSession: 1, windowsCpuPct: 12 };
   const OK_PREFLIGHT: PreflightResult = { ok: true, reasons: [], errors: [], facts: FACTS };
+  /** A stand-in for perf-preflight's runLive with the same exit contract (skip 10 beats error 2, else fn); the real one is exercised below over temp locks. */
+  const stubRunLive = (pre: PreflightResult): LiveRunner => async (fn) => (pre.reasons.length ? EXIT_PREFLIGHT_SKIP : pre.errors.length ? EXIT_PREFLIGHT_ERROR : fn(pre));
+  const SETTLED: SettleGateResult = { ok: true, settled: true, reads: 2, reasons: [], fingerprint: { radiusM: 60, total: 12, byWcid: { '1234': 12 }, posHash: 'abc' } as SettleGateResult['fingerprint'] };
   function deps(world: ReturnType<typeof createFakeWorld>, over: Partial<PerfAblateDeps> = {}): { d: PerfAblateDeps; logs: string[]; opened: number[] } {
     const logs: string[] = [];
     const opened: number[] = [];
     const d: PerfAblateDeps = {
-      preflight: async () => OK_PREFLIGHT,
+      runLive: stubRunLive(OK_PREFLIGHT),
+      settle: async () => SETTLED,
       openSession: async () => { opened.push(1); return { page: world.page, close: async () => {} }; },
       loadScenario: () => scenario,
       goto: async () => ({ arrived: true, report: heldReport }),
@@ -354,18 +360,131 @@ describe('perf-ablate CLI', () => {
   function opts(over: Partial<AblateOptions> = {}): AblateOptions {
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-test-'));
     tmp.push(dir);
-    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, ...over };
+    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, ...over };
   }
 
-  it('the default preflight refuses, and refuses BEFORE a session opens', async () => {
+  it('a preflight skip returns 10 and opens no session', async () => {
     const w = createFakeWorld(FULL_WORLD);
-    const { d, logs, opened } = deps(w, { preflight: REFUSING_PREFLIGHT });
-    const r = await runAblate(opts(), d);
-    expect(r.exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+    const skip: PreflightResult = { ok: false, reasons: ['the owner gave input 30 s ago'], errors: [], facts: FACTS };
+    const { d, opened } = deps(w, { runLive: stubRunLive(skip) });
+    const o = opts();
+    const r = await runAblate(o, d);
+    expect(r).toEqual({ result: null, exitCode: 10 });
     expect(EXIT_PREFLIGHT_SKIP).toBe(10);
     expect(opened).toEqual([]);
-    expect(logs.join('\n')).toMatch(/PR5/);
-    expect((await defaultDeps(() => {}).preflight()).ok).toBe(false);
+    expect(existsSync(join(o.runsDir, o.label))).toBe(false);
+  });
+  it('a preflight error returns 2 and opens no session (a skip reason wins over an error)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const { d, opened } = deps(w, { runLive: stubRunLive({ ok: false, reasons: [], errors: ['ss: exit 255'], facts: FACTS }) });
+    expect((await runAblate(opts(), d)).exitCode).toBe(2);
+    expect(EXIT_PREFLIGHT_ERROR).toBe(2);
+    expect(opened).toEqual([]);
+    const both = deps(w, { runLive: stubRunLive({ ok: false, reasons: ['owner active'], errors: ['ss: exit 255'], facts: FACTS }) });
+    expect((await runAblate(opts(), both.d)).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+  });
+  it('the lock is held for the whole session: taken before the session opens, released only after it is closed', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    let held = false;
+    const lockRunLive: LiveRunner = async (fn) => { events.push('lock'); held = true; try { return await fn(OK_PREFLIGHT); } finally { held = false; events.push('unlock'); } };
+    const { d } = deps(w, {
+      runLive: lockRunLive,
+      openSession: async () => { events.push(`open held=${held}`); return { page: w.page, close: async () => { events.push(`close held=${held}`); } }; },
+      goto: async () => { events.push(`goto held=${held}`); return { arrived: true, report: heldReport }; },
+      readPins: async () => { events.push(`readPins held=${held}`); return heldReport; },
+    });
+    expect((await runAblate(opts(), d)).exitCode).toBe(0);
+    expect(events[0]).toBe('lock');
+    expect(events).toContain('open held=true');
+    expect(events).toContain('goto held=true');
+    expect(events).toContain('readPins held=true');
+    expect(events.at(-2)).toBe('close held=true');
+    expect(events.at(-1)).toBe('unlock');
+  });
+  it('the real withLiveLock holds its locks while the session runs and frees them after (temp lock paths)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-lock-'));
+    tmp.push(lockDir);
+    const lo = { flockFile: join(lockDir, 'live.lock'), vitestLockDir: join(lockDir, 'vitest.lock'), waitSecs: 5 };
+    const seen: boolean[] = [];
+    const real: LiveRunner = (fn) => withLiveLock(() => fn(OK_PREFLIGHT), lo);
+    const { d } = deps(w, { runLive: real, openSession: async () => { seen.push(existsSync(join(lo.vitestLockDir, 'owner.json'))); return { page: w.page, close: async () => { seen.push(existsSync(join(lo.vitestLockDir, 'owner.json'))); } }; } });
+    expect((await runAblate(opts(), d)).exitCode).toBe(0);
+    expect(seen).toEqual([true, true]);
+    expect(existsSync(lo.vitestLockDir)).toBe(false);
+  });
+  it('the real runLive (perf-preflight) over temp locks: a skip returns 10 and an error 2, neither opens a session, and the lock is free after', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-reallock-'));
+    tmp.push(lockDir);
+    const lo = { flockFile: join(lockDir, 'live.lock'), vitestLockDir: join(lockDir, 'vitest.lock'), waitSecs: 5 };
+    const failing = async (): Promise<never> => { throw new Error('command unavailable'); };
+    const quiet = console.error; console.error = () => {};
+    try {
+      // two bridge sessions, one of them not ours: a skip reason, even though every other check errors
+      const skipD = deps(w, { runLive: liveRunner({ ...lo, run: failing, health: async () => 2 }) });
+      expect((await runAblate(opts(), skipD.d)).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      expect(skipD.opened).toEqual([]);
+      // only ours open and every command failing: an unknown is not a green light
+      const errD = deps(w, { runLive: liveRunner({ ...lo, run: failing, health: async () => 1 }) });
+      expect((await runAblate(opts(), errD.d)).exitCode).toBe(EXIT_PREFLIGHT_ERROR);
+      expect(errD.opened).toEqual([]);
+    } finally { console.error = quiet; }
+    expect(existsSync(lo.vitestLockDir)).toBe(false);
+  });
+  it('the default deps run through the real runLive, not a refusal', () => {
+    const d = defaultDeps(() => {});
+    expect(typeof d.runLive).toBe('function');
+    expect(typeof d.settle).toBe('function');
+    expect(d).not.toHaveProperty('preflight');
+  });
+  it('the preflight facts the run was cleared on are recorded in ablate.json', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = opts({ ablate: ['hud.hidden', 'render.null'], label: 'facts' });
+    expect((await runAblate(o, deps(w).d)).exitCode).toBe(0);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'facts', 'ablate.json'), 'utf8'));
+    expect(file.preflight).toMatchObject({ ok: true, facts: { idleSecs: 4000, bridgeSessions: 1, windowsCpuPct: 12 } });
+    expect(file.population).toBeNull();
+    expect(file.options.settlePopulation).toBe(false);
+  });
+  it('--settle-population runs the gate after goto and before the first slice, and records the fingerprint', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const realEval = w.page.evaluate;
+    w.page.evaluate = async (js: string) => { if (js.includes('rec.frames')) events.push('slice'); return realEval(js); };
+    const { d } = deps(w, {
+      goto: async () => { events.push('goto'); return { arrived: true, report: heldReport }; },
+      settle: async () => { events.push('settle'); return SETTLED; },
+    });
+    const o = opts({ ablate: ['hud.hidden', 'render.null'], label: 'settle', settlePopulation: true });
+    expect((await runAblate(o, d)).exitCode).toBe(0);
+    expect(events.slice(0, 3)).toEqual(['goto', 'settle', 'slice']);
+    expect(events.filter((e) => e === 'settle')).toHaveLength(1);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'settle', 'ablate.json'), 'utf8'));
+    expect(file.population).toMatchObject({ settled: true, reads: 2, fingerprint: { total: 12 } });
+    expect(file.options.settlePopulation).toBe(true);
+  });
+  it('--settle-population is off by default (no settle call), and a failed gate exits 3 before any slice', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    let settles = 0;
+    const off = deps(w, { settle: async () => { settles++; return SETTLED; } });
+    expect((await runAblate(opts({ label: 'off' }), off.d)).exitCode).toBe(0);
+    expect(settles).toBe(0);
+    let slices = 0;
+    const realEval = w.page.evaluate;
+    w.page.evaluate = async (js: string) => { if (js.includes('rec.frames')) slices++; return realEval(js); };
+    const bad = deps(w, { settle: async () => ({ ok: false, settled: true, reads: 4, fingerprint: null, reasons: ['wcid 143: 0 vs expected 10'] }) });
+    const o = opts({ label: 'bad', settlePopulation: true });
+    const r = await runAblate(o, bad.d);
+    expect(r.exitCode).toBe(EXIT_REFUSED);
+    expect(bad.logs.join('\n')).toMatch(/--settle-population gate failed:\s+wcid 143: 0 vs expected 10/);
+    expect(slices).toBe(0);
+    expect(existsSync(join(o.runsDir, 'bad'))).toBe(false);
+  });
+  it('--settle-population parses as a flag', () => {
+    expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden', '--settle-population'], NOW).settlePopulation).toBe(true);
+    expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden'], NOW).settlePopulation).toBe(false);
   });
   it('an unknown scenario exits 64 without opening a session', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -829,10 +948,11 @@ describe('floor support (F9)', () => {
     const w = createFakeWorld(FULL_WORLD);
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-notes-'));
     try {
-      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false };
+      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false };
       const logs: string[] = [];
       const d: PerfAblateDeps = {
-        preflight: async () => ({ ok: true, reasons: [], errors: [], facts: { bridgeSessions: 1, otherSessions: 0, idleSecs: 4000, acclientProcesses: 0, busyPorts: [], psSession: 1, interactiveSession: 1, windowsCpuPct: 7 } }),
+        runLive: async (fn) => fn({ ok: true, reasons: [], errors: [], facts: { bridgeSessions: 1, otherSessions: 0, idleSecs: 4000, acclientProcesses: 0, busyPorts: [], psSession: 1, interactiveSession: 1, windowsCpuPct: 7 } }),
+        settle: async () => ({ ok: true, settled: true, reads: 1, fingerprint: null, reasons: [] }),
         openSession: async () => ({ page: w.page, close: async () => {} }), loadScenario: () => ({ name: 'fake-view' } as PerfScenario),
         goto: async () => ({ arrived: true, report: { held: true, checks: [], state: {} as PinState } }), readPins: async () => ({ held: true, checks: [], state: {} as PinState }),
         now: () => new Date('2026-12-04T00:00:00Z'), log: (x) => logs.push(x),
@@ -848,21 +968,9 @@ describe('floor support (F9)', () => {
   });
 });
 
-describe('exit codes and preflight shape (F8)', () => {
-  it('a preflight with reasons skips (10) even when a check also errored; errors alone exit 2', async () => {
-    const w = createFakeWorld(FULL_WORLD);
-    const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-exit-'));
-    try {
-      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'x', runsDir: dir, json: false };
-      const mk = (pre: PreflightResult): PerfAblateDeps => ({
-        preflight: async () => pre, openSession: async () => { throw new Error('must not open'); }, loadScenario: () => ({ name: 'fake-view' } as PerfScenario),
-        goto: async () => ({ arrived: false, report: null }), readPins: async () => ({ held: true, checks: [], state: {} as PinState }), now: () => new Date(), log: () => {},
-      });
-      const facts = (await defaultDeps(() => {}).preflight()).facts;
-      expect((await runAblate(o, mk({ ok: false, reasons: ['owner active'], errors: ['ss failed'], facts }))).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
-      expect((await runAblate(o, mk({ ok: false, reasons: [], errors: ['ss failed'], facts }))).exitCode).toBe(EXIT_PREFLIGHT_ERROR);
-      expect(EXIT_PREFLIGHT_ERROR).toBe(2);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+describe('exit codes (F8)', () => {
+  it('the exit codes are the perf-lab convention and come from perf-preflight', () => {
+    expect([EXIT_PREFLIGHT_SKIP, EXIT_PREFLIGHT_ERROR, EXIT_USAGE, EXIT_REFUSED]).toEqual([10, 2, 64, 3]);
   });
   it('bad arguments exit 64 through main', async () => {
     const { main } = await import('../tools/perf-ablate.ts');

@@ -32,6 +32,8 @@ export type Runner = (cmd: string, args: string[], timeoutMs: number) => Promise
 export type HealthProbe = (timeoutMs: number) => Promise<number | 'down'>;
 
 export const EXIT_PREFLIGHT_SKIP = 10;
+/** A preflight check could not run (an unknown is not a green light). */
+export const EXIT_PREFLIGHT_ERROR = 2;
 export const IDLE_MIN_SECS = 1200;
 export const DEFAULT_PORTS = [3215, 9345];
 export const LIVE_STACK_LOCK = '/tmp/dw-live-stack.lock';
@@ -304,12 +306,13 @@ export async function withLiveLock<T>(fn: () => Promise<T>, opts: LockOpts = {})
  * THE pattern for a live perf tool: take the live-stack lock FIRST, then preflight, then `fn`. Preflight must run inside the lock, because a
  * lock wait of up to 600 s makes an earlier reading stale. Returns the process exit code: EXIT_PREFLIGHT_SKIP (10) with the reasons on
  * stderr, 2 when a check could not run, else whatever `fn` returns. perf-world-reset uses it, and so does every later live tool.
+ * `fn` receives the clean preflight result, so a tool can record the facts it was cleared on.
  */
-export async function runLive(fn: () => Promise<number>, opts: PreflightOpts & LockOpts = {}): Promise<number> {
+export async function runLive(fn: (pf: PreflightResult) => Promise<number>, opts: PreflightOpts & LockOpts = {}): Promise<number> {
   return withLiveLock(async () => {
     const pf = await preflight(opts);
     if (pf.reasons.length) { console.error(`preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
-    if (pf.errors.length) { console.error(`preflight could not run:\n  ${pf.errors.join('\n  ')}`); return 2; }
-    return fn();
+    if (pf.errors.length) { console.error(`preflight could not run:\n  ${pf.errors.join('\n  ')}`); return EXIT_PREFLIGHT_ERROR; }
+    return fn(pf);
   }, opts);
 }

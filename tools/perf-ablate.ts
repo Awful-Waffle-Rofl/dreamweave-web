@@ -2,7 +2,7 @@
  * perf-ablate - cost attribution by object kind (plan: docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 3 and PR4).
  *
  *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 12] [--slice-ms 4000] [--settle-ms 400]
- *                                [--label L] [--runs-dir D] [--seed N] [--json]
+ *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--json]
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *
  * One login, `gotoScenarioTask` (the scenario's pins), then ONE standing-still session of interleaved slices: base, ablation, base, ablation ...
@@ -14,13 +14,15 @@
  *
  * Writes <runs-dir>/<label>/ablate.json (default runs dir /home/danie/perf-lab/runs).
  *
- * Exit codes (the perf-lab convention, PR5's perf-preflight): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
+ * Exit codes (the perf-lab convention, tools/lib/perf-preflight.ts): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
  * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the teleport never landed, a pin did not
- * hold, or a row was refused; 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
+ * hold, the population did not settle or match, or a row was refused; 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
  *
- * LIVE WIRING (plan section 5): this PR does not wire the live-stack lock or the preflight. Until PR5's `withLiveLock` / preflight land, a live run
- * needs, from the caller: `flock /tmp/dw-live-stack.lock`, AC_ACCOUNT_WAIT=600, a muted attached Edge (--mute-audio), AC_DW_FILES_DIR_BROWSER in Windows
- * spelling, and an injected preflight (PerfAblateDeps.preflight). The default refuses.
+ * LIVE WIRING (plan section 5): the live path runs under `runLive` (tools/lib/perf-preflight.ts): the live-stack lock and the vitest lock first, then the
+ * preflight (Windows idle time, bridge sessions, acclient.exe, ports), then the session; the lock is held until the session is closed. The preflight
+ * facts are recorded in ablate.json. `--settle-population` runs the population lib's settle and expectation gate (perf-world-reset's) after the teleport
+ * and before the first slice, and records the settled fingerprint. A live run still needs, from the caller, a muted attached Edge (--mute-audio) and
+ * AC_DW_FILES_DIR_BROWSER in Windows spelling.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -30,7 +32,9 @@ import {
   ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, buildSchedule, runSchedule,
   type AblateAnalysis, type AblationRow,
 } from './lib/perf-ablate-lib.ts';
+import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
+import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -50,55 +54,40 @@ export interface AblateOptions {
   label: string;
   runsDir: string;
   json: boolean;
+  /** Run perf-world-reset's settle and expectation gate after the teleport and before the first slice (the population lib's settleAndGate). */
+  settlePopulation: boolean;
 }
 
-// TODO(PR5): import these from ./lib/perf-preflight.ts once PR5 (perf-lab/preflight) merges and delete the local copies. They mirror
-// tools/lib/perf-preflight.ts on origin/perf-lab/preflight: EXIT_PREFLIGHT_SKIP, PreflightFacts and PreflightResult.
-export const EXIT_PREFLIGHT_SKIP = 10;
-export const EXIT_PREFLIGHT_ERROR = 2;
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
 
-export interface PreflightFacts {
-  bridgeSessions: number | 'down' | null;
-  otherSessions: number | null;
-  idleSecs: number | null;
-  acclientProcesses: number | null;
-  busyPorts: number[] | null;
-  /** This PowerShell's session id and the interactive (explorer.exe) one; idle time is only trusted when they match. */
-  psSession: number | null;
-  interactiveSession: number | null;
-  windowsCpuPct: number | null;
-}
-export interface PreflightResult { ok: boolean; reasons: string[]; errors: string[]; facts: PreflightFacts }
-export type Preflight = () => Promise<PreflightResult>;
-
 export interface LiveSession { page: PerfPage; close(): Promise<void> }
 
+/** Runs `fn` under the live-stack lock after a clean preflight, returning the process exit code (perf-preflight's `runLive`: 10 on a skip, 2 on an error, `fn`'s code otherwise). */
+export type LiveRunner = (fn: (pf: PreflightResult) => Promise<number>) => Promise<number>;
+
 export interface PerfAblateDeps {
-  /** Decides whether a live run may start. The default refuses (PR5's preflight is required). */
-  preflight: Preflight;
+  /** The lock, then the preflight, then `fn`. Default: perf-preflight's `runLive` (see `liveRunner`); tests inject a stub or the real one over temp locks and stubbed commands. */
+  runLive: LiveRunner;
   /** Logs in and returns the page (default: game-session's enterWorld, the way perf-scenario goto does). */
   openSession: (s: PerfScenario) => Promise<LiveSession>;
   /** Loads a scenario by name (default: perf-lab/scenarios). */
   loadScenario: (name: string) => PerfScenario;
   /** Puts the session into the scenario and applies its pins (default: perf-scenario's gotoScenarioTask, the one pin implementation). */
   goto: (page: PerfPage, s: PerfScenario) => Promise<GotoResult>;
+  /** The settle and expectation gate for --settle-population (default: population.ts's settleAndGate, the one implementation perf-world-reset also uses). */
+  settle: (page: PerfPage, s: PerfScenario) => Promise<SettleGateResult>;
   /** A pure read of the pins (default: readPinsTask). */
   readPins: (page: PerfPage, s: PerfScenario) => Promise<PinReport>;
   now: () => Date;
   log: (s: string) => void;
 }
 
-const NO_FACTS: PreflightFacts = { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null };
+/** The real runner, over `runLive` (the options let a test point the locks at temp paths and stub the commands). */
+export const liveRunner = (opts: PreflightOpts & LockOpts = {}): LiveRunner => (fn) => runLive(fn, opts);
 
-/** The default: a skip. A live run needs the real preflight injected (perf-preflight's `preflight`, PR5). */
-export const REFUSING_PREFLIGHT: Preflight = async () => ({
-  ok: false,
-  reasons: ['no preflight is wired: perf-ablate refuses to run live until the perf-lab preflight (PR5, tools/lib/perf-preflight.ts: bridge sessions, Windows idle time, acclient.exe, ports, the live-stack lock) is injected'],
-  errors: [],
-  facts: NO_FACTS,
-});
+export const SETTLE_TIMEOUT_MS = 120_000;
+export const SETTLE_DEFAULT_RADIUS_M = 60;
 
 /** Parse argv. Throws a one-line message on bad input (exit 2). */
 export function parseArgs(argv: string[], now: () => Date = () => new Date()): AblateOptions {
@@ -107,7 +96,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'list'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'list', 'settle-population'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
@@ -144,6 +133,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     label,
     runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
     json: flags.get('json') === true,
+    settlePopulation: flags.get('settle-population') === true,
   };
 }
 
@@ -153,12 +143,14 @@ export interface AblateResult {
   label: string;
   scenario: string;
   at: string;
-  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number };
+  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean };
   /** What the numbers mean. */
   notes: string[];
   primaryMetric: string;
   /** What the preflight saw (idle time, bridge sessions, Windows CPU load ...): the session record. */
   preflight: PreflightResult;
+  /** The settled population fingerprint when --settle-population ran (null otherwise). */
+  population: { settled: boolean; reads: number; fingerprint: Fingerprint | null } | null;
   pins: PinReport;
   pinsHeldAtEnd: boolean;
   noiseFloors: AblateAnalysis['noiseFloors'];
@@ -183,13 +175,15 @@ export interface RunOutcome { result: AblateResult | null; exitCode: number }
 /** The whole run against injected deps (the CLI wraps this; the tests call it with a fake page). */
 export async function runAblate(opts: AblateOptions, deps: PerfAblateDeps): Promise<RunOutcome> {
   let scenario: PerfScenario;
+  // A bad scenario name fails before the lock and the preflight.
   try { scenario = deps.loadScenario(opts.scenario); } catch (e) { deps.log(`[perf-ablate] ${(e as Error).message}`); return { result: null, exitCode: EXIT_USAGE }; }
-  const pre = await deps.preflight();
-  if (!pre.ok) {
-    for (const r of pre.reasons) deps.log(`[perf-ablate] preflight skip: ${r}`);
-    for (const r of pre.errors) deps.log(`[perf-ablate] preflight error: ${r}`);
-    return { result: null, exitCode: pre.reasons.length ? EXIT_PREFLIGHT_SKIP : EXIT_PREFLIGHT_ERROR };
-  }
+  let outcome: RunOutcome = { result: null, exitCode: EXIT_PREFLIGHT_SKIP };
+  // The lock is taken first, then the preflight, then this body (so the session opens only after both); a skip (10) or an error (2) never reaches it.
+  const code = await deps.runLive(async (pre) => { outcome = await liveBody(opts, deps, scenario, pre); return outcome.exitCode; });
+  return { result: code === outcome.exitCode ? outcome.result : null, exitCode: code };
+}
+
+async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult): Promise<RunOutcome> {
   const ablations: Ablation[] = opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
   const session = await deps.openSession(scenario);
@@ -198,6 +192,13 @@ export async function runAblate(opts: AblateOptions, deps: PerfAblateDeps): Prom
     if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
     for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
     if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
+    let population: AblateResult['population'] = null;
+    if (opts.settlePopulation) {
+      const g = await deps.settle(session.page, scenario);
+      population = { settled: g.settled, reads: g.reads, fingerprint: g.fingerprint };
+      if (!g.ok) { deps.log(`[perf-ablate] ${scenario.name}: --settle-population gate failed:\n  ${g.reasons.join('\n  ')}`); return { result: null, exitCode: EXIT_REFUSED }; }
+      deps.log(`[perf-ablate] population settled after ${g.reads} reads (${g.fingerprint?.total ?? 0} objects within ${g.fingerprint?.radiusM ?? '?'} m)`);
+    }
     const schedule = buildSchedule(opts.ablate, opts.slices);
     deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
     let records;
@@ -221,8 +222,8 @@ export async function runAblate(opts: AblateOptions, deps: PerfAblateDeps): Prom
     for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
     const result: AblateResult = {
       schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
-      options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed },
-      notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, pins: report, pinsHeldAtEnd: endPins.held,
+      options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
+      notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
       noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, ablations: rows,
     };
     writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
@@ -255,11 +256,15 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   const url = gameUrl({ role: 'perf', cb: 'perf-ablate', params });
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
-  return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { /* the caller exits through exitAfterClosingOwnPages */ } };
+  // close() closes our page and drops the browser connection, so the lock held by runLive outlives the session.
+  return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { await browser.close().catch(() => undefined); } };
 }
 
 export function defaultDeps(log: (s: string) => void): PerfAblateDeps {
-  return { preflight: REFUSING_PREFLIGHT, openSession: openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s), readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log };
+  return {
+    runLive: liveRunner(), openSession: openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s),
+    settle: (p, s) => settleAndGate(p, s.population.expect, { radiusM: s.population.expect?.radiusM ?? SETTLE_DEFAULT_RADIUS_M, timeoutMs: SETTLE_TIMEOUT_MS }),
+    readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log };
 }
 
 export async function main(argv: string[], deps?: PerfAblateDeps): Promise<number> {
@@ -269,7 +274,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   }
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
-  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 12] [--slice-ms 4000] [--json] | --list'); return EXIT_USAGE; }
+  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 12] [--slice-ms 4000] [--settle-population] [--json] | --list'); return EXIT_USAGE; }
   const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log));
   if (result) {
     if (opts.json) console.log(JSON.stringify(result, null, 2));
