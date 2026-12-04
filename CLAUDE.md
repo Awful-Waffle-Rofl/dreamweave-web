@@ -172,6 +172,15 @@ Read `NOTICE.md` for what this fork is and is not.
   fog off. An effect that extends the fog must put retail back itself when it lets go in those states
   (`SkyboxRenderer.restoreRetailFog`), and must keep the camera far plane past the fog actually shown, not past its own
   eased value [obs haze/index.ts; whole-PR review of feat/far-haze].
+- To find a flicker, compare frame triples, not frame pairs. Score each screen cell on A-B-A: it differs from the
+  frame before and the frame after while those two agree. A frame-to-previous difference is drowned by camera motion
+  and missed the High water flicker that a three-frame cell score found. When an offscreen target (mirror, cube
+  capture) feeds the frame, read the target itself back every frame and log a summary such as mean alpha: the
+  water mirror's mean alpha swung between 21 and 179 on two frames with the same view, which located the cause in
+  one run. That cause was a clip plane lying exactly on a surface (shore land at water height H, which the 2 m
+  terrain height steps make common), so float rounding kept or cut whole triangles from frame to frame. Clip just
+  off such a surface, as `WATER_MIRROR_CLIP_LIFT_M` does (`packages/renderer/src/dreamweave/gfx/water/mirror.ts:645`)
+  [obs PR #172 live probe runs].
 
 ## Shell
 
