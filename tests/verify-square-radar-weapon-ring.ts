@@ -68,3 +68,15 @@ describe('appraisalToRequest', () => {
     expect(appraisalToRequest([bow(2)], profiles({}), req)).toBe(2);
   });
 });
+
+describe('ammo alone and thrown weapons', () => {
+  it('an ammo stack with no launcher is not a wielded missile weapon', () => {
+    const ammo = item(300, EquipMask.MissileAmmo, 50);
+    expect(wieldedMissileGuid([ammo])).toBeNull();
+    expect(weaponRingMeters([ammo], profiles({ 300: { maxVelocity: 24, estimated: 0 } }))).toBe(75);
+  });
+  it('a thrown weapon (launcher-slot stack) uses its real range', () => {
+    const dart = item(400, EquipMask.MissileWeapon, 50);
+    expect(weaponRingMeters([dart], profiles({ 400: { maxVelocity: 24, estimated: 0 } }))).toBe(getMaxMissileRange(24));
+  });
+});
