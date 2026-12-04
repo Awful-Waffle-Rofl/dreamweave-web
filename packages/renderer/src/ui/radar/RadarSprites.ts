@@ -14,7 +14,6 @@ type Canvas2 = HTMLCanvasElement | OffscreenCanvas;
 /** Retail pixels per sprite side: the widest pattern (selected box) is 7x7. */
 const SPRITE_RETAIL_PX = 7;
 const CENTER = 3;
-const SELECTED_COLOR = '#ffffff';
 
 export class RadarSprites {
   private scale = 1;
@@ -45,11 +44,13 @@ export class RadarSprites {
     return s;
   }
 
-  selectedBox(): Sprite {
-    const key = 'selected';
+  /** Retail DrawSelected paints the box in the blip's own (brightness-scaled) colour. */
+  selectedBox(color: string, dy: number): Sprite {
+    const brightness = blipBrightness(dy);
+    const key = `selected|${color}|${brightness}`;
     let s = this.cache.get(key);
     if (!s) {
-      s = this.paint(SELECTED_COLOR, selectedPixels(CENTER, CENTER));
+      s = this.paint(scaleBlipColor(color, brightness), selectedPixels(CENTER, CENTER));
       this.cache.set(key, s);
     }
     return s;

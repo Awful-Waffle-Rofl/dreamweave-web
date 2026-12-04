@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { blipPixels, RadarBlipShape } from '../packages/renderer/src/ui/RadarBlips.js';
+import { blipPixels, scaleBlipColor, RadarBlipShape } from '../packages/renderer/src/ui/RadarBlips.js';
 import { RadarSprites } from '../packages/renderer/src/ui/radar/RadarSprites.js';
 
 type Rect = { fill: unknown; x: number; y: number; w: number; h: number };
@@ -62,11 +62,16 @@ describe('RadarSprites', () => {
     expect(made[made.length - 1].w).toBe(size1 * 2);
     expect(b.width).toBe(size1 * 2);
   });
-  it('selectedBox is cached and 7x7 retail pixels wide', () => {
+  it('selectedBox is cached per colour+brightness, 20 retail pixels, in the scaled blip colour', () => {
     const { made, make } = stubFactory();
     const s = new RadarSprites(make);
-    const a = s.selectedBox();
-    expect(s.selectedBox()).toBe(a);
+    const a = s.selectedBox('#ff0000', 0);
+    expect(s.selectedBox('#ff0000', 1)).toBe(a);
     expect(made[0].rects.length).toBe(20);
+    expect(made[0].rects.every(r => r.fill === '#ff0000')).toBe(true);
+    expect(s.selectedBox('#00ff00', 0)).not.toBe(a);
+    s.selectedBox('#ffffff', 9);
+    expect(made[made.length - 1].rects[0].fill).toBe(scaleBlipColor('#ffffff', 0.65));
+    expect(s.selectedBox('#ff0000', 9)).not.toBe(a);
   });
 });
