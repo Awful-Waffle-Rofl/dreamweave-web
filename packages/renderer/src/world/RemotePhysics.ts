@@ -593,11 +593,13 @@ export class RemotePhysicsObject implements PositionHost {
   /**
    * The edition's body contact (DreamWeave: dreamweave/world/remoteBodyContact.ts), null = none: an
    * interpolated step clamped against our character and other creatures (`clampMove`, null = unchanged), and
-   * a sliding placement's spot out of them (`place`).
+   * a sliding placement's spot out of them (`place`); `placed` is told of every placement (any blip, snap or
+   * teleport), so the edition's index of where bodies stand is taken again.
    */
   bodies: {
     clampMove(from: { x: number; y: number }, to: { x: number; y: number }): { x: number; y: number } | null;
     place(at: { x: number; y: number }): { x: number; y: number } | null;
+    placed?(): void;
   } | null = null;
 
   /** Hooks into the rest of the object. */
@@ -654,6 +656,7 @@ export class RemotePhysicsObject implements PositionHost {
     this.inCell = true;
     if (this.contact) this.groundZ = this.pos.z;
     this.resetDraw();
+    this.bodies?.placed?.();
   }
   setHeading(heading: number): void { this.orient = quatForHeading(heading); this.resetDraw(); }
 

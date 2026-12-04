@@ -562,3 +562,77 @@ describe('review: a held step and a placed blip in RemotePhysicsObject (F4, F5)'
     expect(body.pos.z).toBeCloseTo(2, 6);
   });
 });
+
+// -- Review round 2 --
+
+/** Frames whose move jumped (over 0.3 m) along a segment passing more than 5 cm inside our body. */
+function jumpsThroughUs(path: { x: number; y: number }[], player: (t: number) => { x: number; y: number }): number {
+  let through = 0;
+  for (let i = 1; i < path.length; i++) {
+    const me = player((i + 1) / 60), a = path[i - 1], b = path[i];
+    const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+    if (len2 <= 0.09) continue;
+    const u = Math.max(0, Math.min(1, ((me.x - a.x) * dx + (me.y - a.y) * dy) / len2));
+    if (Math.hypot(a.x + u * dx - me.x, a.y + u * dy - me.y) < CONTACT - 0.05) through++;
+  }
+  return through;
+}
+
+describe('review round 2: a chaser held at us never blips through us, however fast we ran (R2-1)', () => {
+  // We run at it for 2.5 s and stop, at 4 / 6 / 8 m/s (the reviewer's replay: at 6 m/s the server's copy, chasing
+  // where it last heard we were, runs past us, and the chaser held at us jumped 4.45 m to our far side).
+  for (const v of [4, 6, 8]) {
+    for (const coarse of [false, true]) {
+      it(`${v} m/s${coarse ? ', ACE-stepped server' : ''}`, () => {
+        const player = (t: number) => ({ x: P0.x, y: P0.y - v * Math.min(t, 2.5) });
+        const off = chase({ player, attacks: true, coarse, rule: false });
+        const on = chase({ player, attacks: true, coarse, rule: true });
+        expect(on.minGap).toBeGreaterThan(-0.01);
+        expect(jumpsThroughUs(on.path[0], player)).toBe(0);
+        // At 8 m/s a node it is held from fails and it blips 1.2 - 1.3 m sideways, along our body (never into it):
+        // the retail blip to the server's spot, which the rule keeps but does not stop.
+        if (v < 8) expect(on.maxFrameMove).toBeLessThanOrEqual(off.maxFrameMove + 1e-9);
+      });
+    }
+  }
+});
+
+describe('review round 2: the creature grid is taken again when a body moves by a placement (R2-2, R2-4)', () => {
+  const setup = () => {
+    const me = { x: OX + 80, y: OY + 80 };
+    const som = rig(() => me);
+    const t = 1000;
+    const rule = remoteBodyContact(som, () => t);
+    som.remoteBodyContact = rule;
+    const mover = spawn(som, 0x80000b31, 20, 18);
+    return { som, rule, mover };
+  };
+  const step = { from: { x: OX + 20, y: OY + 18 }, to: { x: OX + 20, y: OY + 20.5 } };
+
+  it('a creature that teleports into the path (object count unchanged) stops the next step at once', () => {
+    const { som, rule, mover } = setup();
+    const other = spawn(som, 0x80000b32, 20, 60);
+    expect(rule.clampMove(mover, step.from, step.to)).toBeNull();
+    som.updatePosition({ guid: other.guid, landblock: LB, x: 20, y: 21, z: GROUND, rw: 1, rx: 0, ry: 0, rz: 0, flags: 0x4, positionSequence: 9, teleportSequence: 2 } as never);
+    expect(other.physics!.pos.y - OY).toBeCloseTo(21, 6);
+    expect(rule.clampMove(mover, step.from, step.to)).not.toBeNull();
+  });
+
+  it('a despawn and a spawn in the same instant (object count unchanged) are both seen', () => {
+    const { som, rule, mover } = setup();
+    const gone = spawn(som, 0x80000b33, 20, 60);
+    expect(rule.clampMove(mover, step.from, step.to)).toBeNull();
+    som.deleteObject(gone.guid);
+    spawn(som, 0x80000b34, 20, 21);
+    expect(rule.clampMove(mover, step.from, step.to)).not.toBeNull();
+  });
+
+  it('a world teardown (clear) drops the grid', () => {
+    const { som, rule } = setup();
+    let resets = 0;
+    const reset = rule.reset.bind(rule);
+    rule.reset = () => { resets++; reset(); };
+    som.clear();
+    expect(resets).toBe(1);
+  });
+});

@@ -27,7 +27,8 @@
  *    CheckPositionInternal keeps PlacementAllowsSliding only with the Slide flag, and FindPlacementPos then
  *    searches outward for a spot whose spheres collide with nothing (ACE's port of the same code:
  *    ACE.Server/Physics/PhysicsObj.cs:338-345 and Transition.cs:345-380). A blip therefore lands beside a
- *    body rather than inside it (placeBesideBodies; here also never on its far side).
+ *    body rather than inside it (pushOutOfBodies; and a blip from a body it touches is first stopped at that
+ *    body, BLIP_CONTACT_MARGIN, so it never lands on our far side).
  *
  * Scope: a non-player creature's correction, against bodies only (our character and creatures - what the
  * server's copy cannot have seen where we draw them). An interpolated step is still not run through the static
@@ -63,11 +64,12 @@ const EPS = 1e-6;
  */
 const CONTACT_EPS = 1e-9;
 /**
- * The longest blip whose straight path is clamped against the bodies (m). A longer one (the fail-count snap to
- * the queue's tail, a node past the blip distance) is a jump, not a slide: only its landing spot is kept out of
- * the bodies there, or a body anywhere on a 60 m line would stop it short.
+ * A blip's path is clamped only against the bodies the mover is touching, or nearly (within this many metres of
+ * contact), where it starts: a chaser held at us whose server copy has run past us does not jump through us,
+ * whatever the jump's length, while a long jump (the fail-count snap, a node past the blip distance) is not
+ * stopped short by a body somewhere on its line. Elsewhere only the landing spot is kept out of the bodies.
  */
-export const BLIP_PATH_CLAMP_MAX = 3;
+export const BLIP_CONTACT_MARGIN = 0.5;
 /** How long a creature grid taken from the world serves the contact queries before it is taken again (ms). */
 const CANDIDATES_TTL_MS = 100;
 /** The creature grid's cell size (m). */
@@ -246,7 +248,6 @@ export function contactBodiesNear(
     if (!p?.inCell || !obj.mesh || obj.outOfWorld || obj.wielderId) continue;
     if (Math.hypot(p.pos.x - near.x, p.pos.y - near.y) > reach + obj.blockRadius) continue;
     if (som.isProjectile(obj.guid) || som.isDying(obj.guid)) continue;
-    if (Math.hypot(p.pos.x - near.x, p.pos.y - near.y) > reach + obj.blockRadius) continue;
     if (!moverBlockedBy(moverParty, { physicsState: p.state, objectDescFlags: obj.objectDescFlags })) continue;
     out.push({ x: p.pos.x, y: p.pos.y, z: p.pos.z, radius: obj.blockRadius, height: Math.max(obj.collisionHeight, obj.blockRadius * 2) });
   }
@@ -267,6 +268,8 @@ export interface RemoteBodyContact {
   clampMove(obj: ServerObject, from: Planar, to: Planar): Planar | null;
   /** A blip's placement out of the bodies it would land in; null = unchanged. */
   place(obj: ServerObject, at: Planar): Planar | null;
+  /** Drop the creature grid (the world was torn down). */
+  reset(): void;
 }
 
 /**
@@ -274,15 +277,16 @@ export interface RemoteBodyContact {
  * list's reuse is timed by (ms; performance.now by default).
  */
 export function remoteBodyContact(som: ServerObjectManager, now: () => number = () => performance.now()): RemoteBodyContact {
-  // The world's creatures in a grid, taken at most every CANDIDATES_TTL_MS (or when the object count changes)
-  // rather than a scan of every object per correcting creature per frame. A query reads the cells around it,
-  // widened by the largest blocking radius and GRID_SLACK; positions and liveness are read at use.
-  let cache: { grid: Map<number, ServerObject[]>; maxRadius: number; at: number; size: number } | null = null;
+  // The world's creatures in a grid, taken at most every CANDIDATES_TTL_MS, or when an object entered or left the
+  // world or a body was placed (ServerObjectManager.bodyGeneration), rather than a scan of every object per
+  // correcting creature per frame. A query reads the cells around it, widened by the largest blocking radius
+  // and GRID_SLACK; positions and liveness are read at use.
+  let cache: { grid: Map<number, ServerObject[]>; maxRadius: number; at: number; generation: number } | null = null;
   const key = (cx: number, cy: number) => cx * 65536 + cy;
   const candidates = (near: Planar, reach: number): ServerObject[] => {
     const t = now();
-    const size = som.getAllObjects().size;
-    if (!cache || t - cache.at > CANDIDATES_TTL_MS || t < cache.at || size !== cache.size) {
+    const generation = som.bodyGeneration;
+    if (!cache || t - cache.at > CANDIDATES_TTL_MS || t < cache.at || generation !== cache.generation) {
       const grid = new Map<number, ServerObject[]>();
       let maxRadius = 0;
       for (const obj of creatureCandidates(som)) {
@@ -293,7 +297,7 @@ export function remoteBodyContact(som: ServerObjectManager, now: () => number = 
         if (cell) cell.push(obj); else grid.set(k, [obj]);
         maxRadius = Math.max(maxRadius, obj.blockRadius);
       }
-      cache = { grid, maxRadius, at: t, size };
+      cache = { grid, maxRadius, at: t, generation };
     }
     const r = reach + cache.maxRadius + GRID_SLACK;
     const out: ServerObject[] = [];
@@ -324,13 +328,14 @@ export function remoteBodyContact(som: ServerObjectManager, now: () => number = 
       const mover = contactMoverOf(obj);
       if (!mover || !inRange(obj)) return null;
       const from = { x: obj.physics!.pos.x, y: obj.physics!.pos.y };
-      const len = Math.hypot(at.x - from.x, at.y - from.y);
-      if (len > BLIP_PATH_CLAMP_MAX) {
-        const r = pushOutOfBodies(at, from, mover, contactBodiesNear(som, obj, at, mover.radius, candidates(at, mover.radius)));
-        return r.moved ? { x: r.x, y: r.y } : null;
-      }
-      const r = placeBesideBodies(at, from, mover, contactBodiesNear(som, obj, from, len + mover.radius, candidates(from, len + mover.radius)));
-      return r.moved ? { x: r.x, y: r.y } : null;
+      const touchReach = mover.radius + BLIP_CONTACT_MARGIN;
+      const touching = contactBodiesNear(som, obj, from, touchReach, candidates(from, touchReach));
+      const c = clampMoveToBodies(from, at, mover, touching);
+      const r = pushOutOfBodies(c, from, mover, contactBodiesNear(som, obj, c, mover.radius, candidates(c, mover.radius)));
+      return c.blocked || r.moved ? { x: r.x, y: r.y } : null;
+    },
+    reset() {
+      cache = null;
     },
   };
 }

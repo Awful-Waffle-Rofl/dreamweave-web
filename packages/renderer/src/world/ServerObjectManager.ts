@@ -1405,6 +1405,7 @@ export class ServerObjectManager {
     this.buildObjectMesh(obj, data, isMissile);
 
     this.objects.set(data.guid, obj);
+    this.bodyGeneration++;
 
     // BUG.createobject-movement-placement-skipped — apply the object's
     // authoritative initial motion state from the PhysicsDesc Movement blob
@@ -1751,6 +1752,7 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
+    this.bodyGeneration++;
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
   }
@@ -1789,6 +1791,7 @@ export class ServerObjectManager {
       obj.mesh = null;
     }
     this.objects.delete(guid);
+    this.bodyGeneration++;
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
   }
@@ -3109,6 +3112,7 @@ export class ServerObjectManager {
     }
     // The teardown logs itself ("World state torn down"); no burst report.
     this.removals.length = 0;
+    this.remoteBodyContact?.reset();
   }
 
   /**
@@ -3257,6 +3261,7 @@ export class ServerObjectManager {
     body.bodies = {
       clampMove: (from, to) => this.remoteBodyContact?.clampMove(obj, from, to) ?? null,
       place: (at) => this.remoteBodyContact?.place(obj, at) ?? null,
+      placed: () => { this.bodyGeneration++; },
     };
   }
 
@@ -3264,7 +3269,14 @@ export class ServerObjectManager {
   remoteBodyContact: {
     clampMove(obj: ServerObject, from: { x: number; y: number }, to: { x: number; y: number }): { x: number; y: number } | null;
     place(obj: ServerObject, at: { x: number; y: number }): { x: number; y: number } | null;
+    /** Drop anything held from the old world (clear). */
+    reset(): void;
   } | null = null;
+  /**
+   * Bumped whenever an object enters or leaves the world or a remote body is placed (a blip, a snap, a
+   * teleport): a reader that indexed the objects' positions (remoteBodyContact's grid) takes them again.
+   */
+  bodyGeneration = 0;
 
   /**
    * BUG.remote-creature-obstacle-collision — the static world remote objects' transitions collide
