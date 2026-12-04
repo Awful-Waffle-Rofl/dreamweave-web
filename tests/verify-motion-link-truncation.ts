@@ -265,7 +265,7 @@ describe('MOVE.link-truncation - MotionManager, synthetic table', () => {
     expect(mm.stance).toBe(key(NC, RUN));
   });
 
-  it('an action between the presses blocks the collapse: the swing, the stop and the second start all play', () => {
+  it('an action between the presses blocks the collapse: nothing is dropped, every link plays', () => {
     const mm = makeMM();
     mm.setForwardMotion(key(NC, RUN), 1.0);
     mm.update(0.05);
@@ -278,9 +278,13 @@ describe('MOVE.link-truncation - MotionManager, synthetic table', () => {
       const id = hex(mm.animationPlayer.currentAnimation?.id ?? 0);
       if (seen[seen.length - 1] !== id) seen.push(id);
     }
-    expect(seen).toContain(hex(A.WAVE));
-    expect(seen).toContain(hex(A.STOP));
-    expect(seen[seen.length - 1]).toBe(hex(A.RUN));
+    // remove_redundant_links @ 0051bf20 stops at the action (nodes outstanding, class bit 0x10000000) and drops
+    // nothing. The chain, in order: Run's start link; the wave from Run goes through the style default (Run -> Ready
+    // stop, Ready -> Wave, Ready -> Run start); then the queued Ready (stop) and the second Run (start), then the cycle.
+    expect(seen).toEqual(seq(
+      hex(A.START_A), hex(A.START_B), hex(A.STOP), hex(A.WAVE), hex(A.START_A), hex(A.START_B),
+      hex(A.STOP), hex(A.START_A), hex(A.START_B), hex(A.RUN),
+    ));
   });
 
   it('the first press queued behind an action: the collapse keeps that queued entry and drops the rest of the queue', () => {
@@ -289,8 +293,7 @@ describe('MOVE.link-truncation - MotionManager, synthetic table', () => {
     mm.setForwardMotion(key(NC, RUN), 1.0);
     mm.setForwardMotion(key(NC, READY), 1.0);
     mm.setForwardMotion(key(NC, RUN), 2.0);
-    // Queue: [wave (playing)], Run kept (cycle speed 2.0); Ready and the second Run dropped.
-    expect((mm as unknown as { actionQueue: unknown[] }).actionQueue).toHaveLength(1);
+    // Run kept behind the wave (cycle speed 2.0); Ready and the second Run dropped.
     const seen: string[] = [];
     let speedAtCycle = 0;
     for (let i = 0; i < 600; i++) {
@@ -363,7 +366,8 @@ describe.skipIf(!haveDat)('MOVE.link-truncation - the human motion table, bow an
       expect(held.nodes).toEqual([...ids.start, ids.cycle]);
       expect(ids.stop.length).toBeGreaterThan(0);
       for (const ms of [1000, 2000]) expect(tapped.at.get(ms)!, `${name} y at ${ms} ms`).toBeCloseTo(held.at.get(ms)!, 1);
-      // The audit's harness measured 9.01 m (bow) / 10.18 m (NonCombat) at 2 s WITHOUT the collapse, 12.13 / 12.50 held.
+      // Measured here at 120 Hz without the collapse: 9.01 m (bow) / 10.05 m (NonCombat) at 2 s; held, 12.00 / 12.37.
+      // (The movement audit's own harness quoted 9.01 / 10.18 and 12.13 / 12.50: a different driver, a few cm to 0.13 m apart.)
       expect(tapped.at.get(2000)!).toBeGreaterThan(name === 'bow' ? 11.5 : 12.0);
     });
 

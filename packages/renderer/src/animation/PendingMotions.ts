@@ -76,6 +76,10 @@ export function redundantLinkMatch(pending: readonly PendingEntry[]): number {
  * every entry after `keep` (the tail first, back to but not including `keep`)
  * and return how many nodes that took off the list, the count
  * `CSequence::remove_link_animations` is then asked to delete.
+ *
+ * MotionManager does not call this: it keeps no per-entry counter, it drops the
+ * queued substate entries after the match instead (removeRedundantLinks). It is
+ * the port of 0051bca0 itself, pinned by the rule's tests.
  */
 export function truncatePending(pending: PendingEntry[], keep: number): number {
   let removed = 0;
