@@ -12,13 +12,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { AgentApi, parseMapCoords } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { AutoPlayController, ROUTE_POLL_MS, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
-import { PATROL_LATER_OPACITY, PATROL_MARKERS_SHOWN, PATROL_NEXT_OPACITY, PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts';
+import { buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
+import { createPatrolScratch, PATROL_LATER_OPACITY, PATROL_LINE_OPACITY, PATROL_LINE_POINTS, PATROL_MARKERS_SHOWN, PATROL_NEXT_OPACITY, PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts';
 import { routePointsToRender, type RouteRenderCtx } from '../packages/renderer/src/dreamweave/autoplay/routeRender.ts';
 import { outdoorPatrolPlan, patrolRing } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
+import { AUTO_COPY, AUTO_STATUS } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { FakeHost } from './_harness/agentFake.ts';
 
 const pts = (n: number) => Array.from({ length: n }, (_, i) => ({ x: i * 10, y: i, z: i * -10 }));
-const meshes = (o: PatrolMarkerOverlay) => o.group.children as THREE.Mesh[];
+const meshes = (o: PatrolMarkerOverlay) => o.group.children.filter((c): c is THREE.Mesh => c instanceof THREE.Mesh);
 const shown = (o: PatrolMarkerOverlay) => meshes(o).filter((m) => m.visible);
 const opacity = (m: THREE.Mesh) => (m.material as THREE.MeshBasicMaterial).opacity;
 
@@ -80,10 +82,83 @@ describe('PatrolMarkerOverlay', () => {
     const mats = new Set(meshes(o).map((m) => m.material as THREE.Material));
     const gd = vi.fn(); geo.addEventListener('dispose', gd);
     const md = vi.fn(); for (const m of mats) m.addEventListener('dispose', md);
+    const ld = vi.fn(); o.line.geometry.addEventListener('dispose', ld);
+    const lmd = vi.fn(); (o.line.material as THREE.Material).addEventListener('dispose', lmd);
     o.dispose();
     expect(gd).toHaveBeenCalledTimes(1);
     expect(md).toHaveBeenCalledTimes(2);
+    expect(ld).toHaveBeenCalledTimes(1);
+    expect(lmd).toHaveBeenCalledTimes(1);
     expect(scene.children).not.toContain(o.group);
+  });
+});
+
+describe('PatrolMarkerOverlay line', () => {
+  const linePts = (o: PatrolMarkerOverlay) => {
+    const a = o.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const n = o.line.geometry.drawRange.count;
+    return Array.from({ length: n }, (_, i) => [a.getX(i), a.getY(i), a.getZ(i)]);
+  };
+
+  it('joins the next points in walk order (wrapping), each a little above its height; the draw range follows the count', () => {
+    expect(PATROL_LINE_POINTS).toBeGreaterThanOrEqual(PATROL_MARKERS_SHOWN);
+    const o = new PatrolMarkerOverlay(new THREE.Group());
+    const p = pts(10);
+    o.setPoints(p, 8);
+    expect(o.line.visible).toBe(true);
+    const v = linePts(o);
+    expect(v).toHaveLength(PATROL_LINE_POINTS);
+    v.forEach((q, i) => {
+      const src = p[(8 + i) % 10];
+      expect([q[0] + 0, q[2] + 0]).toEqual([src.x + 0, src.z + 0]);
+      expect(q[1]).toBeGreaterThan(src.y);
+      expect(q[1]).toBeLessThan(src.y + 0.5);
+    });
+    o.setPoints(pts(4), 0);
+    expect(linePts(o)).toHaveLength(4);
+    o.dispose();
+  });
+
+  it('is transparent, depthWrite off, fog off, never raycast; one point or none draws nothing; clear() hides it', () => {
+    const o = new PatrolMarkerOverlay(new THREE.Group());
+    const mat = o.line.material as THREE.LineBasicMaterial;
+    expect(mat.transparent).toBe(true);
+    expect(mat.depthWrite).toBe(false);
+    expect(mat.fog).toBe(false);
+    expect(mat.depthTest).toBe(false); // slopes never hide it
+    expect(PATROL_LINE_OPACITY).toBeLessThanOrEqual(0.5);
+    expect(mat.opacity).toBe(PATROL_LINE_OPACITY);
+    o.setPoints(pts(1), 0);
+    expect(o.line.visible).toBe(false);
+    expect(o.line.geometry.drawRange.count).toBe(0);
+    o.setPoints(pts(5), 0);
+    expect(o.line.visible).toBe(true);
+    o.clear();
+    expect(o.line.visible).toBe(false);
+    expect(o.line.geometry.drawRange.count).toBe(0);
+    o.setPoints([], 0);
+    expect(o.line.visible).toBe(false);
+    o.dispose();
+  });
+
+  it('the scratch buffer main.ts fills has one slot per line point', () => {
+    const b = createPatrolScratch();
+    expect(b).toHaveLength(PATROL_LINE_POINTS);
+    expect(b[0]).not.toBe(b[1]);
+  });
+
+  it('an update reuses the one buffer (no new geometry or attribute)', () => {
+    const o = new PatrolMarkerOverlay(new THREE.Group());
+    o.setPoints(pts(8), 0);
+    const geo = o.line.geometry;
+    const attr = geo.getAttribute('position');
+    const arr = (attr as THREE.BufferAttribute).array;
+    o.setPoints(pts(8), 3);
+    expect(o.line.geometry).toBe(geo);
+    expect(geo.getAttribute('position')).toBe(attr);
+    expect((attr as THREE.BufferAttribute).array).toBe(arr);
+    expect(o.group.children.filter((c) => c instanceof THREE.Line)).toHaveLength(1);
+    o.dispose();
   });
 });
 
@@ -162,6 +237,151 @@ describe('AutoPlayController.onRouteProgress', () => {
     expect(f.calls).toEqual([]);
     await f.c.setFight(false);
     expect(f.calls).toEqual([]);
+  });
+});
+
+describe('AutoPlayController.setRun (Nav only)', () => {
+  it('Nav only walks the route with combat off and says the route; stop says []; Attack+Nav then Nav only restarts', async () => {
+    const host = new FakeHost();
+    const api = new AgentApi(host);
+    host.me.x = 96; host.me.y = 96;
+    const anchor = { x: 96, y: 96 };
+    const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
+    const said: string[] = [];
+    const status: string[][] = [];
+    const c = new AutoPlayController({
+      startRuntime: () => {}, routine: () => api.routine, loadout: async () => ({ items: [], skills: [] }), threadState: () => 'outside',
+      engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan(anchor), now: () => 0,
+      status: (l) => { status.push(l); },
+    });
+    c.onRouteProgress = (points, next) => { calls.push({ points, next }); };
+    await c.setRun(false, true);
+    expect(c.state).toEqual({ fight: false, patrol: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].points).toHaveLength(8);
+    const prof = api.routine.loadedProfile;
+    expect(prof?.name).toBe('DreamWeave Auto');
+    expect(prof?.modules.combat).toBe(false);
+    expect(prof?.modules.navigation).toBe(true);
+    expect(status[status.length - 1]).toEqual([AUTO_STATUS.navOnly]);
+    c.stop('takeover');
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(calls[calls.length - 1].points).toEqual([]);
+    expect(said).toEqual([AUTO_COPY.takeover]);
+    await c.setRun(false, false);
+    expect(c.state).toEqual({ fight: false, patrol: false });
+  });
+});
+
+describe('Nav-only profile', () => {
+  it('combat off also turns the ammo craft off; consumables stay for vitals; the Attack profile keeps both', () => {
+    const lo = { items: [], consumables: ['Healing Kit'], unexamined: [] };
+    const nav = buildAutoProfile(lo, outdoorPatrolPlan({ x: 96, y: 96 }).route, { combat: false });
+    expect(nav.modules.combat).toBe(false);
+    expect(nav.modules.vitals).toBe(true);
+    expect(nav.settings?.DreamWeaveAmmoCraft).toBe(false);
+    expect(nav.vtank?.consumables).toEqual(['Healing Kit']);
+    const atk = buildAutoProfile(lo, outdoorPatrolPlan({ x: 96, y: 96 }).route);
+    expect(atk.modules.combat).toBe(true);
+    expect(atk.settings?.DreamWeaveAmmoCraft).toBe(true);
+  });
+});
+
+describe('AutoPlayController Nav-only runs', () => {
+  const SWORD = 0x50000301;
+  const HEAVY = 44;
+  const rig = (zone: { v: 'outside' | 'inside' | 'unknown' } = { v: 'outside' }) => {
+    const host = new FakeHost();
+    const api = new AgentApi(host);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [{ id: HEAVY, name: 'Heavy Weapons', training: 'trained', base: 200, buffed: 200 }];
+    host.inv = [{ guid: SWORD, name: 'Yaoji', where: 'equipped', slot: 'MeleeWeapon', itemType: 0x1 }] as never;
+    host.appraisalDatas.set(SWORD, { int: { 48: HEAVY }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(SWORD);
+    host.me.x = 96; host.me.y = 96;
+    const said: string[] = [];
+    const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
+    const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
+    const c = new AutoPlayController({
+      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone.v,
+      engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan({ x: 96, y: 96 }), now: () => 0,
+    });
+    c.onRouteProgress = (points, next) => { calls.push({ points, next }); };
+    return { api, c, said, calls, zone };
+  };
+  const combat = (api: AgentApi) => api.routine.loadedProfile?.modules.combat;
+
+  it('entering a Thread stops it and says the Thread line', async () => {
+    const { c, said } = rig();
+    await c.setRun(false, true);
+    expect(c.state).toEqual({ fight: false, patrol: true });
+    c.onThreadState('inside');
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(said).toEqual([AUTO_COPY.thread]);
+  });
+
+  it('a player key takes over: the takeover line, everything off', async () => {
+    const { c, said } = rig();
+    await c.setRun(false, true);
+    c.onMovementSource('key_down');
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(said).toEqual([AUTO_COPY.takeover]);
+  });
+
+  it('a teleport tick stops it (the portal line waits for the arrival zone)', async () => {
+    const { c, said } = rig();
+    await c.setRun(false, true);
+    c.tick({ teleporting: false });
+    c.tick({ teleporting: true });
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    c.onThreadState('outside');
+    expect(said).toEqual([AUTO_COPY.teleport]);
+  });
+
+  it('refused at start inside a Thread: one line, nothing started', async () => {
+    const { c, said, api, calls } = rig({ v: 'inside' });
+    await c.setRun(false, true);
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(said).toEqual([AUTO_COPY.thread]);
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('refused with the zone unknown: the waiting line', async () => {
+    const { c, said } = rig({ v: 'unknown' });
+    await c.setRun(false, true);
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(said).toEqual([AUTO_COPY.zoneUnknown]);
+  });
+
+  it('the setRun restart matrix: (T,T)->(F,T), (F,T)->(T,F), (F,T)->(T,T)', async () => {
+    const a = rig();
+    await a.c.setRun(true, true);
+    expect(a.c.state).toEqual({ fight: true, patrol: true });
+    expect(combat(a.api)).toBe(true);
+    await a.c.setRun(false, true);
+    expect(a.c.state).toEqual({ fight: false, patrol: true });
+    expect(combat(a.api)).toBe(false);
+    await a.c.setRun(true, false);
+    expect(a.c.state).toEqual({ fight: true, patrol: false });
+    expect(combat(a.api)).toBe(true);
+    expect(a.api.routine.loadedProfile?.navRoute).toBeUndefined();
+    await a.c.setRun(false, true);
+    await a.c.setRun(true, true);
+    expect(a.c.state).toEqual({ fight: true, patrol: true });
+    expect(combat(a.api)).toBe(true);
+    expect(a.api.routine.loadedProfile?.navRoute).toBeTruthy();
+    // No chat line from any of these restarts.
+    expect(a.said).toEqual([]);
+  });
+
+  it('setRun(false, true) un-awaited, then setRun(false, false): ends off and the last route progress is []', async () => {
+    const { c, calls, api } = rig();
+    const first = c.setRun(false, true);
+    const second = c.setRun(false, false);
+    await Promise.all([first, second]);
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    if (calls.length) expect(calls[calls.length - 1].points).toEqual([]);
+    expect(api.routine.loadedProfile?.name === 'DreamWeave Auto' && api.routine.status().running).not.toBe(true);
   });
 });
 

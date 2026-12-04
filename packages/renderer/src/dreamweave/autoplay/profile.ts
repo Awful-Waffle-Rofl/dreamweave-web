@@ -20,7 +20,7 @@ export const AUTO_PROFILE_NAME = 'DreamWeave Auto';
 /** The auto profile's UseSpecialAmmo: None (VTank's default), so no special ammunition is fired (weaponPick.ts counts by it). */
 export const AUTO_USE_SPECIAL_AMMO = 0;
 
-export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEngageM?: number; weapon?: { name: string; id: number }; offhand?: { name: string; id: number } } = {}): RoutineProfile {
+export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { combat?: boolean; maxEngageM?: number; weapon?: { name: string; id: number }; offhand?: { name: string; id: number } } = {}): RoutineProfile {
   const attackDistance = Math.max(MELEE_ENGAGE_M, opts.maxEngageM ?? MELEE_ENGAGE_M);
   const vtank = emptyVtankData();
   const w = opts.weapon;
@@ -31,7 +31,7 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEn
   }
   return {
     name: AUTO_PROFILE_NAME,
-    modules: { buffs: false, vitals: true, combat: true, looting: false, navigation: !!patrol, inventory: false, service: false },
+    modules: { buffs: false, vitals: true, combat: opts.combat !== false, looting: false, navigation: !!patrol, inventory: false, service: false },
     initialState: 'Default',
     states: [{ name: 'Default', rules: [] }],
     loot: [],
@@ -41,7 +41,17 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEn
     macro: true,
     ruleFiring: 'once',
     // AutoCraftItems off: VTank's item crafting is replaced by the macro's ammoCraftStep (DreamWeaveAmmoCraft, vtMacro.ts).
-    settings: { EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: true, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO },
+    // AutoAttackPower and UseRecklessness off: every swing and shot takes the power / accuracy bar the player set (attackPower.ts
+    // answers 'bar', AgentApi.attack reads the combat bar), never VTank's own full bar or its 0.11-0.9 Recklessness clamp.
+    // DreamWeaveBarHeight: the swing height is the combat bar's too (attackBar.ts), not DefaultMeleeAttackHeight or a size-based Low swing.
+    // DreamWeaveStickyTarget: the fight stays on one monster until it dies or cannot be hit (stickyTarget.ts).
+    settings: {
+      EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: opts.combat !== false, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO,
+      AutoAttackPower: false, UseRecklessness: false, DreamWeaveStickyTarget: true, DreamWeaveBarHeight: true,
+      // Every walk steers at the client's turn rate, not by snapping the heading (dreamweave/autoplay/steer.ts); an outdoor route (no heights: a
+      // dungeon tour has them, and walks doorway by doorway) is rolled through, its points reached a run's reach early.
+      DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: !!patrol && !patrol.z,
+    },
     vtank: { ...vtank, items: [...loadout.items], consumables: [...loadout.consumables] },
   };
 }

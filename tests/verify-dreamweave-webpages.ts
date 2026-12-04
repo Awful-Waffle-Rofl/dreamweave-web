@@ -200,7 +200,7 @@ describe('HUD icons', () => {
     const doc = win.document as Document;
     const clicks: string[] = [];
     const extraIcons = [createWebPageIcon(doc, 'abilities', () => clicks.push('abilities')), createWebPageIcon(doc, 'market', () => clicks.push('market'))];
-    createAutoPlayHud(doc, doc.body, { setFight: () => {}, extraIcons });
+    createAutoPlayHud(doc, doc.body, { setRun: () => {}, extraIcons });
     const labels = [...doc.querySelectorAll(`#${AUTO_HUD_ROOT_ID} .dwap-slot > .dwap-icon`)].map((e) => e.getAttribute('aria-label'));
     expect(labels).toEqual(['Automations', 'Abilities', 'Market']);
     (doc.querySelector('.dwap-abilities') as HTMLElement).click();
@@ -213,7 +213,7 @@ describe('HUD icons', () => {
     const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
     const doc = win.document as Document;
     const abilities = createWebPageIcon(doc, 'abilities', () => {});
-    createAutoPlayHud(doc, doc.body, { setFight: () => {}, extraIcons: [abilities] });
+    createAutoPlayHud(doc, doc.body, { setRun: () => {}, extraIcons: [abilities] });
     openWebPagePanel(doc, doc.body, { url: null, fallbackUrl: 'https://example.test/x' });
     const css = [...doc.querySelectorAll('style')].filter((s) => s.id !== 'ac-global-cursor').map((s) => s.textContent ?? '').join('\n');
     expect(css).not.toMatch(/cursor\s*:/);
