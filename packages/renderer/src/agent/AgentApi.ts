@@ -37,7 +37,7 @@ import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './soci
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
-import { ROLL_HOLD_MS, STEER_STAND_DEG, STEER_TURN_FIRST_DEG, rollingRadius, steerDt, stepHeading } from './steer.ts';
+import { FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsStandTurn, rollingRadius, steerDt, stepHeading } from '../dreamweave/autoplay/steer.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
@@ -7509,6 +7509,7 @@ export class AgentApi {
     // sent three identical standing MoveToStates until the repeat cap dropped the rest.
     const own = !!this.task || AgentApi.STOP_RELEASES.some((k) => this.agentKeys.has(k)) || attacking || this.chain !== null;
     this.cancelTask('stopped');
+    this.rollHold = null;
     for (const k of AgentApi.STOP_RELEASES) this.key(k, false);
     // The server's approach to a melee target (its MoveTo after the attack request) runs on with no key held: letting go
     // of keys stopped nothing, and Bulwark ran on 16–19 m after stop_moving (Mountain Keep, 2026-10-16 16:57Z). Retail's
@@ -10225,6 +10226,12 @@ export class AgentApi {
     // task-done it read as the player's walk being cut off. Arcanist's walk_to Claude Bulwark got "walking to Claude
     // Bulwark: interrupted (replaced by walking to Claude Bulwark)": her routine's Follow walk, replaced by that very
     // walk_to, which went on and arrived (Sand Shallow, 2026-10-19 13:58:47Z; the hold had applied).
+    // A rolling leg's held run (WalkOptions.rolling) is for the next walk only: any other task lets go of it at once.
+    if (this.rollHold && extra.kind !== 'walk') {
+      this.rollHold = null;
+      this.key('KeyW', false);
+      this.key('ShiftLeft', false);
+    }
     this.taskStarting = true;
     try { this.cancelTask(`replaced by ${label}`); } finally { this.taskStarting = false; }
     const n = ++this.tasksStarted;
@@ -10925,7 +10932,9 @@ export class AgentApi {
     const rolling = !!opts.rolling && !!coords && !follow && !rangedWithin && !opts.flee;
     // The run's speed (m/s) as measured between ticks while rolling, and the host time of the last measurement.
     let rollSpeed = 0;
-    let rollPrevNow: number | null = null;
+    // When the body's position last changed (host ms): the real host's self() is the last SENT movement frame, about 1 Hz
+    // (MovementSync), so the metres between two changes cover the time between those changes, not one tick.
+    let rollMovedAt: number | null = null;
     // The way to a moving target planned again as it moves (a follow's, or a walk asked to track: WalkOptions.track).
     const tracks = !!follow || (!!opts.track && !!targetGuid);
     // Following until they stop: since when you have stood beside them, and where they stood then.
@@ -12060,9 +12069,9 @@ export class AgentApi {
       lastAt = me.g;
       /** How near the stretch run since the last tick came to `p` (horizontal metres). */
       const onTheWay = (p: { x: number; y: number }): number => Math.min(Math.hypot(p.x - me.g.x, p.y - me.g.y), segmentDistance(p, tickFrom, me.g));
-      if (rolling) {
-        if (!wasSlow && rollPrevNow !== null && now > rollPrevNow && moved > 0.05 && moved <= PORTAL_JUMP_M) rollSpeed = moved / ((now - rollPrevNow) / 1000);
-        rollPrevNow = now;
+      if (rolling && moved > 0.05 && moved <= PORTAL_JUMP_M) {
+        if (!wasSlow && rollMovedAt !== null && now > rollMovedAt) rollSpeed = moved / ((now - rollMovedAt) / 1000);
+        rollMovedAt = now;
       }
       if (moved <= PORTAL_JUMP_M) travelled += moved;
       if (underAttackFrom && moved <= PORTAL_JUMP_M) fledM = Math.max(fledM, Math.hypot(me.g.x - underAttackFrom.x, me.g.y - underAttackFrom.y));
@@ -12620,7 +12629,7 @@ export class AgentApi {
         if (settleAt && now < settleAt.until) return null;
         if (fallFrom !== null) return null; // still falling
         // A rolling arrival leaves the keys held for the next leg (tick() lets go after ROLL_HOLD_MS if none takes over).
-        if (rolls) this.rollHold = { until: now + ROLL_HOLD_MS }; else release();
+        if (rolls) { this.rollHold = { until: now + ROLL_HOLD_MS }; this.trace(`walk: rolling arrival, reach ${arriveWithin.toFixed(1)} m (run ${rollSpeed.toFixed(1)} m/s)`); } else release();
         // A player the client has let go (not placed lately, and not beside you on your floor) is only where they were:
         // arriving there is not reaching them. Said as it is, not "arrived (0.1 m away)".
         const tgo = goalIsPlayer && targetGuid ? this.host.object(targetGuid) : null;
@@ -13368,11 +13377,11 @@ export class AgentApi {
       const aim = takeoff ?? legs[0] ?? (doorDetour ? { x: doorDetour.x, y: doorDetour.y } : null) ?? route[0] ?? farRoute[0] ?? partial ?? gl;
       const da = Math.hypot(aim.x - me.g.x, aim.y - me.g.y);
       chordGuard(me, aim, moved);
-      // Steered at the client's turn rate when the run asks for it (steerTurns); a big turn from standing is made standing
-      // (a run already going turns as it runs, as a player holding W and A does).
+      // Steered at the client's turn rate when the run asks for it (steerTurns); a big turn is made standing (needsStandTurn:
+      // indoors any turn over 30 degrees, on the landscape one from standing over 60 or from a run over 120).
       const wasRunning = this.agentKeys.has('KeyW');
-      const turnLeft = this.steerToward(bearing(me.g, aim), now, me.heading);
-      if (turnLeft > STEER_STAND_DEG || (turnLeft > STEER_TURN_FIRST_DEG && !wasRunning)) {
+      const steered = this.steerToward(bearing(me.g, aim), now, me.heading);
+      if (this.steerTurns && needsStandTurn((me.s.cell & 0xffff) >= 0x100, steered.before, steered.remaining, wasRunning)) {
         this.key('KeyW', false);
         best = Infinity; bestAt = now;
         return null;
@@ -13662,15 +13671,41 @@ export class AgentApi {
   /**
    * One step of the walk's steering toward compass bearing `wantDeg` from heading `curDeg`. Without steerTurns the heading is
    * assigned at once, as ever. With it the heading turns at the client's turn rate over the time since the last step
-   * (steer.ts stepHeading), at the run's rate while W is held. Returns the degrees still to turn.
+   * (steer.ts stepHeading), at the run's rate while W is held. Returns the degrees off the wanted heading before the step and
+   * still to turn after it. `curDeg` is the live heading (the host's self().yaw is the camera's playerYaw, not the ~1 Hz
+   * last-sent frame the position comes from).
    */
-  private steerToward(wantDeg: number, now: number, curDeg: number): number {
-    if (!this.steerTurns) { this.host.setYaw(compassToYaw(wantDeg)); return 0; }
+  private steerToward(wantDeg: number, now: number, curDeg: number): { before: number; remaining: number } {
+    if (!this.steerTurns) { this.host.setYaw(compassToYaw(wantDeg)); return { before: 0, remaining: 0 }; }
     const dt = steerDt(this.steerAt, now);
     this.steerAt = now;
+    const before = Math.abs(relDeg(wantDeg - curDeg));
     const s = stepHeading(curDeg, wantDeg, dt, this.agentKeys.has('KeyW'));
     this.host.setYaw(compassToYaw(s.deg));
-    return s.remaining;
+    return { before, remaining: s.remaining };
+  }
+
+  /**
+   * Face object `toward` (an id) for a cast: with steerTurns, at the client's standing turn rate (steer.ts stepHeading) until
+   * within FACE_WITHIN_DEG of it, then exactly; giving up after FACE_TIMEOUT_MS to turn the rest at once. Without steerTurns,
+   * or for anything but an object id, turn() as ever. `live`: false ends it (the order was replaced).
+   */
+  async faceAtRate(toward: number | string, live: () => boolean = () => true): Promise<AgentResult> {
+    if (!this.steerTurns || typeof toward !== 'number' || !AgentApi.isObjectId(toward)) return this.turn(toward);
+    const end = this.host.now() + FACE_TIMEOUT_MS;
+    let last: number | null = null;
+    for (;;) {
+      const me = this.me(), o = this.host.object(toward);
+      if (!me || !o || !o.cell) return this.turn(toward);
+      const want = bearing(me.g, toGlobal(o.cell, o.x, o.y));
+      const now = this.host.now();
+      const s = stepHeading(me.heading, want, steerDt(last, now), false);
+      last = now;
+      if (s.remaining <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
+      this.host.setYaw(compassToYaw(s.deg));
+      if (now >= end || !live()) return live() ? this.turn(toward) : { ok: false, message: 'turn interrupted' };
+      await sleep(100);
+    }
   }
 
   /**
@@ -14736,7 +14771,8 @@ export class AgentApi {
           if (!(await closeIn(far)) || !live()) return;
           continue;
         }
-        this.turn(guid);
+        await this.faceAtRate(guid, live);
+        if (!live()) return;
         const r = await this.castRepeat(pick.spell.id, guid, { untilHealth: 0, maxCasts: 100, maxMs: 120_000 }, { keepOnAttackers: true });
         if (/stopped: interrupted/.test(r.message.split('\n')[0])) return; // another order (or a pull breaking off) ended it
         if (dead()) {
@@ -16270,7 +16306,7 @@ export class AgentApi {
     if (!on) { this.idleTick(marks); return; }
     this.settleCorpse();
     // A rolling leg's held run (WalkOptions.rolling) that no walk took over: let go.
-    if (this.rollHold && !this.task && this.host.now() >= this.rollHold.until) {
+    if (this.rollHold && this.host.now() >= this.rollHold.until) {
       this.rollHold = null;
       this.key('KeyW', false);
       this.key('ShiftLeft', false);

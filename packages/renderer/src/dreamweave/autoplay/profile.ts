@@ -43,7 +43,7 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { maxEn
     // AutoCraftItems off: VTank's item crafting is replaced by the macro's ammoCraftStep (DreamWeaveAmmoCraft, vtMacro.ts).
     settings: {
       EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: true, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO,
-      // Every walk steers at the client's turn rate, not by snapping the heading (agent/steer.ts); an outdoor route (no heights: a
+      // Every walk steers at the client's turn rate, not by snapping the heading (dreamweave/autoplay/steer.ts); an outdoor route (no heights: a
       // dungeon tour has them, and walks doorway by doorway) is rolled through, its points reached a run's reach early.
       DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: !!patrol && !patrol.z,
     },

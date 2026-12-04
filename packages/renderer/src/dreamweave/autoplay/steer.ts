@@ -28,6 +28,12 @@ export const turnRateDegPerS = (running: boolean): number => TURN_RATE_RAD_S * (
 
 /** A turn of more than this many degrees from standing is made standing: W stays up until the heading is within it. */
 export const STEER_TURN_FIRST_DEG = 60;
+/** Indoors (cell & 0xffff >= 0x100) a heading change of more than this many degrees is made standing, from a run too: no arcing round a doorway. */
+export const STEER_INDOOR_STAND_DEG = 30;
+/** Facing a cast's target (faceAtRate): done within this many degrees of it, then the heading is set exactly. */
+export const FACE_WITHIN_DEG = 10;
+/** Facing a cast's target gives up after this long (ms) and turns the rest at once, as the cast's own turn would. */
+export const FACE_TIMEOUT_MS = 3000;
 /** A turn of more than this many degrees is made standing even from a run (a run does not double back on itself in an arc). */
 export const STEER_STAND_DEG = 120;
 /** The time one step covers when the last one is not recent (s): the host ticks the agent about 10 times a second. */
@@ -58,6 +64,17 @@ export function stepHeading(curDeg: number, wantDeg: number, dtS: number, runnin
   if (Math.abs(diff) <= most) return { deg: ((wantDeg % 360) + 360) % 360, remaining: 0 };
   const step = Math.sign(diff) * most;
   return { deg: (((curDeg + step) % 360) + 360) % 360, remaining: Math.abs(diff) - most };
+}
+
+/**
+ * Whether a steering step is a stand-turn (W let go, the turn made standing, then the run). `before`: the degrees off the
+ * wanted heading before the step; `remaining`: after it. Indoors: any change over STEER_INDOOR_STAND_DEG, from a run too.
+ * On the landscape: over STEER_STAND_DEG from a run, over STEER_TURN_FIRST_DEG from standing (a run already going turns
+ * as it runs, as a player holding W and A does).
+ */
+export function needsStandTurn(indoors: boolean, before: number, remaining: number, wasRunning: boolean): boolean {
+  if (indoors) return before > STEER_INDOOR_STAND_DEG;
+  return remaining > STEER_STAND_DEG || (remaining > STEER_TURN_FIRST_DEG && !wasRunning);
 }
 
 /** How far ahead of a rolling point the leg counts it as reached, in seconds of running. */

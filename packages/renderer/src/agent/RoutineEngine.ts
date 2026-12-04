@@ -1392,7 +1392,7 @@ export class RoutineEngine {
     if (!p) return; // the stand-by upkeep: reported, and tried again at its next step
     this.failed('tick', e);
     this.report(`Stopped "${p.name}": it hit an error (${msg}). Check the profile in the VirindiTank window, then start it again.`, 'Errors');
-    try { this.stop(`stopped: error (${msg})`, 'fault'); } catch { this.profile = null; }
+    try { this.stop(`stopped: error (${msg})`, 'fault'); } catch { this.profile = null; this.api.steerTurns = false; }
   }
 
   private tickStep(): void {
