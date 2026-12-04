@@ -15092,7 +15092,6 @@ export class AgentApi {
    * `power`: the power / accuracy bar for the swings (0..1), or 'bar' for the
    * combat bar's own setting (VirindiTank with AutoAttackPower off). Default 0.6.
    * `height`: high, medium or low, or 'bar' for the combat bar's own attack height, re-read at every send (auto-play).
-   * `height`: high, medium or low, or 'bar' for the combat bar's own attack height, re-read at every send (auto-play).
    */
   attack(target: TargetArg, opts: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } } = {}): AgentResult {
     const r = this.attackNow(target, opts);
@@ -15296,7 +15295,7 @@ export class AgentApi {
       // The height of a swing that reached it is kept for its kind, the killing blow's too (a one-hit kill ends the
       // task on its death before the swing check below sees the line: a rabbit killed by its first low swing, 2026-10-13).
       const noteReach = (): void => {
-        if (this.events.some((e) => e.seq > lastCombatSeq && e.type === 'chat' && e.text.startsWith('(combat)') && swingReached(e.text, name))) AgentApi.reachHeights.set(name.toLowerCase(), height);
+        if (!barHeight && this.events.some((e) => e.seq > lastCombatSeq && e.type === 'chat' && e.text.startsWith('(combat)') && swingReached(e.text, name))) AgentApi.reachHeights.set(name.toLowerCase(), height);
       };
       void this.startTask(`attacking ${name}`, (now) => {
         if (barHeight) height = this.host.attackHeight?.() ?? height;
@@ -15426,7 +15425,8 @@ export class AgentApi {
         // other heights, as a player does on the combat bar, before calling the target gone: the first height gets the
         // usual three ends, each other height one swing. ACE never ends a swing with 0 and no line (no cone height test;
         // its gone-target ends are ActionCancelled), so this never runs there.
-        if (!ranged && whiffs >= (quietHeights === 0 ? AgentApi.EMPTY_ATTACKS_TO_STOP : 1) && ++quietHeights < 3) {
+        // Not in bar mode (auto-play): the player's bar is never moved. Swings that hit nothing end through the empty-attack rule below.
+        if (!ranged && !barHeight && whiffs >= (quietHeights === 0 ? AgentApi.EMPTY_ATTACKS_TO_STOP : 1) && ++quietHeights < 3) {
           nextHeight(`swings at ${name} hit nothing at ${height} height`, now);
           return null;
         }
@@ -15449,7 +15449,7 @@ export class AgentApi {
             return { ok: false, message: `the server cancelled ${cancels} attacks on ${name} with no swing (ActionCancelled): ${blocked}` };
           }
         }
-        const everyHeight = !ranged && quietHeights >= 3;
+        const everyHeight = !ranged && !barHeight && quietHeights >= 3;
         if (everyHeight || empty >= AgentApi.EMPTY_ATTACKS_TO_STOP) {
           const n = everyHeight ? this.attackDones.filter((d) => d.at >= start).length : empty;
           this.host.cancelAttack();
@@ -15463,7 +15463,7 @@ export class AgentApi {
         const fresh = this.events.filter((e) => e.seq > lastCombatSeq && e.type === 'chat' && e.text.startsWith('(combat)'));
         if (fresh.length || this.attackDones.some((d) => d.swung && d.at > lastActivity)) lastActivity = now;
         lastCombatSeq = this.seqN;
-        if (fresh.some((e) => swingReached(e.text, name))) { quietSince = null; quietHeights = 0; AgentApi.reachHeights.set(name.toLowerCase(), height); }
+        if (fresh.some((e) => swingReached(e.text, name))) { quietSince = null; quietHeights = 0; if (!barHeight) AgentApi.reachHeights.set(name.toLowerCase(), height); }
         // Once the server has cancelled an attack on it (an error code, no swing), it isn't swinging at all: the height
         // isn't what's wrong, so the heights are not cycled (see CANCELS_TO_STOP).
         // Only once the server has finished a swing at this height (an AttackDone 0: both servers send one between repeat
@@ -15471,7 +15471,8 @@ export class AgentApi {
         // after the attack request) and no swing has been made: Bulwark's attack on a Commander 3–4 m off was switched to
         // "high" 5.5 s in with no swing yet, and the cancel that switch sends drew the server's "Action cancelled!" (ACE
         // answers a cancelled approach so), Shreth camp 0x5779, 2026-10-17 11:54:01–07Z.
-        else if (this.host.self()?.combatMode === 'melee' && !this.host.busy() && this.withinMeleeReach(guid) && !this.attackDones.some((d) => d.at >= start && d.cancel)
+        // (not in bar mode: the heights are not cycled, the player's bar stays where it is)
+        else if (!barHeight && this.host.self()?.combatMode === 'melee' && !this.host.busy() && this.withinMeleeReach(guid) && !this.attackDones.some((d) => d.at >= start && d.cancel)
           && this.attackDones.some((d) => d.at >= start && d.seq >= heightSeq && d.swung)) {
           quietSince ??= now;
           if (now - quietSince >= AgentApi.QUIET_SWING_MS && ++quietHeights >= 3) {
