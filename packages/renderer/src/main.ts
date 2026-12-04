@@ -459,6 +459,7 @@ import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive } from './effects/ViewerLight.js';
 import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { installLazyObjectEuler } from './dreamweave/perf/lazyObjectEuler.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -1460,6 +1461,8 @@ async function main() {
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
   if (isDreamWeave()) enableRetailExtensionTracking();
+  // DreamWeave perf: Object3D.rotation converted from the quaternion only when read (`?lazyeuler=0` off; revision-guarded).
+  if (isDreamWeave()) installLazyObjectEuler();
 
   // DreamWeave fork: the diagnostics switch (dreamweave/diagnostics.ts), read once. Off (the DreamWeave default, `?diag=1`
   // turns it on), the reporters below are never built: error capture stays, and everything that steers behaviour.

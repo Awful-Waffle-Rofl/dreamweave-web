@@ -585,6 +585,10 @@ Measured and rejected:
   zero-intensity fillers (program keys, no pixels), so it is safe, but it is a
   global three.js hook for ~3%, so it was not shipped in this core-rendering
   batch (Jake: fewer, safer wins).
+  Superseded 2026-11-16 by PERF.external-light-registry (upstream sync c7f9453):
+  `DatLightBudget.update` now counts the registered external lights instead of
+  walking the scene, so no per-frame traverseVisible is left to remove; only the
+  2 s `gather()` walks the scene.
 
 ### The standing 4x CPU-throttled number (2026-11-15)
 
@@ -644,7 +648,7 @@ the controller's. An `--attach` tab in an ordinary Chrome has it on: the run
 records `dynamicResolution` (whether `sceneManager.dynamicResolution` exists),
 warns, and compares only with runs in the same state (absent = off).
 
-**Held (2026-11-15, lead):** `scene/LazyObjectEuler` (Object3D.rotation converted from the quaternion only when read; 3.6% of the throttled frame) is not shipped: it patches three.js's Euler / Quaternion prototypes globally, and a three upgrade could silently break it. Revisit only with a three-version guard and a live A/B showing it matters. Branch worktree-agent-a736344154b2c1bc9, a5fdc9658.
+**Lazy Object3D rotation (2026-12-03, was held 2026-11-15):** `dreamweave/perf/lazyObjectEuler.ts` defers three's quaternion -> Euler sync (`rotation.setFromQuaternion(q, undefined, false)` on every quaternion change) until `rotation` is read, by recording the quaternion's four components and converting them later with three's own code, so every value is bit-identical. It installs from `main()` in DreamWeave only (`?lazyeuler=0` off), only when `THREE.REVISION` is the verified `'186'`, only when a shape probe passes (stock Euler fields, Object3D's sync signature) and only when an install self-test matches the original method; otherwise three is left untouched and one warning is logged. Tests: `tests/verify-dreamweave-lazy-euler.ts` (40 seeded 300-step operation sequences traced value for value against stock three, conversions counted, guard, switch). `draw-census --check` stays identical with the patch preloaded (17,200 deferred syncs in the run). `npx tsx tools/bench-lazy-euler.ts` (6,240 animated parts on the bench-indoor-view town scene, separate processes per mode): conversions per frame 6,241 -> 0, and the pose step was 0.11-0.37 ms faster per frame unthrottled across three runs on a shared machine. The whole-frame column is noise there. No live A/B has been run.
 
 ## Enhanced Graphics A/B and frame cost (`tools/gfx-ab.ts`, 2026-12-01)
 
