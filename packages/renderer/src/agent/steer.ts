@@ -1,0 +1,79 @@
+/**
+ * DreamWeave fork, auto-play: how a route walk steers and where it counts a waypoint as reached. Pure functions (no
+ * host, no clock), so the walk's decisions can be simulated at a run's real speed and tick rate (the tests do).
+ *
+ * Two behaviours the stock agent walk (AgentApi.walkTo) does not have, both off unless the auto profile turns them on
+ * (profile.ts: DreamWeaveSteerTurn, DreamWeaveRollingRoute; RoutineEngine.start hands them to the API):
+ *
+ *  - Steering at the client's own turn rate. The stock walk assigns the heading it wants (AgentHost.setYaw) on every
+ *    tick, so the character snaps to face each new waypoint, or the monster it runs at, in one frame. The keyboard turn
+ *    (scene/CameraController.update: A / D) turns at BASE_TURN_RATE, 1.5 rad/s, times RUN_TURN_FACTOR (1.5) while
+ *    running; stepHeading moves the heading toward the wanted one by no more than that rate over the time since the last
+ *    step. A turn of more than STEER_TURN_FIRST_DEG from standing (or STEER_STAND_DEG from a run) is made standing, W let
+ *    go, as a player turns before setting off; a smaller one from a run is made as it runs, as holding W and A does.
+ *
+ *  - Rolling through a route's points. Each route point is its own walkTo, and a walkTo ends with the keys let go, then
+ *    the next one turns on the spot and sets off: a stop at every point. A rolling leg counts the point as reached
+ *    within rollingRadius (a run's reach in ROLL_LEAD_S, so the turn toward the next point is made before the point,
+ *    not after it), never turns back for a point it has run by, and leaves W held for the next leg (ROLL_HOLD_MS).
+ */
+import { RUN_TURN_FACTOR } from '@ac/shared';
+
+/** CameraController BASE_TURN_RATE: the MotionTable TurnRight cycle's omega (rad/s). */
+export const TURN_RATE_RAD_S = 1.5;
+const DEG = 180 / Math.PI;
+
+/** The keyboard turn's rate (degrees per second), standing or running. */
+export const turnRateDegPerS = (running: boolean): number => TURN_RATE_RAD_S * (running ? RUN_TURN_FACTOR : 1) * DEG;
+
+/** A turn of more than this many degrees from standing is made standing: W stays up until the heading is within it. */
+export const STEER_TURN_FIRST_DEG = 60;
+/** A turn of more than this many degrees is made standing even from a run (a run does not double back on itself in an arc). */
+export const STEER_STAND_DEG = 120;
+/** The time one step covers when the last one is not recent (s): the host ticks the agent about 10 times a second. */
+export const STEER_NOMINAL_DT_S = 0.1;
+/** A step never covers more than this (s): a long gap (a stalled frame, a new walk) is no licence to snap. */
+export const STEER_MAX_DT_S = 0.5;
+
+const wrap = (d: number): number => {
+  const r = ((d % 360) + 360) % 360;
+  return r > 180 ? r - 360 : r;
+};
+
+/** The seconds a steering step covers: the time since the last step, the nominal tick when there is none or it is old. */
+export function steerDt(lastMs: number | null, nowMs: number): number {
+  if (lastMs === null) return STEER_NOMINAL_DT_S;
+  const dt = (nowMs - lastMs) / 1000;
+  if (!(dt > 0) || dt > STEER_MAX_DT_S) return STEER_NOMINAL_DT_S;
+  return dt;
+}
+
+/**
+ * `curDeg` (compass degrees, clockwise from north) turned toward `wantDeg` by at most the turn rate over `dtS` seconds,
+ * the short way round. `remaining`: the unsigned degrees still to turn after the step.
+ */
+export function stepHeading(curDeg: number, wantDeg: number, dtS: number, running: boolean): { deg: number; remaining: number } {
+  const diff = wrap(wantDeg - curDeg);
+  const most = turnRateDegPerS(running) * Math.max(0, dtS);
+  if (Math.abs(diff) <= most) return { deg: ((wantDeg % 360) + 360) % 360, remaining: 0 };
+  const step = Math.sign(diff) * most;
+  return { deg: (((curDeg + step) % 360) + 360) % 360, remaining: Math.abs(diff) - most };
+}
+
+/** How far ahead of a rolling point the leg counts it as reached, in seconds of running. */
+export const ROLL_LEAD_S = 0.6;
+/** …and never more than this (m): a point is still a place, not a direction. */
+export const ROLL_MAX_M = 8;
+/** The run speed assumed (m/s) before one has been measured. */
+export const ROLL_SPEED_FALLBACK_MPS = 6;
+/** W stays held this long (ms) after a rolling arrival, for the next leg to take over; then the walk lets go. */
+export const ROLL_HOLD_MS = 600;
+
+/**
+ * The reach (m) at which a rolling leg counts its point as reached: ROLL_LEAD_S of running, at least `within` (the
+ * profile's own arrival range) and at most ROLL_MAX_M. `speedMps` <= 0: the fallback speed.
+ */
+export function rollingRadius(within: number, speedMps: number): number {
+  const v = speedMps > 0 && Number.isFinite(speedMps) ? speedMps : ROLL_SPEED_FALLBACK_MPS;
+  return Math.min(ROLL_MAX_M, Math.max(within, v * ROLL_LEAD_S));
+}
