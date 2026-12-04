@@ -14,7 +14,10 @@
  *
  * Output: the top poses as `@teleloc` lines plus the YAW (degrees, acDebug.setPlayerYaw sense) and the estimate.
  * Usage: NODE_OPTIONS=--max-old-space-size=6144 npx tsx tools/find-furniture-clip-poses.ts [--step=24] [--headings=12] [--top=8]
- *   [--gridw=96 --gridh=48] (ray samples) [--at=<lx>,<ly>] (one spot, per-heading breakdown of what the rays hit).
+ *   [--gridw=96 --gridh=48] (ray samples) [--at=<lx>,<ly>] (one spot, per-heading breakdown of what the rays hit)
+ *   [--hide-shells] (as the probe's MODE=control HIDE_SHELLS=1: the shell meshes are not occluders).
+ *   FFCP_COVERS=1 with --at: also tally the first-hit objects in front of clipped furniture (how the shell names
+ *   in tools/lib/furniture-clip-control.ts were chosen).
  * Cost: rays are the bulk; a 96x48 grid over 64 spots x 8 headings ran past 15 min, so search coarse, then --at.
  */
 import * as THREE from 'three';
@@ -24,10 +27,13 @@ import { furnitureClipped } from '../packages/renderer/src/dreamweave/world/furn
 import { headingYaw, tierConfigRows } from './lib/draw-census-lib.js';
 import { assembleCensusWorld, openCensusDats } from './lib/draw-census/world.js';
 import { frameStep, placeCamera, streamSettled, terrainHeightAt } from './lib/draw-census/frame.js';
+import { isControlShellName } from './lib/furniture-clip-control.ts';
 
 const arg = (k: string, d: number): number => Number(process.argv.find((a) => a.startsWith(`--${k}=`))?.split('=')[1] ?? d);
 const STEP = arg('step', 24), HEADINGS = arg('headings', 12), TOP = arg('top', 8);
 /** --at=<lx>,<ly>: one position only (block-local metres), with a per-heading breakdown of what the rays hit. */
+/** --hide-shells: the probe's HIDE_SHELLS control (tools/lib/furniture-clip-control.ts): those meshes cover nothing. */
+const HIDE_SHELLS = process.argv.includes('--hide-shells');
 const AT = process.argv.find((a) => a.startsWith('--at='))?.slice(5).split(',').map(Number) ?? null;
 const BX = 0xa9, BY = 0xb4;
 const GRID_W = arg('gridw', 96), GRID_H = arg('gridh', 48); // ray samples across the census viewport
@@ -47,6 +53,7 @@ function occluders(): THREE.Object3D[] {
   const walk = (o: THREE.Object3D): void => {
     if (!o.visible) return;
     const m = o as THREE.Mesh;
+    if (HIDE_SHELLS && isControlShellName(o.name)) return; // hidden with its subtree
     if (m.isMesh && !(m.userData.cellGeometry && wallMeshClipped(m))) out.push(m);
     for (const c of o.children) walk(c);
   };
@@ -95,6 +102,7 @@ function seeThroughHit(h: THREE.Intersection): boolean {
   return !!m && (m.alphaTest > 0 || m.transparent || !!(m as THREE.MeshBasicMaterial).alphaMap);
 }
 const poses: Pose[] = [];
+const coverNames = new Map<string, number>();
 const ray = new THREE.Raycaster();
 ray.far = 400;
 const ndc = new THREE.Vector2();
@@ -146,7 +154,15 @@ for (const [lx, ly] of spots) {
             // Clipped furniture behind only see-through surfaces (a window's alpha-tested texture): a weaker candidate.
             let i = 0;
             while (i < hits.length && !furnitureClipped(hits[i].object) && seeThroughHit(hits[i])) i++;
-            if (AT && hits.some((h) => furnitureClipped(h.object))) behindSolid++;
+            if (AT && hits.some((h) => furnitureClipped(h.object))) {
+              behindSolid++;
+              if (process.env.FFCP_COVERS) {
+                const chain: string[] = [];
+                for (let q: THREE.Object3D | null = hits[0].object; q && chain.length < 4; q = q.parent) chain.push(q.name || q.type);
+                const key = chain.join(' < ');
+                coverNames.set(key, (coverNames.get(key) ?? 0) + 1);
+              }
+            }
             if (i > 0 && i < hits.length && furnitureClipped(hits[i].object)) {
               seeThrough++;
               meshes.add(`(through ${(hits[0].object.name || hits[0].object.type)}) ${hits[i].object.parent?.name || hits[i].object.parent?.type}/${hits[i].object.name || hits[i].object.type}`);
@@ -174,3 +190,4 @@ for (const p of poses.slice(0, TOP)) {
   console.log(`TELE='@teleloc 0x${hex(BX, 2)}${hex(BY, 2)}${hex(cellOf(p.lx, p.ly), 4)} [${p.lx.toFixed(1)} ${p.ly.toFixed(1)} ${(p.feet + 0.01).toFixed(2)}] 1 0 0 0' YAW=${p.yawDeg}`
     + `  est ${p.samples} direct + ${p.seeThrough} see-through samples (${pct}% of the view direct)  ${[...p.meshes].slice(0, 4).join(', ')}`);
 }
+if (process.env.FFCP_COVERS) for (const [k, n] of [...coverNames].sort((a, b) => b[1] - a[1]).slice(0, 25)) console.log('COVER', n, k);

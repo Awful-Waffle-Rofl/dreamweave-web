@@ -18,11 +18,15 @@
  * MODE=control - the live POSITIVE control that the clip itself changes pixels. The doorway-rectangle wall cull is
  * switched OFF for the whole run (acDebug.setDoorwayRectCull(false), restored after), so the cull never hides
  * furniture and the only toggle is acDebug.setFurnitureClip(false/true): any changed pixel is the stencil clip's.
- * Poses come from CONTROL_POSES ('<teleloc>|<yaw deg>' entries separated by ';'), required: candidates come from
- * tools/find-furniture-clip-poses.ts (furniture of a clipped cell on screen outside every punch and not covered by
- * anything unclipped). At Holtburg it found none (2026-12-03: outside the punches the building shell covers every
- * clipped furniture sample), so there is no default. Exit 0 when every pair is comparable AND at least one
- * pose changed pixels; 1 when none did (the control failed: the clip changed nothing where the model says it should).
+ * Outdoors the building shells cover every clipped furniture sample outside the punches (tools/find-furniture-clip-
+ * poses.ts at Holtburg, 2026-12-03), so the clip alone changes nothing there. HIDE_SHELLS=1 (the default in this
+ * mode) hides the shells and the statics in front of that furniture for each capture only (tools/lib/furniture-clip-
+ * control.ts; put back in the same page task's finally), exposing it: clip on vs off must then change pixels, and
+ * only outside the punch (diffInPunch, from a punch-mark mask render, must be 0). Poses: CONTROL_POSES
+ * ('<teleloc>|<yaw deg>' entries separated by ';'), by default the park spot (TELE) at the headings the finder
+ * (--at=84,7 --hide-shells) ranked highest: 210, 240, 180. Exit 0 when every pair is comparable AND at least one
+ * pose changed pixels and none changed a pixel inside the punch; 1 otherwise (a pose with an in-punch change, or the
+ * clip changed nothing where the model says it should).
  *
  * Usage (env): as tools/probe-doorway-cull-ab.ts (AC_URL / AC_BASE / AC_ACCOUNT, --attach / AC_ATTACH, TELE,
  * INDOOR_TELE ('' skips it), YAWS, PRESETS='classic,high', TIME_OF_DAY=0.5, SETTLE_MS=30000, PARTICLES=hide|show, TAG).
@@ -33,6 +37,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { frozenTask, hideParticlesTask, restoreParticlesTask } from './lib/inline-ab.ts';
+import { furnitureClipControlTask, type ControlCapture } from './lib/furniture-clip-control.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
@@ -50,8 +55,11 @@ const TAG = process.env.TAG ?? 'holtburg';
 const PARTICLES = process.env.PARTICLES ?? 'hide';
 const MODE = process.env.MODE ?? 'shots';
 if (MODE !== 'shots' && MODE !== 'control') throw new Error(`MODE=${MODE}: use shots or control`);
-/** MODE=control poses (tools/find-furniture-clip-poses.ts candidates). No default: none found at Holtburg. */
-const CONTROL_POSES = (process.env.CONTROL_POSES ?? '').split(';').map((e) => e.trim()).filter(Boolean).map((e) => {
+/** HIDE_SHELLS (MODE=control): 1 (default) hides the shell meshes for each capture; 0 keeps them (expect no change). */
+const HIDE_SHELLS = (process.env.HIDE_SHELLS ?? '1') !== '0';
+/** MODE=control poses: the park spot at the finder's top headings with the shells hidden (2026-12-03). */
+const CONTROL_POSES_DEFAULT = [210, 240, 180].map((y) => `${TELE}|${y}`).join(';');
+const CONTROL_POSES = (process.env.CONTROL_POSES ?? CONTROL_POSES_DEFAULT).split(';').map((e) => e.trim()).filter(Boolean).map((e) => {
   const [tele, yaw] = e.split('|');
   if (!tele || !Number.isFinite(Number(yaw))) throw new Error(`CONTROL_POSES entry '${e}': use '<teleloc>|<yaw deg>'`);
   return { tele: tele.trim(), yaw: Number(yaw) };
@@ -116,7 +124,11 @@ try {
     if (MODE === 'control') {
       // The wall cull off for the whole run: the furniture clip is the only toggle.
       await page.evaluate('window.acDebug.setDoorwayRectCull(false)');
-      for (const p of CONTROL_POSES) poses.push({ pose: 'control', tele: p.tele, yaws: [p.yaw] });
+      // One teleport per spot: the yaws of entries sharing a teleloc run together.
+      for (const p of CONTROL_POSES) {
+        const same = poses.find((q) => q.tele === p.tele);
+        if (same) same.yaws.push(p.yaw); else poses.push({ pose: 'control', tele: p.tele, yaws: [p.yaw] });
+      }
     } else {
       poses.push({ pose: 'outdoor', tele: TELE, yaws: YAWS });
       if (INDOOR_TELE) poses.push({ pose: 'indoor', tele: INDOOR_TELE, yaws: [YAWS[0]] });
@@ -138,13 +150,19 @@ try {
           await page.waitForTimeout(2500);
           const hid = PARTICLES === 'hide' ? await page.evaluate(hideParticlesTask()) as number : 0;
           let r: Omit<Shot, 'preset' | 'pose' | 'yaw' | 'files' | 'ok' | 'why' | 'particlesHidden'> & { before: string; after: string };
-          try { r = await page.evaluate(CAPTURE_JS) as typeof r; }
+          try { r = await page.evaluate(pose === 'control' ? furnitureClipControlTask({ hideShells: HIDE_SHELLS }) : CAPTURE_JS) as typeof r; }
           finally { if (PARTICLES === 'hide') await page.evaluate(restoreParticlesTask()); }
           const stem = `${preset}-${pose}${pose === 'control' ? '-' + poses.findIndex((p) => p.tele === tele) : ''}-${yaw}`;
           const files: [string, string] = [writePng(`${stem}-before.png`, r.before), writePng(`${stem}-after.png`, r.after)];
           const why: string[] = [];
           if (r.sameModeRepeatDiff !== 0) why.push(`sameModeRepeatDiff ${r.sameModeRepeatDiff}: the scene moved between captures, the pair is not comparable`);
           if (pose === 'indoor' && !r.indoorView) why.push('indoor pose: the indoor view is not active; move INDOOR_TELE');
+          if (pose === 'control') {
+            const cc = r as unknown as ControlCapture;
+            if (cc.diffInPunch > 0) why.push(`diffInPunch ${cc.diffInPunch}: the clip changed pixels inside the punch mask`);
+            if (cc.punchMarks === 0) why.push('no visible punch-mark mesh: the in-punch split cannot be checked at this pose');
+            console.log(`[${preset} control ${yaw}] shells hidden ${cc.shellsHidden}, punch marks ${cc.punchMarks} (${cc.punchMaskPixels} px), changed in punch ${cc.diffInPunch}, outside ${cc.diffOutPunch}`);
+          }
           const ok = why.length === 0;
           if (!ok) code = 1;
           const { before: _b, after: _a, ...rest } = r;
@@ -167,6 +185,6 @@ if (MODE === 'control' && code === 0) {
   if (!controlChanged) { code = 1; console.log('[control] FAILED: no pose changed a pixel with only the furniture clip toggled'); }
   else console.log(`[control] OK: ${shots.filter((sh) => sh.ok && sh.diff > 0).length} of ${shots.length} pair(s) changed pixels`);
 }
-writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ mode: MODE, controlPoses: MODE === 'control' ? CONTROL_POSES : undefined, controlChanged, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
+writeFileSync(resolve(outDir, 'summary.json'), JSON.stringify({ mode: MODE, controlPoses: MODE === 'control' ? CONTROL_POSES : undefined, hideShells: MODE === 'control' ? HIDE_SHELLS : undefined, controlChanged, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, frozen: true, particles: PARTICLES, shots }, null, 1) + '\n');
 console.log('wrote', outDir, code === 0 ? 'ALL COMPARABLE' : code === 1 ? 'SEE CHECK LINES' : 'NO HOOKS');
 process.exit(code);
