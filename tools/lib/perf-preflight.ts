@@ -8,12 +8,15 @@
  *   - a bridge session other than ours is open (the `health` WebSocket: lsof in WSL cannot see a Windows-side socket, and a /dev/tcp
  *     probe can hang under WSL mirrored networking);
  *   - acclient.exe is running;
- *   - a port the live stack needs (Vite, Edge debugging) is already listening (`ss -ltn`): another session's stack.
+ *   - a port the live stack needs (Vite 3215, Edge debugging 9345) is already listening, seen from BOTH sides: `ss -ltn` (WSL) unioned with
+ *     Get-NetTCPConnection -State Listen through powershell.exe (Windows; ss cannot see Windows-side sockets).
  * Windows CPU load is a FACT for the session record, never a skip. A check that cannot run (a command failed or hung) is an `errors`
  * entry, and an error also makes ok false: an unknown is not a green light.
  *
  * `withLiveLock` takes `flock /tmp/dw-live-stack.lock` AND the vitest machine lock (tests/_harness/suite-guard.ts: a mkdir lock with an
  * owner.json, reclaimed when the owner pid is gone) for the whole callback, and sets AC_ACCOUNT_WAIT=600 for child processes.
+ *
+ * Exit-code convention across the perf-lab tools: 10 = preflight skip (EXIT_PREFLIGHT_SKIP; perf-preflight, perf-world-reset and every later live tool).
  *
  * Every external command goes through an injectable runner so the selftest never touches the machine.
  */
@@ -26,6 +29,7 @@ export type Runner = (cmd: string, args: string[], timeoutMs: number) => Promise
 /** Number of sessions the bridge reports, or 'down' when nothing listens on the bridge port. Reject on a hang or a bad reply. */
 export type HealthProbe = (timeoutMs: number) => Promise<number | 'down'>;
 
+export const EXIT_PREFLIGHT_SKIP = 10;
 export const IDLE_MIN_SECS = 1200;
 export const DEFAULT_PORTS = [3215, 9345];
 export const LIVE_STACK_LOCK = '/tmp/dw-live-stack.lock';
@@ -37,8 +41,12 @@ export const IDLE_PS = `$s=@"
 using System; using System.Runtime.InteropServices;
 public static class PfIdle { [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
 [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
-public static double Secs() { LASTINPUTINFO i = new LASTINPUTINFO(); i.cbSize=(uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return ((uint)Environment.TickCount - i.dwTime)/1000.0; } }
+public static double Secs() { LASTINPUTINFO i = new LASTINPUTINFO(); i.cbSize=(uint)Marshal.SizeOf(i); if (!GetLastInputInfo(ref i)) return -1; return ((uint)Environment.TickCount - i.dwTime)/1000.0; } }
 "@; Add-Type -TypeDefinition $s; [PfIdle]::Secs()`;
+/** Windows listening TCP ports, one per line. Stop on any error so a failed cmdlet is a nonzero exit. */
+export const WIN_PORTS_PS = "$ErrorActionPreference='Stop'; Get-NetTCPConnection -State Listen | Select-Object -ExpandProperty LocalPort | Sort-Object -Unique";
+/** This PowerShell's session id, then explorer.exe's (the interactive session), one per line. GetLastInputInfo only sees input of its own session. */
+export const SESSION_PS = "$ErrorActionPreference='Stop'; (Get-Process -Id $PID).SessionId; (Get-Process explorer | Select-Object -First 1).SessionId";
 export const CPU_PS = '(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average';
 
 export interface PreflightOpts {
@@ -58,6 +66,9 @@ export interface PreflightFacts {
   idleSecs: number | null;
   acclientProcesses: number | null;
   busyPorts: number[] | null;
+  /** This PowerShell's session id and the interactive (explorer.exe) one; idle time is only trusted when they match. */
+  psSession: number | null;
+  interactiveSession: number | null;
   windowsCpuPct: number | null;
 }
 export interface PreflightResult { ok: boolean; reasons: string[]; errors: string[]; facts: PreflightFacts }
@@ -70,27 +81,31 @@ export const defaultRun: Runner = (cmd, args, timeoutMs) => new Promise((resolve
   });
 });
 
-export const defaultHealth: HealthProbe = async (timeoutMs) => {
-  const { WebSocket } = await import('ws');
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket('ws://127.0.0.1:9090');
-    const t = setTimeout(() => { ws.terminate(); reject(new Error(`bridge health timed out after ${timeoutMs} ms`)); }, timeoutMs);
-    ws.on('open', () => ws.send('health'));
-    ws.on('message', (d) => {
-      clearTimeout(t);
-      ws.close();
-      try {
-        const n = (JSON.parse(d.toString()) as { sessions?: unknown }).sessions;
-        if (typeof n !== 'number') throw new Error('no numeric "sessions"');
-        resolve(n);
-      } catch (e) { reject(new Error(`bridge health reply unusable: ${(e as Error).message}`)); }
+export const BRIDGE_URL = 'ws://127.0.0.1:9090';
+/** Health probe against `url`: the reply's numeric `sessions`; 'down' on ECONNREFUSED; rejects on a hang, a close without a reply, or an unusable reply. */
+export function makeHealthProbe(url = BRIDGE_URL): HealthProbe {
+  return async (timeoutMs) => {
+    const { WebSocket } = await import('ws');
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url);
+      let done = false;
+      const finish = (f: () => void): void => { if (!done) { done = true; clearTimeout(t); f(); } };
+      const t = setTimeout(() => finish(() => { ws.terminate(); reject(new Error(`bridge health timed out after ${timeoutMs} ms`)); }), timeoutMs);
+      ws.on('open', () => ws.send('health'));
+      ws.on('message', (d) => finish(() => {
+        ws.close();
+        try {
+          const n = (JSON.parse(d.toString()) as { sessions?: unknown }).sessions;
+          if (typeof n !== 'number') throw new Error('no numeric "sessions"');
+          resolve(n);
+        } catch (e) { reject(new Error(`bridge health reply unusable: ${(e as Error).message}`)); }
+      }));
+      ws.on('close', () => finish(() => reject(new Error('bridge closed without a health reply'))));
+      ws.on('error', (e) => finish(() => { if ((e as NodeJS.ErrnoException).code === 'ECONNREFUSED') resolve('down'); else reject(e); }));
     });
-    ws.on('error', (e) => {
-      clearTimeout(t);
-      if ((e as NodeJS.ErrnoException).code === 'ECONNREFUSED') resolve('down'); else reject(e);
-    });
-  });
-};
+  };
+}
+export const defaultHealth: HealthProbe = makeHealthProbe();
 
 /** Bound any promise: a probe that hangs becomes an error, never a hang (the injected one too). */
 function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -102,6 +117,7 @@ function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 
 /** `ss -ltn` output -> the set of listening local ports. */
 export function parseListeningPorts(ss: string): number[] {
+  if (!/^State\s+Recv-Q/.test(ss.trimStart())) throw new Error(`ss: no State header in ${JSON.stringify(ss.trim().slice(0, 80))}`);
   const out: number[] = [];
   for (const line of ss.split(/\r?\n/)) {
     const cols = line.trim().split(/\s+/);
@@ -113,7 +129,18 @@ export function parseListeningPorts(ss: string): number[] {
 }
 /** `tasklist.exe /FI "IMAGENAME eq acclient.exe"` output -> how many acclient.exe rows. "INFO: No tasks ..." -> 0. */
 export function parseAcclientCount(tasklist: string): number {
+  const t = tasklist.trim();
+  if (!/^INFO: No tasks/.test(t) && !/^Image Name\s+PID/.test(t)) throw new Error(`tasklist: unrecognised output ${JSON.stringify(t.slice(0, 80))}`);
   return tasklist.split(/\r?\n/).filter((l) => /^acclient\.exe\s+\d+/i.test(l)).length;
+}
+/** Throw unless the command exited 0: a failed command's empty or ERROR output must never read as "nothing found". */
+function exited0(r: RunResult, what: string): string {
+  if (r.code !== 0) throw new Error(`${what} exited ${r.code}: ${JSON.stringify(r.stdout.trim().slice(0, 80))}`);
+  return r.stdout;
+}
+/** Windows `netstat`-style port list: one integer per line. */
+export function parsePortLines(out: string): number[] {
+  return out.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^\d+$/.test(l)).map(Number);
 }
 export function parseDecimal(out: string): number | null {
   const m = /^\s*(-?\d+(?:\.\d+)?)\s*$/.exec(out.trim().split(/\r?\n/).pop() ?? '');
@@ -128,7 +155,8 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   const ports = opts.ports ?? DEFAULT_PORTS;
   const reasons: string[] = [];
   const errors: string[] = [];
-  const facts: PreflightFacts = { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, windowsCpuPct: null };
+  const listening = new Set<number>();
+  const facts: PreflightFacts = { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null };
 
   // Each check is independent: one failing must not hide the others' skip reasons.
   const checks: Array<() => Promise<void>> = [
@@ -142,22 +170,35 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
     },
     async () => {
       const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', IDLE_PS], to), to + 500, 'Windows idle time');
-      const secs = parseDecimal(r.stdout);
+      const secs = parseDecimal(exited0(r, 'Windows idle time'));
       if (secs === null) throw new Error(`Windows idle time: unparseable output ${JSON.stringify(r.stdout.slice(0, 80))}`);
+      if (secs < 0) throw new Error(`Windows idle time: GetLastInputInfo failed (returned ${secs})`);
       facts.idleSecs = secs;
       if (secs < idleMin) reasons.push(`Windows input ${Math.round(secs)} s ago (need ${idleMin} s idle)`);
     },
     async () => {
       const r = await bounded(run('tasklist.exe', ['/FI', 'IMAGENAME eq acclient.exe'], to), to + 500, 'tasklist');
-      const n = parseAcclientCount(r.stdout);
+      const n = parseAcclientCount(exited0(r, 'tasklist.exe'));
       facts.acclientProcesses = n;
       if (n > 0) reasons.push(`acclient.exe is running (${n} process${n === 1 ? '' : 'es'})`);
     },
     async () => {
       const r = await bounded(run('ss', ['-ltn'], to), to + 500, 'ss -ltn');
-      const listening = new Set(parseListeningPorts(r.stdout));
-      facts.busyPorts = ports.filter((p) => listening.has(p));
-      if (facts.busyPorts.length) reasons.push(`port(s) already listening: ${facts.busyPorts.join(', ')}`);
+      for (const p of parseListeningPorts(exited0(r, 'ss -ltn'))) listening.add(p);
+    },
+    async () => {
+      const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', WIN_PORTS_PS], to), to + 500, 'Windows listeners');
+      const ps = parsePortLines(exited0(r, 'Get-NetTCPConnection'));
+      if (ps.length === 0) throw new Error('Get-NetTCPConnection: no listening ports reported (a Windows host always has some)');
+      for (const p of ps) listening.add(p);
+    },
+    async () => {
+      // The idle reading is only meaningful when this PowerShell runs in the interactive session.
+      const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', SESSION_PS], to), to + 500, 'PowerShell session id');
+      const [a, b] = parsePortLines(exited0(r, 'session id query'));
+      if (a === undefined || b === undefined) throw new Error(`session id query: unparseable output ${JSON.stringify(r.stdout.slice(0, 80))}`);
+      facts.psSession = a; facts.interactiveSession = b;
+      if (a !== b) throw new Error(`PowerShell session ${a} is not the interactive session ${b}: GetLastInputInfo would not see the owner's input`);
     },
     async () => {
       // A fact for the session record only: failure to read it is not an error.
@@ -167,9 +208,11 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       } catch { facts.windowsCpuPct = null; }
     },
   ];
-  const names = ['bridge health', 'Windows idle time', 'acclient.exe check', 'port check', 'Windows CPU'];
+  const names = ['bridge health', 'Windows idle time', 'acclient.exe check', 'ss port check', 'Windows port check', 'session check', 'Windows CPU'];
   const settled = await Promise.allSettled(checks.map((c) => c()));
   settled.forEach((r, i) => { if (r.status === 'rejected') errors.push(`${names[i]}: ${(r.reason as Error).message}`); });
+  facts.busyPorts = ports.filter((p) => listening.has(p));
+  if (facts.busyPorts.length) reasons.push(`port(s) already listening: ${facts.busyPorts.join(', ')}`);
   return { ok: reasons.length === 0 && errors.length === 0, reasons, errors, facts };
 }
 

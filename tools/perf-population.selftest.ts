@@ -50,6 +50,17 @@ async function main(): Promise<void> {
   check('matchesExpect: the base crowd', matchesExpect(fp, ex).comparable);
   check('matchesExpect: missing wcid fails', !matchesExpect(fingerprint(crowd(40), C, 30), ex).comparable);
 
+  // Small expectations must be able to fail (review finding 4).
+  const ex3 = { radiusM: 30, byWcid: { '77': 3 }, tolerancePct: 10 };
+  const got0 = matchesExpect(fingerprint(crowd(40), C, 30), ex3);
+  check('expect 3, got 0 fails', !got0.comparable && got0.reasons.some((r) => /wcid 77: 0 vs expected 3/.test(r)), JSON.stringify(got0.reasons));
+  check('expect 3, got 2 fails (floor shrinks with the expectation)', !matchesExpect(fingerprint([...crowd(40), ...crowd(2, 77)], C, 30), ex3).comparable);
+  check('expect 3, got 3 passes', matchesExpect(fingerprint([...crowd(40), ...crowd(3, 77)], C, 30), ex3).comparable);
+  check('expect 100, got 97 passes (floor capped at 5, 3% inside 10%)', matchesExpect({ ...fp, byWcid: { '77': 97 } }, { radiusM: 30, byWcid: { '77': 100 }, tolerancePct: 10 }).comparable);
+  const vanish = comparable(fingerprint([...base, ...crowd(3, 77)], C, 30), fp, 10, 5, [77]);
+  check('comparable: an expected wcid going 3 -> 0 fails despite the floor of 5', !vanish.comparable && /wcid 77: 3 vs 0/.test(vanish.reasons.join()), JSON.stringify(vanish.reasons));
+  check('comparable: the same 3 -> 0 is ignored when the wcid is not expected', comparable(fingerprint([...base, ...crowd(3, 77)], C, 30), fp, 10).comparable);
+
   // Settle loop on stubbed reads.
   let t = 0;
   const seq = (fps: Fingerprint[]) => { let i = 0; return async () => fps[Math.min(i++, fps.length - 1)]!; };
@@ -61,6 +72,15 @@ async function main(): Promise<void> {
   const flapping = async () => fingerprint(crowd(10 + (k++ % 2) * 20), C, 30);
   const s2 = await settlePopulation({ read: flapping, sleep: async (ms) => { t += ms; }, now: () => t, intervalMs: 3000, timeoutMs: 30_000 });
   check('never settles -> bounded, settled false', !s2.settled && s2.reads > 2 && s2.reads < 20, `reads ${s2.reads}`);
+
+  // posHash flips on a half-metre edge between reads; the settle must still settle on counts.
+  t = 0;
+  const edge = (i: number) => fingerprint(base.map((o) => ({ ...o, x: o.x + (i % 2 ? 0.5 : 0.4) })), C, 30);
+  let e = 0;
+  const edgeRead = async () => edge(e++);
+  check('fixture: the edge jitter does change the hash', edge(0).posHash !== edge(1).posHash);
+  const s3 = await settlePopulation({ read: edgeRead, sleep: async (ms) => { t += ms; }, now: () => t, timeoutMs: 60_000 });
+  check('half-metre-edge jitter still settles', s3.settled && s3.reads === 2, `reads ${s3.reads}`);
 
   // The page task: what it asks the page, and what it does with a bad reply.
   check('page expression reads the player and getAllObjects', /playerModel/.test(readPopulationJs()) && /getAllObjects/.test(readPopulationJs()) && /weenieClassId/.test(readPopulationJs()));

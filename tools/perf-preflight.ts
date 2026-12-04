@@ -6,10 +6,10 @@
  * Exit 0 ok; 10 skip (reasons printed); 2 error (a check could not run, or bad arguments). Skip reasons win over errors in the exit code.
  * Windows idle time is the primary guard (the owner plays stage in Windows Chrome, which the local bridge cannot see); see lib/perf-preflight.ts.
  */
-import { preflight } from './lib/perf-preflight.ts';
+import { EXIT_PREFLIGHT_SKIP, preflight } from './lib/perf-preflight.ts';
 
 export const EXIT_OK = 0;
-export const EXIT_SKIP = 10;
+export const EXIT_SKIP = EXIT_PREFLIGHT_SKIP;
 export const EXIT_ERROR = 2;
 
 async function main(argv: string[]): Promise<number> {

@@ -80,7 +80,8 @@ export interface Comparison {
 }
 
 /** Two fingerprints describe the same crowd within tolerance (see the header for the rule). */
-export function comparable(a: Fingerprint, b: Fingerprint, tolerancePct: number, minAbs = DEFAULT_MIN_ABS): Comparison {
+export function comparable(a: Fingerprint, b: Fingerprint, tolerancePct: number, minAbs = DEFAULT_MIN_ABS, expectWcids: readonly (string | number)[] = []): Comparison {
+  const mustHave = new Set(expectWcids.map(String));
   const reasons: string[] = [];
   if (a.radiusM !== b.radiusM) reasons.push(`radius differs (${a.radiusM} m vs ${b.radiusM} m)`);
   const differs = (x: number, y: number): boolean => {
@@ -92,7 +93,9 @@ export function comparable(a: Fingerprint, b: Fingerprint, tolerancePct: number,
   for (const w of new Set([...Object.keys(a.byWcid), ...Object.keys(b.byWcid)])) {
     const x = a.byWcid[w] ?? 0;
     const y = b.byWcid[w] ?? 0;
-    if (differs(x, y)) reasons.push(`wcid ${w}: ${x} vs ${y}`);
+    // A wcid the scenario expects must not vanish (or appear from nothing) just because the count is small.
+    const gone = mustHave.has(w) && (x === 0) !== (y === 0);
+    if (gone || differs(x, y)) reasons.push(`wcid ${w}: ${x} vs ${y}`);
   }
   return { comparable: reasons.length === 0, reasons, samePositions: a.posHash === b.posHash };
 }
@@ -104,7 +107,9 @@ export function matchesExpect(fp: Fingerprint, expect: { radiusM: number; byWcid
   for (const [w, want] of Object.entries(expect.byWcid)) {
     const got = fp.byWcid[w] ?? 0;
     const d = Math.abs(got - want);
-    if (d >= minAbs && d > (expect.tolerancePct / 100) * Math.max(got, want)) reasons.push(`wcid ${w}: ${got} vs expected ${want}`);
+    // The absolute floor shrinks with the expectation (a count of 3 must not hide behind a floor of 5); an expected wcid that is absent always fails.
+    const floor = Math.min(minAbs, Math.max(1, Math.ceil((want * expect.tolerancePct) / 100)));
+    if ((want > 0 && got === 0) || (d >= floor && d > (expect.tolerancePct / 100) * Math.max(got, want))) reasons.push(`wcid ${w}: ${got} vs expected ${want}`);
   }
   return { comparable: reasons.length === 0, reasons, samePositions: false };
 }
@@ -120,7 +125,10 @@ export interface SettleOpts {
 }
 export interface SettleResult { settled: boolean; fingerprint: Fingerprint | null; reads: number }
 
-/** Read until two consecutive fingerprints are equal (counts and 1 m positions), or the wait runs out. */
+/**
+ * Read until two consecutive fingerprints have equal counts (total and by wcid), or the wait runs out. The 1 m position hash is NOT part of
+ * the test: an object standing on a half-metre edge flips its rounded cell between reads and would never settle.
+ */
 export async function settlePopulation(o: SettleOpts): Promise<SettleResult> {
   const now = o.now ?? Date.now;
   const deadline = now() + (o.timeoutMs ?? 120_000);
@@ -129,7 +137,7 @@ export async function settlePopulation(o: SettleOpts): Promise<SettleResult> {
   for (;;) {
     const fp = await o.read();
     reads++;
-    if (prev && prev.total === fp.total && prev.posHash === fp.posHash && JSON.stringify(prev.byWcid) === JSON.stringify(fp.byWcid)) return { settled: true, fingerprint: fp, reads };
+    if (prev && prev.total === fp.total && JSON.stringify(prev.byWcid) === JSON.stringify(fp.byWcid)) return { settled: true, fingerprint: fp, reads };
     prev = fp;
     if (now() >= deadline) return { settled: false, fingerprint: fp, reads };
     await o.sleep(o.intervalMs ?? 3000);

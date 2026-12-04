@@ -4,17 +4,21 @@
  *
  * FIXTURES are copied byte-for-byte from the real commands run on this machine (WSL2, 2026-12-04): powershell.exe printed "135.625\r\n",
  * tasklist.exe printed the CRLF table below (and the INFO line when nothing matches), `ss -ltn` printed the header plus LISTEN rows,
- * and the bridge `health` reply was {"bridge":"ok","ace":"unknown","sessions":1}. Only the numbers and the ports are varied per case.
+ * and the bridge `health` reply was {"bridge":"ok","ace":"unknown","sessions":1}. Failure fixtures are the real failure output too:
+ * `tasklist.exe /FI "BADFILTER eq x"` exits 1 printing "ERROR: The search filter cannot be recognized.", `ss --bogus` exits 255 with empty stdout,
+ * and Get-NetTCPConnection prints one port per line ("135\r\n139\r\n..."), the session query "1\r\n1\r\n". Only numbers and ports are varied per case.
  *
  * Mutation mode: PERF_PREFLIGHT_MUTANT=no-idle runs the same checks with the idle check disabled (idleMinSecs 0), which MUST exit nonzero.
  * The normal run spawns itself with the mutant and requires that, so the idle guard cannot rot silently.
  */
 import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
+import { WebSocketServer } from 'ws';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  IDLE_MIN_SECS, parseAcclientCount, parseListeningPorts, preflight, withLiveLock, type HealthProbe, type PreflightOpts, type Runner,
+  IDLE_MIN_SECS, makeHealthProbe, parseAcclientCount, parseListeningPorts, preflight, withLiveLock, type HealthProbe, type PreflightOpts, type RunResult, type Runner,
 } from './lib/perf-preflight.ts';
 
 setTimeout(() => { console.error('selftest watchdog: still running after 60 s'); process.exit(1); }, 60_000).unref();
@@ -28,15 +32,25 @@ const SS_QUIET = 'State  Recv-Q Send-Q  Local Address:Port Peer Address:Port\nLI
 const SS_VITE = `${SS_QUIET}LISTEN 0      511         127.0.0.1:3215      0.0.0.0:*   \n`;
 const TASKLIST_NONE = 'INFO: No tasks are running which match the specified criteria.\r\n';
 const TASKLIST_TWO = '\r\nImage Name                     PID Session Name        Session#    Mem Usage\r\n========================= ======== ================ =========== ============\r\nacclient.exe                 15356 Console                    1    235,200 K\r\nacclient.exe                 30184 Console                    1    293,304 K\r\n';
+const TASKLIST_ERR = 'ERROR: The search filter cannot be recognized.\r\n';
+const WIN_PORTS = '135\r\n139\r\n443\r\n445\r\n3306\r\n5040\r\n';
 const idleOut = (s: number) => `${s}\r\n`;
 
-interface Env { idle: number | string; tasklist: string; ss: string; health: number | 'down' | 'hang' | 'throw'; cpu?: string }
+type Out = string | RunResult;
+interface Env { idle: number | string; tasklist: Out; ss: Out; winPorts?: Out; session?: Out; health: number | 'down' | 'hang' | 'throw'; cpu?: string }
 const ok: Env = { idle: 5000.625, tasklist: TASKLIST_NONE, ss: SS_QUIET, health: 1 };
+const res = (o: Out | undefined, dflt: string): RunResult => (o === undefined ? { code: 0, stdout: dflt } : typeof o === 'string' ? { code: 0, stdout: o } : o);
 function opts(e: Env, extra: PreflightOpts = {}): PreflightOpts {
   const run: Runner = async (cmd, args) => {
-    if (cmd === 'powershell.exe') return { code: 0, stdout: args[2]!.includes('GetLastInputInfo') ? (typeof e.idle === 'number' ? idleOut(e.idle) : e.idle) : (e.cpu ?? '19\r\n') };
-    if (cmd === 'tasklist.exe') return { code: 0, stdout: e.tasklist };
-    if (cmd === 'ss') return { code: 0, stdout: e.ss };
+    if (cmd === 'powershell.exe') {
+      const ps = args[2]!;
+      if (ps.includes('GetLastInputInfo')) return { code: 0, stdout: typeof e.idle === 'number' ? idleOut(e.idle) : e.idle };
+      if (ps.includes('Get-NetTCPConnection')) return res(e.winPorts, WIN_PORTS);
+      if (ps.includes('SessionId')) return res(e.session, '1\r\n1\r\n');
+      return { code: 0, stdout: e.cpu ?? '19\r\n' };
+    }
+    if (cmd === 'tasklist.exe') return res(e.tasklist, '');
+    if (cmd === 'ss') return res(e.ss, '');
     throw new Error(`unexpected command ${cmd}`);
   };
   const health: HealthProbe = async () => {
@@ -77,6 +91,31 @@ async function main(): Promise<void> {
   const busy = await preflight(opts({ ...ok, ss: SS_VITE }));
   check('a busy port skips', !busy.ok && busy.reasons.some((r) => /3215/.test(r)) && JSON.stringify(busy.facts.busyPorts) === '[3215]', JSON.stringify(busy.reasons));
 
+  // Failure of a probe must never read as clear (review 2026-12-04, finding 1).
+  const tl = await preflight(opts({ ...ok, tasklist: { code: 1, stdout: TASKLIST_ERR } }));
+  check('tasklist exit 1 is an error, not "no acclient"', !tl.ok && tl.errors.some((e) => /tasklist/.test(e)), JSON.stringify(tl.errors));
+  const tl2 = await preflight(opts({ ...ok, tasklist: { code: 0, stdout: '' } }));
+  check('tasklist empty output is an error', !tl2.ok && tl2.errors.some((e) => /unrecognised/.test(e)));
+  const ssFail = await preflight(opts({ ...ok, ss: { code: 255, stdout: '' } }));
+  check('ss exit 255 is an error', !ssFail.ok && ssFail.errors.some((e) => /ss -ltn exited 255/.test(e)), JSON.stringify(ssFail.errors));
+  const ssEmpty = await preflight(opts({ ...ok, ss: { code: 0, stdout: '' } }));
+  check('ss exit 0 with empty output is an error', !ssEmpty.ok && ssEmpty.errors.some((e) => /no State header/.test(e)));
+
+  // Windows-side listeners (finding 2).
+  const winBusy = await preflight(opts({ ...ok, winPorts: `${WIN_PORTS}9345\r\n` }));
+  check('a Windows-side listener on 9345 skips', !winBusy.ok && winBusy.reasons.some((r) => /9345/.test(r)) && JSON.stringify(winBusy.facts.busyPorts) === '[9345]', JSON.stringify(winBusy.reasons));
+  const both = await preflight(opts({ ...ok, ss: SS_VITE, winPorts: `${WIN_PORTS}9345\r\n` }));
+  check('ss and Windows listeners are unioned', JSON.stringify(both.facts.busyPorts) === '[3215,9345]');
+  const winFail = await preflight(opts({ ...ok, winPorts: { code: 1, stdout: 'Get-NetTCPConnection : Cannot process argument transformation on parameter \'State\'.\r\n' } }));
+  check('a failed Windows port query is an error', !winFail.ok && winFail.errors.some((e) => /Get-NetTCPConnection/.test(e)));
+
+  // GetLastInputInfo failure and the session guard (finding 3).
+  const neg = await preflight(opts({ ...ok, idle: '-1\r\n' }));
+  check('idle -1 (GetLastInputInfo failed) is an error, never clear', !neg.ok && neg.errors.some((e) => /GetLastInputInfo failed/.test(e)) && neg.facts.idleSecs === null);
+  const sess = await preflight(opts({ ...ok, session: '0\r\n1\r\n' }));
+  check('a non-interactive PowerShell session is an error and its ids are reported', !sess.ok && sess.errors.some((e) => /session 0 is not the interactive session 1/.test(e)) && sess.facts.psSession === 0 && sess.facts.interactiveSession === 1);
+  check('the interactive session is recorded as a fact', clean.facts.psSession === 1 && clean.facts.interactiveSession === 1);
+
   const loaded = await preflight(opts({ ...ok, cpu: '97\r\n' }));
   check('Windows CPU load is a fact, never a skip', loaded.ok && loaded.facts.windowsCpuPct === 97);
 
@@ -85,8 +124,33 @@ async function main(): Promise<void> {
   check('a hung health socket becomes a reported error, not a hang', !hung.ok && hung.errors.some((e) => /bridge health timed out/.test(e)) && Date.now() - t0 < 3000, `${Date.now() - t0} ms ${JSON.stringify(hung.errors)}`);
   const bad = await preflight(opts({ ...ok, idle: 'garbage' }));
   check('unparseable idle output is an error (unknown is not green)', !bad.ok && bad.errors.some((e) => /unparseable/.test(e)));
-  const both = await preflight(opts({ ...ok, health: 'hang', tasklist: TASKLIST_TWO }));
-  check('an error does not hide another check\'s skip reason', both.reasons.length === 1 && both.errors.length === 1);
+  const mixed = await preflight(opts({ ...ok, health: 'hang', tasklist: TASKLIST_TWO }));
+  check('an error does not hide another check\'s skip reason', mixed.reasons.length === 1 && mixed.errors.length === 1);
+
+  // The real health probe against a local ws server (finding 6): the real reply is the fixture.
+  const REAL_HEALTH = '{"bridge":"ok","ace":"unknown","sessions":1}';
+  const serve = async (onMsg: (ws: import('ws').WebSocket) => void) => {
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise<void>((r) => wss.once('listening', () => r()));
+    wss.on('connection', (ws) => ws.on('message', () => onMsg(ws)));
+    const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
+    return { url, close: () => { for (const c of wss.clients) c.terminate(); wss.close(); } };
+  };
+  const probeOf = async (onMsg: (ws: import('ws').WebSocket) => void, ms: number) => {
+    const srv = await serve(onMsg);
+    try { return await makeHealthProbe(srv.url)(ms).then((v) => ({ v }), (e: Error) => ({ err: e.message })); } finally { srv.close(); }
+  };
+  const good = await probeOf((ws) => ws.send(REAL_HEALTH), 2000);
+  check('health probe: the real reply gives sessions 1', 'v' in good && good.v === 1, JSON.stringify(good));
+  const noSessions = await probeOf((ws) => ws.send('{"bridge":"ok","ace":"unknown"}'), 2000);
+  check('health probe: a reply without "sessions" is an error', 'err' in noSessions && /unusable/.test(noSessions.err), JSON.stringify(noSessions));
+  const silent = await probeOf(() => undefined, 400);
+  check('health probe: a silent server times out with an error', 'err' in silent && /timed out/.test(silent.err), JSON.stringify(silent));
+  const closes = await probeOf((ws) => ws.close(), 2000);
+  check('health probe: a close without a reply is an error', 'err' in closes && /closed without/.test(closes.err), JSON.stringify(closes));
+  const freePort = await new Promise<number>((res2) => { const s2 = createServer(); s2.listen(0, '127.0.0.1', () => { const p = (s2.address() as { port: number }).port; s2.close(() => res2(p)); }); });
+  const refused = await makeHealthProbe(`ws://127.0.0.1:${freePort}`)(2000).then((v) => ({ v }), (e: Error) => ({ err: e.message }));
+  check('health probe: a closed port is "down"', 'v' in refused && refused.v === 'down', JSON.stringify(refused));
 
   // withLiveLock on temp paths (never the real locks).
   const dir = mkdtempSync(join(tmpdir(), 'pf-selftest-'));
