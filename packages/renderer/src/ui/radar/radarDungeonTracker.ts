@@ -142,6 +142,11 @@ export class RadarDungeonInput {
   /** True once `flags` is settled for `cellId`. */
   private flagsKnown = false;
   private nextReadAt = 0;
+  /**
+   * Flags already read, by cell id (a cell's flags never change): crossing back into a known cell reads nothing, where the
+   * read parses the whole EnvCell. Only a read that returned flags is kept, never a null (the retry rule), and a session's end clears it.
+   */
+  private readonly knownFlags = new Map<number, number>();
 
   constructor(
     private readonly tracker: RadarDungeonTracker,
@@ -160,6 +165,8 @@ export class RadarDungeonInput {
       this.flagsKnown = false;
       this.flags = null;
       this.nextReadAt = 0;
+      const known = this.knownFlags.get(cellId);
+      if (known !== undefined) { this.flags = known; this.flagsKnown = true; }
     }
     if (!this.flagsKnown) {
       const low = cellId & 0xffff;
@@ -168,6 +175,7 @@ export class RadarDungeonInput {
         if (t < this.nextReadAt) return null;
         this.flags = this.readFlags(cellId);
         if (this.flags === null) { this.nextReadAt = t + FLAGS_RETRY_MS; return null; }
+        this.knownFlags.set(cellId, this.flags);
       }
       this.flagsKnown = true; // read, or a landblock id / outdoor cell that names no EnvCell
     }
@@ -181,6 +189,7 @@ export class RadarDungeonInput {
     this.flags = null;
     this.flagsKnown = false;
     this.nextReadAt = 0;
+    this.knownFlags.clear();
   }
 }
 

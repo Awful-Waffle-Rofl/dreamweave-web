@@ -67,7 +67,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('r
     biggest = bySize.slice(0, 5);
   });
 
-  it('measures the build and the bake of the five biggest landblocks, and draws them with no per-draw growth', () => {
+  it('measures the build and the bake of the five biggest landblocks, and draws them with no per-draw path growth', () => {
     expect(biggest.length).toBe(5);
     const rows: string[] = [];
     for (const { lb, cells } of biggest) {
@@ -76,10 +76,21 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('r
       const t0 = performance.now();
       const map = buildDungeonMap(lb, src);
       const t1 = performance.now();
-      const layer = map ? new DungeonRadarLayer(map, noPath) : null;
+      let made = 0;
+      const layer = map ? new DungeonRadarLayer(map, () => { made++; return noPath(); }) : null;
       const t2 = performance.now();
       rows.push(`lb ${lb.toString(16).padStart(8, '0')} cells ${cells} dungeon=${isDungeonCell(first, flags)} map ${map?.cells.size ?? 0} cells: build ${(t1 - t0).toFixed(1)} ms, bake ${(t2 - t1).toFixed(1)} ms, total ${(t2 - t0).toFixed(1)} ms`);
       expect(layer).not.toBeNull();
+      // Two real draws on the baked layer (one at the first cell, one moved and turned) allocate no path and issue calls.
+      expect(made).toBeGreaterThan(0);
+      const madeBefore = made;
+      const at = [...map!.cells.values()][0]!;
+      for (const [dx, h] of [[0, 0], [3, 1.1]] as const) {
+        const { c, ctx } = countingCtx();
+        layer!.draw(ctx, { px: (at.minX + at.maxX) / 2 + dx, py: (at.minY + at.maxY) / 2, pz: at.z, headingRad: h, ppm: 1.2, half: 90, dpr: 1 });
+        expect(c.fill + c.stroke).toBeGreaterThan(0);
+      }
+      expect(made).toBe(madeBefore);
     }
     // The numbers are the point of this test (the PR notes them); print them.
     console.log(rows.join('\n'));

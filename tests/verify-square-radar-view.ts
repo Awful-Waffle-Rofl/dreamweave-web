@@ -63,23 +63,25 @@ describe('square radar view math', () => {
     expect(zoomAfterWheel(75, 500)).toBeCloseTo(86.25, 9); // one step whatever the magnitude
   });
 
-  it('the Into variants equal the object-returning functions (and leave out untouched when outside)', () => {
+  it('the Into variants agree with the retail blipScreenPosition golden (truncated), and null is false', () => {
     const out = { x: -1, y: -1 };
-    for (const [dx, dz, h] of [[10, -20, 0], [-30, 5, 1.6], [12.7, 40.2, 3.8], [0, -74, 6.2], [200, 200, 0.3]]) {
-      const p = projectBlip(dx, dz, h, 75, 60);
-      const ok = projectBlipInto(out, dx, dz, h, 75, 60);
-      expect(ok).toBe(p !== null);
-      if (p) expect(out).toEqual(p);
-      const ok2 = projectBlipRotatedInto(out, dx, dz, Math.cos(-h), Math.sin(-h), 60 / 75, 60);
-      expect(ok2).toBe(p !== null);
-      if (p) { expect(out.x).toBeCloseTo(p.x, 9); expect(out.y).toBeCloseTo(p.y, 9); }
+    for (const [dx, dz, hDeg] of [[10, -20, 0], [-30, 5, 90], [12.7, 40.2, 217], [0, -74, 359], [200, 200, 17], [-74.5, 3, 120]]) {
+      const golden = blipScreenPosition(dx!, dz!, hDeg!, 75, 60, 60, 60); // retail's own projection (null outside the disc)
+      const h = hDeg! * Math.PI / 180;
+      const ok = projectBlipInto(out, dx!, dz!, h, 75, 60);
+      expect(ok, `into ${dx},${dz},${hDeg}`).toBe(golden !== null);
+      if (golden) expect({ x: Math.trunc(out.x), y: Math.trunc(out.y) }).toEqual(golden);
+      const ok2 = projectBlipRotatedInto(out, dx!, dz!, Math.cos(-h), Math.sin(-h), 60 / 75, 60);
+      expect(ok2, `rotated ${dx},${dz},${hDeg}`).toBe(golden !== null);
+      if (golden) expect({ x: Math.trunc(out.x), y: Math.trunc(out.y) }).toEqual(golden);
     }
     const keep = { x: 7, y: 8 };
     expect(projectBlipInto(keep, 500, 0, 0, 75, 60)).toBe(false);
     expect(keep).toEqual({ x: 7, y: 8 });
-    for (const [e, s, h] of [[0, -1, 0], [1, 0, 2.2], [0, 1, 4], [-1, 0, 5.5]]) {
-      compassEdgeInto(out, e, s, h, 90, 7);
-      expect(out).toEqual(compassEdgePoint(e, s, h, 90, 7));
-    }
+    // compassEdgeInto against the same goldens the compassEdgePoint test pins: N at top centre facing north, at the right edge facing west.
+    compassEdgeInto(out, 0, -1, 0, 90, 11);
+    expect(out).toEqual({ x: 90, y: 11 });
+    compassEdgeInto(out, 0, -1, -Math.PI / 2, 90, 11);
+    expect(out.x).toBeCloseTo(169); expect(out.y).toBeCloseTo(90);
   });
 });

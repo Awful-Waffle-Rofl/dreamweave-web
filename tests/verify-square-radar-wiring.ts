@@ -451,7 +451,7 @@ describe('RadarDungeonInput', () => {
     expect(reads).toEqual([DUNGEON_A, DUNGEON_B]);
   });
 
-  it('flags are read for every cell change: a sealed cell then a SeenOutside cell of the SAME landblock gives a layer, then null', () => {
+  it('flags are read per cell the first time: a sealed cell then a SeenOutside cell of the SAME landblock gives a layer, then null; a known cell is not read again', () => {
     const flagsOf = new Map<number, number>([[DUNGEON_A, 0], [DUNGEON_A + 1, SEEN_OUTSIDE]]);
     const reads: number[] = [];
     const built: number[] = [];
@@ -462,7 +462,35 @@ describe('RadarDungeonInput', () => {
     expect(input.update(DUNGEON_A, 1, 1, 0)?.landblock).toBe(0x01f60000);
     expect(input.update(DUNGEON_A + 1, 1, 1, 0)).toBeNull();
     expect(input.update(DUNGEON_A, 1, 1, 0)).not.toBeNull(); // and back into the sealed cell
+    expect(reads).toEqual([DUNGEON_A, DUNGEON_A + 1]); // the way back into the sealed cell reads nothing (its flags are known)
+    // Crossing many times between two known cells never reads again, and still switches the layer on and off.
+    for (let i = 0; i < 20; i++) {
+      expect(input.update(DUNGEON_A + 1, 1, 1, 0)).toBeNull();
+      expect(input.update(DUNGEON_A, 1, 1, 0)).not.toBeNull();
+    }
+    expect(reads).toEqual([DUNGEON_A, DUNGEON_A + 1]);
+    // A session's end forgets them: the same cells are read again.
+    input.reset();
+    input.update(DUNGEON_A, 1, 1, 0);
     expect(reads).toEqual([DUNGEON_A, DUNGEON_A + 1, DUNGEON_A]);
+  });
+
+  it('a null read is never cached: the cell is read again after it was unresident, then not again once known', () => {
+    let clock = 1000;
+    let resident = false;
+    const reads: number[] = [];
+    const input = new RadarDungeonInput(
+      new RadarDungeonTracker((lb) => layerFor(lb)),
+      (id) => { reads.push(id); return resident ? 0 : null; },
+      () => clock,
+    );
+    expect(input.update(DUNGEON_A, 1, 1, 0)).toBeNull();
+    input.update(OUTDOORS, 1, 1, 0); // leaves the cell with its flags still unread
+    resident = true; clock += FLAGS_RETRY_MS;
+    expect(input.update(DUNGEON_A, 1, 1, 0)).not.toBeNull(); // back in: read again, now resident
+    input.update(OUTDOORS, 1, 1, 0);
+    expect(input.update(DUNGEON_A, 1, 1, 0)).not.toBeNull();
+    expect(reads).toEqual([DUNGEON_A, DUNGEON_A]); // the null, the retry; the last return trip read nothing
   });
 
   describe('a real cell whose flags are not resident yet (null)', () => {

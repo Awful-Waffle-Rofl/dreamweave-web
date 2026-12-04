@@ -22646,8 +22646,7 @@ async function main() {
       // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
       // updateHUD also runs between frames, where a mark would charge the idle time to a phase).
       gameUI.radarDrawMark = radarDrawMark;
-      gameUI.updateHUD();
-      gameUI.radarDrawMark = null;
+      try { gameUI.updateHUD(); } finally { gameUI.radarDrawMark = null; } // a throwing draw must not leave the hook set for the next call
       framePhases.mark(PHASE.hud);
     }
 

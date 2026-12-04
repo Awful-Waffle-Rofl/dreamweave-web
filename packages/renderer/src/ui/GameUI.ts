@@ -12677,18 +12677,18 @@ export class GameUI {
     this.chatMessages = null;
 
     // ASSESS: every text canvas below is recreated blank, so the change-
-    // detection caches must reset or updateHUD skips the first redraw —
+    // detection caches must reset or updateHUD skips the first redraw -
     // post-logout re-entry showed bare vital bars with correct state.
     this.lastHealthText = '';
     this.lastStaminaText = '';
     this.lastManaText = '';
     this.lastCoordText = '';
 
-    // ── Vitals cluster (top-center) + indicator strip (top-left) — CORE.5.b ──
+    // -- Vitals cluster (top-center) + indicator strip (top-left) - CORE.5.b --
     this.renderVitalsCluster();
     yield;
     this.renderIndicatorsStrip();
-    // ── Spew box (transient notices over the 3D view) — CORE.17.k ──
+    // -- Spew box (transient notices over the 3D view) - CORE.17.k --
     this.renderSpewBox();
     yield;
 
