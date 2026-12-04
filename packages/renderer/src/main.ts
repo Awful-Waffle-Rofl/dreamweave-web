@@ -164,6 +164,7 @@ import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { DoorwayRectCull, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
+import { attackEngaged, updateMeleeFacing, type MeleeFacingDeps } from './dreamweave/combat/meleeFacing.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
@@ -4936,6 +4937,21 @@ async function main() {
   /** BUG.combat-attack-charge-build — retail's ClientCombatSystem attack
    *  request + power-bar build (controllers/AttackRequest.ts). */
   let attackRequest: AttackRequestController | null = null;
+  // DreamWeave: the player faces its melee target through the attack chain (dreamweave/combat/meleeFacing.ts).
+  const meleeFacingDeps: MeleeFacingDeps = {
+    enabled: () => isDreamWeave(),
+    inMelee: () => combatController.mode === CombatMode.Melee,
+    attackEngaged: () => attackEngaged(attackRequest, !!gameUI.optionsSettings.repeatAttacks),
+    targetId: () => currentTargetGuid ?? 0,
+    target: (id) => (serverObjectManager && !serverObjectManager.isDying(id) ? serverObjectManager.targetInfo(id) : null),
+    playerPosition: () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY }),
+    playerRadius: () => (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
+    playerHeading: () => headingForYaw(cameraController.playerYaw),
+    turnPlayer: (deltaDeg) => { cameraController.playerYaw += (deltaDeg * Math.PI) / 180; },
+    serverSteering: () => !!playerMoveTo?.isMovingTo(),
+    playerSteering: () => cameraController.movementInputHeld || cameraController.isMoving,
+    grounded: () => !isPlayerAirborne,
+  };
   /** Callback to enter a combat mode (full sendChangeCombatMode flow:
    *  controller + HUD + stance + cursor + ChangeCombatMode packet).
    *  CORE.12.a — the context-menu Attack auto-enter routes through this
@@ -21563,6 +21579,8 @@ async function main() {
           }
         }
       }
+      // DreamWeave: outside a server MoveTo / TurnTo, keep facing the melee target (dreamweave/combat/meleeFacing.ts).
+      updateMeleeFacing(meleeFacingDeps, physDt);
 
       // ── Object range checks (CORE.17.k.b.b.c.c.a.a.a) ──
       // CPlayerSystem::UseTime → CalculateObjectRangeChecks once per frame:
