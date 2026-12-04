@@ -32,7 +32,7 @@ import {
   ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, buildSchedule, runSchedule,
   type AblateAnalysis, type AblationRow,
 } from './lib/perf-ablate-lib.ts';
-import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
+import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinReport } from './lib/perf-scenario.ts';
@@ -69,6 +69,8 @@ export type LiveRunner = (fn: (pf: PreflightResult) => Promise<number>) => Promi
 export interface PerfAblateDeps {
   /** The lock, then the preflight, then `fn`. Default: perf-preflight's `runLive` (see `liveRunner`); tests inject a stub or the real one over temp locks and stubbed commands. */
   runLive: LiveRunner;
+  /** Closes every page this process opened (default: game-session's closeOwnPages). Called before the lock is released, even when openSession threw part-way. */
+  closeOwnPages: () => Promise<void>;
   /** Logs in and returns the page (default: game-session's enterWorld, the way perf-scenario goto does). */
   openSession: (s: PerfScenario) => Promise<LiveSession>;
   /** Loads a scenario by name (default: perf-lab/scenarios). */
@@ -85,6 +87,31 @@ export interface PerfAblateDeps {
 
 /** The real runner, over `runLive` (the options let a test point the locks at temp paths and stub the commands). */
 export const liveRunner = (opts: PreflightOpts & LockOpts = {}): LiveRunner => (fn) => runLive(fn, opts);
+
+/** The port of a URL string (the scheme's default when it names none), or null when it does not parse. */
+function portOf(url: string): number | null {
+  try { const u = new URL(url); return u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80; } catch { return null; }
+}
+
+/**
+ * The ports this run itself needs pre-started: the game server's (AC_BASE, default http://localhost:3000/, the way game-session's gameUrl reads it) and
+ * the attached Edge's debugging endpoint (`--attach [endpoint]` in argv, else AC_ATTACH; a bare --attach means game-session's default http://localhost:9222).
+ */
+export function ownPorts(argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): number[] {
+  const i = argv.indexOf('--attach');
+  const attach = i > -1 ? (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : 'http://localhost:9222') : env.AC_ATTACH || undefined;
+  return [portOf(env.AC_BASE ?? 'http://localhost:3000/'), attach ? portOf(attach) : null].filter((p): p is number => p !== null);
+}
+
+/**
+ * The preflight's busy-port list for THIS run: perf-preflight's DEFAULT_PORTS (Vite 3215, Edge debugging 9345) minus the ports the run itself needs
+ * (CLAUDE.md "Live gfx-ab": the stack is started BEFORE the tool, so those ports are listening by design). Another session on the stack is still
+ * caught by the live-stack flock and the bridge session count.
+ */
+export function preflightPorts(argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): number[] {
+  const own = new Set(ownPorts(argv, env));
+  return DEFAULT_PORTS.filter((p) => !own.has(p));
+}
 
 export const SETTLE_TIMEOUT_MS = 120_000;
 export const SETTLE_DEFAULT_RADIUS_M = 60;
@@ -183,58 +210,69 @@ export async function runAblate(opts: AblateOptions, deps: PerfAblateDeps): Prom
   return { result: code === outcome.exitCode ? outcome.result : null, exitCode: code };
 }
 
+/**
+ * The session's whole life inside the lock: open, run, and ALWAYS close, so the page is gone before runLive releases the lock, on a throwing run
+ * (goto, the settle gate, a slice read, readPins) and when openSession itself throws part-way (it never returned a session to close, so the pages this
+ * process opened are closed through `closeOwnPages`).
+ */
 async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult): Promise<RunOutcome> {
+  let session: LiveSession | null = null;
+  try {
+    session = await deps.openSession(scenario);
+    return await sessionBody(opts, deps, scenario, pre, session);
+  } finally {
+    try { await session?.close(); } finally { await deps.closeOwnPages(); }
+  }
+}
+
+async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, session: LiveSession): Promise<RunOutcome> {
   const ablations: Ablation[] = opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
-  const session = await deps.openSession(scenario);
-  try {
-    const { arrived, report } = await deps.goto(session.page, scenario);
-    if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
-    for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
-    if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
-    let population: AblateResult['population'] = null;
-    if (opts.settlePopulation) {
-      const g = await deps.settle(session.page, scenario);
-      population = { settled: g.settled, reads: g.reads, fingerprint: g.fingerprint };
-      if (!g.ok) { deps.log(`[perf-ablate] ${scenario.name}: --settle-population gate failed:\n  ${g.reasons.join('\n  ')}`); return { result: null, exitCode: EXIT_REFUSED }; }
-      deps.log(`[perf-ablate] population settled after ${g.reads} reads (${g.fingerprint?.total ?? 0} objects within ${g.fingerprint?.radiusM ?? '?'} m)`);
-    }
-    const schedule = buildSchedule(opts.ablate, opts.slices);
-    deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
-    let records;
-    try {
-      records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true }, deps.log);
-    } catch (e) {
-      if (e instanceof ScheduleError) {
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'records.partial.json'), JSON.stringify(e.records) + '\n');
-        deps.log(`[perf-ablate] ${e.message}; the active ablation was reverted, ${e.records.length} slices saved to ${join(dir, 'records.partial.json')}`);
-        return { result: null, exitCode: 1 };
-      }
-      throw e;
-    }
-    // The raw slices first: an analysis failure must not lose a 10-minute session.
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'records.json'), JSON.stringify(records) + '\n');
-    const endPins = await deps.readPins(session.page, scenario);
-    const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
-    const rows: AblateResult['ablations'] = {};
-    for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
-    const result: AblateResult = {
-      schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
-      options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
-      notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
-      noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, ablations: rows,
-    };
-    writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
-    deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
-    const refused = Object.values(rows).some((r) => r.refused);
-    const drift = !endPins.held;
-    if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
-    return { result, exitCode: refused || drift ? EXIT_REFUSED : 0 };
-  } finally {
-    await session.close();
+  const { arrived, report } = await deps.goto(session.page, scenario);
+  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
+  for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
+  if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
+  let population: AblateResult['population'] = null;
+  if (opts.settlePopulation) {
+    const g = await deps.settle(session.page, scenario);
+    population = { settled: g.settled, reads: g.reads, fingerprint: g.fingerprint };
+    if (!g.ok) { deps.log(`[perf-ablate] ${scenario.name}: --settle-population gate failed:\n  ${g.reasons.join('\n  ')}`); return { result: null, exitCode: EXIT_REFUSED }; }
+    deps.log(`[perf-ablate] population settled after ${g.reads} reads (${g.fingerprint?.total ?? 0} objects within ${g.fingerprint?.radiusM ?? '?'} m)`);
   }
+  const schedule = buildSchedule(opts.ablate, opts.slices);
+  deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
+  let records;
+  try {
+    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true }, deps.log);
+  } catch (e) {
+    if (e instanceof ScheduleError) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'records.partial.json'), JSON.stringify(e.records) + '\n');
+      deps.log(`[perf-ablate] ${e.message}; the active ablation was reverted, ${e.records.length} slices saved to ${join(dir, 'records.partial.json')}`);
+      return { result: null, exitCode: 1 };
+    }
+    throw e;
+  }
+  // The raw slices first: an analysis failure must not lose a 10-minute session.
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'records.json'), JSON.stringify(records) + '\n');
+  const endPins = await deps.readPins(session.page, scenario);
+  const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
+  const rows: AblateResult['ablations'] = {};
+  for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
+  const result: AblateResult = {
+    schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
+    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
+    notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held,
+    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, ablations: rows,
+  };
+  writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
+  deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
+  const refused = Object.values(rows).some((r) => r.refused);
+  const drift = !endPins.held;
+  if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
+  return { result, exitCode: refused || drift ? EXIT_REFUSED : 0 };
+
 }
 
 /** One line per ablation (and the work-time floor), for the terminal. */
@@ -260,11 +298,22 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { await browser.close().catch(() => undefined); } };
 }
 
-export function defaultDeps(log: (s: string) => void): PerfAblateDeps {
+export interface DefaultDepsContext {
+  argv?: string[];
+  env?: NodeJS.ProcessEnv;
+  /** Lock paths and command stubs for runLive (a test points the locks at temp paths); `ports` defaults to `preflightPorts(argv, env)`. */
+  live?: PreflightOpts & LockOpts;
+}
+
+export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = {}): PerfAblateDeps {
+  const ports = ctx.live?.ports ?? preflightPorts(ctx.argv, ctx.env);
   return {
-    runLive: liveRunner(), openSession: openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s),
+    runLive: liveRunner({ ...ctx.live, ports }),
+    closeOwnPages: async () => { const { closeOwnPages } = await import('./lib/game-session.ts'); await closeOwnPages(); },
+    openSession: openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s),
     settle: (p, s) => settleAndGate(p, s.population.expect, { radiusM: s.population.expect?.radiusM ?? SETTLE_DEFAULT_RADIUS_M, timeoutMs: SETTLE_TIMEOUT_MS }),
-    readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log };
+    readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log,
+  };
 }
 
 export async function main(argv: string[], deps?: PerfAblateDeps): Promise<number> {
@@ -275,7 +324,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
   try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--json] | --list'); return EXIT_USAGE; }
-  const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log));
+  const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log, { argv }));
   if (result) {
     if (opts.json) console.log(JSON.stringify(result, null, 2));
     else for (const l of formatSummary(result)) console.log(l);

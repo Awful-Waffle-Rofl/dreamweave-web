@@ -343,6 +343,9 @@ const ownPageClosers = new WeakMap<object, Set<() => Promise<void>>>();
 const ownHandlers = new WeakMap<object, { bySig: Record<string, Set<(arg?: unknown) => void>>; exiting: boolean }>();
 const closeAllOwnPages = (host: object): Promise<unknown> => Promise.all([...(ownPageClosers.get(host) ?? [])].map((c) => c()));
 
+/** Close every page this process opened in an attached browser (each close bounded) WITHOUT exiting: for a tool that must have them gone before it releases a lock. */
+export async function closeOwnPages(host: SignalHost = process as unknown as SignalHost): Promise<void> { await closeAllOwnPages(host); }
+
 /**
  * The failure exit of a tool that attached to someone else's browser: close every page this process opened (each close bounded, so a wedged CDP
  * link cannot hang it) and only then exit `code`. Use it in place of a bare `process.exit(code)`.

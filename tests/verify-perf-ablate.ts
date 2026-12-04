@@ -18,7 +18,7 @@ import {
   FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { compareArms, diffOfMedians, noiseFloor } from '../tools/lib/perf-stats.ts';
-import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, liveRunner, parseArgs, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
@@ -346,6 +346,7 @@ describe('perf-ablate CLI', () => {
     const opened: number[] = [];
     const d: PerfAblateDeps = {
       runLive: stubRunLive(OK_PREFLIGHT),
+      closeOwnPages: async () => {},
       settle: async () => SETTLED,
       openSession: async () => { opened.push(1); return { page: world.page, close: async () => {} }; },
       loadScenario: () => scenario,
@@ -432,6 +433,106 @@ describe('perf-ablate CLI', () => {
       expect(errD.opened).toEqual([]);
     } finally { console.error = quiet; }
     expect(existsSync(lo.vitestLockDir)).toBe(false);
+  });
+  // F2, F3: the page is gone before the lock is released, on every way out.
+  function lockOrder(w: ReturnType<typeof createFakeWorld>, events: string[], over: Partial<PerfAblateDeps> = {}): PerfAblateDeps {
+    let held = false;
+    const lock: LiveRunner = async (fn) => { events.push('lock'); held = true; try { return await fn(OK_PREFLIGHT); } finally { held = false; events.push('unlock'); } };
+    return deps(w, {
+      runLive: lock,
+      openSession: async () => { events.push(`open held=${held}`); return { page: w.page, close: async () => { events.push(`close held=${held}`); } }; },
+      closeOwnPages: async () => { events.push(`closeOwnPages held=${held}`); },
+      ...over,
+    }).d;
+  }
+  it('F2: when openSession throws part-way, the page it opened is closed before the lock is released', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const pages: Array<() => Promise<void>> = [];
+    let held = false;
+    const lock: LiveRunner = async (fn) => { events.push('lock'); held = true; try { return await fn(OK_PREFLIGHT); } finally { held = false; events.push('unlock'); } };
+    const { d } = deps(w, {
+      runLive: lock,
+      // enterWorld opened an attached page (registered for closing) and then failed before it could hand a session back
+      openSession: async () => { pages.push(async () => { events.push(`page-closed held=${held}`); }); throw new Error('enterWorld: login failed'); },
+      closeOwnPages: async () => { await Promise.all(pages.map((c) => c())); },
+    });
+    await expect(runAblate(opts(), d)).rejects.toThrow(/login failed/);
+    expect(events).toEqual(['lock', 'page-closed held=true', 'unlock']);
+  });
+  for (const where of ['goto', 'settle', 'readPins'] as const) {
+    it(`F3: a ${where} that rejects still closes the session and the pages, with the lock held, before it is released`, async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const events: string[] = [];
+      const boom = async (): Promise<never> => { throw new Error(`${where} exploded`); };
+      const d = lockOrder(w, events, { [where]: boom } as Partial<PerfAblateDeps>);
+      await expect(runAblate(opts({ settlePopulation: where === 'settle' }), d)).rejects.toThrow(/exploded/);
+      expect(events.at(-3)).toBe('close held=true');
+      expect(events.at(-2)).toBe('closeOwnPages held=true');
+      expect(events.at(-1)).toBe('unlock');
+    });
+  }
+  it('F3: a clean run closes the session and the pages before the lock is released too', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    expect((await runAblate(opts(), lockOrder(w, events))).exitCode).toBe(0);
+    expect(events.slice(-3)).toEqual(['close held=true', 'closeOwnPages held=true', 'unlock']);
+  });
+
+  // F1: the run's own ports are not a reason to skip
+  const SS = (ports: number[]): string => `State  Recv-Q Send-Q  Local Address:Port Peer Address:Port\n${[7717, 53, ...ports].map((p) => `LISTEN 0      511         127.0.0.1:${p}      0.0.0.0:*   \n`).join('')}`;
+  /** Commands as the preflight selftest's real-output fixtures answer them: an idle owner, no acclient, a quiet bridge (ours only), ss showing `ports`. */
+  const fixtureRun = (ssPorts: number[]) => async (cmd: string, args: string[]): Promise<{ code: number; stdout: string }> => {
+    if (cmd === 'ss') return { code: 0, stdout: SS(ssPorts) };
+    if (cmd === 'tasklist.exe') return { code: 0, stdout: 'INFO: No tasks are running which match the specified criteria.\r\n' };
+    const ps = args[2] ?? '';
+    if (ps.includes('GetLastInputInfo')) return { code: 0, stdout: '5000.625\r\n' };
+    if (ps.includes('Get-NetTCPConnection')) return { code: 0, stdout: '135\r\n139\r\n445\r\n' };
+    if (ps.includes('SessionId')) return { code: 0, stdout: '1\r\n1\r\n1\r\n' };
+    return { code: 0, stdout: '19\r\n' };
+  };
+  function liveDeps(w: ReturnType<typeof createFakeWorld>, ssPorts: number[], argv: string[], env: NodeJS.ProcessEnv): { d: PerfAblateDeps; opened: number[] } {
+    const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-ports-'));
+    tmp.push(lockDir);
+    const live = { flockFile: join(lockDir, 'live.lock'), vitestLockDir: join(lockDir, 'vitest.lock'), waitSecs: 5, run: fixtureRun(ssPorts), health: async () => 1, timeoutMs: 2000 };
+    const { d, opened } = deps(w);
+    // the REAL defaultDeps wiring (runLive with its ports), the fake page behind it
+    return { d: { ...d, runLive: defaultDeps(() => {}, { argv, env, live }).runLive }, opened };
+  }
+  it('F1: ownPorts / preflightPorts read AC_BASE and the attach endpoint (argv or AC_ATTACH)', () => {
+    expect(ownPorts([], { AC_BASE: 'http://localhost:3215/' })).toEqual([3215]);
+    expect(ownPorts(['--attach', 'http://127.0.0.1:9345'], { AC_BASE: 'http://localhost:3215/' })).toEqual([3215, 9345]);
+    expect(ownPorts([], { AC_BASE: 'http://localhost:3215/', AC_ATTACH: 'http://127.0.0.1:9345' })).toEqual([3215, 9345]);
+    expect(ownPorts(['--attach'], {})).toEqual([3000, 9222]); // game-session's defaults
+    expect(ownPorts([], { AC_BASE: 'not a url' })).toEqual([]);
+    expect(preflightPorts(['--attach', 'http://127.0.0.1:9345'], { AC_BASE: 'http://localhost:3215/' })).toEqual([]);
+    expect(preflightPorts([], { AC_BASE: 'http://localhost:3215/' })).toEqual([9345]);
+    expect(preflightPorts([], {})).toEqual([3215, 9345]);
+  });
+  it('F1: AC_BASE on 3215 plus attach on 9345, with ss listing both, does not skip', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const quiet = console.error; console.error = () => {};
+    try {
+      const { d, opened } = liveDeps(w, [3215, 9345], ['--attach', 'http://127.0.0.1:9345'], { AC_BASE: 'http://localhost:3215/' });
+      const o = opts({ label: 'ports' });
+      expect((await runAblate(o, d)).exitCode).toBe(0);
+      expect(opened).toEqual([1]);
+      const file = JSON.parse(readFileSync(join(o.runsDir, 'ports', 'ablate.json'), 'utf8'));
+      expect(file.preflight.ok).toBe(true);
+    } finally { console.error = quiet; }
+  });
+  it('F1: a port in DEFAULT_PORTS that is not the run\'s own still skips (10), opening no session', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const quiet = console.error; console.error = () => {};
+    try {
+      // AC_BASE names 3215 but there is no attach endpoint, so a listener on 9345 is someone else's Edge
+      const { d, opened } = liveDeps(w, [3215, 9345], [], { AC_BASE: 'http://localhost:3215/' });
+      expect((await runAblate(opts({ label: 'ports2' }), d)).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      expect(opened).toEqual([]);
+      // and with no ports of its own declared, the stack looks like someone else's
+      const none = liveDeps(w, [3215], [], {});
+      expect((await runAblate(opts({ label: 'ports3' }), none.d)).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+    } finally { console.error = quiet; }
   });
   it('the default deps run through the real runLive, not a refusal', () => {
     const d = defaultDeps(() => {});
@@ -962,6 +1063,7 @@ describe('floor support (F9)', () => {
       const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false };
       const logs: string[] = [];
       const d: PerfAblateDeps = {
+        closeOwnPages: async () => {},
         runLive: async (fn) => fn({ ok: true, reasons: [], errors: [], facts: { bridgeSessions: 1, otherSessions: 0, idleSecs: 4000, acclientProcesses: 0, busyPorts: [], psSession: 1, interactiveSession: 1, windowsCpuPct: 7 } }),
         settle: async () => ({ ok: true, settled: true, reads: 1, fingerprint: null, reasons: [] }),
         openSession: async () => ({ page: w.page, close: async () => {} }), loadScenario: () => ({ name: 'fake-view' } as PerfScenario),
