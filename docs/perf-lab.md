@@ -23,16 +23,16 @@ A `fidelity: tradeoff` entry (anything that changes what the player sees beyond 
 
 ## 4. Morning
 
-`npx tsx tools/perf-lab.ts report --night <date>`, where `<date>` is the date the night STARTED, writes `/home/danie/perf-lab/nights/<date>.md` and one self-contained `.html`. The closing block of the session carries one orange line per pending card, copied from the md's `Choices: Accept | Reject` lines. Cards under "Re-queued" need no decision and get no line.
+`npx tsx tools/perf-lab.ts report --night <date>`, where `<date>` is the date the night STARTED, writes `/home/danie/perf-lab/nights/<date>.md` and one self-contained `.html`. The closing block of the session carries one orange line per pending card, copied from the md's `Choices: Accept | Reject` lines. Cards under "Re-queued" need no decision and get no line. On every other card, Accept means take the action the list below gives for its verdict (a draft PR, a proposal card, or shelving), and Reject means decline it; record either with `ledger decide` and the owner's reason.
 
-Read the verdicts the way the report states them. A card whose run was interrupted is never acted on, whatever its verdict: a run with one decided scenario and one interrupted one reports the decided verdict.
+Read the verdicts the way the report states them. A card whose run was interrupted is never acted on, whatever its verdict: a run with one interrupted scenario and one scenario that is `improved`, `regressed` or `pixels-changed` reports that verdict.
 - `improved` and pixels identical within the A/A floor: open the candidate as a draft PR for the owner.
 - `pixels-changed`: a tradeoff. It becomes a proposal card, never a PR.
-- `neutral`: nothing at or above `minDetectableMs` was seen. Smaller effects are not ruled out.
-- `undecided (...)`: the run stopped before its last look (budget or interruption). No conclusion either way.
+- `neutral`: nothing at or above `minDetectableMs` was seen. Smaller effects are not ruled out. Shelve it with that size.
+- `undecided (...)`: the run stopped before its last look (budget or interruption). No conclusion either way. A budget stop is shelved unless the owner asks for a longer run.
 - `regressed`: shelve it with its numbers and the reason.
 - `screened-out`: in the screen, the upper bound of the targeted cost's 95% CI was below `--min-target-ms`. Shelve it with the screen numbers.
-- `not-comparable` or `undecidable`: nothing was compared (a missing, stale or mismatched A/A floor, the regime guard, or no pixel floor). Read `reason`, rebuild the floor with `perf-ab --aa`, and never shelve the idea for it. The runner leaves the entry `queued`.
+- `not-comparable` or `undecidable` (in any scenario): the runner leaves the entry `queued`; never shelve the idea for it. Read `reason`: a floor reason (missing, stale, origin changed, no pixel floor) needs `perf-ab --aa`; population drift between arms or a session with no data needs only a rerun. `undecidable` has a timing result but no usable pixel verdict.
 - `error`, or any interrupted run: the entry stays `queued` for the next night, and two such runs in a row stop the night. Usually the stack failed, but a candidate-specific failure (an unresolvable `--base` or `--cand`, a refused pin) repeats every night: if the same entry fails twice, set it back to `idea` and fix it.
 
 Record each owner answer with `ledger decide <id> accepted|rejected|shelved --reason "<text>"` and commit the ledger entry, so the next session does not retry a decided idea.
