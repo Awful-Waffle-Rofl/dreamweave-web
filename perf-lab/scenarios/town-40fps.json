@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "town-40fps",
+  "teleport": "@teleloc 0xA9B30010 [34.67 169.39 93.77] 0.8823 0 0 -0.4708",
+  "heading": 56.17,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.9533,
+    "dayGroup": 15,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "509": 1,
+        "921": 1,
+        "5773": 1,
+        "25578": 1,
+        "1000063": 1,
+        "1000080": 1,
+        "1000086": 1,
+        "1000240": 1
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "stage",
+    "buildId": "2a42695889ef",
+    "at": "2026-12-04T22:32:05.508Z"
+  }
+}

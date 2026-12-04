@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "town-object-draw-submit",
+      "statement": "The 534 server-object draws cost about 5 ms of 17 ms per-frame work at the owner's town-40fps view, almost all in render.submit; batching or merging object draws should cut it.",
+      "evidence": [
+        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)"
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["town-40fps"],
+      "screen": "objects.hidden",
+      "status": "idea"
+    }
+  ]
+}
