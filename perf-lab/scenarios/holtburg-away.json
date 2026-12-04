@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "holtburg-away",
+  "teleport": "@teleloc 0xA8B5000B [36 60 28] -0.8315 0 0 -0.5556",
+  "heading": 292.5,
+  "pitch": -8,
+  "cameraDistance": 12,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-03T00:00:00.000Z"
+  },
+  "notes": "holtburg-town-view's spot turned 180 degrees (compass 292.5, west-northwest), away from the town."
+}
