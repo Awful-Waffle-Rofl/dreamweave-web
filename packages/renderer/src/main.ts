@@ -131,6 +131,7 @@ import { stripOlthoiSuffix } from './chat/OlthoiSuffix.js';
 import { deathTransition } from './player/deathTransition.js';
 import { clearTargetOnTeleport } from './player/teleportTargetClear.js';
 import { applyOwnFirstSpawn } from './player/ownFirstSpawn.js';
+import { runActionEmote } from './player/ActionEmote.js';
 import { applyLoginSpellbookFilters, spellbookFilterPayload } from './network/spellbookFilterWire.js';
 import { applyDescriptionSkill, applySkillUpdate } from './network/skillState.js';
 import { channelBroadcastToShow } from './chat/ChannelBroadcastLine.js';
@@ -4949,7 +4950,7 @@ async function main() {
   /** Callback to send GameAction.IdentifyObject to ACE server */
   let sendIdentifyAction: ((guid: number, reappraise?: boolean) => void) | null = null;
   /** Callback to send GameAction.CastTargetedSpell/CastUntargetedSpell to ACE server */
-  let sendCastSpellAction: ((spellId: number, targetGuid: number | null) => void) | null = null;
+  let sendCastSpellAction: ((spellId: number, targetGuid: number | null, enterMagic?: boolean) => void) | null = null;
   /** Callback to send a GameAction to ACE server (generic — set in ACE connection block) */
   /** Sends one GameAction; false when the inventory-request gate refused it (CORE.17.k.c.a.a) — nothing went out. */
   let sendGameAction: ((actionType: GameActionType, payload: Uint8Array) => boolean) | null = null;
@@ -15498,11 +15499,20 @@ async function main() {
     // SendUseDoneEvent(None) — so any cast in flight at death is dead too.
     pendingCastHooks.__clearPendingCasts = (): void => pendingCasts.clear();
 
-    // Wire up spell casting for ACE server — auto-switches to Magic mode if needed
-    sendCastSpellAction = (spellId: number, targetGuid: number | null) => {
+    // Wire up spell casting for ACE server. Retail casts only in magic mode
+    // (ClientCombatSystem::OnAction @ 0056d890 hands the spell actions to
+    // HandleMagicAction only then; the spellcasting bar exists only then), so a
+    // cast outside it sends nothing and changes no stance. `enterMagic` is the
+    // dev probes' (__castSpell / __ac.castSpell) own switch into magic mode:
+    // the player's keys and the automation (AgentApi.enterMagicForCast) never
+    // pass it.
+    sendCastSpellAction = (spellId: number, targetGuid: number | null, enterMagic = false) => {
       if (combatController.mode !== CombatMode.Magic) {
-        // Retail casts only from the spellcasting bar, which exists only in
-        // magic mode; a mode the client refuses (no caster) is no cast.
+        if (!enterMagic) {
+          console.log(`[AC] Cast ignored: spell ${spellId} - not in magic mode (retail casts only in magic mode)`);
+          return;
+        }
+        // A mode the client refuses (no caster) is no cast.
         if (!sendChangeCombatMode(CombatMode.Magic)) {
           console.log(`[AC] Cast suppressed: spell ${spellId} — magic mode refused`);
           return;
@@ -15526,7 +15536,7 @@ async function main() {
 
     // Debug: expose spell casting for console testing
     exposeDebugGlobal('__castSpell', (spellId: number, targetGuid: number | null = null) => {
-      sendCastSpellAction!(spellId, targetGuid);
+      sendCastSpellAction!(spellId, targetGuid, true);
     });
 
     // Override onCharacterCreated to send to ACE server
@@ -19063,6 +19073,8 @@ async function main() {
         cast: (spellId, target) => {
           // The spell bar / spellbook's own cast (component, target and compatibility checks included).
           if (!magicController.knownSpells.some((s) => s.id === spellId)) return false;
+          // Retail casts only in magic mode: AgentApi enters it first (enterMagicForCast); a cast from outside it is refused here.
+          if (combatController.mode !== CombatMode.Magic) return false;
           selectGuid(target ?? myPlayerGuid ?? aceCharGuid ?? 0);
           // A target the client could not select (it is gone) is no cast: the spell bar would cast at whatever
           // is selected, yourself included ("You cannot cast this spell upon yourself", 2026-10-10).
@@ -20415,6 +20427,10 @@ async function main() {
                       if (!table) return null;
                       return sequenceRootVelocity(table, pm.currentStyleId || table.defaultStyle, st, (id) => pm.loadAnimation(id));
                     };
+                    // CMotionInterp::jump @ 00528780: the jump release ends a MoveTo (use-walk, door / portal
+                    // approach, melee charge) before jump_is_allowed, a refused jump included; the same cancel a
+                    // movement key-down does (onTakeControlFromServer), so it does not resume on landing.
+                    animController.onCancelMoveTo = () => stopPlayerMoveTo('input');
                     // CommenceJump / DoJump refusals: the retail 0x1a lines.
                     animController.onJumpRefused = (code) => {
                       const notice = jumpRefusalNotice(code);
@@ -20911,21 +20927,26 @@ async function main() {
     // an ACTION-class command (0x10000000) runs StopCompletely first — the
     // lists clear, autorun ends, the body stops and a stopped MoveToState
     // goes out — then the emote plays and its own movement event follows.
-    cameraController.takeControlFromServer();
-    stopCompletelyImpl(stopCompletelyDeps);
-    if (animController) animController.playEmote(motion);
-    if (movementSync) {
-      const lbX = Math.floor(playerWorldX / 192) & 0xFF;
-      const lbY = Math.floor(playerWorldZ / 192) & 0xFF;
-      movementSync.sendSoulEmoteMotion(motion, {
-        worldX: playerWorldX, worldZ: playerWorldZ, groundY: currentFeetY(), // GAP.7 — was the jump offset (~0), i.e. underground
-        playerYaw: cameraController.playerYaw,
-        landblock: playerInDungeon ? dungeonLandblockId : ((lbX << 24) | (lbY << 16) | 0xFFFF) >>> 0,
-        localX: playerWorldX - lbX * 192, localY: playerWorldZ - lbY * 192, localZ: playerWorldY,
-        inDungeon: playerInDungeon, surfaceCell: currentSurfaceCellId,
-        onGround: !isPlayerAirborne, // GAP.7 — real contact state for ACE fall physics
-      }, cameraController.isRunning);
-    }
+    runActionEmote({
+      takeControlFromServer: () => cameraController.takeControlFromServer(),
+      stopCompletely: () => stopCompletelyImpl(stopCompletelyDeps),
+      // CMotionInterp::DoInterpretedMotion @ 00528360 refuses an Action-class command with no ground contact, silently.
+      hasContact: () => !isPlayerAirborne,
+      play: (m) => { if (animController) animController.playEmote(m); },
+      send: (motion) => {
+        if (!movementSync) return;
+        const lbX = Math.floor(playerWorldX / 192) & 0xFF;
+        const lbY = Math.floor(playerWorldZ / 192) & 0xFF;
+        movementSync.sendSoulEmoteMotion(motion, {
+          worldX: playerWorldX, worldZ: playerWorldZ, groundY: currentFeetY(), // GAP.7 - was the jump offset (~0), i.e. underground
+          playerYaw: cameraController.playerYaw,
+          landblock: playerInDungeon ? dungeonLandblockId : ((lbX << 24) | (lbY << 16) | 0xFFFF) >>> 0,
+          localX: playerWorldX - lbX * 192, localY: playerWorldZ - lbY * 192, localZ: playerWorldY,
+          inDungeon: playerInDungeon, surfaceCell: currentSurfaceCellId,
+          onGround: !isPlayerAirborne, // GAP.7 - real contact state for ACE fall physics
+        }, cameraController.isRunning);
+      },
+    }, motion);
   };
 
   // BUG.keybind-use-closest-corpse — the command table lives in input/ActionDispatch.ts (tests run
@@ -20935,6 +20956,7 @@ async function main() {
     ui: gameUI,
     camera: cameraController,
     emoteMotion: (id) => emoteMotionForAction.get(id),
+    inMagicMode: () => combatController.mode === CombatMode.Magic,
     triggerEmote: (motion) => triggerEmoteMotion(motion),
     useItemShortcut: (slot, use) => useItemShortcut(slot, use),
     createShortcut: () => {
@@ -22810,7 +22832,7 @@ async function main() {
     /** Frame-pacing telemetry: simulated vs wall time (see frameStats above). */
     frameStats: () => ({ ...frameStats }),
     castSpell: (spellId: number, targetGuid: number | null) => {
-      if (sendCastSpellAction) sendCastSpellAction(spellId, targetGuid);
+      if (sendCastSpellAction) sendCastSpellAction(spellId, targetGuid, true);
       else console.warn('[AC] sendCastSpellAction not available (not in ACE mode?)');
     },
     useObject: (guid: number) => { if (sendUseAction) sendUseAction(guid); },

@@ -7815,6 +7815,36 @@ export class AgentApi {
     return { ok: false, message: `${s.name} not cast${tg && tg !== this.host.self()?.guid ? ` at ${this.nameOf(tg)}` : ''}: ${note}` };
   }
 
+  /** How long a cast waits for the server to put you in magic mode (the stance change it asked for) before giving up (ms). */
+  static readonly MAGIC_MODE_WAIT_MS = 5000;
+  /**
+   * A cast from outside magic mode asks for magic mode first and goes out only once the server has taken it: the
+   * client's mode is magic AND the mode the server last reported is magic (the stance change itself, AgentSelf.serverMode;
+   * a host that reports none is trusted on the client's mode). Never a fixed timer. A change already asked for (the
+   * attack path's own switch, a toggle) is waited for the same way, not asked again. `refused` says why not (the client
+   * refuses magic mode, or the server did, which puts the client back out of it, or it did not answer in
+   * MAGIC_MODE_WAIT_MS).
+   */
+  private async enterMagicForCast(): Promise<{ refused: string | null; waitedMs: number }> {
+    const settled = (): boolean => { const me = this.host.self(); return me?.combatMode === 'magic' && (!me.serverMode || me.serverMode === 'magic'); };
+    if (settled()) return { refused: null, waitedMs: 0 };
+    const t0 = this.host.now();
+    let entered = this.host.self()?.combatMode === 'magic';
+    if (!entered) {
+      const no = this.host.combatModeRefusal?.('magic');
+      if (no) return { refused: no, waitedMs: 0 };
+      this.host.setCombatMode('magic');
+    }
+    const noCaster = (): string => (this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)');
+    for (let w = 0; w < AgentApi.MAGIC_MODE_WAIT_MS / 100; w++) {
+      if (settled()) return { refused: null, waitedMs: this.host.now() - t0 };
+      if (this.host.self()?.combatMode === 'magic') entered = true;
+      else if (entered) return { refused: `the server refused magic mode${noCaster()}`, waitedMs: this.host.now() - t0 };
+      await sleep(100);
+    }
+    return { refused: `the server didn't put you in magic mode in ${AgentApi.MAGIC_MODE_WAIT_MS / 1000} s${noCaster()}`, waitedMs: this.host.now() - t0 };
+  }
+
   /** Casts asked for and not yet answered (yours sent together): each waits for the one before (waitNotBusy). */
   private castCallsOpen = 0;
   /** One cast; `info` (the repeat's) learns whether it went out and what came back, and can stop it before it goes. */
@@ -7903,7 +7933,11 @@ export class AgentApi {
     // 2026-10-19 16:11:35Z); the same spells cast a few seconds later landed.
     const airWaited = this.host.bodyInAir?.() ? await this.waitLanded() : 0;
     if (this.host.bodyInAir?.()) return { ok: false, message: `${s.name} not cast: you are still in the air after ${(airWaited / 1000).toFixed(1)} s (a jump or a fall): the server refuses a cast in the air ("You can't do that while in the air!"). Cast once you land` };
-    const busyWaited = busyWaited0 + airWaited;
+    // The cast's own step into magic mode: the client's spell keys no longer enter it for you (retail casts only in
+    // magic mode, ClientCombatSystem::OnAction @ 0056d890), and the host's cast refuses outside it.
+    const modeWait = await this.enterMagicForCast();
+    if (modeWait.refused) return { ok: false, message: `${s.name} not cast: ${modeWait.refused}` };
+    const busyWaited = busyWaited0 + airWaited + modeWait.waitedMs;
     // It may have died while we waited.
     if (tg) { const why = gone(tg); if (why) return { ok: false, targetGone: true, message: why }; }
     // Or moved out of reach while we waited (the range was checked before the wait): said here, not sent for the bare
