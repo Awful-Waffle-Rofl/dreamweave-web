@@ -168,7 +168,7 @@ describe('BUG.main-chat-shows-error-lines-in-retail — command feedback targets
     expect(spewRows()[0]).toBe(SAY_NO_TEXT);
   });
 
-  it('a type-0 command confirmation (DoConsent @ 368840) follows the source window too', () => {
+  it('a type-0 command confirmation (DoConsent @ 0057dda0) follows the source window too', () => {
     onSend = () => reply(CONSENT_ON, 0);
     typeInFloaty(3, '@consent on');
     expect(count(floatyLog(3), CONSENT_ON)).toBe(1);
