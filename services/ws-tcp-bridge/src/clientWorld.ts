@@ -341,7 +341,7 @@ export const PORTAL_TRIGGERS = ['use', 'walk_in'] as const;
 export const PORTAL_USE_HELD = ['stale', 'busy', 'decided'] as const;
 /** The renderer's MOVE_TO_ENDS (telemetry/PortalUseReporter.ts) and MOVE_TO_PHASES (controllers/MoveToManager.ts). */
 export const PORTAL_MOVE_ENDS = [
-  'arrived', 'superseded', 'input', 'teleport', 'death', 'teardown', 'target_gone', 'too_far', 'cancelled', 'failed',
+  'arrived', 'superseded', 'input', 'jump', 'teleport', 'death', 'teardown', 'target_gone', 'too_far', 'cancelled', 'failed',
   'running', 'not_started',
 ] as const;
 export const PORTAL_MOVE_PHASES = ['move', 'turn', 'turn_wait', 'no_progress', 'no_contact', 'target_wait'] as const;

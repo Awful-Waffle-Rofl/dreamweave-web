@@ -113,7 +113,7 @@ import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
 import { StepSmoother, updateLocalStepLag } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
-import { CharacterAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
+import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
 import { eventToCode } from './input/KeybindRegistry.js';
 import { wheelZoomDirections } from './ui/MouseTurningDefaults.js';
@@ -132,6 +132,7 @@ import { deathTransition } from './player/deathTransition.js';
 import { clearTargetOnTeleport } from './player/teleportTargetClear.js';
 import { applyOwnFirstSpawn } from './player/ownFirstSpawn.js';
 import { runActionEmote } from './player/ActionEmote.js';
+import { agentHostCast } from './agent/agentHostCast.js';
 import { applyLoginSpellbookFilters, spellbookFilterPayload } from './network/spellbookFilterWire.js';
 import { applyDescriptionSkill, applySkillUpdate } from './network/skillState.js';
 import { channelBroadcastToShow } from './chat/ChannelBroadcastLine.js';
@@ -438,7 +439,7 @@ import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
 import { selfHitUnderRay } from './world/PickOcclusion.js';
 import { WorldHoverFind } from './controllers/WorldHoverFind.js';
-import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken } from './controllers/CombatModeChange.js';
+import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
@@ -15507,31 +15508,29 @@ async function main() {
     // the player's keys and the automation (AgentApi.enterMagicForCast) never
     // pass it.
     sendCastSpellAction = (spellId: number, targetGuid: number | null, enterMagic = false) => {
-      if (combatController.mode !== CombatMode.Magic) {
-        if (!enterMagic) {
-          console.log(`[AC] Cast ignored: spell ${spellId} - not in magic mode (retail casts only in magic mode)`);
-          return;
-        }
-        // A mode the client refuses (no caster) is no cast.
-        if (!sendChangeCombatMode(CombatMode.Magic)) {
-          console.log(`[AC] Cast suppressed: spell ${spellId} — magic mode refused`);
-          return;
-        }
-        // The cast waits for the server to take the mode: GDLE and the AC1999
-        // server refuse one with only an ActionCancelled (the client is then
-        // back in the old mode), and a cast sent anyway fails
-        // (MagicGeneralFailure, BUG.ac1999-magic-mode-refused).
-        const castGate = {
-          mode: () => combatController.mode,
-          waiting: () => unconfirmedCombatMode.waiting,
-          schedule: (fn: () => void, ms: number) => { setTimeout(fn, ms); },
-          cast: () => sendCastAction(spellId, targetGuid),
-          suppressed: () => console.log(`[AC] Cast suppressed: spell ${spellId} — not in magic mode (the server refused it)`),
-        };
-        setTimeout(() => castOnceMagicTaken(castGate, 500), 500);
-      } else {
-        sendCastAction(spellId, targetGuid);
+      const route = castRoute(combatController.mode, enterMagic);
+      if (route === 'send') { sendCastAction(spellId, targetGuid); return; }
+      if (route === 'ignore') {
+        console.log(`[AC] Cast ignored: spell ${spellId} - not in magic mode (retail casts only in magic mode)`);
+        return;
       }
+      // A mode the client refuses (no caster) is no cast.
+      if (!sendChangeCombatMode(CombatMode.Magic)) {
+        console.log(`[AC] Cast suppressed: spell ${spellId} — magic mode refused`);
+        return;
+      }
+      // The cast waits for the server to take the mode: GDLE and the AC1999
+      // server refuse one with only an ActionCancelled (the client is then
+      // back in the old mode), and a cast sent anyway fails
+      // (MagicGeneralFailure, BUG.ac1999-magic-mode-refused).
+      const castGate = {
+        mode: () => combatController.mode,
+        waiting: () => unconfirmedCombatMode.waiting,
+        schedule: (fn: () => void, ms: number) => { setTimeout(fn, ms); },
+        cast: () => sendCastAction(spellId, targetGuid),
+        suppressed: () => console.log(`[AC] Cast suppressed: spell ${spellId} — not in magic mode (the server refused it)`),
+      };
+      setTimeout(() => castOnceMagicTaken(castGate, 500), 500);
     };
 
     // Debug: expose spell casting for console testing
@@ -19070,19 +19069,15 @@ async function main() {
         cancelAttack: () => { sendGameAction?.(GameActionType.CancelAttack, new Uint8Array(0)); },
         // ACCWeenieObject::attackInProgress (CommenceAttack → AttackDone): every use and item move is refused meanwhile.
         attacking: () => inventoryRequests.attackInProgress,
-        cast: (spellId, target) => {
-          // The spell bar / spellbook's own cast (component, target and compatibility checks included).
-          if (!magicController.knownSpells.some((s) => s.id === spellId)) return false;
-          // Retail casts only in magic mode: AgentApi enters it first (enterMagicForCast); a cast from outside it is refused here.
-          if (combatController.mode !== CombatMode.Magic) return false;
-          selectGuid(target ?? myPlayerGuid ?? aceCharGuid ?? 0);
-          // A target the client could not select (it is gone) is no cast: the spell bar would cast at whatever
-          // is selected, yourself included ("You cannot cast this spell upon yourself", 2026-10-10).
-          if (target !== null && (selectedObjectId() >>> 0) !== (target >>> 0)) return false;
-          agentPrimeMoveState();
-          castPresses.during('agent', () => gameUI['spellCallbacks'].onCastSpell?.(spellId));
-          return true;
-        },
+        cast: agentHostCast({
+          knownSpell: (id) => magicController.knownSpells.some((s) => s.id === id),
+          mode: () => combatController.mode,
+          selfGuid: () => myPlayerGuid ?? aceCharGuid ?? 0,
+          select: (guid) => selectGuid(guid),
+          selectedId: () => selectedObjectId(),
+          prime: () => agentPrimeMoveState(),
+          press: (id) => castPresses.during('agent', () => gameUI['spellCallbacks'].onCastSpell?.(id)),
+        }),
         // The server answered an agent cast "You don't know that spell!" (GDLE / AC1999 WERROR_MAGIC_UNLEARNED_SPELL,
         // SpellcastingManager TryBeginCast's IsSpellKnown check): the mirror held a spell the server's book doesn't.
         // Dropped from the mirror (not from the server's spell bars), so nothing casts it again; MagicUpdateSpell
@@ -20405,7 +20400,17 @@ async function main() {
                   if (motionTableId) {
                     playerAnimated = new AnimatedEntity(playerModel, worldPortalDb);
                     const ok = playerAnimated.initFromMotionTable(motionTableId);
-                    animController = new CharacterAnimController(playerAnimated.motionManager);
+                    // CMotionInterp::jump @ 00528780: the jump release ends a MoveTo (use-walk, door / portal approach, melee
+                    // charge) before jump_is_allowed, a refused jump included, so it does not resume on landing. Its own
+                    // stop reason, 'jump', tells it from a movement key-down's in the portal telemetry. CommenceJump /
+                    // DoJump refusals: the retail 0x1a lines.
+                    animController = createLocalPlayerAnimController(playerAnimated.motionManager, {
+                      cancelMoveTo: () => stopPlayerMoveTo('jump'),
+                      jumpRefused: (code) => {
+                        const notice = jumpRefusalNotice(code);
+                        if (notice) raiseClientNotice(gameUI, notice);
+                      },
+                    });
                     animController.setStance(MotionStance.NonCombat);
                     // BUG.local-movement-ignores-links — the body moves by the
                     // offset its sequence produces each physics step (start /
@@ -20426,15 +20431,6 @@ async function main() {
                       const table = pm.activeMotionTable;
                       if (!table) return null;
                       return sequenceRootVelocity(table, pm.currentStyleId || table.defaultStyle, st, (id) => pm.loadAnimation(id));
-                    };
-                    // CMotionInterp::jump @ 00528780: the jump release ends a MoveTo (use-walk, door / portal
-                    // approach, melee charge) before jump_is_allowed, a refused jump included; the same cancel a
-                    // movement key-down does (onTakeControlFromServer), so it does not resume on landing.
-                    animController.onCancelMoveTo = () => stopPlayerMoveTo('input');
-                    // CommenceJump / DoJump refusals: the retail 0x1a lines.
-                    animController.onJumpRefused = (code) => {
-                      const notice = jumpRefusalNotice(code);
-                      if (notice) raiseClientNotice(gameUI, notice);
                     };
                     // GAP.9 — feed the player's CombatManeuverTable so attack
                     // swings resolve through the real DAT data (see
@@ -20956,7 +20952,7 @@ async function main() {
     ui: gameUI,
     camera: cameraController,
     emoteMotion: (id) => emoteMotionForAction.get(id),
-    inMagicMode: () => combatController.mode === CombatMode.Magic,
+    inMagicMode: () => isMagicMode(combatController.mode),
     triggerEmote: (motion) => triggerEmoteMotion(motion),
     useItemShortcut: (slot, use) => useItemShortcut(slot, use),
     createShortcut: () => {

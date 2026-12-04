@@ -7838,8 +7838,10 @@ export class AgentApi {
     const noCaster = (): string => (this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)');
     for (let w = 0; w < AgentApi.MAGIC_MODE_WAIT_MS / 100; w++) {
       if (settled()) return { refused: null, waitedMs: this.host.now() - t0 };
-      if (this.host.self()?.combatMode === 'magic') entered = true;
-      else if (entered) return { refused: `the server refused magic mode${noCaster()}`, waitedMs: this.host.now() - t0 };
+      // A self() that is momentarily null (a frame with no position yet) is no verdict: keep waiting.
+      const mode = this.host.self()?.combatMode;
+      if (mode === 'magic') entered = true;
+      else if (mode !== undefined && entered) return { refused: `the server refused magic mode${noCaster()}`, waitedMs: this.host.now() - t0 };
       await sleep(100);
     }
     return { refused: `the server didn't put you in magic mode in ${AgentApi.MAGIC_MODE_WAIT_MS / 1000} s${noCaster()}`, waitedMs: this.host.now() - t0 };

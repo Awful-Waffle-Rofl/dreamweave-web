@@ -3,15 +3,15 @@
  * release ends an active MoveTo (a use-walk, a door / portal approach, a melee charge) whether or not the jump is
  * then allowed (ClientCombatSystem::DoJump @ 0056b110 calls it only with a charge pending: the release).
  *
- * The real CharacterAnimController and the real MoveToManager, wired as main.ts wires them
- * (animController.onCancelMoveTo = () => stopPlayerMoveTo('input'): MoveToManager.cancelMoveTo). The MoveTo pauses
+ * The real MoveToManager and the controller main.ts builds: createLocalPlayerAnimController, whose required
+ * cancelMoveTo hook main.ts gives stopPlayerMoveTo('jump') (MoveToManager.cancelMoveTo). The MoveTo pauses
  * while airborne and resumes on landing (MoveToManager.useTime's contact gate), so an uncancelled MoveTo walks on
  * toward a target the server has already stopped pursuing: the control test below shows that failure is reachable.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
-import { CharacterAnimController, JumpError } from '../packages/renderer/src/animation/CharacterAnimController.js';
+import { CharacterAnimController, JumpError, createLocalPlayerAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import {
@@ -38,10 +38,8 @@ function rig(opts: { wired?: boolean; playing?: number } = {}) {
     motion: opts.playing !== undefined ? opts.playing : ck(MotionCommand.Ready),
     stance: ck(MotionCommand.Ready), styleKey: STYLE,
   };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const cac = new CharacterAnimController(mm as any);
   const refused: number[] = [];
-  cac.onJumpRefused = (code) => refused.push(code);
+  let cancel: () => void = () => {};
   const s = { pos: { x: 0, y: 0, z: 0 }, heading: 0, st: readyMotion(), t: 0, air: false, ended: 0 };
   const host: MoveToHost = {
     position: () => s.pos, heading: () => s.heading, setHeading: (h) => { s.heading = h; },
@@ -56,7 +54,13 @@ function rig(opts: { wired?: boolean; playing?: number } = {}) {
     now: () => s.t,
   };
   const mgr = new MoveToManager(host);
-  if (opts.wired !== false) cac.onCancelMoveTo = () => mgr.cancelMoveTo(); // main.ts: stopPlayerMoveTo('input')
+  cancel = () => mgr.cancelMoveTo(); // main.ts: stopPlayerMoveTo('jump')
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mmAny = mm as any;
+  // The unwired control is the bare controller (what main.ts built before the cancel existed).
+  const cac = opts.wired === false
+    ? Object.assign(new CharacterAnimController(mmAny), { onJumpRefused: (code: number) => { refused.push(code); } })
+    : createLocalPlayerAnimController(mmAny, { cancelMoveTo: () => cancel(), jumpRefused: (code) => refused.push(code) });
   const params: MovementParams = { ...defaultMovementParams(), flags: 0x1ee0f | MoveFlag.CanCharge, distanceToObject: 0.6 };
   mgr.moveToPosition({ x: 0, y: 30, z: 0 }, params);
   /** One 20 ms frame: the MoveTo drives the body while it has contact. */

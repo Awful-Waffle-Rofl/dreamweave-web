@@ -12,6 +12,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
+import { castRoute, isMagicMode } from '../packages/renderer/src/controllers/CombatModeChange.ts';
+import { agentHostCast } from '../packages/renderer/src/agent/agentHostCast.ts';
+import { CombatMode } from '../packages/shared/src/index.ts';
 import { buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import type { MonsterTableRow } from '../packages/renderer/src/agent/macro/combatPlan.ts';
 import EOL from '../packages/renderer/src/agent/macro/monsters/eol.ts';
@@ -49,9 +52,20 @@ function serverStance(host: FakeHost, o: { delayMs?: number; refuse?: boolean } 
     }
     return host.me;
   };
-  // main.ts's agent host cast: retail casts only in magic mode, so a cast from outside it is refused, nothing sent.
-  const cast = host.cast;
-  host.cast = (id, t) => { if (host.me.combatMode !== 'magic') return false; rec.castAt.push(host.now()); return cast(id, t); };
+  // The agent host's cast as main.ts builds it (agent/agentHostCast.ts): retail casts only in magic mode, so a cast from
+  // outside it is refused and nothing is sent. Only the deps are the fake's.
+  const send = host.cast;
+  let target: number | null = null;
+  const gated = agentHostCast({
+    knownSpell: () => true,
+    mode: () => (host.me.combatMode === 'magic' ? CombatMode.Magic : CombatMode.NonCombat),
+    selfGuid: () => host.me.guid,
+    select: (g) => { host.select(g); },
+    selectedId: () => host.target ?? 0,
+    prime: () => {},
+    press: (id) => { rec.castAt.push(host.now()); send(id, target); },
+  });
+  host.cast = (id, t) => { target = t; return gated(id, t); };
   return rec;
 }
 
@@ -204,5 +218,43 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('Auto Fight still casts from a no
     expect(host.sent.indexOf('mode magic')).toBeGreaterThanOrEqual(0);
     expect(host.sent.indexOf('mode magic')).toBeLessThan(host.sent.findIndex((x) => x.startsWith('cast ')));
     expect(rec.castAt[0]).toBeGreaterThanOrEqual(rec.modeAt[0] + 900); // not before the server's stance
+  });
+});
+
+// The agent host's cast and the send's route, as main.ts uses them (agent/agentHostCast.ts, castRoute / isMagicMode).
+
+describe('the cast gate main.ts shares with these tests', () => {
+  const modes = [CombatMode.NonCombat, CombatMode.Melee, CombatMode.Missile, CombatMode.Magic];
+  it('only Magic is magic mode', () => {
+    expect(modes.map(isMagicMode)).toEqual([false, false, false, true]);
+  });
+  it('sendCastSpellAction routes: magic sends; outside it ignores, unless a dev probe asks to enter magic mode', () => {
+    expect(modes.map((m) => castRoute(m, false))).toEqual(['ignore', 'ignore', 'ignore', 'send']);
+    expect(modes.map((m) => castRoute(m, true))).toEqual(['enter-magic', 'enter-magic', 'enter-magic', 'send']);
+  });
+  const deps = (mode: CombatMode, sel = { v: 0 }, log: string[] = []) => ({
+    knownSpell: (id: number) => id === 6,
+    mode: () => mode,
+    selfGuid: () => 0x50000001,
+    select: (g: number) => { sel.v = g; log.push(`select ${g.toString(16)}`); },
+    selectedId: () => sel.v,
+    prime: () => { log.push('prime'); },
+    press: (id: number) => { log.push(`press ${id}`); },
+  });
+  it('the agent host cast outside magic mode sends nothing, selects nothing, primes nothing', () => {
+    for (const m of [CombatMode.NonCombat, CombatMode.Melee, CombatMode.Missile]) {
+      const log: string[] = [];
+      expect(agentHostCast(deps(m, { v: 0 }, log))(6, null)).toBe(false);
+      expect(log).toEqual([]);
+    }
+  });
+  it('in magic mode it selects, primes and presses; an unknown spell or an unselectable target is no cast', () => {
+    const log: string[] = [];
+    expect(agentHostCast(deps(CombatMode.Magic, { v: 0 }, log))(6, null)).toBe(true);
+    expect(log).toEqual(['select 50000001', 'prime', 'press 6']);
+    expect(agentHostCast(deps(CombatMode.Magic))(7, null)).toBe(false);
+    const gone = deps(CombatMode.Magic);
+    gone.select = () => {}; // the client could not select it
+    expect(agentHostCast(gone)(6, 0x80000001)).toBe(false);
   });
 });

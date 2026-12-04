@@ -321,3 +321,22 @@ export function combatModeOfStance(stance: number): CombatMode | null {
   const name = modeOfStance(stance);
   return name === null ? null : { peace: CombatMode.NonCombat, melee: CombatMode.Melee, missile: CombatMode.Missile, magic: CombatMode.Magic }[name];
 }
+
+/**
+ * The client's combat mode is Magic: ClientCombatSystem::OnAction @ 0056d890 hands the spell actions to
+ * HandleMagicAction @ 0056a6e0 only then. The one test the spell-key dispatcher (ActionDispatch.inMagicMode), the
+ * cast send (castRoute) and the agent host's cast (agentHostCast) all read.
+ */
+export function isMagicMode(mode: CombatMode): boolean {
+  return mode === CombatMode.Magic;
+}
+
+/**
+ * What a cast does at the send (main.ts sendCastSpellAction): in magic mode it goes out; outside it nothing is sent and
+ * no stance changes (retail casts only in magic mode), except for the dev probes (`enterMagic`: __castSpell /
+ * __ac.castSpell), which ask for magic mode first and cast once the server has taken it (castOnceMagicTaken).
+ */
+export function castRoute(mode: CombatMode, enterMagic: boolean): 'send' | 'enter-magic' | 'ignore' {
+  if (isMagicMode(mode)) return 'send';
+  return enterMagic ? 'enter-magic' : 'ignore';
+}
