@@ -114,6 +114,10 @@ Read `NOTICE.md` for what this fork is and is not.
   live run happens only when the cost is of a kind the census cannot see, using that section's one-line table, in
   its own worktree and account, in the background with a time budget; the full `measure-perf --ratchet` and
   `perf-soak` run once per batch, not per PR.
+- Overnight perf experiments follow `docs/perf-lab.md`: a backlog entry needs cost evidence (an ablation, profile
+  or phase result, never a count), each candidate is built and reviewed in its own worktree, `tools/perf-lab.ts
+  night` measures queued candidates through `perf-ab` one at a time, and the owner accepts or rejects each card from
+  the morning report. Never wrap a perf-lab or perf-ab run in `flock`: the live children take the lock themselves.
 - Some gfx code budgets its per-frame work by wall time (the horizon ring builds against a 2 ms budget), so a
   Node render of the same scene is not deterministic unless the clock is virtual: two draw-census runs differed by
   1-2 `dw-horizon-sector` draws until `tools/lib/draw-census-lib.ts` replaced `performance.now` during a run [obs
