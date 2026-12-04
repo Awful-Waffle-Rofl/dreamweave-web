@@ -17,7 +17,7 @@ import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave
 import { NULL_ENV, type GfxReflectables, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { WaterBlockSummary } from '../packages/renderer/src/dreamweave/gfx/water/contract.js';
-import { WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
+import { WATER_MIRROR_CLIP_LIFT_M, WATER_MIRROR_FREE_AFTER_MS, WATER_MIRROR_HYSTERESIS, WATER_MIRROR_SCALE } from '../packages/renderer/src/dreamweave/gfx/water/constants.js';
 import {
   createMirrorDummy, WATER_MIRROR_LEVERS, WATER_MIRROR_MIN_SCORE, WATER_MIRROR_QUARTER_SCALE, WATER_MIRROR_VISIBLE_OFF,
   WATER_MIRROR_REFINE, WATER_MIRROR_VISIBLE_ON, WaterMirror, type MirrorUniformSink, type WaterTerrainSource,
@@ -369,6 +369,62 @@ describe('water mirror pass: every compile rejected', () => {
       expect(s.mirror.report(), `frame ${f}`).toMatchObject({ reason: 'error', pendingCompiles: 0, rendered: false });
     }
     expect([s.r.renders.length, s.uniforms.mirrorOn.value]).toEqual([0, 0]);
+  });
+});
+
+describe('water mirror pass: land at exactly H (the shore-flicker fix, 2026-12-03)', () => {
+  /** The world plane the mirror camera's near clip (clip z >= -w) keeps the positive side of, normalized. */
+  function nearClipPlane(cam: THREE.Camera): THREE.Vector4 {
+    const m = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).elements;
+    // Rows 2 and 3 of the column-major clip matrix: z + w >= 0.
+    const v = new THREE.Vector4(m[2] + m[3], m[6] + m[7], m[10] + m[11], m[14] + m[15]);
+    return v.multiplyScalar(1 / Math.hypot(v.x, v.y, v.z));
+  }
+
+  /** Every carrier render's camera, copied (the mirror reuses one camera). */
+  function captureCameras(s: ReturnType<typeof setup>): THREE.PerspectiveCamera[] {
+    const seen: THREE.PerspectiveCamera[] = [];
+    const render = s.r.render.bind(s.r);
+    s.r.render = (scene, camera) => { seen.push((camera as THREE.PerspectiveCamera).clone()); render(scene, camera); };
+    return seen;
+  }
+
+  it('the near clip plane is horizontal and lifted WATER_MIRROR_CLIP_LIFT_M above H; the reflection stays about H', async () => {
+    expect(WATER_MIRROR_CLIP_LIFT_M).toBeGreaterThan(0.01); // well clear of float rounding at view distances
+    expect(WATER_MIRROR_CLIP_LIFT_M).toBeLessThan(0.5); // land one retail height step (2 m) up still reflects
+    const s = setup();
+    const cams = captureCameras(s);
+    let f = await warm(s);
+    s.mirror.before(s.ctx(f++)); s.mirror.after();
+    expect(cams).toHaveLength(1);
+    const pl = nearClipPlane(cams[0]);
+    expect(Math.abs(pl.x)).toBeLessThan(1e-9);
+    expect(Math.abs(pl.z)).toBeLessThan(1e-9);
+    expect(pl.y).toBeGreaterThan(0); // keeps what is above
+    expect(-pl.w / pl.y).toBeCloseTo(0 + WATER_MIRROR_CLIP_LIFT_M, 6); // RIVER's H is 0
+    expect(cams[0].position.y).toBeCloseTo(-20, 9); // the camera at 20 reflected about H = 0, not about the lifted plane
+    expect(s.uniforms.mirrorH.value).toBe(0);
+  });
+
+  it('over a slow pan, land exactly on H is clipped on every frame (never decided by rounding), land 2 m up is kept', async () => {
+    const s = setup();
+    const cams = captureCameras(s);
+    let f = await warm(s);
+    const n = 40;
+    for (let i = 0; i < n; i++) {
+      const yaw = -0.03 + (0.06 * i) / (n - 1);
+      const cam = mainCamera([0, 20, 0], [150 * Math.cos(yaw), 0.3 * Math.sin(i), 150 * Math.sin(yaw)]);
+      s.mirror.before(s.ctx(f++, { camera: cam })); s.mirror.after();
+    }
+    expect(cams).toHaveLength(n);
+    for (const cam of cams) {
+      const pl = nearClipPlane(cam);
+      for (const x of [40, 100, 180]) for (const z of [-15, 0, 15]) {
+        // Signed world distance from the clip plane: negative is clipped. Unlifted, land on H sat at 0 (on the plane).
+        expect(pl.x * x + pl.y * 0 + pl.z * z + pl.w).toBeLessThan(-0.5 * WATER_MIRROR_CLIP_LIFT_M);
+        expect(pl.x * x + pl.y * 2 + pl.z * z + pl.w).toBeGreaterThan(1.5);
+      }
+    }
   });
 });
 
