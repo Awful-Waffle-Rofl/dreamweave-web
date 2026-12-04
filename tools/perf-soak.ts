@@ -34,7 +34,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { resolve } from 'node:path';
 import type { ConsoleMessage, Page } from 'playwright';
-import { REPO, adminCommand, enterWorld, healthSignals } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, healthSignals, sessionArgs } from './lib/game-session.ts';
 import { frameStats, hostSummary, sampleHost, sessionBudgetBreaches, soakCharacterName, type FrameStats, type SampleHost } from './perf-soak-lib.ts';
 import { hostContention, parsePs, processTree, type HostContention } from './gpu-queue-lib.mjs';
 
@@ -91,7 +91,7 @@ async function settleTeleport(page: Page, cmd: string): Promise<void> {
 }
 
 // A dedicated probe account on a fresh DB has no character yet.
-const { browser, page } = await enterWorld({ gpu: GPU, createCharacter: soakCharacterName(process.env.AC_ACCOUNT), role: 'perf', needsStaff: true });
+const { browser, page } = await enterWorld({ gpu: GPU, attach: sessionArgs().attach, createCharacter: soakCharacterName(process.env.AC_ACCOUNT), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 await cdp.send('Performance.enable');
 // Our own browser process, asked of the browser itself. Picking "the"

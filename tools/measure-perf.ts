@@ -685,7 +685,7 @@ async function main() {
     console.log(`[perf] navigating ${URL}`);
     await claimAccountOrExit({ url: URL }, browser, !!ATTACH);
     await page.goto(URL, { waitUntil: 'domcontentloaded' });
-    await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; }); // opt-in (AC_DW_FILES_DIR), DreamWeave edition only
+    await importDreamWeaveFilesIfRequested(page, { attached: ATTACH }).catch(async (e) => { await browser.close().catch(() => {}); throw e; }); // opt-in (AC_DW_FILES_DIR), DreamWeave edition only
   } else {
     console.log('[perf] attached tab is already in world — skipping navigation');
   }
