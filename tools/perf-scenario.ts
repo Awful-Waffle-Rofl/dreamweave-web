@@ -54,7 +54,7 @@ export function cmdImport(file: string, dir = SCENARIO_DIR): string {
 }
 
 export function formatReport(rep: PinReport): string[] {
-  return rep.checks.map((c) => `${c.ok ? 'ok  ' : 'FAIL'} ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
+  return rep.checks.map((c) => `${c.ok ? 'ok  ' : 'FAIL'} ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}${c.reason ? ` (${c.reason})` : ''}`);
 }
 
 async function cmdGoto(name: string): Promise<number> {

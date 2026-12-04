@@ -171,6 +171,8 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
+import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -4254,7 +4256,7 @@ async function main() {
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
-  let gfxForReport: { get(): { active: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
+  let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
   cameraController.onMovementEvent = () => {
@@ -6821,6 +6823,8 @@ async function main() {
     // previous character's items (ObjectCreates repopulate on re-enter).
     playerState.inventory.clear();
     playerState.equipment.clear();
+    // /perfview's staff read: the server removes a false IsPsr / IsAdmin bool instead of sending it, so the next character must not inherit them.
+    playerIsPsrLead = clearStaffFlags(playerState);
     // BUG.spellbook-stale-char-switch — the spellbook is per character; the next one's
     // PlayerDescription refills it (a macro cast a previous character's spell: 0x03FE).
     magicController.clear();
@@ -11870,10 +11874,9 @@ async function main() {
         // both default to false/off until the first change broadcast.
         const initialAdvocate = desc.propertiesBool.get(PropertyBool.IsAdvocate);
         if (initialAdvocate !== undefined) playerState.isAdvocate = initialAdvocate;
-        const initialPsr = desc.propertiesBool.get(PropertyBool.IsPsr);
-        if (initialPsr !== undefined) playerState.isPsr = initialPsr;
-        // PlayerDesc::PlayerIsPSRLead @ 00592fe0 — IsAdmin (0x2c) / IsArch (0x2d).
-        playerIsPsrLead = !!desc.propertiesBool.get(PropertyBool.IsAdmin) || !!desc.propertiesBool.get(PropertyBool.IsArch);
+        // Each login is authoritative for the staff flags: a missing IsPsr means false, not "keep the last character's".
+        // The returned playerIsPsrLead is PlayerDesc::PlayerIsPSRLead @ 00592fe0 (IsAdmin 0x2c or IsArch 0x2d).
+        playerIsPsrLead = applyStaffFlagsFromDesc(playerState, desc);
         playerState.seedSpellComponentsRequired(desc.propertiesBool.get(PropertyBool.SpellComponentsRequired));
 
         // Float → HealthRate / StaminaRate / ManaRate. Mirror of
@@ -16136,6 +16139,25 @@ async function main() {
       // AGENT.vtank-window: /automation opens the VirindiTank-style window; /automation panel, the docked panel.
       // AGENT.vtank-window: VirindiTank's /vt commands, handled by the automation window's model.
       // AGENT.hosted-mcp-connector: /automation pair|unpair|claude connects Claude (its own allowlist, on the bridge).
+      // DreamWeave fork, perf lab: /perfview save <name> downloads the current view as a scenario; ?diag=1 pages and staff only, otherwise not recognised.
+      if (perfViewChatHandled(message, {
+        isStaff: () => playerState.isPsr || playerIsPsrLead, // the same staff read as the retail commands' isPsr (PlayerDesc IsAdmin / IsArch / IsPsr)
+        diagnosticsOn,
+        read: () => readCaptureState({
+          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, skybox,
+          serverObjects: serverObjectManager, viewer: () => ({ x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 }),
+          location: window.location, buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+        }),
+        now: () => new Date(),
+        download: (fileName, text) => {
+          const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+          const a = document.createElement('a');
+          a.href = url; a.download = fileName;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 0);
+        },
+        print: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+      })) return;
       if (guardPairingChat(pairingChat)(message)) return; // DreamWeave fork: /automation pair|unpair|claude, off without automation
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
       // Mag-Tools' /mt, where the automation is (elsewhere /mt stays retail's unknown command).

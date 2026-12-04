@@ -16,6 +16,8 @@ Live-run prerequisite: the seeds use the `high` preset, whose Very High environm
 
 `goto` judges a pure read (`readPinsTask`) taken after frames have run, never the setters' own answers, and counts arrival only when the server has the player in the target cell within 2 m of the target x/y.
 
+Capture a view from the live client: type `/perfview save <name>` (a `?diag=1` page, or a staff account without it); the browser downloads `dwscene-<name>.json`, which `import` below takes unchanged. The capture records `pins.degmul` and `pins.renderAdapt` as the lab's deterministic defaults (1 and 0), or the page's `?degmul=` / `?renderAdapt=` when present, not live adaptive-degrade state; `preset` is the player's chosen preset (a frame-time shed is noted in chat, not recorded); and a first-person, overhead or orbited camera is saved with a note, because replay always uses the default third-person camera. `source.capturedFrom` is `stage` for the stage host, `local` for localhost and private addresses, else `prod` (the schema has no other value).
+
 ```
 npx tsx tools/perf-scenario.ts list
 npx tsx tools/perf-scenario.ts check [name|--all]     # offline

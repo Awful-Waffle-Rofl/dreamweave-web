@@ -18,6 +18,7 @@ import { GFX_PRESET_ORDER, type GfxPreset } from '../../packages/renderer/src/dr
 import { TIER_ROWS } from '../../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { acHeadingFromQuaternion, acHeadingToYaw } from '../../packages/renderer/src/scene/AcHeading.ts';
 import { cameraZoomToJs } from './camera-pins.ts';
+import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
 
@@ -83,8 +84,8 @@ export interface PerfScenario {
   /** Camera pitch in degrees, + = looking up, 0 = the retail default view: written to CameraController.pitch and read back after frames have run. */
   pitch: number;
   /**
-   * Camera boom in metres. The pin resets the zoom and zooms out by wheel notches until the boom is AT OR PAST this value, so the
-   * result is the first notch at or beyond it, never short of it. 0 = the default boom (no notches). When retail's far limit stops the
+   * Camera boom in metres. The pin resets the zoom, sets the pitch, then zooms out by wheel notches until the boom is AT OR PAST this value
+   * (retail's far limit depends on the pitch, so the pitch goes first), so the result is the first notch at or beyond it, never short of it. 0 = the default boom (no notches). When retail's far limit stops the
    * zoom short of the asked value the pin FAILS (it is not silently accepted).
    */
   cameraDistance: number;
@@ -354,7 +355,8 @@ export interface PinState {
   errors: string[];
 }
 
-export interface PinCheck { pin: string; want: unknown; got: unknown; ok: boolean }
+/** `reason` names a known cause of a failed check (cameraDistance: 'far-limit' = the boom is past what retail's far limit allows at the pinned pitch). */
+export interface PinCheck { pin: string; want: unknown; got: unknown; ok: boolean; reason?: string }
 export interface PinReport { held: boolean; checks: PinCheck[]; state: PinState }
 
 /** How close (metres, landblock-local) the server's position must be to the teleport target. */
@@ -374,7 +376,7 @@ export function atTeleportTarget(teleport: string, pos: PinState['position']): b
 export function judgePins(s: PerfScenario, st: PinState): PinReport {
   const rows = scenarioTierRows(s);
   const checks: PinCheck[] = [];
-  const add = (pin: string, want: unknown, got: unknown, ok: boolean): void => { checks.push({ pin, want, got, ok }); };
+  const add = (pin: string, want: unknown, got: unknown, ok: boolean, reason?: string): void => { checks.push(reason === undefined || ok ? { pin, want, got, ok } : { pin, want, got, ok, reason }); };
   add('errors', [], st.errors, st.errors.length === 0);
   add('position', s.teleport, st.position, atTeleportTarget(s.teleport, st.position));
   add('preset', s.preset, st.preset, st.preset === s.preset);
@@ -398,7 +400,8 @@ export function judgePins(s: PerfScenario, st: PinState): PinReport {
   add('dayGroup', g, st.group, st.group?.pinned === true && (typeof g === 'number' ? st.group.index === g : st.group.name === g));
   const wantVisible = (total: number): number => (s.pins.skyEmitters === 'hidden' ? 0 : total);
   add('skyEmitters', s.pins.skyEmitters, st.sky, st.sky !== null && st.sky.visible === wantVisible(st.sky.total));
-  add('cameraDistance', s.cameraDistance, st.boom, typeof st.boom === 'number' && st.boom >= s.cameraDistance - 1e-6);
+  const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - 1e-6;
+  add('cameraDistance', s.cameraDistance, st.boom, boomOk, typeof st.boom === 'number' && s.cameraDistance > farLimitBoom((s.pitch * Math.PI) / 180) ? 'far-limit' : undefined);
   add('heading', s.heading, st.yaw, st.yaw !== null && Math.abs(wrapPi(st.yaw - yawForCompass(s.heading))) < 1e-3);
   add('pitch', s.pitch, st.pitch === null ? null : (st.pitch * 180) / Math.PI, st.pitch !== null && Math.abs((st.pitch * 180) / Math.PI - s.pitch) < 0.1);
   return { held: checks.every((c) => c.ok), checks, state: st };
@@ -473,7 +476,7 @@ export function applyPinsJs(s: PerfScenario): string {
   step('dayGroup', () => dbg.pinDayGroup(${JSON.stringify(s.pins.dayGroup)}));
   step('skyEmitters', () => pinSky(${JSON.stringify(s.pins.skyEmitters)}));
   step('timeOfDay', () => dbg.freezeTimeOfDay(${JSON.stringify(s.pins.timeOfDay)}));
-  step('camera', () => { ${cameraZoomToJs(s.cameraDistance)}; const c = ac.cameraController;
+  step('camera', () => { ${cameraZoomToJs(s.cameraDistance, (s.pitch * Math.PI) / 180)}; const c = ac.cameraController;
     c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify((s.pitch * Math.PI) / 180)})); });
   step('heading', () => dbg.setPlayerYaw(${JSON.stringify(yawForCompass(s.heading))}));
   const r = readPins(); r.errors = errors; return r;

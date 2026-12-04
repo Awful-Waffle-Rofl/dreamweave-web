@@ -15,10 +15,16 @@
 /** Ask for this to mean "as far as retail lets the camera go". */
 export const ZOOM_FARTHEST = 1000;
 
-/** Page JS: reset to the default boom, then zoom out notch by notch toward `distance`. Returns the boom length. */
-export function cameraZoomToJs(distance: number): string {
+/**
+ * Page JS: reset to the default boom, then zoom out notch by notch toward `distance`. Returns the boom length.
+ * `pitchRad` (optional) is written after the reset and BEFORE the zoom loop: retail's far limit is `boom * cos(orbitElevation) <= CAMERA_FAR_LIMIT`
+ * with orbitElevation = DEFAULT_VIEWER_ELEVATION - pitch (RetailCamera.ts), so the reachable boom depends on the pitch and resetZoom leaves pitch 0
+ * (about 10.44 m at most); a view captured at a negative pitch can hold a longer boom.
+ */
+export function cameraZoomToJs(distance: number, pitchRad?: number): string {
   return '(() => { const c = window.__ac && window.__ac.cameraController; if (!c) return null;'
     + ' c.resetZoom();'
+    + (pitchRad === undefined ? '' : ` c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify(pitchRad)}));`)
     + ` for (let i = 0; i < 200 && c.cameraDistance < ${distance}; i++) {`
     + ' const before = c.cameraDistance; c.zoomBy(1); if (c.cameraDistance === before) break; }'
     + ' return c.cameraDistance; })()';
