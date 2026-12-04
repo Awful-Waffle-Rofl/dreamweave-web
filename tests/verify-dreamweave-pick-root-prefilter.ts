@@ -19,9 +19,13 @@ import * as THREE from 'three';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import {
-  flatTree, PICK_PREFILTER_DREAMWEAVE_DEFAULT, pickPrefilterStats, rootMayBeHit, setPickPrefilterOverride,
+  CHURN_CLEAN_RESET, CHURN_COOLDOWN, CHURN_STREAK, flatTree, PICK_PREFILTER_DREAMWEAVE_DEFAULT, pickPrefilterStats, rootListBuilds, rootMayBeHit, setPickPrefilterOverride,
 } from '../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';
+import { restoreHeldAttachments, takeHeldAttachments } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { formatRatchet } from '../tools/lib/draw-census-lib.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 
 const perfSwitchOnForPickPrefilter = (i: { search: string; dreamWeave: boolean; urlOverrides: boolean }): boolean =>
@@ -246,23 +250,29 @@ describe('PERF.hover-pick-prefilter - the flat lists follow structure changes', 
   const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
 
   it('a mesh added deep in a cached tree is found; removed, it is not', () => {
+    // CHURN_CLEAN_RESET clean calls after each change keep the churn guard out of it (a change per step is not churn)
+    const settled = (r: THREE.Object3D): boolean => {
+      const a = rootMayBeHit(r, raycaster);
+      for (let k = 0; k < CHURN_CLEAN_RESET; k++) expect(rootMayBeHit(r, raycaster)).toBe(a);
+      return a;
+    };
     const root = new THREE.Group(); root.position.set(5, 0, 0);
     const a = new THREE.Group(); const b = new THREE.Group();
     root.add(a); a.add(b);
     const off = onRay(); root.add(off);
     root.updateMatrixWorld(true);
-    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    expect(settled(root)).toBe(false);
     const m = onRay(); m.position.set(-5, 0, 0);
     b.add(m);
     root.updateMatrixWorld(true);
-    expect(rootMayBeHit(root, raycaster)).toBe(true);
+    expect(settled(root)).toBe(true);
     expect(flatTree(root)).toContain(m);
     b.remove(m);
-    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    expect(settled(root)).toBe(false);
     b.add(m); // a removed-then-readded node
-    expect(rootMayBeHit(root, raycaster)).toBe(true);
+    expect(settled(root)).toBe(true);
     m.removeFromParent();
-    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    expect(settled(root)).toBe(false);
   });
 
   it('a subtree added under a cached tree brings its own descendants; a node moved between roots follows', () => {
@@ -349,5 +359,106 @@ describe('PERF.hover-pick-prefilter - the switch', () => {
     expect(perfSwitchOnForPickPrefilter({ search: '', dreamWeave: true, urlOverrides: false })).toBe(true);
     expect(perfSwitchOnForPickPrefilter({ search: '', dreamWeave: false, urlOverrides: false })).toBe(false);
     expect(perfSwitchOnForPickPrefilter({ search: '?pickprefilter=0', dreamWeave: true, urlOverrides: false })).toBe(false);
+  });
+});
+
+describe('PERF.hover-pick-prefilter - review fixes', () => {
+  const box = (): THREE.Mesh => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.geometry.computeBoundingSphere(); return m; };
+
+  it('a held item carried across appearance rebuilds does not keep the replaced roots alive', async () => {
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
+    // the held copy (WieldedItemVisual: a `wielded_*` child of a part) that outlives every rebuild
+    const held = new THREE.Group(); held.name = 'wielded_1'; held.add(box());
+    const makeRoot = (): THREE.Group => {
+      const root = new THREE.Group(); const part = new THREE.Group(); part.name = 'part_0';
+      part.add(box()); root.add(part); root.position.set(0, 50, 0); return root;
+    };
+    let current = makeRoot();
+    current.children[0].add(held);
+    const refs: WeakRef<THREE.Object3D>[] = [];
+    const N = 50;
+    for (let i = 0; i < N; i++) {
+      current.updateMatrixWorld(true);
+      rootMayBeHit(current, raycaster); // lists the held copy under this root
+      refs.push(new WeakRef(current));
+      const next = makeRoot();
+      restoreHeldAttachments(next, takeHeldAttachments(current)); // the appearance rebuild (ServerObjectManager ~:1950-2030)
+      current = next;
+    }
+    rootMayBeHit(current, raycaster);
+    for (let k = 0; k < 5; k++) { gc(); await new Promise((r) => setTimeout(r, 0)); }
+    const alive = refs.filter((r) => r.deref() !== undefined).length;
+    expect(held.parent?.parent).toBe(current);
+    expect(alive).toBe(0);
+  });
+
+  it('a churning root goes to three for a cooldown instead of rebuilding every pick, with the same hits', () => {
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
+    const root = new THREE.Group(); const part = new THREE.Group(); root.add(part); part.add(box());
+    root.updateMatrixWorld(true);
+    let kept = 0;
+    const PICKS = 300;
+    for (let f = 0; f < PICKS; f++) {
+      const fx = box(); fx.position.set(0, 40, 0); part.add(fx); // an effect added and removed every frame
+      root.updateMatrixWorld(true);
+      if (rootMayBeHit(root, raycaster)) kept++;
+      if (f % 2 === 0) expect(rootMayBeHit(root, raycaster)).toBe(true); // a second pick in the same frame (a click): clean
+      expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0); // the box on the ray: never skippable
+      part.remove(fx);
+    }
+    expect(kept).toBe(PICKS);
+    // about CHURN_STREAK - 1 builds per cooldown cycle, not one per pick
+    expect(CHURN_STREAK).toBeLessThan(CHURN_COOLDOWN);
+    expect(rootListBuilds(root)).toBeLessThan(PICKS / 10); // not a build per pick, whatever the constants say
+    expect(rootListBuilds(root)).toBeGreaterThan(0);
+    // churn stops: back to the filtered path after the cooldown, one build, then skipped while off the ray
+    root.position.set(0, 80, 0); root.updateMatrixWorld(true);
+    for (let f = 0; f < CHURN_COOLDOWN + 5; f++) rootMayBeHit(root, raycaster);
+    const b = rootListBuilds(root);
+    for (let f = 0; f < 10; f++) expect(rootMayBeHit(root, raycaster)).toBe(false);
+    expect(rootListBuilds(root)).toBe(b);
+  });
+
+  it('a raycast override assigned to a node after its list was built is honoured', () => {
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
+    const root = new THREE.Group(); const marker = new THREE.Group(); root.add(marker);
+    root.updateMatrixWorld(true);
+    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    marker.raycast = (_r: THREE.Raycaster, out: THREE.Intersection[]) => { out.push({ distance: 3, point: new THREE.Vector3(), object: marker } as THREE.Intersection); };
+    expect(raycaster.intersectObject(root, true).length).toBe(1);
+    expect(rootMayBeHit(root, raycaster)).toBe(true);
+  });
+
+  it('a SkinnedMesh is always a candidate (its raycast is not filtered)', () => {
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
+    raycaster.camera = CAMERA;
+    const g = new THREE.BoxGeometry(1, 1, 1);
+    const n = g.attributes.position.count;
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Array(n * 4).fill(0), 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Array(n * 4).fill(0).map((_, i) => (i % 4 === 0 ? 1 : 0)), 4));
+    const sm = new THREE.SkinnedMesh(g, new THREE.MeshBasicMaterial());
+    const bone = new THREE.Bone(); sm.add(bone); sm.bind(new THREE.Skeleton([bone]));
+    const root = new THREE.Group().add(sm);
+    root.updateMatrixWorld(true);
+    expect(rootMayBeHit(root, raycaster)).toBe(true);
+    expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0);
+    root.position.set(0, 90, 0); root.updateMatrixWorld(true);
+    expect(rootMayBeHit(root, raycaster)).toBe(true); // off the ray, still handed to three
+    expect(raycaster.intersectObject(root, true)).toEqual([]);
+  });
+
+  it('the census ratchet labels matrixWalk visits as a count, not time, and nothing else', () => {
+    const text = formatRatchet({
+      verdict: 'mixed', mismatch: [],
+      rises: [{ path: 'classic/h6/matrixWalk/visits', baseline: 1, current: 2 }, { path: 'classic/h6/draws', baseline: 1, current: 2 }],
+      falls: [{ path: 'classic/h7/matrixWalk/visits', baseline: 3, current: 2 }],
+    } as never);
+    expect(text.split('\n')).toEqual([
+      'RISE  classic/h6/matrixWalk/visits: 1 -> 2 (nodes visited: a count, not time)',
+      'RISE  classic/h6/draws: 1 -> 2',
+      'FALL  classic/h7/matrixWalk/visits: 3 -> 2 (nodes visited: a count, not time)',
+    ]);
   });
 });

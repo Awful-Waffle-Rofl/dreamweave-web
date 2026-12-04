@@ -30,6 +30,8 @@ const HEADINGS = arg('headings', '6,7,8').split(',').map(Number);
 const LDD = Number(arg('ldd', '8'));
 /** --cold: render the frame before each timed pick (one variant per frame, rotating), as the live loop does. */
 const COLD = argv.includes('--cold');
+/** --churn K: K visible roots get a child added and removed every frame (an effect attached and dropped) before the pick. */
+const CHURN = Number(arg('churn', '0'));
 if (RAY !== 'miss' && RAY !== 'hover') throw new Error('--ray miss|hover');
 
 const log = console.log.bind(console);
@@ -208,6 +210,9 @@ if (MODE === 'ab') for (const k of Object.keys(variants)) if (k !== 'stock' && k
 /** a plain traversal of the whole scene (every node touched once): a cache-evicting stand-in for render */
 let touched = 0;
 function touchScene(): void { scene.traverse((o) => { touched += o.matrixWorld.elements[12] > 0 ? 1 : 0; }); }
+const churnRoots = [...som.getAllObjects().values()].filter((o) => o.mesh && o.mesh.visible).slice(0, CHURN).map((o) => o.mesh!);
+const churnFx = churnRoots.map(() => new THREE.Object3D());
+function churn(): void { for (let i = 0; i < churnRoots.length; i++) { churnRoots[i].add(churnFx[i]); churnRoots[i].remove(churnFx[i]); } }
 const res: Record<string, number[]> = {};
 for (const k of Object.keys(variants)) res[k] = [];
 const counts: Record<string, number[]> = {};
@@ -231,6 +236,7 @@ for (let rep = 0; rep < 3; rep++) {
         // the live order: the frame's walk and render, then ONE pick (caches as the frame left them)
         if (!argv.includes('--norender')) { scene.matrixWorldAutoUpdate = false; world.sceneManager.render(); scene.matrixWorldAutoUpdate = true; }
         if (argv.includes('--touch')) touchScene();
+        churn();
         const k = order[f % order.length];
         const t = now(); variants[k](); res[k].push(us(t));
         frames++;
@@ -261,5 +267,5 @@ const cm: Record<string, number> = {};
 for (const [k, v] of Object.entries(counts)) cm[k] = median(v);
 gfx.installation.uninstall(); clock.uninstall();
 const saving = Math.round((m.stock - m.prefilter) * 10) / 10;
-log(JSON.stringify({ mode: MODE, ray: RAY, cold: COLD, frames, mismatches, mediansUs: m, savingUs: saving, savingPct: Math.round(1000 * saving / m.stock) / 10, prefilterStats: pickPrefilterStats, counts: cm }, null, 1));
+log(JSON.stringify({ mode: MODE, ray: RAY, cold: COLD, churn: churnRoots.length, frames, mismatches, mediansUs: m, savingUs: saving, savingPct: Math.round(1000 * saving / m.stock) / 10, prefilterStats: pickPrefilterStats, counts: cm }, null, 1));
 process.exit(0);
