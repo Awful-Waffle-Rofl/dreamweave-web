@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { CONTROL_SHELL_NAME_SOURCE, furnitureClipControlTask, isControlShellName, type ControlCapture } from '../tools/lib/furniture-clip-control.js';
+import { CONTROL_SHELL_NAME_SOURCE, SPREAD_MAX_DELTA, SPREAD_MAX_DEPTH_PX, furnitureClipControlTask, inPunchVerdict, isControlShellName, type ControlCapture } from '../tools/lib/furniture-clip-control.js';
 import { portalPunchMarkMaterial } from '../packages/renderer/src/world/PortalPunch.js';
 
 const W = 8, H = 8;
@@ -25,7 +25,14 @@ function fakePage(opts: { throwOnGrab?: number; throwOnMask?: boolean; leakInPun
   const otherStatic = named('staticinst_01000123');
   const punch = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), portalPunchMarkMaterial());
   punch.name = 'punch';
-  scene.add(punch);
+  const punchGroup = new THREE.Group();
+  punchGroup.name = 'portal_punch'; // world/PortalPunch.ts
+  punchGroup.add(punch);
+  scene.add(punchGroup);
+  // The mark material on a mesh outside a punch group is not a punch.
+  const stray = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), portalPunchMarkMaterial());
+  stray.name = 'stray';
+  scene.add(stray);
   const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
   let clip = true;
   let frame = new Uint8Array(W * H * 4);
@@ -132,8 +139,30 @@ describe('furniture clip positive control', () => {
     expect(r.diffInPunch).toBe(1);
     // (4, 4): 3 px from the nearest unmasked pixel (x or y = 1), 4 px from the outside change at (3, 0).
     expect(r.inPunch).toEqual([{ x: 4, y: 4, d: 10, edge: 3, near: 4 }]);
+    expect(r.inPunchMax).toEqual({ d: 10, edge: 3, near: 4, noNear: 0 });
+    expect(inPunchVerdict(r).ok).toBe(false); // delta 10 > 2
     expect(r.inPunchBeyondEdge).toEqual({ 1: 1, 2: 1, 4: 0, 8: 0, 16: 0, 32: 0 });
     expectRestored(p);
+  });
+
+  it('an in-punch change with nothing changed outside: near none (-1), and the verdict fails it', () => {
+    const p = fakePage({ leakInPunch: true });
+    const r = run(p, false); // the shell covers the outside pixel: only the in-punch pixel changes
+    expect([r.diffOutPunch, r.diffInPunch]).toEqual([0, 1]);
+    expect(r.inPunch).toEqual([{ x: 5, y: 0, d: 200, edge: 1, near: -1 }]);
+    expect(r.inPunchMax).toEqual({ d: 200, edge: 1, near: 0, noNear: 1 });
+    expect(inPunchVerdict(r).why.join(' ')).toMatch(/no outside change/);
+    expectRestored(p);
+  });
+
+  it('the verdict: shallow small in-punch changes next to an outside change pass as spread; deep, large or orphan ones fail', () => {
+    const none = { 1: 0, 2: 0, 4: 0, 8: 0, 16: 0, 32: 0 };
+    const spread = { diffInPunch: 55, inPunchBeyondEdge: { ...none, 1: 40, 2: 20, 4: 6 }, inPunchMax: { d: SPREAD_MAX_DELTA, edge: SPREAD_MAX_DEPTH_PX, near: 6, noNear: 0 } };
+    expect(inPunchVerdict(spread)).toEqual({ ok: true, why: [] });
+    expect(inPunchVerdict({ ...spread, diffInPunch: 0 }).ok).toBe(true);
+    expect(inPunchVerdict({ ...spread, inPunchBeyondEdge: { ...spread.inPunchBeyondEdge, 8: 1 } }).ok).toBe(false);
+    expect(inPunchVerdict({ ...spread, inPunchMax: { ...spread.inPunchMax, d: SPREAD_MAX_DELTA + 1 } }).ok).toBe(false);
+    expect(inPunchVerdict({ ...spread, inPunchMax: { ...spread.inPunchMax, noNear: 1 } }).ok).toBe(false);
   });
 
   it('shells kept: the shell covers the furniture and the clip changes nothing', () => {

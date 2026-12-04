@@ -76,6 +76,7 @@ function restoreOwn(m: THREE.Material): void {
 /** Put back every material a throwing draw left clipped (the frame start: no draw is in flight). */
 export function restoreLeakedFurnitureStencil(): number {
   const n = clippedNow.size;
+  if (n === 0) return 0; // the per-frame case: nothing leaked, nothing allocated
   for (const m of [...clippedNow]) restoreOwn(m);
   return n;
 }
@@ -113,7 +114,9 @@ function after(this: THREE.Object3D): void {
   const h = hooks.get(this);
   const m = h?.material;
   if (!h || !m) return;
-  restoreOwn(m);
+  // Only while the material still holds this clip: after a leak was healed (restoreLeakedFurnitureStencil), the
+  // mesh's stale `material` must not write the old saved values over the material's current ones.
+  if (clippedNow.has(m)) restoreOwn(m);
   h.material = null;
 }
 

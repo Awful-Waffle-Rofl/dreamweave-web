@@ -42,6 +42,11 @@ export interface ControlCapture {
   inPunch: Array<{ x: number; y: number; d: number; edge: number; near: number }>;
   /** In-punch changed pixels deeper than R px inside the mask (the mask eroded by R), R = 1, 2, 4, 8, 16, 32. */
   inPunchBeyondEdge: Record<string, number>;
+  /**
+   * Over EVERY in-punch changed pixel (not only the listed 400): the largest delta, depth in the mask and distance to
+   * an outside change, and how many have no outside change at all (near -1: nothing outside changed).
+   */
+  inPunchMax: { d: number; edge: number; near: number; noNear: number };
   callsBefore: number; callsAfter: number; statsAfter: unknown; indoorView: boolean;
   before: string; after: string;
 }
@@ -72,9 +77,10 @@ export function furnitureClipControlTask(o: { hideShells: boolean }): string {
     window.acDebug.setFurnitureClip(true); reseed(); sm.render(); window.acDebug.setFurnitureClip(false); reseed(); sm.render();
     const a = grab(false), b = grab(true), c = grab(false);
     // The punch mask.
+    // A punch-mark mesh: under a 'portal_punch' group (world/PortalPunch.ts) and drawing the mark pass.
     const isMark = (m) => !!m && m.stencilWrite && m.stencilFunc === 519 && m.stencilZPass === 7681 && (m.stencilWriteMask & 0x80) !== 0;
     const marks = [];
-    sm.scene.traverseVisible((x) => { if (x.isMesh && (Array.isArray(x.material) ? x.material.some(isMark) : isMark(x.material))) marks.push(x); });
+    sm.scene.traverseVisible((x) => { if (x.isMesh && x.parent && x.parent.name === 'portal_punch' && (Array.isArray(x.material) ? x.material.some(isMark) : isMark(x.material))) marks.push(x); });
     let mask = null;
     if (marks.length > 0) {
       const markMat = Array.isArray(marks[0].material) ? marks[0].material.find(isMark) : marks[0].material;
@@ -107,6 +113,7 @@ export function furnitureClipControlTask(o: { hideShells: boolean }): string {
     }
     // In-punch detail: Chebyshev distance fields by BFS (mask edge inward; outside changes outward).
     const n = w * h, inPunch = [], beyond = { 1: 0, 2: 0, 4: 0, 8: 0, 16: 0, 32: 0 };
+    const inMax = { d: 0, edge: 0, near: 0, noNear: 0 };
     if (mask !== null && inP > 0) {
       const bfs = (seed) => {
         const dist = new Int32Array(n).fill(-1), q = new Int32Array(n); let qh = 0, qt = 0;
@@ -128,10 +135,12 @@ export function furnitureClipControlTask(o: { hideShells: boolean }): string {
         if (!inMask(i)) continue;
         const d = delta(i); if (!d) continue;
         for (const R of [1, 2, 4, 8, 16, 32]) if (edge[i] > R) beyond[R]++;
+        inMax.d = Math.max(inMax.d, d); inMax.edge = Math.max(inMax.edge, edge[i]);
+        if (near[i] < 0) inMax.noNear++; else inMax.near = Math.max(inMax.near, near[i]);
         if (inPunch.length < 400) inPunch.push({ x: i % w, y: (i / w) | 0, d, edge: edge[i], near: near[i] });
       }
     }
-    return { w, h, diff, diffInPunch: inP, inPunch, inPunchBeyondEdge: beyond, diffOutPunch: diff - inP, maxD, sameModeRepeatDiff: repeat,
+    return { w, h, diff, diffInPunch: inP, inPunch, inPunchBeyondEdge: beyond, inPunchMax: inMax, diffOutPunch: diff - inP, maxD, sameModeRepeatDiff: repeat,
       punchMarks: marks.length, punchMaskPixels: maskPx, shellsHidden: hidden.length,
       callsBefore: a.calls, callsAfter: b.calls, statsAfter: b.stats, indoorView: sm.indoorView !== null, before: a.png, after: b.png };
   } finally {
@@ -139,4 +148,25 @@ export function furnitureClipControlTask(o: { hideShells: boolean }): string {
     window.acDebug.setFurnitureClip(true);
   }
 }`);
+}
+
+/** In-punch changes the control accepts as a screen-space pass's spread (live High, 2026-12-04: SSAO, maxD 1-2). */
+export const SPREAD_MAX_DEPTH_PX = 8;
+export const SPREAD_MAX_DELTA = 2;
+
+/**
+ * The control's verdict on a capture's in-punch changes. None: fine. Otherwise they pass only as screen-space spread
+ * of the legit outside change: none deeper than SPREAD_MAX_DEPTH_PX inside the mask, none larger than
+ * SPREAD_MAX_DELTA, and every one with an outside change to have spread from. An in-punch change with nothing
+ * changed outside is furniture drawing differently inside the punch: a bug signature.
+ */
+export function inPunchVerdict(c: Pick<ControlCapture, 'diffInPunch' | 'inPunchBeyondEdge' | 'inPunchMax'>): { ok: boolean; why: string[] } {
+  const why: string[] = [];
+  if (c.diffInPunch === 0) return { ok: true, why };
+  const m = c.inPunchMax;
+  if (m.noNear > 0) why.push(`${m.noNear} in-punch change(s) with no outside change (near none): furniture draws differently inside the punch`);
+  const deep = c.inPunchBeyondEdge[String(SPREAD_MAX_DEPTH_PX)] ?? 0;
+  if (deep > 0) why.push(`${deep} in-punch change(s) deeper than ${SPREAD_MAX_DEPTH_PX} px inside the mask`);
+  if (m.d > SPREAD_MAX_DELTA) why.push(`in-punch max delta ${m.d} > ${SPREAD_MAX_DELTA}`);
+  return { ok: why.length === 0, why };
 }

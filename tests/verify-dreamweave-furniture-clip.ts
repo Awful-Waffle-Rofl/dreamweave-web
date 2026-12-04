@@ -151,6 +151,18 @@ describe('furniture clip: per-draw stencil on shared materials', () => {
     expect(own()).toEqual(defaults);
     expect(drawStencil([u.group]).get('lu_furniture')!.test).toBe(false); // the unclipped cell in the same material
     expect(restoreLeakedFurnitureStencil()).toBe(0);
+    // After a healed leak the clipped mesh still names the material from the throwing draw. Its owner then changes
+    // the material, the cell is unclipped, and the mesh draws: that draw must not write the old saved values back.
+    throwOnce = true;
+    expect(() => renderer.render(scene, cam())).toThrow('material hook');
+    safeSyncFurnitureClip(true, reg);
+    expect(own()).toEqual(defaults);
+    mat.stencilRef = 7;
+    setCellStencilClip(a.group, false);
+    renderer.render(scene, cam());
+    expect(mat.stencilRef).toBe(7);
+    setCellStencilClip(a.group, true);
+    mat.stencilRef = 0;
     syncFurnitureClip(false, reg);
   });
 

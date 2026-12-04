@@ -37,7 +37,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { frozenTask, hideParticlesTask, restoreParticlesTask } from './lib/inline-ab.ts';
-import { furnitureClipControlTask, type ControlCapture } from './lib/furniture-clip-control.ts';
+import { furnitureClipControlTask, inPunchVerdict, type ControlCapture } from './lib/furniture-clip-control.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
@@ -113,6 +113,30 @@ const writePng = (name: string, dataUrl: string): string => {
 const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
 const shots: Shot[] = [];
 let code = 0;
+/** The page's gfx choice before the probe changed it (chosen preset and its effects), put back on every exit. */
+let gfxSnap: { chosen: string; chosenEffects: Record<string, boolean> } | null = null;
+let restored: Promise<void> | null = null;
+/**
+ * Put the page back: particles, clip, clock, wall cull, the gfx choice (not persisted, as the probe never persisted)
+ * and waterMirrorFullRate. That switch has no getter, so it goes back to the shipped default (off, renderEvery 2);
+ * the probe turns it on for every preset. Runs once, from the finally and from SIGINT / SIGTERM.
+ */
+function restorePage(): Promise<void> {
+  restored ??= (async () => {
+    await page.evaluate(restoreParticlesTask()).catch(() => {});
+    await page.evaluate(`(() => { try { window.acDebug.setFurnitureClip(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
+    if (MODE === 'control') await page.evaluate('(() => { try { window.acDebug.setDoorwayRectCull(true); } catch {} })()').catch(() => {});
+    await page.evaluate(`(() => {
+      const ac = window.__ac, snap = ${JSON.stringify(gfxSnap)};
+      if (snap) { ac.gfx.setPreset(snap.chosen, { persist: false, clearOverrides: true }); ac.gfx.setEffects(snap.chosenEffects, { persist: false }); }
+      if (ac.gfxDebug && typeof ac.gfxDebug.set === 'function') { try { ac.gfxDebug.set('waterMirrorFullRate', false); } catch {} }
+    })()`).catch((e) => console.error('[probe-furniture-clip-shots] gfx restore failed:', e));
+  })();
+  return restored;
+}
+for (const [sig, exitCode] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+  process.once(sig, () => { void restorePage().finally(() => browser.close().catch(() => {}).finally(() => process.exit(exitCode))); });
+}
 try {
   const hooks = await page.evaluate(`(() => {
     const ac = window.__ac, d = window.acDebug;
@@ -124,6 +148,7 @@ try {
   })()`) as string;
   if (hooks) { console.error(`[probe-furniture-clip-shots] the page lacks ${hooks} (a build without the furniture clip, or not the DreamWeave edition)`); code = 2; }
   else {
+    gfxSnap = await page.evaluate(`(() => { const s = window.__ac.gfx.get(); return { chosen: s.chosen, chosenEffects: { ...s.chosenEffects } }; })()`) as typeof gfxSnap;
     await page.evaluate(`window.acDebug.freezeTimeOfDay(${TIME_OF_DAY})`);
     const poses: Array<{ pose: 'outdoor' | 'indoor' | 'control'; tele: string; yaws: number[] }> = [];
     if (MODE === 'control') {
@@ -175,13 +200,15 @@ try {
           if (pose === 'indoor' && !r.indoorView) why.push('indoor pose: the indoor view is not active; move INDOOR_TELE');
           if (pose === 'control') {
             const cc = r as unknown as ControlCapture;
-            if (cc.diffInPunch > 0) why.push(`diffInPunch ${cc.diffInPunch}: the clip changed pixels inside the punch mask`);
+            // In-punch changes pass only as a screen-space pass's spread (shallow, tiny, next to an outside change).
+            const verdict = inPunchVerdict(cc);
+            for (const w of verdict.why) why.push(`diffInPunch ${cc.diffInPunch}: ${w}`);
             if (cc.punchMarks === 0) why.push('no visible punch-mark mesh: the in-punch split cannot be checked at this pose');
             if (cc.diffInPunch > 0) {
-              const ip = cc.inPunch;
-              const maxOf = (f: (q: (typeof ip)[number]) => number) => ip.reduce((m, q) => Math.max(m, f(q)), 0);
-              console.log(`[${preset} control ${yaw}] in-punch detail: max delta ${maxOf((q) => q.d)}, max depth in mask ${maxOf((q) => q.edge)} px, `
-                + `max distance to an outside change ${maxOf((q) => q.near)} px; deeper than R px: ${JSON.stringify(cc.inPunchBeyondEdge)}`);
+              const m = cc.inPunchMax; // over every in-punch pixel, computed in the page
+              const near = m.noNear > 0 ? `none for ${m.noNear} (max ${m.near} px for the rest)` : `${m.near} px`;
+              console.log(`[${preset} control ${yaw}] in-punch ${verdict.ok ? 'spread (accepted)' : 'NOT spread'}: max delta ${m.d}, max depth in mask ${m.edge} px, `
+                + `max distance to an outside change ${near}; deeper than R px: ${JSON.stringify(cc.inPunchBeyondEdge)}`);
             }
             console.log(`[${preset} control ${yaw}] shells hidden ${cc.shellsHidden}, punch marks ${cc.punchMarks} (${cc.punchMaskPixels} px), changed in punch ${cc.diffInPunch}, outside ${cc.diffOutPunch}`);
           }
@@ -195,9 +222,7 @@ try {
     }
   }
 } finally {
-  await page.evaluate(restoreParticlesTask()).catch(() => {});
-  await page.evaluate(`(() => { try { window.acDebug.setFurnitureClip(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
-  if (MODE === 'control') await page.evaluate('(() => { try { window.acDebug.setDoorwayRectCull(true); } catch {} })()').catch(() => {});
+  await restorePage();
   await browser.close();
 }
 // The positive control: comparable pairs alone are not enough, the clip must have changed some pixel somewhere.
