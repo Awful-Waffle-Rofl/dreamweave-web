@@ -305,6 +305,24 @@ describe('PERF.hover-pick-prefilter - the flat lists follow structure changes', 
     outer.updateMatrixWorld(true);
     expect(rootMayBeHit(nested, raycaster)).toBe(true);
     expect(rootMayBeHit(outer, raycaster)).toBe(true);
+    // later events on the shared node must still reach BOTH roots; settle runs past any churn cooldown and
+    // returns the filtered answer
+    const settle = (r: THREE.Object3D): boolean => {
+      let v = false;
+      for (let k = 0; k < CHURN_COOLDOWN + CHURN_CLEAN_RESET + 2; k++) v = rootMayBeHit(r, raycaster);
+      return v;
+    };
+    const check = (want: boolean): void => {
+      outer.updateMatrixWorld(true);
+      for (const r of [outer, nested]) {
+        expect(raycaster.intersectObject(r, true).length > 0).toBe(want);
+        expect(settle(r)).toBe(want);
+      }
+    };
+    nested.clear();
+    const a = onRay(); nested.add(a); check(true);
+    nested.remove(a); check(false);
+    const b = onRay(); nested.add(b); check(true);
   });
 });
 
