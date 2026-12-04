@@ -1,0 +1,536 @@
+/**
+ * perf-scenario - the perf lab's scenario library (docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 4, PR1): the schema (v1),
+ * validation, the canonical file form, loading scenarios and sets from perf-lab/, and the page-side tasks that put a live
+ * session into a scenario (`gotoScenarioTask`) and pin its settings (`applyPinsTask`).
+ *
+ * `applyPinsTask` is THE pin implementation: every later live perf tool calls it and never carries pin code of its own
+ * (plan section 5). It reuses the census and gfx-ab helpers rather than re-implementing them: the tier rows go through
+ * gfx-ab's TIER_OPTIONS_JS, the camera boom through camera-pins' cameraZoomToJs, the sky emitters through
+ * HIDE_SKY_EMITTERS_JS, and the clock and day group through the same acDebug calls draw-census-live makes.
+ *
+ * Units: `heading` is compass degrees (0 = north, 90 = east, clockwise: the radar's sense), `pitch` is degrees with + up,
+ * `cameraDistance` is the boom length in metres (the player's wheel-notch zoom, so it lands on the first notch at or past it).
+ */
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GFX_PRESET_ORDER, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { TIER_ROWS } from '../../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
+import { acHeadingFromQuaternion, acHeadingToYaw } from '../../packages/renderer/src/scene/AcHeading.ts';
+import { cameraZoomToJs } from './camera-pins.ts';
+import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
+
+export const SCENARIO_SCHEMA = 1;
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const PERF_LAB_DIR = join(REPO_ROOT, 'perf-lab');
+export const SCENARIO_DIR = join(PERF_LAB_DIR, 'scenarios');
+export const SETS_FILE = join(PERF_LAB_DIR, 'sets.json');
+
+export interface ScenarioTier {
+  landscapeDrawDistance: number;
+  degradeDistance: number;
+  adaptiveDegrade: boolean;
+  /** -1..1 */
+  adaptiveDegradeBias: number;
+}
+
+export interface ScenarioPins {
+  /** ?degmul= (the degrade controller pinned to this value; -1..1). A URL switch: the tool puts it in the page URL and the pin check reads it back. */
+  degmul: number;
+  /** ?renderAdapt= (0 = off). Also a URL switch, checked from the page URL. */
+  renderAdapt: number;
+  /** Fraction of the day the clock is frozen at (0.5 noon). */
+  timeOfDay: number;
+  /** A DAT day-group index or name (acDebug.pinDayGroup). */
+  dayGroup: number | string;
+  skyEmitters: 'hidden' | 'shown';
+}
+
+/** NO CONSUMER YET (PR5 reads it). */
+export interface ScenarioPopulation {
+  mode: 'live' | 'hidden';
+  expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
+}
+
+export interface ScenarioMeasure {
+  /** Read by `goto` / gotoScenarioTask. */
+  settleMs: number;
+  /** NO CONSUMER YET (the recorder PRs read secs, throttle and motion). */
+  secs: number;
+  throttle: number;
+  motion: 'still' | 'turn';
+}
+
+/** NO CONSUMER YET: provenance only. */
+export interface ScenarioSource {
+  capturedFrom: 'stage' | 'prod' | 'local';
+  buildId: string;
+  /** ISO time. */
+  at: string;
+}
+
+export interface PerfScenario {
+  schema: 1;
+  name: string;
+  /** A full admin command: `@teleloc 0xLLLLCCCC [x y z] qw qx qy qz`. */
+  teleport: string;
+  /**
+   * Facing, in compass degrees clockwise from north (0 = N, 90 = E, 180 = S), [0, 360). The teleport's quaternion must agree
+   * (validated within 0.5 degrees); the pin sets the camera yaw from this field.
+   */
+  heading: number;
+  /** Camera pitch in degrees, + = looking up, 0 = the retail default view: written to CameraController.pitch and read back after frames have run. */
+  pitch: number;
+  /**
+   * Camera boom in metres. The pin resets the zoom and zooms out by wheel notches until the boom is AT OR PAST this value, so the
+   * result is the first notch at or beyond it, never short of it. 0 = the default boom (no notches). When retail's far limit stops the
+   * zoom short of the asked value the pin FAILS (it is not silently accepted).
+   */
+  cameraDistance: number;
+  preset: GfxPreset;
+  tier: ScenarioTier;
+  pins: ScenarioPins;
+  population: ScenarioPopulation;
+  measure: ScenarioMeasure;
+  source: ScenarioSource;
+  /** Free text: why the scenario exists and how its numbers were derived (name the reference point). Not read by any tool. */
+  notes?: string;
+}
+
+const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+const NUM = '-?\\d+(?:\\.\\d+)?';
+export const TELEPORT_RE = new RegExp(`^@teleloc 0x[0-9A-Fa-f]{8} \\[${NUM} ${NUM} ${NUM}\\] ${NUM} ${NUM} ${NUM} ${NUM}$`);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Collects errors with a path prefix. */
+class Errors {
+  readonly list: string[] = [];
+  add(path: string, msg: string): void { this.list.push(`${path}: ${msg}`); }
+}
+
+function checkKeys(e: Errors, path: string, o: Record<string, unknown>, allowed: readonly string[]): void {
+  for (const k of Object.keys(o)) if (!allowed.includes(k)) e.add(path ? `${path}.${k}` : k, 'unknown field');
+}
+
+function num(e: Errors, path: string, v: unknown, lo: number, hi: number, integer = false): void {
+  if (!isNum(v)) { e.add(path, 'must be a number'); return; }
+  if (v < lo || v > hi) e.add(path, `must be in ${lo}..${hi} (got ${v})`);
+  else if (integer && !Number.isInteger(v)) e.add(path, `must be an integer (got ${v})`);
+}
+
+function section(e: Errors, root: Record<string, unknown>, key: string, keys: readonly string[]): Record<string, unknown> | null {
+  const v = root[key];
+  if (!isObj(v)) { e.add(key, 'missing or not an object'); return null; }
+  checkKeys(e, key, v, keys);
+  return v;
+}
+
+/** Every problem with `raw` as a schema-v1 scenario (empty = valid). */
+export function validateScenario(raw: unknown): string[] {
+  const e = new Errors();
+  if (!isObj(raw)) return ['scenario: must be a JSON object'];
+  checkKeys(e, '', raw, ['schema', 'name', 'teleport', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'population', 'measure', 'source', 'notes']);
+  if (raw.schema !== SCENARIO_SCHEMA) e.add('schema', `must be ${SCENARIO_SCHEMA} (got ${JSON.stringify(raw.schema)})`);
+  if (typeof raw.name !== 'string' || !NAME_RE.test(raw.name)) e.add('name', 'must be lowercase letters, digits and hyphens, starting with a letter or digit');
+  if (typeof raw.teleport !== 'string' || !TELEPORT_RE.test(raw.teleport)) e.add('teleport', 'must be "@teleloc 0xLLLLCCCC [x y z] qw qx qy qz"');
+  num(e, 'heading', raw.heading, 0, 360);
+  if (typeof raw.teleport === 'string' && TELEPORT_RE.test(raw.teleport) && isNum(raw.heading)) {
+    const q = parseTeleport(raw.teleport).q;
+    const len = Math.hypot(q.w, q.x, q.y, q.z);
+    if (Math.abs(len - 1) > 1e-3) e.add('teleport', `quaternion must have unit length within 1e-3 (got ${len.toFixed(4)})`);
+    else {
+      const compass = ((-acHeadingFromQuaternion(q.w, q.x, q.y, q.z) * 180) / Math.PI + 720) % 360;
+      const diff = Math.abs(((compass - raw.heading + 540) % 360) - 180);
+      if (diff > 0.5) e.add('teleport', `quaternion faces compass ${compass.toFixed(2)}, but heading is ${raw.heading} (must agree within 0.5 degrees)`);
+    }
+  }
+  if (isNum(raw.heading) && raw.heading === 360) e.add('heading', 'must be below 360 (0 = north)');
+  num(e, 'pitch', raw.pitch, -90, 90);
+  num(e, 'cameraDistance', raw.cameraDistance, 0, 1000);
+  if (typeof raw.preset !== 'string' || !GFX_PRESET_ORDER.includes(raw.preset as GfxPreset)) e.add('preset', `must be one of ${GFX_PRESET_ORDER.join(', ')}`);
+  if (raw.notes !== undefined && typeof raw.notes !== 'string') e.add('notes', 'must be a string');
+
+  const tier = section(e, raw, 'tier', ['landscapeDrawDistance', 'degradeDistance', 'adaptiveDegrade', 'adaptiveDegradeBias']);
+  if (tier) {
+    num(e, 'tier.landscapeDrawDistance', tier.landscapeDrawDistance, 1, 64, true);
+    num(e, 'tier.degradeDistance', tier.degradeDistance, 0, 1000);
+    if (typeof tier.adaptiveDegrade !== 'boolean') e.add('tier.adaptiveDegrade', 'must be a boolean');
+    num(e, 'tier.adaptiveDegradeBias', tier.adaptiveDegradeBias, -1, 1);
+  }
+  const pins = section(e, raw, 'pins', ['degmul', 'renderAdapt', 'timeOfDay', 'dayGroup', 'skyEmitters']);
+  if (pins) {
+    num(e, 'pins.degmul', pins.degmul, -1, 1);
+    num(e, 'pins.renderAdapt', pins.renderAdapt, 0, 1, true);
+    num(e, 'pins.timeOfDay', pins.timeOfDay, 0, 1);
+    if (isNum(pins.timeOfDay) && pins.timeOfDay === 1) e.add('pins.timeOfDay', 'must be below 1 (a day fraction)');
+    const g = pins.dayGroup;
+    if (!((isNum(g) && Number.isInteger(g) && g >= 0) || (typeof g === 'string' && g.length > 0))) e.add('pins.dayGroup', 'must be a DAT index (integer >= 0) or a non-empty group name');
+    if (pins.skyEmitters !== 'hidden' && pins.skyEmitters !== 'shown') e.add('pins.skyEmitters', 'must be "hidden" or "shown"');
+  }
+  const pop = section(e, raw, 'population', ['mode', 'expect']);
+  if (pop) {
+    if (pop.mode !== 'live' && pop.mode !== 'hidden') e.add('population.mode', 'must be "live" or "hidden"');
+    if (pop.expect !== undefined) {
+      if (!isObj(pop.expect)) e.add('population.expect', 'must be an object');
+      else {
+        checkKeys(e, 'population.expect', pop.expect, ['radiusM', 'byWcid', 'tolerancePct']);
+        num(e, 'population.expect.radiusM', pop.expect.radiusM, 1, 1000);
+        num(e, 'population.expect.tolerancePct', pop.expect.tolerancePct, 0, 100);
+        if (!isObj(pop.expect.byWcid)) e.add('population.expect.byWcid', 'must be an object of wcid -> count');
+        else for (const [k, v] of Object.entries(pop.expect.byWcid)) {
+          if (!/^\d+$/.test(k)) e.add(`population.expect.byWcid.${k}`, 'key must be a decimal wcid');
+          if (!isNum(v) || !Number.isInteger(v) || v < 0) e.add(`population.expect.byWcid.${k}`, 'must be a non-negative integer');
+        }
+      }
+    }
+  }
+  const m = section(e, raw, 'measure', ['settleMs', 'secs', 'throttle', 'motion']);
+  if (m) {
+    num(e, 'measure.settleMs', m.settleMs, 0, 600_000, true);
+    num(e, 'measure.secs', m.secs, 1, 3600);
+    num(e, 'measure.throttle', m.throttle, 1, 64);
+    if (m.motion !== 'still' && m.motion !== 'turn') e.add('measure.motion', 'must be "still" or "turn"');
+  }
+  const src = section(e, raw, 'source', ['capturedFrom', 'buildId', 'at']);
+  if (src) {
+    if (src.capturedFrom !== 'stage' && src.capturedFrom !== 'prod' && src.capturedFrom !== 'local') e.add('source.capturedFrom', 'must be "stage", "prod" or "local"');
+    if (typeof src.buildId !== 'string') e.add('source.buildId', 'must be a string');
+    if (typeof src.at !== 'string' || !Number.isFinite(Date.parse(src.at))) e.add('source.at', 'must be an ISO time');
+  }
+  return e.list;
+}
+
+/** Parse + validate scenario text; throws one Error listing every problem. */
+export function parseScenario(text: string, what = 'scenario'): PerfScenario {
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch (err) { throw new Error(`${what}: not JSON (${(err as Error).message})`); }
+  const errs = validateScenario(raw);
+  if (errs.length) throw new Error(`${what}: ${errs.length} problem(s)\n  ${errs.join('\n  ')}`);
+  return raw as PerfScenario;
+}
+
+/**
+ * The canonical file text: fixed key order, 2-space indent, one trailing newline. A parsed scenario serializes to the
+ * same bytes however its source file ordered the keys, so `import` of a committed file is a no-op.
+ */
+export function serializeScenario(s: PerfScenario): string {
+  const ordered = {
+    schema: s.schema, name: s.name, teleport: s.teleport, heading: s.heading, pitch: s.pitch, cameraDistance: s.cameraDistance, preset: s.preset,
+    tier: { landscapeDrawDistance: s.tier.landscapeDrawDistance, degradeDistance: s.tier.degradeDistance, adaptiveDegrade: s.tier.adaptiveDegrade, adaptiveDegradeBias: s.tier.adaptiveDegradeBias },
+    pins: { degmul: s.pins.degmul, renderAdapt: s.pins.renderAdapt, timeOfDay: s.pins.timeOfDay, dayGroup: s.pins.dayGroup, skyEmitters: s.pins.skyEmitters },
+    population: s.population.expect === undefined ? { mode: s.population.mode }
+      : { mode: s.population.mode, expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } },
+    measure: { settleMs: s.measure.settleMs, secs: s.measure.secs, throttle: s.measure.throttle, motion: s.measure.motion },
+    source: { capturedFrom: s.source.capturedFrom, buildId: s.source.buildId, at: s.source.at },
+    ...(s.notes === undefined ? {} : { notes: s.notes }),
+  };
+  return JSON.stringify(ordered, null, 2) + '\n';
+}
+
+export function scenarioPath(name: string, dir = SCENARIO_DIR): string {
+  if (!NAME_RE.test(name)) throw new Error(`bad scenario name ${JSON.stringify(name)}: lowercase letters, digits and hyphens only`);
+  return join(dir, `${name}.json`);
+}
+
+/** Every scenario name under `dir`, sorted. */
+export function listScenarioNames(dir = SCENARIO_DIR): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
+}
+
+/** Load + validate `perf-lab/scenarios/<name>.json`; the file's `name` must equal its file name. */
+export function loadScenario(name: string, dir = SCENARIO_DIR): PerfScenario {
+  const p = scenarioPath(name, dir);
+  if (!existsSync(p)) throw new Error(`no scenario "${name}" (${listScenarioNames(dir).join(', ') || 'none present'})`);
+  const s = parseScenario(readFileSync(p, 'utf8'), `scenario ${name}`);
+  if (s.name !== name) throw new Error(`scenario ${name}: the file's "name" is ${JSON.stringify(s.name)}, it must equal the file name`);
+  return s;
+}
+
+export interface SetsFile { schema: 1; sets: Record<string, string[] | '*'> }
+
+export function readSets(file = SETS_FILE): SetsFile {
+  const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+  if (!isObj(raw) || raw.schema !== 1 || !isObj(raw.sets)) throw new Error(`${file}: expected {"schema":1,"sets":{...}}`);
+  for (const [k, v] of Object.entries(raw.sets)) {
+    if (!NAME_RE.test(k)) throw new Error(`${file}: bad set name ${JSON.stringify(k)}`);
+    if (v !== '*' && !(Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string'))) throw new Error(`${file}: set "${k}" must be a non-empty list of scenario names or "*"`);
+  }
+  return raw as unknown as SetsFile;
+}
+
+/** The scenario names of a set; "*" means every scenario file. Every name must exist. */
+export function loadSet(name: string, file = SETS_FILE, dir = SCENARIO_DIR): string[] {
+  const sets = readSets(file).sets;
+  const v = sets[name];
+  if (v === undefined) throw new Error(`no set "${name}" (${Object.keys(sets).join(', ')})`);
+  const names = v === '*' ? listScenarioNames(dir) : v;
+  const missing = names.filter((n) => !existsSync(scenarioPath(n, dir)));
+  if (missing.length) throw new Error(`set "${name}" names scenarios with no file: ${missing.join(', ')}`);
+  return names;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Teleport helpers
+
+/** The upright AC orientation quaternion for a compass heading (degrees clockwise from north), 4 decimals: AC headings turn counter-clockwise. */
+export function quatForCompass(deg: number): { qw: number; qx: number; qy: number; qz: number } {
+  const half = (-deg * Math.PI) / 360;
+  const r = (v: number): number => Math.round(v * 1e4) / 1e4 + 0;
+  return { qw: r(Math.cos(half)), qx: 0, qy: 0, qz: r(Math.sin(half)) };
+}
+
+/** `@teleloc 0xLLLLCCCC [x y z] qw qx qy qz` for a cell, a landblock-local position and a compass heading. */
+export function telelocFor(cell: number, x: number, y: number, z: number, headingDeg: number): string {
+  const q = quatForCompass(headingDeg);
+  const f = (v: number): string => String(Math.round(v * 100) / 100);
+  return `@teleloc 0x${(cell >>> 0).toString(16).toUpperCase().padStart(8, '0')} [${f(x)} ${f(y)} ${f(z)}] ${q.qw} ${q.qx} ${q.qy} ${q.qz}`;
+}
+
+/** A parsed `@teleloc` command: the cell, the landblock-local position and the quaternion. */
+export function parseTeleport(teleport: string): { cell: number; x: number; y: number; z: number; q: { w: number; x: number; y: number; z: number } } {
+  const m = new RegExp(`^@teleloc 0x([0-9A-Fa-f]{8}) \\[(${NUM}) (${NUM}) (${NUM})\\] (${NUM}) (${NUM}) (${NUM}) (${NUM})$`).exec(teleport);
+  if (!m) throw new Error(`not a @teleloc command: ${teleport}`);
+  const n = m.slice(2).map(Number);
+  return { cell: parseInt(m[1], 16) >>> 0, x: n[0], y: n[1], z: n[2], q: { w: n[3], x: n[4], y: n[5], z: n[6] } };
+}
+
+/** The landblock half (`0xLLLL`, upper-case digits) of a scenario's teleport cell. */
+export function teleportLandblock(teleport: string): number {
+  const m = /^@teleloc 0x([0-9A-Fa-f]{4})[0-9A-Fa-f]{4} /.exec(teleport);
+  if (!m) throw new Error(`not a @teleloc command: ${teleport}`);
+  return parseInt(m[1], 16);
+}
+
+/** The camera yaw (CameraController.playerYaw) that faces a compass heading in degrees. */
+export function yawForCompass(deg: number): number {
+  return acHeadingToYaw((-deg * Math.PI) / 180);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Page-side tasks
+
+/** What the pin tasks need of a page (Playwright's Page satisfies it; the tests fake it). */
+export interface PerfPage {
+  evaluate(js: string): Promise<unknown>;
+  waitForTimeout(ms: number): Promise<void>;
+}
+
+/** The rows a scenario pins: its preset's tier rows with the scenario's own overrides. */
+export function scenarioTierRows(s: Pick<PerfScenario, 'preset' | 'tier'>): Record<string, number | boolean> {
+  return { ...TIER_ROWS[s.preset], ...s.tier };
+}
+
+/** What the page reports; `judgePins` compares it with the scenario. A field the page could not read is null. */
+export interface PinState {
+  preset: string | null;
+  /** gfx.get().chosenEffects: the effects the chosen preset compiles (an override left behind shows here). */
+  chosenEffects: Record<string, boolean> | null;
+  degrade: { degradeDistance: number; adaptiveDegradeBias: number; adaptiveDegrade: boolean } | null;
+  ldd: number | null;
+  tex: { textureFiltering: number; landscapeTextureDetail: number; environmentTextureDetail: number } | null;
+  detail: { building: boolean; landscape: boolean } | null;
+  highResMounted: boolean | null;
+  /** controller.pinned (null when not pinned). */
+  degMulPinned: number | null;
+  /** The page URL's ?renderAdapt= / ?degmul= (null when absent). */
+  urlRenderAdapt: string | null;
+  urlDegmul: string | null;
+  tod: { frozen?: boolean; timeOfDay?: number } | null;
+  group: { name?: string; index?: number; pinned?: boolean } | null;
+  /** Sky emitters with an object3D: how many are visible, of how many. Null when the page has no emitter list. */
+  sky: { visible: number; total: number } | null;
+  boom: number | null;
+  yaw: number | null;
+  /** CameraController.pitch (radians, + up), read after frames have run. */
+  pitch: number | null;
+  /** CameraController.viewPitch (the pitch rendered last frame): context, not judged. */
+  viewPitch: number | null;
+  /** The server's view of where the player is: the last-sent cell and the landblock-local x/y. */
+  position: { cellId: number; x: number; y: number } | null;
+  /** Errors the apply step caught (a setter that threw, a missing sky emitter list). Always empty on a pure read. */
+  errors: string[];
+}
+
+export interface PinCheck { pin: string; want: unknown; got: unknown; ok: boolean }
+export interface PinReport { held: boolean; checks: PinCheck[]; state: PinState }
+
+/** How close (metres, landblock-local) the server's position must be to the teleport target. */
+export const ARRIVE_TOLERANCE_M = 2;
+
+const near = (a: number | null | undefined, b: number, tol: number): boolean => typeof a === 'number' && Math.abs(a - b) <= tol;
+const wrapPi = (a: number): number => { let r = a % (2 * Math.PI); if (r <= -Math.PI) r += 2 * Math.PI; else if (r > Math.PI) r -= 2 * Math.PI; return r; };
+
+/** Whether the server's position is at the scenario's teleport target: the same cell, x and y within ARRIVE_TOLERANCE_M. */
+export function atTeleportTarget(teleport: string, pos: PinState['position']): boolean {
+  if (!pos) return false;
+  const t = parseTeleport(teleport);
+  return pos.cellId >>> 0 === t.cell && Math.abs(pos.x - t.x) <= ARRIVE_TOLERANCE_M && Math.abs(pos.y - t.y) <= ARRIVE_TOLERANCE_M;
+}
+
+/** Which pins hold: pure, so a test can feed it any page state. Every pin the scenario sets is judged from a value the page read. */
+export function judgePins(s: PerfScenario, st: PinState): PinReport {
+  const rows = scenarioTierRows(s);
+  const checks: PinCheck[] = [];
+  const add = (pin: string, want: unknown, got: unknown, ok: boolean): void => { checks.push({ pin, want, got, ok }); };
+  add('errors', [], st.errors, st.errors.length === 0);
+  add('position', s.teleport, st.position, atTeleportTarget(s.teleport, st.position));
+  add('preset', s.preset, st.preset, st.preset === s.preset);
+  const want = presetEffects(s.preset) as Record<string, boolean>;
+  const ce = st.chosenEffects;
+  add('chosenEffects', want, ce, ce !== null && Object.keys(want).every((k) => !!ce[k] === !!want[k]) && Object.keys(ce).every((k) => k in want));
+  const d = st.degrade;
+  add('degradeDistance', rows.degradeDistance, d?.degradeDistance ?? null, near(d?.degradeDistance, rows.degradeDistance as number, 1e-6));
+  add('adaptiveDegradeBias', rows.adaptiveDegradeBias, d?.adaptiveDegradeBias ?? null, near(d?.adaptiveDegradeBias, rows.adaptiveDegradeBias as number, 1e-6));
+  add('adaptiveDegrade', rows.adaptiveDegrade, d?.adaptiveDegrade ?? null, d?.adaptiveDegrade === rows.adaptiveDegrade);
+  add('landscapeDrawDistance', rows.landscapeDrawDistance, st.ldd, st.ldd === rows.landscapeDrawDistance);
+  for (const k of ['textureFiltering', 'landscapeTextureDetail', 'environmentTextureDetail'] as const) add(k, rows[k], st.tex?.[k] ?? null, st.tex?.[k] === rows[k]);
+  add('buildingDetailTextures', rows.buildingDetailTextures, st.detail?.building ?? null, st.detail?.building === rows.buildingDetailTextures);
+  add('landscapeDetailTextures', rows.landscapeDetailTextures, st.detail?.landscape ?? null, st.detail?.landscape === rows.landscapeDetailTextures);
+  // Very High environment textures need the HiFi DAT mounted (the setter starts the mount): a pin without it is a lower tier's textures.
+  if (rows.environmentTextureDetail === 0) add('highResMounted', true, st.highResMounted, st.highResMounted === true);
+  add('degmul', s.pins.degmul, st.degMulPinned, near(st.degMulPinned, s.pins.degmul, 1e-6) && st.urlDegmul === String(s.pins.degmul));
+  add('renderAdapt', String(s.pins.renderAdapt), st.urlRenderAdapt, st.urlRenderAdapt === String(s.pins.renderAdapt));
+  add('timeOfDay', s.pins.timeOfDay, st.tod, st.tod?.frozen === true && near(st.tod.timeOfDay, s.pins.timeOfDay, 0.01));
+  const g = s.pins.dayGroup;
+  add('dayGroup', g, st.group, st.group?.pinned === true && (typeof g === 'number' ? st.group.index === g : st.group.name === g));
+  const wantVisible = (total: number): number => (s.pins.skyEmitters === 'hidden' ? 0 : total);
+  add('skyEmitters', s.pins.skyEmitters, st.sky, st.sky !== null && st.sky.visible === wantVisible(st.sky.total));
+  add('cameraDistance', s.cameraDistance, st.boom, typeof st.boom === 'number' && st.boom >= s.cameraDistance - 1e-6);
+  add('heading', s.heading, st.yaw, st.yaw !== null && Math.abs(wrapPi(st.yaw - yawForCompass(s.heading))) < 1e-3);
+  add('pitch', s.pitch, st.pitch === null ? null : (st.pitch * 180) / Math.PI, st.pitch !== null && Math.abs((st.pitch * 180) / Math.PI - s.pitch) < 0.1);
+  return { held: checks.every((c) => c.ok), checks, state: st };
+}
+
+/** Page code: `pinSky(mode)` sets every sky emitter's visibility ('hidden' | 'shown'); throws when the page has no emitter list. */
+const PIN_SKY_JS = `${HIDE_SKY_EMITTERS_JS}
+  const pinSky = (mode) => {
+    if (mode === 'hidden') { hideSkyEmitters(true); return; }
+    const p = window.__ac.physicsScriptPlayer;
+    if (!p || !p.skyEmitters) throw new Error('skyEmitters shown: window.__ac.physicsScriptPlayer.skyEmitters is missing');
+    for (const s of [...p.skyEmitters]) if (s.object3D) s.object3D.visible = true;
+  };`;
+
+/**
+ * Page code: `readPins()` reads every pin back WITHOUT writing anything (a getter that throws or a missing handle reads as null, so the
+ * pin fails instead of the task throwing). `acDebug.dayGroup()`, `skybox.isTimeOfDayFrozen` and the prefs getters are all reads.
+ */
+const READ_PINS_FN_JS = `const readPins = () => {
+  const safe = (f) => { try { const v = f(); return v === undefined ? null : v; } catch (_) { return null; } };
+  const ac = window.__ac, dbg = window.acDebug;
+  const q = safe(() => new URLSearchParams(location.search));
+  const sky = safe(() => { const l = ac.physicsScriptPlayer.skyEmitters; return l ? [...l].filter((x) => x.object3D) : null; });
+  return {
+    preset: safe(() => ac.gfx.get().active),
+    chosenEffects: safe(() => ({ ...ac.gfx.get().chosenEffects })),
+    degrade: safe(() => { const p = ac.degradeLod.prefs; return { degradeDistance: p.degradeDistance, adaptiveDegradeBias: p.adaptiveDegradeBias, adaptiveDegrade: p.adaptiveDegrade }; }),
+    ldd: safe(() => ac.landscapeDrawDistance),
+    tex: safe(() => { const v = ac.textureSamplerPrefs.values; return { textureFiltering: v.textureFiltering, landscapeTextureDetail: v.landscapeTextureDetail, environmentTextureDetail: v.environmentTextureDetail }; }),
+    detail: safe(() => ({ building: ac.detailTexturing.isEnabled, landscape: ac.detailTexturing.isLandscapeEnabled })),
+    highResMounted: safe(() => ac.textureSamplerPrefs.highResMounted),
+    degMulPinned: safe(() => ac.degradeLod.controller.pinned),
+    urlRenderAdapt: safe(() => q.get('renderAdapt')), urlDegmul: safe(() => q.get('degmul')),
+    tod: safe(() => ({ frozen: ac.skybox.isTimeOfDayFrozen, timeOfDay: ac.skybox.currentTimeOfDay })),
+    group: safe(() => { const g = dbg.dayGroup(); return { name: g.name, index: g.index, pinned: g.pinned }; }),
+    sky: sky === null ? null : { visible: sky.filter((x) => x.object3D.visible).length, total: sky.length },
+    boom: safe(() => ac.cameraController.cameraDistance),
+    yaw: safe(() => ac.cameraController.playerYaw),
+    pitch: safe(() => ac.cameraController.pitch),
+    viewPitch: safe(() => ac.cameraController.viewPitch),
+    position: safe(() => { const c = dbg.collisionState(), f = c && c.serverFrame; if (!c || c.loginComplete === false || !f) return null;
+      const x = f.x, y = f.y;
+      return typeof x === 'number' && typeof y === 'number' ? { cellId: c.cellId >>> 0, x, y } : null; }),
+    errors: [],
+  };
+};`;
+
+/** The page expression that reads every pin (no writes). */
+export function readPinsJs(): string {
+  return `(() => { ${READ_PINS_FN_JS} return readPins(); })()`;
+}
+
+/** Read the live page's pins and judge them. Nothing is written, so what it reports is what the page holds now. */
+export async function readPinsTask(page: PerfPage, s: PerfScenario): Promise<PinReport> {
+  return judgePins(s, (await page.evaluate(readPinsJs())) as PinState);
+}
+
+/**
+ * The page expression that applies a scenario's pins in order, each in its own try (a setter that throws is recorded in `errors`, the
+ * rest still run), and returns a read of every pin. The order matters: the preset (overrides cleared, as gfx-ab's applyVariant does) then
+ * the tier rows over it (setPreset alone would put the preset's own rows back), the day group before the sky emitters (a day-group
+ * rebuild makes new emitter objects), then the clock, then the camera (the zoom resets the boom, the pitch follows it).
+ * ?degmul= and ?renderAdapt= are URL switches read once at page load: the tool builds the URL with them and the read checks the page has them.
+ */
+export function applyPinsJs(s: PerfScenario): string {
+  const rows = scenarioTierRows(s);
+  return `(() => { ${TIER_OPTIONS_JS} ${PIN_SKY_JS} ${READ_PINS_FN_JS}
+  const ac = window.__ac, dbg = window.acDebug, rows = ${JSON.stringify(rows)}, errors = [];
+  const step = (name, f) => { try { f(); } catch (e) { errors.push(name + ': ' + (e && e.message ? e.message : String(e))); } };
+  step('preset', () => ac.gfx.setPreset(${JSON.stringify(s.preset)}, { persist: false, clearOverrides: true }));
+  step('tier rows', () => { gfxabTierOptions.apply(ac, rows); delete window.__gfxabTierBlocks; });
+  step('dayGroup', () => dbg.pinDayGroup(${JSON.stringify(s.pins.dayGroup)}));
+  step('skyEmitters', () => pinSky(${JSON.stringify(s.pins.skyEmitters)}));
+  step('timeOfDay', () => dbg.freezeTimeOfDay(${JSON.stringify(s.pins.timeOfDay)}));
+  step('camera', () => { ${cameraZoomToJs(s.cameraDistance)}; const c = ac.cameraController;
+    c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify((s.pitch * Math.PI) / 180)})); });
+  step('heading', () => dbg.setPlayerYaw(${JSON.stringify(yawForCompass(s.heading))}));
+  const r = readPins(); r.errors = errors; return r;
+})()`;
+}
+
+/** The page expression for the sky-emitter pin alone (it is re-applied after the settle: late-spawned emitters appear visible). Answers an error message or null. */
+export function skyPinJs(s: PerfScenario): string {
+  return `(() => { ${PIN_SKY_JS} try { pinSky(${JSON.stringify(s.pins.skyEmitters)}); return null; } catch (e) { return String(e && e.message ? e.message : e); } })()`;
+}
+
+/** Apply a scenario's pins on the live page and judge what the page reports straight after the writes. Use readPinsTask for a verdict that is not the setters' own echo. */
+export async function applyPinsTask(page: PerfPage, s: PerfScenario): Promise<PinReport> {
+  return judgePins(s, (await page.evaluate(applyPinsJs(s))) as PinState);
+}
+
+export const GOTO_ARRIVE_TIMEOUT_MS = 60_000;
+export const GOTO_TIER_SETTLE_TIMEOUT_MS = 60_000;
+/** Frames pass between the last write and the judging read. */
+export const GOTO_FRAMES_MS = 500;
+
+export interface GotoResult { arrived: boolean; report: PinReport | null }
+
+/**
+ * Teleport to the scenario and wait until the server has the player at the target (the same cell, x and y within ARRIVE_TOLERANCE_M),
+ * apply the pins, poll the tier settle (draw-distance restream, HiFi mount), wait `measure.settleMs`, re-apply the sky-emitter pin only
+ * (the one pin late spawns undo), let ~500 ms of frames pass, and judge a PURE read: what the page holds after frames ran, not what the
+ * setters answered. Returns arrived:false (no report) when the teleport never landed.
+ */
+export async function gotoScenarioTask(
+  page: PerfPage, s: PerfScenario,
+  opts: { arriveTimeoutMs?: number; settleTimeoutMs?: number; settle?: boolean } = {},
+): Promise<GotoResult> {
+  await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(s.teleport)})`);
+  const deadline = Date.now() + (opts.arriveTimeoutMs ?? GOTO_ARRIVE_TIMEOUT_MS);
+  let arrived = false;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(1000);
+    const st = (await page.evaluate(readPinsJs())) as PinState;
+    if (atTeleportTarget(s.teleport, st.position)) { arrived = true; break; }
+  }
+  if (!arrived) return { arrived: false, report: null };
+  const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
+  const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);
+  let tierSettled = false;
+  for (;;) {
+    if ((await page.evaluate(textureTierSettledJs(s.preset))) === true) { tierSettled = true; break; }
+    if (Date.now() >= tierDeadline) break;
+    await page.waitForTimeout(1000);
+  }
+  if (opts.settle !== false) await page.waitForTimeout(s.measure.settleMs);
+  const skyErr = (await page.evaluate(skyPinJs(s))) as string | null;
+  await page.waitForTimeout(GOTO_FRAMES_MS);
+  const read = (await page.evaluate(readPinsJs())) as PinState;
+  read.errors = [...applied.errors, ...(skyErr ? [`skyEmitters: ${skyErr}`] : [])];
+  const report = judgePins(s, read);
+  report.checks.push({ pin: 'tierSettled', want: true, got: tierSettled, ok: tierSettled });
+  report.held = report.checks.every((c) => c.ok);
+  return { arrived: true, report };
+}

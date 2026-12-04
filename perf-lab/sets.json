@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "sets": {
+    "smoke": [
+      "holtburg-town-view",
+      "a9b4-census"
+    ],
+    "town": [
+      "holtburg-town-view",
+      "holtburg-away"
+    ],
+    "nightly": "*"
+  }
+}
