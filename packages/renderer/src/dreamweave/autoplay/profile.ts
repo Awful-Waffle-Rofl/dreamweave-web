@@ -41,7 +41,13 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { comba
     macro: true,
     ruleFiring: 'once',
     // AutoCraftItems off: VTank's item crafting is replaced by the macro's ammoCraftStep (DreamWeaveAmmoCraft, vtMacro.ts).
-    settings: { EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: opts.combat !== false, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO },
+    // AutoAttackPower and UseRecklessness off: every swing and shot takes the power / accuracy bar the player set (attackPower.ts
+    // answers 'bar', AgentApi.attack reads the combat bar), never VTank's own full bar or its 0.11-0.9 Recklessness clamp.
+    // DreamWeaveStickyTarget: the fight stays on one monster until it dies or cannot be hit (stickyTarget.ts).
+    settings: {
+      EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: opts.combat !== false, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO,
+      AutoAttackPower: false, UseRecklessness: false, DreamWeaveStickyTarget: true,
+    },
     vtank: { ...vtank, items: [...loadout.items], consumables: [...loadout.consumables] },
   };
 }
