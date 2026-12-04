@@ -111,6 +111,17 @@ export class TargetTracker {
     return `${name} blacklisted for ${Math.round(s.BlacklistMonsterTimeoutSeconds)} s: the server says it is an invalid target`;
   }
 
+  /**
+   * DreamWeave fork, auto-play (stickyTarget.ts): a monster fought for `seconds` with no change to its health and no blow
+   * landing is one the macro cannot hurt: blacklisted like any other it cannot reach. The notice that it was.
+   */
+  stalled(guid: number, name: string, seconds: number, s: TrackerSettings): string {
+    const e = this.get(guid, name);
+    e.misses = 0;
+    this.blacklist(e, s);
+    return `${name} blacklisted for ${Math.round(s.BlacklistMonsterTimeoutSeconds)} s: its health did not change and no blow landed in ${Math.round(seconds)} s of fighting it`;
+  }
+
   /** The deadline only moves out, never in. */
   private blacklist(e: Entry, s: TrackerSettings): void {
     e.blacklistedUntil = Math.max(e.blacklistedUntil, this.now() + Math.max(0, s.BlacklistMonsterTimeoutSeconds) * 1000);

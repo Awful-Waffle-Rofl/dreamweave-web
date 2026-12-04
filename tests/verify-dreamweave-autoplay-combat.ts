@@ -13,12 +13,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { HAND_GRACE_MS } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { autoAttackPower, type PowerItem } from '../packages/renderer/src/agent/macro/attackPower.ts';
 import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.ts';
 import { createEngageFilter, currentEngageRangeM } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import { AutoPlayController } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
-import { STICKY_GRACE_MS, StickyTarget, stickyTargetEnabled } from '../packages/renderer/src/dreamweave/autoplay/stickyTarget.ts';
+import { STICKY_GRACE_MS, STICKY_HOLD_CAP_MS, STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../packages/renderer/src/dreamweave/autoplay/stickyTarget.ts';
 import type { TargetTracker } from '../packages/renderer/src/agent/macro/targetTracker.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -87,6 +88,83 @@ describe('StickyTarget (unit)', () => {
     t += STICKY_GRACE_MS;
     expect(s.assess({ inView: true, excluded: false, eligible: false })).toBe('none');
     expect(s.guid).toBeNull();
+  });
+});
+
+describe('StickyTarget caps, progress and the hold note (unit)', () => {
+  let t = 0;
+  const mk = () => new StickyTarget(() => t);
+  const IN = { inView: true, excluded: false, eligible: true } as const;
+  const OUT = { inView: true, excluded: false, eligible: false } as const;
+  beforeEach(() => { t = 0; });
+
+  it('a target that flaps in and out of the pool is let go once its time out of the pool adds up to STICKY_HOLD_CAP_MS', () => {
+    const s = mk();
+    s.commit(1, 'A');
+    let outFor = 0;
+    // 2 s out, 1 s in, over and over: every stint is inside the grace, so only the running total can end it.
+    for (let i = 0; i < 20; i++) {
+      expect(s.assess(OUT)).toBe('hold');
+      t += 2000; outFor += 2000;
+      const v = s.assess(OUT);
+      if (outFor >= STICKY_HOLD_CAP_MS) { expect(v).toBe('none'); expect(s.guid).toBeNull(); return; }
+      expect(v).toBe('hold');
+      expect(s.assess(IN)).toBe('use');
+      t += 1000;
+    }
+    throw new Error('never let go');
+  });
+
+  it('no progress for STICKY_NO_PROGRESS_MS in the pool: stalled; a health change or a blow restarts the clock', () => {
+    const s = mk();
+    s.commit(1, 'A');
+    expect(s.assess({ ...IN, health: 0.5 })).toBe('use');
+    t = STICKY_NO_PROGRESS_MS - 1;
+    expect(s.assess({ ...IN, health: 0.5 })).toBe('use');
+    t = STICKY_NO_PROGRESS_MS; // the health moved: progress
+    expect(s.assess({ ...IN, health: 0.4 })).toBe('use');
+    t = 2 * STICKY_NO_PROGRESS_MS - 1;
+    expect(s.assess({ ...IN, health: 0.4 })).toBe('use');
+    t = 2 * STICKY_NO_PROGRESS_MS - 1;
+    expect(s.assess({ ...IN, health: 0.4, blowAt: t })).toBe('use'); // a blow landed: progress
+    t += STICKY_NO_PROGRESS_MS - 1;
+    expect(s.assess({ ...IN, health: 0.4, blowAt: t - (STICKY_NO_PROGRESS_MS - 1) })).toBe('use');
+    t += 1;
+    expect(s.assess({ ...IN, health: 0.4, blowAt: t - STICKY_NO_PROGRESS_MS })).toBe('stalled');
+    expect(s.guid).toBeNull();
+  });
+
+  it('with no health ever reported, no progress is told from none (never stalled)', () => {
+    const s = mk();
+    s.commit(1, 'A');
+    t = 5 * STICKY_NO_PROGRESS_MS;
+    expect(s.assess(IN)).toBe('use');
+  });
+
+  it('time out of the pool is not counted against progress', () => {
+    const s = mk();
+    s.commit(1, 'A');
+    s.assess({ ...IN, health: 0.5 });
+    t = 15_000;
+    expect(s.assess({ ...OUT, health: 0.5 })).toBe('hold');
+    t = 17_000;
+    expect(s.assess({ ...IN, health: 0.5 })).toBe('use'); // 15 s in the pool plus 2 s away
+    t = 17_000 + 4000;
+    expect(s.assess({ ...IN, health: 0.5 })).toBe('use');
+    t = 17_000 + 6000;
+    expect(s.assess({ ...IN, health: 0.5 })).toBe('stalled');
+  });
+
+  it('the hold is said once per commitment', () => {
+    const s = mk();
+    expect(s.holdFirstTime()).toBe(false); // no commitment
+    s.commit(1, 'A');
+    expect(s.holdFirstTime()).toBe(true);
+    expect(s.holdFirstTime()).toBe(false);
+    s.commit(1, 'A');
+    expect(s.holdFirstTime()).toBe(false);
+    s.commit(2, 'B');
+    expect(s.holdFirstTime()).toBe(true);
   });
 });
 
@@ -190,7 +268,7 @@ describe('Auto Fight combat on the real engine', () => {
   describe('B: one target until it is dead or cannot be hit', () => {
     const A = 0x80001101, B = 0x80001102;
 
-    it('a nearer monster that appears mid-fight does not take the target; it is fought after the first dies', async () => {
+    it('a nearer monster that appears mid-fight does not take the target (a regression guard: upstream\'s last-target mark holds this one too); it is fought after the first dies', async () => {
       melee();
       monster(A, 27); // 7 m
       await controller().setFight(true);
@@ -250,6 +328,168 @@ describe('Auto Fight combat on the real engine', () => {
       await fight(4000);
       expect(swings(B), api.routine.history().join('\n')).toEqual([]);
       expect(swings(A).length).toBeGreaterThan(0);
+    });
+
+    it('a higher-priority monster that appears mid-fight does not take the target (upstream\'s last-target mark alone loses to priority)', async () => {
+      melee();
+      const start = api.routine.start.bind(api.routine);
+      api.routine.start = ((p: Parameters<typeof start>[0], ...rest: unknown[]) => {
+        p.vtank?.monsters.push({ name: 'Drudge Warrior', priority: 4, on: ['A', 'S'], damage: 8, exVuln: 98, weapon: null, offhand: null, petDamage: 0 } as never);
+        return (start as (...a: unknown[]) => ReturnType<typeof start>)(p, ...rest);
+      }) as typeof api.routine.start;
+      monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      expect(swings(A).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      monster(B, 22, 'Drudge Warrior');
+      host.sent.length = 0;
+      await fight(6000);
+      expect(swings(B), api.routine.history().join('\n')).toEqual([]);
+      expect(swings(A).length).toBeGreaterThan(0);
+      kill(A);
+      host.sent.length = 0;
+      await fight(4000);
+      expect(swings(B).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+    });
+
+    it('a line of fire shut for one decision (0.6 s) while a nearer monster appears keeps the target', async () => {
+      melee();
+      monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      host.sent.length = 0;
+      lof.set(A, { dist: 7, blockedAt: 3 });
+      await fight(600);
+      lof.delete(A);
+      await fight(4000);
+      expect(swings(B), api.routine.history().join('\n')).toEqual([]);
+      expect(swings(A).length).toBeGreaterThan(0);
+    });
+
+    it('while the target is out of the pool, a monster hitting you is fought at once (no hold), and the commitment moves to it', async () => {
+      melee();
+      const a = monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22, 'Olthoi Grub');
+      host.sent.length = 0;
+      a.y = 33; // out of Monster Range
+      api.pushChat('Olthoi Grub hits you for 3 points of bludgeoning damage!', 0x15);
+      await fight(1500); // well inside STICKY_GRACE_MS
+      expect(swings(B).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      // The commitment is B's now: A back in reach does not take it back.
+      a.y = 27;
+      host.sent.length = 0;
+      await fight(4000);
+      expect(swings(A)).toEqual([]);
+      expect(swings(B).length).toBeGreaterThan(0);
+    });
+
+    it('with none hitting you, the out-of-pool target is waited for, and the wait is said once', async () => {
+      melee();
+      const a = monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      host.sent.length = 0;
+      a.y = 33;
+      await fight(2500);
+      expect(swings(B)).toEqual([]);
+      a.y = 27;
+      await fight(500);
+      const holds = api.routine.history().filter((l) => /holding on Drudge Skulker/.test(l));
+      expect(holds.length, api.routine.history().join('\n')).toBe(1);
+    });
+
+    it('a target the macro rules out (chase-blocked) is let go at once, not held for the grace', async () => {
+      melee();
+      monster(A, 27);
+      const times: Record<number, number[]> = { [A]: [], [B]: [] };
+      const attack = host.attack;
+      host.attack = (guid, p, h) => { times[guid]?.push(host.t); attack(guid, p, h); };
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      expect(times[A].length).toBeGreaterThan(0);
+      // The attack step on A waits for its next slice; the next decision comes when it ends.
+      const vt = (api.routine as unknown as { vt: { chaseBlocked: Map<number, number> } }).vt;
+      vt.chaseBlocked.set(A, host.t + 60_000);
+      await fight(14_000);
+      expect(times[B].length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      // Ruled out, not out of reach for a moment: no hold on it at all.
+      expect(api.routine.history().filter((l) => /holding on/.test(l)), api.routine.history().join('\n')).toEqual([]);
+    });
+
+    it('a target that flaps in and out of reach cannot hold the macro for ever (cumulative cap)', async () => {
+      melee();
+      const a = monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      host.sent.length = 0;
+      let bAt: number | null = null;
+      const start = host.t;
+      // 1.5 s out of range, 1.5 s back, over and over: each stint is inside the grace.
+      for (let i = 0; i < 20 && bAt === null; i++) {
+        a.y = 33;
+        await fight(1500);
+        a.y = 27;
+        await fight(1500);
+        if (swings(B).length) bAt = host.t;
+      }
+      expect(bAt, api.routine.history().join('\n')).not.toBeNull();
+      // Not before the time out of the pool had added up to the cap.
+      expect(bAt! - start).toBeGreaterThanOrEqual(STICKY_HOLD_CAP_MS);
+    });
+
+    it('a target never touched (health unchanged, no blow) for 20 s is let go and blacklisted, and the nearer monster is fought', async () => {
+      melee();
+      monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      host.sent.length = 0;
+      await fight(STICKY_NO_PROGRESS_MS - 8000);
+      expect(swings(B), 'before the 20 s').toEqual([]);
+      await fight(15_000);
+      expect(swings(B).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      expect(api.routine.history().some((l) => /Drudge Skulker blacklisted for 120 s: its health did not change and no blow landed in 20 s/.test(l)), api.routine.history().join('\n')).toBe(true);
+      const tracker = (api.routine as unknown as { vt: { targets: TargetTracker } }).vt.targets;
+      expect(tracker.excluded(A)).toBe(true);
+    });
+
+    it('a target whose health moves, or that blows land on, is kept well past 20 s', async () => {
+      melee();
+      monster(A, 27);
+      let h = 0.9;
+      (host as unknown as { targetHealth: () => number | undefined }).targetHealth = () => (host.target ? h : undefined);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      host.sent.length = 0;
+      for (let i = 0; i < 8; i++) { h -= 0.05; await fight(5000); }
+      expect(swings(B), api.routine.history().join('\n')).toEqual([]);
+      // Blows alone (health still): 30 s more.
+      for (let i = 0; i < 6; i++) { api.pushChat('You hit Drudge Skulker for 5 points of slashing damage!', 0x14); await fight(5000); }
+      expect(swings(B), api.routine.history().join('\n')).toEqual([]);
+      expect(swings(A).length).toBeGreaterThan(0);
+    });
+
+    it('a monster the player attacks by hand takes the commitment (their own pick wins)', async () => {
+      melee();
+      monster(A, 27);
+      await controller().setFight(true);
+      await fight(3000);
+      monster(B, 22);
+      host.sent.length = 0;
+      host.target = B;
+      api.routine.handOver('attack');
+      await fight(HAND_GRACE_MS + 8000);
+      expect(swings(B).length, api.routine.history().join('\n')).toBeGreaterThan(0);
+      host.sent.length = 0;
+      await fight(5000);
+      expect(swings(A), 'A is fought again only after B is dead').toEqual([]);
     });
 
     it('a line that stays shut past the grace lets the target go, and the nearer monster is fought', async () => {

@@ -765,7 +765,7 @@ export class RoutineEngine {
     if (!this.handNoted) { this.note(`holding: you took over (${what})`); this.handNoted = true; }
     h.what = what;
     h.until = Math.max(h.until, t + HAND_GRACE_MS);
-    if (what === 'attack' || what === 'cast') this.handPick = this.api.selectedGuid();
+    if (what === 'attack' || what === 'cast') { this.handPick = this.api.selectedGuid(); this.handPickN++; }
     // The step under way ends at its next action; the macro's own swing wait checks isHeld().
     this.gen++;
     if (done && typeof done.then === 'function') {
@@ -815,6 +815,8 @@ export class RoutineEngine {
   private hand: { what: string; until: number; pending: number } | null = null;
   private handNoted = false;
   private handPick: number | null = null;
+  /** How many hand attacks and casts there have been (a new one moves the auto-play sticky target even to the same monster). */
+  private handPickN = 0;
 
   /** Go to a state now (an expression's setmetastate / VTank's /vt setmetastate). */
   goTo(state: string): void {
@@ -1059,11 +1061,12 @@ export class RoutineEngine {
    * Stamped at its end, a bolt's line came 4–9 s after the "turning to face" before it (the cast's whole wind-up, flight
    * and the server's UseDone), and read as a 5–9 s wait before each bolt (Arcanist, Aerbax Haven, 2026-10-18 06:21–07:14Z).
    */
-  private runMacroStep(step: { label: string; run: () => Promise<AgentResult> }): Promise<void> {
+  private runMacroStep(step: { label: string; run: () => Promise<AgentResult>; quiet?: boolean }): Promise<void> {
     const at = this.now(), wall = Date.now();
     return step.run().then((r) => {
       const took = this.now() - at;
       // A refusal's reason is on the lines under "X not cast" (the server's words): kept, as the list cast keeps it.
+      if (step.quiet && r.ok) return;
       this.note(`${step.label}: ${RoutineEngine.resultLine(r)}${RoutineEngine.missedCastNote(r)}${took >= RoutineEngine.MACRO_STEP_TOOK_MS ? ` (took ${(took / 1000).toFixed(1)} s)` : ''}`, wall);
     }).catch((e) => this.failed('macro', e, step.label));
   }
@@ -1605,6 +1608,7 @@ export class RoutineEngine {
     vt.held = () => this.isHeld();
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
+    vt.pickedSeq = () => this.handPickN;
     vt.followLeash = () => this.followLeashNow();
     for (const name of vt.kills()) { this.kills.push({ name, at: this.now() }); this.kills = this.kills.slice(-KILLS_KEPT); this.stats.kills++; }
     return vt;

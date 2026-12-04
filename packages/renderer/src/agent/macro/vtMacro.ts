@@ -40,7 +40,7 @@ import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './re
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
 import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftStep } from './craftPlan.ts';
 import { ammoCraftEnabled, ammoCraftFor } from '../../dreamweave/autoplay/ammoCraft.ts';
-import { StickyTarget, stickyTargetEnabled } from '../../dreamweave/autoplay/stickyTarget.ts';
+import { STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../../dreamweave/autoplay/stickyTarget.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
@@ -85,7 +85,7 @@ export function dispelOptionsAvailable(table: { spells: Map<number, { desc: stri
 }
 
 /** One thing to do, and doing it. */
-export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string }
+export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string; /** Not logged when it succeeds (a short wait that comes every few hundred ms). */ quiet?: boolean }
 
 const num = (v: unknown, d: number): number => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 /** A VTank option's value from the profile's settings (any case), else VTank's default. */
@@ -240,9 +240,10 @@ export class VtMacro {
         const pts = blowPoints(e.text, f.name);
         if (pts !== null && (!best || f.at > best.at)) best = { guid, at: f.at, pts };
       }
-      if (best) { this.blows.set(best.guid, best.pts); this.targets.reached(best.guid); }
+      if (best) { this.blows.set(best.guid, best.pts); this.blowAt.set(best.guid, this.now()); this.targets.reached(best.guid); }
     }
     for (const g of this.blows.keys()) if (!this.fought.has(g)) this.blows.delete(g);
+    for (const g of this.blowAt.keys()) if (!this.fought.has(g)) this.blowAt.delete(g);
   }
 
   /**
@@ -473,6 +474,10 @@ export class VtMacro {
   private lastWasAttack = false;
   /** DreamWeave fork, auto-play only (profile.ts sets DreamWeaveStickyTarget): the one monster fought until it dies or cannot be hit (stickyTarget.ts). */
   private readonly sticky = new StickyTarget(() => this.now());
+  /** When a blow last landed on each monster (this.now()), for the sticky target's no-progress check. */
+  private blowAt = new Map<number, number>();
+  /** The hand-pick count last acted on (picked / pickedSeq): a newer one moves the sticky target. */
+  private seenPickSeq = 0;
   /** Blacklist and ghost notices, said as the next step. */
   private notices: string[] = [];
   /** Monsters a melee routine left alone as out of its walking reach (meleeChaseBar), and when it last said so. */
@@ -1038,6 +1043,8 @@ export class VtMacro {
 
   /** The routine's pick by hand (RoutineEngine.pickedTarget): the monster the player last attacked or cast at. */
   picked?: () => number | null;
+  /** How many hand attacks and casts there have been (RoutineEngine.handPickCount): a new one is the player picking a target again. */
+  pickedSeq?: () => number;
   /**
    * Beyond VTank (FollowLeash, beyondVtank.ts): the Follow route's leader when they are past the leash (Follow distance +
    * FollowLeash metres), else null (RoutineEngine.followLeashNow). Past it, buffs and fights wait for the Follow to bring
@@ -1110,7 +1117,7 @@ export class VtMacro {
     const me = snap.me;
     if (!me) return null;
     // Death strips item enchantments (VTank's death handler clears its item timers too).
-    if (me.dead) { this.itemTimers.clear(); this.targets.clear(); this.gate.reset(); this.lastTarget = null; this.sticky.release(); return null; }
+    if (me.dead) { this.itemTimers.clear(); this.targets.clear(); this.gate.reset(); this.lastTarget = null; return null; }
     this.lastSettings = settings;
     this.itemTimers.bind({ guid: me.guid, name: me.name });
     this.itemTimers.expire();
@@ -1181,9 +1188,31 @@ export class VtMacro {
     let stuckTo: CombatMonster | null = null;
     let stickyHold = false;
     if (sticky) {
+      // The player's own pick wins: a hand attack or cast at a monster in the pool moves the commitment to it.
+      const seq = this.pickedSeq?.() ?? 0;
+      if (seq !== this.seenPickSeq) {
+        this.seenPickSeq = seq;
+        const pm = picked === null ? undefined : monsters.find((m) => m.guid === picked);
+        if (pm) this.sticky.commit(pm.guid, pm.name);
+      }
       const g = this.sticky.guid;
+      const so = g === null ? undefined : seen.find((o) => o.guid === g);
       const here = g === null ? undefined : monsters.find((m) => m.guid === g);
-      const verdict = this.sticky.assess({ inView: g !== null && seen.some((o) => o.guid === g), excluded: g !== null && (this.targets.excluded(g) || this.blocked.has(g)), eligible: !!here });
+      // In view and allowed by the engage filter, yet not in the pool: the macro's own checks dropped it (blacklisted, ghost, no line of
+      // fire, stuck, on another floor, chase-blocked, not engaged): out for good, not a blink of range or line of fire.
+      const ruledOut = !!so && !near.some((m) => m.guid === g) && (this.allowTarget?.(so) ?? true);
+      const blow = g === null ? undefined : this.blowAt.get(g);
+      let verdict = this.sticky.assess({
+        inView: !!so, excluded: g !== null && (this.targets.excluded(g) || this.blocked.has(g) || ruledOut), eligible: !!here,
+        ...(here?.health !== undefined ? { health: here.health } : so?.health !== undefined ? { health: so.health } : {}), ...(blow !== undefined ? { blowAt: blow } : {}),
+      });
+      // Out of reach while a monster is hitting you: fight the attacker (the commitment moves to it), do not stand waiting.
+      if (verdict === 'hold' && monsters.some((m) => m.hittingYou)) { this.sticky.release(); verdict = 'none'; }
+      if (verdict === 'stalled' && g !== null && so) {
+        this.notices.push(this.targets.stalled(g, so.name, STICKY_NO_PROGRESS_MS / 1000, ts));
+        const said = this.notices.splice(0);
+        return { label: 'combat', run: async () => ({ ok: true, message: said.join('; ') }) };
+      }
       if (verdict === 'use' && here) stuckTo = here;
       stickyHold = verdict === 'hold';
     } else this.sticky.release();
@@ -1304,7 +1333,8 @@ export class VtMacro {
     // rather than turn on them, so a blink in the pool does not hand the fight to whichever monster is nearest.
     if (hasTarget && stickyHold) {
       const who = this.sticky.name ?? 'the target';
-      return { label: `combat: holding on ${who}`, run: async () => { await new Promise((ok) => setTimeout(ok, 250)); return { ok: true, message: `holding on ${who}: it is out of reach for the moment` }; } };
+      // Said once per commitment; the later waits are not logged.
+      return { label: `combat: holding on ${who}`, quiet: !this.sticky.holdFirstTime(), run: async () => { await new Promise((ok) => setTimeout(ok, 250)); return { ok: true, message: `holding on ${who}: it is out of reach for the moment` }; } };
     }
     if (hasTarget) {
       const loading = this.monstersLoading;
