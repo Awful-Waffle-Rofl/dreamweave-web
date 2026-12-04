@@ -635,7 +635,7 @@ export class CharacterAnimController {
     }
     this._wasJumpHeld = input.isJumpHeld;
 
-    // Power while held — elapsed time since the press / duration, matching
+    // Power while held: elapsed time since the press / duration, matching
     // ClientCombatSystem::GetPowerBarLevel (framerate-independent; the press
     // frame's own dt, which passed before the press was seen, is not charge).
     if (this._jumpCharging) {
