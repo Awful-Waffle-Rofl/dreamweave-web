@@ -332,7 +332,21 @@ describe.skipIf(!hasDats)('CORE.5.b.c: drag/resize/persist behavior', () => {
     expect(ui.buildChatWindowOptionsData().chatWindows.get(14)).toBeUndefined();
   });
 
-  it('a click on a radar blip selects it (gmRadarUI::ListenToElementMessage @ 004d75b0)', () => {
+  /**
+   * The 1999 era keeps the DAT disc radar these two tests drive (#radar-canvas, #radar-drag-button, a 120 px window); end of retail,
+   * this file's default, has the square radar (ui/radar/SquareRadar.ts, tested in verify-square-radar-*). Run `fn` on a rebuilt
+   * HUD under 1999 rules, then put the default rules and HUD back.
+   */
+  async function onDiscRadar(fn: () => void): Promise<void> {
+    const { eraClientRules } = await import('../packages/renderer/src/era/EraFeatures.js');
+    const { eraProfile } = await import('../packages/renderer/src/era/EraProfiles.js');
+    const prior = ui.clientRules;
+    ui.setClientRules(eraClientRules(eraProfile('ac1999-retail')));
+    ui.showGame();
+    try { fn(); } finally { ui.setClientRules(prior); ui.showGame(); }
+  }
+
+  it('a click on a radar blip selects it (gmRadarUI::ListenToElementMessage @ 004d75b0)', () => onDiscRadar(() => {
     const canvas = ui.hudContainer.querySelector('#radar-canvas') as HTMLCanvasElement;
     expect(canvas).toBeTruthy();
     const picked: number[] = [];
@@ -345,9 +359,9 @@ describe.skipIf(!hasDats)('CORE.5.b.c: drag/resize/persist behavior', () => {
     expect(picked).toEqual([0x81000001]);
     canvas.dispatchEvent(mouse('mouseup', r.left + 100 * sx, r.top + 100 * sy));
     expect(picked).toEqual([0x81000001]);
-  });
+  }));
 
-  it('radar drag button moves the radar and persists WindowID 14', () => {
+  it('radar drag button moves the radar and persists WindowID 14', () => onDiscRadar(() => {
     const btn = ui.hudContainer.querySelector('#radar-drag-button') as HTMLElement;
     expect(btn).toBeTruthy();
     expect(btn.style.pointerEvents).toBe('auto');
@@ -361,7 +375,7 @@ describe.skipIf(!hasDats)('CORE.5.b.c: drag/resize/persist behavior', () => {
     expect(radar.style.right).toBe('');
     const data = ui.buildChatWindowOptionsData();
     expect(data.chatWindows.get(14)).toMatchObject({ x: 804, y: 100 });
-  });
+  }));
 
   it('radar position restores from server options', () => {
     ui.setServerChatWindowOptions({ chatWindows: new Map([[14, { x: 10, y: 250 }]]) });
