@@ -17,6 +17,7 @@ import {
   type DoorwayCullBlock, type DoorwayCullConditions,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
+import { furnitureClipped } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 
@@ -445,24 +446,38 @@ function rasterize(poly: [number, number][], visit: (px: number, py: number) => 
   return false;
 }
 
-/** Whether any triangle of a wall mesh covers a marked pixel centre. */
+/** Whether any triangle of a wall mesh (or every instance of an InstancedMesh) covers a marked pixel centre. */
 function wallCoversMarked(mesh: THREE.Mesh, vp: THREE.Matrix4, marked: Uint8Array): boolean {
+  const inst = mesh as THREE.InstancedMesh;
+  if (inst.isInstancedMesh) {
+    const im = new THREE.Matrix4(), world = new THREE.Matrix4();
+    for (let k = 0; k < inst.count; k++) {
+      inst.getMatrixAt(k, im);
+      world.multiplyMatrices(mesh.matrixWorld, im);
+      if (meshCoversMarked(mesh, world, vp, marked)) return true;
+    }
+    return false;
+  }
+  return meshCoversMarked(mesh, mesh.matrixWorld, vp, marked);
+}
+
+function meshCoversMarked(mesh: THREE.Mesh, matrixWorld: THREE.Matrix4, vp: THREE.Matrix4, marked: Uint8Array): boolean {
   const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
   const index = mesh.geometry.index;
   const n = index ? index.count : pos.count;
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   for (let i = 0; i + 2 < n; i += 3) {
     const ia = index ? index.getX(i) : i, ib = index ? index.getX(i + 1) : i + 1, ic = index ? index.getX(i + 2) : i + 2;
-    a.fromBufferAttribute(pos, ia).applyMatrix4(mesh.matrixWorld);
-    b.fromBufferAttribute(pos, ib).applyMatrix4(mesh.matrixWorld);
-    c.fromBufferAttribute(pos, ic).applyMatrix4(mesh.matrixWorld);
+    a.fromBufferAttribute(pos, ia).applyMatrix4(matrixWorld);
+    b.fromBufferAttribute(pos, ib).applyMatrix4(matrixWorld);
+    c.fromBufferAttribute(pos, ic).applyMatrix4(matrixWorld);
     if (rasterize(screenPolygon(vp, a, b, c), (px, py) => marked[py * VIEW_W + px] === 1)) return true;
   }
   return false;
 }
 
 describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census heading 7 (DATs)', () => {
-  let result: { culled: THREE.Mesh[]; keptClipped: THREE.Mesh[]; vp: THREE.Matrix4; marked: Uint8Array; markedCount: number; punches: number;
+  let result: { culled: THREE.Mesh[]; keptClipped: THREE.Mesh[]; furnitureCulled: THREE.Mesh[]; furnitureKept: THREE.Mesh[]; vp: THREE.Matrix4; marked: Uint8Array; markedCount: number; punches: number;
     traceA: StencilTrace; traceB: StencilTrace };
 
   beforeAll(async () => {
@@ -514,9 +529,16 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
       }
     }
     const culled: THREE.Mesh[] = [], keptClipped: THREE.Mesh[] = [];
+    const furnitureCulled: THREE.Mesh[] = [], furnitureKept: THREE.Mesh[] = [];
     for (const blk of registry.values()) {
       for (const group of blk.meshes.values()) {
         if (!group.visible) continue;
+        group.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh || m.userData.cellGeometry || !furnitureClipped(m)) return;
+          if (cull.isCulled(m)) furnitureCulled.push(m);
+          else if (m.visible) furnitureKept.push(m);
+        });
         for (const child of group.children) {
           const m = child as THREE.Mesh;
           if (!m.isMesh || !m.userData.cellGeometry) continue;
@@ -532,7 +554,8 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
     markRegistryDrawn(registry);
     cull.update(registry, camera);
     const traceB = trace(() => world.sceneManager.render());
-    result = { culled, keptClipped, vp, marked, markedCount, punches, traceA, traceB };
+    cull.afterRender();
+    result = { culled, keptClipped, furnitureCulled, furnitureKept, vp, marked, markedCount, punches, traceA, traceB };
   }, 240000);
 
   it('culls walls there, and no triangle of a culled wall covers a punched pixel centre', () => {
@@ -545,13 +568,21 @@ describe.skipIf(!HAS_DATS)('doorway-rectangle wall cull: Holtburg, census headin
   });
 
   it('the stencil every later draw (the terrain overlays) tests is the same with the cull: no wall writes stencil, the writes match in order, and only culled walls\' draws are gone', () => {
-    const { traceA, traceB, culled } = result;
+    const { traceA, traceB, culled, furnitureCulled } = result;
     expect(traceA.wallWrites).toBe(0);
-    expect(traceB.writes).toEqual(traceA.writes);
+    expect(traceB.writes).toEqual(traceA.writes); // the furniture's per-draw clip writes no stencil either
     expect(traceA.writes.filter((w) => w.startsWith('clear ')).length).toBeGreaterThan(0); // the frame's stencil clear
-    const gone = new Set<THREE.Object3D>(culled);
+    const gone = new Set<THREE.Object3D>([...culled, ...furnitureCulled]);
     expect(traceA.drawn.filter((o) => !gone.has(o))).toEqual(traceB.drawn);
     expect(traceA.drawn.length - traceB.drawn.length).toBeGreaterThan(20);
+  });
+
+  it('culls clipped furniture there, and no triangle of any instance of a culled furniture mesh covers a punched pixel centre', () => {
+    const { furnitureCulled, furnitureKept, vp, marked } = result;
+    expect(furnitureCulled.length).toBeGreaterThan(20);
+    expect(furnitureCulled.filter((m) => wallCoversMarked(m, vp, marked)).map((m) => m.name)).toEqual([]);
+    // Positive control: kept clipped furniture does reach punched pixels.
+    expect(furnitureKept.some((m) => wallCoversMarked(m, vp, marked))).toBe(true);
   });
 
   it('positive control: some kept clipped wall does cover punched pixels (the rasterizer sees coverage)', () => {

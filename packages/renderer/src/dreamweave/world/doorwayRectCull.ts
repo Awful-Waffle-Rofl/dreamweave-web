@@ -27,10 +27,19 @@
  * `enabled` false there and every hidden mesh is restored. The furniture in a cell is never touched (it is not
  * clipped). Hidden state persists between frames (a pixel A/B calls SceneManager.render directly); each update
  * re-decides every mesh and restores the ones no longer culled.
+ *
+ * Furniture (dreamweave/world/furnitureClip.ts): a furniture mesh whose next draw is held to the punch bit (its
+ * cell clipped, the furniture clip on) is culled by the same rule, from its world bounding sphere's box (the
+ * instance pools keep an InstancedMesh's sphere over its instances current; its matrices are brought up to date
+ * first, as animated stabs move). Two differences from the walls: a furniture mesh that casts a sun shadow is
+ * kept (the shadow pass reads `visible`, so hiding it would drop its shadow), and the hide lasts ONE draw:
+ * `afterRender` restores it, because the instance pools and the degrade levels own furniture visibility and
+ * write it between frames.
  */
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../../world/PortalPunch.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
+import { furnitureClipped } from './furnitureClip.js';
 
 /** Widening of each punch rectangle, NDC units (0.02 = 1% of the half-width: about 16 px at 1568 wide). */
 export const DOORWAY_CULL_MARGIN_NDC = 0.02;
@@ -158,6 +167,9 @@ export interface DoorwayCullStats {
   culled: number;
   /** True when the update culled nothing because a visible punch could not be read. */
   unreadablePunch: boolean;
+  /** Clipped furniture meshes considered, and those hidden for this draw. */
+  furnitureClipped: number;
+  furnitureCulled: number;
 }
 
 const punchTriCache = new WeakMap<object, Float64Array | null>();
@@ -280,6 +292,38 @@ export function boxNdcRect(e: ArrayLike<number>, corners: ArrayLike<number>, out
   return true;
 }
 
+const sphereCorners = new Float64Array(24);
+const tmpSphere = new THREE.Sphere();
+
+/**
+ * The NDC rectangle of a furniture mesh's world bounding sphere (its axis box's 8 corners) into `out`, from its
+ * matrices brought up to date now; false (keep it) when it has no sphere or a corner is at or behind the eye.
+ */
+export function furnitureNdcRect(mesh: THREE.Mesh, e: ArrayLike<number>, out: NdcRect): boolean {
+  const inst = mesh as THREE.InstancedMesh;
+  let sphere: THREE.Sphere | null;
+  if (inst.isInstancedMesh) {
+    if (inst.boundingSphere === null) inst.computeBoundingSphere();
+    sphere = inst.boundingSphere;
+  } else {
+    const g = mesh.geometry;
+    if (!g) return false;
+    if (g.boundingSphere === null) g.computeBoundingSphere();
+    sphere = g.boundingSphere;
+  }
+  if (!sphere || sphere.radius < 0 || !Number.isFinite(sphere.radius)) return false;
+  mesh.updateWorldMatrix(true, false);
+  tmpSphere.copy(sphere).applyMatrix4(mesh.matrixWorld);
+  const { x, y, z } = tmpSphere.center;
+  const r = tmpSphere.radius;
+  for (let i = 0; i < 8; i++) {
+    sphereCorners[i * 3] = i & 1 ? x + r : x - r;
+    sphereCorners[i * 3 + 1] = i & 2 ? y + r : y - r;
+    sphereCorners[i * 3 + 2] = i & 4 ? z + r : z - r;
+  }
+  return boxNdcRect(e, sphereCorners, out);
+}
+
 /** Whether `r` meets any rectangle of the union widened by `margin` on every side. */
 export function rectMeetsUnion(r: NdcRect, union: readonly NdcRect[], count: number, margin: number): boolean {
   for (let i = 0; i < count; i++) {
@@ -317,10 +361,13 @@ export function wallDrawnOnce(mesh: THREE.Object3D): boolean {
 export function markWallDrawn(mesh: THREE.Object3D): void { drawnOnce.add(mesh); }
 
 export class DoorwayRectCull {
-  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false };
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0 };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
   private hidden: THREE.Object3D[] = [];
+  /** Furniture hidden for the next draw only (afterRender restores it). */
+  private readonly furnitureHidden: THREE.Object3D[] = [];
+  private readonly furnitureWalk: THREE.Object3D[] = [];
   private nextHidden: THREE.Object3D[] = [];
   private readonly union: NdcRect[] = [];
   private unionCount = 0;
@@ -334,17 +381,34 @@ export class DoorwayRectCull {
   /** Whether this cull hid `mesh` in its latest update. */
   isCulled(mesh: THREE.Object3D): boolean { return mesh.userData[CULLED_KEY] === this.epoch && this.epoch !== 0; }
 
+  /** Furniture meshes hidden for the next draw. */
+  get furnitureHiddenCount(): number { return this.furnitureHidden.length; }
+
   /** Restore every mesh this cull hid. */
   release(): void {
     for (const m of this.hidden) this.restore(m);
     this.hidden.length = 0;
+    this.afterRender();
     this.resetStats();
+  }
+
+  /** Right after the world draw: show the furniture hidden for it again. */
+  afterRender(): void {
+    const list = this.furnitureHidden;
+    for (const m of list) {
+      if (m.userData[CULLED_KEY] === undefined) continue;
+      delete m.userData[CULLED_KEY];
+      // Normally nothing wrote it since the hide (same synchronous frame); if an owner did, show what it would show.
+      const inst = m as THREE.InstancedMesh;
+      m.visible = inst.isInstancedMesh ? inst.count > 0 : true;
+    }
+    list.length = 0;
   }
 
   /** One frame: re-decide every wall mesh of every registered cell (enabled false = release). */
   frame(enabled: boolean, registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
     if (enabled) this.update(registry, camera);
-    else if (this.hidden.length > 0 || this.stats.culled > 0) this.release();
+    else if (this.hidden.length > 0 || this.furnitureHidden.length > 0 || this.stats.culled > 0) this.release();
   }
 
   /** Whether safeFrame has logged a failure (it logs once per cull). */
@@ -372,6 +436,7 @@ export class DoorwayRectCull {
   }
 
   update(registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
+    this.afterRender(); // a hide left over from a draw that did not happen
     this.resetStats();
     const st = this.stats;
     camera.updateMatrixWorld();
@@ -430,7 +495,31 @@ export class DoorwayRectCull {
         }
       }
     }
-    // 3. Restore what the previous update hid and this one did not.
+    // 3. Furniture of drawn clipped cells, for this draw only.
+    for (const block of registry.values()) {
+      for (const cell of block.meshes.values()) {
+        if (!cell.visible) continue;
+        const walk = this.furnitureWalk;
+        walk.length = 0;
+        for (const c of cell.children) walk.push(c);
+        while (walk.length > 0) {
+          const o = walk.pop()!;
+          if (!o.visible) continue;
+          for (const c of o.children) walk.push(c);
+          const mesh = o as THREE.Mesh;
+          if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
+          st.furnitureClipped++;
+          if (mesh.castShadow) continue;
+          if (!furnitureNdcRect(mesh, e, rect)) continue;
+          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
+          mesh.visible = false;
+          mesh.userData[CULLED_KEY] = epoch;
+          this.furnitureHidden.push(mesh);
+          st.furnitureCulled++;
+        }
+      }
+    }
+    // 4. Restore what the previous update hid and this one did not.
     for (const m of this.hidden) if (m.userData[CULLED_KEY] !== epoch) this.restore(m);
     this.nextHidden = this.hidden;
     this.hidden = next;
@@ -445,6 +534,7 @@ export class DoorwayRectCull {
   private resetStats(): void {
     const st = this.stats;
     st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.keptFirstDraw = 0; st.culled = 0; st.unreadablePunch = false;
+    st.furnitureClipped = 0; st.furnitureCulled = 0;
   }
 }
 
