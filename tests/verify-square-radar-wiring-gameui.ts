@@ -102,6 +102,28 @@ describe('square radar inputs from main.ts', () => {
     expect(ui.squareRadarDungeon.layer).toBe(layer);
   });
 
+  it('a HUD rebuild draws neither the previous session\'s dungeon map nor its ring', () => {
+    const ui = makeUI();
+    const { layer, views } = spyLayer();
+    ui.setSquareRadarInputs(52, layer, 1, 2, 3);
+    ui.updateHUD();
+    expect(views).toHaveLength(1);
+    expect(ui.squareRadarFrame.ringMeters).toBe(52);
+    ui.renderHUD(); // draws the radar once itself, from whatever inputs are left
+    expect(views).toHaveLength(1);
+    expect(ui.squareRadarFrame.ringMeters).toBe(75);
+    expect(ui.squareRadarFrame.dungeon).toBeNull();
+    expect(ui.squareRadarDungeon.layer).toBeNull();
+    ui.updateHUD();
+    expect(views).toHaveLength(1);
+    // The reset is repeatable and the next session's inputs take over again.
+    ui.resetSquareRadarInputs();
+    ui.setSquareRadarInputs(41.5, layer, 7, 8, 9);
+    ui.updateHUD();
+    expect(views).toHaveLength(2);
+    expect(views[1]).toMatchObject({ px: 7, py: 8, pz: 9 });
+  });
+
   it('the disc radar ignores the inputs (no square radar to feed)', () => {
     const ui = makeUI(eraClientRules(eraProfile('ac1999-retail')));
     const { layer, views } = spyLayer();

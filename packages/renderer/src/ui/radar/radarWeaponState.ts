@@ -8,6 +8,7 @@
  * map, and the draw path allocates nothing.
  */
 import type { EquippedItem } from '@ac/shared';
+import { BLIP_RANGE_INSET } from '../RadarBlips.js';
 import { feedRangeFor } from './RadarView.js';
 import { RING_DEFAULT_METERS, appraisalToRequest, weaponRingMeters, type WeaponProfileRaw } from './weaponRing.js';
 
@@ -65,10 +66,17 @@ export class RadarWeaponState {
 }
 
 /**
+ * Metres of slack on the square's feed circle. blipInRange compares strictly (`<`), and a dot exactly in the corner
+ * sits ON the circle, where float rounding decides ((75 * SQRT2)^2 comes out above 11250), so the feed reaches a hair past it.
+ */
+export const FEED_CORNER_SLACK = 1e-6;
+
+/**
  * The radar feed's range: the square radar's view radius scaled to cover its corners at any zoom, indoors or out
  * (the 25 m indoor rule belongs to hearing and tells, not to what the radar shows); the disc radars keep the
- * retail 25 / 75 rule, passed in as `discRange`.
+ * retail 25 / 75 rule, passed in as `discRange`. RadarDotFeed's blipInRange tests against `range - BLIP_RANGE_INSET`,
+ * so the square's feed adds the inset back, or a dot in the very corner would fall just outside the feed circle.
  */
 export function radarFeedRange(squareViewRadius: number | null, discRange: number): number {
-  return squareViewRadius === null ? discRange : feedRangeFor(squareViewRadius);
+  return squareViewRadius === null ? discRange : feedRangeFor(squareViewRadius) + BLIP_RANGE_INSET + FEED_CORNER_SLACK;
 }

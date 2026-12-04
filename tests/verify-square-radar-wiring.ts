@@ -10,10 +10,10 @@ import type { EquippedItem } from '@ac/shared';
 import {
   RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder, createSliceScheduler, FLAGS_RETRY_MS, FORCED_SLICE_MS, FALLBACK_SLICE_DELAY_MS, IDLE_TIMEOUT_MS,
 } from '../packages/renderer/src/ui/radar/radarDungeonTracker.js';
-import { RadarWeaponState, radarFeedRange, RING_RECHECK_MS, MAX_PROFILES } from '../packages/renderer/src/ui/radar/radarWeaponState.js';
-import { feedRangeFor, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN } from '../packages/renderer/src/ui/radar/RadarView.js';
+import { RadarWeaponState, radarFeedRange, FEED_CORNER_SLACK, RING_RECHECK_MS, MAX_PROFILES } from '../packages/renderer/src/ui/radar/radarWeaponState.js';
+import { feedRangeFor, projectBlip, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN } from '../packages/renderer/src/ui/radar/RadarView.js';
 import { RING_DEFAULT_METERS } from '../packages/renderer/src/ui/radar/weaponRing.js';
-import { radarRangeFor } from '../packages/renderer/src/ui/RadarBlips.js';
+import { radarRangeFor, RadarDotFeed, BLIP_RANGE_INSET, type RadarFeedContext, type RadarFeedObject } from '../packages/renderer/src/ui/RadarBlips.js';
 import type { DungeonRadarLayer } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.js';
 import type { DungeonMap } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
 import { FRAME_PHASES, PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
@@ -278,10 +278,34 @@ describe('feed range', () => {
   it('the square radar feeds feedRangeFor(viewRadius) indoors and outdoors (no 25 m switch)', () => {
     for (const r of [RADAR_ZOOM_MIN, RADAR_ZOOM_DEFAULT, 123, RADAR_ZOOM_MAX]) {
       for (const indoors of [true, false]) {
-        expect(radarFeedRange(r, radarRangeFor(indoors))).toBe(feedRangeFor(r));
+        expect(radarFeedRange(r, radarRangeFor(indoors))).toBe(feedRangeFor(r) + BLIP_RANGE_INSET + FEED_CORNER_SLACK);
       }
     }
-    expect(radarFeedRange(75, radarRangeFor(true))).toBeCloseTo(75 * Math.SQRT2, 9);
+    expect(radarFeedRange(75, radarRangeFor(true))).toBeCloseTo(75 * Math.SQRT2 + 1, 5);
+  });
+  it('the real RadarDotFeed passes a dot in the very corner of the square at every zoom (the feed filters on range - 1)', () => {
+    const feed = new RadarDotFeed<RadarFeedObject>();
+    for (const r of [RADAR_ZOOM_MIN, 10, RADAR_ZOOM_DEFAULT, 75, 200, RADAR_ZOOM_MAX]) {
+      const ctx: RadarFeedContext<RadarFeedObject> = {
+        playerWorldX: 0, playerWorldZ: 0, playerFeetY: 0, range: radarFeedRange(r, radarRangeFor(false)),
+        fellows: null, fellowshipLeaderGuid: 0, playerMonarchGuid: undefined, playerPKStatus: undefined, eligible: () => true,
+      };
+      // worldZ = -dz: dx east, dz south. (r, -r) is the north-east corner; (0.99r, 0.99r) is near the south-east one.
+      const objs: RadarFeedObject[] = [
+        { guid: 1, worldX: r, worldY: 0, worldZ: r, radarColor: 2, name: 'corner' },
+        { guid: 2, worldX: 0.99 * r, worldY: 0, worldZ: -0.99 * r, radarColor: 2, name: 'near corner' },
+        { guid: 3, worldX: -r, worldY: 0, worldZ: -r, radarColor: 2, name: 'sw corner' },
+      ];
+      const dots = feed.build(objs, ctx);
+      expect(dots.map((d) => d.guid), `r=${r}`).toEqual([1, 2, 3]);
+      for (const d of dots) {
+        const at = projectBlip(d.dx, d.dz, 0, r, 90);
+        expect(at, `r=${r} guid ${d.guid}`).not.toBeNull();
+      }
+      // Control: a dot beyond the corner is outside both the feed and the square.
+      const far = feed.build([{ guid: 4, worldX: r * 1.5, worldY: 0, worldZ: r * 1.5, radarColor: 2, name: 'far' }], ctx);
+      expect(far).toHaveLength(0);
+    }
   });
   it('the disc radars (no square radar) keep today\'s 25 / 75 range', () => {
     expect(radarFeedRange(null, radarRangeFor(true))).toBe(25);

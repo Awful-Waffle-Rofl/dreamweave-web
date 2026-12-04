@@ -6848,6 +6848,7 @@ async function main() {
     serverObjectManager?.clear();
     radarWeapons.reset(); // the radar's weapon-profile cache and its appraisal requests are per character session
     radarDungeonReset?.(); // and its dungeon layer and any build in flight
+    gameUI.resetSquareRadarInputs(); // the HUD's ring and map input: the next session's HUD starts from the defaults
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its

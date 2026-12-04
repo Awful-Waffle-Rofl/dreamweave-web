@@ -12694,6 +12694,7 @@ export class GameUI {
 
     // The era's radar: end of retail gets the square, resizable, zoomable window (ui/radar/SquareRadar.ts);
     // 1999 keeps the DAT disc below exactly (EraClientRules.squareRadar).
+    this.resetSquareRadarInputs();
     this.squareRadar?.dispose();
     this.squareRadar = null;
     if (this.clientRules.squareRadar) this.buildSquareRadar();
@@ -13919,6 +13920,17 @@ export class GameUI {
     if (!layer) { f.dungeon = null; d.layer = null as unknown as DungeonRadarLayer; return; } // the released layer's baked paths can be freed
     d.layer = layer; d.px = px; d.py = py; d.pz = pz;
     f.dungeon = d;
+  }
+
+  /**
+   * Back to the radar's no-session inputs: the default ring and no dungeon map, the layer reference dropped. A new HUD
+   * (renderHUDSteps) and a session's end (main.ts) call it, so a rebuilt or next session's radar never draws the previous
+   * one's map or ring before main.ts's per-frame setSquareRadarInputs has written its own.
+   */
+  resetSquareRadarInputs(): void {
+    this.squareRadarFrame.ringMeters = RING_DEFAULT_METERS;
+    this.squareRadarFrame.dungeon = null;
+    this.squareRadarDungeon.layer = null as unknown as DungeonRadarLayer;
   }
 
   private drawRadar(): void {
