@@ -5,6 +5,7 @@ import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { AnimationPlayer, SEQUENCE_EPSILON, type HookCallback } from './AnimationPlayer.js';
 import type { SequenceMotion } from './SequenceFrame.js';
 import { MotionCommand, MotionSpeed, motionCommandFromWireIndex, isActionCommand } from './MotionCommands.js';
+import { redundantLinkMatch, type PendingEntry } from './PendingMotions.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import { animationPrefetch } from './AnimationPrefetch.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -66,8 +67,11 @@ export class MotionManager {
    * link or action was still playing — GetObjectSequence only drops the
    * CYCLIC tail, `remove_cyclic_anims`, so the playing links finish first)
    * plays link(substate → new) and makes the new substate current.
+   * `substateSpeed` is set when a later press of the same substate collapsed
+   * onto this entry (removeRedundantLinks): the links keep `speed`, the cycle
+   * plays at `substateSpeed`.
    */
-  private actionQueue: { motionId: number; speed: number; onComplete?: () => void; substate?: boolean }[] = [];
+  private actionQueue: { motionId: number; speed: number; onComplete?: () => void; substate?: boolean; substateSpeed?: number }[] = [];
   /**
    * The MotionData being played node by node (retail appends EVERY AnimData
    * of a link / cycle to the sequence — ACE MotionTable.add_motion); `index`
@@ -266,12 +270,12 @@ export class MotionManager {
    *   else    → link at substate_mod, then via at speed.
    * Links without animations add nothing (add_motion of an empty list).
    */
-  private substateLinks(targetWire: number, speed: number): ChainLink[] {
+  private substateLinks(targetWire: number, speed: number, from?: { stance: number; speed: number }): ChainLink[] {
     const T = this.motionTable;
     if (!T) return [];
     const style = this.stateStyle;
-    const cur = this.currentStance & 0xFFFF;
-    const mod = this.currentSubstateSpeed;
+    const cur = (from ? from.stance : this.currentStance) & 0xFFFF;
+    const mod = from ? from.speed : this.currentSubstateSpeed;
     let link = this.getLink(style, cur, mod, targetWire, speed);
     let via: MotionData | null = null;
     if (!link || !sameSign(speed, mod)) {
@@ -627,9 +631,13 @@ export class MotionManager {
     // appended after it: GetObjectSequence drops only the cyclic tail
     // (Sequence.remove_cyclic_anims), so the playing links finish first —
     // a talisman cast gesture sent while the windup is still on screen waits
-    // for it instead of cutting it off.
+    // for it instead of cutting it off. The exception is a substate asked for
+    // again while an earlier ask of it still has link nodes to play: retail's
+    // remove_redundant_links drops what came between (removeRedundantLinks).
     if (this.playingAction && !this._isDead) {
-      this.actionQueue.push({ motionId: targetMotionId, speed, substate: true });
+      const queued = { motionId: targetMotionId, speed, substate: true };
+      this.actionQueue.push(queued);
+      this.removeRedundantLinks(queued);
       return true;
     }
     return this.applySubstate(targetMotionId, speed);
@@ -657,7 +665,7 @@ export class MotionManager {
    * release → Ready → run; walking forward → backward goes Walk → Ready at
    * +1, then the Ready → Walk link reversed), then the cycle at the new speed.
    */
-  private applySubstate(targetMotionId: number, speed: number): boolean {
+  private applySubstate(targetMotionId: number, speed: number, cycleSpeed = speed): boolean {
     const T = this.motionTable;
     if (!T) return false;
     const cycle = this.substateCycle(targetMotionId);
@@ -665,20 +673,116 @@ export class MotionManager {
     if (!cycle || cycle.anims.length === 0) return this.requestMotion(targetMotionId, speed);
 
     if (targetMotionId === this.currentStance && sameSign(speed, this.currentSubstateSpeed) && this.player.currentAnimation) {
-      this.changeCycleSpeed(speed);
+      this.changeCycleSpeed(cycleSpeed);
       return true;
     }
 
     const chain = this.substateLinks(targetMotionId & 0xFFFF, speed);
     // The target is the substate from here on: the links finish into its cycle (advanceFinishedNode).
+    // The links play at `speed`; the cycle at `cycleSpeed`, which differs only when a later press of the
+    // same substate collapsed onto this one (removeRedundantLinks keeps the first press's links and
+    // the last press's cycle).
     this.currentStance = targetMotionId;
     this.currentMotion = targetMotionId;
-    this.currentSubstateSpeed = speed;
+    this.currentSubstateSpeed = cycleSpeed;
     if (this.playChain(chain, 'substate')) return true;
     this.playingAction = false;
     this.chainKind = null;
     this.linkQueue = [];
-    return this.playMotionData(cycle, speed, true);
+    return this.playMotionData(cycle, cycleSpeed, true);
+  }
+
+  /**
+   * `MotionTableManager::add_to_queue @ 0051bfe0` → `remove_redundant_links
+   * @ 0051bf20` for a substate change just queued behind the playing chain
+   * (PendingMotions.ts has the rule): when an earlier entry of the same motion
+   * still has link nodes to play, with no style, modifier or action between,
+   * the nodes of everything after it are dropped and its cycle is kept. Press,
+   * release, press again inside the start link: the stop link and the second
+   * start link never play, the sequence is `start link -> run cycle` (the cycle
+   * at the last press's speed, `substate_mod`).
+   *
+   * The web queues a substate's links when it reaches the head, not when it is
+   * asked for, so the pending list retail keeps is rebuilt here from the
+   * playing chain (its remaining nodes) and the queue (the nodes each entry
+   * will add, from the substate and speed the entries before it leave). Every
+   * entry after the kept one is a queued substate change (the playing chain is
+   * always first, and an action or style entry in between stops the match),
+   * so truncating is dropping them from the queue.
+   *
+   * Not ported: `CSequence::remove_link_animations @ 00524be0` removes the
+   * truncated count from just before the cyclic tail, and a cycle of more than
+   * one node adds its extra nodes to that count, so retail would also eat that
+   * many nodes of the kept entry's own links. No locomotion cycle has more than
+   * one node, so the count here is links only.
+   */
+  private removeRedundantLinks(added: { motionId: number; speed: number; substate?: boolean; substateSpeed?: number }): void {
+    if (!this.motionTable) return;
+    type Item = PendingEntry & { queued?: typeof added };
+    const items: Item[] = [];
+    const playing = this.playingPendingEntry();
+    if (playing) items.push(playing);
+    // The substate the sequence stands in once the playing chain has played: where the queue starts from.
+    let from = { stance: this.currentStance, speed: this.currentSubstateSpeed };
+    for (const q of this.actionQueue) {
+      if (q.substate) {
+        items.push({ motion: this.fullSubstateCommand(q.motionId), nodes: this.queuedSubstateNodes(from, q), queued: q });
+        from = { stance: q.motionId, speed: q.substateSpeed ?? q.speed };
+      } else {
+        // An action's nodes are only known when it reaches the head; any non-zero count blocks a match as it does in retail.
+        items.push({ motion: 0x10000000 | (q.motionId & 0xFFFF), nodes: 1 });
+      }
+    }
+    const keep = redundantLinkMatch(items);
+    if (keep < 0) return;
+    const dropped = new Set(items.slice(keep + 1).flatMap((i) => (i.queued?.substate ? [i.queued] : [])));
+    this.actionQueue = this.actionQueue.filter((q) => !dropped.has(q));
+    const cycleSpeed = added.substateSpeed ?? added.speed;
+    const kept = items[keep].queued;
+    if (kept) kept.substateSpeed = cycleSpeed;
+    else this.currentSubstateSpeed = cycleSpeed;
+  }
+
+  /** A queued substate's full command (class bits included) from its composite key. */
+  private fullSubstateCommand(motionId: number): number {
+    return (motionCommandFromWireIndex(motionId & 0xFFFF) ?? (0x40000000 | (motionId & 0xFFFF))) >>> 0;
+  }
+
+  /**
+   * What the playing chain still owes the pending list: its motion and the
+   * nodes not yet finished (the one on the player included). Null when no
+   * chain is playing a node. A substate chain's entry also counts its cycle's
+   * nodes beyond the first, as GetObjectSequence's num_anims does (links +
+   * cycle nodes - 1).
+   */
+  private playingPendingEntry(): PendingEntry | null {
+    const seq = this.nodeSeq;
+    if (!this.playingAction || !seq) return null;
+    let nodes = Math.max(1, seq.data.anims.length - seq.index);
+    for (const l of this.linkQueue) nodes += l.data.anims.length;
+    switch (this.chainKind) {
+      case 'substate': {
+        const cycle = this.substateCycle(this.currentStance);
+        return { motion: this.fullSubstateCommand(this.currentStance), nodes: nodes + Math.max(0, (cycle?.anims.length ?? 1) - 1) };
+      }
+      case 'style': return { motion: this._currentStyleId >>> 0, nodes };
+      case 'death': return { motion: this.fullSubstateCommand(this._deathCycleKey), nodes };
+      default: return { motion: 0x10000000 | (this.currentMotion & 0xFFFF), nodes };
+    }
+  }
+
+  /**
+   * The nodes a queued substate change adds when it reaches the head, as
+   * GetObjectSequence's SubState branch counts them (links + cycle nodes - 1):
+   * none for the same substate at the same sign (change_cycle_speed adds
+   * nothing), and none for a motion this table has no cycle for.
+   */
+  private queuedSubstateNodes(from: { stance: number; speed: number }, q: { motionId: number; speed: number }): number {
+    const cycle = this.substateCycle(q.motionId);
+    if (!cycle || cycle.anims.length === 0) return 0;
+    if (q.motionId === from.stance && sameSign(q.speed, from.speed)) return 0;
+    const links = this.substateLinks(q.motionId & 0xFFFF, q.speed, from).reduce((n, l) => n + l.data.anims.length, 0);
+    return links + cycle.anims.length - 1;
   }
 
   /**
@@ -922,11 +1026,12 @@ export class MotionManager {
       const entry = this.actionQueue.shift()!;
       if (entry.substate) {
         // A substate change queued behind a link / action (setForwardMotion).
+        const cycleSpeed = entry.substateSpeed ?? entry.speed;
         if (entry.motionId === this.currentStance && sameSign(entry.speed, this.currentSubstateSpeed)) {
-          this.currentSubstateSpeed = entry.speed;
+          this.currentSubstateSpeed = cycleSpeed;
           this.resumeSubstateCycle();
         } else {
-          this.applySubstate(entry.motionId, entry.speed);
+          this.applySubstate(entry.motionId, entry.speed, cycleSpeed);
         }
         if (this.playingAction) return;
         continue;
@@ -950,7 +1055,7 @@ export class MotionManager {
     if (!this.playingAction || this._isDead || !this.motionTable) return;
     let target = this.currentStance;
     let speed = this.currentSubstateSpeed;
-    for (const a of this.actionQueue) if (a.substate) { target = a.motionId; speed = a.speed; }
+    for (const a of this.actionQueue) if (a.substate) { target = a.motionId; speed = a.substateSpeed ?? a.speed; }
     this.actionQueue = [];
     this.linkQueue = [];
     this.playingAction = false;
