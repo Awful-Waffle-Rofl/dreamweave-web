@@ -295,6 +295,7 @@ import { CursorManager, resolveWorldCursorName, breakModeCursorDid } from './ui/
 import { setGlobalCursor } from './ui/GlobalCursor.js';
 import { installRetailFog } from './effects/RetailFog.js';
 import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
+import { TargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
@@ -4444,6 +4445,24 @@ async function main() {
   // NEXT world-object selection (retail: "Double-click on the healing kit,
   // then select the injured person" — in-game Guide to Healing).
   let pendingUseWithTargetGuid = 0;
+  /** SetTargetMode(TARGET_MODE_NONE) for every end-of-retail mode: Use / Examine and the use-with-target source. */
+  function leaveTargetMode(): boolean {
+    const had = worldTargetModeController.disarm() || pendingUseWithTargetGuid !== 0;
+    pendingUseWithTargetGuid = 0;
+    if (had) updateWorldCursor();
+    return had;
+  }
+  // BUG.use-target-no-cancel - end of retail: a left or right press ends an armed target mode once the
+  // press has run (input/TargetModeLeave.ts). The 1999 client's one-click rule above owns its modes.
+  if (!eraRules.oneClickTargetModes) {
+    const targetModeLeave = new TargetModeLeave({
+      armedKey: () => (pendingUseWithTargetGuid !== 0 ? `t:${pendingUseWithTargetGuid}`
+        : worldTargetModeController.current !== 'none' ? `m:${worldTargetModeController.current}` : null),
+      leave: () => { leaveTargetMode(); },
+      defer: (fn) => { setTimeout(fn, 0); },
+    });
+    document.addEventListener('mousedown', (e: MouseEvent) => targetModeLeave.onPress(e.button), true);
+  }
   /**
    * FAITHFUL.382 — Most-recent attacker guid, set from ACE's
    * PrivateUpdateInstanceID(CurrentAttacker) broadcast (Player_Combat.cs:200-208).
@@ -21065,10 +21084,10 @@ async function main() {
     switch (e.key) {
       case 'F7': e.preventDefault(); gameUI.toggleDebug(); return;
       case 'Escape': {
-        // GAP.84 — an armed Examine/Use target mode registers input map
-        // 0x1000000b at priority 2000 (ClientUISystem::SetTargetMode), whose
-        // Escape (m_bLeaveTargetMode) answers before the gameplay map's 0x27.
-        if (worldTargetModeController.disarm()) { updateWorldCursor(); return; }
+        // The 1999 client's target modes (recruit / dismiss, one-click use / examine) end on Escape
+        // first. End of retail has no Escape in the target-mode map 0x1000000b (it binds only the
+        // left / right press, input/TargetModeLeave.ts): its Escape is OnAction 0x27 below.
+        if (eraRules.oneClickTargetModes && worldTargetModeController.disarm()) { updateWorldCursor(); return; }
         // DECOMP.escape-key-action — ClientUISystem::OnAction case 0x27
         // (controllers/EscapeAction). Shift+Escape is End Character Session
         // (0x10000026), dispatched by the keybind router above.
@@ -21083,10 +21102,9 @@ async function main() {
           isStandingStill: () => animController ? animController.isStandingStill(cameraController) : !cameraController.isMoving,
           repeatAttackInProgress: () => attackRequest?.repeatAttackInProgress() ?? false,
           abortAutomaticAttack: () => attackRequest?.abortAutomaticAttack(),
-          // attemptOpenVendorID: this client opens a vendor on the server's
-          // ApproachVendor reply with no pending-open state to clear.
-          vendorOpenPending: () => false,
-          clearTargetMode: () => { if (worldTargetModeController.disarm()) updateWorldCursor(); },
+          // BUG.use-target-no-cancel - an armed Use / Examine / use-with-target mode.
+          targetModeArmed: () => worldTargetModeController.current !== 'none' || pendingUseWithTargetGuid !== 0,
+          clearTargetMode: () => { leaveTargetMode(); },
           selectedId: () => selectedObjectId(),
           toggleGameplayOptions: () => gameUI.toggleGameplayOptionsPage(),
           deselectWillingly: () => {

@@ -9,9 +9,11 @@
  * world-object click is dispatched through ExecuteTargetModeForItem
  * (~0x00564b30), which executes the examine/use on whatever was clicked and
  * resets the mode to TARGET_MODE_NONE. A click that misses every object
- * leaves the mode armed — no decompiled evidence of auto-cancel-on-miss.
- * Escape (retail's m_bLeaveTargetMode flag) and session end
- * (OnEndCharacterSession) disarm an armed mode without acting.
+ * runs nothing here; the press still ends the mode a moment later
+ * (m_bLeaveTargetMode, input/TargetModeLeave.ts), as does a right press.
+ * Escape while standing still (ClientUISystem::OnAction 0x27,
+ * controllers/EscapeAction.ts) and session end (OnEndCharacterSession)
+ * disarm an armed mode without acting.
  *
  * BUG.ac1999-fellowship-refusal-wording — the 1999 client's fellowship panel arms two more modes
  * through the same SetTargetMode (0x004d0220): 7 recruit and 8 dismiss (FellowPanel_ListenToMessage
@@ -86,7 +88,7 @@ export class WorldTargetModeController {
    * BUG.ac1999-use-examine-one-click — whether use / examine follow the same one-click rule
    * (EraClientRules.oneClickTargetModes): the 1999 client's arms 1 / 2 set the same target-cursor flag,
    * so the next left press anywhere ends them too. End of retail (ExecuteTargetModeForItem) keeps them
-   * armed through a miss.
+   * armed through a miss here; its press ends them separately (input/TargetModeLeave.ts).
    */
   constructor(private readonly useExamineOneClick = false) {}
 

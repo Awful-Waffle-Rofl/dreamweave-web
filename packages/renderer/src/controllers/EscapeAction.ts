@@ -9,12 +9,17 @@
  *  2. a UI element has keyboard focus: RelinquishFocus — nothing else;
  *  3. standing still (CommandInterpreter::IsStandingStill) and no repeat
  *     attack in progress (RepeatAttackInProgress @ 0056a860):
- *     a pending vendor open → SetTargetMode(NONE); no selection →
+ *     an armed target mode → SetTargetMode(NONE); no selection →
  *     DoVisibilityToggleAction(0x1000001b), the Options panel's Gameplay
  *     page; else targetWillinglyLost = true and SetSelectedObject(0);
  *  4. otherwise StopCompletely; "Action interrupted" (0x1a) when the player
  *     was not standing still; AbortAutomaticAttack @ 0056ae90 when a repeat
  *     attack was in progress.
+ *
+ * (OnAction's `this` is the IInputActionCallback base at +0x8: the field Ghidra
+ * names attemptOpenVendorID (+0x24) there is ClientUISystem::targetMode
+ * (+0x2c), so step 3 tests for an armed Use / Examine / use-with-target mode,
+ * not a vendor open. BUG.use-target-no-cancel.)
  *
  * Shift+Escape is a different KeyMap entry (End Character Session,
  * 0x10000026) and never reaches this.
@@ -37,8 +42,8 @@ export interface EscapeActionDeps {
   repeatAttackInProgress(): boolean;
   /** ClientCombatSystem::AbortAutomaticAttack. */
   abortAutomaticAttack(): void;
-  /** ClientUISystem::attemptOpenVendorID != 0. */
-  vendorOpenPending(): boolean;
+  /** ClientUISystem::targetMode != TARGET_MODE_NONE. */
+  targetModeArmed(): boolean;
   /** SetTargetMode(TARGET_MODE_NONE). */
   clearTargetMode(): void;
   /** ACCWeenieObject::selectedID. */
@@ -68,7 +73,7 @@ export function escapeAction(d: EscapeActionDeps): EscapeOutcome {
   }
   const standing = d.isStandingStill();
   if (standing && !d.repeatAttackInProgress()) {
-    if (d.vendorOpenPending()) {
+    if (d.targetModeArmed()) {
       d.clearTargetMode();
       return 'clear-target-mode';
     }
