@@ -1,0 +1,353 @@
+/**
+ * DreamWeave PERF.hover-pick-prefilter (2026-12-03) - ServerObjectManager.pickAtScreenPos skips every server
+ * object root three's recursive raycast cannot hit (dreamweave/perf/pickRootPrefilter.ts), without walking the
+ * root's tree. The per-frame hover find runs that pick.
+ *
+ * Same result: randomized worlds of server-object-like roots (nested groups, parts, hidden degrade-level meshes,
+ * held copies, multi-material meshes, a mesh with no bounding sphere yet, InstancedMesh, Points, Line, Sprite,
+ * meshes on another layer, a mesh with no material, scaled and rotated parents) are cast with random rays at
+ * random near / far and raycaster layers. For every ray:
+ *   - a root the pre-filter rejects gets [] from three's own intersectObject(root, true);
+ *   - three's intersectObjects over the kept roots equals it over all roots, hit for hit and in order;
+ *   - the real ServerObjectManager.pickAtScreenPos returns the same object and the same distance (Object.is)
+ *     with the pre-filter on and off.
+ * Structure: the flat lists follow childadded / childremoved anywhere in a root's tree.
+ * Less work: three's recursive raycast runs only on the kept roots, and each root's list is built once.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import * as THREE from 'three';
+import type { CreateObjectData } from '@ac/network';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
+import {
+  flatTree, PICK_PREFILTER_DREAMWEAVE_DEFAULT, pickPrefilterStats, rootMayBeHit, setPickPrefilterOverride,
+} from '../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';
+import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
+
+const perfSwitchOnForPickPrefilter = (i: { search: string; dreamWeave: boolean; urlOverrides: boolean }): boolean =>
+  perfSwitchOn('pickprefilter', { ...i, dreamWeaveDefault: PICK_PREFILTER_DREAMWEAVE_DEFAULT });
+
+function rng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 0x100000000; };
+}
+
+function createData(guid: number): CreateObjectData {
+  return {
+    guid, name: `obj${guid.toString(16)}`, weenieClassId: 1, itemType: 0x1,
+    position: { landblock: 0x00000001, x: 0, y: 0, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 }, setupId: 0x02000001, motionTableId: 0, iconId: 0,
+    physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
+    basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+    containerId: 0, wielderId: 0, currentWieldedLocation: 0, parentLocation: 0,
+    validLocations: 0, stackSize: 0, maxStackSize: 0, value: 0, burden: 0,
+    uiEffects: 0, usable: 0, useRadius: 0.6,
+    velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: 0,
+    objScale: 1.0, translucency: 0, defaultScript: 0, defaultScriptIntensity: 1.0,
+    iconOverlayId: 0, iconUnderlayId: 0, cooldownId: 0, cooldownDuration: 0,
+  } as unknown as CreateObjectData;
+}
+
+/** A real ServerObjectManager whose objects' meshes are `roots` (guid 0x50000001 + index). */
+function somWith(roots: THREE.Object3D[]): ServerObjectManager {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const byGuid = new Map<number, THREE.Object3D>();
+  roots.forEach((r, i) => byGuid.set(0x50000001 + i, r));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (som as any).buildMesh = (d: CreateObjectData) => byGuid.get(d.guid) ?? new THREE.Group();
+  for (const guid of byGuid.keys()) som.createObject(createData(guid));
+  return som;
+}
+
+const GEOS = [
+  () => new THREE.BoxGeometry(1, 2, 1),
+  () => new THREE.SphereGeometry(0.6, 6, 4),
+  () => new THREE.PlaneGeometry(1.5, 1.5),
+  () => new THREE.BoxGeometry(0.3, 0.3, 1.2).toNonIndexed(),
+];
+
+/** One server-object-like root: groups of parts with degrade levels (some hidden), held copies, odd kinds. */
+function buildRoot(r: () => number, i: number, place: THREE.Vector3, plain = false): THREE.Object3D {
+  const mats = [THREE.FrontSide, THREE.BackSide, THREE.DoubleSide].map((side) => new THREE.MeshBasicMaterial({ side }));
+  const root = new THREE.Group();
+  root.position.copy(place);
+  root.quaternion.setFromAxisAngle(new THREE.Vector3(r(), r(), r()).normalize(), r() * 6.28);
+  if (i % 5 === 0) root.scale.setScalar(0.4 + r() * 2);
+  const parts = 1 + Math.floor(r() * 5);
+  for (let p = 0; p < parts; p++) {
+    const part = new THREE.Group(); part.name = `part_${p}`;
+    part.position.set(r() * 2 - 1, r() * 2, r() * 2 - 1);
+    if (r() < 0.3) part.scale.set(0.5 + r(), 0.5 + r(), 0.5 + r());
+    root.add(part);
+    const levels = 1 + Math.floor(r() * 3);
+    for (let l = 0; l < levels; l++) {
+      const g = GEOS[Math.floor(r() * GEOS.length)]();
+      const multi = r() < 0.15 && g.index !== null && g.groups.length > 1;
+      const mesh = new THREE.Mesh(g, multi ? g.groups.map((_, k) => mats[k % 3]) : mats[Math.floor(r() * 3)]);
+      mesh.visible = l === 0; // degrade levels: only the first is drawn, three still raycasts the rest
+      if (r() < 0.5) g.computeBoundingSphere(); // the rest have no sphere yet (three computes it on the first raycast)
+      if (r() < 0.3) g.computeBoundingBox();
+      if (r() < 0.06) mesh.layers.set(1);
+      if (r() < 0.03) (mesh as { material: unknown }).material = undefined;
+      part.add(mesh);
+    }
+  }
+  const roll = plain ? 1 : r();
+  if (roll < 0.15) {
+    // a held copy (WieldedItemVisual.attachHeldChild): its hit resolves to the held item's guid
+    const copy = new THREE.Group();
+    const blade = new THREE.Mesh(GEOS[3](), mats[0]); blade.position.set(0, 0, 1);
+    copy.add(blade);
+    attachHeldChild(root, root.children[0], copy, 1, 0x80000000 + i);
+  } else if (roll < 0.22) {
+    const im = new THREE.InstancedMesh(GEOS[0](), mats[0], 3);
+    const m = new THREE.Matrix4();
+    for (let k = 0; k < 3; k++) im.setMatrixAt(k, m.makeTranslation(r() * 3, 0, r() * 3));
+    if (r() < 0.5) im.computeBoundingSphere();
+    root.children[0].add(im);
+  } else if (roll < 0.27) {
+    const pts = new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 1, 0), new THREE.Vector3(0.5, 1.5, 0)]), new THREE.PointsMaterial());
+    root.children[0].add(pts);
+  } else if (roll < 0.31) {
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1, 1, 0), new THREE.Vector3(1, 1, 0)]), new THREE.LineBasicMaterial());
+    root.children[0].add(line);
+  } else if (roll < 0.35) {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial()); sprite.position.set(0, 2, 0);
+    root.add(sprite);
+  }
+  return root;
+}
+
+function buildWorld(seed: number, count: number, plain = false): { roots: THREE.Object3D[]; r: () => number } {
+  const r = rng(seed);
+  const roots: THREE.Object3D[] = [];
+  for (let i = 0; i < count; i++) roots.push(buildRoot(r, i, new THREE.Vector3(r() * 60 - 30, r() * 4, r() * 60 - 30), plain));
+  for (const root of roots) root.updateMatrixWorld(true);
+  return { roots, r };
+}
+
+/** A ray: from around the world, either at a random root (often a hit) or in a random direction (usually a miss). */
+function randomRay(r: () => number, roots: THREE.Object3D[], raycaster: THREE.Raycaster): void {
+  const origin = new THREE.Vector3(r() * 80 - 40, 1 + r() * 10, r() * 80 - 40);
+  const dir = new THREE.Vector3();
+  if (r() < 0.6) {
+    const t = roots[Math.floor(r() * roots.length)];
+    dir.copy(new THREE.Vector3(r() * 2 - 1, r() * 2, r() * 2 - 1).applyMatrix4(t.matrixWorld).sub(origin)).normalize();
+  } else {
+    dir.set(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1).normalize();
+  }
+  raycaster.set(origin, dir);
+  raycaster.near = r() < 0.2 ? r() * 20 : 0;
+  raycaster.far = r() < 0.2 ? 10 + r() * 40 : Infinity;
+  raycaster.layers.set(0);
+  if (r() < 0.1) raycaster.layers.enable(1);
+}
+
+/** Sprite.raycast reads the raycaster's camera. */
+const CAMERA = new THREE.PerspectiveCamera();
+CAMERA.updateMatrixWorld();
+
+const hitKey = (h: THREE.Intersection): string => [h.distance, h.point.x, h.point.y, h.point.z, h.object.uuid, h.faceIndex, h.instanceId, h.index].join('|');
+
+afterEach(() => setPickPrefilterOverride(null));
+
+describe('PERF.hover-pick-prefilter - same hits as three', () => {
+  it('a rejected root has no hits, the kept roots give the stock hit list, and the pick is identical', () => {
+    let rays = 0, rejected = 0, kept = 0, picksFound = 0, rejectedNonEmpty = 0;
+    for (const seed of [1, 7, 42, 1234]) {
+      const { roots, r } = buildWorld(seed, 60);
+      const som = somWith(roots);
+      const raycaster = new THREE.Raycaster();
+      raycaster.camera = CAMERA;
+      for (let n = 0; n < 300; n++) {
+        randomRay(r, roots, raycaster);
+        rays++;
+        const keptRoots: THREE.Object3D[] = [];
+        for (const root of roots) {
+          if (rootMayBeHit(root, raycaster)) { keptRoots.push(root); kept++; continue; }
+          rejected++;
+          if (raycaster.intersectObject(root, true).length !== 0) rejectedNonEmpty++;
+        }
+        const all = raycaster.intersectObjects(roots, true).map(hitKey);
+        const fromKept = raycaster.intersectObjects(keptRoots, true).map(hitKey);
+        expect(fromKept).toEqual(all);
+
+        setPickPrefilterOverride(false);
+        const stock = som.pickAtScreenPos(raycaster);
+        setPickPrefilterOverride(true);
+        const pre = som.pickAtScreenPos(raycaster);
+        expect(pre?.obj).toBe(stock?.obj);
+        expect(Object.is(pre?.distance, stock?.distance)).toBe(true);
+        if (stock) picksFound++;
+      }
+    }
+    expect(rejectedNonEmpty).toBe(0);
+    // not vacuous: most roots are rejected, some are kept, and many rays find something
+    expect(rays).toBe(1200);
+    expect(rejected).toBeGreaterThan(kept * 5);
+    expect(kept).toBeGreaterThan(300);
+    expect(picksFound).toBeGreaterThan(300);
+  });
+
+  it('keeps a root whose only possible hit is a hidden degrade-level mesh, a Points, a Line or a Sprite', () => {
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 1, 10), new THREE.Vector3(0, 0, -1));
+    raycaster.camera = CAMERA;
+    const hiddenOnly = new THREE.Group();
+    const hidden = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    hidden.visible = false; hidden.position.set(0, 1, 0);
+    hiddenOnly.add(new THREE.Group().add(hidden));
+    const kinds: THREE.Object3D[] = [
+      new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 1, 0)]), new THREE.PointsMaterial()),
+      new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1, 1, 0), new THREE.Vector3(1, 1, 0)]), new THREE.LineBasicMaterial()),
+      Object.assign(new THREE.Sprite(new THREE.SpriteMaterial()), {}),
+    ];
+    (kinds[2] as THREE.Sprite).position.set(0, 1, 0);
+    for (const root of [hiddenOnly, ...kinds.map((k) => new THREE.Group().add(k))]) {
+      root.updateMatrixWorld(true);
+      expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0);
+      expect(rootMayBeHit(root, raycaster)).toBe(true);
+    }
+  });
+
+  it('finds a mesh or InstancedMesh three has never raycast (no bounding sphere yet) on the first pick', () => {
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), 1);
+    im.setMatrixAt(0, new THREE.Matrix4());
+    for (const o of [mesh, im]) {
+      const root = new THREE.Group().add(o);
+      root.updateMatrixWorld(true);
+      expect(o instanceof THREE.InstancedMesh ? o.boundingSphere : mesh.geometry.boundingSphere).toBeNull();
+      const som = somWith([root]);
+      setPickPrefilterOverride(true);
+      const pick = som.pickAtScreenPos(raycaster);
+      expect(pick?.obj.mesh).toBe(root);
+      expect(pick?.distance).toBeCloseTo(9.5);
+    }
+  });
+
+  it('rejects a root whose meshes are only on a layer the raycaster does not test', () => {
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    mesh.layers.set(2);
+    const root = new THREE.Group().add(mesh);
+    root.updateMatrixWorld(true);
+    expect(raycaster.intersectObject(root, true)).toEqual([]);
+    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    raycaster.layers.enable(2);
+    expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0);
+    expect(rootMayBeHit(root, raycaster)).toBe(true);
+  });
+});
+
+describe('PERF.hover-pick-prefilter - the flat lists follow structure changes', () => {
+  // bounding sphere computed, as after three's first raycast of it (a mesh with none yet is always a candidate)
+  const onRay = (): THREE.Mesh => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.geometry.computeBoundingSphere(); return m; };
+  const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
+
+  it('a mesh added deep in a cached tree is found; removed, it is not', () => {
+    const root = new THREE.Group(); root.position.set(5, 0, 0);
+    const a = new THREE.Group(); const b = new THREE.Group();
+    root.add(a); a.add(b);
+    const off = onRay(); root.add(off);
+    root.updateMatrixWorld(true);
+    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    const m = onRay(); m.position.set(-5, 0, 0);
+    b.add(m);
+    root.updateMatrixWorld(true);
+    expect(rootMayBeHit(root, raycaster)).toBe(true);
+    expect(flatTree(root)).toContain(m);
+    b.remove(m);
+    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    b.add(m); // a removed-then-readded node
+    expect(rootMayBeHit(root, raycaster)).toBe(true);
+    m.removeFromParent();
+    expect(rootMayBeHit(root, raycaster)).toBe(false);
+  });
+
+  it('a subtree added under a cached tree brings its own descendants; a node moved between roots follows', () => {
+    const r1 = new THREE.Group(); r1.position.set(0, 0, 0);
+    const r2 = new THREE.Group(); r2.position.set(0, 50, 0);
+    r1.add(new THREE.Group()); r2.add(new THREE.Group());
+    for (const r of [r1, r2]) r.updateMatrixWorld(true);
+    expect(rootMayBeHit(r1, raycaster)).toBe(false);
+    expect(rootMayBeHit(r2, raycaster)).toBe(false);
+    const sub = new THREE.Group(); const inner = new THREE.Group(); const m = onRay();
+    sub.add(inner); inner.add(m);
+    r2.children[0].add(sub); // the subtree first hangs under r2 (off the ray: r2 is at y = 50)
+    r2.updateMatrixWorld(true);
+    expect(rootMayBeHit(r2, raycaster)).toBe(false);
+    expect(flatTree(r2)).toContain(m);
+    r1.children[0].attach(sub); // moved to r1 (attach keeps its world place: still off the ray)
+    sub.position.set(0, 0, 0); r1.updateMatrixWorld(true);
+    expect(flatTree(r2)).not.toContain(m);
+    expect(rootMayBeHit(r1, raycaster)).toBe(true);
+    expect(raycaster.intersectObject(r1, true)[0]?.object).toBe(m);
+  });
+
+  it('a server root nested inside another root stays current in both lists', () => {
+    const outer = new THREE.Group(); const nested = new THREE.Group();
+    outer.add(nested);
+    outer.updateMatrixWorld(true);
+    expect(rootMayBeHit(outer, raycaster)).toBe(false);
+    expect(rootMayBeHit(nested, raycaster)).toBe(false);
+    nested.add(onRay());
+    outer.updateMatrixWorld(true);
+    expect(rootMayBeHit(nested, raycaster)).toBe(true);
+    expect(rootMayBeHit(outer, raycaster)).toBe(true);
+  });
+});
+
+describe('PERF.hover-pick-prefilter - less work', () => {
+  it("three's recursive raycast runs only on the kept roots, and each root's list is built once", () => {
+    // meshes and groups only (Points, Line and Sprite roots are always handed to three); the stock pick below
+    // computes every bounding sphere, as the first hover frames do
+    const { roots } = buildWorld(99, 40, true);
+    const som = somWith(roots);
+    // a ray straight up from far below everything: no root is hit
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, -1000, 0), new THREE.Vector3(1, 0, 0));
+    raycaster.camera = CAMERA;
+    let calls = 0;
+    const own = raycaster.intersectObject.bind(raycaster);
+    raycaster.intersectObject = ((o: THREE.Object3D, rec?: boolean, out?: THREE.Intersection[]) => { calls++; return own(o, rec, out); }) as typeof raycaster.intersectObject;
+
+    setPickPrefilterOverride(false);
+    expect(som.pickAtScreenPos(raycaster)).toBeNull();
+    expect(calls).toBe(40);
+
+    calls = 0;
+    setPickPrefilterOverride(true);
+    const builds0 = pickPrefilterStats.builds;
+    for (let f = 0; f < 10; f++) expect(som.pickAtScreenPos(raycaster)).toBeNull();
+    expect(calls).toBe(0);
+    expect(pickPrefilterStats.builds - builds0).toBeLessThanOrEqual(40); // every root at most once (lists built earlier are reused)
+    const builds1 = pickPrefilterStats.builds;
+    for (let f = 0; f < 10; f++) som.pickAtScreenPos(raycaster);
+    expect(pickPrefilterStats.builds).toBe(builds1);
+
+    // aimed at one root: exactly that root is handed to three
+    const target = roots[3];
+    const at = new THREE.Vector3().setFromMatrixPosition(target.children[0].children[0].matrixWorld);
+    raycaster.set(new THREE.Vector3(at.x, 500, at.z), new THREE.Vector3(0, -1, 0));
+    calls = 0;
+    const pre = som.pickAtScreenPos(raycaster);
+    const preCalls = calls;
+    setPickPrefilterOverride(false);
+    calls = 0;
+    const stock = som.pickAtScreenPos(raycaster);
+    expect(calls).toBe(40);
+    expect(preCalls).toBeLessThan(40);
+    expect(preCalls).toBeGreaterThan(0);
+    expect(pre?.obj).toBe(stock?.obj);
+    expect(Object.is(pre?.distance, stock?.distance)).toBe(true);
+  });
+});
+
+describe('PERF.hover-pick-prefilter - the switch', () => {
+  it('is on by default in DreamWeave, off upstream, and ?pickprefilter=0 turns it off', () => {
+    expect(PICK_PREFILTER_DREAMWEAVE_DEFAULT).toBe(true);
+    expect(perfSwitchOnForPickPrefilter({ search: '', dreamWeave: true, urlOverrides: false })).toBe(true);
+    expect(perfSwitchOnForPickPrefilter({ search: '', dreamWeave: false, urlOverrides: false })).toBe(false);
+    expect(perfSwitchOnForPickPrefilter({ search: '?pickprefilter=0', dreamWeave: true, urlOverrides: false })).toBe(false);
+  });
+});

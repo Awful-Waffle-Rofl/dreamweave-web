@@ -34,6 +34,7 @@ import type { CreateObjectData, ACPosition, ParsedMovementData, ParsedMoveTo, Pa
 import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
+import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
@@ -2675,9 +2676,12 @@ export class ServerObjectManager {
   pickAtScreenPos(raycaster: THREE.Raycaster): { obj: ServerObject; distance: number } | null {
     let closestObj: ServerObject | null = null;
     let closestDist = Infinity;
+    const prefilter = pickPrefilterEnabled();
 
     for (const obj of this.objects.values()) {
       if (!obj.mesh || !obj.mesh.visible) continue;
+      // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
+      if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
       const intersections = raycaster.intersectObject(obj.mesh, true);
       if (intersections.length > 0 && intersections[0].distance < closestDist) {
         closestDist = intersections[0].distance;
