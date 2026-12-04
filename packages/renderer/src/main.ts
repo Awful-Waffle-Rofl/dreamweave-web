@@ -295,7 +295,7 @@ import { CursorManager, resolveWorldCursorName, breakModeCursorDid } from './ui/
 import { setGlobalCursor } from './ui/GlobalCursor.js';
 import { installRetailFog } from './effects/RetailFog.js';
 import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
-import { TargetModeLeave } from './input/TargetModeLeave.js';
+import { installTargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
@@ -4455,13 +4455,11 @@ async function main() {
   // BUG.use-target-no-cancel - end of retail: a left or right press ends an armed target mode once the
   // press has run (input/TargetModeLeave.ts). The 1999 client's one-click rule above owns its modes.
   if (!eraRules.oneClickTargetModes) {
-    const targetModeLeave = new TargetModeLeave({
+    installTargetModeLeave(document, window, {
       armedKey: () => (pendingUseWithTargetGuid !== 0 ? `t:${pendingUseWithTargetGuid}`
         : worldTargetModeController.current !== 'none' ? `m:${worldTargetModeController.current}` : null),
       leave: () => { leaveTargetMode(); },
-      defer: (fn) => { setTimeout(fn, 0); },
     });
-    document.addEventListener('mousedown', (e: MouseEvent) => targetModeLeave.onPress(e.button), true);
   }
   /**
    * FAITHFUL.382 — Most-recent attacker guid, set from ACE's
@@ -4854,8 +4852,8 @@ async function main() {
     // GAP.84 — an armed Examine/Use target mode consumes the next click on
     // a world object (retail ExecuteTargetModeForItem, decompiled
     // ~0x00564b30) instead of the normal select/attack flow below. A click
-    // that misses every object leaves the mode armed — only a hit or
-    // Escape disarms it (WorldTargetModeController.consumeClick).
+    // that misses every object runs nothing here; the press still ends the
+    // mode once it is over (input/TargetModeLeave.ts, end of retail).
     if (worldTargetModeController.current !== 'none') {
       const armedFound = findUnderRay();
       const armedHit = armedFound && 'ownGuid' in armedFound ? null : armedFound;
@@ -6803,8 +6801,8 @@ async function main() {
     currentTargetGuid = null;
     selectionLighting.clear();
     gameUI.hudState.target = null;
-    // GAP.84 — retail OnEndCharacterSession resets targetMode to NONE.
-    worldTargetModeController.disarm();
+    // GAP.84 - retail OnEndCharacterSession resets targetMode to NONE (the use-with-target source too).
+    leaveTargetMode();
     socialRefusalMemo?.clear();
     // GAP.client-busy-cursor-count — OnEndCharacterSession @ 00564ad0: m_cBusy = 0.
     teleportBusy.reset();
@@ -21103,7 +21101,8 @@ async function main() {
           repeatAttackInProgress: () => attackRequest?.repeatAttackInProgress() ?? false,
           abortAutomaticAttack: () => attackRequest?.abortAutomaticAttack(),
           // BUG.use-target-no-cancel - an armed Use / Examine / use-with-target mode.
-          targetModeArmed: () => worldTargetModeController.current !== 'none' || pendingUseWithTargetGuid !== 0,
+          // (The 1999 client's Escape is unverified for a pending use-with-target: it keeps its old path.)
+          targetModeArmed: () => worldTargetModeController.current !== 'none' || (!eraRules.oneClickTargetModes && pendingUseWithTargetGuid !== 0),
           clearTargetMode: () => { leaveTargetMode(); },
           selectedId: () => selectedObjectId(),
           toggleGameplayOptions: () => gameUI.toggleGameplayOptionsPage(),
