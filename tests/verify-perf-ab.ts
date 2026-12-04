@@ -22,7 +22,7 @@ import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts
 import { comparePngs, encodeCapture } from '../tools/lib/perf-pixels.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { median, mulberry32, percentile } from '../tools/lib/perf-stats.ts';
-import { EXIT_USAGE, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
+import { EXIT_USAGE, liveOptsFor, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
 import { makeRig } from './_harness/perfRecorderRig.ts';
 
 const rig = makeRig();
@@ -883,5 +883,20 @@ describe('F12: the population gate applies to A/A sessions', () => {
     expect(b.sessions).toBe(10);
     const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     expect(store.read(key)!.refFingerprint).toEqual(FP);
+  });
+});
+
+describe('F2: the preflight ignores the ports this run owns', () => {
+  it('drops the attached Edge debugging port, the game server port and the run\'s own static server from the busy-port list', () => {
+    // defaults: Vite 3215 and Edge 9345 are busy-checked
+    expect(liveOptsFor([], null, {}).ports).toEqual([3215, 9345]);
+    // an attached Edge on 9345 is the run's own, not a stranger
+    expect(liveOptsFor(['--attach', 'http://localhost:9345'], null, {}).ports).toEqual([3215]);
+    // AC_BASE on the Vite port is the game server this run needs
+    expect(liveOptsFor([], null, { AC_BASE: 'http://localhost:3215/' }).ports).toEqual([9345]);
+    // the static server this tool started, on a default port
+    expect(liveOptsFor([], 'http://127.0.0.1:3215/', {}).ports).toEqual([9345]);
+    // a static server elsewhere changes nothing
+    expect(liveOptsFor([], 'http://127.0.0.1:3290/', {}).ports).toEqual([3215, 9345]);
   });
 });

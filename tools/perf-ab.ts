@@ -25,6 +25,7 @@ import { join, resolve } from 'node:path';
 import { ablationByName } from './lib/ablations.ts';
 import { DEFAULT_BUILDS_DIR, ensureBuild, buildDirOf, resolveSha, type Exec } from './lib/build-cache.ts';
 import { comparePngs } from './lib/perf-pixels.ts';
+import { preflightPorts } from './perf-ablate.ts';
 import { DEFAULT_FLOORS_DIR, DEFAULT_AA_POOL, buildEnvHash, dirFloorStore, machineFingerprint, realGpuNames, settingsHash, type FloorStore } from './lib/perf-floor.ts';
 import {
   DEFAULT_AA_BUDGET_MIN, DEFAULT_BOOT_ITERS, DEFAULT_BUDGET_MIN, DEFAULT_MAX_SCENARIOS, DEFAULT_MAX_SESSIONS, DEFAULT_MIN_TARGET_MS, DEFAULT_SEED, FINAL_FLOOR_MULT,
@@ -203,6 +204,15 @@ export async function machineInfo(argv: string[]): Promise<{ host: string; gpus:
   return { host, gpus: q.gpus.length ? q.gpus : ['unknown-gpu'], drivers: q.drivers, edge, fingerprint: machineFingerprint({ host, gpus: q.gpus.length ? q.gpus : ['unknown-gpu'], drivers: q.drivers, edge }) };
 }
 
+/**
+ * The preflight's busy-port list for perf-ab: perf-ablate's `preflightPorts` (the default Vite and Edge ports minus the game server and the attached Edge the run
+ * itself needs, which are started BEFORE the tool) minus the port of THIS run's own static server (started by the tool, so it is listening by design).
+ */
+export function liveOptsFor(argv: string[], serverUrl: string | null, env: NodeJS.ProcessEnv = process.env): { ports: number[] } {
+  const own = serverUrl ? Number(new URL(serverUrl).port) : null;
+  return { ports: preflightPorts(argv, env).filter((p) => p !== own) };
+}
+
 /** Start the static server on `want`, or the next free port above it (a busy port is another session's server, never attached to). */
 export async function startOnFreePort(want: number, root: string, tries = 20): Promise<import('./lib/static-server.ts').StaticServer> {
   const { startStaticServer } = await import('./lib/static-server.ts');
@@ -281,7 +291,7 @@ export async function main(argv: string[]): Promise<number> {
     log(`[perf-ab] static server ${server.url}`);
   };
   const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
-  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server!.setRoot(d), serverUrl: () => server!.url, log, live: () => ({}) });
+  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server!.setRoot(d), serverUrl: () => server!.url, log, live: () => liveOptsFor(argv, server ? server.url : null) });
   // Save the pixel captures next to the result as they arrive.
   const runSession: SessionRunner = async (req) => {
     const run = await live(req);
