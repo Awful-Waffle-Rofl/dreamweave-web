@@ -9,7 +9,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
-  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
+  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
   type Clock, type LedgerEntry, type NightOptions, type SpawnResult, type Spawner,
 } from '../tools/perf-lab.ts';
 
@@ -530,6 +530,38 @@ describe('round 3: shutdown, report sections, unmeasured verdicts', () => {
       expect(out.stopped).toMatch(/2 consecutive failed attempts/);
       expect(statuses(three)).toEqual(['queued', 'queued', 'queued']);
     }
+  });
+  it('B1: a night stopped by a signal returns 130 (SIGINT) or 143 (SIGTERM), not 0', async () => {
+    let stopped = false;
+    const r = rig([queued('a1'), queued('a2')], () => { stopped = true; return { code: 130 }; });
+    const out = await runNight(r.o, { spawn: r.spawn, clock: r.clock, log: () => {}, stop: () => stopped, stopCode: () => 143 });
+    expect(out.code).toBe(143);
+    const real = rig([queued('a1')], () => ({ code: 0, result: abResult() }));
+    expect((await run(real)).code).toBe(0);
+    // the default code comes from the stored signal
+    expect(shutdownCode()).toBe(130);
+    void shutdownOnSignal('SIGTERM', { graceMs: 5, exit: () => {} });
+    expect(shutdownCode()).toBe(143);
+    const viaFlag = rig([queued('a1')], () => ({ code: 0, result: abResult() }));
+    expect((await runNight(viaFlag.o, { spawn: viaFlag.spawn, clock: viaFlag.clock, log: () => {} })).code).toBe(143);
+  });
+  it('B2: one decided scenario plus one not-comparable scenario stays queued and lands in Re-queued', async () => {
+    const mixed = abResult({
+      verdict: 'improved',
+      scenarios: {
+        'town-40fps': { verdict: 'improved', reason: 'r', sessionsPerArm: 4, frame: { deltaMs: -3, ci95: [-4, -2] }, minDetectableMs: 0.8 },
+        'holtburg-away': { verdict: 'not-comparable', reason: 'floor stale', sessionsPerArm: 0 },
+      },
+    });
+    const r = rig([queued('a1', { scenarios: ['town-40fps', 'holtburg-away'] })], () => ({ code: 0, result: mixed }));
+    await run(r);
+    expect(statuses(r)).toEqual(['queued']);
+    const [{ entry: e }] = readLedger(r.ledgerDir);
+    expect(e.verdict).toBe('improved');
+    expect(e.requeued).toMatch(/holtburg-away.*floor stale/);
+    const md = readFileSync(writeReport('2026-12-04', { ledgerDir: r.ledgerDir, runsDir: r.runsDir, nightsDir: join(r.home, 'n') }).md, 'utf8');
+    expect(md.split('## Pending')[0]).toMatch(/Re-queued[\s\S]*- a1: improved; nothing measured for holtburg-away/);
+    expect(md.split('## Pending')[1]).not.toContain('a1');
   });
   it('item 3: screened-out closes the entry and gets a decision line', async () => {
     const res = abResult({ verdict: 'screened-out', scenarios: { 'town-40fps': { verdict: 'screened-out', reason: 'cost below target', sessionsPerArm: 0 } } });

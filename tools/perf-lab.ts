@@ -216,7 +216,7 @@ export interface NightOptions {
   backlogFile: string;
   ledgerDir: string;
 }
-export interface NightDeps { spawn: Spawner; clock: Clock; log: (s: string) => void; /** True once a shutdown signal arrived (default: isShuttingDown). */ stop?: () => boolean }
+export interface NightDeps { spawn: Spawner; clock: Clock; log: (s: string) => void; /** True once a shutdown signal arrived (default: isShuttingDown). */ stop?: () => boolean; /** Exit code when stop() ended the night (default: shutdownCode). */ stopCode?: () => number }
 
 export interface PlanItem { id: string; label: string; args: string[]; startsAfter: string; fits: boolean; skipped?: string }
 export interface NightOutcome {
@@ -308,6 +308,8 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     if (errorsInARow >= MAX_CONSECUTIVE_ERRORS) { out.stopped = `${errorsInARow} consecutive failed attempts (error, interrupted or not measured) (last: ${e.id}, exit ${res.code}); the stack is probably broken`; break; }
   }
   if (out.stopped) log(`perf-lab night: stopped, ${out.stopped}`);
+  // a signal ends the night with the conventional 128+n code (main's process.exit would otherwise win the race against the handler's)
+  if (stop()) out.code = (deps.stopCode ?? shutdownCode)();
   return out;
 }
 
@@ -332,9 +334,13 @@ export function ledgerFromRun(e: BacklogEntry, label: string, res: SpawnResult, 
     const per = summariseResult(r);
     let requeued: string | undefined;
     if (r.interrupted) requeued = `interrupted: ${r.interrupted.reason} (exit ${r.interrupted.exitCode})`;
-    else if (UNMEASURED_VERDICTS.includes(verdict)) {
-      const why = Object.entries(per).map(([n, x]) => `${n}: ${x.reason ?? x.verdict}`).join('; ');
-      requeued = `${verdict}: nothing measured about the idea${why ? ` (${why})` : ''}`;
+    else {
+      // ANY unmeasured scenario re-queues the entry: the overall verdict ranks a decided scenario above it
+      const bad = Object.entries(per).filter(([, x]) => UNMEASURED_VERDICTS.includes(x.verdict));
+      if (bad.length || UNMEASURED_VERDICTS.includes(verdict)) {
+        const why = (bad.length ? bad : Object.entries(per)).map(([n, x]) => `${n}: ${x.verdict}, ${x.reason ?? 'no reason given'}`).join('; ');
+        requeued = `nothing measured for ${bad.length ? bad.map(([n]) => n).join(', ') : 'the run'} (${why})`;
+      }
     }
     return { ...base, ...intr, ...(requeued ? { requeued } : {}), base: r.base ?? base.base, cand: r.cand ?? null, result: join(basename(runsDir), label, 'result.json'), verdict, perScenario: per };
   }
@@ -354,18 +360,20 @@ const liveGroups = new Set<number>();
 let stderrGuarded = false;
 
 /** Ctrl-C or a kill of the runner no longer reaches a detached child, so on a signal: TERM every live group, KILL after the grace, then exit 130/143. */
-let shuttingDown = false;
-export const isShuttingDown = (): boolean => shuttingDown;
+let shutdownSignal: 'SIGINT' | 'SIGTERM' | null = null;
+export const isShuttingDown = (): boolean => shutdownSignal !== null;
+/** The exit code of a night stopped by a signal: 143 for SIGTERM, else 130. */
+export const shutdownCode = (): number => (shutdownSignal === 'SIGTERM' ? 143 : 130);
 /** Tests only: the flag is process-wide and a real shutdown ends in process.exit. */
-export function resetShutdownForTest(): void { shuttingDown = false; }
+export function resetShutdownForTest(): void { shutdownSignal = null; }
 
 export async function shutdownOnSignal(sig: 'SIGINT' | 'SIGTERM', o: { graceMs?: number; exit?: (code: number) => void } = {}): Promise<void> {
   const signal = (x: NodeJS.Signals) => { for (const g of liveGroups) { try { process.kill(-g, x); } catch { /* gone */ } } };
   const exit = o.exit ?? ((c: number) => process.exit(c));
   const code = sig === 'SIGINT' ? 130 : 143;
   // a second signal skips the grace: SIGKILL every group now and leave
-  if (shuttingDown) { signal('SIGKILL'); exit(code); return; }
-  shuttingDown = true;
+  if (shutdownSignal) { signal('SIGKILL'); exit(code); return; }
+  shutdownSignal = sig;
   signal('SIGTERM');
   await new Promise((r) => setTimeout(r, o.graceMs ?? KILL_GRACE_MS));
   signal('SIGKILL');
@@ -381,7 +389,7 @@ export function realSpawner(budgetMin: number, opts: { timeoutMs?: number; killG
   const pipeGrace = opts.pipeGraceMs ?? PIPE_GRACE_MS;
   if (!stderrGuarded) { stderrGuarded = true; process.stderr.on('error', () => { /* a closed log pipe must not crash a night */ }); }
   return (cmd, args) => new Promise((resolveRun) => {
-    if (shuttingDown) { resolveRun({ code: 130, tail: 'shutdown' }); return; }
+    if (shutdownSignal) { resolveRun({ code: 130, tail: 'shutdown' }); return; }
     const child = nodeSpawn(cmd, args, { cwd: opts.cwd ?? REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     if (child.pid) liveGroups.add(child.pid);
     let tail = '';
