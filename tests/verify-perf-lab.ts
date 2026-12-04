@@ -5,14 +5,15 @@
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
-  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, shutdownOnSignal, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
+  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
   type Clock, type LedgerEntry, type NightOptions, type SpawnResult, type Spawner,
 } from '../tools/perf-lab.ts';
 
+afterEach(() => resetShutdownForTest());
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'perf-lab-test-')); tmps.push(d); return d; };
 afterAll(() => { for (const d of tmps) rmSync(d, { recursive: true, force: true }); });
@@ -143,7 +144,7 @@ function rig(entries: object[], script: (n: number, args: string[]) => { code: n
   return { runsDir, ledgerDir, backlogFile, clock, calls, o, spawn, log: [], home };
 }
 const queued = (id: string, over: object = {}) => ({ ...good(), id, status: 'queued', branch: `perf/${id}`, base: 'origin/main', screen: 'objects.hidden', ...over });
-const run = (r: Rig) => runNight(r.o, { spawn: r.spawn, clock: r.clock, log: (s) => r.log.push(s) });
+const run = (r: Rig, stop?: () => boolean) => runNight(r.o, { spawn: r.spawn, clock: r.clock, log: (s) => r.log.push(s), stop: stop ?? (() => false) });
 
 describe('night', () => {
   it('exit 0 with improved: ledger entry written from result.json, backlog marked done, perf-ab args correct', async () => {
@@ -392,7 +393,7 @@ describe('F2 realSpawner', () => {
   it('a timeout kills the whole process group and resolves within the grace period', async () => {
     const d = tmp();
     const pidFile = join(d, 'gc.pid');
-    const sp = realSpawner(1, { timeoutMs: 300, killGraceMs: 500, pipeGraceMs: 300, cwd: d, quiet: true });
+    const sp = realSpawner(1, { timeoutMs: 2000, killGraceMs: 500, pipeGraceMs: 300, cwd: d, quiet: true });
     const t0 = Date.now();
     const res = await sp('sh', ['-c', `sleep 30 & echo $! > ${pidFile}; wait`]);
     expect(Date.now() - t0).toBeLessThan(5000);
@@ -418,8 +419,10 @@ describe('F2 realSpawner', () => {
   it('N2: a grandchild that ignores SIGTERM is SIGKILLed before the promise resolves', async () => {
     const d = tmp();
     const pidFile = join(d, 'gc.pid');
-    const sp = realSpawner(1, { timeoutMs: 300, killGraceMs: 60_000, pipeGraceMs: 300, cwd: d, quiet: true });
+    const sp = realSpawner(1, { timeoutMs: 2000, killGraceMs: 60_000, pipeGraceMs: 300, cwd: d, quiet: true });
+    const t0 = Date.now();
     const res = await sp('sh', ['-c', `sh -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 40' & wait`]);
+    expect(Date.now() - t0).toBeLessThan(5000);
     expect(res.tail).toContain('hard timeout');
     const gc = Number(readFileSync(pidFile, 'utf8').trim());
     expect(gc).toBeGreaterThan(1);
@@ -479,5 +482,86 @@ describe('N5 ledger robustness', () => {
     const rep = writeReport('2026-12-04', { ledgerDir: dir, runsDir: join(dir, 'runs'), nightsDir: join(dir, 'n') });
     expect(rep.cards).toBe(1);
     expect(readdirSync(dir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+  });
+});
+
+describe('round 3: shutdown, report sections, unmeasured verdicts', () => {
+  const statuses = (r: Rig) => JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries.map((x: { status: string }) => x.status);
+  it('F1: a signal mid-run stops the night: one spawn, no ledger entry for the cut candidate, nothing marked done', async () => {
+    let stopped = false;
+    const r = rig([queued('a1'), queued('a2')], () => { stopped = true; return { code: 130 }; });
+    const out = await run(r, () => stopped);
+    expect(out.spawned).toBe(1);
+    expect(r.calls).toHaveLength(1);
+    expect(readLedger(r.ledgerDir)).toHaveLength(0);
+    expect(statuses(r)).toEqual(['queued', 'queued']);
+    expect(out.stopped).toMatch(/shutdown/);
+  });
+  it('F1: the flag is checked before a candidate starts (and before a retry)', async () => {
+    const r = rig([queued('a1')], () => ({ code: 0, result: abResult() }));
+    const out = await run(r, () => true);
+    expect(r.calls).toHaveLength(0);
+    expect(out.stopped).toMatch(/shutdown/);
+    expect(statuses(r)).toEqual(['queued']);
+  });
+  it('F1: after a signal the real spawner spawns nothing, and a second signal skips the grace and exits at once', async () => {
+    const codes: number[] = [];
+    const first = shutdownOnSignal('SIGINT', { graceMs: 400, exit: (c) => codes.push(c) });
+    expect(isShuttingDown()).toBe(true);
+    const sp = realSpawner(1, { quiet: true });
+    expect(await sp('sh', ['-c', 'exit 0'])).toEqual({ code: 130, tail: 'shutdown' });
+    await shutdownOnSignal('SIGTERM', { graceMs: 60_000, exit: (c) => codes.push(c) });
+    expect(codes).toEqual([143]);
+    await first;
+    expect(codes).toEqual([143, 130]);
+  });
+  it('item 3: not-comparable and undecidable keep the entry queued, count toward the 2-in-a-row stop and are re-queued with their reason', async () => {
+    for (const verdict of ['not-comparable', 'undecidable']) {
+      const res = abResult({ verdict, scenarios: { 'town-40fps': { verdict, reason: 'no fresh A/A floor', sessionsPerArm: 3 } } });
+      const one = rig([queued('a1')], () => ({ code: 3, result: res }));
+      await run(one);
+      expect(statuses(one)).toEqual(['queued']);
+      const [{ entry: e }] = readLedger(one.ledgerDir);
+      expect(e.verdict).toBe(verdict);
+      expect(e.requeued).toContain('no fresh A/A floor');
+      const three = rig([queued('a1'), queued('a2'), queued('a3')], () => ({ code: 3, result: res }));
+      const out = await run(three);
+      expect(three.calls).toHaveLength(2);
+      expect(out.stopped).toMatch(/2 consecutive failed attempts/);
+      expect(statuses(three)).toEqual(['queued', 'queued', 'queued']);
+    }
+  });
+  it('item 3: screened-out closes the entry and gets a decision line', async () => {
+    const res = abResult({ verdict: 'screened-out', scenarios: { 'town-40fps': { verdict: 'screened-out', reason: 'cost below target', sessionsPerArm: 0 } } });
+    const r = rig([queued('a1')], () => ({ code: 0, result: res }));
+    await run(r);
+    expect(statuses(r)).toEqual(['done']);
+    const rep = writeReport('2026-12-04', { ledgerDir: r.ledgerDir, runsDir: r.runsDir, nightsDir: join(r.home, 'n') });
+    const md = readFileSync(rep.md, 'utf8');
+    expect(md).toMatch(/- a1: screened-out .*Choices: Accept \| Reject/);
+  });
+  it('F5: the report asks for decisions only on completed runs; error, interrupted and unmeasured cards go under Re-queued', async () => {
+    const INT = { reason: 'preflight skip mid-run', exitCode: 10 };
+    const script = [
+      { code: 0, result: abResult() },
+      { code: 2 },
+      { code: 75, result: abResult({ verdict: 'improved', interrupted: INT }) },
+    ];
+    const r = rig([queued('ok1'), queued('bad2'), queued('int3')], (n) => script[n - 1]);
+    // the breaker stops after 2 failures; bad2 and int3 are consecutive
+    await run(r);
+    const rep = writeReport('2026-12-04', { ledgerDir: r.ledgerDir, runsDir: r.runsDir, nightsDir: join(r.home, 'n') });
+    const md = readFileSync(rep.md, 'utf8');
+    const [head, pend] = md.split('## Pending');
+    expect(head).toContain('## Re-queued (no decision needed)');
+    const requeued = head.split('## Re-queued (no decision needed)')[1];
+    expect(requeued).toMatch(/- bad2: error; perf-ab exited 2/);
+    expect(requeued).toMatch(/- int3: improved; interrupted: preflight skip mid-run/);
+    expect(requeued).not.toContain('Choices');
+    expect(pend).toContain('- ok1: improved');
+    expect(pend).not.toMatch(/bad2|int3/);
+    expect(md.trimEnd().split('\n').pop()).toMatch(/^- ok1: improved .*; Choices: Accept \| Reject$/);
+    const html = readFileSync(rep.html, 'utf8');
+    expect(html).toContain('Re-queued (no decision needed):');
   });
 });

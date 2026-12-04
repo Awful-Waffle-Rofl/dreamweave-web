@@ -8,8 +8,12 @@
  *   npx tsx tools/perf-lab.ts report --night <yyyy-mm-dd>
  *
  * The runner takes NO live-stack lock and runs no preflight: each perf-ab child does both per session, and a nested flock would
- * deadlock for 600 s (plan section 5). One candidate runs at a time. Exit codes: 0 ok, 3 check failed, 64 usage; night maps
- * its children's codes (0 / 3 result written, 10 preflight skip: wait and retry, anything else: recorded as verdict "error").
+ * deadlock for 600 s (plan section 5). One candidate runs at a time. Exit codes: 0 ok, 3 check failed, 64 usage.
+ * night reads each child's result.json for every exit code except 10 (preflight skip: wait --skip-wait-min and retry the same candidate).
+ * An attempt is FAILED when there is no readable result (verdict "error"), the run was interrupted, or the verdict is not-comparable or
+ * undecidable (nothing was measured about the idea): its ledger entry is written, its backlog entry stays queued for the next night, and
+ * two failed attempts in a row stop the night. Any other verdict closes the entry (status done). A signal stops the night: the cut
+ * candidate gets no ledger entry and stays queued.
  */
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -42,6 +46,7 @@ export type EntryVerdict = string;
 
 export interface ScenarioSummary {
   verdict: string;
+  reason?: string;
   deltaMs?: number;
   ci95?: [number, number];
   minDetectableMs?: number;
@@ -68,6 +73,8 @@ export interface LedgerEntry {
   exitCode?: number;
   /** Copied from result.json: the run was cut short (preflight skip or error mid-run) even though its verdict may be a decided one. */
   interrupted?: { reason: string; exitCode: number };
+  /** Set when the attempt measured nothing usable (error, interrupted, not-comparable, undecidable): why. The backlog entry stays queued and the report asks for no decision. */
+  requeued?: string;
   logTail?: string;
   retryWhy?: string;
 }
@@ -177,10 +184,17 @@ interface AbResultLike {
   notes?: string[];
 }
 
+/** Verdicts that say nothing about the idea: a missing or stale floor, the regime guard, or no pixel floor. */
+export const UNMEASURED_VERDICTS = ['not-comparable', 'undecidable'];
+
+export function requeueReason(e: LedgerEntry): string | undefined {
+  return e.requeued ?? (e.verdict === 'error' ? e.reason || 'error' : undefined);
+}
+
 export function summariseResult(r: AbResultLike): Record<string, ScenarioSummary> {
   const out: Record<string, ScenarioSummary> = {};
   for (const [n, s] of Object.entries(r.scenarios ?? {})) {
-    out[n] = { verdict: s.verdict ?? 'unknown', deltaMs: s.frame?.deltaMs, ci95: s.frame?.ci95, minDetectableMs: s.minDetectableMs, sessionsPerArm: s.sessionsPerArm };
+    out[n] = { verdict: s.verdict ?? 'unknown', reason: s.reason, deltaMs: s.frame?.deltaMs, ci95: s.frame?.ci95, minDetectableMs: s.minDetectableMs, sessionsPerArm: s.sessionsPerArm };
   }
   return out;
 }
@@ -202,7 +216,7 @@ export interface NightOptions {
   backlogFile: string;
   ledgerDir: string;
 }
-export interface NightDeps { spawn: Spawner; clock: Clock; log: (s: string) => void }
+export interface NightDeps { spawn: Spawner; clock: Clock; log: (s: string) => void; /** True once a shutdown signal arrived (default: isShuttingDown). */ stop?: () => boolean }
 
 export interface PlanItem { id: string; label: string; args: string[]; startsAfter: string; fits: boolean; skipped?: string }
 export interface NightOutcome {
@@ -239,6 +253,7 @@ export function buildPlan(b: BacklogFile, o: NightOptions, now: Date, deadline: 
 
 export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightOutcome> {
   const { clock, log } = deps;
+  const stop = deps.stop ?? isShuttingDown;
   const start = clock.now();
   const deadline = parseUntil(o.until, start);
   const windowH = (deadline.getTime() - start.getTime()) / 3_600_000;
@@ -265,11 +280,13 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     const label = item.label;
     let res: SpawnResult | null = null;
     for (;;) {
+      if (stop()) { out.stopped = 'shutdown signal'; res = null; break; }
       if (clock.now().getTime() + o.budgetMin * 60_000 > deadline.getTime()) { out.stopped = `${e.id}: its ${o.budgetMin} min budget would overrun --until ${o.until}`; res = null; break; }
       // a result.json left by an earlier attempt with this label must not be read as this attempt's
       rmSync(join(o.runsDir, label, 'result.json'), { force: true });
       res = await deps.spawn('npx', abArgs(e, label, o.runsDir));
       out.spawned++;
+      if (stop()) { out.stopped = 'shutdown signal'; res = null; break; }
       if (res.code !== EXIT_PREFLIGHT_SKIP) break;
       const wait = o.skipWaitMin * 60_000;
       if (clock.now().getTime() + wait + o.budgetMin * 60_000 > deadline.getTime()) { out.stopped = `${e.id}: preflight skip and no time left to retry before --until ${o.until}`; res = null; break; }
@@ -284,11 +301,11 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     log(`${e.id}: ${entry.verdict} (exit ${res.code}) -> ${file}`);
     const fresh = readBacklog(o.backlogFile);
     const target = fresh.entries.find((x) => x.id === e.id);
-    // an error leaves the entry queued so the next night retries it; any result (even a partial one) closes it
-    const failed = entry.verdict === 'error' || !!entry.interrupted;
+    // a failed attempt (no readable result, interrupted, or nothing measured) leaves the entry queued for the next night; any other verdict closes it
+    const failed = !!requeueReason(entry);
     if (target && !failed) { target.status = 'done'; writeBacklogAtomic(fresh, o.backlogFile); }
     errorsInARow = failed ? errorsInARow + 1 : 0;
-    if (errorsInARow >= MAX_CONSECUTIVE_ERRORS) { out.stopped = `${errorsInARow} consecutive failed attempts (error or interrupted) (last: ${e.id}, exit ${res.code}); the stack is probably broken`; break; }
+    if (errorsInARow >= MAX_CONSECUTIVE_ERRORS) { out.stopped = `${errorsInARow} consecutive failed attempts (error, interrupted or not measured) (last: ${e.id}, exit ${res.code}); the stack is probably broken`; break; }
   }
   if (out.stopped) log(`perf-lab night: stopped, ${out.stopped}`);
   return out;
@@ -311,9 +328,18 @@ export function ledgerFromRun(e: BacklogEntry, label: string, res: SpawnResult, 
   }
   if (r) {
     const intr = r.interrupted ? { interrupted: r.interrupted } : {};
-    return { ...base, ...intr, base: r.base ?? base.base, cand: r.cand ?? null, result: join(basename(runsDir), label, 'result.json'), verdict: r.verdict ?? 'unknown', perScenario: summariseResult(r) };
+    const verdict = r.verdict ?? 'unknown';
+    const per = summariseResult(r);
+    let requeued: string | undefined;
+    if (r.interrupted) requeued = `interrupted: ${r.interrupted.reason} (exit ${r.interrupted.exitCode})`;
+    else if (UNMEASURED_VERDICTS.includes(verdict)) {
+      const why = Object.entries(per).map(([n, x]) => `${n}: ${x.reason ?? x.verdict}`).join('; ');
+      requeued = `${verdict}: nothing measured about the idea${why ? ` (${why})` : ''}`;
+    }
+    return { ...base, ...intr, ...(requeued ? { requeued } : {}), base: r.base ?? base.base, cand: r.cand ?? null, result: join(basename(runsDir), label, 'result.json'), verdict, perScenario: per };
   }
-  return { ...base, reason: `perf-ab exited ${res.code}${res.code === 0 || res.code === EXIT_CHECK_FAILED ? ' without a readable result.json' : ' and wrote no readable result.json'}`, logTail: res.tail.slice(-LOG_TAIL_CHARS) };
+  const why = `perf-ab exited ${res.code}${res.code === 0 || res.code === EXIT_CHECK_FAILED ? ' without a readable result.json' : ' and wrote no readable result.json'}`;
+  return { ...base, reason: why, requeued: why, logTail: res.tail.slice(-LOG_TAIL_CHARS) };
 }
 
 export const KILL_GRACE_MS = 30_000;
@@ -328,15 +354,25 @@ const liveGroups = new Set<number>();
 let stderrGuarded = false;
 
 /** Ctrl-C or a kill of the runner no longer reaches a detached child, so on a signal: TERM every live group, KILL after the grace, then exit 130/143. */
+let shuttingDown = false;
+export const isShuttingDown = (): boolean => shuttingDown;
+/** Tests only: the flag is process-wide and a real shutdown ends in process.exit. */
+export function resetShutdownForTest(): void { shuttingDown = false; }
+
 export async function shutdownOnSignal(sig: 'SIGINT' | 'SIGTERM', o: { graceMs?: number; exit?: (code: number) => void } = {}): Promise<void> {
   const signal = (x: NodeJS.Signals) => { for (const g of liveGroups) { try { process.kill(-g, x); } catch { /* gone */ } } };
+  const exit = o.exit ?? ((c: number) => process.exit(c));
+  const code = sig === 'SIGINT' ? 130 : 143;
+  // a second signal skips the grace: SIGKILL every group now and leave
+  if (shuttingDown) { signal('SIGKILL'); exit(code); return; }
+  shuttingDown = true;
   signal('SIGTERM');
   await new Promise((r) => setTimeout(r, o.graceMs ?? KILL_GRACE_MS));
   signal('SIGKILL');
-  (o.exit ?? ((c: number) => process.exit(c)))(sig === 'SIGINT' ? 130 : 143);
+  exit(code);
 }
 export function installSignalHandlers(): void {
-  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { void shutdownOnSignal(sig); });
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { void shutdownOnSignal(sig); });
 }
 
 export function realSpawner(budgetMin: number, opts: { timeoutMs?: number; killGraceMs?: number; pipeGraceMs?: number; cwd?: string; quiet?: boolean } = {}): Spawner {
@@ -345,6 +381,7 @@ export function realSpawner(budgetMin: number, opts: { timeoutMs?: number; killG
   const pipeGrace = opts.pipeGraceMs ?? PIPE_GRACE_MS;
   if (!stderrGuarded) { stderrGuarded = true; process.stderr.on('error', () => { /* a closed log pipe must not crash a night */ }); }
   return (cmd, args) => new Promise((resolveRun) => {
+    if (shuttingDown) { resolveRun({ code: 130, tail: 'shutdown' }); return; }
     const child = nodeSpawn(cmd, args, { cwd: opts.cwd ?? REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     if (child.pid) liveGroups.add(child.pid);
     let tail = '';
@@ -483,8 +520,12 @@ export function renderMarkdown(date: string, cards: Card[]): string {
     if (e.decision !== 'pending') L.push(`- Decision: ${e.decision}${e.reason ? ` - ${e.reason}` : ''}`);
     L.push('');
   }
-  L.push('## Pending', '');
-  const pending = cards.filter((c) => c.entry.decision === 'pending');
+  const requeued = cards.filter((c) => requeueReason(c.entry));
+  const pending = cards.filter((c) => c.entry.decision === 'pending' && !requeueReason(c.entry));
+  L.push('## Re-queued (no decision needed)', '');
+  if (!requeued.length) L.push('(none)');
+  for (const c of requeued) L.push(`- ${c.entry.id}: ${c.entry.verdict}; ${requeueReason(c.entry)}`);
+  L.push('', '## Pending', '');
   if (!pending.length) L.push('(none)');
   for (const c of pending) { const h = headline(c); L.push(`- ${c.entry.id}: ${c.entry.verdict} ${h.delta} ms (ci95 ${h.ci}); Choices: Accept | Reject`); }
   return L.join('\n') + '\n';
@@ -498,7 +539,7 @@ export function renderHtml(date: string, cards: Card[]): string {
     const rows = scenarioRows(c);
     const notes = rows.filter((r) => r.note).map((r) => `<div class="note">${esc(r.name)}: ${esc(r.note)}</div>`).join('');
     return `<section class="card"><h2>${esc(e.id)} <span class="v-${slug(e.verdict)}">${esc(e.verdict)}</span></h2>
-${e.interrupted ? `<div class="note"><b>interrupted: ${esc(e.interrupted.reason)}</b> (exit ${esc(e.interrupted.exitCode)}); the entry stays queued</div>` : ''}
+${requeueReason(e) ? `<div class="note"><b>Re-queued (no decision needed):</b> ${esc(requeueReason(e))}</div>` : ''}${e.interrupted ? `<div class="note"><b>interrupted: ${esc(e.interrupted.reason)}</b> (exit ${esc(e.interrupted.exitCode)}); the entry stays queued</div>` : ''}
 <p><b>Hypothesis:</b> ${esc(e.hypothesis)}</p>
 <p><b>Evidence:</b> ${e.evidence.map(esc).join('; ')}</p>
 <p><b>Branch / PR:</b> ${esc(e.branch ?? 'n/a')} / ${esc(e.pr ?? 'n/a')}<br><b>Base</b> <code>${esc(e.base ?? 'n/a')}</code> <b>candidate</b> <code>${esc(e.cand ?? 'n/a')}</code></p>
