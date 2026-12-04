@@ -13,7 +13,7 @@
  * size at every zoom (they scale with devicePixelRatio only).
  */
 import {
-  RadarBlipShape, nearestBlipUnderMouse, RADAR_BLIP_HOVER_DIST_SQ, RADAR_PLAYER_MARKER_CSS, type RadarDot,
+  RadarBlipShape, RADAR_BLIP_HOVER_DIST_SQ, RADAR_PLAYER_MARKER_CSS, type RadarDot,
 } from '../RadarBlips.js';
 import { clampWindowPosition, type FloatyWindowState } from '../FloatyWindowModel.js';
 import { wheelNotches } from '../wheelScroll.js';
@@ -155,6 +155,11 @@ export class SquareRadar {
   private mouseY = 0;
   private mouseClientX = 0;
   private mouseClientY = 0;
+  // The hover label's font (per dpr) and measured width (per name), so a held hover allocates nothing per frame.
+  private labelFont = '';
+  private labelFontDpr = -1;
+  private labelName: string | null = null;
+  private labelWidth = 0;
   // Scratch results for projectBlipRotatedInto / compassEdgeInto, and the dungeon layer's view (reused every frame).
   private readonly proj = { x: 0, y: 0 };
   private readonly edge = { x: 0, y: 0 };
@@ -313,7 +318,8 @@ export class SquareRadar {
 
   /** The guid of the blip under (mx, my) in canvas CSS px, from the last draw; 0 for none. */
   objectUnderMouse(mx: number, my: number): number {
-    return nearestBlipUnderMouse(this.hits, mx, my)?.guid ?? 0;
+    // The same pick as the hover: a labelled dot is the one a click selects; an unnamed dot only when none is in reach.
+    return (this.pickAt(mx, my, true) ?? this.pickAt(mx, my, false))?.guid ?? 0;
   }
 
   /** The guid of the hovered (highlighted, labelled) blip; 0 for none. */
@@ -402,9 +408,13 @@ export class SquareRadar {
     this.updateHover();
   };
 
-  /** The named blip nearest the pointer (from the last draw's hits), or null; the pick radius grows with the dots. */
+  /** The named blip nearest the pointer (from the last draw's hits), or null. */
   private pickHover(): Hit | null {
-    if (!this.mouseInside) return null;
+    return this.mouseInside ? this.pickAt(this.mouseX, this.mouseY, true) : null;
+  }
+
+  /** The blip nearest (mx, my) in canvas CSS px within the pick reach, which grows with the dots; hover and click share it. */
+  private pickAt(mx: number, my: number, namedOnly: boolean): Hit | null {
     const hits = this.hits;
     const dotHalfCss = (this.sprites.size / 2) / (this.backingDpr > 0 ? this.backingDpr : 1);
     const reach = Math.max(Math.sqrt(RADAR_BLIP_HOVER_DIST_SQ), dotHalfCss + 2);
@@ -412,9 +422,9 @@ export class SquareRadar {
     let bestD = reach * reach;
     for (let i = 0; i < hits.length; i++) {
       const h = hits[i]!;
-      if (!h.name) continue;
-      const dx = this.mouseX - h.x;
-      const dy = this.mouseY - h.y;
+      if (namedOnly && !h.name) continue;
+      const dx = mx - h.x;
+      const dy = my - h.y;
       const d = dx * dx + dy * dy;
       if (d < bestD) { bestD = d; best = h; }
     }
@@ -608,8 +618,9 @@ export class SquareRadar {
       if (!projectBlipRotatedInto(proj, dot.dx, dot.dz, cosH, sinH, ppm, half)) continue;
       const x = proj.x;
       const y = proj.y;
-      // Inside the frame only (a dot on the border would paint over it).
-      if (x < inner || x > size - inner || y < inner || y > size - inner) continue;
+      // Dots whose sprite would reach the frame band are not drawn, hovered or clickable (the frame sits above the
+      // canvas, so a sprite there would show cut off). The sprite spans 3 retail px left/up and 4 right/down.
+      if (x < inner || x > size - inner - scale / dpr || y < inner || y > size - inner - scale / dpr) continue;
       const dy = dot.dy ?? 0;
       const dx = Math.round(x * dpr) - off;
       const dyp = Math.round(y * dpr) - off;
@@ -646,8 +657,10 @@ export class SquareRadar {
   }
 
   private drawHover(ctx: CanvasRenderingContext2D, h: Hit, dpr: number, scale: number): void {
-    const x = Math.round(h.x * dpr);
-    const y = Math.round(h.y * dpr);
+    ctx.save();
+    // The sprite's centre: it is drawn from round(x*dpr) - 3 retail px and is 7 retail px wide.
+    const x = Math.round(h.x * dpr) + scale / 2;
+    const y = Math.round(h.y * dpr) + scale / 2;
     const r = 3.5 * scale + 2 * dpr;
     ctx.lineWidth = Math.max(1, 1.5 * dpr);
     ctx.strokeStyle = 'rgba(0,0,0,0.8)';
@@ -659,9 +672,15 @@ export class SquareRadar {
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.font = `bold ${Math.round(LABEL_FONT_PX * dpr)}px sans-serif`;
+    if (this.labelFontDpr !== dpr) {
+      this.labelFontDpr = dpr;
+      this.labelFont = `bold ${Math.round(LABEL_FONT_PX * dpr)}px sans-serif`;
+      this.labelName = null;
+    }
+    ctx.font = this.labelFont;
     ctx.textBaseline = 'middle';
-    const w = ctx.measureText(h.name).width;
+    if (this.labelName !== h.name) { this.labelName = h.name; this.labelWidth = ctx.measureText(h.name).width; }
+    const w = this.labelWidth;
     const pad = 4 * dpr;
     const edge = (RADAR_FRAME_WIDTH + 2) * dpr;
     const W = this.canvas.width;
@@ -679,6 +698,7 @@ export class SquareRadar {
     ctx.strokeText(h.name, tx, ty);
     ctx.fillStyle = LABEL_FILL;
     ctx.fillText(h.name, tx, ty);
+    ctx.restore();
   }
 
   /** The coordinate strip: shown only with text; the canvas is repainted only when the text or width changed. */
