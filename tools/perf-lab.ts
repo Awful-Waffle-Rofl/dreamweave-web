@@ -12,9 +12,9 @@
  * its children's codes (0 / 3 result written, 10 preflight skip: wait and retry, anything else: recorded as verdict "error").
  */
 import { spawn as nodeSpawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DEFAULT_BUDGET_MIN } from './lib/perf-ab-lib.ts';
 import { EXIT_PREFLIGHT_SKIP } from './lib/perf-preflight.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog, writeBacklogAtomic, type BacklogEntry, type BacklogFile } from './lib/perf-lab-backlog.ts';
@@ -30,6 +30,8 @@ export const DEFAULT_UNTIL = '07:00';
 export const DEFAULT_SKIP_WAIT_MIN = 10;
 export const CANDIDATE_BUDGET_MIN = DEFAULT_BUDGET_MIN;
 export const MAX_PNGS_PER_CARD = 2;
+export const MAX_WINDOW_H = 14;
+export const MAX_CONSECUTIVE_ERRORS = 2;
 const MAX_PNG_BYTES = 1_500_000;
 const LOG_TAIL_CHARS = 2000;
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -116,19 +118,21 @@ export function newestById(all: readonly { file: string; entry: LedgerEntry }[])
 
 export function writeLedgerEntry(e: LedgerEntry, dir = LEDGER_DIR): string {
   mkdirSync(dir, { recursive: true });
-  let file = join(dir, `${e.date}-${e.id}.json`);
-  for (let n = 2; existsSync(file); n++) file = join(dir, `${e.date}-${e.id}-${n}.json`);
-  writeAtomic(file, JSON.stringify(e, null, 2) + '\n');
-  return file;
+  // Exclusive create on the final name (a temp file renamed over an existing one would silently replace it); EEXIST takes the next suffix.
+  for (let n = 1; ; n++) {
+    const file = join(dir, n === 1 ? `${e.date}-${e.id}.json` : `${e.date}-${e.id}-${n}.json`);
+    try { writeFileSync(file, JSON.stringify(e, null, 2) + '\n', { flag: 'wx' }); return file; } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
+  }
 }
 
 export interface CheckResult { code: number; blocking: LedgerEntry[]; message: string }
 
 /** Refuse a hypothesis whose newest entry is shelved or rejected, matched by id or by statement text. */
-export function ledgerCheck(query: string, opts: { retry?: boolean; why?: string; dir?: string } = {}): CheckResult {
+export function ledgerCheck(query: string, opts: { retry?: boolean; why?: string; dir?: string; exact?: boolean } = {}): CheckResult {
+  if (!query.trim()) return { code: EXIT_USAGE, blocking: [], message: 'ledger check needs a non-empty id or text' };
   const newest = [...newestById(readLedger(opts.dir)).values()].map((x) => x.entry);
   const q = query.toLowerCase();
-  const hits = newest.filter((e) => e.id === query || e.hypothesis.toLowerCase().includes(q));
+  const hits = newest.filter((e) => e.id === query || (!opts.exact && e.hypothesis.toLowerCase().includes(q)));
   const blocking = hits.filter((e) => e.decision === 'shelved' || e.decision === 'rejected');
   if (blocking.length === 0) return { code: 0, blocking: [], message: hits.length ? `ok: ${hits.length} prior entr${hits.length === 1 ? 'y' : 'ies'}, none shelved or rejected` : 'ok: no prior entry' };
   if (opts.retry) {
@@ -185,6 +189,8 @@ export interface NightOptions {
   maxCandidates: number;
   skipWaitMin: number;
   budgetMin: number;
+  /** Allow a --until window longer than MAX_WINDOW_H. */
+  yes?: boolean;
   backlogFile: string;
   ledgerDir: string;
 }
@@ -199,8 +205,8 @@ export interface NightOutcome {
   spawned: number;
 }
 
-export function abArgs(e: BacklogEntry, label: string): string[] {
-  const a = ['tsx', 'tools/perf-ab.ts', '--base', e.base!, '--cand', e.branch!, '--scenarios', e.scenarios.join(','), '--label', label];
+export function abArgs(e: BacklogEntry, label: string, runsDir: string): string[] {
+  const a = ['tsx', 'tools/perf-ab.ts', '--base', e.base!, '--cand', e.branch!, '--scenarios', e.scenarios.join(','), '--label', label, '--runs-dir', runsDir];
   if (e.screen) a.push('--screen', e.screen);
   return a;
 }
@@ -213,11 +219,11 @@ export function buildPlan(b: BacklogFile, o: NightOptions, now: Date, deadline: 
   for (const e of b.entries) {
     if (e.status !== 'queued') continue;
     const label = `night-${date}-${e.id}`;
-    const chk = ledgerCheck(e.id, { retry: !!e.retryWhy, why: e.retryWhy, dir: ledgerDir });
+    const chk = ledgerCheck(e.id, { retry: !!e.retryWhy, why: e.retryWhy, dir: ledgerDir, exact: true });
     if (chk.code !== 0) { plan.push({ id: e.id, label, args: [], startsAfter: '', fits: false, skipped: chk.message }); continue; }
     if (n >= o.maxCandidates) { plan.push({ id: e.id, label, args: [], startsAfter: '', fits: false, skipped: `over --max-candidates ${o.maxCandidates}` }); continue; }
     const fits = t + o.budgetMin * 60_000 <= deadline.getTime();
-    plan.push({ id: e.id, label, args: abArgs(e, label), startsAfter: localTime(new Date(t)), fits, skipped: fits ? undefined : 'its budget would overrun --until' });
+    plan.push({ id: e.id, label, args: abArgs(e, label, o.runsDir), startsAfter: localTime(new Date(t)), fits, skipped: fits ? undefined : 'its budget would overrun --until' });
     if (fits) { t += o.budgetMin * 60_000; n++; }
   }
   return plan;
@@ -227,6 +233,11 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
   const { clock, log } = deps;
   const start = clock.now();
   const deadline = parseUntil(o.until, start);
+  const windowH = (deadline.getTime() - start.getTime()) / 3_600_000;
+  log(`perf-lab night: now ${localTime(start)}, deadline ${localTime(deadline)} (${windowH.toFixed(1)} h window)`);
+  if (windowH > MAX_WINDOW_H && !o.yes) { log(`refused: the --until window is ${windowH.toFixed(1)} h, longer than ${MAX_WINDOW_H} h; pass --yes if that is intended`); return { code: EXIT_USAGE, plan: [], recorded: [], stopped: 'window too long', spawned: 0 }; }
+  if (!(o.skipWaitMin >= 1)) { log('refused: --skip-wait-min must be >= 1'); return { code: EXIT_USAGE, plan: [], recorded: [], stopped: 'bad skip-wait', spawned: 0 }; }
+  const nightDate = localDate(start);
   const backlog = readBacklog(o.backlogFile);
   const problems = validateBacklog(backlog, realNamesOrLoose(backlog));
   if (problems.length) { for (const p of problems) log(`backlog: ${p}`); return { code: EXIT_CHECK_FAILED, plan: [], recorded: [], stopped: 'invalid backlog', spawned: 0 }; }
@@ -237,6 +248,7 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
   if (o.dryRun) return out;
 
   let attempted = 0;
+  let errorsInARow = 0;
   for (const e of backlog.entries) {
     if (e.status !== 'queued') continue;
     const item = plan.find((p) => p.id === e.id);
@@ -245,8 +257,10 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     const label = item.label;
     let res: SpawnResult | null = null;
     for (;;) {
-      if (clock.now().getTime() + o.budgetMin * 60_000 > deadline.getTime()) { out.stopped = `${e.id}: its ${o.budgetMin} min budget would overrun --until ${o.until}`; break; }
-      res = await deps.spawn('npx', abArgs(e, label));
+      if (clock.now().getTime() + o.budgetMin * 60_000 > deadline.getTime()) { out.stopped = `${e.id}: its ${o.budgetMin} min budget would overrun --until ${o.until}`; res = null; break; }
+      // a result.json left by an earlier attempt with this label must not be read as this attempt's
+      rmSync(join(o.runsDir, label, 'result.json'), { force: true });
+      res = await deps.spawn('npx', abArgs(e, label, o.runsDir));
       out.spawned++;
       if (res.code !== EXIT_PREFLIGHT_SKIP) break;
       const wait = o.skipWaitMin * 60_000;
@@ -256,13 +270,16 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     }
     if (!res) break;
     attempted++;
-    const entry = ledgerFromRun(e, label, res, o.runsDir, clock.now());
+    const entry = ledgerFromRun(e, label, res, o.runsDir, clock.now(), nightDate);
     const file = writeLedgerEntry(entry, o.ledgerDir);
     out.recorded.push(file);
     log(`${e.id}: ${entry.verdict} (exit ${res.code}) -> ${file}`);
     const fresh = readBacklog(o.backlogFile);
     const target = fresh.entries.find((x) => x.id === e.id);
-    if (target) { target.status = 'done'; writeBacklogAtomic(fresh, o.backlogFile); }
+    // an error leaves the entry queued so the next night retries it; any result (even a partial one) closes it
+    if (target && entry.verdict !== 'error') { target.status = 'done'; writeBacklogAtomic(fresh, o.backlogFile); }
+    errorsInARow = entry.verdict === 'error' ? errorsInARow + 1 : 0;
+    if (errorsInARow >= MAX_CONSECUTIVE_ERRORS) { out.stopped = `${errorsInARow} consecutive errors (last: ${e.id}, exit ${res.code}); the stack is probably broken`; break; }
   }
   if (out.stopped) log(`perf-lab night: stopped, ${out.stopped}`);
   return out;
@@ -271,40 +288,74 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
 // Backlog names for the runner: the real catalogs. (A test passes a backlog that uses real scenario names.)
 function realNamesOrLoose(_b: BacklogFile): ReturnType<typeof realNames> { return realNames(); }
 
-export function ledgerFromRun(e: BacklogEntry, label: string, res: SpawnResult, runsDir: string, now: Date): LedgerEntry {
+export function ledgerFromRun(e: BacklogEntry, label: string, res: SpawnResult, runsDir: string, now: Date, nightDate = localDate(now)): LedgerEntry {
   const base: LedgerEntry = {
-    id: e.id, date: localDate(now), at: now.toISOString(), hypothesis: e.statement, evidence: e.evidence,
+    id: e.id, date: nightDate, at: now.toISOString(), hypothesis: e.statement, evidence: e.evidence,
     branch: e.branch ?? null, pr: e.pr ?? null, base: e.base ?? null, cand: null, result: null, label,
     verdict: 'error', perScenario: {}, decision: 'pending', reason: '', exitCode: res.code,
   };
   if (e.retryWhy) base.retryWhy = e.retryWhy;
   const resultPath = join(runsDir, label, 'result.json');
   let r: AbResultLike | null = null;
-  if ((res.code === 0 || res.code === EXIT_CHECK_FAILED) && existsSync(resultPath)) {
+  if (res.code !== EXIT_PREFLIGHT_SKIP && existsSync(resultPath)) {
     try { r = JSON.parse(readFileSync(resultPath, 'utf8')) as AbResultLike; } catch { r = null; }
   }
   if (r) {
-    return { ...base, base: r.base ?? base.base, cand: r.cand ?? null, result: join('runs', label, 'result.json'), verdict: r.verdict ?? 'unknown', perScenario: summariseResult(r) };
+    return { ...base, base: r.base ?? base.base, cand: r.cand ?? null, result: join(basename(runsDir), label, 'result.json'), verdict: r.verdict ?? 'unknown', perScenario: summariseResult(r) };
   }
-  return { ...base, reason: `perf-ab exited ${res.code}${res.code === 0 || res.code === EXIT_CHECK_FAILED ? ' without a readable result.json' : ''}`, logTail: res.tail.slice(-LOG_TAIL_CHARS) };
+  return { ...base, reason: `perf-ab exited ${res.code}${res.code === 0 || res.code === EXIT_CHECK_FAILED ? ' without a readable result.json' : ' and wrote no readable result.json'}`, logTail: res.tail.slice(-LOG_TAIL_CHARS) };
 }
 
-export function realSpawner(budgetMin: number): Spawner {
-  return (cmd, args) => new Promise((res) => {
-    const child = nodeSpawn(cmd, args, { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+export const KILL_GRACE_MS = 30_000;
+export const PIPE_GRACE_MS = 2_000;
+
+/**
+ * Runs a child in its own process group. The hard timeout (default budget + 25 min) signals the whole group, so a grandchild (npx -> tsx -> node
+ * -> Edge) dies too, and the result resolves on 'exit', not 'close': 'close' waits for every holder of the stdio pipes, which a surviving
+ * grandchild keeps open. After the exit the pipes get PIPE_GRACE_MS to drain and are then destroyed.
+ */
+export function realSpawner(budgetMin: number, opts: { timeoutMs?: number; killGraceMs?: number; pipeGraceMs?: number; cwd?: string; quiet?: boolean } = {}): Spawner {
+  const timeoutMs = opts.timeoutMs ?? (budgetMin + 25) * 60_000;
+  const killGrace = opts.killGraceMs ?? KILL_GRACE_MS;
+  const pipeGrace = opts.pipeGraceMs ?? PIPE_GRACE_MS;
+  return (cmd, args) => new Promise((resolveRun) => {
+    const child = nodeSpawn(cmd, args, { cwd: opts.cwd ?? REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let tail = '';
-    const take = (b: Buffer) => { process.stderr.write(b); tail = (tail + b.toString()).slice(-LOG_TAIL_CHARS * 2); };
-    child.stdout.on('data', take);
-    child.stderr.on('data', take);
-    // perf-ab keeps its own budget; this hard ceiling (budget + 25 min) only catches a hang.
-    const timer = setTimeout(() => { tail += '\n[perf-lab] hard timeout, killing child'; child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 30_000).unref(); }, (budgetMin + 25) * 60_000);
-    child.on('close', (code) => { clearTimeout(timer); res({ code: code ?? 1, tail }); });
-    child.on('error', (e) => { clearTimeout(timer); res({ code: 1, tail: String(e) }); });
+    let done = false;
+    const timers: NodeJS.Timeout[] = [];
+    const take = (b: Buffer) => {
+      if (!opts.quiet) { try { process.stderr.write(b); } catch { /* EPIPE etc: the log is best effort */ } }
+      tail = (tail + b.toString()).slice(-LOG_TAIL_CHARS * 2);
+    };
+    child.stdout?.on('data', take);
+    child.stderr?.on('data', take);
+    const killGroup = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { /* group already gone */ } };
+    const finish = (code: number, extra = '') => {
+      if (done) return;
+      done = true;
+      for (const t of timers) clearTimeout(t);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolveRun({ code, tail: tail + extra });
+    };
+    timers.push(setTimeout(() => {
+      tail += '\n[perf-lab] hard timeout, killing the process group';
+      killGroup('SIGTERM');
+      timers.push(setTimeout(() => killGroup('SIGKILL'), killGrace));
+    }, timeoutMs));
+    child.on('exit', (code) => {
+      // the group may still hold grandchildren; give the pipes a moment, then stop waiting for them
+      timers.push(setTimeout(() => finish(code ?? 1), pipeGrace));
+      if (!child.stdout || child.stdout.destroyed) finish(code ?? 1);
+    });
+    child.on('close', (code) => finish(code ?? 1));
+    child.on('error', (e) => finish(1, String(e)));
   });
 }
 
 // ---------------------------------------------------------------- report
 const esc = (s: unknown): string => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const slug = (v: string): string => v.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'unknown';
 const f2 = (n: number | undefined | null): string => (typeof n === 'number' && Number.isFinite(n) ? n.toFixed(2) : 'n/a');
 
 export interface Card {
@@ -410,14 +461,14 @@ export function renderMarkdown(date: string, cards: Card[]): string {
   return L.join('\n') + '\n';
 }
 
-const CSS = 'body{font:14px/1.45 system-ui,sans-serif;margin:1.5rem auto;max-width:60rem;padding:0 1rem;color:#1b1b1b}.card{border:1px solid #bbb;border-radius:6px;padding:.8rem 1rem;margin:1rem 0}h2{margin:.1rem 0}table{border-collapse:collapse;width:100%;margin:.5rem 0}td,th{border:1px solid #ccc;padding:.2rem .45rem;text-align:left;vertical-align:top}.v-improved{color:#0a6b2a}.v-regressed,.v-error{color:#b00020}.neutral,.v-neutral{color:#555}.note{background:#fff7d6;padding:.3rem .5rem;margin:.3rem 0}img{max-width:48%;border:1px solid #ccc}code{background:#f2f2f2;padding:0 .2rem}';
+const CSS = 'body{font:14px/1.45 system-ui,sans-serif;margin:1.5rem auto;max-width:60rem;padding:0 1rem;color:#1b1b1b}.card{border:1px solid #bbb;border-radius:6px;padding:.8rem 1rem;margin:1rem 0}h2{margin:.1rem 0}table{border-collapse:collapse;width:100%;margin:.5rem 0}td,th{border:1px solid #ccc;padding:.2rem .45rem;text-align:left;vertical-align:top}.v-improved{color:#0a6b2a}.v-regressed,.v-error,.v-pixels-changed{color:#b00020}.v-undecided,.v-undecided-budget,.v-undecided-interrupted,.v-not-comparable{color:#9a6700}.neutral,.v-neutral{color:#555}.note{background:#fff7d6;padding:.3rem .5rem;margin:.3rem 0}img{max-width:48%;border:1px solid #ccc}code{background:#f2f2f2;padding:0 .2rem}';
 
 export function renderHtml(date: string, cards: Card[]): string {
   const body = cards.map((c) => {
     const e = c.entry;
     const rows = scenarioRows(c);
     const notes = rows.filter((r) => r.note).map((r) => `<div class="note">${esc(r.name)}: ${esc(r.note)}</div>`).join('');
-    return `<section class="card"><h2>${esc(e.id)} <span class="v-${esc(e.verdict)}">${esc(e.verdict)}</span></h2>
+    return `<section class="card"><h2>${esc(e.id)} <span class="v-${slug(e.verdict)}">${esc(e.verdict)}</span></h2>
 <p><b>Hypothesis:</b> ${esc(e.hypothesis)}</p>
 <p><b>Evidence:</b> ${e.evidence.map(esc).join('; ')}</p>
 <p><b>Branch / PR:</b> ${esc(e.branch ?? 'n/a')} / ${esc(e.pr ?? 'n/a')}<br><b>Base</b> <code>${esc(e.base ?? 'n/a')}</code> <b>candidate</b> <code>${esc(e.cand ?? 'n/a')}</code></p>
@@ -487,12 +538,13 @@ export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: 
       return r.code;
     }
     if (cmd === 'night') {
-      const { pos, flags } = parseFlags(rest, ['dry-run']);
+      const { pos, flags } = parseFlags(rest, ['dry-run', 'yes']);
       if (pos.length) throw new Error(`unexpected argument '${pos[0]}'`);
       const num = (k: string, d: number): number => { const v = flags.get(k); if (v === undefined) return d; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error(`--${k} must be a non-negative number`); return n; };
       const o: NightOptions = {
         until: typeof flags.get('until') === 'string' ? (flags.get('until') as string) : DEFAULT_UNTIL,
         dryRun: flags.has('dry-run'),
+        yes: flags.has('yes'),
         runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
         maxCandidates: num('max-candidates', Infinity), skipWaitMin: num('skip-wait-min', DEFAULT_SKIP_WAIT_MIN), budgetMin: CANDIDATE_BUDGET_MIN,
         backlogFile, ledgerDir,

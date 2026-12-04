@@ -76,6 +76,25 @@ export function readBacklog(file = BACKLOG_FILE): BacklogFile {
 
 export function writeBacklogAtomic(b: BacklogFile, file = BACKLOG_FILE): void {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(b, null, 2) + '\n');
+  writeFileSync(tmp, formatBacklog(b) + '\n');
   renameSync(tmp, file);
+}
+
+const SHORT_ARRAY = 80;
+/** JSON with 2-space indent, but an array of strings that fits in SHORT_ARRAY characters stays on one line, so a status flip rewrites one line. */
+export function formatBacklog(v: unknown, indent = ''): string {
+  if (Array.isArray(v)) {
+    if (v.length === 0) return '[]';
+    if (v.every((x) => typeof x === 'string')) {
+      const one = `[${v.map((x) => JSON.stringify(x)).join(', ')}]`;
+      if (one.length <= SHORT_ARRAY) return one;
+    }
+    return `[\n${v.map((x) => `${indent}  ${formatBacklog(x, indent + '  ')}`).join(',\n')}\n${indent}]`;
+  }
+  if (typeof v === 'object' && v !== null) {
+    const ks = Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined);
+    if (ks.length === 0) return '{}';
+    return `{\n${ks.map(([k, x]) => `${indent}  ${JSON.stringify(k)}: ${formatBacklog(x, indent + '  ')}`).join(',\n')}\n${indent}}`;
+  }
+  return JSON.stringify(v);
 }
