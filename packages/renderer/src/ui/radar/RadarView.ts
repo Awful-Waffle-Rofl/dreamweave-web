@@ -63,15 +63,18 @@ export function compassEdgePoint(
 }
 
 /**
- * Drag the bottom-left grip: the top-right corner stays fixed, size grows with
- * leftward or downward pointer movement. Result is clamped to size limits and the screen.
+ * Drag the bottom-left grip: the top-right corner stays fixed, size follows the
+ * dominant pointer axis (left or down grows, right or up shrinks; ties use the x axis). Result is clamped to size limits and the screen.
  */
 export function resizeFromBottomLeft(
   start: { left: number; top: number; size: number },
   pointerDx: number, pointerDy: number, screenW: number, screenH: number,
 ): { left: number; top: number; size: number } {
   const right = start.left + start.size;
-  let size = clamp(start.size + Math.max(-pointerDx, pointerDy), RADAR_SIZE_MIN, RADAR_SIZE_MAX);
+  const growX = -pointerDx;
+  const growY = pointerDy;
+  const delta = Math.abs(growX) >= Math.abs(growY) ? growX : growY;
+  let size = clamp(start.size + delta, RADAR_SIZE_MIN, RADAR_SIZE_MAX);
   size = Math.min(size, right, Math.max(RADAR_SIZE_MIN, screenH - start.top));
   size = Math.max(size, Math.min(RADAR_SIZE_MIN, size));
   return { left: right - size, top: start.top, size };

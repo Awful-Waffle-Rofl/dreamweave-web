@@ -36,7 +36,9 @@ describe('square radar view math', () => {
   it('resize from bottom-left keeps the top-right corner and clamps', () => {
     const s = { left: 1000, top: 0, size: 180 };
     expect(resizeFromBottomLeft(s, -60, 10, 1920, 1080)).toEqual({ left: 940, top: 0, size: 240 });
-    expect(resizeFromBottomLeft(s, 500, -500, 1920, 1080).size).toBe(120);
+    expect(resizeFromBottomLeft(s, 500, 0, 1920, 1080).size).toBe(120);
+    expect(resizeFromBottomLeft(s, 0, -40, 1920, 1080).size).toBe(140);
+    expect(resizeFromBottomLeft(s, 30, 0, 1920, 1080).size).toBe(150);
     expect(resizeFromBottomLeft(s, -900, 0, 1920, 1080).size).toBe(480);
     expect(resizeFromBottomLeft({ left: 100, top: 0, size: 180 }, -300, 0, 1920, 1080).left).toBeGreaterThanOrEqual(0);
   });
