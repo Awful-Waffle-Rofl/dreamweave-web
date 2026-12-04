@@ -7,10 +7,12 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { goCoordsToCell } from '../packages/shared/src/goarrow/coordinates.ts';
+import { goCoordsToCell, goCoordsToGlobal, goCoordsFromGlobal } from '../packages/shared/src/goarrow/coordinates.ts';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, listScenarioNames, loadScenario, loadSet, parseScenario, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, parseScenario, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
@@ -34,13 +36,43 @@ describe('seeds', () => {
     expect(loadSet('nightly')).toEqual(SEEDS);
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
-  it('holtburg-town-view teleports to the cell the owner\'s map coordinates (43.1N 32.6E) give, facing ESE', () => {
+  it('holtburg-town-view teleports to the cell the owner\'s map coordinates (43.1N 32.6E) give, facing the Holtburg POI', () => {
     const c = goCoordsToCell({ ns: 43.1, ew: 32.6 })!;
     const s = loadScenario('holtburg-town-view');
-    expect(s.teleport).toBe(telelocFor(c.cell, c.x, c.y, 28, 112.5));
+    expect(s.teleport).toBe(telelocFor(c.cell, c.x, c.y, 28, 135));
     expect(s.teleport.startsWith('@teleloc 0xA8B5000B [36 60 28]')).toBe(true);
     expect(loadScenario('holtburg-away').teleport.replace(/ [-\d.]+ 0 0 [-\d.]+$/, '')).toBe(s.teleport.replace(/ [-\d.]+ 0 0 [-\d.]+$/, ''));
-    expect(loadScenario('holtburg-away').heading).toBe(292.5);
+    expect(loadScenario('holtburg-away').heading).toBe(315);
+    expect(s.teleport).toBe('@teleloc 0xA8B5000B [36 60 28] 0.3827 0 0 -0.9239');
+    expect(loadScenario('holtburg-away').teleport).toBe('@teleloc 0xA8B5000B [36 60 28] -0.9239 0 0 -0.3827');
+  });
+  /** Compass bearing (deg) from a scenario's position to a global (x, north) point. */
+  const bearingTo = (teleport: string, poi: { x: number; y: number }): number => {
+    const tp = parseTeleport(teleport);
+    const gx = (tp.cell >>> 24) * 192 + tp.x, gy = ((tp.cell >>> 16) & 0xff) * 192 + tp.y;
+    return ((Math.atan2(poi.x - gx, poi.y - gy) * 180) / Math.PI + 360) % 360;
+  };
+  const circ = (a: number, b: number): number => Math.abs(((a - b + 540) % 360) - 180);
+  // The Holtburg POI (@telepoi holtburg) = the draw-census park spot, global x 32532, north 34567 (tools/draw-census.ts PARK_A9B4).
+  const HOLTBURG_POI = { x: 32532, y: 34567 };
+  it('the town view faces the Holtburg POI (within 10 degrees) and the away view faces away from it', () => {
+    const g = goCoordsToGlobal({ ns: 43.1, ew: 32.6 });
+    expect(g.x).toBeCloseTo(32292, 3);
+    const town = loadScenario('holtburg-town-view'), away = loadScenario('holtburg-away');
+    const b = bearingTo(town.teleport, HOLTBURG_POI);
+    expect(b).toBeCloseTo(135.59, 1);
+    expect(circ(town.heading, b)).toBeLessThanOrEqual(10);
+    expect(circ(away.heading, (b + 180) % 360)).toBeLessThanOrEqual(10);
+    expect(goCoordsFromGlobal(HOLTBURG_POI.x, HOLTBURG_POI.y).ns).toBeLessThan(43.1);
+  });
+  it('every seed\'s quaternion is unit length and faces its heading', () => {
+    for (const n of SEEDS) {
+      const s = loadScenario(n);
+      const q = parseTeleport(s.teleport).q;
+      expect(Math.hypot(q.w, q.x, q.y, q.z)).toBeCloseTo(1, 3);
+      const compass = (((-acHeadingFromQuaternion(q.w, q.x, q.y, q.z) * 180) / Math.PI) + 720) % 360;
+      expect(circ(compass, s.heading), n).toBeLessThanOrEqual(0.5);
+    }
   });
   it('the a9b4 seed sits on the census park spot (global x 32532, north 34567)', () => {
     const m = /^@teleloc 0x([0-9A-F]{4})([0-9A-F]{4}) \[(\S+) (\S+) (\S+)\]/.exec(loadScenario('a9b4-census').teleport)!;
@@ -86,7 +118,7 @@ describe('validateScenario rejects malformed files', () => {
     expect(bad((s) => { s.schema = 2; })[0]).toMatch(/^schema:/);
     expect(bad((s) => { s.name = 'Bad Name'; })[0]).toMatch(/^name:/);
     expect(bad((s) => { s.teleport = '@telepoi holtburg'; })[0]).toMatch(/^teleport:/);
-    expect(bad((s) => { s.heading = 360; })[0]).toMatch(/^heading:/);
+    expect(bad((s) => { s.heading = 360; }).some((l) => /^heading:/.test(l))).toBe(true);
     expect(bad((s) => { s.pitch = 91; })[0]).toMatch(/^pitch:/);
     expect(bad((s) => { s.pins.timeOfDay = 1; })[0]).toMatch(/^pins.timeOfDay:/);
     expect(bad((s) => { s.pins.degmul = 2; })[0]).toMatch(/^pins.degmul:/);
@@ -96,6 +128,12 @@ describe('validateScenario rejects malformed files', () => {
     expect(bad((s) => { s.tier.adaptiveDegrade = 1; })[0]).toMatch(/^tier.adaptiveDegrade:/);
     expect(bad((s) => { s.population.expect = { radiusM: 60, byWcid: { x: 1 }, tolerancePct: 10 }; })[0]).toMatch(/key must be a decimal wcid/);
     expect(bad((s) => { s.population.expect = { radiusM: 60, byWcid: { 1234: 3 }, tolerancePct: 10 }; })).toEqual([]);
+  });
+  it('quaternion must be unit length and agree with the heading', () => {
+    expect(bad((s) => { s.teleport = '@teleloc 0xA8B5000B [36 60 28] 0.5 0 0 -0.5'; })[0]).toMatch(/unit length/);
+    expect(bad((s) => { s.heading = 112.5; })[0]).toMatch(/faces compass 135\.00, but heading is 112\.5/);
+    expect(bad((s) => { s.heading = 135.4; })).toEqual([]);
+    expect(bad((s) => { s.heading = 135.6; })[0]).toMatch(/must agree within 0\.5/);
   });
   it('unknown fields are refused (a typo must not pass silently)', () => {
     expect(bad((s) => { s.pins.timeofday = 0.5; })).toEqual(['pins.timeofday: unknown field']);
@@ -160,116 +198,212 @@ describe('heading and teleport helpers', () => {
   });
 });
 
-/** A fake window recording every call applyPinsJs makes. */
-function fakeWindow(over: { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string } = {}) {
+/** A fake window recording every write applyPinsJs makes. */
+interface FakeOpts { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string; highRes?: boolean; stubbornOverride?: boolean; noopSetters?: boolean; cell?: number; x?: number; y?: number }
+function fakeWindow(over: FakeOpts = {}) {
   const calls: string[] = [];
   const emitters = [{ object3D: { visible: true } }, { object3D: { visible: true } }];
   const cameraController = {
-    minPitch: -1.4, maxPitch: 1.4, pitch: 0, playerYaw: 0, cameraDistance: 5,
+    minPitch: -1.4, maxPitch: 1.4, pitch: 0, playerYaw: 0, cameraDistance: 5, viewPitch: 0,
     resetZoom() { calls.push('resetZoom'); this.cameraDistance = 5; },
     zoomBy() { calls.push('zoomBy'); this.cameraDistance += 1.5; },
   };
   const prefs = { degradeDistance: 0, adaptiveDegradeBias: 0, adaptiveDegrade: false };
-  let active = 'classic';
+  const values = { textureFiltering: 0, landscapeTextureDetail: 3, environmentTextureDetail: 2 };
+  const detail = { isEnabled: false, isLandscapeEnabled: false };
   let ldd = 5;
+  const gfxState = { active: 'classic', chosen: 'classic', chosenEffects: { ...presetEffects('classic') } as Record<string, boolean>, override: over.stubbornOverride ? { ...presetEffects('classic'), fakeEffect: true } : null as Record<string, boolean> | null };
+  const sync = () => { gfxState.chosenEffects = { ...presetEffects(gfxState.chosen as 'high'), ...(gfxState.override ?? {}) }; };
+  sync();
+  const setters = (f: () => void) => { if (!over.noopSetters) f(); };
   const ac: any = {
-    gfx: { setPreset: (p: string, o: any) => { calls.push(`setPreset ${p} ${JSON.stringify(o)}`); active = p; }, get: () => ({ active }) },
-    textureSamplerPrefs: { values: {} }, detailTexturing: { isEnabled: false, isLandscapeEnabled: false },
-    setTexturePrefs: (v: any) => calls.push(`setTexturePrefs ${JSON.stringify(v)}`),
-    setDetailTexturing: (v: boolean) => calls.push(`setDetailTexturing ${v}`),
-    setLandscapeDetailTexturing: (v: boolean) => calls.push(`setLandscapeDetailTexturing ${v}`),
-    setDegradePrefs: (v: any) => { calls.push(`setDegradePrefs ${JSON.stringify(v)}`); Object.assign(prefs, v); },
-    setLandscapeDrawDistance: (v: number) => { calls.push(`setLandscapeDrawDistance ${v}`); ldd = v; },
+    gfx: {
+      setPreset: (p: string, o: any) => { calls.push(`setPreset ${p} ${JSON.stringify(o)}`); gfxState.active = p; gfxState.chosen = p; if (o && o.clearOverrides && !over.stubbornOverride) gfxState.override = null; sync(); },
+      get: () => ({ active: gfxState.active, chosen: gfxState.chosen, chosenEffects: gfxState.chosenEffects }),
+    },
+    textureSamplerPrefs: { values, highResMounted: over.highRes !== false },
+    detailTexturing: detail,
+    setTexturePrefs: (v: any) => { calls.push(`setTexturePrefs ${JSON.stringify(v)}`); setters(() => Object.assign(values, v)); },
+    setDetailTexturing: (v: boolean) => { calls.push(`setDetailTexturing ${v}`); setters(() => { detail.isEnabled = v; }); },
+    setLandscapeDetailTexturing: (v: boolean) => { calls.push(`setLandscapeDetailTexturing ${v}`); setters(() => { detail.isLandscapeEnabled = v; }); },
+    setDegradePrefs: (v: any) => { calls.push(`setDegradePrefs ${JSON.stringify(v)}`); setters(() => Object.assign(prefs, v)); },
+    setLandscapeDrawDistance: (v: number) => { calls.push(`setLandscapeDrawDistance ${v}`); setters(() => { ldd = v; }); },
     get landscapeDrawDistance() { return ldd; },
     degradeLod: { prefs, controller: { pinned: 1 } },
     cameraController,
+    skybox: { isTimeOfDayFrozen: false, currentTimeOfDay: 0.1 },
     physicsScriptPlayer: over.sky === false ? null : { skyEmitters: new Set(emitters) },
   };
+  let pinnedGroup = false;
   const acDebug = {
-    pinDayGroup: (g: unknown) => { calls.push(`pinDayGroup ${JSON.stringify(g)}`); return { ok: over.dayGroupOk !== false, name: 'Sunny', index: 0, pinned: true }; },
-    freezeTimeOfDay: (t: number) => { calls.push(`freezeTimeOfDay ${t}`); return { frozen: true, timeOfDay: t }; },
+    pinDayGroup: (g: unknown) => { calls.push(`pinDayGroup ${JSON.stringify(g)}`); pinnedGroup = over.dayGroupOk !== false; return { ok: pinnedGroup }; },
+    dayGroup: () => ({ name: 'Sunny', index: 0, pinned: pinnedGroup }),
+    freezeTimeOfDay: (t: number) => { calls.push(`freezeTimeOfDay ${t}`); ac.skybox.isTimeOfDayFrozen = true; ac.skybox.currentTimeOfDay = t; return {}; },
     setPlayerYaw: (y: number) => { calls.push(`setPlayerYaw ${y.toFixed(6)}`); cameraController.playerYaw = y; return y; },
-    sendChat: (t: string) => calls.push(`sendChat ${t}`),
+    sendChat: (t: string) => { calls.push(`sendChat ${t}`); },
+    collisionState: () => ({ loginComplete: true, cellId: over.cell ?? 0xA8B5000B, serverFrame: { x: over.x ?? 36.5, y: over.y ?? 60.5, z: 28 } }),
   };
   const win = { __ac: ac, acDebug, location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
-  return { win, calls, emitters };
+  return { win, calls, emitters, gfxState, ac };
 }
-const runPins = (s: PerfScenario, w: ReturnType<typeof fakeWindow>): PinState =>
-  runInNewContext(applyPinsJs(s), { window: w.win, location: w.win.location, URLSearchParams, Math }) as PinState;
+type Fake = ReturnType<typeof fakeWindow>;
+const ctx = (w: Fake) => ({ window: w.win, location: w.win.location, URLSearchParams, Math });
+const pageFor = (w: Fake, onWait?: (ms: number) => void) => ({
+  evaluate: async (js: string) => runInNewContext(js, ctx(w)),
+  waitForTimeout: async (ms: number) => { onWait?.(ms); },
+});
+const runApply = (s: PerfScenario, w: Fake): PinState => runInNewContext(applyPinsJs(s), ctx(w)) as PinState;
+const failed = (r: { checks: { pin: string; ok: boolean }[] }): string[] => r.checks.filter((c) => !c.ok).map((c) => c.pin).sort();
 
 describe('applyPinsTask', () => {
-  it('applies every pin in the planned order against a fake page and reports all held', async () => {
+  it('applies every pin in the planned order and reports all held', async () => {
     const s = seed();
     const w = fakeWindow();
-    const page = { evaluate: async (js: string) => runInNewContext(js, { window: w.win, location: w.win.location, URLSearchParams, Math }), waitForTimeout: async () => {} };
-    const rep = await applyPinsTask(page, s);
+    const rep = await applyPinsTask(pageFor(w), s);
     expect(rep.held, JSON.stringify(rep.checks.filter((c) => !c.ok))).toBe(true);
-    expect(rep.checks.map((c) => c.pin)).toEqual(['preset', 'degradeDistance', 'adaptiveDegradeBias', 'adaptiveDegrade', 'landscapeDrawDistance', 'degmul', 'renderAdapt', 'timeOfDay', 'dayGroup', 'skyEmitters', 'cameraDistance', 'heading', 'pitch']);
+    expect(rep.checks.map((c) => c.pin)).toEqual(['errors', 'position', 'preset', 'chosenEffects', 'degradeDistance', 'adaptiveDegradeBias', 'adaptiveDegrade', 'landscapeDrawDistance', 'textureFiltering', 'landscapeTextureDetail', 'environmentTextureDetail', 'buildingDetailTextures', 'landscapeDetailTextures', 'highResMounted', 'degmul', 'renderAdapt', 'timeOfDay', 'dayGroup', 'skyEmitters', 'cameraDistance', 'heading', 'pitch']);
     const order = w.calls.map((c) => c.split(' ')[0]);
     expect(order.indexOf('setPreset')).toBeLessThan(order.indexOf('setDegradePrefs'));
     expect(order.indexOf('pinDayGroup')).toBeLessThan(order.indexOf('freezeTimeOfDay'));
     expect(order.indexOf('freezeTimeOfDay')).toBeLessThan(order.indexOf('resetZoom'));
     expect(order.indexOf('resetZoom')).toBeLessThan(order.indexOf('setPlayerYaw'));
-    expect(w.calls).toContain('setPreset high {"persist":false}');
+    expect(w.calls).toContain('setPreset high {"persist":false,"clearOverrides":true}');
     expect(w.calls).toContain('setLandscapeDrawDistance 15');
     expect(w.calls).toContain('setDegradePrefs {"adaptiveDegrade":true,"adaptiveDegradeBias":1,"degradeDistance":100}');
     expect(w.calls).toContain('pinDayGroup 0');
     expect(w.calls).toContain('freezeTimeOfDay 0.5');
-    expect(w.calls).toContain(`setPlayerYaw ${yawForCompass(112.5).toFixed(6)}`);
+    expect(w.calls).toContain(`setPlayerYaw ${yawForCompass(135).toFixed(6)}`);
     expect(w.emitters.every((e) => !e.object3D.visible)).toBe(true);
-    expect(w.win.__ac.cameraController.pitch).toBeCloseTo((-8 * Math.PI) / 180, 9);
+    expect(w.ac.cameraController.pitch).toBeCloseTo((-8 * Math.PI) / 180, 9);
   });
-  it('a scenario with skyEmitters "shown" leaves the emitters visible', () => {
+  it('skyEmitters "shown" makes every emitter visible and verifies the count', () => {
     const s = seed(); s.pins.skyEmitters = 'shown';
     const w = fakeWindow();
-    runPins(s, w);
-    expect(w.emitters.every((e) => e.object3D.visible)).toBe(true);
+    for (const e of w.emitters) e.object3D.visible = false;
+    const st = runApply(s, w);
+    expect(st.sky).toEqual({ visible: 2, total: 2 });
+    expect(judgePins(s, st).checks.find((c) => c.pin === 'skyEmitters')!.ok).toBe(true);
+    for (const e of w.emitters) e.object3D.visible = false;
+    expect(judgePins(s, { ...st, sky: { visible: 0, total: 2 } }).checks.find((c) => c.pin === 'skyEmitters')!.ok).toBe(false);
   });
   it('reports which pins do not hold: URL switches missing, day group refused', () => {
     const s = seed();
-    const w = fakeWindow({ dayGroupOk: false, urlQuery: '?diag=1' });
-    const rep = judgePins(s, runPins(s, w));
+    const rep = judgePins(s, runApply(s, fakeWindow({ dayGroupOk: false, urlQuery: '?diag=1' })));
+    expect(failed(rep)).toEqual(['dayGroup', 'degmul', 'renderAdapt']);
+  });
+  it('a page with no sky emitter list yields held:false with a recorded error, not a throw', async () => {
+    const s = seed();
+    const rep = await applyPinsTask(pageFor(fakeWindow({ sky: false })), s);
     expect(rep.held).toBe(false);
-    expect(rep.checks.filter((c) => !c.ok).map((c) => c.pin).sort()).toEqual(['dayGroup', 'degmul', 'renderAdapt']);
+    expect(rep.state.errors.join(' ')).toMatch(/skyEmitters: .*skyEmitters is missing/);
+    expect(failed(rep)).toEqual(['errors', 'skyEmitters']);
   });
-  it('a page with no sky emitter list cannot hold a hidden-emitters pin', () => {
+  it('setters that do nothing do not read as held (the prefs are read back, not assumed)', () => {
     const s = seed();
-    const w = fakeWindow({ sky: false });
-    expect(() => runPins(s, w)).toThrow(/skyEmitters is missing/);
+    const rep = judgePins(s, runApply(s, fakeWindow({ noopSetters: true })));
+    expect(failed(rep)).toEqual(['adaptiveDegrade', 'adaptiveDegradeBias', 'buildingDetailTextures', 'degradeDistance', 'environmentTextureDetail', 'landscapeDetailTextures', 'landscapeDrawDistance', 'landscapeTextureDetail', 'textureFiltering']);
   });
-  it('judgePins fails a camera that stopped short of the asked boom and a heading that drifted', () => {
+  it('highResMounted:false fails a Very High environment-texture pin', () => {
     const s = seed();
-    const st = runPins(s, fakeWindow());
-    expect(judgePins(s, { ...st, boom: 3 }).checks.find((c) => c.pin === 'cameraDistance')!.ok).toBe(false);
-    expect(judgePins(s, { ...st, yaw: (st.yaw ?? 0) + 0.1 }).checks.find((c) => c.pin === 'heading')!.ok).toBe(false);
+    expect(TIER_ROWS.high.environmentTextureDetail).toBe(0);
+    expect(failed(judgePins(s, runApply(s, fakeWindow({ highRes: false }))))).toEqual(['highResMounted']);
+  });
+  it('a preset override that survives clearOverrides fails chosenEffects', () => {
+    const s = seed();
+    const w = fakeWindow({ stubbornOverride: true });
+    expect(failed(judgePins(s, runApply(s, w)))).toEqual(['chosenEffects']);
+  });
+  it('a preset override IS cleared by the pin when the page honours clearOverrides', () => {
+    const s = seed();
+    const w = fakeWindow();
+    w.gfxState.override = { fakeEffect: true };
+    expect(failed(judgePins(s, runApply(s, w)))).toEqual([]);
+  });
+  it('judgePins fails a camera that stopped short (far limit), a drifted heading, and a wrong pitch', () => {
+    const s = seed();
+    const st = runApply(s, fakeWindow());
+    expect(failed(judgePins(s, { ...st, boom: 3 }))).toEqual(['cameraDistance']);
+    expect(failed(judgePins(s, { ...st, yaw: (st.yaw ?? 0) + 0.1 }))).toEqual(['heading']);
+    expect(failed(judgePins(s, { ...st, pitch: 0.5 }))).toEqual(['pitch']);
+  });
+});
+
+describe('readPinsTask', () => {
+  it('writes nothing', async () => {
+    const s = seed();
+    const w = fakeWindow();
+    const rep = await readPinsTask(pageFor(w), s);
+    expect(w.calls).toEqual([]);
+    expect(rep.held).toBe(false); // an unpinned page
+    expect(readPinsJs()).not.toMatch(/setPreset|pinDayGroup|freezeTimeOfDay|setPlayerYaw|zoomBy|resetZoom|sendChat/);
+  });
+  it('a read after apply reports held', async () => {
+    const s = seed();
+    const w = fakeWindow();
+    runApply(s, w);
+    expect((await readPinsTask(pageFor(w), s)).held).toBe(true);
   });
 });
 
 describe('gotoScenarioTask', () => {
-  it('sends the teleport, waits for the landblock, then pins twice around the settle', async () => {
+  it('sends the teleport, waits for the cell and position, then judges a pure read taken after frames', async () => {
     const s = seed();
     const w = fakeWindow();
-    let polls = 0;
     const waits: number[] = [];
-    const page = {
-      evaluate: async (js: string) => {
-        if (js.includes('collisionState')) return ++polls < 3 ? 0xA9B40019 : 0xA8B5000B;
-        return runInNewContext(js, { window: w.win, location: w.win.location, URLSearchParams, Math });
-      },
-      waitForTimeout: async (ms: number) => { waits.push(ms); },
-    };
+    const page = pageFor(w, (ms) => waits.push(ms));
     const r = await gotoScenarioTask(page, s);
     expect(r.arrived).toBe(true);
-    expect(r.report?.held).toBe(true);
+    expect(r.report?.held, JSON.stringify(r.report?.checks.filter((c) => !c.ok))).toBe(true);
     expect(w.calls[0]).toBe(`sendChat ${s.teleport}`);
-    expect(w.calls.filter((c) => c.startsWith('setPreset'))).toHaveLength(2);
+    expect(w.calls.filter((c) => c.startsWith('setPreset'))).toHaveLength(1);
     expect(waits).toContain(s.measure.settleMs);
-    expect(polls).toBe(3);
+    expect(waits[waits.length - 1]).toBe(500);
+    expect(r.report!.checks.at(-1)).toEqual({ pin: 'tierSettled', want: true, got: true, ok: true });
   });
-  it('reports not arrived when the landblock is never reached', async () => {
+  it('a tier that flips to medium after a frame is held:false (the verdict is a read, not the setters\' echo)', async () => {
     const s = seed();
-    const page = { evaluate: async (js: string) => (js.includes('collisionState') ? 0 : undefined), waitForTimeout: async () => { await new Promise((r) => setTimeout(r, 5)); } };
-    const r = await gotoScenarioTask(page, s, { arriveTimeoutMs: 30 });
+    const w = fakeWindow();
+    const page = pageFor(w, (ms) => { if (ms === 500) { w.gfxState.active = 'medium'; } });
+    const r = await gotoScenarioTask(page, s);
+    expect(r.report?.held).toBe(false);
+    expect(failed(r.report!)).toEqual(['preset']);
+  });
+  it('late-spawned sky emitters are re-hidden after the settle', async () => {
+    const s = seed();
+    const w = fakeWindow();
+    const page = pageFor(w, (ms) => { if (ms === s.measure.settleMs) for (const e of w.emitters) e.object3D.visible = true; });
+    const r = await gotoScenarioTask(page, s);
+    expect(r.report?.held).toBe(true);
+    expect(w.emitters.every((e) => !e.object3D.visible)).toBe(true);
+  });
+  it('same landblock but the wrong cell is not arrived', async () => {
+    const s = seed();
+    const w = fakeWindow({ cell: 0xA8B50011 });
+    const r = await gotoScenarioTask({ evaluate: async (js) => runInNewContext(js, ctx(w)), waitForTimeout: async () => { await new Promise((x) => setTimeout(x, 5)); } }, s, { arriveTimeoutMs: 30 });
     expect(r).toEqual({ arrived: false, report: null });
+    expect(w.calls.some((c) => c.startsWith('setPreset'))).toBe(false);
+  });
+  it('the right cell but 10 m away is not arrived; 1.5 m away is', async () => {
+    const s = seed();
+    const far = fakeWindow({ x: 46, y: 60 });
+    const slow = (w: Fake) => ({ evaluate: async (js: string) => runInNewContext(js, ctx(w)), waitForTimeout: async () => { await new Promise((x) => setTimeout(x, 5)); } });
+    expect((await gotoScenarioTask(slow(far), s, { arriveTimeoutMs: 30 })).arrived).toBe(false);
+    const close = fakeWindow({ x: 37.5, y: 61 });
+    const r = await gotoScenarioTask(pageFor(close), s);
+    expect(r.arrived).toBe(true);
+    expect(r.report?.held).toBe(true);
+  });
+  it('judgePins fails a player who is somewhere else', () => {
+    const s = seed();
+    const st = runApply(s, fakeWindow({ cell: 0xA8B50011 }));
+    expect(failed(judgePins(s, st))).toEqual(['position']);
+  });
+  it('a tier that never settles (HiFi DAT not mounted) is held:false with a tierSettled failure', async () => {
+    const s = seed();
+    const w = fakeWindow({ highRes: false });
+    const page = { evaluate: async (js: string) => runInNewContext(js, ctx(w)), waitForTimeout: async () => { await new Promise((x) => setTimeout(x, 2)); } };
+    const r = await gotoScenarioTask(page, s, { settleTimeoutMs: 20 });
+    expect(r.arrived).toBe(true);
+    expect(failed(r.report!)).toEqual(['highResMounted', 'tierSettled']);
   });
 });

@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "name": "holtburg-away",
-  "teleport": "@teleloc 0xA8B5000B [36 60 28] -0.8315 0 0 -0.5556",
-  "heading": 292.5,
+  "teleport": "@teleloc 0xA8B5000B [36 60 28] -0.9239 0 0 -0.3827",
+  "heading": 315,
   "pitch": -8,
   "cameraDistance": 12,
   "preset": "high",
@@ -33,5 +33,5 @@
     "buildId": "seed",
     "at": "2026-12-03T00:00:00.000Z"
   },
-  "notes": "holtburg-town-view's spot turned 180 degrees (compass 292.5, west-northwest), away from the town."
+  "notes": "holtburg-town-view's spot turned 180 degrees (compass 315, northwest), away from the Holtburg POI."
 }

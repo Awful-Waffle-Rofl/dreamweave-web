@@ -6,7 +6,13 @@ Inputs for the overnight perf lab (plan: `docs/superpowers/specs/2026-12-03-perf
 - `sets.json` - named lists of scenarios (`smoke`, `town`, `nightly`; `"*"` means every scenario file).
 - `ledger.d/` - experiment results; added by a later PR.
 
-Units: `heading` is compass degrees (0 north, 90 east); `pitch` is degrees, + up, 0 = the retail default view; `cameraDistance` is the boom in metres (0 = the default boom, otherwise the first wheel notch at or past it).
+Fields and units:
+- `heading`: compass degrees clockwise from north (0 N, 90 E, 180 S). The teleport quaternion must be unit length and face the same way (within 0.5 degrees); `check` enforces both.
+- `pitch`: degrees, + looking up, 0 = the retail default view (written to `CameraController.pitch`, read back after frames run).
+- `cameraDistance`: boom in metres. The pin zooms by wheel notches until the boom is at or past the value, so it never lands short; if retail's far limit stops it short, the pin FAILS. 0 = the default boom.
+- Consumed today: `teleport`, `heading`, `pitch`, `cameraDistance`, `preset`, `tier`, `pins`, `measure.settleMs`. No consumer yet: `population`, `measure.secs` / `throttle` / `motion` and `source` (later PRs read them); `notes` is free text.
+
+`goto` judges a pure read (`readPinsTask`) taken after frames have run, never the setters' own answers, and counts arrival only when the server has the player in the target cell within 2 m of the target x/y.
 
 ```
 npx tsx tools/perf-scenario.ts list
