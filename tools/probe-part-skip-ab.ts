@@ -18,7 +18,8 @@
  *      object in view (its largest on-screen mesh). Pass per heading: a target was found, diff > 0, callsB < callsA.
  *      It proves the A/B can see one NPC part go missing.
  * Particles are hidden for the captures (PARTICLES=hide, as probe-doorway-cull-ab: coincident additive emitters
- * reorder when any draw changes). Exit 0 all pass, 1 a row failed, 2 the page lacks the hooks.
+ * reorder when any draw changes; the count hidden per heading is logged and kept per row). pixelAB's locate (LOCATE=0
+ * off) reports where any row with a nonzero diff or repeat changed, control rows included. Exit 0 all pass, 1 a row failed, 2 the page lacks the hooks.
  *
  * Usage (env): AC_URL / AC_BASE / AC_ACCOUNT as tools/lib/game-session.ts; TELE (default the Holtburg park spot of
  * probe-doorway-cull-ab); WALK_YAWS (default 180,210,240); WALK_MS (default 6000 per leg); ROUNDS (default 2); YAWS;
@@ -90,7 +91,7 @@ const CONTROL_TASK = `(() => {
 })()`;
 
 interface InvariantRow { yaw: number; leg: 'toward' | 'away'; round: number; checked: number; bad: number; frames: number; maxNested: number }
-interface AbRow { preset: string; control: boolean; target?: Record<number, string>; pixels: PixelResult[]; pass: boolean; why: string[] }
+interface AbRow { preset: string; control: boolean; target?: Record<number, string>; particlesHidden: Record<number, number>; pixels: PixelResult[]; pass: boolean; why: string[] }
 
 const url = gameUrl({ cb: 'part-skip-ab', params: [...paramArgs(), ['matrixInvariant', '1']] });
 const { browser, page } = await enterWorld({ url, gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
@@ -165,11 +166,16 @@ try {
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
         for (const control of CONTROL ? [false, true] : [false]) {
           const target: Record<number, string> = {};
+          const particlesHidden: Record<number, number> = {};
           if (!control) await page.evaluate(`window.__abSet = (b) => { window.__ac.sceneManager.scene.userData.acNestedPartSkip = b; }`);
           const pixels = await pixelAB(page, YAWS, (s) => console.log(`[${preset}${control ? ' control' : ''}] ${s}`), {
-            freeze: FREEZE, locate: LOCATE && !control,
+            // locate reports only rows with a nonzero diff or repeat (a control row always has a diff).
+            freeze: FREEZE, locate: LOCATE,
             beforeCapture: async (yaw) => {
-              if (PARTICLES === 'hide') await page.evaluate(hideParticlesTask());
+              if (PARTICLES === 'hide') {
+                particlesHidden[yaw] = await page.evaluate(hideParticlesTask()) as number;
+                console.log(`[${preset}${control ? ' control' : ''}] particles hidden at ${yaw}: ${particlesHidden[yaw]}`);
+              }
               if (!control) return;
               target[yaw] = await page.evaluate(CONTROL_TASK) as string;
               console.log(`[${preset} control] target at ${yaw}: ${target[yaw] || 'none'}`);
@@ -193,7 +199,7 @@ try {
           const pass = why.length === 0;
           if (!pass) code = 1;
           console.log(`[${preset}${control ? ' control' : ''}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')}`);
-          ab.push({ preset, control, ...(control ? { target } : {}), pixels, pass, why });
+          ab.push({ preset, control, ...(control ? { target } : {}), particlesHidden, pixels, pass, why });
         }
       }
     }
