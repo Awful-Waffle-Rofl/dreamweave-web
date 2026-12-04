@@ -58,6 +58,10 @@ for (const [what, line] of [['class method', 4], ['const arrow', 5], ['object me
   const ks = at(line);
   eq(`${what}: lands on its own source line and borrows no other function's name`, [ks.length > 0, ks.every((k) => !/^(spin|alpha|runAll) /.test(k))], [true, true]);
 }
+// Pinned current behaviour (N1): esbuild drops the parens of a single-parameter arrow, so V8's column lands on the parameter and the map
+// names IT. The file:line is the authoritative part; a change to these two keys must be deliberate.
+eq('const arrow with one parameter is keyed by its parameter name, on its own line', at(5), ['ms src/fix.ts:5']);
+eq('top-level arrow with one parameter is keyed by its parameter name, on its own line', at(8), ['ms src/fix.ts:8']);
 eq('no key falls back to the minified script', keys.some((k) => k.includes('fix.js:')), false);
 
 // Arithmetic on a hand-built profile (symbolicator-free keys).

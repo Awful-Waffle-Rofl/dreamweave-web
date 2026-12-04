@@ -9,6 +9,8 @@
  * (`<functionName> <script basename>:<line>`), so symbolicated and raw keys never collide by accident.
  * V8 callFrame columns point at the `(` that opens the parameter list (for a method, the `(` after its name), so the lookup is the plain
  * originalPositionFor at that column: the name comes from the map when it has one, else the minified name stays beside the original file:line.
+ * The file:line is the authoritative part of a key. The name can be wrong for a single-parameter arrow: esbuild drops its parens, V8's
+ * column then lands on the parameter, and the key reads `ms src/x.ts:5` rather than the arrow's const name (pinned in the selftest).
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
