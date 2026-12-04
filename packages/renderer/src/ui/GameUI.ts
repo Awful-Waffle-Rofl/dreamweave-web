@@ -13915,8 +13915,8 @@ export class GameUI {
   setSquareRadarInputs(ringMeters: number, layer: DungeonRadarLayer | null, px: number, py: number, pz: number): void {
     const f = this.squareRadarFrame;
     f.ringMeters = ringMeters;
-    if (!layer) { f.dungeon = null; return; }
     const d = this.squareRadarDungeon;
+    if (!layer) { f.dungeon = null; d.layer = null as unknown as DungeonRadarLayer; return; } // the released layer's baked paths can be freed
     d.layer = layer; d.px = px; d.py = py; d.pz = pz;
     f.dungeon = d;
   }

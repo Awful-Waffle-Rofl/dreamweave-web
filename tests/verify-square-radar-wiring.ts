@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { EquipMask, getMaxMissileRange, appraisedMissileVelocity } from '@ac/shared';
 import type { EquippedItem } from '@ac/shared';
 import {
-  RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder, createSliceScheduler, FORCED_SLICE_MS, FALLBACK_SLICE_DELAY_MS, IDLE_TIMEOUT_MS,
+  RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder, createSliceScheduler, FLAGS_RETRY_MS, FORCED_SLICE_MS, FALLBACK_SLICE_DELAY_MS, IDLE_TIMEOUT_MS,
 } from '../packages/renderer/src/ui/radar/radarDungeonTracker.js';
 import { RadarWeaponState, radarFeedRange, RING_RECHECK_MS, MAX_PROFILES } from '../packages/renderer/src/ui/radar/radarWeaponState.js';
 import { feedRangeFor, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN } from '../packages/renderer/src/ui/radar/RadarView.js';
@@ -427,33 +427,88 @@ describe('RadarDungeonInput', () => {
     expect(reads).toEqual([DUNGEON_A, DUNGEON_B]);
   });
 
-  it('another cell of the landblock already tracked as a dungeon needs no flags read', () => {
-    const { input, reads, built } = make();
-    input.update(DUNGEON_A, 100, 200, 0);
-    for (let i = 1; i < 20; i++) expect(input.update(DUNGEON_A + i, 100, 200, 0)).not.toBeNull();
-    expect(reads).toEqual([DUNGEON_A]);
-    expect(built).toEqual([0x01f60000]);
-  });
-
-  it('a real cell whose flags are not resident yet (null) is retried next frame, not cached as a dungeon', () => {
+  it('flags are read for every cell change: a sealed cell then a SeenOutside cell of the SAME landblock gives a layer, then null', () => {
+    const flagsOf = new Map<number, number>([[DUNGEON_A, 0], [DUNGEON_A + 1, SEEN_OUTSIDE]]);
     const reads: number[] = [];
-    let resident = false;
     const built: number[] = [];
     const input = new RadarDungeonInput(
       new RadarDungeonTracker((lb) => { built.push(lb); return layerFor(lb); }),
-      (id) => { reads.push(id); return resident ? SEEN_OUTSIDE : null; },
+      (id) => { reads.push(id); return flagsOf.get(id) ?? 0; },
     );
-    // Unresident: null flags count as a dungeon for this frame (UB's missing-cell rule), but the read repeats.
-    expect(input.update(HUT, 1, 1, 0)).not.toBeNull();
-    expect(input.update(HUT, 1, 1, 0)).not.toBeNull();
-    expect(reads).toEqual([HUT, HUT]);
-    resident = true;
-    // Now it reads SeenOutside: a building, so the layer is dropped.
-    expect(input.update(HUT, 1, 1, 0)).toBeNull();
-    expect(reads).toEqual([HUT, HUT, HUT]);
-    // Settled: no more reads.
-    for (let i = 0; i < 10; i++) expect(input.update(HUT, 1, 1, 0)).toBeNull();
-    expect(reads).toHaveLength(3);
+    expect(input.update(DUNGEON_A, 1, 1, 0)?.landblock).toBe(0x01f60000);
+    expect(input.update(DUNGEON_A + 1, 1, 1, 0)).toBeNull();
+    expect(input.update(DUNGEON_A, 1, 1, 0)).not.toBeNull(); // and back into the sealed cell
+    expect(reads).toEqual([DUNGEON_A, DUNGEON_A + 1, DUNGEON_A]);
+  });
+
+  describe('a real cell whose flags are not resident yet (null)', () => {
+    function pending() {
+      let clock = 1000;
+      let resident = false;
+      const reads: number[] = [];
+      const built: number[] = [];
+      const input = new RadarDungeonInput(
+        new RadarDungeonTracker((lb) => { built.push(lb); return layerFor(lb); }),
+        (id) => { reads.push(id); return resident ? SEEN_OUTSIDE : null; },
+        () => clock,
+      );
+      return { input, reads, built, advance: (ms: number) => { clock += ms; }, makeResident: () => { resident = true; } };
+    }
+
+    it('gets no map and starts no build, then settles as a building once resident (nothing was ever built)', () => {
+      const { input, built, advance, makeResident } = pending();
+      expect(input.update(HUT, 1, 1, 0)).toBeNull();
+      advance(FLAGS_RETRY_MS);
+      expect(input.update(HUT, 1, 1, 0)).toBeNull();
+      makeResident();
+      advance(FLAGS_RETRY_MS);
+      expect(input.update(HUT, 1, 1, 0)).toBeNull(); // SeenOutside: a building
+      expect(built).toEqual([]);
+    });
+
+    it('is read again no sooner than FLAGS_RETRY_MS, however many frames pass (a missing cell is not asked for every frame)', () => {
+      const { input, reads, advance } = pending();
+      for (let i = 0; i < 100; i++) { input.update(HUT, 1, 1, 0); advance(2); } // 200 ms of frames
+      expect(reads).toEqual([HUT]);
+      advance(60); // 260 ms since the first read
+      input.update(HUT, 1, 1, 0);
+      expect(reads).toEqual([HUT, HUT]);
+      for (let i = 0; i < 100; i++) { input.update(HUT, 1, 1, 0); advance(2); } // 200 ms more: still inside the second window
+      expect(reads).toHaveLength(2);
+      for (let i = 0; i < 100; i++) { input.update(HUT, 1, 1, 0); advance(2); } // past it
+      expect(reads).toHaveLength(3);
+      expect(FLAGS_RETRY_MS).toBeGreaterThanOrEqual(250);
+    });
+
+    it('once it reads (a sealed cell), the layer comes and no more reads happen', () => {
+      let clock = 0;
+      let resident = false;
+      const reads: number[] = [];
+      const input = new RadarDungeonInput(
+        new RadarDungeonTracker((lb) => layerFor(lb)),
+        (id) => { reads.push(id); return resident ? 0 : null; },
+        () => clock,
+      );
+      expect(input.update(DUNGEON_A, 1, 1, 0)).toBeNull();
+      resident = true;
+      clock += FLAGS_RETRY_MS;
+      expect(input.update(DUNGEON_A, 1, 1, 0)?.landblock).toBe(0x01f60000);
+      for (let i = 0; i < 20; i++) input.update(DUNGEON_A, 1, 1, 0);
+      expect(reads).toHaveLength(2);
+    });
+
+    it('a new cell is read at once, whatever the last cell\'s retry time', () => {
+      const { input, reads } = pending();
+      input.update(HUT, 1, 1, 0);
+      input.update(HUT + 1, 1, 1, 0);
+      expect(reads).toEqual([HUT, HUT + 1]);
+    });
+
+    it('a landblock-only id still counts as a dungeon with no read (the UB missing-cell rule)', () => {
+      const { input, reads } = pending();
+      expect(input.update(0x01f6ffff, 1, 1, 0)?.landblock).toBe(0x01f60000);
+      expect(reads).toEqual([]);
+    });
   });
 
   it('reset drops the layer and releases the builder, and the next update rebuilds', () => {

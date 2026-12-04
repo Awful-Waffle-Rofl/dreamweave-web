@@ -119,12 +119,18 @@ export class DungeonLayerBuilder {
   }
 }
 
+/** A real cell whose flags read null (not resident) is read again no sooner than this many ms later. */
+export const FLAGS_RETRY_MS = 250;
+
 /**
  * What the frame loop calls once a frame: the tracker plus the cell's EnvCell flags and the player's landblock-local
- * position. The flags are read when the cell CHANGES, never per frame (reading one parses the cell), and only for a real
- * EnvCell id: a landblock-only id (low word 0xFFFE / 0xFFFF, a dungeon's 0xXXYYFFFF) names no cell, so its flags stay
- * null, which counts as a dungeon (UB's missing-cell branch). Position is from the LIVE world coordinates, in the
- * landblock frame of `cellId` (MovementSync.frameOf's rule for interiors), so the map cannot lag the dots.
+ * position. The flags are read when the cell CHANGES, never per frame (reading one parses the cell, and a cell the DAT
+ * does not have yet counts a miss), and only for a real EnvCell id. A landblock-only id (low word 0xFFFE / 0xFFFF, a
+ * dungeon's 0xXXYYFFFF) names no cell, so its flags stay null, which counts as a dungeon (UB's missing-cell rule).
+ * A REAL cell whose flags read null is not resident yet: the answer is null (no map, no build started) and the read is
+ * retried every FLAGS_RETRY_MS, so a building interior is never taken for a dungeon and a missing cell is not asked for
+ * every frame. Position is from the LIVE world coordinates, in the landblock frame of `cellId` (MovementSync.frameOf's
+ * rule for interiors), so the map cannot lag the dots.
  */
 export class RadarDungeonInput {
   /** The player in the tracked landblock's frame, metres; valid after update(). */
@@ -133,44 +139,39 @@ export class RadarDungeonInput {
   pz = 0;
   private cellId = 0;
   private flags: number | null = null;
-  /** True once `flags` is settled for `cellId`: a real cell whose flags could not be read is retried next frame. */
+  /** True once `flags` is settled for `cellId`. */
   private flagsKnown = false;
-  /** The landblock the tracker last returned a layer for (a dungeon), or null. */
-  private dungeonLandblock: number | null = null;
+  private nextReadAt = 0;
 
   constructor(
     private readonly tracker: RadarDungeonTracker,
     /** The cell's EnvCell flags, or null when the cell is unknown (main.ts: envCellRenderer.loadEnvCell). */
     private readonly readFlags: (cellId: number) => number | null,
+    private readonly now: () => number = () => performance.now(),
   ) {}
 
   /** `cellId` the player's cell (0 outdoors); world x / z in metres (AC x east, AC y north), `feetY` the feet height. */
   update(cellId: number, worldX: number, worldZ: number, feetY: number): DungeonRadarLayer | null {
+    this.px = worldX - ((cellId >>> 24) & 0xff) * 192;
+    this.py = worldZ - ((cellId >>> 16) & 0xff) * 192;
+    this.pz = feetY;
     if (cellId !== this.cellId) {
       this.cellId = cellId;
       this.flagsKnown = false;
       this.flags = null;
+      this.nextReadAt = 0;
     }
     if (!this.flagsKnown) {
       const low = cellId & 0xffff;
       if (low >= 0x100 && low < 0xfffe) {
-        // Another cell of the dungeon already being tracked is a dungeon cell: no read (flags stay null, which counts as one).
-        if (this.dungeonLandblock !== null && ((cellId & 0xffff0000) >>> 0) === this.dungeonLandblock) this.flagsKnown = true;
-        else {
-          this.flags = this.readFlags(cellId);
-          // A real cell that is not resident yet reads null; it must not be cached as "a dungeon": ask again next frame.
-          this.flagsKnown = this.flags !== null;
-        }
-      } else {
-        this.flagsKnown = true; // a landblock id (0xXXYYFFFF) or an outdoor cell names no EnvCell
+        const t = this.now();
+        if (t < this.nextReadAt) return null;
+        this.flags = this.readFlags(cellId);
+        if (this.flags === null) { this.nextReadAt = t + FLAGS_RETRY_MS; return null; }
       }
+      this.flagsKnown = true; // read, or a landblock id / outdoor cell that names no EnvCell
     }
-    this.px = worldX - ((cellId >>> 24) & 0xff) * 192;
-    this.py = worldZ - ((cellId >>> 16) & 0xff) * 192;
-    this.pz = feetY;
-    const layer = this.tracker.update(cellId, this.flags);
-    this.dungeonLandblock = this.flagsKnown && isDungeonCell(cellId, this.flags) ? ((cellId & 0xffff0000) >>> 0) : null;
-    return layer;
+    return this.tracker.update(cellId, this.flags);
   }
 
   /** A new character session: drops the layer and abandons any build (the tracker's release), so the next update starts over. */
@@ -179,7 +180,7 @@ export class RadarDungeonInput {
     this.cellId = 0;
     this.flags = null;
     this.flagsKnown = false;
-    this.dungeonLandblock = null;
+    this.nextReadAt = 0;
   }
 }
 

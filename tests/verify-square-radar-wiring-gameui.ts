@@ -95,8 +95,11 @@ describe('square radar inputs from main.ts', () => {
     for (let i = 0; i < 10; i++) ui.setSquareRadarInputs(75, layer, i, i, i);
     expect(ui.squareRadarFrame.dungeon).toBe(first);
     ui.setSquareRadarInputs(75, null, 0, 0, 0);
+    expect(ui.squareRadarFrame.dungeon).toBeNull();
+    expect(ui.squareRadarDungeon.layer).toBeNull(); // the released layer is not held (its baked paths can be freed)
     ui.setSquareRadarInputs(75, layer, 9, 9, 9);
     expect(ui.squareRadarFrame.dungeon).toBe(first);
+    expect(ui.squareRadarDungeon.layer).toBe(layer);
   });
 
   it('the disc radar ignores the inputs (no square radar to feed)', () => {
