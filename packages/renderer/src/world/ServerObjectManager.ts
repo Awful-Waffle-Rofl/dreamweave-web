@@ -2542,7 +2542,10 @@ export class ServerObjectManager {
    * it moved beside us: Claude Bulwark for 8 minutes in Mountain Keep
    * 0x01D2010C (2026-10-17). The owner re-makes it from here on the first
    * such message ({@link takeReleasedRecord}); one the server never speaks
-   * of again (a monster that died out of sight) stays gone.
+   * of again (a monster that died out of sight) stays gone. The call comes
+   * from the object blob gate (ObjectBlobGate deps.reviveReleased), which
+   * runs before the handlers: a call from inside a gated handler never
+   * runs for a guid with no object.
    */
   private maintReleased = new Map<number, CreateObjectData>();
   /** The records ObjectMaint let go and still keeps (TELEMETRY.objsend-diagnostics counts them). */
@@ -2588,14 +2591,23 @@ export class ServerObjectManager {
    * server speaks of it again (UpdatePosition, a movement, a vector, a state,
    * an ObjDesc): the server still counts it as known and sends no new
    * CreateObject. Taken once; null when the guid was never let go (or the
-   * server deleted it since, or it is held again).
+   * server deleted it since, or it is held again). A message stamped with an
+   * OLDER instance than the record's is for an object that is gone
+   * (NETBLOB_OLD_INSTANCE): it takes nothing and leaves the record.
    */
-  takeReleasedRecord(guid: number): CreateObjectData | null {
+  takeReleasedRecord(guid: number, messageInstance?: number): CreateObjectData | null {
     const g = guid >>> 0;
     const rec = this.maintReleased.get(g);
     if (!rec) return null;
+    const recInstance = rec.timestamps?.[PhysicsTimestamp.Instance];
+    if (messageInstance !== undefined && recInstance !== undefined && isSequenceNewer(recInstance, messageInstance)) return null;
     this.maintReleased.delete(g);
     return this.objects.has(guid) ? null : rec;
+  }
+
+  /** The server deleted `guid` (a DeleteObject): a copy ObjectMaint let go is not to come back. */
+  forgetReleased(guid: number): void {
+    this.maintReleased.delete(guid >>> 0);
   }
 
   /** The released records of the items `holderGuid` held (they went with it): re-made with it. */
@@ -2615,9 +2627,9 @@ export class ServerObjectManager {
    * held, through `make` (the owner's CreateObject path) before the message
    * applies. True when it was re-made.
    */
-  reviveReleased(guid: number, make: (rec: CreateObjectData) => void): boolean {
+  reviveReleased(guid: number, make: (rec: CreateObjectData) => void, messageInstance?: number): boolean {
     if (guid === this.playerGuid || guid === this.localPlayerGuid || this.objects.has(guid)) return false;
-    const rec = this.takeReleasedRecord(guid);
+    const rec = this.takeReleasedRecord(guid, messageInstance);
     if (!rec) return false;
     make(rec);
     for (const held of this.takeReleasedHeldBy(guid)) make(held);
