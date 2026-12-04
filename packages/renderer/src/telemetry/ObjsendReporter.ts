@@ -111,6 +111,11 @@ function top(counts: Map<number, number>): number[] {
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, OBJSEND_TOP).map(([k]) => k);
 }
 
+/** An object placed in a cell in the world: not the viewer's own, not carried or wielded, not out of the world. The summarizeObjects `placed` rule, shared with the perf lab's capture census. */
+export function isPlacedObject(o: Pick<ObjsendObject, 'guid' | 'wielderId' | 'outOfWorld' | 'objCellId'>, viewerGuid: number): boolean {
+  return !(o.guid === viewerGuid || o.wielderId || o.outOfWorld || !o.objCellId);
+}
+
 /** Classify the client's objects around the viewer (render axes: X / Z horizontal). */
 export function summarizeObjects(
   objects: Iterable<ObjsendObject>, viewer: { x: number; z: number; guid: number }, radiusM = OBJSEND_VIEW_M,
@@ -124,7 +129,7 @@ export function summarizeObjects(
   const r2 = radiusM * radiusM;
   for (const o of objects) {
     c.serverObjects++;
-    if (o.guid === viewer.guid || o.wielderId || o.outOfWorld || !o.objCellId) continue;
+    if (!isPlacedObject(o, viewer.guid)) continue;
     c.placed++;
     const dx = o.worldX - viewer.x;
     const dz = o.worldZ - viewer.z;

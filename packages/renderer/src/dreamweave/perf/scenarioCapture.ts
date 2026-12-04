@@ -11,7 +11,13 @@
  */
 import { acQuaternionFromYaw, yawToCompassDegrees } from '../../scene/AcHeading.js';
 import { GFX_PRESET_ORDER, type GfxPreset } from '../gfx/contract.js';
-import type { ObjsendObject } from '../../telemetry/ObjsendReporter.js';
+import { isPlacedObject, type ObjsendObject } from '../../telemetry/ObjsendReporter.js';
+import type { CameraController } from '../../scene/CameraController.js';
+import type { DegradeLod } from '../../models/DegradeLod.js';
+import type { LandblockObjectStreamer } from '../../world/LandblockObjectStreamer.js';
+import type { ServerObjectManager } from '../../world/ServerObjectManager.js';
+import type { SkyboxRenderer } from '../../effects/SkyboxRenderer.js';
+import type { MovementSync, PlayerPosition } from '../../network/MovementSync.js';
 
 /** The census radius, as the scenario's `population.expect.radiusM` (the objsend view radius, ObjsendReporter OBJSEND_VIEW_M). */
 export const CAPTURE_CENSUS_RADIUS_M = 60;
@@ -32,8 +38,12 @@ export interface CaptureState {
   pitchRad: number;
   /** cameraController.cameraDistance (the boom, metres; 0 in the head view). */
   cameraDistance: number;
-  /** gfxForReport.get().active. */
+  /** gfxForReport.get().chosen: what the player chose. `active` can be lower while the frame-time controller sheds (contract.ts GfxState). */
   preset: string;
+  /** gfxForReport.get().active: what rendered when captured. Only compared with `preset`, for the shed note. */
+  activePreset: string;
+  /** The camera modes a scenario cannot hold (cameraController.isFirstPerson / isLookingDown / cameraYawOffset). */
+  camera: { firstPerson: boolean; lookingDown: boolean; yawOffset: number };
   /** degradeLod.prefs. */
   degrade: { degradeDistance: number; adaptiveDegrade: boolean; adaptiveDegradeBias: number };
   /** landblockObjects.loadRadius. */
@@ -66,7 +76,7 @@ export function censusByWcid(objects: Iterable<CensusObject>, viewer: { x: numbe
   const out = new Map<number, number>();
   const lim = radiusM * radiusM;
   for (const o of objects) {
-    if (o.guid === viewer.guid || o.wielderId || o.outOfWorld || !o.objCellId) continue;
+    if (!isPlacedObject(o, viewer.guid)) continue;
     const dx = o.worldX - viewer.x;
     const dz = o.worldZ - viewer.z;
     if (!(dx * dx + dz * dz <= lim)) continue;
@@ -101,10 +111,7 @@ export function buildScenario(s: CaptureState): Record<string, unknown> {
   const preset: GfxPreset = (GFX_PRESET_ORDER as readonly string[]).includes(s.preset) ? (s.preset as GfxPreset) : 'high';
   const degmul = urlNumber(s.search, 'degmul');
   const adapt = urlNumber(s.search, 'renderAdapt');
-  const host = s.host.toLowerCase();
-  // Stage serves from web-stage.acdreamweave.com (deploy/web/env/dreamweave-stage.json).
-  const capturedFrom = /(^|[.-])stage([.-]|$)/.test(host) ? 'stage'
-    : host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '' ? 'local' : 'prod';
+  const warnings = cameraWarnings(s.camera);
   return {
     schema: 1,
     name: s.name,
@@ -132,8 +139,32 @@ export function buildScenario(s: CaptureState): Record<string, unknown> {
       expect: { radiusM: CAPTURE_CENSUS_RADIUS_M, byWcid: censusByWcid(s.objects, s.viewer), tolerancePct: CAPTURE_CENSUS_TOLERANCE_PCT },
     },
     measure: { settleMs: 15000, secs: 20, throttle: 1, motion: 'still' },
-    source: { capturedFrom, buildId: s.buildId, at: s.at.toISOString() },
+    source: { capturedFrom: capturedFromHost(s.host), buildId: s.buildId, at: s.at.toISOString() },
+    ...(warnings.length ? { notes: warnings.join(' ') } : {}),
   };
+}
+
+const PRIVATE_IP = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/;
+
+/**
+ * Where a capture came from, by page host. Stage serves from web-stage.acdreamweave.com (deploy/web/env/dreamweave-stage.json), prod from
+ * web.acdreamweave.com (dreamweave.json). The schema allows only stage|prod|local, so any other public host (a preview or a tunnel) is
+ * recorded as 'prod': treat 'prod' as "not stage, not this machine" rather than proof of the prod host.
+ */
+export function capturedFromHost(host: string): 'stage' | 'prod' | 'local' {
+  const h = host.toLowerCase();
+  if (/(^|[.-])stage([.-]|$)/.test(h)) return 'stage';
+  if (h === '' || h === 'localhost' || h.endsWith('.localhost') || h === '[::1]' || h === '::1' || PRIVATE_IP.test(h)) return 'local';
+  return 'prod';
+}
+
+/** Camera states the scenario cannot hold: the pin resets to the default third-person boom, so these replay differently. */
+export function cameraWarnings(c: CaptureState['camera']): string[] {
+  const modes: string[] = [];
+  if (c.firstPerson) modes.push('first-person view');
+  if (c.lookingDown) modes.push('overhead (look-down) view');
+  if (Math.abs(c.yawOffset) > 1e-6) modes.push('orbited camera (mouse-look yaw offset)');
+  return modes.length ? [`Captured in ${modes.join(' and ')}: this camera state replays as the default third-person camera.`] : [];
 }
 
 /** What `perfViewChatHandled` needs of the page. */
@@ -142,7 +173,7 @@ export interface PerfViewDeps {
   isStaff: () => boolean;
   /** diagnosticsOn(): the page loaded with `?diag=1` (DreamWeave) or the upstream edition. */
   diagnosticsOn: () => boolean;
-  /** The page's state, without a name; null while the player has no position yet. */
+  /** The page's state, without a name; null while the player has no position yet (see readCaptureState). */
   read: () => Omit<CaptureState, 'name' | 'at'> | null;
   now: () => Date;
   /** Offer the text as a browser download. */
@@ -171,6 +202,40 @@ export function perfViewChatHandled(message: string, deps: PerfViewDeps): boolea
   const scenario = buildScenario({ ...state, name: arg, at: deps.now() });
   const fileName = `dwscene-${arg}.json`;
   deps.download(fileName, JSON.stringify(scenario, null, 2) + '\n');
+  for (const w of cameraWarnings(state.camera)) deps.print(w);
+  if (state.activePreset !== state.preset) deps.print(`Note: the frame-time controller had shed to ${state.activePreset}; the scenario records the chosen preset ${state.preset}.`);
   deps.print(`Saved ${fileName}: run "npx tsx tools/perf-scenario.ts import ${fileName}" to add it to perf-lab/scenarios.`);
   return true;
+}
+
+/** What `readCaptureState` reads, typed as the slices of the real classes main.ts holds (a rename in any of them fails the build here). */
+export interface CaptureReadDeps {
+  gameStarted: () => boolean;
+  movementSync: Pick<MovementSync, 'peekFrame'> | null;
+  syncPositionNow: () => PlayerPosition;
+  camera: Pick<CameraController, 'playerYaw' | 'pitch' | 'cameraDistance' | 'isFirstPerson' | 'isLookingDown' | 'cameraYawOffset'>;
+  gfx: { get(): { chosen: string; active: string } } | null;
+  degradeLod: Pick<DegradeLod, 'prefs'>;
+  landblockObjects: Pick<LandblockObjectStreamer, 'loadRadius'>;
+  skybox: Pick<SkyboxRenderer, 'currentTimeOfDay' | 'dayGroupIndex'>;
+  serverObjects: Pick<ServerObjectManager, 'getAllObjects'> | null;
+  viewer: () => { x: number; z: number; guid: number };
+  location: Pick<Location, 'search' | 'hostname'>;
+  buildId: string;
+}
+
+/** The page's state for `buildScenario`; null before the world has started (no position to name). The position is where the body stands NOW (peekFrame), not the last one sent. */
+export function readCaptureState(d: CaptureReadDeps): Omit<CaptureState, 'name' | 'at'> | null {
+  if (!d.gameStarted() || !d.movementSync || !d.serverObjects) return null;
+  const g = d.gfx?.get();
+  return {
+    frame: d.movementSync.peekFrame(d.syncPositionNow()),
+    yaw: d.camera.playerYaw, pitchRad: d.camera.pitch, cameraDistance: d.camera.cameraDistance,
+    camera: { firstPerson: d.camera.isFirstPerson, lookingDown: d.camera.isLookingDown, yawOffset: d.camera.cameraYawOffset },
+    preset: g?.chosen ?? 'high', activePreset: g?.active ?? g?.chosen ?? 'high',
+    degrade: { ...d.degradeLod.prefs }, landscapeDrawDistance: d.landblockObjects.loadRadius,
+    timeOfDay: d.skybox.currentTimeOfDay, dayGroupIndex: d.skybox.dayGroupIndex,
+    search: d.location.search, host: d.location.hostname, buildId: d.buildId,
+    objects: d.serverObjects.getAllObjects().values(), viewer: d.viewer(),
+  };
 }

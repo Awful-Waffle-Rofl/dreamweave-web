@@ -170,7 +170,8 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
-import { perfViewChatHandled } from './dreamweave/perf/scenarioCapture.js';
+import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
+import { clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -4254,7 +4255,7 @@ async function main() {
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
-  let gfxForReport: { get(): { active: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
+  let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
   cameraController.onMovementEvent = () => {
@@ -6821,6 +6822,8 @@ async function main() {
     // previous character's items (ObjectCreates repopulate on re-enter).
     playerState.inventory.clear();
     playerState.equipment.clear();
+    // /perfview's staff read: the server removes a false IsPsr / IsAdmin bool instead of sending it, so the next character must not inherit them.
+    playerIsPsrLead = clearStaffFlags(playerState);
     // BUG.spellbook-stale-char-switch — the spellbook is per character; the next one's
     // PlayerDescription refills it (a macro cast a previous character's spell: 0x03FE).
     magicController.clear();
@@ -16138,18 +16141,11 @@ async function main() {
       if (perfViewChatHandled(message, {
         isStaff: () => playerState.isPsr || playerIsPsrLead, // the same staff read as the retail commands' isPsr (PlayerDesc IsAdmin / IsArch / IsPsr)
         diagnosticsOn,
-        read: () => {
-          const frame = movementSync?.lastSentFrame;
-          if (!frame || !serverObjectManager) return null;
-          return {
-            frame, yaw: cameraController.playerYaw, pitchRad: cameraController.pitch, cameraDistance: cameraController.cameraDistance,
-            preset: gfxForReport?.get().active ?? 'high', degrade: { ...degradeLod.prefs }, landscapeDrawDistance: landblockObjects.loadRadius,
-            timeOfDay: skybox.currentTimeOfDay, dayGroupIndex: skybox.dayGroupIndex,
-            search: window.location.search, host: window.location.hostname,
-            buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
-            objects: serverObjectManager.getAllObjects().values(), viewer: { x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 },
-          };
-        },
+        read: () => readCaptureState({
+          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, skybox,
+          serverObjects: serverObjectManager, viewer: () => ({ x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 }),
+          location: window.location, buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+        }),
         now: () => new Date(),
         download: (fileName, text) => {
           const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));

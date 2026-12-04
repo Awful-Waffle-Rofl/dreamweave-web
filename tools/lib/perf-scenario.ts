@@ -473,7 +473,7 @@ export function applyPinsJs(s: PerfScenario): string {
   step('dayGroup', () => dbg.pinDayGroup(${JSON.stringify(s.pins.dayGroup)}));
   step('skyEmitters', () => pinSky(${JSON.stringify(s.pins.skyEmitters)}));
   step('timeOfDay', () => dbg.freezeTimeOfDay(${JSON.stringify(s.pins.timeOfDay)}));
-  step('camera', () => { ${cameraZoomToJs(s.cameraDistance)}; const c = ac.cameraController;
+  step('camera', () => { ${cameraZoomToJs(s.cameraDistance, (s.pitch * Math.PI) / 180)}; const c = ac.cameraController;
     c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify((s.pitch * Math.PI) / 180)})); });
   step('heading', () => dbg.setPlayerYaw(${JSON.stringify(yawForCompass(s.heading))}));
   const r = readPins(); r.errors = errors; return r;

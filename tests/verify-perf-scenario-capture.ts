@@ -7,15 +7,24 @@
  *    ServerObjectManager table that main.ts passes (`getAllObjects().values()`);
  *  - the gate reads diagnosticsFor(true, search), the DreamWeave edition of diagnostics.ts' diagnosticsOn().
  */
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diagnosticsFor } from '../packages/renderer/src/dreamweave/diagnostics.ts';
 import { yawToCompassDegrees } from '../packages/renderer/src/scene/AcHeading.ts';
 import type { ObjsendObject } from '../packages/renderer/src/telemetry/ObjsendReporter.ts';
-import { buildScenario, censusByWcid, perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.ts';
-import { parseScenario, serializeScenario, validateScenario } from '../tools/lib/perf-scenario.ts';
+import * as THREE from 'three';
+import { buildScenario, capturedFromHost, censusByWcid, perfViewChatHandled, readCaptureState, type CaptureReadDeps, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.ts';
+import { clearStaffFlags } from '../packages/renderer/src/dreamweave/staffFlags.ts';
+import { PlayerState } from '../packages/renderer/src/player/PlayerState.ts';
+import { PropertyBool } from '../packages/shared/src/weenie-types.ts';
+import { CameraController } from '../packages/renderer/src/scene/CameraController.ts';
+import { DEFAULT_VIEWER_ELEVATION, CAMERA_FAR_LIMIT } from '../packages/renderer/src/scene/RetailCamera.ts';
+import { isPlacedObject } from '../packages/renderer/src/telemetry/ObjsendReporter.ts';
+import { applyPinsJs, parseScenario, serializeScenario, validateScenario, yawForCompass } from '../tools/lib/perf-scenario.ts';
+import { cameraZoomToJs } from '../tools/lib/camera-pins.ts';
+import { runInNewContext } from 'node:vm';
 import { cmdCheck, cmdImport } from '../tools/perf-scenario.ts';
 
 const obj = (guid: number, wcid: number, worldX: number, worldZ: number, extra: Partial<ObjsendObject> = {}): ObjsendObject => ({
@@ -34,7 +43,7 @@ const OBJECTS: ObjsendObject[] = [
 const FRAME = { cellId: 0xa9b40019, x: 84.5, y: 7.25, z: 94 };
 
 const state = (over: Record<string, unknown> = {}): Omit<Parameters<typeof buildScenario>[0], 'name' | 'at'> => ({
-  frame: FRAME, yaw: Math.PI, pitchRad: (-10 * Math.PI) / 180, cameraDistance: 6.4, preset: 'high',
+  frame: FRAME, yaw: Math.PI, pitchRad: (-10 * Math.PI) / 180, cameraDistance: 6.4, preset: 'high', activePreset: 'high', camera: { firstPerson: false, lookingDown: false, yawOffset: 0 },
   degrade: { degradeDistance: 100, adaptiveDegrade: true, adaptiveDegradeBias: 1 }, landscapeDrawDistance: 15,
   timeOfDay: 0.5, dayGroupIndex: 2, search: '?diag=1', host: 'web-stage.acdreamweave.com', buildId: 'abc1234',
   objects: OBJECTS, viewer: VIEWER, ...over,
@@ -178,5 +187,174 @@ describe('perfViewChatHandled', () => {
     expect(perfViewChatHandled('/perfview save x', h.deps)).toBe(true);
     expect(h.files).toEqual([]);
     expect(h.lines[0]).toContain('no position');
+  });
+});
+
+const wrapPi = (a: number): number => { let r = a % (2 * Math.PI); if (r <= -Math.PI) r += 2 * Math.PI; else if (r > Math.PI) r -= 2 * Math.PI; return r; };
+
+describe('replay agreement (the judgePins computations)', () => {
+  const yaws: number[] = [];
+  for (let i = 0; i <= 720; i++) yaws.push((i / 720) * 2 * Math.PI - Math.PI);
+  it('the heading the pin sets reads back as the captured yaw: wrapPi(yawForCompass(heading) - yaw) < 1e-3', () => {
+    for (const yaw of yaws) {
+      const s = buildScenario({ ...state({ yaw }), name: 'v', at: AT }) as any;
+      expect(Math.abs(wrapPi(yawForCompass(s.heading) - yaw)), `yaw ${yaw}`).toBeLessThan(1e-3);
+    }
+  });
+  it('asymmetric golden: yaw 3PI/2 faces east (AcHeading.ts: forward = (-sin yaw, -cos yaw) in (east, north) = (1, 0); compass = yaw - PI = 90 degrees) with theta = PI - yaw = -PI/2', () => {
+    const s = buildScenario({ ...state({ yaw: Math.PI + Math.PI / 2 }), name: 'v', at: AT }) as any;
+    expect(s.heading).toBe(90);
+    expect(s.teleport).toBe('@teleloc 0xA9B40019 [84.5 7.25 94] 0.7071 0 0 -0.7071');
+    const w = buildScenario({ ...state({ yaw: 0 }), name: 'v', at: AT }) as any; // yaw 0 faces south
+    expect(w.heading).toBe(180);
+  });
+  it('pitch round-trips within 0.1 degrees and the floored boom never exceeds the input', () => {
+    for (let d = -80; d <= 80; d += 0.37) {
+      const pitchRad = (d * Math.PI) / 180;
+      const s = buildScenario({ ...state({ pitchRad }), name: 'v', at: AT }) as any;
+      expect(Math.abs((s.pitch * Math.PI) / 180 - pitchRad) * (180 / Math.PI)).toBeLessThan(0.1);
+    }
+    for (const boom of [0, 0.5, 4.8333333, 6.4, 6.409999, 10.4349, 14.0000001]) {
+      const s = buildScenario({ ...state({ cameraDistance: boom }), name: 'v', at: AT }) as any;
+      expect(s.cameraDistance).toBeLessThanOrEqual(boom);
+      expect(boom - s.cameraDistance).toBeLessThan(0.01 + 1e-9);
+    }
+  });
+});
+
+describe('camera modes and the shed note (no refusal: save, warn, record)', () => {
+  it('first-person, overhead and an orbited camera are saved with a warning and recorded in notes', () => {
+    for (const [cam, word] of [[{ firstPerson: true }, 'first-person'], [{ lookingDown: true }, 'overhead'], [{ yawOffset: 0.4 }, 'orbited']] as const) {
+      const h = harness({ staff: true });
+      h.deps.read = () => state({ camera: { yawOffset: 0, ...{ firstPerson: false, lookingDown: false }, ...cam } });
+      expect(perfViewChatHandled('/perfview save v', h.deps)).toBe(true);
+      expect(h.files).toHaveLength(1);
+      const f = JSON.parse(h.files[0].text) as { notes: string };
+      expect(f.notes).toContain(word);
+      expect(f.notes).toContain('default third-person');
+      expect(h.lines.some((l) => l.includes(word) && l.includes('default third-person'))).toBe(true);
+      expect(validateScenario(JSON.parse(h.files[0].text))).toEqual([]);
+    }
+  });
+  it('a normal view has no notes and no warning', () => {
+    const h = harness({ staff: true });
+    perfViewChatHandled('/perfview save v', h.deps);
+    expect('notes' in JSON.parse(h.files[0].text)).toBe(false);
+    expect(h.lines).toHaveLength(1);
+  });
+  it('records the CHOSEN preset and prints a note when the frame-time controller had shed', () => {
+    const h = harness({ staff: true });
+    h.deps.read = () => state({ preset: 'high', activePreset: 'low' });
+    perfViewChatHandled('/perfview save v', h.deps);
+    expect((JSON.parse(h.files[0].text) as { preset: string }).preset).toBe('high');
+    expect(h.lines.some((l) => l.includes('shed') && l.includes('low') && l.includes('high'))).toBe(true);
+  });
+});
+
+describe('capturedFromHost', () => {
+  it('stage, prod hosts (deploy/web/env), localhost and private LAN addresses', () => {
+    expect(capturedFromHost('web-stage.acdreamweave.com')).toBe('stage');
+    expect(capturedFromHost('web.acdreamweave.com')).toBe('prod');
+    for (const h of ['localhost', '127.0.0.1', '192.168.1.20', '10.0.0.5', '172.16.4.1', '172.31.255.1', '']) expect(capturedFromHost(h), h).toBe('local');
+    expect(capturedFromHost('172.32.0.1')).toBe('prod');
+  });
+});
+
+describe('isPlacedObject (shared with the objsend summary)', () => {
+  it('is the rule the census applies', () => {
+    expect(isPlacedObject(obj(2, 1, 0, 0), 1)).toBe(true);
+    expect(isPlacedObject(obj(1, 1, 0, 0), 1)).toBe(false);
+    expect(isPlacedObject(obj(2, 1, 0, 0, { wielderId: 3 }), 1)).toBe(false);
+    expect(isPlacedObject(obj(2, 1, 0, 0, { outOfWorld: true }), 1)).toBe(false);
+    expect(isPlacedObject(obj(2, 1, 0, 0, { objCellId: 0 }), 1)).toBe(false);
+  });
+});
+
+describe('readCaptureState', () => {
+  function rig(over: Partial<CaptureReadDeps> = {}) {
+    const camera = new CameraController(new THREE.PerspectiveCamera());
+    camera.playerYaw = Math.PI;
+    const peeked: unknown[] = [];
+    const deps: CaptureReadDeps = {
+      gameStarted: () => true,
+      movementSync: { peekFrame: (p) => { peeked.push(p); return { cellId: 0xa9b40019, x: 84.5, y: 7.25, z: p.groundY }; } },
+      syncPositionNow: () => ({ worldX: 1, worldZ: 2, groundY: 94, playerYaw: Math.PI, landblock: 0xa9b4ffff, localX: 84.5, localY: 7.25 } as never),
+      camera,
+      gfx: { get: () => ({ chosen: 'high', active: 'medium' }) },
+      degradeLod: { prefs: { degradeDistance: 100, adaptiveDegradeBias: 1, adaptiveDegrade: true } as never },
+      landblockObjects: { loadRadius: 15 },
+      skybox: { currentTimeOfDay: 0.5, dayGroupIndex: 2 },
+      serverObjects: { getAllObjects: () => new Map(OBJECTS.map((o) => [o.guid, o])) as never },
+      viewer: () => VIEWER, location: { search: '?diag=1', hostname: 'localhost' }, buildId: 'dev',
+      ...over,
+    };
+    return { deps, camera, peeked };
+  }
+  it('reads the body\'s position now (peekFrame), the chosen and active presets, and the real camera', () => {
+    const { deps, peeked } = rig();
+    const r = readCaptureState(deps)!;
+    expect(peeked).toHaveLength(1);
+    expect(r.frame).toEqual({ cellId: 0xa9b40019, x: 84.5, y: 7.25, z: 94 });
+    expect(r.preset).toBe('high');
+    expect(r.activePreset).toBe('medium');
+    expect(r.yaw).toBe(Math.PI);
+    expect(r.camera).toEqual({ firstPerson: false, lookingDown: false, yawOffset: 0 });
+    expect(validateScenario(buildScenario({ ...r, name: 'v', at: AT }))).toEqual([]);
+  });
+  it('null before the world has started, without movement sync, or without the object table', () => {
+    expect(readCaptureState(rig({ gameStarted: () => false }).deps)).toBeNull();
+    expect(readCaptureState(rig({ movementSync: null }).deps)).toBeNull();
+    expect(readCaptureState(rig({ serverObjects: null }).deps)).toBeNull();
+  });
+  it('reports the real camera\'s first-person state', () => {
+    const { deps, camera } = rig();
+    camera.enterHead();
+    expect(readCaptureState(deps)!.camera.firstPerson).toBe(true);
+  });
+});
+
+describe('clearStaffFlags (a character switch on the same page)', () => {
+  it('clears PlayerState.isPsr, set through the real server-bool path, and answers false for the IsAdmin/IsArch flag', () => {
+    const ps = new PlayerState();
+    expect(ps.applyServerBool(PropertyBool.IsPsr, true)).toBe(true);
+    expect(ps.isPsr).toBe(true);
+    expect(clearStaffFlags(ps)).toBe(false);
+    expect(ps.isPsr).toBe(false);
+  });
+});
+
+describe('the boom pin at a negative pitch (F2)', () => {
+  const g = globalThis as { window?: unknown };
+  const had = 'window' in g;
+  const prev = g.window;
+  afterAll(() => { if (had) g.window = prev; else delete g.window; });
+  function rig(): CameraController {
+    const c = new CameraController(new THREE.PerspectiveCamera());
+    for (let i = 0; i < 20; i++) c.frameRate.push(1 / 60);
+    g.window = { __ac: { cameraController: c } };
+    return c;
+  }
+  const run = (js: string): unknown => (0, eval)(js);
+
+  it('retail\'s far rule: pitch 0 cannot hold a 14 m boom, pitch -45 degrees can (the real CameraController)', () => {
+    const c = rig();
+    const atZero = run(cameraZoomToJs(14)) as number;
+    expect(atZero * Math.cos(DEFAULT_VIEWER_ELEVATION)).toBeLessThanOrEqual(CAMERA_FAR_LIMIT);
+    expect(atZero).toBeLessThan(14);
+    const pitch = (-45 * Math.PI) / 180;
+    const boom = run(cameraZoomToJs(14, pitch)) as number;
+    expect(boom).toBeGreaterThanOrEqual(14);
+    expect(boom * Math.cos(DEFAULT_VIEWER_ELEVATION - pitch)).toBeLessThanOrEqual(CAMERA_FAR_LIMIT);
+    expect(c.pitch).toBeCloseTo(pitch, 9);
+  });
+
+  it('applyPinsJs on a pitch -45, boom 14 scenario ends holding both', () => {
+    const c = rig();
+    const s = { ...parseScenario(readFileSync(join(__dirname, '..', 'perf-lab', 'scenarios', 'holtburg-town-view.json'), 'utf8')), cameraDistance: 14, pitch: -45 };
+    const dbg = { pinDayGroup: () => ({}), freezeTimeOfDay: () => ({}), setPlayerYaw: () => 0 };
+    const w = { __ac: { cameraController: c, gfx: { setPreset: () => {} }, physicsScriptPlayer: { skyEmitters: [] } }, acDebug: dbg, location: { search: '' } };
+    try { runInNewContext(applyPinsJs(s), { window: w, console }); } catch { /* the page fakes are partial: only the camera step matters here */ }
+    expect(c.cameraDistance).toBeGreaterThanOrEqual(14);
+    expect(c.pitch).toBeCloseTo((-45 * Math.PI) / 180, 9);
   });
 });
