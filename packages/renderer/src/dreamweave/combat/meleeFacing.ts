@@ -20,9 +20,15 @@
  * position is never touched (dreamweave/world/actionRootMotion.ts keeps attacks from moving the player). The new
  * heading reaches the server through the ordinary position-event rule (network/MovementSync.ts), as retail's
  * sticky turn does.
+ *
+ * The target is the one the attack was SENT at (MeleeFacingTracker.noteAttackSent), latched until the chain ends,
+ * never the live selection: a selection changed mid-swing (CancelAttack goes out, but the server finishes the swing
+ * and its AttackDone is still owed) or Auto Target jumping to the next creature before the killing swing's
+ * AttackDone would otherwise turn the player away from the creature it is still hitting. Our own character is
+ * never a facing target.
  */
 import { RUN_TURN_FACTOR } from '@ac/shared';
-import { headingFromTo } from '../../world/Heading.js';
+import { headingFromTo, headingForYaw } from '../../world/Heading.js';
 import type { SeqV3 } from '../../animation/SequenceFrame.js';
 import { PLAYER_TURN_OMEGA } from '../../controllers/MoveToManager.js';
 
@@ -35,6 +41,8 @@ export const MELEE_FACING_TOLERANCE_DEG = 1;
  * past which the server ends a repeat rather than closing back in (Player_Melee.cs).
  */
 export const MELEE_FACING_MAX_GAP = 15;
+/** Bodies closer than this (m, flat, centre to centre) have no bearing between them: no turn. */
+const MIN_BEARING_DISTANCE = 0.001;
 
 /** The signed turn (degrees, positive = clockwise / TurnRight) from `heading` to `desired`, in (-180, 180]. */
 export function signedHeadingDelta(heading: number, desired: number): number {
@@ -65,8 +73,8 @@ export interface MeleeFacingDeps {
    * running (AttackRequestController). A charge build that has not been sent yet is not engaged.
    */
   attackEngaged(): boolean;
-  /** The attack target's guid (0 = none). */
-  targetId(): number;
+  /** Our own character's guid (0 = not known yet): never a facing target. */
+  playerGuid(): number;
   /** That target's position (AC world axes) and radius, null when unknown or gone. */
   target(id: number): { pos: SeqV3; radius: number } | null;
   /** The player's position (AC world axes) and radius. */
@@ -84,27 +92,66 @@ export interface MeleeFacingDeps {
   grounded(): boolean;
 }
 
-/** Whether the player should be tracking its target this frame, and the heading to it. */
-export function meleeFacingGoal(deps: MeleeFacingDeps): number | null {
+/** Whether the player should be tracking `targetId` (the latched attack target) this frame, and the heading to it. */
+export function meleeFacingGoal(deps: MeleeFacingDeps, targetId: number): number | null {
   if (!deps.enabled() || !deps.inMelee() || !deps.attackEngaged()) return null;
   if (deps.serverSteering() || deps.playerSteering() || !deps.grounded()) return null;
-  const id = deps.targetId();
-  if (!id) return null;
+  const id = targetId >>> 0;
+  if (!id || id === deps.playerGuid() >>> 0) return null;
   const t = deps.target(id);
   if (!t) return null;
   const me = deps.playerPosition();
-  const gap = Math.hypot(t.pos.x - me.x, t.pos.y - me.y) - deps.playerRadius() - t.radius;
-  if (gap > MELEE_FACING_MAX_GAP) return null;
+  const flat = Math.hypot(t.pos.x - me.x, t.pos.y - me.y);
+  if (flat < MIN_BEARING_DISTANCE) return null;
+  if (flat - deps.playerRadius() - t.radius > MELEE_FACING_MAX_GAP) return null;
   return headingFromTo(me, t.pos);
 }
 
-/** One frame: turn the player toward its melee target when it should track. Returns the turn applied (degrees). */
-export function updateMeleeFacing(deps: MeleeFacingDeps, dt: number): number {
-  const goal = meleeFacingGoal(deps);
+/** One frame: turn the player toward `targetId` when it should track. Returns the turn applied (degrees). */
+export function updateMeleeFacing(deps: MeleeFacingDeps, targetId: number, dt: number): number {
+  const goal = meleeFacingGoal(deps, targetId);
   if (goal === null) return 0;
   const turn = meleeFacingTurn(deps.playerHeading(), goal, dt);
   if (turn !== 0) deps.turnPlayer(turn);
   return turn;
+}
+
+/**
+ * The tracker main.ts runs: the attack target is latched when a melee attack is sent (noteAttackSent, the
+ * TargetedMeleeAttack send path every attack takes) and released when the chain is no longer engaged (an
+ * AttackRequestController reset clears every flag attackEngaged reads, so a reset releases it on the next frame,
+ * and the next send latches afresh).
+ */
+export class MeleeFacingTracker {
+  /** The guid the current chain's attack was sent at (0 = none). */
+  latchedTarget = 0;
+
+  constructor(private readonly deps: MeleeFacingDeps) {}
+
+  /** A TargetedMeleeAttack went out at `targetGuid`. */
+  noteAttackSent(targetGuid: number): void {
+    this.latchedTarget = targetGuid >>> 0;
+  }
+
+  /** One frame. Returns the turn applied (degrees). */
+  update(dt: number): number {
+    if (!this.deps.attackEngaged()) {
+      this.latchedTarget = 0;
+      return 0;
+    }
+    return updateMeleeFacing(this.deps, this.latchedTarget, dt);
+  }
+}
+
+/**
+ * MeleeFacingDeps.playerHeading / turnPlayer over the local player's yaw (CameraController.playerYaw, radians; a
+ * clockwise compass turn raises it, world/Heading.ts headingForYaw).
+ */
+export function yawTurnAdapter(getYaw: () => number, setYaw: (yaw: number) => void): Pick<MeleeFacingDeps, 'playerHeading' | 'turnPlayer'> {
+  return {
+    playerHeading: () => headingForYaw(getYaw()),
+    turnPlayer: (deltaDeg) => { setYaw(getYaw() + (deltaDeg * Math.PI) / 180); },
+  };
 }
 
 /** The AttackRequestController state attackEngaged reads. */
