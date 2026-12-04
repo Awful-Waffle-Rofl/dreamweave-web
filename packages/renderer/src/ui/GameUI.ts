@@ -38313,8 +38313,10 @@ export class GameUI {
     if (!text) { this.clearHudTooltip(el); return; }
     const hover = this.ensureHudTooltipMachine();
     const changed = el.dataset.acTooltipText !== text;
-    el.dataset.acTooltipText = text;
-    el.dataset.acTooltipRoot = rootId.toString(16);
+    // PERF.hover-pick-prefilter: the hover find tags the canvas every frame; write only a changed value (same DOM).
+    if (changed) el.dataset.acTooltipText = text;
+    const root = rootId.toString(16);
+    if (el.dataset.acTooltipRoot !== root) el.dataset.acTooltipRoot = root;
     if (changed) hover.tooltipChanged(el);
   }
 

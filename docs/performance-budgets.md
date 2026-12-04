@@ -29,6 +29,8 @@ cheapest tier that can see its cost, and live runs are the exception, not the cl
   local, deterministic). Exit 3 means a count rose: fix it, or land the rise deliberately with
   `--update-baseline` and put the diff in the PR body. A fall prints "improved": update the
   baseline in the same PR so the gain is locked in.
+- `matrixWalk` visits are a count of nodes visited, not CPU time: a fall in them is not a measured saving. Cost a
+  walk or picking change with a same-process interleaved timing (`process.hrtime`) before building it.
 - What `--check` covers is what its JSON says it covers: read the run's `notModeled` list and calibration
   line before trusting a green result for a change in one of those areas (a change there is Tier 1). It runs
   locally only, never in CI (CI has no game files and never will), and needs a `dat/` link in the worktree to a
