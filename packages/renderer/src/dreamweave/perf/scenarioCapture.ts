@@ -11,6 +11,7 @@
  */
 import { acQuaternionFromYaw, yawToCompassDegrees } from '../../scene/AcHeading.js';
 import { GFX_PRESET_ORDER, type GfxPreset } from '../gfx/contract.js';
+import { farLimitBoom } from './cameraFarLimit.js';
 import { isPlacedObject, type ObjsendObject } from '../../telemetry/ObjsendReporter.js';
 import type { CameraController } from '../../scene/CameraController.js';
 import type { DegradeLod } from '../../models/DegradeLod.js';
@@ -111,7 +112,7 @@ export function buildScenario(s: CaptureState): Record<string, unknown> {
   const preset: GfxPreset = (GFX_PRESET_ORDER as readonly string[]).includes(s.preset) ? (s.preset as GfxPreset) : 'high';
   const degmul = urlNumber(s.search, 'degmul');
   const adapt = urlNumber(s.search, 'renderAdapt');
-  const warnings = cameraWarnings(s.camera);
+  const warnings = cameraWarnings(s.camera, s.cameraDistance, s.pitchRad);
   return {
     schema: 1,
     name: s.name,
@@ -159,12 +160,18 @@ export function capturedFromHost(host: string): 'stage' | 'prod' | 'local' {
 }
 
 /** Camera states the scenario cannot hold: the pin resets to the default third-person boom, so these replay differently. */
-export function cameraWarnings(c: CaptureState['camera']): string[] {
+export function cameraWarnings(c: CaptureState['camera'], boom: number, pitchRad: number): string[] {
   const modes: string[] = [];
   if (c.firstPerson) modes.push('first-person view');
   if (c.lookingDown) modes.push('overhead (look-down) view');
   if (Math.abs(c.yawOffset) > 1e-6) modes.push('orbited camera (mouse-look yaw offset)');
-  return modes.length ? [`Captured in ${modes.join(' and ')}: this camera state replays as the default third-person camera.`] : [];
+  const out = modes.length ? [`Captured in ${modes.join(' and ')}: this camera state replays as the default third-person camera.`] : [];
+  // Raise/Lower move the pitch without rechecking retail's far limit, so a boom can be held at a pitch the zoom could not reach.
+  const reach = farLimitBoom(pitchRad);
+  if (Number.isFinite(boom) && boom > reach) {
+    out.push(`Boom ${boom.toFixed(2)} m was reached at a higher camera; it will not replay at this pitch, replay will stop near ${reach.toFixed(2)} m.`);
+  }
+  return out;
 }
 
 /** What `perfViewChatHandled` needs of the page. */
@@ -202,7 +209,7 @@ export function perfViewChatHandled(message: string, deps: PerfViewDeps): boolea
   const scenario = buildScenario({ ...state, name: arg, at: deps.now() });
   const fileName = `dwscene-${arg}.json`;
   deps.download(fileName, JSON.stringify(scenario, null, 2) + '\n');
-  for (const w of cameraWarnings(state.camera)) deps.print(w);
+  for (const w of cameraWarnings(state.camera, state.cameraDistance, state.pitchRad)) deps.print(w);
   if (state.activePreset !== state.preset) deps.print(`Note: the frame-time controller had shed to ${state.activePreset}; the scenario records the chosen preset ${state.preset}.`);
   deps.print(`Saved ${fileName}: run "npx tsx tools/perf-scenario.ts import ${fileName}" to add it to perf-lab/scenarios.`);
   return true;

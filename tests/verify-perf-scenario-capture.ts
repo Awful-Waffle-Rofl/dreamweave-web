@@ -12,19 +12,23 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { diagnosticsFor } from '../packages/renderer/src/dreamweave/diagnostics.ts';
+import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { yawToCompassDegrees } from '../packages/renderer/src/scene/AcHeading.ts';
 import type { ObjsendObject } from '../packages/renderer/src/telemetry/ObjsendReporter.ts';
 import * as THREE from 'three';
 import { buildScenario, capturedFromHost, censusByWcid, perfViewChatHandled, readCaptureState, type CaptureReadDeps, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.ts';
-import { clearStaffFlags } from '../packages/renderer/src/dreamweave/staffFlags.ts';
+import { applyStaffFlagsFromDesc, clearStaffFlags } from '../packages/renderer/src/dreamweave/staffFlags.ts';
 import { PlayerState } from '../packages/renderer/src/player/PlayerState.ts';
 import { PropertyBool } from '../packages/shared/src/weenie-types.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.ts';
 import { DEFAULT_VIEWER_ELEVATION, CAMERA_FAR_LIMIT } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { isPlacedObject } from '../packages/renderer/src/telemetry/ObjsendReporter.ts';
-import { applyPinsJs, parseScenario, serializeScenario, validateScenario, yawForCompass } from '../tools/lib/perf-scenario.ts';
+import { applyPinsJs, judgePins, type PinState, parseScenario, serializeScenario, validateScenario, yawForCompass } from '../tools/lib/perf-scenario.ts';
 import { cameraZoomToJs } from '../tools/lib/camera-pins.ts';
 import { runInNewContext } from 'node:vm';
+import type { PlayerPosition } from '../packages/renderer/src/network/MovementSync.ts';
+import type { DegradePrefs } from '../packages/renderer/src/models/DegradeLod.ts';
+import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cmdCheck, cmdImport } from '../tools/perf-scenario.ts';
 
 const obj = (guid: number, wcid: number, worldX: number, worldZ: number, extra: Partial<ObjsendObject> = {}): ObjsendObject => ({
@@ -270,6 +274,20 @@ describe('isPlacedObject (shared with the objsend summary)', () => {
   });
 });
 
+/** A PlayerPosition (MovementSync.ts) as syncPositionNow builds it: Holtburg, on the ground. */
+const PLAYER_POSITION: PlayerPosition = { worldX: 84.5 + 0xa9 * 0, worldZ: 7.25, groundY: 94, playerYaw: Math.PI, landblock: 0xa9b4ffff, localX: 84.5, localY: 7.25, localZ: 94, inDungeon: false, onGround: true };
+const DEGRADE_PREFS: DegradePrefs = { degradeDistance: 100, adaptiveDegradeBias: 1, adaptiveDegrade: true };
+/** The ServerObjectManager table: every ServerObject field the interface requires, the census fields from OBJECTS. */
+const toServerObject = (o: ObjsendObject): ServerObject => ({
+  guid: o.guid, name: `obj${o.guid}`, weenieClassId: o.weenieClassId, setupId: o.setupId, iconId: 0, itemType: o.itemType, physicsState: o.physicsState,
+  position: null, worldX: o.worldX, worldY: 0, worldZ: o.worldZ, radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0, stackSize: 1,
+  mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0, soundTableId: 0, objectDescFlags: 0,
+  wielderId: o.wielderId ?? 0, wieldedLocation: 0, parentLocation: 0, collisionRadius: 0, blockRadius: 0, collisionHeight: 0,
+  cellId: o.objCellId ?? 0, healthCurrent: 0, healthMax: 0, staminaCurrent: 0, staminaMax: 0, manaCurrent: 0, manaMax: 0, lastStateSequence: 0, lastVisualDescSeq: 0,
+  objCellId: o.objCellId, outOfWorld: o.outOfWorld,
+});
+const SERVER_OBJECTS: Map<number, ServerObject> = new Map(OBJECTS.map((o) => [o.guid, toServerObject(o)]));
+
 describe('readCaptureState', () => {
   function rig(over: Partial<CaptureReadDeps> = {}) {
     const camera = new CameraController(new THREE.PerspectiveCamera());
@@ -278,13 +296,13 @@ describe('readCaptureState', () => {
     const deps: CaptureReadDeps = {
       gameStarted: () => true,
       movementSync: { peekFrame: (p) => { peeked.push(p); return { cellId: 0xa9b40019, x: 84.5, y: 7.25, z: p.groundY }; } },
-      syncPositionNow: () => ({ worldX: 1, worldZ: 2, groundY: 94, playerYaw: Math.PI, landblock: 0xa9b4ffff, localX: 84.5, localY: 7.25 } as never),
+      syncPositionNow: () => PLAYER_POSITION,
       camera,
       gfx: { get: () => ({ chosen: 'high', active: 'medium' }) },
-      degradeLod: { prefs: { degradeDistance: 100, adaptiveDegradeBias: 1, adaptiveDegrade: true } as never },
+      degradeLod: { prefs: DEGRADE_PREFS },
       landblockObjects: { loadRadius: 15 },
       skybox: { currentTimeOfDay: 0.5, dayGroupIndex: 2 },
-      serverObjects: { getAllObjects: () => new Map(OBJECTS.map((o) => [o.guid, o])) as never },
+      serverObjects: { getAllObjects: () => SERVER_OBJECTS },
       viewer: () => VIEWER, location: { search: '?diag=1', hostname: 'localhost' }, buildId: 'dev',
       ...over,
     };
@@ -356,5 +374,57 @@ describe('the boom pin at a negative pitch (F2)', () => {
     try { runInNewContext(applyPinsJs(s), { window: w, console }); } catch { /* the page fakes are partial: only the camera step matters here */ }
     expect(c.cameraDistance).toBeGreaterThanOrEqual(14);
     expect(c.pitch).toBeCloseTo((-45 * Math.PI) / 180, 9);
+  });
+});
+
+describe('applyStaffFlagsFromDesc (each login is authoritative)', () => {
+  const desc = (entries: Array<[number, boolean]>) => ({ propertiesBool: new Map<number, boolean>(entries) });
+  it('a staff login sets both flags, and the next (non-staff) login on the same page clears them though the server sent no IsPsr key', () => {
+    const ps = new PlayerState();
+    expect(applyStaffFlagsFromDesc(ps, desc([[PropertyBool.IsPsr, true], [PropertyBool.IsAdmin, true]]))).toBe(true);
+    expect(ps.isPsr).toBe(true);
+    expect(applyStaffFlagsFromDesc(ps, desc([[PropertyBool.IsAdvocate, true]]))).toBe(false);
+    expect(ps.isPsr).toBe(false);
+  });
+  it('IsArch alone is the lead flag; an explicit false IsPsr is false', () => {
+    const ps = new PlayerState();
+    ps.isPsr = true;
+    expect(applyStaffFlagsFromDesc(ps, desc([[PropertyBool.IsArch, true], [PropertyBool.IsPsr, false]]))).toBe(true);
+    expect(ps.isPsr).toBe(false);
+  });
+});
+
+describe('a boom retail could not reach at the captured pitch (F2 residual)', () => {
+  it('14.61 m at pitch 0 warns, in the scenario notes and in chat, naming where replay stops (the rule: CAMERA_FAR_LIMIT / cos(DEFAULT_VIEWER_ELEVATION - pitch))', () => {
+    const stop = (CAMERA_FAR_LIMIT / Math.cos(DEFAULT_VIEWER_ELEVATION)).toFixed(2);
+    const h = harness({ staff: true });
+    h.deps.read = () => state({ cameraDistance: 14.61, pitchRad: 0 });
+    perfViewChatHandled('/perfview save v', h.deps);
+    const notes = (JSON.parse(h.files[0].text) as { notes: string }).notes;
+    expect(notes).toContain('will not replay at this pitch');
+    expect(notes).toContain(`stop near ${stop} m`);
+    expect(h.lines.some((l) => l.includes('will not replay at this pitch') && l.includes(`${stop} m`))).toBe(true);
+    expect(validateScenario(JSON.parse(h.files[0].text))).toEqual([]);
+  });
+  it('a reachable boom (14 m at -45 degrees; the default view) has no warning', () => {
+    for (const [boom, pitchDeg] of [[14, -45], [6.4, 0], [farLimitBoom(0) - 0.01, 0]]) {
+      const s = buildScenario({ ...state({ cameraDistance: boom, pitchRad: (pitchDeg * Math.PI) / 180 }), name: 'v', at: AT });
+      expect('notes' in s, `${boom} @ ${pitchDeg}`).toBe(false);
+    }
+  });
+  it('judgePins reports reason far-limit on a failed boom past the limit at the pinned pitch, and none otherwise', () => {
+    const base = parseScenario(readFileSync(join(__dirname, '..', 'perf-lab', 'scenarios', 'holtburg-town-view.json'), 'utf8'));
+    // A page that read nothing but the camera: every other field is null (the page's own "could not read" value), so only the camera checks are in play.
+    const st = (boom: number): PinState => ({
+      preset: null, chosenEffects: null, degrade: null, ldd: null, tex: null, detail: null, highResMounted: null, degMulPinned: null, urlRenderAdapt: null, urlDegmul: null,
+      tod: null, group: null, sky: null, boom, yaw: null, pitch: 0, viewPitch: null, position: null, errors: [],
+    });
+    const cam = (s: typeof base, boom: number) => judgePins(s, st(boom)).checks.find((c) => c.pin === 'cameraDistance')!;
+    const far = { ...base, cameraDistance: 14.61, pitch: 0 };
+    expect(cam(far, 10.04)).toMatchObject({ ok: false, reason: 'far-limit' });
+    const near = { ...base, cameraDistance: 8, pitch: 0 };
+    expect(cam(near, 6)).toMatchObject({ ok: false });
+    expect('reason' in cam(near, 6)).toBe(false);
+    expect('reason' in cam(far, 14.7)).toBe(false); // held: no reason
   });
 });

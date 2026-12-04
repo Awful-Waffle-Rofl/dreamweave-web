@@ -171,7 +171,7 @@ import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
-import { clearStaffFlags } from './dreamweave/staffFlags.js';
+import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -11871,10 +11871,9 @@ async function main() {
         // both default to false/off until the first change broadcast.
         const initialAdvocate = desc.propertiesBool.get(PropertyBool.IsAdvocate);
         if (initialAdvocate !== undefined) playerState.isAdvocate = initialAdvocate;
-        const initialPsr = desc.propertiesBool.get(PropertyBool.IsPsr);
-        if (initialPsr !== undefined) playerState.isPsr = initialPsr;
+        // Each login is authoritative for the staff flags (a missing IsPsr is false, not "keep the last character's"); playerIsPsrLead is
         // PlayerDesc::PlayerIsPSRLead @ 00592fe0 — IsAdmin (0x2c) / IsArch (0x2d).
-        playerIsPsrLead = !!desc.propertiesBool.get(PropertyBool.IsAdmin) || !!desc.propertiesBool.get(PropertyBool.IsArch);
+        playerIsPsrLead = applyStaffFlagsFromDesc(playerState, desc);
         playerState.seedSpellComponentsRequired(desc.propertiesBool.get(PropertyBool.SpellComponentsRequired));
 
         // Float → HealthRate / StaminaRate / ManaRate. Mirror of
