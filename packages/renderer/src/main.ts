@@ -320,9 +320,10 @@ import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
 import { GameLoop } from './GameLoop.js';
 import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
-import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity } from './world/RemoteMotion.js';
+import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed as motionMaxSpeed } from './world/RemoteMotion.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
-import { headingForYaw, yawForHeading } from './world/Heading.js';
+import { headingForYaw, headingOfVector, yawForHeading } from './world/Heading.js';
+import { LocalPlayerSticky } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
 import {
   selectNextCompassItem, selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
@@ -3796,6 +3797,8 @@ async function main() {
   // loop turns into movement and the controller's input.
   const playerMoveToMotion = readyMotion();
   let playerMoveTo: MoveToManager | null = null;
+  /** Our character's StickyManager (player/LocalSticky.ts): a server swing's / a charge's stick to its target. */
+  let localSticky: LocalPlayerSticky | null = null;
   /**
    * OBS.portal-use-server-walk-run — the caller cancelling the player's MoveTo on purpose, read by its onComplete
    * for the portal telemetry (moveEnds). Set only for the cancelMoveTo call itself.
@@ -10061,6 +10064,9 @@ async function main() {
         motionsPending: () => animController?.motionsPending ?? false,
         hasContact: () => !isPlayerAirborne,
         target: (id) => serverObjectManager?.targetInfo(id) ?? null,
+        // MoveToManager::BeginNextNode @ 00529cb0: a Sticky (0x80) MoveTo, ACE's charge, ends stuck to its target.
+        stickTo: (id, radius) => localSticky?.stickTo(id, radius),
+        unstick: () => localSticky?.unstick(),
         // Arrived: report where we stopped at once, so the server's
         // WithinUseRadius poll (Player_Move.cs MoveToChain) sees it.
         onComplete: (status) => {
@@ -10078,6 +10084,18 @@ async function main() {
       return playerMoveTo;
     };
     serverObjectManager.onLocalPlayerServerMotion = () => cameraController.loseControlToServer();
+    // Our character's StickyManager (player/LocalSticky.ts): unpack_movement's stick / unstick, MotionDone's unstick.
+    localSticky = new LocalPlayerSticky({
+      position: () => playerMovePoint(),
+      heading: () => headingForYaw(cameraController.playerYaw),
+      radius: () => (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
+      maxSpeed: () => motionMaxSpeed(cameraController.runRate),
+      target: (id) => serverObjectManager?.targetInfo(id) ?? null,
+      cancelMoveTo: () => stopPlayerMoveTo('superseded'),
+      now: () => performance.now() / 1000,
+    });
+    serverObjectManager.onLocalPlayerStick = (id) => localSticky?.stickToObject(id);
+    serverObjectManager.onLocalPlayerUnstick = () => localSticky?.unstick();
     // The player's stance is the style of the server's movement (retail sets
     // no style on a combat-mode change). A weapon-table guess made a Lugian
     // Hammer, missing from weenie-combat-styles.json, HandCombat: no swings.
@@ -21563,6 +21581,31 @@ async function main() {
           }
         }
       }
+
+      // ── Our character's StickyManager (player/LocalSticky.ts) ──
+      // CPhysicsObj::UpdatePositionInternal @ 00512c30 → PositionManager::adjust_offset @ 00555190 →
+      // StickyManager::adjust_offset @ 00555430: stuck to a swing's target, the heading snaps to face it
+      // and the body closes to the 0.3 m gap, collided like keyed movement; StickyManager::UseTime
+      // @ 00555610 ends it after 1 s. The position events report the result (network/MovementSync.ts).
+      const stick = localSticky?.step(physDt) ?? null;
+      if (stick) {
+        if (stick.turn !== 0) cameraController.playerYaw += (stick.turn * Math.PI) / 180;
+        const slide = Math.hypot(stick.dx, stick.dy);
+        if (slide > 1e-6 && physDt > 0) {
+          const slid = stepMoveToMotion(
+            {
+              x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
+              inDungeon: playerInDungeon, airborne: isPlayerAirborne,
+              jumpVelocityX, jumpVelocityZ,
+              slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+            },
+            yawForHeading(headingOfVector(stick.dx, stick.dy)), slide / physDt, physSteps, movementServices,
+          );
+          playerWorldX = slid.x;
+          playerWorldZ = slid.z;
+        }
+      }
+      localSticky?.useTime();
 
       // ── Object range checks (CORE.17.k.b.b.c.c.a.a.a) ──
       // CPlayerSystem::UseTime → CalculateObjectRangeChecks once per frame:

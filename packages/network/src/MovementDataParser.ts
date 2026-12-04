@@ -33,8 +33,14 @@ import { MovementStateFlag, MovementType } from '@ac/shared';
  *   speeds (each gated, all float32): ForwardSpeed, SideStepSpeed, TurnSpeed
  *   commands list: numCommands × MotionItem
  *     (command_index uint16 + packed_sequence uint16 + speed float32)
- *   writer.Align() + optional sticky-object guid — both after everything we
- *   consume, so they are left unread (callers frame by outer length/message).
+ *   writer.Align(), then (when motion_flags has StickToObject, 0x1) the
+ *   sticky-object guid (MovementInvalid.cs Write). Both callers frame the blob
+ *   exactly (the rest of the 0xF74C message; the PhysicsDesc length), so the
+ *   guid is the blob's last 4 bytes, after 0-3 pad bytes (stickyObject).
+ *   Retail reads it in MovementManager::unpack_movement @ 00524440 case 0
+ *   (motion flags 0x100 of its first ushort, read after
+ *   InterpretedMotionState::UnPack's alignment) and sticks the object to it
+ *   (CPhysicsObj::stick_to_object @ 005127e0).
  *
  * MoveTo / TurnTo sections are not decoded — callers only need the outer
  * movement_type + style for those (walk-to-target rendering), matching the
@@ -103,6 +109,11 @@ export interface ParsedMovementData {
   /** MotionFlags (uint8): bit 0x1 = StickToObject. */
   motionFlags: number;
   /**
+   * MovementType 0 only: the object the movement sticks its object to (a melee swing's target; ACE
+   * DoSwingMotion sets StickToObject + the target guid on every swing), 0 when absent.
+   */
+  stickyObject?: number;
+  /**
    * Stance wire index (low 16 bits of MotionStance). Starts from the outer
    * MovementData style ushort; overridden by InterpretedMotionState's
    * CurrentStyle when that flag bit is present — same precedence as the
@@ -131,6 +142,9 @@ export interface ParsedMovementData {
  * form (no header). Returns null when the buffer is too short to carry the
  * structure (truncation — matches the old handleMovementEvent early-outs).
  */
+/** MotionFlags.StickToObject (ACE MotionFlags.cs; retail unpack_movement's 0x100 of the type ushort). */
+export const MOTION_FLAG_STICK_TO_OBJECT = 0x1;
+
 export function parseMovementData(bytes: Uint8Array, hasHeader: boolean): ParsedMovementData | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = hasHeader ? 6 : 0; // u16 + u16 + u8 + 1 pad byte
@@ -145,6 +159,7 @@ export function parseMovementData(bytes: Uint8Array, hasHeader: boolean): Parsed
     movementType,
     autonomous,
     motionFlags,
+    stickyObject: 0,
     styleIndex,
     forwardCommand: 0,
     sidestepCommand: 0,
@@ -229,6 +244,13 @@ export function parseMovementData(bytes: Uint8Array, hasHeader: boolean): Parsed
     const sequence = view.getUint16(offset, true); offset += 2;
     const speed = view.getFloat32(offset, true); offset += 4;
     parsed.actions.push({ command, sequence, speed });
+  }
+
+  // MovementManager::unpack_movement @ 00524440 case 0: with StickToObject, the guid follows the state's
+  // alignment pad (0-3 bytes), and ends the blob.
+  if (motionFlags & MOTION_FLAG_STICK_TO_OBJECT) {
+    const left = bytes.length - offset;
+    if (left >= 4 && left <= 7) parsed.stickyObject = view.getUint32(bytes.length - 4, true);
   }
 
   return parsed;
