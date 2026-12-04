@@ -170,6 +170,7 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { perfViewChatHandled } from './dreamweave/perf/scenarioCapture.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -16133,6 +16134,32 @@ async function main() {
       // AGENT.vtank-window: /automation opens the VirindiTank-style window; /automation panel, the docked panel.
       // AGENT.vtank-window: VirindiTank's /vt commands, handled by the automation window's model.
       // AGENT.hosted-mcp-connector: /automation pair|unpair|claude connects Claude (its own allowlist, on the bridge).
+      // DreamWeave fork, perf lab: /perfview save <name> downloads the current view as a scenario; ?diag=1 pages and staff only, otherwise not recognised.
+      if (perfViewChatHandled(message, {
+        isStaff: () => playerState.isPsr || playerIsPsrLead, // the same staff read as the retail commands' isPsr (PlayerDesc IsAdmin / IsArch / IsPsr)
+        diagnosticsOn,
+        read: () => {
+          const frame = movementSync?.lastSentFrame;
+          if (!frame || !serverObjectManager) return null;
+          return {
+            frame, yaw: cameraController.playerYaw, pitchRad: cameraController.pitch, cameraDistance: cameraController.cameraDistance,
+            preset: gfxForReport?.get().active ?? 'high', degrade: { ...degradeLod.prefs }, landscapeDrawDistance: landblockObjects.loadRadius,
+            timeOfDay: skybox.currentTimeOfDay, dayGroupIndex: skybox.dayGroupIndex,
+            search: window.location.search, host: window.location.hostname,
+            buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+            objects: serverObjectManager.getAllObjects().values(), viewer: { x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 },
+          };
+        },
+        now: () => new Date(),
+        download: (fileName, text) => {
+          const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+          const a = document.createElement('a');
+          a.href = url; a.download = fileName;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 0);
+        },
+        print: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+      })) return;
       if (guardPairingChat(pairingChat)(message)) return; // DreamWeave fork: /automation pair|unpair|claude, off without automation
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
       // Mag-Tools' /mt, where the automation is (elsewhere /mt stays retail's unknown command).

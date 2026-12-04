@@ -16,6 +16,8 @@ Live-run prerequisite: the seeds use the `high` preset, whose Very High environm
 
 `goto` judges a pure read (`readPinsTask`) taken after frames have run, never the setters' own answers, and counts arrival only when the server has the player in the target cell within 2 m of the target x/y.
 
+Capture a view from the live client: type `/perfview save <name>` (a `?diag=1` page, or a staff account without it); the browser downloads `dwscene-<name>.json`, which `import` below takes unchanged.
+
 ```
 npx tsx tools/perf-scenario.ts list
 npx tsx tools/perf-scenario.ts check [name|--all]     # offline
