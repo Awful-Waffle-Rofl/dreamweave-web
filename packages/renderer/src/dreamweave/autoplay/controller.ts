@@ -207,6 +207,10 @@ export class AutoPlayController {
     }
     if (gen !== this.gen || !this.patrol || this.fight) return;
     if ('refused' in plan) { this.stop('player'); this.deps.say(plan.refused); return; }
+    // Vitals keep working: the same consumables the Attack gather produces (no weapon needed); a failed gather leaves none.
+    let consumables: string[] = [];
+    try { consumables = generateLoadout(await this.deps.loadout()).consumables; } catch { consumables = []; }
+    if (gen !== this.gen || !this.patrol || this.fight) return;
     const zoneNow = this.deps.threadState();
     if (zoneNow !== 'outside') {
       if (zoneNow === 'inside') this.stop('thread');
@@ -215,11 +219,11 @@ export class AutoPlayController {
     }
     const routine = this.deps.routine();
     if (!routine) { this.stop('fault'); return; }
-    this.beginNav(routine, plan);
+    this.beginNav(routine, plan, consumables);
   }
 
-  /** Starts the Nav-only run: the plan's route, no loadout, no weapon, combat module off, no hold (nothing is fought). */
-  private beginNav(routine: RoutineEngine, plan: PatrolPlan): void {
+  /** Starts the Nav-only run: the plan's route, no weapon (only the consumables, for vitals), combat module off, no hold (nothing is fought). */
+  private beginNav(routine: RoutineEngine, plan: PatrolPlan, consumables: string[]): void {
     this.halt(routine);
     this.wire(routine);
     this.reported.clear();
@@ -229,7 +233,7 @@ export class AutoPlayController {
     routine.routeNoDrops = !!plan.noDrops;
     this.switchWanted = false;
     this.ammoWatchedAt = this.clock();
-    const r = routine.start(buildAutoProfile({ items: [], consumables: [], unexamined: [] }, plan.route, { combat: false }), 'player');
+    const r = routine.start(buildAutoProfile({ items: [], consumables, unexamined: [] }, plan.route, { combat: false }), 'player');
     if (!r.ok) { routine.targetFilter = null; routine.routeNoDrops = false; this.stop('fault'); return; }
     routine.setHold(null);
     this.running = true;

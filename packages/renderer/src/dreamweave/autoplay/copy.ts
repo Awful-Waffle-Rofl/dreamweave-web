@@ -35,7 +35,7 @@ export const AUTO_STATUS = {
   /** `ammo` null: none of the launcher's ammunition carried. */
   ammo: (ammo: string | null, heads: number, shafts: number): string => `Arrows and fletching: ${ammo ?? 'none'}, ${heads} heads, ${shafts} shafts`,
   /** Nav only: the route is walked and nothing is attacked. */
-  navOnly: 'Walking the patrol route (not fighting)',
+  navOnly: 'Walking the patrol route (not fighting); healing still works',
   /** The master button clicked with neither Attack nor Nav enabled. */
   pickModule: 'Enable Attack or Nav to start auto-play.',
   tapers: (n: number): string => `Tapers: ${n}`,

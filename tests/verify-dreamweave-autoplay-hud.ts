@@ -71,8 +71,42 @@ describe('auto-play HUD', () => {
     doc.body.dispatchEvent(new win.Event('pointerdown', { bubbles: true }));
     expect(tray.hidden).toBe(true);
     more.click();
-    more.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    // Every control blurs after a click, so focus is on the body: Escape arrives there.
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(tray.hidden).toBe(true);
+  });
+
+  it('Escape reaches other listeners (use-on-target cancel): it is never stopped, open or closed', async () => {
+    const { win, doc, more } = await setup();
+    const seen: boolean[] = [];
+    const down = (): KeyboardEvent => new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    doc.addEventListener('keydown', (e) => { seen.push(e.defaultPrevented); });
+    const closed = down();
+    doc.body.dispatchEvent(closed);
+    more.click();
+    const open = down();
+    doc.body.dispatchEvent(open);
+    expect(seen).toEqual([false, false]);
+    expect(closed.defaultPrevented).toBe(false);
+    expect(open.defaultPrevented).toBe(false);
+  });
+
+  it('dispose removes the Escape listener', async () => {
+    const { win, doc, hud, more, tray } = await setup();
+    more.click();
+    hud.dispose();
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(tray.hidden).toBe(false);
+  });
+
+  it('turning a switch on while not running clears the "enable Attack or Nav" line back to the off line', async () => {
+    const { icon, attack, nav, root } = await setup();
+    attack.click();
+    icon.click();
+    const lines = () => [...root.querySelectorAll('.dwap-status-line')].map((d) => d.textContent);
+    expect(lines()).toEqual([AUTO_STATUS.pickModule]);
+    nav.click();
+    expect(lines()).toEqual([AUTO_STATUS.off]);
   });
 
   it('Attack and Nav default to on and off, toggle, and persist under the dw-autoplay- keys', async () => {

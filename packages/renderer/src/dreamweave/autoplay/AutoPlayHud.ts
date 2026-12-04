@@ -196,6 +196,8 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
       prefs[field] = !prefs[field];
       writePref(win, key, prefs[field]);
       paintToggles();
+      // The 'enable Attack or Nav' line was about the old choice: back to the off line.
+      if (!running) setStatus([]);
       // A run going restarts with the new set (both off stops it); nothing runs while the master is off.
       if (running) deps.setRun({ ...prefs });
       b.blur();
@@ -267,8 +269,10 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     pinned = false; sync();
   };
   doc.addEventListener('pointerdown', onOutside, true);
-  // Escape closes the panel while a control inside has focus; it is not otherwise bound.
-  slot.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Escape') { pinned = false; sync(); } });
+  // Escape closes the panel. Every control blurs itself after a click, so focus is on the body and a listener on the slot
+  // would never hear it: this one is on the document and does not stop the event (the use-on-target cancel also takes Escape).
+  const onKey = (e: Event): void => { if (pinned && (e as KeyboardEvent).key === 'Escape') { pinned = false; sync(); } };
+  doc.addEventListener('keydown', onKey);
 
   slot.append(icon, more, tray);
   root.appendChild(slot);
@@ -293,6 +297,6 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     modules: () => ({ ...prefs }),
     setVisible(on: boolean): void { if (root.hidden === on) { root.hidden = !on; if (!on) { pinned = false; sync(); } } },
     setStatus,
-    dispose(): void { doc.removeEventListener('pointerdown', onOutside, true); root.remove(); },
+    dispose(): void { doc.removeEventListener('pointerdown', onOutside, true); doc.removeEventListener('keydown', onKey); root.remove(); },
   };
 }

@@ -12,7 +12,12 @@ import * as THREE from 'three';
 export const PATROL_MARKERS_SHOWN = 3;
 /** How many upcoming points the connecting line runs through (the rings stay PATROL_MARKERS_SHOWN). */
 export const PATROL_LINE_POINTS = 6;
-export const PATROL_LINE_OPACITY = 0.6;
+export const PATROL_LINE_OPACITY = 0.5;
+
+/** The reusable render-frame point buffer main.ts fills each update (one slot per point the line runs through). */
+export function createPatrolScratch(): Array<{ x: number; y: number; z: number }> {
+  return Array.from({ length: PATROL_LINE_POINTS }, () => ({ x: 0, y: 0, z: 0 }));
+}
 /** Opacity of the next point's ring and of the later ones. */
 export const PATROL_NEXT_OPACITY = 0.95;
 export const PATROL_LATER_OPACITY = 0.35;
@@ -32,7 +37,7 @@ export class PatrolMarkerOverlay {
   /** The walk-order line: one fixed-size position buffer, its draw range following the points shown. */
   private readonly lineGeometry = new THREE.BufferGeometry();
   private readonly linePositions = new THREE.BufferAttribute(new Float32Array(PATROL_LINE_POINTS * 3), 3);
-  private readonly lineMat = new THREE.LineBasicMaterial({ color: COLOR_LATER, transparent: true, opacity: PATROL_LINE_OPACITY, depthWrite: false, fog: false });
+  private readonly lineMat = new THREE.LineBasicMaterial({ color: COLOR_LATER, transparent: true, opacity: PATROL_LINE_OPACITY, depthTest: false, depthWrite: false, fog: false });
   readonly line: THREE.Line;
 
   constructor(private readonly scene: THREE.Object3D) {
