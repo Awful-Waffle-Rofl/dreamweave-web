@@ -87,7 +87,7 @@ export class LocalPlayerSticky {
     const self = this;
     const positionHost: PositionHost = {
       position: (): PhysPosition => ({ cell: 0, pos: host.position(), orient: quatForHeading(host.heading()) }),
-      setPositionSimple: () => {},
+      setPositionSimple: () => true, // the local sticky never blips: nothing to place, so placed OK
       setHeading: () => {},
       hasContact: () => true,
       adjustedMaxSpeed: () => host.maxSpeed(),
