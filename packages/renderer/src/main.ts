@@ -226,7 +226,7 @@ import { UbMaps } from './ui/maps/UbMaps.js';
 import { createUbMapHost } from './ui/maps/ubMapHost.js';
 import { createDungeonMapBuilder, type DungeonMapSource } from './ui/maps/dungeonMapModel.js';
 import { DungeonRadarLayer } from './ui/radar/DungeonRadarLayer.js';
-import { DungeonLayerBuilder, RadarDungeonInput, RadarDungeonTracker } from './ui/radar/radarDungeonTracker.js';
+import { DungeonLayerBuilder, RadarDungeonInput, RadarDungeonTracker, createSliceScheduler } from './ui/radar/radarDungeonTracker.js';
 import { RadarWeaponState, radarFeedRange } from './ui/radar/radarWeaponState.js';
 import type { TinkerRow } from './agent/ub/tinker.js';
 import { checkSpell, spellCheckText } from './agent/metaSpellCheck.js';
@@ -579,6 +579,8 @@ const agentAppraisals = new Map<number, AgentAppraisal>();
  * appraised, and the ring radius. Cleared with the session, so a relog appraises again.
  */
 const radarWeapons = new RadarWeaponState();
+/** Drops the radar's dungeon layer and abandons its build (set where the radar's dungeon input is built); run at session end. */
+let radarDungeonReset: (() => void) | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
@@ -2457,6 +2459,15 @@ async function main() {
   const motionManager = new MotionManager(worldPortalDb);
   const envCellRenderer = new EnvCellRenderer(worldPortalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
   const dungeonRenderer = new DungeonRenderer(cellDb, envCellRenderer);
+  // The dungeon cells' source and the landblock-residency call, shared by UtilityBelt's Dungeon Maps window (ubMapHost) and the
+  // radar's dungeon map, so the two read the same cells. ensure is undefined until the streaming DATs exist: callers read it
+  // when they are built (as they did the module's `worldStreamingDats` before).
+  const dungeonMapSource: DungeonMapSource = {
+    cellIds: (lb) => dungeonRenderer.findInteriorCells(lb),
+    cell: (id) => envCellRenderer.getCellCollisionData(id),
+  };
+  const ensureDungeonLandblock = (): ((lb: number) => Promise<void>) | undefined =>
+    (worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined);
   const clothingRenderer = new ClothingRenderer(worldPortalDb, setupModelRenderer, modelRenderer, materialFactory);
   const appearanceManager = new AppearanceManager(worldPortalDb);
   const characterModelBuilder = new CharacterModelBuilder(worldPortalDb, setupModelRenderer, clothingRenderer, appearanceManager);
@@ -6836,6 +6847,7 @@ async function main() {
     // Server objects + our own avatar.
     serverObjectManager?.clear();
     radarWeapons.reset(); // the radar's weapon-profile cache and its appraisal requests are per character session
+    radarDungeonReset?.(); // and its dungeon layer and any build in flight
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its
@@ -19461,10 +19473,10 @@ async function main() {
         self: () => agentHost.self(),
         objects: () => agentHost.objects(),
         icon: (guid) => serverObjectManager?.getObject(guid)?.iconId || undefined,
-        interiorCells: (lb) => dungeonRenderer.findInteriorCells(lb),
-        cellGeometry: (id) => envCellRenderer.getCellCollisionData(id),
+        interiorCells: dungeonMapSource.cellIds,
+        cellGeometry: dungeonMapSource.cell,
         envCellFlags: (id) => envCellRenderer.loadEnvCell(id)?.flags ?? null,
-        ensureLandblock: worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined,
+        ensureLandblock: ensureDungeonLandblock(),
         cellFile: (id) => cellDb.getFileData(id),
         region: () => regionDesc,
         textureRgba: (id) => textureManager.getRGBA(id)?.data ?? null,
@@ -21457,26 +21469,17 @@ async function main() {
   // The square radar's dungeon map (ui/radar/radarDungeonTracker.ts). It reads the cells through the renderers directly, not
   // through the UB maps host, which exists only where the plugin surfaces are allowed. The map is built off the frame: the
   // landblock's cells are made resident first (the UB window's ensureDungeon), then built and baked in idle-time slices (no long task).
-  const radarDungeonSource: DungeonMapSource = {
-    cellIds: (lb) => dungeonRenderer.findInteriorCells(lb),
-    cell: (id) => envCellRenderer.getCellCollisionData(id),
-  };
   const radarDungeonBuilder = new DungeonLayerBuilder({
-    ensure: worldStreamingDats ? (lb) => worldStreamingDats!.closure.ensureLandblock((lb >>> 16) & 0xffff) : undefined,
-    createMapBuilder: (lb) => createDungeonMapBuilder(lb, radarDungeonSource),
+    ensure: ensureDungeonLandblock(),
+    createMapBuilder: (lb) => createDungeonMapBuilder(lb, dungeonMapSource),
     makeLayer: (map) => new DungeonRadarLayer(map, undefined, true), // baked in slices by the builder
-    // One slice per idle period (timeRemaining), so a big dungeon builds across frames instead of in one long task. A slice the
-    // browser forced after the timeout (a busy page has no idle time) and the setTimeout fallback get 4 ms, so it still advances.
-    schedule: (run) => {
-      const fixed = (): void => { const end = performance.now() + 4; run(() => end - performance.now()); };
-      const ric = (globalThis as { requestIdleCallback?: (cb: (d: { didTimeout: boolean; timeRemaining(): number }) => void, o?: { timeout: number }) => number }).requestIdleCallback;
-      if (ric) ric((d) => { if (d.didTimeout) fixed(); else run(() => d.timeRemaining()); }, { timeout: 200 }); else setTimeout(fixed, 0);
-    },
+    schedule: createSliceScheduler(), // requestIdleCallback slices, a spaced setTimeout where it is missing (Safari)
   });
-  const radarDungeons = new RadarDungeonInput(
+  const radarDungeonInput = new RadarDungeonInput(
     new RadarDungeonTracker((lb) => radarDungeonBuilder.request(lb), () => radarDungeonBuilder.release()),
-    (cellId) => envCellRenderer.loadEnvCell(cellId)?.flags ?? null, // read when the cell changes only: loadEnvCell parses the cell
+    (cellId) => envCellRenderer.loadEnvCell(cellId)?.flags ?? null, // read when the cell changes (retried while unresident): loadEnvCell parses the cell
   );
+  radarDungeonReset = () => radarDungeonInput.reset();
   const radarWieldedItems = (): readonly EquippedItem[] => playerState.equipment.getAll();
   const radarAppraise = (guid: number): void => {
     // A silent appraisal of the wielded launcher / thrown weapon (no Examine window), the pattern of onAppraiseFellow.
@@ -22615,10 +22618,10 @@ async function main() {
           // them), not lastSentFrame, which lags a run by metres inside the 1 s position-event window and would slide the map
           // under the dots.
           const cellId = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
-          const dungeon = radarDungeons.update(cellId, playerWorldX, playerWorldZ, playerFeetY);
+          const dungeon = radarDungeonInput.update(cellId, playerWorldX, playerWorldZ, playerFeetY);
           gameUI.setSquareRadarInputs(
             radarWeapons.ringMeters(performance.now(), radarWieldedItems, radarAppraise), dungeon,
-            radarDungeons.px, radarDungeons.py, radarDungeons.pz,
+            radarDungeonInput.px, radarDungeonInput.py, radarDungeonInput.pz,
           );
         }
         framePhases.mark(PHASE.radar);

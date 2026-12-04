@@ -7,8 +7,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { EquipMask, getMaxMissileRange, appraisedMissileVelocity } from '@ac/shared';
 import type { EquippedItem } from '@ac/shared';
-import { RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder } from '../packages/renderer/src/ui/radar/radarDungeonTracker.js';
-import { RadarWeaponState, radarFeedRange, RING_RECHECK_MS } from '../packages/renderer/src/ui/radar/radarWeaponState.js';
+import {
+  RadarDungeonTracker, RadarDungeonInput, DungeonLayerBuilder, createSliceScheduler, FORCED_SLICE_MS, FALLBACK_SLICE_DELAY_MS, IDLE_TIMEOUT_MS,
+} from '../packages/renderer/src/ui/radar/radarDungeonTracker.js';
+import { RadarWeaponState, radarFeedRange, RING_RECHECK_MS, MAX_PROFILES } from '../packages/renderer/src/ui/radar/radarWeaponState.js';
 import { feedRangeFor, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN } from '../packages/renderer/src/ui/radar/RadarView.js';
 import { RING_DEFAULT_METERS } from '../packages/renderer/src/ui/radar/weaponRing.js';
 import { radarRangeFor } from '../packages/renderer/src/ui/RadarBlips.js';
@@ -420,9 +422,56 @@ describe('RadarDungeonInput', () => {
     const { input, reads } = make();
     for (let i = 0; i < 100; i++) input.update(DUNGEON_A, 100 + i, 200, 0);
     expect(reads).toEqual([DUNGEON_A]);
-    input.update(DUNGEON_A + 1, 100, 200, 0);
-    input.update(DUNGEON_A + 1, 101, 200, 0);
-    expect(reads).toEqual([DUNGEON_A, DUNGEON_A + 1]);
+    input.update(DUNGEON_B, 100, 200, 0); // another landblock: its flags are read, once
+    input.update(DUNGEON_B, 101, 200, 0);
+    expect(reads).toEqual([DUNGEON_A, DUNGEON_B]);
+  });
+
+  it('another cell of the landblock already tracked as a dungeon needs no flags read', () => {
+    const { input, reads, built } = make();
+    input.update(DUNGEON_A, 100, 200, 0);
+    for (let i = 1; i < 20; i++) expect(input.update(DUNGEON_A + i, 100, 200, 0)).not.toBeNull();
+    expect(reads).toEqual([DUNGEON_A]);
+    expect(built).toEqual([0x01f60000]);
+  });
+
+  it('a real cell whose flags are not resident yet (null) is retried next frame, not cached as a dungeon', () => {
+    const reads: number[] = [];
+    let resident = false;
+    const built: number[] = [];
+    const input = new RadarDungeonInput(
+      new RadarDungeonTracker((lb) => { built.push(lb); return layerFor(lb); }),
+      (id) => { reads.push(id); return resident ? SEEN_OUTSIDE : null; },
+    );
+    // Unresident: null flags count as a dungeon for this frame (UB's missing-cell rule), but the read repeats.
+    expect(input.update(HUT, 1, 1, 0)).not.toBeNull();
+    expect(input.update(HUT, 1, 1, 0)).not.toBeNull();
+    expect(reads).toEqual([HUT, HUT]);
+    resident = true;
+    // Now it reads SeenOutside: a building, so the layer is dropped.
+    expect(input.update(HUT, 1, 1, 0)).toBeNull();
+    expect(reads).toEqual([HUT, HUT, HUT]);
+    // Settled: no more reads.
+    for (let i = 0; i < 10; i++) expect(input.update(HUT, 1, 1, 0)).toBeNull();
+    expect(reads).toHaveLength(3);
+  });
+
+  it('reset drops the layer and releases the builder, and the next update rebuilds', () => {
+    const built: number[] = [];
+    let released = 0;
+    const input = new RadarDungeonInput(
+      new RadarDungeonTracker((lb) => { built.push(lb); return layerFor(lb); }, () => { released++; }),
+      () => 0,
+    );
+    const a = input.update(DUNGEON_A, 10, 10, 0);
+    expect(a).not.toBeNull();
+    input.reset();
+    expect(released).toBe(1);
+    const again = input.update(DUNGEON_A, 10, 10, 0);
+    expect(again).not.toBe(a);
+    expect(built).toEqual([0x01f60000, 0x01f60000]);
+    input.reset(); input.reset(); // nothing tracked: no second release
+    expect(released).toBe(2);
   });
 
   it('never reads a landblock-only id (0xXXYYFFFF) or an outdoor cell as an EnvCell, and a landblock id counts as a dungeon', () => {
@@ -463,5 +512,77 @@ describe('RadarDungeonInput', () => {
     expect(b).toBe(a);
     expect(input.px).toBeCloseTo(px1 + 8, 9);
     expect(built).toHaveLength(1);
+  });
+});
+
+describe('RadarWeaponState profile cap', () => {
+  it('keeps at most MAX_PROFILES, evicting the oldest first, and an update does not refresh age or grow it', () => {
+    const w = new RadarWeaponState();
+    for (let g = 1; g <= MAX_PROFILES; g++) w.noteProfile(g, 24, 0);
+    expect(w.profiles.size).toBe(MAX_PROFILES);
+    w.noteProfile(1, 30, 0); // an update of the oldest: still there, same size
+    expect(w.profiles.size).toBe(MAX_PROFILES);
+    expect(w.profiles.get(1)!.maxVelocity).toBe(30);
+    w.noteProfile(MAX_PROFILES + 1, 24, 0); // a new one evicts the oldest (guid 1)
+    expect(w.profiles.size).toBe(MAX_PROFILES);
+    expect(w.profiles.has(1)).toBe(false);
+    expect(w.profiles.has(2)).toBe(true);
+    expect(w.profiles.has(MAX_PROFILES + 1)).toBe(true);
+    for (let g = MAX_PROFILES + 2; g < MAX_PROFILES + 100; g++) w.noteProfile(g, 24, 0);
+    expect(w.profiles.size).toBe(MAX_PROFILES);
+  });
+});
+
+describe('createSliceScheduler', () => {
+  function fake(withIdle: boolean) {
+    let t = 1000;
+    const idle: Array<{ cb: (d: { didTimeout: boolean; timeRemaining(): number }) => void; timeout: number | undefined }> = [];
+    const timeouts: Array<{ cb: () => void; ms: number }> = [];
+    const g = {
+      ...(withIdle ? { requestIdleCallback: (cb: (d: { didTimeout: boolean; timeRemaining(): number }) => void, o?: { timeout: number }) => { idle.push({ cb, timeout: o?.timeout }); return idle.length; } } : {}),
+      setTimeout: (cb: () => void, ms: number) => { timeouts.push({ cb, ms }); return timeouts.length; },
+    };
+    return { g, idle, timeouts, advance: (ms: number) => { t += ms; }, now: () => t };
+  }
+
+  it('an idle period passes its own timeRemaining through', () => {
+    const f = fake(true);
+    const seen: number[] = [];
+    let remaining = 7.5;
+    createSliceScheduler(f.g, f.now)((tr) => { seen.push(tr()); remaining = 3; seen.push(tr()); });
+    expect(f.timeouts).toHaveLength(0);
+    expect(f.idle).toHaveLength(1);
+    expect(f.idle[0]!.timeout).toBe(IDLE_TIMEOUT_MS);
+    f.idle[0]!.cb({ didTimeout: false, timeRemaining: () => remaining });
+    expect(seen).toEqual([7.5, 3]);
+  });
+
+  it('a slice the browser forced after its timeout gets the fixed 4 ms budget, ignoring the deadline', () => {
+    const f = fake(true);
+    const seen: number[] = [];
+    createSliceScheduler(f.g, f.now)((tr) => { seen.push(tr()); f.advance(1.5); seen.push(tr()); f.advance(3); seen.push(tr()); });
+    f.idle[0]!.cb({ didTimeout: true, timeRemaining: () => 0 });
+    expect(seen).toEqual([FORCED_SLICE_MS, FORCED_SLICE_MS - 1.5, FORCED_SLICE_MS - 4.5]);
+  });
+
+  it('without requestIdleCallback (Safari): a setTimeout of at least 16 ms, never 0, with the fixed budget', () => {
+    const f = fake(false);
+    const seen: number[] = [];
+    const schedule = createSliceScheduler(f.g, f.now);
+    schedule((tr) => { seen.push(tr()); });
+    schedule((tr) => { seen.push(tr()); });
+    expect(f.idle).toHaveLength(0);
+    expect(f.timeouts).toHaveLength(2);
+    for (const t of f.timeouts) expect(t.ms).toBeGreaterThanOrEqual(16);
+    f.timeouts[0]!.cb();
+    expect(seen).toEqual([FORCED_SLICE_MS]);
+    expect(FALLBACK_SLICE_DELAY_MS).toBeGreaterThanOrEqual(16);
+  });
+
+  it('defaults to the real globals without throwing (a scheduled slice runs later, via the host timer)', async () => {
+    const schedule = createSliceScheduler();
+    const budget = await new Promise<number>((resolve) => schedule((tr) => resolve(tr())));
+    expect(budget).toBeLessThanOrEqual(FORCED_SLICE_MS);
+    expect(Number.isFinite(budget)).toBe(true);
   });
 });

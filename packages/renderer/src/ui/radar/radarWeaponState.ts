@@ -12,6 +12,8 @@ import { feedRangeFor } from './RadarView.js';
 import { RING_DEFAULT_METERS, appraisalToRequest, weaponRingMeters, type WeaponProfileRaw } from './weaponRing.js';
 
 export const RING_RECHECK_MS = 500;
+/** At most this many profiles are kept (the oldest goes first), like agentAppraisals, which a long session would otherwise grow without bound. */
+export const MAX_PROFILES = 500;
 
 export class RadarWeaponState {
   readonly profiles = new Map<number, WeaponProfileRaw>();
@@ -24,7 +26,10 @@ export class RadarWeaponState {
   noteProfile(guid: number, maxVelocity: number, estimated: number): void {
     const key = guid >>> 0;
     const old = this.profiles.get(key);
-    if (old) { old.maxVelocity = maxVelocity; old.estimated = estimated; } else this.profiles.set(key, { maxVelocity, estimated });
+    if (old) { old.maxVelocity = maxVelocity; old.estimated = estimated; } else {
+      if (this.profiles.size >= MAX_PROFILES) this.profiles.delete(this.profiles.keys().next().value!);
+      this.profiles.set(key, { maxVelocity, estimated });
+    }
     this.nextCheckAt = 0; // the ring may change with it
   }
 
