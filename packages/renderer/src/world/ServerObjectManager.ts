@@ -1355,7 +1355,10 @@ export class ServerObjectManager {
       blockRadius: 0,
       collisionHeight: 0,
       cellId: data.position ? (data.position.landblock & 0xFFFF) : 0xFFFF,
-      objCellId: data.position ? (data.position.landblock >>> 0) : 0,
+      // CPhysicsObj::set_parent @ 00515a90 → leave_world @ 005155a0 zeroes the
+      // child's objcell_id: a parented object stands in no cell of its own,
+      // and ACE's create for a held item still carries the holder's position.
+      objCellId: data.position && !data.physicsParentId ? (data.position.landblock >>> 0) : 0,
       // FAITHFUL.581 — public vital state, 0 until first PublicUpdateVital
       // broadcast for this guid.
       healthCurrent: 0, healthMax: 0,
@@ -2499,11 +2502,16 @@ export class ServerObjectManager {
       return null;
     };
     for (const obj of this.objects.values()) {
-      let loaded = placedLoaded(obj);
-      if (loaded === null && obj.wielderId) {
-        const wielder = this.objects.get(obj.wielderId);
-        if (wielder) loaded = placedLoaded(wielder);
-      }
+      // A held item follows its holder alone: CPhysicsObj::set_parent @ 00515a90
+      // → leave_world @ 005155a0 left it in no cell, and a child is queued for
+      // destruction only with its parent (prepare_to_leave_visibility @ 00511f40).
+      // Reading its own cell (the holder's, as ACE's create stamped it) let the
+      // item time out and be released while the holder, and the copy drawn on
+      // it, stayed in view: its later DeleteObject then found no record and the
+      // copy stayed in the hand for good.
+      const holder = obj.wielderId ? this.objects.get(obj.wielderId) : undefined;
+      let loaded = holder ? null : placedLoaded(obj);
+      if (loaded === null && holder) loaded = placedLoaded(holder);
       if (loaded === null) continue;
       if (loaded) reenter(obj);
       else leave(obj);
