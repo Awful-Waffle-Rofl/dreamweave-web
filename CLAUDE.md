@@ -85,6 +85,12 @@ Read `NOTICE.md` for what this fork is and is not.
   trivial: a "realistic" frame-time fixture whose sessions all landed in one 16.7 ms vsync step gave a noise
   floor of 0, so its A/A check passed without measuring anything until an assertion that the floor is above 0
   was added [obs PR #176 review].
+- DOM event traps (2026-12-04, dreamweave-web#182): a capture-phase `blur` listener on `window` also fires
+  for every element's blur (the chat input losing focus to a click), so check `ev.target === window` when
+  you mean the window itself. Node's own `EventTarget` ignores the capture flag in
+  `removeEventListener(type, fn, true)`, so the listener stays attached. Test listener wiring on a happy-dom
+  document (`tests/_harness/dom.ts`), not a bare `EventTarget`.
+
 - Vitest does not typecheck. A test fake that passes vitest can still fail `npx tsc -p tsconfig.json --noEmit`
   (a Veil fake worker hit TS2339 this way, 2026-12-02), so run the typecheck before every commit.
 - A test fake for a queue, gate or session object must carry the same callback wiring `main.ts` gives the

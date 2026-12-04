@@ -31,7 +31,7 @@ function deps(over: Partial<Record<keyof EscapeActionDeps, unknown>> = {}) {
     isStandingStill: () => true,
     repeatAttackInProgress: () => false,
     abortAutomaticAttack: () => { calls.push('abort'); },
-    vendorOpenPending: () => false,
+    targetModeArmed: () => false,
     clearTargetMode: () => { calls.push('clearTargetMode'); },
     selectedId: () => 0,
     toggleGameplayOptions: () => { calls.push('toggleOptions'); },
@@ -68,8 +68,8 @@ describe('ClientUISystem::OnAction case 0x27 — the order of the Escape branche
     expect(calls).toEqual(['deselect']);
   });
 
-  it('3c. a pending vendor open only clears the target mode', () => {
-    const { d, calls } = deps({ vendorOpenPending: () => true, selectedId: () => 7 });
+  it('3c. an armed target mode (e.g. "use the salvage on...") only clears the target mode', () => {
+    const { d, calls } = deps({ targetModeArmed: () => true, selectedId: () => 7 });
     expect(escapeAction(d)).toBe('clear-target-mode');
     expect(calls).toEqual(['clearTargetMode']);
   });
