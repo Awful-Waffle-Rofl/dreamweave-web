@@ -9,10 +9,9 @@
  * Usage: AC_BASE=http://localhost:3000/ npx tsx tools/cleanup-probe-spawns.ts [--radius m]
  */
 import { adminCommand, deleteSpawnsNear, enterWorld, gameUrl } from './lib/game-session.ts';
+import { PROBE_SPAWN_WCIDS } from './lib/probe-spawns.ts';
 import { MEET_LOC } from './lib/two-client.ts';
 
-/** chest, Drudge Skulker (7), drudge (19257), pyreal, dagger, Prismatic Taper, Handy Healing Kit. */
-export const PROBE_SPAWN_WCIDS = [143, 7, 19257, 273, 314, 20631, 628] as const;
 const SPOTS = [MEET_LOC, '0xA9B40019 84.3 1.5 94 0.9969 0 0 -0.0785'];
 const RADIUS = (() => { const i = process.argv.indexOf('--radius'); return i >= 0 ? Number(process.argv[i + 1]) : 60; })();
 const account = process.env.AC_ACCOUNT ?? 'fxprobe1';
