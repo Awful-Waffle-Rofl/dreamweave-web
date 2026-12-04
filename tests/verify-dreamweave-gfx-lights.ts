@@ -23,13 +23,14 @@ import {
   type SetupLightsLike, type WorldLight,
 } from '../packages/renderer/src/dreamweave/gfx/lights/staticLights.js';
 import {
-  elementLightColor, WeaponLightTracker, WEAPON_INTENSITY, WEAPON_RANGE, WEAPON_SCAN_FRAMES, weaponUiEffects, wieldedUnder,
+  elementLightColor, MISSILE_LIGHT_MAX, WeaponLightTracker, WEAPON_INTENSITY, WEAPON_RANGE, WEAPON_SCAN_FRAMES, weaponUiEffects, wieldedUnder,
 } from '../packages/renderer/src/dreamweave/gfx/lights/weaponLights.js';
 import { applyRetailLighting, GLSL_IN_CELL, retailLightRange, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { createGfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 
 afterEach(() => { setRetailShaderExtension(null); vi.restoreAllMocks(); });
 
@@ -489,6 +490,176 @@ describe('Phase 3: weapon lights', () => {
     t.reset();
     out.length = 0; t.collect(env({ serverObjects: () => [sobj(1, again.root), sobj(0x10, null, { uiEffects: 0x20 })] }), 4, out);
     expect(out).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------- missiles in flight
+
+/** A projectile like ServerObjectManager's: a mesh in the scene, with the UiEffects its CreateObject carried. */
+function missile(guid: number, uiEffects: number | undefined, at3: [number, number, number] = [0, 0, 0], inScene = true): ServerObject {
+  const mesh = new THREE.Group();
+  mesh.position.set(...at3);
+  if (inScene) new THREE.Scene().add(mesh);
+  return sobj(guid, mesh, { wireUiEffects: uiEffects });
+}
+
+describe('Phase 3: weapon lights follow a launched missile (owner report 2026-12-04: "Projectile in flight loses its glow")', () => {
+  it('a fire missile in flight carries the weapon\'s orange light at its own origin, every frame', () => {
+    const dart = missile(0x70, 0x20, [4, 2, -9]);
+    const t = new WeaponLightTracker();
+    const e = env({ liveProjectiles: () => [dart] });
+    const out: WorldLight[] = [];
+    t.collect(e, 1, out);
+    expect(out).toHaveLength(1);
+    expect([out[0].x, out[0].y, out[0].z]).toEqual([4, 2, -9]);
+    expect(out[0].r).toBeCloseTo(1.0 * WEAPON_INTENSITY, 9);
+    expect(out[0].g).toBeCloseTo(0.55 * WEAPON_INTENSITY, 9);
+    expect(out[0].b).toBeCloseTo(0.22 * WEAPON_INTENSITY, 9);
+    expect(out[0].range).toBe(WEAPON_RANGE);
+    expect(out[0].w).toBe(1);
+    // The very next frame, with no scan due: the light has moved with the missile (and is the same object).
+    dart.mesh!.position.set(4, 2, -20);
+    const next: WorldLight[] = [];
+    t.collect(e, 2, next);
+    expect(next[0]).toBe(out[0]);
+    expect(next[0].z).toBe(-20);
+    expect(t.count).toBe(1);
+  });
+
+  it('takes its colour from the missile\'s element; the update mirror beats the CreateObject value; no element, no light', () => {
+    const frost = missile(1, 0x80);
+    const mirrored = missile(2, 0x20); (mirrored as { uiEffects?: number }).uiEffects = 0x100;
+    const plain = missile(3, 0x1);
+    const none = missile(4, undefined);
+    const t = new WeaponLightTracker();
+    const out: WorldLight[] = [];
+    t.collect(env({ liveProjectiles: () => [frost, mirrored, plain, none] }), 1, out);
+    expect(out).toHaveLength(2);
+    expect(out[0].b).toBeCloseTo(1.0 * WEAPON_INTENSITY, 9); // frost: pale blue
+    expect(out[1].g).toBeCloseTo(1.0 * WEAPON_INTENSITY, 9); // acid: green
+  });
+
+  it('a hidden missile, one out of the scene and one with no mesh give no light; a gone missile\'s light is forgotten', () => {
+    const hidden = missile(1, 0x20); hidden.mesh!.visible = false;
+    const orphan = missile(2, 0x20, [0, 0, 0], false);
+    const noMesh = sobj(3, null, { wireUiEffects: 0x20 });
+    const live = missile(4, 0x20);
+    let list: ServerObject[] = [hidden, orphan, noMesh, live];
+    const t = new WeaponLightTracker();
+    const e = env({ liveProjectiles: () => list });
+    const out: WorldLight[] = [];
+    t.collect(e, 1, out);
+    expect(out).toHaveLength(1);
+    expect(t.count).toBe(1);
+    list = [];
+    out.length = 0; t.collect(e, 2, out);
+    expect(out).toHaveLength(0);
+    expect(t.count).toBe(0);
+  });
+
+  it('a volley lights at most MISSILE_LIGHT_MAX missiles, and the wielded weapon still glows beside them', () => {
+    const npc = holder(0x10);
+    const volley = Array.from({ length: 12 }, (_, i) => missile(100 + i, 0x20, [i, 0, 0]));
+    const e = env({
+      serverObjects: () => [sobj(1, npc.root), sobj(0x10, null, { uiEffects: 0x20 })],
+      liveProjectiles: () => volley,
+    });
+    const t = new WeaponLightTracker();
+    const out: WorldLight[] = [];
+    t.collect(e, 1, out);
+    expect(MISSILE_LIGHT_MAX).toBe(4);
+    expect(out).toHaveLength(1 + MISSILE_LIGHT_MAX);
+    expect(t.count).toBe(1 + MISSILE_LIGHT_MAX);
+  });
+
+  it('reset forgets the missile lights (lights off, or back to Classic)', () => {
+    const t = new WeaponLightTracker();
+    t.collect(env({ liveProjectiles: () => [missile(1, 0x20)] }), 1, []);
+    expect(t.count).toBe(1);
+    t.reset();
+    expect(t.count).toBe(0);
+  });
+
+  it('LightsFrame uploads the missile\'s light, and drops it after lights go off', () => {
+    const dart = missile(0x70, 0x20, [0, 0, -3]);
+    const e = env({ liveProjectiles: () => [dart] });
+    const f = new LightsFrame({ all: () => [] });
+    expect(f.prepare(ctx({ env: e, frame: 1 }))).toBe(1);
+    expect(LIGHT_UNIFORMS.dwLPos.value[0].w).toBe(1);
+    expect(f.prepare(ctx({ env: e, frame: 2, effects: NO_EFFECTS }))).toBe(0);
+    expect(f.weapons.count).toBe(0);
+  });
+
+  it('with the weapon-light debug switch off, a missile gives no light either', () => {
+    setWeaponLightsEnabled(false);
+    try {
+      const f = new LightsFrame({ all: () => [] });
+      expect(f.prepare(ctx({ env: env({ liveProjectiles: () => [missile(1, 0x20)] }) }))).toBe(0);
+    } finally { setWeaponLightsEnabled(true); }
+  });
+
+  describe('through the real ServerObjectManager (what main.ts wires)', () => {
+    function makeFlyingSom(): ServerObjectManager {
+      const som = new ServerObjectManager(
+        { loadSetupModel: () => ({ spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.1 }], radius: 0.2, height: 0.4 }) } as never,
+        {} as never,
+        new THREE.Scene(),
+      );
+      (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => new THREE.Group();
+      return som;
+    }
+    /** A Fire Dart's CreateObject in flight: PhysicsState Missile | ReportCollisions | AlignPath | PathClipped | Gravity, UiEffects Fire. */
+    function dartData(): CreateObjectData {
+      return {
+        guid: 0x80001500, name: 'Fire Dart', weenieClassId: 2030, itemType: 0x100, uiEffects: 0x20,
+        position: { landblock: 0xAAB40021, x: 50, y: 60, z: 30, rw: 1, rx: 0, ry: 0, rz: 0 },
+        setupId: 0x020004f3, motionTableId: 0, iconId: 0,
+        physicsState: 0x40 | 0x8 | 0x100 | 0x200 | 0x400, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
+        basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+        containerId: 0, wielderId: 0, currentWieldedLocation: 0, parentLocation: 0,
+        validLocations: 0, stackSize: 0, maxStackSize: 0, value: 0, burden: 0, usable: 0, useRadius: 0.6,
+        velocityX: 0, velocityY: 12, velocityZ: 0, soundTableId: 0,
+      } as unknown as CreateObjectData;
+    }
+    const envOf = (som: ServerObjectManager): GfxWorldEnv => createGfxWorldEnv({
+      skybox: { directionalLight: null, isSealedInterior: false },
+      setupModels: { loadSetupModel: () => null },
+      serverObjects: () => som, playerRoot: () => null, equipment: () => null,
+    });
+
+    it('a thrown fire dart glows while it flies, moves with it, and goes dark when it lands', () => {
+      const som = makeFlyingSom();
+      const dart = som.createObject(dartData())!;
+      expect(som.isProjectile(dart.guid)).toBe(true);
+      const e = envOf(som);
+      const t = new WeaponLightTracker();
+      const a: WorldLight[] = [];
+      t.collect(e, 1, a);
+      expect(a).toHaveLength(1);
+      expect(a[0].r).toBeCloseTo(1.0 * WEAPON_INTENSITY, 9);
+      const z0 = a[0].z; // the light object is reused frame to frame
+      for (let i = 0; i < 20; i++) som.updateAnimations(1 / 60);
+      const b: WorldLight[] = [];
+      t.collect(e, 2, b);
+      expect(b[0].z).toBeCloseTo(dart.mesh!.position.z, 9);
+      expect(b[0].z).not.toBeCloseTo(z0, 1); // it flew, and the light with it
+      // Contact: the server's SetState drops the Missile bit (and sets NoDraw): the light goes with it.
+      som.setPhysicsState(dart.guid, 0x20 | 0x4);
+      const c: WorldLight[] = [];
+      t.collect(e, 3, c);
+      expect(c).toHaveLength(0);
+      expect(t.count).toBe(0);
+    });
+
+    it('a plain missile (no UiEffects) and the NULL env give nothing', () => {
+      const som = makeFlyingSom();
+      som.createObject({ ...dartData(), uiEffects: 0 } as CreateObjectData);
+      const t = new WeaponLightTracker();
+      const out: WorldLight[] = [];
+      t.collect(envOf(som), 1, out);
+      t.collect(NULL_ENV, 2, out);
+      expect(out).toHaveLength(0);
+    });
   });
 });
 

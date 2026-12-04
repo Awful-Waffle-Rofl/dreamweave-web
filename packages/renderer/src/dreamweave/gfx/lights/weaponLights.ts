@@ -8,6 +8,14 @@
  * WEAPON_SCAN_FRAMES frames; the positions of the weapons found are read every frame, so the glow moves
  * with the swing.
  *
+ * A launched missile (an arrow, a dart, a thrown axe) is no longer a held item: it is a server object of its own
+ * in flight, so the scan above never sees it and the glow it had in the hand went out at the throw (owner report
+ * 2026-12-04: "Projectile in flight loses its glow"). The env hands over the missiles in flight (`liveProjectiles`:
+ * ServerObjectManager's tracked projectiles that still have the Missile bit, so a landed one goes dark), and each
+ * one whose UiEffects name an element carries the same light as it did in the hand, at its own origin. The set is
+ * tiny and read every frame (a missile lives well under a second, a scan every WEAPON_SCAN_FRAMES would light it late),
+ * and at most MISSILE_LIGHT_MAX of them glow at once, so a volley cannot take every slot of the light array.
+ *
  * UiEffects: the player's own equipment list first (it is what the player's item panel shows), then the
  * item's server-object mirror (`uiEffects`, set by updates), then what CreateObject sent (`wireUiEffects`).
  */
@@ -26,6 +34,8 @@ export const WEAPON_INTENSITY = 1.8;
 export const WEAPON_RANGE = 8;
 /** Where the light sits on the held item, in its own space (spike). */
 export const WEAPON_LIGHT_OFFSET = Object.freeze({ x: 0, y: 0.6, z: 0 });
+/** Most missiles in flight that carry a light at once (a volley of arrows must not take all DW_L_MAX slots). */
+export const MISSILE_LIGHT_MAX = 4;
 /** How often the wielded items are looked for (frames). */
 export const WEAPON_SCAN_FRAMES = 15;
 
@@ -69,18 +79,22 @@ const tmpV = new THREE.Vector3();
 
 export class WeaponLightTracker {
   private tracked: Tracked[] = [];
+  /** The light of each glowing missile in flight, by guid (reused frame to frame; dropped when it lands or is deleted). */
+  private readonly missileLights = new Map<number, WorldLight>();
+  private readonly missileSeen = new Set<number>();
   private lastScan = -Infinity;
   /** Scratch reused by every scan. */
   private readonly holders: THREE.Object3D[] = [];
   private readonly held: THREE.Object3D[] = [];
   private readonly heldBy: THREE.Object3D[] = [];
 
-  /** How many glowing weapons were found by the last scan. */
-  get count(): number { return this.tracked.length; }
+  /** How many glowing weapons were found by the last scan, plus the glowing missiles in flight. */
+  get count(): number { return this.tracked.length + this.missileLights.size; }
 
   /** Forget the weapons (lights off, or back to Classic). The next `collect` scans again. */
   reset(): void {
     this.tracked = [];
+    this.missileLights.clear();
     this.lastScan = -Infinity;
   }
 
@@ -139,6 +153,39 @@ export class WeaponLightTracker {
       tmpV.set(WEAPON_LIGHT_OFFSET.x, WEAPON_LIGHT_OFFSET.y, WEAPON_LIGHT_OFFSET.z).applyMatrix4(t.mesh.matrixWorld);
       t.light.x = tmpV.x; t.light.y = tmpV.y; t.light.z = tmpV.z;
       sink.push(t.light);
+    }
+    this.collectMissiles(env, sink);
+  }
+
+  /**
+   * Offer a light for each glowing missile in flight, at its origin. Read every frame (the set is the few
+   * projectiles the object manager is flying), a missile out of the scene or hidden gives none, and the light of one
+   * that is gone is forgotten.
+   */
+  private collectMissiles(env: GfxWorldEnv, sink: { push(l: WorldLight): unknown }): void {
+    const seen = this.missileSeen;
+    seen.clear();
+    let offered = 0;
+    for (const o of env.liveProjectiles() as Iterable<ServerObjectLike>) {
+      if (offered >= MISSILE_LIGHT_MAX) break;
+      const mesh = o.mesh;
+      if (!mesh || !mesh.parent || !mesh.visible) continue;
+      const c = elementLightColor(o.uiEffects ?? o.wireUiEffects);
+      if (!c) continue;
+      let light = this.missileLights.get(o.guid);
+      if (!light) {
+        light = { x: 0, y: 0, z: 0, r: c[0] * WEAPON_INTENSITY, g: c[1] * WEAPON_INTENSITY, b: c[2] * WEAPON_INTENSITY, range: WEAPON_RANGE, w: 1 };
+        this.missileLights.set(o.guid, light);
+      }
+      seen.add(o.guid);
+      mesh.updateWorldMatrix(true, false);
+      tmpV.setFromMatrixPosition(mesh.matrixWorld);
+      light.x = tmpV.x; light.y = tmpV.y; light.z = tmpV.z;
+      sink.push(light);
+      offered++;
+    }
+    if (this.missileLights.size !== seen.size) {
+      for (const guid of this.missileLights.keys()) if (!seen.has(guid)) this.missileLights.delete(guid);
     }
   }
 }
