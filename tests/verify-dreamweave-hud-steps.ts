@@ -41,7 +41,9 @@ const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node'
 
 /**
  * #game-hud after showGame() on origin/main 4ce7f83 and ce61a7b (this file's fixture; see the header). The radar
- * entries (hud-radar through radar-resize-grip) were re-captured for the square radar, the end-of-retail default;
+ * entries (hud-radar through radar-resize-grip, including the four .radar-frame-knob corners) were re-captured for the square
+ * radar, the end-of-retail default, after the floaty frame / overlay strip / bottom-left grip change (the real
+ * build's dump after showGame(), copied from the failing run's received lines);
  * everything else is still the pre-conversion capture.
  */
 const GOLDEN_HUD = [
@@ -67,11 +69,15 @@ const GOLDEN_HUD = [
   '  div#hud-spew-box {position: absolute; top: 20px; left: 287px; width: 450px; height: 72px; overflow: hidden; pointer-events: none; z-index: 1;}',
   '  div#hud-radar {position: absolute; z-index: 11; pointer-events: auto; box-sizing: border-box; background: rgba(10, 16, 24, 0.88); width: 180px; height: 180px; right: 0px; top: 0px;}',
   '    canvas#radar-canvas {position: absolute; left: 0px; top: 0px; width: 180px; height: 180px;}',
-  '    canvas#radar-coord {position: absolute; left: 0px; height: 18px; display: none; background: rgba(0, 0, 0, 0.41); top: 180px; width: 180px;}',
-  '    div#radar-frame-border {position: absolute; left: 0px; top: 0px; right: 0px; bottom: 0px; border: 2px solid #8a7235; box-sizing: border-box; pointer-events: none; z-index: 11;}',
+  '    canvas#radar-coord {position: absolute; left: 0px; height: 18px; display: none; pointer-events: none; z-index: 11; filter: drop-shadow(1px 0 0 #000) drop-shadow(-1px 0 0 #000) drop-shadow(0 1px 0 #000) drop-shadow(0 -1px 0 #000); top: 147px; width: 180px;}',
+  '    div#radar-frame-border {position: absolute; box-sizing: border-box; pointer-events: none; z-index: 11; left: 1px; top: 1px; right: 1px; bottom: 1px; box-shadow: inset 0 0 0 1px #907854, inset 0 0 0 2px #67553b, inset 0 0 0 3px #907854, inset 0 0 0 4px #000000;}',
+  '    div.radar-frame-knob {position: absolute; width: 5px; height: 5px; top: 0px; left: 0px; background: #a38455; box-shadow: inset 1px 1px 0 #b2956a, inset 0 -1px 0 #231e17; pointer-events: none; z-index: 11;}',
+  '    div.radar-frame-knob {position: absolute; width: 5px; height: 5px; top: 0px; right: 0px; background: #a38455; box-shadow: inset 1px 1px 0 #b2956a, inset 0 -1px 0 #231e17; pointer-events: none; z-index: 11;}',
+  '    div.radar-frame-knob {position: absolute; width: 5px; height: 5px; bottom: 0px; left: 0px; background: #a38455; box-shadow: inset 1px 1px 0 #b2956a, inset 0 -1px 0 #231e17; pointer-events: none; z-index: 11;}',
+  '    div.radar-frame-knob {position: absolute; width: 5px; height: 5px; bottom: 0px; right: 0px; background: #a38455; box-shadow: inset 1px 1px 0 #b2956a, inset 0 -1px 0 #231e17; pointer-events: none; z-index: 11;}',
   '    div#radar-lock-button {position: absolute; left: 6px; top: 6px; width: 27px; height: 27px; cursor: pointer; image-rendering: pixelated; z-index: 12;}',
   '    div#radar-drag-button {position: absolute; right: 6px; top: 6px; width: 27px; height: 27px; cursor: move; image-rendering: pixelated; z-index: 12; pointer-events: auto;}',
-  '    div#radar-resize-grip {position: absolute; left: 2px; width: 16px; height: 16px; cursor: nesw-resize; z-index: 12; pointer-events: auto; background: linear-gradient(45deg, #8a7235 0 12%, transparent 12% 26%, #8a7235 26% 38%, transparent 38% 52%, #8a7235 52% 64%, transparent 64%); top: 162px;}',
+  '    div#radar-resize-grip {position: absolute; left: 0px; bottom: 0px; width: 16px; height: 16px; cursor: nesw-resize; z-index: 12; pointer-events: auto; background: linear-gradient(45deg, #8a7235 0 12%, transparent 12% 26%, #8a7235 26% 38%, transparent 38% 52%, #8a7235 52% 64%, transparent 64%);}',
   '  div {position: absolute; top: 32px; left: 10px; background: rgba(10, 10, 30, 0.95); padding: 6px 10px; border: 1px solid #603010; display: none; z-index: 11;}',
   '    canvas {image-rendering: pixelated; width: 120px; height: 18px;}',
   '    canvas {image-rendering: pixelated; width: 220px; height: 18px;}',
