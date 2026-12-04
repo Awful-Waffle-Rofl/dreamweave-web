@@ -20744,7 +20744,10 @@ export class GameUI {
     };
     place(this.combatBar, COMBAT_WINDOW.windowId);
     place(this.spellBarPanelEl, COMBAT_WINDOW.windowId);
-    place(this.radarContainer, RADAR_WINDOW_ID);
+    // The square radar keeps its own position (a stale left/top would put it back off screen on the next drag):
+    // re-apply its persisted geometry clamped on the new screen, as place() does for the disc.
+    if (this.squareRadar) this.squareRadar.applyGeometry();
+    else place(this.radarContainer, RADAR_WINDOW_ID);
     place(this.indicatorsContainer, INDICATORS_WINDOW_ID);
     place(this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window'), TOOLBAR_WINDOW_ID);
     place(this.powerBarContainer, POWERBAR_WINDOW_ID);

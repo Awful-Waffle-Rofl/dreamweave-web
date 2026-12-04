@@ -17,18 +17,41 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
-/** Wheel zoom: deltaY > 0 zooms out (larger radius), < 0 zooms in, 0 unchanged. */
-export function zoomAfterWheel(viewRadius: number, deltaY: number): number {
-  if (deltaY === 0) return viewRadius;
-  const next = deltaY > 0 ? viewRadius * RADAR_ZOOM_STEP : viewRadius / RADAR_ZOOM_STEP;
-  return clamp(next, RADAR_ZOOM_MIN, RADAR_ZOOM_MAX);
+/** Zoom by `notches` wheel notches (signed like deltaY: positive zooms out; fractions for a touchpad), clamped. */
+export function zoomAfterNotches(viewRadius: number, notches: number): number {
+  if (notches === 0 || !Number.isFinite(notches)) return viewRadius;
+  return clamp(viewRadius * RADAR_ZOOM_STEP ** notches, RADAR_ZOOM_MIN, RADAR_ZOOM_MAX);
 }
 
-/** Rotate a world offset into the player's frame (same rotation as blipScreenPosition). */
-function rotateIntoPlayerFrame(dx: number, dz: number, headingRad: number): { rx: number; rz: number } {
-  const cosH = Math.cos(-headingRad);
-  const sinH = Math.sin(-headingRad);
-  return { rx: dx * cosH - dz * sinH, rz: dx * sinH + dz * cosH };
+/** Wheel zoom: deltaY > 0 zooms out (larger radius), < 0 zooms in, 0 unchanged; one step per call. */
+export function zoomAfterWheel(viewRadius: number, deltaY: number): number {
+  return zoomAfterNotches(viewRadius, Math.sign(deltaY));
+}
+
+/**
+ * World offset to canvas px with the heading already turned into cos/sin of -heading and ppm = half / viewRadius
+ * (a per-frame caller hoists both). Writes `out` and returns true, or returns false (out untouched) outside the
+ * square [0, 2*half]. Allocation-free.
+ */
+export function projectBlipRotatedInto(
+  out: { x: number; y: number }, dx: number, dz: number,
+  cosNegH: number, sinNegH: number, ppm: number, half: number,
+): boolean {
+  const rx = dx * cosNegH - dz * sinNegH;
+  const rz = dx * sinNegH + dz * cosNegH;
+  const x = half + rx * ppm;
+  const y = half + rz * ppm;
+  if (x < 0 || x > 2 * half || y < 0 || y > 2 * half) return false;
+  out.x = x;
+  out.y = y;
+  return true;
+}
+
+/** projectBlip writing into `out` (true when inside the square). Allocation-free. */
+export function projectBlipInto(
+  out: { x: number; y: number }, dx: number, dz: number, headingRad: number, viewRadius: number, half: number,
+): boolean {
+  return projectBlipRotatedInto(out, dx, dz, Math.cos(-headingRad), Math.sin(-headingRad), half / viewRadius, half);
 }
 
 /**
@@ -38,12 +61,8 @@ function rotateIntoPlayerFrame(dx: number, dz: number, headingRad: number): { rx
 export function projectBlip(
   dx: number, dz: number, headingRad: number, viewRadius: number, half: number,
 ): { x: number; y: number } | null {
-  const { rx, rz } = rotateIntoPlayerFrame(dx, dz, headingRad);
-  const ppm = half / viewRadius;
-  const x = half + rx * ppm;
-  const y = half + rz * ppm;
-  if (x < 0 || x > 2 * half || y < 0 || y > 2 * half) return null;
-  return { x, y };
+  const out = { x: 0, y: 0 };
+  return projectBlipInto(out, dx, dz, headingRad, viewRadius, half) ? out : null;
 }
 
 /** Feed range so the feed's circle covers the square's corners. */
@@ -51,15 +70,28 @@ export function feedRangeFor(viewRadius: number): number {
   return viewRadius * Math.SQRT2;
 }
 
+/** compassEdgePoint writing into `out`. Allocation-free. */
+export function compassEdgeInto(
+  out: { x: number; y: number }, dirEast: number, dirSouth: number, headingRad: number, half: number, inset: number,
+): void {
+  const cosH = Math.cos(-headingRad);
+  const sinH = Math.sin(-headingRad);
+  const rx = dirEast * cosH - dirSouth * sinH;
+  const rz = dirEast * sinH + dirSouth * cosH;
+  const m = Math.max(Math.abs(rx), Math.abs(rz));
+  if (m === 0) { out.x = half; out.y = half; return; }
+  const t = (half - inset) / m;
+  out.x = half + rx * t;
+  out.y = half + rz * t;
+}
+
 /** Where the ray from the centre toward a world direction meets the square inset by `inset` px. */
 export function compassEdgePoint(
   dirEast: number, dirSouth: number, headingRad: number, half: number, inset: number,
 ): { x: number; y: number } {
-  const { rx, rz } = rotateIntoPlayerFrame(dirEast, dirSouth, headingRad);
-  const m = Math.max(Math.abs(rx), Math.abs(rz));
-  if (m === 0) return { x: half, y: half };
-  const t = (half - inset) / m;
-  return { x: half + rx * t, y: half + rz * t };
+  const out = { x: 0, y: 0 };
+  compassEdgeInto(out, dirEast, dirSouth, headingRad, half, inset);
+  return out;
 }
 
 /**

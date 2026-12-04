@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { blipScreenPosition } from '../packages/renderer/src/ui/RadarBlips.js';
 import {
-  projectBlip, feedRangeFor, zoomAfterWheel, compassEdgePoint, resizeFromBottomLeft,
+  projectBlip, projectBlipInto, projectBlipRotatedInto, feedRangeFor, zoomAfterWheel, zoomAfterNotches, compassEdgePoint,
+  compassEdgeInto, resizeFromBottomLeft,
 } from '../packages/renderer/src/ui/radar/RadarView.js';
 
 describe('square radar view math', () => {
@@ -49,5 +50,36 @@ describe('square radar view math', () => {
     const off = resizeFromBottomLeft({ left: 2000, top: 0, size: 180 }, 0, 0, 1920, 1080);
     expect(off.left + off.size).toBeLessThanOrEqual(1920);
     expect(resizeFromBottomLeft({ left: 100, top: 0, size: 180 }, -300, 0, 1920, 1080).left).toBeGreaterThanOrEqual(0);
+  });
+
+  it('zoomAfterNotches: whole notches multiply by 1.15^n, fractions interpolate, clamps, 0 and NaN are no-ops', () => {
+    expect(zoomAfterNotches(75, 1)).toBeCloseTo(86.25, 9);
+    expect(zoomAfterNotches(75, -2)).toBeCloseTo(75 / 1.15 ** 2, 9);
+    expect(zoomAfterNotches(75, 0.1) ** 10 / 75 ** 10).toBeCloseTo(1.15, 6);
+    expect(zoomAfterNotches(199, 3)).toBe(200);
+    expect(zoomAfterNotches(10.5, -3)).toBe(10);
+    expect(zoomAfterNotches(75, 0)).toBe(75);
+    expect(zoomAfterNotches(75, NaN)).toBe(75);
+    expect(zoomAfterWheel(75, 500)).toBeCloseTo(86.25, 9); // one step whatever the magnitude
+  });
+
+  it('the Into variants equal the object-returning functions (and leave out untouched when outside)', () => {
+    const out = { x: -1, y: -1 };
+    for (const [dx, dz, h] of [[10, -20, 0], [-30, 5, 1.6], [12.7, 40.2, 3.8], [0, -74, 6.2], [200, 200, 0.3]]) {
+      const p = projectBlip(dx, dz, h, 75, 60);
+      const ok = projectBlipInto(out, dx, dz, h, 75, 60);
+      expect(ok).toBe(p !== null);
+      if (p) expect(out).toEqual(p);
+      const ok2 = projectBlipRotatedInto(out, dx, dz, Math.cos(-h), Math.sin(-h), 60 / 75, 60);
+      expect(ok2).toBe(p !== null);
+      if (p) { expect(out.x).toBeCloseTo(p.x, 9); expect(out.y).toBeCloseTo(p.y, 9); }
+    }
+    const keep = { x: 7, y: 8 };
+    expect(projectBlipInto(keep, 500, 0, 0, 75, 60)).toBe(false);
+    expect(keep).toEqual({ x: 7, y: 8 });
+    for (const [e, s, h] of [[0, -1, 0], [1, 0, 2.2], [0, 1, 4], [-1, 0, 5.5]]) {
+      compassEdgeInto(out, e, s, h, 90, 7);
+      expect(out).toEqual(compassEdgePoint(e, s, h, 90, 7));
+    }
   });
 });

@@ -148,11 +148,27 @@ describe('SquareRadar zoom', () => {
     expect(h.radar.viewRadius).toBeCloseTo(75 / 1.15, 9);
   });
 
+  it('a touchpad stream (ten events of deltaY 10) zooms about one notch, not 1.15^10; a mouse notch is exactly x1.15', () => {
+    const pad = build();
+    for (let i = 0; i < 10; i++) pad.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 10, cancelable: true, bubbles: true }));
+    expect(pad.radar.viewRadius).toBeCloseTo(75 * 1.15, 6);
+    expect(pad.radar.viewRadius).toBeLessThan(75 * 1.2);
+    const mouse1 = build();
+    mouse1.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true, bubbles: true }));
+    expect(mouse1.radar.viewRadius).toBeCloseTo(75 * 1.15, 12);
+    const zero = build();
+    const ev = new WheelEvent('wheel', { deltaY: 0, cancelable: true, bubbles: true });
+    zero.radar.canvas.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true); // still consumed
+    expect(zero.radar.viewRadius).toBe(75);
+    expect(zero.storage.getItem(RADAR_ZOOM_STORAGE_KEY)).toBeNull();
+  });
+
   it('clamps at 10 and 200 m', () => {
     const h = build();
-    for (let i = 0; i < 40; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 1, cancelable: true, bubbles: true }));
+    for (let i = 0; i < 40; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true, bubbles: true }));
     expect(h.radar.viewRadius).toBe(200);
-    for (let i = 0; i < 80; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, cancelable: true, bubbles: true }));
+    for (let i = 0; i < 80; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true, bubbles: true }));
     expect(h.radar.viewRadius).toBe(10);
   });
 
@@ -354,6 +370,34 @@ describe('SquareRadar draw: hit-testing against what was drawn', () => {
     expect(h.selected).toEqual([11, 11]);
   });
 
+  it('a dot at the centre is drawn at the sprite offset (centre - 3 retail px)', () => {
+    const h = build();
+    h.radar.draw(frame({ dots: [dot({ guid: 1, dx: 0, dz: 0 })] }));
+    const d = h.ctx.of('drawImage')[0]!;
+    expect([d[2], d[3]]).toEqual([87, 87]);
+    setDpr(2);
+    h.ctx.ops.length = 0;
+    h.radar.draw(frame({ dots: [dot({ guid: 1, dx: 0, dz: 0 })] }));
+    const d2 = h.ctx.of('drawImage')[0]!;
+    expect([d2[2], d2[3]]).toEqual([180 - 6, 180 - 6]); // sprite scale 2: offset 3 * 2
+  });
+
+  it('dots more than 5 m above or below use a different (dimmed) sprite', () => {
+    const h = build();
+    h.radar.draw(frame({ dots: [dot({ guid: 1, dx: 10, dz: 0, dy: 0 }), dot({ guid: 2, dx: -10, dz: 0, dy: 9 })] }));
+    const [a, b] = h.ctx.of('drawImage');
+    expect(a![1]).not.toBe(b![1]);
+  });
+
+  it('a getBoundingClientRect at half scale (HUD downscaled) still hits the right guid', () => {
+    const h = build();
+    h.radar.canvas.getBoundingClientRect = () => ({ left: 100, top: 50, width: 90, height: 90, right: 190, bottom: 140, x: 100, y: 50, toJSON: () => ({}) }) as DOMRect;
+    h.radar.draw(frame({ dots: [dot({ guid: 21, dx: 30, dz: -20 }), dot({ guid: 22, dx: -30, dz: 20 })] }));
+    // css (126, 66) -> client (100 + 63, 50 + 33)
+    h.radar.canvas.dispatchEvent(mouse('mouseup', 163, 83));
+    expect(h.selected).toEqual([21]);
+  });
+
   it('the window size is untouched by the dpr: CSS size stays 180', () => {
     const h = build();
     setDpr(2);
@@ -401,7 +445,7 @@ describe('SquareRadar draw: no per-frame allocation, ordering, content', () => {
     const first = dotCalls(h.ctx)[0]!;
     expect(first.length).toBe(4); // op name, image, x, y: no size argument
     h.ctx.ops.length = 0;
-    for (let i = 0; i < 6; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, cancelable: true, bubbles: true }));
+    for (let i = 0; i < 6; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true, bubbles: true }));
     h.radar.draw(f);
     const second = dotCalls(h.ctx)[0]!;
     expect(second[1]).toBe(first[1]);
@@ -461,7 +505,7 @@ describe('SquareRadar draw: no per-frame allocation, ordering, content', () => {
     expect(h.ctx.of('setLineDash')[0]![1]).not.toEqual([]);
     h.ctx.ops.length = 0;
     // zoomed in far enough that the ring lies beyond the corners
-    for (let i = 0; i < 20; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, cancelable: true, bubbles: true }));
+    for (let i = 0; i < 20; i++) h.radar.canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true, bubbles: true }));
     h.radar.draw(frame({ ringMeters: 75 }));
     expect(h.ctx.of('arc').length).toBe(0);
   });

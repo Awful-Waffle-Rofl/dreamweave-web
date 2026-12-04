@@ -423,8 +423,8 @@ export interface EraClientRules {
   radarVisibility: 'eor' | 'ac1999';
   /**
    * Whether the radar is the square, resizable, zoomable window (ui/radar/SquareRadar.ts). End of
-   * retail ('eor'): yes, the DreamWeave radar redesign. The 1999 client.exe keeps its round 120 px
-   * radar exactly (RadarUI_Update @ 0x527fc0): false.
+   * retail ('eor'): yes, the DreamWeave radar redesign. The classic eras and the 1999 client.exe keep
+   * the round 120 px radar exactly (1999: RadarUI_Update @ 0x527fc0): false.
    */
   squareRadar: boolean;
   /**
@@ -1457,9 +1457,10 @@ const AC1999_CLIENT_RULES: EraClientRules = Object.freeze({
 
 /**
  * The classic (Dark Majesty) eras: end of retail's rules (they run its exe) except the world's
- * Landscape Detail Textures, the pre-ToD option Jake asked for (webac#23, EraWorldRules.CLASSIC_WORLD_RULES).
+ * Landscape Detail Textures, the pre-ToD option Jake asked for (webac#23, EraWorldRules.CLASSIC_WORLD_RULES), and
+ * the radar: the square radar is end of retail's ('eor') alone, the classic eras keep the round disc.
  */
-const CLASSIC_CLIENT_RULES: EraClientRules = Object.freeze({ ...EOR_CLIENT_RULES, world: CLASSIC_WORLD_RULES });
+const CLASSIC_CLIENT_RULES: EraClientRules = Object.freeze({ ...EOR_CLIENT_RULES, squareRadar: false, world: CLASSIC_WORLD_RULES });
 
 /**
  * Every optionsSettings key some era defaults differently (EraClientRules.optionDefaults): these

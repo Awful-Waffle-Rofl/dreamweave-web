@@ -60,6 +60,14 @@ describe('square radar wiring in GameUI', () => {
     expect(eraClientRules(eraProfile('ac1999-retail')).squareRadar).toBe(false);
   });
 
+  it('a classic (Dark Majesty) profile gets the round disc: the square radar is end of retail alone', () => {
+    expect(eraClientRules(eraProfile('classic-dereth')).squareRadar).toBe(false);
+    const { q } = makeUI(eraClientRules(eraProfile('classic-dereth')));
+    expect(q('#radar-resize-grip')).toBeNull();
+    expect(q('#radar-compass-n')).toBeTruthy();
+    expect(q('#hud-radar')!.style.width).toBe('120px');
+  });
+
   it('end of retail builds the square window at the upper right with a grip, and no disc art or DOM compass', () => {
     const { ui, q } = makeUI();
     const root = q('#hud-radar')!;
@@ -121,6 +129,24 @@ describe('square radar wiring in GameUI', () => {
     expect(q('#hud-radar')!.style.width).toBe('240px');
   });
 
+  it('a browser resize re-clamps the square radar on screen, and its next drag starts from the clamped place', () => {
+    const { ui, q } = makeUI();
+    ui.persistFloatyWindowGeometry(14, { x: 800, y: 0, w: 180, h: 198 });
+    ui.squareRadar.applyGeometry();
+    expect(q('#hud-radar')!.style.left).toBe('800px');
+    domWindow.innerWidth = 900;
+    try {
+      ui.reclampFloatyWindowsToScreen();
+      expect(q('#hud-radar')!.style.left).toBe('720px');
+      q('#radar-drag-button')!.dispatchEvent(mouse('mousedown', 500, 300));
+      domWindow.document.dispatchEvent(mouse('mousemove', 490, 300));
+      domWindow.document.dispatchEvent(mouse('mouseup', 490, 300));
+      expect(q('#hud-radar')!.style.left).toBe('710px');
+    } finally {
+      domWindow.innerWidth = 1024;
+    }
+  });
+
   it('the zoom persists in localStorage under dw.radar.viewRadius', () => {
     const { q } = makeUI();
     q('#radar-canvas')!.dispatchEvent(new domWindow.WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
@@ -139,6 +165,22 @@ describe('square radar wiring in GameUI', () => {
     expect(ui.radarObjectUnderMouse(10, 10)).toBe(0);
     q('#radar-canvas')!.dispatchEvent(mouse('mouseup', 90 + 36, 90 - 24));
     expect(clicked).toEqual([0x50001234]);
+  });
+
+  it('the strip stays hidden with Show Coordinates off, and when the era has no radar coordinates', () => {
+    const off = makeUI();
+    off.ui.optionsSettings.showCoordinatesByTheRadar = false;
+    off.ui.setPlayerMapCell(1019, 1019, true);
+    off.ui.updateHUD();
+    expect(off.q('#radar-coord')!.style.display).toBe('none');
+    off.ui.optionsSettings.showCoordinatesByTheRadar = true;
+    off.ui.updateHUD();
+    expect(off.q('#radar-coord')!.style.display).not.toBe('none');
+    const noFeature = makeUI();
+    noFeature.ui.setUnsupportedFeatures(new Set(['radarCoordinates']));
+    noFeature.ui.setPlayerMapCell(1019, 1019, true);
+    noFeature.ui.updateHUD();
+    expect(noFeature.q('#radar-coord')!.style.display).toBe('none');
   });
 
   it('the coordinate strip shows the InqPlayerCoords text outdoors and hides indoors', () => {

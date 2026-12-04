@@ -3,22 +3,24 @@
  * replaces the 120 px DAT disc. It owns its DOM (frame, canvas, coordinate strip, padlock, move
  * icon, resize grip), its zoom (persisted) and the per-frame draw; GameUI feeds it a frame.
  *
- * Performance: draw() runs every frame and allocates nothing. Blips are projected inline (one
- * cos/sin per frame, no result objects; pinned equal to RadarView.projectBlip by a test), dots
- * and compass letters are cached sprites (one drawImage each), the hit list is a reused array
- * of reused records, and the canvas backing store is reallocated only when the window size or
- * devicePixelRatio changes. Everything is drawn in device pixels with an identity transform, so
+ * Performance: draw() runs every frame and allocates nothing in steady state (the first frame, a
+ * size or devicePixelRatio change, and a colour/shape not seen before build their sprites and
+ * canvas). Blips are projected with RadarView's allocation-free projectBlipRotatedInto (cos/sin
+ * hoisted once per frame), dots and compass letters are cached sprites (one drawImage each),
+ * the hit list is a reused array of reused records, the dungeon view is one reused object, and
+ * the canvas backing store is reallocated only when the window size or devicePixelRatio changes. Everything is drawn in device pixels with an identity transform, so
  * dots stay a fixed screen size at every zoom (they scale with devicePixelRatio only).
  */
 import {
   RadarBlipShape, nearestBlipUnderMouse, RADAR_PLAYER_MARKER_CSS, type RadarDot,
 } from '../RadarBlips.js';
 import { clampWindowPosition, type FloatyWindowState } from '../FloatyWindowModel.js';
+import { wheelNotches } from '../wheelScroll.js';
 import { RadarSprites } from './RadarSprites.js';
-import type { DungeonRadarLayer } from './DungeonRadarLayer.js';
+import type { DungeonRadarLayer, DungeonRadarView } from './DungeonRadarLayer.js';
 import {
   RADAR_SIZE_DEFAULT, RADAR_SIZE_MAX, RADAR_SIZE_MIN, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN,
-  resizeFromBottomLeft, zoomAfterWheel,
+  compassEdgeInto, projectBlipRotatedInto, resizeFromBottomLeft, zoomAfterNotches,
 } from './RadarView.js';
 
 /** localStorage key of the persisted view radius (the scope, when given, is appended like the floaty-geometry key). */
@@ -116,9 +118,10 @@ export class SquareRadar {
 
   private readonly hits: Hit[] = [];
   private hoverGuid = 0;
-  // Scratch for the inline compass edge point (no result object per call).
-  private edgeX = 0;
-  private edgeY = 0;
+  // Scratch results for projectBlipRotatedInto / compassEdgeInto, and the dungeon layer's view (reused every frame).
+  private readonly proj = { x: 0, y: 0 };
+  private readonly edge = { x: 0, y: 0 };
+  private readonly dungeonView: DungeonRadarView = { px: 0, py: 0, pz: 0, headingRad: 0, ppm: 0, half: 0, dpr: 1 };
 
   constructor(host: HTMLElement, deps: SquareRadarDeps) {
     this.deps = deps;
@@ -304,7 +307,8 @@ export class SquareRadar {
     // Consumed: the wheel over the radar zooms the radar, never the camera. Zoom works while locked.
     e.preventDefault();
     e.stopPropagation();
-    const next = zoomAfterWheel(this.zoom, e.deltaY);
+    // wheelNotches: one physical click is one notch in every browser, a touchpad stream a fraction per event.
+    const next = zoomAfterNotches(this.zoom, wheelNotches(e));
     if (next === this.zoom) return;
     this.zoom = next;
     try { this.deps.storage.setItem(this.zoomKey, String(next)); } catch { /* storage blocked: session-only */ }
@@ -344,7 +348,7 @@ export class SquareRadar {
   };
 
   private beginMove(e: MouseEvent): void {
-    if (this.locked || this.deps.isLocked()) return;
+    if (this.deps.isLocked()) return;
     e.preventDefault();
     e.stopPropagation();
     const ps = this.pointerScale();
@@ -380,7 +384,7 @@ export class SquareRadar {
   }
 
   private beginResize(e: MouseEvent): void {
-    if (this.locked || this.deps.isLocked()) return;
+    if (this.deps.isLocked()) return;
     e.preventDefault();
     e.stopPropagation();
     const ps = this.pointerScale();
@@ -449,17 +453,6 @@ export class SquareRadar {
     }
   }
 
-  /** Inline compassEdgePoint into this.edgeX/edgeY (equal to RadarView.compassEdgePoint; pinned by a test). */
-  private edgePoint(dirEast: number, dirSouth: number, cosH: number, sinH: number, half: number, inset: number): void {
-    const rx = dirEast * cosH - dirSouth * sinH;
-    const rz = dirEast * sinH + dirSouth * cosH;
-    const m = Math.max(Math.abs(rx), Math.abs(rz));
-    if (m === 0) { this.edgeX = half; this.edgeY = half; return; }
-    const t = (half - inset) / m;
-    this.edgeX = half + rx * t;
-    this.edgeY = half + rz * t;
-  }
-
   draw(f: SquareRadarFrame): void {
     if (this.disposed) return;
     const dpr = window.devicePixelRatio || 1;
@@ -486,7 +479,9 @@ export class SquareRadar {
     // 1. dungeon map under everything (its own save/restore and transform).
     const dg = f.dungeon;
     if (dg) {
-      dg.layer.draw(ctx, { px: dg.px, py: dg.py, pz: dg.pz, headingRad: heading, ppm, half, dpr });
+      const v = this.dungeonView;
+      v.px = dg.px; v.py = dg.py; v.pz = dg.pz; v.headingRad = heading; v.ppm = ppm; v.half = half; v.dpr = dpr;
+      dg.layer.draw(ctx, v);
     }
 
     // 2. field-of-view wedge: two faint lines from the centre, always pointing up, to the square's edge.
@@ -517,14 +512,13 @@ export class SquareRadar {
     const dots = f.dots;
     const sel = f.selectedGuid;
     const off = 3 * scale;
+    const proj = this.proj;
     const sprites = this.sprites;
     for (let i = 0; i < dots.length; i++) {
       const dot = dots[i]!;
-      const rx = dot.dx * cosH - dot.dz * sinH;
-      const rz = dot.dx * sinH + dot.dz * cosH;
-      const x = half + rx * ppm;
-      const y = half + rz * ppm;
-      if (x < 0 || x > size || y < 0 || y > size) continue;
+      if (!projectBlipRotatedInto(proj, dot.dx, dot.dz, cosH, sinH, ppm, half)) continue;
+      const x = proj.x;
+      const y = proj.y;
       const dy = dot.dy ?? 0;
       const dx = Math.round(x * dpr) - off;
       const dyp = Math.round(y * dpr) - off;
@@ -548,10 +542,10 @@ export class SquareRadar {
     const inset = LETTER_BOX / 2;
     const lbox = Math.max(1, Math.ceil(LETTER_BOX * dpr));
     for (let i = 0; i < 4; i++) {
-      this.edgePoint(LETTER_EAST[i]!, LETTER_SOUTH[i]!, cosH, sinH, half, inset);
+      compassEdgeInto(this.edge, LETTER_EAST[i]!, LETTER_SOUTH[i]!, heading, half, inset);
       ctx.drawImage(
         this.letterSprites[i]!,
-        Math.round(this.edgeX * dpr - lbox / 2), Math.round(this.edgeY * dpr - lbox / 2),
+        Math.round(this.edge.x * dpr - lbox / 2), Math.round(this.edge.y * dpr - lbox / 2),
       );
     }
   }
