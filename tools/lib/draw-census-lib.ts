@@ -315,7 +315,7 @@ export interface CensusResult {
   poses: 'rig' | 'recorded';
   serverObjects: { modeled: boolean; fixture: string | null; count: number };
   notModeled: string[];
-  calibration: { file: string; recordedAtCommit: string; ageCommits: number | null; preset: CensusPreset; ldd: number; warn: string | null } | null;
+  calibration: { file: string; recordedAtCommit: string; since: string | null; ageCommits: number | null; preset: CensusPreset; ldd: number; warn: string | null } | null;
   rows: RowResult[];
 }
 
@@ -467,6 +467,37 @@ export const CALIBRATION_STALE_COMMITS = 50;
 
 /** Paths whose commits age a calibration (the census, its world wiring, and the renderer it mirrors). */
 export const CALIBRATION_AGE_PATHS = ['packages/renderer', 'tools/lib/draw-census', 'tools/lib/draw-census-lib.ts', 'tools/draw-census.ts'];
+
+/**
+ * When a calibration record was taken, as an ISO time: `calibratedAt` (written by --calibrate since 2026-12-03),
+ * else the live recording's `recordedAt`; null when neither parses.
+ */
+export function calibrationSince(rec: { calibratedAt?: string; recordedAt?: string }): string | null {
+  for (const t of [rec.calibratedAt, rec.recordedAt]) {
+    if (typeof t === 'string' && Number.isFinite(Date.parse(t))) return new Date(Date.parse(t)).toISOString();
+  }
+  return null;
+}
+
+/**
+ * git arguments that count the commits on HEAD touching CALIBRATION_AGE_PATHS committed after `since`. Aged by
+ * TIME, not by ancestry: the record's census commit is a PR-branch commit, and this repo squash-merges, so that
+ * commit is never an ancestor of main (the first record, 3b6dbb9, was lost to #160's squash that way). The committer
+ * date counts: a squash merge or a rebase stamps a fresh one, so it can only age a record sooner, never hide a
+ * commit. History is near-linear here; `--since` stops walking a line at its first older commit, which on a
+ * merge-heavy history could under-count.
+ */
+export function calibrationAgeGitArgs(since: string, paths: readonly string[] = CALIBRATION_AGE_PATHS): string[] {
+  return ['rev-list', '--count', `--since=${since}`, 'HEAD', '--', ...paths];
+}
+
+/** The census run's calibration warning for an age (null age: the count could not be taken). */
+export function calibrationAgeWarn(age: number | null, since: string | null): string | null {
+  if (since === null) return 'calibration record has no readable calibratedAt / recordedAt time: recalibrate (tools/draw-census-live.ts, then --calibrate)';
+  if (age === null) return `could not count commits since the calibration (${since}): git unavailable or not a repository`;
+  if (age > CALIBRATION_STALE_COMMITS) return `calibration is ${age} renderer/census commits old (over ${CALIBRATION_STALE_COMMITS}): recalibrate (tools/draw-census-live.ts, then --calibrate)`;
+  return null;
+}
 
 /** tools/draw-census-live.ts output schema. 2 added `config` (the page's effective Config rows) and `effective`. */
 export const LIVE_RECORDING_SCHEMA = 2;

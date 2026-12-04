@@ -1,8 +1,9 @@
 {
- "liveLabel": "a9b4-2026-12-03b",
- "liveCommit": "3ab77ace3ff1eeb5df0d298acc161fe2c3d951be",
- "recordedAt": "2026-12-03T20:47:50.088Z",
- "censusCommit": "3b6dbb9ed8c52eec14a5ac6778b4a92d838b7356",
+ "liveLabel": "a9b4-2026-12-03c",
+ "liveCommit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
+ "recordedAt": "2026-12-03T23:18:23.534Z",
+ "calibratedAt": "2026-12-03T23:19:16.184Z",
+ "censusCommit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
  "passed": true,
  "preset": "classic",
  "ldd": 8,
