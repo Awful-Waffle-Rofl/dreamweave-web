@@ -10,8 +10,12 @@
  *    `a` / `b`), so an angled wall keeps its true angle;
  *  - a draw tests each tile's bounds against the view's bounding circle and issues at most 4 canvas calls per
  *    shown layer per tile in view (the canvas clips what falls outside the square; no per-cell test runs);
- *  - a draw sets ONE canvas transform (translate to the centre, scale, rotate, translate to the player),
- *    so no point is projected in JS, and allocates nothing (reused lists).
+ *  - a vector draw sets ONE canvas transform (translate to the centre, scale, rotate, translate to the player),
+ *    so no point is projected in JS, and allocates nothing (reused lists);
+ *  - `draw` (the radar's per-frame call) does not run the vector draw each frame: it renders the map north-up into an
+ *    offscreen bitmap centred on an anchor and blits that bitmap with ONE drawImage under the same one transform. The
+ *    bitmap is re-rendered only when the zoom, size, dpr, shown layers or tint key change, or when the player has moved
+ *    so far from the anchor that the view square could reach the bitmap's edge (BITMAP_MARGIN of slack).
  *
  * Screen convention is projectBlip's (ui/radar/RadarView.ts): dx east, dz SOUTH, heading in compass radians
  * (0 = north, clockwise). Landblock-local y is north, so dz = -(y - py).
@@ -33,6 +37,29 @@ export interface DungeonRadarView {
   /** Device pixels per CSS px. */
   dpr: number;
 }
+
+/** The offscreen map bitmap: a canvas, or anything with a size and a 2D context. */
+export interface BitmapLike {
+  width: number;
+  height: number;
+  getContext(kind: '2d'): CanvasRenderingContext2D | null;
+}
+export type MakeBitmap = (w: number, h: number) => BitmapLike;
+
+/** The default bitmap: an OffscreenCanvas where there is one, else a canvas element. */
+export const defaultMakeBitmap: MakeBitmap = (w, h) => {
+  if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(w, h) as unknown as BitmapLike;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
+};
+
+/** The bitmap covers this many times the view circle's radius (the player can move (margin - 1) x the radius before a re-render). */
+export const BITMAP_MARGIN = 1.25;
+/** The bitmap's largest side (device px): a bigger cover is rendered at a lower resolution. */
+export const BITMAP_MAX_SIDE = 2048;
+/** The tint key of the bitmap: draw z in this many metres per step (stairs and ramps re-render once per step, not per frame). */
+export const BITMAP_TINT_STEP_M = 0.5;
 
 /** Tile side (m): cells are merged into one Path2D per tile, layer and kind. */
 const TILE = 48;
@@ -104,11 +131,37 @@ export class DungeonRadarLayer {
   private cellIter: Iterator<DungeonMapCell> | null;
   private readonly layerSlot: Map<number, number>;
 
+  // The map bitmap (see `draw`): the offscreen canvas, its 2D context and what it was rendered for.
+  private bmp: BitmapLike | null = null;
+  private bmpCtx: CanvasRenderingContext2D | null = null;
+  /** The anchor the bitmap is centred on (landblock metres) and the metres its half side covers. */
+  private bmpAx = 0;
+  private bmpAy = 0;
+  private bmpCoverM = 0;
+  /** Bitmap px per metre (the view's device px per metre, or less when the cap lowered the resolution). */
+  private bmpPpm = 1;
+  private bmpPpmView = Number.NaN;
+  private bmpHalfView = Number.NaN;
+  private bmpDpr = Number.NaN;
+  private bmpTintKey = Number.NaN;
+  private bmpShownVersion = -1;
+  private bmpHasContent = false;
+  /** Bumped when the set of shown layers changes (a perf and correctness probe: it invalidates the bitmap). */
+  private shownVersion = 0;
+  /** How many times the bitmap was rendered (a perf probe for tests). */
+  bitmapRenders = 0;
+
   /**
    * `deferBake` leaves the cells unbaked: the caller runs `bakeStep` until it returns true (the radar bakes a big dungeon
-   * in time slices). A layer is not meant to be drawn before that; without `deferBake` the constructor bakes everything.
+   * in time slices). A layer is not meant to be drawn before that (an unbaked layer draws by vector, uncached); without
+   * `deferBake` the constructor bakes everything. `makeBitmap` makes the offscreen map bitmap (tests inject a fake).
    */
-  constructor(private readonly map: DungeonMap, private readonly makePath: () => Path2DLike = () => new Path2D(), deferBake = false) {
+  constructor(
+    private readonly map: DungeonMap,
+    private readonly makePath: () => Path2DLike = () => new Path2D(),
+    deferBake = false,
+    private readonly makeBitmap: MakeBitmap = defaultMakeBitmap,
+  ) {
     this.landblock = map.landblock;
     this.layerList = [...map.layers.keys()];
     this.layerSlot = new Map(this.layerList.map((l, i) => [l, i]));
@@ -186,11 +239,94 @@ export class DungeonRadarLayer {
   }
 
   /**
-   * Draws the map for `view`; the caller's transform, styles and line width come back exactly (the draw is
-   * wrapped in save / restore, and touches nothing when no tile is in view). Returns the number of (tile, layer)
-   * groups drawn (tiles whose bounds reach the view circle, on a shown layer); each costs at most 4 canvas calls.
+   * The radar's per-frame draw: blits the cached map bitmap with one drawImage (and re-renders it by vector first when the
+   * zoom, size, dpr, shown layers or 0.5 m tint step changed, or the view square could now reach the bitmap's edge). The
+   * caller's transform and styles come back exactly (save / restore). Returns 1 when the map was drawn, 0 when no
+   * tile of a shown layer reaches the view (nothing is touched then).
    */
   draw(ctx: CanvasRenderingContext2D, view: DungeonRadarView): number {
+    if (this.cellIter !== null) return this.drawVector(ctx, view); // still baking: nothing to cache yet
+    const { px, py, pz, headingRad, ppm, half, dpr } = view;
+    this.syncTint(pz);
+    const rv = (half / ppm) * Math.SQRT2; // the view square's bounding circle (metres)
+    const tintKey = Math.round(pz / BITMAP_TINT_STEP_M);
+    if (
+      !this.bmp || ppm !== this.bmpPpmView || half !== this.bmpHalfView || dpr !== this.bmpDpr
+      || tintKey !== this.bmpTintKey || this.shownVersion !== this.bmpShownVersion
+      || Math.max(Math.abs(px - this.bmpAx), Math.abs(py - this.bmpAy)) + rv > this.bmpCoverM
+    ) this.renderBitmap(view, tintKey, rv);
+    const bmp = this.bmp;
+    if (!bmp || !this.bmpHasContent) return 0;
+
+    // One drawImage under one transform: bitmap px (north-up, centred on the anchor) -> device px, the composition of the
+    // bitmap's map-to-pixel mapping (i = hB + pB (x - ax), j = hB - pB (y - ay)) and the vector draw's map-to-device one.
+    const cos = Math.cos(headingRad); const sin = Math.sin(headingRad);
+    const s = ppm * dpr;
+    const a = s * cos; const b = -s * sin; const c = -s * sin; const d = -s * cos;
+    const pB = this.bmpPpm;
+    const cover = this.bmpCoverM;
+    const dx = this.bmpAx - px; const dy = this.bmpAy - py;
+    ctx.save();
+    ctx.setTransform(
+      a / pB, b / pB, -c / pB, -d / pB,
+      half * dpr + a * dx + c * dy + (c - a) * cover,
+      half * dpr + b * dx + d * dy + (d - b) * cover,
+    );
+    ctx.drawImage(bmp as unknown as CanvasImageSource, 0, 0);
+    ctx.restore();
+    return 1;
+  }
+
+  /** Renders the map north-up into the bitmap, centred on the view's player, covering BITMAP_MARGIN x the view circle. */
+  private renderBitmap(view: DungeonRadarView, tintKey: number, rv: number): void {
+    const { px, py, pz, ppm, half, dpr } = view;
+    this.bitmapRenders++;
+    const wantCover = rv * BITMAP_MARGIN;
+    let pB = ppm * dpr;
+    let side = Math.max(1, Math.ceil(2 * wantCover * pB));
+    if (side > BITMAP_MAX_SIDE) { side = BITMAP_MAX_SIDE; pB = side / (2 * wantCover); }
+    if (!this.bmp) {
+      this.bmp = this.makeBitmap(side, side);
+      this.bmpCtx = this.bmp.getContext('2d');
+    } else if (this.bmp.width !== side || this.bmp.height !== side) {
+      this.bmp.width = side; this.bmp.height = side; // resizing clears and may drop the context state
+    }
+    this.bmpAx = px; this.bmpAy = py;
+    this.bmpPpm = pB;
+    this.bmpCoverM = side / 2 / pB;
+    this.bmpPpmView = ppm; this.bmpHalfView = half; this.bmpDpr = dpr;
+    this.bmpTintKey = tintKey; this.bmpShownVersion = this.shownVersion;
+    const g = this.bmpCtx;
+    this.bmpHasContent = false;
+    if (!g) return;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, side, side);
+    this.bmpView.px = px; this.bmpView.py = py; this.bmpView.pz = pz; this.bmpView.headingRad = 0;
+    this.bmpView.ppm = pB; this.bmpView.half = side / 2; this.bmpView.dpr = 1;
+    this.bmpHasContent = this.drawVector(g, this.bmpView) > 0;
+  }
+  private readonly bmpView: DungeonRadarView = { px: 0, py: 0, pz: 0, headingRad: 0, ppm: 1, half: 1, dpr: 1 };
+
+  /** Frees the map bitmap (the layer stays usable: the next draw makes it again). Called when the layer is released. */
+  dispose(): void {
+    const b = this.bmp;
+    if (b) { b.width = 0; b.height = 0; }
+    this.bmp = null;
+    this.bmpCtx = null;
+    this.bmpPpmView = Number.NaN;
+    this.bmpHasContent = false;
+  }
+
+  /** Whether the map bitmap is currently held (a probe for tests). */
+  get hasBitmap(): boolean { return this.bmp !== null; }
+
+  /**
+   * Draws the map by vector for `view` (the bitmap's render source, and the unbaked-layer path); the caller's transform,
+   * styles and line width come back exactly (the draw is wrapped in save / restore, and touches nothing when no tile is
+   * in view). Returns the number of (tile, layer) groups drawn (tiles whose bounds reach the view circle, on a shown
+   * layer); each costs at most 4 canvas calls.
+   */
+  drawVector(ctx: CanvasRenderingContext2D, view: DungeonRadarView): number {
     const { px, py, pz, headingRad, ppm, half, dpr } = view;
     const cos = Math.cos(headingRad); const sin = Math.sin(headingRad);
     const circle = (half / ppm) * Math.SQRT2; // the square's bounding circle (metres): any heading
@@ -198,8 +334,7 @@ export class DungeonRadarLayer {
     const slotCount = this.layerList.length;
     for (let i = 0; i < slotCount; i++) this.visible[i]!.length = 0;
     // Hidden layers are never collected.
-    const key = Math.round(pz * 10);
-    if (key !== this.lastPzKey) this.retint(pz, key);
+    this.syncTint(pz);
     const shown = this.shown;
 
     let examined = 0; let drawn = 0;
@@ -246,6 +381,12 @@ export class DungeonRadarLayer {
     return drawn;
   }
 
+  /** Recomputes the tint state when the draw z moved by 0.1 m or more since the last time. */
+  private syncTint(pz: number): void {
+    const key = Math.round(pz * 10);
+    if (key !== this.lastPzKey) this.retint(pz, key);
+  }
+
   /**
    * Per layer slot: whether `layerTint` shows it at draw z `z`, and its three colours (strings built here, not per frame).
    * `key` is the 0.1 m quantisation of z the next draw compares against.
@@ -255,7 +396,9 @@ export class DungeonRadarLayer {
     this.tintRecomputes++;
     for (let i = 0; i < this.layerList.length; i++) {
       const t = layerTint(z, this.layerList[i]!, false);
-      this.shown[i] = t !== 'hidden';
+      const shown = t !== 'hidden';
+      if (shown !== this.shown[i]) this.shownVersion++;
+      this.shown[i] = shown;
       if (t === 'hidden') continue;
       this.floorCss[i] = css(KINDS.floor, t);
       this.stairsCss[i] = css(KINDS.stairs, t);

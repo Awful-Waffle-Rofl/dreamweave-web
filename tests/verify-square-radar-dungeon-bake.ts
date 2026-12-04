@@ -18,12 +18,12 @@ const noPath = (): Path2DLike => ({ moveTo() {}, lineTo() {}, closePath() {} });
 
 /** A canvas context that only counts the draw calls (fill and stroke are the per-frame cost the layer is pinned on). */
 function countingCtx() {
-  const c = { fill: 0, stroke: 0, lineWidth: 1, fillStyle: '', strokeStyle: '' };
+  const c = { fill: 0, stroke: 0, drawImage: 0, lineWidth: 1, fillStyle: '', strokeStyle: '' };
   return {
     c,
     ctx: {
       save() {}, restore() {}, setTransform() {},
-      fill() { c.fill++; }, stroke() { c.stroke++; },
+      fill() { c.fill++; }, stroke() { c.stroke++; }, drawImage() { c.drawImage++; }, clearRect() {},
       set lineWidth(v: number) { c.lineWidth = v; }, get lineWidth() { return c.lineWidth; },
       set fillStyle(v: string) { c.fillStyle = v; }, get fillStyle() { return c.fillStyle; },
       set strokeStyle(v: string) { c.strokeStyle = v; }, get strokeStyle() { return c.strokeStyle; },
@@ -67,6 +67,38 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('r
     biggest = bySize.slice(0, 5);
   });
 
+  it('0x00D1 at 200 m and 480 px: a steady-state frame is ONE canvas call (one drawImage, no fill or stroke); the re-render stays bounded', () => {
+    const map = buildDungeonMap(0x00d10000, src)!;
+    const bitmaps: Array<ReturnType<typeof countingCtx> & { width: number; height: number }> = [];
+    const layer = new DungeonRadarLayer(map, noPath, false, (w, h) => {
+      const b = { ...countingCtx(), width: w, height: h, getContext() { return b.ctx; } };
+      bitmaps.push(b);
+      return b as unknown as { width: number; height: number; getContext(k: '2d'): CanvasRenderingContext2D | null };
+    });
+    const cells = [...map.cells.values()];
+    const at = cells[Math.floor(cells.length / 2)]!;
+    const half = 240; const ppm = half / 200;
+    const mid = { x: (at.minX + at.maxX) / 2, y: (at.minY + at.maxY) / 2 };
+    const frame = (i: number, extra = 0) => {
+      const { c, ctx } = countingCtx();
+      layer.draw(ctx, { px: mid.x + extra, py: mid.y, pz: at.z, headingRad: i * 0.21, ppm, half, dpr: 1 });
+      return c;
+    };
+    const first = frame(0);
+    expect(layer.bitmapRenders).toBe(1);
+    // The first frame renders the bitmap by vector (its calls land on the bitmap's context, not the radar's) and blits it.
+    const renderCalls = bitmaps[0]!.c.fill + bitmaps[0]!.c.stroke;
+    expect(renderCalls).toBeGreaterThan(0);
+    expect(renderCalls).toBeLessThanOrEqual(500);
+    expect(first.drawImage + first.fill + first.stroke).toBe(1);
+    let worst = 0;
+    for (let i = 1; i <= 120; i++) { const c = frame(i, Math.min(60, i * 0.4)); worst = Math.max(worst, c.fill + c.stroke + c.drawImage); expect(c.drawImage).toBe(1); }
+    expect(worst).toBeLessThanOrEqual(2);
+    expect(layer.bitmapRenders).toBe(1); // 48 m of walking (within the 0.25 x 283 m margin) re-rendered nothing
+    expect(bitmaps).toHaveLength(1);
+    expect(bitmaps[0]!.width).toBeLessThanOrEqual(2048);
+  });
+
   it('measures the build and the bake of the five biggest landblocks, and draws them with no per-draw path growth', () => {
     expect(biggest.length).toBe(5);
     const rows: string[] = [];
@@ -87,7 +119,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('r
       const at = [...map!.cells.values()][0]!;
       for (const [dx, h] of [[0, 0], [3, 1.1]] as const) {
         const { c, ctx } = countingCtx();
-        layer!.draw(ctx, { px: (at.minX + at.maxX) / 2 + dx, py: (at.minY + at.maxY) / 2, pz: at.z, headingRad: h, ppm: 1.2, half: 90, dpr: 1 });
+        layer!.drawVector(ctx, { px: (at.minX + at.maxX) / 2 + dx, py: (at.minY + at.maxY) / 2, pz: at.z, headingRad: h, ppm: 1.2, half: 90, dpr: 1 });
         expect(c.fill + c.stroke).toBeGreaterThan(0);
       }
       expect(made).toBe(madeBefore);
@@ -156,7 +188,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('r
       for (let i = 0; i < cells.length; i += stride) {
         const at = cells[i]!;
         const { c, ctx } = countingCtx();
-        layer.draw(ctx, { px: (at.minX + at.maxX) / 2, py: (at.minY + at.maxY) / 2, pz: at.z, headingRad: i * 0.37, ppm: half / range, half, dpr: 1 });
+        layer.drawVector(ctx, { px: (at.minX + at.maxX) / 2, py: (at.minY + at.maxY) / 2, pz: at.z, headingRad: i * 0.37, ppm: half / range, half, dpr: 1 });
         calls.push(c.fill + c.stroke);
       }
       calls.sort((a, b) => a - b);

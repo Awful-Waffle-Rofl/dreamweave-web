@@ -92,7 +92,7 @@ describe('DungeonRadarLayer', () => {
     const f = pathFactory();
     const layer = new DungeonRadarLayer(mapOf([cellOf(1, 0, [floorPoly(0, 0, 10, 10), wall])]), f.make);
     const ctx = new StubCtx();
-    layer.draw(ctxOf(ctx), view({ px: 5, py: 5 }));
+    layer.drawVector(ctxOf(ctx), view({ px: 5, py: 5 }));
     const wallPaths = f.made.filter((p) => p.segs.length === 2 && p.segs[0]![0] === 'M' && p.segs[1]![0] === 'L');
     expect(wallPaths).toHaveLength(1);
     expect(wallPaths[0]!.segs).toEqual([['M', 2, 2], ['L', 8, 8]]);
@@ -103,7 +103,7 @@ describe('DungeonRadarLayer', () => {
     // 64 x 63 grid of 10 m cells = 4,032 cells in 14 x 14 tiles of 48 m; the player stands at its centre.
     const layer = new DungeonRadarLayer(gridMap(64, 63, 10), pathFactory().make);
     const ctx = new StubCtx();
-    const drawn = layer.draw(ctxOf(ctx), view({ px: 320, py: 315 }));
+    const drawn = layer.drawVector(ctxOf(ctx), view({ px: 320, py: 315 }));
     expect(drawn).toBeGreaterThan(0);
     expect(drawn).toBeLessThan(40); // not the dungeon's ~200 tiles
     // One floor path per tile and nothing else in this fixture: one fill per tile drawn.
@@ -118,7 +118,7 @@ describe('DungeonRadarLayer', () => {
     // The same 640 x 630 m footprint as 4,032 cells of 10 m and as 16,128 cells of 5 m: one frame costs about the same.
     const calls = (map: DungeonMap) => {
       const ctx = new StubCtx();
-      new DungeonRadarLayer(map, pathFactory().make).draw(ctxOf(ctx), view({ px: 320, py: 315 }));
+      new DungeonRadarLayer(map, pathFactory().make).drawVector(ctxOf(ctx), view({ px: 320, py: 315 }));
       return ctx.ops('fill').length + ctx.ops('stroke').length;
     };
     const coarse = calls(gridMap(64, 63, 10));
@@ -136,7 +136,7 @@ describe('DungeonRadarLayer', () => {
         { kind: 'wall', pts: [x, y, x + 10, y], z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [x, y + 5, x + 10, y + 5], z: 1, a: 0, b: 2 }]));
     }
     const richCtx = new StubCtx();
-    const drawn = new DungeonRadarLayer(mapOf(rich), pathFactory().make).draw(ctxOf(richCtx), view({ px: 320, py: 315 }));
+    const drawn = new DungeonRadarLayer(mapOf(rich), pathFactory().make).drawVector(ctxOf(richCtx), view({ px: 320, py: 315 }));
     expect(richCtx.ops('fill').length + richCtx.ops('stroke').length).toBe(4 * drawn);
   });
 
@@ -148,17 +148,17 @@ describe('DungeonRadarLayer', () => {
     expect(f.made[0]!.segs.filter((sg) => sg[0] === 'Z')).toHaveLength(2);
     // A tiny view (reach 2.5 m, circle 3.5 m) standing inside B but 20+ m outside A, on each side: only the union reaches it.
     for (const [px, py] of [[6, 15], [79, 15], [40, 3], [40, 29]] as const) {
-      expect(layer.draw(ctxOf(new StubCtx()), view({ px, py, ppm: 4, half: 10 })), `at ${px},${py}`).toBe(1);
+      expect(layer.drawVector(ctxOf(new StubCtx()), view({ px, py, ppm: 4, half: 10 })), `at ${px},${py}`).toBe(1);
     }
     // Beyond the union by more than the circle: nothing.
     for (const [px, py] of [[0, 15], [85, 15], [40, -2], [40, 35]] as const) {
-      expect(layer.draw(ctxOf(new StubCtx()), view({ px, py, ppm: 4, half: 10 })), `at ${px},${py}`).toBe(0);
+      expect(layer.drawVector(ctxOf(new StubCtx()), view({ px, py, ppm: 4, half: 10 })), `at ${px},${py}`).toBe(0);
     }
   });
 
   it('draws the same tiles whatever the heading (the view square rotates, its bounding circle does not)', () => {
     const layer = new DungeonRadarLayer(gridMap(64, 63, 10), pathFactory().make);
-    const counts = [0, 0.3, Math.PI / 4, 1.2, Math.PI].map((h) => layer.draw(ctxOf(new StubCtx()), view({ px: 320, py: 315, headingRad: h })));
+    const counts = [0, 0.3, Math.PI / 4, 1.2, Math.PI].map((h) => layer.drawVector(ctxOf(new StubCtx()), view({ px: 320, py: 315, headingRad: h })));
     expect(counts[0]).toBeGreaterThan(5);
     expect(new Set(counts).size).toBe(1);
   });
@@ -167,17 +167,17 @@ describe('DungeonRadarLayer', () => {
     const above = gridMap(3, 3, 10, 30); // 30 m above the player: d = -30, hidden
     const layer = new DungeonRadarLayer(above, pathFactory().make);
     const ctx = new StubCtx();
-    expect(layer.draw(ctxOf(ctx), view({ px: 15, py: 15, pz: 0 }))).toBe(0);
+    expect(layer.drawVector(ctxOf(ctx), view({ px: 15, py: 15, pz: 0 }))).toBe(0);
     expect(ctx.ops('fill')).toHaveLength(0);
     expect(ctx.ops('stroke')).toHaveLength(0);
     // Control: the same cells at the player's own height draw.
-    expect(layer.draw(ctxOf(new StubCtx()), view({ px: 15, py: 15, pz: 30 }))).toBe(1); // the 9 cells share one tile
+    expect(layer.drawVector(ctxOf(new StubCtx()), view({ px: 15, py: 15, pz: 30 }))).toBe(1); // the 9 cells share one tile
   });
 
   it('transform set once per draw, inside save / restore', () => {
     const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
     const ctx = new StubCtx();
-    layer.draw(ctxOf(ctx), view({ px: 20, py: 20 }));
+    layer.drawVector(ctxOf(ctx), view({ px: 20, py: 20 }));
     const first = ctx.calls.findIndex((c) => c.op === 'fill' || c.op === 'stroke');
     const st = ctx.calls.map((c, i) => (c.op === 'setTransform' ? i : -1)).filter((i) => i >= 0);
     expect(st).toHaveLength(1);
@@ -192,38 +192,38 @@ describe('DungeonRadarLayer', () => {
     const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
     const ctx = new StubCtx();
     ctx.fillStyle = 'red'; ctx.strokeStyle = 'blue'; ctx.lineWidth = 7;
-    layer.draw(ctxOf(ctx), view({ px: 20, py: 20 }));
+    layer.drawVector(ctxOf(ctx), view({ px: 20, py: 20 }));
     expect([ctx.fillStyle, ctx.strokeStyle, ctx.lineWidth]).toEqual(['red', 'blue', 7]);
     const far = new StubCtx();
-    expect(layer.draw(ctxOf(far), view({ px: 5000, py: 5000 }))).toBe(0);
+    expect(layer.drawVector(ctxOf(far), view({ px: 5000, py: 5000 }))).toBe(0);
     expect(far.calls).toHaveLength(0);
   });
 
   it('recomputes tint colours only when pz changes', () => {
     const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
     expect(layer.tintRecomputes).toBe(0);
-    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0 }));
     expect(layer.tintRecomputes).toBe(1);
     // Same pz, even with a different position and heading: no recompute.
-    layer.draw(ctxOf(new StubCtx()), view({ px: 21, py: 19, pz: 0, headingRad: 1 }));
-    layer.draw(ctxOf(new StubCtx()), view({ px: 22, py: 20, pz: 0 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 21, py: 19, pz: 0, headingRad: 1 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 22, py: 20, pz: 0 }));
     expect(layer.tintRecomputes).toBe(1);
-    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 6 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 6 }));
     expect(layer.tintRecomputes).toBe(2);
     // The recomputed colours are the ones for the new pz (a floor one layer below: darkened).
     const ctx = new StubCtx();
-    layer.draw(ctxOf(ctx), view({ px: 20, py: 20, pz: 6 }));
+    layer.drawVector(ctxOf(ctx), view({ px: 20, py: 20, pz: 6 }));
     expect(ctx.styles('=fillStyle')[0]).toBe('rgba(72, 86, 101, 0.24)');
     expect(layer.tintRecomputes).toBe(2);
   });
 
   it('a sub-0.1 m change of pz does not recompute the tint; 0.1 m or more does', () => {
     const layer = new DungeonRadarLayer(gridMap(4, 4, 10), pathFactory().make);
-    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0 }));
     expect(layer.tintRecomputes).toBe(1);
-    for (const pz of [0.04, -0.04, 0.02, 0]) layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz })); // walking a flat floor
+    for (const pz of [0.04, -0.04, 0.02, 0]) layer.drawVector(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz })); // walking a flat floor
     expect(layer.tintRecomputes).toBe(1);
-    layer.draw(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0.2 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 20, py: 20, pz: 0.2 }));
     expect(layer.tintRecomputes).toBe(2);
   });
 
@@ -232,8 +232,8 @@ describe('DungeonRadarLayer', () => {
     const layer = new DungeonRadarLayer(gridMap(8, 8, 10), f.make);
     const n = f.made.length;
     expect(n).toBeGreaterThan(0);
-    layer.draw(ctxOf(new StubCtx()), view({ px: 40, py: 40 }));
-    layer.draw(ctxOf(new StubCtx()), view({ px: 41, py: 40, headingRad: 1 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 40, py: 40 }));
+    layer.drawVector(ctxOf(new StubCtx()), view({ px: 41, py: 40, headingRad: 1 }));
     expect(f.made.length).toBe(n);
   });
 
@@ -248,7 +248,7 @@ describe('DungeonRadarLayer', () => {
     ];
     for (const [h, dEast, dNorth] of cases) {
       const ctx = new StubCtx();
-      layer.draw(ctxOf(ctx), v(h));
+      layer.drawVector(ctxOf(ctx), v(h));
       const t = ctx.ops('setTransform')[0]!;
       const got = applyTransform(t.args, px + dEast, py + dNorth);
       // projectBlip: dx east, dz SOUTH, viewRadius = half / ppm = 50 m, half = 100 px.
@@ -260,7 +260,7 @@ describe('DungeonRadarLayer', () => {
     // dpr 2: the same projectBlip point, scaled by 2 (pins the half * dpr translation).
     for (const [h, dEast, dNorth] of cases) {
       const ctx = new StubCtx();
-      layer.draw(ctxOf(ctx), { ...v(h), dpr: 2 });
+      layer.drawVector(ctxOf(ctx), { ...v(h), dpr: 2 });
       const got = applyTransform(ctx.ops('setTransform')[0]!.args, px + dEast, py + dNorth);
       const want = projectBlip(dEast, -dNorth, h, 50, 100)!;
       expect(got.x).toBeCloseTo(want.x * 2, 6);
@@ -269,7 +269,7 @@ describe('DungeonRadarLayer', () => {
     // Pinned directly: above centre means smaller canvas y.
     for (const [h, dEast, dNorth] of [[0, 0, 10], [Math.PI / 2, 10, 0]] as const) {
       const ctx = new StubCtx();
-      layer.draw(ctxOf(ctx), v(h));
+      layer.drawVector(ctxOf(ctx), v(h));
       const p = applyTransform(ctx.ops('setTransform')[0]!.args, px + dEast, py + dNorth);
       expect(p.y).toBeLessThan(100);
       expect(p.x).toBeCloseTo(100, 6);
@@ -283,7 +283,7 @@ describe('DungeonRadarLayer', () => {
     const widths: number[] = [];
     const orig = ctx.stroke.bind(ctx);
     ctx.stroke = (p: unknown) => { widths.push(ctx.lineWidth); orig(p); };
-    layer.draw(ctxOf(ctx), view({ px: 5, py: 5, ppm: 1, half: 90, dpr: 2 }));
+    layer.drawVector(ctxOf(ctx), view({ px: 5, py: 5, ppm: 1, half: 90, dpr: 2 }));
     const [a, , , d] = ctx.ops('setTransform')[0]!.args as number[];
     expect(a).toBeCloseTo(2, 9);
     expect(d).toBeCloseTo(-2, 9);
@@ -294,7 +294,7 @@ describe('DungeonRadarLayer', () => {
     const w4: number[] = [];
     const orig4 = ctx4.stroke.bind(ctx4);
     ctx4.stroke = (p: unknown) => { w4.push(ctx4.lineWidth); orig4(p); };
-    layer.draw(ctxOf(ctx4), view({ px: 5, py: 5, ppm: 4, half: 90, dpr: 1 }));
+    layer.drawVector(ctxOf(ctx4), view({ px: 5, py: 5, ppm: 4, half: 90, dpr: 1 }));
     expect(w4).toEqual([0.3, 0.5]);
   });
 
@@ -309,18 +309,18 @@ describe('DungeonRadarLayer', () => {
       { kind: 'wall', pts: [0, 0, 10, 0], z: 1, a: 0, b: 2 }, { kind: 'ramped', pts: [0, 5, 10, 5], z: 1, a: 0, b: 2 }]);
     // Same layer as the player: no tint. What reaches the canvas is the pinned colours (floor, stairs; walls for both wall paths).
     const ctx = new StubCtx();
-    new DungeonRadarLayer(mapOf([cell]), pathFactory().make).draw(ctxOf(ctx), view({ px: 5, py: 5, pz: 0 }));
+    new DungeonRadarLayer(mapOf([cell]), pathFactory().make).drawVector(ctxOf(ctx), view({ px: 5, py: 5, pz: 0 }));
     expect(ctx.styles('=fillStyle')).toEqual(['rgba(120, 144, 168, 0.24)', 'rgba(155, 176, 110, 0.38)']);
     // Full and thin walls share a colour, assigned once per layer.
     expect(ctx.styles('=strokeStyle')).toEqual(['rgba(169, 188, 207, 1)']);
     // A floor one layer below the player (d = 6): darkened by 40%, mul 0.6.
     const below = new StubCtx();
-    new DungeonRadarLayer(mapOf([cell]), pathFactory().make).draw(ctxOf(below), view({ px: 5, py: 5, pz: 6 }));
+    new DungeonRadarLayer(mapOf([cell]), pathFactory().make).drawVector(ctxOf(below), view({ px: 5, py: 5, pz: 6 }));
     expect(below.styles('=strokeStyle')[0]).toBe('rgba(101, 113, 124, 1)');
     expect(below.styles('=fillStyle')[0]).toBe('rgba(72, 86, 101, 0.24)');
     // A layer above the player is a grey wash (151/255 colour, 121/255 alpha).
     const higher = new StubCtx();
-    new DungeonRadarLayer(mapOf([cellOf(1, 6, cell.polys)]), pathFactory().make).draw(ctxOf(higher), view({ px: 5, py: 5, pz: 0 }));
+    new DungeonRadarLayer(mapOf([cellOf(1, 6, cell.polys)]), pathFactory().make).drawVector(ctxOf(higher), view({ px: 5, py: 5, pz: 0 }));
     expect(higher.styles('=fillStyle')[0]).toBe('rgba(71, 85, 99, 0.114)');
   });
 });

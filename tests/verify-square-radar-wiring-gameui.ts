@@ -124,6 +124,24 @@ describe('square radar inputs from main.ts', () => {
     expect(views[1]).toMatchObject({ px: 7, py: 8, pz: 9 });
   });
 
+  it('the layer\'s map bitmap is freed when the layer is released from the radar (null layer) or the inputs are reset', () => {
+    const ui = makeUI();
+    let freed = 0;
+    const layer = { landblock: 1, draw: () => 0, dispose: () => { freed++; } };
+    ui.setSquareRadarInputs(75, layer, 1, 2, 3);
+    ui.setSquareRadarInputs(75, layer, 4, 5, 6); // still in the dungeon: kept
+    expect(freed).toBe(0);
+    ui.setSquareRadarInputs(75, null, 0, 0, 0); // outdoors
+    expect(freed).toBe(1);
+    ui.setSquareRadarInputs(75, null, 0, 0, 0); // nothing held: nothing to free
+    expect(freed).toBe(1);
+    ui.setSquareRadarInputs(75, layer, 1, 2, 3);
+    ui.resetSquareRadarInputs(); // a HUD rebuild or a session's end
+    expect(freed).toBe(2);
+    ui.resetSquareRadarInputs();
+    expect(freed).toBe(2);
+  });
+
   it('the disc radar ignores the inputs (no square radar to feed)', () => {
     const ui = makeUI(eraClientRules(eraProfile('ac1999-retail')));
     const { layer, views } = spyLayer();
