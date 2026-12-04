@@ -53,7 +53,10 @@ export function installTargetModeLeave(doc: Listenable, win: Listenable, d: Targ
     if (button === 2) { setTimeout(() => finishIfUnchanged(key), 0); return; }
     let done = false;
     const ends: Array<[Listenable, string]> = [[doc, 'mouseup'], [doc, 'dragend'], [win, 'blur']];
-    const end = (): void => {
+    const end = (ev: Event): void => {
+      // A capture-phase blur on the window also sees every element's blur (the chat input losing focus
+      // to this very press): only the window's own blur ends the press.
+      if (ev.type === 'blur' && ev.target !== win) return;
       if (done) return;
       done = true;
       for (const [t, type] of ends) t.removeEventListener(type, end, true);

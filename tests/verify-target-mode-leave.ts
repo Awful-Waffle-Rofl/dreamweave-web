@@ -83,6 +83,23 @@ describe('installTargetModeLeave', () => {
     expect(b.state.leaves).toBe(1);
   });
 
+  it('a focused chat input blurring under the press does not end the mode before the click', () => {
+    const { doc, state } = rig('t:0x80000123');
+    const input = doc.createElement('input');
+    doc.body.appendChild(input);
+    input.focus();
+    let consumed: string | null = null;
+    doc.addEventListener('click', () => { consumed = state.key; state.key = null; });
+    doc.dispatchEvent(mouse('mousedown', 0));
+    input.blur(); // the browser's default action for the press
+    vi.advanceTimersByTime(150);
+    doc.dispatchEvent(mouse('mouseup', 0));
+    doc.dispatchEvent(mouse('click', 0));
+    vi.advanceTimersByTime(0);
+    expect(consumed).toBe('t:0x80000123');
+    expect(state.leaves).toBe(0);
+  });
+
   it('a mode the press itself armed survives; one release ends one press only', () => {
     const { doc, state } = rig('m:examine');
     doc.dispatchEvent(mouse('mousedown', 0));
