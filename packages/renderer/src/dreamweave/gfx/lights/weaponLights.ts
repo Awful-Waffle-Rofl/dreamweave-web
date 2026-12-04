@@ -14,7 +14,8 @@
  * ServerObjectManager's tracked projectiles that still have the Missile bit, so a landed one goes dark), and each
  * one whose UiEffects name an element carries the same light as it did in the hand, at its own origin. The set is
  * tiny and read every frame (a missile lives well under a second, a scan every WEAPON_SCAN_FRAMES would light it late),
- * and at most MISSILE_LIGHT_MAX of them glow at once, so a volley cannot take every slot of the light array.
+ * and every glowing one is offered: the LightPicker ranks all offered lights by distance into its DW_L_MAX slots, so a
+ * volley cannot crowd out the nearest arrow.
  *
  * UiEffects: the player's own equipment list first (it is what the player's item panel shows), then the
  * item's server-object mirror (`uiEffects`, set by updates), then what CreateObject sent (`wireUiEffects`).
@@ -34,8 +35,6 @@ export const WEAPON_INTENSITY = 1.8;
 export const WEAPON_RANGE = 8;
 /** Where the light sits on the held item, in its own space (spike). */
 export const WEAPON_LIGHT_OFFSET = Object.freeze({ x: 0, y: 0.6, z: 0 });
-/** Most missiles in flight that carry a light at once (a volley of arrows must not take all DW_L_MAX slots). */
-export const MISSILE_LIGHT_MAX = 4;
 /** How often the wielded items are looked for (frames). */
 export const WEAPON_SCAN_FRAMES = 15;
 
@@ -165,9 +164,7 @@ export class WeaponLightTracker {
   private collectMissiles(env: GfxWorldEnv, sink: { push(l: WorldLight): unknown }): void {
     const seen = this.missileSeen;
     seen.clear();
-    let offered = 0;
     for (const o of env.liveProjectiles() as Iterable<ServerObjectLike>) {
-      if (offered >= MISSILE_LIGHT_MAX) break;
       const mesh = o.mesh;
       if (!mesh || !mesh.parent || !mesh.visible) continue;
       const c = elementLightColor(o.uiEffects ?? o.wireUiEffects);
@@ -182,7 +179,6 @@ export class WeaponLightTracker {
       tmpV.setFromMatrixPosition(mesh.matrixWorld);
       light.x = tmpV.x; light.y = tmpV.y; light.z = tmpV.z;
       sink.push(light);
-      offered++;
     }
     if (this.missileLights.size !== seen.size) {
       for (const guid of this.missileLights.keys()) if (!seen.has(guid)) this.missileLights.delete(guid);

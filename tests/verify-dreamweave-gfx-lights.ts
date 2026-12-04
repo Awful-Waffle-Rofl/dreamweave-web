@@ -23,7 +23,7 @@ import {
   type SetupLightsLike, type WorldLight,
 } from '../packages/renderer/src/dreamweave/gfx/lights/staticLights.js';
 import {
-  elementLightColor, MISSILE_LIGHT_MAX, WeaponLightTracker, WEAPON_INTENSITY, WEAPON_RANGE, WEAPON_SCAN_FRAMES, weaponUiEffects, wieldedUnder,
+  elementLightColor, WeaponLightTracker, WEAPON_INTENSITY, WEAPON_RANGE, WEAPON_SCAN_FRAMES, weaponUiEffects, wieldedUnder,
 } from '../packages/renderer/src/dreamweave/gfx/lights/weaponLights.js';
 import { applyRetailLighting, GLSL_IN_CELL, retailLightRange, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
@@ -557,19 +557,19 @@ describe('Phase 3: weapon lights follow a launched missile (owner report 2026-12
     expect(t.count).toBe(0);
   });
 
-  it('a volley lights at most MISSILE_LIGHT_MAX missiles, and the wielded weapon still glows beside them', () => {
-    const npc = holder(0x10);
-    const volley = Array.from({ length: 12 }, (_, i) => missile(100 + i, 0x20, [i, 0, 0]));
-    const e = env({
-      serverObjects: () => [sobj(1, npc.root), sobj(0x10, null, { uiEffects: 0x20 })],
-      liveProjectiles: () => volley,
-    });
+  it('a volley: every glowing missile is offered and the NEAREST one wins a slot even when it is last in iteration order', () => {
+    // 12 arrows, the farthest first and the nearest last (the old insertion-order cap would have starved it).
+    const volley = Array.from({ length: 12 }, (_, i) => missile(100 + i, 0x20, [60 - 4 * i, 0, 0]));
+    const e = env({ liveProjectiles: () => volley });
     const t = new WeaponLightTracker();
-    const out: WorldLight[] = [];
-    t.collect(e, 1, out);
-    expect(MISSILE_LIGHT_MAX).toBe(4);
-    expect(out).toHaveLength(1 + MISSILE_LIGHT_MAX);
-    expect(t.count).toBe(1 + MISSILE_LIGHT_MAX);
+    const offered: WorldLight[] = [];
+    t.collect(e, 1, offered);
+    expect(offered).toHaveLength(12);
+    const f = new LightsFrame({ all: () => [] });
+    expect(f.prepare(ctx({ env: e }))).toBe(DW_L_MAX);
+    const xs = LIGHT_UNIFORMS.dwLPos.value.slice(0, DW_L_MAX).map((v) => v.x);
+    expect(xs[0]).toBe(16); // the nearest arrow (last in the list) ranks first
+    expect(xs).toEqual([16, 20, 24, 28, 32, 36, 40, 44]); // the eight nearest; 48..60 are out
   });
 
   it('reset forgets the missile lights (lights off, or back to Classic)', () => {
@@ -643,8 +643,9 @@ describe('Phase 3: weapon lights follow a launched missile (owner report 2026-12
       t.collect(e, 2, b);
       expect(b[0].z).toBeCloseTo(dart.mesh!.position.z, 9);
       expect(b[0].z).not.toBeCloseTo(z0, 1); // it flew, and the light with it
-      // Contact: the server's SetState drops the Missile bit (and sets NoDraw): the light goes with it.
-      som.setPhysicsState(dart.guid, 0x20 | 0x4);
+      // Contact: the server's SetState drops the Missile bit but the mesh stays drawn (ReportCollisions only): the light goes.
+      som.setPhysicsState(dart.guid, 0x8);
+      expect(dart.mesh!.visible).toBe(true);
       const c: WorldLight[] = [];
       t.collect(e, 3, c);
       expect(c).toHaveLength(0);

@@ -4202,11 +4202,7 @@ export class ServerObjectManager {
 
   private readonly liveProjectileScratch: ServerObject[] = [];
 
-  /**
-   * The server objects of the missiles in flight: tracked projectiles with a mesh whose body still has the Missile
-   * bit (a contact drops it, MissilePhysics). One array reused by every call, valid until the next. DreamWeave's
-   * elemental missile lights read it every frame (dreamweave/gfx/lights/weaponLights.ts).
-   */
+  /** The missiles in flight (tracked, with a mesh, body still Missile); one reused array. */
   liveProjectileObjects(): readonly ServerObject[] {
     const out = this.liveProjectileScratch;
     out.length = 0;
