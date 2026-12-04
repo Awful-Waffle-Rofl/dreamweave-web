@@ -1,0 +1,218 @@
+/**
+ * A fake game page for the perf-ablate tests: the page tasks run in a node:vm context against a world that mirrors the shapes the real game
+ * exposes on `window.__ac` (cited per member below), driven by a virtual clock so a run is deterministic and takes milliseconds.
+ *
+ * Real pieces used, not imitated: three's Scene / Mesh / Group / InstancedMesh (so `visible` behaves as in the game),
+ * `installHiddenSubtreeMatrixSkip` (the game's scene installs it: the `visible` accessors and the skipped hidden subtrees are the real ones),
+ * and the real `FramePhaseTimer` with its phase order. Imitated, with the source each shape follows:
+ *   - ServerObjectManager: `getAllObjects()` (world/ServerObjectManager.ts:1202), `localPlayerGuid`, `animatedObjects` (:777) and a PROTOTYPE method
+ *     `updateAnimations(dt)` (:3187), which the frame loop calls as an instance method (main.ts:22041). A server mesh is named `server_<guid hex>_<name>`
+ *     (:1487) and sits directly under the scene.
+ *   - GameUI: `container` (ui/GameUI.ts:1553) and the prototype method `updateHUD()` (:14084), called each frame (main.ts:22537).
+ *   - SceneManager: `scene`, `camera`, `renderer`, `frameHook` (a field, null by default) and `render()` (scene/SceneManager.ts:362, :378, :384).
+ *   - WebGLRenderer: `render(scene, camera)` on the prototype, `renderBufferDirect(camera, scene, geometry, material, object, group)` an OWN property (three),
+ *     `info.render.{calls,triangles}`.
+ *   - TerrainRenderer.poolMeshes() (terrain/TerrainRenderer.ts:1239), SkyboxRenderer.skyObject / skyObjectsGroup (effects/SkyboxRenderer.ts:908, :963),
+ *     LandblockObjectStreamer.loadedBuildingMeshes (a Map of arrays, world/LandblockObjectStreamer.ts:361), SceneryInstancePool meshes named
+ *     `<prefix>_<gfxObjId hex8>` (terrain/SceneryInstancePool.ts:371) with the prefixes of main.ts:2528-2561.
+ *
+ * Costs are deterministic functions of the work done (a virtual-clock advance in the real code path of each fake): animation costs per animated object,
+ * the HUD a fixed amount, the matrix walk per visited node, a draw per drawn mesh. Seeded jitter and a slow drift give the stats module real noise.
+ */
+import { runInNewContext } from 'node:vm';
+import * as THREE from 'three';
+import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
+import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
+import { matrixWalkVisits } from '../../tools/lib/draw-census-lib.ts';
+import { mulberry32 } from '../../tools/lib/perf-stats.ts';
+import type { PerfPage } from '../../tools/lib/perf-scenario.ts';
+
+export interface WorldSpec {
+  scenery: number;
+  statics: number;
+  buildings: number;
+  terrain: number;
+  /** Remote server objects (each a group of two part meshes). */
+  objects: number;
+  /** How many of them have a motion table (cost per frame in updateAnimations). */
+  animated: number;
+  particles: number;
+  veil: boolean;
+  /** The game re-shows the scenery pool meshes every frame (an ablation that does not hold). */
+  reshowScenery?: boolean;
+  /** Per-frame jitter amplitude, ms. */
+  jitterMs?: number;
+}
+
+export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
+
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true };
+
+export interface FakeWorld {
+  page: PerfPage & { win: Record<string, any> };
+  scene: THREE.Scene;
+  clock: () => number;
+  som: { getAllObjects(): Map<number, { guid: number; name: string; mesh: THREE.Object3D }>; updateAnimations(dt: number): void; calls: number };
+  gameUI: { container: { style: { visibility: string } }; updateHUD(): void; calls: number };
+  sceneManager: { scene: THREE.Scene; renderer: any; frameHook: ((r: unknown, draw: () => void) => void) | null };
+  renderer: any;
+  tick(): void;
+  /** Mean drawn meshes per frame by scene-node name prefix, over the next `frames` frames (host-side, independent of the page tasks). */
+  drawsByPrefix(prefix: string, frames: number): number;
+}
+
+const mesh = (name: string, instanced = false): THREE.Mesh => {
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const mat = new THREE.MeshBasicMaterial();
+  const m = instanced ? new THREE.InstancedMesh(geo, mat, 4) : new THREE.Mesh(geo, mat);
+  m.name = name;
+  return m;
+};
+const hex8 = (n: number): string => n.toString(16).padStart(8, '0');
+
+export function createFakeWorld(spec: WorldSpec): FakeWorld {
+  let clock = 0;
+  const advance = (ms: number): void => { clock += ms; };
+  const rnd = mulberry32(12345);
+  const scene = new THREE.Scene();
+  installHiddenSubtreeMatrixSkip(scene);
+  // The recorder times scene.updateMatrixWorld: charge the walk's visited nodes inside it, as the real walk's time would be.
+  const skipWalk = scene.updateMatrixWorld;
+  scene.updateMatrixWorld = function (this: THREE.Scene, force?: boolean): void {
+    advance(FAKE_COSTS.matrixPerNode * matrixWalkVisits(this).visits);
+    skipWalk.call(this, force);
+  };
+  const camera = new THREE.PerspectiveCamera();
+  const add = (o: THREE.Object3D): void => { scene.add(o); };
+
+  for (let i = 0; i < spec.scenery; i++) add(mesh(`sceneryinst_${hex8(0x1000 + i)}`, true));
+  for (let i = 0; i < spec.statics; i++) add(mesh(`staticinst_${hex8(0x2000 + i)}`, true));
+  const buildingFallbacks: THREE.Object3D[] = [];
+  for (let i = 0; i < spec.buildings; i++) add(mesh(`bldginst_${hex8(0x3000 + i)}`, true));
+  if (spec.buildings > 0) { const f = mesh('building_fallback'); add(f); buildingFallbacks.push(f); }
+  const terrainMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); terrainMeshes.push(t); add(t); }
+  const skyObject = mesh('');
+  add(skyObject);
+  const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
+  if (spec.veil) { add(mesh('dw_veil_sky')); add(mesh('dw_veil_stars')); }
+  for (let i = 0; i < spec.particles; i++) { const g = new THREE.Group(); g.name = `particles_${i}`; g.add(mesh(`particle_gfx${i}`)); add(g); }
+
+  const ME = 0x50000001;
+  const objects = new Map<number, { guid: number; name: string; mesh: THREE.Object3D }>();
+  const animatedObjects = new Map<number, unknown>();
+  const addObject = (guid: number, name: string, meshName: string, animated: boolean): void => {
+    const g = new THREE.Group(); g.name = meshName; g.add(mesh('part_0')); g.add(mesh('part_1')); add(g);
+    objects.set(guid, { guid, name, mesh: g });
+    if (animated) animatedObjects.set(guid, {});
+  };
+  addObject(ME, 'Perf Bench', 'player_character', true);
+  for (let i = 0; i < spec.objects; i++) { const guid = 0x80000000 + i; addObject(guid, `Drudge ${i}`, `server_${guid.toString(16)}_Drudge ${i}`, i < spec.animated); }
+
+  class FakeServerObjectManager {
+    localPlayerGuid = ME;
+    animatedObjects = animatedObjects;
+    calls = 0;
+    animClock = 0;
+    getAllObjects(): typeof objects { return objects; }
+    updateAnimations(dt: number): void { this.calls++; this.animClock += dt; advance(FAKE_COSTS.animBase + FAKE_COSTS.animPerAnimated * this.animatedObjects.size); }
+  }
+  const som = new FakeServerObjectManager();
+
+  class FakeGameUI {
+    container = { style: { visibility: '' } };
+    calls = 0;
+    updateHUD(): void { this.calls++; advance(FAKE_COSTS.hud); }
+  }
+  const gameUI = new FakeGameUI();
+
+  class FakeRenderer {
+    info = { render: { calls: 0, triangles: 0 } };
+    // three assigns renderBufferDirect in its constructor, so it is an OWN property.
+    renderBufferDirect = (_camera: unknown, _scene: unknown, _geometry: unknown, _material: unknown, _object: unknown, _group: unknown): void => { this.info.render.calls++; this.info.render.triangles += 12; advance(FAKE_COSTS.draw); };
+    render(s: THREE.Scene, cam: THREE.Camera): void {
+      this.info.render.calls = 0; this.info.render.triangles = 0;
+      s.updateMatrixWorld();
+      s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
+    }
+  }
+  const renderer = new FakeRenderer();
+
+  class FakeSceneManager {
+    scene = scene; camera = camera; renderer = renderer;
+    // DreamWeave's gfx install sets a frameHook that wraps the world draw (dreamweave/gfx/install.ts); classic leaves it null.
+    frameHook: ((r: unknown, draw: () => void) => void) | null = (_r, draw) => { advance(FAKE_COSTS.gfxHook); draw(); };
+    render(): void {
+      const draw = (): void => renderer.render(scene, camera);
+      if (this.frameHook) this.frameHook(renderer, draw); else draw();
+    }
+  }
+  const sceneManager = new FakeSceneManager();
+
+  const framePhases = new FramePhaseTimer(() => clock, true);
+  const win: Record<string, any> = {
+    __ac: {
+      framePhases, sceneManager, serverObjectManager: som, gameUI,
+      landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
+      terrainRenderer: { poolMeshes: () => [...terrainMeshes] },
+      skybox: { skyObject, skyObjectsGroup },
+      degradeLod: { controller: { degMul: 1 } },
+      contentSize: { sceneChildren: scene.children.length },
+    },
+  };
+  const rafs: Array<(t: number) => void> = [];
+  const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: (f: (t: number) => void) => { rafs.push(f); return rafs.length; } };
+
+  let frameNo = 0;
+  const tick = (): void => {
+    const t0 = clock;
+    frameNo++;
+    framePhases.begin();
+    const jit = spec.jitterMs ?? 0.05;
+    advance(0.5 + jit * rnd() + 0.03 * Math.sin(frameNo / 700)); // physics + drift
+    framePhases.mark(PHASE.physics);
+    som.updateAnimations(1 / 60);
+    framePhases.mark(PHASE.anim);
+    gameUI.updateHUD();
+    framePhases.mark(PHASE.hud);
+    sceneManager.render();
+    framePhases.mark(PHASE.render);
+    if (spec.reshowScenery) for (const c of scene.children) if (c.name.startsWith('sceneryinst_')) c.visible = true; // the game wins the race
+    if (clock < t0 + 16.7) clock = t0 + 16.7; // vsync
+    const cbs = rafs.splice(0);
+    for (const f of cbs) f(clock);
+  };
+
+  const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
+  const page: FakeWorld['page'] = {
+    win,
+    async evaluate(js: string): Promise<unknown> {
+      const v = runInNewContext(js, ctx) as unknown;
+      let out = v;
+      if (v && typeof (v as { then?: unknown }).then === 'function') {
+        let done = false; let val: unknown; let err: unknown; let failed = false;
+        (v as Promise<unknown>).then((x) => { done = true; val = x; }, (e) => { done = true; failed = true; err = e; });
+        for (let i = 0; !done && i < 5000; i++) { tick(); await flush(); }
+        if (!done) throw new Error('fake page: an async page task never settled in 5000 frames');
+        if (failed) throw err;
+        out = val;
+      }
+      return out === undefined ? undefined : JSON.parse(JSON.stringify(out));
+    },
+    async waitForTimeout(ms: number): Promise<void> { for (let i = 0; i < Math.ceil(ms / 16.7); i++) tick(); },
+  };
+
+  return {
+    page, scene, clock: () => clock, som, gameUI, sceneManager, renderer, tick,
+    drawsByPrefix(prefix: string, frames: number): number {
+      let n = 0;
+      const orig = renderer.renderBufferDirect;
+      renderer.renderBufferDirect = (c: unknown, s: unknown, g: unknown, m: unknown, o: unknown, grp: unknown) => {
+        for (let p: THREE.Object3D | null = o as THREE.Object3D; p; p = p.parent) if (p.name.startsWith(prefix)) { n++; break; }
+        orig(c, s, g, m, o, grp);
+      };
+      try { for (let i = 0; i < frames; i++) tick(); } finally { renderer.renderBufferDirect = orig; }
+      return n / frames;
+    },
+  };
+}

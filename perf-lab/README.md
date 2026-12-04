@@ -24,3 +24,14 @@ npx tsx tools/perf-scenario.ts goto <name>            # LIVE, claims the perf ac
 ```
 
 The `holtburg-town-view` position comes from the owner's map coordinates (43.1N 32.6E) through `goCoordsToCell` (`packages/shared/src/goarrow/coordinates.ts`), with z from the terrain height there; its notes say how. Its pitch and boom are placeholders until a captured view replaces them.
+
+## Ablations (cost attribution by kind)
+
+Ablation is the only evidence that attributes a shared path (matrix walk, draw submission) to an object kind; counts are context, never cost. `tools/lib/ablations.ts` is the catalog (`objects.anim`, `objects.hidden`, `buildings.hidden`, `scenery.hidden`, `statics.hidden`, `terrain.hidden`, `particles.hidden`, `sky.hidden`, `hud.hidden`, `render.null`), each `{name, apply, revert, control}` as page tasks with no game-side code.
+
+```
+npx tsx tools/perf-ablate.ts --list
+npx tsx tools/perf-ablate.ts --scenario holtburg-town-view --ablate objects.anim,objects.hidden,buildings.hidden,render.null   # LIVE
+```
+
+One login, the scenario's pins, then interleaved standing-still slices (`B A1 B A2 ... B`, `--slices` cycles, `--slice-ms` each). The primary metric is per-frame work time (the frame phases summed), plus every phase and `render.matrix` / `render.submit`; the rAF interval is not used (medians of vsync-quantised intervals are blind to sub-16.7 ms effects). `deltaMs` is ablated minus base, so NEGATIVE means the ablated work cost that much; the CI, floor and verdict come from `tools/lib/perf-stats.ts` with the slice as the unit of replication. A row whose control did not see the effect (or whose base quantity was already 0), or whose revert did not restore the scene, is refused (exit 3) and carries no deltas. Output: `/home/danie/perf-lab/runs/<label>/ablate.json`. The live-stack lock and preflight arrive with PR5; until then the default preflight refuses (exit 4).
