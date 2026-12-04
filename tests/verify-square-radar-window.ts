@@ -233,6 +233,20 @@ describe('SquareRadar window: position, grip, lock', () => {
     expect(top + h.radar.side + RADAR_STRIP_HEIGHT).toBeLessThanOrEqual(SCREEN.h);
   });
 
+  it('a window dragged to the bottom with the strip hidden still has room for the strip when it shows', () => {
+    const h = build({ geo: { x: 1000, y: 0, w: 180 } });
+    h.radar.draw(frame({ coordsText: null })); // strip hidden
+    drag(h.radar.moveButton, [500, 300], [500, 300 + 9000]);
+    h.radar.draw(frame({ coordsText: '33.6N,56.8E' })); // strip shows
+    const top = parseInt(h.radar.root.style.top, 10);
+    expect(top + h.radar.side + RADAR_STRIP_HEIGHT).toBeLessThanOrEqual(SCREEN.h);
+    // A restored geometry near the bottom is clamped the same way (applyGeometry).
+    const r = build({ geo: { x: 1000, y: 790, w: 180 } }); // strip hidden
+    r.geo.y = 790;
+    r.radar.applyGeometry();
+    expect(parseInt(r.radar.root.style.top, 10) + 180 + RADAR_STRIP_HEIGHT).toBeLessThanOrEqual(SCREEN.h);
+  });
+
   it('a click on the grip that never moves saves nothing', () => {
     const h = build();
     h.radar.grip.dispatchEvent(mouse('mousedown', 5, 5));
@@ -245,7 +259,8 @@ describe('SquareRadar window: position, grip, lock', () => {
     drag(h.radar.moveButton, [500, 300], [450, 330]);
     expect(h.saved).toEqual([{ x: 950, y: 30, w: 180, h: 180 + RADAR_STRIP_HEIGHT }]);
     drag(h.radar.moveButton, [500, 300], [500 + 9000, 300 + 9000]);
-    expect(h.saved[1]).toEqual({ x: 1100, y: 800 - 180, w: 180, h: 198 });
+    // The strip's room is always counted, shown or not: the window's persisted height is the square plus the strip.
+    expect(h.saved[1]).toEqual({ x: 1100, y: 800 - 198, w: 180, h: 198 });
   });
 
   it('while locked the grip and move icon are hidden, drags do nothing, and the wheel still zooms', () => {

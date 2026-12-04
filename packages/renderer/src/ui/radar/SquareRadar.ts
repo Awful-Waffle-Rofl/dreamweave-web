@@ -8,8 +8,9 @@
  * canvas). Blips are projected with RadarView's allocation-free projectBlipRotatedInto (cos/sin
  * hoisted once per frame), dots and compass letters are cached sprites (one drawImage each),
  * the hit list is a reused array of reused records, the dungeon view is one reused object, and
- * the canvas backing store is reallocated only when the window size or devicePixelRatio changes. Everything is drawn in device pixels with an identity transform, so
- * dots stay a fixed screen size at every zoom (they scale with devicePixelRatio only).
+ * the canvas backing store is reallocated only when the window size or devicePixelRatio changes.
+ * Everything is drawn in device pixels with an identity transform, so dots stay a fixed screen
+ * size at every zoom (they scale with devicePixelRatio only).
  */
 import {
   RadarBlipShape, nearestBlipUnderMouse, RADAR_PLAYER_MARKER_CSS, type RadarDot,
@@ -100,7 +101,6 @@ export class SquareRadar {
   /** Window position, design px; left === null means anchored to the screen's right edge (top-right default). */
   private left: number | null = null;
   private top = 0;
-  private locked = false;
   private stripShown = false;
   private lastStripText = '';
   private lastStripW = -1;
@@ -196,7 +196,8 @@ export class SquareRadar {
     Object.assign(grip.style, {
       position: 'absolute', left: '2px', width: `${GRIP_SIZE}px`, height: `${GRIP_SIZE}px`,
       cursor: 'nesw-resize', zIndex: '12', pointerEvents: 'auto',
-      background: `linear-gradient(45deg, ${FRAME_BORDER} 0 12%, transparent 12% 26%, ${FRAME_BORDER} 26% 38%, transparent 38% 52%, ${FRAME_BORDER} 52% 64%, transparent 64%)`,
+      background: `linear-gradient(45deg, ${FRAME_BORDER} 0 12%, transparent 12% 26%, ${FRAME_BORDER} 26% 38%, `
+        + `transparent 38% 52%, ${FRAME_BORDER} 52% 64%, transparent 64%)`,
     });
     grip.addEventListener('mousedown', (e) => this.beginResize(e));
     this.grip = grip;
@@ -230,7 +231,7 @@ export class SquareRadar {
     }
     if (typeof geo.x === 'number' && typeof geo.y === 'number') {
       const s = this.screen();
-      const p = clampWindowPosition(geo.x, geo.y, this.size, this.visibleHeight(), s.w, s.h);
+      const p = clampWindowPosition(geo.x, geo.y, this.size, this.windowHeight, s.w, s.h);
       this.left = p.x;
       this.top = p.y;
     }
@@ -238,7 +239,6 @@ export class SquareRadar {
   }
 
   setLocked(locked: boolean): void {
-    this.locked = locked;
     this.moveButton.style.display = locked ? 'none' : '';
     this.grip.style.display = locked ? 'none' : '';
   }
@@ -361,7 +361,7 @@ export class SquareRadar {
       const sc = this.screen();
       const p = clampWindowPosition(
         startLeft + (me.clientX - startX) / ps.x, startTop + (me.clientY - startY) / ps.y,
-        this.size, this.visibleHeight(), sc.w, sc.h,
+        this.size, this.windowHeight, sc.w, sc.h,
       );
       moved = true;
       this.left = p.x;
