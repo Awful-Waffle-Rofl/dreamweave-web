@@ -32,6 +32,15 @@
  *    heading order and takes the first free one (placementOffsets). If none is free within the rings' reach,
  *    SetPosition fails, the object stays where it stands, and UseTime keeps the queue and tries again next frame.
  *    So a chaser whose server spot is clear lands there, even on our far side: retail lets it snap through us.
+ *  - Each ring offset is level (a heading-only frame's +y axis: Frame::set_heading @ 00535e40,
+ *    Frame::get_vector_heading @ 00535720) and reaches the candidate unchanged:
+ *    find_placement_pos passes it through CTransition::adjust_offset @ 0050a370, which projects onto the
+ *    contact plane or sliding normal only while one is valid, and every failed candidate before it went through
+ *    CTransition::validate_placement_transition @ 0050adc0, which on a collided / adjusted / slid result of a
+ *    sliding placement clears both (COLLISIONINFO::init @ 00509d60). The search itself starts with both
+ *    cleared. So on sloped ground the offsets are not tilted; the ground is found per spot (step_down below).
+ *  - A blip that finds no position is held for 0.1 s at the same server spot while nothing near us is created,
+ *    deleted or placed (ServerObjectManager): retail searches again every frame, to the same result.
  *
  * Where this departs from retail, both approximations of the static-world half of a placement:
  *  - a candidate spot is tested against bodies at the server's height (spheresOverlap), and against the static

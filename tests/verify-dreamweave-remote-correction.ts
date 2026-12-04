@@ -18,6 +18,7 @@ import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollisio
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { landCellAt, RemotePhysicsObject, type PhysPosition, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
 import { moverBlockedBy } from '../packages/renderer/src/world/RemoteTransition.js';
+import { blocksLocalPlayer } from '../packages/renderer/src/world/CreatureCollision.js';
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
 import { WaterMap } from '../packages/shared/src/physics/WaterMap.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -444,19 +445,142 @@ describe('placeCorrection: the server\'s spot if free, else the first free ring 
   });
 });
 
+/** objectsNear's candidates around AC (x, y) out to `reach`, as a list. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const nearOf = (som: ServerObjectManager, x: number, y: number, reach = 1): ServerObject[] => [...((som as any).objectsNear(OX + x, OY + y, reach) as Iterable<ServerObject>)];
+/** A seeded stream in [0, 1) (an LCG): the same field every run. */
+function seeded(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+}
+
 describe('the object grid transitions read (ServerObjectManager.objectsNear)', () => {
   it('a body placed mid-frame is found at its new spot in the same frame', () => {
     const som = rig(() => ({ x: OX + 150, y: OY + 150 }));
+    som.objectGridMinObjects = 0;
     wireRemoteCorrection(true, som);
     const jumper = spawn(som, 0x80000e01, 20, 20);
     som.updateAnimations(1 / 60);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const near = (x: number, y: number) => (som as any).objectsNear(OX + x, OY + y, 1) as ServerObject[];
+    const near = (x: number, y: number) => nearOf(som, x, y);
     expect(near(40, 40)).not.toContain(jumper);
     // Its blip (a sliding placement) to (40, 40), 28 m on, after this frame's grid was taken.
     expect(jumper.physics!.setPositionSimple({ cell: landCellAt(OX + 40, OY + 40), pos: { x: OX + 40, y: OY + 40, z: GROUND }, orient: jumper.physics!.orient }, true)).toBe(true);
     expect(near(40, 40)).toContain(jumper);
     expect(near(40, 40).filter((o) => o === jumper).length).toBe(1);
+  });
+
+  it('upstream (no correction rule), a blip or a snap mid-frame is found at its new spot in the same frame too', () => {
+    const som = rig(() => ({ x: OX + 150, y: OY + 150 }));
+    som.objectGridMinObjects = 0;
+    wireRemoteCorrection(false, som);
+    const jumper = spawn(som, 0x80000e11, 20, 20);
+    som.updateAnimations(1 / 60);
+    expect(nearOf(som, 48, 20)).not.toContain(jumper);
+    // A blip 28 m on: upstream it lands on the server's spot.
+    expect(jumper.physics!.setPositionSimple({ cell: landCellAt(OX + 48, OY + 20), pos: { x: OX + 48, y: OY + 20, z: GROUND }, orient: jumper.physics!.orient }, true)).toBe(true);
+    expect(nearOf(som, 48, 20)).toContain(jumper);
+    // A snap (not a sliding placement) 28 m on again.
+    jumper.physics!.setPositionSimple({ cell: landCellAt(OX + 48, OY + 48), pos: { x: OX + 48, y: OY + 48, z: GROUND }, orient: jumper.physics!.orient });
+    expect(nearOf(som, 48, 48)).toContain(jumper);
+  });
+
+  it('a body that moved up to 30 m/s since the grid was taken (dt 0.2 s) is still found: grid = brute-force scan', () => {
+    const som = rig(() => ({ x: OX + 150, y: OY + 150 }));
+    som.objectGridMinObjects = 0;
+    const rnd = seeded(7);
+    const objs: ServerObject[] = [];
+    for (let i = 0; i < 300; i++) objs.push(spawn(som, 0x80001000 + i, 20 + rnd() * 60, 20 + rnd() * 60));
+    som.updateAnimations(0.2);
+    nearOf(som, 50, 50); // the frame's grid is taken
+    // Each runs 24 - 30 m/s for the 0.2 s frame in its own direction (render x = AC x, render z = AC y).
+    for (const o of objs) {
+      const v = 24 + rnd() * 6, a = rnd() * 2 * Math.PI;
+      o.worldX += Math.cos(a) * v * 0.2;
+      o.worldZ += Math.sin(a) * v * 0.2;
+    }
+    let missed = 0, tested = 0;
+    for (let q = 0; q < 200; q++) {
+      const x = 20 + rnd() * 60, y = 20 + rnd() * 60, reach = 0.5 + rnd() * 3;
+      const got = new Set(nearOf(som, x, y, reach));
+      for (const o of objs) {
+        const d = Math.hypot(o.worldX - (OX + x), o.worldZ - (OY + y));
+        if (d > reach + Math.max(o.blockRadius, o.collisionRadius)) continue;
+        tested++;
+        if (!got.has(o)) missed++;
+      }
+    }
+    expect(tested).toBeGreaterThan(100);
+    expect(missed).toBe(0);
+  });
+
+  it('one very wide object does not widen every query, and is returned from every query', () => {
+    const som = rig(() => ({ x: OX + 150, y: OY + 150 }));
+    som.objectGridMinObjects = 0;
+    const rnd = seeded(11);
+    for (let i = 0; i < 400; i++) spawn(som, 0x80002000 + i, 20 + rnd() * 60, 20 + rnd() * 60);
+    const wide = spawn(som, 0x80002fff, 100, 50);
+    wide.blockRadius = 12;
+    som.updateAnimations(1 / 60);
+    const here = nearOf(som, 50, 50, 1);
+    expect(here).toContain(wide);
+    // 1 m reach + a drudge's 0.62 m + slack: a handful of cells, not a 27 m square of them.
+    expect(here.length).toBeLessThan(25);
+    // At its edge, 12.5 m from its centre, it is a candidate.
+    expect(nearOf(som, 87.5, 50, 1)).toContain(wide);
+  });
+
+  it('with few objects every object is a candidate (a scan, no grid)', () => {
+    const som = rig(() => ({ x: OX + 150, y: OY + 150 }));
+    const a = spawn(som, 0x80003001, 20, 20), b = spawn(som, 0x80003002, 80, 80);
+    som.updateAnimations(1 / 60);
+    expect(nearOf(som, 20, 20)).toEqual(expect.arrayContaining([a, b]));
+  });
+});
+
+describe('a blip boxed in: a miss stands until the world around it changes', () => {
+  const at = (x: number, y: number): PhysPosition => ({ cell: landCellAt(OX + x, OY + y), pos: { x: OX + x, y: OY + y, z: GROUND }, orient: { w: 1, x: 0, y: 0, z: 0 } });
+  const boxed = (me: { x: number; y: number }) => {
+    const som = rig(() => me);
+    wireRemoteCorrection(true, som);
+    let g = 0x80004000;
+    const box: ServerObject[] = [];
+    for (let x = 44; x <= 56.01; x += 0.8) for (let y = 44; y <= 56.01; y += 0.8) box.push(spawn(som, g++, x, y));
+    const obj = spawn(som, 0x80004fff, 30, 30);
+    let probes = 0;
+    const probe = som.placementProbe.bind(som);
+    som.placementProbe = (...args: Parameters<typeof probe>) => { probes++; return probe(...args); };
+    return { som, obj, box, probes: () => probes };
+  };
+
+  it('retried every frame for 12 frames, the boxed search runs once or twice, not 12 times', () => {
+    const t = boxed({ x: OX + 50, y: OY + 90 });
+    for (let i = 0; i < 12; i++) {
+      t.som.updateAnimations(1 / 60);
+      expect(t.obj.physics!.setPositionSimple(at(50, 50), true)).toBe(false);
+    }
+    expect(t.probes()).toBeGreaterThanOrEqual(1);
+    expect(t.probes()).toBeLessThanOrEqual(2);
+  });
+
+  it('a far object created or snapped leaves the miss standing; a creature deleted near us searches again at once', () => {
+    const t = boxed({ x: OX + 50, y: OY + 90 });
+    t.som.updateAnimations(1 / 60);
+    expect(t.obj.physics!.setPositionSimple(at(50, 50), true)).toBe(false);
+    expect(t.probes()).toBe(1);
+    // Beyond MAX_PHYSICS_DISTANCE of us nothing blips, so nothing there touches a blip search.
+    const far = spawn(t.som, 0x80004ffe, 185, 185);
+    far.physics!.setPositionSimple({ cell: landCellAt(OX + 186, OY + 186), pos: { x: OX + 186, y: OY + 186, z: GROUND }, orient: far.physics!.orient });
+    expect(t.obj.physics!.setPositionSimple(at(50, 50), true)).toBe(false);
+    expect(t.probes()).toBe(1);
+    t.som.deleteObject(t.box[0].guid);
+    t.obj.physics!.setPositionSimple(at(50, 50), true);
+    expect(t.probes()).toBe(2);
+    // A box creature teleported away to beyond our range: the spot it left counts.
+    const gone = t.box[100];
+    t.som.updateAnimations(1 / 60);
+    gone.physics!.setPositionSimple({ cell: landCellAt(OX + 186, OY + 186), pos: { x: OX + 186, y: OY + 186, z: GROUND }, orient: gone.physics!.orient });
+    t.obj.physics!.setPositionSimple(at(50, 50), true);
+    expect(t.probes()).toBe(3);
   });
 });
 
@@ -512,6 +636,41 @@ describe('scope: whom a correction collides with', () => {
 
   it('the upstream edition (rule not wired) is unchanged', () => {
     expect(pushThrough({ rule: false })).toBeCloseTo(51.5, 2);
+  });
+
+  it('our own step and a remote correction agree on which players block (impenetrable, PK, PK-Lite)', () => {
+    const P = ObjectDescriptionFlag.Player, F = ObjectDescriptionFlag.FreePkStatus;
+    const PK = ObjectDescriptionFlag.PlayerKiller, PKL = ObjectDescriptionFlag.PkLiteStatus;
+    const kinds = [P, P | F, P | PK, P | PKL, P | F | PK];
+    for (const ours of kinds) {
+      for (const theirs of kinds) {
+        // Does the other player stop us (our step)? Do we stop the other player (its correction)?
+        const stopsUs = blocksLocalPlayer({ physicsState: 0, objectDescFlags: theirs }, ours);
+        const stopsThem = moverBlockedBy({ physicsState: 0, objectDescFlags: theirs }, { physicsState: 0, objectDescFlags: ours });
+        const expected = ((ours | theirs) & F) !== 0 || ((ours & theirs & PK) !== 0) || ((ours & theirs & PKL) !== 0);
+        expect([ours, theirs, stopsUs]).toEqual([ours, theirs, expected]);
+        expect([ours, theirs, stopsThem]).toEqual([ours, theirs, expected]);
+      }
+    }
+  });
+
+  it('a Free-PK character: another player blocks our step and its correction is held at us', () => {
+    const me = { x: OX + 50, y: OY + 50 };
+    const som = rig(() => me);
+    wireRemoteCorrection(true, som);
+    som.setPlayerDescFlags(ObjectDescriptionFlag.Player | ObjectDescriptionFlag.FreePkStatus);
+    const other = spawn(som, 0x80000b21, 50, 47, { player: true });
+    expect(som.getBlockersNear(OX + 50, OY + 50, 5).map((b) => b.guid)).toContain(other.guid);
+    som.updatePosition({ guid: other.guid, landblock: LB, x: 50, y: 51.5, z: GROUND, rw: 1, rx: 0, ry: 0, rz: 0, flags: 0x4, positionSequence: 5, teleportSequence: 1 } as never);
+    let far = -Infinity, prev = other.physics!.pos.y;
+    for (let i = 0; i < 60; i++) {
+      som.updateAnimations(1 / 60);
+      const y = other.physics!.pos.y;
+      if (y - prev > 0.5) break;
+      far = Math.max(far, y - OY);
+      prev = y;
+    }
+    expect(far).toBeLessThan(50 - CONTACT + 0.02);
   });
 
   it('players pass players unless either is impenetrable (IsImpenetrable @ 0058c8c0) or both PK / PK-Lite', () => {

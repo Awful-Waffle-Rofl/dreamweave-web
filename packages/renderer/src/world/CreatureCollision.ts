@@ -72,11 +72,20 @@ export function partArrayCylinder(
 
 const PK = ObjectDescriptionFlag.PlayerKiller;
 const PKL = ObjectDescriptionFlag.PkLiteStatus;
+/** ACCWeenieObject::IsImpenetrable @ 0058c8c0: the FreePkStatus bit (BF_FREE_PKSTATUS 0x200000). */
+const IMPENETRABLE = ObjectDescriptionFlag.FreePkStatus;
 
-/** Does this object stop our character at all (before its shape is tested)? */
+/**
+ * Does this object stop our character at all (before its shape is tested)?
+ * CPhysicsObj::FindObjCollisions @ 0050f050 lets a player through a player unless the mover is
+ * IS_IMPENETRABLE (OBJECTINFO::init @ 0050cf30 sets 0x80 from vslot 0x28 = IsImpenetrable), the obstacle
+ * IsImpenetrable, both are PK or both are PK-Lite. Our own step runs the same transition
+ * (CPhysicsObj::transition @ 00512dc0 -> CTransition::init_object), so the rule matches moverBlockedBy.
+ */
 export function blocksLocalPlayer(obj: { physicsState: number; objectDescFlags: number }, localDescFlags: number): boolean {
   if (obj.physicsState & PhysicsState.Ethereal) return false;
   if (obj.objectDescFlags & ObjectDescriptionFlag.Player) {
+    if ((obj.objectDescFlags & IMPENETRABLE) || (localDescFlags & IMPENETRABLE)) return true;
     const bothPk = (obj.objectDescFlags & PK) !== 0 && (localDescFlags & PK) !== 0;
     const bothPkl = (obj.objectDescFlags & PKL) !== 0 && (localDescFlags & PKL) !== 0;
     return bothPk || bothPkl;

@@ -602,6 +602,8 @@ export class RemotePhysicsObject implements PositionHost {
    * set, or null when no valid position was found.
    */
   corrections: { place(at: PhysPosition): PhysPosition | null } | null = null;
+  /** Told of every position set (SetPositionSimple: a blip, a snap, a teleport), in every edition. */
+  placed: ((p: PhysPosition) => void) | null = null;
 
   /** Hooks into the rest of the object. */
   motion: {
@@ -648,6 +650,7 @@ export class RemotePhysicsObject implements PositionHost {
     this.inCell = true;
     if (this.contact) this.groundZ = this.pos.z;
     this.resetDraw();
+    this.placed?.(p);
     return true;
   }
   setHeading(heading: number): void { this.orient = quatForHeading(heading); this.resetDraw(); }
