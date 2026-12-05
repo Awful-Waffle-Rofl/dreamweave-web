@@ -1,0 +1,510 @@
+/**
+ * CombatOverlay: the pooled screen-space DOM layer for floating combat numbers and debuff icon rows.
+ * happy-dom does no hit-testing, so the pointer-events pin checks the style values, not a click.
+ */
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+import { loadDomWindow } from './_harness/dom.js';
+import { mathObjectsMadeBy } from './_harness/allocCounter.js';
+import {
+  CombatOverlay, blinkOn, numberMotion, type CombatOverlayHost,
+} from '../packages/renderer/src/dreamweave/combat/CombatOverlay.js';
+import { DebuffStore } from '../packages/renderer/src/dreamweave/combat/debuffStore.js';
+import type { DebuffUpdate } from '../packages/renderer/src/dreamweave/combat/debuffWire.js';
+import type { CombatTextEvent, Vec3Like } from '../packages/renderer/src/dreamweave/combat/types.js';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let win: any;
+beforeAll(async () => { win = await loadDomWindow({ innerWidth: 1000, innerHeight: 800 }); });
+
+const SELF = 100;
+
+interface FakeHost extends CombatOverlayHost {
+  pos: Map<number, Vec3Like>;
+  selfAt: Vec3Like | null;
+  selected: number;
+  firstPerson: boolean;
+  urls: Map<number, string | null>;
+  calls: { anchorOf: number; selfPos: number; camera: number; iconUrl: number };
+}
+
+function makeHost(): FakeHost {
+  const cam = new THREE.PerspectiveCamera(60, 1.25, 0.1, 1000);
+  cam.updateMatrixWorld(true);
+  const h: FakeHost = {
+    document: win.document as Document,
+    pos: new Map(),
+    selfAt: { x: 0, y: 0, z: 0 },
+    selected: 0,
+    firstPerson: false,
+    urls: new Map(),
+    calls: { anchorOf: 0, selfPos: 0, camera: 0, iconUrl: 0 },
+    camera() { h.calls.camera++; return cam; },
+    viewport() { return VIEWPORT; },
+    selfGuid() { return SELF; },
+    selectedGuid() { return h.selected; },
+    isFirstPerson() { return h.firstPerson; },
+    selfPos(out) {
+      h.calls.selfPos++;
+      if (!h.selfAt) return false;
+      out.x = h.selfAt.x; out.y = h.selfAt.y; out.z = h.selfAt.z;
+      return true;
+    },
+    anchorOf(guid, out) {
+      h.calls.anchorOf++;
+      const p = h.pos.get(guid);
+      if (!p) return false;
+      out.x = p.x; out.y = p.y; out.z = p.z;
+      return true;
+    },
+    iconUrl(spellId) {
+      h.calls.iconUrl++;
+      return h.urls.has(spellId) ? h.urls.get(spellId)! : `icon-${spellId}.png`;
+    },
+  };
+  return h;
+}
+
+const VIEWPORT = { left: 0, top: 0, width: 1000, height: 800 };
+/** Straight ahead of the camera: projects to the viewport centre, (500, 400). */
+const AHEAD = (dist = 10): Vec3Like => ({ x: 0, y: 0, z: -dist });
+const BEHIND: Vec3Like = { x: 0, y: 0, z: 10 };
+
+const ev = (amount: number, over: Partial<CombatTextEvent> = {}): CombatTextEvent =>
+  ({ over: 'named', name: 'Drudge', amount, kind: 'damage', crit: false, small: false, ...over });
+
+function snapshot(guid: number, spells: Array<[number, number]>): DebuffUpdate {
+  return { version: 1, kind: 'snapshot', entries: [{ guid, spells: spells.map(([spellId, remainingSeconds]) => ({ spellId, remainingSeconds })) }] };
+}
+const NO_EXPIRY = -1;
+
+let host: FakeHost;
+let overlay: CombatOverlay;
+const ON = { debuffIcons: true, combatText: true };
+
+beforeEach(() => {
+  win.document.body.innerHTML = '';
+  host = makeHost();
+  host.pos.set(1, AHEAD());
+  host.pos.set(SELF, AHEAD(5));
+  overlay = new CombatOverlay(host);
+  overlay.setToggles(ON);
+});
+afterEach(() => { overlay.dispose(); vi.restoreAllMocks(); });
+
+const root = (): HTMLElement | null => win.document.getElementById('dw-combat-overlay');
+const numbers = (): HTMLElement[] => Array.from(win.document.querySelectorAll('[data-dw-ct]')) as HTMLElement[];
+const rowEls = (): HTMLElement[] => Array.from(win.document.querySelectorAll('[data-dw-row]')) as HTMLElement[];
+const imgs = (row: HTMLElement): HTMLElement[] => Array.from(row.querySelectorAll('img')) as HTMLElement[];
+const shownImgs = (row: HTMLElement): HTMLElement[] => imgs(row).filter((i) => i.style.display !== 'none');
+
+/** transform: translate(Xpx, Ypx) scale(S) */
+function xf(el: HTMLElement): { x: number; y: number; s: number } {
+  const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)\s*scale\((-?[\d.]+)\)/.exec(el.style.transform);
+  if (!m) throw new Error(`unexpected transform: "${el.style.transform}"`);
+  return { x: Number(m[1]), y: Number(m[2]), s: Number(m[3]) };
+}
+
+describe('CombatOverlay', () => {
+  it('constructor builds no DOM', () => {
+    expect(root()).toBeNull();
+    expect(overlay.stats).toEqual({ liveNumbers: 0, rows: 0, elementsCreated: 0, styleWrites: 0 });
+  });
+
+  it('number: text, colour, origin', () => {
+    overlay.spawn(1, ev(42), 0);
+    overlay.frame(0, null, false);
+    const n = numbers();
+    expect(n.length).toBe(1);
+    expect(n[0].textContent).toBe('42');
+    const col = n[0].style.color.toLowerCase();
+    expect(col === '#ff4a3d' || col === 'rgb(255, 74, 61)').toBe(true);
+    expect(xf(n[0])).toMatchObject({ x: 500, y: 400, s: 1 });
+    expect(root()!.style.position).toBe('fixed');
+  });
+
+  it('text and colour by kind', () => {
+    const colourOf = (el: HTMLElement): string => {
+      const c = el.style.color.toLowerCase();
+      return c.startsWith('rgb') ? '#' + (c.match(/\d+/g) ?? []).map((v) => Number(v).toString(16).padStart(2, '0')).join('') : c;
+    };
+    overlay.spawn(1, ev(7, { kind: 'heal' }), 0);
+    overlay.spawn(1, ev(9, { crit: true }), 0);
+    overlay.spawn(1, ev(0, { kind: 'evade', small: true }), 0);
+    overlay.spawn(1, ev(0, { kind: 'resist', small: true }), 0);
+    overlay.frame(0, null, false);
+    const by = new Map(numbers().map((e) => [e.textContent, e]));
+    expect(colourOf(by.get('+7')!)).toBe('#3ddc6a');
+    expect(colourOf(by.get('9')!)).toBe('#ffd23f');
+    expect(by.get('9')!.style.fontWeight).toBe('bold');
+    expect(colourOf(by.get('Evade')!)).toBe('#bdbdbd');
+    expect(by.get('Evade')!.style.fontSize).toBe('14px');
+    expect(by.get('Resist')!.style.fontSize).toBe('14px');
+    expect(by.get('+7')!.style.fontSize).toBe('18px');
+  });
+
+  it('newest on top', () => {
+    overlay.spawn(1, ev(1), 0);
+    overlay.frame(0, null, false);
+    const firstAtZero = numbers()[0].style.transform;
+    overlay.spawn(1, ev(2), 100);
+    overlay.spawn(1, ev(3), 200);
+    overlay.frame(200, null, false);
+    const byText = new Map(numbers().map((e) => [e.textContent, e]));
+    const z = ['1', '2', '3'].map((t) => Number(byText.get(t)!.style.zIndex));
+    expect(z[0]).toBeLessThan(z[1]);
+    expect(z[1]).toBeLessThan(z[2]);
+    // The newest number starts exactly where the first one started: nothing is pushed sideways.
+    expect(byText.get('3')!.style.transform).toBe(firstAtZero);
+    expect(xf(byText.get('1')!).y).toBeLessThan(xf(byText.get('3')!).y);
+  });
+
+  it('cap 8 per target', () => {
+    for (let i = 1; i <= 10; i++) overlay.spawn(1, ev(i), 0);
+    overlay.frame(0, null, false);
+    expect(overlay.stats.liveNumbers).toBe(8);
+    const texts = numbers().map((e) => Number(e.textContent)).sort((a, b) => a - b);
+    expect(texts).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it('global pool of 96 recycles the oldest number anywhere', () => {
+    for (let g = 1000; g < 1013; g++) host.pos.set(g, AHEAD());
+    // 12 targets x 8 numbers = 96, then one more spawn on a 13th target.
+    for (let g = 1000; g < 1012; g++) for (let i = 0; i < 8; i++) overlay.spawn(g, ev(g * 10 + i), g * 10 + i);
+    expect(overlay.stats.liveNumbers).toBe(96);
+    const created = overlay.stats.elementsCreated;
+    overlay.spawn(1012, ev(5), 99999);
+    expect(overlay.stats.liveNumbers).toBe(96);
+    expect(overlay.stats.elementsCreated).toBe(created);
+    overlay.frame(99999, null, false);
+    const texts = new Set(numbers().map((e) => e.textContent));
+    expect(texts.has('10000')).toBe(false); // the oldest of all (target 1000, first spawn)
+    expect(texts.has('5')).toBe(true);
+  });
+
+  it('numberMotion curve', () => {
+    const o = { risePx: 0, opacity: 0, scale: 0, alive: false };
+    numberMotion(0, false, o);
+    expect(o).toMatchObject({ risePx: 0, opacity: 1, scale: 1, alive: true });
+    numberMotion(450, false, o);
+    expect(o.opacity).toBe(1);
+    expect(o.risePx).toBeCloseTo(30, 9);
+    numberMotion(675, false, o);
+    expect(o.opacity).toBeCloseTo(0.5, 9);
+    numberMotion(899, false, o);
+    expect(o.alive).toBe(true);
+    expect(o.risePx).toBeCloseTo(60, 0);
+    expect(o.risePx).toBeLessThan(60);
+    numberMotion(900, false, o);
+    expect(o.alive).toBe(false);
+    numberMotion(0, true, o);
+    expect(o.scale).toBeGreaterThan(1.4);
+    expect(o.scale).toBeCloseTo(1.4 * 1.3, 9);
+    numberMotion(60, true, o);
+    expect(o.scale).toBeGreaterThan(1.4);
+    expect(o.scale).toBeLessThan(1.4 * 1.3);
+    numberMotion(120, true, o);
+    expect(o.scale).toBe(1.4);
+    numberMotion(500, true, o);
+    expect(o.scale).toBe(1.4);
+  });
+
+  it('expiry returns elements to the pool', () => {
+    overlay.spawn(1, ev(1), 0);
+    overlay.spawn(1, ev(2), 0);
+    overlay.frame(0, null, false);
+    const created = overlay.stats.elementsCreated;
+    overlay.frame(901, null, false);
+    expect(overlay.stats.liveNumbers).toBe(0);
+    expect(numbers().every((e) => e.style.display === 'none')).toBe(true);
+    overlay.spawn(1, ev(3), 1000);
+    overlay.spawn(1, ev(4), 1000);
+    overlay.frame(1000, null, false);
+    expect(overlay.stats.elementsCreated).toBe(created);
+    expect(numbers().length).toBe(2);
+    expect(overlay.stats.liveNumbers).toBe(2);
+  });
+
+  it('hidden or behind-camera anchors hide, still age', () => {
+    overlay.spawn(1, ev(5), 0);
+    overlay.frame(0, null, false);
+    overlay.frame(300, null, true);
+    expect(root()!.style.display).toBe('none');
+    expect(overlay.stats.liveNumbers).toBe(1);
+    overlay.frame(500, null, false);
+    expect(root()!.style.display).not.toBe('none');
+    const n = numbers()[0];
+    expect(n.style.display).not.toBe('none');
+    expect(Number(n.style.opacity)).toBeCloseTo(1 - 50 / 450, 1); // aged 500 ms while hidden part of the time
+    host.pos.set(1, BEHIND);
+    overlay.frame(600, null, false);
+    expect(n.style.display).toBe('none');
+    expect(overlay.stats.liveNumbers).toBe(1);
+    overlay.frame(901, null, false);
+    expect(overlay.stats.liveNumbers).toBe(0);
+  });
+
+  it('first person: self numbers at (500,320)', () => {
+    host.firstPerson = true;
+    overlay.spawn(SELF, ev(12, { over: 'self', name: null }), 0);
+    overlay.frame(0, null, false);
+    expect(xf(numbers()[0])).toMatchObject({ x: 500, y: 320 });
+    host.firstPerson = false; // third person: the head anchor, not the fixed point
+    overlay.spawn(SELF, ev(13, { over: 'self', name: null }), 0);
+    overlay.frame(0, null, false);
+    const n13 = numbers().find((e) => e.textContent === '13')!;
+    expect(xf(n13)).toMatchObject({ x: 500, y: 400 });
+  });
+
+  it('debuff row: 6 newest + chip, 22 px pitch, newest rightmost', () => {
+    const store = new DebuffStore();
+    const spells: Array<[number, number]> = [];
+    for (let s = 1; s <= 8; s++) spells.push([s, NO_EXPIRY]);
+    store.apply(snapshot(1, spells), 0);
+    overlay.frame(0, store, false);
+    const rows = rowEls();
+    expect(rows.length).toBe(1);
+    expect(overlay.stats.rows).toBe(1);
+    const row = rows[0];
+    const shown = shownImgs(row);
+    expect(shown.length).toBe(6);
+    expect(shown.map((i) => i.getAttribute('data-spell'))).toEqual(['3', '4', '5', '6', '7', '8']);
+    shown.forEach((img, i) => expect(img.style.left).toBe(`${i * 22}px`));
+    expect(img0Src(shown[5])).toBe('icon-8.png');
+    const chip = row.querySelector('[data-dw-chip]') as HTMLElement;
+    expect(chip.textContent).toBe('+2');
+    expect(chip.style.display).not.toBe('none');
+    // Row sits on the anchor, centred on it: width = 7 slots * 22 - 2 = 152.
+    const t = xf(row);
+    expect(t.x).toBe(500 - 76);
+    expect(t.y).toBe(400 - 20);
+    // Numbers over a row spawn 24 px above the anchor.
+    overlay.spawn(1, ev(5), 0);
+    overlay.frame(0, store, false);
+    expect(xf(numbers()[0]).y).toBe(400 - 24);
+  });
+
+  it('a short row has no chip', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY], [2, NO_EXPIRY]]), 0);
+    overlay.frame(0, store, false);
+    const row = rowEls()[0];
+    expect(shownImgs(row).length).toBe(2);
+    expect((row.querySelector('[data-dw-chip]') as HTMLElement).style.display).toBe('none');
+    expect(xf(row).x).toBe(500 - 21); // 2 * 22 - 2 = 42 wide
+  });
+
+  it('blink in the last 5 s, removed at 0 without a delta', () => {
+    expect(blinkOn(10000)).toBe(true);
+    expect(blinkOn(5000)).toBe(true);
+    expect(blinkOn(4900)).toBe(true);
+    expect(blinkOn(4750)).toBe(false);
+    expect(blinkOn(4500)).toBe(true);
+    expect(blinkOn(Infinity)).toBe(true);
+    expect(blinkOn(Number.NaN)).toBe(true);
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[5, 10], [6, NO_EXPIRY]]), 0); // spell 5 expires at 10 000 ms
+    const op = (): string[] => shownImgs(rowEls()[0]).map((i) => i.style.opacity);
+    overlay.frame(4000, store, false); // remaining 6000: steady
+    expect(op()).toEqual(['1', '1']);
+    overlay.frame(5100, store, false); // remaining 4900: first on phase
+    expect(op()).toEqual(['1', '1']);
+    overlay.frame(5250, store, false); // remaining 4750: off phase
+    expect(op()).toEqual(['0', '1']);
+    overlay.frame(5500, store, false); // remaining 4500: on again
+    expect(op()).toEqual(['1', '1']);
+    const version = store.version;
+    overlay.frame(10000, store, false); // reaches 0: gone, though no delta arrived
+    expect(shownImgs(rowEls()[0]).map((i) => i.getAttribute('data-spell'))).toEqual(['6']);
+    expect(store.version).toBe(version);
+    // Everything expired: the row disappears.
+    const only = new DebuffStore();
+    only.apply(snapshot(1, [[5, 1]]), 20000);
+    overlay.frame(20500, only, false);
+    expect(overlay.stats.rows).toBe(1);
+    overlay.frame(21000, only, false);
+    expect(overlay.stats.rows).toBe(0);
+    expect(rowEls()[0].style.display).toBe('none');
+  });
+
+  it('no icon url draws a grey chip and is retried at most every 2 s', () => {
+    host.urls.set(9, null);
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[9, NO_EXPIRY]]), 0);
+    overlay.frame(0, store, false);
+    const img = shownImgs(rowEls()[0])[0];
+    expect(img.getAttribute('src')).toBeNull();
+    expect(img.style.width).toBe('20px');
+    expect(img.style.height).toBe('20px');
+    expect(img.style.background.length).toBeGreaterThan(0);
+    for (let t = 16; t < 2000; t += 16) overlay.frame(t, store, false);
+    expect(host.calls.iconUrl).toBe(1);
+    host.urls.set(9, 'now-there.png');
+    overlay.frame(2001, store, false);
+    expect(host.calls.iconUrl).toBe(2);
+    expect(img.getAttribute('src')).toBe('now-there.png');
+    for (let t = 2017; t < 4000; t += 16) overlay.frame(t, store, false);
+    expect(host.calls.iconUrl).toBe(2); // a hit is cached for good
+  });
+
+  it('no row over self; 36 m away only when selected', () => {
+    const store = new DebuffStore();
+    store.apply({ version: 1, kind: 'snapshot', entries: [
+      { guid: SELF, spells: [{ spellId: 1, remainingSeconds: -1 }] },
+      { guid: 1, spells: [{ spellId: 2, remainingSeconds: -1 }] },
+      { guid: 2, spells: [{ spellId: 3, remainingSeconds: -1 }] },
+    ] }, 0);
+    host.pos.set(2, AHEAD(36));
+    overlay.frame(0, store, false);
+    expect(overlay.stats.rows).toBe(1);
+    const spells = rowEls().flatMap((r) => shownImgs(r).map((i) => i.getAttribute('data-spell')));
+    expect(spells).toEqual(['2']);
+    host.selected = SELF; // selecting yourself never draws a row over you
+    overlay.frame(5, store, false);
+    expect(overlay.stats.rows).toBe(1);
+    host.selected = 2;
+    overlay.frame(10, store, false);
+    expect(overlay.stats.rows).toBe(2);
+    host.selected = 0;
+    overlay.frame(20, store, false);
+    expect(overlay.stats.rows).toBe(1);
+    host.pos.set(2, AHEAD(34));
+    overlay.frame(30, store, false);
+    expect(overlay.stats.rows).toBe(1); // rows are chosen 4 times a second: 34 m is picked up at the next choose
+    overlay.frame(300, store, false);
+    expect(overlay.stats.rows).toBe(2);
+  });
+
+  it('at most 24 rows, nearest first', () => {
+    const store = new DebuffStore();
+    const entries = [];
+    for (let g = 2000; g < 2030; g++) {
+      host.pos.set(g, AHEAD(2 + (g - 2000)));
+      entries.push({ guid: g, spells: [{ spellId: 1, remainingSeconds: -1 }] });
+    }
+    store.apply({ version: 1, kind: 'snapshot', entries }, 0);
+    overlay.frame(0, store, false);
+    expect(overlay.stats.rows).toBe(24);
+  });
+
+  it('pointer events: root none, no descendant auto', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY], [2, 8]]), 0);
+    overlay.spawn(1, ev(3), 0);
+    overlay.frame(0, store, false);
+    const r = root()!;
+    expect(r.style.pointerEvents).toBe('none');
+    const all = Array.from(r.querySelectorAll('*')) as HTMLElement[];
+    expect(all.length).toBeGreaterThanOrEqual(5); // number, row, chip, two icons
+    for (const el of all) expect(el.style.pointerEvents).not.toBe('auto');
+  });
+
+  it('frame never reads layout', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY], [2, 8]]), 0);
+    const rect = vi.spyOn(win.HTMLElement.prototype, 'getBoundingClientRect');
+    const props = ['offsetWidth', 'offsetHeight', 'offsetLeft', 'offsetTop', 'clientWidth', 'clientHeight'] as const;
+    const spies = props.flatMap((p) => {
+      const d = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, p);
+      return d?.get ? [vi.spyOn(win.HTMLElement.prototype, p, 'get')] : [];
+    });
+    for (let i = 0; i < 100; i++) {
+      if (i % 10 === 0) overlay.spawn(1, ev(i), i * 16);
+      overlay.frame(i * 16, store, false);
+    }
+    expect(rect).toHaveBeenCalledTimes(0);
+    for (const s of spies) expect(s).toHaveBeenCalledTimes(0);
+  });
+
+  it('steady state makes nothing', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY], [2, NO_EXPIRY], [3, NO_EXPIRY]]), 0);
+    let t = 0;
+    for (; t < 800; t += 16) overlay.frame(t, store, false); // warm-up, past several chooses
+    expect(overlay.stats.rows).toBe(1);
+    const create = vi.spyOn(win.document, 'createElement');
+    const writes0 = overlay.stats.styleWrites;
+    const created0 = overlay.stats.elementsCreated;
+    const made = mathObjectsMadeBy(() => { for (let i = 0; i < 100; i++, t += 16) overlay.frame(t, store, false); });
+    expect(made).toEqual({ vector3: 0, color: 0, matrix4: 0 });
+    expect(create).toHaveBeenCalledTimes(0);
+    expect(overlay.stats.styleWrites - writes0).toBe(0);
+    expect(overlay.stats.elementsCreated).toBe(created0);
+  });
+
+  it('a moving anchor does write, so the skip is not vacuous', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY]]), 0);
+    overlay.frame(0, store, false);
+    const writes0 = overlay.stats.styleWrites;
+    host.pos.set(1, { x: 1, y: 0, z: -10 });
+    overlay.frame(16, store, false);
+    expect(overlay.stats.styleWrites).toBeGreaterThan(writes0);
+  });
+
+  it('both toggles off: frame touches nothing', () => {
+    overlay.setToggles({ debuffIcons: false, combatText: false });
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY]]), 0);
+    overlay.spawn(1, ev(5), 0);
+    for (let i = 0; i < 100; i++) overlay.frame(i * 16, store, false);
+    expect(host.calls).toEqual({ anchorOf: 0, selfPos: 0, camera: 0, iconUrl: 0 });
+    expect(root()).toBeNull();
+    expect(overlay.stats.elementsCreated).toBe(0);
+  });
+
+  it('turning one toggle off clears its elements and leaves the other', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY]]), 0);
+    overlay.spawn(1, ev(5), 0);
+    overlay.frame(0, store, false);
+    expect(numbers().length).toBe(1);
+    expect(rowEls().length).toBe(1);
+    overlay.setToggles({ debuffIcons: true, combatText: false });
+    expect(numbers().length).toBe(0);
+    expect(overlay.stats.liveNumbers).toBe(0);
+    expect(rowEls().length).toBe(1);
+    overlay.spawn(1, ev(6), 10); // text is off: ignored
+    expect(overlay.stats.liveNumbers).toBe(0);
+    overlay.setToggles({ debuffIcons: false, combatText: false });
+    expect(rowEls().length).toBe(0);
+    expect(overlay.stats.rows).toBe(0);
+  });
+
+  it('forget and clear drop a target, dispose removes the root', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY]]), 0);
+    overlay.spawn(1, ev(5), 0);
+    overlay.frame(0, store, false);
+    overlay.forget(1);
+    expect(overlay.stats.liveNumbers).toBe(0);
+    overlay.spawn(1, ev(6), 0);
+    overlay.clear();
+    expect(overlay.stats.liveNumbers).toBe(0);
+    expect(overlay.stats.rows).toBe(0);
+    overlay.dispose();
+    expect(root()).toBeNull();
+    overlay.spawn(1, ev(7), 0); // inert after dispose
+    overlay.frame(0, store, false);
+    expect(root()).toBeNull();
+  });
+
+  it('z-index renormalises past 1e6 and keeps the order', () => {
+    // Spawn-and-expire many numbers so the counter climbs; the live ones must stay strictly ordered and bounded.
+    for (let i = 0; i < 1_000_100; i++) {
+      overlay.spawn(1, ev(i), 0);
+      if (i % 8 === 7) overlay.frame(1000, null, false); // expires them all, returning slots to the pool
+    }
+    overlay.spawn(1, ev(-1), 5000);
+    overlay.spawn(1, ev(-2), 5000);
+    overlay.frame(5000, null, false);
+    const live = numbers().filter((e) => e.style.display !== 'none');
+    const z = live.map((e) => ({ t: Number(e.textContent), z: Number(e.style.zIndex) }));
+    const a = z.find((v) => v.t === -1)!;
+    const b = z.find((v) => v.t === -2)!;
+    expect(b.z).toBeGreaterThan(a.z);
+    expect(Math.max(...z.map((v) => v.z))).toBeLessThanOrEqual(1_000_010);
+  }, 60_000);
+});
+
+function img0Src(el: HTMLElement): string | null { return el.getAttribute('src'); }
