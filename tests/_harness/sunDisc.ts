@@ -27,7 +27,7 @@ export function lightDir(l: THREE.DirectionalLight): THREE.Vector3 {
   return new THREE.Vector3().setFromMatrixPosition(l.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(l.target.matrixWorld)).normalize();
 }
 
-export interface SkyWithSunOptions { visible?: boolean; window?: [number, number] }
+export interface SkyWithSunOptions { visible?: boolean; window?: [number, number]; angles?: [number, number] }
 
 /**
  * The sky group as SkyboxRenderer builds it around a viewer: the group on the camera, the sun's pivot (tagged
@@ -42,6 +42,7 @@ export function skyWithSun(viewer: THREE.Vector3, angle: number, viewerHeight: n
   const pivot = new THREE.Group();
   pivot.userData.skyGfxId = SUN_GFX_ID;
   pivot.userData.skyArcWindow = o.window ?? [0.16, 0.94];
+  pivot.userData.skyArcAngles = o.angles ?? [-23, 203];
   pivot.position.set(0, -viewerHeight * k, 0);
   pivot.rotation.set(0, 0, angle * DEG);
   pivot.visible = o.visible ?? true;
@@ -76,3 +77,6 @@ export const SUNNY: Record<string, { retail: [number, number]; angle: number }> 
   '0.58': { retail: [83.82, 90], angle: 98.69 },
   '0.70': { retail: [62.79, 270], angle: 133.46 },
 };
+
+/** The sun arc angle (degrees) at day fraction `t` inside its window: begin -23, end 203, t 0.16..0.94. */
+export const sunAngleAt = (t: number): number => -23 + 226 * (t - 0.16) / 0.78;
