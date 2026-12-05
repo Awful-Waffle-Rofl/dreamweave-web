@@ -1,0 +1,203 @@
+/**
+ * DreamWeave UI window snapping: the stateful controller between GameUI and the pure snap model.
+ * Holds the layout, the windows dropped this session and the drag state; talks to the world only
+ * through SnapControllerDeps. Session intents win over a layout that arrives after them.
+ */
+import {
+  SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
+  parseUiLayout, resolveLayout, serializeUiLayout,
+  type Rect, type Screen, type UiLayout, type WindowSnap,
+} from './snapModel.ts';
+
+type Pos = { x: number; y: number };
+type Size = { w: number; h: number };
+
+export interface WindowSnapHooks {
+  placeFor(windowId: number, w?: number, h?: number): Pos | null;
+  dragMove(windowId: number, rect: Rect, altKey: boolean): void;
+  drop(windowId: number, rect: Rect, altKey: boolean): Rect;
+  adjustResize(windowId: number, rect: Rect): Rect;
+  screenResized(): void;
+  resetLayout(): void;
+  isDragging(windowId: number): boolean;
+}
+
+export interface SnapControllerDeps {
+  screen(): Screen;
+  rects(): ReadonlyMap<number, Rect>;
+  fallback(windowId: number): Pos | null;
+  applyPositions(pos: ReadonlyMap<number, Pos>): void;
+  clearGeometry(windowIds: readonly number[]): void;
+  showGuides(guides: Rect[]): void;
+  save(json: string): void;
+}
+
+export class SnapController implements WindowSnapHooks {
+  private layout: UiLayout = { windows: new Map() };
+  private isLoaded = false;
+  private touched = new Set<number>();
+  private droppedBeforeLoad = false;
+  private dragging = new Set<number>();
+
+  constructor(private readonly deps: SnapControllerDeps) {}
+
+  get loaded(): boolean { return this.isLoaded; }
+
+  private sizes(over?: Map<number, Size>): Map<number, Size> {
+    const out = new Map<number, Size>();
+    for (const [id, r] of this.deps.rects()) out.set(id, { w: r.w, h: r.h });
+    if (over) for (const [id, s] of over) out.set(id, s);
+    return out;
+  }
+
+  private fallbacks(over?: Map<number, Pos>): Map<number, Pos> {
+    const out = new Map<number, Pos>();
+    const want = new Set<number>();
+    for (const [id, s] of this.layout.windows) { want.add(id); if (isFollow(s)) want.add(s.to); }
+    for (const id of want) {
+      const p = this.deps.fallback(id);
+      if (p) out.set(id, p);
+    }
+    if (over) for (const [id, p] of over) out.set(id, p);
+    return out;
+  }
+
+  private resolve(sizeOver?: Map<number, Size>, posOver?: Map<number, Pos>): Map<number, Pos> {
+    return resolveLayout(this.layout, this.sizes(sizeOver), this.fallbacks(posOver), this.deps.screen());
+  }
+
+  private others(windowId: number): Map<number, Rect> {
+    const m = new Map(this.deps.rects());
+    m.delete(windowId);
+    return m;
+  }
+
+  private save(): void { this.deps.save(serializeUiLayout(this.layout)); }
+
+  placeFor(windowId: number, w?: number, h?: number): Pos | null {
+    if (!this.isLoaded && !this.touched.has(windowId)) return null;
+    if (!this.layout.windows.has(windowId)) return null;
+    let over: Map<number, Size> | undefined;
+    if (w !== undefined && h !== undefined) over = new Map([[windowId, { w, h }]]);
+    else if (!this.deps.rects().has(windowId)) return null;
+    return this.resolve(over).get(windowId) ?? null;
+  }
+
+  onLayoutLoaded(json: string | null): void {
+    const parsed = json === null ? null : parseUiLayout(json);
+    let base: UiLayout;
+    let mustSave = false;
+    if (parsed) {
+      base = { windows: new Map(parsed.windows) };
+    } else {
+      const rects = this.deps.rects();
+      const withFallback = new Map<number, Rect>();
+      for (const id of SNAPPABLE_WINDOW_IDS) {
+        const r = rects.get(id);
+        if (r && this.deps.fallback(id)) withFallback.set(id, r);
+      }
+      const derived = deriveFromPositions(withFallback, this.deps.screen());
+      const defaults = defaultLayout();
+      const windows = new Map<number, WindowSnap>();
+      for (const id of SNAPPABLE_WINDOW_IDS) {
+        const s = this.deps.fallback(id) ? derived.windows.get(id) : defaults.windows.get(id);
+        if (s) windows.set(id, s);
+      }
+      base = { windows };
+      mustSave = true;
+    }
+    for (const id of this.touched) {
+      const s = this.layout.windows.get(id);
+      if (s) base.windows.set(id, s); else base.windows.delete(id);
+    }
+    const before = serializeUiLayout(base);
+    this.layout = convertOrphans(base, this.deps.rects(), this.deps.screen());
+    if (serializeUiLayout(this.layout) !== before) mustSave = true;
+    if (this.droppedBeforeLoad) mustSave = true;
+    this.isLoaded = true;
+    this.droppedBeforeLoad = false;
+    this.deps.applyPositions(this.visibleOnly(this.resolve()));
+    if (mustSave) this.save();
+  }
+
+  private visibleOnly(pos: Map<number, Pos>, skip?: (id: number) => boolean): Map<number, Pos> {
+    const rects = this.deps.rects();
+    const out = new Map<number, Pos>();
+    for (const [id, p] of pos) if (rects.has(id) && !(skip && skip(id))) out.set(id, p);
+    return out;
+  }
+
+  dragMove(windowId: number, rect: Rect, altKey: boolean): void {
+    this.dragging.add(windowId);
+    if (altKey) { this.deps.showGuides([]); return; }
+    this.deps.showGuides(detectSnap(windowId, rect, this.others(windowId), this.deps.screen(), this.layout).guides);
+  }
+
+  drop(windowId: number, rect: Rect, altKey: boolean): Rect {
+    this.dragging.delete(windowId);
+    const before = this.layout.windows.get(windowId);
+    const res = altKey ? null : detectSnap(windowId, rect, this.others(windowId), this.deps.screen(), this.layout);
+    const out: Rect = res && res.snap ? res.rect : { ...rect };
+    if (res && res.snap) this.layout.windows.set(windowId, res.snap);
+    else this.layout.windows.delete(windowId);
+    this.touched.add(windowId);
+    if (!this.isLoaded) this.droppedBeforeLoad = true;
+    this.deps.showGuides([]);
+
+    const pos = this.resolve(
+      new Map([[windowId, { w: out.w, h: out.h }]]),
+      new Map([[windowId, { x: out.x, y: out.y }]]),
+    );
+    this.deps.applyPositions(this.visibleOnly(pos, (id) => id === windowId || !this.followsChain(id, windowId)));
+
+    const after = this.layout.windows.get(windowId);
+    const changed = JSON.stringify(before ?? null) !== JSON.stringify(after ?? null);
+    if (changed && this.isLoaded) this.save();
+    return out;
+  }
+
+  /** True when `id` follows `leader`, directly or through a chain. */
+  private followsChain(id: number, leader: number): boolean {
+    let cur = id;
+    for (let i = 0; i <= this.layout.windows.size; i++) {
+      const s = this.layout.windows.get(cur);
+      if (!s || !isFollow(s)) return false;
+      if (s.to === leader) return true;
+      cur = s.to;
+    }
+    return false;
+  }
+
+  adjustResize(windowId: number, rect: Rect): Rect {
+    if (!this.layout.windows.has(windowId)) return { ...rect };
+    const pos = this.resolve(
+      new Map([[windowId, { w: rect.w, h: rect.h }]]),
+      new Map([[windowId, { x: rect.x, y: rect.y }]]),
+    ).get(windowId);
+    return pos ? { x: pos.x, y: pos.y, w: rect.w, h: rect.h } : { ...rect };
+  }
+
+  screenResized(): void {
+    this.deps.applyPositions(this.visibleOnly(this.resolve(), (id) => this.dragging.has(id)));
+  }
+
+  resetLayout(): void {
+    const defaults = defaultLayout();
+    this.layout = { windows: new Map(defaults.windows) };
+    this.touched = new Set(SNAPPABLE_WINDOW_IDS);
+    if (!this.isLoaded) this.droppedBeforeLoad = true;
+    this.deps.clearGeometry(SNAPPABLE_WINDOW_IDS.filter((id) => !defaults.windows.has(id)));
+    this.deps.applyPositions(this.visibleOnly(this.resolve()));
+    this.save();
+  }
+
+  isDragging(windowId: number): boolean { return this.dragging.has(windowId); }
+
+  teardown(): void {
+    this.layout = { windows: new Map() };
+    this.isLoaded = false;
+    this.touched.clear();
+    this.droppedBeforeLoad = false;
+    this.dragging.clear();
+  }
+}
