@@ -1,0 +1,288 @@
+/**
+ * DreamWeave fork, auto-play: the Patrol route drawn on the ground (owner 2026-12-05: "it is not clear where it is trying
+ * to go"). Two parts, both pure and allocation-free per update:
+ *
+ * - RoutePathPlanner: one polyline per route leg (point i to point i+1, the last back to the first), in agent global
+ *   metres, planned once when the route is set. Outdoors a leg is a straight line sampled every LEG_SAMPLE_M (heights left
+ *   NaN: the ground's, resolved at each draw so streaming terrain is picked up). In a dungeon a leg is the walk's own
+ *   cellPath.findRoute chain (the doorways the walk passes through, no drops, body-sized openings only), so a line never
+ *   cuts a wall; legs are planned a few milliseconds a tick, starting with the character's own leg.
+ * - buildRibbon: the loop from the character's feet, the leg it is on and the next one bright, the rest of the loop dim, as
+ *   a flat triangle ribbon of fixed world width in preallocated buffers (RibbonBuffers). Past RIBBON_MAX_PATH_VERTS path
+ *   vertices the dim tail is cut off, never the bright part.
+ */
+import type { RoutePoint } from './controller.js';
+import type { RouteRenderCtx } from './routeRender.js';
+import { findRoute, floorsAt, type CellGraph, type Vec3 } from '../../agent/cellPath.js';
+
+/** Outdoor legs are sampled this often (metres), so the line follows the terrain. */
+export const LEG_SAMPLE_M = 2;
+/** The most samples one straight leg carries. */
+export const LEG_MAX_SAMPLES = 256;
+/** Path vertices in one ribbon; the ribbon has two vertices (left, right) per path vertex: 4096 in all. */
+export const RIBBON_MAX_PATH_VERTS = 2048;
+/** The ribbon's width and how far it floats over the ground (metres). */
+export const RIBBON_WIDTH_M = 0.35;
+export const RIBBON_LIFT_M = 0.15;
+/** Linear RGB of the bright and the dim part (PatrolMarkerOverlay's ring colours). */
+export const RIBBON_BRIGHT_RGB: readonly [number, number, number] = [0.498, 0.914, 1];
+export const RIBBON_DIM_RGB: readonly [number, number, number] = [0.14, 0.4, 0.52];
+
+/** What leg planning needs of a dungeon's cell graph, in the graph's landblock frame. */
+export interface LegDeps {
+  /** The cell standing at `p` (a tour point's own cell), or null. */
+  cellAt(p: Vec3): number | null;
+  /** The walk's route between two cells (doorways then `to`), or null when there is none. */
+  route(fromCell: number, from: Vec3, toCell: number, to: Vec3): ReadonlyArray<Vec3 & { feet?: number }> | null;
+}
+
+/** LegDeps over a real cell graph: the cell whose floor is under the point at its height, the walk's own search (maxDrop 0, body-sized openings). */
+export function cellGraphLegDeps(g: CellGraph): LegDeps {
+  return {
+    cellAt(p) {
+      let best: number | null = null, bestDz = Infinity;
+      for (const f of floorsAt(g, p.x, p.y)) {
+        const dz = Math.abs(f.z - p.z);
+        if (dz < bestDz) { bestDz = dz; best = f.cell; }
+      }
+      return bestDz <= 1.5 ? best : null;
+    },
+    route: (fc, from, tc, to) => findRoute(g, fc, from, tc, to, [], { maxDrop: 0, bodyOnly: true }),
+  };
+}
+
+export interface DungeonLegCtx { lbX: number; lbY: number; deps: LegDeps }
+
+/** A straight leg `a` to `b` sampled every LEG_SAMPLE_M (flat x, y, z; a NaN y is the ground's). */
+export function straightLeg(a: RoutePoint, b: RoutePoint): Float64Array {
+  const len = Math.hypot(b.x - a.x, b.z - a.z);
+  const segs = Math.max(1, Math.min(LEG_MAX_SAMPLES - 1, Math.ceil(len / LEG_SAMPLE_M)));
+  const out = new Float64Array((segs + 1) * 3);
+  const both = Number.isFinite(a.y) && Number.isFinite(b.y);
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    out[i * 3] = a.x + (b.x - a.x) * t;
+    out[i * 3 + 1] = both ? a.y + (b.y - a.y) * t : Number.NaN;
+    out[i * 3 + 2] = a.z + (b.z - a.z) * t;
+  }
+  return out;
+}
+
+/**
+ * One dungeon leg: the walk's doorway chain from `a` to `b` (global frame in and out). Each doorway stands on its floor
+ * (`feet`, else its z), so the ribbon lies on the floor, not at the middle of the opening. No cell or no route: the straight
+ * leg (the walk will find its own way; the line is a hint).
+ */
+export function dungeonLeg(a: RoutePoint, b: RoutePoint, c: DungeonLegCtx): Float64Array {
+  const from = { x: a.x - c.lbX, y: a.z - c.lbY, z: a.y };
+  const to = { x: b.x - c.lbX, y: b.z - c.lbY, z: b.y };
+  let chain: ReadonlyArray<Vec3 & { feet?: number }> | null = null;
+  if ([from.x, from.y, from.z, to.x, to.y, to.z].every(Number.isFinite)) {
+    const ca = c.deps.cellAt(from), cb = c.deps.cellAt(to);
+    if (ca !== null && cb !== null) chain = c.deps.route(ca, from, cb, to);
+  }
+  if (!chain || !chain.length) return straightLeg(a, b);
+  const out = new Float64Array((chain.length + 2) * 3);
+  let n = 0;
+  const add = (x: number, y: number, z: number): void => {
+    if (![x, y, z].every(Number.isFinite)) return;
+    if (n && Math.hypot(x - out[(n - 1) * 3], z - out[(n - 1) * 3 + 2]) < 0.05 && Math.abs(y - out[(n - 1) * 3 + 1]) < 0.3) return;
+    out[n * 3] = x; out[n * 3 + 1] = y; out[n * 3 + 2] = z; n++;
+  };
+  add(a.x, a.y, a.z);
+  for (const p of chain) add(p.x + c.lbX, (p.feet ?? p.z), p.y + c.lbY);
+  add(b.x, b.y, b.z);
+  if (n < 2) return straightLeg(a, b);
+  return out.slice(0, n * 3);
+}
+
+/** Plans and caches the legs of one route. */
+export class RoutePathPlanner {
+  points: ReadonlyArray<RoutePoint> = [];
+  legs: Array<Float64Array | null> = [];
+  private dungeon: DungeonLegCtx | null = null;
+  private dungeonKey = -1;
+
+  /** Whether `sync` would keep the cached legs. */
+  private same(points: ReadonlyArray<RoutePoint>, dungeonKey: number): boolean {
+    return points === this.points && dungeonKey === this.dungeonKey;
+  }
+
+  /**
+   * Sets the route. The legs are kept while the same array is passed with the same `dungeonKey` (-1 outdoors, else the
+   * dungeon landblock id); a new route, or entering or leaving a dungeon, replans. `dungeon` is read only when a plan starts.
+   */
+  sync(points: ReadonlyArray<RoutePoint>, dungeonKey: number, dungeon: () => DungeonLegCtx | null): void {
+    if (this.same(points, dungeonKey)) return;
+    this.points = points;
+    this.dungeonKey = dungeonKey;
+    const n = points.length;
+    this.legs = new Array<Float64Array | null>(n >= 2 ? n : 0).fill(null);
+    this.dungeon = null;
+    if (n < 2) return;
+    if (dungeonKey < 0) {
+      for (let i = 0; i < n; i++) this.legs[i] = straightLeg(points[i], points[(i + 1) % n]);
+      return;
+    }
+    this.dungeon = dungeon();
+    // No graph yet (or one still streaming): draw no legs and look again at the next sync, rather than cache straight lines through walls.
+    if (!this.dungeon) this.dungeonKey = Number.NaN;
+  }
+
+  /** Plans unplanned dungeon legs, the one the character is on (ending at `next`) first, for about `budgetMs`. Returns whether any is left. */
+  step(next: number, budgetMs: number, now: () => number = () => performance.now()): boolean {
+    const n = this.legs.length;
+    if (!this.dungeon || n < 2) return false;
+    const t0 = now();
+    const start = (((Math.trunc(Number.isFinite(next) ? next : 0) - 1) % n) + n) % n;
+    for (let k = 0; k < n; k++) {
+      const i = (start + k) % n;
+      if (this.legs[i]) continue;
+      this.legs[i] = dungeonLeg(this.points[i], this.points[(i + 1) % n], this.dungeon);
+      if (now() - t0 >= budgetMs) break;
+    }
+    return this.legs.some((l) => !l);
+  }
+}
+
+/** The ribbon's preallocated buffers, handed to the mesh once; an update only rewrites them. */
+export class RibbonBuffers {
+  readonly position = new Float32Array(RIBBON_MAX_PATH_VERTS * 2 * 3);
+  readonly color = new Float32Array(RIBBON_MAX_PATH_VERTS * 2 * 3);
+  /** Two triangles per path segment, fixed for the buffer's size. */
+  readonly index = new Uint16Array((RIBBON_MAX_PATH_VERTS - 1) * 6);
+  /** The path in the render frame (x, y, z) and each vertex's part: 1 bright, 0 dim. */
+  readonly px = new Float32Array(RIBBON_MAX_PATH_VERTS);
+  readonly py = new Float32Array(RIBBON_MAX_PATH_VERTS);
+  readonly pz = new Float32Array(RIBBON_MAX_PATH_VERTS);
+  readonly bright = new Uint8Array(RIBBON_MAX_PATH_VERTS);
+  /** Path vertices written by the last build. */
+  count = 0;
+  constructor() {
+    for (let k = 0; k < RIBBON_MAX_PATH_VERTS - 1; k++) {
+      const a = 2 * k, o = k * 6;
+      this.index[o] = a; this.index[o + 1] = a + 1; this.index[o + 2] = a + 2;
+      this.index[o + 3] = a + 1; this.index[o + 4] = a + 3; this.index[o + 5] = a + 2;
+    }
+  }
+}
+
+/** Builds one ribbon; its fields are scratch, so a build allocates nothing. */
+class RibbonBuilder {
+  private b!: RibbonBuffers;
+  private ctx!: RouteRenderCtx;
+  // The last converted vertex (render frame).
+  private cx = 0; private cy = 0; private cz = 0; private cok = false;
+
+  run(b: RibbonBuffers, pl: RoutePathPlanner, next: number, ctx: RouteRenderCtx, fx: number, fy: number, fz: number): number {
+    this.b = b; this.ctx = ctx; b.count = 0;
+    const n = pl.legs.length;
+    if (n < 2) return 0;
+    const nx = ((Math.trunc(Number.isFinite(next) ? next : 0) % n) + n) % n;
+    const L = (nx - 1 + n) % n;
+    const legL = pl.legs[L], legN = pl.legs[nx];
+    // The character's place on its own leg: the nearest point of the leg's segments.
+    let seg = -1, qx = fx, qy = fy, qz = fz;
+    if (legL && legL.length >= 6) {
+      let best = Infinity;
+      for (let j = 0; j + 1 < legL.length / 3; j++) {
+        this.conv(ctx, legL, j); const ax = this.cx, ay = this.cy, az = this.cz, aok = this.cok;
+        this.conv(ctx, legL, j + 1);
+        if (!aok || !this.cok) continue;
+        const dx = this.cx - ax, dz = this.cz - az, l2 = dx * dx + dz * dz;
+        const t = l2 > 1e-9 ? Math.max(0, Math.min(1, ((fx - ax) * dx + (fz - az) * dz) / l2)) : 0;
+        const ex = ax + dx * t, ez = az + dz * t, d = (fx - ex) ** 2 + (fz - ez) ** 2;
+        if (d < best) { best = d; seg = j; qx = ex; qy = ay + (this.cy - ay) * t; qz = ez; }
+      }
+    }
+    // Bright: the feet, the nearest point of the leg, the rest of the leg, the next leg.
+    this.push(fx, fy, fz, 1);
+    if (seg >= 0 && legL) {
+      this.push(qx, qy, qz, 1);
+      for (let j = seg + 1; j < legL.length / 3; j++) { this.conv(ctx, legL, j); this.pushC(1); }
+    } else {
+      // No leg to follow yet (a dungeon leg not planned): straight to the next point.
+      const p = pl.points[nx];
+      this.convPoint(ctx, p.x, p.y, p.z); this.pushC(1);
+    }
+    if (legN) {
+      for (let j = 1; j < legN.length / 3; j++) { this.conv(ctx, legN, j); this.pushC(1); }
+    }
+    // Dim: the legs after, round to the character's own leg, up to where it stands. An unplanned leg ends the line.
+    if (legN) {
+      const last = b.count - 1;
+      this.push(b.px[last], b.py[last], b.pz[last], 0); // the colour changes at a doubled vertex, so the join is sharp
+      let ok = true;
+      for (let k = 1; k <= n - 2 && ok; k++) {
+        const leg = pl.legs[(nx + k) % n];
+        if (!leg) { ok = false; break; }
+        for (let j = 1; j < leg.length / 3; j++) { this.conv(ctx, leg, j); this.pushC(0); }
+      }
+      if (ok && legL && seg >= 0) {
+        for (let j = 1; j <= seg; j++) { this.conv(ctx, legL, j); this.pushC(0); }
+        this.push(qx, qy, qz, 0);
+      }
+    }
+    return this.write();
+  }
+
+  /** Leg vertex `j` (global) to the render frame into cx, cy, cz; cok false when it is not finite. */
+  private conv(ctx: RouteRenderCtx, leg: Float64Array, j: number): void {
+    this.convPoint(ctx, leg[j * 3], leg[j * 3 + 1], leg[j * 3 + 2]);
+  }
+
+  private convPoint(ctx: RouteRenderCtx, gx: number, gy: number, gz: number): void {
+    const x = ctx.inDungeon ? gx - ctx.lbX - ctx.offX : gx;
+    const z = ctx.inDungeon ? gz - ctx.lbY - ctx.offY : gz;
+    const y = Number.isFinite(gy) ? gy : (Number.isFinite(x) && Number.isFinite(z) ? ctx.groundY(x, z) ?? ctx.feetY : Number.NaN);
+    this.cx = x; this.cy = y + RIBBON_LIFT_M; this.cz = z;
+    this.cok = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
+  }
+
+  private pushC(bright: number): void { if (this.cok) this.push(this.cx, this.cy, this.cz, bright); }
+
+  private push(x: number, y: number, z: number, bright: number): void {
+    const b = this.b;
+    if (b.count >= RIBBON_MAX_PATH_VERTS || !Number.isFinite(x + y + z)) return;
+    const i = b.count++;
+    b.px[i] = x; b.py[i] = y; b.pz[i] = z; b.bright[i] = bright;
+  }
+
+  /** The path's ribbon: left and right of each vertex along the averaged direction of its two segments. Returns the vertex count (2 per path vertex), 0 for fewer than two. */
+  private write(): number {
+    const b = this.b, n = b.count;
+    if (n < 2) { b.count = 0; return 0; }
+    const hw = RIBBON_WIDTH_M / 2;
+    for (let i = 0; i < n; i++) {
+      let ax = 0, az = 0, bx = 0, bz = 0;
+      if (i > 0) { ax = b.px[i] - b.px[i - 1]; az = b.pz[i] - b.pz[i - 1]; const l = Math.hypot(ax, az); if (l > 1e-4) { ax /= l; az /= l; } else { ax = 0; az = 0; } }
+      if (i < n - 1) { bx = b.px[i + 1] - b.px[i]; bz = b.pz[i + 1] - b.pz[i]; const l = Math.hypot(bx, bz); if (l > 1e-4) { bx /= l; bz /= l; } else { bx = 0; bz = 0; } }
+      let dx = ax + bx, dz = az + bz;
+      const dl = Math.hypot(dx, dz);
+      if (dl < 1e-3) { dx = bx || ax; dz = bz || az; } else { dx /= dl; dz /= dl; }
+      if (dx === 0 && dz === 0) dx = 1; // a lone point: any direction
+      // The corner's miter, held to 2x the half width so a hairpin cannot spike.
+      const rx = bx !== 0 || bz !== 0 ? bx : ax, rz = bx !== 0 || bz !== 0 ? bz : az;
+      const cos = Math.max(0.5, Math.abs(dx * rx + dz * rz));
+      const w = hw / cos;
+      const nx = -dz * w, nz = dx * w;
+      const o = i * 6;
+      b.position[o] = b.px[i] + nx; b.position[o + 1] = b.py[i]; b.position[o + 2] = b.pz[i] + nz;
+      b.position[o + 3] = b.px[i] - nx; b.position[o + 4] = b.py[i]; b.position[o + 5] = b.pz[i] - nz;
+      const rgb = b.bright[i] ? RIBBON_BRIGHT_RGB : RIBBON_DIM_RGB;
+      for (let k = 0; k < 2; k++) { b.color[o + k * 3] = rgb[0]; b.color[o + k * 3 + 1] = rgb[1]; b.color[o + k * 3 + 2] = rgb[2]; }
+    }
+    return n * 2;
+  }
+}
+
+const builder = new RibbonBuilder();
+
+/**
+ * Writes the loop's ribbon into `b` for a character at render-frame (fx, fy, fz) heading for point `next`; returns the ribbon's
+ * vertex count (0 when there is nothing to draw). Allocates nothing. `ctx` is routeRender's (the same frame conversion).
+ */
+export function buildRibbon(b: RibbonBuffers, planner: RoutePathPlanner, next: number, ctx: RouteRenderCtx, fx: number, fy: number, fz: number): number {
+  if (![fx, fy, fz].every(Number.isFinite)) return 0;
+  return builder.run(b, planner, next, ctx, fx, fy + RIBBON_LIFT_M, fz);
+}
