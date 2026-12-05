@@ -2322,6 +2322,13 @@ export class ServerObjectManager {
     // cell either (DECOMP.pickup-event-ignored).
     const culled = !!obj._culledByCell || !!obj.lostCell || !!obj.outOfWorld;
     obj.mesh.visible = !hidden && !culled;
+    // The invariant DegradeLod.updateParts relies on is the frame order, in main.ts: updateInteriorVisibility, then
+    // updateParts, then render. No path raises a marked root's `visible` between updateParts and render: the other
+    // writers (ViewerFade on the player, PhysicsScriptPlayer's no-server-object fallback, IndoorView's hide-and-restore
+    // during render, the doorway clip on parts) run before updateInteriorVisibility, only hide and restore what was
+    // shown, or touch other nodes. So updateParts may leave a hidden object's parts at their last level:
+    // UpdateObjCell @ 005a0690 updates only the cells DrawBlock @ 005a17c0 draws.
+    if (obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] !== true) obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] = true;
     setObjectNoDraw(obj.mesh, hidden && !culled);
   }
 

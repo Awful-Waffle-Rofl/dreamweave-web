@@ -3,7 +3,7 @@
  "tool": "draw-census",
  "label": "baseline",
  "generatedAt": "",
- "commit": "0a353e7e416781d6f1b65770bfa90b70774965f2",
+ "commit": "a82fd120c94d381987e613475267c52ef867a939",
  "dats": {
   "portal": {
    "file": "client_portal.dat",
@@ -58,7 +58,7 @@
   "file": "tests/fixtures/draw-census/calibration-a9b4.json",
   "recordedAtCommit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
   "since": "2026-12-03T23:19:16.184Z",
-  "ageCommits": 19,
+  "ageCommits": 44,
   "preset": "classic",
   "ldd": 8,
   "warn": null
@@ -467,8 +467,8 @@
      "distinctMaterials": 574,
      "distinctGeometries": 632,
      "matrixWalk": {
-      "visits": 4912,
-      "recomposes": 4146
+      "visits": 4878,
+      "recomposes": 4112
      }
     },
     {
@@ -516,8 +516,8 @@
      "distinctMaterials": 372,
      "distinctGeometries": 445,
      "matrixWalk": {
-      "visits": 3649,
-      "recomposes": 2925
+      "visits": 3615,
+      "recomposes": 2891
      }
     },
     {
@@ -564,8 +564,8 @@
      "distinctMaterials": 289,
      "distinctGeometries": 352,
      "matrixWalk": {
-      "visits": 3694,
-      "recomposes": 2965
+      "visits": 3660,
+      "recomposes": 2931
      }
     },
     {
@@ -1047,8 +1047,8 @@
      "distinctMaterials": 588,
      "distinctGeometries": 668,
      "matrixWalk": {
-      "visits": 4284,
-      "recomposes": 3523
+      "visits": 4272,
+      "recomposes": 3511
      }
     },
     {
@@ -1097,8 +1097,8 @@
      "distinctMaterials": 388,
      "distinctGeometries": 480,
      "matrixWalk": {
-      "visits": 3255,
-      "recomposes": 2536
+      "visits": 3243,
+      "recomposes": 2524
      }
     },
     {
@@ -1144,8 +1144,8 @@
      "distinctMaterials": 299,
      "distinctGeometries": 383,
      "matrixWalk": {
-      "visits": 3300,
-      "recomposes": 2576
+      "visits": 3288,
+      "recomposes": 2564
      }
     },
     {
@@ -3551,8 +3551,8 @@
      "distinctMaterials": 577,
      "distinctGeometries": 644,
      "matrixWalk": {
-      "visits": 4924,
-      "recomposes": 4146
+      "visits": 4890,
+      "recomposes": 4112
      }
     },
     {
@@ -3600,8 +3600,8 @@
      "distinctMaterials": 375,
      "distinctGeometries": 457,
      "matrixWalk": {
-      "visits": 3661,
-      "recomposes": 2925
+      "visits": 3627,
+      "recomposes": 2891
      }
     },
     {
@@ -3648,8 +3648,8 @@
      "distinctMaterials": 292,
      "distinctGeometries": 364,
      "matrixWalk": {
-      "visits": 3706,
-      "recomposes": 2965
+      "visits": 3672,
+      "recomposes": 2931
      }
     },
     {
