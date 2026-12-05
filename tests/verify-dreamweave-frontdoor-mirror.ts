@@ -268,6 +268,26 @@ describe('panel: source line, probe line, fell-back note and the switch button',
     expect(store.get().files).toMatchObject({ kind: 'downloading', mirror: 'archive' });
   });
 
+  it('the source line is a live region that is written only when its text changes (not four times a second)', async () => {
+    const { client, source, panel } = await panelRig();
+    expect(source().getAttribute('role')).toBe('status');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const MO = (panel.el.ownerDocument.defaultView as any).MutationObserver as typeof MutationObserver;
+    let writes = 0;
+    const mo = new MO((records) => { writes += records.length; });
+    client.emit(progress({ bytesDone: MB, mirror: 'mega' }));
+    mo.observe(source(), { childList: true, characterData: true, subtree: true });
+    for (let i = 2; i < 12; i++) client.emit(progress({ bytesDone: i * MB, mirror: 'mega' }));
+    await Promise.resolve();
+    expect(mo.takeRecords()).toEqual([]);
+    expect(writes).toBe(0);
+    // A real change is still written.
+    client.emit(progress({ bytesDone: 12 * MB, mirror: 'archive', networkBytes: MB }));
+    expect(source().textContent).toBe('Downloading from archive.org');
+    expect(mo.takeRecords().length).toBeGreaterThan(0);
+    mo.disconnect();
+  });
+
   it('a copy of the player\'s own files shows no source line and no switch button', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 900 });

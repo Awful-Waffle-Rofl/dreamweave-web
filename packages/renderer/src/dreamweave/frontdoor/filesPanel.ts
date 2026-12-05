@@ -121,7 +121,9 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
       const fromMega = f.source === 'mega';
       const onArchive = f.mirror === 'archive';
       sourceLine.hidden = !fromMega;
-      sourceLine.textContent = f.probing ? C.probingArchive : onArchive ? C.sourceArchive : C.sourceMega;
+      const sourceText = f.probing ? C.probingArchive : onArchive ? C.sourceArchive : C.sourceMega;
+      // A live region: identical text is not written again, so a screen reader is not told the same thing four times a second.
+      if (sourceLine.textContent !== sourceText) sourceLine.textContent = sourceText;
       fellNote.replaceChildren(...(fromMega && f.fellBack === 'fault' ? [message(doc, 'info', C.switchedToArchive)] : []));
       switchBtn.hidden = !fromMega;
       switchBtn.textContent = onArchive ? C.switchToMega : C.switchToArchive;
