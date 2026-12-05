@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { buildGfxObjGeometry, type GfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
-import { buildReversedVertices, MAX_INDEXED_VERTICES, planOneProgram } from '../packages/renderer/src/dreamweave/perf/oneProgramMesh.js';
+import { attachReversed, buildReversedVertices, MAX_INDEXED_VERTICES, planOneProgram } from '../packages/renderer/src/dreamweave/perf/oneProgramMesh.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
@@ -41,7 +41,7 @@ const tri = (s: number, sides: number, v: number[] = [0, 1, 2]): Poly => ({
 const allOpaque = (): boolean => true;
 const plan = (polys: Poly[], opaque: (id: number) => boolean = allOpaque) => {
   const g = buildGfxObjGeometry(gfx(polys));
-  return { g, plan: planOneProgram(g, SURFACES, opaque, buildReversedVertices(g)) };
+  return { g, plan: planOneProgram(g, SURFACES, opaque, buildReversedVertices(g), true) };
 };
 const cross = (p: Float32Array, a: number, b: number, c: number): number[] => {
   const u = [p[b * 3] - p[a * 3], p[b * 3 + 1] - p[a * 3 + 1], p[b * 3 + 2] - p[a * 3 + 2]];
@@ -94,11 +94,29 @@ describe('the reversed copy of a double-sided triangle', () => {
     expect(p!.subMeshes[1].indices.length).toBe(3);
   });
 
+  it('plans nothing unless every material of the build is fresh (no texture or palette override)', () => {
+    const g = buildGfxObjGeometry(gfx([tri(0, 0), tri(0, 1, [0, 2, 3])]));
+    expect(planOneProgram(g, SURFACES, allOpaque, buildReversedVertices(g), true)).not.toBeNull();
+    expect(planOneProgram(g, SURFACES, allOpaque, buildReversedVertices(g), false)).toBeNull();
+  });
+
+  it('attachReversed keeps the reversed data on the geometry and leaves the base vertices as views of it (no second copy)', () => {
+    const g = buildGfxObjGeometry(gfx([tri(0, 1)]));
+    const before = Array.from(g.positions);
+    const r = attachReversed(g)!;
+    expect(g.reversed).toBe(r);
+    expect(attachReversed(g)).toBe(r);
+    expect(g.positions.buffer).toBe(r.positions.buffer);
+    expect(Array.from(g.positions)).toEqual(before);
+    expect(g.positions.length).toBe(before.length);
+    expect(attachReversed(buildGfxObjGeometry(gfx([tri(0, 0)])))).toBeNull();
+  });
+
   it('refuses a GfxObj that would pass a 16-bit index, and a SidesType 2 batch-ordered one', () => {
     const big = { positions: new Float32Array(MAX_INDEXED_VERTICES * 3), normals: new Float32Array(MAX_INDEXED_VERTICES * 3), uvs: new Float32Array(MAX_INDEXED_VERTICES * 2), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [0], doubleSided: [true], clampUV: [false], batchOrdered: false } as GfxObjGeometry;
     expect(buildReversedVertices(big)).toBeNull();
     const ordered = { ...buildGfxObjGeometry(gfx([tri(0, 1)])), batchOrdered: true };
-    expect(planOneProgram(ordered, SURFACES, allOpaque, buildReversedVertices(ordered))).toBeNull();
+    expect(planOneProgram(ordered, SURFACES, allOpaque, buildReversedVertices(ordered), true)).toBeNull();
   });
 });
 
@@ -149,70 +167,128 @@ describe('draw order inside one part', () => {
   });
 });
 
-/** A ModelRenderer over a synthetic GfxObj; each material is a real retail-lit Lambert whose side follows the request. */
-function renderer(polys: Poly[]) {
-  const calls: Array<{ surfaceId: number; frontSide: boolean; clampUV: boolean; split: boolean }> = [];
+type Calls = Array<{ surfaceId: number; frontSide: boolean; clampUV: boolean; split: boolean }>;
+
+/**
+ * A ModelRenderer over synthetic GfxObjs, with MaterialFactory's material policy: a build with a texture or palette
+ * override gets a FRESH material per call, any other build the shared cached one (keyed as the real factory keys it).
+ * Each material is a real retail-lit Lambert whose side follows the request.
+ */
+function renderer(objs: Record<number, Poly[]>) {
+  const calls: Calls = [];
+  const cache = new Map<string, THREE.Material>();
+  const make = (frontSide: boolean): THREE.Material => applyRetailLighting(new THREE.MeshLambertMaterial({ color: 0xffffff, side: frontSide ? THREE.FrontSide : THREE.DoubleSide }), 'object');
   const factory = {
     getSurface: () => ({ type: 0x2, translucency: 0, luminosity: 0 }),
-    getMaterial: (surfaceId: number, _p: unknown, _t: unknown, _c: unknown, frontSide = false, clampUV = false, split = false) => {
+    getMaterial: (surfaceId: number, _p: unknown, textureOverrides: unknown, paletteColors: unknown, frontSide = false, clampUV = false, split = false) => {
       calls.push({ surfaceId, frontSide, clampUV, split });
-      const m = applyRetailLighting(new THREE.MeshLambertMaterial({ color: 0xffffff, side: frontSide ? THREE.FrontSide : THREE.DoubleSide }), 'object');
+      if (textureOverrides || paletteColors) return make(frontSide);
+      const key = `${surfaceId}:${frontSide ? 'f' : ''}${clampUV ? 'c' : ''}${split ? 'd' : ''}`;
+      let m = cache.get(key);
+      if (!m) { m = make(frontSide); cache.set(key, m); }
       return m;
     },
   };
   const model = new (class extends ModelRenderer {
-    loadGfxObj(): GfxObj { return gfx(polys); }
+    loadGfxObj(id: number): GfxObj { return gfx(objs[id]); }
   })({} as never, factory as never);
   return { model, calls };
 }
 
-// opaque surfaces 0 (one-sided + double-sided) and 1 (one-sided + double-sided), alternating the way a body does
+const PALETTE = [0xff112233];
+type M = THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+
+/**
+ * The base triangles (reversed copies left out) of one part in the order three draws them: its opaque sub-meshes
+ * sorted by renderOrder, then material id (painterSortStable; every sub-mesh of a part shares one z, then the mesh id).
+ */
+function drawnBaseTriangles(group: THREE.Group, baseVertices = 4): string[] {
+  const meshes = (group.children as M[]).map((m, i) => ({ m, i }));
+  meshes.sort((a, b) => a.m.renderOrder - b.m.renderOrder || (a.m.material as unknown as { id: number }).id - (b.m.material as unknown as { id: number }).id || a.i - b.i);
+  return meshes.flatMap(({ m }) => {
+    const idx = Array.from(m.geometry.index!.array);
+    const out: string[] = [];
+    for (let i = 0; i < idx.length; i += 3) if (idx[i] < baseVertices && idx[i + 1] < baseVertices && idx[i + 2] < baseVertices) out.push(`${m.userData.surfaceId}:${idx.slice(i, i + 3).join(',')}`);
+    return out;
+  });
+}
+
+// opaque surfaces 0, 1 and 2, each one-sided and double-sided, alternating the way a body does
 const BODY = [tri(0, 0, [0, 1, 2]), tri(1, 1, [1, 2, 3]), tri(2, 0, [0, 1, 3]), tri(1, 0, [0, 2, 3]), tri(0, 1, [0, 1, 3]), tri(2, 1, [0, 1, 2])];
+/** Neighbours of one surface merge; an intervening group stops it. */
+const MERGES = [tri(0, 0, [0, 1, 2]), tri(0, 1, [0, 2, 3]), tri(1, 0, [1, 2, 3]), tri(2, 1, [0, 1, 3]), tri(1, 1, [0, 1, 2])];
+/** The cached-path reorder: one-sided s0, one-sided s1, double s0. */
+const LAYERS = [tri(0, 0, [0, 1, 2]), tri(1, 0, [1, 2, 3]), tri(0, 1, [0, 2, 3])];
 
 describe('ModelRenderer.createMesh', () => {
   it('without the switch builds the old structure: a DoubleSide sub-mesh per double-sided group, base vertex arrays', () => {
-    const { model } = renderer(BODY);
-    const group = model.createMesh(1)!;
-    const sides = group.children.map((c) => (c as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.side);
+    const { model } = renderer({ 1: BODY });
+    const group = model.createMesh(1, undefined, PALETTE)!;
+    const sides = group.children.map((c) => (c as M).material.side);
     expect(sides.filter((s) => s === THREE.DoubleSide).length).toBeGreaterThan(0);
     const total = group.children.reduce((n, c) => n + ((c as THREE.Mesh).geometry.index!.count / 3), 0);
     expect(total).toBe(BODY.length);
     for (const c of group.children) expect((c as THREE.Mesh).geometry.getAttribute('position').count).toBe(4);
   });
 
-  it('with the switch builds every opaque sub-mesh FrontSide, with the reversed copies, in the same draw order', () => {
-    const { model, calls } = renderer(BODY);
-    const old = model.createMesh(1)!;
+  it('with the switch builds every opaque sub-mesh FrontSide, with the reversed copies', () => {
+    const { model, calls } = renderer({ 1: BODY });
+    const old = model.createMesh(1, undefined, PALETTE)!;
     calls.length = 0;
-    const on = model.createMesh(1, undefined, undefined, false, true)!;
-    const meshes = on.children as THREE.Mesh<THREE.BufferGeometry, THREE.Material>[];
+    const on = model.createMesh(1, undefined, PALETTE, false, true)!;
+    const meshes = on.children as M[];
     expect(meshes.every((m) => m.material.side === THREE.FrontSide)).toBe(true);
     expect(calls.every((c) => c.frontSide)).toBe(true);
-    // fewer or equal draws, and triangles = old triangles + one reversed copy per double-sided triangle
     expect(meshes.length).toBeLessThanOrEqual(old.children.length);
     const triangles = (g: THREE.Group): number => g.children.reduce((n, c) => n + (c as THREE.Mesh).geometry.index!.count / 3, 0);
     expect(triangles(on)).toBe(triangles(old) + BODY.filter((p) => p.sidesType === 1).length);
-    // the original triangles keep their relative order: filter the non-reversed ones out of the new sub-meshes
-    const base = (g: THREE.Group, vertexLimit: number): string[] => g.children.flatMap((c) => {
-      const idx = Array.from((c as THREE.Mesh).geometry.index!.array);
-      const out: string[] = [];
-      for (let i = 0; i < idx.length; i += 3) if (idx[i] < vertexLimit) out.push(`${(c as THREE.Mesh).userData.surfaceId}:${idx.slice(i, i + 3).join(',')}`);
-      return out;
+  });
+
+  for (const [name, polys] of [['BODY', BODY], ['MERGES', MERGES], ['LAYERS', LAYERS]] as const) {
+    it(`override path (fresh materials): ${name} draws its base triangles in the order the old sub-meshes did (three's opaque sort emulated)`, () => {
+      const { model } = renderer({ 1: polys });
+      const old = drawnBaseTriangles(model.createMesh(1, undefined, PALETTE)!);
+      const on = drawnBaseTriangles(model.createMesh(1, undefined, PALETTE, false, true)!);
+      expect(on).toEqual(old);
+      expect(old.length).toBe(polys.length);
     });
-    // the new draw order, grouped per surface-material, is the old one with merged neighbours adjacent
-    expect(base(on, 4).sort()).toEqual(base(old, 4).sort());
+  }
+
+  it('cached path (no override), factory warmed in another order: the switch builds the old sub-meshes, so the order is the old one', () => {
+    // warm both factories the same way: another object made the double-sided s0 material before the one-sided ones
+    const warm = [tri(0, 1, [0, 1, 2]), tri(1, 0, [0, 1, 3])];
+    const arm = (oneProgram: boolean) => {
+      const { model } = renderer({ 1: LAYERS, 2: warm });
+      model.createMesh(2, undefined, undefined, false, oneProgram);
+      const g = model.createMesh(1, undefined, undefined, false, oneProgram)!;
+      return { g, seq: drawnBaseTriangles(g) };
+    };
+    const off = arm(false), on = arm(true);
+    expect(on.seq).toEqual(off.seq);
+    expect(on.g.children.map((c) => (c as M).material.side)).toEqual(off.g.children.map((c) => (c as M).material.side));
+    expect(on.g.children.some((c) => (c as THREE.Mesh).userData.oneProgramConverted)).toBe(false);
+    // the warm-up really does draw the double-sided s0 triangle first in the old order (the order a cached-path conversion would break)
+    expect(off.seq).toEqual([`${SURFACES[0]}:0,3,2`, `${SURFACES[1]}:1,3,2`, `${SURFACES[0]}:0,2,1`]);
   });
 
   it('with the switch but nothing double-sided and opaque, builds what the switch-off path builds', () => {
-    const { model } = renderer([tri(0, 0), tri(1, 0, [1, 2, 3])]);
-    const a = model.createMesh(1)!, b = model.createMesh(1, undefined, undefined, false, true)!;
+    const { model } = renderer({ 1: [tri(0, 0), tri(1, 0, [1, 2, 3])] });
+    const a = model.createMesh(1, undefined, PALETTE)!, b = model.createMesh(1, undefined, PALETTE, false, true)!;
     expect(b.children.map((c) => (c as THREE.Mesh).geometry.index!.count)).toEqual(a.children.map((c) => (c as THREE.Mesh).geometry.index!.count));
   });
 
   it('a building pass never takes the one-program path', () => {
-    const { model } = renderer(BODY);
-    const g = model.createMesh(1, undefined, undefined, true, true)!;
-    expect(g.children.some((c) => (c as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.side === THREE.DoubleSide)).toBe(true);
+    const { model } = renderer({ 1: BODY });
+    const g = model.createMesh(1, undefined, PALETTE, true, true)!;
+    expect(g.children.some((c) => (c as M).material.side === THREE.DoubleSide)).toBe(true);
+  });
+
+  it('a GfxObj built twice keeps one reversed-array set, owned by its geometry', () => {
+    const { model } = renderer({ 1: BODY });
+    const a = model.createMesh(1, undefined, PALETTE, false, true)!, b = model.createMesh(1, undefined, PALETTE, false, true)!;
+    const arr = (g: THREE.Group) => (g.children.find((c) => (c as THREE.Mesh).userData.oneProgramConverted) as M).geometry.getAttribute('position').array;
+    expect(arr(a)).toBe(arr(b));
+    expect(model.getGeometry(1)!.reversed).not.toBeNull();
   });
 });
 
@@ -235,15 +311,15 @@ describe('programs: what three compiles for the part', () => {
   };
 
   it('without the switch a part alternating one-sided and double-sided surfaces uses two programs and switches between them', () => {
-    const { model } = renderer(BODY);
-    const off = draw(model.createMesh(1)!);
+    const { model } = renderer({ 1: BODY });
+    const off = draw(model.createMesh(1, undefined, PALETTE)!);
     expect(off.programs).toBe(2);
     expect(off.switches).toBeGreaterThanOrEqual(2);
   });
 
   it('with the switch every sub-mesh of the part draws with one program and nothing switches inside the part', () => {
-    const { model } = renderer(BODY);
-    const on = draw(model.createMesh(1, undefined, undefined, false, true)!);
+    const { model } = renderer({ 1: BODY });
+    const on = draw(model.createMesh(1, undefined, PALETTE, false, true)!);
     expect(on.programs).toBe(1);
     expect(on.switches).toBeLessThanOrEqual(1);
   });

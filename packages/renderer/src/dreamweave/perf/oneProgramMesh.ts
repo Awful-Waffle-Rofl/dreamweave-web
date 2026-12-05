@@ -16,7 +16,12 @@
  *
  * Order: three sorts opaque draws by renderOrder, then material id, and an object's materials are created in
  * `surfaceGroups` order, so that order is the draw order of its sub-meshes (coplanar layers rely on it, and the
- * material-share doc in MaterialFactory.getMaterial). The plan keeps it:
+ * material-share doc in MaterialFactory.getMaterial). That holds only while every getMaterial call returns a FRESH
+ * material (the override path: a texture or palette override makes one per call). With no override, materials come
+ * from the shared cache and their ids follow creation history across every object built so far, so new ids and a
+ * merge reorder coplanar layers (measured: 17 of 160 real Setups from a cold factory, 32 warm, 0 on the override
+ * path). The planner therefore plans only when `uniqueMaterials` is true; an un-overridden part keeps its old
+ * sub-meshes. On the override path the plan keeps the order:
  *  - a converted sub-mesh keeps its place, and its own material (the `split` variant, so a cached material is not
  *    shared with the one-sided group of the same surface);
  *  - the reversed copy of a triangle sits immediately after it, so a tie between the copy and another triangle is
@@ -34,7 +39,10 @@ import type { GfxObjGeometry } from '../../models/GfxObjMesh.js';
 /** The largest vertex index a 16-bit index buffer can name, plus one. */
 export const MAX_INDEXED_VERTICES = 65536;
 
-/** A GfxObj's vertex arrays plus a reversed (negated-normal) copy of every vertex a double-sided triangle uses. */
+/**
+ * A GfxObj's vertex arrays plus a reversed (negated-normal) copy of every vertex a double-sided triangle uses. The
+ * arrays hold the base vertices first, so a sub-mesh without reversed copies can read either.
+ */
 export interface ReversedVertices {
   positions: Float32Array;
   normals: Float32Array;
@@ -49,8 +57,8 @@ export interface ReversedVertices {
 
 /**
  * The vertex arrays with the reversed copies appended, or null when the GfxObj has no double-sided triangle or the
- * result would not fit a 16-bit index. Depends on the geometry alone (not on which surfaces are opaque), so a
- * caller caches it per GfxObj.
+ * result would not fit a 16-bit index. Depends on the geometry alone (not on which surfaces are opaque). Pure: it
+ * builds new arrays and leaves `geom` alone (attachReversed is the caching form).
  */
 export function buildReversedVertices(geom: GfxObjGeometry): ReversedVertices | null {
   const baseCount = geom.positions.length / 3;
@@ -84,6 +92,23 @@ export function buildReversedVertices(geom: GfxObjGeometry): ReversedVertices | 
     uvs[r * 2 + 1] = geom.uvs[v * 2 + 1];
   }
   return { positions, normals, uvs, reversedOf, baseCount, addedCount: added };
+}
+
+/**
+ * `geom`'s reversed vertices, built once and kept ON the geometry (`geom.reversed`), so the geometry cache's one
+ * eviction drops both. The geometry's own arrays become views of the extended ones (their base vertices are the
+ * same floats), so no second copy of the base vertices is held, and a switch-off build reads identical data.
+ */
+export function attachReversed(geom: GfxObjGeometry): ReversedVertices | null {
+  if (geom.reversed !== undefined) return geom.reversed;
+  const r = buildReversedVertices(geom);
+  if (r) {
+    geom.positions = r.positions.subarray(0, r.baseCount * 3);
+    geom.normals = r.normals.subarray(0, r.baseCount * 3);
+    geom.uvs = r.uvs.subarray(0, r.baseCount * 2);
+  }
+  geom.reversed = r;
+  return r;
 }
 
 /** One sub-mesh of a plan. */
@@ -124,15 +149,18 @@ interface Group {
  *
  * @param surfaces   the GfxObj's surface table (triangle `surfaceIndices` index it)
  * @param isOpaque   the surface draws opaque, un-blended and un-tested (an unreadable surface is not)
- * @param reversed   buildReversedVertices(geom), cached by the caller
+ * @param reversed   buildReversedVertices(geom) / attachReversed(geom)
+ * @param uniqueMaterials  every getMaterial call of this build returns a fresh material (texture or palette overrides
+ *                   present). False plans nothing: see the order paragraph above.
  */
 export function planOneProgram(
   geom: GfxObjGeometry,
   surfaces: ArrayLike<number>,
   isOpaque: (surfaceId: number) => boolean,
   reversed: ReversedVertices | null,
+  uniqueMaterials: boolean,
 ): OneProgramPlan | null {
-  if (!reversed || geom.batchOrdered) return null;
+  if (!uniqueMaterials || !reversed || geom.batchOrdered) return null;
   const groups = new Map<number, Group>();
   const triCount = geom.surfaceIndices.length;
   for (let tri = 0; tri < triCount; tri++) {

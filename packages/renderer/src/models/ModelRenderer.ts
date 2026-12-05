@@ -7,7 +7,7 @@ import { buildGfxObjGeometry, type GfxObjGeometry } from './GfxObjMesh.js';
 import { prepareSurfaceMesh, surfaceDrawState, type MaterialFactory } from './MaterialFactory.js';
 import { LruMap } from '../utils/LruMap.js';
 import { DRAWING_SPHERE_KEY } from './RetailLighting.js';
-import { buildReversedVertices, planOneProgram, type ReversedVertices } from '../dreamweave/perf/oneProgramMesh.js';
+import { attachReversed, planOneProgram } from '../dreamweave/perf/oneProgramMesh.js';
 
 /**
  * ModelRenderer — converts GfxObj meshes into Three.js objects.
@@ -23,8 +23,6 @@ export class ModelRenderer {
   // cache reference and GC reclaims orphans. 4096 entries (typically tens of
   // KB each) far exceeds the distinct GfxObjs a session touches.
   private geometryCache = new LruMap<number, GfxObjGeometry>(4096);
-  /** DreamWeave perf (oneProgramMesh.ts): per GfxObj, its vertex arrays with the reversed copies appended (null: none, or too many). */
-  private reversedCache = new LruMap<number, ReversedVertices | null>(4096);
 
   /** The MaterialFactory this renderer builds with (SetupModelRenderer opens object builds on it). */
   get factory(): MaterialFactory {
@@ -83,7 +81,9 @@ export class ModelRenderer {
     buildingPass = false,
     /**
      * DreamWeave perf (oneProgramMesh.ts, `?oneprog=`): an opaque double-sided sub-mesh draws FrontSide with a
-     * reversed copy of each triangle, so a part's sub-meshes share one program. Off for everything but server objects.
+     * reversed copy of each triangle, so a part's sub-meshes share one program. Off for everything but server objects,
+     * and only when the build has a texture or palette override: those builds make a fresh material per call, which is
+     * what keeps the draw order (oneProgramMesh.ts, order paragraph).
      */
     oneProgram = false,
   ): THREE.Group | null {
@@ -136,11 +136,12 @@ export class ModelRenderer {
     const drawingSphere = ds ? [ds.origin.x, ds.origin.z, ds.origin.y, ds.radius] : undefined;
 
     // DreamWeave perf: one program for the opaque double-sided sub-meshes (null: nothing converts, build as before).
+    const unique = !!(textureOverrides || paletteColors);
     const plan = oneProgram && !buildingPass
       ? planOneProgram(geomData, gfxObj.surfaces, (id) => {
         const surface = this.materialFactory.getSurface(id);
         return surface !== null && !surfaceDrawState(surface.type).blend;
-      }, this.reversedFor(gfxObjId, geomData))
+      }, unique ? attachReversed(geomData) : null, unique)
       : null;
     if (plan) {
       for (const sub of plan.subMeshes) {
@@ -154,6 +155,8 @@ export class ModelRenderer {
         const material = this.materialFactory.getMaterial(sub.surfaceId, undefined, textureOverrides, paletteColors, sub.frontSide, sub.clampUV, sub.split);
         const mesh = new THREE.Mesh(bufferGeom, material);
         mesh.userData.surfaceId = sub.surfaceId;
+        // Probe / test tag: this sub-mesh holds converted double-sided triangles.
+        if (sub.converted) mesh.userData.oneProgramConverted = true;
         // The planner leaves a batch-ordered GfxObj alone (renderOrder base 0 here).
         prepareSurfaceMesh(mesh, 0);
         group.add(mesh);
@@ -188,14 +191,6 @@ export class ModelRenderer {
     }
 
     return group;
-  }
-
-  /** DreamWeave perf: the GfxObj's reversed-copy vertex arrays (oneProgramMesh.ts), built once per GfxObj. */
-  private reversedFor(gfxObjId: number, geom: GfxObjGeometry): ReversedVertices | null {
-    if (this.reversedCache.has(gfxObjId)) return this.reversedCache.get(gfxObjId) ?? null;
-    const r = buildReversedVertices(geom);
-    this.reversedCache.set(gfxObjId, r);
-    return r;
   }
 
   /** The parsed DAT Surface (0x08) for an id, or null. */
@@ -248,7 +243,6 @@ export class ModelRenderer {
    */
   clear(): void {
     this.geometryCache.clear();
-    this.reversedCache.clear();
   }
 }
 
