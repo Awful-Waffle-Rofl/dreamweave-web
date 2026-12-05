@@ -247,6 +247,7 @@ import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
+import { worldMapPinListSource } from './dreamweave/pins/pinMapList.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
@@ -9813,7 +9814,8 @@ async function main() {
       mapPinSource = source;
       gameUI.setMapPins(source.pins);
       worldMapWindow?.setPins(source.pins);
-      source.onChange((pins) => { gameUI.setMapPins(pins); worldMapWindow?.setPins(pins); });
+      worldMapWindow?.setPinList(worldMapPinListSource(session.store, session.feed));
+      source.onChange((pins) => { gameUI.setMapPins(pins); worldMapWindow?.setPins(pins); worldMapWindow?.refreshPinList(); });
     }
   }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
