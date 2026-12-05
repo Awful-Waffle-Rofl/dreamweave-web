@@ -7,12 +7,15 @@
  *  - onConnectionEvent(): feed it messages IN SESSION ORDER; a generic 'message' event with the 0x4457000D opcode is
  *    parsed and applied. A parse error keeps the state and is logged once per session. A disconnect resets.
  *  - track / untrack / random / log: Requests. The server drops a Request from an unsubscribed session and rate limits
- *    to 8 per rolling 2 s, so each helper returns false (and sends nothing) before the Subscribe has gone out.
+ *    to 8 per rolling 2 s, so each helper returns false (and sends nothing) before the Subscribe has gone out, and
+ *    when the request would be the 9th inside 2 s.
+ *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
   OP_LOG, OP_RANDOM, OP_TRACK, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION,
   buildRequest, buildSubscribe, parseQuestTrackerUpdate, type QuestTrackerOp,
 } from './questTracker.js';
+import { buildOpcodeMessage } from './feedMessage.js';
 import type { QuestTrackerStore } from './questTrackerStore.js';
 
 export interface QuestTrackerFeedDeps {
@@ -20,23 +23,22 @@ export interface QuestTrackerFeedDeps {
   /** Sends one whole game message (opcode included). Throwing leaves the feed unsubscribed / the request unsent. */
   send: (bytes: Uint8Array) => void;
   log: (text: string) => void;
+  /** The local clock in ms, for the request limiter. Defaults to Date.now. */
+  nowMs?: () => number;
 }
 
-const withOpcode = (opcode: number, body: Uint8Array): Uint8Array => {
-  const b = new Uint8Array(4 + body.length);
-  new DataView(b.buffer).setUint32(0, opcode, true);
-  b.set(body, 4);
-  return b;
-};
+/** The server drops a Request over 8 per rolling 2 s without an answer, so the client holds the same line. */
+export const REQUEST_LIMIT = 8;
+export const REQUEST_WINDOW_MS = 2000;
 
 /** The full C2S Subscribe message: u32 opcode, then the 8-byte body. */
 export function buildSubscribeMessage(version = QUEST_TRACKER_VERSION): Uint8Array {
-  return withOpcode(QUEST_TRACKER_SUBSCRIBE, buildSubscribe(version));
+  return buildOpcodeMessage(QUEST_TRACKER_SUBSCRIBE, buildSubscribe(version));
 }
 
 /** The full C2S Request message: u32 opcode, then the request body. */
 export function buildRequestMessage(op: QuestTrackerOp, page = 0, questId = ''): Uint8Array {
-  return withOpcode(QUEST_TRACKER_REQUEST, buildRequest(op, page, questId));
+  return buildOpcodeMessage(QUEST_TRACKER_REQUEST, buildRequest(op, page, questId));
 }
 
 // Only 'disconnected': serverTimeout and error are transient (the session carries on after a stall).
@@ -45,6 +47,7 @@ const SESSION_END_EVENTS = new Set(['disconnected']);
 export class QuestTrackerFeed {
   private subscribed = false;
   private errorLogged = false;
+  private readonly sentAt: number[] = [];
 
   constructor(private readonly deps: QuestTrackerFeedDeps) {}
 
@@ -92,17 +95,39 @@ export class QuestTrackerFeed {
   reset(): void {
     this.subscribed = false;
     this.errorLogged = false;
+    this.sentAt.length = 0;
     this.deps.store.clear();
   }
 
   private request(op: QuestTrackerOp, page: number, questId: string): boolean {
     if (!this.subscribed) return false;
+    const now = (this.deps.nowMs ?? Date.now)();
+    while (this.sentAt.length > 0 && now - this.sentAt[0] >= REQUEST_WINDOW_MS) this.sentAt.shift();
+    if (this.sentAt.length >= REQUEST_LIMIT) return false;
     try {
       this.deps.send(buildRequestMessage(op, page, questId));
     } catch (e) {
       this.deps.log(`quest tracker: request ${op} failed: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
+    this.sentAt.push(now);
     return true;
   }
+}
+
+export interface QuestTrackerSession {
+  onLoginComplete(): void;
+  /** The world session ended (teardown). */
+  onTeardown(): void;
+  /** Every connection event, in session order. */
+  onEvent(e: { type: string; data?: unknown }): void;
+}
+
+/** The session call sites main.ts needs, behind the DreamWeave gate: with `enabled()` false nothing is ever sent. */
+export function wireQuestTrackerSession(feed: QuestTrackerFeed, enabled: () => boolean): QuestTrackerSession {
+  return {
+    onLoginComplete: () => { if (enabled()) feed.subscribeOnce(); },
+    onTeardown: () => { if (enabled()) feed.reset(); },
+    onEvent: (e) => { if (enabled()) feed.onConnectionEvent(e); },
+  };
 }

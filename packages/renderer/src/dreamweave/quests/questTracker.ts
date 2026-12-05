@@ -266,7 +266,13 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
     const flags = c.u8();
     const counter = (flags & 1) !== 0 ? { have: c.u16(), need: c.u16() } : null;
     const npcWcid = (flags & 8) !== 0 ? c.u32() >>> 0 : null;
-    steps.push({ state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0, counter, npcWcid, text: c.str() });
+    const text = c.str();
+    // A hidden step reveals nothing, whatever the bytes carried: blank text, no counter, no npc.
+    const hidden = state === 'hidden';
+    steps.push({
+      state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
+      counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
+    });
     pos = sp.end;
   }
 
@@ -274,27 +280,31 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
   if (pos + 2 > bytes.length) throw new Fail('truncated', 'pin block: missing length');
   let pin: TrackerPin | null = null;
   if (dv.getUint16(pos, true) !== 0) {
-    const pb = span(dv, bytes, pos, MIN_PIN, 'pin block');
-    const c = new Cursor(dv, bytes, pb.start, pb.end, 'pin block');
-    const modeByte = c.u8();
-    const mode = PIN_MODES[modeByte];
-    if (!mode) throw new Fail('entry', `pin block: unknown mode ${modeByte}`);
-    const flags = c.u8();
-    pin = {
-      mode,
-      gated: (flags & 1) !== 0,
-      routeWaypoint: (flags & 2) !== 0,
-      otherRealm: (flags & 4) !== 0,
-      cellId: c.u32() >>> 0,
-      x: c.f32(),
-      y: c.f32(),
-      z: c.f32(),
-      realmId: c.u16(),
-      label: c.str(),
-      place: c.str(),
-    };
+    // The pin block is bounds-checked against the buffer (a length past the end is truncated), but anything wrong
+    // INSIDE it (a mode this reader does not know, a short block, bad UTF-8) costs only the pin: the block is
+    // skipped by its length and the quest and steps are kept.
+    const pb = span(dv, bytes, pos, 0, 'pin block');
+    try {
+      if (pb.end - pb.start >= MIN_PIN) pin = readPin(new Cursor(dv, bytes, pb.start, pb.end, 'pin block'));
+    } catch (e) {
+      if (!(e instanceof Fail)) throw e;
+    }
   }
   return { version: 1, kind: 'tracker', serverNowUnix, quest, steps, pin };
+}
+
+function readPin(c: Cursor): TrackerPin | null {
+  const mode = PIN_MODES[c.u8()];
+  const flags = c.u8();
+  const cellId = c.u32() >>> 0;
+  const x = c.f32();
+  const y = c.f32();
+  const z = c.f32();
+  const realmId = c.u16();
+  const label = c.str();
+  const place = c.str();
+  if (!mode) return null;
+  return { mode, gated: (flags & 1) !== 0, routeWaypoint: (flags & 2) !== 0, otherRealm: (flags & 4) !== 0, cellId, x, y, z, realmId, label, place };
 }
 
 function parseLog(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerLog {

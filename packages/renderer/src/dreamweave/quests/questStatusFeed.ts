@@ -10,6 +10,7 @@
  *  - forgetObject(): DeleteObject drops the guid.
  */
 import { QUEST_STATUS_UPDATE, QUEST_STATUS_VERSION, QUEST_STATUS_SUBSCRIBE, buildSubscribe, parseQuestStatusUpdate } from './questStatus.js';
+import { buildOpcodeMessage } from './feedMessage.js';
 import type { QuestStatusStore } from './questStatusStore.js';
 
 export interface QuestStatusFeedDeps {
@@ -21,11 +22,7 @@ export interface QuestStatusFeedDeps {
 
 /** The full C2S message: u32 opcode, then the 8-byte body. */
 export function buildSubscribeMessage(version = QUEST_STATUS_VERSION): Uint8Array {
-  const body = buildSubscribe(version);
-  const b = new Uint8Array(4 + body.length);
-  new DataView(b.buffer).setUint32(0, QUEST_STATUS_SUBSCRIBE, true);
-  b.set(body, 4);
-  return b;
+  return buildOpcodeMessage(QUEST_STATUS_SUBSCRIBE, buildSubscribe(version));
 }
 
 /** Connection events that end the session's feed (the next session subscribes again). */

@@ -9,7 +9,7 @@ import {
   QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, buildRequest, buildSubscribe, parseQuestTrackerUpdate,
   type QuestTrackerLog, type QuestTrackerTracker, type QuestTrackerUpdate,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
-import { QuestTrackerFeed, buildRequestMessage, buildSubscribeMessage } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
+import { QuestTrackerFeed, buildRequestMessage, buildSubscribeMessage, wireQuestTrackerSession } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -190,9 +190,26 @@ describe('quest tracker v1: malformed input never throws or reads out of bounds'
     const body = [1, 1, 0, 0, ...u32(0), ...u16(2), 0xc3, 0x28, ...str(''), ...str(''), ...str('')];
     expect(reason(Uint8Array.from([...header(0, 0), ...block(body), ...u16(0)]))).toBe('utf8');
   });
-  it('an unknown pin mode is an entry error', () => {
-    const pin = block([9, 0, ...u32(1), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...u16(0), ...str(''), ...str('')]);
-    expect(reason(Uint8Array.from([...header(0, 0), ...questBlock(), ...pin]))).toBe('entry');
+  it('a bad pin block costs only the pin: unknown mode, too short, bad UTF-8 keep the quest and steps', () => {
+    const f = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const steps = step(2, 0, [], 'kept');
+    const cases: Record<string, number[]> = {
+      mode9: block([9, 0, ...u32(1), ...f, ...u16(0), ...str(''), ...str('')]),
+      mode4WithTail: block([4, 0, ...u32(1), ...f, ...u16(0), ...str('L'), ...str('P'), 5, 5, 5]),
+      tooShort: block([1, 0, 0, 0]),
+      badUtf8: block([1, 0, ...u32(1), ...f, ...u16(0), ...u16(2), 0xc3, 0x28, ...str('')]),
+    };
+    for (const [name, pin] of Object.entries(cases)) {
+      const r = parseQuestTrackerUpdate(Uint8Array.from([...header(0, 1), ...questBlock(), ...steps, ...pin]));
+      expect(r.ok, name).toBe(true);
+      const m = (r as { ok: true; msg: QuestTrackerTracker }).msg;
+      expect(m.pin, name).toBeNull();
+      expect(m.quest.questId, name).toBe('q');
+      expect(m.steps.map((x) => x.text), name).toEqual(['kept']);
+    }
+  });
+  it('a pin block whose length runs past the end is still truncated', () => {
+    expect(reason(Uint8Array.from([...header(0, 0), ...questBlock(), ...u16(500), 1, 0]))).toBe('truncated');
   });
   it('a byte-array subview with an offset parses the same as a copy', () => {
     const padded = cat(Uint8Array.of(7, 7, 7), GOLDEN.trackerAcademy);
@@ -237,11 +254,11 @@ describe('quest tracker v1: unknown tails and step flags', () => {
       [{ have: 1, need: 4 }, 77, 'd'],
     ]);
   });
-  it('step state 3 is hidden, an undefined state is a hidden placeholder, Optional and Manual survive', () => {
-    const steps = [...step(3, 6, [], ''), ...step(200, 0, [], 'x')];
-    const m = ok(trackerWith([], steps, [], 2)) as QuestTrackerTracker;
+  it('step state 3 is hidden, an undefined state is a hidden placeholder with nothing revealed, Optional and Manual survive', () => {
+    const steps = [...step(3, 6, [], ''), ...step(200, 9, [...u16(1), ...u16(2), ...u32(55)], 'x'), ...step(3, 9, [...u16(1), ...u16(2), ...u32(55)], 'y')];
+    const m = ok(trackerWith([], steps, [], 3)) as QuestTrackerTracker;
     expect(m.steps[0]).toMatchObject({ state: 'hidden', optional: true, manual: true });
-    expect(m.steps[1].state).toBe('hidden');
+    for (const i of [1, 2]) expect(m.steps[i]).toMatchObject({ state: 'hidden', counter: null, npcWcid: null, text: '' });
   });
   it('currentStep 0xFF is none, a tier above 3 reads as none, multi-byte text round-trips', () => {
     const body = [0x21, 9, 0xff, 0, ...u32(5), ...str('q'), ...str('T\u00e9\u20ac'), ...str(''), ...str('')];
@@ -419,11 +436,78 @@ describe('quest tracker v1: feed', () => {
       Array.from(buildRequestMessage(4, 2)),
     ]);
   });
+  it('request limiter: the 9th Request inside 2 s is refused and sends nothing; the window rolls', () => {
+    let t = 10_000;
+    const sent: Uint8Array[] = [];
+    const feed = new QuestTrackerFeed({ store: new QuestTrackerStore(() => t), send: (b) => sent.push(b), log: () => {}, nowMs: () => t });
+    feed.subscribeOnce();
+    for (let i = 0; i < 8; i++) { t += 100; expect(feed.log(i)).toBe(true); }
+    expect(sent.length).toBe(9);
+    t += 100;
+    expect(feed.log(9)).toBe(false);
+    expect(feed.untrack()).toBe(false);
+    expect(sent.length).toBe(9);
+    t = 10_100 + 2000; // the first Request left the window
+    expect(feed.log(1)).toBe(true);
+    expect(feed.log(2)).toBe(false); // the second is still inside it
+    t = 10_000 + 3000;
+    expect(feed.log(2)).toBe(true);
+    feed.reset();
+    feed.subscribeOnce();
+    for (let i = 0; i < 8; i++) expect(feed.random()).toBe(true); // a new session starts a fresh window
+  });
+  it('a refused (failed) send does not use up the limiter', () => {
+    const t = 0;
+    let fail = true;
+    const feed = new QuestTrackerFeed({ store: new QuestTrackerStore(() => t), send: (b) => { if (fail && b.length > 12) throw new Error('x'); }, log: () => {}, nowMs: () => t });
+    feed.subscribeOnce();
+    for (let i = 0; i < 20; i++) expect(feed.random()).toBe(false);
+    fail = false;
+    expect(feed.random()).toBe(true);
+  });
   it('a throwing send on a request returns false and logs', () => {
     const { feed, logs, throwOnSend } = setup();
     feed.subscribeOnce();
     throwOnSend.v = true;
     expect(feed.track('x')).toBe(false);
     expect(logs.length).toBe(1);
+  });
+});
+
+describe('quest tracker v1: session wiring', () => {
+  const rig = (on: boolean) => {
+    const store = new QuestTrackerStore(() => NOW * 1000);
+    const sent: Uint8Array[] = [];
+    const feed = new QuestTrackerFeed({ store, send: (b) => sent.push(b), log: () => {} });
+    const session = wireQuestTrackerSession(feed, () => on);
+    return { store, sent, feed, session };
+  };
+  const update = (payload: Uint8Array) => ({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload } });
+  it('DreamWeave on: login complete subscribes once, events apply, teardown and disconnect reset and re-arm', () => {
+    const { store, sent, session } = rig(true);
+    session.onLoginComplete();
+    session.onLoginComplete();
+    expect(sent.length).toBe(1);
+    session.onEvent(update(GOLDEN.trackerAcademy));
+    expect(store.tracker?.quest.questId).toBe('TrainingAcademy');
+    session.onTeardown();
+    expect(store.tracker).toBeNull();
+    session.onLoginComplete();
+    expect(sent.length).toBe(2);
+    session.onEvent(update(GOLDEN.trackerAcademy));
+    session.onEvent({ type: 'disconnected' });
+    expect(store.tracker).toBeNull();
+    session.onLoginComplete();
+    expect(sent.length).toBe(3);
+  });
+  it('DreamWeave off (retail edition): nothing is ever sent and no update is applied', () => {
+    const { store, sent, feed, session } = rig(false);
+    session.onLoginComplete();
+    session.onEvent(update(GOLDEN.trackerAcademy));
+    session.onEvent({ type: 'disconnected' });
+    session.onTeardown();
+    expect(sent.length).toBe(0);
+    expect(feed.isSubscribed).toBe(false);
+    expect(store.tracker).toBeNull();
   });
 });
