@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { loadDomWindow } from './_harness/dom.js';
 import { mathObjectsMadeBy } from './_harness/allocCounter.js';
 import {
-  CombatOverlay, blinkOn, numberMotion, type CombatOverlayHost,
+  CombatOverlay, Z_RENORMALISE_AT, blinkOn, numberMotion, type CombatOverlayHost,
 } from '../packages/renderer/src/dreamweave/combat/CombatOverlay.js';
 import { DebuffStore } from '../packages/renderer/src/dreamweave/combat/debuffStore.js';
 import type { DebuffUpdate } from '../packages/renderer/src/dreamweave/combat/debuffWire.js';
@@ -418,7 +418,7 @@ describe('CombatOverlay', () => {
 
   it('steady state makes nothing', () => {
     const store = new DebuffStore();
-    store.apply(snapshot(1, [[1, NO_EXPIRY], [2, NO_EXPIRY], [3, NO_EXPIRY]]), 0);
+    store.apply(snapshot(1, [[1, NO_EXPIRY], [2, NO_EXPIRY], [3, NO_EXPIRY], [4, NO_EXPIRY], [5, NO_EXPIRY], [6, NO_EXPIRY], [7, NO_EXPIRY], [8, NO_EXPIRY]]), 0); // 8 spells: the +2 chip is in the steady row
     let t = 0;
     for (; t < 800; t += 16) overlay.frame(t, store, false); // warm-up, past several chooses
     expect(overlay.stats.rows).toBe(1);
@@ -489,22 +489,87 @@ describe('CombatOverlay', () => {
     expect(root()).toBeNull();
   });
 
-  it('z-index renormalises past 1e6 and keeps the order', () => {
-    // Spawn-and-expire many numbers so the counter climbs; the live ones must stay strictly ordered and bounded.
-    for (let i = 0; i < 1_000_100; i++) {
-      overlay.spawn(1, ev(i), 0);
-      if (i % 8 === 7) overlay.frame(1000, null, false); // expires them all, returning slots to the pool
+  it('z-index renormalises past its threshold and keeps the order', () => {
+    const small = new CombatOverlay(host, { zRenormaliseAt: 10 });
+    small.setToggles(ON);
+    for (let g = 500; g < 506; g++) small.spawn(g, ev(g), 0); // z 1..6
+    small.frame(1000, null, false); // all expire: the counter stays at 6
+    for (let g = 600; g < 606; g++) small.spawn(g, ev(g), 2000); // the 5th crosses 10 and renumbers the 5 live to 1..5
+    small.frame(2000, null, false);
+    const z = numbers().filter((e) => Number(e.textContent) >= 600).sort((a, b) => Number(a.textContent) - Number(b.textContent))
+      .map((e) => Number(e.style.zIndex));
+    expect(z).toEqual([1, 2, 3, 4, 5, 6]);
+    small.spawn(700, ev(700), 2000);
+    const last = numbers().find((e) => e.textContent === '700')!;
+    expect(Number(last.style.zIndex)).toBe(7);
+    small.dispose();
+  });
+
+  it('the default z threshold is 1e6', () => {
+    expect(Z_RENORMALISE_AT).toBe(1e6);
+  });
+
+  it('a row appearing does not move a number already in flight', () => {
+    overlay.spawn(1, ev(42), 0);
+    overlay.frame(0, null, false);
+    const n42 = numbers()[0];
+    expect(xf(n42).y).toBe(400);
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY]]), 0);
+    overlay.frame(0, store, false); // the row appears now
+    expect(rowEls().length).toBe(1);
+    expect(xf(n42).y).toBe(400); // rise 0 at age 0: no 24 px snap
+    overlay.frame(450, store, false);
+    expect(xf(n42).y).toBe(400 - 30);
+    overlay.spawn(1, ev(43), 450); // spawned over the row: starts 24 px higher
+    overlay.frame(450, store, false);
+    const n43 = numbers().find((e) => e.textContent === '43')!;
+    expect(xf(n43).y).toBe(400 - 24);
+    // The row going away moves nobody either.
+    overlay.frame(500, null, false);
+    expect(xf(n42).y).toBe(400 - Math.round(60 * 500 / 900));
+    expect(xf(n43).y).toBe(400 - 24 - Math.round(60 * 50 / 900));
+  });
+
+  it('a crit scales from its bottom edge', () => {
+    overlay.spawn(1, ev(9, { crit: true }), 0);
+    expect(numbers()[0].style.transformOrigin).toBe('50% 100%');
+  });
+
+  it('expired but unpruned debuffs do not crowd out live rows or the selection', () => {
+    const store = new DebuffStore();
+    const entries = [];
+    for (let g = 3000; g < 3030; g++) {
+      host.pos.set(g, AHEAD(2 + (g - 3000) * 0.5));
+      entries.push({ guid: g, spells: [{ spellId: 1, remainingSeconds: 1 }] }); // expire at 1000 ms
     }
-    overlay.spawn(1, ev(-1), 5000);
-    overlay.spawn(1, ev(-2), 5000);
-    overlay.frame(5000, null, false);
-    const live = numbers().filter((e) => e.style.display !== 'none');
-    const z = live.map((e) => ({ t: Number(e.textContent), z: Number(e.style.zIndex) }));
-    const a = z.find((v) => v.t === -1)!;
-    const b = z.find((v) => v.t === -2)!;
-    expect(b.z).toBeGreaterThan(a.z);
-    expect(Math.max(...z.map((v) => v.z))).toBeLessThanOrEqual(1_000_010);
-  }, 60_000);
+    host.pos.set(4000, AHEAD(30));
+    entries.push({ guid: 4000, spells: [{ spellId: 7, remainingSeconds: -1 }] });
+    store.apply({ version: 1, kind: 'snapshot', entries }, 0);
+    overlay.frame(5000, store, false);
+    expect(overlay.stats.rows).toBe(1);
+    expect(rowEls().flatMap((r) => shownImgs(r).map((i) => i.getAttribute('data-spell')))).toEqual(['7']);
+    const sel = new DebuffStore();
+    sel.apply(snapshot(3001, [[1, 1]]), 0);
+    host.selected = 3001; // selected, but everything on it has expired
+    overlay.frame(6000, sel, false);
+    expect(overlay.stats.rows).toBe(0);
+  });
+
+  it('emptied root is removed when both toggles go off after a build', () => {
+    overlay.spawn(1, ev(5), 0);
+    overlay.frame(0, null, false);
+    expect(root()).not.toBeNull();
+    overlay.setToggles({ debuffIcons: true, combatText: false });
+    expect(root()).not.toBeNull(); // the row feature is still on
+    overlay.setToggles({ debuffIcons: false, combatText: false });
+    expect(root()).toBeNull();
+    overlay.setToggles(ON);
+    overlay.spawn(1, ev(6), 10);
+    expect(root()).not.toBeNull(); // rebuilt on demand
+    overlay.frame(10, null, false);
+    expect(numbers().length).toBe(1);
+  });
 });
 
 function img0Src(el: HTMLElement): string | null { return el.getAttribute('src'); }

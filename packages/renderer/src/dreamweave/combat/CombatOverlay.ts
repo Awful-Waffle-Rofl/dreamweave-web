@@ -19,14 +19,14 @@ import {
 import type { CombatOverlayToggles } from './combatOverlaySettings.js';
 import type { DebuffStore } from './debuffStore.js';
 import { firstPersonAnchor, projectToScreen, type ScreenPoint } from './headAnchor.js';
-import type { CombatTextEvent, Vec3Like } from './types.js';
+import type { CombatTextEvent, DebuffSlot, Vec3Like } from './types.js';
 
 /** Task 9 swaps this for ZLayer.COMBAT_OVERLAY (also 300). */
 const COMBAT_OVERLAY_Z = 300;
 const ROOT_ID = 'dw-combat-overlay';
 /** The player-facing gap: a number over a debuff row starts this far above the anchor the row stands on. */
 const ROW_NUMBER_LIFT_PX = 24;
-const Z_RENORMALISE_AT = 1e6;
+export const Z_RENORMALISE_AT = 1e6;
 const ICON_RETRY_MS = 2000;
 const ICON_PITCH_PX = DEBUFF_ICON_PX + DEBUFF_GAP_PX;
 const RANGE2 = DEBUFF_RANGE_M * DEBUFF_RANGE_M;
@@ -75,6 +75,8 @@ const newCache = (display: string): StyleCache =>
 interface NumberSlot {
   el: HTMLElement; c: StyleCache;
   bornMs: number; crit: boolean; seq: number;
+  /** Fixed at spawn: 24 px when a row stood under the number then, else 0. A row appearing later never moves a number in flight. */
+  liftPx: number;
 }
 
 interface IconView { el: HTMLElement; c: StyleCache; spellId: number; url: string | null; urlSet: boolean }
@@ -83,6 +85,8 @@ interface RowView {
   el: HTMLElement; c: StyleCache;
   icons: IconView[];
   chip: HTMLElement; chipC: StyleCache;
+  /** The `+N` the chip shows, so an unchanged count builds no string. */
+  chipExtra: number;
 }
 
 interface Target {
@@ -97,6 +101,11 @@ interface Target {
 }
 
 interface IconUrlEntry { url: string | null; retryAtMs: number }
+
+function hasLive(slots: readonly DebuffSlot[], nowMs: number): boolean {
+  for (let i = 0; i < slots.length; i++) if (slots[i].expiresAtMs > nowMs) return true;
+  return false;
+}
 
 export class CombatOverlay {
   readonly stats = { liveNumbers: 0, rows: 0, elementsCreated: 0, styleWrites: 0 };
@@ -139,12 +148,23 @@ export class CombatOverlay {
 
   private readonly iconUrls = new Map<number, IconUrlEntry>();
 
-  constructor(private readonly host: CombatOverlayHost) {}
+  private readonly zRenormaliseAt: number;
+
+  /** `opts.zRenormaliseAt` is a test seam; the default is `Z_RENORMALISE_AT`. */
+  constructor(private readonly host: CombatOverlayHost, opts: { zRenormaliseAt?: number } = {}) {
+    this.zRenormaliseAt = opts.zRenormaliseAt ?? Z_RENORMALISE_AT;
+  }
 
   setToggles(t: CombatOverlayToggles): void {
     this.toggles = { debuffIcons: t.debuffIcons, combatText: t.combatText };
     if (!t.combatText) this.destroyNumbers();
     if (!t.debuffIcons) this.destroyRows();
+    if (!t.combatText && !t.debuffIcons && this.root) {
+      // Nothing left to draw: take the empty layer out of the page too.
+      this.root.remove();
+      this.root = null;
+      this.rootHidden = false;
+    }
   }
 
   spawn(targetGuid: number, ev: CombatTextEvent, nowMs: number): void {
@@ -161,6 +181,7 @@ export class CombatOverlay {
     s.bornMs = nowMs;
     s.crit = crit;
     s.seq = ++this.seq;
+    s.liftPx = t.rowShown ? ROW_NUMBER_LIFT_PX : 0;
     if (s.c.text !== text) { s.el.textContent = text; s.c.text = text; }
     if (s.c.color !== color) { s.el.style.color = color; s.c.color = color; this.stats.styleWrites++; }
     const fs = ev.small ? CT_SMALL_FONT_PX : CT_FONT_PX;
@@ -170,7 +191,7 @@ export class CombatOverlay {
     this.setZ(s, ++this.zCounter);
     t.nums.push(s);
     this.stats.liveNumbers++;
-    if (this.zCounter > Z_RENORMALISE_AT) this.renormaliseZ();
+    if (this.zCounter > this.zRenormaliseAt) this.renormaliseZ();
   }
 
   forget(guid: number): void {
@@ -271,9 +292,10 @@ export class CombatOverlay {
     s.fontFamily = NAMETAG_FONT_FACE;
     s.textShadow = '-1px 0 #000,1px 0 #000,0 -1px #000,0 1px #000';
     s.setProperty('translate', '-50% -100%');
+    s.transformOrigin = '50% 100%'; // a crit scales up from its bottom edge, so it never sinks onto the row below
     s.willChange = 'transform, opacity';
     this.root!.appendChild(el);
-    return { el, c: newCache('none'), bornMs: 0, crit: false, seq: 0 };
+    return { el, c: newCache('none'), bornMs: 0, crit: false, seq: 0, liftPx: 0 };
   }
 
   private releaseNumber(s: NumberSlot): void {
@@ -296,7 +318,7 @@ export class CombatOverlay {
     const ok = !hidden && this.anchorOf(t);
     const m = this.motion;
     const baseX = t.anchor.x + this.vpLeft;
-    const baseY = t.anchor.y + this.vpTop - (t.rowShown ? ROW_NUMBER_LIFT_PX : 0);
+    const baseY = t.anchor.y + this.vpTop;
     let w = 0;
     for (let i = 0; i < t.nums.length; i++) {
       const s = t.nums[i];
@@ -305,7 +327,7 @@ export class CombatOverlay {
       t.nums[w++] = s;
       if (hidden) continue;
       if (!ok) { this.setDisplay(s.el, s.c, 'none'); continue; }
-      this.setTransform(s.el, s.c, baseX, baseY - m.risePx, m.scale);
+      this.setTransform(s.el, s.c, baseX, baseY - s.liftPx - m.risePx, m.scale);
       this.setOpacity(s.el, s.c, m.opacity);
       this.setDisplay(s.el, s.c, '');
     }
@@ -344,7 +366,7 @@ export class CombatOverlay {
     const haveSelf = this.host.selfPos(this.selfWorld);
     this.chosen.length = 0;
     let selIn = false;
-    if (sel !== 0 && sel !== self && debuffs.entriesOf(sel).length > 0 && this.host.anchorOf(sel, this.world)) {
+    if (sel !== 0 && sel !== self && hasLive(debuffs.entriesOf(sel), nowMs) && this.host.anchorOf(sel, this.world)) {
       this.chosen.push(sel);
       selIn = true;
     }
@@ -353,6 +375,7 @@ export class CombatOverlay {
     if (haveSelf) {
       for (const guid of debuffs.guids()) {
         if (guid === self || guid === sel) continue;
+        if (!hasLive(debuffs.entriesOf(guid), nowMs)) continue; // expired locally, not yet pruned by the host
         if (!this.host.anchorOf(guid, this.world)) continue;
         const dx = this.world.x - this.selfWorld.x, dy = this.world.y - this.selfWorld.y, dz = this.world.z - this.selfWorld.z;
         const d2 = dx * dx + dy * dy + dz * dz;
@@ -409,7 +432,7 @@ export class CombatOverlay {
     cs.fontFamily = NAMETAG_FONT_FACE;
     el.appendChild(chip);
     this.root!.appendChild(el);
-    return { el, c: newCache('none'), icons: [], chip, chipC: newCache('none') };
+    return { el, c: newCache('none'), icons: [], chip, chipC: newCache('none'), chipExtra: -1 };
   }
 
   private releaseRowOf(t: Target): void {
@@ -467,8 +490,7 @@ export class CombatOverlay {
     for (let i = k; i < r.icons.length; i++) this.setDisplay(r.icons[i].el, r.icons[i].c, 'none');
 
     if (extra > 0) {
-      const text = `+${extra}`;
-      if (r.chipC.text !== text) { r.chip.textContent = text; r.chipC.text = text; }
+      if (r.chipExtra !== extra) { r.chip.textContent = `+${extra}`; r.chipExtra = extra; }
       if (r.chipC.tx !== shown) { r.chip.style.left = `${shown * ICON_PITCH_PX}px`; r.chipC.tx = shown; this.stats.styleWrites++; }
       this.setDisplay(r.chip, r.chipC, '');
     } else {
