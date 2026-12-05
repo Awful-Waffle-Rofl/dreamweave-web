@@ -306,6 +306,42 @@ describe('UpstreamStatus', () => {
     expect(await s.status.get()).toEqual({ server: 'online', checkedAt: backAt, since: backAt }); // one reply is enough
   });
 
+  it('after an idle gap of more than two cache windows the old state is discarded: a miss reads unknown, a second miss offline', async () => {
+    const s = scripted();
+    await s.status.get(); // online
+    s.results.push(false, false);
+    s.advance(60 * 60 * 1000); // an hour with nobody asking
+    expect(await s.status.get()).toEqual({ server: 'unknown', checkedAt: s.iso(), since: null });
+    s.advance(STATUS_CACHE_MS); // a normal 20 s gap again: the count carries on
+    expect((await s.status.get()).server).toBe('offline');
+  });
+
+  it('after an idle gap a reply is online again, with since = that check', async () => {
+    const s = scripted();
+    await s.status.get();
+    s.advance(10 * STATUS_CACHE_MS);
+    expect(await s.status.get()).toEqual({ server: 'online', checkedAt: s.iso(), since: s.iso() });
+  });
+
+  it('the idle reset is exact: a gap of exactly two cache windows still keeps online through one miss', async () => {
+    const s = scripted();
+    await s.status.get();
+    s.results.push(false);
+    s.advance(2 * STATUS_CACHE_MS);
+    expect((await s.status.get()).server).toBe('online');
+  });
+
+  it('the idle reset logs no transition of its own', async () => {
+    let t = 0;
+    const lines: string[] = [];
+    const results = [true, false];
+    const st = new UpstreamStatus({ probe: async () => results.shift()!, now: () => t, log: (_l, event, f) => { lines.push(`${event}:${f?.from}>${f?.to}`); } });
+    await st.get();
+    t += 3600_000;
+    await st.get();
+    expect(lines).toEqual(['upstream_status:unknown>online']); // online -> (silent reset) -> unknown is not a transition
+  });
+
   it('a miss between replies resets the count: miss, reply, miss stays online', async () => {
     const s = scripted();
     s.results.push(true, false, true, false);
@@ -468,11 +504,33 @@ describe('GET /status and /relay/status on a pinned bridge', () => {
     expect((await httpGet(some, '/relay/statuses')).status).toBe(404);
   });
 
+  it('logs the switch once at startup: enabled, off, and a named warning for an unrecognised value (which reads as on)', async () => {
+    const ace = await fakeAce((d) => d);
+    const lines: Array<{ level: string; event: string; fields: Record<string, unknown> }> = [];
+    const start = async (env: Record<string, string>) => {
+      lines.length = 0;
+      const config = resolveBridgeConfig([], { BRIDGE_TARGET: `127.0.0.1:${ace.port}`, ...env });
+      config.wsPort = 0;
+      const bridge = createBridgeServer(config, { log: (level, event, fields) => { lines.push({ level, event, fields: fields ?? {} }); } });
+      cleanups.push(() => bridge.shutdown());
+      await bridge.listen();
+      return lines.filter((l) => l.event === 'status_probe');
+    };
+    expect(await start({})).toEqual([{ level: 'info', event: 'status_probe', fields: { enabled: true, mode: 'pinned' } }]);
+    expect(await start({ BRIDGE_STATUS_PROBE: 'off' })).toEqual([{ level: 'info', event: 'status_probe', fields: { enabled: false, mode: 'pinned' } }]);
+    const typo = await start({ BRIDGE_STATUS_PROBE: 'of' });
+    expect(typo.length).toBe(1);
+    expect(typo[0].level).toBe('warn');
+    expect(typo[0].fields).toMatchObject({ enabled: true, unrecognised: 'of' });
+  });
+
   it('the switch defaults on and reads off/0/false/no (any case) as off', () => {
     const base = { BRIDGE_TARGET: '127.0.0.1:9000' };
     expect(resolveBridgeConfig([], base).statusProbe).toBe(true);
     expect(resolveBridgeConfig([], { ...base, BRIDGE_STATUS_PROBE: 'on' }).statusProbe).toBe(true);
     expect(resolveBridgeConfig([], { ...base, BRIDGE_STATUS_PROBE: '' }).statusProbe).toBe(true);
     for (const v of ['off', 'OFF', ' off ', '0', 'false', 'no']) expect(resolveBridgeConfig([], { ...base, BRIDGE_STATUS_PROBE: v }).statusProbe, v).toBe(false);
+    for (const v of [undefined, '', 'on', 'ON', '1', 'true', 'yes', 'off', ' no ']) expect(resolveBridgeConfig([], { ...base, BRIDGE_STATUS_PROBE: v }).statusProbeRaw, String(v)).toBeNull();
+    for (const v of ['of', 'disabled', 'none']) expect(resolveBridgeConfig([], { ...base, BRIDGE_STATUS_PROBE: v }).statusProbeRaw, v).toBe(v);
   });
 });

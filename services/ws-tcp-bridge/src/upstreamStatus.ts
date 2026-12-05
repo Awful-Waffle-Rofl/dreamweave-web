@@ -21,7 +21,8 @@
  *
  * States: unknown until the first result; online; offline only after
  * MISSES_TO_OFFLINE misses in a row (one dropped datagram must not flip the
- * pill). A relay restart reads as unknown, not offline.
+ * pill). A relay restart reads as unknown, not offline, and so does a state
+ * older than two cache windows: after an idle gap the first result starts over.
  */
 import * as dgram from 'dgram';
 import type { Logger } from './log.js';
@@ -150,6 +151,14 @@ export class UpstreamStatus {
     let ok = false;
     try { ok = await this.opts.probe(); } catch { ok = false; }
     const t = this.now();
+    // After a long idle gap (nobody asked for more than two cache windows) the old state says nothing about now:
+    // start over, so one miss reads unknown instead of keeping a stale online. Before the transition check,
+    // so the reset itself logs nothing.
+    if (this.checkedAt !== null && t - this.checkedAt > 2 * this.cacheMs) {
+      this.state = 'unknown';
+      this.misses = 0;
+      this.since = null;
+    }
     this.checkedAt = t;
     const before = this.state;
     if (ok) {

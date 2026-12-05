@@ -342,6 +342,12 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const upstreamStatus = pinned && config.statusProbe && !isAc1999Era(config.era)
     ? new UpstreamStatus({ probe: udpStatusProbe({ host: config.aceHost, port: config.aceAuthPort, spp: config.spp.pinned }), log })
     : null;
+  // One line at startup so the switch's effect is visible; a value that is neither on nor off is read as on and named.
+  log(config.statusProbeRaw === null ? 'info' : 'warn', 'status_probe', {
+    enabled: upstreamStatus !== null,
+    mode: config.mode,
+    ...(config.statusProbeRaw === null ? {} : { unrecognised: config.statusProbeRaw, note: 'BRIDGE_STATUS_PROBE is neither on nor off: read as on' }),
+  });
 
   const baseHandler = makeHttpHandler(metrics, snapshot, {
     metricsToken: config.metricsToken,
