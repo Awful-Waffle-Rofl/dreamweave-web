@@ -28,11 +28,13 @@ import {
   geometryVerdict, materialVerdict, meshReason, textureVerdict, type IneligibleReason, type MeshContext,
 } from './eligibility.js';
 import { createBatchMaterial } from './batchShader.js';
-import { OBJECT_BATCH_PROXY_LAYER, PROXY_ONLY_MASK } from './proxyLayer.js';
+import { OBJECT_BATCH_PROXY_LAYER, PROXY_ONLY_MASK, acquireProxyLayer, releaseProxyLayer } from './proxyLayer.js';
 import { TextureArrayGroup, type LayerRecord } from './textureArrayGroup.js';
 
 /** A frame count: an entry not met for this many frames is released (its object is gone, or hidden for good). */
 export const RELEASE_AFTER_UNSEEN_FRAMES = 120;
+/** A class (and, after it, its texture array) with no part for this many frames is disposed: a sampler change moves parts to a new class. */
+export const EMPTY_CLASS_FRAMES = 60;
 const START_INSTANCES = 128;
 const START_VERTICES = 16384;
 const START_INDICES = 49152;
@@ -49,6 +51,8 @@ export interface ObjectBatchOptions {
   roots: () => Iterable<BatchRoot>;
   /** False turns the whole batch off for the frame (every part draws itself). */
   isActive: () => boolean;
+  /** Called once with each new BatchedMesh (already in the scene): compile its program ahead of its first draw. */
+  prewarm?: (batch: THREE.Object3D) => void;
 }
 
 export interface ObjectBatchStats {
@@ -88,7 +92,6 @@ interface Entry {
   renderOrder: number;
   clipped: boolean;
   groupOrderOk: boolean;
-  epoch: number;
   reason: IneligibleReason | null;
   /** The visibility last written to the instance. */
   shown: boolean;
@@ -113,6 +116,39 @@ function sameIndex(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   return true;
 }
 
+/**
+ * The geometry a BatchedMesh holds for a sub-mesh: only the vertices its index references. Every sub-mesh of one GfxObj
+ * shares the whole object's vertex arrays and differs by index (models/ModelRenderer.ts), so adding them whole would put N
+ * copies of the object's vertices in the batch. `g` itself when it already uses every vertex.
+ */
+export function trimmedGeometry(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const pos = (g.attributes.position as THREE.BufferAttribute).array as Float32Array;
+  const nor = (g.attributes.normal as THREE.BufferAttribute).array as Float32Array;
+  const uv = (g.attributes.uv as THREE.BufferAttribute).array as Float32Array;
+  const idx = g.index!.array;
+  const total = pos.length / 3;
+  const remap = new Int32Array(total).fill(-1);
+  let used = 0;
+  for (let i = 0; i < idx.length; i++) if (remap[idx[i]] < 0) remap[idx[i]] = used++;
+  if (used === total) return g;
+  const p = new Float32Array(used * 3), n = new Float32Array(used * 3), t = new Float32Array(used * 2);
+  for (let v = 0; v < total; v++) {
+    const r = remap[v];
+    if (r < 0) continue;
+    p[r * 3] = pos[v * 3]; p[r * 3 + 1] = pos[v * 3 + 1]; p[r * 3 + 2] = pos[v * 3 + 2];
+    n[r * 3] = nor[v * 3]; n[r * 3 + 1] = nor[v * 3 + 1]; n[r * 3 + 2] = nor[v * 3 + 2];
+    t[r * 2] = uv[v * 2]; t[r * 2 + 1] = uv[v * 2 + 1];
+  }
+  const ni = new (idx.constructor as Uint16ArrayConstructor | Uint32ArrayConstructor)(idx.length);
+  for (let i = 0; i < idx.length; i++) ni[i] = remap[idx[i]];
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(t, 2));
+  out.setIndex(new THREE.BufferAttribute(ni, 1));
+  return out;
+}
+
 /** One BatchedMesh: the parts that share material parameters, attribute layout and texture group. */
 export class BatchClass {
   readonly key: string;
@@ -122,6 +158,8 @@ export class BatchClass {
   readonly entries: Entry[] = [];
   /** Frame stamp of the last matrix write. */
   syncedFrame = -1;
+  /** The frame this class was last seen with no part (-1: it has parts). */
+  emptySince = -1;
   private vertexCap = START_VERTICES;
   private indexCap = START_INDICES;
   private instanceCap = START_INSTANCES;
@@ -143,7 +181,10 @@ export class BatchClass {
     const bm = new THREE.BatchedMesh(this.instanceCap, this.vertexCap, this.indexCap, this.material);
     bm.name = 'dw-objbatch';
     bm.frustumCulled = false;
-    bm.castShadow = false;
+    // Never a caster: the proxies cast (shadows/casters.ts also skips batched meshes). The setter is a no-op so a stray flag cannot
+    // put the batch in the caster renderer, and onBeforeShadow does nothing so it can never run the matrix sync from that pass.
+    Object.defineProperty(bm, 'castShadow', { get: () => false, set: () => {}, configurable: true });
+    bm.onBeforeShadow = () => {};
     bm.receiveShadow = false;
     bm.matrixAutoUpdate = false;
     bm.perObjectFrustumCulled = true;
@@ -177,7 +218,8 @@ export class BatchClass {
       this.geoms.set(position, list);
     }
     const bm = this.mesh;
-    const vCount = position.length / 3;
+    const stored = trimmedGeometry(g);
+    const vCount = (stored.attributes.position as THREE.BufferAttribute).count;
     const iCount = index.length;
     if (vCount > bm.unusedVertexCount || iCount > bm.unusedIndexCount) {
       bm.optimize();
@@ -189,7 +231,8 @@ export class BatchClass {
         if (nv !== this.vertexCap || ni !== this.indexCap) { bm.setGeometrySize(nv, ni); this.vertexCap = nv; this.indexCap = ni; }
       }
     }
-    const id = bm.addGeometry(g);
+    const id = bm.addGeometry(stored);
+    if (stored !== g) stored.dispose();
     const rec: GeomRecord = { id, position, normal, uv, index: index.slice ? index.slice() : Array.from(index), refs: 1 };
     list.push(rec);
     this.geomCount++;
@@ -301,7 +344,9 @@ export class ObjectBatchRegistry {
   private readonly refusedClasses = new Set<string>();
   private readonly groups = new Map<string, TextureArrayGroup>();
   private frame = 0;
-  private epoch = 0;
+  /** Inactive: registrations kept, parts on the world layer, batches hidden (see suspend). */
+  private suspended = false;
+  private disposed = false;
   private wasActive = false;
   private readonly refused: Record<string, number> = {};
   private readonly stack: THREE.Object3D[] = [];
@@ -311,12 +356,10 @@ export class ObjectBatchRegistry {
 
   constructor(opts: ObjectBatchOptions) {
     this.opts = opts;
+    acquireProxyLayer();
   }
 
   get frameNumber(): number { return this.frame; }
-
-  /** Force every part to be looked at again next frame (a texture sampler preference changed, tests). */
-  invalidate(): void { this.epoch++; }
 
   /**
    * Once per frame, after the doorway cull and clip sync, before the world draw. Reclassifies parts, sets instance visibility,
@@ -329,20 +372,39 @@ export class ObjectBatchRegistry {
     try { active = this.opts.isActive(); } catch { active = false; }
     this.lastActive = active;
     if (!active) {
-      if (this.wasActive) this.releaseAll();
+      if (this.wasActive) this.suspend();
       this.wasActive = false;
       return;
     }
     this.wasActive = true;
     try {
+      if (this.suspended) this.resume();
       this.walkRoots();
       this.sweep();
     } catch (err) {
-      console.error('[dw] object batch failed; every part draws itself (further failures not logged)', err);
-      this.releaseAll();
-      this.wasActive = false;
+      // Failed first: whatever else throws below, the registry never runs again.
       this.failed = true;
+      this.wasActive = false;
+      console.error('[dw] object batch failed; every part draws itself (further failures not logged)', err);
+      try { this.releaseAll(); } catch { /* the last resort below */ }
+      for (const e of this.live) e.mesh.layers.mask = e.origMask;
+      try { for (const c of this.classes.values()) c.mesh.visible = false; } catch { /* nothing more to do */ }
     }
+  }
+
+  /**
+   * The viewer is in an indoor view: every part draws itself and the batches are hidden, but registrations, instances,
+   * texture layers and geometry stay, so coming back out costs a mask write per part and no rebuild.
+   */
+  private suspend(): void {
+    for (const e of this.live) if (e.cls !== null) e.mesh.layers.mask = e.origMask;
+    for (const c of this.classes.values()) c.mesh.visible = false;
+    this.suspended = true;
+  }
+
+  private resume(): void {
+    this.suspended = false;
+    for (const e of this.live) if (e.cls !== null) e.mesh.layers.mask = PROXY_ONLY_MASK;
   }
 
   private failed = false;
@@ -382,7 +444,7 @@ export class ObjectBatchRegistry {
       if (!shown) return;
       e = {
         mesh, origMask: mesh.layers.mask, cls: null, instanceId: -1, geom: null, layer: null, group: null, material: null, geometry: null,
-        map: null, mapVersion: -1, mapData: null, renderOrder: NaN, clipped: false, groupOrderOk: true, epoch: -1, reason: 'inactive',
+        map: null, mapVersion: -1, mapData: null, renderOrder: NaN, clipped: false, groupOrderOk: true, reason: 'inactive',
         shown: false, seen: 0, slot: -1,
       };
       this.entries.set(mesh, e);
@@ -390,7 +452,7 @@ export class ObjectBatchRegistry {
     }
     e.seen = this.frame;
     if (e.material !== mesh.material || e.geometry !== mesh.geometry || e.renderOrder !== mesh.renderOrder || e.clipped !== clipped
-      || e.groupOrderOk !== groupOrderOk || e.epoch !== this.epoch || (e.map !== null && this.textureChanged(e))) {
+      || e.groupOrderOk !== groupOrderOk || (e.map !== null && this.textureChanged(e))) {
       if (!shown && e.cls === null) { return; }
       this.classify(e, clipped, groupOrderOk);
     }
@@ -412,7 +474,6 @@ export class ObjectBatchRegistry {
     e.renderOrder = mesh.renderOrder;
     e.clipped = clipped;
     e.groupOrderOk = groupOrderOk;
-    e.epoch = this.epoch;
     const ctx: MeshContext = { clipped, groupOrderOk };
     let reason: IneligibleReason | null = meshReason(mesh, ctx);
     let key: string | null = null;
@@ -500,10 +561,12 @@ export class ObjectBatchRegistry {
     const cls = c;
     // The matrices are this frame's only once three has updated the scene (inside render()): write them as the batch draws.
     bm.onBeforeRender = function (this: THREE.BatchedMesh, ...a: Parameters<THREE.BatchedMesh['onBeforeRender']>) {
-      cls.syncMatrices();
+      // Only the colour pass (a scene) syncs: a shadow caller passes null, and its matrices are last frame's.
+      if (a[1] !== null) cls.syncMatrices();
       return prevBefore.apply(this, a);
     };
     this.opts.scene.add(bm);
+    if (this.opts.prewarm) { try { this.opts.prewarm(bm); } catch { /* a missed prewarm is a first-draw compile, nothing more */ } }
     return c;
   }
 
@@ -529,8 +592,19 @@ export class ObjectBatchRegistry {
         this.entries.delete(e.mesh);
       }
     }
-    // An empty class keeps its BatchedMesh (re-registration is common); it is only hidden.
-    for (const c of this.classes.values()) c.mesh.visible = c.entries.length > 0;
+    // An empty class keeps its BatchedMesh for a while (re-registration is common): hidden, then disposed with its array.
+    let freed = false;
+    for (const [key, c] of this.classes) {
+      c.mesh.visible = c.entries.length > 0;
+      if (c.entries.length > 0) { c.emptySince = -1; continue; }
+      if (c.emptySince < 0) c.emptySince = frame;
+      if (frame - c.emptySince > EMPTY_CLASS_FRAMES) { c.dispose(); this.classes.delete(key); freed = true; }
+    }
+    if (freed || this.groups.size > this.classes.size) {
+      const used = new Set<TextureArrayGroup>();
+      for (const c of this.classes.values()) used.add(c.group);
+      for (const [key, g] of this.groups) if (g.layerCount === 0 && !used.has(g)) { g.dispose(); this.groups.delete(key); }
+    }
   }
 
   /** Every part draws itself again; every batch is hidden. */
@@ -563,7 +637,7 @@ export class ObjectBatchRegistry {
   get batchClasses(): ReadonlyMap<string, BatchClass> { return this.classes; }
 
   /** Whether `mesh` is drawn by a batch right now. */
-  isBatched(mesh: THREE.Mesh): boolean { return this.entries.get(mesh)?.cls != null; }
+  isBatched(mesh: THREE.Mesh): boolean { return !this.suspended && this.entries.get(mesh)?.cls != null; }
 
   /** The BatchedMesh and instance id that draw `mesh`, or null. */
   instanceOf(mesh: THREE.Mesh): { batch: THREE.BatchedMesh; id: number; layer: number } | null {
@@ -575,6 +649,9 @@ export class ObjectBatchRegistry {
   reasonOf(mesh: THREE.Mesh): IneligibleReason | null { return this.entries.get(mesh)?.reason ?? null; }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    releaseProxyLayer();
     this.releaseAll();
     for (const c of this.classes.values()) c.dispose();
     for (const g of this.groups.values()) g.dispose();

@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
-import { restoreProxyLayers } from '../dreamweave/perf/objectBatch/proxyLayer.js';
+import { proxyLayerInUse, restoreProxyLayers } from '../dreamweave/perf/objectBatch/proxyLayer.js';
 
 /**
  * The examination figure's starting copy of a live world mesh (main.ts examineFigureClone strips, normalizes and poses it).
@@ -11,7 +11,7 @@ import { restoreProxyLayers } from '../dreamweave/perf/objectBatch/proxyLayer.js
 export function cloneForExamine(mesh: THREE.Object3D, setupModelRenderer: SetupModelRenderer): THREE.Group {
   const copy = mesh.clone(true) as THREE.Group;
   // A part a world batch draws sits on the proxy layer, and clone() copies layers: the viewport's camera renders layer 0 only.
-  restoreProxyLayers(copy);
+  if (proxyLayerInUse()) restoreProxyLayers(copy);
   setupModelRenderer.restoreDormantParts(mesh, copy);
   return copy;
 }

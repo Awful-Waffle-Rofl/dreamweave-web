@@ -7,15 +7,22 @@
  * settings and the GPU builds its mip chain per layer exactly as it does for a single texture.
  *
  * Layers are shared by image, not by Texture object (two textures over one image count once) and are reference counted.
- * The array doubles its layer count up to MAX_LAYERS; a full group refuses more images (the part draws itself). A new layer
- * re-uploads the whole array (no per-layer updates: after a grow the new texture holds every old layer, and tracking which
- * of them the GPU has seen is not worth it in a spike; layers are added when objects appear, not per frame).
+ * The array doubles its layer count up to maxLayers (MAX_LAYERS, and no more than MAX_GROUP_BYTES of CPU bytes); a full group
+ * refuses more images (the part draws itself). A new layer in an array that did not grow uploads that one layer
+ * (DataArrayTexture.addLayerUpdate); a grow makes a new texture that uploads whole, once.
  */
 import * as THREE from 'three';
 
 /** WebGL2 guarantees at least 256 array layers. */
 export const MAX_LAYERS = 256;
 const START_LAYERS = 16;
+/** CPU bytes one array may hold (its GPU size is about 1.33x with mips). A texture whose single layer exceeds it is refused. */
+export const MAX_GROUP_BYTES = 48 * 1024 * 1024;
+
+/** How many layers an array of `width` x `height` RGBA8 images may hold; 0 when one layer is over budget. */
+export function maxLayersFor(width: number, height: number): number {
+  return Math.min(MAX_LAYERS, Math.floor(MAX_GROUP_BYTES / (width * height * 4)));
+}
 
 export interface LayerRecord {
   index: number;
@@ -29,8 +36,11 @@ export class TextureArrayGroup {
   readonly height: number;
   /** The texture the batch material samples; its `value` is replaced when the array grows. */
   readonly uniform: { value: THREE.DataArrayTexture };
-  private capacity = START_LAYERS;
+  private capacity: number;
+  private readonly maxLayers: number;
   private bytes: Uint8Array;
+  /** The current texture has not been uploaded yet (just made or grown): it uploads every layer, so no per-layer update is queued. */
+  private fullPending = true;
   private readonly byImage = new Map<Uint8Array, LayerRecord>();
   private readonly freeLayers: number[] = [];
   private nextLayer = 0;
@@ -42,6 +52,9 @@ export class TextureArrayGroup {
     this.width = width;
     this.height = height;
     this.sampler = sample;
+    this.maxLayers = maxLayersFor(width, height);
+    if (this.maxLayers < 1) throw new Error(`TextureArrayGroup ${key}: ${width}x${height} is over the ${MAX_GROUP_BYTES} byte budget`);
+    this.capacity = Math.min(START_LAYERS, this.maxLayers);
     this.bytes = new Uint8Array(width * height * 4 * this.capacity);
     this.uniform = { value: this.makeTexture(this.bytes, this.capacity) };
   }
@@ -70,6 +83,8 @@ export class TextureArrayGroup {
     t.premultiplyAlpha = false;
     t.unpackAlignment = 4;
     t.needsUpdate = true;
+    this.fullPending = true;
+    t.onUpdate = () => { if (this.uniform.value === t) this.fullPending = false; };
     return t;
   }
 
@@ -85,7 +100,10 @@ export class TextureArrayGroup {
     const layerBytes = this.width * this.height * 4;
     if (data.length !== layerBytes) throw new Error(`TextureArrayGroup ${this.key}: image of ${data.length} bytes, expected ${layerBytes}`);
     this.bytes.set(data, index * layerBytes);
-    this.uniform.value.needsUpdate = true;
+    const tex = this.uniform.value;
+    // One already on the GPU takes just this layer (a queued layer update makes three upload only the queued layers).
+    if (!this.fullPending) tex.addLayerUpdate(index);
+    tex.needsUpdate = true;
     const rec: LayerRecord = { index, data, refs: 1 };
     this.byImage.set(data, rec);
     return rec;
@@ -99,8 +117,8 @@ export class TextureArrayGroup {
 
   /** Double the layer count (a new texture; the old one is disposed). False at MAX_LAYERS. */
   private grow(): boolean {
-    if (this.capacity >= MAX_LAYERS) return false;
-    const next = Math.min(MAX_LAYERS, this.capacity * 2);
+    if (this.capacity >= this.maxLayers) return false;
+    const next = Math.min(this.maxLayers, this.capacity * 2);
     const bytes = new Uint8Array(this.width * this.height * 4 * next);
     bytes.set(this.bytes);
     const old = this.uniform.value;

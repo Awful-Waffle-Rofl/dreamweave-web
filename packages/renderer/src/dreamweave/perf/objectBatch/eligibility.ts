@@ -16,6 +16,7 @@ import * as THREE from 'three';
 import {
   CLIP_LIST_KEY, SCRIPT_MATERIAL_KEY, SURFACE_LUMINOSITY_KEY, drawsFromDelayedList, retailLightingKindOf,
 } from '../../../models/RetailLighting.js';
+import { maxLayersFor } from './textureArrayGroup.js';
 import { isSharedMaterial } from '../../../models/MaterialOwnership.js';
 import { furnitureHooked } from '../../world/furnitureClip.js';
 
@@ -23,7 +24,7 @@ export type IneligibleReason =
   | 'not-mesh' | 'instanced' | 'material-array' | 'material-type' | 'transparent' | 'blending' | 'alpha-test' | 'depth-state'
   | 'stencil' | 'unshared-material' | 'cell-lighting' | 'lighting-kind' | 'script-material' | 'clip-list' | 'no-map' | 'extra-maps'
   | 'vertex-colors' | 'texture-unpackable' | 'uv-transform' | 'geometry-attributes' | 'geometry-groups' | 'geometry-draw-range'
-  | 'render-order' | 'ancestor-render-order' | 'frustum-flag' | 'own-hook' | 'clip-root' | 'array-full' | 'program-mismatch'
+  | 'render-order' | 'ancestor-render-order' | 'frustum-flag' | 'own-hook' | 'clip-root' | 'array-full' | 'texture-too-large' | 'program-mismatch'
   | 'inactive';
 
 /** The texture slots a Lambert / Basic material may carry besides `map`: all must be empty. */
@@ -104,6 +105,7 @@ export function textureVerdict(tex: THREE.Texture): TextureVerdict {
   if (tex.flipY || tex.premultiplyAlpha || tex.mipmaps.length > 0 || tex.internalFormat !== null) return TEX_REFUSED('texture-unpackable');
   if (tex.channel !== 0 || tex.offset.x !== 0 || tex.offset.y !== 0 || tex.repeat.x !== 1 || tex.repeat.y !== 1 || tex.rotation !== 0
     || tex.center.x !== 0 || tex.center.y !== 0) return TEX_REFUSED('uv-transform');
+  if (maxLayersFor(w, h) < 1) return TEX_REFUSED('texture-too-large');
   const groupKey = `${w}x${h}|wrap${tex.wrapS},${tex.wrapT}|${tex.colorSpace}|min${tex.minFilter}|mag${tex.magFilter}|an${tex.anisotropy}|mips${tex.generateMipmaps ? 1 : 0}`;
   return { reason: null, groupKey, width: w, height: h, data: data as Uint8Array };
 }

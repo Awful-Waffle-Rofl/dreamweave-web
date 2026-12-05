@@ -11,7 +11,7 @@ import {
   casterClassOf, casterSwitches, clearNearOnly, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters, pendingCasters, pruneNearOnly, resolveCasters,
   type CharacterSource,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
-import { OBJECT_BATCH_PROXY_LAYER } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
+import { OBJECT_BATCH_PROXY_LAYER, acquireProxyLayer, releaseProxyLayer } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, installSunAim, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
@@ -330,7 +330,7 @@ describe('Phase 4: the caster rule', () => {
     expect(mid.castShadow).toBe(true); // restored after the far pass
   });
 
-  it('object batch: the caster pass shows the proxy layer to the viewer camera for each cascade draw only (a batched part still casts)', () => {
+  it('object batch: the caster pass shows the proxy layer to the viewer camera for each cascade draw only (a batched part still casts; nothing happens with no batch alive)', () => {
     const scene = new THREE.Scene();
     const part = new THREE.Mesh(box(), mat('object'));
     part.layers.mask = 1 << OBJECT_BATCH_PROXY_LAYER; // a part a BatchedMesh draws (dreamweave/perf/objectBatch)
@@ -343,7 +343,13 @@ describe('Phase 4: the caster rule', () => {
     const seen: boolean[] = [];
     const render = r.shadowMap.render;
     r.shadowMap.render = (lights, sc, cam) => { if (lights.length) seen.push(part.layers.test(cam.layers)); render(lights, sc, cam); };
+    // With no batch alive (the flag off) the pass leaves the camera alone: nothing is on the layer, nothing to show.
     runFrame(createShadowsPhase(), r, ctxFor(r, 1, { scene, camera }));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((x) => !x)).toBe(true);
+    seen.length = 0;
+    acquireProxyLayer(); // a registry exists (perf/objectBatch)
+    try { runFrame(createShadowsPhase(), r, ctxFor(r, 2, { scene, camera })); } finally { releaseProxyLayer(); }
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((x) => x)).toBe(true); // the caster renderer would draw the part
     expect(camera.layers.mask).toBe(before); // and the world draw would not

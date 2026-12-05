@@ -226,6 +226,8 @@ export function flagCaster(mesh: THREE.Mesh): CasterClass {
   nearOnlyCasters.delete(mesh);
   pendingCasters.delete(mesh);
   mesh.castShadow = false;
+  // A BatchedMesh the object batch draws never casts: its instances' proxies are the casters (perf/objectBatch).
+  if ((mesh as THREE.Mesh & { isBatchedMesh?: boolean }).isBatchedMesh) return null;
   if (cls === null) {
     if (mesh.onBeforeShadow === (clipShadowHook as unknown)) delete (mesh as Partial<THREE.Mesh>).onBeforeShadow;
     return null;

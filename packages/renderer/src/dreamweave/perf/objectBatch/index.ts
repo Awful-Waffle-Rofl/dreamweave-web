@@ -15,9 +15,12 @@ export const objectBatchOn: () => boolean = pagePerfSwitch('objbatch', OBJECT_BA
 
 /** The part of SceneManager the install reads and hooks. */
 export interface ObjectBatchHost {
-  readonly scene: THREE.Object3D;
+  readonly scene: THREE.Scene;
   readonly indoorView: unknown;
   preDrawHook: (() => void) | null;
+  /** With both, each new batch's program is compiled (async) when it is created instead of on its first draw. */
+  readonly renderer?: Pick<THREE.WebGLRenderer, 'compileAsync'> | null;
+  readonly camera?: THREE.Camera;
 }
 
 /**
@@ -26,7 +29,12 @@ export interface ObjectBatchHost {
  * children toggled between passes, which a batch cannot follow.
  */
 export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<BatchRoot>): ObjectBatchRegistry {
-  const registry = new ObjectBatchRegistry({ scene: host.scene, roots, isActive: () => host.indoorView === null || host.indoorView === undefined });
+  const registry = new ObjectBatchRegistry({ scene: host.scene, roots, isActive: () => host.indoorView === null || host.indoorView === undefined,
+    prewarm: (batch) => {
+      const r = host.renderer, cam = host.camera;
+      if (r?.compileAsync && cam) void r.compileAsync(batch, cam, host.scene).catch(() => {});
+    },
+  });
   host.preDrawHook = () => registry.beginFrame();
   return registry;
 }

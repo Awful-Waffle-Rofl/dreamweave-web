@@ -9,7 +9,7 @@
  *   - the sun shadow pass: three's caster renderer tests each caster's layers against the VIEWER camera, so the caster pass
  *     enables this layer on the camera for its draw (shadows/pass.ts drawCascade). The BatchedMesh itself casts no shadow;
  *   - a clone of the tree (the examine figure): Object3D.clone copies `layers`, so a clone resets them (cloneForExamine).
- * Nothing sits on this layer unless the batch is on, so every enable/restore of it is a no-op with the flag off.
+ * Nothing sits on this layer unless the batch is on, and the three call sites above skip their work unless `proxyLayerInUse()`.
  */
 import type * as THREE from 'three';
 
@@ -22,10 +22,12 @@ export function enableProxyLayer(target: { layers: THREE.Layers }): void {
   target.layers.mask |= PROXY_MASK;
 }
 
-/** The layer mask a camera held before `withProxyLayer`-style use; the caller restores it with `camera.layers.mask = saved`. */
-export function proxyMaskOf(target: { layers: THREE.Layers }): number {
-  return target.layers.mask;
-}
+let users = 0;
+/** A registry is alive (constructed, not disposed): parts may sit on the proxy layer. Callers outside the batch gate on `proxyLayerInUse`. */
+export function acquireProxyLayer(): void { users++; }
+export function releaseProxyLayer(): void { if (users > 0) users--; }
+/** False with the flag off: every enable/restore of the layer elsewhere is skipped, so the off paths run no new code. */
+export function proxyLayerInUse(): boolean { return users > 0; }
 
 /** True when the object is on the proxy layer (and so is drawn by a batch, not by the camera). */
 export function isProxy(o: THREE.Object3D): boolean {

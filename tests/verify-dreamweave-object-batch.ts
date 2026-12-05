@@ -16,7 +16,7 @@
  *   - the flag off: nothing is constructed, nothing moves layers.
  * Every fixture here is hand-built from the shipped constructors (applyRetailLighting, markSharedMaterial, DataTexture).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import * as THREE from 'three';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
@@ -27,12 +27,19 @@ import { applySamplerBias } from '../packages/renderer/src/models/TextureSampler
 import { setObjectClipCell } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { OBJECT_BATCH_DREAMWEAVE_DEFAULT, installObjectBatch, objectBatchOn } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
-import { ObjectBatchRegistry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
-import { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, restoreProxyLayers } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
+import { EMPTY_CLASS_FRAMES, ObjectBatchRegistry, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
+import { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, proxyLayerInUse, restoreProxyLayers } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { patchBatchFragment, patchBatchVertex } from '../packages/renderer/src/dreamweave/perf/objectBatch/batchShader.js';
-import { MAX_LAYERS, TextureArrayGroup } from '../packages/renderer/src/dreamweave/perf/objectBatch/textureArrayGroup.js';
+import { MAX_GROUP_BYTES, MAX_LAYERS, TextureArrayGroup, maxLayersFor } from '../packages/renderer/src/dreamweave/perf/objectBatch/textureArrayGroup.js';
 import { cloneForExamine } from '../packages/renderer/src/ui/examineFigureBase.js';
+import { flagScene, resolveCasters } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
+import { textureVerdict } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
 import { createStubRenderer } from './_harness/stubGl.js';
+
+/** Registries a test built: disposed after it, so the proxy-layer user count is back to zero for the flag-off tests. */
+const made: ObjectBatchRegistry[] = [];
+afterEach(() => { while (made.length) made.pop()!.dispose(); });
+const track = (r: ObjectBatchRegistry): ObjectBatchRegistry => { made.push(r); return r; };
 
 // ---- fixtures -------------------------------------------------------------------------------------------------------
 
@@ -79,7 +86,7 @@ function rig(): Rig {
   const scene = new THREE.Scene();
   const roots: Array<{ mesh: THREE.Object3D }> = [];
   const active = { on: true };
-  const registry = new ObjectBatchRegistry({ scene, roots: () => roots, isActive: () => active.on });
+  const registry = track(new ObjectBatchRegistry({ scene, roots: () => roots, isActive: () => active.on }));
   return { scene, roots, registry, active };
 }
 
@@ -342,7 +349,7 @@ describe('object batch: degrade levels and geometry swaps', () => {
     expect(after.batch.getGeometryIdAt(after.id)).not.toBe(geomBefore);
     const range = after.batch.getGeometryRangeAt(after.batch.getGeometryIdAt(after.id))!;
     expect(range.indexCount).toBe(bigger.index!.count);
-    expect(range.vertexCount).toBe(bigger.attributes.position.count);
+    expect(range.vertexCount).toBe(trimmedGeometry(bigger).attributes.position.count); // the batch holds the referenced vertices
   });
 
   it('grows past its starting capacity (instances, vertices, texture layers) without losing parts', () => {
@@ -379,8 +386,10 @@ describe('object batch: degrade levels and geometry swaps', () => {
     for (let i = 0; i < 125; i++) frame(r);
     expect(r.registry.isBatched(mesh)).toBe(false);
     expect(mesh.layers.mask).toBe(1);
-    expect([...r.registry.batchClasses.values()][0].entries.length).toBe(0);
     expect(r.registry.stats().textureLayers).toBe(0);
+    for (let i = 0; i < EMPTY_CLASS_FRAMES + 2; i++) frame(r); // the empty class and its array go too
+    expect(r.registry.stats()).toMatchObject({ classes: 0, textureArrays: 0, arrayBytes: 0 });
+    expect(r.scene.children.some((c) => (c as THREE.BatchedMesh).isBatchedMesh)).toBe(false);
   });
 });
 
@@ -410,7 +419,7 @@ describe('object batch: the draw', () => {
     w.sm.render();
     expect(w.drawn.includes(mesh)).toBe(true); // no registry installed: today's draw
     w.drawn.length = 0;
-    const registry = installObjectBatch(w.sm, () => sources);
+    const registry = track(installObjectBatch(w.sm, () => sources));
     w.sm.render();
     expect(registry.isBatched(mesh)).toBe(true);
     expect(w.drawn.includes(mesh)).toBe(false);
@@ -427,7 +436,7 @@ describe('object batch: the draw', () => {
     const w = worldRig();
     const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 21), 16, 16)));
     const root = new THREE.Group(); root.add(mesh); w.sm.scene.add(root);
-    const registry = installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]);
+    const registry = track(installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]));
     root.position.set(1, 2, 3);
     w.sm.render();
     const inst = registry.instanceOf(mesh)!;
@@ -451,7 +460,7 @@ describe('object batch: the draw', () => {
     (w.stub.gl as unknown as { shaderSource: (s: unknown, src: string) => void }).shaderSource = (_s, src) => { sources.push(src); };
     const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 22), 16, 16)));
     const root = new THREE.Group(); root.add(mesh); w.sm.scene.add(root);
-    installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]);
+    track(installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]));
     w.sm.render();
     const vertex = sources.find((s) => s.includes('USE_BATCHING') && s.includes('acLayerTex') && s.includes('vAcLayer = texelFetch'));
     const fragment = sources.find((s) => s.includes('acMapArray') && s.includes('vec3( vMapUv, vAcLayer )'));
@@ -496,7 +505,7 @@ describe('object batch: proxies stay reachable', () => {
     (som as any).buildMesh = () => root;
     som.createObject(createData(0x50000001));
     const scene = new THREE.Scene(); scene.add(root); root.updateMatrixWorld(true);
-    const registry = new ObjectBatchRegistry({ scene, roots: () => som.getAllObjects().values(), isActive: () => true });
+    const registry = track(new ObjectBatchRegistry({ scene, roots: () => som.getAllObjects().values(), isActive: () => true }));
     registry.beginFrame();
     expect(registry.isBatched(mesh)).toBe(true);
     const ray = new THREE.Raycaster(new THREE.Vector3(0, 0, 5), new THREE.Vector3(0, 0, -1));
@@ -508,7 +517,7 @@ describe('object batch: proxies stay reachable', () => {
     expect(pick!.distance).toBeCloseTo(4.5, 5);
   });
 
-  it('the world camera does not render a proxy and the shadow caster pass enables the layer on it', () => {
+  it('the world camera does not render a proxy and the layer can be enabled on a camera', () => {
     const cam = new THREE.PerspectiveCamera();
     const proxy = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 24), 16, 16)));
     proxy.layers.mask = 1 << OBJECT_BATCH_PROXY_LAYER;
@@ -593,5 +602,283 @@ describe('object batch: texture arrays', () => {
     expect(g.uniform.value.minFilter).toBe(tex.minFilter);
     expect(g.uniform.value.generateMipmaps).toBe(true);
     expect(() => g.acquire(new Uint8Array(3))).toThrow(/expected 256/);
+  });
+});
+
+// ---- review round: F1 shadow adoption, F2 freeing, F3 budgets, F4 suspend, F6 trimming, F7 failure, F8 flag off -----------
+
+describe('object batch: the BatchedMesh is never a shadow caster (F1)', () => {
+  const ENV = { playerRoot: () => null, serverObjects: () => [] };
+  it('flagScene + resolveCasters over a scene with a live batch: the proxy casts, the BatchedMesh does not, and flagScene counts only the proxy', () => {
+    const r = rig();
+    const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 30), 16, 16)));
+    addObject(r, [mesh]);
+    frame(r);
+    const bm = [...r.registry.batchClasses.values()][0].mesh;
+    expect(flagScene(r.scene)).toBe(1); // the BatchedMesh is skipped by flagCaster
+    resolveCasters(r.scene, ENV);
+    expect(mesh.castShadow).toBe(true);
+    expect(bm.castShadow).toBe(false);
+  });
+
+  it('a stray castShadow write cannot stick, and a shadow-pass call (no scene) never writes this frame\'s matrices', () => {
+    // Count what reaches three's own BatchedMesh.onBeforeRender (its per-instance cull and sort): a shadow call must not.
+    const proto = THREE.BatchedMesh.prototype as unknown as { onBeforeRender: (...a: unknown[]) => unknown };
+    const realBefore = proto.onBeforeRender;
+    let reached = 0;
+    proto.onBeforeRender = function (this: unknown, ...a: unknown[]) { reached++; return realBefore.apply(this, a); };
+    try { shadowCallCases(); } finally { proto.onBeforeRender = realBefore; }
+    function shadowCallCases(): void {
+    const r = rig();
+    const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 31), 16, 16)));
+    addObject(r, [mesh]);
+    frame(r);
+    const cls = [...r.registry.batchClasses.values()][0];
+    cls.mesh.castShadow = true;
+    expect(cls.mesh.castShadow).toBe(false);
+    const cam = new THREE.PerspectiveCamera();
+    const call = (scene: THREE.Scene | null): void => (cls.mesh.onBeforeRender as unknown as (...a: unknown[]) => void)({}, scene, cam, cls.mesh.geometry, cls.material, null);
+    call(null); // what BatchedMesh.onBeforeShadow passes
+    expect(cls.syncedFrame).toBe(-1);
+    reached = 0;
+    cls.mesh.onBeforeShadow({} as never, r.scene, cam, cam, cls.mesh.geometry, cls.material, null as never);
+    expect(cls.syncedFrame).toBe(-1);
+    expect(reached).toBe(0); // the batch's shadow hook does nothing at all
+    call(r.scene);
+    expect(cls.syncedFrame).toBe(r.registry.frameNumber);
+    expect(reached).toBe(1);
+    }
+  });
+});
+
+describe('object batch: classes and arrays are freed (F2)', () => {
+  it('three sampler flips (a new group each) leave exactly one live array and one class once the empties age out', () => {
+    const r = rig();
+    const tex = dataTexture(image(16, 16, 32), 16, 16);
+    const mesh = new THREE.Mesh(box(), sharedLambert(tex));
+    addObject(r, [mesh]);
+    frame(r);
+    for (const an of [4, 8, 16]) { tex.anisotropy = an; tex.needsUpdate = true; frame(r); }
+    expect(r.registry.stats()).toMatchObject({ classes: 4, textureArrays: 4 }); // the old ones wait for a returning part
+    for (let i = 0; i < EMPTY_CLASS_FRAMES + 2; i++) frame(r);
+    expect(r.registry.stats()).toMatchObject({ classes: 1, textureArrays: 1, textureLayers: 1, batched: 1 });
+    expect(r.scene.children.filter((c) => (c as THREE.BatchedMesh).isBatchedMesh)).toHaveLength(1);
+    expect(r.registry.isBatched(mesh)).toBe(true);
+  });
+
+  it('a class that is empty only briefly is kept for the part that comes back', () => {
+    const r = rig();
+    const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 33), 16, 16)));
+    addObject(r, [mesh]);
+    frame(r);
+    const cls = [...r.registry.batchClasses.values()][0];
+    ownMeshMaterials(mesh);
+    for (let i = 0; i < 10; i++) frame(r);
+    releaseOwnedCopies(mesh);
+    frame(r);
+    expect([...r.registry.batchClasses.values()][0]).toBe(cls);
+  });
+});
+
+describe('object batch: byte budget and layer uploads (F3)', () => {
+  it('a layer over MAX_GROUP_BYTES is refused with its own reason; layers per array follow the byte budget', () => {
+    expect(maxLayersFor(8, 8)).toBe(MAX_LAYERS);
+    expect(maxLayersFor(1024, 1024)).toBe(Math.floor(MAX_GROUP_BYTES / (1024 * 1024 * 4)));
+    expect(maxLayersFor(4096, 4096)).toBe(0);
+    const big = dataTexture(new Uint8Array(4096 * 4096 * 4), 4096, 4096);
+    expect(textureVerdict(big).reason).toBe('texture-too-large');
+    const r = rig();
+    const mesh = new THREE.Mesh(box(), sharedLambert(big));
+    addObject(r, [mesh]);
+    frame(r);
+    expect(r.registry.reasonOf(mesh)).toBe('texture-too-large');
+    expect(mesh.layers.mask).toBe(1);
+    expect(r.registry.stats().textureArrays).toBe(0);
+  });
+
+  it('the start capacity is sized by bytes: a 1024x1024 array holds exactly its budget of layers and refuses the next image', () => {
+    const cap = maxLayersFor(1024, 1024);
+    const g = new TextureArrayGroup('k', dataTexture(image(2, 2, 1), 2, 2), 1024, 1024);
+    expect(g.capacityLayers).toBe(Math.min(16, cap));
+    const one = new Uint8Array(1024 * 1024 * 4);
+    const recs = [];
+    for (let i = 0; i < cap; i++) { const d = one.slice(); d[0] = i; recs.push(g.acquire(d)); }
+    expect(recs.every((x) => x !== null)).toBe(true);
+    expect(g.capacityLayers).toBe(cap);
+    const over = one.slice(); over[0] = 250;
+    expect(g.acquire(over)).toBeNull();
+  });
+
+  it('a new layer in an array already on the GPU queues that one layer; a grow uploads whole; the stub GL sees depth-1 texSubImage3D', () => {
+    const g = new TextureArrayGroup('k', dataTexture(image(2, 2, 1), 2, 2), 8, 8);
+    const a = g.acquire(image(8, 8, 1))!;
+    expect(g.uniform.value.layerUpdates.size).toBe(0); // first upload is whole
+    g.uniform.value.onUpdate!(g.uniform.value); // three calls this after uploading
+    const b = g.acquire(image(8, 8, 2))!;
+    expect([...g.uniform.value.layerUpdates]).toEqual([b.index]);
+    expect(a.index).not.toBe(b.index);
+    for (let i = 0; i < 20; i++) g.acquire(image(8, 8, 10 + i)); // past 16: grows
+    expect(g.uniform.value.layerUpdates.size).toBe(0); // the new texture uploads whole
+    // On a real renderer: draw, add a second image, draw: the second upload is one layer.
+    const w = worldRig();
+    const calls: number[][] = [];
+    const glx = w.stub.gl as unknown as Record<string, unknown>;
+    for (const fn of ['texSubImage3D', 'texImage3D', 'texStorage3D']) glx[fn] = (...a: number[]) => { calls.push([fn === 'texSubImage3D' ? 1 : 0, ...a.slice(0, 8)]); };
+    const m1 = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 40), 16, 16)));
+    const root = new THREE.Group(); root.add(m1); w.sm.scene.add(root);
+    const registry = track(installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]));
+    w.sm.render();
+    // The stub reports no active uniforms, so the draw binds no texture: upload the array the way a bound draw would.
+    const arrayOf = (): THREE.DataArrayTexture => [...registry.batchClasses.values()][0].group.uniform.value;
+    w.renderer.initTexture(arrayOf());
+    expect(calls.length).toBeGreaterThan(0);
+    calls.length = 0;
+    const m2 = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 41), 16, 16)));
+    root.add(m2);
+    w.sm.render();
+    w.renderer.initTexture(arrayOf());
+    expect(calls.length).toBe(1);
+    expect(calls[0][8]).toBe(1); // depth (index 0 is the call kind)
+    expect(calls[0][5]).toBe(1); // z offset: the second layer
+  });
+});
+
+describe('object batch: indoor view suspends instead of rebuilding (F4)', () => {
+  it('off/on keeps registrations and instance ids, restores the world layer meanwhile, and does no rebuild', () => {
+    const r = rig();
+    const a = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 50), 16, 16)));
+    const b = new THREE.Mesh(box(2), sharedLambert(dataTexture(image(16, 16, 51), 16, 16)));
+    addObject(r, [a, b]);
+    frame(r);
+    const before = [r.registry.instanceOf(a)!, r.registry.instanceOf(b)!];
+    const statsBefore = r.registry.stats();
+    r.active.on = false;
+    frame(r);
+    expect([a.layers.mask, b.layers.mask]).toEqual([1, 1]);
+    expect([...r.registry.batchClasses.values()].every((c) => !c.mesh.visible)).toBe(true);
+    expect(r.registry.stats().batched).toBe(statsBefore.batched);
+    r.active.on = true;
+    frame(r);
+    const after = [r.registry.instanceOf(a)!, r.registry.instanceOf(b)!];
+    expect(after.map((x) => x.id)).toEqual(before.map((x) => x.id));
+    expect(after.map((x) => x.layer)).toEqual(before.map((x) => x.layer));
+    expect([a.layers.mask, b.layers.mask]).toEqual([1 << OBJECT_BATCH_PROXY_LAYER, 1 << OBJECT_BATCH_PROXY_LAYER]);
+    expect(r.registry.stats()).toMatchObject({ batched: statsBefore.batched, geometries: statsBefore.geometries, textureLayers: statsBefore.textureLayers, classes: statsBefore.classes });
+    expect([...r.registry.batchClasses.values()].every((c) => c.mesh.visible)).toBe(true);
+  });
+
+  it('a part ejected while suspended stays out when the batch resumes', () => {
+    const r = rig();
+    const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 52), 16, 16)));
+    addObject(r, [mesh, new THREE.Mesh(box(), mesh.material)]);
+    frame(r);
+    r.active.on = false; frame(r);
+    ownMeshMaterials(mesh);
+    r.active.on = true; frame(r);
+    expect(r.registry.isBatched(mesh)).toBe(false);
+    expect(mesh.layers.mask).toBe(1);
+  });
+
+  it('a new batch class is handed to the prewarm hook once (its program compiles before its first draw)', () => {
+    const scene = new THREE.Scene();
+    const roots: Array<{ mesh: THREE.Object3D }> = [];
+    const warmed: THREE.Object3D[] = [];
+    const registry = track(new ObjectBatchRegistry({ scene, roots: () => roots, isActive: () => true, prewarm: (o) => { warmed.push(o); } }));
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 53), 16, 16))), new THREE.Mesh(box(2), sharedLambert(dataTexture(image(16, 16, 54), 16, 16))));
+    scene.add(root); roots.push({ mesh: root });
+    registry.beginFrame(); registry.beginFrame();
+    expect(warmed).toHaveLength(1);
+    expect(warmed[0]).toBe([...registry.batchClasses.values()][0].mesh);
+  });
+
+  it('installObjectBatch compiles each new class through the renderer (compileAsync with the scene for lights)', () => {
+    const w = worldRig();
+    const compiled: unknown[][] = [];
+    (w.renderer as unknown as { compileAsync: (...a: unknown[]) => Promise<void> }).compileAsync = (...a) => { compiled.push(a); return Promise.resolve(); };
+    const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 55), 16, 16)));
+    const root = new THREE.Group(); root.add(mesh); w.sm.scene.add(root);
+    const registry = track(installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]));
+    w.sm.render();
+    expect(compiled).toHaveLength(1);
+    expect(compiled[0][0]).toBe([...registry.batchClasses.values()][0].mesh);
+    expect(compiled[0][2]).toBe(w.sm.scene);
+  });
+});
+
+describe('object batch: geometry trimming (F6)', () => {
+  it('each sub-mesh of one GfxObj puts only the vertices its index references in the batch', () => {
+    // Two surfaces over one 8-vertex array: surface A uses vertices 0-3, surface B uses 4-7.
+    const pos = new Float32Array(8 * 3).map((_, i) => i), nor = new Float32Array(8 * 3).fill(1), uv = new Float32Array(8 * 2).map((_, i) => i / 16);
+    const sub = (idx: number[]): THREE.BufferGeometry => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx), 1));
+      return g;
+    };
+    const r = rig();
+    const mat = sharedLambert(dataTexture(image(16, 16, 60), 16, 16));
+    const a = new THREE.Mesh(sub([0, 1, 2, 0, 2, 3]), mat), b = new THREE.Mesh(sub([4, 5, 6, 4, 6, 7]), mat);
+    addObject(r, [a, b]);
+    frame(r);
+    for (const m of [a, b]) {
+      const inst = r.registry.instanceOf(m)!;
+      expect(inst.batch.getGeometryRangeAt(inst.batch.getGeometryIdAt(inst.id))!.vertexCount).toBe(4);
+    }
+    // The trimmed copy holds the same vertices, index remapped.
+    const t = trimmedGeometry(b.geometry);
+    expect(Array.from(t.index!.array)).toEqual([0, 1, 2, 0, 2, 3]);
+    expect(Array.from(t.attributes.position.array.slice(0, 3))).toEqual([12, 13, 14]);
+    expect(Array.from(t.attributes.uv.array.slice(0, 2))).toEqual([8 / 16, 9 / 16]);
+    // A geometry that already uses every vertex is not copied.
+    expect(trimmedGeometry(box())).not.toBe(null);
+    const whole = box();
+    expect(trimmedGeometry(whole)).toBe(whole);
+  });
+});
+
+describe('object batch: failure containment (F7)', () => {
+  it('a failure whose release also throws marks the registry failed, returns, and puts every part back on the world layer', () => {
+    const scene = new THREE.Scene();
+    const roots: Array<{ mesh: THREE.Object3D }> = [];
+    let boom = false;
+    const registry = track(new ObjectBatchRegistry({ scene, roots: () => { if (boom) throw new Error('walk'); return roots; }, isActive: () => true }));
+    const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 61), 16, 16)));
+    const root = new THREE.Group(); root.add(mesh); scene.add(root); roots.push({ mesh: root });
+    registry.beginFrame();
+    expect(mesh.layers.mask).toBe(1 << OBJECT_BATCH_PROXY_LAYER);
+    const cls = [...registry.batchClasses.values()][0];
+    const realDelete = cls.mesh.deleteInstance;
+    cls.mesh.deleteInstance = () => { throw new Error('release'); };
+    const errors = console.error; console.error = () => {};
+    try { boom = true; expect(() => registry.beginFrame()).not.toThrow(); } finally { console.error = errors; cls.mesh.deleteInstance = realDelete; }
+    expect(registry.isFailed).toBe(true);
+    expect(mesh.layers.mask).toBe(1);
+    expect(() => registry.beginFrame()).not.toThrow(); // stays off
+  });
+});
+
+describe('object batch: nothing runs with the flag off (F8)', () => {
+  it('with no registry alive the proxy layer is not in use and its three call sites do nothing', () => {
+    expect(proxyLayerInUse()).toBe(false);
+    const raycaster = new THREE.Raycaster();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    som.pickAtScreenPos(raycaster);
+    expect(raycaster.layers.mask).toBe(1);
+    // A clone is not traversed: a mask the tree carries is left as it is.
+    const m = new THREE.Mesh(box());
+    m.layers.mask = 1 << OBJECT_BATCH_PROXY_LAYER;
+    const g = new THREE.Group(); g.add(m);
+    const copy = cloneForExamine(g, { restoreDormantParts: () => {} } as never);
+    expect((copy.children[0] as THREE.Mesh).layers.mask).toBe(1 << OBJECT_BATCH_PROXY_LAYER);
+  });
+
+  it('a registry alive turns them on, and disposing it turns them off again', () => {
+    const r = rig();
+    expect(proxyLayerInUse()).toBe(true);
+    r.registry.dispose();
+    r.registry.dispose();
+    expect(proxyLayerInUse()).toBe(false);
   });
 });
