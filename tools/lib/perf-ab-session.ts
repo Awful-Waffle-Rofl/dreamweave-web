@@ -10,8 +10,10 @@
  *
  * This file is composition over merged, separately tested pieces (perf-scenario, perf-frame-recorder, perf-profile-lib, population, perf-pixels,
  * perf-preflight, game-session) plus the browser. The browser part (`liveSessionBody`) has no unit test: its first run is perf-ab's first live run, which the
- * orchestrator does. The runner around it (lock + preflight options per session, AC_BASE set and restored, errors) is tested through the `body` and `runLive` seams. Verified by reading, not by execution: that a static production build loads game files through the DreamWeave import on the local stack
- * (the plan's "static serving unproven" risk). `--serve dev` is the plan's fallback and is not implemented.
+ * orchestrator does. The runner around it (lock + preflight options per session, AC_BASE set and restored, errors) is tested through the `body` and `runLive` seams. The session URL is a pure,
+ * tested function (`sessionGameUrl`). Verified live: on the night of 2026-12-04/05 a static production build, given `?debug=1` (see `sessionGameUrl`), loaded game files through the
+ * DreamWeave import, entered the world on the local stack and measured four candidates through this runner (night report 2026-12-05, kept under the
+ * owner's perf-lab nights folder, not in git). `--serve dev` is the plan's fallback and is not implemented.
  */
 import { type Page } from 'playwright';
 import { DEFAULT_MIN_ABS, comparable, fingerprint, readPopulationTask, settlePopulation, type Fingerprint } from './population.ts';
@@ -154,14 +156,31 @@ export interface SessionBodyArgs {
   deps: LiveRunnerDeps;
 }
 
+/**
+ * The URL one live session loads from the static server: the perf account's login URL plus the first scenario's pins (degmul, renderAdapt), `diag=1`
+ * (unless a `--param` says otherwise) and the user's `--param`s.
+ *
+ * `debug=1` is REQUIRED here. The static server serves a production-shaped build (VITE_ACJS_URL_OVERRIDES=1), and such a build installs `window.__ac` /
+ * `window.acDebug` only with `?debug` on the URL (packages/renderer/src/utils/debugTools.ts debugToolsEnabled; the Vite dev server installs them always,
+ * which is why perf-ablate and gfx-ab never needed the param). Without it the player DOES enter the world, but game-session's enterWorld and
+ * importDreamWeaveFilesIfRequested wait for `window.__ac` that never appears: "never entered world within 360 s" on the first session, then "neither the
+ * first-run screen nor window.__ac appeared within 120 s" on every later one (the perf-lab night of 2026-12-04 measured nothing). It goes BEFORE the user's
+ * `--param`s so one can still override the URL text, but `--param debug=0` does NOT turn the globals off: the page's gate is
+ * `new URLSearchParams(search).has('debug')` (debugTools.ts), so the key's mere presence enables them whatever its value. There is no way to measure a
+ * static build without the globals, and none is needed: the dev server always had them, so both arms carry the same cost.
+ */
+export async function sessionGameUrl(first: Pick<PerfScenario, 'pins'>, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): Promise<string> {
+  const { gameUrl, paramArgs, withToolDiagnostics } = await import('./game-session.ts');
+  const base = gameUrl({ role: 'perf', cb: 'perf-ab', params: [], env });
+  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(first.pins.degmul)], ['renderAdapt', String(first.pins.renderAdapt)], ...paramArgs(argv)]);
+  return gameUrl({ role: 'perf', cb: 'perf-ab', params, env });
+}
+
 /** The browser part of one live session (login, scenarios, captures). Overridable in `LiveRunnerDeps.body` so the runner's lock, env and ports handling is testable without a browser. */
 export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Promise<SessionRun> {
   const t0 = Date.now();
-  const { closeOwnPageWithBrowser, enterWorld, gameUrl, paramArgs, sessionArgs, withToolDiagnostics } = await import('./game-session.ts');
-  const first = req.scenarios[0];
-  const base = gameUrl({ role: 'perf', cb: 'perf-ab', params: [] });
-  const params = withToolDiagnostics(base, [['degmul', String(first.pins.degmul)], ['renderAdapt', String(first.pins.renderAdapt)], ...paramArgs()]);
-  const url = gameUrl({ role: 'perf', cb: 'perf-ab', params });
+  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./game-session.ts');
+  const url = await sessionGameUrl(req.scenarios[0]);
   guardCrowdSession(req.scenarios, url);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ab', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);

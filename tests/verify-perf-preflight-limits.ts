@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { LockWaitTimeout, defaultRun, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
+import { IDLE_MIN_ENV, IDLE_MIN_SECS, LockWaitTimeout, defaultRun, idleMinSecsFrom, idleOverrideProblem, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
+import { resetLiveOpts } from '../tools/perf-world-reset.ts';
 
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'pf-limits-')); tmps.push(d); return d; };
@@ -402,4 +403,82 @@ describe.skipIf(!LINUX || process.getuid?.() === 0)('B2: an unusable lock file i
       try { expect(await withLiveLock(async () => 0, { ...lo, waitSecs: 1 }).then(() => null, (e: Error) => e)).toBeInstanceOf(LockWaitTimeout); } finally { holder.kill('SIGKILL'); }
     } finally { chmodSync(ro, 0o700); }
   }, 20_000);
+});
+
+/** A runner whose owner last touched the machine `idle` seconds ago (and, optionally, whose `ss -ltn` lists extra listening ports). */
+function runnerWith(idle: number, ssPorts: number[] = []): Runner {
+  const base = runner();
+  const ss = SS_QUIET + ssPorts.map((p) => `LISTEN 0      511         127.0.0.1:${p}      0.0.0.0:*   \n`).join('');
+  return (cmd, args, to) => {
+    if (cmd === 'powershell.exe' && (args[2] ?? '').includes('GetLastInputInfo')) return Promise.resolve({ code: 0, stdout: `${idle}\r\n` });
+    if (cmd === 'ss') return Promise.resolve({ code: 0, stdout: ss });
+    return base(cmd, args, to);
+  };
+}
+async function withEnv<T>(name: string, value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const had = Object.prototype.hasOwnProperty.call(process.env, name); const prev = process.env[name];
+  if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  try { return await fn(); } finally { if (had) process.env[name] = prev; else delete process.env[name]; }
+}
+
+describe(`${IDLE_MIN_ENV}: an adjustable idle minimum (an owner-present daytime A/B)`, () => {
+  it('unset: the default 1200 s; set: the number; anything that is not a non-negative finite number throws with the variable named', () => {
+    expect(idleMinSecsFrom({})).toBe(IDLE_MIN_SECS);
+    expect(IDLE_MIN_SECS).toBe(1200);
+    expect(idleMinSecsFrom({ [IDLE_MIN_ENV]: '0' })).toBe(0);
+    expect(idleMinSecsFrom({ [IDLE_MIN_ENV]: '90.5' })).toBe(90.5);
+    expect(idleMinSecsFrom({ [IDLE_MIN_ENV]: ' 30 ' })).toBe(30);
+    for (const bad of ['', '  ', 'abc', '-1', 'NaN', 'Infinity', '-Infinity', '12s']) {
+      expect(() => idleMinSecsFrom({ [IDLE_MIN_ENV]: bad }), JSON.stringify(bad)).toThrow(new RegExp(`${IDLE_MIN_ENV}=.*non-negative number of seconds`));
+    }
+  });
+
+  it('idleOverrideProblem is the CLI-start check: null for unset and valid values, the throw message for a bad one', () => {
+    expect(idleOverrideProblem({})).toBeNull();
+    expect(idleOverrideProblem({ [IDLE_MIN_ENV]: '0' })).toBeNull();
+    expect(idleOverrideProblem({ [IDLE_MIN_ENV]: 'soon' })).toMatch(/PERF_IDLE_MIN_SECS="soon" is not a valid idle minimum/);
+    expect(idleOverrideProblem({ [IDLE_MIN_ENV]: '' })).not.toBeNull();
+  });
+
+  it('the preflight reads it: owner idle 100 s skips by default, passes at 0 and at 50, skips at 200 naming the 200 s bar, and logs the override', async () => {
+    const idle100 = runnerWith(100);
+    const dflt = await withEnv(IDLE_MIN_ENV, undefined, () => preflight({ run: idle100, health, log: () => undefined }));
+    expect(dflt.ok).toBe(false);
+    expect(dflt.reasons.join('\n')).toContain('need 1200 s idle');
+    for (const v of ['0', '50']) {
+      const lines: string[] = [];
+      const r = await withEnv(IDLE_MIN_ENV, v, () => preflight({ run: idle100, health, log: (l) => lines.push(l) }));
+      expect(r.reasons, v).toEqual([]);
+      expect(r.ok, v).toBe(true);
+      expect(lines.some((l) => l.includes(`idle minimum ${v} s from ${IDLE_MIN_ENV}`)), v).toBe(true);
+    }
+    const strict = await withEnv(IDLE_MIN_ENV, '200', () => preflight({ run: idle100, health, log: () => undefined }));
+    expect(strict.reasons.join('\n')).toContain('need 200 s idle');
+  });
+
+  it('an explicit idleMinSecs option wins over the variable (perf-ablate --attended passes 0), and a bad variable fails the preflight loudly, not as a pass', async () => {
+    const r = await withEnv(IDLE_MIN_ENV, '5000', () => preflight({ run: runnerWith(100), health, idleMinSecs: 0, log: () => undefined }));
+    expect(r.ok).toBe(true);
+    await expect(withEnv(IDLE_MIN_ENV, 'soon', () => preflight({ run: runnerWith(100), health, log: () => undefined }))).rejects.toThrow(/PERF_IDLE_MIN_SECS="soon"/);
+  });
+});
+
+describe('perf-world-reset: the preflight does not skip on the attached Edge it runs against (the 2026-12-04 morning crowd cleanup, exit 10 on port 9345)', () => {
+  const EDGE = ['--attach', 'http://127.0.0.1:9345'];
+  it('with --attach (or AC_ATTACH) naming the Edge that is listening on 9345 the preflight passes; the same listener without an attach setting still skips', async () => {
+    const run = runnerWith(5000, [9345]);
+    const go = (args: string[], env: NodeJS.ProcessEnv) => preflight({ run, health, log: () => undefined, ...resetLiveOpts(args, env) });
+    const viaFlag = await go(EDGE, {});
+    expect(viaFlag.reasons).toEqual([]);
+    const viaEnv = await go([], { AC_ATTACH: 'http://127.0.0.1:9345' });
+    expect(viaEnv.reasons).toEqual([]);
+    // Controls: the failure is reachable (the old behaviour: the default port list), and a stranger's Edge on 9345 with no attach still blocks.
+    const old = await preflight({ run, health, log: () => undefined });
+    expect(old.reasons).toEqual(['port(s) already listening: 9345']);
+    const stranger = await go([], {});
+    expect(stranger.reasons).toEqual(['port(s) already listening: 9345']);
+    // Only the attached port is exempt: Vite's 3215 listening still skips an attached run.
+    const vite = await preflight({ run: runnerWith(5000, [9345, 3215]), health, log: () => undefined, ...resetLiveOpts(EDGE, {}) });
+    expect(vite.reasons).toEqual(['port(s) already listening: 3215']);
+  });
 });

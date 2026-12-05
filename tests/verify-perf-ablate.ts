@@ -106,7 +106,8 @@ describe('apply then revert', () => {
 describe('controls', () => {
   for (const a of ABLATIONS) {
     it(`${a.name}: observed quantity is above 0 in base and passes its control once applied`, async () => {
-      const w = createFakeWorld(a.name === 'shadows.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
+      // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
+      const w = createFakeWorld(a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
       expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
@@ -142,7 +143,7 @@ describe('controls', () => {
   });
   it('objects.cullcasters-off: the control counts shadow-pass draws of casters the cull hid (above 0 on, 0 off), and agrees with a host-side count', async () => {
     const a = ablationByName('objects.cullcasters-off');
-    const w = createFakeWorld(FULL_WORLD);
+    const w = createFakeWorld({ ...FULL_WORLD, shadows: true });
     expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.heldCasters);
     expect(w.drawsByPrefix('held_caster_', 3)).toBe(FULL_WORLD.heldCasters!); // on: only the shadow pass draws them
     await w.page.evaluate(a.apply);
@@ -167,16 +168,36 @@ describe('controls', () => {
     const rev = await w.page.evaluate(a.revert) as { restored: boolean };
     expect([rev.restored, dbg.setCullCasters().on]).toEqual([true, true]);
   });
-  it('objects.cullcasters-off: no shadow pass (Classic, sun down) or no held casters leaves nothing to observe, so the row is refused as vacuous', async () => {
+  it('objects.cullcasters-off: no shadow pass (no `shadows`: night or interior; Classic) or no held casters leaves nothing to observe, so the row is refused as vacuous', async () => {
     const a = ablationByName('objects.cullcasters-off');
-    for (const spec of [{ ...FULL_WORLD, noShadowPass: true }, { ...FULL_WORLD, heldCasters: 0 }]) {
+    // Each spec switches off exactly ONE thing the observation needs; the positive control (`shadows: true`, 3 held casters, gfx hook) reads above 0 in the test above.
+    const specs: Array<[string, WorldSpec]> = [
+      ['no shadows (night, interior)', { ...FULL_WORLD }],
+      ['Classic (no gfx hook) with shadows requested', { ...FULL_WORLD, classic: true, shadows: true }],
+      ['no held casters', { ...FULL_WORLD, shadows: true, heldCasters: 0 }],
+    ];
+    for (const [why, spec] of specs) {
       const w = createFakeWorld(spec);
       const base = (await w.page.evaluate(a.control.observe)) as number;
       await w.page.evaluate(a.apply);
       const abl = (await w.page.evaluate(a.control.observe)) as number;
-      expect([base, abl]).toEqual([0, 0]);
-      expect(judgeControl(a.control.expect, [base], [abl]).reason).toMatch(/vacuous/);
+      expect([base, abl], why).toEqual([0, 0]);
+      expect(judgeControl(a.control.expect, [base], [abl]).reason, why).toMatch(/vacuous/);
     }
+  });
+  it('one shadow model: the held casters are drawn only inside shadowMap.render, so shadows.off removes them, and a world with no pass draws them nowhere', async () => {
+    const world = createFakeWorld({ ...FULL_WORLD, shadows: true });
+    expect(world.drawsByPrefix('held_caster_', 3)).toBe(FULL_WORLD.heldCasters!);
+    await world.page.evaluate(ablationByName('shadows.off').apply);
+    expect(world.drawsByPrefix('held_caster_', 3)).toBe(0); // the cull hides them from the world draw and the stubbed pass never reveals them
+    expect(await world.page.evaluate(ablationByName('objects.cullcasters-off').control.observe)).toBe(0);
+    await world.page.evaluate(ablationByName('shadows.off').revert);
+    expect(world.drawsByPrefix('held_caster_', 3)).toBe(FULL_WORLD.heldCasters!);
+    // The same world state as the vacuity cases above, seen from the other ablation: with no pass, neither shadows.off nor cullcasters-off has anything to observe.
+    const night = createFakeWorld(FULL_WORLD);
+    expect(night.drawsByPrefix('held_caster_', 3)).toBe(0);
+    expect(await night.page.evaluate(ablationByName('shadows.off').control.observe)).toBe(0);
+    expect(await night.page.evaluate(ablationByName('objects.cullcasters-off').control.observe)).toBe(0);
   });
   it('objects.cullcasters-off: a page without acDebug.setCullCasters refuses at apply, naming the missing handle', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -332,15 +353,18 @@ describe('analysis (known cost model)', () => {
   describe('shadows.off', () => {
     const SH = 12;
     const NOON: WorldSpec = { ...FULL_WORLD, shadows: { draws: SH } };
+    /** Everything shadowMap.render draws: its capped scene draws plus the doorway-held casters (drawn inside it, scene null). */
+    const IN_PASS = SH + FULL_WORLD.heldCasters!;
     it('with the caster pass running, the control reads the shadow draws in base and 0 ablated, and the row prices them (draws x FAKE_COSTS.draw)', async () => {
       const { records, ablations } = await record(NOON, ['shadows.off', 'hud.hidden']);
       const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
       const row = a.ablations['shadows.off'];
       expect(row.refused).toBe(false);
-      expect(Math.min(...row.control.base)).toBe(SH);
+      expect(Math.min(...row.control.base)).toBe(IN_PASS);
       expect(Math.max(...row.control.ablated)).toBe(0);
       expect(row.work!.deltaMs).toBeLessThan(0);
-      expect(Math.abs(row.work!.deltaMs - -SH * FAKE_COSTS.draw)).toBeLessThan(0.15);
+      // Tight enough to tell the 3 held casters apart (3 x 0.03 = 0.09 ms): a pass that left them out would price -0.36, not -0.45.
+      expect(Math.abs(row.work!.deltaMs - -IN_PASS * FAKE_COSTS.draw)).toBeLessThan(0.05);
     });
     it('is refused as vacuous when the pass was not running in the base slices (the town-40fps night: nothing calls shadowMap.render)', async () => {
       const { records, ablations } = await record(FULL_WORLD, ['shadows.off', 'hud.hidden']);
@@ -362,8 +386,8 @@ describe('analysis (known cost model)', () => {
       const w = createFakeWorld(NOON);
       const real = ablationByName('shadows.off');
       const base = (await w.page.evaluate(real.control.observe)) as number;
-      expect(base).toBe(SH);
-      expect(w.drawsByPrefix('', 1)).toBeGreaterThan(SH); // the frame draws far more than the casters
+      expect(base).toBe(IN_PASS);
+      expect(w.drawsByPrefix('', 1)).toBeGreaterThan(IN_PASS); // the frame draws far more than the casters
     });
     it('a throwing shadowMap.render rejects the control with that error (the fake host loop lets the frame error escape the page task)', async () => {
       const w = createFakeWorld(NOON);
@@ -1352,7 +1376,7 @@ describe('objects.anim.remote: projectiles and swapped maps (N1, N2)', () => {
 describe('Classic (frameHook null) world (F11)', () => {
   it('shadows.off: Classic has no shadow pass, so the control reads 0 in base and the row would be refused as vacuous; apply/revert still restore the fingerprint', async () => {
     const a = ablationByName('shadows.off');
-    const w = createFakeWorld({ ...FULL_WORLD, classic: true });
+    const w = createFakeWorld({ ...FULL_WORLD, classic: true, shadows: true }); // shadows requested: Classic alone is why there is no pass
     const before = await fp(w);
     const base = (await w.page.evaluate(a.control.observe)) as number;
     expect(base).toBe(0);
@@ -1361,7 +1385,20 @@ describe('Classic (frameHook null) world (F11)', () => {
     await w.page.evaluate(a.revert);
     expect(diffFingerprints(before, await fp(w))).toEqual([]);
   });
-  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off')) {
+  it('objects.cullcasters-off: Classic has no shadow pass, so the casters are drawn nowhere, the control reads 0 in base (refused as vacuous), and apply/revert still restore the fingerprint', async () => {
+    const a = ablationByName('objects.cullcasters-off');
+    const w = createFakeWorld({ ...FULL_WORLD, classic: true, shadows: true });
+    const before = await fp(w);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBe(0);
+    expect(w.drawsByPrefix('held_caster_', 3)).toBe(0);
+    expect(judgeControl(a.control.expect, [base], [0]).reason).toMatch(/vacuous/);
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.revert);
+    expect(diffFingerprints(before, await fp(w))).toEqual([]);
+  });
+  // The ablations whose control needs the shadow pass have their own Classic cases above.
+  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off')) {
     it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
       const w = createFakeWorld({ ...FULL_WORLD, classic: true });
       const before = await fp(w);

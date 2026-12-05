@@ -3,7 +3,7 @@
  "tool": "draw-census",
  "label": "baseline",
  "generatedAt": "",
- "commit": "0a353e7e416781d6f1b65770bfa90b70774965f2",
+ "commit": "98e6727edbf9df0575df5fcec42bc48daebe8096",
  "dats": {
   "portal": {
    "file": "client_portal.dat",
@@ -58,7 +58,7 @@
   "file": "tests/fixtures/draw-census/calibration-a9b4.json",
   "recordedAtCommit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
   "since": "2026-12-03T23:19:16.184Z",
-  "ageCommits": 19,
+  "ageCommits": 46,
   "preset": "classic",
   "ldd": 8,
   "warn": null
@@ -377,7 +377,7 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 738,
+     "draws": 740,
      "buckets": {
       "?": 1,
       "bldginst_#": 24,
@@ -390,7 +390,7 @@
       "envfurninst_#_lod2": 10,
       "gfxobj_#": 6,
       "lod_0": 46,
-      "lod_1": 22,
+      "lod_1": 24,
       "lod_2": 47,
       "lod_3": 8,
       "lod_4": 2,
@@ -406,17 +406,17 @@
       "terrainpool": 17
      },
      "blend": {
-      "opaque": 559,
+      "opaque": 561,
       "transparent": 179
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 738
+       "draws": 740
       }
      ],
-     "distinctMaterials": 569,
-     "distinctGeometries": 653,
+     "distinctMaterials": 571,
+     "distinctGeometries": 655,
      "matrixWalk": {
       "visits": 4715,
       "recomposes": 3945
@@ -467,8 +467,8 @@
      "distinctMaterials": 574,
      "distinctGeometries": 632,
      "matrixWalk": {
-      "visits": 4912,
-      "recomposes": 4146
+      "visits": 4878,
+      "recomposes": 4112
      }
     },
     {
@@ -516,8 +516,8 @@
      "distinctMaterials": 372,
      "distinctGeometries": 445,
      "matrixWalk": {
-      "visits": 3649,
-      "recomposes": 2925
+      "visits": 3615,
+      "recomposes": 2891
      }
     },
     {
@@ -564,8 +564,8 @@
      "distinctMaterials": 289,
      "distinctGeometries": 352,
      "matrixWalk": {
-      "visits": 3694,
-      "recomposes": 2965
+      "visits": 3660,
+      "recomposes": 2931
      }
     },
     {
@@ -609,14 +609,14 @@
     }
    ],
    "totals": {
-    "meanDraws": 418.4,
-    "maxDraws": 738,
+    "meanDraws": 418.6,
+    "maxDraws": 740,
     "minDraws": 242,
     "meanPasses": 1
    },
    "estimate": {
     "frameMs": 3.6,
-    "fps": 281.2,
+    "fps": 281,
     "calibration": "uncalibrated"
    }
   },
@@ -955,7 +955,7 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 767,
+     "draws": 770,
      "buckets": {
       "?": 2,
       "bldginst_#": 30,
@@ -969,7 +969,7 @@
       "lod_0": 66,
       "lod_1": 20,
       "lod_2": 8,
-      "part": 154,
+      "part": 157,
       "portal_punch": 28,
       "roadmerge": 7,
       "sceneryinst_#": 13,
@@ -981,21 +981,21 @@
       "terrainpool": 17
      },
      "blend": {
-      "opaque": 574,
+      "opaque": 577,
       "transparent": 193
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 766
+       "draws": 769
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 586,
-     "distinctGeometries": 675,
+     "distinctMaterials": 589,
+     "distinctGeometries": 678,
      "matrixWalk": {
       "visits": 4135,
       "recomposes": 3375
@@ -1047,8 +1047,8 @@
      "distinctMaterials": 588,
      "distinctGeometries": 668,
      "matrixWalk": {
-      "visits": 4284,
-      "recomposes": 3523
+      "visits": 4272,
+      "recomposes": 3511
      }
     },
     {
@@ -1097,8 +1097,8 @@
      "distinctMaterials": 388,
      "distinctGeometries": 480,
      "matrixWalk": {
-      "visits": 3255,
-      "recomposes": 2536
+      "visits": 3243,
+      "recomposes": 2524
      }
     },
     {
@@ -1144,8 +1144,8 @@
      "distinctMaterials": 299,
      "distinctGeometries": 383,
      "matrixWalk": {
-      "visits": 3300,
-      "recomposes": 2576
+      "visits": 3288,
+      "recomposes": 2564
      }
     },
     {
@@ -1193,14 +1193,14 @@
     }
    ],
    "totals": {
-    "meanDraws": 444.8,
-    "maxDraws": 767,
+    "meanDraws": 445.1,
+    "maxDraws": 770,
     "minDraws": 264,
     "meanPasses": 2
    },
    "estimate": {
     "frameMs": 3.8,
-    "fps": 264.5,
+    "fps": 264.3,
     "calibration": "uncalibrated"
    }
   },
@@ -1752,7 +1752,7 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 834,
+     "draws": 837,
      "buckets": {
       "?": 19,
       "bldginst_#": 30,
@@ -1766,7 +1766,7 @@
       "envfurninst_#_lod2": 11,
       "gfxobj_#": 6,
       "lod_0": 66,
-      "part": 182,
+      "part": 185,
       "portal_punch": 28,
       "roadmerge": 7,
       "sceneryinst_#": 17,
@@ -1779,13 +1779,13 @@
      },
      "blend": {
       "additive": 1,
-      "opaque": 621,
+      "opaque": 624,
       "transparent": 212
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 816
+       "draws": 819
       },
       {
        "key": "render:Mesh>rt784x387",
@@ -1820,8 +1820,8 @@
        "draws": 1
       }
      ],
-     "distinctMaterials": 623,
-     "distinctGeometries": 723,
+     "distinctMaterials": 626,
+     "distinctGeometries": 726,
      "matrixWalk": {
       "visits": 4083,
       "recomposes": 3304
@@ -2131,14 +2131,14 @@
     }
    ],
    "totals": {
-    "meanDraws": 496.3,
-    "maxDraws": 834,
+    "meanDraws": 496.6,
+    "maxDraws": 837,
     "minDraws": 308,
     "meanPasses": 9
    },
    "estimate": {
     "frameMs": 4.2,
-    "fps": 237,
+    "fps": 236.9,
     "calibration": "uncalibrated"
    }
   },
@@ -2732,7 +2732,7 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 1232,
+     "draws": 1235,
      "buckets": {
       "?": 19,
       "bldginst_#": 92,
@@ -2745,7 +2745,7 @@
       "envfurninst_#_lod2": 36.75,
       "gfxobj_#": 6,
       "lod_0": 147,
-      "part": 269,
+      "part": 272,
       "portal_punch": 28,
       "roadmerge": 7,
       "sceneryinst_#": 39.5,
@@ -2759,7 +2759,7 @@
      "blend": {
       "additive": 1,
       "alphatest": 36.8,
-      "opaque": 954.3,
+      "opaque": 957.3,
       "transparent": 240
      },
      "passes": [
@@ -2769,7 +2769,7 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 889
+       "draws": 892
       },
       {
        "key": "render:Mesh>rt784x387",
@@ -2804,8 +2804,8 @@
        "draws": 1
       }
      ],
-     "distinctMaterials": 667,
-     "distinctGeometries": 865,
+     "distinctMaterials": 670,
+     "distinctGeometries": 868,
      "matrixWalk": {
       "visits": 4027,
       "recomposes": 3235
@@ -3137,14 +3137,14 @@
     }
    ],
    "totals": {
-    "meanDraws": 702.5,
-    "maxDraws": 1232,
+    "meanDraws": 702.7,
+    "maxDraws": 1235,
     "minDraws": 438.5,
     "meanPasses": 10
    },
    "estimate": {
     "frameMs": 6,
-    "fps": 167.5,
+    "fps": 167.4,
     "calibration": "uncalibrated"
    }
   },
@@ -3461,7 +3461,7 @@
      "heading": 7,
      "yaw": 3.665191,
      "sector": 7,
-     "draws": 750,
+     "draws": 752,
      "buckets": {
       "?": 1,
       "bldginst_#": 24,
@@ -3474,7 +3474,7 @@
       "envfurninst_#_lod2": 10,
       "gfxobj_#": 6,
       "lod_0": 46,
-      "lod_1": 22,
+      "lod_1": 24,
       "lod_2": 47,
       "lod_3": 8,
       "lod_4": 2,
@@ -3490,17 +3490,17 @@
       "terrainpool": 17
      },
      "blend": {
-      "opaque": 559,
+      "opaque": 561,
       "transparent": 191
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 750
+       "draws": 752
       }
      ],
-     "distinctMaterials": 572,
-     "distinctGeometries": 665,
+     "distinctMaterials": 574,
+     "distinctGeometries": 667,
      "matrixWalk": {
       "visits": 4727,
       "recomposes": 3945
@@ -3551,8 +3551,8 @@
      "distinctMaterials": 577,
      "distinctGeometries": 644,
      "matrixWalk": {
-      "visits": 4924,
-      "recomposes": 4146
+      "visits": 4890,
+      "recomposes": 4112
      }
     },
     {
@@ -3600,8 +3600,8 @@
      "distinctMaterials": 375,
      "distinctGeometries": 457,
      "matrixWalk": {
-      "visits": 3661,
-      "recomposes": 2925
+      "visits": 3627,
+      "recomposes": 2891
      }
     },
     {
@@ -3648,8 +3648,8 @@
      "distinctMaterials": 292,
      "distinctGeometries": 364,
      "matrixWalk": {
-      "visits": 3706,
-      "recomposes": 2965
+      "visits": 3672,
+      "recomposes": 2931
      }
     },
     {
@@ -3693,14 +3693,14 @@
     }
    ],
    "totals": {
-    "meanDraws": 430.4,
-    "maxDraws": 750,
+    "meanDraws": 430.6,
+    "maxDraws": 752,
     "minDraws": 254,
     "meanPasses": 1
    },
    "estimate": {
     "frameMs": 3.7,
-    "fps": 273.3,
+    "fps": 273.2,
     "calibration": "uncalibrated"
    }
   }

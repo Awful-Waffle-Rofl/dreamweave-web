@@ -17,7 +17,10 @@
  *     `info.render.{calls,triangles}`.
  *   - The doorway cull's casters (doorway_held group, `heldCasters` meshes with castShadow): while `acDebug.setCullCasters` is on (its default) each
  *     frame hides them for the world draw and tags them with the cull's key (dreamweave/world/doorwayRectCull.ts, which also drops the tag after the render),
- *     and the fake renderer's shadow pass draws every one with scene null (three's WebGLShadowMap.renderObject), tagged or not.
+ *     and they are drawn ONLY inside `renderer.shadowMap.render` (after its capped draws, with scene null as three's WebGLShadowMap.renderObject passes it), the
+ *     way the real pass reveals them (shadows/pass.ts drawMaps -> drawCascade -> shadowMap.render). So there is ONE shadow model: no `shadows` in the spec
+ *     (night, interior, a preset without shadows) or `classic` (no gfx hook, nothing calls shadowMap.render) means no caster pass, the held casters are drawn
+ *     nowhere, and the `shadows.off` ablation, which stubs shadowMap.render, removes them too.
  *   - TerrainRenderer.poolMeshes() (terrain/TerrainRenderer.ts:1239), SkyboxRenderer.skyObject / skyObjectsGroup (effects/SkyboxRenderer.ts:908, :963),
  *     LandblockObjectStreamer.loadedBuildingMeshes (a Map of arrays, world/LandblockObjectStreamer.ts:361), SceneryInstancePool meshes named
  *     `<prefix>_<gfxObjId hex8>` (terrain/SceneryInstancePool.ts:371) with the prefixes of main.ts:2528-2561.
@@ -56,11 +59,10 @@ export interface WorldSpec {
   culled?: number;
   /** Furniture and object parts held to a doorway punch that cast a sun shadow (the cull-casters candidate hides them for the world draw). Default 0. */
   heldCasters?: number;
-  /** No shadow pass draws in the fake (Classic, or the sun is down): the held casters are culled with nothing to show them to. */
-  noShadowPass?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
-   * `true`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls shadowMap.render.
+   * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
+   * shadowMap.render, so the held casters are drawn nowhere. `classic` has no pass either, whatever this says.
    */
   shadows?: boolean | { draws: number };
   /** The WebGL renderer string the fake context answers for UNMASKED_RENDERER_WEBGL (a real GPU by default). */
@@ -234,15 +236,15 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const n = typeof spec.shadows === 'object' ? spec.shadows.draws : 12;
         let i = 0;
         s.traverseVisible((o) => { if (i < n && (o as THREE.Mesh).isMesh) { i++; this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); } });
+        // The doorway cull's casters are revealed for the caster pass (pass.ts drawMaps), so every one is drawn here, tagged or not, with scene null as three's
+        // caster renderer passes it. Inside this function, so shadows.off (which stubs it) removes them and a world without the pass never draws them.
+        for (const m of held) this.renderBufferDirect(cam, null, m.geometry, m.material, m, null);
       },
     };
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
       s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
-      // The shadow pass (inside the world draw, ahead of it in the real frame; order is irrelevant to the counts): the doorway cull's tagged casters are
-      // revealed for it, so it draws every held caster, with scene null as three's caster renderer does.
-      if (!spec.noShadowPass) for (const m of held) this.renderBufferDirect(cam, null, m.geometry, m.material, m, null);
     }
   }
   const renderer = new FakeRenderer();

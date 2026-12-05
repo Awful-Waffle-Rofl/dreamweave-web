@@ -32,7 +32,7 @@ import {
   INTERIM_FLOOR_MULT, START_SESSIONS, RunStop, formatReport, pickLatestAblate, runAa, runAb,
   type AbConfig, type AbDeps, type AaStore, type ScreenDeps, type SessionRunner,
 } from './lib/perf-ab-lib.ts';
-import { defaultRun } from './lib/perf-preflight.ts';
+import { defaultRun, idleOverrideProblem } from './lib/perf-preflight.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { listScenarioNames, loadScenario, loadSet, readSets, type PerfScenario } from './lib/perf-scenario.ts';
 
@@ -232,7 +232,42 @@ export function buildPriority(platform: string = process.platform, exists: (p: s
   return { nice: true, ionice: ['/usr/bin/ionice', '/bin/ionice'].some(exists) };
 }
 
-function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => void): ScreenDeps {
+/**
+ * The perf-ablate child of a screening: the command line, and an environment whose AC_BASE is perf-ab's OWN static server. Without it the child loads the
+ * dev-server default (http://localhost:3000/) and dies with net::ERR_CONNECTION_REFUSED (the night of 2026-12-04: two consecutive screen failures stopped the
+ * run). The page is the one the A/B sessions use, so its URL also carries `debug=1` (perf-ablate's `ablateGameUrl`). A caller's AC_URL still wins in both, as in
+ * the sessions. `ports` is the busy-port list the SESSIONS use (liveOptsFor, from the caller's environment), passed as `--preflight-ports`: the child's own
+ * AC_BASE is the static server, so it could not otherwise know the caller's stack port is the run's own.
+ */
+export function screenChild(scenario: string, ablation: string, slices: number, label: string, runsDir: string, passthrough: string[], serverUrl: string, ports: number[], env: NodeJS.ProcessEnv = process.env): { args: string[]; env: NodeJS.ProcessEnv } {
+  return {
+    args: ['tsx', join(resolve(import.meta.dirname, '.'), 'perf-ablate.ts'), '--scenario', scenario, '--ablate', ablation, '--slices', String(slices), '--label', label, '--runs-dir', runsDir, '--preflight-ports', ports.length ? ports.join(',') : 'none', ...passthrough],
+    env: { ...env, AC_BASE: serverUrl },
+  };
+}
+
+/** What the screening needs from the run: the candidate's build, the static server, and a way to run the child (all fakes in a test). */
+export interface ScreenTarget {
+  ensureBuild(): Promise<void>;
+  /** Point the static server at the candidate's build. */
+  setRoot(): void;
+  serverUrl(): string;
+  /** The busy-port list the sessions use (liveOptsFor over the caller's environment). */
+  ports(): number[];
+  /** Run the child to its end; its exit code. Default: `npx` with the given args and env, output inherited. */
+  spawnChild?(args: string[], env: NodeJS.ProcessEnv): Promise<number>;
+  /** The caller's environment (default process.env). */
+  env?: NodeJS.ProcessEnv;
+}
+
+const spawnNpx = (args: string[], env: NodeJS.ProcessEnv): Promise<number> => new Promise<number>((resolveP) => { spawn('npx', args, { stdio: 'inherit', env }).once('close', (c) => resolveP(c ?? 1)); });
+
+/**
+ * The screening deps. `prepare` (called by runAb before its budget clock, and only when no fresh cached result exists) builds the candidate and serves it, so the
+ * child has a page to load; with AC_URL set the child loads that URL and ignores the static server, so nothing is built.
+ */
+export function screenDeps(o: Pick<AbOptions, 'runsDir'>, passthrough: string[], log: (s: string) => void, target: ScreenTarget): ScreenDeps {
+  const env = target.env ?? process.env;
   return {
     latest(scenario, ablation, maxAgeMs, now) {
       if (!existsSync(o.runsDir)) return null;
@@ -244,12 +279,17 @@ function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => voi
       }
       return pickLatestAblate(results, scenario, ablation, maxAgeMs, now);
     },
+    async prepare() {
+      if (env.AC_URL) { log('[perf-ab] AC_URL is set: the screening child loads that URL, so the candidate is not built or served for it'); return; }
+      await target.ensureBuild();
+      target.setRoot();
+    },
     async runAblate(scenario, ablation, slices) {
       const t0 = Date.now();
       const label = `screen-${scenario}-${ablation}-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
-      const args = ['tsx', join(resolve(import.meta.dirname, '.'), 'perf-ablate.ts'), '--scenario', scenario, '--ablate', ablation, '--slices', String(slices), '--label', label, '--runs-dir', o.runsDir, ...passthrough];
-      log(`[perf-ab] running: npx ${args.join(' ')}`);
-      const code = await new Promise<number>((resolveP) => { spawn('npx', args, { stdio: 'inherit' }).once('close', (c) => resolveP(c ?? 1)); });
+      const child = screenChild(scenario, ablation, slices, label, o.runsDir, passthrough, target.serverUrl(), target.ports(), env);
+      log(`[perf-ab] running: npx ${child.args.join(' ')} (AC_BASE=${child.env.AC_BASE})`);
+      const code = await (target.spawnChild ?? spawnNpx)(child.args, child.env);
       return { exitCode: code, wallMs: Date.now() - t0 };
     },
   };
@@ -278,6 +318,8 @@ export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   let o: AbOptions;
   try { o = parseArgs(argv); } catch (e) { log(`[perf-ab] ${(e as Error).message}`); log('usage: perf-ab --base <rev> --cand <rev> [--scenarios smoke|a,b] [--screen <ablation>] [--sessions 3] [--max-sessions 6] [--budget-min 35] | --aa --base <rev> [--pool 20]'); return EXIT_USAGE; }
+  const idleBad = idleOverrideProblem();
+  if (idleBad) { log(`[perf-ab] ${idleBad}`); return EXIT_USAGE; }
   const repoRoot = resolve(import.meta.dirname, '..');
   const scenarios: PerfScenario[] = o.scenarios.map((n) => loadScenario(n));
   const dir = join(o.runsDir, o.label);
@@ -300,6 +342,14 @@ export async function main(argv: string[]): Promise<number> {
   // only the per-sha build lock (build-cache), at low CPU and IO priority, and each session or screening child takes the live lock and a preflight itself.
   const prepare = async (): Promise<void> => {
     for (const rev of new Set([baseSha, candSha])) await ensureBuild(rev, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log, lowPriority: buildPriority() });
+  };
+  // The screening child measures the CANDIDATE (the ablation hooks it flips, such as the doorway cull's, exist only in the candidate's build): build it if needed
+  // and serve it, then the child's AC_BASE is this server (screenChild). The server's root is swapped again by each session.
+  const screenTarget: ScreenTarget = {
+    ensureBuild: async () => { await ensureBuild(candSha, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log, lowPriority: buildPriority() }); },
+    setRoot: () => server.setRoot(buildDirOf(candSha, o.buildsDir)),
+    serverUrl: () => server.url,
+    ports: () => liveOptsFor(argv, server.url).ports,
   };
   const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
   const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server.setRoot(d), serverUrl: () => server.url, log, live: () => liveOptsFor(argv, server.url) });
@@ -328,7 +378,7 @@ export async function main(argv: string[]): Promise<number> {
       screen: o.screen ?? undefined, minTargetMs: o.minTargetMs, noPixels: o.noPixels, seed: o.seed, bootIters: DEFAULT_BOOT_ITERS,
       interimMult: INTERIM_FLOOR_MULT, finalMult: FINAL_FLOOR_MULT,
     };
-    const deps: AbDeps = { ...common, floors: dirFloorStore(o.floorsDir) as FloorStore, screen: o.screen ? screenDeps(o, passthroughArgs(argv), log) : undefined };
+    const deps: AbDeps = { ...common, floors: dirFloorStore(o.floorsDir) as FloorStore, screen: o.screen ? screenDeps(o, passthroughArgs(argv), log, screenTarget) : undefined };
     const { result, exitCode } = await runAb(cfg, deps);
     writeFileSync(join(dir, 'result.json'), JSON.stringify({ ...result, machine: { host: m.host, gpus: m.gpus, drivers: m.drivers, edge: m.edge, fingerprint: m.fingerprint } }, null, 2) + '\n');
     const report = formatReport(result);
