@@ -49,6 +49,14 @@ function chargenSetUrl(v) {
   return v;
 }
 
+/** DreamWeave fork: the world map set's location, a same-origin path ending /worldmap/v1/ (same pattern as RuntimeConfig.ts WORLD_MAP_PATH and entrypoint.sh). */
+export const WORLD_MAP_PATH = /^\/(?!\/)[^"\\\s;]*worldmap\/v1\/$/;
+function worldMapUrl(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string' || !WORLD_MAP_PATH.test(v)) throw new Error(`env file: worldMapUrl must be a /path ending worldmap/v1/, got ${JSON.stringify(v)}`);
+  return v;
+}
+
 /** config.json, key for key as entrypoint.sh writes it. */
 export function buildConfig(env) {
   if (env.edition !== undefined && env.edition !== 'webac' && env.edition !== 'dreamweave') throw new Error(`env file: edition must be "webac" or "dreamweave", got ${JSON.stringify(env.edition)}`);
@@ -69,6 +77,7 @@ export function buildConfig(env) {
       // The front door is opt-in: the key exists only when the env file says `"frontDoor": true`.
       ...(env.frontDoor === true ? { frontDoor: true } : {}),
       ...(chargenSetUrl(env.chargenSetUrl) ? { chargenSetUrl: chargenSetUrl(env.chargenSetUrl) } : {}),
+      ...(worldMapUrl(env.worldMapUrl) ? { worldMapUrl: worldMapUrl(env.worldMapUrl) } : {}),
       // The FPS meter starts shown only where the env file says `"showFramerate": true` (the stage env).
       ...(env.showFramerate === true ? { showFramerate: true } : {}),
     };
