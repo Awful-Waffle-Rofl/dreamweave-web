@@ -458,7 +458,8 @@ import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatible
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
-import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID, isComponentPack, containedUseSubject, ownedUseSubject, type OwnedUseItem } from './input/UseObject.js';
+import { useSubjectFor as useSubjectForGuid } from './input/UseSubjectFor.js';
+import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
 import { resolveUseTarget, type UseTargetObject, type UseTargetRecord } from './input/UseTargetObject.js';
 import { WorldRightClick } from './ui/WorldRightClick.js';
@@ -15122,29 +15123,14 @@ async function main() {
       portalUseReporter?.useAttempt(guid, serverObjectManager?.getObject(guid), false, held);
     };
     /** The PublicWeenieDesc UseObject reads, from whichever record holds the object. */
-    const useSubjectFor = (guid: number): UseSubject | null => {
-      const owned = playerState.equipment.getAll().find((e) => e.id === guid) ?? playerState.inventory.getItem(guid);
-      if (owned) return ownedUseSubject(guid, owned as OwnedUseItem, aceCharGuid ?? 0);
-      // A carried item we stored in a chest: the same weenie, now in that container.
-      const stored = storedItemStash.get(guid);
-      if (stored) return containedUseSubject(guid, stored as OwnedUseItem, stored.containerId ?? 0);
-      const o = serverObjectManager?.getObject(guid);
-      // BUG.ac1999-placement-item-not-valid sweep — the object table's third part: an object created
-      // without a world record (a Stuck or creature-typed object in a chest) is known to UseObject too.
-      const src = worldObjectRecords.sourceOf(guid) ?? nonWorldRecords.get(guid) ?? null;
-      if (!o && !src) return null;
-      const flags = o?.objectDescFlags ?? src?.objectDescFlags ?? 0;
-      return {
-        guid, name: o?.name ?? src?.name ?? '', containerId: src?.containerId ?? 0, wielderId: o?.wielderId ?? 0,
-        bitfield: flags, itemsCapacity: o?.itemsCapacity ?? src?.itemsCapacity ?? 0,
-        containersCapacity: o?.containersCapacity ?? 0,
-        itemType: o?.itemType ?? src?.itemType ?? 0, combatUse: src?.combatUse ?? 0,
-        validLocations: src?.validLocations ?? 0, location: o?.wieldedLocation ?? 0,
-        useability: o?.usable ?? src?.usable ?? 0, ownedByPlayer: guid === aceCharGuid,
-        isPlayer: (flags & 0x8) !== 0, // ObjectDescriptionFlag.Player
-        componentPack: isComponentPack(o?.weenieClassId ?? src?.weenieClassId ?? 0, componentPackWcids),
-      };
-    };
+    const useSubjectFor = (guid: number): UseSubject | null => useSubjectForGuid(guid, {
+      playerGuid: aceCharGuid, playerName: playerState.name || '',
+      ownedItem: (g) => playerState.equipment.getAll().find((e) => e.id === g) ?? playerState.inventory.getItem(g),
+      storedItem: (g) => storedItemStash.get(g),
+      worldObject: (g) => serverObjectManager?.getObject(g),
+      record: (g) => worldObjectRecords.sourceOf(g) ?? nonWorldRecords.get(g),
+      componentPackWcids,
+    });
     // Wire up double-click Use action for ACE server
     sendUseActionNow = (guid: number) => {
       // GAP.88 — mirror Player_Use.cs:210-214's silent target-resolution
