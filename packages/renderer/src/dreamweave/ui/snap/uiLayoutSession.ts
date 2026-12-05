@@ -4,14 +4,15 @@
  *  - request(): sends a UiLayoutRequest while unanswered (a duplicate is harmless: the server gate drops it).
  *  - onConnectionEvent(): a 'direct' UiLayoutUpdate answers a pending request; one nobody asked for is ignored.
  *    'disconnected' tears the session down.
- *  - save(): trailing throttle. The first save sends at once; later ones within SAVE_MIN_INTERVAL_MS collapse into
+ *  - save(): drops everything until the layout reply has arrived (a pre-load JSON is a partial layout and must never
+ *    reach the server; the caller re-saves after onLoaded). Then a trailing throttle. The first save sends at once; later ones within SAVE_MIN_INTERVAL_MS collapse into
  *    one send of the latest JSON when the interval has elapsed.
  */
 import {
   UI_LAYOUT_UPDATE, buildUiLayoutRequestMessage, buildUiLayoutSaveMessage, parseUiLayoutUpdate,
 } from './uiLayoutWire.js';
 
-export const SAVE_MIN_INTERVAL_MS = 600;
+export const SAVE_MIN_INTERVAL_MS = 650;
 
 export interface UiLayoutSessionDeps {
   send(bytes: Uint8Array): void;
@@ -79,6 +80,7 @@ export function wireUiLayout(deps: UiLayoutSessionDeps): UiLayoutSession {
       return true;
     },
     save(json: string): void {
+      if (!answered) return;
       const wait = lastSentAt + SAVE_MIN_INTERVAL_MS - deps.now();
       if (timer === null && wait <= 0) { sendSave(json); return; }
       pending = json;

@@ -85,33 +85,59 @@ function harness() {
 }
 const savedJson = (b: Uint8Array): string => new TextDecoder().decode(b.slice(12));
 
+function answer(h: ReturnType<typeof harness>): void {
+  h.s.request();
+  h.s.onConnectionEvent(h.update(GOLDEN.update));
+}
+
 describe('ui layout session', () => {
-  it('trailing throttle: first sends, later collapse to the latest at 600 ms', () => {
+  it('save before the layout reply sends nothing and arms no timer', () => {
     const h = harness();
     h.s.save('a');
+    expect(h.sent.length).toBe(0);
+    expect(h.timers.size).toBe(0);
+    h.s.request();
+    h.s.save('b');
     expect(h.sent.length).toBe(1);
+    expect(h.timers.size).toBe(0);
+  });
+  it('save after the reply sends', () => {
+    const h = harness();
+    answer(h);
+    h.s.save('a');
+    expect(h.sent.length).toBe(2);
+    expect(savedJson(h.sent[1])).toBe('a');
+  });
+  it('trailing throttle: first sends, later collapse to the latest at 600 ms', () => {
+    const h = harness();
+    answer(h);
+    h.s.save('a');
+    expect(h.sent.length).toBe(2);
     h.advance(100); h.s.save('b');
     h.advance(200); h.s.save('c');
-    expect(h.sent.length).toBe(1);
-    h.advance(599);
-    expect(h.sent.length).toBe(1);
-    h.advance(600);
     expect(h.sent.length).toBe(2);
-    expect(savedJson(h.sent[1])).toBe('c');
-    expect(SAVE_MIN_INTERVAL_MS).toBe(600);
+    h.advance(649);
+    expect(h.sent.length).toBe(2);
+    h.advance(650);
+    expect(h.sent.length).toBe(3);
+    expect(savedJson(h.sent[2])).toBe('c');
+    expect(SAVE_MIN_INTERVAL_MS).toBe(650);
   });
   it('a save after the interval sends at once', () => {
     const h = harness();
+    answer(h);
     h.s.save('a'); h.advance(700); h.s.save('b');
-    expect(h.sent.length).toBe(2);
+    expect(h.sent.length).toBe(3);
   });
   it('teardown cancels a pending save', () => {
     const h = harness();
+    answer(h);
     h.s.save('a'); h.s.save('b');
+    expect(h.timers.size).toBe(1);
     h.s.teardown();
-    h.fireAll(); h.advance(5000);
-    expect(h.sent.length).toBe(1);
     expect(h.timers.size).toBe(0);
+    h.fireAll(); h.advance(5000);
+    expect(h.sent.length).toBe(2);
   });
   it('request sends until answered; an update answers it', () => {
     const h = harness();
