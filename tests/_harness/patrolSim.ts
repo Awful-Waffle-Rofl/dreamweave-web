@@ -8,7 +8,7 @@
 import { vi } from 'vitest';
 import { AgentApi, compassToYaw, parseMapCoords, yawToCompass } from '../../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../../packages/renderer/src/agent/RoutineEngine.ts';
-import { TIME_BETWEEN_POSITION_EVENTS_MS } from '../../packages/renderer/src/network/MovementSync.ts';
+import { shouldSendPositionEvent, type SentPositionEvent } from '../../packages/renderer/src/network/MovementSync.ts';
 import { buildAutoProfile } from '../../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import { tourRoute } from '../../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
 import { ringRoute } from '../../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
@@ -21,18 +21,46 @@ export const DUNGEON_CELL = 0xa9b40105;
 
 export interface Pt { x: number; y: number }
 
-/** Give the fake the real host's two positions: self() the last sent frame (about 1 Hz), bodyPosition() the live body. */
-export function installRealHostPosition(host: FakeHost): void {
+/** The contact plane every frame of the sim stands on (flat ground): equal planes, so only the 1 s rule and a cell change send. */
+const FLAT = { nx: 0, ny: 0, nz: 1, d: 0 };
+
+export interface RealHostPosition {
+  /** One client frame, run after the agent's tick: a changed key set is a MoveToState (restarts the 1 s window), then the position rule. */
+  frame(): void;
+  /** AutonomousPositions sent so far. */
+  sends(): number;
+}
+
+/**
+ * Give the fake the real host's two positions: self() the last position SENT, bodyPosition() the live body. What is sent is
+ * decided by the real MovementSync.shouldSendPositionEvent (1 s since the last position or movement event with the frame
+ * changed; at once on a cell change), a movement key going down or up stamps the window as a MoveToState does
+ * (MovementSync.sendMoveToState: lastSentTime = now, lastSentPosition not touched), and reportPosition() sends at once
+ * (sendAutonomousPositionNow). Call `frame()` once per tick after `api.tick()`.
+ */
+export function installRealHostPosition(host: FakeHost): RealHostPosition {
   let snap = { ...host.me };
-  let sentAt = host.t;
-  host.self = () => {
-    if (host.t - sentAt > TIME_BETWEEN_POSITION_EVENTS_MS && (host.me.x !== snap.x || host.me.y !== snap.y || host.me.z !== snap.z)) {
-      snap = { ...host.me };
-      sentAt = host.t;
-    }
-    return { ...snap, yaw: host.me.yaw };
-  };
+  let last: SentPositionEvent | null = null;
+  let lastSentTime = host.t;
+  let keySig = [...host.keys].sort().join();
+  let n = 0;
+  const cur = (): Omit<SentPositionEvent, 'contactPlane'> => ({
+    cellId: host.me.cell >>> 0, x: host.me.x, y: host.me.y, z: host.me.z,
+    qw: Math.cos(host.me.yaw / 2), qx: 0, qy: 0, qz: Math.sin(host.me.yaw / 2),
+  });
+  const send = (): void => { last = { ...cur(), contactPlane: FLAT }; lastSentTime = host.t; snap = { ...host.me }; n++; };
+  send();
+  host.self = () => ({ ...snap, yaw: host.me.yaw });
   host.bodyPosition = () => ({ cell: host.me.cell, x: host.me.x, y: host.me.y, z: host.me.z });
+  host.reportPosition = send;
+  return {
+    sends: () => n,
+    frame: () => {
+      const sig = [...host.keys].sort().join();
+      if (sig !== keySig) { keySig = sig; lastSentTime = host.t; }
+      if (shouldSendPositionEvent(last, lastSentTime, cur(), () => FLAT, host.t)) send();
+    },
+  };
 }
 
 export interface Sample { x: number; y: number; heading: number; w: boolean; walk: number }
@@ -94,7 +122,7 @@ export async function runPatrol(host: FakeHost, api: AgentApi, o: RunOpts, how: 
     host.me.x += -Math.sin(host.me.yaw) * v * dtMs / 1000;
     host.me.y += -Math.cos(host.me.yaw) * v * dtMs / 1000;
   };
-  installRealHostPosition(host);
+  const position = installRealHostPosition(host);
   // The control: a host without bodyPosition, so a walk can only judge from the sent frame (what the walk did before it read the body).
   if (how.live === false) host.bodyPosition = undefined;
   const log: string[] = [];
@@ -128,6 +156,7 @@ export async function runPatrol(host: FakeHost, api: AgentApi, o: RunOpts, how: 
     vi.advanceTimersByTime(o.tickMs);
     host.physics(o.tickMs);
     api.tick();
+    position.frame();
     samples.push({ x: host.me.x + OX, y: host.me.y + OY, heading: yawToCompass(host.me.yaw), w: host.keys.has('KeyW'), walk: walkIdx });
     await vi.advanceTimersByTimeAsync(0);
   }

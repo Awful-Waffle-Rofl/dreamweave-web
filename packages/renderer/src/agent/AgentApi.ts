@@ -10736,8 +10736,8 @@ export class AgentApi {
         const at = this.storeyCellNear(to, meNow.s.z);
         goalLocal = () => {
           // No room near the point (an offset into rock): the cell you are in now, never the one you started in.
-          const cell = at ? at.cell : this.host.self()?.cell ?? meNow.s.cell, o = toGlobal(cell, 0, 0);
-          return { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell, x: to.x - o.x, y: to.y - o.y, z: at ? at.z : this.host.self()?.z ?? meNow.s.z };
+          const cell = at ? at.cell : this.liveMe()?.s.cell ?? meNow.s.cell, o = toGlobal(cell, 0, 0);
+          return { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell, x: to.x - o.x, y: to.y - o.y, z: at ? at.z : this.liveMe()?.s.z ?? meNow.s.z };
         };
       }
       label = `walking ${offset.dist} m ${compassPoint(b)}`;
@@ -10748,7 +10748,7 @@ export class AgentApi {
       let at: ReturnType<AgentApi['coordsCell']> = null;
       let atLb = -1;
       const where = (): { cell: number; x: number; y: number; z: number } | null => {
-        const s = this.host.self();
+        const s = (this.liveMe()?.s ?? null);
         const lb = s?.cell ? (s.cell & 0xffff0000) >>> 0 : 0;
         if (lb !== atLb) { atLb = lb; at = this.coordsCell(coords, opts.z); }
         return typeof at === 'object' ? at : null;
@@ -10767,12 +10767,12 @@ export class AgentApi {
       // A cell id: a room (its floor under its middle) or an outdoor cell (its middle), in any landblock. A room in another
       // landblock is walked to by the landscape and then its building's doorways (each stretch plans the route again).
       const hex = `0x${cellTarget.toString(16).toUpperCase().padStart(8, '0')}`;
-      const myCell = this.host.self()?.cell ?? 0;
+      const myCell = this.liveMe()?.s.cell ?? 0;
       const sameLb = ((myCell ^ cellTarget) & 0xffff0000) === 0;
       const outdoorCell = (cellTarget & 0xffff) < 0x100;
       const lbOrigin = toGlobal(cellTarget, 0, 0);
       const placeOf = (): { x: number; y: number; z: number } | null => {
-        if (outdoorCell) { const m = AgentApi.outdoorCellMiddle(cellTarget); return { ...m, z: this.host.self()?.z ?? 0 }; }
+        if (outdoorCell) { const m = AgentApi.outdoorCellMiddle(cellTarget); return { ...m, z: this.liveMe()?.s.z ?? 0 }; }
         return this.host.cellPoint?.(cellTarget) ?? null;
       };
       let pt = placeOf();
@@ -11069,7 +11069,7 @@ export class AgentApi {
     // Where your fellows were when the walk began: one left far behind is named in the result.
     const fellowsAtStart = new Map(this.fellowsAt().filter((f) => f.dist !== undefined).map((f) => [f.name, f.dist!]));
     // The cell the walk set off from: a walk that ends in another space went through a portal (a use's walk into one).
-    const startCell = this.host.self()?.cell ?? 0;
+    const startCell = this.liveMe()?.s.cell ?? 0;
     // Where the body was last tick: a portal (or any teleport) moves it tens of metres or more at once;
     // walking over a landblock's edge outdoors, or out through a building's doorway, never does.
     let lastAt = this.liveMe()?.g ?? null;
@@ -11079,12 +11079,12 @@ export class AgentApi {
     let wasSlow = false;
     // The way this walk has come (global m, feet height), a point every TRAIL_STEP_M: stay_with's fellow standing on it
     // is on your way (they can come the way you came), not in another branch of the rooms.
-    const wayCame: Array<{ x: number; y: number; z: number }> = startAt ? [{ x: startAt.x, y: startAt.y, z: this.host.self()?.z ?? 0 }] : [];
+    const wayCame: Array<{ x: number; y: number; z: number }> = startAt ? [{ x: startAt.x, y: startAt.y, z: this.liveMe()?.s.z ?? 0 }] : [];
     // The landblock the body was in last tick: crossing into another one plans the doorway route again.
-    let walkLb = ((this.host.self()?.cell ?? 0) & 0xffff0000) >>> 0;
+    let walkLb = ((this.liveMe()?.s.cell ?? 0) & 0xffff0000) >>> 0;
     // Whether the body stood in a building's rooms (an interior cell of a landscape landblock) last tick: a far walk's
     // stretch that leads in through an open door is planned out again by the doorways (below).
-    let walkIndoors = ((c) => (c & 0xffff) >= 0x100 && !this.inDungeon(c))(this.host.self()?.cell ?? 0);
+    let walkIndoors = ((c) => (c & 0xffff) >= 0x100 && !this.inDungeon(c))(this.liveMe()?.s.cell ?? 0);
     // How far the body has moved in all (a follow that never got moving says so).
     let travelled = 0;
     // Being attacked, or losing health, ends the walk (unless the caller fights its way on).
@@ -11222,7 +11222,7 @@ export class AgentApi {
     // Only this landblock's: a door is a wall only where it stands. Every locked door of the session went into doorsTried,
     // so a walk stuck in a Dryreach building (0xDA750108) answered "tried the door #701d2021, which stayed shut" for
     // Mountain Keep's vault door, found locked the day before in landblock 0x01D2 (Bulwark, 2026-10-17 11:12:42Z).
-    const lbAtStart = ((this.host.self()?.cell ?? 0) & 0xffff0000) >>> 0;
+    const lbAtStart = ((this.liveMe()?.s.cell ?? 0) & 0xffff0000) >>> 0;
     for (const d of this.lockedClosed(this.liveMe()?.g)) {
       if (((d.cell & 0xffff0000) >>> 0) !== lbAtStart) continue;
       lockedAtStart.add(d.guid);
@@ -11758,7 +11758,7 @@ export class AgentApi {
     };
     // The first doorway route's climb above both ends (plan), for the answer.
     let routeClimb: { up: number; down: number; drops: number; dropM: number } | null = null;
-    const me0z = this.host.self()?.z ?? null;
+    const me0z = this.liveMe()?.s.z ?? null;
     const plan = (): void => {
       const gl = goal();
       route = gl && !directWide ? this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
@@ -11800,7 +11800,7 @@ export class AgentApi {
     // plan yet, both ends on the landscape: a stretch there is planned 35 m at a time anyway).
     const leaderShift = (): { moved: number; room: boolean } | null => {
       if (!tracks || !leaderPlanned) return null;
-      const gl = goal(), lo = goalLocal(), s = this.host.self();
+      const gl = goal(), lo = goalLocal(), s = (this.liveMe()?.s ?? null);
       if (!gl || !lo?.cell || !s?.cell) return null;
       if ((s.cell & 0xffff) < 0x100 && (lo.cell & 0xffff) < 0x100) return null;
       const moved = Math.hypot(gl.x - leaderPlanned.x, gl.y - leaderPlanned.y, (gl.z ?? lo.z) - leaderPlanned.z);
@@ -11924,7 +11924,7 @@ export class AgentApi {
         // You went through a portal on the way (a use of one walks into it): they are where you left, not behind you.
         // "Claude Bulwark is 213 m away now (was 5 m): they fell behind" after Arcanist took the Aerbax Haven portal
         // first; Bulwark stood where she had left him, and came through 10 s later (2026-10-18 18:56:20Z).
-        const nowCell = this.host.self()?.cell ?? 0;
+        const nowCell = this.liveMe()?.s.cell ?? 0;
         if (f.dist === undefined && startCell && nowCell && this.apartSpaces(startCell, nowCell)) {
           notes.push(`${f.name} is still in the place you left (${was.toFixed(0)} m from you when this walk set off; you went through a portal and they haven't come through yet): wait for them at the arrival, or tell them in /f`);
           continue;
@@ -12614,6 +12614,7 @@ export class AgentApi {
       // At the counter a goal stands behind (a shopkeeper in his booth): as near as a body gets; use works across it.
       if (!follow && !jumping && route.length === 1 && route[0].across && Math.hypot(route[0].x - me.g.x, route[0].y - me.g.y) < 0.9) {
         release();
+        this.host.reportPosition?.();
         return { ok: true, message: `arrived at the counter: it is across it, ${d.toFixed(1)} m away (a counter or window between you; ac_use works across it, as with a shopkeeper in his booth)${featText()}` };
       }
       if (partial && !jumping && onTheWay(partial) < 1) {
@@ -12709,6 +12710,9 @@ export class AgentApi {
         const lineText = opts.line && targetGuid && this.host.lineOfFire ? (lineNote ? `${lineNote}${lineCloser ? ` (closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} looking for an open line; beside it now)` : ''}${meleeNote}` : `; the line of fire to it is open${lineCloser ? ` (closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} round the wall for it)` : ''}`)
           : lineNote ? `${lineNote}${meleeNote}${!opts.line && !rangedWithin ? ' (walk_to … line=true keeps going until the line is open)' : ''}` : '';
         const unhittable = meleeNote ? ', but it can\'t be hit from here' : '';
+        // The routine reads where you stand through self(), the last position SENT (a stop's MoveToState restarts the 1 s window
+        // without refreshing it), so it would see the arrival ~1 s late and send the approach again: report where the body stands now.
+        if (!rolls) this.host.reportPosition?.();
         return { ok: true, ...(meleeNote ? { noLine: true } : {}), message: `arrived (${shown.toFixed(1)} m from ${arrivedFrom()}${floor}${past})${unhittable}${lineText}${portalGoalText()}${featText()}` };
       }
       if (settleAt && fallFrom === null && me.s.z < settleAt.z - 1) settleAt = null; // slid off: on with the walk (the fall is in featText)
@@ -14234,7 +14238,7 @@ export class AgentApi {
    * plan the drop, none).
    */
   private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false): RouteStep[] {
-    const s = this.host.self();
+    const s = (this.liveMe()?.s ?? null);
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
     const interior = (c: number): boolean => (c & 0xffff) >= 0x100;
@@ -14312,7 +14316,7 @@ export class AgentApi {
    * reaches it" from the height alone, while walk_to reached Bulwark 6 m down (Mountain Keep, 2026-10-16).
    */
   floorRoute(o: AgentHostObject, noDropFirst = false): { len: number; drops: number; dropM: number; dropLandZ?: number; leaps: number; lowZ?: number } | 'none' | { locked: string } | null {
-    const s = this.host.self();
+    const s = (this.liveMe()?.s ?? null);
     if (!s?.cell || !o.cell || ((s.cell ^ o.cell) & 0xffff0000) !== 0 || (o.cell & 0xffff) < 0x100 || (s.cell & 0xffff) < 0x100) return null;
     const saved = this.lastNoRoute;
     try {

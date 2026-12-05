@@ -13,7 +13,7 @@
  * positions: self() the sent frame, bodyPosition() the live body. The control hosts leave bodyPosition out (the old walk).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, compassToYaw } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { ROLL_MAX_M, STEER_INDOOR_STAND_DEG, legRolls, rollingRadius, routeTurnDeg } from '../packages/renderer/src/dreamweave/autoplay/steer.ts';
 import { FakeHost } from './_harness/agentFake.ts';
@@ -142,6 +142,110 @@ describe('a patrol walked on the real host\'s positions (self() the sent frame a
     expect(c.ok).toBe(c.walks);
   });
 
+  /** A walk to a stationary monster 40 m north on the real host's positions; the look() distance and the live one when it resolves. */
+  async function approach(speed: number, how: { report: boolean }): Promise<{ look: number; live: number; ok: boolean }> {
+    const MONSTER = 0x80005001;
+    host.me.x = 96; host.me.y = 20; host.me.yaw = compassToYaw(0);
+    host.add({ guid: MONSTER, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 96, y: 60 });
+    host.physics = (dtMs: number): void => {
+      if (!host.keys.has('KeyW')) return;
+      const v = host.keys.has('ShiftLeft') === host.runDefault ? 3.12 : speed;
+      host.me.x += -Math.sin(host.me.yaw) * v * dtMs / 1000;
+      host.me.y += -Math.cos(host.me.yaw) * v * dtMs / 1000;
+    };
+    const position = installRealHostPosition(host);
+    if (!how.report) host.reportPosition = undefined;
+    api.steerTurns = true;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    let out: { ok: boolean } | null = null;
+    void api.walkTo(MONSTER, { within: 4.5, timeoutMs: 30_000 }).then((r) => { out = r; });
+    for (let t = 0; t < 30_000 && !out; t += 100) {
+      host.t += 100; vi.advanceTimersByTime(100); host.physics(100); api.tick(); position.frame();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(out).toMatchObject({ ok: true });
+    // The walk resolved on this tick and the body has not moved since: what the routine's next look() reads.
+    const seen = api.look().nearby.find((o) => o.guid === MONSTER);
+    expect(seen).toBeDefined();
+    return { look: seen!.dist, live: Math.hypot(host.me.x - 96, host.me.y - 60), ok: true };
+  }
+
+  for (const speed of [4, 7, 11]) {
+    it(`a walk to a monster at ${speed} m/s: on the tick it arrives look() reads the distance the body is at, not the last sent frame's`, async () => {
+      const r = await approach(speed, { report: true });
+      expect(Math.abs(r.look - r.live)).toBeLessThan(0.3);
+    });
+  }
+
+  it('control, without the arrival report the routine reads the sent frame: look() is metres short of the arrived body at 7 m/s', async () => {
+    const r = await approach(7, { report: false });
+    expect(Math.abs(r.look - r.live)).toBeGreaterThan(1);
+  });
+
+  describe('a run in a dungeon plans its doorway route from where the body is, not from the last sent frame', () => {
+    const NPC = 0x80006001;
+    const DOOR = 70;
+    /** How far behind the live body (m) each route plan started. */
+    let lag: number[];
+    /** A rolling tour leg starts its walk mid-run: the body runs east at 11 m/s and its sent frame lags it by metres. */
+    async function runningEast(): Promise<ReturnType<typeof installRealHostPosition>> {
+      host.cellSealed = () => true;
+      host.me.cell = DUNGEON_CELL; host.me.x = 62; host.me.y = 40; host.me.z = 94; host.me.yaw = compassToYaw(90);
+      host.add({ guid: NPC, name: 'Door Keeper', cell: 0xa9b40107, x: 120, y: 40, z: 94 });
+      host.physics = (dtMs: number): void => {
+        if (!host.keys.has('KeyW')) return;
+        host.me.x += -Math.sin(host.me.yaw) * 11 * dtMs / 1000;
+        host.me.y += -Math.cos(host.me.yaw) * 11 * dtMs / 1000;
+      };
+      lag = [];
+      // The cell graph's route has a doorway at x 70 for a leg that starts west of it and ends east of it.
+      host.route = (_fc: number, f0: unknown, _tc: number, to: { x: number; y: number; z: number }) => {
+        const f = f0 as { x: number; y: number };
+        lag.push(Math.abs(host.me.x - f.x));
+        return f.x < DOOR && to.x > DOOR ? [{ x: DOOR, y: f.y, z: 94 }, to] : null;
+      };
+      const position = installRealHostPosition(host);
+      // W down (a MoveToState restarts the 1 s window) and a run of 1 s from x 62 to 73, past the doorway: the sent frame still names x 62.
+      host.keys.add('KeyW');
+      for (let i = 0; i < 10; i++) { host.t += 100; vi.advanceTimersByTime(100); host.physics(100); position.frame(); }
+      expect(Math.abs(host.me.x - host.self().x), 'precondition: the sent frame lags the body').toBeGreaterThan(3);
+      return position;
+    }
+
+    it('floorRoute (and so planRoute) starts from the live body', async () => {
+      await runningEast();
+      const before = lag.length;
+      // A route with one doorway at x 90 to the keeper at x 120: its length is measured from the body, 90 - x + 30.
+      host.route = (_fc: number, f0: unknown, _tc: number, to: { x: number; y: number; z: number }) => {
+        lag.push(Math.abs(host.me.x - (f0 as { x: number }).x));
+        return [{ x: 90, y: 40, z: 94 }, to];
+      };
+      const r = api.floorRoute(host.objs.get(NPC)!);
+      expect(lag.length).toBeGreaterThan(before);
+      expect(Math.max(...lag.slice(before))).toBeLessThan(0.5);
+      expect(r).toMatchObject({ drops: 0 });
+      expect((r as { len: number }).len).toBeCloseTo(90 - host.me.x + 30, 0);
+    });
+
+    it('a walk begun mid-run plans from the live body and, past the doorway, is not aimed back at it', async () => {
+      const position = await runningEast();
+      api.steerTurns = true;
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      void api.walkTo(NPC, { within: 2, timeoutMs: 30_000 });
+      const headings: number[] = [];
+      for (let i = 0; i < 12; i++) {
+        host.t += 100; vi.advanceTimersByTime(100); host.physics(100); api.tick(); position.frame();
+        headings.push(Math.abs(yawToCompass(host.me.yaw) - 90));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(lag.length).toBeGreaterThan(0);
+      expect(Math.max(...lag)).toBeLessThan(0.5);
+      // Live, the body is already past the doorway (x 70) when the walk begins: no doorway ahead of it, so the heading stays east.
+      expect(host.me.x).toBeGreaterThan(DOOR);
+      expect(Math.max(...headings)).toBeLessThan(5);
+    });
+  });
+
   it('indoors, a doorway still ahead is no rolling: the point is reached within its own range, not a run\'s reach early', async () => {
     host.me.cell = DUNGEON_CELL;
     host.cellSealed = () => true;
@@ -151,7 +255,7 @@ describe('a patrol walked on the real host\'s positions (self() the sent frame a
       host.me.x += -Math.sin(host.me.yaw) * 11 * dtMs / 1000;
       host.me.y += -Math.cos(host.me.yaw) * 11 * dtMs / 1000;
     };
-    installRealHostPosition(host);
+    const position = installRealHostPosition(host);
     api.steerTurns = true;
     const goal = { x: OX + 90, y: OY + 40 };
     // A doorway of the cell graph's route 3 m short of the point: walked to first, and while it is ahead the point is not rolled.
@@ -163,7 +267,7 @@ describe('a patrol walked on the real host\'s positions (self() the sent frame a
     void api.walkTo(mapCoordsText(goal), { within: 3, rolling: true, noDrops: true, z: 94 }).then((r) => { out = r; });
     let minToGoal = Infinity;
     for (let t = 0; t < 30_000 && !out; t += 100) {
-      host.t += 100; vi.advanceTimersByTime(100); host.physics(100); api.tick();
+      host.t += 100; vi.advanceTimersByTime(100); host.physics(100); api.tick(); position.frame();
       if (host.me.x + OX > door.x) passed = true;
       minToGoal = Math.min(minToGoal, Math.hypot(host.me.x + OX - goal.x, host.me.y + OY - goal.y));
       await vi.advanceTimersByTimeAsync(0);
