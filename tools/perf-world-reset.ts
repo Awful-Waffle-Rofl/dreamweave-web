@@ -22,7 +22,8 @@
  * crowd (the expectation minus the spawned counts).
  */
 import { loadScenario } from './lib/perf-scenario.ts';
-import { runLive } from './lib/perf-preflight.ts';
+import { runLive, type LockOpts, type PreflightOpts } from './lib/perf-preflight.ts';
+import { preflightPorts } from './perf-ablate.ts';
 import { settleAndGate } from './lib/population.ts';
 import { PROBE_SPAWN_WCIDS } from './lib/probe-spawns.ts';
 import { CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdTask, expectWithoutSpawn, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
@@ -101,16 +102,27 @@ async function crowdReset(name: string, sweep: boolean): Promise<number> {
   }
 }
 
+/**
+ * The preflight options for a reset: the busy-port list minus the ports this run itself needs, which are pre-started (perf-ablate's `preflightPorts`: the game
+ * server's AC_BASE port and the attached Edge's, from `--attach [endpoint]` or AC_ATTACH). Without it the default list flags the attached Edge's debugging port
+ * (9345) as busy and the preflight skips (exit 10, "port(s) already listening: 9345"): the morning crowd cleanup after the night of 2026-12-04, which runs while the
+ * night's Edge is still up. Run WITHOUT an attach setting, the port stays on the list, so a stranger's Edge there still skips the run.
+ */
+export function resetLiveOpts(args: string[] = argv, env: NodeJS.ProcessEnv = process.env): PreflightOpts & LockOpts {
+  return { ports: preflightPorts(args, env) };
+}
+
 async function main(): Promise<number> {
   const crowd = arg('--crowd');
   if (crowd) {
     loadScenario(crowd); // a bad name fails before the preflight and the lock
-    return runLive(() => crowdReset(crowd, argv.includes('--sweep')));
+    return runLive(() => crowdReset(crowd, argv.includes('--sweep')), resetLiveOpts());
   }
   const name = arg('--scenario');
   if (!name) { console.error('usage: perf-world-reset --scenario <name> [--radius m] [--timeout-s n] | --crowd <name> [--sweep]'); return 2; }
   loadScenario(name); // a bad name fails before the preflight and the lock
-  return runLive(reset);
+  return runLive(reset, resetLiveOpts());
 }
 
-main().then((c) => process.exit(c), (e) => { console.error(e); process.exit(2); });
+// Only as the entry point: a test imports `resetLiveOpts` without running a reset.
+if (process.argv[1] && /perf-world-reset\.ts$/.test(process.argv[1])) main().then((c) => process.exit(c), (e) => { console.error(e); process.exit(2); });
