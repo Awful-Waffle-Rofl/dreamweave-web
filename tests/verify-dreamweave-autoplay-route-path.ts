@@ -10,16 +10,19 @@
  *   objects), and past the vertex cap the bright part is kept and the dim tail cut.
  * - On the cell DAT (skipped without dats): the real hive tour's legs follow doorways.
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
 import { existsSync } from 'node:fs';
-import { cellStandPoint, loadCellGraph, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
+import { cellStandPoint, findRouteViaOutside, loadCellGraph, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
 import type { RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { dungeonTour } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
 import type { RouteRenderCtx } from '../packages/renderer/src/dreamweave/autoplay/routeRender.ts';
 import {
-  LEG_SAMPLE_M, RIBBON_BRIGHT_RGB, RIBBON_DIM_RGB, RIBBON_LIFT_M, RIBBON_MAX_PATH_VERTS, RIBBON_WIDTH_M, RibbonBuffers, RoutePathPlanner,
-  buildRibbon, cellGraphLegDeps, dungeonLeg, straightLeg, type LegDeps,
+  GRAPH_RETRY_MS, LEG_SAMPLE_M, RIBBON_BRIGHT_HEX, RIBBON_BRIGHT_RGB, RIBBON_DIM_RGB, RIBBON_LIFT_M, RIBBON_MAX_PATH_VERTS, RIBBON_WIDTH_M, RibbonBuffers, RoutePathPlanner,
+  buildRibbon, cellGraphLegDeps, dungeonKeyOf, dungeonLeg, straightLeg, type LegDeps,
 } from '../packages/renderer/src/dreamweave/autoplay/routePath.ts';
+import { PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts';
+import { updatePatrolRibbon } from '../packages/renderer/src/dreamweave/autoplay/patrolRibbonUpdate.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
 const P = (x: number, z: number, y = Number.NaN): RoutePoint => ({ x, y, z });
@@ -98,6 +101,26 @@ describe('cellGraphLegDeps on a hand-built graph', () => {
   });
 });
 
+describe('cellGraphLegDeps uses the walk\'s own route function', () => {
+  it('equals findRouteViaOutside with maxDrop 0 on the L graph', () => {
+    const g = ell();
+    const a = { x: 2, y: 8, z: 0 }, b = { x: 18, y: 18, z: 0 };
+    expect(cellGraphLegDeps(g).route(cid(1), a, cid(7), b)).toEqual(findRouteViaOutside(g, cid(1), a, cid(7), b, { maxDrop: 0 }));
+  });
+
+  it('a link that is only a counter opening is still followed (not the straight leg through the wall)', () => {
+    // C1 and C2 joined by a 0.6 m window (bottom 1, height 0.6): no body walks it, but "any opening beats none".
+    const g = ell();
+    const c1 = cid(1), c2 = cid(2);
+    const win = (a: number, b: number, nx: number): CellDoor => ({ a, b, at: { x: 10, y: 5, z: 1.3 }, normal: { x: nx, y: 0, z: 0 }, height: 0.6, bottom: 1 });
+    g.doors = new Map([[c1, [win(c1, c2, 1)]], [c2, [win(c2, c1, -1)]]]);
+    const a = P(2, 5, 0), b = P(18, 5, 0);
+    const leg = rows(dungeonLeg(a, b, { lbX: 0, lbY: 0, deps: cellGraphLegDeps(g) }));
+    expect(leg.some((r) => r[0] === 10 && r[2] === 5)).toBe(true);
+    expect(leg.length).toBe(3);
+  });
+});
+
 describe('RoutePathPlanner', () => {
   const ring = [P(0, 0), P(20, 0), P(20, 20), P(0, 20)];
 
@@ -141,15 +164,51 @@ describe('RoutePathPlanner', () => {
     expect(pl.legs.every((l) => l !== null)).toBe(true);
   });
 
-  it('with no graph yet, nothing is cached: the next sync looks again', () => {
+  it('a dungeon\'s key is its landblock: two cells of one landblock keep the legs, another landblock replans', () => {
+    expect(dungeonKeyOf(true, 0x039d0101)).toBe(dungeonKeyOf(true, 0x039d0105));
+    expect(dungeonKeyOf(true, 0x039d0101)).not.toBe(dungeonKeyOf(true, 0x039e0101));
+    expect(dungeonKeyOf(false, 0x039d0101)).toBe(-1);
+    const pl = new RoutePathPlanner();
+    const pts = [P(10, 10, 0), P(30, 10, 0)];
+    const ctx = () => ({ lbX: 0, lbY: 0, deps: { cellAt: () => 1, route: () => null } });
+    pl.sync(pts, dungeonKeyOf(true, 0x039d0101), ctx);
+    pl.step(1, 1000);
+    const legs = pl.legs;
+    expect(legs.every((l) => l !== null)).toBe(true);
+    pl.sync(pts, dungeonKeyOf(true, 0x039d0105), ctx);
+    expect(pl.legs).toBe(legs);
+    pl.sync(pts, dungeonKeyOf(true, 0x039e0101), ctx);
+    expect(pl.legs).not.toBe(legs);
+  });
+
+  it('a graph still streaming is looked for at most once a GRAPH_RETRY_MS (the loader reads the whole landblock)', () => {
+    const pl = new RoutePathPlanner();
+    const pts = [P(0, 0, 0), P(10, 10, 0)];
+    let calls = 0;
+    const none = () => { calls++; return null; };
+    pl.sync(pts, LB, none, 1000);
+    pl.sync(pts, LB, none, 1250);
+    pl.sync(pts, LB, none, 1999);
+    expect(calls).toBe(1);
+    pl.sync(pts, LB, none, 1000 + GRAPH_RETRY_MS);
+    expect(calls).toBe(2);
+    pl.sync(pts, LB, () => ({ lbX: 0, lbY: 0, deps: { cellAt: () => 1, route: () => null } }), 1000 + GRAPH_RETRY_MS + 10); // inside the new wait
+    expect(pl.step(0, 1000)).toBe(false);
+    expect(pl.legs.every((l) => l === null)).toBe(true);
+    pl.sync(pts, LB, () => ({ lbX: 0, lbY: 0, deps: { cellAt: () => 1, route: () => null } }), 1000 + 2 * GRAPH_RETRY_MS + 20);
+    pl.step(0, 1000);
+    expect(pl.legs.every((l) => l !== null)).toBe(true);
+  });
+
+  it('with no graph yet, nothing is cached: the next sync (after the wait) looks again', () => {
     const pl = new RoutePathPlanner();
     const pts = [P(0, 0, 0), P(10, 10, 0)];
     let graph: { lbX: number; lbY: number; deps: LegDeps } | null = null;
-    pl.sync(pts, LB, () => graph);
+    pl.sync(pts, LB, () => graph, 0);
     expect(pl.legs.every((l) => l === null)).toBe(true);
     expect(pl.step(0, 5)).toBe(false);
     graph = { lbX: 0, lbY: 0, deps: { cellAt: () => 1, route: () => null } };
-    pl.sync(pts, LB, () => graph);
+    pl.sync(pts, LB, () => graph, GRAPH_RETRY_MS);
     expect(pl.step(0, 1000)).toBe(false);
     expect(pl.legs.every((l) => l !== null)).toBe(true);
   });
@@ -210,6 +269,10 @@ describe('buildRibbon', () => {
   it('colours: bright vertices are the bright colour, dim the dim colour', () => {
     const b = new RibbonBuffers();
     buildRibbon(b, planned(ring), 1, flat(), 8, 0, 0.2);
+    // The bright colour is the ring's, colour-managed the way its material's is.
+    const ringColor = new THREE.MeshBasicMaterial({ color: RIBBON_BRIGHT_HEX }).color;
+    expect([...RIBBON_BRIGHT_RGB]).toEqual([ringColor.r, ringColor.g, ringColor.b]);
+    expect(RIBBON_BRIGHT_RGB[0]).toBeLessThan(0.498); // linear, not the sRGB triple
     for (let i = 0; i < b.count; i++) {
       const want = b.bright[i] ? RIBBON_BRIGHT_RGB : RIBBON_DIM_RGB;
       for (const k of [0, 3]) for (let c = 0; c < 3; c++) expect(b.color[i * 6 + k + c]).toBeCloseTo(want[c], 5);
@@ -245,7 +308,7 @@ describe('buildRibbon', () => {
     buildRibbon(b, planned(bad), 1, flat({ groundY: () => Number.NaN }), 8, 0, 0.2);
     for (const a of [b.position, b.color]) expect(a.every(Number.isFinite)).toBe(true);
     expect(buildRibbon(b, planned(ring), 1, flat(), Number.NaN, 0, 0)).toBe(0);
-    expect(buildRibbon(b, planned(ring), Number.NaN, flat({ groundY: () => null, feetY: 4 }), 8, 4, 0.2)).toBeGreaterThan(0);
+    expect(buildRibbon(b, planned(ring), Number.NaN, flat({ groundY: () => 0, feetY: 4 }), 8, 4, 0.2)).toBeGreaterThan(0);
     for (const a of [b.position, b.color]) expect(a.every(Number.isFinite)).toBe(true);
     expect(b.position.subarray(0, b.count * 6).some((x) => Number.isNaN(x))).toBe(false);
   });
@@ -271,17 +334,33 @@ describe('buildRibbon', () => {
     expect(b.count).toBeGreaterThan(4);
   });
 
-  it('a build allocates nothing: the buffers are the same objects and a second build overwrites the first', () => {
+  it('a second build overwrites the first in the same buffers, and constructs no typed array or buffer (a build allocates none)', () => {
     const b = new RibbonBuffers();
-    const arrays = [b.position, b.color, b.index, b.px, b.py, b.pz, b.bright];
     const pl = planned(ring);
     const v1 = buildRibbon(b, pl, 1, flat(), 8, 0, 0.2);
     const snap = Array.from(b.position.subarray(0, v1 * 3));
-    const v2 = buildRibbon(b, pl, 3, flat(), 0, 0, 12);
+    const names = ['Float32Array', 'Float64Array', 'Uint8Array', 'Uint16Array', 'Int32Array', 'ArrayBuffer'] as const;
+    const g = globalThis as unknown as Record<string, unknown>;
+    const originals = names.map((n) => g[n]);
+    let made = 0;
+    names.forEach((n, i) => { g[n] = new Proxy(originals[i] as new (...a: unknown[]) => object, { construct(t, args) { made++; return Reflect.construct(t, args); } }); });
+    let v2 = 0;
+    try { for (let k = 0; k < 50; k++) v2 = buildRibbon(b, pl, 3, flat(), 0, 0, 12); } finally { names.forEach((n, i) => { g[n] = originals[i]; }); }
+    expect(made).toBe(0);
     expect(v2).toBeGreaterThan(0);
     expect(Array.from(b.position.subarray(0, v1 * 3))).not.toEqual(snap);
-    expect([b.position, b.color, b.index, b.px, b.py, b.pz, b.bright]).toEqual(arrays);
-    arrays.forEach((a, i) => expect([b.position, b.color, b.index, b.px, b.py, b.pz, b.bright][i]).toBe(a));
+  });
+
+  it('where the terrain is not known the line ends, instead of floating at the feet\'s height', () => {
+    const b = new RibbonBuffers();
+    // Terrain known only west of x = 12: the bright part runs from x 8 to point 1 (x 20), so it is cut at x 12.
+    const v = buildRibbon(b, planned(ring), 1, flat({ groundY: (x) => (x < 12 ? 1 : null), feetY: 1 }), 8, 1, 0.2);
+    expect(v).toBeGreaterThan(0);
+    const p = path(b);
+    expect(p.every((q) => q.x < 12 + 1e-6)).toBe(true);
+    expect(p.every((q) => Math.abs(q.y - (1 + RIBBON_LIFT_M)) < 1e-4)).toBe(true);
+    // No terrain anywhere: nothing is drawn (one vertex is no line).
+    expect(buildRibbon(b, planned(ring), 1, flat({ groundY: () => null }), 8, 1, 0.2)).toBe(0);
   });
 
   it('the index buffer is two triangles per segment over (left, right) pairs', () => {
@@ -299,6 +378,68 @@ describe('buildRibbon', () => {
     expect(b.bright[0]).toBe(1);
     for (const a of [b.position, b.color]) expect(a.every(Number.isFinite)).toBe(true);
     expect(b.position.length).toBe(RIBBON_MAX_PATH_VERTS * 2 * 3);
+  });
+});
+
+describe('updatePatrolRibbon (main.ts\'s wiring)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const HLB = 0x039d0000;
+  const lbX = 0x03 * 192, lbY = 0x9d * 192;
+  const pts = [P(lbX + 2, lbY + 8, 0), P(lbX + 18, lbY + 18, 0), P(lbX + 12, lbY + 2, 0)];
+  const ctx = (): RouteRenderCtx => flat({ inDungeon: true, lbX, lbY, groundY: () => { throw new Error('floors are known'); } });
+  const input = (over: Record<string, unknown> = {}) => ({
+    route: pts, next: 1, inDungeon: true, dungeonCellId: HLB | 0x101, ctx: ctx(), feetX: 3, feetY: 0, feetZ: 9, graph: () => ell(), now: 0, ...over,
+  });
+
+  it('plans against the landblock key: a doorway crossing (a new cell id) keeps the planned legs; the ribbon is shown', () => {
+    const pl = new RoutePathPlanner();
+    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    const v = updatePatrolRibbon(pl, overlay, input(), 1000);
+    expect(v).toBeGreaterThan(0);
+    expect(overlay.ribbon.visible).toBe(true);
+    expect(overlay.ribbon.geometry.drawRange.count).toBe(((v >> 1) - 1) * 6);
+    const legs = pl.legs;
+    expect(legs.every((l) => l !== null)).toBe(true);
+    updatePatrolRibbon(pl, overlay, input({ dungeonCellId: HLB | 0x105, now: 250 }), 1000);
+    expect(pl.legs).toBe(legs);
+    updatePatrolRibbon(pl, overlay, input({ dungeonCellId: 0x039e0101, now: 500 }), 1000);
+    expect(pl.legs).not.toBe(legs);
+    overlay.dispose();
+  });
+
+  it('feet are x, y(height), z in the render frame: the ribbon starts there', () => {
+    const pl = new RoutePathPlanner();
+    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    updatePatrolRibbon(pl, overlay, input({ feetX: 3, feetY: 0, feetZ: 9 }), 1000);
+    const b = overlay.ribbonBuffers;
+    expect([b.px[0], b.pz[0]]).toEqual([3, 9]);
+    expect(b.py[0]).toBeCloseTo(RIBBON_LIFT_M, 4);
+    overlay.dispose();
+  });
+
+  it('an incomplete graph is asked for once a GRAPH_RETRY_MS, and nothing past the next point is drawn meanwhile', () => {
+    const pl = new RoutePathPlanner();
+    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    let asked = 0;
+    const slow = () => { asked++; return { ...ell(), complete: false } as CellGraph; };
+    for (let t = 0; t < 4; t++) updatePatrolRibbon(pl, overlay, input({ graph: slow, now: t * 250 }), 1000);
+    expect(asked).toBe(1);
+    expect(overlay.ribbonBuffers.count).toBe(2);
+    updatePatrolRibbon(pl, overlay, input({ graph: slow, now: GRAPH_RETRY_MS }), 1000);
+    expect(asked).toBe(2);
+    overlay.dispose();
+  });
+
+  it('outdoors the key is -1 whatever cell id main passes', () => {
+    const pl = new RoutePathPlanner();
+    const overlay = new PatrolMarkerOverlay(new THREE.Group());
+    const out = [P(0, 0), P(20, 0), P(20, 20)];
+    const mk = (cell: number) => input({ route: out, inDungeon: false, dungeonCellId: cell, ctx: flat(), graph: () => { throw new Error('no graph outdoors'); } });
+    updatePatrolRibbon(pl, overlay, mk(0x039d0101), 1000);
+    const legs = pl.legs;
+    updatePatrolRibbon(pl, overlay, mk(0x01020304), 1000);
+    expect(pl.legs).toBe(legs);
+    overlay.dispose();
   });
 });
 

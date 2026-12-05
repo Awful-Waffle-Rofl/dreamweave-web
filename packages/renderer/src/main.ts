@@ -260,7 +260,8 @@ import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
-import { RoutePathPlanner, buildRibbon, cellGraphLegDeps } from './dreamweave/autoplay/routePath.js';
+import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
+import { updatePatrolRibbon } from './dreamweave/autoplay/patrolRibbonUpdate.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
@@ -21740,12 +21741,10 @@ async function main() {
     };
     const count = routePointsToRender(patrolRoute, patrolNext, ctx, patrolScratch);
     patrolMarkers.setPoints(count === patrolScratch.length ? patrolScratch : patrolScratch.slice(0, count), 0);
-    patrolPath.sync(patrolRoute, inDungeon ? dungeonLandblockId >>> 0 : -1, () => {
-      const graph = patrolCellGraph?.(dungeonLandblockId);
-      return graph && graph.complete !== false ? { lbX, lbY, deps: cellGraphLegDeps(graph) } : null;
+    updatePatrolRibbon(patrolPath, patrolMarkers, {
+      route: patrolRoute, next: patrolNext, inDungeon, dungeonCellId: dungeonLandblockId, ctx, now,
+      feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null,
     });
-    patrolPath.step(patrolNext, 4);
-    patrolMarkers.showRibbon(buildRibbon(patrolMarkers.ribbonBuffers, patrolPath, patrolNext, ctx, playerWorldX, playerFeetY, playerWorldZ));
   }
   let questMarkersAt = 0;
   let questMarkersOn = false;

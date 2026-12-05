@@ -11,9 +11,10 @@
  *   a flat triangle ribbon of fixed world width in preallocated buffers (RibbonBuffers). Past RIBBON_MAX_PATH_VERTS path
  *   vertices the dim tail is cut off, never the bright part.
  */
+import * as THREE from 'three';
 import type { RoutePoint } from './controller.js';
 import type { RouteRenderCtx } from './routeRender.js';
-import { findRoute, floorsAt, type CellGraph, type Vec3 } from '../../agent/cellPath.js';
+import { findRouteViaOutside, floorsAt, type CellGraph, type Vec3 } from '../../agent/cellPath.js';
 
 /** Outdoor legs are sampled this often (metres), so the line follows the terrain. */
 export const LEG_SAMPLE_M = 2;
@@ -24,9 +25,22 @@ export const RIBBON_MAX_PATH_VERTS = 2048;
 /** The ribbon's width and how far it floats over the ground (metres). */
 export const RIBBON_WIDTH_M = 0.35;
 export const RIBBON_LIFT_M = 0.15;
-/** Linear RGB of the bright and the dim part (PatrolMarkerOverlay's ring colours). */
-export const RIBBON_BRIGHT_RGB: readonly [number, number, number] = [0.498, 0.914, 1];
-export const RIBBON_DIM_RGB: readonly [number, number, number] = [0.14, 0.4, 0.52];
+/** The bright part's colour is the next ring's; the dim part is a darker blue-green (sRGB hex, as a material's `color` takes it). */
+export const RIBBON_BRIGHT_HEX = 0x7fe9ff;
+export const RIBBON_DIM_HEX = 0x2a7a96;
+/**
+ * Their linear RGB, from THREE.Color (which converts sRGB hex to the linear working space, as the rings' materials do):
+ * vertex colours are not converted by three, so a raw sRGB triple would draw paler than the rings.
+ */
+const linear = (hex: number): readonly [number, number, number] => { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; };
+export const RIBBON_BRIGHT_RGB = linear(RIBBON_BRIGHT_HEX);
+export const RIBBON_DIM_RGB = linear(RIBBON_DIM_HEX);
+
+/** The planner's cache key for a dungeon: the LANDBLOCK of the live cell id (it changes at every doorway; the legs must not), -1 outdoors. */
+export const dungeonKeyOf = (inDungeon: boolean, cellOrLandblockId: number): number => (inDungeon ? (cellOrLandblockId & 0xffff0000) >>> 0 : -1);
+
+/** Least time between two tries at a cell graph that was still streaming (ms): loading one reads the whole landblock. */
+export const GRAPH_RETRY_MS = 1000;
 
 /** What leg planning needs of a dungeon's cell graph, in the graph's landblock frame. */
 export interface LegDeps {
@@ -36,7 +50,7 @@ export interface LegDeps {
   route(fromCell: number, from: Vec3, toCell: number, to: Vec3): ReadonlyArray<Vec3 & { feet?: number }> | null;
 }
 
-/** LegDeps over a real cell graph: the cell whose floor is under the point at its height, the walk's own search (maxDrop 0, body-sized openings). */
+/** LegDeps over a real cell graph: the cell whose floor is under the point at its height, the walk's own search (findRouteViaOutside, maxDrop 0). */
 export function cellGraphLegDeps(g: CellGraph): LegDeps {
   return {
     cellAt(p) {
@@ -47,7 +61,8 @@ export function cellGraphLegDeps(g: CellGraph): LegDeps {
       }
       return bestDz <= 1.5 ? best : null;
     },
-    route: (fc, from, tc, to) => findRoute(g, fc, from, tc, to, [], { maxDrop: 0, bodyOnly: true }),
+    // The walk's own search (host.route, with noDrops): body-sized openings first, then any opening, counter spots.
+    route: (fc, from, tc, to) => findRouteViaOutside(g, fc, from, tc, to, { maxDrop: 0 }),
   };
 }
 
@@ -102,6 +117,9 @@ export class RoutePathPlanner {
   legs: Array<Float64Array | null> = [];
   private dungeon: DungeonLegCtx | null = null;
   private dungeonKey = -1;
+  /** A dungeon's graph was not ready at the last sync: look again, but not before `retryAt`. */
+  private awaitingGraph = false;
+  private retryAt = 0;
 
   /** Whether `sync` would keep the cached legs. */
   private same(points: ReadonlyArray<RoutePoint>, dungeonKey: number): boolean {
@@ -112,21 +130,24 @@ export class RoutePathPlanner {
    * Sets the route. The legs are kept while the same array is passed with the same `dungeonKey` (-1 outdoors, else the
    * dungeon landblock id); a new route, or entering or leaving a dungeon, replans. `dungeon` is read only when a plan starts.
    */
-  sync(points: ReadonlyArray<RoutePoint>, dungeonKey: number, dungeon: () => DungeonLegCtx | null): void {
-    if (this.same(points, dungeonKey)) return;
+  sync(points: ReadonlyArray<RoutePoint>, dungeonKey: number, dungeon: () => DungeonLegCtx | null, now: number = performance.now()): void {
+    if (this.same(points, dungeonKey) && !this.awaitingGraph) return;
+    if (this.same(points, dungeonKey) && now < this.retryAt) return;
     this.points = points;
     this.dungeonKey = dungeonKey;
     const n = points.length;
     this.legs = new Array<Float64Array | null>(n >= 2 ? n : 0).fill(null);
     this.dungeon = null;
+    this.awaitingGraph = false;
     if (n < 2) return;
     if (dungeonKey < 0) {
       for (let i = 0; i < n; i++) this.legs[i] = straightLeg(points[i], points[(i + 1) % n]);
       return;
     }
     this.dungeon = dungeon();
-    // No graph yet (or one still streaming): draw no legs and look again at the next sync, rather than cache straight lines through walls.
-    if (!this.dungeon) this.dungeonKey = Number.NaN;
+    // No graph yet (or one still streaming): draw no legs and look again after GRAPH_RETRY_MS, rather than cache straight lines
+    // through walls or load the landblock four times a second.
+    if (!this.dungeon) { this.awaitingGraph = true; this.retryAt = now + GRAPH_RETRY_MS; }
   }
 
   /** Plans unplanned dungeon legs, the one the character is on (ending at `next`) first, for about `budgetMs`. Returns whether any is left. */
@@ -173,9 +194,13 @@ class RibbonBuilder {
   private ctx!: RouteRenderCtx;
   // The last converted vertex (render frame).
   private cx = 0; private cy = 0; private cz = 0; private cok = false;
+  /** The last converted vertex was finite in x, z but has no known ground (terrain not streamed there). */
+  private unresolved = false;
+  /** The line ended at an unresolved vertex: nothing more is added, so no segment floats at the feet's height. */
+  private stopped = false;
 
   run(b: RibbonBuffers, pl: RoutePathPlanner, next: number, ctx: RouteRenderCtx, fx: number, fy: number, fz: number): number {
-    this.b = b; this.ctx = ctx; b.count = 0;
+    this.b = b; this.ctx = ctx; b.count = 0; this.stopped = false; this.unresolved = false;
     const n = pl.legs.length;
     if (n < 2) return 0;
     const nx = ((Math.trunc(Number.isFinite(next) ? next : 0) % n) + n) % n;
@@ -234,16 +259,22 @@ class RibbonBuilder {
   private convPoint(ctx: RouteRenderCtx, gx: number, gy: number, gz: number): void {
     const x = ctx.inDungeon ? gx - ctx.lbX - ctx.offX : gx;
     const z = ctx.inDungeon ? gz - ctx.lbY - ctx.offY : gz;
-    const y = Number.isFinite(gy) ? gy : (Number.isFinite(x) && Number.isFinite(z) ? ctx.groundY(x, z) ?? ctx.feetY : Number.NaN);
+    const xzOk = Number.isFinite(x) && Number.isFinite(z);
+    let y = gy;
+    if (!Number.isFinite(y) && xzOk) { const g = ctx.groundY(x, z); y = g !== null && Number.isFinite(g) ? g : Number.NaN; }
     this.cx = x; this.cy = y + RIBBON_LIFT_M; this.cz = z;
-    this.cok = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
+    this.cok = xzOk && Number.isFinite(y);
+    this.unresolved = xzOk && !Number.isFinite(y);
   }
 
-  private pushC(bright: number): void { if (this.cok) this.push(this.cx, this.cy, this.cz, bright); }
+  private pushC(bright: number): void {
+    if (this.cok) this.push(this.cx, this.cy, this.cz, bright);
+    else if (this.unresolved) this.stopped = true;
+  }
 
   private push(x: number, y: number, z: number, bright: number): void {
     const b = this.b;
-    if (b.count >= RIBBON_MAX_PATH_VERTS || !Number.isFinite(x + y + z)) return;
+    if (this.stopped || b.count >= RIBBON_MAX_PATH_VERTS || !Number.isFinite(x + y + z)) return;
     const i = b.count++;
     b.px[i] = x; b.py[i] = y; b.pz[i] = z; b.bright[i] = bright;
   }
@@ -283,6 +314,6 @@ const builder = new RibbonBuilder();
  * vertex count (0 when there is nothing to draw). Allocates nothing. `ctx` is routeRender's (the same frame conversion).
  */
 export function buildRibbon(b: RibbonBuffers, planner: RoutePathPlanner, next: number, ctx: RouteRenderCtx, fx: number, fy: number, fz: number): number {
-  if (![fx, fy, fz].every(Number.isFinite)) return 0;
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) return 0;
   return builder.run(b, planner, next, ctx, fx, fy + RIBBON_LIFT_M, fz);
 }
