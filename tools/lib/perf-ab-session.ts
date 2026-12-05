@@ -11,8 +11,9 @@
  * This file is composition over merged, separately tested pieces (perf-scenario, perf-frame-recorder, perf-profile-lib, population, perf-pixels,
  * perf-preflight, game-session) plus the browser. The browser part (`liveSessionBody`) has no unit test: its first run is perf-ab's first live run, which the
  * orchestrator does. The runner around it (lock + preflight options per session, AC_BASE set and restored, errors) is tested through the `body` and `runLive` seams. The session URL is a pure,
- * tested function (`sessionGameUrl`). Verified live (2026-12-05, PR fix/perf-ab-build-session): a static production build loads game files through the DreamWeave import and enters the
- * world on the local stack, given `?debug=1` (see `sessionGameUrl`). `--serve dev` is the plan's fallback and is not implemented.
+ * tested function (`sessionGameUrl`). Verified live: on the night of 2026-12-04/05 a static production build, given `?debug=1` (see `sessionGameUrl`), loaded game files through the
+ * DreamWeave import, entered the world on the local stack and measured four candidates through this runner (night report 2026-12-05, kept under the
+ * owner's perf-lab nights folder, not in git). `--serve dev` is the plan's fallback and is not implemented.
  */
 import { type Page } from 'playwright';
 import { DEFAULT_MIN_ABS, comparable, fingerprint, readPopulationTask, settlePopulation, type Fingerprint } from './population.ts';
@@ -164,7 +165,9 @@ export interface SessionBodyArgs {
  * which is why perf-ablate and gfx-ab never needed the param). Without it the player DOES enter the world, but game-session's enterWorld and
  * importDreamWeaveFilesIfRequested wait for `window.__ac` that never appears: "never entered world within 360 s" on the first session, then "neither the
  * first-run screen nor window.__ac appeared within 120 s" on every later one (the perf-lab night of 2026-12-04 measured nothing). It goes BEFORE the user's
- * `--param`s so one can still override it.
+ * `--param`s so one can still override the URL text, but `--param debug=0` does NOT turn the globals off: the page's gate is
+ * `new URLSearchParams(search).has('debug')` (debugTools.ts), so the key's mere presence enables them whatever its value. There is no way to measure a
+ * static build without the globals, and none is needed: the dev server always had them, so both arms carry the same cost.
  */
 export async function sessionGameUrl(first: Pick<PerfScenario, 'pins'>, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): Promise<string> {
   const { gameUrl, paramArgs, withToolDiagnostics } = await import('./game-session.ts');

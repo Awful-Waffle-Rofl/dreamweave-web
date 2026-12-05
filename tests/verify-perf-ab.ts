@@ -1158,11 +1158,23 @@ describe('N1: the live runner restores AC_BASE, so every session excludes the sa
     expect(url.searchParams.getAll('debug')).toHaveLength(1);
   });
 
+  it('the session URL is the pre-debug URL (built by hand from the old inline code at a8c05bc9~1) with `debug=1` after diag and before the pins', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacct', AC_PASSWORD: 'perfpw' } as NodeJS.ProcessEnv;
+    const { degmul, renderAdapt } = SC[0].pins;
+    const old = `http://127.0.0.1:3290/?ace&bridge=ws://127.0.0.1:9090&account=perfacct&password=perfpw&cb=perf-ab&diag=1&degmul=${degmul}&renderAdapt=${renderAdapt}`;
+    const url = await sessionGameUrl(SC[0], env, []);
+    expect(url).toBe(old.replace('&diag=1&', '&diag=1&debug=1&'));
+    // The old URL is the new one with debug removed: nothing else moved or dropped (password and param order included).
+    expect(url.replace('&debug=1', '')).toBe(old);
+  });
+
   it('a --param after the tool params still wins (debug included), and diag=0 stays honoured', async () => {
     const env = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090' } as NodeJS.ProcessEnv;
     const url = new URL(await sessionGameUrl(SC[0], env, ['--param', 'diag=0', '--param', 'debug=0']));
     expect(url.searchParams.get('diag')).toBe('0');
     expect(url.searchParams.getAll('debug')).toEqual(['0']);
+    // The REAL effect: the page's own gate tests key presence, so `debug=0` still installs the globals. `--param debug=0` rewrites the URL text only.
+    expect(debugToolsEnabled(false, url.search, true)).toBe(true);
   });
 
   it('a body that throws is rethrown, and a preflight skip is a RunStop with the skip code', async () => {
