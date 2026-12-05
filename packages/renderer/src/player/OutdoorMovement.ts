@@ -644,8 +644,11 @@ export function precipiceStep(
 }
 
 /**
- * RELEASE.gdle-npc-use-teleport — a server MoveTo's forward motion, moved
- * through the same collided transitions as keyed movement. Retail moves every
+ * RELEASE.gdle-npc-use-teleport - a server MoveTo's forward motion at a constant
+ * speed, moved through the same collided transitions as keyed movement. With a
+ * motion table the local player's MoveTo walk is the sequence's offset instead
+ * (player/ServerMoveBody.ts); this carries the no-table fallback and the sticky
+ * step. Retail moves every
  * motion through CPhysicsObj::UpdateObjectInternal @ 005156b0
  * (UpdatePositionInternal, then transition(); a failed transition leaves the
  * frame where it was); MoveToManager::UseTime only issues the motion

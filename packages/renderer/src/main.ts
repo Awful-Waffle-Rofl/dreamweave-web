@@ -111,7 +111,7 @@ import { WavePrefetch, setWavePrefetch } from './audio/WavePrefetch.js';
 import { setAnimationPrefetch, storeAnimationPrefetch } from './animation/AnimationPrefetch.js';
 import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
-import { StepSmoother, updateLocalStepLag } from './animation/StepSmoother.js';
+import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
@@ -333,6 +333,7 @@ import { clearWieldOnContainIn, containInLeavesPlayer, removeItemLeavingPlayer }
 import { dropDeletedOwnedItem, releaseOwnedItem } from './player/deletedOwnedItem.js';
 import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
+import { serverMoveBodyStep, type MoveToDrive } from './player/ServerMoveBody.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
@@ -342,9 +343,9 @@ import { WORLD_SELECT_EVENT, isWorldSelectPress, releaseChatFocus, selectionAfte
 import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
 import { GameLoop } from './GameLoop.js';
-import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
+import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed as motionMaxSpeed } from './world/RemoteMotion.js';
-import { localSequenceStep, createLocalTurnOmega } from './player/LocalSequenceStep.js';
+import { createLocalSequenceStep, createLocalTurnOmega } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
 import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
@@ -3883,7 +3884,7 @@ async function main() {
   /** The body in the MoveToManager's frame (its host's position()). */
   const playerMovePoint = () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY });
   // The locomotion the MoveTo drives this frame (null = the player's own input).
-  let playerMoveToDrive: { forward: boolean; running: boolean; turn: 'left' | 'right' | null } | null = null;
+  let playerMoveToDrive: MoveToDrive | null = null;
   // The input CharacterAnimController reads: a server MoveTo's own while one drives, else the keys.
   const playerAnimInput = (): CameraController => (playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
   // ── Dungeon state ──
@@ -20532,16 +20533,13 @@ async function main() {
                     // offset its sequence produces each physics step (start /
                     // stop links included), as retail's UpdatePositionInternal
                     // moves it; the physics step advances the sequence, so the
-                    // object manager no longer does. A server MoveTo moves us
-                    // itself (below): the sequence still plays, its offset is
-                    // not applied.
+                    // object manager no longer does. A server MoveTo's
+                    // commands reach the same sequence (approachAnimInput), so
+                    // its walk moves the body the same way (ServerMoveBody).
                     const sequenced = playerAnimated;
                     // DreamWeave: attack and cast nodes do not move the body (owner ruling 2026-12-01).
                     wireActionRootMotion(isDreamWeave(), { localPlayer: sequenced.motionManager });
-                    cameraController.sequenceStep = (dt, st) => {
-                      const step = localSequenceStep(sequenced, dt, st, playerModel?.scale.z ?? 1);
-                      return step && playerMoveToDrive ? { x: 0, y: 0 } : step;
-                    };
+                    cameraController.sequenceStep = createLocalSequenceStep(sequenced, () => playerModel?.scale.z ?? 1);
                     cameraController.turnOmega = createLocalTurnOmega(sequenced.motionManager, animController!, playerAnimInput, () => playerMoveToDrive !== null);
                     cameraController.rootMotion = (st) => {
                       const pm = sequenced.motionManager;
@@ -21812,11 +21810,12 @@ async function main() {
       }
 
       // ── Server MoveTo / TurnTo (controllers/MoveToManager.ts) ──
-      // MoveToManager::UseTime steps the move; its motions move us: the
-      // forward command at its speed (RunForward: run_anim_speed × run rate,
-      // WalkForward: walk_anim_speed) along our heading, a turn at the turn
-      // cycle's omega × its speed. Manual movement input takes the controls
-      // back (the player's own motions carry CancelMoveTo).
+      // MoveToManager::UseTime steps the move and issues motion commands; the
+      // body moves by its sequence like any other motion (the substeps above:
+      // the walk cycle's root motion for the stance, run x run rate, start and
+      // stop links), a turn by the heading step below (PLAYER_TURN_OMEGA x its
+      // speed). Manual movement input takes the controls back (the player's own
+      // motions carry CancelMoveTo).
       // CommandInterpreter::UseTime @ 006b3bf0: the server's motions done and no
       // MoveTo running, held keys (or autorun) take control back — silently.
       cameraController.useTime(animController?.motionsPending ?? false, playerMoveTo?.isMovingTo() ?? false);
@@ -21828,31 +21827,28 @@ async function main() {
         // (LoseControlToServer turned autorun off).
         {
           playerMoveTo.useTime();
-          const st = playerMoveToMotion;
-          const forward = st.forward === MotionCommand.RunForward || st.forward === MotionCommand.WalkForward;
-          if (st.turn) cameraController.playerYaw += PLAYER_TURN_OMEGA * st.turnSpeed * physDt;
-          if (forward) {
-            const speed = (st.forward === MotionCommand.RunForward ? RUN_ANIM_SPEED : WALK_ANIM_SPEED) * st.forwardSpeed;
-            // Collided like keyed movement (OutdoorMovement.stepMoveToMotion).
-            const moved = stepMoveToMotion(
-              {
-                x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
-                inDungeon: playerInDungeon, airborne: isPlayerAirborne,
-                jumpVelocityX, jumpVelocityZ,
-                slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
-              },
-              cameraController.playerYaw, speed, physSteps, movementServices,
-            );
-            playerWorldX = moved.x;
-            playerWorldZ = moved.z;
+          // The turn here; the forward walk is the sequence's (the substeps above), the constant-speed walk only
+          // the fallback with no motion table yet (player/ServerMoveBody.ts).
+          const body = serverMoveBodyStep({
+            st: playerMoveToMotion,
+            sequenced: playerAnimated?.motionManager.activeMotionTable != null,
+            yaw: cameraController.playerYaw,
+            physDt,
+            state: {
+              x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
+              inDungeon: playerInDungeon, airborne: isPlayerAirborne,
+              jumpVelocityX, jumpVelocityZ,
+              slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+            },
+            steps: physSteps,
+            services: movementServices,
+          });
+          cameraController.playerYaw = body.yaw;
+          if (body.moved) {
+            playerWorldX = body.moved.x;
+            playerWorldZ = body.moved.z;
           }
-          if (forward || st.turn) {
-            playerMoveToDrive = {
-              forward,
-              running: st.forward === MotionCommand.RunForward,
-              turn: st.turn ? (st.turnSpeed >= 0 ? 'right' : 'left') : null,
-            };
-          }
+          playerMoveToDrive = body.drive;
         }
       }
 
@@ -22214,8 +22210,10 @@ async function main() {
         steps: seqPlayer?.takeSteps() ?? 0,
         phase: seqPlayer?.stepPhase ?? null,
         epoch: seqPlayer?.nodeEpoch,
-        sequenceDriven: !!seqPlayer && !frameStartAirborne && !isPlayerAirborne && !frameStartSliding
-          && slopeContact.velocity === null && playerMoveToDrive === null,
+        sequenceDriven: localStepSequenceDriven({
+          hasSequencePlayer: !!seqPlayer, airborneAtStart: frameStartAirborne, airborneAtEnd: isPlayerAirborne,
+          slidingAtStart: frameStartSliding, sliding: slopeContact.velocity !== null,
+        }),
         before: { x: prePhysicsPlayerX + frameCoastX, y: playerFeetY, z: prePhysicsPlayerZ + frameCoastZ },
         after: { x: playerWorldX, y: characterFeetY, z: playerWorldZ },
         dt: physDt,

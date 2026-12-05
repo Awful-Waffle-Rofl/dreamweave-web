@@ -721,9 +721,16 @@ export class CharacterAnimController {
     if (sideCmd) this._heldSubstate = 0;
     const turnCmd = input.isTurningLeft ? MotionCommand.TurnLeft : input.isTurningRight ? MotionCommand.TurnRight : 0;
     const fwdRuns = fwdCmd === MotionCommand.WalkForward ? (input.isForwardRunning ?? isRunning) : isRunning;
-    const fwd = MotionManager.adjustMotion(fwdCmd, 1.0, fwdRuns, this.runRate);
+    const fwdAdjusted = MotionManager.adjustMotion(fwdCmd, 1.0, fwdRuns, this.runRate);
+    // A server MoveTo's forward command carries its own speed (the interpreted state's forward_speed, adjust_motion's
+    // result: a melee charge sends 1.5 x the run rate): the sequence moves the body by it (approachAnimInput).
+    const fwd = fwdCmd === MotionCommand.WalkForward && input.moveToForwardSpeed !== undefined
+      ? { motion: fwdAdjusted.motion, speed: input.moveToForwardSpeed } : fwdAdjusted;
     const side = sideCmd ? MotionManager.adjustMotion(sideCmd, 1.0, isRunning, this.runRate) : null;
-    const turn = turnCmd ? MotionManager.adjustMotion(turnCmd, 1.0, isRunning, this.runRate) : null;
+    const turnAdjusted = turnCmd ? MotionManager.adjustMotion(turnCmd, 1.0, isRunning, this.runRate) : null;
+    // A server MoveTo's turn (an aux turn at a charge's speed 1.5, the run factor in) turns the body by its own speed
+    // (ServerMoveBody), so its animation plays at it too; the sign is already in the adjusted TurnRight speed.
+    const turn = turnAdjusted && input.moveToTurnSpeed !== undefined ? { motion: turnAdjusted.motion, speed: input.moveToTurnSpeed } : turnAdjusted;
 
     // The motion table decides which of them plays as the substate cycle
     // and which as modifiers, from its own history (MotionTableState).
