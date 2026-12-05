@@ -74,6 +74,9 @@ Read `NOTICE.md` for what this fork is and is not.
 - `tests/verify-test-suite-hygiene.ts` forbids NEW tests that read `packages/**/*.ts` source text (existing
   ones are grandfathered in `tests/source-grep-baseline.json`, which may only shrink). Source-pin tests are not
   available for new work: to make wiring in `main.ts` testable, extract the logic into a function and call it.
+- After moving code out of `main.ts` or `GameUI.ts`, run `tests/verify-orphan-imports-dropped.ts` locally before
+  pushing: it fails on any import the move left unused, and `tsc --noEmit` does not catch that
+  [obs dreamweave-web#227, CI test (1) on 14f02ba1].
 - `tests/verify-no-random-in-gameplay.ts` scans source lines for `Math.random`, so even a COMMENT containing
   that token trips it outside the approved directories.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it
