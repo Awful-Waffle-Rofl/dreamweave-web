@@ -11,6 +11,8 @@ import {
 } from '../../ui/MapMarkers.js';
 import { PIN_COLORS } from './pinPlacement.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
+import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
+import type { TrackerPin } from '../quests/questTracker.js';
 
 export interface PinsMapHost {
   /** DreamWeave edition with the pins feature on for this character. */
@@ -18,6 +20,10 @@ export interface PinsMapHost {
   entries(): readonly PinEntry[];
   /** Changes whenever the entries (or the feature flag) change; lets the per-frame refresh skip an unchanged store. */
   version(): number;
+  /** DreamWeave quest pin (questPin.ts effectiveQuestPin): null when none, hidden, disabled or untracked. Optional: absent means none. */
+  questPin?(): TrackerPin | null;
+  /** Changes whenever the quest pin (or the player's hide choice) changes. */
+  questPinVersion?(): number;
 }
 
 /** A pin's icon on the map panel, drawn as a square of this many pixels. */
@@ -44,10 +50,12 @@ export function mapPixelToPinCoords(area: MapMarkerArea, px: number, py: number,
   return { ns: round1(ns), ew: round1(ew) };
 }
 
-export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number }
+/** `pin`: a player pin (slot 1 to 5). `quest`: the quest pin's gold diamond (slot 0). `quest-x`: an unreachable quest target's X (slot 0). */
+export type PinMapMarkerKind = 'pin' | 'quest' | 'quest-x';
+export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number; kind?: PinMapMarkerKind }
 
 /** The pins the map panel draws: those not hidden or in another realm, at their landscape cell (an indoor pin at its landblock's outdoor cell). */
-export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement): PinMapMarker[] {
+export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement, questPin: TrackerPin | null = null): PinMapMarker[] {
   const out: PinMapMarker[] = [];
   for (const e of entries) {
     if (e.flags & (PinFlag.Hidden | PinFlag.OtherRealm)) continue;
@@ -56,6 +64,15 @@ export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea,
     if (!l) continue;
     const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);
     out.push({ slot: e.slot, colour: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!, label: e.label, x: at.x, y: at.y });
+  }
+  // The quest pin (the effective pin): a gold diamond, or an X at an unreachable target. A pin with no landscape cell draws nothing.
+  const kind = questPin ? questPinDecision(questPin, false, 0).map : null;
+  if (questPin && kind) {
+    const l = gidToLcoord(questPin.cellId) ?? getOutsideLcoord({ cell: questPin.cellId, x: questPin.x, y: questPin.y });
+    if (l) {
+      const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);
+      out.push({ slot: 0, colour: QUEST_PIN_COLOR, label: questPin.label, x: at.x, y: at.y, kind: kind === 'x' ? 'quest-x' : 'quest' });
+    }
   }
   return out;
 }
@@ -66,12 +83,22 @@ export function renderPinMapIcons(container: HTMLElement, origin: { left: number
   const doc = container.ownerDocument;
   for (const m of markers) {
     const el = doc.createElement('div');
-    el.dataset.pinMap = String(m.slot);
+    el.dataset.pinMap = m.kind && m.kind !== 'pin' ? m.kind : String(m.slot);
     Object.assign(el.style, {
       position: 'absolute', left: `${origin.left + m.x}px`, top: `${origin.top + m.y}px`,
       width: `${PIN_MAP_ICON_SIZE}px`, height: `${PIN_MAP_ICON_SIZE}px`, boxSizing: 'border-box',
       background: m.colour, border: '1px solid #000', borderRadius: '50%', pointerEvents: 'none',
     });
+    if (m.kind === 'quest') {
+      // A diamond, not a round player-pin dot.
+      Object.assign(el.style, { borderRadius: '1px', transform: 'rotate(45deg)' });
+    } else if (m.kind === 'quest-x') {
+      // An X: no fill, two crossed bars.
+      Object.assign(el.style, { background: 'transparent', border: '0', borderRadius: '0' });
+      el.textContent = 'X';
+      Object.assign(el.style, { color: m.colour, font: 'bold 12px/9px sans-serif', textAlign: 'center', textShadow: '0 0 2px #000, 0 0 2px #000' });
+    }
+    if (m.kind && m.kind !== 'pin' && m.label) el.title = m.label;
     container.appendChild(el);
   }
 }

@@ -1,0 +1,337 @@
+/**
+ * DreamWeave quest tracker feed, v1 wire (browser side, no UI).
+ *
+ * The contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
+ *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
+ *  - S2C 0x4457000D QuestTrackerUpdate: a 12-byte header, then a body by kind (0 Tracker, 1 Log, 2 Disabled);
+ *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op, u8 reserved, u16 page, string questId.
+ * ClientConnection delivers every message it does not know as a generic 'message' event
+ * ({ type: 'direct', opcode, payload } with the opcode consumed), so the parser takes the payload only.
+ *
+ * Every block and entry starts with a u16 length counting the bytes after it. The reader reads the fields it knows
+ * INSIDE that span and then skips to the end of it, so a later version may append fields to a tail.
+ *
+ * The payload is untrusted: every failure is a typed result, never a throw, and no read goes past the buffer or
+ * past the enclosing block. Pure: no DOM, no network, no clock.
+ */
+
+export const QUEST_TRACKER_SUBSCRIBE = 0x4457000c;
+export const QUEST_TRACKER_UPDATE = 0x4457000d;
+export const QUEST_TRACKER_REQUEST = 0x4457000e;
+export const QUEST_TRACKER_VERSION = 1;
+
+export const MAX_TRACKER_STEPS = 32;
+export const MAX_LOG_ENTRIES = 256;
+export const MAX_QUEST_ID_BYTES = 48;
+
+const HEADER_BYTES = 12;
+/** flags, tier, currentStep, reserved, availableAtUnix, then four empty strings. */
+const MIN_QUEST_BLOCK = 8 + 4 * 2;
+/** state, flags, text length. */
+const MIN_STEP = 4;
+/** mode, flags, cellId, xyz, realmId, then two empty strings. */
+const MIN_PIN = 20 + 2 * 2;
+/** flags, tier, levelMin, levelMax, availableAtUnix, then two empty strings. */
+const MIN_LOG_ENTRY = 10 + 2 * 2;
+export const NO_CURRENT_STEP = 0xff;
+
+export type QuestTier = 0 | 1 | 2 | 3;
+export type StepState = 'todo' | 'current' | 'done' | 'hidden';
+export type PinMode = 'beam' | 'indoor' | 'unreachable';
+
+export interface TrackerQuest {
+  hasQuest: boolean;
+  exclusive: boolean;
+  complete: boolean;
+  cooldown: boolean;
+  attributed: boolean;
+  guideMissing: boolean;
+  /** 0 none, 1 A (curated), 2 B (imported), 3 C (stub). */
+  tier: QuestTier;
+  /** Zero-based index into the steps; null when the wire says 0xFF (none). */
+  currentStep: number | null;
+  /** When the quest can be done again (server unix seconds); 0 none. */
+  availableAtUnix: number;
+  questId: string;
+  title: string;
+  wikiUrl: string;
+  attribution: string;
+}
+export interface TrackerStep {
+  state: StepState;
+  optional: boolean;
+  manual: boolean;
+  /** Present only when the Counter flag was set. */
+  counter: { have: number; need: number } | null;
+  /** Unsigned 32-bit wcid; present only when the Npc flag was set. */
+  npcWcid: number | null;
+  /** Empty for a Hidden step. */
+  text: string;
+}
+export interface TrackerPin {
+  mode: PinMode;
+  gated: boolean;
+  routeWaypoint: boolean;
+  otherRealm: boolean;
+  /** Unsigned 32-bit full cell id. */
+  cellId: number;
+  /** Landblock-local metres, as in pins-v1. */
+  x: number;
+  y: number;
+  z: number;
+  realmId: number;
+  label: string;
+  place: string;
+}
+export interface LogEntry {
+  primary: boolean;
+  started: boolean;
+  complete: boolean;
+  cooldown: boolean;
+  exclusive: boolean;
+  eligible: boolean;
+  tier: QuestTier;
+  /** 0 when the guide has none. */
+  levelMin: number;
+  levelMax: number;
+  availableAtUnix: number;
+  questId: string;
+  title: string;
+}
+
+export interface QuestTrackerTracker { version: 1; kind: 'tracker'; serverNowUnix: number; quest: TrackerQuest; steps: TrackerStep[]; pin: TrackerPin | null }
+export interface QuestTrackerLog { version: 1; kind: 'log'; serverNowUnix: number; page: number; pages: number; entries: LogEntry[] }
+export interface QuestTrackerDisabled { version: 1; kind: 'disabled'; serverNowUnix: number }
+export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled;
+
+export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count' | 'truncated' | 'entry' | 'utf8';
+export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
+export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
+
+export type QuestTrackerOp = 1 | 2 | 3 | 4;
+export const OP_TRACK = 1;
+export const OP_UNTRACK = 2;
+export const OP_RANDOM = 3;
+export const OP_LOG = 4;
+
+/** The C2S Subscribe body (without the opcode): u32 version, u32 flags 0, little-endian. */
+export function buildSubscribe(version = QUEST_TRACKER_VERSION): Uint8Array {
+  const b = new Uint8Array(8);
+  const v = new DataView(b.buffer);
+  v.setUint32(0, version >>> 0, true);
+  v.setUint32(4, 0, true);
+  return b;
+}
+
+/** Cuts a string to at most `maxBytes` of UTF-8 on a code point boundary and returns the bytes. */
+function utf8Truncated(s: string, maxBytes: number): Uint8Array {
+  const all = new TextEncoder().encode(s);
+  if (all.length <= maxBytes) return all;
+  let n = maxBytes;
+  while (n > 0 && (all[n] & 0xc0) === 0x80) n--; // never end in the middle of a character
+  return all.subarray(0, n);
+}
+
+/**
+ * The C2S Request body (without the opcode): u32 version, u8 op, u8 0, u16 page, u16 idLen, id bytes.
+ * `questId` is cut to 48 bytes on a code point boundary (the server does the same). `page` is clamped to a u16.
+ */
+export function buildRequest(op: QuestTrackerOp, page = 0, questId = ''): Uint8Array {
+  const id = utf8Truncated(questId, MAX_QUEST_ID_BYTES);
+  const b = new Uint8Array(10 + id.length);
+  const v = new DataView(b.buffer);
+  v.setUint32(0, QUEST_TRACKER_VERSION, true);
+  v.setUint8(4, op);
+  v.setUint8(5, 0);
+  v.setUint16(6, Number.isFinite(page) ? Math.min(0xffff, Math.max(0, Math.floor(page))) : 0, true);
+  v.setUint16(8, id.length, true);
+  b.set(id, 10);
+  return b;
+}
+
+const bad = (reason: QuestTrackerErrorReason, detail: string): { ok: false; error: QuestTrackerError } => ({ ok: false, error: { reason, detail } });
+const toTier = (n: number): QuestTier => (n >= 1 && n <= 3 ? (n as QuestTier) : 0);
+const STEP_STATES: StepState[] = ['todo', 'current', 'done', 'hidden'];
+const PIN_MODES: Record<number, PinMode> = { 1: 'beam', 2: 'indoor', 3: 'unreachable' };
+
+/** A bounded cursor: every read checks against `end`, and a failed read throws a Fail the parser turns into a result. */
+class Fail extends Error {
+  constructor(readonly reason: QuestTrackerErrorReason, readonly detail: string) { super(detail); }
+}
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+class Cursor {
+  pos: number;
+  constructor(private readonly dv: DataView, private readonly bytes: Uint8Array, start: number, readonly end: number, private readonly what: string) { this.pos = start; }
+  private need(n: number): void {
+    if (this.pos + n > this.end) throw new Fail('entry', `${this.what}: needs ${n} bytes at ${this.pos}, ${this.end - this.pos} remain`);
+  }
+  u8(): number { this.need(1); return this.dv.getUint8(this.pos++); }
+  u16(): number { this.need(2); const v = this.dv.getUint16(this.pos, true); this.pos += 2; return v; }
+  u32(): number { this.need(4); const v = this.dv.getUint32(this.pos, true); this.pos += 4; return v; }
+  f32(): number { this.need(4); const v = this.dv.getFloat32(this.pos, true); this.pos += 4; return v; }
+  str(): string {
+    const n = this.u16();
+    this.need(n);
+    let s: string;
+    try {
+      s = decoder.decode(this.bytes.subarray(this.pos, this.pos + n));
+    } catch {
+      throw new Fail('utf8', `${this.what}: invalid UTF-8`);
+    }
+    this.pos += n;
+    return s;
+  }
+}
+
+/** Reads a u16 length at `pos` and returns the span [start, end) after it, checked against the buffer. */
+function span(dv: DataView, bytes: Uint8Array, pos: number, min: number, what: string): { start: number; end: number } {
+  if (pos + 2 > bytes.length) throw new Fail('truncated', `${what}: missing length`);
+  const len = dv.getUint16(pos, true);
+  const start = pos + 2;
+  const end = start + len;
+  if (end > bytes.length) throw new Fail('truncated', `${what}: needs ${len} bytes, ${bytes.length - start} remain`);
+  if (len < min) throw new Fail('entry', `${what}: length ${len} below ${min}`);
+  return { start, end };
+}
+
+/** Parses an S2C QuestTrackerUpdate body (the bytes after the opcode). Never throws. */
+export function parseQuestTrackerUpdate(bytes: Uint8Array): QuestTrackerParse {
+  try {
+    return parse(bytes);
+  } catch (e) {
+    if (e instanceof Fail) return bad(e.reason, e.detail);
+    return bad('entry', `unexpected: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function parse(bytes: Uint8Array): QuestTrackerParse {
+  if (!(bytes instanceof Uint8Array)) return bad('too_short', 'not a byte array');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // The version is checked first whenever it is readable, so a future-version message shorter than the v1 header
+  // still reports 'version' rather than 'too_short'.
+  if (bytes.length >= 4) {
+    const version = dv.getUint32(0, true);
+    if (version !== QUEST_TRACKER_VERSION) return bad('version', `unsupported version ${version}`);
+  }
+  if (bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
+  const kindByte = dv.getUint8(4);
+  const count = dv.getUint16(6, true);
+  const serverNowUnix = dv.getUint32(8, true);
+  switch (kindByte) {
+    case 2:
+      return { ok: true, msg: { version: 1, kind: 'disabled', serverNowUnix } }; // bytes after the header are ignored
+    case 0:
+      if (count > MAX_TRACKER_STEPS) return bad('count', `count ${count} exceeds ${MAX_TRACKER_STEPS}`);
+      return { ok: true, msg: parseTracker(dv, bytes, count, serverNowUnix) };
+    case 1:
+      if (count > MAX_LOG_ENTRIES) return bad('count', `count ${count} exceeds ${MAX_LOG_ENTRIES}`);
+      return { ok: true, msg: parseLog(dv, bytes, count, serverNowUnix) };
+    default:
+      return bad('kind', `unknown kind ${kindByte}`);
+  }
+}
+
+function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerTracker {
+  let pos = HEADER_BYTES;
+
+  const qb = span(dv, bytes, pos, MIN_QUEST_BLOCK, 'quest block');
+  const q = new Cursor(dv, bytes, qb.start, qb.end, 'quest block');
+  const qflags = q.u8();
+  const tier = toTier(q.u8());
+  const cur = q.u8();
+  q.u8(); // reserved
+  const availableAtUnix = q.u32();
+  const quest: TrackerQuest = {
+    hasQuest: (qflags & 1) !== 0,
+    exclusive: (qflags & 2) !== 0,
+    complete: (qflags & 4) !== 0,
+    cooldown: (qflags & 8) !== 0,
+    attributed: (qflags & 16) !== 0,
+    guideMissing: (qflags & 32) !== 0,
+    tier,
+    currentStep: cur === NO_CURRENT_STEP ? null : cur,
+    availableAtUnix,
+    questId: q.str(),
+    title: q.str(),
+    wikiUrl: q.str(),
+    attribution: q.str(),
+  };
+  pos = qb.end; // skips any unknown tail of the quest block
+
+  const steps: TrackerStep[] = [];
+  for (let i = 0; i < count; i++) {
+    const sp = span(dv, bytes, pos, MIN_STEP, `step ${i}`);
+    const c = new Cursor(dv, bytes, sp.start, sp.end, `step ${i}`);
+    const state = STEP_STATES[c.u8()] ?? 'hidden'; // a state this reader cannot show is only a placeholder
+    const flags = c.u8();
+    const counter = (flags & 1) !== 0 ? { have: c.u16(), need: c.u16() } : null;
+    const npcWcid = (flags & 8) !== 0 ? c.u32() >>> 0 : null;
+    const text = c.str();
+    // A hidden step reveals nothing, whatever the bytes carried: blank text, no counter, no npc.
+    const hidden = state === 'hidden';
+    steps.push({
+      state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
+      counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
+    });
+    pos = sp.end;
+  }
+
+  // The pin block: a length of 0 means no pin and nothing follows; it is always sent after the steps.
+  if (pos + 2 > bytes.length) throw new Fail('truncated', 'pin block: missing length');
+  let pin: TrackerPin | null = null;
+  if (dv.getUint16(pos, true) !== 0) {
+    // The pin block is bounds-checked against the buffer (a length past the end is truncated), but anything wrong
+    // INSIDE it (a mode this reader does not know, a short block, bad UTF-8) costs only the pin: the block is
+    // skipped by its length and the quest and steps are kept.
+    const pb = span(dv, bytes, pos, 0, 'pin block');
+    try {
+      if (pb.end - pb.start >= MIN_PIN) pin = readPin(new Cursor(dv, bytes, pb.start, pb.end, 'pin block'));
+    } catch (e) {
+      if (!(e instanceof Fail)) throw e;
+    }
+  }
+  return { version: 1, kind: 'tracker', serverNowUnix, quest, steps, pin };
+}
+
+function readPin(c: Cursor): TrackerPin | null {
+  const mode = PIN_MODES[c.u8()];
+  const flags = c.u8();
+  const cellId = c.u32() >>> 0;
+  const x = c.f32();
+  const y = c.f32();
+  const z = c.f32();
+  const realmId = c.u16();
+  const label = c.str();
+  const place = c.str();
+  if (!mode) return null;
+  return { mode, gated: (flags & 1) !== 0, routeWaypoint: (flags & 2) !== 0, otherRealm: (flags & 4) !== 0, cellId, x, y, z, realmId, label, place };
+}
+
+function parseLog(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerLog {
+  if (bytes.length < HEADER_BYTES + 4) throw new Fail('truncated', 'log: missing page and pages');
+  const page = dv.getUint16(HEADER_BYTES, true);
+  const pages = dv.getUint16(HEADER_BYTES + 2, true);
+  let pos = HEADER_BYTES + 4;
+  const entries: LogEntry[] = [];
+  for (let i = 0; i < count; i++) {
+    const sp = span(dv, bytes, pos, MIN_LOG_ENTRY, `log entry ${i}`);
+    const c = new Cursor(dv, bytes, sp.start, sp.end, `log entry ${i}`);
+    const f = c.u8();
+    entries.push({
+      primary: (f & 1) !== 0,
+      started: (f & 2) !== 0,
+      complete: (f & 4) !== 0,
+      cooldown: (f & 8) !== 0,
+      exclusive: (f & 16) !== 0,
+      eligible: (f & 32) !== 0,
+      tier: toTier(c.u8()),
+      levelMin: c.u16(),
+      levelMax: c.u16(),
+      availableAtUnix: c.u32(),
+      questId: c.str(),
+      title: c.str(),
+    });
+    pos = sp.end;
+  }
+  return { version: 1, kind: 'log', serverNowUnix, page, pages, entries };
+}

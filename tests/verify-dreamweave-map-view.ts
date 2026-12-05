@@ -868,6 +868,8 @@ describe('MapView pins', () => {
         if (k === 'drawImage') return (...a: unknown[]) => { if (a.length === 5) order.push(`house:${a[3]}`); };
         if (k === 'arc') return (...a: unknown[]) => { order.push(`arc:${a[2]}`); };
         if (k === 'fill') return () => { order.push(`fill:${String(t.fillStyle)}`); };
+        if (k === 'moveTo') return () => { order.push('moveTo'); };
+        if (k === 'stroke') return () => { order.push(`stroke:${String(t.strokeStyle)}`); };
         return () => undefined;
       },
       set: (t, k: string, v) => { t[k] = v; style.fillStyle = t.fillStyle; return true; },
@@ -884,6 +886,26 @@ describe('MapView pins', () => {
     const flush = (): void => { const q = queue.splice(0); for (const cb of q) cb(); };
     return { view, canvas, order, flush, queue };
   }
+
+  it('mapView_questPin_drawsGoldDiamondAndX_notACircle', () => {
+    const diamond = orderedRig();
+    diamond.view.setPins([{ cell: CELL, color: '#ffd24a', label: 'Greeter', kind: 'quest' }]);
+    diamond.flush();
+    expect(diamond.order).toContain('fill:#ffd24a');
+    expect(diamond.order.some((o) => o.startsWith('arc:'))).toBe(false); // a diamond is a path, not an arc
+    expect(diamond.order.filter((o) => o === 'moveTo')).toHaveLength(1);
+    const x = orderedRig();
+    x.view.setPins([{ cell: CELL, color: '#ffd24a', label: 'Greeter', kind: 'quest-x' }]);
+    x.flush();
+    expect(x.order.some((o) => o.startsWith('arc:'))).toBe(false);
+    expect(x.order.some((o) => o.startsWith('fill:'))).toBe(false); // an X is stroked, never filled
+    expect(x.order).toContain('stroke:#ffd24a');
+    expect(x.order.filter((o) => o === 'moveTo')).toHaveLength(2);
+    const dot = orderedRig();
+    dot.view.setPins([PIN_A]);
+    dot.flush();
+    expect(dot.order.some((o) => o.startsWith('arc:'))).toBe(true);
+  });
 
   it('mapView_setPins_drawsAfterHouse_andHoverReportsLabel', () => {
     const { view, canvas, order, flush } = orderedRig();

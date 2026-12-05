@@ -7,7 +7,7 @@ import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { PinOp, type PinRequestArgs } from './pinWire.js';
-import { PINS_OFF_TEXT, PIN_SLOTS, pinSelectedTarget, pinsPanelActions, type PinsPanelRow } from './pinsPanelModel.js';
+import { PINS_OFF_TEXT, PIN_SLOTS, pinsPanelDefaultRight, pinSelectedTarget, pinsPanelActions, type PinsPanelRow } from './pinsPanelModel.js';
 
 export const PINS_PANEL_ROOT_ID = 'dw-pins-panel';
 const STYLE_ID = 'dw-pins-panel-style';
@@ -80,6 +80,9 @@ export class PinsPanel {
       const w = this.doc.defaultView;
       const c = clampWindowPosition(pos.x, pos.y, 290, 200, w?.innerWidth ?? 1024, w?.innerHeight ?? 768);
       root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.right = 'auto';
+    } else {
+      // No saved spot: clear of the quest tracker overlay's dock column (pinsPanelDefaultRight).
+      root.style.right = `${pinsPanelDefaultRight(this.doc.defaultView?.innerWidth ?? 1024)}px`;
     }
     // Keys typed in the rename field must not reach the game's key handlers.
     root.addEventListener('keydown', (e) => { if (isKeyboardField(e.target as Element | null)) e.stopPropagation(); });

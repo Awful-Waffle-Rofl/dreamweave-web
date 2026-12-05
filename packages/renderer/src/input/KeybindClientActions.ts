@@ -31,6 +31,15 @@ export function worldMapHiddenKeybindActions(dreamWeave: boolean): number[] {
   return dreamWeave ? [] : [WORLD_MAP_ACTION];
 }
 
+/** DreamWeave quest tracker (dreamweave/quests): Toggle quest tracker overlay, and Show/Hide quest log. Defaults Ctrl+K and Ctrl+J (EraKeymaps). */
+export const QUEST_TRACKER_ACTION = 0x1000f005;
+export const QUEST_LOG_ACTION = 0x1000f006;
+
+/** The quest tracker commands the Keyboard Config must not list outside DreamWeave (no dead-end UI), built like the pins one. */
+export function questTrackerHiddenKeybindActions(dreamWeave: boolean): number[] {
+  return dreamWeave ? [] : [QUEST_TRACKER_ACTION, QUEST_LOG_ACTION];
+}
+
 /** The UI input map (ClientUISystem::OnBeginCharacterSession's 0x10000009). */
 const UI_INPUT_MAP = 0x10000009;
 
@@ -51,6 +60,14 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     id: WORLD_MAP_ACTION, cls: ActionClass.UI, name: 'Show/Hide World Map',
     desc: 'Opens or closes the pop-out World Map window.',
   },
+  {
+    id: QUEST_TRACKER_ACTION, cls: ActionClass.UI, name: 'Toggle quest tracker',
+    desc: 'Shows or hides the quest tracker overlay (DreamWeave).',
+  },
+  {
+    id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest log',
+    desc: 'Opens or closes the quest log (DreamWeave).',
+  },
 ]);
 
 /** actionId → its input map, as ACTION_INPUT_MAP for the ActionMap's commands. */
@@ -59,6 +76,8 @@ export const CLIENT_ACTION_INPUT_MAP: Readonly<Record<number, number>> = Object.
   [PINS_PANEL_ACTION]: UI_INPUT_MAP,
   [PIN_TARGET_ACTION]: UI_INPUT_MAP,
   [WORLD_MAP_ACTION]: UI_INPUT_MAP,
+  [QUEST_TRACKER_ACTION]: UI_INPUT_MAP,
+  [QUEST_LOG_ACTION]: UI_INPUT_MAP,
 });
 
 /** The Keyboard Config rows for these commands, as KEYBIND_ACTION_ROWS. */

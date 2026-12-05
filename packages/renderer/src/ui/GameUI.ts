@@ -258,7 +258,7 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
-import { pinsHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
+import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
@@ -2654,6 +2654,8 @@ export class GameUI {
     active: () => !!this.pinsMap?.active(),
     entries: () => this.pinsMap?.entries() ?? [],
     version: () => this.pinsMap?.version() ?? 0,
+    questPin: () => this.pinsMap?.questPin?.() ?? null,
+    questPinVersion: () => this.pinsMap?.questPinVersion?.() ?? 0,
   };
   /** DreamWeave world pins: the pins the enhanced map draws now; main.ts passes a new list when the pin store changes. */
   private mapPinsNow: readonly MapPin[] = [];
@@ -25631,18 +25633,22 @@ export class GameUI {
 
   private pinMapOn: boolean | null = null;
   private pinMapVersion = -1;
+  private questPinMapVersion = -1;
   /** DreamWeave pins: re-draws the map's pin icons when the store changed (or `force`), removes them when the feature is off. Cheap when the map is closed. */
   refreshPinMapIcons(force = false): void {
     const box = this.mapPlayerMarker?.parentElement;
     if (!box || !isDreamWeave() || !this.pinsMap) return;
     const on = this.pinsMap.active();
     const version = this.pinsMap.version();
-    if (!force && on === this.pinMapOn && version === this.pinMapVersion) return;
+    const qVersion = this.pinsMap.questPinVersion?.() ?? 0;
+    if (!force && on === this.pinMapOn && version === this.pinMapVersion && qVersion === this.questPinMapVersion) return;
     this.pinMapOn = on;
     this.pinMapVersion = version;
-    if (!on) { clearPinMapIcons(box); return; }
+    this.questPinMapVersion = qVersion;
+    const questPin = this.pinsMap.questPin?.() ?? null;
+    if (!on && !questPin) { clearPinMapIcons(box); return; }
     const map = this.clientRules.mapPanel;
-    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(this.pinsMap.entries(), map.markerArea, map.placement));
+    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin));
   }
 
   /** The map picture missed a streamed file: load it again when files land (onStreamedFilesArrived). */
@@ -28880,6 +28886,7 @@ export class GameUI {
       keyboardHiddenActions(new Set([
         ...hiddenBy(FEATURE_KEYBIND_ACTIONS, this.eraUnsupported),
         ...pinsHiddenKeybindActions(isDreamWeave()), // DreamWeave world pins: no command without the feature
+        ...questTrackerHiddenKeybindActions(isDreamWeave()), // the quest tracker overlay and log: DreamWeave windows, same rule
         ...worldMapHiddenKeybindActions(isDreamWeave()), // the pop-out World Map is a DreamWeave window: same rule
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),
