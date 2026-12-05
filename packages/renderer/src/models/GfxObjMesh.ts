@@ -45,6 +45,12 @@ export interface GfxObjGeometry {
    * renderOrder to that order (EoL: 0x010008AA, 0x0100326E).
    */
   batchOrdered: boolean;
+  /**
+   * DreamWeave perf (dreamweave/perf/oneProgramMesh.ts attachReversed): the vertex arrays with a negated-normal copy of
+   * every vertex a double-sided triangle uses appended. Undefined until a one-program build asks; null when there is
+   * none to make. `positions` / `normals` / `uvs` above are views of the first vertices of these once it is set.
+   */
+  reversed?: import('../dreamweave/perf/oneProgramMesh.js').ReversedVertices | null;
 }
 
 /**

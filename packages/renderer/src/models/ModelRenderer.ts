@@ -4,9 +4,10 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import type { Surface } from '@ac/dat-parser/file-types/Surface.js';
 import { buildGfxObjGeometry, type GfxObjGeometry } from './GfxObjMesh.js';
-import { prepareSurfaceMesh, type MaterialFactory } from './MaterialFactory.js';
+import { prepareSurfaceMesh, surfaceDrawState, type MaterialFactory } from './MaterialFactory.js';
 import { LruMap } from '../utils/LruMap.js';
 import { DRAWING_SPHERE_KEY } from './RetailLighting.js';
+import { attachReversed, planOneProgram } from '../dreamweave/perf/oneProgramMesh.js';
 
 /**
  * ModelRenderer — converts GfxObj meshes into Three.js objects.
@@ -78,6 +79,13 @@ export class ModelRenderer {
      * still draw untextured surfaces.
      */
     buildingPass = false,
+    /**
+     * DreamWeave perf (oneProgramMesh.ts, `?oneprog=`): an opaque double-sided sub-mesh draws FrontSide with a
+     * reversed copy of each triangle, so a part's sub-meshes share one program. Off for everything but server objects,
+     * and only when the build has a texture or palette override: those builds make a fresh material per call, which is
+     * what keeps the draw order (oneProgramMesh.ts, order paragraph).
+     */
+    oneProgram = false,
   ): THREE.Group | null {
     const gfxObj = this.loadGfxObj(gfxObjId);
     if (!gfxObj) return null;
@@ -126,6 +134,35 @@ export class ModelRenderer {
     // geometry's axes (AC x, z, y — buildGfxObjGeometry's swizzle).
     const ds = (gfxObj.drawingBSP?.rootNode as { sphere?: { origin: { x: number; y: number; z: number }; radius: number } } | undefined)?.sphere;
     const drawingSphere = ds ? [ds.origin.x, ds.origin.z, ds.origin.y, ds.radius] : undefined;
+
+    // DreamWeave perf: one program for the opaque double-sided sub-meshes (null: nothing converts, build as before).
+    const unique = !!(textureOverrides || paletteColors);
+    const plan = oneProgram && !buildingPass
+      ? planOneProgram(geomData, gfxObj.surfaces, (id) => {
+        const surface = this.materialFactory.getSurface(id);
+        return surface !== null && !surfaceDrawState(surface.type).blend;
+      }, unique ? attachReversed(geomData) : null, unique)
+      : null;
+    if (plan) {
+      for (const sub of plan.subMeshes) {
+        const bufferGeom = new THREE.BufferGeometry();
+        if (drawingSphere) bufferGeom.userData[DRAWING_SPHERE_KEY] = drawingSphere;
+        const v = sub.reversed ? plan.vertices : geomData;
+        bufferGeom.setAttribute('position', new THREE.BufferAttribute(v.positions, 3));
+        bufferGeom.setAttribute('normal', new THREE.BufferAttribute(v.normals, 3));
+        bufferGeom.setAttribute('uv', new THREE.BufferAttribute(v.uvs, 2));
+        bufferGeom.setIndex(new THREE.BufferAttribute(new Uint16Array(sub.indices), 1));
+        const material = this.materialFactory.getMaterial(sub.surfaceId, undefined, textureOverrides, paletteColors, sub.frontSide, sub.clampUV, sub.split);
+        const mesh = new THREE.Mesh(bufferGeom, material);
+        mesh.userData.surfaceId = sub.surfaceId;
+        // Probe / test tag: this sub-mesh holds converted double-sided triangles.
+        if (sub.converted) mesh.userData.oneProgramConverted = true;
+        // The planner leaves a batch-ordered GfxObj alone (renderOrder base 0 here).
+        prepareSurfaceMesh(mesh, 0);
+        group.add(mesh);
+      }
+      return group;
+    }
 
     // Create a mesh per surface
     for (const [key, indices] of surfaceGroups) {

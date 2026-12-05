@@ -35,6 +35,7 @@ import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
+import { oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
@@ -4345,6 +4346,8 @@ export class ServerObjectManager {
       partChanges.size > 0 ? partChanges : undefined,
       perPartTextureOverrides.size > 0 ? perPartTextureOverrides : undefined,
       paletteColors,
+      false,
+      oneProgOn(),
     );
   }
 }
