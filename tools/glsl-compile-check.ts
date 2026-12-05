@@ -25,9 +25,10 @@ import {
   type BrowserChoice, type GlslPageResult, type GlslProgramProvider,
 } from './lib/glsl-check.ts';
 import { WATER_PROVIDER } from './lib/glsl-check-water.ts';
+import { OBJBATCH_PROVIDER } from './lib/glsl-check-objbatch.ts';
 
 /** Every program provider. A new Enhanced patch adds its own here. */
-export const PROVIDERS: readonly GlslProgramProvider[] = [WATER_PROVIDER];
+export const PROVIDERS: readonly GlslProgramProvider[] = [WATER_PROVIDER, OBJBATCH_PROVIDER];
 
 function isWsl(): boolean {
   try { return /microsoft/i.test(readFileSync('/proc/version', 'utf8')); } catch { return false; }

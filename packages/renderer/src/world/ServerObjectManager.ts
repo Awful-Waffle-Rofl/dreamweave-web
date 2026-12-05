@@ -37,6 +37,7 @@ import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
 import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
+import { enableProxyLayer, proxyLayerInUse } from '../dreamweave/perf/objectBatch/proxyLayer.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
@@ -2791,6 +2792,8 @@ export class ServerObjectManager {
     let closestObj: ServerObject | null = null;
     let closestDist = Infinity;
     const prefilter = pickPrefilterEnabled();
+    // Parts a BatchedMesh draws sit on the proxy layer (dreamweave/perf/objectBatch): the ray must see them. Skipped unless a batch exists.
+    if (proxyLayerInUse()) enableProxyLayer(raycaster);
 
     for (const obj of this.objects.values()) {
       if (!obj.mesh || !obj.mesh.visible) continue;
