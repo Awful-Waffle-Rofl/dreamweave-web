@@ -38,6 +38,7 @@ import type { SkyBakeSpec } from './skyBake.js';
 import { defaultMoonBakeDeps, runMoonBake, type MoonBakeDeps } from './moonBakeRunner.js';
 import { patchSkyFragment, type SkyPatchKind } from './shader.js';
 import { forgetPrograms } from '../programs.js';
+import { clearSkyLayer, setSkyLayer } from './patchStack.js';
 
 export const SKYDETAIL_HOOK_ID = 'skydetail';
 /** gfx-ab `fx:skydetail-probe`: every fragment of a patched dome or moon disc draws flat magenta (alpha kept). */
@@ -51,20 +52,19 @@ export const SUN_GFX_ID = 0x01001348;
 /** Apparent size of the moons relative to retail. */
 export const MOON_SCALE = 1.5;
 
-type CompileHook = THREE.Material['onBeforeCompile'];
-type KeyFn = THREE.Material['customProgramCacheKey'];
 type MapMaterial = THREE.Material & { map: THREE.Texture | null; dithering: boolean };
 
 /**
  * The uniforms one material's patched program reads. three.js runs onBeforeCompile only on a program-cache MISS, so a
  * material patched, restored and patched again keeps the uniform objects of its FIRST compile: these are made once per
- * material (a WeakMap, never per patch) and the installer writes every value into them each frame.
+ * material (a WeakMap, never per patch) and the installer writes every value into them each frame. A type alias, not an
+ * interface, so it is assignable to a SkyLayer's `Record<string, IUniform>`.
  */
-export interface SkyUniforms {
+export type SkyUniforms = {
   dwSkyOn: { value: number };
   dwSkyProbe: { value: number };
   dwSkyTexel: { value: THREE.Vector4 };
-}
+};
 
 const materialUniforms = new WeakMap<THREE.Material, SkyUniforms>();
 
@@ -162,10 +162,6 @@ export function discCentroid(mesh: THREE.Mesh, out = new THREE.Vector3()): THREE
 interface Patched {
   material: MapMaterial;
   kind: SkyPatchKind;
-  onBeforeCompile: CompileHook;
-  ownCompile: boolean;
-  customProgramCacheKey: KeyFn;
-  ownKey: boolean;
   dithering: boolean;
   map: THREE.Texture | null;
   uniforms: SkyUniforms;
@@ -229,10 +225,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
 
     const restoreMaterial = (p: Patched): void => {
       const m = p.material;
-      if (p.ownCompile) m.onBeforeCompile = p.onBeforeCompile;
-      else delete (m as { onBeforeCompile?: CompileHook }).onBeforeCompile;
-      if (p.ownKey) m.customProgramCacheKey = p.customProgramCacheKey;
-      else delete (m as { customProgramCacheKey?: KeyFn }).customProgramCacheKey;
+      clearSkyLayer(m, 'skydetail');
       m.dithering = p.dithering;
       m.map = p.map;
       p.uniforms.dwSkyOn.value = 0;
@@ -255,32 +248,24 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     };
 
     const patch = (m: MapMaterial, kind: SkyPatchKind): Patched => {
-      const own = (k: string): boolean => Object.prototype.hasOwnProperty.call(m, k);
       const uniforms = skyUniformsOf(m);
       const p: Patched = {
-        material: m, kind, onBeforeCompile: m.onBeforeCompile, ownCompile: own('onBeforeCompile'),
-        customProgramCacheKey: m.customProgramCacheKey, ownKey: own('customProgramCacheKey'),
+        material: m, kind,
         dithering: m.dithering, map: m.map, uniforms, seen: frame,
       };
       const img = m.map?.image as { width?: number; height?: number } | null | undefined;
       const w = img?.width || 128, h = img?.height || 128;
       uniforms.dwSkyTexel.value.set(1 / w, 1 / h, w, h);
-      const prevCompile = p.onBeforeCompile;
-      const prevKey = p.customProgramCacheKey;
-      const suffix = kind === 'dome' ? SKYDETAIL_DOME_KEY : SKYDETAIL_DISC_KEY;
-      m.onBeforeCompile = function (this: THREE.Material, shader, renderer) {
-        prevCompile.call(this, shader, renderer);
-        try {
-          shader.fragmentShader = patchSkyFragment(shader.fragmentShader, kind);
-          Object.assign(shader.uniforms, uniforms);
-        } catch (err) {
-          // Unpatched means retail: record why and draw the retail program.
-          lastError = err instanceof Error ? err.message : String(err);
-        }
-      };
-      m.customProgramCacheKey = function (this: THREE.Material) { return prevKey.call(this) + suffix; };
       if (kind === 'dome') m.dithering = true;
-      m.needsUpdate = true;
+      // The stack owns onBeforeCompile / customProgramCacheKey; setting the layer drops the programs (forgetPrograms).
+      setSkyLayer(m, {
+        id: 'skydetail',
+        suffix: kind === 'dome' ? SKYDETAIL_DOME_KEY : SKYDETAIL_DISC_KEY,
+        patch: (fs) => patchSkyFragment(fs, kind),
+        uniforms,
+        // Unpatched means retail: record why and draw the retail program.
+        onError: (err) => { lastError = err instanceof Error ? err.message : String(err); },
+      });
       patched.set(m, p);
       return p;
     };
