@@ -14,6 +14,8 @@ import { CHAT_TAB_STRIP_HEIGHT } from '../packages/renderer/src/dreamweave/ui/ch
 import { createSnapGuides } from '../packages/renderer/src/dreamweave/ui/snap/snapGuides.js';
 import { UI_LAYOUT_RESET_LABEL } from '../packages/renderer/src/dreamweave/ui/snap/snapLabels.js';
 import { SquareRadar, type SquareRadarDeps } from '../packages/renderer/src/ui/radar/SquareRadar.js';
+import { wireWindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/wireWindowSnap.js';
+import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { beginSnapDrag } from '../packages/renderer/src/dreamweave/ui/snap/snapDrag.js';
 import { TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
@@ -590,6 +592,60 @@ describe('DreamWeave UI snap: floaty chat title drag', () => {
     expect(chat).toEqual([1]);
   });
 
+  /** Real controller wired to the real GameUI, main chat bottom-left with window 2 stuck to its top edge. */
+  function wireMainChatLayout() {
+    const sent: Uint8Array[] = [];
+    const wire = wireWindowSnap({ gameUI: H.ui, hudContainer: H.ui.hudContainer, send: (b) => { sent.push(b); }, log: () => {} });
+    expect(H.ui.chatContainer).toBeTruthy();
+    wire.controller.onLayoutLoaded('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"2":{"to":"8","edge":"top","align":"left"}}}');
+    return { wire, sent };
+  }
+
+  it('I2: growing main chat through its resize border moves the window stuck to its top edge', () => {
+    const { wire } = wireMainChatLayout();
+    const chat = H.ui.chatContainer;
+    const y0 = parseInt(panel().style.top, 10);
+    const h0 = H.ui.mainChatRect().h;
+    expect(y0).toBe(H.ui.mainChatRect().y - parseInt(panel().style.height, 10));
+    const bar = H.win.document.createElement('div');
+    chat.appendChild(bar);
+    H.ui.wireFloatyWindowBorders({
+      handle: {
+        elements: new Map([[1, bar]]),
+        descs: new Map([
+          [ROOT, { properties: new Map([[63, { valueInt: 100 }], [61, { valueInt: 900 }], [62, { valueInt: 50 }], [60, { valueInt: 400 }]]) }],
+          [1, { type: 9, properties: new Map([[45, { valueBool: true }]]) }],
+        ]),
+      },
+      container: chat, windowId: 8, rootElId: ROOT, defaultW: 410, defaultH: h0,
+    });
+    bar.dispatchEvent(mouse('mousedown', 100, 600));
+    H.win.document.dispatchEvent(mouse('mousemove', 100, 500));
+    H.win.document.dispatchEvent(mouse('mouseup', 100, 500));
+    expect(H.ui.mainChatRect().h).toBe(h0 + 100);
+    expect(parseInt(panel().style.top, 10)).toBe(y0 - 100);
+    wire.teardown();
+  });
+
+  it('I2: maximizing and restoring main chat moves the window stuck to it and leaves the stored y as it was', () => {
+    const { wire } = wireMainChatLayout();
+    const persisted: Array<[number, unknown]> = [];
+    const orig = H.ui.persistFloatyWindowGeometry.bind(H.ui);
+    H.ui.persistFloatyWindowGeometry = (id: number, st: unknown) => { persisted.push([id, st]); orig(id, st); };
+    const y0 = parseInt(panel().style.top, 10);
+    const chatY0 = H.ui.mainChatRect().y;
+    H.ui.handleMainChatMaximize();
+    expect(H.ui.mainChatRect().y).toBeLessThan(chatY0);
+    expect(parseInt(panel().style.top, 10)).toBeLessThan(y0);
+    H.ui.handleMainChatMaximize();
+    expect(H.ui.mainChatRect().y).toBe(chatY0);
+    expect(parseInt(panel().style.top, 10)).toBe(y0);
+    // main chat's own geometry is written by the existing maximize path only (once per toggle), never by the snap hook
+    expect(persisted.filter(([id]) => id === 8)).toHaveLength(2);
+    expect(H.ui.storedWindowPosition(8)?.y).toBe(chatY0);
+    wire.teardown();
+  });
+
   it('drag: a move that nets to none cancels; with no hooks the drag still moves and persists', () => {
     const { hooks, calls } = fakeHooks();
     H.ui.windowSnap = hooks;
@@ -623,6 +679,7 @@ describe('createSnapGuides', () => {
     expect(line.style.left).toBe('1021px');
     expect(line.style.width).toBe('3px');
     expect(line.style.pointerEvents).toBe('none');
+    expect(line.style.zIndex).toBe(String(ZLayer.TOOLTIP));
     g.show([{ x: 0, y: 0, w: 3, h: 768 }, { x: 0, y: 765, w: 1024, h: 3 }]);
     expect(host.children).toHaveLength(2);
     g.clear();
@@ -787,6 +844,33 @@ describe('SquareRadar hook sites', () => {
       H.win.dispatchEvent(new H.win.Event('blur'));
       expect(calls.cancel).toEqual([14]);
       expect(parseInt(radar.root.style.left, 10)).toBeLessThanOrEqual(900 - 150);
+    } finally { proto.getContext = realCtx; }
+  });
+
+  it('I3: a radar drag that spans the session end changes nothing in the next session', () => {
+    const proto = H.win.HTMLCanvasElement.prototype;
+    const realCtx = proto.getContext;
+    proto.getContext = () => new Proxy({}, { get: () => () => ({ width: 0 }) });
+    try {
+      const ui: Any = H.ui;
+      ui.showGame();
+      const sent: Uint8Array[] = [];
+      const wire = wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: (b) => { sent.push(b); }, log: () => {} });
+      const TOP_RIGHT = '{"v":1,"windows":{"14":{"h":"right","v":"top","dx":0,"dy":0}}}';
+      wire.controller.onLayoutLoaded(TOP_RIGHT); // character A
+      const radar = ui.squareRadar;
+      radar.moveButton.dispatchEvent(mouse('mousedown', 500, 300));
+      H.win.document.dispatchEvent(mouse('mousemove', 300, 400));
+      wire.teardown(); // the connection drops mid-drag
+      H.win.document.dispatchEvent(mouse('mouseup', 300, 400));
+      sent.length = 0;
+      wire.onPlayerDescription(); // character B
+      wire.controller.onLayoutLoaded(TOP_RIGHT);
+      const side = radar.side;
+      expect(wire.controller.placeFor(14, side, side)).toEqual({ x: ui.hudLogicalWidth() - side, y: 0 });
+      const saves = sent.filter((b) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0, true) === 0x44570011);
+      expect(saves).toHaveLength(0);
+      wire.teardown();
     } finally { proto.getContext = realCtx; }
   });
 

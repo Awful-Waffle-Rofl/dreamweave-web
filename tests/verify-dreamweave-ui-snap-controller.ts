@@ -8,13 +8,13 @@ import type { Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel
 const S = { w: 1024, h: 768 };
 const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14":{"h":"right","v":"top","dx":0,"dy":0}}}';
 
-function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}) {
+function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}, screen = S) {
   const saves: string[] = [];
   const applied: Array<Map<number, { x: number; y: number }>> = [];
   const guides: Rect[][] = [];
   const cleared: number[][] = [];
   const deps: SnapControllerDeps = {
-    screen: () => S,
+    screen: () => screen,
     rects: () => new Map(Object.entries(rects).map(([k, v]) => [Number(k), v] as [number, Rect])),
     fallback: (id) => fallbacks[id] ?? null,
     applyPositions: (p) => { applied.push(new Map(p)); },
@@ -182,5 +182,65 @@ describe('SnapController', () => {
     t.c.teardown();
     expect(t.c.placeFor(14, 150, 150)).toBeNull();
     expect(t.c.loaded).toBe(false);
+  });
+
+  it('I1: a follower of a leader with no snap and no stored position follows the leader\'s live rect on a resize', () => {
+    const screen = { w: 1024, h: 768 };
+    const rects: Record<number, Rect> = {
+      10: { x: 714, y: 668, w: 310, h: 100 },
+      2: { x: 716, y: 566, w: 250, h: 100 },
+    };
+    const t = make(rects, {}, screen);
+    t.c.onLayoutLoaded(null);
+    // chat 2 is dropped on the toolbar's top edge: the intent is "to 10, top, left"
+    const dropped = t.c.drop(2, { x: 716, y: 566, w: 250, h: 100 }, false);
+    expect(JSON.parse(t.saves.at(-1)!).windows['2']).toMatchObject({ to: '10', edge: 'top', align: 'left' });
+    rects[2] = { ...dropped };
+    // the browser grows to 1280x720: the CSS-anchored toolbar moves, the stored position of 10 never existed
+    screen.w = 1280; screen.h = 720;
+    rects[10] = { x: 970, y: 620, w: 310, h: 100 };
+    t.applied.length = 0;
+    t.c.screenResized();
+    expect(t.applied.at(-1)?.get(2)).toEqual({ x: 970, y: 520 });
+  });
+
+  it('I2: resizing a snapped leader re-places the window stuck to it, and saves nothing', () => {
+    const t = make({ 8: { x: 0, y: 668, w: 410, h: 100 }, 2: { x: 0, y: 568, w: 250, h: 100 } });
+    t.c.onLayoutLoaded('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"2":{"to":"8","edge":"top","align":"left"}}}');
+    t.saves.length = 0;
+    t.applied.length = 0;
+    const at = t.c.adjustResize(8, { x: 0, y: 568, w: 410, h: 200 });
+    expect(at).toEqual({ x: 0, y: 568, w: 410, h: 200 });
+    expect(t.applied.at(-1)).toEqual(new Map([[2, { x: 0, y: 468 }]]));
+    expect(t.saves).toEqual([]);
+  });
+
+  it('I2: resizing a leader that has no snap of its own re-places its follower too', () => {
+    const t = make({ 10: { x: 714, y: 668, w: 310, h: 100 }, 2: { x: 714, y: 568, w: 250, h: 100 } });
+    t.c.onLayoutLoaded(null);
+    t.c.drop(2, { x: 716, y: 566, w: 250, h: 100 }, false);
+    t.applied.length = 0;
+    t.c.adjustResize(10, { x: 714, y: 568, w: 310, h: 200 });
+    expect(t.applied.at(-1)?.get(2)).toEqual({ x: 714, y: 468 });
+  });
+
+  it('I3: a drag that spans teardown changes nothing in the next session', () => {
+    const t = make({ 14: { x: 874, y: 0, w: 150, h: 150 } });
+    t.c.onLayoutLoaded(GOLDEN);
+    t.c.dragMove(14, { x: 600, y: 300, w: 150, h: 150 }, false);
+    t.c.teardown();
+    expect(t.c.isDragging(14)).toBe(false);
+    t.saves.length = 0;
+    t.guides.length = 0;
+    const out = t.c.drop(14, { x: 600, y: 300, w: 150, h: 150 }, true);
+    expect(out).toEqual({ x: 600, y: 300, w: 150, h: 150 });
+    t.c.dragMove(14, { x: 600, y: 300, w: 150, h: 150 }, false);
+    expect(t.c.isDragging(14)).toBe(false);
+    t.c.resetLayout();
+    expect(t.c.adjustResize(14, { x: 1, y: 2, w: 150, h: 150 })).toEqual({ x: 1, y: 2, w: 150, h: 150 });
+    t.c.begin();
+    t.c.onLayoutLoaded(GOLDEN);
+    expect(t.c.placeFor(14, 150, 150)).toEqual({ x: 874, y: 0 });
+    expect(t.saves).toEqual([]);
   });
 });

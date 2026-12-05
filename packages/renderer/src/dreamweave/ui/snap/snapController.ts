@@ -41,6 +41,8 @@ export class SnapController implements WindowSnapHooks {
   private touched = new Set<number>();
   private droppedBeforeLoad = false;
   private dragging = new Set<number>();
+  /** False between a teardown and the next begin(): a drag that spans the session end must not touch the next one. */
+  private active = true;
 
   constructor(private readonly deps: SnapControllerDeps) {}
 
@@ -55,10 +57,14 @@ export class SnapController implements WindowSnapHooks {
 
   private fallbacks(over?: Map<number, Pos>): Map<number, Pos> {
     const out = new Map<number, Pos>();
+    const rects = this.deps.rects();
     const want = new Set<number>();
     for (const [id, s] of this.layout.windows) { want.add(id); if (isFollow(s)) want.add(s.to); }
     for (const id of want) {
-      const p = this.deps.fallback(id);
+      // A leader with no snap of its own (the toolbar, the vitals, the power bar, the combat bar until moved) sits
+      // where the client put it: its live rect is the truth, a stored position may not exist.
+      const live = this.layout.windows.has(id) ? undefined : rects.get(id);
+      const p = live ? { x: live.x, y: live.y } : this.deps.fallback(id);
       if (p) out.set(id, p);
     }
     if (over) for (const [id, p] of over) out.set(id, p);
@@ -134,13 +140,18 @@ export class SnapController implements WindowSnapHooks {
     return out;
   }
 
+  /** A new session starts: the hooks act again (teardown made them inert). */
+  begin(): void { this.active = true; }
+
   dragMove(windowId: number, rect: Rect, altKey: boolean): void {
+    if (!this.active) return;
     this.dragging.add(windowId);
     if (altKey) { this.deps.showGuides([]); return; }
     this.deps.showGuides(detectSnap(windowId, rect, this.others(windowId), this.deps.screen(), this.layout).guides);
   }
 
   drop(windowId: number, rect: Rect, altKey: boolean): Rect {
+    if (!this.active) { this.deps.showGuides([]); return { ...rect }; }
     this.dragging.delete(windowId);
     const before = this.layout.windows.get(windowId);
     const res = altKey ? null : detectSnap(windowId, rect, this.others(windowId), this.deps.screen(), this.layout);
@@ -180,13 +191,25 @@ export class SnapController implements WindowSnapHooks {
     return false;
   }
 
+  /**
+   * The window is being resized to `rect`: returns the rect it should take (a snapped window keeps its edge) and
+   * re-places every window stuck to it, snapped or not, the way a drop does. Saves nothing.
+   */
   adjustResize(windowId: number, rect: Rect): Rect {
-    if (!this.layout.windows.has(windowId)) return { ...rect };
+    if (!this.active) return { ...rect };
+    const own = this.layout.windows.has(windowId)
+      ? this.resolve(
+        new Map([[windowId, { w: rect.w, h: rect.h }]]),
+        new Map([[windowId, { x: rect.x, y: rect.y }]]),
+      ).get(windowId)
+      : undefined;
+    const at: Rect = own ? { x: own.x, y: own.y, w: rect.w, h: rect.h } : { ...rect };
     const pos = this.resolve(
-      new Map([[windowId, { w: rect.w, h: rect.h }]]),
-      new Map([[windowId, { x: rect.x, y: rect.y }]]),
-    ).get(windowId);
-    return pos ? { x: pos.x, y: pos.y, w: rect.w, h: rect.h } : { ...rect };
+      new Map([[windowId, { w: at.w, h: at.h }]]),
+      new Map([[windowId, { x: at.x, y: at.y }]]),
+    );
+    this.deps.applyPositions(this.visibleOnly(pos, (id) => id === windowId || !this.followsChain(id, windowId)));
+    return at;
   }
 
   screenResized(): void {
@@ -194,6 +217,7 @@ export class SnapController implements WindowSnapHooks {
   }
 
   resetLayout(): void {
+    if (!this.active) return;
     const defaults = defaultLayout();
     this.layout = { windows: new Map(defaults.windows) };
     this.touched = new Set(SNAPPABLE_WINDOW_IDS);
@@ -206,6 +230,7 @@ export class SnapController implements WindowSnapHooks {
   isDragging(windowId: number): boolean { return this.dragging.has(windowId); }
 
   teardown(): void {
+    this.active = false;
     this.layout = { windows: new Map() };
     this.isLoaded = false;
     this.touched.clear();

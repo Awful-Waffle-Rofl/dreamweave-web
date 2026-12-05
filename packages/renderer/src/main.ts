@@ -9799,6 +9799,7 @@ async function main() {
   if (isDreamWeave()) {
     windowSnapWiring = wireWindowSnap({
       gameUI,
+      hudContainer: gameUI['hudContainer'],
       send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
       log: (text) => console.warn(`[AC] ${text}`),
     });

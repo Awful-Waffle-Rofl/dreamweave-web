@@ -30,14 +30,13 @@ function makeFixture(host: HTMLElement, rects: Map<number, Rect>) {
   const applied: Array<Map<number, Pos>> = [];
   const gameUI = {
     windowSnap: null as WindowSnapHooks | null,
-    hudContainer: host,
     snapWindowRects: () => new Map(rects),
     applySnapPositions: (p: ReadonlyMap<number, Pos>) => { applied.push(new Map(p)); },
     resetSnapWindowGeometry: (_ids: readonly number[]) => {},
     hudScreen: () => ({ ...SCREEN }),
     storedWindowPosition: (_id: number): Pos | null => null,
   };
-  const wiring = wireWindowSnap({ gameUI, send: (b) => { sent.push(b); }, log: (t) => { logs.push(t); } });
+  const wiring = wireWindowSnap({ gameUI, hudContainer: host, send: (b) => { sent.push(b); }, log: (t) => { logs.push(t); } });
   // The fake connection delivers to every listener, like aceConnection.on.
   const listeners: Array<(e: { type: string; data?: unknown }) => void> = [wiring.onConnectionEvent];
   const emit = (e: { type: string; data?: unknown }): void => { for (const l of listeners) l(e); };

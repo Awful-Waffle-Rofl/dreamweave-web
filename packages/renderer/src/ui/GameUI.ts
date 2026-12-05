@@ -2081,7 +2081,7 @@ export class GameUI {
   // DOM element references
   private screenContainer: HTMLDivElement;
   /** The HUD root (design-px space); the snap guide overlay is hosted here. */
-  hudContainer: HTMLDivElement;
+  private hudContainer: HTMLDivElement;
 
   // HUD element references — vitals cluster + indicator strip from
   // LayoutRenderer (CORE.5.b: EoL floaty windows, not the classic statusbar)
@@ -12234,6 +12234,9 @@ export class GameUI {
     this.chatHandle.setState(MAIN_CHAT_WINDOW.maximizeButtonId, r.buttonState);
     this.applyMainChatGeometry(r.rect);
     this.persistFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID, { x: r.rect.x, y: r.rect.y, w: r.rect.w, h: r.rect.h });
+    // Window snapping: windows stuck to main chat follow its new size. Only the followers move and are saved here;
+    // the hook's answer for main chat itself is not used (maximized is not part of the saved layout).
+    this.windowSnap?.adjustResize(MAIN_CHAT_WINDOW_ID, r.rect);
   }
 
   /** gmMainChatUI::m_Maximized — test/debug hook. */
@@ -12818,7 +12821,7 @@ export class GameUI {
       renderCoords: (canvas, text) => this.renderACTextToCanvas(canvas, text, AC_COLORS.white, 'center'),
       snapDrag: () => beginSnapDrag(this.windowSnap, RADAR_WINDOW_ID),
       onResize: (r) => this.windowSnap?.adjustResize(RADAR_WINDOW_ID, r) ?? null,
-      onDragAborted: () => { this.reclampFloatyWindowsToScreen(); this.windowSnap?.screenResized(); },
+      onDragAborted: () => this.replaceAfterAbortedDrag(),
     });
     this.squareRadar = radar;
     this.radarContainer = radar.root;

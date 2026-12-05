@@ -15,7 +15,9 @@ import { wireUiLayout, type UiLayoutSession } from './uiLayoutSession.ts';
 
 export interface WireWindowSnapDeps {
   gameUI: Pick<GameUI, 'snapWindowRects' | 'applySnapPositions' | 'resetSnapWindowGeometry' | 'hudScreen' | 'storedWindowPosition'>
-    & { windowSnap: WindowSnapHooks | null; hudContainer: HTMLElement };
+    & { windowSnap: WindowSnapHooks | null };
+  /** The HUD layer the guide bars are drawn in (GameUI keeps it private; main.ts passes `gameUI['hudContainer']`). */
+  hudContainer: HTMLElement;
   /** Sends one whole game message (opcode included). */
   send(bytes: Uint8Array): void;
   log(text: string): void;
@@ -36,7 +38,7 @@ export interface WindowSnapWiring {
 
 export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
   const { gameUI } = deps;
-  const guides = createSnapGuides(gameUI.hudContainer);
+  const guides = createSnapGuides(deps.hudContainer);
   // The session and the controller reference each other: the reply goes to the controller, its saves to the session.
   let controller: SnapController | null = null;
   const session = wireUiLayout({
@@ -59,7 +61,7 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
   controller = ctl;
   gameUI.windowSnap = ctl;
 
-  const attach = (): void => { if (gameUI.windowSnap !== ctl) gameUI.windowSnap = ctl; };
+  const attach = (): void => { ctl.begin(); if (gameUI.windowSnap !== ctl) gameUI.windowSnap = ctl; };
   const teardown = (): void => {
     session.teardown();
     ctl.teardown();
