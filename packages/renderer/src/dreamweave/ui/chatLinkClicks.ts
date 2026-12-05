@@ -1,5 +1,5 @@
 /**
- * Chat link clicks (chat-tabs T5): the hit rectangles each drawn chat line keeps, the ONE delegated
+ * Chat link clicks: the hit rectangles each drawn chat line keeps, the ONE delegated
  * click + mousemove listener a chat log carries, and the settable hook a coordinate click goes to.
  * No GameUI import: the host passes what a name click does. DreamWeave only - the host installs nothing in
  * another edition.

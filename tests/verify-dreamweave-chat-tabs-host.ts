@@ -1,5 +1,5 @@
 /**
- * DreamWeave chat tabs - T3a, the docked tab host (GameUI + chatTabs/strip.ts).
+ * DreamWeave chat tabs - the docked tab host (GameUI + chatTabs/strip.ts).
  *
  * Drives the real GameUI.renderHUD() with a layout-renderer double (the pattern of
  * verify-floaty-chat-windows.ts). A fresh happy-dom window and GameUI per test, so the code flag,
@@ -164,7 +164,7 @@ afterEach(() => {
 });
 
 describe('chat tabs host - the switch', () => {
-  it('the shipped code flag is on (T6): a fresh DreamWeave GameUI hosts the tabs, any other edition keeps the retail windows', async () => {
+  it('the shipped code flag is on: a fresh DreamWeave GameUI hosts the tabs, any other edition keeps the retail windows', async () => {
     expect(CHAT_TABS_ENABLED).toBe(true);
     const dw = await buildRig({ edition: 'dreamweave' }); // no flag override: the shipped constant
     expect(dw.ui.chatTabsFlag).toBe(true);
@@ -226,7 +226,7 @@ describe('chat tabs host - the mounted strip and logs', () => {
   it('hides the 1-4 buttons and keeps windows 2..5 closed', () => {
     for (let i = 0; i < 4; i++) expect(r.btn(i).style.display).toBe('none');
     for (const inst of r.ui.floatyChatInstances) expect(inst.panelEl.style.display).toBe('none');
-    // (The keyboard toggle pops a tab out since T3b: see verify-dreamweave-chat-tabs-popout.ts.)
+    // (The keyboard toggle pops a tab out: see verify-dreamweave-chat-tabs-popout.ts.)
   });
 
   it('stacks all five logs as siblings in 0x10000011; only the active one is visible (never display:none)', () => {
@@ -571,11 +571,11 @@ describe('chat tabs host - the mounted strip and logs', () => {
     expect(shownLen()).toBeLessThan(wide);
   });
 
-  it('a right click suppresses the browser menu and calls the T4 hook (no-op by default)', () => {
+  it('a right click suppresses the browser menu and calls the replaceable context-menu hook (the tab settings popup by default)', () => {
     const seen: Array<[string | number, number, number]> = [];
     const noop = new domWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 });
     r.tabEl('2').dispatchEvent(noop);
-    expect(noop.defaultPrevented).toBe(true); // default hook is a no-op, the menu is still suppressed
+    expect(noop.defaultPrevented).toBe(true); // the browser menu is suppressed whatever the hook does
     r.ui.onChatTabContextMenu = (id: string | number, x: number, y: number) => { seen.push([id, x, y]); };
     r.tabEl('3').dispatchEvent(new domWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 11, clientY: 22 }));
     expect(seen).toEqual([[3, 11, 22]]);

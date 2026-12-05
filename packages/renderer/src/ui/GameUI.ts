@@ -1584,7 +1584,7 @@ interface FloatyChatInstance {
   logHostEl: HTMLElement | null;
   indicatorEl: HTMLElement | null;
   open: boolean;
-  // CORE.3.d — persisted size (retail chat-window options 0x10000088/89)
+  // CORE.3.d - persisted size (retail chat-window options 0x10000088/89)
   // and custom title (option 0x1000008d); undefined = template defaults.
   w?: number;
   h?: number;
@@ -1593,7 +1593,7 @@ interface FloatyChatInstance {
   /** Removes listeners this instance put on a log that outlives it (Main's pop-out). */
   dispose?: () => void;
   appendLocalLine: (text: string, color: string) => void;
-  // CORE.3.d — per-window input history (each retail ChatInterface owns
+  // CORE.3.d - per-window input history (each retail ChatInterface owns
   // its own m_InputHistory; sharing the main buffer leaked recalls
   // across windows).
   historyState: ChatHistoryState;
@@ -2212,7 +2212,7 @@ export class GameUI {
   private chatTabCarry = new Map<number, { nodes: ChildNode[]; newText: boolean }>();
   /** Logs that already carry the hosted-scroll listener (a re-mount must not stack another). */
   private chatTabScrollWired = new WeakSet<HTMLElement>();
-  /** Right-click on a tab; T4 installs the popup here. */
+  /** Right-click on a tab; defaults to the tab settings popup (openChatTabPopup), replaceable by a test. */
   onChatTabContextMenu: ((id: ChatTabId, clientX: number, clientY: number) => void) | null = null;
   /** The strip's frame scheduler; a test replaces it with a manual queue. */
   chatTabsRequestFrame: (cb: () => void) => void = (cb) => {
@@ -17148,7 +17148,7 @@ export class GameUI {
   }
 
   /**
-   * Rename a tab (T4's popup). Tabs 1-4 rename their floaty window (title option 0x1000008d, so it follows the
+   * Rename a tab (the settings popup's name field). Tabs 1-4 rename their floaty window (title option 0x1000008d, so it follows the
    * character and shows in retail too); Main's name is stored the same way on window 8 (retail never reads
    * the title of window 8) plus the localStorage record. Empty or the default name clears the custom name.
    */

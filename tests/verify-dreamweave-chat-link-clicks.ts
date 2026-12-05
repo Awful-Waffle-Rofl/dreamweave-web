@@ -1,5 +1,5 @@
 /**
- * DreamWeave chat tabs - T5, clickable player names and coordinates in chat (GameUI + chatLinks.ts + chatLinkClicks.ts).
+ * DreamWeave chat tabs - clickable player names and coordinates in chat (GameUI + chatLinks.ts + chatLinkClicks.ts).
  *
  * Drives the real GameUI.renderHUD() (layout-renderer double, the pattern of verify-dreamweave-chat-tabs-host.ts) with
  * a synthetic ready bitmap font on the chat renderer and a recording 2D context, so a line is a real canvas with a real

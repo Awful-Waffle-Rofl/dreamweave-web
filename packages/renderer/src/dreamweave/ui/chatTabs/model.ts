@@ -8,7 +8,6 @@
  */
 import {
   FLOATY_CHAT_WINDOWS,
-  MAIN_CHAT_DEFAULT_FILTER,
   MAIN_CHAT_WINDOW_ID,
 } from '../../../ui/FloatyChatModel.js';
 
@@ -59,11 +58,6 @@ export function chatTabWindowId(id: ChatTabId): number {
 
 export function defaultTabName(id: ChatTabId): string {
   return id === 'main' ? 'Main' : String(id);
-}
-
-/** Default text-type filter (low dword) for a tab; imported, never copied. */
-export function defaultTabFilter(id: ChatTabId): number {
-  return id === 'main' ? MAIN_CHAT_DEFAULT_FILTER : FLOATY_CHAT_WINDOWS[id - 1].defaultFilter;
 }
 
 export function tabDisplayName(tab: ChatTab): string {

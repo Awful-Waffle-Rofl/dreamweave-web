@@ -53,11 +53,6 @@ export const MAIN_FLOATY_DEF: ChatFloatyDef = {
   defaultRect: { x: 260, y: 35, w: 250, h: 104 },
 };
 
-/** The floaty window definition of a tab (Main = MAIN_FLOATY_DEF). */
-export function floatyDefForTab(id: ChatTabId): ChatFloatyDef {
-  return id === 'main' ? MAIN_FLOATY_DEF : FLOATY_CHAT_WINDOWS[id - 1];
-}
-
 /** The tab a floaty definition index belongs to (0 = Main). */
 export function tabIdForFloatyIndex(index: number): ChatTabId {
   return index === 0 ? 'main' : (index as 1 | 2 | 3 | 4);

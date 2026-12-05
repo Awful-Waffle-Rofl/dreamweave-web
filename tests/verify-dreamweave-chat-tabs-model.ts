@@ -9,7 +9,6 @@ import {
   applyRecord,
   chatTabsStorageKey,
   createChatTabsState,
-  defaultTabFilter,
   defaultTabName,
   dock,
   loadChatTabsRecord,
@@ -28,6 +27,7 @@ import {
   type ChatTabsState,
   type ChatTabsStorage,
 } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
+import { MAIN_FLOATY_DEF } from '../packages/renderer/src/dreamweave/ui/chatTabs/popout.js';
 import {
   FLOATY_CHAT_WINDOWS,
   MAIN_CHAT_DEFAULT_FILTER,
@@ -49,10 +49,10 @@ describe('tab table and defaults', () => {
   it('floaty window ids agree with FLOATY_CHAT_WINDOWS', () => {
     for (const w of FLOATY_CHAT_WINDOWS) expect(CHAT_TAB_WINDOW_IDS[String(w.index)]).toBe(w.windowId);
   });
-  it('default names and filters come from the floaty model', () => {
+  it('default names come from the tab ids, and the Main pop-out definition carries Main\'s default filter', () => {
     expect(CHAT_TAB_IDS.map(defaultTabName)).toEqual(['Main', '1', '2', '3', '4']);
-    expect(defaultTabFilter('main')).toBe(MAIN_CHAT_DEFAULT_FILTER);
-    for (const w of FLOATY_CHAT_WINDOWS) expect(defaultTabFilter(w.index as 1 | 2 | 3 | 4)).toBe(w.defaultFilter);
+    expect(MAIN_FLOATY_DEF.defaultFilter).toBe(MAIN_CHAT_DEFAULT_FILTER);
+    expect(MAIN_FLOATY_DEF.defaultTitle).toBe('Main');
   });
   it('starts all docked, main active, no counts', () => {
     const s = fresh();

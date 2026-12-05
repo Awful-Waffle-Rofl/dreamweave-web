@@ -1,5 +1,5 @@
 /**
- * chat-tabs T2 - link layout. Part 1 pins renderWrappedRunsToCanvas's output (canvas size + every drawn segment's
+ * Chat links - link layout. Part 1 pins renderWrappedRunsToCanvas's output (canvas size + every drawn segment's
  * text / x / y / colour) to values captured from origin/main's implementation BEFORE layoutWrappedRuns existed, so
  * the extraction is proven no-behaviour-change against the old code, not against itself. Part 2 covers the span
  * detection (senderLinkSpan, coordLinks), the underlined run split, the per-run rects and linkAt.

@@ -1,5 +1,5 @@
 /**
- * DreamWeave chat tabs - T4, the right-click "Tab settings" popup and its sync with the Options panel's Chat tab.
+ * DreamWeave chat tabs - the right-click "Tab settings" popup and its sync with the Options panel's Chat tab.
  *
  * Drives the real GameUI.renderHUD() with a layout-renderer double (pattern of verify-dreamweave-chat-tabs-popout.ts)
  * and the real renderOptionsPanel. Covered: right click opens at the tab and stays on screen; the popup's rows;

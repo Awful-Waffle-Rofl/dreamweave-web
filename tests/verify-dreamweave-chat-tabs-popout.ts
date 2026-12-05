@@ -1,5 +1,5 @@
 /**
- * DreamWeave chat tabs - T3b, pop-out + persistence (GameUI + chatTabs/popout.ts).
+ * DreamWeave chat tabs - pop-out + persistence (GameUI + chatTabs/popout.ts).
  *
  * Drives the real GameUI.renderHUD() with a layout-renderer double (the pattern of
  * verify-dreamweave-chat-tabs-host.ts) and a fresh happy-dom window per rig.

@@ -599,11 +599,11 @@ export class ACFontRenderer {
    * canvas's own pixels (scale and outline padding applied), so a hit test on them matches what was drawn.
    */
   renderWrappedRunsToCanvasWithLayout(runs: ReadonlyArray<WrappedRun>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): { canvas: HTMLCanvasElement; layout: WrappedRunsLayout } {
-    // CORE.17.s.a - the row pitch is the font's maxCharHeight and nothing
+    // CORE.17.s.a — the row pitch is the font's maxCharHeight and nothing
     // more: Glyph::SetFont @ 004749a0 gives every glyph m_height =
     // Font::maxCharHeight, GlyphList::Recalculate @ 00473800 closes each
     // line with m_nLineHeight = its tallest glyph, and UIElement_Text::
-    // DrawSelf @ 00467aa0 advances y by that line height (no leading - the
+    // DrawSelf @ 00467aa0 advances y by that line height (no leading — the
     // former "+2px line spacing" made 16px chat rows 18px, 4 rows in the
     // 73px log where retail fits 4 full + a clipped fifth).
     const lineHeight = this.lineHeight;

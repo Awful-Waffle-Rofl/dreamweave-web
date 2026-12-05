@@ -1,5 +1,5 @@
 /**
- * Chat links (chat-tabs T2): which spans of a chat line are clickable (a player's name, a coordinate pair),
+ * Chat links: which spans of a chat line are clickable (a player's name, a coordinate pair),
  * the underlined runs they draw as, and the hit-test over the rectangles ACFontRenderer.layoutWrappedRuns
  * reports for them. Pure: no DOM, no click wiring (that is the host's job).
  */
