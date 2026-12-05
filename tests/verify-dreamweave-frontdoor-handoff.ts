@@ -13,10 +13,11 @@ import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/
 import { createFrontDoor, SESSION_WATCHDOG_MS, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import {
   ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, doorBannerText, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor, REFRESH_DELAY_MS,
-  type EngineSlot, type HandoffDoor, type HandoffLogin,
+  type EngineSlot, type HandoffDoor, type HandoffLogin, type LeaveOptions,
 } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
 import { PROXY_REFUSED_HINT, DAT_MISMATCH_HINT } from '../packages/renderer/src/session/AccountBoot.js';
 import { ACCOUNT_ONLINE_ELSEWHERE_HINT } from '../packages/renderer/src/launcher/worldDirectory.js';
+import { STATUS_ONLINE_MS, STATUS_RETRY_MS } from '../packages/renderer/src/dreamweave/frontdoor/serverStatus.js';
 import { WorldReporter, type WorldEvent } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { WorldSession } from '../packages/renderer/src/dreamweave/worldSession.js';
 import { HANDOFF_COPY, SELECT_COPY } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
@@ -70,7 +71,8 @@ class FakeDoor implements HandoffDoor {
   resumes: Array<string | null> = [];
   idleGate: Promise<void> = Promise.resolve();
   suspend() { this.calls.push('suspend'); }
-  resume(o: { notice: string | null }) { this.calls.push('resume'); this.resumes.push(o.notice); }
+  causes: Array<string | undefined> = [];
+  resume(o: { notice: string | null; cause?: string }) { this.calls.push('resume'); this.resumes.push(o.notice); this.causes.push(o.cause); }
   async refresh() { this.calls.push('refresh'); }
   idle() { return this.idleGate; }
   dispose() { this.calls.push('dispose'); }
@@ -476,8 +478,8 @@ describe('a lost connection or an ended account session in the world goes back t
     });
 
     it('routeLossToDoor sets it for every in-world loss, account-level or not, and not before the world', async () => {
-      const seen: Array<[string, boolean | undefined]> = [];
-      const steps = { recordEnd: () => undefined, leave: (why: string, _b: string, opts?: { noRelist?: boolean }) => { seen.push([why, opts?.noRelist]); } };
+      const seen: Array<[string, boolean | undefined, string | undefined]> = [];
+      const steps = { recordEnd: () => undefined, leave: (why: string, _b: string, opts?: { noRelist?: boolean; cause?: string }) => { seen.push([why, opts?.noRelist, opts?.cause]); } };
       const inW = await inWorld();
       routeLossToDoor(inW.h, { text: 'x', account: false }, steps);
       routeLossToDoor(inW.h, { text: 'x', account: true }, steps);
@@ -487,7 +489,8 @@ describe('a lost connection or an ended account session in the world goes back t
       ask(pre.h);
       await pre.clock.advance(0);
       routeLossToDoor(pre.h, { text: 'x', account: false }, steps);
-      expect(seen).toEqual([['connection_lost', true], ['account_ended', true], ['refused', undefined]]);
+      // Only a connection loss carries the banner cause: an account-level end is not "the server went away".
+      expect(seen).toEqual([['connection_lost', true, 'connection_lost'], ['account_ended', true, undefined], ['refused', undefined, undefined]]);
     });
 
     it('no silent reload on that route: a pending update waits for the next break', () => {
@@ -577,7 +580,9 @@ class FakeLookPreview implements LookPreviewLike {
 }
 const listed = (): ListOutcome => ({ kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [slotOf(AERIN, 'Aerin Vale'), slotOf(TALMOR, "Tal'mor")], summaries: null });
 
-async function doorRig(o: { gateList?: boolean; hangFrom?: number } = {}) {
+async function doorRig(o: { gateList?: boolean; hangFrom?: number; status?: boolean } = {}) {
+  /** The relay's answer to the door's status poller (o.status); change `server` between polls. */
+  const status = { server: 'online', polls: 0 };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
   const doc = win.document as Document;
@@ -600,6 +605,12 @@ async function doorRig(o: { gateList?: boolean; hangFrom?: number } = {}) {
     creator: { loadCatalog: () => new Promise(() => undefined), create: async () => ({ kind: 'error' as const, message: 'unused' }) },
     selectPreview: () => { const p = new FakeLookPreview(); previews.push(p); return p; },
     onPlay: h.onPlay,
+    serverStatus: o.status ? {
+      url: 'https://relay.test/relay/status',
+      fetch: async () => { status.polls++; return { status: 200, ok: true, json: async () => ({ server: status.server }) }; },
+      setTimeout: clock.setTimer, clearTimeout: clock.clearTimer, now: clock.now,
+      visibility: { hidden: () => false, onChange: () => () => undefined },
+    } : null,
   });
   h.attach(door);
   door.markFilesReady();
@@ -613,7 +624,7 @@ async function doorRig(o: { gateList?: boolean; hangFrom?: number } = {}) {
   await signIn();
   const q = <E extends Element = HTMLElement>(sel: string): E => { const e = doc.querySelector<E>(sel); if (!e) throw new Error(`no ${sel}`); return e; };
   const card = (name: string): HTMLButtonElement => [...doc.querySelectorAll<HTMLButtonElement>('.dwfs-card')].find((b) => b.querySelector('.dwfs-card-name')!.textContent === name)!;
-  return { win, doc, door, h, clock, lists, listEnds, listStarts, previews, q, card, signIn, watchdogs, releaseList: () => releaseList() };
+  return { win, doc, door, h, clock, lists, listEnds, listStarts, previews, q, card, signIn, watchdogs, status, releaseList: () => releaseList() };
 }
 
 describe('the door\'s ACE session gate (no two sessions of one account ever overlap)', () => {
@@ -926,5 +937,104 @@ describe('bootEntry attaches the mounted door to the hand-off', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await dreamweaveBootGate({ makeClient: () => gateClient() as never, verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x' }, frontDoor: () => { throw new Error('boom'); }, handoff, onboarding: null });
     expect(handoff.attach).not.toHaveBeenCalled();
+  });
+});
+
+describe('the lost-connection banner turns into "The server is back" when the server answers again', () => {
+  const LOST = 'The server has disconnected. Please try again in a few minutes. Try again in a minute.';
+
+  /** Door up, Play, into the world; then the loss routed as main.ts does, and back to the door's select screen. */
+  async function lostInWorld(o: { account?: boolean; text?: string; down?: 'offline' | 'unknown' } = {}) {
+    const r = await doorRig({ status: true });
+    await r.clock.advance(0); // the mount's first status answer: online
+    r.card("Tal'mor").click();
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    const first = ask(r.h);
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(first.got).not.toBeNull();
+    r.h.characterList([{ id: String(TALMOR), name: "Tal'mor", deleteTime: 0 }], { resuming: false });
+    r.h.worldEntered();
+    expect(r.door.root.style.display).toBe('none');
+    if (o.down) r.status.server = o.down; // what the door's first answer on its way back will be
+    const steps = { recordEnd: () => undefined, leave: (_why: string, banner: string, opts?: LeaveOptions) => { r.h.leaving(banner, opts); } };
+    expect(routeLossToDoor(r.h, { text: o.text ?? RETAIL_LOSS, account: o.account === true }, steps)).toBe(true);
+    const second = ask(r.h);
+    await ticks(4);
+    return { ...r, second, notice: () => ({ text: r.door.state().session?.notice ?? null, kind: r.door.state().session?.noticeKind }), lists0: r.lists.length };
+  }
+  const RETAIL_LOSS = 'The server has disconnected. Please try again in a few minutes.\n\nTry again in a minute, or pick another world.';
+
+  it('offline answer first, then online: the banner is replaced by the info line; nothing logs in meanwhile', async () => {
+    const r = await lostInWorld({ down: 'offline' });
+    expect(r.notice()).toEqual({ text: LOST, kind: 'error' });
+    await r.clock.advance(STATUS_RETRY_MS);
+    expect(r.notice()).toEqual({ text: LOST, kind: 'error' }); // still offline
+    r.status.server = 'online';
+    await r.clock.advance(STATUS_RETRY_MS);
+    expect(r.notice()).toEqual({ text: SELECT_COPY.serverBack, kind: 'info' });
+    expect(r.q('.dwfs-notice').textContent).toBe('The server is back. Press Play to return.');
+    expect(r.q('.dwfs-notice').dataset.kind).toBe('info');
+    // The invariant of the loss route holds: the door never listed the account again by itself, however long it waits.
+    await r.clock.advance(5 * 60_000);
+    expect(r.lists).toHaveLength(1);
+    // And Play still logs in fresh.
+    r.card("Tal'mor").click();
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(r.second.got).toMatchObject({ guid: TALMOR, username: 'lanternrunner' });
+  });
+
+  it('unknown counts as down too', async () => {
+    const r = await lostInWorld({ down: 'unknown' });
+    r.status.server = 'online';
+    await r.clock.advance(STATUS_RETRY_MS);
+    expect(r.notice().text).toBe(SELECT_COPY.serverBack);
+  });
+
+  it('a blip: online all along (also the value left from before the world) never swaps, however many online answers come', async () => {
+    const r = await lostInWorld();
+    for (let i = 0; i < 4; i++) await r.clock.advance(STATUS_ONLINE_MS);
+    expect(r.status.polls).toBeGreaterThan(3);
+    expect(r.notice()).toEqual({ text: LOST, kind: 'error' });
+  });
+
+  it('an account-level end never swaps, whatever the server does', async () => {
+    const r = await lostInWorld({ account: true, text: 'This account is signed in somewhere else.', down: 'offline' });
+    r.status.server = 'online';
+    await r.clock.advance(STATUS_RETRY_MS);
+    expect(r.notice()).toEqual({ text: 'This account is signed in somewhere else.', kind: 'error' });
+  });
+
+  it('a pre-world refusal or any other notice never swaps, and a new notice over the loss banner ends the marker', async () => {
+    // A leave with a banner but no cause (a refused enter, a character gone): stays.
+    const a = await lostInWorld({ down: 'offline' });
+    a.door.resume({ notice: HANDOFF_COPY.enterTimedOut, engineEnded: false }); // a new notice replaces the loss banner
+    a.status.server = 'online';
+    await a.clock.advance(STATUS_RETRY_MS);
+    expect(a.notice()).toEqual({ text: HANDOFF_COPY.enterTimedOut, kind: 'error' });
+    // Even the loss banner's own text, set again with no cause, carries no marker.
+    const b = await lostInWorld({ down: 'offline' });
+    b.door.resume({ notice: LOST, engineEnded: false });
+    b.status.server = 'online';
+    await b.clock.advance(STATUS_RETRY_MS);
+    expect(b.notice()).toEqual({ text: LOST, kind: 'error' });
+  });
+
+  it('the marker is cleared on Play: a server that answers later does not rewrite the banner of an enter under way', async () => {
+    const r = await lostInWorld({ down: 'offline' });
+    r.card("Tal'mor").click();
+    r.q<HTMLButtonElement>('.dwfs-play').click();
+    r.status.server = 'online';
+    await r.clock.advance(STATUS_RETRY_MS);
+    expect(r.notice()).toEqual({ text: LOST, kind: 'error' });
+    expect(r.door.state().play).not.toBeNull();
+  });
+
+  it('signing out drops the session and its banner with the marker: a later online answer changes nothing', async () => {
+    const r = await lostInWorld({ down: 'offline' });
+    r.door.signOut();
+    r.status.server = 'online';
+    await r.clock.advance(STATUS_RETRY_MS);
+    expect(r.door.state().session).toBeNull();
   });
 });

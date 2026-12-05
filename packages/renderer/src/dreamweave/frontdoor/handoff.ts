@@ -44,7 +44,7 @@ export interface HandoffDoor {
   /** Hide the door and dispose its views (the engine owns the screen). */
   suspend(): void;
   /** Show the door again on the select screen of the signed-in account (Start when signed out). */
-  resume(o: { notice: string | null; engineEnded?: boolean }): void;
+  resume(o: { notice: string | null; engineEnded?: boolean; cause?: NoticeCause }): void;
   /** List the signed-in account again (with summaries). */
   refresh(): Promise<void>;
   /** Resolves when no headless session of the door is running and the last one is `ACE_RELEASE_MS` behind. */
@@ -69,7 +69,16 @@ export type HandoffPhase = 'door' | 'pending' | 'connecting' | 'entering' | 'wor
 /** What main.ts leaveForLauncher does: its old path, the door takes over, or nothing (the door is already up). */
 export type LeaveDecision = 'old' | 'door' | 'already';
 /** leaving()'s options. */
-export interface LeaveOptions { readonly noRelist?: boolean }
+export interface LeaveOptions {
+  readonly noRelist?: boolean;
+  /** Why the banner is up, when the door should know (see NoticeCause); only a banner is marked, never a bare leave. */
+  readonly cause?: NoticeCause;
+}
+/**
+ * The cause marker on a door banner: 'connection_lost' = an in-world connection loss routed to the door
+ * (routeLossToDoor). The door swaps only such a banner for "The server is back" (frontDoor.ts); every other notice stays.
+ */
+export type NoticeCause = 'connection_lost';
 
 /**
  * Perf marks (tools/perf-login-hitch.ts --door): page times in `performance.now()` ms, null until they happen.
@@ -124,6 +133,8 @@ export class FrontDoorHandoff {
   private notice: string | null = null;
   /** The leave under way (in-world loss): the door comes back without the automatic re-list (leaving's noRelist). */
   private noRelist = false;
+  /** The cause of the banner the leave under way carries (leaving's `cause`), handed to the door once. */
+  private noticeCause: NoticeCause | null = null;
   private leftAt = Number.NEGATIVE_INFINITY;
   private enterTimer: unknown = null;
   private refreshTimer: unknown = null;
@@ -251,6 +262,7 @@ export class FrontDoorHandoff {
     if (this.holdsScreen()) return 'already';
     if (refusal !== undefined) this.notice = refusal;
     this.noRelist = opts?.noRelist === true;
+    this.noticeCause = opts?.cause ?? null;
     this.leftAt = this.now();
     return 'door';
   }
@@ -258,6 +270,7 @@ export class FrontDoorHandoff {
   /** A login that does not go through the launcher (URL login, era reload): the door steps aside for the page. */
   abandon(): void {
     this.noRelist = false;
+    this.noticeCause = null;
     this.cancelEnterTimer();
     this.cancelRefresh();
     const d = this.door;
@@ -278,7 +291,9 @@ export class FrontDoorHandoff {
     this.target = null;
     this.pending = null;
     this.gen++;
-    door.resume({ notice, engineEnded });
+    const cause = notice !== null ? this.noticeCause ?? undefined : undefined;
+    this.noticeCause = null;
+    door.resume({ notice, engineEnded, cause });
     // An in-world loss: no automatic re-list (leaving's noRelist). Play still waits out ACE_RELEASE_MS (deliver).
     const noRelist = this.noRelist;
     this.noRelist = false;
@@ -436,7 +451,7 @@ export function routeLossToDoor(h: Controller, loss: DoorLoss, steps: DoorLossSt
   if (!h.inCharge()) return false;
   const preWorld = h.preWorld();
   if (!h.holdsScreen()) steps.recordEnd();
-  steps.leave(preWorld ? 'refused' : loss.account ? 'account_ended' : 'connection_lost', doorBannerText(loss.text), preWorld ? undefined : { noRelist: true });
+  steps.leave(preWorld ? 'refused' : loss.account ? 'account_ended' : 'connection_lost', doorBannerText(loss.text), preWorld ? undefined : { noRelist: true, cause: loss.account ? undefined : 'connection_lost' });
   return true;
 }
 

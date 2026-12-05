@@ -273,6 +273,8 @@ export const CREATOR_FD_COPY = {
  * marked TODO(owner copy).
  */
 export const SELECT_COPY = {
+  // TODO(owner copy): the info line that replaces a lost-connection banner once the server answers again (frontDoor.ts).
+  serverBack: 'The server is back. Press Play to return.',
   heading: 'Welcome back',
   listHeading: 'Your characters',
   stageLabel: 'Selected character',
