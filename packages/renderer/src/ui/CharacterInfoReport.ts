@@ -296,10 +296,16 @@ function emitLum(out: string[], token: string, value: number): void {
   if (f) out.push(interleave(f, [value]).trimEnd());
 }
 
-function augmentations(s: CharacterInfoSource, out: string[]): void {
+function augmentations(s: CharacterInfoSource, out: string[], omitAugLines = false): void {
   // Masteries (above) then the Luminance Augmentations block.
   masteries(s, out);
+  if (omitAugLines) return;
   pushLine(out, str('ID_CharacterInfo_Luminance_Header'));
+  luminanceLines(s, out);
+  gemLines(s, out);
+}
+
+function luminanceLines(s: CharacterInfoSource, out: string[]): void {
   lumSplit(s, P.LumAugDamageRating, 'ID_CharacterInfo_Luminance_Base_Damage', 'ID_CharacterInfo_Luminance_Spec_Damage', out);
   lumSplit(s, P.LumAugDamageReductionRating, 'ID_CharacterInfo_Luminance_Base_Reduction', 'ID_CharacterInfo_Luminance_Spec_Reduction', out);
   lumSplit(s, P.LumAugCritDamageRating, 'ID_CharacterInfo_Luminance_Base_Crit_Damage', 'ID_CharacterInfo_Luminance_Spec_Crit_Damage', out);
@@ -311,7 +317,9 @@ function augmentations(s: CharacterInfoSource, out: string[]): void {
   lumSingle(s, P.LumAugSkilledCraft, 'ID_CharacterInfo_Luminance_Base_Skilled_Craft', out);
   lumSingle(s, P.LumAugSkilledSpec, 'ID_CharacterInfo_Luminance_Spec_Skilled_Spec', out, 2);
   lumSingle(s, P.LumAugAllSkills, 'ID_CharacterInfo_Luminance_Base_All_Skills', out);
+}
 
+function gemLines(s: CharacterInfoSource, out: string[]): void {
   // Gem augmentations — each shown only when owned (value > 0).
   for (const aug of GEM_AUGMENTATIONS) {
     const count = s.prop(aug.id) ?? 0;
@@ -389,7 +397,12 @@ function pushLine(out: string[], line: string | null): void {
  * matching the retail client (it only appends a StringInfo when the source
  * value is present and > threshold).
  */
-export function buildCharacterInfoReport(s: CharacterInfoSource, mode: 'eor' | 'ac1999' = 'eor'): string[] {
+export function buildCharacterInfoReport(
+  s: CharacterInfoSource,
+  mode: 'eor' | 'ac1999' = 'eor',
+  /** DreamWeave: leave out the luminance header, luminance lines and gem lines (its augmentation list shows them). */
+  omitAugLines = false,
+): string[] {
   const out: string[] = [];
   birthAgeDeaths(s, out);
   if (mode === 'ac1999') {
@@ -406,7 +419,20 @@ export function buildCharacterInfoReport(s: CharacterInfoSource, mode: 'eor' | '
   enduranceInfo(s, out);
   innates(s, out);
   fakeSkills(s, out);
-  augmentations(s, out);
+  augmentations(s, out, omitAugLines);
   load(s, out);
+  return out;
+}
+
+/**
+ * The retail report lines for ONE augmentation property (a luminance aura can give two: base and Seer part),
+ * exactly as buildCharacterInfoReport words them. [] when the character does not hold it. Used by the
+ * DreamWeave augmentation list's tooltip.
+ */
+export function characterInfoAugLines(s: CharacterInfoSource, id: number): string[] {
+  const only: CharacterInfoSource = { ...s, prop: (i) => (i === id ? s.prop(i) : undefined) };
+  const out: string[] = [];
+  luminanceLines(only, out);
+  gemLines(only, out);
   return out;
 }

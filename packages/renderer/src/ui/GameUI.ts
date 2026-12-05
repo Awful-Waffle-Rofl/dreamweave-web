@@ -194,6 +194,7 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
+import { charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
 import { buildLinkStatusPanelText, linkStatusPanelTitle } from './LinkStatusPanelText.js';
@@ -2993,6 +2994,8 @@ export class GameUI {
   private charInfoTextPanelHandle: PanelHandle | null = null;
   private charInfoTextPanelVisible = false;
   characterInfoSource: (() => CharacterInfoSource) | null = null;
+  /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
+  private charInfoAugList: AugListHandle | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -25387,7 +25390,7 @@ export class GameUI {
 
   /** The Character Information report's lines as the panel renders them ([] without a source) — for live probes. */
   characterInfoReportLines(): string[] {
-    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode) : [];
+    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn()) : [];
   }
 
   /** Show / hide the character-info panel in its panels-window slot (setPanelsWindowPanel drives it). */
@@ -25398,12 +25401,24 @@ export class GameUI {
     } else {
       if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
       if (this.charInfoTextPanel) { this.charInfoTextPanel.remove(); this.charInfoTextPanel = null; }
+      this.disposeCharInfoAugs();
       this.panelsWindowFrameHandle = null;
       this.sweepDatScrollbarBindings();
     }
   }
 
+  /** DreamWeave edition, end-of-retail text: the augmentation list replaces the retail luminance and gem lines. */
+  private charInfoAugsOn(): boolean { return isDreamWeave() && charInfoAugsApply(this.characterInfoMode); }
+
+  private disposeCharInfoAugs(): void { this.charInfoAugList?.dispose(); this.charInfoAugList = null; }
+
+  /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
+  charInfoAugPropertyChanged(id: number): void {
+    if (this.charInfoAugList && isAugPropertyId(id)) this.charInfoAugList.refresh();
+  }
+
   private renderCharacterInfoTextPanel(): void {
+    this.disposeCharInfoAugs();
     if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
     if (this.charInfoTextPanel) this.charInfoTextPanel.remove();
     if (!this.layoutRenderer || !this.characterInfoSource) return;
@@ -25468,7 +25483,7 @@ export class GameUI {
     // Word-wrap to the text element's width (0x1000011d is 262 px wide) so
     // long sentences wrap inside it, as retail's multiline text element does.
     const WRAP_W = 262;
-    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode);
+    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn());
     if (lines.length === 0) {
       content.appendChild(this.renderACText('No character information available.', AC_COLORS.textDim, 1, WRAP_W));
     } else {
@@ -25481,6 +25496,15 @@ export class GameUI {
           content.appendChild(row);
         }
       }
+    }
+    if (this.charInfoAugsOn()) {
+      const source = this.characterInfoSource;
+      this.charInfoAugList = mountCharInfoAugs(content, {
+        doc: document, source,
+        renderText: (t, c) => this.renderACText(t, c),
+        measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.measureText(t) : null),
+        zIndex: zLayer(ZLayer.TOOLTIP), width: WRAP_W,
+      });
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
