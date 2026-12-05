@@ -58,6 +58,16 @@ export interface Ablation {
   apply: string;
   revert: string;
   control: AblationControl;
+  /**
+   * The entry ADDS work (it puts a shipped optimisation back), so its measured delta is the candidate's SAVING, not a cost: a positive
+   * deltaMs reads as `costMs` positive for the screen (perf-ab-lib pickLatestAblate flips the sign for it). Absent on every entry that removes work.
+   */
+  addsWork?: true;
+}
+
+/** Whether the named catalog entry adds work (see Ablation.addsWork); false for an unknown name. */
+export function ablationAddsWork(name: string): boolean {
+  return ABLATIONS.find((a) => a.name === name)?.addsWork === true;
 }
 
 export interface ControlJudgement { ok: boolean; reason: string }
@@ -385,6 +395,59 @@ const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
     if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
 
 /**
+ * objects.cullcasters-off: the A/B for perf-lab candidate doorway-cull-casters. Unlike the others it ADDS work: with the switch on (the default) the
+ * doorway cull hides clipped furniture and object parts that cast a sun shadow for the world draw and lists them for the shadow pass
+ * (dreamweave/gfx/shadows/live.ts cullHiddenCasters); the ablation puts the old keep-casters rule back through `acDebug.setCullCasters(false)`, so its
+ * delta is the saving of the candidate (a positive delta reads "raises-cost"). Apply remembers the toggle's previous value (a no-argument call reports it)
+ * and revert puts that value back, so a page already running with the toggle off is left that way.
+ *
+ * The control proves the toggle took effect AND that the shadow pass really draws what the cull hid: it counts the shadow pass's draws (three's
+ * WebGLShadowMap calls renderBufferDirect with scene null) of meshes still carrying the cull's tag, which are exactly the revealed casters (the tag is
+ * dropped by DoorwayRectCull.afterRender, after the render). With the candidate on and shadows live the count is above 0; ablated it must be 0. With no
+ * shadow pass (Classic, or sun below the horizon) the base count is 0 and the row is refused as vacuous, which is correct: nothing was hidden there.
+ */
+/** DOORWAY_CULLED_KEY (dreamweave/world/doorwayRectCull.ts); tests/verify-perf-ablate.ts pins that the two agree. */
+export const CULL_TAG_KEY = 'dwDoorwayCullEpoch';
+const CULL_CASTERS_NAME = 'objects.cullcasters-off';
+const AC_DEBUG = `window.acDebug`;
+
+const objectsCullCastersOff: Ablation = {
+  name: CULL_CASTERS_NAME,
+  addsWork: true,
+  describe: 'puts the old doorway-cull rule back: clipped furniture and object parts that cast a sun shadow are kept in the world draw instead of being culled and shown only to the shadow pass (acDebug.setCullCasters(false)); nothing else changes, so the row\'s delta is what the cull-casters candidate saves, and it needs a live shadow pass (High, sun up) to have anything to measure',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setCullCasters !== 'function') throw new Error(${JSON.stringify(CULL_CASTERS_NAME)} + ': acDebug.setCullCasters is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CULL_CASTERS_NAME)}]) return { already: true, touched: [] };
+    const was = d.setCullCasters().on;
+    S[${JSON.stringify(CULL_CASTERS_NAME)}] = { was };
+    const r = d.setCullCasters(false);
+    return { was, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CULL_CASTERS_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setCullCasters === 'function' ? d.setCullCasters(rec.was) : null;
+    delete S[${JSON.stringify(CULL_CASTERS_NAME)}];
+    return { restored: !!r && r.on === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'shadow-pass draws per frame of casters the doorway cull hid for the world draw',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const r = window.__ac.sceneManager.renderer;
+      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
+      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+        if (scene === null && object && object.userData && object.userData[${JSON.stringify(CULL_TAG_KEY)}] !== undefined) n++;
+        return orig.call(this, camera, scene, geometry, material, object, group);
+      };
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
  * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades;
  * every caster draw comes from dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render draws nothing). The observation
  * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
@@ -431,6 +494,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hudHidden,
   shadowsOff,
   renderNull,
+  objectsCullCastersOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -457,11 +521,13 @@ export function fingerprintTask(): string {
     const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
     const nodes = {}; sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
     const c = ac.gameUI && ac.gameUI.container;
+    const dbg = window.acDebug;
     const handles = {
       'serverObjectManager.updateAnimations': own(ac.serverObjectManager, 'updateAnimations') ? idOf(ac.serverObjectManager.updateAnimations) : 'proto',
       'serverObjectManager.applyVisibility': own(ac.serverObjectManager, 'applyVisibility') ? idOf(ac.serverObjectManager.applyVisibility) : 'proto',
       'gameUI.updateHUD': own(ac.gameUI, 'updateHUD') ? idOf(ac.gameUI.updateHUD) : 'proto',
       'sceneManager.frameHook': idOf(sm.frameHook),
+      'acDebug.cullCasters': dbg && typeof dbg.setCullCasters === 'function' ? String(dbg.setCullCasters().on) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',

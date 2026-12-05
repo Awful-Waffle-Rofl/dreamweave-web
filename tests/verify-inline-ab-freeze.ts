@@ -85,7 +85,7 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
   return { window, perf, date, math, wall, isB: () => b };
 }
 
-function run(page: ReturnType<typeof fakePage>, o: { freeze?: boolean; locate?: boolean; locateHiddenKey?: string }): {
+function run(page: ReturnType<typeof fakePage>, o: { freeze?: boolean; locate?: boolean; locateHiddenKey?: string; rendersBeforeGrab?: number }): {
   diff: number; sameModeRepeatDiff: number; callsA: number; callsB: number; frozen?: boolean; locate?: PixelLocate;
 } {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
@@ -112,6 +112,27 @@ describe('pixelAB freeze', () => {
     expect(page.perf.now()).toBe(t + 1);
     expect(page.date.now).toBe(realDateNow);
     expect(page.math.random).toBe(realRandom);
+  });
+
+  it('rendersBeforeGrab: each capture is preceded by that many renders under the same side, so a cadenced pass (the far shadow cascade, every 4th render) has run on it', () => {
+    const longestRun = (pre: number | undefined): { a: number; b: number } => {
+      const page = fakePage();
+      const sm = (page.window.__ac as { sceneManager: { render(): void } }).sceneManager;
+      const render = sm.render;
+      const sides: boolean[] = [];
+      sm.render = () => { sides.push(page.isB()); render(); };
+      run(page, { freeze: true, rendersBeforeGrab: pre });
+      // Longest run of consecutive renders under each side.
+      let best = { a: 0, b: 0 }, n = 0;
+      for (let i = 0; i < sides.length; i++) {
+        n = i > 0 && sides[i] === sides[i - 1] ? n + 1 : 1;
+        if (sides[i]) best = { ...best, b: Math.max(best.b, n) }; else best = { ...best, a: Math.max(best.a, n) };
+      }
+      return best;
+    };
+    // The warm render under A sits right before the A capture, so A's run is one longer than B's.
+    expect(longestRun(undefined)).toEqual({ a: 2, b: 1 });
+    expect(longestRun(4)).toEqual({ a: 6, b: 5 });
   });
 
   it('does not hide a real A/B difference', () => {

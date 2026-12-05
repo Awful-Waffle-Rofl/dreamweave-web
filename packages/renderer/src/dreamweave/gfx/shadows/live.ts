@@ -6,3 +6,12 @@
  * once on High carries castShadow on every caster at Classic too. No imports: a leaf module.
  */
 export const sunShadowsLive = { on: false };
+
+/**
+ * The shadow casters the doorway cull (dreamweave/world/doorwayRectCull.ts) hid for THIS frame's world draw only, because
+ * every pixel they could write is outside the doorway punch. The caster pass draws a map from a different view and still
+ * needs them: `drawMaps` (pass.ts) sets them visible around the cascades and hides them again in a `finally`, so the
+ * shadows are what they were before the cull skipped the draw. Filled by the cull's update and emptied by its afterRender
+ * (which release and the failure path reach), so it is empty whenever no cull hide is in force. Meshes only need a writable `visible`.
+ */
+export const cullHiddenCasters: { visible: boolean }[] = [];

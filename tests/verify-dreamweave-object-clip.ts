@@ -13,7 +13,7 @@ import { PORTAL_PUNCH_STENCIL_BIT, portalPunchMarkMaterial, setCellStencilClip }
 import { objectClipCellOf, objectPartClipped } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { objectCellGroup, objectClipRoots, objectClipState, safeSyncObjectClip, syncObjectClip, type ObjectClipObject } from '../packages/renderer/src/dreamweave/world/objectClip.js';
 import { DoorwayRectCull, markWallDrawn, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
-import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 
@@ -270,7 +270,7 @@ describe('doorway-rectangle cull: parts of clipped server objects', () => {
     expect(cull.stats.objectPartsCulled).toBe(0);
   });
 
-  it('keeps parts that cast a sun shadow while the pass can draw, and skinned parts; keeps everything with the object clip off or the object outdoors', () => {
+  it('with cullCasters off (?cullcasters=0, the old rule) keeps parts that cast a sun shadow while the pass can draw, and skinned parts; keeps everything with the object clip off or the object outdoors', () => {
     const { reg } = world([door()]);
     const o = object(1, 0x100, 6);
     o.parts[0].castShadow = true;
@@ -280,10 +280,12 @@ describe('doorway-rectangle cull: parts of clipped server objects', () => {
     o.mesh.updateMatrixWorld(true);
     syncObjectClip(true, [o], reg, []);
     const cull = new DoorwayRectCull();
+    cull.cullCasters = false;
     sunShadowsLive.on = true;
     try {
       cull.update(reg, cam());
       expect([o.parts[0].visible, o.parts[1].visible, skinned.visible]).toEqual([true, false, true]);
+      expect(cullHiddenCasters).toEqual([]); // nothing hidden that the shadow pass would need to be shown
       cull.afterRender();
     } finally { sunShadowsLive.on = false; }
     // The pass cannot draw (Classic, even after a visit to High left castShadow set): the caster part is culled.
