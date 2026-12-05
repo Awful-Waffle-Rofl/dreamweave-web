@@ -237,18 +237,32 @@ describe('PinsPanel DOM', () => {
     expect(builds).toBe(3);
   });
 
-  it('blur during rename does not swallow a click on a panel button', async () => {
+  it('a press on a panel button during a rename keeps focus in the field, and the click lands on the same node', async () => {
     const { doc, panel, requests } = await make();
     panel.open();
     panel.render(pinsPanelRows([e1], true, viewerFor(e1, 312, 0), false), true);
     const root = doc.getElementById(PINS_PANEL_ROOT_ID)!;
-    (root.querySelector('.dwpn-label') as HTMLElement).click();
-    const input = root.querySelector('input.dwpn-rename') as HTMLInputElement;
-    input.dispatchEvent(new (doc.defaultView as any).Event('blur'));
-    (root.querySelector('button.dwpn-btn') as HTMLElement).click(); // Pin here, before the deferred cancel runs
-    expect(requests).toEqual([{ op: PinOp.SetHere }]);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(root.querySelector('input.dwpn-rename')).toBeNull(); // the cancel still lands
+    const W = doc.defaultView as any;
+    for (const pick of [
+      () => root.querySelector('button.dwpn-btn') as HTMLElement,
+      () => root.querySelector('.dwpn-eye') as HTMLElement,
+      () => root.querySelector('.dwpn-clear') as HTMLElement,
+    ]) {
+      requests.length = 0;
+      (root.querySelector('.dwpn-label') as HTMLElement).click();
+      const input = root.querySelector('input.dwpn-rename') as HTMLInputElement;
+      const node = pick();
+      const down = new W.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      node.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true); // a real browser then never blurs the field
+      if (!down.defaultPrevented) input.dispatchEvent(new W.Event('blur')); // what the browser would have done
+      await new Promise((r) => setTimeout(r, 10));
+      node.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true }));
+      expect(requests).toHaveLength(1);
+      expect(node.isConnected).toBe(true);
+      expect(root.querySelector('input.dwpn-rename')).toBeNull(); // the rename was cancelled
+      panel.render(pinsPanelRows([e1], true, viewerFor(e1, 312, 0), false), true);
+    }
   });
 
   it('open/close/toggle', async () => {

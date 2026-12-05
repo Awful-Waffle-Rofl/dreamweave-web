@@ -53,6 +53,8 @@ export class PinsPanel {
   private lastEnabled = true;
   private renaming = false;
   private renameInput: HTMLInputElement | null = null;
+  /** Ends the active rename in place (the label comes back, no redraw), so the control that was pressed stays in the DOM. */
+  private cancelRename: (() => void) | null = null;
   private lastVersion = -1;
   private lastDrawMs = -Infinity;
 
@@ -93,6 +95,7 @@ export class PinsPanel {
     this.root = null;
     this.renaming = false;
     this.renameInput = null;
+    this.cancelRename = null;
   }
 
   toggle(): void { if (this.root) this.close(); else this.open(); }
@@ -117,6 +120,7 @@ export class PinsPanel {
     if (!root) return;
     this.renaming = false;
     this.renameInput = null;
+    this.cancelRename = null;
     const d = this.doc;
     const used = rows.filter((r) => !r.empty).length;
 
@@ -147,6 +151,15 @@ export class PinsPanel {
     root.replaceChildren(...parts);
   }
 
+  /**
+   * A control that must work while a rename field has focus: the press must not move focus out of the field (a blur-driven redraw
+   * between mousedown and mouseup would drop the click), and the click first cancels the rename, then runs.
+   */
+  private press(el: HTMLElement, fn: () => void): void {
+    el.addEventListener('mousedown', (e) => e.preventDefault());
+    el.addEventListener('click', () => { this.cancelRename?.(); fn(); });
+  }
+
   private buildRow(row: PinsPanelRow): HTMLElement {
     const d = this.doc;
     const el = d.createElement('div');
@@ -171,7 +184,7 @@ export class PinsPanel {
       b.className = 'dwpn-eye';
       b.title = eye === 'hide' ? 'Hide' : 'Show';
       b.textContent = eye === 'hide' ? 'o' : '-';
-      b.addEventListener('click', () => this.deps.request({ op: eye === 'hide' ? PinOp.Hide : PinOp.Unhide, slot: row.slot }));
+      this.press(b, () => this.deps.request({ op: eye === 'hide' ? PinOp.Hide : PinOp.Unhide, slot: row.slot }));
       el.appendChild(b);
     }
     if (acts.includes('clear')) {
@@ -179,7 +192,7 @@ export class PinsPanel {
       b.className = 'dwpn-clear';
       b.title = 'Clear';
       b.textContent = 'x';
-      b.addEventListener('click', () => this.deps.request({ op: PinOp.Clear, slot: row.slot }));
+      this.press(b, () => this.deps.request({ op: PinOp.Clear, slot: row.slot }));
       el.appendChild(b);
     } else if (row.isQuest) {
       const b = d.createElement('span');
@@ -200,10 +213,16 @@ export class PinsPanel {
     input.maxLength = LABEL_MAX;
     input.value = row.label;
     this.renameInput = input;
+    this.cancelRename = () => {
+      if (this.renameInput !== input) return;
+      this.renaming = false; this.renameInput = null; this.cancelRename = null;
+      input.replaceWith(label);
+    };
     const finish = (send: boolean): void => {
       if (!this.renaming || this.renameInput !== input) return;
       this.renaming = false;
       this.renameInput = null;
+      this.cancelRename = null;
       const v = input.value.trim();
       if (send && v && v !== row.label) this.deps.request({ op: PinOp.Rename, slot: row.slot, label: v });
       this.render(this.lastRows, this.lastEnabled);
@@ -212,7 +231,7 @@ export class PinsPanel {
       const k = (e as KeyboardEvent).key;
       if (k === 'Enter') { e.preventDefault(); finish(true); } else if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
     });
-    // Deferred: a click on a panel button blurs the field first, and re-rendering at once would swallow that click.
+    // Focus leaving by other means (Tab, a click outside the panel) cancels. Panel controls never take focus (press()). Deferred so a click landing in the same turn is never lost to a redraw.
     input.addEventListener('blur', () => { setTimeout(() => finish(false), 0); });
     label.replaceWith(input);
     input.focus();
@@ -228,7 +247,7 @@ export class PinsPanel {
       b.className = 'dwpn-btn';
       b.textContent = text;
       b.disabled = !enabled;
-      b.addEventListener('click', fn);
+      this.press(b, fn);
       return b;
     };
     row.append(
