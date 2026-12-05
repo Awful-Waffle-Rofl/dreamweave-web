@@ -5,12 +5,16 @@
  * Our own character has no record here: it is no ServerObject (the object manager never holds it) and no
  * world / non-world CreateObject is kept for it (handleObjectCreateOrUpdate skips aceCharGuid). With no subject
  * main.ts sent the Use blindly, so a double-click on our own body put a Use of the player's guid on the wire.
- * Retail's UseObject sees the player's own weenie (ItemUseable No), so DetermineUseResult / UseObject end at
- * `param_1 == GetPlayerID()` and nothing is sent. ACE answers no UseDone to a Use of oneself (its MoveTo toward
+ * Retail's UseObject sees the player's own weenie (ItemUseable No): CPlayerSystem::UsingItem runs first (an owned
+ * container opens in the inventory, so the main pack opens), then DetermineUseResult returns 0 and UseObject ends at
+ * `param_1 == GetPlayerID()` with no Use sent. ACE answers no UseDone to a Use of oneself (its MoveTo toward
  * the mover's own physics object never completes), so the unpaired Use left the busy count, and the hourglass
  * cursor, raised for good.
  */
-import { isComponentPack, ownedUseSubject, containedUseSubject, USEABLE_NO, type UseSubject, type OwnedUseItem } from './UseObject.js';
+import {
+  isComponentPack, ownedUseSubject, containedUseSubject, decideUseObject, usingItemEffects, USEABLE_NO,
+  type UseSubject, type OwnedUseItem, type UseObjectContext, type UseObjectRules, type UseDecision, type UsingItemEffects,
+} from './UseObject.js';
 
 /** PublicWeenieDesc._bitfield: ObjectDescriptionFlag.Player. */
 const BF_PLAYER = 0x8;
@@ -52,7 +56,7 @@ export interface UseSubjectSources {
  * The UseSubject of our own character: the player weenie (wcid 1) carries ItemUseable 1 (No), ItemsCapacity 102 and
  * ContainersCapacity 20 (ace_world weenie_properties_int). The capacities matter: with none, DetermineUseResult @ 00588460
  * takes a free-standing object to case 2 (pick up), and with them it falls through to the useability test, then to
- * `isPlayer && guid == player` -> 0, which UseObject ends silently.
+ * `isPlayer && guid == player` -> 0, which UseObject ends with no Use sent (decision `silent`).
  */
 export function selfUseSubject(guid: number, name: string): UseSubject {
   return {
@@ -86,4 +90,25 @@ export function useSubjectFor(guid: number, s: UseSubjectSources): UseSubject | 
     isPlayer: (flags & BF_PLAYER) !== 0,
     componentPack: isComponentPack(o?.weenieClassId ?? src?.weenieClassId ?? 0, s.componentPackWcids),
   };
+}
+
+/** What a double-click / Use key / context-menu Use of a guid does on the client, before any send. */
+export type UseAction =
+  /** No record knows the guid: ItemHolder_UseObject cannot run, the Use goes out as is (its UseDone is the server's). */
+  | { kind: 'blind' }
+  /** ItemHolder::UseObject's decision and UsingItem's client-side effects (an owned container opens the pack, ...). */
+  | { kind: 'decided'; subject: UseSubject; decision: UseDecision; usingItem: UsingItemEffects | null };
+
+/**
+ * The shared tail of main.ts's sendUseActionNow: subject lookup, then decideUseObject and usingItemEffects over the
+ * context the caller builds for that subject. main.ts sends the Use for a 'blind' action, or for a 'use' / 'confirm'
+ * decision; every other decision sends nothing.
+ */
+export function resolveUseAction(
+  guid: number, sources: UseSubjectSources, buildContext: (subject: UseSubject) => UseObjectContext, rules?: UseObjectRules,
+): UseAction {
+  const subject = useSubjectFor(guid, sources);
+  if (!subject) return { kind: 'blind' };
+  const ctx = buildContext(subject);
+  return { kind: 'decided', subject, decision: decideUseObject(subject, ctx, rules), usingItem: usingItemEffects(subject, ctx, rules) };
 }

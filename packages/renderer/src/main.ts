@@ -458,7 +458,7 @@ import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatible
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
-import { useSubjectFor as useSubjectForGuid } from './input/UseSubjectFor.js';
+import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
 import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
 import { resolveUseTarget, type UseTargetObject, type UseTargetRecord } from './input/UseTargetObject.js';
@@ -15122,8 +15122,8 @@ async function main() {
     const portalUseHeld = (guid: number, held: PortalUseHeld): void => {
       portalUseReporter?.useAttempt(guid, serverObjectManager?.getObject(guid), false, held);
     };
-    /** The PublicWeenieDesc UseObject reads, from whichever record holds the object. */
-    const useSubjectFor = (guid: number): UseSubject | null => useSubjectForGuid(guid, {
+    /** The records UseObject reads a subject from (input/UseSubjectFor.ts). */
+    const useSubjectSources = (): UseSubjectSources => ({
       playerGuid: aceCharGuid, playerName: playerState.name || '',
       ownedItem: (g) => playerState.equipment.getAll().find((e) => e.id === g) ?? playerState.inventory.getItem(g),
       storedItem: (g) => storedItemStash.get(g),
@@ -15164,28 +15164,31 @@ async function main() {
         portalUseHeld(guid, 'busy');
         return;
       }
-      const subject = useSubjectFor(guid);
-      if (!subject) { sendUseEvent(guid); return; }
-      const useTarget = serverObjectManager?.getObject(guid);
-      const useCtx = {
-        playerGuid: aceCharGuid ?? 0,
-        groundObject: openContainerGuid ?? 0,
-        allowSelection: false,
-        skipDetermine: false,
-        selectedGuid: currentTargetGuid ?? 0,
-        attackable: !!useTarget && isObjectAttackable(useTarget, serverObjectManager?.playerDescFlags ?? 0),
-        peaceMode: !combatController.isInCombat,
-        confirmVolatileRare: characterOptionIsSet(0x2d /* ConfirmVolatileRareUse */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0),
-        selectionCompatible: false,
-        // SWEEP1999.commands (HC-12) — the stance the 1999 attack / Cast hints read (eraRules.useObject).
-        combatStance: combatController.mode === CombatMode.Magic ? 'magic' as const
-          : combatController.mode === CombatMode.Melee ? 'melee' as const
-            : combatController.mode === CombatMode.Missile ? 'missile' as const : null,
-        advancedCombatUI: !!gameUI.optionsSettings.advancedCombatUI,
-        autoCreateShortcuts: gameUI.optionOn('autoCreateShortcuts'),
-      };
+      // The lookup, the context and the decision are UseSubjectFor.ts's resolveUseAction (tests drive it): a guid no record
+      // holds is a blind send; our own guid resolves to the player's subject, so no Use of ourselves goes out.
+      const action = resolveUseAction(guid, useSubjectSources(), (subject) => {
+        const useTarget = serverObjectManager?.getObject(guid);
+        return {
+          playerGuid: aceCharGuid ?? 0,
+          groundObject: openContainerGuid ?? 0,
+          allowSelection: false,
+          skipDetermine: false,
+          selectedGuid: currentTargetGuid ?? 0,
+          attackable: !!useTarget && isObjectAttackable(useTarget, serverObjectManager?.playerDescFlags ?? 0),
+          peaceMode: !combatController.isInCombat,
+          confirmVolatileRare: characterOptionIsSet(0x2d /* ConfirmVolatileRareUse */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0),
+          selectionCompatible: false,
+          // SWEEP1999.commands (HC-12) - the stance the 1999 attack / Cast hints read (eraRules.useObject).
+          combatStance: combatController.mode === CombatMode.Magic ? 'magic' as const
+            : combatController.mode === CombatMode.Melee ? 'melee' as const
+              : combatController.mode === CombatMode.Missile ? 'missile' as const : null,
+          advancedCombatUI: !!gameUI.optionsSettings.advancedCombatUI,
+          autoCreateShortcuts: gameUI.optionOn('autoCreateShortcuts'),
+        };
+      }, eraRules.useObject);
+      if (action.kind === 'blind') { sendUseEvent(guid); return; }
+      const { subject, decision, usingItem } = action;
       // SWEEP1999.messages VTE-4 / INV-7 — the era client's UseObject (1999: cases 0-4, its own wording).
-      const decision = decideUseObject(subject, useCtx, eraRules.useObject);
       console.log(`[AC] UseObject 0x${guid.toString(16)} "${subject.name}": ${JSON.stringify(decision)}`);
       if (decision.kind !== 'use' && decision.kind !== 'confirm') portalUseHeld(guid, 'decided');
       // CPlayerSystem::UsingItem @ 00562f70's client-side tail on every path
@@ -15193,7 +15196,6 @@ async function main() {
       // opens in the inventory (SendNotice_OpenContainedContainer) — the Use
       // still goes out, as retail's Event_UseEvent does — and a WieldLeft
       // item's DetermineUseResult case 8 is AutoWield(SLOT_SIDE_LEFT).
-      const usingItem = usingItemEffects(subject, useCtx, eraRules.useObject);
       if (usingItem?.openContainer) gameUI.openContainedContainer(guid);
       // SWEEP1999.character (INV-10) — Automatically Create Shortcuts: quietly (no notice).
       if (usingItem?.createShortcut) itemShortcutRestorer.createShortcutToItem(guid, -1, shortcutTargetOf(guid), false, true);
