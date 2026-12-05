@@ -16232,7 +16232,7 @@ async function main() {
           return true;
         },
       })) return;
-      retailCommands.onChatCommand(message, gameUI.commandSourceWindowId ?? MAIN_CHAT_WINDOW_ID);
+      retailCommands.onChatCommand(message, gameUI.commandSourceWindowId ?? MAIN_CHAT_WINDOW_ID, gameUI.commandFromMainEntry);
     };
 
     const acDebugEnabled = pageDebugToolsEnabled(window.location.search);

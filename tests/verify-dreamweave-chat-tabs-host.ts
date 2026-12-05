@@ -48,6 +48,8 @@ interface Rig {
   tabEl(id: string): HTMLElement;
   labels(): string[];
   btn(i: number): HTMLElement;
+  /** Floaty subtree element ids whose render returns null (a layout that failed to build). */
+  failSubtrees: Set<number>;
 }
 
 // Warm happy-dom's module cache while the real globals are untouched; later windows are built fresh per rig.
@@ -56,7 +58,8 @@ let domWindow: Any;
 let installed = false;
 const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
 
-async function buildRig(opts: { flag: boolean; edition: 'dreamweave' | 'webac' }): Promise<Rig> {
+async function buildRig(opts: { flag: boolean; edition: 'dreamweave' | 'webac'; failSubtrees?: number[] }): Promise<Rig> {
+  const failSubtrees = new Set<number>(opts.failSubtrees ?? []);
   domWindow = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
   installDomGlobals(domWindow, DOM_GLOBALS, saved);
   installed = true;
@@ -100,7 +103,8 @@ async function buildRig(opts: { flag: boolean; edition: 'dreamweave' | 'webac' }
   const ui: Any = new mod.GameUI(container, { onChatSend: (msg: string) => sent.push(msg) });
   ui.getTexURL = (id: number) => `tex:0x${id.toString(16)}`;
   ui.layoutRenderer = {
-    render: (layoutId: number, parent: HTMLElement, o?: { subtreeElementId?: number }) => makeHandle(layoutId, parent, o),
+    render: (layoutId: number, parent: HTMLElement, o?: { subtreeElementId?: number }) =>
+      (o?.subtreeElementId !== undefined && failSubtrees.has(o.subtreeElementId) ? null : makeHandle(layoutId, parent, o)),
     renderPanel: (layoutId: number, parent: HTMLElement) => makeHandle(layoutId, parent),
     getTextureDataURLWithAlpha: () => null,
   };
@@ -111,7 +115,7 @@ async function buildRig(opts: { flag: boolean; edition: 'dreamweave' | 'webac' }
   ui.renderHUD();
 
   const rig: Rig = {
-    ui, win: domWindow, sent, frames,
+    ui, win: domWindow, sent, frames, failSubtrees,
     runFrames() { const q = frames.splice(0); for (const f of q) f(); },
     textEl: () => ui.chatHandle.elements.get(TEXT_EL) as HTMLElement,
     logOf(tab) {
@@ -126,6 +130,7 @@ async function buildRig(opts: { flag: boolean; edition: 'dreamweave' | 'webac' }
   // wrong way would lay its lines out unwrapped (chatLogWrapWidth returns undefined at width 0).
   for (const tab of ['main', 1, 2, 3, 4] as const) {
     const log = rig.logOf(tab);
+    if (!log) continue;
     let width = LOG_WIDTH;
     Object.defineProperty(log, 'clientWidth', { get: () => (log.style.display === 'none' ? 0 : width), configurable: true });
     (log as Any).__setWidth = (w: number) => { width = w; };
@@ -320,6 +325,8 @@ describe('chat tabs host - the mounted strip and logs', () => {
     click(r.tabEl('2'));
     type('hello again');
     expect(r.ui.commandSourceWindowId).toBe(CHAT_TAB_WINDOW_IDS['2']);
+    // Source 3 is not a talk-focus window id, but the entry is the main one: the focus must still apply.
+    expect(r.ui.commandFromMainEntry).toBe(true);
     expect(r.sent).toEqual(['hello', 'hello again']);
   });
 
@@ -384,6 +391,61 @@ describe('chat tabs host - the mounted strip and logs', () => {
     expect(r.textEl().children.length).toBe(5);
   });
 
+  it('/clear all (and a targeted clear) drops the cleared tabs\' unseen counts and new-text flags', () => {
+    r.ui.addSystemMessage('f1', '#ffff00', ChatMessageType.Fellowship);
+    r.ui.addSystemMessage('a1', '#ffff00', ChatMessageType.Speech, CHAT_TAB_WINDOW_IDS['1']);
+    r.runFrames();
+    expect(r.labels()).toEqual(['Main', '1 (1)', '2', '3 (1)', '4']);
+    r.ui.clearChatWindow(CHAT_TAB_WINDOW_IDS['3']); // targeted: tab 3 only
+    r.runFrames();
+    expect(r.labels()).toEqual(['Main', '1 (1)', '2', '3', '4']);
+    r.ui.clearChatWindow(0); // /clear all
+    r.runFrames();
+    expect(r.labels()).toEqual(['Main', '1', '2', '3', '4']);
+    expect(r.ui.chatTabNewText.size).toBe(0);
+  });
+
+  it('the login option re-render keeps each tab\'s lines, its count and its new-text flag', () => {
+    const fake = (t: 'main' | 1 | 2 | 3 | 4) => fakeScroll(r.logOf(t), 1000, 100, 0);
+    fake(3);
+    r.ui.addSystemMessage('kept line', '#ffff00', ChatMessageType.Fellowship, CHAT_TAB_WINDOW_IDS['3']);
+    r.runFrames();
+    expect(r.labels()[3]).toBe('3 (1)');
+    const oldLog = r.logOf(3);
+    expect(r.ui.chatTabNewText.has(oldLog)).toBe(true);
+    r.ui.setServerChatWindowOptions({ chatWindows: new Map() });
+    const newLog = r.logOf(3);
+    expect(newLog).not.toBe(oldLog);
+    expect(text(newLog)).toContain('kept line');
+    expect(r.labels()[3]).toBe('3 (1)');
+    expect(r.ui.chatTabNewText.has(newLog)).toBe(true);
+    expect(r.ui.chatTabNewText.has(oldLog)).toBe(false);
+    expect(r.textEl().children.length).toBe(5);
+  });
+
+  it('lines for the active tab request no strip frame (nothing to redraw)', () => {
+    r.runFrames();
+    r.frames.length = 0;
+    r.ui.addSystemMessage('to main', '#ffffff', ChatMessageType.Broadcast, CHAT_TAB_WINDOW_IDS.main);
+    expect(r.frames.length).toBe(0);
+    r.ui.addSystemMessage('to tab 3', '#ffffff', ChatMessageType.Broadcast, CHAT_TAB_WINDOW_IDS['3']);
+    expect(r.frames.length).toBe(1);
+  });
+
+  it('a mousedown on a tab is default-prevented, so the chat entry keeps its focus', () => {
+    const ev = new domWindow.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    r.tabEl('2').dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+  });
+
+  it('a resize leaves a scrolled-up hidden log where the reader left it, and keeps an at-end one pinned', () => {
+    fakeScroll(r.logOf(2), 1000, 100, 0); // scrolled up
+    fakeScroll(r.logOf(3), 1000, 100, 900); // at its end
+    r.ui.onMainChatResized();
+    expect(r.logOf(2).scrollTop).toBe(0);
+    expect(r.logOf(3).scrollTop).toBe(1000);
+  });
+
   it('a right click suppresses the browser menu and calls the T4 hook (no-op by default)', () => {
     const seen: Array<[string | number, number, number]> = [];
     const noop = new domWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 });
@@ -418,5 +480,51 @@ describe('chat tabs host - the main window geometry is untouched with the flag o
     chatWindows.set(8, { x: 0, y: 0, w: 410, h: 100, filter: 0xfbffffffn });
     r.ui.setServerChatWindowOptions({ chatWindows });
     expect(parseInt(r.ui.chatContainer.style.top)).toBe(0);
+  });
+});
+
+describe('chat tabs host - failure paths fall back to the retail layout', () => {
+  it('a floaty window that fails to build at login: no strip, working 1-4 buttons, every log where retail has it', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave', failSubtrees: [FLOATY_CHAT_WINDOWS[2].elementId] });
+    expect(r.ui.chatTabsHosted).toBe(false);
+    expect(r.strip()).toBeNull();
+    expect(r.textEl().children.length).toBe(1);
+    expect(r.logOf('main').style.visibility).toBe('');
+    for (let i = 0; i < 4; i++) expect(r.btn(i).style.display).not.toBe('none');
+    // The buttons are wired, not just visible.
+    r.btn(0).dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true }));
+    expect(r.ui.isFloatyChatWindowOpen(1)).toBe(true);
+    // Lines still land in the main log.
+    r.ui.addSystemMessage('hello', '#ffffff', ChatMessageType.Speech);
+    expect(text(r.logOf('main'))).toContain('hello');
+  });
+
+  it('a re-render that cannot build a window un-hosts: strip gone, main log visible (even from tab 3), buttons back', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    click(r.tabEl('3'));
+    expect(r.logOf('main').style.visibility).toBe('hidden');
+    r.failSubtrees.add(FLOATY_CHAT_WINDOWS[0].elementId);
+    r.ui.setServerChatWindowOptions({ chatWindows: new Map() });
+    expect(r.ui.chatTabsHosted).toBe(false);
+    expect(r.strip()).toBeNull();
+    expect(r.logOf('main').style.visibility).toBe('');
+    for (let i = 0; i < 4; i++) expect(r.btn(i).style.display).not.toBe('none');
+    r.ui.addSystemMessage('after', '#ffffff', ChatMessageType.Speech);
+    expect(text(r.logOf('main'))).toContain('after');
+    // The three windows that did build are back in their own (closed) panels, not stranded in the main text area.
+    for (const inst of r.ui.floatyChatInstances) {
+      expect(r.textEl().contains(inst.logEl)).toBe(false);
+      expect(inst.panelEl.contains(inst.logEl)).toBe(true);
+    }
+  });
+
+  it('a re-render with no layout renderer leaves nothing hosted and lines still reach the main log', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    r.ui.layoutRenderer = null;
+    r.ui.setServerChatWindowOptions({ chatWindows: new Map() });
+    expect(r.ui.chatTabsHosted).toBe(false);
+    expect(r.strip()).toBeNull();
+    r.ui.addSystemMessage('still here', '#ffffff', ChatMessageType.Speech);
+    expect(text(r.logOf('main'))).toContain('still here');
   });
 });

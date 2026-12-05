@@ -136,7 +136,8 @@ export function createChatTabStrip(opts: ChatTabStripOptions): ChatTabStrip {
     root.appendChild(labelHost);
     root.appendChild(dot);
     root.addEventListener('click', (e) => { e.stopPropagation(); opts.onSelect(id); });
-    root.addEventListener('mousedown', (e) => e.stopPropagation());
+    // preventDefault keeps the chat entry's focus: a click on a tab must not blur what the player is typing.
+    root.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
     root.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();

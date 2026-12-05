@@ -2166,6 +2166,10 @@ export class GameUI {
   private chatTabMainLog: HTMLElement | null = null;
   /** Logs that received text while scrolled up (the new-text indicator state of a log that is not the visible one). */
   private chatTabNewText = new Set<HTMLElement>();
+  /** Lines of the hosted floaty logs a re-render is about to replace, by window id; mountChatTabs moves them across. */
+  private chatTabCarry = new Map<number, { nodes: ChildNode[]; newText: boolean }>();
+  /** Where each hosted floaty log lived before mountChatTabs moved it into the main text area. */
+  private chatTabLogHomes = new Map<HTMLElement, HTMLElement>();
   /** Right-click on a tab; T4 installs the popup here. */
   onChatTabContextMenu: ((id: ChatTabId, clientX: number, clientY: number) => void) | null = null;
   /** The strip's frame scheduler; a test replaces it with a manual queue. */
@@ -11880,11 +11884,13 @@ export class GameUI {
     this.rewrapChatLog(this.chatMessages);
     if (this.chatTabsHosted) {
       // Chat tabs: every docked log shares the main text area, so they all re-wrap at the new width
-      // (a hidden log keeps its layout, visibility:hidden - never display:none). A log that is not
-      // the visible one is pinned to its end afterwards.
+      // (a hidden log keeps its layout, visibility:hidden - never display:none). A hidden log that sat at
+      // its end stays pinned there; one the reader had scrolled up keeps its place.
       for (const inst of this.floatyChatInstances) {
-        this.rewrapChatLog(inst.logEl);
-        if (this.activeChatLog() !== inst.logEl) inst.logEl.scrollTop = inst.logEl.scrollHeight;
+        const log = inst.logEl;
+        const wasAtEndBefore = this.chatWasAtBottom(log);
+        this.rewrapChatLog(log);
+        if (this.activeChatLog() !== log && wasAtEndBefore) log.scrollTop = log.scrollHeight;
       }
     }
     const log = this.activeChatLog();
@@ -12896,7 +12902,7 @@ export class GameUI {
             // reasoning: plain talk uses ACE's HearSpeech server-echo
             // round-trip; commands self-emit via their per-handler
             // retail-format chat lines.
-            this.sendTypedChat(msg, this.mainEntrySourceWindowId());
+            this.sendTypedChat(msg, this.mainEntrySourceWindowId(), true);
             input.value = '';
             // FAITHFUL.514 — Honor the StayInChatModeAfterSendingMessage
             // CharacterOption (0x0B / CharacterOptions1.StayInChatMode)
@@ -12972,8 +12978,9 @@ export class GameUI {
         for (const def of FLOATY_CHAT_WINDOWS) {
           const btn = this.chatHandle.elements.get(def.buttonElementId);
           if (!btn) continue;
-          // DreamWeave chat tabs replace the 1-4 buttons (the tab strip selects the window instead).
-          if (this.chatTabsWanted()) { btn.style.display = 'none'; continue; }
+          // DreamWeave chat tabs replace the 1-4 buttons (the tab strip selects the window instead). They stay
+          // wired: if hosting fails, mountChatTabs gives them back working (unhostChatTabs).
+          if (this.chatTabsWanted()) btn.style.display = 'none';
           btn.style.pointerEvents = 'auto';
           btn.style.cursor = 'pointer';
           btn.addEventListener('click', () => this.toggleFloatyChatWindow(def.index));
@@ -13134,7 +13141,7 @@ export class GameUI {
           // players INCLUDING the sender, so the server-echo round-
           // trip is the canonical local display path.
           //
-          this.sendTypedChat(msg, this.mainEntrySourceWindowId());
+          this.sendTypedChat(msg, this.mainEntrySourceWindowId(), true);
           chatInput.value = '';
           // FAITHFUL.265 — blur after send so movement keys re-enable.
           // The document keydown handler short-circuits on
@@ -14936,6 +14943,12 @@ export class GameUI {
    */
   private commandSourceWindow = MAIN_CHAT_WINDOW_ID;
   get commandSourceWindowId(): number { return this.commandSourceWindow; }
+  /**
+   * True when the last line was typed in the MAIN entry (the one the talk focus drives). With chat tabs the
+   * source window id is the visible tab's, so the talk-focus gate cannot read it off the id; it reads this.
+   */
+  private commandMainEntry = true;
+  get commandFromMainEntry(): boolean { return this.commandMainEntry; }
 
   /** Hand a typed line to main.ts's command/talk dispatch, recording its source window. */
   /**
@@ -14956,10 +14969,30 @@ export class GameUI {
     for (const inst of this.floatyChatInstances) {
       if (windowId === 0 || inst.def.windowId === windowId) inst.logEl.replaceChildren();
     }
+    if (this.chatTabsHosted) this.forgetClearedChatTabs(windowId);
   }
 
-  private sendTypedChat(msg: string, sourceWindowId: number): void {
+  /** Chat tabs: an emptied log has nothing unseen and nothing below the reader's viewport. */
+  private forgetClearedChatTabs(windowId: number): void {
+    const unseen: Record<string, number> = {};
+    for (const [k, n] of Object.entries(this.chatTabsState.unseen)) {
+      const tab = this.chatTabsState.tabs.find((t) => String(t.id) === k);
+      if (n !== undefined && tab && windowId !== 0 && tab.windowId !== windowId) unseen[k] = n;
+    }
+    this.chatTabsState = { ...this.chatTabsState, unseen };
+    for (const tab of this.chatTabsState.tabs) {
+      if (windowId !== 0 && tab.windowId !== windowId) continue;
+      const log = this.chatLogForWindow(tab.windowId);
+      if (log) this.chatTabNewText.delete(log);
+    }
+    const active = this.activeChatLog();
+    if (this.chatNewTextIndicator && (!active || !this.chatTabNewText.has(active))) this.chatNewTextIndicator.style.display = 'none';
+    this.chatTabStrip?.markDirty();
+  }
+
+  private sendTypedChat(msg: string, sourceWindowId: number, fromMainEntry = false): void {
     this.commandSourceWindow = sourceWindowId;
+    this.commandMainEntry = fromMainEntry;
     this.callbacks.onChatSend?.(msg);
     if (isDreamWeave()) tipsNotify({ type: 'chatSent' });
   }
@@ -16058,13 +16091,23 @@ export class GameUI {
    * See FloatyChatModel.ts for the decompiled-client ground truth.
    */
   private renderFloatyChatWindows(): void {
+    this.chatTabCarry.clear();
     for (const inst of this.floatyChatInstances) {
-      // Chat tabs: a hosted log lives in the main text area, not in the panel being removed.
-      if (this.chatTabsHosted) inst.logEl.remove();
+      if (this.chatTabsHosted) {
+        // Chat tabs: a hosted log lives in the main text area, not in the panel being removed. Its lines (and
+        // its new-text flag) move to the replacement log, so the tab keeps its history and its count stays true.
+        const log = inst.logEl;
+        this.chatTabCarry.set(inst.def.windowId, { nodes: [...log.childNodes], newText: this.chatTabNewText.has(log) });
+        this.chatTabNewText.delete(log);
+        log.remove();
+      }
       inst.panelEl.remove();
     }
     this.floatyChatInstances = [];
-    if (!this.hudContainer || !this.layoutRenderer) return;
+    if (!this.hudContainer || !this.layoutRenderer) {
+      if (this.chatTabsHosted) this.unhostChatTabs();
+      return;
+    }
 
     const stored = loadFloatyChatStates(pageStorage('local'), this.floatyChatScope);
 
@@ -16525,20 +16568,25 @@ export class GameUI {
     const mainLog = this.chatContainer?.querySelector<HTMLElement>('#chat-messages') ?? null;
     const complete = FLOATY_CHAT_WINDOWS.every((d) => this.floatyChatInstances.some((i) => i.def.index === d.index));
     if (!textEl || !mainLog || !this.chatContainer || !complete) {
-      // Nothing to host: give the retail 1-4 buttons back (they were hidden up front).
-      this.chatTabsHosted = false;
-      for (const def of FLOATY_CHAT_WINDOWS) {
-        const btn = this.chatHandle?.elements.get(def.buttonElementId);
-        if (btn) btn.style.display = '';
-      }
+      // Nothing (or not everything) to host: back to the retail layout, cleanly.
+      this.unhostChatTabs();
       return;
     }
     this.chatTabsHosted = true;
     this.chatTabMainLog = mainLog;
     for (const inst of this.floatyChatInstances) {
       const log = inst.logEl;
-      if (log.parentElement !== textEl) textEl.appendChild(log);
+      if (log.parentElement !== textEl) {
+        if (log.parentElement) this.chatTabLogHomes.set(log, log.parentElement);
+        textEl.appendChild(log);
+      }
       inst.panelEl.style.display = 'none';
+      const carried = this.chatTabCarry.get(inst.def.windowId);
+      if (carried) {
+        log.append(...carried.nodes);
+        log.scrollTop = log.scrollHeight;
+        if (carried.newText) this.chatTabNewText.add(log);
+      }
       log.addEventListener('scroll', () => {
         if (!this.chatWasAtBottom(log)) return;
         this.chatTabNewText.delete(log);
@@ -16562,7 +16610,39 @@ export class GameUI {
       this.chatContainer.appendChild(strip.el);
       this.chatTabStrip = strip;
     }
+    this.chatTabCarry.clear();
     this.chatTabStrip.flushNow();
+  }
+
+  /**
+   * Back to the retail window set: the strip goes, every log is visible-by-default again and returns to the
+   * panel it was built in, the floaty panels get their saved open state back and the 1-4 buttons work again.
+   * Safe to call in any state (also when nothing was ever hosted).
+   */
+  private unhostChatTabs(): void {
+    this.chatTabStrip?.dispose();
+    this.chatTabStrip = null;
+    this.chatTabsHosted = false;
+    this.chatTabMainLog = null;
+    this.chatTabsState = createChatTabsState();
+    this.chatTabNewText.clear();
+    this.chatTabCarry.clear();
+    const main = this.chatContainer?.querySelector<HTMLElement>('#chat-messages') ?? this.chatMessages;
+    if (main) main.style.visibility = '';
+    for (const inst of this.floatyChatInstances) {
+      inst.logEl.style.visibility = '';
+      const home = this.chatTabLogHomes.get(inst.logEl);
+      if (home?.isConnected) home.appendChild(inst.logEl);
+      inst.panelEl.style.display = inst.open ? '' : 'none';
+    }
+    this.chatTabLogHomes.clear();
+    if (this.chatNewTextIndicator) this.chatNewTextIndicator.style.display = 'none';
+    if (this.chatTabsWanted()) {
+      for (const def of FLOATY_CHAT_WINDOWS) {
+        const btn = this.chatHandle?.elements.get(def.buttonElementId);
+        if (btn) btn.style.display = '';
+      }
+    }
   }
 
   /** Show the active tab's log, hide the rest (visibility, so hidden logs keep their layout and keep wrapping). */
@@ -16878,8 +16958,12 @@ export class GameUI {
     if (hosted) {
       const tab = this.chatTabsState.tabs.find((t) => t.windowId === windowId);
       if (tab) {
-        this.chatTabsState = chatTabLineDisplayed(this.chatTabsState, tab.id);
-        this.chatTabStrip?.markDirty();
+        const next = chatTabLineDisplayed(this.chatTabsState, tab.id);
+        // The model returns the same state for the active tab (nothing to redraw): no frame for those lines.
+        if (next !== this.chatTabsState) {
+          this.chatTabsState = next;
+          this.chatTabStrip?.markDirty();
+        }
       }
     }
   }
