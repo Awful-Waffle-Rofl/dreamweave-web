@@ -18,7 +18,7 @@
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectTable } from './types.ts';
 
-const FAR_HILL_TELELOC = '@teleloc 0xAAB10027 [96 144 126] 1 0 0 0';
+export const FAR_HILL_TELELOC = '@teleloc 0xAAB10027 [96 144 126] 1 0 0 0';
 const FAR_HILL_LOOK = { az: 80, alt: -2, hfov: 90 };
 
 /**
