@@ -51,6 +51,9 @@ import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.
 import { hideParticlesTask, pixelAB, restoreParticlesTask, type PixelResult } from './lib/inline-ab.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
 import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
+import {
+  ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, presetScript,
+} from './lib/doorway-cull-ab-scripts.ts';
 import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
@@ -89,22 +92,13 @@ const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().at
 const rows: Row[] = [];
 let code = 0;
 try {
-  const hooks = await page.evaluate(`(() => {
-    const ac = window.__ac, d = window.acDebug;
-    if (!d || typeof d.setDoorwayRectCull !== 'function') return 'acDebug.setDoorwayRectCull';
-    if (CASTERS && typeof d.setCullCasters !== 'function') return 'acDebug.setCullCasters';
-    if (typeof d.setPlayerYaw !== 'function' || typeof d.freezeTimeOfDay !== 'function') return 'acDebug.setPlayerYaw/freezeTimeOfDay';
-    if (!ac || !ac.sceneManager || !ac.gfx || typeof ac.gfx.setPreset !== 'function') return '__ac.sceneManager/gfx';
-    return '';
-  })()`) as string;
+  const hooks = await page.evaluate(hookCheckScript(CASTERS)) as string;
   if (hooks) { console.error(`[probe-doorway-cull-ab] the page lacks ${hooks} (a build without the cull, or not the DreamWeave edition)`); code = 2; }
   else {
-    await page.evaluate(`window.acDebug.freezeTimeOfDay(${TIMES[0]})`);
+    await page.evaluate(freezeTimeScript(TIMES[0]));
     if (!CONTROL) {
       // AB=casters: the cull stays on, A = the old caster rule, B = casters culled; every switch is logged with the culled count the toggle answered.
-      await page.evaluate(CASTERS
-        ? `(() => { window.acDebug.setDoorwayRectCull(true); window.__abLog = []; window.__abSet = (b) => { const r = window.acDebug.setCullCasters(!!b); window.__abLog.push({ on: !!b, culled: (r.furnitureCulled | 0) + (r.objectPartsCulled | 0) }); return r; }; })()`
-        : `window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b)`);
+      await page.evaluate(abSetScript(CASTERS));
     }
     interface Run { pose: 'outdoor' | 'indoor' | 'town'; tele: string; yaws: number[]; time: number | null; scenario?: PerfScenario }
     const runs: Run[] = [];
@@ -131,18 +125,14 @@ try {
         }
       } else {
         if (tele && tele !== lastTele) { await adminCommand(page, tele); await page.waitForTimeout(SETTLE_MS); lastTele = tele; }
-        await page.evaluate(`window.acDebug.freezeTimeOfDay(${time})`);
+        await page.evaluate(freezeTimeScript(time));
       }
       for (const preset of scenario ? [scenario.preset] : PRESETS) {
-        await page.evaluate(`(() => {
-          const ac = window.__ac;
-          if (${!scenario}) ac.gfx.setPreset(${JSON.stringify(preset)}, { persist: false, clearOverrides: true });
-          if (ac.gfxDebug && typeof ac.gfxDebug.set === 'function') { try { ac.gfxDebug.set('waterMirrorFullRate', true); } catch {} }
-        })()`);
+        await page.evaluate(presetScript(preset, !scenario));
         await page.waitForTimeout(scenario ? 1000 : 5000); // program warm-up after the switch
-        const active = await page.evaluate('window.__ac.gfx.get().active') as string;
+        const active = await page.evaluate(ACTIVE_PRESET_SCRIPT) as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
-        if (CASTERS) await page.evaluate('window.__abLog = []');
+        if (CASTERS) await page.evaluate(RESET_AB_LOG_SCRIPT);
         const nullCounts = new Map<number, number>();
         const particlesHidden = new Map<number, number>();
         const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${s}`), {
@@ -156,8 +146,8 @@ try {
           },
         });
         if (PARTICLES === 'hide') await page.evaluate(restoreParticlesTask());
-        if (CONTROL) await page.evaluate(`(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; })()`);
-        const after = await page.evaluate(`(() => ({ indoorView: window.__ac.sceneManager.indoorView !== null, stats: window.acDebug.setDoorwayRectCull(true) }))()`) as { indoorView: boolean; stats: unknown };
+        if (CONTROL) await page.evaluate(REMOVE_NULL_DRAWS_SCRIPT);
+        const after = await page.evaluate(AFTER_ROW_SCRIPT) as { indoorView: boolean; stats: unknown };
         const why: string[] = [];
         for (const p of pixels) {
           if (p.diff !== 0) why.push(`yaw ${p.yaw}: diff ${p.diff} (maxD ${p.maxD})`);
@@ -174,7 +164,7 @@ try {
         let casterCulled: { a: number; b: number } | undefined;
         if (CASTERS) {
           // What the toggle took out of the world draw, as the stats it answered on each switch (the cull's last update on that side).
-          const log = await page.evaluate('window.__abLog') as Array<{ on: boolean; culled: number }>;
+          const log = await page.evaluate(READ_AB_LOG_SCRIPT) as Array<{ on: boolean; culled: number }>;
           casterCulled = { a: Math.max(0, ...log.filter((l) => !l.on).map((l) => l.culled)), b: Math.max(0, ...log.filter((l) => l.on).map((l) => l.culled)) };
           console.log(`[${preset} ${pose} ${time}] casters: furniture + object parts culled A (old rule) ${casterCulled.a}, B ${casterCulled.b}`);
           if (pose === 'town' && !(casterCulled.b > casterCulled.a)) why.push(`town: B culled ${casterCulled.b} casters, A ${casterCulled.a} (the toggle changed nothing, so diff 0 proves nothing)`);
@@ -189,7 +179,7 @@ try {
   }
 } finally {
   await page.evaluate(restoreParticlesTask()).catch(() => {});
-  await page.evaluate(`(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
+  await page.evaluate(RESTORE_PAGE_SCRIPT).catch(() => {});
   await browser.close();
 }
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
