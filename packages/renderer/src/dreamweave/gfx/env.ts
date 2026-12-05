@@ -116,7 +116,7 @@ export interface GfxWorldEnv {
   fogOverrideTransition(): number;
   /** The active day group's DAT index (SkyboxRenderer.dayGroupIndex), -1 without one. */
   dayGroup(): number;
-  /** SkyboxRenderer.dayGroupName, '' before the sky exists. */
+  /** SkyboxRenderer.dayGroupName: 'Unknown' while it has no active day group, '' only when the skybox source has no dayGroupName at all. */
   dayGroupName(): string;
   /** The sky's last fog tick applied world fog (SkyboxRenderer.worldFogActive: both keyframes have world_fog); true without a sky. */
   worldFogActive(): boolean;

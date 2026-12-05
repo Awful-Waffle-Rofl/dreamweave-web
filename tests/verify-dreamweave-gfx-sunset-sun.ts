@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { NULL_ENV, createGfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { discDirection, findSunDisc } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
-import { SUNSET_EXTRAPOLATE_T, createSunsetSun, sunArcAngle, sunsetSun, type SunsetSun } from '../packages/renderer/src/dreamweave/gfx/sunset/sunState.js';
+import { SUNSET_EXTRAPOLATE_T, createSunsetSun, sunArcAngle, sunArcDirection, sunsetSun, type SunsetSun } from '../packages/renderer/src/dreamweave/gfx/sunset/sunState.js';
 import { DEG, VIEWER, azOf, elOf, skyWithSun, sunAngleAt } from './_harness/sunDisc.js';
 
 // The tuning's S zero elevation (sunset/tuning.ts SUNSET_E_END_DEG, task 1); a literal here so this file stands alone.
@@ -113,6 +113,23 @@ describe('sunsetSun', () => {
     expect(sunArcAngle(0.94, [0.16, 0.94], [-23, 203])).toBeCloseTo(203, 9);
     expect(sunArcAngle(0.97, [0.16, 0.94], [-23, 203])!).toBeGreaterThan(203);
     expect(sunArcAngle(0.99, [0.16, 0.94], [-23, 203])).toBeNull();
+  });
+});
+
+describe('sunArcDirection', () => {
+  it('refreshes the whole chain: a disc under an intermediate group (as live) follows a pivot rotated since the last matrix update', () => {
+    const { group, pivot } = skyWithSun(VIEWER, 20, 96.3);
+    const disc = findSunDisc(group)!;
+    const mid = new THREE.Group();            // SkyboxRenderer puts the GfxObj mesh between the pivot and the disc
+    mid.scale.setScalar(1);
+    pivot.add(mid); mid.add(disc);
+    group.updateMatrixWorld(true);            // the previous render
+    const target = 130;
+    pivot.rotation.z = target * DEG;          // turned since, matrices NOT updated
+    const out = new THREE.Vector3();
+    expect(sunArcDirection(pivot, disc, target, VIEWER, out)).toBe(true);
+    const { expected } = skyWithSun(VIEWER, target, 96.3);
+    expect(out.angleTo(expected) / DEG).toBeLessThan(1e-6);
   });
 });
 

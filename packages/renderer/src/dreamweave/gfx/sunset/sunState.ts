@@ -53,11 +53,11 @@ const _e = new THREE.Euler();
 const _c = new THREE.Vector3();
 
 /**
- * Direction from `viewer` to the disc's bounding-sphere centre with the pivot at `angleDeg` about its z, using the pivot's position and scale and its current parent and child transforms. Mutates nothing.
+ * Direction from `viewer` to the disc's bounding-sphere centre with the pivot at `angleDeg` about its z, using the pivot's position and scale and its current parent and child transforms. Refreshes the matrixWorld caches of the whole chain but changes no transform.
  */
 export function sunArcDirection(pivot: THREE.Object3D, disc: THREE.Mesh, angleDeg: number, viewer: THREE.Vector3, out: THREE.Vector3): boolean {
   pivot.updateWorldMatrix(true, false);
-  disc.updateWorldMatrix(false, false);
+  disc.updateWorldMatrix(true, false);
   _rel.multiplyMatrices(_inv.copy(pivot.matrixWorld).invert(), disc.matrixWorld);
   _local.compose(pivot.position, _q.setFromEuler(_e.set(0, 0, angleDeg * D2R)), pivot.scale);
   _world.copy(pivot.parent ? pivot.parent.matrixWorld : _inv.identity()).multiply(_local).multiply(_rel);
