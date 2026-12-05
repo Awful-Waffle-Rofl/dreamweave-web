@@ -5,6 +5,8 @@
  * A glow painted over the retail day dome toward the sun at dusk and dawn (shader.ts), coloured every frame from the live
  * retail sun, fog and ambient (model.ts) and weighted by the strength S of the sun's elevation (sunState.ts reads the
  * disc's own arc, including the stretch after retail has hidden the disc). Nothing is stored per day group.
+ * The sun disc itself is tinted toward the same sun colour (kind 'disc', same S, same layer stack) so the setting sun reddens
+ * as the sky does; the tint only darkens.
  *
  * - before: S is `S(e) * W(day group) * override factor`, and exactly 0 when the viewer is sealed in, there is no sun arc
  *   (an environs override, Always Daylight, a day group without a sun, the middle of the night), or the sun, ambient or fog
@@ -23,7 +25,7 @@ import type { GfxFeatureInstaller } from '../runtime.js';
 import { skyDetailTargets } from '../skydetail/index.js';
 import { clearSkyLayer, setSkyLayer } from '../skydetail/patchStack.js';
 import { createSunsetColours, deriveSunsetColours, overrideFactor, sunsetStrength, weatherFactor } from './model.js';
-import { patchSunsetFragment } from './shader.js';
+import { patchSunsetFragment, type SunsetPatchKind } from './shader.js';
 import { createSunsetSun, sunsetSun } from './sunState.js';
 import { SUNSET_BELT_MIX, SUNSET_FOG_PULL, SUNSET_SUN_MIX } from './tuning.js';
 
@@ -33,6 +35,8 @@ export const SUNSET_DEBUG_PROBE = 'sunsetProbe';
 export const SUNSET_DEBUG_INFO = 'sunset';
 /** Program cache key suffix of a patched dome (after skydetail's, when both layers are on). */
 export const SUNSET_DOME_KEY = '|dwSunsetDome';
+/** Program cache key suffix of a patched sun disc (after skydetail's disc layer, when both are on). */
+export const SUNSET_DISC_KEY = '|dwSunsetDisc';
 /** Numeric debug values (GfxRuntime.debugValue) for the owner look pass; their defaults are the tuning.ts constants. */
 export const SUNSET_DEBUG_VALUES = { sunMix: 'sunsetSunMix', fogPull: 'sunsetFogPull', beltMix: 'sunsetBeltMix' } as const;
 
@@ -72,8 +76,14 @@ export function sunsetUniformsOf(m: THREE.Material): SunsetUniforms {
   return u;
 }
 
+/** The sun disc mesh's (first) material, or null. */
+function sunMaterial(mesh: THREE.Mesh): THREE.Material | null {
+  const m = mesh.material as THREE.Material | THREE.Material[] | undefined;
+  return (Array.isArray(m) ? m[0] : m) ?? null;
+}
+
 export interface SunsetFeature {
-  /** Patched dome materials now. */
+  /** Patched sky materials now (the dome materials, then the sun disc material). */
   readonly patched: ReadonlyArray<THREE.Material>;
   /** Whether the effect is wanted (the last effects heard). */
   readonly wanted: boolean;
@@ -81,7 +91,7 @@ export interface SunsetFeature {
   readonly last: Readonly<{ s: number; w: number; elevationDeg: number }>;
 }
 
-interface Patched { material: THREE.Material; uniforms: SunsetUniforms; seen: number }
+interface Patched { material: THREE.Material; uniforms: SunsetUniforms; seen: number; kind: SunsetPatchKind }
 
 const R2D = 180 / Math.PI;
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
@@ -118,14 +128,14 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       effective = 0;
     };
 
-    const patch = (m: THREE.Material): Patched => {
+    const patch = (m: THREE.Material, kind: SunsetPatchKind): Patched => {
       const uniforms = sunsetUniformsOf(m);
-      const p: Patched = { material: m, uniforms, seen: frame };
+      const p: Patched = { material: m, uniforms, seen: frame, kind };
       setSkyLayer(m, {
         id: 'sunset',
-        suffix: SUNSET_DOME_KEY,
+        suffix: kind === 'dome' ? SUNSET_DOME_KEY : SUNSET_DISC_KEY,
         patch: (fs) => {
-          const out = patchSunsetFragment(fs, 'dome');
+          const out = patchSunsetFragment(fs, kind);
           lastError = null;   // a patch that applies clears the error an earlier failed one left
           return out;
         },
@@ -144,6 +154,23 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       if (p.seen !== sweepFrame) { restoreMaterial(p); patched.delete(m); }
     };
 
+    // Writes this frame's values into one patched material's uniforms (closure state, so nothing is allocated per frame).
+    const drive = (p: Patched): void => {
+      p.seen = frame;
+      const u = p.uniforms;
+      u.dwSunsetS.value = effective;
+      u.dwSunsetProbe.value = probe;
+      u.dwSunsetSunMix.value = sunMix;
+      u.dwSunsetBeltMix.value = beltMix;
+      if (effective > 0) {
+        u.dwSunsetAz.value.copy(sun.azimuth);
+        u.dwSunsetGlow.value.copy(cols.glow);
+        u.dwSunsetUpper.value.copy(cols.upper);
+        u.dwSunsetBelt.value.copy(cols.belt);
+        u.dwSunsetTint.value.copy(cols.tint);
+      }
+    };
+
     const before = (ctx: GfxFrameContext): void => {
       frame++;
       if (!wanted || !ctx.effects.sunset) {
@@ -154,7 +181,9 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       }
       const env = ctx.env;
       const group = env.skyObjects();
-      const domes = skyDetailTargets(group).domes;
+      const targets = skyDetailTargets(group);
+      const domes = targets.domes;
+      const suns = targets.suns;
       groupName = env.dayGroupName();
 
       let s = 0;
@@ -188,22 +217,10 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       last.w = w;
       effective = reason === 'drawn' ? s * w : 0;
 
-      for (let i = 0; i < domes.length; i++) {
-        const m = domes[i];
-        const p = patched.get(m) ?? patch(m);
-        p.seen = frame;
-        const u = p.uniforms;
-        u.dwSunsetS.value = effective;
-        u.dwSunsetProbe.value = probe;
-        u.dwSunsetSunMix.value = sunMix;
-        u.dwSunsetBeltMix.value = beltMix;
-        if (effective > 0) {
-          u.dwSunsetAz.value.copy(sun.azimuth);
-          u.dwSunsetGlow.value.copy(cols.glow);
-          u.dwSunsetUpper.value.copy(cols.upper);
-          u.dwSunsetBelt.value.copy(cols.belt);
-          u.dwSunsetTint.value.copy(cols.tint);
-        }
+      for (let i = 0; i < domes.length; i++) drive(patched.get(domes[i]) ?? patch(domes[i], 'dome'));
+      for (let i = 0; i < suns.length; i++) {
+        const m = sunMaterial(suns[i].mesh);
+        if (m) drive(patched.get(m) ?? patch(m, 'disc'));
       }
       // A material that left the group (a day-group rebuild) is restored and forgotten.
       sweepFrame = frame;
@@ -223,12 +240,14 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
     rt.debugValue?.(SUNSET_DEBUG_VALUES.sunMix, (v) => { sunMix = clamp01(v); });
     rt.debugValue?.(SUNSET_DEBUG_VALUES.fogPull, (v) => { fogPull = clamp01(v); });
     rt.debugValue?.(SUNSET_DEBUG_VALUES.beltMix, (v) => { beltMix = clamp01(v); });
+    const countKind = (kind: SunsetPatchKind): number => { let n = 0; patched.forEach((p) => { if (p.kind === kind) n++; }); return n; };
     rt.debugInfo(SUNSET_DEBUG_INFO, () => ({
       wanted, lastReason, error: lastError, probe: probe === 1,
       s: last.s, w: last.w, effective, elevationDeg: last.elevationDeg,
       azimuthDeg: (Math.atan2(sun.azimuth.x, sun.azimuth.z) * R2D + 360) % 360,
       group: groupName,
-      domes: patched.size,
+      domes: countKind('dome'),
+      suns: countKind('disc'),
       sunMix, fogPull, beltMix,
     }));
 

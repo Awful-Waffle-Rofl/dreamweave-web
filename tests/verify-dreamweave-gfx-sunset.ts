@@ -13,10 +13,10 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { createSkyDetailInstaller, installSkyDetail, SKYDETAIL_DOME_KEY } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
+import { createSkyDetailInstaller, installSkyDetail, SKYDETAIL_DISC_KEY, SKYDETAIL_DOME_KEY } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { skyLayerIds } from '../packages/renderer/src/dreamweave/gfx/skydetail/patchStack.js';
 import {
-  createSunsetInstaller, installSunset, SUNSET_DEBUG_INFO, SUNSET_DEBUG_PROBE, SUNSET_DEBUG_VALUES, SUNSET_DOME_KEY, SUNSET_HOOK_ID,
+  createSunsetInstaller, installSunset, SUNSET_DEBUG_INFO, SUNSET_DEBUG_PROBE, SUNSET_DEBUG_VALUES, SUNSET_DISC_KEY, SUNSET_DOME_KEY, SUNSET_HOOK_ID,
   sunsetUniformsOf, type SunsetFeature,
 } from '../packages/renderer/src/dreamweave/gfx/sunset/index.js';
 import {
@@ -66,6 +66,7 @@ interface SunsetEnvState {
 interface Rig {
   ctrl: GfxController;
   group: THREE.Group;
+  sunMesh: THREE.Mesh;
   dome: ReturnType<typeof domePivot>;
   env: GfxWorldEnv;
   st: SunsetEnvState;
@@ -81,12 +82,15 @@ interface Rig {
   info(): Record<string, unknown>;
 }
 
-function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: boolean } = {}): Rig {
+function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: boolean; sunMaterial?: 'lambert' } = {}): Rig {
   const host = { scene: new THREE.Scene(), camera: cameraAt(VIEWER), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene };
   const ctrl = fakeController(o.preset ?? 'low');
   if (o.skydetail === false) ctrl.setEffects({ skydetail: false });
   const st: SunsetEnvState = { t: o.t ?? 0.88, name: o.group ?? 'Clear', sealed: false, override: false, transition: 0, daylight: false };
-  const { group } = skyWithSun(VIEWER, sunAngleAt(0.5), 96.3);
+  const { group, pivot: sunPivot } = skyWithSun(VIEWER, sunAngleAt(0.5), 96.3);
+  const sunMesh = sunPivot.children[0] as THREE.Mesh;
+  // The retail sun quad is a retail-lit additive Lambert (the fixture's default is a plain textured basic material).
+  if (o.sunMaterial === 'lambert') sunMesh.material = skyMaterial(dataTex(32, 32), { additive: true });
   const dome = { current: domePivot(0x010015ee) };
   group.add(dome.current.pivot);
   const sunLight = new THREE.DirectionalLight(0xffffff, 1);
@@ -120,7 +124,7 @@ function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: bo
   const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
   let n = 0;
   return {
-    ctrl, group, get dome() { return dome.current; }, env, st, sunLight, amb, fog, debug,
+    ctrl, group, sunMesh, get dome() { return dome.current; }, env, st, sunLight, amb, fog, debug,
     feature: () => feature!,
     rebuild() {
       group.remove(dome.current.pivot);
@@ -530,6 +534,80 @@ describe('sunset: debug switch and report', () => {
     expect(shader.uniforms.dwSkyOn).toBeDefined();
     expect(shader.uniforms.dwSunsetS).toBeUndefined();
     expect(r.info().error).toMatch(/colorspace_fragment/);
+  });
+});
+
+// ---------------------------------------------------------------- the disc
+
+describe('sunset: the disc', () => {
+  it('the sun disc program in use carries [skydetail, sunset] and dwSunsetTint = colours.tint; S 0 at noon', () => {
+    const draw = programSim();
+    const r = rig({ t: 0.88, group: 'Clear', sunMaterial: 'lambert' });
+    r.frame();
+    const m = r.sunMesh.material as THREE.Material;
+    expect(skyLayerIds(m)).toEqual(['skydetail', 'sunset']);
+    expect(m.customProgramCacheKey().endsWith(SKYDETAIL_DISC_KEY + SUNSET_DISC_KEY)).toBe(true);
+    const u = draw(m);
+    expect(u.dwSunsetTint).toBe(sunsetUniformsOf(m).dwSunsetTint);
+    expect(u.dwSunsetS.value).toBeGreaterThan(0.9);
+    const want = createSunsetColours();
+    const sun = sunsetSun(r.env, VIEWER, createSunsetSun());
+    deriveSunsetColours({ sun: r.sunLight.color, fog: r.fog, ambient: r.amb.color }, sunsetStrength(sun.elevationDeg), want);
+    expect(u.dwSunsetTint.value.equals(want.tint)).toBe(true);
+    expect(want.tint.r + want.tint.g + want.tint.b).toBeLessThan(3);   // control: a real tint, not white
+    expect(Math.max(u.dwSunsetTint.value.r, u.dwSunsetTint.value.g, u.dwSunsetTint.value.b)).toBeCloseTo(1, 9);   // a tint only darkens
+    // The dome keeps its own key, and the report counts both kinds.
+    expect(r.dome.mats[0].customProgramCacheKey().endsWith(SUNSET_DOME_KEY)).toBe(true);
+    expect(r.info()).toMatchObject({ domes: 2, suns: 1 });
+    r.st.t = 0.5; r.frame();
+    expect(u.dwSunsetS.value).toBe(0);
+    // The probe switch and the sealed state reach the disc too.
+    r.st.t = 0.88; r.debug.set(SUNSET_DEBUG_PROBE, true); r.frame();
+    expect(u.dwSunsetProbe.value).toBe(1);
+    r.st.sealed = true; r.frame();
+    expect(u.dwSunsetS.value).toBe(0);
+  });
+
+  it('disc patch: the multiply sits behind dwSunsetS > 0.0 after colorspace_fragment; the dome kind is unchanged', () => {
+    const fs = compileWith(skyMaterial(dataTex(8, 8), { additive: true })).fragmentShader;
+    const out = patchSunsetFragment(fs, 'disc');
+    const branch = out.indexOf('if ( dwSunsetS > 0.0 )');
+    expect(branch).toBeGreaterThan(out.indexOf('#include <colorspace_fragment>'));
+    expect(branch).toBeLessThan(out.indexOf('#include <fog_fragment>'));
+    const mul = out.indexOf('gl_FragColor.rgb *= mix( vec3( 1.0 ), dwSunsetTint, dwSunsetS );');
+    expect(mul).toBeGreaterThan(branch);
+    const probe = out.indexOf('if ( dwSunsetProbe > 0.5 )');
+    expect(probe).toBeGreaterThan(mul);
+    expect(probe).toBeLessThan(out.indexOf('#include <fog_fragment>'));
+    expect(out).toContain('uniform vec3 dwSunsetTint;');
+    expect(out.indexOf(SUNSET_PATCH_MARK)).toBeLessThan(out.indexOf('void main() {'));
+    expect(out.split(SUNSET_PATCH_MARK).length).toBe(2);
+    expect(patchSunsetFragment(out, 'disc')).toBe(out);
+    expect(() => patchSunsetFragment(fs.replace('#include <colorspace_fragment>', ''), 'disc')).toThrow(/colorspace_fragment/);
+    // The dome kind carries no tint multiply and no tint uniform.
+    const dome = patchSunsetFragment(fs, 'dome');
+    expect(dome).not.toContain('dwSunsetTint');
+    expect(dome).not.toContain('gl_FragColor.rgb *=');
+    expect(dome).toContain('dwSunsetBelt');
+    expect(out).not.toContain('dwSunsetBelt');
+  });
+
+  it('Classic restores the sun material exactly when skydetail is off too (snapshot equal)', () => {
+    for (const skydetail of [false, true]) {
+      const draw = programSim();
+      const r = rig({ t: 0.88, sunMaterial: 'lambert', skydetail });
+      const m = r.sunMesh.material as SkyMat;
+      const pristine = snapshot(m);
+      r.frame();
+      expect(skyLayerIds(m)).toEqual(skydetail ? ['skydetail', 'sunset'] : ['sunset']);
+      expect(draw(m).dwSunsetS.value).toBeGreaterThan(0.9);
+      r.ctrl.setPreset('classic');
+      expect(skyLayerIds(m)).toEqual([]);
+      expect(snapshot(m)).toEqual(pristine);
+      expect(sunsetUniformsOf(m).dwSunsetS.value).toBe(0);
+      expect(draw(m).dwSunsetS).toBeUndefined();
+      expect(r.feature().patched).toEqual([]);
+    }
   });
 });
 

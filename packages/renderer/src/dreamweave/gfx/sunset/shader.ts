@@ -12,6 +12,9 @@
  * The whole term sits behind `if ( dwSunsetS > 0.0 )`: with the effective strength S = 0 (noon, midnight, sealed, no arc,
  * Always Daylight, an environs override) the shader takes no branch and the pixel is the retail one exactly.
  *
+ * disc (the retail sun quad, an additive Lambert): the same anchor, a multiply of the pixel by mix( 1, dwSunsetTint, S ) behind
+ * the same branch. The tint's largest channel is 1 (model.ts), so the disc only darkens toward the sun's own colour.
+ *
  * `dwSunsetProbe` (gfx-ab `fx:sunset-probe`) paints every fragment the branch shades flat magenta.
  *
  * Every look number is a tuning.ts constant spliced in as a float; the helper functions are plain GLSL (smoothstep, mix and
@@ -26,8 +29,8 @@ export const SUNSET_PATCH_MARK = 'uniform float dwSunsetS;';
 const COLORSPACE = '#include <colorspace_fragment>';
 const MAIN = 'void main() {';
 
-/** Task 5 widens this to 'dome' | 'disc'. */
-export type SunsetPatchKind = 'dome';
+/** dome: the glow over the base sky box; disc: the retail sun quad, tinted toward the setting sun's colour. */
+export type SunsetPatchKind = 'dome' | 'disc';
 
 const D2R = Math.PI / 180;
 
@@ -94,6 +97,17 @@ uniform vec3 dwSunsetUpper;
 uniform vec3 dwSunsetBelt;
 `;
 
+const DISC_PARS = `uniform float dwSunsetProbe;
+uniform vec3 dwSunsetTint;
+`;
+
+/** The disc multiplies the retail pixel by a tint whose largest channel is 1 (it only darkens), weighted by S. */
+const DISC_TERM = `${COLORSPACE}
+	if ( dwSunsetS > 0.0 ) {
+		gl_FragColor.rgb *= mix( vec3( 1.0 ), dwSunsetTint, dwSunsetS );
+		if ( dwSunsetProbe > 0.5 ) gl_FragColor.rgb = vec3( 1.0, 0.0, 1.0 );
+	}`;
+
 const DOME_TERM = `${COLORSPACE}
 	if ( dwSunsetS > 0.0 ) {
 		vec3 dwSsRay = normalize( transpose( mat3( viewMatrix ) ) * normalize( - vViewPosition ) );
@@ -114,10 +128,12 @@ const DOME_TERM = `${COLORSPACE}
  */
 export function patchSunsetFragment(fs: string, kind: SunsetPatchKind): string {
   if (fs.includes(SUNSET_PATCH_MARK)) return fs;
-  if (kind !== 'dome') throw new Error(`sunset: no patch for kind ${String(kind)}`);
+  if (kind !== 'dome' && kind !== 'disc') throw new Error(`sunset: no patch for kind ${String(kind)}`);
   if (!fs.includes(COLORSPACE)) throw new Error('sunset: no colorspace_fragment anchor');
   if (fs.indexOf(MAIN) < 0) throw new Error('sunset: no main()');
-  const out = fs.replace(COLORSPACE, DOME_TERM);
+  const disc = kind === 'disc';
+  const out = fs.replace(COLORSPACE, disc ? DISC_TERM : DOME_TERM);
   const at = out.indexOf(MAIN);
-  return `${out.slice(0, at)}${SUNSET_PATCH_MARK}\n${PARS}${sunsetHelpersGlsl('dwSunset')}${out.slice(at)}`;
+  const decl = disc ? DISC_PARS : `${PARS}${sunsetHelpersGlsl('dwSunset')}`;
+  return `${out.slice(0, at)}${SUNSET_PATCH_MARK}\n${decl}${out.slice(at)}`;
 }

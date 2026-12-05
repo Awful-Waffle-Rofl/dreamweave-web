@@ -2,13 +2,13 @@
  * glsl-compile-check provider `sky`: the programs the Enhanced sky patches compile. SkyboxRenderer builds each sky material
  * as a retail-lit Lambert (applyRetailLighting 'sky'): the base dome with NormalBlending and a map, the sun disc with an
  * additive CustomBlending. Here the two are built the same way, given the effect layers through the sky patch stack
- * (skydetail's dome and disc layers, sunset's dome layer; the stack composes them in its fixed order), and drawn through a
+ * (skydetail's dome and disc layers, sunset's dome and disc layers; the stack composes them in its fixed order), and drawn through a
  * real three.js WebGLRenderer on the stub GL context, so the sources captured at gl.shaderSource are the ones the game
  * uploads. A layer whose patch throws fails the build of the list (onError rethrows) instead of silently drawing retail.
  * Two shader variants (plain retail, and with the Enhanced scaffold extension) x three programs:
  *   dome          skydetail + sunset on the base dome
  *   dome-sunset   sunset alone (skydetail off)
- *   sun-disc      skydetail's disc layer on the additive sun disc
+ *   sun-disc      skydetail's and sunset's disc layers on the additive sun disc
  * 2 variants x 3 programs = 6 programs.
  */
 import * as THREE from 'three';
@@ -17,7 +17,7 @@ import { createRetailShaderRegistry } from '../../packages/renderer/src/dreamwea
 import { SKYDETAIL_DISC_KEY, SKYDETAIL_DOME_KEY, skyUniformsOf } from '../../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { setSkyLayer } from '../../packages/renderer/src/dreamweave/gfx/skydetail/patchStack.js';
 import { patchSkyFragment } from '../../packages/renderer/src/dreamweave/gfx/skydetail/shader.js';
-import { SUNSET_DOME_KEY, sunsetUniformsOf } from '../../packages/renderer/src/dreamweave/gfx/sunset/index.js';
+import { SUNSET_DISC_KEY, SUNSET_DOME_KEY, sunsetUniformsOf } from '../../packages/renderer/src/dreamweave/gfx/sunset/index.js';
 import { patchSunsetFragment } from '../../packages/renderer/src/dreamweave/gfx/sunset/shader.js';
 import { createStubRenderer } from '../../tests/_harness/stubGl.ts';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
@@ -46,8 +46,9 @@ function skyMaterial(kind: Kind): THREE.MeshLambertMaterial {
     });
     if (detail === 'dome') m.dithering = true;
   }
-  if (kind !== 'sun-disc') {
-    setSkyLayer(m, { id: 'sunset', suffix: SUNSET_DOME_KEY, patch: (fs) => patchSunsetFragment(fs, 'dome'), uniforms: sunsetUniformsOf(m), onError: throwing });
+  {
+    const dome = kind !== 'sun-disc';
+    setSkyLayer(m, { id: 'sunset', suffix: dome ? SUNSET_DOME_KEY : SUNSET_DISC_KEY, patch: (fs) => patchSunsetFragment(fs, dome ? 'dome' : 'disc'), uniforms: sunsetUniformsOf(m), onError: throwing });
   }
   return m;
 }
@@ -82,6 +83,6 @@ export function skyPrograms(): GlslProgram[] {
 
 export const SKY_PROVIDER: GlslProgramProvider = {
   id: 'sky',
-  description: 'Enhanced sky patches: the base dome (skydetail + sunset layers) and the sun disc (skydetail), retail and Enhanced scaffold',
+  description: 'Enhanced sky patches: the base dome (skydetail + sunset layers) and the sun disc (skydetail + sunset), retail and Enhanced scaffold',
   programs: skyPrograms,
 };
