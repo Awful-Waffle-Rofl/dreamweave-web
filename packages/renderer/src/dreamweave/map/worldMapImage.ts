@@ -25,7 +25,7 @@ export interface WorldMapImageDeps {
   baseUrl: string;
   fetchFn: (url: string, init?: { cache?: 'no-cache' | 'default'; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text(): Promise<string>; blob(): Promise<Blob> }>;
   decode: (blob: Blob) => Promise<ImageBitmap>;
-  /** Fixes the edge strip of a picture baked before EDGE_FIXED_BAKE; must return the bitmap itself when it cannot. */
+  /** Approximately repairs the edge strip of a picture baked before EDGE_FIXED_BAKE (only a re-bake is exact); must return the bitmap itself when it cannot. */
   repairEdges: (bm: ImageBitmap) => Promise<ImageBitmap>;
   pins: { cell: string; portal: string };
   setTimer: (fn: () => void, ms: number) => unknown;

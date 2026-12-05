@@ -1,21 +1,22 @@
 /**
  * The world map's edge strip: the bake no longer draws the world's outermost vertex ring as land
- * (bake/worldMapBake.ts clampBoundaryTypes), and the client repairs the strip in pictures baked before that
- * (worldMapEdge.ts, called by worldMapImage.ts for pointers older than EDGE_FIXED_BAKE). No DATs, no DOM.
+ * (bake/worldMapBake.ts clampBoundaryTypes), and the client approximately repairs the strip and the JPEG ringing
+ * around it in pictures baked before that (worldMapEdge.ts, called by worldMapImage.ts for pointers older than
+ * EDGE_FIXED_BAKE). No DATs, no DOM.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
-import { EDGE_FIXED_BAKE, FULL_SIZE, imageUrl, pointerUrl, serializeWorldMapPointer, type WorldMapPointer } from '../packages/renderer/src/dreamweave/map/worldMapFormat.ts';
+import { EDGE_FIXED_BAKE, FULL_SIZE, SEA_RGB, imageUrl, pointerUrl, serializeWorldMapPointer, type WorldMapPointer } from '../packages/renderer/src/dreamweave/map/worldMapFormat.ts';
 import {
   WORLD_MAP_BAKE_VERSION, bakeWorldMap, clampBoundaryTypes, GRAIN_TILE,
   type WorldMapLandblock, type WorldMapSource,
 } from '../packages/renderer/src/dreamweave/map/bake/worldMapBake.ts';
-import { repairEdgeStrips, type EdgeCanvas } from '../packages/renderer/src/dreamweave/map/worldMapEdge.ts';
+import { BLOCK, SNAP_L1, bandHeight, repairEdgeStrips, repairSouthBand, repairWestBand, type EdgeCanvas } from '../packages/renderer/src/dreamweave/map/worldMapEdge.ts';
 import { WorldMapImageStore } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
 
 const S = FULL_SIZE;
 const LAND_TYPE = 1, SEA_TYPE = 19, ODD_TYPE = 11; // 11 is what the DATs hold on the world's west and south ring
-const SEA_RGB = [46, 78, 92, 255];
+const SEA_PX = [46, 78, 92, 255];
 const T = (type: number): number => type << 2;
 
 function lb(type: (x: number, y: number) => number): WorldMapLandblock {
@@ -23,18 +24,19 @@ function lb(type: (x: number, y: number) => number): WorldMapLandblock {
   for (let x = 0; x < 9; x++) for (let y = 0; y < 9; y++) { t[x * 9 + y] = T(type(x, y)); h[x * 9 + y] = 0; }
   return { terrain: t, heights: h };
 }
+const COLOR_OF: Record<number, readonly [number, number, number]> = { 2: [200, 40, 40], 3: [40, 40, 200] };
 function source(blocks: Map<string, WorldMapLandblock>): WorldMapSource {
   return {
     readLandblock: (x, y) => blocks.get(`${x},${y}`) ?? null,
     readBuildings: () => [],
     heightTable: Array.from({ length: 256 }, (_, i) => i),
-    terrainColors: Array.from({ length: 32 }, () => [100, 200, 100] as const),
+    terrainColors: Array.from({ length: 32 }, (_, t) => COLOR_OF[t] ?? ([100, 200, 100] as const)),
     grain: Array.from({ length: 32 }, () => new Float32Array(GRAIN_TILE * GRAIN_TILE)),
     roadColor: [128, 100, 70],
   };
 }
 const px = (img: Uint8ClampedArray, x: number, y: number): number[] => { const o = (y * S + x) * 4; return [img[o], img[o + 1], img[o + 2], img[o + 3]]; };
-const isSea = (p: number[]): boolean => p[0] === SEA_RGB[0] && p[1] === SEA_RGB[1] && p[2] === SEA_RGB[2];
+const isSea = (p: number[]): boolean => p[0] === SEA_PX[0] && p[1] === SEA_PX[1] && p[2] === SEA_PX[2];
 
 describe('the bake keeps the world boundary ring out of the picture', () => {
   // the real DATs: the outermost ring is non-sea, the ring inside it is sea
@@ -46,19 +48,19 @@ describe('the bake keeps the world boundary ring out of the picture', () => {
   it('west edge: the first picture column is sea, not the ring type', () => {
     const img = bakeWorldMap(source(new Map([['0,100', lb(west)]])));
     const y = S - 1 - (100 * 16 + 8);
-    expect(px(img, 0, y)).toEqual(SEA_RGB);
-    expect(px(img, 1, y)).toEqual(SEA_RGB);
+    expect(px(img, 0, y)).toEqual(SEA_PX);
+    expect(px(img, 1, y)).toEqual(SEA_PX);
   });
 
   it('south edge: the last picture row is sea', () => {
     const img = bakeWorldMap(source(new Map([['100,0', lb(south)]])));
-    expect(px(img, 100 * 16 + 8, S - 1)).toEqual(SEA_RGB);
-    expect(px(img, 100 * 16 + 8, S - 2)).toEqual(SEA_RGB);
+    expect(px(img, 100 * 16 + 8, S - 1)).toEqual(SEA_PX);
+    expect(px(img, 100 * 16 + 8, S - 2)).toEqual(SEA_PX);
   });
 
   it('east and north edges likewise', () => {
-    expect(px(bakeWorldMap(source(new Map([['254,100', lb(east)]]))), S - 1, S - 1 - (100 * 16 + 8))).toEqual(SEA_RGB);
-    expect(px(bakeWorldMap(source(new Map([['100,254', lb(north)]]))), 100 * 16 + 8, 0)).toEqual(SEA_RGB);
+    expect(px(bakeWorldMap(source(new Map([['254,100', lb(east)]]))), S - 1, S - 1 - (100 * 16 + 8))).toEqual(SEA_PX);
+    expect(px(bakeWorldMap(source(new Map([['100,254', lb(north)]]))), 100 * 16 + 8, 0)).toEqual(SEA_PX);
   });
 
   it('only the world boundary is clamped: the same ring inside the map stays drawn', () => {
@@ -68,9 +70,15 @@ describe('the bake keeps the world boundary ring out of the picture', () => {
     expect(isSea(px(img, 5 * 16 + 1, y))).toBe(true);
   });
 
-  it('land that really touches the boundary stays land', () => {
-    const img = bakeWorldMap(source(new Map([['0,100', lb(() => LAND_TYPE)]])));
-    expect(isSea(px(img, 0, S - 1 - (100 * 16 + 8)))).toBe(false);
+  it('land on the boundary takes its inward neighbour\'s colour, and stays land', () => {
+    // boundary vertices are land type 2 (red), everything inside is land type 3 (blue): a clamp removed leaves red
+    const y = S - 1 - (100 * 16 + 8);
+    const clamped = bakeWorldMap(source(new Map([['0,100', lb((x) => (x === 0 ? 2 : 3))]])));
+    const allInner = bakeWorldMap(source(new Map([['0,100', lb(() => 3)]])));
+    const allBoundary = bakeWorldMap(source(new Map([['0,100', lb(() => 2)]])));
+    expect(px(clamped, 0, y)).toEqual(px(allInner, 0, y));
+    expect(px(clamped, 0, y)).not.toEqual(px(allBoundary, 0, y));
+    expect(isSea(px(clamped, 0, y))).toBe(false);
   });
 
   it('clampBoundaryTypes copies the inward neighbour on exactly the boundary sides', () => {
@@ -94,39 +102,135 @@ describe('the bake keeps the world boundary ring out of the picture', () => {
   });
 });
 
+const SEA = [...SEA_RGB, 255];
+const COAST = [180, 160, 110, 255];
+const STRIP = [181, 166, 113, 255];
+
+/** A w x h RGBA image of `fill`, with `set` overrides keyed "x,y". */
+function image(w: number, h: number, fill: number[], set: Record<string, number[]> = {}): Uint8ClampedArray {
+  const d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set(set[`${x},${y}`] ?? fill, (y * w + x) * 4);
+  return d;
+}
+const at = (d: Uint8ClampedArray, w: number, x: number, y: number): number[] => Array.from(d.subarray((y * w + x) * 4, (y * w + x) * 4 + 4));
+
+describe('the edge repair, pixel logic (pure)', () => {
+  it('band height is the last JPEG block: h % 8, or 8 when h is a multiple of 8', () => {
+    expect(bandHeight(4080)).toBe(8);
+    expect(bandHeight(1020)).toBe(4);
+    expect(bandHeight(30)).toBe(6);
+    expect(BLOCK).toBe(8);
+  });
+
+  it('west band: sea-ish ringing snaps to exactly sea, a bright strip pixel takes its inward neighbour', () => {
+    const w = 8, h = 4;
+    const d = image(w, h, SEA, {
+      '0,0': STRIP, '1,0': [52, 70, 100, 255], '3,0': [40, 85, 88, 255], // ringing: L1 from sea 21 and 15
+      '0,1': STRIP, '1,1': [46, 78, 92, 255],
+    });
+    repairWestBand(d, w, h);
+    expect(at(d, w, 1, 0)).toEqual(SEA);
+    expect(at(d, w, 3, 0)).toEqual(SEA);
+    expect(at(d, w, 0, 0)).toEqual(SEA); // strip took the snapped inward pixel
+    expect(at(d, w, 0, 1)).toEqual(SEA);
+  });
+
+  it('coast pixels in the band are untouched, including a strip pixel that is itself coast', () => {
+    const w = 8, h = 3;
+    const d = image(w, h, SEA, { '0,1': COAST, '1,1': COAST, '2,1': [46 + SNAP_L1 + 1, 78, 92, 255] });
+    repairWestBand(d, w, h);
+    expect(at(d, w, 1, 1)).toEqual(COAST);
+    expect(at(d, w, 2, 1)).toEqual([46 + SNAP_L1 + 1, 78, 92, 255]); // one past the threshold: not snapped
+    expect(at(d, w, 0, 1)).toEqual(COAST); // not near sea: takes the inward neighbour, which is coast
+  });
+
+  it('the snap threshold is L1 <= SNAP_L1 (inclusive)', () => {
+    const w = 8, h = 1;
+    const d = image(w, h, SEA, { '4,0': [46 + SNAP_L1, 78, 92, 255], '5,0': [46, 78, 92 - SNAP_L1 - 1, 255] });
+    repairWestBand(d, w, h);
+    expect(at(d, w, 4, 0)).toEqual(SEA);
+    expect(at(d, w, 5, 0)).toEqual([46, 78, 92 - SNAP_L1 - 1, 255]);
+  });
+
+  it('south band: last row strip takes the row above, ringing snaps, coast stays', () => {
+    const w = 6, bh = 4;
+    const d = image(w, bh, SEA, {
+      '0,3': STRIP, '1,3': STRIP, '1,2': COAST, // strip over coast: not near sea, takes the coast above it
+      '2,1': [50, 74, 96, 255], '2,3': STRIP, // ringing in the band, strip over sea
+      '4,0': COAST,
+    });
+    repairSouthBand(d, w, bh);
+    expect(at(d, w, 0, 3)).toEqual(SEA);
+    expect(at(d, w, 1, 3)).toEqual(COAST);
+    expect(at(d, w, 2, 1)).toEqual(SEA);
+    expect(at(d, w, 2, 3)).toEqual(SEA);
+    expect(at(d, w, 4, 0)).toEqual(COAST);
+  });
+});
+
 describe('repairEdgeStrips', () => {
-  function rig() {
-    const calls: Array<{ what: string; args: unknown[] }> = [];
-    const canvas = { tag: 'canvas' } as unknown as CanvasImageSource;
-    const g = { imageSmoothingEnabled: true, drawImage: (...args: unknown[]) => { calls.push({ what: 'draw', args }); } };
-    const make = vi.fn((): EdgeCanvas => ({ canvas, g, source: { tag: 'source' } as unknown as ImageBitmapSource }));
-    const bm = { width: 40, height: 30, close: vi.fn() } as unknown as ImageBitmap;
-    const out = { width: 40, height: 30, close: vi.fn() } as unknown as ImageBitmap;
+  /** A canvas backed by an RGBA array; records the reads and writes. */
+  function rig(w: number, h: number, pixels: Uint8ClampedArray) {
+    const store = new Uint8ClampedArray(pixels.length);
+    const reads: number[][] = [];
+    const writes: number[][] = [];
+    const release = vi.fn();
+    const g = {
+      imageSmoothingEnabled: true,
+      drawImage: (_bm: ImageBitmap, x: number, y: number) => { expect([x, y]).toEqual([0, 0]); store.set(pixels); },
+      getImageData: (x: number, y: number, bw: number, bh: number) => {
+        reads.push([x, y, bw, bh]);
+        const data = new Uint8ClampedArray(bw * bh * 4);
+        for (let r = 0; r < bh; r++) data.set(store.subarray(((y + r) * w + x) * 4, ((y + r) * w + x + bw) * 4), r * bw * 4);
+        return { data };
+      },
+      putImageData: (img: { data: Uint8ClampedArray }, x: number, y: number) => {
+        const bw = img.data.length / 4 / (reads[reads.length - 1][3]);
+        const bh = img.data.length / 4 / bw;
+        writes.push([x, y, bw, bh]);
+        for (let r = 0; r < bh; r++) store.set(img.data.subarray(r * bw * 4, (r + 1) * bw * 4), ((y + r) * w + x) * 4);
+      },
+    };
+    const make = vi.fn((): EdgeCanvas => ({ g, source: { tag: 'source' } as unknown as ImageBitmapSource, release }));
+    const bm = { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
+    const out = { width: w, height: h, close: vi.fn() } as unknown as ImageBitmap;
     const create = vi.fn(async () => out);
-    return { calls, canvas, g, make, bm, out, create };
+    return { store, reads, writes, release, g, make, bm, out, create };
   }
 
-  it('copies the second column over the first and the second-last row over the last, then closes the original', async () => {
-    const r = rig();
+  it('reads back only the west band and the south band, repairs them, closes the original and frees the canvas', async () => {
+    const w = 20, h = 22; // south band = 22 % 8 = 6 rows
+    const px0 = image(w, h, SEA, { '0,5': STRIP, '1,5': [52, 70, 100, 255], '3,21': STRIP, '9,18': [44, 80, 95, 255], '15,10': COAST });
+    const r = rig(w, h, px0);
     const got = await repairEdgeStrips(r.bm, r.make, r.create);
     expect(got).toBe(r.out);
-    expect(r.make).toHaveBeenCalledWith(40, 30);
+    expect(r.make).toHaveBeenCalledWith(w, h);
     expect(r.g.imageSmoothingEnabled).toBe(false);
-    expect(r.calls.map((c) => c.args)).toEqual([
-      [r.bm, 0, 0],
-      [r.canvas, 1, 0, 1, 30, 0, 0, 1, 30],
-      [r.canvas, 0, 28, 40, 1, 0, 29, 40, 1],
-    ]);
+    expect(r.reads).toEqual([[0, 0, 8, 22], [0, 16, 20, 6]]);
+    expect(r.writes).toEqual([[0, 0, 8, 22], [0, 16, 20, 6]]);
+    expect(at(r.store, w, 0, 5)).toEqual(SEA);
+    expect(at(r.store, w, 1, 5)).toEqual(SEA);
+    expect(at(r.store, w, 3, 21)).toEqual(SEA);
+    expect(at(r.store, w, 9, 18)).toEqual(SEA);
+    expect(at(r.store, w, 15, 10)).toEqual(COAST); // outside both bands: never touched
     expect((r.bm.close as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(1);
     expect((r.out.close as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failing createImageBitmap keeps the original open, rethrows, and still frees the canvas', async () => {
+    const r = rig(16, 16, image(16, 16, SEA));
+    await expect(repairEdgeStrips(r.bm, r.make, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    expect(r.bm.close).not.toHaveBeenCalled();
+    expect(r.release).toHaveBeenCalledTimes(1);
   });
 
   it('returns the bitmap itself, untouched, when there is no canvas or no createImageBitmap', async () => {
-    const r = rig();
+    const r = rig(16, 16, image(16, 16, SEA));
     expect(await repairEdgeStrips(r.bm, () => null, r.create)).toBe(r.bm);
     expect(await repairEdgeStrips(r.bm, r.make, null)).toBe(r.bm);
     expect(r.bm.close).not.toHaveBeenCalled();
-    expect(r.calls).toEqual([]);
+    expect(r.reads).toEqual([]);
   });
 });
 

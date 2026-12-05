@@ -12,7 +12,7 @@
  * Geometry: image pixel (px, py) is north-up; landblock (0, 0) is the south-west
  * corner, so landblock row lby covers image rows up to FULL_SIZE - lby * 16.
  */
-import { FULL_SIZE, MAP_CELLS } from '../worldMapFormat.ts';
+import { FULL_SIZE, MAP_CELLS, SEA_RGB } from '../worldMapFormat.ts';
 
 /**
  * Bumped on any visual change to the bake (any constant here, the tone, the source decoding).
@@ -55,7 +55,7 @@ export const GRAIN_TILE = 64;
 export const GRAIN_AMPLITUDE = 0.15;
 
 // ---- water
-export const SEA_COLOR: readonly [number, number, number] = [46, 78, 92];
+export const SEA_COLOR: readonly [number, number, number] = SEA_RGB;
 export const FRESH_COLOR: readonly [number, number, number] = [60, 98, 110];
 export const WATER_EDGE_LO = 0.25;
 export const WATER_EDGE_HI = 0.75;
