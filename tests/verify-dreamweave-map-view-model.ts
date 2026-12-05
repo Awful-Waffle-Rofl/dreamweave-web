@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PANEL_BANDS, POPOUT_BANDS, centerOn, cellToGid, cellToScreen, coordsToCell, follow, hitTestMarker, iconSize, imageLevel,
   initialView, isPixelated, labelVisible, layoutMarkers, lockMinScale, markerVisible, nearestTown, panBy, panelScale, panelZ,
-  scaleLimits, screenToCell, screenToGid, searchTowns, setScale, toggleLock, zoomAt, type MapMarker, type MapView, type ViewContext,
+  clampView, imageRect, labelFont, rescalePanel, scaleLimits, screenToCell, screenToGid, searchTowns, setScale, toggleLock, zoomAt, type MapMarker, type MapView, type ViewContext,
 } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
 import { coordsToPixel, pixelToCoords } from '../packages/renderer/src/ui/maps/landscapeMapModel.ts';
 import { getOutsideCellId, getOutsideLcoord, lcoordToGid, mapCoordsOfCell, gidToLcoord } from '../packages/renderer/src/ui/MapMarkers.ts';
@@ -35,11 +35,27 @@ describe('cell <-> screen', () => {
       expect([centre.x, centre.y]).toEqual([142, 176]);
     });
   }
-  it('the player cell matches coordsToPixel (reused, not reimplemented)', () => {
+  it('golden: Holtburg 42.0N 33.6E is cell (1355.5, 600.5), and coordsToPixel agrees', () => {
     const c = coordsToCell(33.6, 42.0);
-    expect(c).toEqual(coordsToPixel(33.6, 42.0));
+    expect(c.x).toBeCloseTo(1355.5, 9);
+    expect(c.y).toBeCloseTo(600.5, 9);
+    expect(coordsToPixel(33.6, 42.0)).toEqual(c);
     const back = pixelToCoords(c.x, c.y);
     close(back.ew, 33.6); close(back.ns, 42.0);
+  });
+});
+
+describe('screenToCell goldens', () => {
+  it('the viewport centre is the view centre, and offsets are in cells (screen px / s, y south)', () => {
+    const v: MapView = { cx: 900, cy: 700, s: 2, locked: false };
+    expect(screenToCell(popout, v, 450, 300)).toEqual({ x: 900, y: 700 });
+    expect(screenToCell(popout, v, 0, 0)).toEqual({ x: 900 - 225, y: 700 - 150 });
+    expect(screenToCell(popout, v, 900, 600)).toEqual({ x: 900 + 225, y: 700 + 150 });
+    expect(cellToScreen(popout, v, 910, 690)).toEqual({ x: 470, y: 280 });
+  });
+  it('imageRect: the image top-left and its drawn width', () => {
+    const v: MapView = { cx: 900, cy: 700, s: 2, locked: false };
+    expect(imageRect(popout, v)).toEqual({ x: 450 - 1800, y: 300 - 1400, w: 4080 });
   });
 });
 
@@ -67,6 +83,89 @@ describe('zoomAt', () => {
     expect(zoomAt(popout, v, 1e-6).s).toBe(POPOUT_BANDS.sMin);
     const p = { ...initialView(panel), s: panelScale(4, MAP_W) };
     close(panelZ(zoomAt(panel, p, 1e6).s, MAP_W), 24);
+  });
+});
+
+describe('NaN and zero-size guards (F1)', () => {
+  it('cellToGid rejects non-finite input', () => {
+    expect(cellToGid(NaN, 1)).toBeNull();
+    expect(cellToGid(1, Infinity)).toBeNull();
+    expect(cellToGid(-Infinity, 1)).toBeNull();
+    expect(cellToGid(1, NaN)).toBeNull();
+    expect(cellToGid(1.5, 1.5)).not.toBeNull();
+  });
+  it('zoomAt on a mapW 0 panel and a 0 x 0 pop-out returns the finite view unchanged', () => {
+    const v: MapView = { cx: 1100, cy: 900, s: 0.5, locked: false };
+    const z0: ViewContext = { mode: 'panel', vp: { w: 284, h: 352 }, mapW: 0 };
+    const zz: ViewContext = { mode: 'popout', vp: { w: 0, h: 0 } };
+    expect(zoomAt(z0, v, 2)).toBe(v);
+    expect(zoomAt(zz, v, 2, 10, 10)).toBe(v);
+    expect(panBy(zz, v, 5, 5)).toBe(v);
+    expect(panBy(z0, v, 5, 5)).toBe(v);
+    for (const o of [zoomAt(z0, v, 2), zoomAt(zz, v, 2, 1, 1)]) expect([o.cx, o.cy, o.s].every(Number.isFinite)).toBe(true);
+  });
+  it('a bad scale or factor returns the view unchanged; screenToCell answers the centre', () => {
+    const bad: MapView = { cx: 1100, cy: 900, s: NaN, locked: false };
+    expect(zoomAt(popout, bad, 2)).toBe(bad);
+    expect(zoomAt(popout, { ...bad, s: 1 }, NaN)).toEqual({ ...bad, s: 1 });
+    expect(screenToCell({ mode: 'popout', vp: { w: 0, h: 0 } }, { cx: 7, cy: 8, s: 1 }, 5, 5)).toEqual({ x: 7, y: 8 });
+  });
+  it('scaleLimits floors mapW at 1 and panelBase never divides by zero', () => {
+    const lim = scaleLimits({ mode: 'panel', vp: { w: 10, h: 10 }, mapW: 0 });
+    expect(Number.isFinite(lim.min) && lim.min > 0 && lim.max === lim.min * 24).toBe(true);
+    expect(Number.isFinite(panelZ(1, 0))).toBe(true);
+    expect(Number.isFinite(panelScale(2, NaN))).toBe(true);
+  });
+  it('clampView replaces non-finite s, cx, cy by the previous value, else the default', () => {
+    const prev: MapView = { cx: 1500, cy: 700, s: 3, locked: false };
+    expect(clampView(popout, { cx: NaN, cy: NaN, s: NaN, locked: false }, prev)).toEqual(prev);
+    expect(clampView(popout, { cx: NaN, cy: Infinity, s: -Infinity, locked: true })).toEqual({ cx: 1020, cy: 1020, s: 0.42, locked: true });
+  });
+  it('clampView clamps at the edges', () => {
+    expect(clampView(popout, { cx: -5, cy: 9999, s: 100, locked: false })).toEqual({ cx: 0, cy: 2040, s: 8, locked: false });
+    expect(clampView(popout, { cx: 5, cy: 5, s: 0.01, locked: false }).s).toBe(0.34);
+  });
+  it('imageLevel treats a bad dpr as 1', () => {
+    for (const d of [NaN, 0, -2, Infinity]) { expect(imageLevel(0.4, d)).toBe('overview'); expect(imageLevel(0.6, d)).toBe('full'); }
+  });
+});
+
+describe('panel resize (F2)', () => {
+  it('keeps z across a mapW change', () => {
+    const v: MapView = { cx: 1400, cy: 800, s: panelScale(2, 284), locked: false };
+    const ctx2: ViewContext = { mode: 'panel', vp: { w: 400, h: 480 }, mapW: 400 };
+    const r = rescalePanel(284, ctx2, v);
+    close(panelZ(r.s, 400), 2);
+    expect([r.cx, r.cy]).toEqual([1400, 800]);
+  });
+  it('re-homes a view at z = 1', () => {
+    const ctx2: ViewContext = { mode: 'panel', vp: { w: 400, h: 480 }, mapW: 400 };
+    const r = rescalePanel(284, ctx2, { cx: 1020, cy: 1020, s: panelScale(1, 284), locked: true });
+    expect(r).toEqual({ cx: 1020, cy: 1020, s: panelScale(1, 400), locked: false });
+  });
+});
+
+describe('thresholds survive float rounding (F3)', () => {
+  it('z = 2, 3 and 4 hold at every drawn width from 100 to 800', () => {
+    for (let mapW = 100; mapW <= 800; mapW++) {
+      const ctx: ViewContext = { mode: 'panel', vp: { w: mapW, h: mapW }, mapW };
+      const at = (z: number) => panelScale(z, mapW);
+      expect(markerVisible(ctx, at(2), 'Outpost'), `outpost z2 w${mapW}`).toBe(true);
+      expect(labelVisible(ctx, at(3), 'Town'), `label z3 w${mapW}`).toBe(true);
+      expect(iconSize(ctx, at(3), 'Town'), `icon z3 w${mapW}`).toBe(17);
+      expect(markerVisible(ctx, at(4), 'Lifestone'), `lifestone z4 w${mapW}`).toBe(true);
+      expect(labelVisible(ctx, at(2.99), 'Town')).toBe(false);
+    }
+  });
+});
+
+describe('panel ignores the cursor point (F6)', () => {
+  it('zoomAt in the panel zooms about the centre whatever (sx, sy) is', () => {
+    const v: MapView = { cx: 1400, cy: 800, s: panelScale(3, MAP_W), locked: false };
+    const a = zoomAt(panel, v, 1.25, 10, 20);
+    const b = zoomAt(panel, v, 1.25);
+    expect(a).toEqual(b);
+    expect([a.cx, a.cy]).toEqual([1400, 800]);
   });
 });
 
@@ -122,6 +221,7 @@ describe('band tables', () => {
     expect(PANEL_BANDS).toEqual({
       zMin: 1, zMax: 24, buttonFactor: 1.5, wheelFactor: 1.25, wheelAboutCursor: false, lockMinZ: 4, homeCell: 1020,
       markerMinZ: { Town: 1, Outpost: 2, Lifestone: 4 }, townLabelMinZ: 3, iconPx: { town: 14, townZoomed: 17, other: 9 },
+      labelFont: 10, labelCharW: 6.2, labelH: 12,
     });
     const at = (z: number) => panelScale(z, MAP_W);
     expect(markerVisible(panel, at(1), 'Town')).toBe(true);
@@ -140,8 +240,10 @@ describe('band tables', () => {
     expect(POPOUT_BANDS).toEqual({
       sMin: 0.34, sMax: 8, sDefault: 0.42, buttonFactor: 1.5, wheelFactor: 1.2, wheelAboutCursor: true, lockMinS: 1.6,
       markerMinS: { Town: 0, Outpost: 0.6, Lifestone: 1.4, Portal: 2.2 }, labelMinS: { Town: 0.75, Outpost: 1.6, Lifestone: 4, Portal: 5 },
-      pixelatedAboveS: 6, searchMinS: 2.5,
+      pixelatedAboveS: 6, searchMinS: 2.5, iconPx: { Town: 20, Outpost: 11, Lifestone: 10, Portal: 10 },
     });
+    expect(['Town', 'Outpost', 'Lifestone', 'Portal'].map((k) => iconSize(popout, 1, k as 'Town'))).toEqual([20, 11, 10, 10]);
+    expect([labelFont(popout, 1, 'Town'), labelFont(popout, 9, 'Town'), labelFont(popout, 1, 'Outpost'), labelFont(panel, 1, 'Town')]).toEqual([14, 17, 11, 10]);
     expect(initialView(popout).s).toBe(0.42);
     expect(markerVisible(popout, 0.59, 'Outpost')).toBe(false);
     expect(markerVisible(popout, 0.6, 'Outpost')).toBe(true);
@@ -257,5 +359,55 @@ describe('markers: layout and hit-test', () => {
     const far = layoutMarkers(popout, v, TOWNS);
     expect(far.every((m) => m.x >= -20 && m.x <= 920 && m.y >= -20 && m.y <= 620)).toBe(true);
     expect(far.some((m) => m.marker.name === 'Yaraq')).toBe(false);
+  });
+});
+
+describe('label geometry and culling (F4)', () => {
+  it('pop-out: label centred below the icon, 12 px down, width 0.58*font*len, height font+4', () => {
+    const t = town('Holtburg', 42.0, 33.6);
+    const v: MapView = { cx: t.cell.x, cy: t.cell.y, s: 2, locked: false };
+    const [m] = layoutMarkers(popout, v, [t]);
+    const font = 15;
+    const w = 0.58 * font * 8;
+    expect(m!.size).toBe(20);
+    expect(m!.label!.size).toBe(font);
+    expect(m!.label!.x).toBeCloseTo(450 - w / 2, 9);
+    expect(m!.label!.y).toBeCloseTo(300 + 12, 9);
+    expect(m!.label!.w).toBeCloseTo(w, 9);
+    expect(m!.label!.h).toBe(font + 4);
+  });
+  it('panel: font 10, width 6.2*len, height 12, 9 px below the icon, towns only, from z 3', () => {
+    const t = town('Holtburg', 42.0, 33.6);
+    const v: MapView = { cx: t.cell.x, cy: t.cell.y, s: panelScale(3, MAP_W), locked: false };
+    const [m] = layoutMarkers(panel, v, [t]);
+    expect(m!.size).toBe(17);
+    expect(m!.label!.size).toBe(10);
+    expect(m!.label!.w).toBeCloseTo(6.2 * 8, 9);
+    expect(m!.label!.h).toBe(12);
+    expect(m!.label!.x).toBeCloseTo(142 - (6.2 * 8) / 2, 9);
+    expect(m!.label!.y).toBeCloseTo(176 + 9, 9);
+    const low = layoutMarkers(panel, { ...v, s: panelScale(2.9, MAP_W) }, [t]);
+    expect(low[0]!.label).toBeNull();
+    expect(low[0]!.size).toBe(14);
+  });
+  it('culls at 0 px in the panel and 20 px in the pop-out', () => {
+    const t = town('Edge', 42.0, 33.6);
+    const mk = (ctx: ViewContext, px: number, py: number, s: number): MapView => ({ cx: t.cell.x - (px - ctx.vp.w / 2) / s, cy: t.cell.y - (py - ctx.vp.h / 2) / s, s, locked: false });
+    const sp = panelScale(2, MAP_W);
+    expect(layoutMarkers(panel, mk(panel, -1, 100, sp), [t])).toEqual([]);
+    expect(layoutMarkers(panel, mk(panel, 0, 100, sp), [t]).length).toBe(1);
+    expect(layoutMarkers(popout, mk(popout, -19, 100, 1), [t]).length).toBe(1);
+    expect(layoutMarkers(popout, mk(popout, -21, 100, 1), [t])).toEqual([]);
+    expect(layoutMarkers(popout, mk(popout, 921, 100, 1), [t])).toEqual([]);
+  });
+  it('Town label wins a clash over a lifestone label (priority Town first)', () => {
+    const t = town('Holtburg', 42.0, 33.6);
+    const stone: MapMarker = { kind: 'Lifestone', name: 'Holtburg Stone', ns: 42.0, ew: 33.6, cell: t.cell };
+    const v: MapView = { cx: t.cell.x, cy: t.cell.y, s: 5, locked: false };
+    const shown = layoutMarkers(popout, v, [stone, t]);
+    const tl = shown.find((m) => m.marker.kind === 'Town')!.label!;
+    expect(tl.y).toBeCloseTo(300 + 12, 9);
+    const sl = shown.find((m) => m.marker.kind === 'Lifestone')!.label;
+    expect(sl === null || sl.y !== tl.y || sl.x !== tl.x).toBe(true);
   });
 });

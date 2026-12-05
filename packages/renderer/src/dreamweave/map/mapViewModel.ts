@@ -39,6 +39,9 @@ export const PANEL_BANDS = {
   markerMinZ: { Town: 1, Outpost: 2, Lifestone: 4 } as Readonly<Partial<Record<MarkerKind, number>>>,
   townLabelMinZ: 3,
   iconPx: { town: 14, townZoomed: 17, other: 9 },
+  labelFont: 10,
+  labelCharW: 6.2,
+  labelH: 12,
 } as const;
 
 /** The pop-out's bands, in s (screen px per cell). */
@@ -54,6 +57,7 @@ export const POPOUT_BANDS = {
   labelMinS: { Town: 0.75, Outpost: 1.6, Lifestone: 4, Portal: 5 } as Readonly<Record<MarkerKind, number>>,
   pixelatedAboveS: 6,
   searchMinS: 2.5,
+  iconPx: { Town: 20, Outpost: 11, Lifestone: 10, Portal: 10 } as Readonly<Record<MarkerKind, number>>,
 } as const;
 
 /** Search: at least this many characters, at most this many hits. */
@@ -72,11 +76,21 @@ export type ViewContext =
   | { mode: 'popout'; vp: Viewport };
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const finitePos = (n: number): boolean => Number.isFinite(n) && n > 0;
+/** Band thresholds are compared in z with this slack, so z = 3 built from a scale is not 2.9999999999999996. */
+const Z_EPS = 1e-9;
 
-/** Screen px per cell at z = 1 in the panel. */
-export const panelBase = (mapW: number): number => mapW / TERRAIN_MAP_SIZE;
+/** Screen px per cell at z = 1 in the panel (the drawn width is floored at 1 px, so a zero width cannot divide). */
+export const panelBase = (mapW: number): number => (Number.isFinite(mapW) ? Math.max(1, mapW) : 1) / TERRAIN_MAP_SIZE;
 export const panelZ = (s: number, mapW: number): number => s / panelBase(mapW);
+const atLeastZ = (s: number, mapW: number, minZ: number): boolean => panelZ(s, mapW) >= minZ - Z_EPS;
 export const panelScale = (z: number, mapW: number): number => z * panelBase(mapW);
+
+/** A context the math can run in: a positive finite viewport and, for the panel, a positive finite drawn width. */
+export function validContext(ctx: ViewContext): boolean {
+  return finitePos(ctx.vp.w) && finitePos(ctx.vp.h) && (ctx.mode === 'popout' || finitePos(ctx.mapW));
+}
+const validView = (ctx: ViewContext, v: MapView): boolean => validContext(ctx) && finitePos(v.s) && Number.isFinite(v.cx) && Number.isFinite(v.cy);
 
 /** The scale limits of a context, in s. */
 export function scaleLimits(ctx: ViewContext): { min: number; max: number } {
@@ -99,20 +113,28 @@ export function initialView(ctx: ViewContext): MapView {
     : { cx: PANEL_HOME_CELL, cy: PANEL_HOME_CELL, s: POPOUT_BANDS.sDefault, locked: false };
 }
 
-/** Scale and centre clamped into the limits and the map. */
-export function clampView(ctx: ViewContext, v: MapView): MapView {
+/**
+ * Scale and centre clamped into the limits and the map. A non-finite s, cx or cy is replaced by `prev`'s value
+ * (when given and finite) or the context's default view, so NaN never reaches the screen.
+ */
+export function clampView(ctx: ViewContext, v: MapView, prev?: MapView): MapView {
   const { min, max } = scaleLimits(ctx);
-  return { ...v, s: clamp(v.s, min, max), cx: clamp(v.cx, 0, TERRAIN_MAP_SIZE), cy: clamp(v.cy, 0, TERRAIN_MAP_SIZE) };
+  const def = initialView(ctx);
+  const pick = (n: number, p: number | undefined, d: number) => (Number.isFinite(n) ? n : p !== undefined && Number.isFinite(p) ? p : d);
+  const s = pick(v.s, prev?.s, def.s);
+  return { ...v, s: clamp(s > 0 ? s : def.s, min, max), cx: clamp(pick(v.cx, prev?.cx, def.cx), 0, TERRAIN_MAP_SIZE), cy: clamp(pick(v.cy, prev?.cy, def.cy), 0, TERRAIN_MAP_SIZE) };
 }
 
 /** The panel's z = 1 rule: back at the minimum it re-centres on home and unlocks. */
 function applyPanelHome(ctx: ViewContext, v: MapView): MapView {
   if (ctx.mode !== 'panel') return v;
   const min = scaleLimits(ctx).min;
-  return v.s <= min ? { cx: PANEL_HOME_CELL, cy: PANEL_HOME_CELL, s: min, locked: false } : v;
+  return v.s <= min * (1 + Z_EPS) ? { cx: PANEL_HOME_CELL, cy: PANEL_HOME_CELL, s: min, locked: false } : v;
 }
 
+/** The cell under a screen point; on an unusable viewport or scale it answers the view's own centre. */
 export function screenToCell(ctx: ViewContext, v: ViewState, sx: number, sy: number): Cell {
+  if (!validContext(ctx) || !finitePos(v.s)) return { x: Number.isFinite(v.cx) ? v.cx : PANEL_HOME_CELL, y: Number.isFinite(v.cy) ? v.cy : PANEL_HOME_CELL };
   return { x: v.cx + (sx - ctx.vp.w / 2) / v.s, y: v.cy + (sy - ctx.vp.h / 2) / v.s };
 }
 
@@ -128,6 +150,7 @@ export function coordsToCell(ew: number, ns: number): Cell { return coordsToPixe
  * counts from the SOUTH (2039 - the row), and lcoordToGid is retail's LandDefs::lcoord_to_gid.
  */
 export function cellToGid(x: number, y: number): number | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   const lx = Math.floor(x);
   const ly = TERRAIN_MAP_SIZE - 1 - Math.floor(y);
   if (lx < 0 || ly < 0 || lx >= TERRAIN_MAP_SIZE || ly >= TERRAIN_MAP_SIZE) return null;
@@ -142,31 +165,48 @@ export function screenToGid(ctx: ViewContext, v: ViewState, sx: number, sy: numb
 }
 
 /**
- * Zoom by a factor, keeping the cell under (sx, sy) fixed. When locked, or with no point, it zooms about the
- * centre. The panel's z = 1 rule applies after.
+ * Zoom by a factor, keeping the cell under (sx, sy) fixed. When locked, with no point, or in the panel (whose
+ * wheel zooms about the centre, PANEL_BANDS.wheelAboutCursor), it zooms about the centre and ignores the point.
+ * The fixed point is guaranteed only for points on the map: the centre is clamped to the map's edges, so a
+ * cursor over the margin beyond the edge can move. The panel's z = 1 rule applies after. An unusable viewport,
+ * scale or factor returns the view unchanged.
  */
 export function zoomAt(ctx: ViewContext, v: MapView, factor: number, sx?: number, sy?: number): MapView {
+  if (!validView(ctx, v) || !finitePos(factor)) return v;
   const { min, max } = scaleLimits(ctx);
   const s = clamp(v.s * factor, min, max);
   let out: MapView;
-  if (v.locked || sx === undefined || sy === undefined) {
+  const aboutCursor = ctx.mode === 'popout' && POPOUT_BANDS.wheelAboutCursor;
+  if (v.locked || !aboutCursor || sx === undefined || sy === undefined || !Number.isFinite(sx) || !Number.isFinite(sy)) {
     out = { ...v, s };
   } else {
     const c = screenToCell(ctx, v, sx, sy);
     out = { ...v, s, cx: c.x - (sx - ctx.vp.w / 2) / s, cy: c.y - (sy - ctx.vp.h / 2) / s };
   }
-  return applyPanelHome(ctx, clampView(ctx, out));
+  return applyPanelHome(ctx, clampView(ctx, out, v));
 }
 
 /** Set an absolute scale (a slider), about the centre. */
 export function setScale(ctx: ViewContext, v: MapView, s: number): MapView {
-  return applyPanelHome(ctx, clampView(ctx, { ...v, s }));
+  if (!validView(ctx, v)) return v;
+  return applyPanelHome(ctx, clampView(ctx, { ...v, s }, v));
+}
+
+/**
+ * The panel was resized from `oldMapW` to ctx.mapW: keep its z (not its s), so the zoom the player sees does not
+ * jump; a view at z = 1 re-homes (the panel's z = 1 rule).
+ */
+export function rescalePanel(oldMapW: number, ctx: ViewContext, v: MapView): MapView {
+  if (ctx.mode !== 'panel' || !validView(ctx, v) || !finitePos(oldMapW)) return v;
+  const z = panelZ(v.s, oldMapW);
+  return applyPanelHome(ctx, clampView(ctx, { ...v, s: panelScale(z, ctx.mapW) }, v));
 }
 
 /** Drag by a screen delta: the map follows the pointer, and any pan releases the lock. The panel at z = 1 does not pan. */
 export function panBy(ctx: ViewContext, v: MapView, dx: number, dy: number): MapView {
-  if (ctx.mode === 'panel' && v.s <= scaleLimits(ctx).min) return v;
-  return clampView(ctx, { ...v, locked: false, cx: v.cx - dx / v.s, cy: v.cy - dy / v.s });
+  if (!validView(ctx, v) || !Number.isFinite(dx) || !Number.isFinite(dy)) return v;
+  if (ctx.mode === 'panel' && v.s <= scaleLimits(ctx).min * (1 + Z_EPS)) return v;
+  return clampView(ctx, { ...v, locked: false, cx: v.cx - dx / v.s, cy: v.cy - dy / v.s }, v);
 }
 
 /** Lock on: centre on the pose and raise the scale to the lock minimum. Lock off: just release. */
@@ -188,7 +228,8 @@ export function centerOn(ctx: ViewContext, v: MapView, cell: Cell, minS?: number
 
 /** Which baked image serves: the 1020 px overview while s * dpr <= 0.5, else the full 4080 px. */
 export function imageLevel(s: number, dpr = 1): 'overview' | 'full' {
-  return s * dpr <= OVERVIEW_MAX_SCALE ? 'overview' : 'full';
+  const d = finitePos(dpr) ? dpr : 1;
+  return s * d <= OVERVIEW_MAX_SCALE ? 'overview' : 'full';
 }
 
 /** The pop-out draws pixelated above s 6. */
@@ -220,39 +261,55 @@ export function mapMarkers(markers: readonly LandscapeMarker[]): MapMarker[] {
 export function markerVisible(ctx: ViewContext, s: number, kind: MarkerKind): boolean {
   if (ctx.mode === 'panel') {
     const minZ = PANEL_BANDS.markerMinZ[kind];
-    return minZ !== undefined && panelZ(s, ctx.mapW) >= minZ;
+    return minZ !== undefined && atLeastZ(s, ctx.mapW, minZ);
   }
   return s >= POPOUT_BANDS.markerMinS[kind];
 }
 
 /** Whether a kind's name shows at this view (the panel labels towns only). */
 export function labelVisible(ctx: ViewContext, s: number, kind: MarkerKind): boolean {
-  if (ctx.mode === 'panel') return kind === 'Town' && panelZ(s, ctx.mapW) >= PANEL_BANDS.townLabelMinZ;
+  if (ctx.mode === 'panel') return kind === 'Town' && atLeastZ(s, ctx.mapW, PANEL_BANDS.townLabelMinZ);
   return s >= POPOUT_BANDS.labelMinS[kind];
 }
 
-/** The icon's side in px. */
+/** The icon's side in px (the mockup's: panel town 14, 17 from z 3, others 9; pop-out Town 20, Outpost 11, Lifestone 10, Portal 10). */
 export function iconSize(ctx: ViewContext, s: number, kind: MarkerKind): number {
   if (ctx.mode === 'panel') {
     if (kind !== 'Town') return PANEL_BANDS.iconPx.other;
-    return panelZ(s, ctx.mapW) >= PANEL_BANDS.townLabelMinZ ? PANEL_BANDS.iconPx.townZoomed : PANEL_BANDS.iconPx.town;
+    return atLeastZ(s, ctx.mapW, PANEL_BANDS.townLabelMinZ) ? PANEL_BANDS.iconPx.townZoomed : PANEL_BANDS.iconPx.town;
   }
+  return POPOUT_BANDS.iconPx[kind];
+}
+
+/** Label font px: the panel's is 10; the pop-out's is 13 + min(4, s) for towns, else 11. */
+export function labelFont(ctx: ViewContext, s: number, kind: MarkerKind): number {
+  if (ctx.mode === 'panel') return PANEL_BANDS.labelFont;
   return kind === 'Town' ? 13 + Math.min(4, s) : 11;
 }
 
+/** The label's box: the panel's is 6.2 px per character by 12 px; the pop-out's 0.58 * font per character by font + 4. */
+function labelSize(ctx: ViewContext, font: number, name: string): { w: number; h: number } {
+  return ctx.mode === 'panel' ? { w: PANEL_BANDS.labelCharW * name.length, h: PANEL_BANDS.labelH } : { w: 0.58 * font * name.length, h: font + 4 };
+}
+
+export interface ScreenLabel { x: number; y: number; w: number; h: number; size: number }
 export interface ScreenMarker { marker: MapMarker; x: number; y: number; size: number; label: ScreenLabel | null }
-export interface ScreenLabel { x: number; y: number; w: number; h: number }
 
 /** Draw order: towns last (on top). */
 const KIND_ORDER: readonly MarkerKind[] = ['Portal', 'Lifestone', 'Outpost', 'Town'];
 
 /**
- * Markers visible in the viewport (kinds in `layers` only; all when omitted), with collision-free labels
- * placed by UB's candidate rects. Later kinds (towns) claim label space last in order, so earlier kinds
- * yield; callers wanting towns to win pass them first via `labelPriority`.
+ * Markers visible in the viewport (kinds in `layers` only; all when omitted; culled at 0 px in the panel, 20 px in
+ * the pop-out), each with a collision-free label. A label sits centred BELOW its icon (top edge 9 px below the
+ * point in the panel, 12 px in the pop-out, the mockup's translate(-50%, N)); when that box is taken it falls back
+ * through UB's candidate rects (labelCandidates) via placeLabel, else it has none. Labels claim space in
+ * `labelPriority` order, Town first by default (a deliberate choice: towns matter most), so a town's label wins a clash.
+ * The result is in draw order (towns last).
  */
 export function layoutMarkers(ctx: ViewContext, v: ViewState, markers: readonly MapMarker[], layers?: ReadonlySet<MarkerKind>, labelPriority: readonly MarkerKind[] = ['Town', 'Outpost', 'Lifestone', 'Portal']): ScreenMarker[] {
-  const pad = 20;
+  if (!validContext(ctx) || !finitePos(v.s)) return [];
+  const pad = ctx.mode === 'panel' ? 0 : 20;
+  const below = ctx.mode === 'panel' ? 9 : 12;
   const shown: ScreenMarker[] = [];
   for (const m of markers) {
     if (layers && !layers.has(m.kind)) continue;
@@ -265,11 +322,11 @@ export function layoutMarkers(ctx: ViewContext, v: ViewState, markers: readonly 
   for (const kind of labelPriority) {
     for (const sm of shown) {
       if (sm.marker.kind !== kind || !labelVisible(ctx, v.s, kind)) continue;
-      const fs = kind === 'Town' ? 13 + Math.min(4, v.s) : 11;
-      const w = Math.ceil(sm.marker.name.length * fs * 0.58);
-      const h = Math.ceil(fs + 4);
-      const box = placeLabel(labelCandidates(Math.round(sm.x), Math.round(sm.y), w, h), placed);
-      if (box) sm.label = box;
+      const font = labelFont(ctx, v.s, kind);
+      const { w, h } = labelSize(ctx, font, sm.marker.name);
+      const primary = { x: sm.x - w / 2, y: sm.y + below, w, h };
+      const box = placeLabel([primary, ...labelCandidates(Math.round(sm.x), Math.round(sm.y), Math.ceil(w), Math.ceil(h))], placed);
+      if (box) sm.label = { ...box, size: font };
     }
   }
   return shown.sort((a, b) => KIND_ORDER.indexOf(a.marker.kind) - KIND_ORDER.indexOf(b.marker.kind));
