@@ -243,6 +243,7 @@ import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
 import { closePinPopover, installPinPopover } from './dreamweave/pins/PinPopover.js';
+import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
@@ -1052,6 +1053,8 @@ function refusalWithDetail<T>(detail: () => RefusalDetail | null, f: () => T): T
 let activeEra: EraProfile = eraProfile(EOR_ERA_ID)!;
 /** DreamWeave's pop-out World Map (dreamweave/map/WorldMapWindow.ts), built once the HUD exists. */
 let worldMapWindow: WorldMapWindow | null = null;
+/** DreamWeave world pins as the two maps draw them (set where the popover host is installed). */
+let mapPinSource: MapPinSource | null = null;
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -7315,6 +7318,11 @@ async function main() {
     era: () => activeEra.id,
     textureUrl: (id) => gameUI['getTexURL'](id), houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
     register: (fn) => gameUI.registerWorldMap(fn),
+    // World pins: a click opens the add-pin popover unless the user can teleport.
+    teleportAllowed: () => !!gameUI.mapTeleportAllowed?.(),
+    pinAtCell: (gid, at) => { if (isDreamWeave() && pinsSession?.store.enabled) openMapPopover(gid, at); },
+    pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled && !gameUI.mapTeleportAllowed?.(),
+    pins: () => mapPinSource?.pins ?? [],
   });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
@@ -9782,6 +9790,13 @@ async function main() {
         store: session.store, feed: session.feed, root: document.body,
         viewer: () => ({ pos: pinRadarFeed.viewer, indoors: pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId) }),
       });
+      // The world map's pins (the enhanced panel and the World Map window): redrawn only when the store's version moves.
+      mapPinSource?.dispose();
+      const source = new MapPinSource(session.store);
+      mapPinSource = source;
+      gameUI.setMapPins(source.pins);
+      worldMapWindow?.setPins(source.pins);
+      source.onChange((pins) => { gameUI.setMapPins(pins); worldMapWindow?.setPins(pins); });
     }
   }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete

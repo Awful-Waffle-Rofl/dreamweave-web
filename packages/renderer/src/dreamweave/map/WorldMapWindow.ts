@@ -15,7 +15,8 @@ import {
 } from '../../ui/radar/SquareRadar.ts';
 import { mapCoordinateText } from '../../ui/MapMarkers.ts';
 import { pixelToCoords, type LandscapeMarker, type LandscapeMarkerType } from '../../ui/maps/landscapeMapModel.ts';
-import { TOWN_SPRITE_PATHS, MapView, type MapHouse, type MapViewDeps } from './MapView.ts';
+import { TOWN_SPRITE_PATHS, MapView, type MapHouse, type MapPin, type MapViewDeps } from './MapView.ts';
+import { setPinCursor } from '../pins/pinCursor.ts';
 import {
   POPOUT_BANDS, mapMarkers, nearestTown, screenToCell, searchTowns, setScale, SEARCH_MAX_HITS, SEARCH_MIN_CHARS,
   type MapMarker, type MapView as MapViewState, type MarkerKind,
@@ -113,6 +114,16 @@ export interface WorldMapWindowDeps {
   /** Extra MapView deps (tests: raf, makeCanvas, dpr). */
   viewDeps?: Partial<Pick<MapViewDeps, 'makeCanvas' | 'now' | 'raf' | 'caf' | 'dpr'>>;
   document?: Document;
+  /**
+   * DreamWeave world pins. A click on the map calls `pinAtCell` unless `teleportAllowed()` is true (the window has no
+   * teleport of its own: a user who can teleport gets neither the popover nor the pin cursor here).
+   */
+  teleportAllowed?: () => boolean;
+  pinAtCell?: (gid: number, at: { clientX: number; clientY: number }) => void;
+  /** True while the map shows the pin cursor (DreamWeave, pins on, no teleport). Asked when the pointer enters the map. */
+  pinCursor?: () => boolean;
+  /** The pins to draw now, read when the window opens; later changes arrive through setPins. */
+  pins?: () => readonly MapPin[];
   /** Called after the window opened or closed. */
   onVisibility?: (open: boolean) => void;
 }
@@ -135,6 +146,7 @@ export class WorldMapWindow {
   private markerLoad = 0;
   private pose: Pose | null = null;
   private house: MapHouse | null = null;
+  private pinsLatest: readonly MapPin[] | null = null;
   private query = '';
   private unsubStore: (() => void) | null = null;
   private dragCleanup: (() => void) | null = null;
@@ -181,10 +193,17 @@ export class WorldMapWindow {
     Object.assign(view.canvas.style, { position: 'absolute', left: '0px', top: '0px', touchAction: 'none', cursor: 'grab' });
     view.callbacks = {
       onHover: (text) => this.showTip(text),
+      onClickCell: (gid, at) => {
+        if (gid === null || d.teleportAllowed?.()) return;
+        d.pinAtCell?.(gid, at);
+      },
       onViewChange: (v) => this.syncView(v),
     };
     view.canvas.addEventListener('pointermove', this.onCanvasMove);
     view.canvas.addEventListener('pointerleave', this.onCanvasLeave);
+    view.canvas.addEventListener('pointerenter', this.onCanvasEnter);
+    const pins = this.pinsLatest ?? d.pins?.();
+    if (pins) view.setPins(pins);
     this.unsubStore = d.store.onChange(() => this.syncStore());
     d.parent.appendChild(this.root!);
     this.layout();
@@ -209,6 +228,7 @@ export class WorldMapWindow {
     if (view) {
       view.canvas.removeEventListener('pointermove', this.onCanvasMove);
       view.canvas.removeEventListener('pointerleave', this.onCanvasLeave);
+      view.canvas.removeEventListener('pointerenter', this.onCanvasEnter);
       view.setActive(false);
       view.dispose();
     }
@@ -232,6 +252,12 @@ export class WorldMapWindow {
     if (p && p.x === cellX && p.y === cellY && p.heading === headingRad && p.outside === outside) return;
     this.pose = { x: cellX, y: cellY, heading: headingRad, outside };
     this.applyPose();
+  }
+
+  /** The world pins to draw (the host passes a new list only when the pin store changed). */
+  setPins(pins: readonly MapPin[]): void {
+    this.pinsLatest = pins;
+    this.view?.setPins(pins);
   }
 
   setHouse(house: MapHouse | null): void {
@@ -593,6 +619,13 @@ export class WorldMapWindow {
   };
 
   private onCanvasLeave = (): void => { if (this.els) this.els.cursor.textContent = '-'; };
+  /** The pin cursor follows the host's answer, which can change at any time (the feature, a PSR grant): ask on entry. */
+  private onCanvasEnter = (): void => {
+    const canvas = this.view?.canvas;
+    if (!canvas) return;
+    setPinCursor(canvas, false);
+    if (this.deps.pinCursor?.()) setPinCursor(canvas, true);
+  };
 
   private showTip(text: string | null): void {
     const tip = this.els?.tip;

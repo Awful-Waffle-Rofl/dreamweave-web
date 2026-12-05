@@ -5,7 +5,7 @@ import { MAP_MARKER_AREA, MAP_MARKER_AREA_1999, placeMarkerOnMap } from '../pack
 import { PinFlag, PinOp, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { PIN_COLORS } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import {
-  PIN_MAP_ICON_SIZE, attachMapPinPlacement, chatTextPinCoords, decorateChatRowWithPin, mapPixelToPinCoords,
+  PIN_MAP_ICON_SIZE, chatTextPinCoords, decorateChatRowWithPin, mapPixelToPinCoords,
   pinMapMarkers, renderPinMapIcons, type PinsMapHost,
 } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
 
@@ -63,44 +63,6 @@ function host(over: Partial<PinsMapHost> = {}) {
   const h: PinsMapHost = { active: () => true, place: (ns, ew) => { placed.push({ ns, ew }); }, entries: () => [], version: () => 0, ...over };
   return { h, placed };
 }
-
-describe('attachMapPinPlacement', () => {
-  async function canvasIn() {
-    const win = await loadDomWindow();
-    const canvas = win.document.createElement('canvas') as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: 257, height: 267, right: 267, bottom: 287, x: 10, y: 20, toJSON() { return {}; } }) as DOMRect;
-    return { win, canvas };
-  }
-  const cfg = { width: 257, height: 267, map: () => ({ area: A, placement: 'eor' as const }) };
-  const down = (win: any, canvas: HTMLCanvasElement, button: number, x: number, y: number) =>
-    canvas.dispatchEvent(new win.MouseEvent('pointerdown', { button, clientX: x, clientY: y, bubbles: true }));
-
-  it('mapRightClick_sendsSetMapWithClickedCoords', async () => {
-    const { win, canvas } = await canvasIn();
-    const { h, placed } = host();
-    attachMapPinPlacement(canvas, cfg, h);
-    down(win, canvas, 2, 10 + (A.x0 + A.x1 + 1) / 2, 20 + (A.y0 + A.y1 + 1) / 2);
-    expect(placed).toHaveLength(1);
-    expect(Math.abs(placed[0].ew)).toBeLessThanOrEqual(0.15);
-  });
-
-  it('mapRightClick_nonDreamWeave_noop', async () => {
-    const { win, canvas } = await canvasIn();
-    const { h, placed } = host({ active: () => false });
-    attachMapPinPlacement(canvas, cfg, h);
-    down(win, canvas, 2, 10 + 100, 20 + 100);
-    expect(placed).toEqual([]);
-  });
-
-  it('mapLeftClick_isNotAPin_andOutsideAreaIsIgnored', async () => {
-    const { win, canvas } = await canvasIn();
-    const { h, placed } = host();
-    attachMapPinPlacement(canvas, cfg, h);
-    down(win, canvas, 0, 10 + 100, 20 + 100);
-    down(win, canvas, 2, 10 + 1, 20 + 1); // outside the marker box
-    expect(placed).toEqual([]);
-  });
-});
 
 describe('pinMapMarkers / renderPinMapIcons', () => {
   it('markers_skipHiddenIndoorOtherRealm_andUseSlotColours', () => {

@@ -1,11 +1,18 @@
-/** DreamWeave world pins: the GameUI wiring of map right-click, chat Pin button and map icons (real GameUI, real map panel). */
+/** DreamWeave world pins: the GameUI wiring of the retail map's left-click popover, chat Pin button and map icons (real GameUI, real map panel). */
 import { existsSync } from 'node:fs';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { wirePins } from '../packages/renderer/src/dreamweave/pins/wirePins.js';
 import { PinOp, type PinEntry, type PinRequestArgs } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
+import { mapPixelToPinCoords } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
+import * as pinPopover from '../packages/renderer/src/dreamweave/pins/PinPopover.js';
+import { PIN_CURSOR } from '../packages/renderer/src/dreamweave/pins/pinCursor.js';
+
+// The add-pin popover host is a spy: the retail map only ever calls openPinPopover(anchor, place).
+vi.mock('../packages/renderer/src/dreamweave/pins/PinPopover.js', async (orig) => ({ ...(await orig<typeof import('../packages/renderer/src/dreamweave/pins/PinPopover.js')>()), openPinPopover: vi.fn() }));
+const open = vi.mocked(pinPopover.openPinPopover);
 
 const hasDats = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.local);
 const DW = { edition: 'dreamweave', features: { automation: false, telemetry: false } } as never;
@@ -32,6 +39,7 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     ui.layoutRenderer = new LayoutRenderer(local, tex as never, null);
   });
   afterAll(() => { resetEdition(); fx?.teardown(); });
+  beforeEach(() => { open.mockClear(); });
   afterEach(() => { resetEdition(); if (ui.mapPanelVisible) ui.toggleMapPanel(); });
 
   function setup(edition: never) {
@@ -56,17 +64,66 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
   const press = (canvas: HTMLCanvasElement, button: number, type = 'pointerdown') =>
     canvas.dispatchEvent(new (window as any).MouseEvent(type, { button, clientX: 128, clientY: 134, bubbles: true }));
 
-  it('right-button pointerdown on the map canvas places a SetMap pin', () => {
+  it('retailMap_leftClick_player_opensPopover', () => {
     const { requests, canvas } = setup(DW);
-    press(canvas, 2);
-    expect(requests).toHaveLength(1);
-    expect(requests[0].op).toBe(PinOp.SetMap);
+    press(canvas, 0, 'click');
+    expect(open).toHaveBeenCalledTimes(1);
+    const [anchor, place] = open.mock.calls[0]!;
+    expect(anchor).toEqual({ left: 124, top: 130, width: 8, height: 8 });
+    const map = ui.clientRules.mapPanel;
+    const want = mapPixelToPinCoords(map.markerArea, 128, 134, map.placement)!;
+    expect(place.northSouth).toBe(want.ns);
+    expect(place.eastWest).toBe(want.ew);
+    expect(place.label).toMatch(/^\d+\.\d[NS]?, \d+\.\d[EW]?$/);
+    expect(requests).toEqual([]); // opening the popover sends nothing
   });
 
-  it('a non-DreamWeave edition gets neither the right-click hook nor the chat button', () => {
+  it('a right-click is no longer a pin: it neither pins nor opens the popover', () => {
+    const { requests, canvas } = setup(DW);
+    press(canvas, 2);
+    press(canvas, 2, 'contextmenu');
+    expect(requests).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('retailMap_leftClick_admin_teleports', () => {
+    const { requests, canvas } = setup(DW);
+    const cells: number[] = [];
+    ui.mapTeleportAllowed = () => true;
+    ui.onMapTeleport = (c: number) => cells.push(c);
+    press(canvas, 0, 'click');
+    expect(cells).toHaveLength(1);
+    expect(open).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+    ui.mapTeleportAllowed = null; ui.onMapTeleport = null;
+  });
+
+  it('a left-click with pins off opens nothing, and a non-DreamWeave edition never does', () => {
+    const a = setup(DW);
+    ui.pinsMap = { ...ui.pinsMap, active: () => false };
+    press(a.canvas, 0, 'click');
+    resetEdition();
+    const b = setup(WEBAC);
+    press(b.canvas, 0, 'click');
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('cursor_pin_onlyWhenTeleportNotAllowed (retail map)', () => {
+    const { canvas } = setup(DW);
+    press(canvas, 0, 'pointerenter');
+    expect(canvas.style.cursor).toBe(PIN_CURSOR);
+    ui.mapTeleportAllowed = () => true;
+    press(canvas, 0, 'pointerenter');
+    expect(canvas.style.cursor).not.toBe(PIN_CURSOR);
+    ui.mapTeleportAllowed = null;
+  });
+
+  it('a non-DreamWeave edition gets neither the map pin hooks nor the chat button', () => {
     const { requests, canvas } = setup(WEBAC);
     press(canvas, 2);
+    press(canvas, 0, 'click');
     expect(requests).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
     ui.addSystemMessage('Meet at 42.1N, 33.6E');
     expect(ui.chatMessages.querySelector('[data-pin-chat]')).toBeNull();
   });

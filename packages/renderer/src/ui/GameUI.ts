@@ -67,12 +67,15 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
-import { attachMapPinPlacement, clearPinMapIcons, decorateChatRowWithPin, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
+import { clearPinMapIcons, mapPixelToPinCoords, decorateChatRowWithPin, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
+import type { MapPin } from '../dreamweave/map/MapView.js';
+import { setPinCursor } from '../dreamweave/pins/pinCursor.js';
+import { openMapPopover, openMapPopoverAtCoords } from '../dreamweave/pins/pinMapView.js';
 import { enhancedMapRecentlyFailed, mountEnhancedMapPanel, type EnhancedMapPanel, type EnhancedMapHost } from '../dreamweave/map/EnhancedMapPanel.js';
 import { worldMapImage } from '../dreamweave/map/worldMapImage.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
@@ -2652,6 +2655,14 @@ export class GameUI {
     entries: () => this.pinsMap?.entries() ?? [],
     version: () => this.pinsMap?.version() ?? 0,
   };
+  /** DreamWeave world pins: the pins the enhanced map draws now; main.ts passes a new list when the pin store changes. */
+  private mapPinsNow: readonly MapPin[] = [];
+  setMapPins(pins: readonly MapPin[]): void {
+    this.mapPinsNow = pins;
+    this.mapEnhanced?.setPins(pins);
+  }
+  /** A map click that is not a teleport opens the add-pin popover (DreamWeave, pins on). */
+  private mapClickPins(): boolean { return isDreamWeave() && !!this.pinsMap?.active() && !this.mapTeleportAllowed?.(); }
   /** CM_Advocate::Event_Teleport("", cell at MAP_TELEPORT_ORIGIN, heading 0). */
   onMapTeleport: ((cell: number) => void) | null = null;
   // FAITHFUL.452 — restored from optionsSettings in the constructor
@@ -25206,6 +25217,10 @@ export class GameUI {
         if (!this.mapTeleportAllowed?.()) return;
         this.onMapTeleport?.(gid);
       },
+      teleportAllowed: () => !!this.mapTeleportAllowed?.(),
+      pinAtCell: (gid, at) => { if (this.mapClickPins()) openMapPopover(gid, at); },
+      pinCursor: () => this.mapClickPins(),
+      pins: () => this.mapPinsNow,
       toggleWorldMap: () => this.toggleWorldMap(),
       fallbackToRetail: () => { if (this.mapPanelVisible) this.renderMapPanel(); },
     };
@@ -25476,15 +25491,22 @@ export class GameUI {
     // gmMapUI::ListenToElementMessage @ 004a2350: a click on the map art
     // by a PSR (PlayerDesc::PlayerIsPSR) teleports to the cell under it.
     mapCanvas.addEventListener('click', (e) => {
-      if (!this.mapTeleportAllowed?.()) return;
       const rect = mapCanvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const map = this.clientRules.mapPanel;
       const cell = mapClickTeleportCell(map.markerArea,
         (e.clientX - rect.left) * (mapW / rect.width), (e.clientY - rect.top) * (mapH / rect.height), map.placement);
-      if (cell) this.onMapTeleport?.(cell);
+      if (this.mapTeleportAllowed?.()) {
+        if (cell) this.onMapTeleport?.(cell);
+        return;
+      }
+      // DreamWeave world pins: a click that cannot teleport opens the add-pin popover at those map coordinates.
+      if (!this.mapClickPins()) return;
+      const c = mapPixelToPinCoords(map.markerArea, (e.clientX - rect.left) * (mapW / rect.width), (e.clientY - rect.top) * (mapH / rect.height), map.placement);
+      if (c) openMapPopoverAtCoords(c.ns, c.ew, e);
     });
-    if (isDreamWeave()) attachMapPinPlacement(mapCanvas, { width: mapW, height: mapH, map: () => ({ area: this.clientRules.mapPanel.markerArea, placement: this.clientRules.mapPanel.placement }) }, this.pinsMapHost);
+    // The pin cursor follows the same rule as the click, asked on entry: pins on, DreamWeave, no teleport.
+    mapCanvas.addEventListener('pointerenter', () => setPinCursor(mapCanvas, this.mapClickPins()));
     contentArea.appendChild(mapCanvas);
     this.renderMapNotes(contentArea, 21, 36);
     // CORE.17.k.b.b.a.g.d — the two icons 0x100001ed / 0x100001ee over the

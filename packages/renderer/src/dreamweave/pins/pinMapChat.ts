@@ -1,10 +1,10 @@
 /**
  * DreamWeave world pins: placing from the map panel and from chat, and drawing pins on the map panel.
  *
- * GameUI keeps three one-line hooks (a right-click listener on the map canvas, the icon sync in updateMapMarkers,
- * the chat row decoration); everything else lives here so it can be tested without the panel. The host (main.ts)
- * answers `active()` (DreamWeave and the feature on), turns `place` into a SetMap request and lends the store's entries.
- * The retail left-click (PSR teleport) path is not touched.
+ * GameUI keeps two one-line hooks (the icon sync in updateMapMarkers, the chat row decoration); everything else lives
+ * here so it can be tested without the panel. The host (main.ts) answers `active()` (DreamWeave and the feature on),
+ * turns `place` into a SetMap request and lends the store's entries. The map's left-click (the popover, or the PSR
+ * teleport) is in GameUI and pinMapView.ts.
  */
 import { parseMapCoordsText } from '@ac/shared';
 import {
@@ -82,27 +82,6 @@ export function renderPinMapIcons(container: HTMLElement, origin: { left: number
     });
     container.appendChild(el);
   }
-}
-
-export interface MapPinPlacementConfig {
-  /** The canvas's own pixel size (the map art), for scaling the pointer. */
-  width: number;
-  height: number;
-  map: () => { area: MapMarkerArea; placement: MapPlacement };
-}
-
-/** DreamWeave right-click (pointerdown, button 2) on the map canvas: SetMap at the clicked coordinates. */
-export function attachMapPinPlacement(canvas: HTMLElement, cfg: MapPinPlacementConfig, host: PinsMapHost): void {
-  canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== 2 || !host.active()) return;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const { area, placement } = cfg.map();
-    const c = mapPixelToPinCoords(area, (e.clientX - rect.left) * (cfg.width / rect.width), (e.clientY - rect.top) * (cfg.height / rect.height), placement);
-    if (!c) return;
-    e.preventDefault();
-    host.place(c.ns, c.ew);
-  });
 }
 
 /** A hover pin button on a chat row whose text holds coordinates; clicking it pins the first pair. */
