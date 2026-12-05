@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, CULL_TAG_KEY, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
@@ -25,6 +25,7 @@ import { CrowdSpawnError, CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
+import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
 import { SOFTWARE_RENDERER_RE, formatRenderer, isSoftwareRenderer, readRenderer } from '../tools/lib/perf-renderer.ts';
 
 const fp = async (w: ReturnType<typeof createFakeWorld>): Promise<SceneFingerprint> => (await w.page.evaluate(fingerprintTask())) as SceneFingerprint;
@@ -42,6 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
+      'objects.cullcasters-off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -137,6 +139,52 @@ describe('controls', () => {
     const j = judgeControl(a.control.expect, [base], [abl]);
     expect(j.ok).toBe(false);
     expect(j.reason).toMatch(/vacuous/);
+  });
+  it('objects.cullcasters-off: the control counts shadow-pass draws of casters the cull hid (above 0 on, 0 off), and agrees with a host-side count', async () => {
+    const a = ablationByName('objects.cullcasters-off');
+    const w = createFakeWorld(FULL_WORLD);
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.heldCasters);
+    expect(w.drawsByPrefix('held_caster_', 3)).toBe(FULL_WORLD.heldCasters!); // on: only the shadow pass draws them
+    await w.page.evaluate(a.apply);
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    expect(w.drawsByPrefix('held_caster_', 3)).toBe(FULL_WORLD.heldCasters! * 2); // off: the world draw draws them too
+    await w.page.evaluate(a.revert);
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.heldCasters);
+  });
+  it('objects.cullcasters-off: revert puts back the toggle it found (a page that already had it off stays off), and a second apply keeps the first record', async () => {
+    const a = ablationByName('objects.cullcasters-off');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug as { setCullCasters(on?: boolean): { on: boolean } };
+    dbg.setCullCasters(false);
+    const info = await w.page.evaluate(a.apply) as { was: boolean; on: boolean };
+    expect([info.was, info.on]).toEqual([false, false]);
+    await w.page.evaluate(a.apply); // already applied: must not record `was` again
+    await w.page.evaluate(a.revert);
+    expect(dbg.setCullCasters().on).toBe(false);
+    dbg.setCullCasters(true);
+    await w.page.evaluate(a.apply);
+    expect(dbg.setCullCasters().on).toBe(false);
+    const rev = await w.page.evaluate(a.revert) as { restored: boolean };
+    expect([rev.restored, dbg.setCullCasters().on]).toEqual([true, true]);
+  });
+  it('objects.cullcasters-off: no shadow pass (Classic, sun down) or no held casters leaves nothing to observe, so the row is refused as vacuous', async () => {
+    const a = ablationByName('objects.cullcasters-off');
+    for (const spec of [{ ...FULL_WORLD, noShadowPass: true }, { ...FULL_WORLD, heldCasters: 0 }]) {
+      const w = createFakeWorld(spec);
+      const base = (await w.page.evaluate(a.control.observe)) as number;
+      await w.page.evaluate(a.apply);
+      const abl = (await w.page.evaluate(a.control.observe)) as number;
+      expect([base, abl]).toEqual([0, 0]);
+      expect(judgeControl(a.control.expect, [base], [abl]).reason).toMatch(/vacuous/);
+    }
+  });
+  it('objects.cullcasters-off: a page without acDebug.setCullCasters refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug;
+    await expect(w.page.evaluate(ablationByName('objects.cullcasters-off').apply)).rejects.toThrow(/acDebug\.setCullCasters is missing/);
+  });
+  it('objects.cullcasters-off tags with the key the cull really writes (DOORWAY_CULLED_KEY)', () => {
+    expect(CULL_TAG_KEY).toBe(DOORWAY_CULLED_KEY);
   });
   it('judgeControl: zero, dropBy, empty and non-finite inputs', () => {
     const zero = { kind: 'zero' } as const;

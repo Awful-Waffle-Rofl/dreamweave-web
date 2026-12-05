@@ -47,6 +47,8 @@ import {
   DEFAULT_MIN_AA_PAIRS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, pooledArmSpread, type NoiseFloor, type PixelEvidence, type StatResult, type Verdict,
 } from './perf-stats.ts';
 
+import { ablationAddsWork } from './ablations.ts';
+
 export const AB_SCHEMA = 1;
 export const START_SESSIONS = 3;
 export const DEFAULT_MAX_SESSIONS = 6;
@@ -301,7 +303,11 @@ export function pickLatestAblate(results: readonly { file: string; json: unknown
     const age = now.getTime() - new Date(j.at).getTime();
     if (!Number.isFinite(age) || age > maxAgeMs || age < -60_000) continue;
     if (best && new Date(best.at).getTime() >= new Date(j.at).getTime()) continue;
-    best = { file, at: j.at, costMs: -row.work.deltaMs, costCi95: [-row.work.ci95[1], -row.work.ci95[0]] };
+    // An entry that removes work measures a cost as a NEGATIVE delta; one that adds work back (Ablation.addsWork) measures the saving as a positive one.
+    const sign = ablationAddsWork(ablation) ? 1 : -1;
+    best = sign === 1
+      ? { file, at: j.at, costMs: row.work.deltaMs, costCi95: [row.work.ci95[0], row.work.ci95[1]] }
+      : { file, at: j.at, costMs: -row.work.deltaMs, costCi95: [-row.work.ci95[1], -row.work.ci95[0]] };
   }
   return best;
 }
