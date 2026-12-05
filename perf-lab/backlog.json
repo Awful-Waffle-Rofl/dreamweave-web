@@ -64,12 +64,16 @@
       "id": "town-object-draw-submit",
       "statement": "The 534 server-object draws cost about 5 ms of 17 ms per-frame work at the owner's town-40fps view, almost all in render.submit; batching or merging object draws should cut it.",
       "evidence": [
-        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)"
+        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+        "tools/probe-object-batch.ts on perf/object-batch-probe 88df5526 (/home/danie/perf-lab/probes/object-batch-20261205T180315Z.json): high preset 68-82% of server-object main-pass draws foldable into 21-25 classes, texture layers byte-exact; candidate = #249 BatchedMesh proxy mirror with the switch on by default (perf/object-batch-ab)"
       ],
       "fidelity": "transparent",
-      "scenarios": ["town-40fps"],
+      "scenarios": ["town-40fps", "town-noon"],
       "screen": "objects.hidden",
-      "status": "idea"
+      "status": "queued",
+      "branch": "origin/perf/object-batch-ab",
+      "base": "03044af8",
+      "pr": "Awful-Waffle-Rofl/dreamweave-web#249"
     },
     {
       "id": "main-pass-program-sort",
