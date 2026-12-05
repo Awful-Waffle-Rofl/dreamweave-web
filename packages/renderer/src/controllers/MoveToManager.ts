@@ -701,7 +701,7 @@ export function serverMovementTarget(
  * prototype-linked view, so the controller's own getters stay live.
  */
 export function approachAnimInput<T extends object>(
-  input: T, drive: { forward: boolean; running: boolean; turn: 'left' | 'right' | null; forwardSpeed?: number },
+  input: T, drive: { forward: boolean; running: boolean; turn: 'left' | 'right' | null; forwardSpeed?: number; turnSpeed?: number },
 ): T {
   return Object.create(input, {
     isMovingForward: { value: drive.forward },
@@ -712,5 +712,6 @@ export function approachAnimInput<T extends object>(
     isTurningRight: { value: drive.turn === 'right' },
     isRunning: { value: drive.running },
     moveToForwardSpeed: { value: drive.forwardSpeed },
+    moveToTurnSpeed: { value: drive.turnSpeed },
   }) as T;
 }

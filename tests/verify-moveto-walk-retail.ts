@@ -208,6 +208,29 @@ describe.skipIf(!haveDat)('a server MoveTo walk moves the body by the walk cycle
     expect(speed).toBeLessThan(4 * RUN_RATE * 1.5 * 1.03);
   });
 
+  it('a charge turns its body and its turn animation at the same speed (its turn leg carries the MoveTo speed 1.5)', () => {
+    const rig = makeRig(MotionStance.NonCombat);
+    const p = rig.cam.camera.position;
+    const yaw = rig.cam.playerYaw;
+    // A target 70 degrees off the heading, far: the manager turns in place first, at the charge's speed.
+    const a = yaw + (70 * Math.PI) / 180;
+    rig.mgr.moveToPosition({ x: p.x - Math.sin(a) * 80, y: p.z - Math.cos(a) * 80, z: 0 }, { ...defaultMovementParams(), flags: defaultMovementParams().flags | MoveFlag.CanCharge, speed: 1.5 });
+    let seen = 0;
+    for (let i = 0; i < Math.round(4 / FRAME); i++) {
+      rig.frame();
+      if (rig.st.turn) {
+        seen++;
+        const omega = rig.mm.motionTableState!.omega.z;
+        // The body turns by 1.5 rad/s x turnSpeed; the table's TurnRight carries -1.5 x the same speed.
+        expect(Math.abs(omega)).toBeCloseTo(1.5 * Math.abs(rig.st.turnSpeed), 5);
+        expect(Math.sign(omega)).toBe(-Math.sign(rig.st.turnSpeed));
+        expect(Math.abs(rig.st.turnSpeed)).toBeCloseTo(1.5, 5); // the charge's speed, not the keys' 1.0
+      }
+    }
+    expect(seen).toBeGreaterThan(10);
+    expect(Math.abs(rig.mm.motionTableState!.omega.z)).toBeLessThan(1e-9); // the turn ended, the table's turn with it
+  });
+
   for (const [name, stance] of WALK_SPEED.slice(1)) {
     it(`${name}: a slow walk still arrives inside the use radius, with no fail-to-progress`, () => {
       const rig = makeRig(stance);

@@ -333,7 +333,7 @@ import { clearWieldOnContainIn, containInLeavesPlayer, removeItemLeavingPlayer }
 import { dropDeletedOwnedItem, releaseOwnedItem } from './player/deletedOwnedItem.js';
 import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
-import { serverMoveBodyStep } from './player/ServerMoveBody.js';
+import { serverMoveBodyStep, type MoveToDrive } from './player/ServerMoveBody.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
@@ -3884,7 +3884,7 @@ async function main() {
   /** The body in the MoveToManager's frame (its host's position()). */
   const playerMovePoint = () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY });
   // The locomotion the MoveTo drives this frame (null = the player's own input).
-  let playerMoveToDrive: { forward: boolean; running: boolean; turn: 'left' | 'right' | null } | null = null;
+  let playerMoveToDrive: MoveToDrive | null = null;
   // The input CharacterAnimController reads: a server MoveTo's own while one drives, else the keys.
   const playerAnimInput = (): CameraController => (playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
   // ── Dungeon state ──

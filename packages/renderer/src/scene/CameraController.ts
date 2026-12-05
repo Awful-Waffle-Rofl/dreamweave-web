@@ -208,6 +208,8 @@ export class CameraController {
    * Undefined on the real controller: the keys' own speed stands.
    */
   declare readonly moveToForwardSpeed?: number;
+  /** Likewise the MoveTo's turn command's signed speed (TurnRight positive, a left turn negative), as _DoMotion adjusted it. */
+  declare readonly moveToTurnSpeed?: number;
 
   /**
    * CommandInterpreter::auto_run — the run lock (Autorun, ActionMap 0x30).
