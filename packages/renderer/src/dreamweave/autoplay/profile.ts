@@ -48,9 +48,10 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { comba
     settings: {
       EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: opts.combat !== false, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO,
       AutoAttackPower: false, UseRecklessness: false, DreamWeaveStickyTarget: true, DreamWeaveBarHeight: true,
-      // Every walk steers at the client's turn rate, not by snapping the heading (dreamweave/autoplay/steer.ts); an outdoor route (no heights: a
-      // dungeon tour has them, and walks doorway by doorway) is rolled through, its points reached a run's reach early.
-      DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: !!patrol && !patrol.z,
+      // Every walk steers at the client's turn rate, not by snapping the heading (dreamweave/autoplay/steer.ts); a patrol route is rolled through,
+      // its points reached a run's reach early (outdoors every point; a dungeon tour's, steer.ts legRolls, only where the next is on
+      // the same storey and the way is straight: the walk stops at a doorway as it always did).
+      DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: !!patrol,
     },
     vtank: { ...vtank, items: [...loadout.items], consumables: [...loadout.consumables] },
   };

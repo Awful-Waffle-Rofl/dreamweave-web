@@ -16,6 +16,11 @@
  *    the next one turns on the spot and sets off: a stop at every point. A rolling leg counts the point as reached
  *    within rollingRadius (a run's reach in ROLL_LEAD_S, so the turn toward the next point is made before the point,
  *    not after it), never turns back for a point it has run by, and leaves W held for the next leg (ROLL_HOLD_MS).
+ *    A dungeon tour's points roll too where the way goes on nearly straight on the same storey (legRolls), and the walk
+ *    rolls such a point only while no doorway is left before it (AgentApi.walkTo straightIn).
+ *
+ * Both depend on the walk knowing where the body IS: AgentApi.walkTo reads the live body (AgentHost.bodyPosition), not
+ * self(), which on the real host is the last position sent, about once a second (MovementSync.shouldSendPositionEvent).
  */
 import { RUN_TURN_FACTOR } from '@ac/shared';
 
@@ -93,4 +98,31 @@ export const ROLL_HOLD_MS = 600;
 export function rollingRadius(within: number, speedMps: number): number {
   const v = speedMps > 0 && Number.isFinite(speedMps) ? speedMps : ROLL_SPEED_FALLBACK_MPS;
   return Math.min(ROLL_MAX_M, Math.max(within, v * ROLL_LEAD_S));
+}
+
+/** Two route points this far apart in height or less (m) are on one storey: a rolled leg may go on to the next (AgentApi.FLOOR_APART_M). */
+export const ROLL_STOREY_M = 2.5;
+
+/** The heading change (degrees, 0-180) at `pt` on a way from `prev` through it to `next` (global metres); 0 when either leg is under 0.5 m long. */
+export function routeTurnDeg(prev: { x: number; y: number }, pt: { x: number; y: number }, next: { x: number; y: number }): number {
+  const ax = pt.x - prev.x, ay = pt.y - prev.y, bx = next.x - pt.x, by = next.y - pt.y;
+  if (Math.hypot(ax, ay) < 0.5 || Math.hypot(bx, by) < 0.5) return 0;
+  return Math.abs(wrap((Math.atan2(bx, by) - Math.atan2(ax, ay)) * DEG));
+}
+
+/**
+ * Whether the leg to a route point is walked rolling (WalkOptions.rolling). `circular`: a circular route; `noDrops`: the run walks
+ * with no drop and no leap (a dungeon tour); `z`, `nextZ`: the point's and the next one's height in map units (metres / 240), absent
+ * on a route without heights; `turnDeg`: the heading change at the point (routeTurnDeg); `stops`: the point has steps to run (a
+ * recall, a pause, a use), which are a stop. Outdoors (no heights, drops allowed) every plain point rolls. In a dungeon tour
+ * (heights, no drops) a point rolls when the next one is on its storey too and the way goes on nearly straight through it (at most
+ * STEER_INDOOR_STAND_DEG: a corner is a stand-turn indoors anyway, and cutting it early would aim the next leg through the wall):
+ * a leg that goes on up or down stairs, or round a corner, is a stop at the point, as before. The walk itself still rolls only
+ * while the way to the point is straight (AgentApi.walkTo: no doorway ahead).
+ */
+export function legRolls(o: { circular: boolean; noDrops: boolean; z: number | undefined; nextZ: number | undefined; turnDeg: number; stops: boolean }): boolean {
+  if (!o.circular || o.stops) return false;
+  if (typeof o.z !== 'number') return !o.noDrops;
+  if (!o.noDrops || typeof o.nextZ !== 'number') return false;
+  return Math.abs(o.nextZ - o.z) * 240 < ROLL_STOREY_M && o.turnDeg <= STEER_INDOOR_STAND_DEG;
 }
