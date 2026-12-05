@@ -2321,6 +2321,10 @@ export class ServerObjectManager {
     // cell either (DECOMP.pickup-event-ignored).
     const culled = !!obj._culledByCell || !!obj.lostCell || !!obj.outOfWorld;
     obj.mesh.visible = !hidden && !culled;
+    // This is the only writer of the mesh's `visible`, and it runs before DegradeLod.updateParts in the frame
+    // (updateInteriorVisibility, then the degrade pass), so updateParts may leave a hidden object's parts at their
+    // last level: UpdateObjCell @ 005a0690 updates only the cells DrawBlock @ 005a17c0 draws.
+    if (obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] !== true) obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] = true;
     setObjectNoDraw(obj.mesh, hidden && !culled);
   }
 
