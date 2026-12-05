@@ -238,6 +238,7 @@ import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
+import { QuestTrackerFeed } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
@@ -263,6 +264,7 @@ import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
+import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
@@ -6866,6 +6868,7 @@ async function main() {
     playerDescLevelKnown = false;
     if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
+    if (isDreamWeave()) questTrackerFeed.reset(); // so does the quest tracker's
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
@@ -9784,6 +9787,15 @@ async function main() {
   });
   // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
+  // DreamWeave quest tracker (dreamweave/quests): the primary quest, its steps and pin, and the quest log. Subscribed at
+  // LoginComplete beside the quest status feed; no UI reads the store yet.
+  const questTrackerStore = new QuestTrackerStore(() => Date.now());
+  const questTrackerFeed = new QuestTrackerFeed({
+    store: questTrackerStore,
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questTrackerFeed.onConnectionEvent(e as { type: string }); });
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') pinsSession?.onConnectionEvent(e as { type: string }); });
   // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
   pinsSession = wirePins({
@@ -9907,6 +9919,7 @@ async function main() {
       console.log('[AC] Sent LoginComplete (teleport animation finished)');
       chatOptionsRepair.loginCompleteSent();
       if (isDreamWeave()) questStatusFeed.subscribeOnce();
+      if (isDreamWeave()) questTrackerFeed.subscribeOnce();
       if (isDreamWeave()) pinsSession?.onLoginComplete();
       if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
       commandList.onLoginComplete();
@@ -20657,6 +20670,7 @@ async function main() {
           // (GameEvents are handled by the dedicated 'gameEvent' path above)
           const gameMsg = event.data as GameMessage;
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
+          if (isDreamWeave()) questTrackerFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest tracker
           if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
           commandList.onEvent(event as { type: string; data?: unknown }); // the chat popup's server command list
