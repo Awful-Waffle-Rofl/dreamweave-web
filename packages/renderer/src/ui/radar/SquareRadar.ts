@@ -123,16 +123,11 @@ export function shouldDrawBlip(edge: boolean, visible: boolean): 'blip' | 'arrow
  */
 export function edgeArrowInto(
   out: { x: number; y: number; angle: number }, dx: number, dz: number,
-  cosNegH: number, sinNegH: number, ppm: number, half: number, inset: number,
+  headingRad: number, half: number, inset: number,
 ): boolean {
-  const rx = (dx * cosNegH - dz * sinNegH) * ppm;
-  const rz = (dx * sinNegH + dz * cosNegH) * ppm;
-  const m = Math.max(Math.abs(rx), Math.abs(rz));
-  if (m === 0) return false;
-  const t = (half - inset) / m;
-  out.x = half + rx * t;
-  out.y = half + rz * t;
-  out.angle = Math.atan2(rz, rx);
+  if (dx === 0 && dz === 0) return false;
+  compassEdgeInto(out, dx, dz, headingRad, half, inset);
+  out.angle = Math.atan2(out.y - half, out.x - half);
   return true;
 }
 
@@ -648,7 +643,7 @@ export class SquareRadar {
       const mode = shouldDrawBlip(dot.edge === true, clear);
       if (mode === 'cull') continue;
       if (mode === 'arrow') {
-        if (edgeArrowInto(this.arrow, dot.dx, dot.dz, cosH, sinH, ppm, half, inner + 5 * scale / dpr)) this.drawEdgeArrow(ctx, this.arrow, dot, dpr);
+        if (edgeArrowInto(this.arrow, dot.dx, dot.dz, heading, half, inner + 5 * scale / dpr)) this.drawEdgeArrow(ctx, this.arrow, dot, dpr);
         continue;
       }
       const dy = dot.dy ?? 0;
@@ -702,12 +697,17 @@ export class SquareRadar {
     ctx.fill(); ctx.stroke();
     ctx.restore();
     if (dot.label) {
+      // Left and right edge arrows put the label inward, so it never leaves the canvas; top and bottom centre it.
+      const side = a.x < this.size * 0.25 ? 1 : a.x > this.size * 0.75 ? -1 : 0;
+      const ty = side !== 0 ? py : py + 12 * dpr * (a.y > this.size / 2 ? -1 : 1);
+      const tx = px + side * 8 * dpr;
       ctx.font = `${Math.round(9 * dpr)}px sans-serif`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.textAlign = side > 0 ? 'left' : side < 0 ? 'right' : 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = '#000';
-      ctx.fillText(dot.label, px + dpr, py + 12 * dpr * (a.y > this.size / 2 ? -1 : 1) + dpr);
+      ctx.fillText(dot.label, tx + dpr, ty + dpr);
       ctx.fillStyle = dot.color;
-      ctx.fillText(dot.label, px, py + 12 * dpr * (a.y > this.size / 2 ? -1 : 1));
+      ctx.fillText(dot.label, tx, ty);
     }
   }
 
