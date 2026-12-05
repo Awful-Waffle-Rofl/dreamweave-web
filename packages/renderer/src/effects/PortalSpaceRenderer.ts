@@ -8,9 +8,9 @@ import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import { retailVerticalFovDeg } from '../scene/RetailCamera.js';
 import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { HOOK_DIR_BOTH, HOOK_DIR_FORWARD } from '../animation/AnimationPlayer.js';
-import { buildCreatureModeCamera, placeCreatureModeCamera, distantLightPosition } from '../ui/CreatureViewCamera.js';
+import { buildCreatureModeCamera, CREATURE_MODE_NEAR, placeCreatureModeCamera, distantLightPosition } from '../ui/CreatureViewCamera.js';
 import { currentObjectAmbientScale, inheritRetailLighting, setCellLighting, CULL_NONE_DEFINE } from '../models/RetailLighting.js';
-import { TELEPORT_ANIM_FPS, fovForViewDistanceRatio } from './PortalSpaceModel.js';
+import { TELEPORT_ANIM_FPS, fovForViewDistanceRatio, nearForRetailVdst } from './PortalSpaceModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias } from '../scene/RenderScale.js';
 
@@ -405,6 +405,7 @@ export class PortalSpaceRenderer {
     this.runHooks();
     const fov = portalSpaceVerticalFovDeg(this.gameFovDeg, this.aspect);
     this.camera.fov = this.viewDistanceRatio === null ? fov : fovForViewDistanceRatio(fov, this.viewDistanceRatio);
+    this.camera.near = nearForRetailVdst(this.camera.fov, CREATURE_MODE_NEAR);
     this.camera.updateProjectionMatrix();
     // Frame::rotate((0, roll, 0)) turns the camera about AC +y, its view axis
     // (three's camera-local z under the (x, z, y) mapping).
