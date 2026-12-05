@@ -30,6 +30,9 @@ export interface QuestTrackerPanelDeps {
   savePosition(p: { x: number; y: number }): void;
   loadUi(): TrackerUiState;
   saveUi(s: TrackerUiState): void;
+  /** The player's Pin show/hide choice for this character (true: the quest pin is hidden in the world, radar and map). */
+  loadPinHidden(): boolean;
+  savePinHidden(hidden: boolean): void;
   /** True after the server said Disabled: nothing opens. */
   isDisabled(): boolean;
 }
@@ -57,7 +60,10 @@ ${r} .dwqt-tag{color:#b9ae8a;font-size:11px}
 ${r} .dwqt-note{color:#b9ae8a;font-size:12px}
 ${r} .dwqt-status{color:#7fc47f;font-weight:600}
 ${r} .dwqt-buttons{display:flex;gap:5px;justify-content:flex-end;margin-top:2px}
-${r} .dwqt-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 7px;font:inherit;font-size:12px;cursor:pointer}
+${r} .dwqt-pin{display:flex;gap:6px;align-items:center;justify-content:space-between;min-width:0}
+${r} .dwqt-pin-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4cc83;font-size:12px}
+${r} .dwqt-pin-text.dwqt-unreachable{color:#d98b6a}
+${r} .dwqt-btn{white-space:nowrap;flex:none;background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 7px;font:inherit;font-size:12px;cursor:pointer}
 `;
 }
 
@@ -65,6 +71,9 @@ export class QuestTrackerPanel {
   private root: HTMLElement | null = null;
   private ui: TrackerUiState = { closed: false, collapsed: false };
   private uiLoaded = false;
+  private pinHiddenNow = false;
+  /** Bumped whenever the Pin show/hide choice changes, so a poller (the map) can compare cheaply. */
+  pinRevision = 0;
   private lastView: TrackerView | null = null;
   private lastRevision = -1;
   private lastDrawMs = -Infinity;
@@ -77,12 +86,23 @@ export class QuestTrackerPanel {
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: QuestTrackerPanelDeps) {}
 
   get isOpen(): boolean { return this.root !== null; }
+  /** True when the player hid the quest pin (world, radar, map). Saved per character. */
+  get pinHidden(): boolean { this.loadUiOnce(); return this.pinHiddenNow; }
+  setPinHidden(hidden: boolean): void {
+    this.loadUiOnce();
+    if (hidden === this.pinHiddenNow) return;
+    this.pinHiddenNow = hidden;
+    this.pinRevision++;
+    this.deps.savePinHidden(hidden);
+    if (this.lastView) this.render(this.lastView);
+  }
   get uiState(): TrackerUiState { this.loadUiOnce(); return { ...this.ui }; }
 
   private loadUiOnce(): void {
     if (this.uiLoaded) return;
     this.uiLoaded = true;
     this.ui = { ...this.deps.loadUi() };
+    this.pinHiddenNow = this.deps.loadPinHidden();
   }
   private setUi(patch: Partial<TrackerUiState>): void {
     this.loadUiOnce();
@@ -183,7 +203,7 @@ export class QuestTrackerPanel {
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
-    const sig = `${this.ui.collapsed ? 1 : 0}${JSON.stringify(view)}`;
+    const sig = `${this.ui.collapsed ? 1 : 0}${this.pinHiddenNow ? 1 : 0}${JSON.stringify(view)}`;
     if (sig === this.lastSig) return;
     this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
@@ -250,6 +270,7 @@ export class QuestTrackerPanel {
       for (const r of view.rows) steps.appendChild(this.buildStep(r));
       out.push(steps);
     }
+    if (view.pinLine) out.push(this.buildPinRow(view.pinLine));
     if (view.cooldownText) out.push(this.el('div', 'dwqt-note dwqt-cooldown', view.cooldownText));
     if (view.attributionText) out.push(this.el('div', 'dwqt-note dwqt-attribution', view.attributionText));
     const btns: Array<[string, () => void]> = [];
@@ -257,6 +278,20 @@ export class QuestTrackerPanel {
     btns.push(['Untrack', () => this.deps.untrack()], ['Random', () => { this.reveal(); this.deps.random(); }], ['Log', () => this.deps.openLog()]);
     out.push(this.buttons(btns));
     return out;
+  }
+
+  /** The pin line and its Hide pin / Show pin toggle, on a row of its own so the button row above never wraps. */
+  private buildPinRow(line: { text: string; unreachable: boolean }): HTMLElement {
+    const row = this.el('div', 'dwqt-pin');
+    row.appendChild(this.el('span', `dwqt-pin-text${line.unreachable ? ' dwqt-unreachable' : ''}`, line.text));
+    const b = this.doc.createElement('button');
+    b.type = 'button';
+    b.className = 'dwqt-btn dwqt-pin-toggle';
+    b.textContent = this.pinHiddenNow ? 'Show pin' : 'Hide pin';
+    b.title = this.pinHiddenNow ? 'Show the quest pin in the world, radar and map' : 'Hide the quest pin in the world, radar and map';
+    b.addEventListener('click', () => this.setPinHidden(!this.pinHiddenNow));
+    row.appendChild(b);
+    return row;
   }
 
   private buildStep(r: TrackerRowView): HTMLElement {

@@ -14,7 +14,7 @@ export const PIN_FAR_DISTANCE = 1500;
 export interface Vec3 { x: number; y: number; z: number }
 
 /** Pin position in three.js world axes. */
-export function pinWorld(e: PinEntry): Vec3 {
+export function pinWorld(e: Pick<PinEntry, 'cellId' | 'x' | 'y' | 'z'>): Vec3 {
   const w = serverPositionToWorld(e.cellId, e.x, e.y);
   return { x: w.worldX, y: e.z, z: w.worldZ };
 }

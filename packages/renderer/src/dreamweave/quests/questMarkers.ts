@@ -17,6 +17,8 @@ export const QUEST_MARKER_RANGE = 35;
 export const QUEST_MARKER_GAP = 0.1;
 /** The glyph's height in metres. */
 export const QUEST_MARKER_SIZE = 0.5;
+/** The marker of the current quest step's NPC (the NPC hint) is drawn this many times larger. */
+export const QUEST_MARKER_HINT_SCALE = 1.6;
 
 /** Glyph colours (CSS). */
 export const QUEST_MARKER_COLORS = { available: '#F2C94C', inProgress: '#A0A0A0', turnIn: '#2E9B4E' } as const;

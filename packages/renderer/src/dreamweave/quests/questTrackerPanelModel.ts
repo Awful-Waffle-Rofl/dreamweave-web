@@ -5,6 +5,7 @@
  */
 import type { TrackerState } from './questTrackerStore.js';
 import type { TrackerQuest } from './questTracker.js';
+import { questPinLine } from './questPin.js';
 
 export const TRACKER_EMPTY_TEXT = 'No quest tracked';
 export const TRACKER_EMPTY_HINT = 'Pick a random quest, or choose one from the quest log.';
@@ -39,11 +40,13 @@ export interface TrackerView {
   /** An http(s) link, or '' (never a javascript: or data: URL, whatever the server sent). */
   wikiUrl: string;
   rows: TrackerRowView[];
+  /** The pin line ("Pin: <label>" or "Not reachable from here"), or null with no pin. Shown whether or not the player hid the pin. */
+  pinLine: { text: string; unreachable: boolean } | null;
 }
 
 const EMPTY_VIEW: TrackerView = {
   mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false,
-  cooldownText: null, attributionText: null, wikiUrl: '', rows: [],
+  cooldownText: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
 };
 
 /** A link the overlay may open: http or https only. */
@@ -126,7 +129,7 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
   });
   return {
     mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing,
-    wikiUrl: safeWikiUrl(q.wikiUrl), rows, ...questFlagsView(q, state, localNowMs),
+    wikiUrl: safeWikiUrl(q.wikiUrl), rows, pinLine: questPinLine(state, disabled), ...questFlagsView(q, state, localNowMs),
   };
 }
 

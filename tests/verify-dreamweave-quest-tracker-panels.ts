@@ -197,7 +197,7 @@ describe('QuestTrackerPanel DOM', () => {
     const panel = new QuestTrackerPanel(doc, doc.body, {
       untrack: () => calls.push('untrack'), random: () => calls.push('random'), openLog: () => calls.push('log'), openUrl: (u) => urls.push(u),
       dockBottom: () => 140, loadPosition: () => null, savePosition: () => {}, loadUi: () => ({ ...ui }),
-      saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); }, isDisabled: () => false, ...over,
+      saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); }, loadPinHidden: () => false, savePinHidden: () => {}, isDisabled: () => false, ...over,
     });
     const root = () => doc.getElementById(QUEST_TRACKER_ROOT_ID);
     return { doc, panel, calls, urls, saves, root };

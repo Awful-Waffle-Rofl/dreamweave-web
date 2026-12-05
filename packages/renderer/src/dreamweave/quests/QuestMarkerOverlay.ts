@@ -8,7 +8,7 @@
  */
 import * as THREE from 'three';
 import { QuestStatus } from './questStatus.js';
-import { QUEST_MARKER_COLORS, QUEST_MARKER_MAX, QUEST_MARKER_SIZE, type QuestMarkerChoice } from './questMarkers.js';
+import { QUEST_MARKER_COLORS, QUEST_MARKER_HINT_SCALE, QUEST_MARKER_MAX, QUEST_MARKER_SIZE, type QuestMarkerChoice } from './questMarkers.js';
 import {
   COARSE_DETAIL, GLYPH_HEIGHT, OUTLINE_PAD, QUEST_MARKER_STYLE, askGeometry, bangGeometry, matcap,
 } from './questGlyphMesh.js';
@@ -36,6 +36,7 @@ interface Marker {
   body: THREE.Mesh;
   status: QuestStatus;
   lift: number;
+  hinted: boolean;
 }
 
 /** Name of every marker root (a top-level scene child). */
@@ -59,6 +60,8 @@ export class QuestMarkerOverlay {
 
   get count(): number { return this.markers.size; }
   markerOf(guid: number): THREE.Object3D | null { return this.markers.get(guid)?.root ?? null; }
+  /** Whether a guid's marker is drawn emphasised (the NPC hint). */
+  isHinted(guid: number): boolean { return this.markers.get(guid)?.hinted ?? false; }
 
   private geometry(kind: QuestGlyphKind): { body: THREE.BufferGeometry; outline: THREE.BufferGeometry } {
     let body = this.bodyGeo.get(kind);
@@ -108,7 +111,7 @@ export class QuestMarkerOverlay {
     }
     root.add(inner);
     root.name = QUEST_MARKER_NAME;
-    const marker: Marker = { root, inner, outline, body, status: QuestStatus.None, lift: 0 };
+    const marker: Marker = { root, inner, outline, body, status: QuestStatus.None, lift: 0, hinted: false };
     // Indoors the world draws in two passes (scene/IndoorView.ts): the landscape, a depth clear, then the viewer's
     // cells. Each root is a top-level scene child so it draws in its NPC's pass; the anchor is the NPC's own
     // position (the marker minus its lift), so a marker over an NPC in the viewer's room is not cleared away.
@@ -123,8 +126,11 @@ export class QuestMarkerOverlay {
     if (this.pool.length < QUEST_MARKER_MAX) this.pool.push(m);
   }
 
-  /** The markers to show (chooseQuestMarkers). Objects no longer listed lose theirs. */
-  setMarkers(choices: readonly QuestMarkerChoice[]): void {
+  /**
+   * The markers to show (chooseQuestMarkers). Objects no longer listed lose theirs. `hint` holds the guids of the NPC the tracker's
+   * current step names (questPin.ts npcHintGuids): their markers are drawn QUEST_MARKER_HINT_SCALE times larger.
+   */
+  setMarkers(choices: readonly QuestMarkerChoice[], hint?: ReadonlySet<number>): void {
     const keep = new Set<number>();
     for (const c of choices) {
       const look = questMarkerLook(c.status);
@@ -143,6 +149,10 @@ export class QuestMarkerOverlay {
       m.outline.material = this.outlineMaterial();
       m.status = c.status;
       m.lift = c.lift;
+      const hinted = hint?.has(c.guid) === true;
+      m.hinted = hinted;
+      const k = (QUEST_MARKER_SIZE / GLYPH_HEIGHT) * (hinted ? QUEST_MARKER_HINT_SCALE : 1);
+      m.inner.scale.set(-k, k, k);
     }
     for (const [guid, m] of this.markers) {
       if (keep.has(guid)) continue;

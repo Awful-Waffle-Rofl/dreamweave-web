@@ -6,6 +6,8 @@ import { landblockX, landblockY } from '@ac/shared';
 import { RadarBlipShape, type RadarDot } from '../../ui/RadarBlips.js';
 import { formatPinDistance, PIN_COLORS } from './pinPlacement.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
+import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
+import type { TrackerPin } from '../quests/questTracker.js';
 
 const pool: RadarDot[] = [];
 /** Rounded metres the pooled record's label was last built for (-1: none yet). */
@@ -50,6 +52,34 @@ export function appendPinRadarDots(
   }
 }
 
+/** The quest pin's one pooled dot, and the rounded metres its label was built for. */
+let questDot: RadarDot | null = null;
+let questLabelMetres = -1;
+
+/**
+ * Appends the quest pin's gold dot when it shows on the radar (questPin.ts questPinDecision: the pins' same-landblock indoor rule;
+ * none for an Unreachable pin). `pin` is the effective pin (null: nothing). Edge arrow on the square radar like a player pin. Returns whether it appended.
+ */
+export function appendQuestPinRadarDot(
+  out: RadarDot[], pin: TrackerPin | null, viewer: { x: number; y: number; z: number }, viewerCellId: number,
+): boolean {
+  const viewerIndoors = (viewerCellId & 0xffff) >= 0x100;
+  if (!pin || !questPinDecision(pin, viewerIndoors, viewerCellId).radar) return false;
+  const dx = landblockX(pin.cellId) * 192 + pin.x - viewer.x;
+  const dz = viewer.z - (landblockY(pin.cellId) * 192 + pin.y);
+  const d = questDot ??= { dx: 0, dz: 0, dy: 0, color: QUEST_PIN_COLOR, guid: 0, shape: RadarBlipShape.Default, name: '' };
+  const metres = Math.round(Math.hypot(dx, pin.z - viewer.y, dz));
+  if (questLabelMetres !== metres) { questLabelMetres = metres; d.label = formatPinDistance(metres); }
+  d.dx = dx; d.dz = dz; d.dy = 0;
+  d.color = QUEST_PIN_COLOR;
+  d.guid = 0;
+  d.shape = RadarBlipShape.Default;
+  d.name = pin.label;
+  d.edge = true;
+  out.push(d);
+  return true;
+}
+
 export interface PinRadarFeed {
   isDreamWeave: boolean;
   store: { enabled: boolean; entries(): readonly PinEntry[] } | null | undefined;
@@ -57,11 +87,16 @@ export interface PinRadarFeed {
   playerInDungeon: boolean;
   dungeonLandblockId: number;
   currentSurfaceCellId: number;
+  /** The quest pin (questPin.ts effectiveQuestPin), or null/absent. */
+  questPin?: TrackerPin | null;
 }
 
 /** main.ts's per-frame hook: appends pin dots when DreamWeave's pins are on. Returns whether it appended. */
 export function feedPinRadar(out: RadarDot[], f: PinRadarFeed): boolean {
-  if (!f.isDreamWeave || !f.store || !f.store.enabled) return false;
-  appendPinRadarDots(out, f.store.entries(), f.viewer, (f.playerInDungeon ? f.dungeonLandblockId : f.currentSurfaceCellId) >>> 0);
-  return true;
+  if (!f.isDreamWeave) return false;
+  const cell = (f.playerInDungeon ? f.dungeonLandblockId : f.currentSurfaceCellId) >>> 0;
+  let did = false;
+  if (f.store && f.store.enabled) { appendPinRadarDots(out, f.store.entries(), f.viewer, cell); did = true; }
+  if (f.questPin && appendQuestPinRadarDot(out, f.questPin, f.viewer, cell)) did = true;
+  return did;
 }
