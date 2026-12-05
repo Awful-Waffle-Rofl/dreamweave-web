@@ -393,7 +393,11 @@ export class CameraController {
   /** The browser button holding mouse-look (the Toggle Mouselook control), or null. */
   private mouseLookButton: number | null = null;
   /** Browser button → the bound control its press started (a movement code or a command's mouse code). */
-  private mouseButtonHeld = new Map<number, { code: string; movement: boolean }>();
+  /**
+   * `live` is false once releaseAllKeys let go of a movement press whose mouseup then never arrived (the button came
+   * up outside the window): the entry stays so that mouseup still routes here, but it no longer holds its action.
+   */
+  private mouseButtonHeld = new Map<number, { code: string; movement: boolean; live: boolean }>();
 
   // ── Camera zoom (mouse wheel) — CORE.18.b retail rig ───────────────
   // The 3rd-person viewer sits on a boom from the pivot (CAMERA_DEFAULT_PIVOT_Z
@@ -961,7 +965,7 @@ export class CameraController {
    */
   private isCodeHeldElsewhere(code: string): boolean {
     for (const c of this.keyTranslations.values()) if (c === code) return true;
-    for (const h of this.mouseButtonHeld.values()) if (h.movement && h.code === code) return true;
+    for (const h of this.mouseButtonHeld.values()) if (h.movement && h.live && h.code === code) return true;
     return false;
   }
 
@@ -1020,12 +1024,12 @@ export class CameraController {
         const bare = baseOfCode(code);
         const movement = this.keyTranslator(bare);
         if (movement !== null && movement !== bare) {
-          this.mouseButtonHeld.set(e.button, { code: movement, movement: true });
+          this.mouseButtonHeld.set(e.button, { code: movement, movement: true, live: true });
           this.pressKey(movement, 'mouse_button_down');
           return;
         }
         if (this.mouseControlHandler?.(code, true)) {
-          this.mouseButtonHeld.set(e.button, { code, movement: false });
+          this.mouseButtonHeld.set(e.button, { code, movement: false, live: true });
           return;
         }
       }
@@ -1043,7 +1047,7 @@ export class CameraController {
       const held = this.mouseButtonHeld.get(e.button);
       if (held) {
         this.mouseButtonHeld.delete(e.button);
-        if (held.movement) { if (!this.isCodeHeldElsewhere(held.code)) this.releaseKey(held.code, 'mouse_button_up'); }
+        if (held.movement) { if (held.live && !this.isCodeHeldElsewhere(held.code)) this.releaseKey(held.code, 'mouse_button_up'); }
         else this.mouseControlHandler?.(held.code, false);
         return;
       }
@@ -1471,6 +1475,8 @@ export class CameraController {
     this.forwardStopped = false;
     this.keys.clear();
     this.keyTranslations.clear();
+    // A bound mouse button's movement press is released too, but its entry stays so a later mouseup still routes.
+    for (const h of this.mouseButtonHeld.values()) if (h.movement) h.live = false;
     this.substateList.length = 0;
     this.turnList.length = 0;
     this.sidestepList.length = 0;

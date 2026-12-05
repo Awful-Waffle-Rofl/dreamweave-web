@@ -251,4 +251,61 @@ describe('F2: two keys on one action release it only on the last key up', () => 
     expect(c.isMovingForward).toBe(false);
     delete (g.document as { pointerLockElement?: unknown }).pointerLockElement;
   });
+
+  describe('a bound mouse button whose release the window never saw', () => {
+    function mouseRig() {
+      const c = cam();
+      const el = new EventTarget();
+      c.bind(el as unknown as HTMLElement);
+      const keyTr = c.keyTranslator;
+      c.keyTranslator = (code) => (code === 'MouseButton3' ? 'KeyW' : keyTr(code));
+      (g.document as { pointerLockElement?: unknown }).pointerLockElement = {};
+      const mouse = (type: string) => { const e = new Event(type, { cancelable: true }); Object.assign(e, { button: 3 }); el.dispatchEvent(e); };
+      return { c, mouse };
+    }
+    afterAll(() => { delete (g.document as { pointerLockElement?: unknown }).pointerLockElement; });
+
+    it('button down, blur, then W down and up: forward stops (the stale button does not hold it)', () => {
+      const { c, mouse } = mouseRig();
+      mouse('mousedown');
+      expect(c.isMovingForward).toBe(true);
+      c.releaseAllKeys(); // alt-tab; the button is let go outside the window, no mouseup
+      expect(c.isMovingForward).toBe(false);
+      c.handleKeyDown('KeyW');
+      expect(c.isMovingForward).toBe(true);
+      c.handleKeyUp('KeyW');
+      expect(c.isMovingForward).toBe(false);
+    });
+
+    it('the late mouseup still routes to the button (nothing stuck, no left-click fall-through) and releases nothing it no longer holds', () => {
+      const { c, mouse } = mouseRig();
+      let leftFalls = 0;
+      const orig = c.mouseLeftButton.bind(c);
+      c.mouseLeftButton = (down: boolean) => { leftFalls++; return orig(down); };
+      mouse('mousedown');
+      c.releaseAllKeys();
+      c.handleKeyDown('KeyW'); // a fresh W press held while the stale mouseup arrives
+      mouse('mouseup');
+      expect(c.isMovingForward).toBe(true); // the stale mouseup does not release W
+      expect(leftFalls).toBe(0);
+      c.handleKeyUp('KeyW');
+      expect(c.isMovingForward).toBe(false);
+      // The button works again afterwards.
+      mouse('mousedown');
+      expect(c.isMovingForward).toBe(true);
+      mouse('mouseup');
+      expect(c.isMovingForward).toBe(false);
+    });
+
+    it('a stale mouseup does not release an action something else (the agent) holds', () => {
+      const { c, mouse } = mouseRig();
+      mouse('mousedown');
+      c.releaseAllKeys();
+      c.simulateKeyDown('KeyW', 'agent');
+      mouse('mouseup');
+      expect(c.isMovingForward).toBe(true);
+      c.simulateKeyUp('KeyW', 'agent');
+      expect(c.isMovingForward).toBe(false);
+    });
+  });
 });
