@@ -73,9 +73,9 @@ export const FPS_MARGIN_TOP = 2;
 export const FPS_METER_LEFT = INDICATORS_STRIP_WIDTH + 2;
 
 /** Move the meter's element out from under the indicator strip. The edge reflow resets it, so call after each one. */
-export function placeFramerateMeter(handle: { elements: Map<number, HTMLElement> }): void {
+export function placeFramerateMeter(handle: { elements: Map<number, HTMLElement> }, stripWidth: number = INDICATORS_STRIP_WIDTH): void {
   const el = handle.elements.get(FPS_ELEMENT_ID);
-  if (el) el.style.left = `${FPS_METER_LEFT}px`;
+  if (el) el.style.left = `${stripWidth + FPS_MARGIN_LEFT}px`;
 }
 
 /** The ID_SmartBox_FPS fragments from the DAT, else the verbatim fallback. */
