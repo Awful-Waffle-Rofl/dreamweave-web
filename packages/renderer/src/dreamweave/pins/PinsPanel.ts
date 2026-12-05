@@ -132,7 +132,7 @@ export class PinsPanel {
     const x = d.createElement('span');
     x.className = 'dwpn-x';
     x.textContent = 'x';
-    x.addEventListener('click', () => this.close());
+    this.press(x, () => this.close());
     title.append(titleText, x);
     // The title text carries the count for readers of `.dwpn-title`.
     title.title = 'Drag to move';

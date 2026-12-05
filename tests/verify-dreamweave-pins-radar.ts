@@ -41,6 +41,22 @@ describe('pin radar dots', () => {
     expect(run(0xaab40107)).toBe(0); // indoors, other landblock
   });
 
+  it('pinDots_outdoorPin_viewerInOtherLandblockDungeon_none', () => {
+    const p = pin({ cellId: 0xa9b40022 });
+    const w = pinWorld(p);
+    const o: RadarDot[] = [];
+    appendPinRadarDots(o, [p], { x: w.x, y: p.z, z: w.z }, 0x01ab0105);
+    expect(o).toHaveLength(0);
+  });
+
+  it('pinDots_outdoorPin_viewerInBuildingSameLandblock_stillShows', () => {
+    const p = pin({ cellId: 0xa9b40022 });
+    const w = pinWorld(p);
+    const o: RadarDot[] = [];
+    appendPinRadarDots(o, [p], { x: w.x, y: p.z, z: w.z }, 0xa9b40105);
+    expect(o).toHaveLength(1);
+  });
+
   it('pinDots_hiddenOrOtherRealm_none', () => {
     const o: RadarDot[] = [];
     appendPinRadarDots(o, [pin({ flags: PinFlag.Hidden }), pin({ flags: PinFlag.OtherRealm })], { x: 0, y: 0, z: 0 }, OUTDOOR_CELL);

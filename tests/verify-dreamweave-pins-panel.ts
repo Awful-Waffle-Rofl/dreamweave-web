@@ -92,6 +92,13 @@ describe('pinSelectedTarget', () => {
     expect(said).toEqual(['Select a target first.']);
     expect(PINS_SELECT_TARGET_TEXT).toBe('Select a target first.');
   });
+  it('pinSelectedTarget_pinsOff_saysOffTextAndSendsNothing', () => {
+    const sent: PinRequestArgs[] = [];
+    const said: string[] = [];
+    pinSelectedTarget({ enabled: () => false, selectedGuid: () => 0x80001234, request: (r) => sent.push(r), say: (t) => said.push(t) });
+    expect(sent).toEqual([]);
+    expect(said).toEqual([PINS_OFF_TEXT]);
+  });
   it('pinSelectedTarget_sendsSetTargetWithGuid', () => {
     const sent: PinRequestArgs[] = [];
     const said: string[] = [];
@@ -255,14 +262,30 @@ describe('PinsPanel DOM', () => {
       const down = new W.MouseEvent('mousedown', { bubbles: true, cancelable: true });
       node.dispatchEvent(down);
       expect(down.defaultPrevented).toBe(true); // a real browser then never blurs the field
-      if (!down.defaultPrevented) input.dispatchEvent(new W.Event('blur')); // what the browser would have done
-      await new Promise((r) => setTimeout(r, 10));
+      expect(doc.activeElement).toBe(input); // the press never took focus off the rename field
       node.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true }));
       expect(requests).toHaveLength(1);
       expect(node.isConnected).toBe(true);
       expect(root.querySelector('input.dwpn-rename')).toBeNull(); // the rename was cancelled
       panel.render(pinsPanelRows([e1], true, viewerFor(e1, 312, 0), false), true);
     }
+  });
+
+  it('the title x close control also presses without blurring a rename, then cancels it and closes', async () => {
+    const { doc, panel } = await make();
+    panel.open();
+    panel.render(pinsPanelRows([e1], true, viewerFor(e1, 312, 0), false), true);
+    const root = doc.getElementById(PINS_PANEL_ROOT_ID)!;
+    const W = doc.defaultView as any;
+    (root.querySelector('.dwpn-label') as HTMLElement).click();
+    const input = root.querySelector('input.dwpn-rename') as HTMLInputElement;
+    const x = root.querySelector('.dwpn-x') as HTMLElement;
+    const down = new W.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    x.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(doc.activeElement).toBe(input);
+    x.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(doc.getElementById(PINS_PANEL_ROOT_ID)).toBeNull();
   });
 
   it('open/close/toggle', async () => {

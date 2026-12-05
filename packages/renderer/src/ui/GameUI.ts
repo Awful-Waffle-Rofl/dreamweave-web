@@ -24616,15 +24616,17 @@ export class GameUI {
 
   private mapMarkerOrigin = { left: 21, top: 36 };
 
-  private pinMapKey = '';
+  private pinMapOn: boolean | null = null;
+  private pinMapVersion = -1;
   /** DreamWeave pins: re-draws the map's pin icons when the store changed (or `force`), removes them when the feature is off. Cheap when the map is closed. */
   refreshPinMapIcons(force = false): void {
     const box = this.mapPlayerMarker?.parentElement;
     if (!box || !isDreamWeave() || !this.pinsMap) return;
     const on = this.pinsMap.active();
-    const key = `${on}:${this.pinsMap.version()}`;
-    if (!force && key === this.pinMapKey) return;
-    this.pinMapKey = key;
+    const version = this.pinsMap.version();
+    if (!force && on === this.pinMapOn && version === this.pinMapVersion) return;
+    this.pinMapOn = on;
+    this.pinMapVersion = version;
     if (!on) { clearPinMapIcons(box); return; }
     const map = this.clientRules.mapPanel;
     renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(this.pinsMap.entries(), map.markerArea, map.placement));

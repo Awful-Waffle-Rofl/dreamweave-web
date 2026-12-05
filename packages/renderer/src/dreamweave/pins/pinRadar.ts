@@ -12,8 +12,8 @@ const pool: RadarDot[] = [];
 const labelMetres: number[] = [];
 
 /**
- * Appends one dot per visible pin. Outdoor pins always show; indoor pins only while the viewer is indoors in the
- * same landblock. Hidden and other-realm pins never. Records are reused frame to frame (guid 0: not selectable).
+ * Appends one dot per visible pin. Outdoor pins show unless the viewer is indoors in another landblock; indoor pins only while the viewer
+ * is indoors in the same landblock. Hidden and other-realm pins never. Records are reused frame to frame (guid 0: not selectable).
  * `viewerCellId` is the viewer's cell id (a dungeon's landblock id form 0xXXYYFFFF counts as indoors).
  * The label is the true 3D distance, the same as the beam label. World axes as pinWorld: x east, z north, y height.
  */
@@ -24,9 +24,10 @@ export function appendPinRadarDots(
   let n = 0;
   for (const e of entries) {
     if (e.flags & (PinFlag.Hidden | PinFlag.OtherRealm)) continue;
-    if (e.flags & PinFlag.Indoor) {
-      if (!viewerIndoors || (e.cellId >>> 16) !== (viewerCellId >>> 16)) continue;
-    }
+    // Server rule (Player_Pins): no distance when either side is indoors and the landblocks differ.
+    const pinIndoor = (e.flags & PinFlag.Indoor) !== 0;
+    if ((pinIndoor || viewerIndoors) && (e.cellId >>> 16) !== (viewerCellId >>> 16)) continue;
+    if (pinIndoor && !viewerIndoors) continue;
     // pinWorld / radarOffsetFromWorld, inline: dz is metres SOUTH.
     const dx = landblockX(e.cellId) * 192 + e.x - viewer.x;
     const dz = viewer.z - (landblockY(e.cellId) * 192 + e.y);

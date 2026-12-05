@@ -2,7 +2,6 @@
  * DreamWeave world pins: pure placement and distance text. No scene objects.
  * World axes follow serverPositionToWorld: x east, y height, z grows NORTH (AC y), so a bearing takes dzSouth = -dz.
  */
-import { cellIndexOf, isInteriorCellIndex } from '@ac/shared';
 import { serverPositionToWorld } from '../../world/PositionCorrection.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
 
@@ -24,11 +23,6 @@ export function pinWorld(e: PinEntry): Vec3 {
 export function beamVisible(e: PinEntry, viewerIndoors: boolean): boolean {
   if (viewerIndoors) return false;
   return (e.flags & (PinFlag.Hidden | PinFlag.Indoor | PinFlag.OtherRealm)) === 0;
-}
-
-/** Whether a cell id is an interior cell (for callers deciding viewerIndoors). */
-export function isInteriorCell(cellId: number): boolean {
-  return isInteriorCellIndex(cellIndexOf(cellId));
 }
 
 /**
@@ -53,7 +47,9 @@ export function beamPlacement(
 export function formatPinDistance(metres: number): string {
   const rounded = Math.round(metres);
   if (rounded < 1000) return `${rounded} m`;
-  return `${(metres / 1000).toFixed(1)} km`;
+  // Server: (metres/1000f).ToString("0.0"), half away from zero.
+  const tenths = Math.round(rounded / 100);
+  return `${Math.floor(tenths / 10)}.${tenths % 10} km`;
 }
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;

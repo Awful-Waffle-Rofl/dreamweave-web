@@ -57,6 +57,8 @@ export function pinsPanelActions(row: PinsPanelRow): PinsPanelAction[] {
 }
 
 export interface PinSelectedTargetDeps {
+  /** The kill switch: when present and false, nothing is sent and the pins-off line is said instead. */
+  enabled?(): boolean;
   /** The selected object's guid, 0 for none. */
   selectedGuid(): number;
   request(req: PinRequestArgs): void;
@@ -66,6 +68,7 @@ export interface PinSelectedTargetDeps {
 
 /** The Pin target button and the Pin selected target keybind. */
 export function pinSelectedTarget(d: PinSelectedTargetDeps): void {
+  if (d.enabled && !d.enabled()) { d.say(PINS_OFF_TEXT); return; }
   const guid = d.selectedGuid() >>> 0;
   if (!guid) { d.say(PINS_SELECT_TARGET_TEXT); return; }
   d.request({ op: PinOp.SetTarget, targetGuid: guid });

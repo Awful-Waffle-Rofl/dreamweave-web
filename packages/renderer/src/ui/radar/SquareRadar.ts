@@ -177,6 +177,8 @@ export class SquareRadar {
   // The hover label's font (per dpr) and measured width (per name), so a held hover allocates nothing per frame.
   private labelFont = '';
   private labelFontDpr = -1;
+  private edgeArrowFont = '';
+  private edgeArrowFontDpr = -1;
   private labelName: string | null = null;
   private labelWidth = 0;
   // Scratch results for projectBlipRotatedInto / compassEdgeInto, and the dungeon layer's view (reused every frame).
@@ -701,7 +703,8 @@ export class SquareRadar {
       const side = a.x < this.size * 0.25 ? 1 : a.x > this.size * 0.75 ? -1 : 0;
       const ty = side !== 0 ? py : py + 12 * dpr * (a.y > this.size / 2 ? -1 : 1);
       const tx = px + side * 8 * dpr;
-      ctx.font = `${Math.round(9 * dpr)}px sans-serif`;
+      if (this.edgeArrowFontDpr !== dpr) { this.edgeArrowFontDpr = dpr; this.edgeArrowFont = `${Math.round(9 * dpr)}px sans-serif`; }
+      ctx.font = this.edgeArrowFont;
       ctx.textAlign = side > 0 ? 'left' : side < 0 ? 'right' : 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#000';

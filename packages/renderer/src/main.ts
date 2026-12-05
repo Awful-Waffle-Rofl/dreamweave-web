@@ -242,7 +242,7 @@ import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
-import { pinSelectedTarget, pinsPanelRows } from './dreamweave/pins/pinsPanelModel.js';
+import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
@@ -607,6 +607,14 @@ let pinsPanel: PinsPanel | null = null;
 let pinsPanelScope = '';
 const pinRadarFeed: PinRadarFeed = {
   isDreamWeave: false, store: null, viewer: { x: 0, y: 0, z: 0 }, playerInDungeon: false, dungeonLandblockId: 0, currentSurfaceCellId: 0,
+};
+/** The panel's per-version row builder, hoisted so no closure is allocated per frame. Reads the feed set just before it. */
+const pinsPanelBuild = (): { rows: PinsPanelRow[]; enabled: boolean } => {
+  const st = pinsSession!.store;
+  return {
+    rows: pinsPanelRows(st.entries(), st.enabled, pinRadarFeed.viewer, pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId)),
+    enabled: st.enabled,
+  };
 };
 
 // BUG.ui-text-blank-iosurface-exhaustion — CPU-backed 2D canvases before any UI exists.
@@ -21031,7 +21039,9 @@ async function main() {
     pinSelectedTarget: () => {
       if (!isDreamWeave() || !pinsSession) return;
       const feed = pinsSession.feed;
+      const store = pinsSession.store;
       pinSelectedTarget({
+        enabled: () => store.enabled,
         selectedGuid: () => selectedObjectId(), request: (r) => feed.request(r),
         say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
       });
@@ -21494,9 +21504,11 @@ async function main() {
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
   {
     // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
-    const warm = pinBeams.warmupObject();
-    sceneManager.scene.add(warm);
-    rendererWarmup?.precompile(warm);
+    if (isDreamWeave()) {
+      const warm = pinBeams.warmupObject();
+      sceneManager.scene.add(warm);
+      rendererWarmup?.precompile(warm);
+    }
   }
   const pinViewer = { x: 0, y: 0, z: 0 };
   const pinViewerTmp = new THREE.Vector3();
@@ -22724,11 +22736,7 @@ async function main() {
         pinRadarFeed.currentSurfaceCellId = currentSurfaceCellId;
         feedPinRadar(gameUI.hudState.radarDots, pinRadarFeed);
         if (pinsPanel?.isOpen && pinsSession) {
-          const st = pinsSession.store;
-          pinsPanel.update(performance.now(), st.version, () => ({
-            rows: pinsPanelRows(st.entries(), st.enabled, pinRadarFeed.viewer, pinViewerIndoors(playerInDungeon, currentSurfaceCellId)),
-            enabled: st.enabled,
-          }));
+          pinsPanel.update(performance.now(), pinsSession.store.version, pinsPanelBuild);
         }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read

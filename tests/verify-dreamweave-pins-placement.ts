@@ -73,6 +73,11 @@ describe('pinPlacement', () => {
     expect(formatPinDistance(1000)).toBe('1.0 km');
     expect(formatPinDistance(1400)).toBe('1.4 km');
     expect(formatPinDistance(12300)).toBe('12.3 km');
+    expect(formatPinDistance(1049.6)).toBe('1.1 km');
+    expect(formatPinDistance(1150)).toBe('1.2 km');
+    expect(formatPinDistance(1450)).toBe('1.5 km');
+    expect(formatPinDistance(1950)).toBe('2.0 km');
+    expect(formatPinDistance(9950)).toBe('10.0 km');
   });
 
   it('bearing8_cardinalsAndDiagonals', () => {

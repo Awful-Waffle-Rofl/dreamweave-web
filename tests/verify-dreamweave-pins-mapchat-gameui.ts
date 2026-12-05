@@ -112,6 +112,18 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     expect(document.querySelectorAll('[data-pin-map]')).toHaveLength(0);
   });
 
+  it('refreshPinMapIcons with no store change keeps the same icon nodes (no per-frame rebuild)', () => {
+    const { session } = setup(DW);
+    session.store.apply({ kind: 'snapshot', serverNowUnix: 0, entries: [pin()] });
+    ui.refreshPinMapIcons();
+    const icon = document.querySelector('[data-pin-map]');
+    expect(icon).not.toBeNull();
+    ui.refreshPinMapIcons();
+    ui.refreshPinMapIcons();
+    expect(document.querySelector('[data-pin-map]')).toBe(icon);
+    expect(icon!.isConnected).toBe(true);
+  });
+
   it('opening the map draws the pins already in the store', () => {
     setEdition(DW);
     const session = wirePins({ send: () => {}, log: () => {} });
