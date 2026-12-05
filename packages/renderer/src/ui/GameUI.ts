@@ -241,7 +241,6 @@ import {
 import type { MainChatMaximizeState, ChatWindowRect } from './FloatyChatModel.js';
 import type { ChatOpacityOptions, ChatOpacityState } from './FloatyChatModel.js';
 import type { GameplayOptionsData, ChatWindowOptions } from '@ac/network';
-import type { FloatyChatWindowDef } from './FloatyChatModel.js';
 import {
   VITALS_STACKED_WINDOW_ID, VITALS_SIDE_BY_SIDE_WINDOW_ID,
   INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
@@ -550,9 +549,16 @@ import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
 import {
-  chatTabWindowId, createChatTabsState, onLineDisplayed as chatTabLineDisplayed, selectTab as chatTabSelect,
-  type ChatTabId, type ChatTabsState,
+  applyRecord as chatTabApplyRecord, chatTabWindowId, createChatTabsState, dock as chatTabDock,
+  loadChatTabsRecord, normalizeTabName, onLineDisplayed as chatTabLineDisplayed, popOut as chatTabPopOut,
+  recordFromState as chatTabRecordFromState, rename as chatTabRename, saveChatTabsRecord,
+  selectTab as chatTabSelect, setTabRect as chatTabSetRect, tabDisplayName, defaultTabName,
+  type ChatTabId, type ChatTabRect, type ChatTabsState,
 } from '../dreamweave/ui/chatTabs/model.js';
+import {
+  MAIN_FLOATY_DEF, applyWindowStatuses, rectFromPanel, resolveMainName, tabIdForFloatyIndex,
+  type ChatFloatyDef,
+} from '../dreamweave/ui/chatTabs/popout.js';
 import {
   CHAT_TAB_STRIP_HEIGHT, buildChatTabStripEntries, createChatTabStrip, type ChatTabStrip,
 } from '../dreamweave/ui/chatTabs/strip.js';
@@ -1560,6 +1566,34 @@ function paperdollSamplingKey(): string {
   return `${textureSamplerPrefs.anisotropyBoost ? 1 : 0}|${textureSamplerPrefs.values.textureFiltering}|${textureSamplerPrefs.getMaxAnisotropy()}`;
 }
 
+/**
+ * One floaty chat window instance (retail gmFloatyChatUI). `def.index` 1-4 are the four retail windows;
+ * 0 is Main's pop-out (chat tabs, DreamWeave only).
+ */
+interface FloatyChatInstance {
+  def: ChatFloatyDef;
+  panelEl: HTMLElement;
+  logEl: HTMLElement;
+  /** The panel's own log text area (0x10000011 of the template): where the log sits while popped out. */
+  logHostEl: HTMLElement | null;
+  indicatorEl: HTMLElement | null;
+  open: boolean;
+  // CORE.3.d — persisted size (retail chat-window options 0x10000088/89)
+  // and custom title (option 0x1000008d); undefined = template defaults.
+  w?: number;
+  h?: number;
+  title?: string;
+  setTitle: (title: string | undefined) => void;
+  /** Removes listeners this instance put on a log that outlives it (Main's pop-out). */
+  dispose?: () => void;
+  appendLocalLine: (text: string, color: string) => void;
+  // CORE.3.d — per-window input history (each retail ChatInterface owns
+  // its own m_InputHistory; sharing the main buffer leaked recalls
+  // across windows).
+  historyState: ChatHistoryState;
+  historyIndex: number;
+}
+
 export class GameUI {
   private container: HTMLElement;
   private uiManager: UIManager;
@@ -2168,8 +2202,8 @@ export class GameUI {
   private chatTabNewText = new Set<HTMLElement>();
   /** Lines of the hosted floaty logs a re-render is about to replace, by window id; mountChatTabs moves them across. */
   private chatTabCarry = new Map<number, { nodes: ChildNode[]; newText: boolean }>();
-  /** Where each hosted floaty log lived before mountChatTabs moved it into the main text area. */
-  private chatTabLogHomes = new Map<HTMLElement, HTMLElement>();
+  /** Logs that already carry the hosted-scroll listener (a re-mount must not stack another). */
+  private chatTabScrollWired = new WeakSet<HTMLElement>();
   /** Right-click on a tab; T4 installs the popup here. */
   onChatTabContextMenu: ((id: ChatTabId, clientX: number, clientY: number) => void) | null = null;
   /** The strip's frame scheduler; a test replaces it with a manual queue. */
@@ -2184,25 +2218,15 @@ export class GameUI {
   // 1-4 buttons in the main chat bar. See FloatyChatModel.ts for the
   // decompiled-client ground truth.
   private floatyChatScope = '';
-  private floatyChatInstances: Array<{
-    def: FloatyChatWindowDef;
-    panelEl: HTMLElement;
-    logEl: HTMLElement;
-    indicatorEl: HTMLElement | null;
-    open: boolean;
-    // CORE.3.d — persisted size (retail chat-window options 0x10000088/89)
-    // and custom title (option 0x1000008d); undefined = template defaults.
-    w?: number;
-    h?: number;
-    title?: string;
-    setTitle: (title: string) => void;
-    appendLocalLine: (text: string, color: string) => void;
-    // CORE.3.d — per-window input history (each retail ChatInterface owns
-    // its own m_InputHistory; sharing the main buffer leaked recalls
-    // across windows).
-    historyState: ChatHistoryState;
-    historyIndex: number;
-  }> = [];
+  private floatyChatInstances: FloatyChatInstance[] = [];
+  /**
+   * Chat tabs: Main's pop-out window - the floaty template instantiated a fifth time, def.index 0, window
+   * id 8. Not part of floatyChatInstances (every loop over those means "the four retail windows"). Its
+   * logEl IS the main chat log (#chat-messages): pop-out moves that element between its panel and the main
+   * text area. Null unless chat tabs are wanted.
+   */
+  private chatTabMainFloaty: FloatyChatInstance | null = null;
+
   /** CORE.3.f — chat-window options as parsed from the server's
    *  PlayerDescription GameplayOptions blob (the retail PlayerModule
    *  store). When present these WIN over the localStorage stand-in —
@@ -11887,6 +11911,8 @@ export class GameUI {
       // (a hidden log keeps its layout, visibility:hidden - never display:none). A hidden log that sat at
       // its end stays pinned there; one the reader had scrolled up keeps its place.
       for (const inst of this.floatyChatInstances) {
+        // A popped-out log is in its own window, whose own resize re-wraps it.
+        if (this.chatTabPoppedOut(inst.def.windowId)) continue;
         const log = inst.logEl;
         const wasAtEndBefore = this.chatWasAtBottom(log);
         this.rewrapChatLog(log);
@@ -12726,6 +12752,7 @@ export class GameUI {
     this.chatTabStrip = null;
     this.chatTabsHosted = false;
     this.chatTabMainLog = null;
+    this.chatTabMainFloaty = null; // its panel went with the layer; its log is the old main log
     this.chatTabsState = createChatTabsState();
     this.chatTabNewText.clear();
 
@@ -14819,7 +14846,7 @@ export class GameUI {
     // (ChatInterface::SetOpacity); none is entry-focused while the
     // slider is being dragged, so the default (inactive) value applies.
     const floaty = this.floatyChatOpacityState();
-    for (const inst of this.floatyChatInstances) {
+    for (const inst of [...this.floatyChatInstances, ...(this.chatTabMainFloaty ? [this.chatTabMainFloaty] : [])]) {
       inst.panelEl.style.opacity = String(chatOpacityFor(floaty, false));
     }
   }
@@ -16091,51 +16118,84 @@ export class GameUI {
    * See FloatyChatModel.ts for the decompiled-client ground truth.
    */
   private renderFloatyChatWindows(): void {
+    // Chat tabs: the main log is NOT replaced by a re-render; if Main is popped out it goes back to the main
+    // window before its panel is removed (mountChatTabs pops it out again).
+    const mainTextEl = this.chatHandle?.elements.get(0x10000011) ?? null;
     this.chatTabCarry.clear();
     for (const inst of this.floatyChatInstances) {
       if (this.chatTabsHosted) {
-        // Chat tabs: a hosted log lives in the main text area, not in the panel being removed. Its lines (and
-        // its new-text flag) move to the replacement log, so the tab keeps its history and its count stays true.
+        // Chat tabs: a hosted log lives in the main text area (or, popped out, in its own panel), not in the panel
+        // being removed. Its lines (and its new-text flag) move to the replacement log - ONE carry-over mechanism
+        // for docked and popped-out tabs alike - so the tab keeps its history and its count stays true.
         const log = inst.logEl;
         this.chatTabCarry.set(inst.def.windowId, { nodes: [...log.childNodes], newText: this.chatTabNewText.has(log) });
         this.chatTabNewText.delete(log);
         log.remove();
       }
+      inst.dispose?.();
       inst.panelEl.remove();
     }
+    if (this.chatTabMainFloaty) {
+      const m = this.chatTabMainFloaty;
+      if (mainTextEl && m.logEl.parentElement !== mainTextEl) mainTextEl.appendChild(m.logEl);
+      m.dispose?.();
+      m.panelEl.remove();
+    }
     this.floatyChatInstances = [];
+    this.chatTabMainFloaty = null;
     if (!this.hudContainer || !this.layoutRenderer) {
       if (this.chatTabsHosted) this.unhostChatTabs();
       return;
     }
 
     const stored = loadFloatyChatStates(pageStorage('local'), this.floatyChatScope);
+    // Chat tabs: Main's pop-out (the main log, a pop-out state and rect from the tab state / localStorage record).
+    const mainLog = this.chatTabsWanted()
+      ? this.chatContainer?.querySelector<HTMLElement>('#chat-messages') ?? null
+      : null;
+    const mainRec = mainLog
+      ? (this.chatTabsHosted
+        ? chatTabRecordFromState(this.chatTabsState)
+        : loadChatTabsRecord(pageStorage('local'), this.floatyChatScope))
+      : null;
+    const mainName = mainRec
+      ? resolveMainName(this.serverChatOptions?.chatWindows.get(MAIN_CHAT_WINDOW_ID)?.title, mainRec.mainTitle)
+      : '';
+    const defs: ChatFloatyDef[] = [...FLOATY_CHAT_WINDOWS, ...(mainLog ? [MAIN_FLOATY_DEF] : [])];
 
-    for (const def of FLOATY_CHAT_WINDOWS) {
-      const state = stored[def.index];
+    for (const def of defs) {
+      const isMain = def.index === 0;
+      const state = isMain ? undefined : stored[def.index];
       // CORE.3.f — the server-persisted PlayerModule chat-window options
       // (options 0x10000086-8a/8d, echoed back in PlayerDescription) are
       // authoritative when present; localStorage is the stand-in fallback
       // for characters with no server blob yet (and for solo mode).
-      const server = this.serverChatOptions?.chatWindows.get(def.windowId);
-      const storedX = server?.x ?? state?.x ?? def.defaultRect.x;
-      const storedY = server?.y ?? state?.y ?? def.defaultRect.y;
-      const open = server?.visible ?? state?.open ?? false; // retail: off by default (p59)
+      // Main's pop-out never reads window 8's options: they are the DOCKED main window's geometry (and
+      // `visible` there belongs to retail - see chatTabs/popout.ts); its own state is the localStorage record.
+      const server = isMain ? undefined : this.serverChatOptions?.chatWindows.get(def.windowId);
+      const mainRect = isMain ? mainRec?.mainRect ?? undefined : undefined;
+      const storedX = server?.x ?? state?.x ?? mainRect?.x ?? def.defaultRect.x;
+      const storedY = server?.y ?? state?.y ?? mainRect?.y ?? def.defaultRect.y;
+      const open = isMain
+        ? mainRec?.mainPoppedOut ?? false
+        : server?.visible ?? state?.open ?? false; // retail: off by default (p59)
       // CORE.3.d — persisted size (retail chat-window options 0x10000088/89),
       // clamped to the template's min (p63/p62 = 150x76) and max
       // (p61/p60 = 1024x928) like UIElement::ResizeTo re-clamps on restore.
       const clampW = (v: number) => Math.max(FLOATY_MIN_WIDTH, Math.min(FLOATY_MAX_WIDTH, v));
       const clampH = (v: number) => Math.max(FLOATY_MIN_HEIGHT, Math.min(FLOATY_MAX_HEIGHT, v));
-      const persistedW = server?.w ?? state?.w;
-      const persistedH = server?.h ?? state?.h;
+      const persistedW = server?.w ?? state?.w ?? mainRect?.w;
+      const persistedH = server?.h ?? state?.h ?? mainRect?.h;
       const w = typeof persistedW === 'number' ? clampW(persistedW) : def.defaultRect.w;
       const h = typeof persistedH === 'number' ? clampH(persistedH) : def.defaultRect.h;
       // A stored position lands on screen at this window size (the HUD
       // resizes with the browser window; MoveTo-style clamp).
       const { x, y } = clampWindowPosition(storedX, storedY, w, h, this.hudLogicalWidth(), this.hudLogicalHeight());
       const serverTitle = typeof server?.title === 'string' && server.title.length > 0 ? server.title : undefined;
-      const storedTitle = serverTitle
-        ?? (typeof state?.title === 'string' && state.title.length > 0 ? state.title : undefined);
+      const storedTitle = isMain
+        ? (mainName || undefined)
+        : serverTitle
+          ?? (typeof state?.title === 'string' && state.title.length > 0 ? state.title : undefined);
 
       const panelEl = document.createElement('div');
       panelEl.dataset.floatyChat = String(def.index);
@@ -16184,8 +16244,10 @@ export class GameUI {
       // table 0x23000001 via compute_str_hash (gmGamePlayUI::SetupChildren
       // @ 004e9ec0 → SetWindowTitle). Same hash + table lookup here, with
       // the dumped DAT strings as offline fallback.
-      const title = storedTitle
-        ?? getString(acStringHash(`ID_Chat_Chat${def.index}_DefaultTitle`)) ?? def.defaultTitle;
+      const defaultTitle = isMain
+        ? def.defaultTitle
+        : getString(acStringHash(`ID_Chat_Chat${def.index}_DefaultTitle`)) ?? def.defaultTitle;
+      const title = storedTitle ?? defaultTitle;
       // CORE.17.k.b.b.c — the title draws from its own desc (0x2100005b:
       // 0x100004f7's 0x100004d9 → 0x2100003f:0x10000375: font 0x40000002,
       // white 0xffffffff, no outline); no caller colour override.
@@ -16233,7 +16295,13 @@ export class GameUI {
       // Close box 0x1000052a (gmFloatyChatUI::ListenToElementMessage:
       // click → SetVisible(false); pressed state 3 carries the pressed art
       // + UI click sound via setInteractive's state handling).
-      handle.setInteractive(FLOATY_CLOSE_BOX_ID, () => this.toggleFloatyChatWindow(def.index, false));
+      // Chat tabs: closing a window that hosts a tab docks it (the tab is not lost).
+      handle.setInteractive(FLOATY_CLOSE_BOX_ID, () => {
+        if (isMain) this.dockChatTab('main');
+        else this.toggleFloatyChatWindow(def.index, false);
+      });
+      // Chat tabs: the title bar's Dock control (same action as the close box, spelled out).
+      if (this.chatTabsWanted()) this.addChatTabDockControl(panelEl, tabIdForFloatyIndex(def.index));
 
       // CORE.3.d — the 8 UIElement_Resizebar edge/corner handles (element
       // class 9). Direction comes from the handles' OWN DAT props (p43=left,
@@ -16315,7 +16383,7 @@ export class GameUI {
             document.removeEventListener('mouseup', onUp);
             // Persist size + position (gmFloatyChatUI::ResizeTo → options
             // 0x10000088/89; MoveTo → 0x10000086/87).
-            const inst = this.floatyChatInstances.find((i) => i.def.index === def.index);
+            const inst = this.floatyInstanceByIndex(def.index);
             if (inst) {
               inst.w = parseInt(panelEl.style.width) || startW;
               inst.h = parseInt(panelEl.style.height) || startH;
@@ -16331,7 +16399,13 @@ export class GameUI {
       // pattern as the main chat log).
       let logEl: HTMLElement | null = null;
       const textArea = handle.elements.get(FLOATY_LOG_TEXT_ID);
-      if (textArea) {
+      if (textArea && isMain && mainLog) {
+        // Main's pop-out shows the main chat log itself; mountChatTabs moves it in and out of this text area.
+        logEl = mainLog;
+        textArea.style.position = 'relative';
+        const scrollColumn = handle.elements.get(FLOATY_SCROLLBAR_ID);
+        if (scrollColumn) this.bindDatScrollbarWidget(scrollColumn, logEl, () => chatLogScrollStep(this.chatRenderer()));
+      } else if (textArea) {
         logEl = document.createElement('div');
         // CORE.17.s.a — margins from the floaty template's text desc (p35..p38).
         const floatyLogMargins = chatLogMarginsFromLayout(this.layoutRenderer?.getLayout?.(FLOATY_CHAT_TEMPLATE_LAYOUT_ID), FLOATY_LOG_TEXT_ID);
@@ -16357,6 +16431,7 @@ export class GameUI {
       // containers so it can actually show; the scroll viewport (logEl)
       // keeps its own overflow so chat lines stay contained.
       let indicatorEl: HTMLElement | null = null;
+      let detachLogListeners: (() => void) | undefined;
       const indicator = handle.elements.get(FLOATY_NEW_TEXT_INDICATOR_ID);
       if (indicator && logEl) {
         const logBacking = handle.elements.get(0x10000010);
@@ -16372,10 +16447,13 @@ export class GameUI {
           log.scrollTop = log.scrollHeight;
           indicator.style.display = 'none';
         });
-        logEl.addEventListener('scroll', () => {
+        const hideIndicatorAtEnd = () => {
           const dist = log.scrollHeight - log.scrollTop - log.clientHeight;
           if (dist < GameUI.SCROLL_STICK_THRESHOLD_PX) indicator.style.display = 'none';
-        });
+        };
+        logEl.addEventListener('scroll', hideIndicatorAtEnd);
+        // Main's log outlives its pop-out panel (a re-render builds a new one): drop this listener with it.
+        if (isMain) detachLogListeners = () => log.removeEventListener('scroll', hideIndicatorAtEnd);
       }
 
       // Entry row: input into 0x10000016 + Send button 0x10000019 (each
@@ -16422,7 +16500,7 @@ export class GameUI {
           if (!msg) return;
           // CORE.3.d — per-window input history (each retail ChatInterface
           // owns its own m_InputHistory).
-          const inst = this.floatyChatInstances.find((i) => i.def.index === def.index);
+          const inst = this.floatyInstanceByIndex(def.index);
           if (inst) {
             if (inst.historyState.push(msg)) inst.historyState.saveTo(pageStorage('local'));
             inst.historyIndex = -1;
@@ -16447,7 +16525,7 @@ export class GameUI {
             // CORE.3.d — recall from THIS window's own history buffer
             // (same caret-to-end behavior as the main entry, FAITHFUL.368).
             e.preventDefault();
-            const inst = this.floatyChatInstances.find((i) => i.def.index === def.index);
+            const inst = this.floatyInstanceByIndex(def.index);
             if (!inst) return;
             const hist = inst.historyState;
             if (e.key === 'ArrowUp') {
@@ -16498,8 +16576,9 @@ export class GameUI {
         `${ChatHistoryState.STORAGE_KEY}:${this.floatyChatScope}:w${def.index}`,
       );
       const finalLogEl = logEl ?? document.createElement('div');
-      this.floatyChatInstances.push({
-        def, panelEl, logEl: finalLogEl, indicatorEl, open,
+      const instance: FloatyChatInstance = {
+        def, panelEl, logEl: finalLogEl, logHostEl: textArea ?? null, indicatorEl, open,
+        dispose: detachLogListeners,
         // CORE.3.f — seed w/h from ANY persisted size (server blob or
         // localStorage), not just live resizes: buildChatWindowOptionsData /
         // persistFloatyChatState read inst.w/h, so leaving them undefined
@@ -16512,10 +16591,13 @@ export class GameUI {
         historyIndex: -1,
         // Retitle (gmFloatyChatUI::SetWindowTitle: sets the 0x100004d9 text
         // + persists chat-window option 0x1000008d).
-        setTitle: (newTitle: string) => {
-          const inst = this.floatyChatInstances.find((i) => i.def.index === def.index);
+        // `undefined` clears the custom title (the window shows its default one again).
+        setTitle: (newTitle: string | undefined) => {
+          const inst = this.floatyInstanceByIndex(def.index);
           if (inst) inst.title = newTitle;
-          handle.setText(FLOATY_TITLE_TEXT_ID, newTitle);
+          handle.setText(FLOATY_TITLE_TEXT_ID, newTitle ?? defaultTitle);
+          // The tab's name first: Main's record is projected from the tab state.
+          if (this.chatTabsHosted) this.syncChatTabNameState(tabIdForFloatyIndex(def.index), newTitle);
           this.persistFloatyChatState(def.index);
         },
         // A line shown ONLY in this window (retail AddTextToScroll routed to
@@ -16524,11 +16606,13 @@ export class GameUI {
         appendLocalLine: (text: string, color: string) => {
           this.appendLineToTab(def.windowId, () => this.buildSystemChatLine(text, color));
         },
-      });
+      };
+      if (isMain) this.chatTabMainFloaty = instance;
+      else this.floatyChatInstances.push(instance);
       // Light the 1-4 button for windows restored open (and un-light on a
       // CORE.3.f re-render where the server copy closed a window that the
       // localStorage fallback had open).
-      this.chatHandle?.setState?.(def.buttonElementId, open ? 6 : 1);
+      if (!isMain) this.chatHandle?.setState?.(def.buttonElementId, open ? 6 : 1);
     }
     this.mountChatTabs();
   }
@@ -16556,42 +16640,87 @@ export class GameUI {
   }
 
   /**
-   * Host the five chat logs (main + floaty windows 2..5) as stacked siblings in the main text element
-   * 0x10000011 and mount the tab strip above the window frame. Inactive logs are visibility:hidden, never
-   * display:none: a display:none log has no layout width, so its lines would never re-wrap. Windows 2..5 stay
-   * closed (their panels hidden, their saved `open` flag untouched) while their tab is docked.
+   * Host the five chat logs (main + floaty windows 2..5) in the main text element 0x10000011 as stacked
+   * siblings, and mount the tab strip above the window frame. A docked tab's log is visibility:hidden unless
+   * it is the active one, never display:none: a display:none log has no layout width, so its lines would
+   * never re-wrap. A POPPED-OUT tab's log sits in its own floaty panel instead (tabs 1-4: windows 2..5;
+   * Main: the fifth panel). Pop-out state: tabs 1-4 = the window's server option `visible` (a window open in
+   * retail starts popped out), Main = the localStorage record (never `visible` on window 8).
    * Runs at the end of every renderFloatyChatWindows (the server option blob re-renders them); idempotent.
    */
   private mountChatTabs(): void {
     if (!this.chatTabsWanted()) return;
     const textEl = this.chatHandle?.elements.get(0x10000011);
     const mainLog = this.chatContainer?.querySelector<HTMLElement>('#chat-messages') ?? null;
+    const mainInst = this.chatTabMainFloaty;
     const complete = FLOATY_CHAT_WINDOWS.every((d) => this.floatyChatInstances.some((i) => i.def.index === d.index));
-    if (!textEl || !mainLog || !this.chatContainer || !complete) {
+    if (!textEl || !mainLog || !this.chatContainer || !complete || !mainInst) {
       // Nothing (or not everything) to host: back to the retail layout, cleanly.
       this.unhostChatTabs();
       return;
     }
+    const firstMount = !this.chatTabsHosted;
     this.chatTabsHosted = true;
     this.chatTabMainLog = mainLog;
-    for (const inst of this.floatyChatInstances) {
-      const log = inst.logEl;
-      if (log.parentElement !== textEl) {
-        if (log.parentElement) this.chatTabLogHomes.set(log, log.parentElement);
-        textEl.appendChild(log);
+
+    // 1. Tab state from what the windows say. The first mount also takes Main's record (pop-out, rect, name,
+    // active tab); a re-mount keeps the live state, which Main's panel was just built from.
+    let state = this.chatTabsState;
+    const record = loadChatTabsRecord(pageStorage('local'), this.floatyChatScope);
+    if (firstMount) state = chatTabApplyRecord(state, record);
+    state = applyWindowStatuses(state, this.floatyChatInstances.map((i) => ({
+      id: i.def.index as 1 | 2 | 3 | 4, open: i.open, title: i.title,
+    })));
+    const mainName = resolveMainName(
+      this.serverChatOptions?.chatWindows.get(MAIN_CHAT_WINDOW_ID)?.title,
+      state.tabs.find((t) => t.id === 'main')?.name ?? '',
+    );
+    state = chatTabRename(state, 'main', mainName);
+    for (const inst of [...this.floatyChatInstances, mainInst]) {
+      const rect = rectFromPanel(inst.panelEl.style.left, inst.panelEl.style.top, inst.panelEl.style.width, inst.panelEl.style.height);
+      if (rect) state = chatTabSetRect(state, tabIdForFloatyIndex(inst.def.index), rect);
+    }
+    this.chatTabsState = state;
+    mainInst.title = mainName || undefined;
+
+    // 2. Every log in its place, every window's open flag (and lit button) following its tab.
+    let repersist = false;
+    for (const tab of state.tabs) {
+      const inst = this.chatTabInstance(tab.id);
+      const log = this.chatLogForWindow(tab.windowId);
+      if (!inst || !log) continue;
+      if (inst.open !== tab.poppedOut) {
+        // normalizeTabs refused a state with no docked tab (all windows open in retail): that window closes.
+        inst.open = tab.poppedOut;
+        repersist = true;
       }
-      inst.panelEl.style.display = 'none';
-      const carried = this.chatTabCarry.get(inst.def.windowId);
+      inst.panelEl.style.display = tab.poppedOut ? '' : 'none';
+      if (tab.id !== 'main') this.chatHandle?.setState?.(inst.def.buttonElementId, tab.poppedOut ? 6 : 1);
+      const host = tab.poppedOut ? inst.logHostEl : textEl;
+      const moved = !!host && log.parentElement !== host;
+      if (host && moved) host.appendChild(log);
+      // The lines of the log a re-render replaced (renderFloatyChatWindows captured them): into the new log.
+      const carried = this.chatTabCarry.get(tab.windowId);
       if (carried) {
         log.append(...carried.nodes);
-        log.scrollTop = log.scrollHeight;
         if (carried.newText) this.chatTabNewText.add(log);
       }
-      log.addEventListener('scroll', () => {
-        if (!this.chatWasAtBottom(log)) return;
-        this.chatTabNewText.delete(log);
-        if (this.activeChatLog() === log && this.chatNewTextIndicator) this.chatNewTextIndicator.style.display = 'none';
-      });
+      if ((moved || carried) && log.childNodes.length > 0) {
+        this.rewrapChatLog(log);
+        log.scrollTop = log.scrollHeight;
+      }
+      if (!this.chatTabScrollWired.has(log)) {
+        this.chatTabScrollWired.add(log);
+        log.addEventListener('scroll', () => {
+          if (!this.chatWasAtBottom(log)) return;
+          this.chatTabNewText.delete(log);
+          if (this.activeChatLog() === log && this.chatNewTextIndicator) this.chatNewTextIndicator.style.display = 'none';
+        });
+      }
+    }
+    if (repersist) {
+      for (const inst of this.floatyChatInstances) this.persistFloatyChatState(inst.def.index);
+      this.persistChatTabsRecord();
     }
     this.applyChatTabVisibility();
     // A re-render replaced the floaty logs: a bar bound to the old active log's corpse is re-pointed.
@@ -16616,7 +16745,9 @@ export class GameUI {
 
   /**
    * Back to the retail window set: the strip goes, every log is visible-by-default again and returns to the
-   * panel it was built in, the floaty panels get their saved open state back and the 1-4 buttons work again.
+   * panel it was built in (docked tabs from the main text area, popped-out ones are already there), Main's
+   * pop-out window goes away (the main log returns to the main text area), the floaty panels get their saved
+   * open state back (a popped-out tab IS an open retail window) and the 1-4 buttons work again.
    * Safe to call in any state (also when nothing was ever hosted).
    */
   private unhostChatTabs(): void {
@@ -16627,15 +16758,23 @@ export class GameUI {
     this.chatTabsState = createChatTabsState();
     this.chatTabNewText.clear();
     this.chatTabCarry.clear();
+    const textEl = this.chatHandle?.elements.get(0x10000011) ?? null;
     const main = this.chatContainer?.querySelector<HTMLElement>('#chat-messages') ?? this.chatMessages;
-    if (main) main.style.visibility = '';
+    if (main) {
+      main.style.visibility = '';
+      if (textEl && main.parentElement !== textEl) textEl.appendChild(main);
+    }
+    if (this.chatTabMainFloaty) {
+      this.chatTabMainFloaty.dispose?.();
+      this.chatTabMainFloaty.panelEl.remove();
+      this.chatTabMainFloaty = null;
+    }
     for (const inst of this.floatyChatInstances) {
       inst.logEl.style.visibility = '';
-      const home = this.chatTabLogHomes.get(inst.logEl);
-      if (home?.isConnected) home.appendChild(inst.logEl);
+      const home = inst.logHostEl;
+      if (home?.isConnected && inst.logEl.parentElement !== home) home.appendChild(inst.logEl);
       inst.panelEl.style.display = inst.open ? '' : 'none';
     }
-    this.chatTabLogHomes.clear();
     if (this.chatNewTextIndicator) this.chatNewTextIndicator.style.display = 'none';
     if (this.chatTabsWanted()) {
       for (const def of FLOATY_CHAT_WINDOWS) {
@@ -16645,13 +16784,44 @@ export class GameUI {
     }
   }
 
-  /** Show the active tab's log, hide the rest (visibility, so hidden logs keep their layout and keep wrapping). */
+  /** The floaty window instance behind a tab (Main = the fifth panel); null before the windows are built. */
+  private chatTabInstance(id: ChatTabId): FloatyChatInstance | null {
+    return id === 'main' ? this.chatTabMainFloaty : this.floatyChatInstances.find((i) => i.def.index === id) ?? null;
+  }
+
+  /** A floaty instance by its def index: 1-4 the retail windows, 0 Main's pop-out. */
+  private floatyInstanceByIndex(index: number): FloatyChatInstance | undefined {
+    return index === 0 ? this.chatTabMainFloaty ?? undefined : this.floatyChatInstances.find((i) => i.def.index === index);
+  }
+
+  /** True while the window id's tab is popped out into its own floaty window. */
+  private chatTabPoppedOut(windowId: number): boolean {
+    return this.chatTabsHosted && (this.chatTabsState.tabs.find((t) => t.windowId === windowId)?.poppedOut ?? false);
+  }
+
+  /** The title bar's Dock control: the close box's action, spelled out. Only exists with chat tabs wanted. */
+  private addChatTabDockControl(panelEl: HTMLElement, id: ChatTabId): void {
+    const btn = document.createElement('div');
+    btn.dataset.chatTabDock = String(id);
+    btn.title = 'Dock this window back into the chat tabs';
+    Object.assign(btn.style, {
+      position: 'absolute', right: '24px', top: '5px', height: '16px', cursor: 'pointer',
+      pointerEvents: 'auto', zIndex: '5', userSelect: 'none',
+    } as Partial<CSSStyleDeclaration>);
+    btn.appendChild(this.renderACText('Dock', AC_COLORS.textMed));
+    btn.addEventListener('mousedown', (e) => e.stopPropagation());
+    btn.addEventListener('click', () => this.dockChatTab(id));
+    panelEl.appendChild(btn);
+  }
+
+  /** Show the active tab's log, hide the other docked ones (visibility, so hidden logs keep their layout and keep wrapping). */
   private applyChatTabVisibility(): void {
     const active = this.activeChatLog();
     for (const tab of this.chatTabsState.tabs) {
       const log = this.chatLogForWindow(tab.windowId);
       if (!log) continue;
-      log.style.visibility = log === active ? 'visible' : 'hidden';
+      // A popped-out log is the only content of its own window: always shown.
+      log.style.visibility = tab.poppedOut || log === active ? 'visible' : 'hidden';
     }
   }
 
@@ -16661,13 +16831,19 @@ export class GameUI {
     const next = chatTabSelect(this.chatTabsState, id);
     if (next === this.chatTabsState) return;
     this.chatTabsState = next;
+    this.activeChatTabChanged();
+    this.chatTabStrip?.flushNow();
+    this.persistChatTabsRecord();
+  }
+
+  /** The visible log changed: show it, point the scrollbar and the new-text indicator at it. */
+  private activeChatTabChanged(): void {
     this.applyChatTabVisibility();
     this.bindChatScrollbarToActiveLog();
     const log = this.activeChatLog();
     if (this.chatNewTextIndicator) {
       this.chatNewTextIndicator.style.display = log && this.chatTabNewText.has(log) ? '' : 'none';
     }
-    this.chatTabStrip?.flushNow();
   }
 
   /** The main window's one DAT scrollbar (column 0x10000012) scrolls whichever log is visible. */
@@ -16680,6 +16856,99 @@ export class GameUI {
   /** Test/debug hook - the active chat tab ('main' | 1..4). */
   activeChatTab(): ChatTabId { return this.chatTabsState.activeTab; }
 
+  /** True when the tab is popped out into its own floaty window (false with chat tabs off). */
+  isChatTabPoppedOut(id: ChatTabId): boolean {
+    return this.chatTabsHosted && (this.chatTabsState.tabs.find((t) => t.id === id)?.poppedOut ?? false);
+  }
+
+  /** The tab's display name (custom name, else its default); '' with chat tabs off. */
+  chatTabName(id: ChatTabId): string {
+    const tab = this.chatTabsHosted ? this.chatTabsState.tabs.find((t) => t.id === id) : undefined;
+    return tab ? tabDisplayName(tab) : '';
+  }
+
+  /**
+   * Pop a tab out into its own floaty window: its log moves into the window's panel, which opens at the
+   * tab's remembered rect. Popping out the active tab activates the next docked one. Refused (false) when
+   * it would leave no docked tab, when the tab is already out, or with chat tabs off. Tabs 1-4 persist as the
+   * window's server options (visible + rect); Main as the localStorage record.
+   */
+  popOutChatTab(id: ChatTabId): boolean {
+    if (!this.chatTabsHosted) return false;
+    const inst = this.chatTabInstance(id);
+    if (!inst) return false;
+    const rect = rectFromPanel(inst.panelEl.style.left, inst.panelEl.style.top, inst.panelEl.style.width, inst.panelEl.style.height);
+    const before = this.chatTabsState;
+    const next = chatTabPopOut(before, id, rect ?? undefined);
+    if (next === before) return false;
+    this.chatTabsState = next;
+    inst.open = true;
+    inst.panelEl.style.display = '';
+    this.moveChatTabLog(id, inst.logHostEl);
+    this.finishChatTabMove(id, inst, before.activeTab !== next.activeTab);
+    return true;
+  }
+
+  /** Return a popped-out tab to the strip: its log moves back into the main text area (re-wrapped to it) and its count starts at 0. */
+  dockChatTab(id: ChatTabId): boolean {
+    if (!this.chatTabsHosted) return false;
+    const inst = this.chatTabInstance(id);
+    if (!inst) return false;
+    const before = this.chatTabsState;
+    const next = chatTabDock(before, id);
+    if (next === before) return false;
+    this.chatTabsState = next;
+    inst.open = false;
+    inst.panelEl.style.display = 'none';
+    this.moveChatTabLog(id, this.chatHandle?.elements.get(0x10000011) ?? null);
+    this.finishChatTabMove(id, inst, false);
+    return true;
+  }
+
+  /** Re-parent a tab's log, re-wrap its lines at the new width and keep the reader at the end. */
+  private moveChatTabLog(id: ChatTabId, host: HTMLElement | null): void {
+    const log = this.chatLogForWindow(chatTabWindowId(id));
+    if (!log || !host) return;
+    if (log.parentElement !== host) host.appendChild(log);
+    this.rewrapChatLog(log);
+    log.scrollTop = log.scrollHeight;
+    this.chatTabNewText.delete(log);
+  }
+
+  private finishChatTabMove(id: ChatTabId, inst: FloatyChatInstance, activeChanged: boolean): void {
+    this.applyChatTabVisibility();
+    if (activeChanged) this.activeChatTabChanged();
+    if (id !== 'main') this.chatHandle?.setState?.(inst.def.buttonElementId, inst.open ? 6 : 1);
+    this.persistFloatyChatState(inst.def.index);
+    this.persistChatTabsRecord();
+    this.chatTabStrip?.flushNow();
+  }
+
+  /** Main's pop-out state, rect, name and the active tab: the localStorage record (per character). */
+  private persistChatTabsRecord(): void {
+    if (!this.chatTabsHosted) return;
+    saveChatTabsRecord(pageStorage('local'), this.floatyChatScope, chatTabRecordFromState(this.chatTabsState));
+  }
+
+  /** A tab's name changed (a /title, a rename): the strip label follows. `undefined` / '' = back to the default name. */
+  private syncChatTabNameState(id: ChatTabId, name: string | undefined): void {
+    this.chatTabsState = chatTabRename(this.chatTabsState, id, name ?? '');
+    this.chatTabStrip?.markDirty();
+  }
+
+  /**
+   * Rename a tab (T4's popup). Tabs 1-4 rename their floaty window (title option 0x1000008d, so it follows the
+   * character and shows in retail too); Main's name is stored the same way on window 8 (retail never reads
+   * the title of window 8) plus the localStorage record. Empty or the default name clears the custom name.
+   */
+  renameChatTab(id: ChatTabId, raw: string): void {
+    if (!this.chatTabsHosted) return;
+    const inst = this.chatTabInstance(id);
+    if (!inst) return;
+    const name = normalizeTabName(raw);
+    inst.setTitle(name && name !== defaultTabName(id) ? name : undefined);
+  }
+
   /**
    * Toggle (or force) a floating chat window's visibility and flip its 1-4
    * button between lit state 6 and normal state 1
@@ -16688,8 +16957,15 @@ export class GameUI {
   toggleFloatyChatWindow(index: number, open?: boolean): void {
     const inst = this.floatyChatInstances.find((i) => i.def.index === index);
     if (!inst) return;
-    // Chat tabs (docked-only host): the window stays closed while its tab is docked; pop-out is a later task.
-    if (this.chatTabsHosted) return;
+    // Chat tabs: the 1-4 keys pop the tab out / dock it (a window cannot be closed while its tab is docked
+    // and a close always docks, so the tab is never lost).
+    if (this.chatTabsHosted) {
+      const id = tabIdForFloatyIndex(index);
+      const popped = this.isChatTabPoppedOut(id);
+      if (open ?? !popped) this.popOutChatTab(id);
+      else this.dockChatTab(id);
+      return;
+    }
     const next = open ?? !inst.open;
     if (next === inst.open) return;
     inst.open = next;
@@ -16702,11 +16978,13 @@ export class GameUI {
    * CORE.3.d — persist one floaty window's full chat-window options blob
    * (retail PlayerModule options 0x10000086/87 x/y, 0x10000088/89 w/h,
    * 0x1000008a visible, 0x1000008d title) under the per-character
-   * localStorage stand-in.
+   * localStorage stand-in. Index 0 is Main's pop-out (chat tabs): its rect and name go to the
+   * localStorage record, its name also to option 0x1000008d on window 8, and NEVER `visible`.
    */
   private persistFloatyChatState(index: number): void {
-    const inst = this.floatyChatInstances.find((i) => i.def.index === index);
+    const inst = this.floatyInstanceByIndex(index);
     if (!inst) return;
+    if (inst.def.index === 0) { this.persistMainChatWindow(inst); return; }
     saveFloatyChatState(pageStorage('local'), this.floatyChatScope, index, {
       open: inst.open,
       x: parseInt(inst.panelEl.style.left) || 0,
@@ -16717,16 +16995,36 @@ export class GameUI {
     });
     // CORE.3.f — every floaty move/resize/toggle/retitle funnels through
     // here: write it into the live PlayerModule copy (SetChatWindowOption)
-    // and mark the module dirty so the server copy follows.
+    // and mark the module dirty so the server copy follows. `title` is always passed: undefined CLEARS it
+    // (a merge that only skipped the key kept the old title alive in the live module).
     this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, inst.def.windowId, {
       x: parseInt(inst.panelEl.style.left) || 0,
       y: parseInt(inst.panelEl.style.top) || 0,
       ...(inst.w !== undefined ? { w: inst.w } : {}),
       ...(inst.h !== undefined ? { h: inst.h } : {}),
       visible: inst.open,
-      ...(inst.title !== undefined ? { title: inst.title } : {}),
+      title: inst.title,
     }) as GameplayOptionsData;
     this.markChatOptionsDirty();
+    if (this.chatTabsHosted) {
+      const rect = rectFromPanel(inst.panelEl.style.left, inst.panelEl.style.top, inst.panelEl.style.width, inst.panelEl.style.height);
+      if (rect) this.chatTabsState = chatTabSetRect(this.chatTabsState, tabIdForFloatyIndex(inst.def.index), rect);
+    }
+  }
+
+  /** Main's pop-out window moved, resized, renamed, opened or closed (see persistFloatyChatState). */
+  private persistMainChatWindow(inst: FloatyChatInstance): void {
+    if (!this.chatTabsHosted) return;
+    const rect: ChatTabRect | null = rectFromPanel(inst.panelEl.style.left, inst.panelEl.style.top, inst.panelEl.style.width, inst.panelEl.style.height);
+    if (rect) this.chatTabsState = chatTabSetRect(this.chatTabsState, 'main', rect);
+    this.persistChatTabsRecord();
+    // Main's name rides the character as window 8's title option (no `visible`, no geometry: those are the docked window's).
+    if (this.serverChatOptions?.chatWindows.get(MAIN_CHAT_WINDOW_ID)?.title !== inst.title) {
+      this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, MAIN_CHAT_WINDOW_ID, {
+        title: inst.title,
+      }) as GameplayOptionsData;
+      this.markChatOptionsDirty();
+    }
   }
 
   /**
@@ -16834,14 +17132,23 @@ export class GameUI {
         w: inst.w ?? def.defaultRect.w,
         h: inst.h ?? def.defaultRect.h,
         visible: inst.open,
-        filter: computeChatWindowFilter(getSetting, def.index),
+        filter: computeChatWindowFilter(getSetting, def.index as 1 | 2 | 3 | 4),
         ...(inst.title !== undefined ? { title: inst.title } : {}),
       });
+      // A cleared title must not survive in the copy of the live module this entry started from.
+      if (inst.title === undefined) delete windows.get(def.windowId)!.title;
     }
     windows.set(MAIN_CHAT_WINDOW_ID, {
       ...(windows.get(MAIN_CHAT_WINDOW_ID) ?? {}),
       filter: computeChatWindowFilter(getSetting, 'main'),
     });
+    // Chat tabs: Main's name rides window 8 as the title option (never `visible`, see chatTabs/popout.ts).
+    if (this.chatTabsHosted) {
+      const mainEntry = windows.get(MAIN_CHAT_WINDOW_ID)!;
+      const mainName = this.chatTabsState.tabs.find((t) => t.id === 'main')?.name;
+      if (mainName) mainEntry.title = mainName;
+      else delete mainEntry.title;
+    }
     // CORE.5.b.c — the non-chat floaty windows (vitals clusters 11/17,
     // indicator strip 12, radar 14) persist geometry through the same
     // options; entries exist only once a window has been moved/resized (or
@@ -16918,7 +17225,7 @@ export class GameUI {
       // the matching window id immediately).
       const filter = computeChatWindowFilter(
         (key) => typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined,
-        inst.def.index,
+        inst.def.index as 1 | 2 | 3 | 4,
       );
       if (!floatyTypeIsActive(filter, type)) continue;
       this.appendLineToTab(inst.def.windowId, makeLine);
@@ -16937,7 +17244,8 @@ export class GameUI {
   private appendLineToTab(windowId: number, makeLine: (log: HTMLElement) => HTMLElement): void {
     const log = this.chatLogForWindow(windowId);
     if (!log) return;
-    const hosted = this.chatTabsHosted;
+    // A popped-out tab's log lives in its own window: it behaves like an un-hosted floaty (own indicator, no count).
+    const hosted = this.chatTabsHosted && !this.chatTabPoppedOut(windowId);
     const visible = !hosted || this.activeChatLog() === log;
     const wasAtBottom = this.chatWasAtBottom(log);
     log.appendChild(makeLine(log));
@@ -16946,7 +17254,7 @@ export class GameUI {
       log.scrollTop = log.scrollHeight;
     } else if (!hosted) {
       const indicator = windowId === MAIN_CHAT_WINDOW_ID
-        ? this.chatNewTextIndicator
+        ? (this.chatTabPoppedOut(windowId) ? this.chatTabMainFloaty?.indicatorEl ?? null : this.chatNewTextIndicator)
         : this.floatyChatInstances.find((i) => i.def.windowId === windowId)?.indicatorEl ?? null;
       if (indicator) indicator.style.display = '';
     } else if (visible) {
@@ -21087,6 +21395,8 @@ export class GameUI {
     place(this.powerBarContainer, POWERBAR_WINDOW_ID);
     place(this.chatContainer, MAIN_CHAT_WINDOW_ID);
     for (const inst of this.floatyChatInstances) place(inst.panelEl, inst.def.windowId);
+    // Main's pop-out has no options geometry of its own (window 8's is the docked window's): keep its own rect on screen.
+    if (this.chatTabMainFloaty) place(this.chatTabMainFloaty.panelEl, null);
     // webac#24 sweep — the examine window (WindowID 7) and a moved
     // transaction dock (WindowID 6: vendor / trade / salvage / slumlord /
     // container) were left where they were when the screen shrank.

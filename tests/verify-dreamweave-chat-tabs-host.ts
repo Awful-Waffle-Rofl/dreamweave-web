@@ -212,9 +212,7 @@ describe('chat tabs host - the mounted strip and logs', () => {
   it('hides the 1-4 buttons and keeps windows 2..5 closed', () => {
     for (let i = 0; i < 4; i++) expect(r.btn(i).style.display).toBe('none');
     for (const inst of r.ui.floatyChatInstances) expect(inst.panelEl.style.display).toBe('none');
-    r.ui.toggleFloatyChatWindow(1); // the keyboard toggle: no pop-out in this task
-    expect(r.ui.floatyChatInstances[0].panelEl.style.display).toBe('none');
-    expect(r.ui.isFloatyChatWindowOpen(1)).toBe(false);
+    // (The keyboard toggle pops a tab out since T3b: see verify-dreamweave-chat-tabs-popout.ts.)
   });
 
   it('stacks all five logs as siblings in 0x10000011; only the active one is visible (never display:none)', () => {

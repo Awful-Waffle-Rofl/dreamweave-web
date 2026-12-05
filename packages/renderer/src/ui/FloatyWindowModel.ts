@@ -197,7 +197,11 @@ export function setLiveWindowOptions<M extends LiveWindowModule>(
 ): M | LiveWindowModule {
   const target: LiveWindowModule = module ?? { chatWindows: new Map() };
   const cur = target.chatWindows.get(windowId) ?? {};
-  target.chatWindows.set(windowId, { ...cur, ...opts });
+  const merged: LiveWindowOptions = { ...cur, ...opts };
+  // An explicit `title: undefined` is a CLEAR (a window renamed back to its default): the old title must
+  // not survive the merge, or the cleared name comes back on the next save and the next login.
+  if ('title' in opts && opts.title === undefined) delete merged.title;
+  target.chatWindows.set(windowId, merged);
   return target;
 }
 
