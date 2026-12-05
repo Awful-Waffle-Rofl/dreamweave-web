@@ -237,6 +237,8 @@ import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
+import { CommandListFeed } from './dreamweave/chat/commandList.js';
+import { clientSuggestCommands } from './dreamweave/chat/clientCommandInfo.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
@@ -6816,6 +6818,7 @@ async function main() {
     playerDescLevelKnown = false;
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
+    if (isDreamWeave()) commandListFeed.reset(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
     if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
@@ -9714,6 +9717,13 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   aceConnection.on((e) => { if (autoPlayAllowed() && e.type === 'disconnected') threadZoneFeed.onConnectionEvent(e as { type: string }); });
+  // DreamWeave chat command suggestions: the server's command list (dreamweave/chat/commandList.ts), asked for once at LoginComplete.
+  // Without an answer the popup lists the client's own commands only.
+  const commandListFeed = new CommandListFeed({
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') commandListFeed.onConnectionEvent(e as { type: string }); });
   if (autoPlayAllowed()) {
     const engageRangeM = cachedFor(ENGAGE_CACHE_MS, () => performance.now(), () => (autoPlayRuntime ? currentEngageRangeM(agentRangeInput(autoPlayRuntime.agent)) : 10));
     autoPlay = new AutoPlayController({
@@ -9791,6 +9801,7 @@ async function main() {
       chatOptionsRepair.loginCompleteSent();
       if (isDreamWeave()) questStatusFeed.subscribeOnce();
       if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
+      if (isDreamWeave()) commandListFeed.requestOnce();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
       magTools?.loginComplete();
@@ -16185,6 +16196,11 @@ async function main() {
       sendGameAction?.(GameActionType.RemoveFriend, buildRemoveFriendPayload(guid));
     };
 
+    // DreamWeave chat command suggestions: the active command table, and the server's list when it has answered.
+    if (isDreamWeave()) {
+      gameUI.callbacks.chatSuggestClientCommands = () => clientSuggestCommands(retailCommands.entries());
+      gameUI.callbacks.chatSuggestServerCommands = () => commandListFeed.commands;
+    }
     gameUI.callbacks.onChatSend = (message: string) => {
       // AGENT.automation-panel — /automation opens the (non-retail) Automation panel where this
       // client has one; it never enters the retail command table, so elsewhere it is retail's
@@ -20535,6 +20551,7 @@ async function main() {
           const gameMsg = event.data as GameMessage;
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
+          if (isDreamWeave()) commandListFeed.onConnectionEvent(event as { type: string; data?: unknown }); // the chat popup's server command list
           if (gameMsg && gameMsg.type !== 'event') {
             serverMessageHandler.handleMessage(gameMsg);
           }
