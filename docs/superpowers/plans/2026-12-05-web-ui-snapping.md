@@ -14,7 +14,7 @@
 - Snap threshold: 12 HUD design px (`hudLogicalWidth()/hudLogicalHeight()` space). Inclusive: a gap <= 12 snaps.
 - Record: `PropertyString.WebUiLayout = 9045`. Value is UTF-8 JSON, 1..8192 bytes, `"v":1`, at most 32 windows. Window keys and `to` values match `^[1-9][0-9]{0,2}$`. Numbers are finite: `dx`/`dy` in [0, 10000], `o` in [-10000, 10000].
 - Opcodes: `UiLayoutRequest = 0x4457000F` (C2S, `u32 version`), `UiLayoutUpdate = 0x44570010` (S2C, UIQueue, `u32 version, u32 kind (0 Layout / 1 None), u32 byteLength, bytes`), `UiLayoutSave = 0x44570011` (C2S, `u32 version, u32 byteLength, bytes`). Little-endian, no padding.
-- Rate limits: Request 1 per 2 s per session (`WebSummaryRateGate`). Save 4 per rolling 2 s per session (`UiLayoutSaveGate`). Client save is a trailing throttle with `SAVE_MIN_INTERVAL_MS = 600`.
+- Rate limits: Request 1 per 2 s per session (`WebSummaryRateGate`). Save 4 per rolling 2 s per session (`UiLayoutSaveGate`). Client save is a trailing throttle with `SAVE_MIN_INTERVAL_MS = 650`.
 - Snappable window ids: 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17. Excluded: 6 (transaction dock), 7 (examine), 20 (pins panel).
 - Leader exclusion (orchestrator ruling 2026-12-05): window 9 (panels window) is never a follow-snap leader, because it is hidden whenever no panel is open. `NON_LEADER_WINDOW_IDS = [9]`; `detectSnap` skips it as a window candidate, and a stored `to:"9"` is treated as a missing leader (fallback). Window 9 itself still snaps to screen edges.
 - Pins panel (20) stays out of scope (orchestrator ruling 2026-12-05).
@@ -298,7 +298,7 @@ export function buildUiLayoutRequestMessage(): Uint8Array;              // opcod
 export function buildUiLayoutSaveMessage(json: string): Uint8Array;     // throws RangeError for 0 or > 8192 UTF-8 bytes
 export type UiLayoutUpdate = { kind: 'layout'; json: string } | { kind: 'none' };
 export function parseUiLayoutUpdate(payload: Uint8Array): { ok: true; msg: UiLayoutUpdate } | { ok: false; reason: string }; // never throws
-export const SAVE_MIN_INTERVAL_MS = 600;
+export const SAVE_MIN_INTERVAL_MS = 650;
 export interface UiLayoutSessionDeps { send(bytes: Uint8Array): void; log(text: string): void; onLoaded(json: string | null): void; now(): number; setTimer(fn: () => void, ms: number): unknown; clearTimer(h: unknown): void }
 export interface UiLayoutSession { readonly answered: boolean; request(): boolean; onConnectionEvent(e: { type: string; data?: unknown }): boolean; save(json: string): void; teardown(): void }
 export function wireUiLayout(deps: UiLayoutSessionDeps): UiLayoutSession;
@@ -338,6 +338,7 @@ export interface WindowSnapHooks {               // what GameUI / SquareRadar ca
   screenResized(): void;
   resetLayout(): void;
   isDragging(windowId: number): boolean;
+  cancelDrag(windowId: number): void;   // orchestrator ruling 2026-12-05: every drag ends with exactly one of drop() or cancelDrag()
 }
 export interface SnapControllerDeps {
   screen(): Screen; rects(): ReadonlyMap<number, Rect>; fallback(windowId: number): { x: number; y: number } | null;
@@ -350,7 +351,8 @@ Behaviour:
 - Before `onLayoutLoaded`, `placeFor` returns null for windows not touched in this session.
 - `onLayoutLoaded(null)` builds the layout per window in `SNAPPABLE_WINDOW_IDS`. If `fallback(id)` is non-null, use `deriveFromPositions` over `rects()`. Otherwise use the `defaultLayout()` entry, if there is one. It then saves.
 - Windows dropped this session keep their session intent over both loaded and derived intents.
-- After load: `convertOrphans`, then `applyPositions(resolveLayout(...))`, and save if the orphan conversion changed anything.
+- After load: `convertOrphans`, then `applyPositions(resolveLayout(...))`, and save if the orphan conversion changed anything OR any window was dropped this session before the load (orchestrator ruling 2026-12-05: the session feed drops every save made before the layout reply, so the merged layout must be re-saved here).
+- Before load, `drop` still updates session intents and positions but its save is a no-op at the feed level; do not rely on it reaching the server.
 - `drop`:
   - With `altKey` or no candidate, the window becomes unsnapped and its entry is deleted.
   - Otherwise the result is the `detectSnap` intent.
@@ -435,7 +437,7 @@ Behaviour:
 ## Invariants for fan-out (B3 hook sites: floaty borders move/resize, floaty chat drag, SquareRadar move/resize)
 - Coordinates are HUD design px, taken after each site's existing clamp. The screen is `hudLogicalWidth()/hudLogicalHeight()`.
 - `dragMove(id, rect, me.altKey)` is called on every `mousemove` after the existing clamp.
-- `drop(id, rect, ue.altKey)` is called exactly once on `mouseup`, and only when the window moved. The returned rect is applied to the DOM and is the rect that gets persisted.
+- `drop(id, rect, ue.altKey)` is called exactly once on `mouseup`, and only when the window moved. Every other drag end (mouseup with no move after a dragMove, window blur, pointer/lost-capture cancel, element removed mid-drag) calls `cancelDrag(id)` instead, so the controller never keeps a stale dragging flag. The returned rect is applied to the DOM and is the rect that gets persisted.
 - `adjustResize` is called on every resize move and on the resize `mouseup`. Its rect is what gets persisted.
 - No site persists directly when `windowSnap` is non-null other than through the existing persist call. No site sends network traffic.
 - Every site is guarded with `this.windowSnap?.` (or the optional SquareRadar dep). With null hooks, behaviour is byte-identical to today.

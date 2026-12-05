@@ -254,7 +254,7 @@ import {
   VITALS_STACKED_WINDOW_ID, VITALS_SIDE_BY_SIDE_WINDOW_ID,
   INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
   loadFloatyWindowStates, saveFloatyWindowState, FLOATY_LOCKED_BORDER_TEXTURES,
-  TOOLBAR_WINDOW_ID, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS,
+  TOOLBAR_WINDOW_ID, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS, TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS,
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
@@ -262,6 +262,10 @@ import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHid
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
+import type { WindowSnapHooks } from '../dreamweave/ui/snap/snapController.js';
+import type { Rect } from '../dreamweave/ui/snap/snapModel.js';
+import { beginSnapDrag, isSnappableWindow, watchDragAbort } from '../dreamweave/ui/snap/snapDrag.js';
+import { UI_LAYOUT_RESET_LABEL } from '../dreamweave/ui/snap/snapLabels.js';
 
 /**
  * The nine body-region armour slots of the paperdoll's "Slots" view
@@ -2076,6 +2080,7 @@ export class GameUI {
 
   // DOM element references
   private screenContainer: HTMLDivElement;
+  /** The HUD root (design-px space); the snap guide overlay is hosted here. */
   private hudContainer: HTMLDivElement;
 
   // HUD element references — vitals cluster + indicator strip from
@@ -2120,6 +2125,8 @@ export class GameUI {
   // on every drag/resize; buildChatWindowOptionsData folds these into the
   // PlayerModule GameplayOptions blob exactly like the chat windows.
   private floatyWindowGeometry = new Map<number, FloatyWindowState>();
+  /** DreamWeave window snapping (main.ts attaches it); null leaves every window placement exactly as upstream has it. */
+  windowSnap: WindowSnapHooks | null = null;
   private healthFillEl: HTMLElement | null = null;
   private staminaFillEl: HTMLElement | null = null;
   private manaFillEl: HTMLElement | null = null;
@@ -4112,6 +4119,8 @@ export class GameUI {
         // the same cascade re-centers it on the new display width.
         this.reanchorVitalsCluster();
         this.reclampFloatyWindowsToScreen();
+        // Window snapping: stuck windows follow the new screen edges (the one under drag is skipped).
+        this.windowSnap?.screenResized();
         this.resizeViewportFrame();
       });
     });
@@ -11718,6 +11727,15 @@ export class GameUI {
    * chat windows.
    */
   private getFloatyWindowGeometry(windowId: number): FloatyWindowState {
+    const out = this.storedFloatyWindowGeometry(windowId);
+    // Window snapping: the layout's resolved position replaces the stored x/y (size stays the stored one).
+    const snapped = this.windowSnap?.placeFor(windowId, out.w, out.h);
+    if (snapped) { out.x = snapped.x; out.y = snapped.y; }
+    return out;
+  }
+
+  /** The persisted geometry as stored, without the window-snap overlay (the snap controller's own fallback reads this). */
+  private storedFloatyWindowGeometry(windowId: number): FloatyWindowState {
     const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
     const server = this.serverChatOptions?.chatWindows.get(windowId);
     const out: FloatyWindowState = {};
@@ -11747,6 +11765,133 @@ export class GameUI {
     // login-time copy) and the next save carries it.
     this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, windowId, state) as GameplayOptionsData;
     this.markChatOptionsDirty();
+  }
+
+  // DreamWeave window snapping: what the snap controller reads and writes
+
+  /** The HUD's logical screen in design px (the space every window rect and snap gap lives in). */
+  hudScreen(): { w: number; h: number } {
+    return { w: this.hudLogicalWidth(), h: this.hudLogicalHeight() };
+  }
+
+  /**
+   * A drag was abandoned (blur, pointer cancel) and its window put back where the press found it. The browser may
+   * have been resized meanwhile (the resize reflow skipped this window while it was dragged), so bring it onto the
+   * current screen: the clamp for a window at a stored place, then the layout for a stuck one.
+   */
+  private replaceAfterAbortedDrag(): void {
+    this.reclampFloatyWindowsToScreen();
+    this.windowSnap?.screenResized();
+  }
+
+  /** The persisted x/y of a window, WITHOUT the snap overlay (the snap controller's fallback); null when it has none. */
+  storedWindowPosition(windowId: number): { x: number; y: number } | null {
+    const g = this.storedFloatyWindowGeometry(windowId);
+    return typeof g.x === 'number' && typeof g.y === 'number' ? { x: g.x, y: g.y } : null;
+  }
+
+  /** Every snappable window that is on screen right now, keyed by WindowID (the element list reclampFloatyWindowsToScreen walks). */
+  private snapWindowElements(): Map<number, HTMLElement> {
+    const out = new Map<number, HTMLElement>();
+    const shown = (el: HTMLElement | null | undefined): el is HTMLElement => !!el && el.isConnected && el.style.display !== 'none';
+    for (const inst of this.floatyChatInstances) if (inst.open && shown(inst.panelEl)) out.set(inst.def.windowId, inst.panelEl);
+    if (shown(this.chatContainer)) out.set(MAIN_CHAT_WINDOW_ID, this.chatContainer);
+    const panels = (this.hudContainer.querySelector('[data-panels-window-frame]') ?? this.screenContainer.querySelector('[data-panels-window-frame]'))
+      ?.parentElement as HTMLElement | null | undefined;
+    if (this.panelsWindowFrameHandle && shown(panels)) out.set(PANELS_WINDOW.windowId, panels);
+    const toolbar = this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window');
+    if (shown(toolbar)) out.set(TOOLBAR_WINDOW_ID, toolbar);
+    if (shown(this.vitalsContainer)) {
+      out.set(this.optionOn('sideBySideVitals') ? VITALS_SIDE_BY_SIDE_WINDOW_ID : VITALS_STACKED_WINDOW_ID, this.vitalsContainer);
+    }
+    if (shown(this.indicatorsContainer)) out.set(INDICATORS_WINDOW_ID, this.indicatorsContainer);
+    if (shown(this.powerBarContainer)) out.set(POWERBAR_WINDOW_ID, this.powerBarContainer);
+    const radar = this.squareRadar ? this.squareRadar.element : this.radarContainer;
+    if (shown(radar)) out.set(RADAR_WINDOW_ID, radar);
+    const combat = shown(this.combatBar) ? this.combatBar : shown(this.spellBarPanelEl) ? this.spellBarPanelEl : null;
+    if (combat) out.set(COMBAT_WINDOW.windowId, combat);
+    return out;
+  }
+
+  /** The on-screen rect (HUD design px) of every shown snappable window. */
+  snapWindowRects(): Map<number, Rect> {
+    const out = new Map<number, Rect>();
+    const px = (v: string): boolean => v.endsWith('px');
+    for (const [id, el] of this.snapWindowElements()) {
+      if (id === MAIN_CHAT_WINDOW_ID) { out.set(id, { ...this.mainChatRect() }); continue; }
+      out.set(id, {
+        x: px(el.style.left) ? parseInt(el.style.left, 10) || 0 : el.offsetLeft,
+        y: px(el.style.top) ? parseInt(el.style.top, 10) || 0 : el.offsetTop,
+        w: parseInt(el.style.width, 10) || el.offsetWidth || 0,
+        h: parseInt(el.style.height, 10) || el.offsetHeight || 0,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Put shown windows at the snap layout's positions. Each window whose stored position differs is also written
+   * back to its stored geometry (the same options a drag writes), so the desktop client sees where the web put it.
+   */
+  applySnapPositions(positions: ReadonlyMap<number, { x: number; y: number }>): void {
+    const elements = this.snapWindowElements();
+    for (const [id, pos] of positions) {
+      const el = elements.get(id);
+      if (!el) continue;
+      // The main chat keeps its tab strip on screen, as reclampFloatyWindowsToScreen does (a top-snapped chat resolves to y 0).
+      const p = id === MAIN_CHAT_WINDOW_ID ? { x: pos.x, y: Math.max(pos.y, this.mainChatMinTop()) } : pos;
+      const stored = this.storedFloatyWindowGeometry(id);
+      const differs = stored.x !== p.x || stored.y !== p.y;
+      const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
+      if (chat) {
+        el.style.left = `${p.x}px`;
+        el.style.top = `${p.y}px`;
+        if (differs) this.persistFloatyChatState(chat.def.index);
+        continue;
+      }
+      if (this.squareRadar && el === this.squareRadar.element) {
+        if (differs) this.persistFloatyWindowGeometry(id, { ...stored, x: p.x, y: p.y });
+        this.squareRadar.applyGeometry();
+        continue;
+      }
+      Object.assign(el.style, { left: `${p.x}px`, top: `${p.y}px`, right: '', bottom: '', marginLeft: '' });
+      if (differs) this.persistFloatyWindowGeometry(id, { ...stored, x: p.x, y: p.y });
+    }
+  }
+
+  /**
+   * Forget the stored x/y of these windows and put each back where the client places it with nothing stored
+   * (the Options page's window layout reset: windows the default layout does not stick anywhere). Sizes are kept.
+   */
+  resetSnapWindowGeometry(windowIds: readonly number[]): void {
+    for (const id of windowIds) {
+      const cached = this.floatyWindowGeometry.get(id);
+      if (cached) { delete cached.x; delete cached.y; }
+      const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[id];
+      if (local) saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, id, { ...local, x: undefined, y: undefined });
+      const live = this.serverChatOptions?.chatWindows.get(id);
+      if (live) { delete live.x; delete live.y; }
+      this.markChatOptionsDirty();
+      const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
+      if (chat) {
+        const r = chat.def.defaultRect;
+        const at = clampWindowPosition(r.x, r.y, chat.w ?? r.w, chat.h ?? r.h, this.hudLogicalWidth(), this.hudLogicalHeight());
+        chat.panelEl.style.left = `${at.x}px`;
+        chat.panelEl.style.top = `${at.y}px`;
+        this.persistFloatyChatState(chat.def.index);
+      }
+    }
+    // Back to the authored placement of each window that is on screen.
+    const ids = new Set(windowIds);
+    const toolbar = this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window');
+    if (ids.has(TOOLBAR_WINDOW_ID) && toolbar) {
+      Object.assign(toolbar.style, { left: '', top: '', ...TOOLBAR_DEFAULT_ANCHOR });
+    }
+    if ((ids.has(VITALS_STACKED_WINDOW_ID) || ids.has(VITALS_SIDE_BY_SIDE_WINDOW_ID)) && this.vitalsContainer) this.reanchorVitalsCluster();
+    if (ids.has(POWERBAR_WINDOW_ID) && this.powerBarContainer) {
+      Object.assign(this.powerBarContainer.style, { left: `${POWERBAR_DEFAULT_POS.x}px`, top: `${POWERBAR_DEFAULT_POS.y}px` });
+    }
+    if (ids.has(COMBAT_WINDOW.windowId) && this.layoutRenderer && (this.combatBar || this.spellBarPanelEl)) this.rerenderCombatWindowPage();
   }
 
   /**
@@ -11838,6 +11983,9 @@ export class GameUI {
         opts.onPress?.();
         const startMX = e.clientX, startMY = e.clientY;
         const start = currentRect();
+        // Window snapping: a drag that reaches the hooks ends with exactly one of drop or cancelDrag.
+        const snap = beginSnapDrag(this.windowSnap, windowId);
+        const { left: l0, top: t0, right: r0, bottom: b0, marginLeft: m0 } = container.style;
         const onMove = (me: MouseEvent) => {
           const { sx, sy } = designScale();
           let nx = start.x + (me.clientX - startMX) / (sx || 1);
@@ -11851,14 +11999,35 @@ export class GameUI {
           container.style.marginLeft = '';
           container.style.left = `${Math.round(nx)}px`;
           container.style.top = `${Math.round(ny)}px`;
+          snap?.move({ x: Math.round(nx), y: Math.round(ny), w: start.w, h: start.h }, me.altKey);
         };
-        const onUp = () => {
+        const stopWatching = snap ? watchDragAbort(document, () => abort()) : null;
+        const finish = () => {
           document.removeEventListener('mousemove', onMove);
           document.removeEventListener('mouseup', onUp);
+          stopWatching?.();
+        };
+        // Blur / pointer cancel: no drop, the window goes back to where the press found it.
+        const abort = () => {
+          finish();
+          snap?.cancel();
+          Object.assign(container.style, { left: l0, top: t0, right: r0, bottom: b0, marginLeft: m0 });
+          this.replaceAfterAbortedDrag();
+        };
+        const onUp = (ue: MouseEvent) => {
+          finish();
+          // The window was taken out of the HUD mid-drag: nothing to drop or save.
+          if (snap && !container.isConnected) { snap.cancel(); return; }
           // A press that never moved the window is no MoveTo: nothing is
           // saved, so an unmoved window keeps following its HUD edges.
           const end = currentRect();
-          if (end.x !== start.x || end.y !== start.y) persist();
+          const moved = end.x !== start.x || end.y !== start.y;
+          const dropped = snap?.end(end, ue.altKey, moved);
+          if (dropped) {
+            container.style.left = `${Math.round(dropped.x)}px`;
+            container.style.top = `${Math.round(dropped.y)}px`;
+          }
+          if (moved) persist();
         };
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
@@ -11892,6 +12061,8 @@ export class GameUI {
           onResizeStart?.();
           const startMX = e.clientX, startMY = e.clientY;
           const start = currentRect();
+          // Window snapping: a snapped window keeps its edge or its leader while the size changes.
+          const snapHooks = isSnappableWindow(windowId) ? this.windowSnap : null;
           const onMove = (me: MouseEvent) => {
             const { sx, sy } = designScale();
             const dx = (me.clientX - startMX) / (sx || 1);
@@ -11915,6 +12086,10 @@ export class GameUI {
               nh = Math.min(nh, this.hudLogicalHeight() - start.y);
             }
             nw = Math.round(nw); nh = Math.round(nh);
+            if (snapHooks) {
+              const adj = snapHooks.adjustResize(windowId, { x: nx, y: ny, w: nw, h: nh });
+              nx = adj.x; ny = adj.y;
+            }
             container.style.right = '';
             container.style.bottom = '';
             container.style.marginLeft = '';
@@ -11928,6 +12103,17 @@ export class GameUI {
           const onUp = () => {
             document.removeEventListener('mousemove', onMove);
             document.removeEventListener('mouseup', onUp);
+            if (snapHooks) {
+              const cur = currentRect();
+              const adj = snapHooks.adjustResize(windowId, cur);
+              if (adj.x !== cur.x || adj.y !== cur.y) {
+                container.style.right = '';
+                container.style.bottom = '';
+                container.style.marginLeft = '';
+                container.style.left = `${Math.round(adj.x)}px`;
+                container.style.top = `${Math.round(adj.y)}px`;
+              }
+            }
             persist();
             const r = currentRect();
             if (r.w !== start.w || r.h !== start.h) onResizeEnd?.(r.w, r.h);
@@ -12067,6 +12253,9 @@ export class GameUI {
     this.chatHandle.setState(MAIN_CHAT_WINDOW.maximizeButtonId, r.buttonState);
     this.applyMainChatGeometry(r.rect);
     this.persistFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID, { x: r.rect.x, y: r.rect.y, w: r.rect.w, h: r.rect.h });
+    // Window snapping: windows stuck to main chat follow its new size. Only the followers move and are saved here;
+    // the hook's answer for main chat itself is not used (maximized is not part of the saved layout).
+    this.windowSnap?.adjustResize(MAIN_CHAT_WINDOW_ID, r.rect);
   }
 
   /** gmMainChatUI::m_Maximized — test/debug hook. */
@@ -12209,8 +12398,8 @@ export class GameUI {
     const w = typeof geo.w === 'number' ? Math.max(50, Math.min(810, Math.round(geo.w))) : defaultW;
     const h = authoredH;
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - w)) : 95;
-    const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - h)) : 400;
+    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - w)) : POWERBAR_DEFAULT_POS.x;
+    const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - h)) : POWERBAR_DEFAULT_POS.y;
     if (hasPos || typeof geo.w === 'number') {
       const seeded: FloatyWindowState = hasPos ? { x, y } : {};
       if (typeof geo.w === 'number') { seeded.w = w; seeded.h = h; }
@@ -12459,7 +12648,8 @@ export class GameUI {
     const w = parseInt(el.style.width) || 0;
     const h = parseInt(el.style.height) || 0;
     const windowId = this.optionOn('sideBySideVitals') ? VITALS_SIDE_BY_SIDE_WINDOW_ID : VITALS_STACKED_WINDOW_ID;
-    const geo = this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId);
+    if (this.windowSnap?.isDragging(windowId)) return;
+    const geo = this.windowSnap?.placeFor(windowId, w, h) ?? this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId);
     if (typeof geo.x === 'number' && typeof geo.y === 'number') {
       const x = Math.max(0, Math.min(Math.round(geo.x), this.hudLogicalWidth() - w));
       const y = Math.max(0, Math.min(Math.round(geo.y), this.hudLogicalHeight() - h));
@@ -12648,6 +12838,9 @@ export class GameUI {
         return { x: w > 0 && rect.width > 0 ? rect.width / w : 1, y: h > 0 && rect.height > 0 ? rect.height / h : 1 };
       },
       renderCoords: (canvas, text) => this.renderACTextToCanvas(canvas, text, AC_COLORS.white, 'center'),
+      snapDrag: () => beginSnapDrag(this.windowSnap, RADAR_WINDOW_ID),
+      onResize: (r) => this.windowSnap?.adjustResize(RADAR_WINDOW_ID, r) ?? null,
+      onDragAborted: () => this.replaceAfterAbortedDrag(),
     });
     this.squareRadar = radar;
     this.radarContainer = radar.root;
@@ -13451,7 +13644,7 @@ export class GameUI {
       position: 'absolute',
       ...(tbHasPos
         ? { left: `${tbX}px`, top: `${tbY}px` }
-        : { right: '0px', bottom: '0px' }),   // authored bottom-right flush
+        : TOOLBAR_DEFAULT_ANCHOR),   // authored bottom-right flush
       width: `${TB_W}px`, height: `${tbH}px`,
       pointerEvents: 'auto',
       // VISUAL.4 — above the chat window (DAT root zLevel 0x2100006f el
@@ -16452,6 +16645,8 @@ export class GameUI {
           e.preventDefault();
           e.stopPropagation();
           const parent = this.hudContainer!;
+          // Window snapping: Main's pop-out has no window of its own (window 8 is the docked chat), so it never snaps.
+          const snap = beginSnapDrag(this.windowSnap, isMain ? -1 : def.windowId);
           const onMove = (me: MouseEvent) => {
             // Screen px → HUD design space (the HUD scales uniformly).
             const rect = parent.getBoundingClientRect();
@@ -16459,15 +16654,41 @@ export class GameUI {
             const sy = parent.offsetHeight > 0 ? rect.height / parent.offsetHeight : 1;
             // UIElement::MouseMoveElement @ 0045fe30 keeps the window on
             // screen: x ∈ [0, screenW − w], y ∈ [0, screenH − h].
+            const pw = parseInt(panelEl.style.width) || w, ph = parseInt(panelEl.style.height) || h;
             const at = clampWindowPosition(
               panelStartX + (me.clientX - startX) / (sx || 1), panelStartY + (me.clientY - startY) / (sy || 1),
-              parseInt(panelEl.style.width) || w, parseInt(panelEl.style.height) || h, this.hudLogicalWidth(), this.hudLogicalHeight());
+              pw, ph, this.hudLogicalWidth(), this.hudLogicalHeight());
             panelEl.style.left = `${at.x}px`;
             panelEl.style.top = `${at.y}px`;
+            snap?.move({ x: at.x, y: at.y, w: pw, h: ph }, me.altKey);
           };
-          const onUp = () => {
+          const stopWatching = snap ? watchDragAbort(document, () => abort()) : null;
+          const finish = () => {
             document.removeEventListener('mousemove', onMove);
             document.removeEventListener('mouseup', onUp);
+            stopWatching?.();
+          };
+          // Blur / pointer cancel: no drop, the window goes back to where the press found it.
+          const abort = () => {
+            finish();
+            snap?.cancel();
+            panelEl.style.left = `${panelStartX}px`;
+            panelEl.style.top = `${panelStartY}px`;
+            this.replaceAfterAbortedDrag();
+          };
+          const onUp = (ue: MouseEvent) => {
+            finish();
+            // The window left the HUD mid-drag (closed, re-rendered): nothing to drop or save.
+            if (snap && !panelEl.isConnected) { snap.cancel(); return; }
+            const moved = (parseInt(panelEl.style.left) || 0) !== panelStartX || (parseInt(panelEl.style.top) || 0) !== panelStartY;
+            const dropped = snap?.end({
+              x: parseInt(panelEl.style.left) || 0, y: parseInt(panelEl.style.top) || 0,
+              w: parseInt(panelEl.style.width) || w, h: parseInt(panelEl.style.height) || h,
+            }, ue.altKey, moved);
+            if (dropped) {
+              panelEl.style.left = `${Math.round(dropped.x)}px`;
+              panelEl.style.top = `${Math.round(dropped.y)}px`;
+            }
             // Persist final position (retail gmFloatyChatUI::MoveTo →
             // chat-window options 0x10000086/87).
             this.persistFloatyChatState(def.index);
@@ -21741,11 +21962,14 @@ export class GameUI {
     const sw = this.hudLogicalWidth(), sh = this.hudLogicalHeight();
     const place = (el: HTMLElement | null | undefined, windowId: number | null, minTop = 0): void => {
       if (!el || !el.style.left.endsWith('px') || !el.style.top.endsWith('px')) return;
-      const geo = windowId === null ? {} : (this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId));
-      const x0 = typeof geo.x === 'number' ? geo.x : parseInt(el.style.left, 10);
-      const y0 = typeof geo.y === 'number' ? geo.y : parseInt(el.style.top, 10);
+      // Window snapping: a window being dragged is not re-placed under the player's hand.
+      if (windowId !== null && this.windowSnap?.isDragging(windowId)) return;
       const w = parseInt(el.style.width, 10) || el.offsetWidth || 0;
       const h = parseInt(el.style.height, 10) || el.offsetHeight || 0;
+      const geo = windowId === null ? {}
+        : (this.windowSnap?.placeFor(windowId, w, h) ?? this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId));
+      const x0 = typeof geo.x === 'number' ? geo.x : parseInt(el.style.left, 10);
+      const y0 = typeof geo.y === 'number' ? geo.y : parseInt(el.style.top, 10);
       if (!Number.isFinite(x0) || !Number.isFinite(y0)) return;
       const clamped = clampWindowPosition(x0, y0, w, h, sw, sh);
       // The main chat window keeps its tab strip on screen (chat tabs): never above minTop.
@@ -21757,7 +21981,7 @@ export class GameUI {
     place(this.spellBarPanelEl, COMBAT_WINDOW.windowId);
     // The square radar keeps its own position (a stale left/top would put it back off screen on the next drag):
     // re-apply its persisted geometry clamped on the new screen, as place() does for the disc.
-    if (this.squareRadar) this.squareRadar.applyGeometry();
+    if (this.squareRadar) { if (!this.windowSnap?.isDragging(RADAR_WINDOW_ID)) this.squareRadar.applyGeometry(); }
     else place(this.radarContainer, RADAR_WINDOW_ID);
     place(this.indicatorsContainer, INDICATORS_WINDOW_ID);
     place(this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window'), TOOLBAR_WINDOW_ID);
@@ -31956,6 +32180,8 @@ export class GameUI {
         this.optionsSettings[TIPS_OPTION_KEY] = tipsEnabled();
         this.addToggleRow(content, TIPS_OPTION_LABEL, TIPS_OPTION_KEY, (on) => setTipsEnabled(on));
         this.addActionRow(content, TIPS_RESET_LABEL, () => resetTips());
+        // Window snapping: back to the default layout (the server-side record follows through the snap controller).
+        this.addActionRow(content, UI_LAYOUT_RESET_LABEL, () => this.windowSnap?.resetLayout());
         // Enhanced map: kept in its own store (dreamweave/map/enhancedMapSetting.ts), not in the shared options save.
         this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
         this.addToggleRow(content, MAP_OPTION_LABEL, MAP_OPTION_KEY, (on) => setEnhancedMapEnabled(on));

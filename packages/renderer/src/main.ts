@@ -242,6 +242,7 @@ import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
+import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
@@ -629,6 +630,8 @@ import { appearanceRoots, arrivalCellOf, queuedObjectRoots, worldSessionLive } f
 import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUME_PAGE_CAP_WINDOW_MS, RESUME_SILENT_AGAIN_WINDOW_MS } from './session/RetryPolicy.js';
 /** DreamWeave world pins session (dreamweave/pins); null until the connection is built. Later pin UI reads its store and sends through its feed. */
 let pinsSession: PinsSession | null = null;
+/** DreamWeave UI window snapping (dreamweave/ui/snap): the layout session, controller and guides; null off DreamWeave and until the connection is built. */
+let windowSnapWiring: WindowSnapWiring | null = null;
 /** The Pins panel (built on first use) and the per-character scope its window position is saved under. */
 let pinsPanel: PinsPanel | null = null;
 let pinsPanelScope = '';
@@ -6882,6 +6885,7 @@ async function main() {
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
     if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
+    if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
     questTrackerPanel.endSession(); questLogPanel.endSession();
@@ -9860,6 +9864,17 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
+  // DreamWeave UI window snapping (dreamweave/ui/snap): the saved window layout, requested at PlayerDescription and
+  // LoginComplete. The session end cancels a held save before it can reach the next character.
+  if (isDreamWeave()) {
+    windowSnapWiring = wireWindowSnap({
+      gameUI,
+      hudContainer: gameUI['hudContainer'],
+      send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+      log: (text) => console.warn(`[AC] ${text}`),
+    });
+  }
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') windowSnapWiring?.onConnectionEvent(e as { type: string }); });
   // DreamWeave world pins: the add-pin popover host, its three entry points and the map pins (dreamweave/pins/).
   if (isDreamWeave()) {
     const session = pinsSession;
@@ -9981,6 +9996,7 @@ async function main() {
       if (isDreamWeave()) questStatusFeed.subscribeOnce();
       questTrackerSession.onLoginComplete();
       if (isDreamWeave()) pinsSession?.onLoginComplete();
+      if (isDreamWeave()) windowSnapWiring?.onLoginComplete(); // window snap layout: asked again in case PlayerDescription's request was dropped
       if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
       commandList.onLoginComplete();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
@@ -12279,6 +12295,7 @@ async function main() {
           // of login setup; windows fall back to their defaults.
           console.error('[PlayerDesc] Restoring the saved window layout failed — using defaults:', err);
         }
+        if (isDreamWeave()) windowSnapWiring?.onPlayerDescription(); // window snap layout: the earliest world-state point to ask for it
         if (desc.gameplayOptions) {
           console.log(`[PlayerDesc] Restored chat-window options for ${desc.gameplayOptions.chatWindows.size} window(s) from server`);
         }
@@ -20739,6 +20756,7 @@ async function main() {
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
           questTrackerSession.onEvent(event as { type: string; data?: unknown }); // quest tracker
           if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
+          if (isDreamWeave()) windowSnapWiring?.onConnectionEvent(event as { type: string; data?: unknown }); // window snap layout reply
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
           commandList.onEvent(event as { type: string; data?: unknown }); // the chat popup's server command list
           if (gameMsg && gameMsg.type !== 'event') {
