@@ -1,4 +1,4 @@
-/** DreamWeave world pins: placing from the map panel (right-click) and from coordinates in chat, and drawing pins on the map. */
+/** DreamWeave world pins: placing from coordinates in chat (the map's click is in verify-dreamweave-pins-map-popover.ts), and drawing pins on the map. */
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { MAP_MARKER_AREA, MAP_MARKER_AREA_1999, placeMarkerOnMap } from '../packages/renderer/src/ui/MapMarkers.js';

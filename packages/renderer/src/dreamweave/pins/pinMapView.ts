@@ -3,7 +3,7 @@
  * that opens the add-pin popover. Pure helpers plus one small source: the entry point is
  * `openMapPopover(gid, at)`, called from a host that has already decided the click is not a teleport.
  */
-import { gidToLcoord, mapCoordinateText, mapCoordsOfCell } from '../../ui/MapMarkers.js';
+import { getOutsideLcoord, gidToLcoord, mapCoordinateText, mapCoordsOfCell } from '../../ui/MapMarkers.js';
 import { houseToMapHouse } from '../map/mapCells.js';
 import type { MapPin } from '../map/MapView.js';
 import { PIN_COLORS } from './pinPlacement.js';
@@ -18,15 +18,16 @@ export const MAP_PIN_ANCHOR_PX = 8;
 const round1 = (v: number): number => Math.round(v * 10) / 10 + 0;
 
 /**
- * The pins a map draws, in slot order: not Hidden, not in another realm, and outdoors (an indoor pin has no spot on the
- * world map). The server marks OtherRealm itself, so no viewer realm is needed here. A pin sits on its landscape
+ * The pins a map draws, in slot order: not Hidden and not in another realm. An indoor pin draws at its landblock's outdoor
+ * cell under its position; one with no such cell is skipped. The server marks OtherRealm itself, so no viewer realm is needed here. A pin sits on its landscape
  * cell's centre; the colour is the slot's.
  */
 export function pinsToMapPins(entries: readonly PinEntry[]): MapPin[] {
   const out: MapPin[] = [];
   for (const e of entries) {
-    if (e.flags & (PinFlag.Hidden | PinFlag.Indoor | PinFlag.OtherRealm)) continue;
-    const l = gidToLcoord(e.cellId);
+    if (e.flags & (PinFlag.Hidden | PinFlag.OtherRealm)) continue;
+    // An indoor cell id is no landscape cell: it sits at its landblock's outdoor cell under (x, y), a building at its spot.
+    const l = gidToLcoord(e.cellId) ?? getOutsideLcoord({ cell: e.cellId, x: e.x, y: e.y });
     if (!l) continue;
     out.push({ cell: houseToMapHouse(l.x, l.y), color: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!, label: e.label });
   }

@@ -726,12 +726,13 @@ describe('world pins on the pop-out map', () => {
     expect(place.eastWest).toBe(33.6);
   });
 
-  it('worldMapWindow_click_whenTeleportAllowed_noPopover', async () => {
-    const f = fx = fixture({ teleportAllowed: () => true, pinAtCell: (gid, at) => openMapPopover(gid, at) });
+  it('worldMapWindow_click_admin_opensPopover', async () => {
+    // The window has no teleport: a PSR's click opens the popover like any player's.
+    const f = fx = fixture({ pinAtCell: (gid, at) => openMapPopover(gid, at) });
     f.win.open();
     await settle();
     clickAt(f, 300, 200);
-    expect(open).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('worldMapWindow_click_dragNoPopover', async () => {
@@ -744,15 +745,15 @@ describe('world pins on the pop-out map', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('cursor_pin_onlyWhenTeleportNotAllowed (pop-out)', async () => {
-    const allowed = { v: false };
-    const f = fx = fixture({ pinCursor: () => !allowed.v });
+  it('cursor_pin_followsPinsEnabled (pop-out), whatever the teleport permission', async () => {
+    const pinsOn = { v: true };
+    const f = fx = fixture({ pinCursor: () => pinsOn.v });
     f.win.open();
     await settle();
     const c = f.win.mapView!.canvas;
     c.dispatchEvent(new domWindow.Event('pointerenter'));
     expect(c.style.cursor).toBe(PIN_CURSOR);
-    allowed.v = true;
+    pinsOn.v = false;
     c.dispatchEvent(new domWindow.Event('pointerenter'));
     expect(c.style.cursor).toBe('grab');
   });

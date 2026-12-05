@@ -115,12 +115,11 @@ export interface WorldMapWindowDeps {
   viewDeps?: Partial<Pick<MapViewDeps, 'makeCanvas' | 'now' | 'raf' | 'caf' | 'dpr'>>;
   document?: Document;
   /**
-   * DreamWeave world pins. A click on the map calls `pinAtCell` unless `teleportAllowed()` is true (the window has no
-   * teleport of its own: a user who can teleport gets neither the popover nor the pin cursor here).
+   * DreamWeave world pins. A click on the map calls `pinAtCell`, for everyone: the window has no teleport of its own,
+   * so a user who can teleport elsewhere gets the popover and the pin cursor here too.
    */
-  teleportAllowed?: () => boolean;
   pinAtCell?: (gid: number, at: { clientX: number; clientY: number }) => void;
-  /** True while the map shows the pin cursor (DreamWeave, pins on, no teleport). Asked when the pointer enters the map. */
+  /** True while the map shows the pin cursor (DreamWeave, pins on). Asked when the pointer enters the map. */
   pinCursor?: () => boolean;
   /** The pins to draw now, read when the window opens; later changes arrive through setPins. */
   pins?: () => readonly MapPin[];
@@ -194,7 +193,7 @@ export class WorldMapWindow {
     view.callbacks = {
       onHover: (text) => this.showTip(text),
       onClickCell: (gid, at) => {
-        if (gid === null || d.teleportAllowed?.()) return;
+        if (gid === null) return;
         d.pinAtCell?.(gid, at);
       },
       onViewChange: (v) => this.syncView(v),

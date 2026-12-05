@@ -46,8 +46,16 @@ describe('pinsToMapPins', () => {
     expect(pins[0]!.cell).toEqual({ x: 1356.5, y: 2039.5 - 1440 });
   });
 
-  it('skips an indoor pin and a cell id that is no outdoor cell', () => {
-    expect(pinsToMapPins([entry({ flags: PinFlag.Indoor }), entry({ cellId: 0x01d90105 })])).toEqual([]);
+  it('draws an indoor pin at its landblock\'s outdoor cell under (x, y), and skips one with no outdoor cell', () => {
+    // landblock 0xa9b4, an EnvCell id: x 100 m -> 4th cell east, y 100 m -> 4th cell north of the block origin
+    const indoor = entry({ flags: PinFlag.Indoor, cellId: 0xa9b40105, x: 100, y: 100, label: 'Inn' });
+    const pins = pinsToMapPins([indoor]);
+    expect(pins).toHaveLength(1);
+    expect(pins[0]!.label).toBe('Inn');
+    expect(pins[0]!.cell).toEqual({ x: 0xa9 * 8 + 4 + 0.5, y: 2039.5 - (0xb4 * 8 + 4) });
+    // no landblock owns it: skipped, never drawn at a guess
+    expect(pinsToMapPins([entry({ flags: PinFlag.Indoor, cellId: 0 })])).toEqual([]);
+    expect(pinsToMapPins([entry({ cellId: 0 })])).toEqual([]);
   });
 });
 
@@ -55,7 +63,7 @@ describe('the place a map click names', () => {
   it('names the cell centre in AC form, one decimal, S and W below zero', () => {
     expect(pinPlaceOfGid(lcoordToGid(1352, 1440))).toEqual({ northSouth: 42.1, eastWest: 33.3, label: '42.1N, 33.3E' });
     expect(pinPlaceOfGid(lcoordToGid(500, 600))).toEqual({ northSouth: -41.9, eastWest: -51.9, label: '41.9S, 51.9W' });
-    expect(pinPlaceOfGid(0x01d90105)).toBeNull(); // an indoor cell has no map spot
+    expect(pinPlaceOfGid(0xa9b40105)).toBeNull(); // an indoor cell id has no cell centre of its own
     expect(pinPlaceOfCoords(42.14, -33.66).label).toBe('42.1N, 33.7W');
   });
 

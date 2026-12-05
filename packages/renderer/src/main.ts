@@ -7318,10 +7318,9 @@ async function main() {
     era: () => activeEra.id,
     textureUrl: (id) => gameUI['getTexURL'](id), houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
     register: (fn) => gameUI.registerWorldMap(fn),
-    // World pins: a click opens the add-pin popover unless the user can teleport.
-    teleportAllowed: () => !!gameUI.mapTeleportAllowed?.(),
+    // World pins: a click opens the add-pin popover (this window has no teleport, so a PSR gets it too).
     pinAtCell: (gid, at) => { if (isDreamWeave() && pinsSession?.store.enabled) openMapPopover(gid, at); },
-    pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled && !gameUI.mapTeleportAllowed?.(),
+    pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled,
     pins: () => mapPinSource?.pins ?? [],
   });
 
@@ -9775,7 +9774,7 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
-  // DreamWeave world pins: the map panel's right-click, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
+  // DreamWeave world pins: the map's add-pin popover host, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
   if (isDreamWeave()) {
     const session = pinsSession;
     gameUI.pinsMap = {
