@@ -6,26 +6,27 @@ is owner-only.
 
 Owner exception, 2026-12-04: this is world data (it is rendered from `cell.dat`), which the hard rule otherwise
 forbids hosting. The owner approved this single set, hosted the way the chargen set is (see `docs/chargen-set.md`).
-Nothing else from `cell.dat` or `portal.dat` is hosted, and the client requests the set only after the player's dat
-consent, like every other game-data request (CLAUDE.md hard rules).
+The exception is recorded in the world map exception under CLAUDE.md "Hard rules". Nothing else from `cell.dat` or
+`portal.dat` is hosted, and the client requests the set only after the player's dat consent, like every other
+game-data request.
 
 ## What it is
 
-- One full picture, JPEG, about 3.7 MB, 2 px per landscape cell (4080 x 4080), plus an overview a quarter of that size a
-  side, about 0.3 MB.
+- One full picture, JPEG, about 3.7 MB, 2 px per landscape cell (4080 x 4080), plus a 1020 px overview, about 0.3 MB.
 - Rendered from the pinned `cell.dat` and `portal.dat` (`DAT_PINS` in `packages/renderer/src/dreamweave/files/pins.ts`)
-  by `npm run world-map` (`tools/build-world-map.ts`) [?] the tool name is pending the parallel build task; confirm
-  against `package.json` before relying on it.
+  by `npm run world-map` (`tools/build-world-map.ts`). A run measured 13.6 s.
 - The wire format (the contract) is `packages/renderer/src/dreamweave/map/worldMapFormat.ts`.
 
 ## Regenerate and upload (owner)
 
 ```
-npm run world-map -- --cell /path/to/client_cell_1.dat --portal /path/to/client_portal.dat --out /path/outside/the/repo   # [?] flags pending the tool
+npm run world-map -- --dats /path/to/dat/dir --out /path/outside/the/repo
 ```
 
-- The inputs must be the pinned end-of-retail files; the tool refuses any other file.
-- `--out` must be outside this repository and outside any git work tree. The tool writes `<out>/worldmap/v1/`.
+- The inputs must be the pinned end-of-retail files; the tool refuses any DAT whose full SHA-256 does not match
+  `DAT_PINS`.
+- `--out` must be outside any git work tree; the tool refuses otherwise. It writes `<out>/worldmap/v1/<sha>.jpg` (the
+  full image and the overview) and `pointer.json`.
 - Upload the `<sha256>.jpg` files first and `pointer.json` last, so a reader never sees a pointer naming an image that
   is not there yet. A new set never overwrites an old image (names are content hashes). Copy the tree to the web host's
   directory that is served at `/worldmap/v1/` (the same mount mechanism the chargen set uses; the compose file that
@@ -48,19 +49,22 @@ Every image name is the lower-case hex SHA-256 of the stored JPEG bytes. The rea
 | `worldmap/v1/pointer.json` | `no-cache` |
 | `worldmap/v1/*.jpg` | `public, max-age=31536000, immutable` |
 
-These headers are in `deploy/web/Caddyfile`. Serve the JPEGs as `image/jpeg` with no `Content-Encoding`. The CSP
+These headers are in `deploy/web/Caddyfile`. They cover only the default `/worldmap/v1/` mount: a non-default prefix
+(for example `/maps/worldmap/v1/`) needs its own header lines. Never put the set under `/assets/`, because `/assets/*`
+is immutable and `pointer.json` would be cached for a year. A missing `.jpg` 404 may inherit the immutable header, as
+chargen's does; uploading the images before `pointer.json` avoids it. Serve the JPEGs as `image/jpeg` with no `Content-Encoding`. The CSP
 (`deploy/web/entrypoint.sh`) needs no change: a same-origin path is covered by `'self'` in both `img-src` and
 `connect-src`.
 
 ## Configuration
 
 - config.json key `worldMapUrl`: a same-origin path ending `/worldmap/v1/` (for example `/worldmap/v1/` or
-  `/assets/worldmap/v1/`). DreamWeave edition only, ignored elsewhere. Absent = `/worldmap/v1/` on the page's own origin.
+  `/maps/worldmap/v1/`). DreamWeave edition only, ignored elsewhere. Absent = `/worldmap/v1/` on the page's own origin.
 - Set it with the env var `ACJS_WORLD_MAP_URL`, or `"worldMapUrl"` in a `deploy/web/env/*.json` file. The pattern is
   `WORLD_MAP_PATH` in `packages/renderer/src/config/RuntimeConfig.ts`, enforced identically by `entrypoint.sh` and
   `tools/lib/web-release.mjs`.
 - `worldMapUrl` is the full set directory, like `chargenSetUrl`. The client passes `worldMapBaseUrl(worldMapUrl)` (the
-  directory above `worldmap/v1/`, `/` when absent) to `pointerUrl(base)` and `imageUrl(base, hash)` in `worldMapFormat.ts`,
+  directory above `worldmap/v1/`, `/` when absent) to `pointerUrl(base)` and `imageUrl(hash, base)` in `worldMapFormat.ts`,
   which append `worldmap/v1/...` themselves.
 
 ## Checks

@@ -899,7 +899,7 @@ describe('model: skills and look', () => {
 
 describe('runtime config: worldMapUrl', () => {
   it('only a same-origin path ending worldmap/v1/, only in the DreamWeave edition', () => {
-    const ok = ['/worldmap/v1/', '/assets/worldmap/v1/'];
+    const ok = ['/worldmap/v1/', '/maps/worldmap/v1/'];
     const bad = ['https://x.example/worldmap/v1/', '//x.example/worldmap/v1/', '/worldmap/v1', '/worldmap/v2/', '/chargen/v1/', '/a b/worldmap/v1/', '/a\tb/worldmap/v1/', '/a"/worldmap/v1/', '/a\\b/worldmap/v1/', '/x;/worldmap/v1/', 'worldmap/v1/'];
     for (const v of ok) {
       expect(WORLD_MAP_PATH.test(v), v).toBe(true);
@@ -916,7 +916,7 @@ describe('runtime config: worldMapUrl', () => {
     expect(worldMapBaseUrl(undefined)).toBe('/');
     expect(worldMapBaseUrl(null)).toBe('/');
     expect(worldMapBaseUrl('/worldmap/v1/')).toBe('/');
-    expect(worldMapBaseUrl('/assets/worldmap/v1/')).toBe('/assets/');
+    expect(worldMapBaseUrl('/maps/worldmap/v1/')).toBe('/maps/');
   });
 });
 

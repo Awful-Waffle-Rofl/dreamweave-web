@@ -16,8 +16,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { buildConfig, buildCsp, DREAMWEAVE_CONNECT_EXTRA, CHARGEN_CATALOG_HTTPS as RELEASE_HTTPS, CHARGEN_CATALOG_PATH as RELEASE_PATH } from '../tools/lib/web-release.mjs';
-import { resolveRuntimeConfig, datSetForEra, DEV_RUNTIME_CONFIG, CHARGEN_CATALOG_HTTPS, CHARGEN_CATALOG_PATH } from '../packages/renderer/src/config/RuntimeConfig.js';
+import { buildConfig, buildCsp, DREAMWEAVE_CONNECT_EXTRA, CHARGEN_CATALOG_HTTPS as RELEASE_HTTPS, CHARGEN_CATALOG_PATH as RELEASE_PATH, WORLD_MAP_PATH as RELEASE_WORLD_MAP } from '../tools/lib/web-release.mjs';
+import { resolveRuntimeConfig, datSetForEra, DEV_RUNTIME_CONFIG, CHARGEN_CATALOG_HTTPS, CHARGEN_CATALOG_PATH, WORLD_MAP_PATH } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { automationAllowed, brandText, bridgeEventAllowed, isDreamWeave, resetEdition, resolveEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { brandKit } from '../packages/renderer/src/dreamweave/brandKit.js';
 import { DREAMWEAVE_WORLD_NAME, dreamweaveDirectory, loadDirectoryFor } from '../packages/renderer/src/dreamweave/world.js';
@@ -236,14 +236,18 @@ describe('the DreamWeave CSP', () => {
 
     it('the world map path: absent by default; written from ACJS_WORLD_MAP_URL, identical to the static release; a bad path is refused', () => {
       expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('worldMapUrl');
-      const on = run({ ACJS_ENV: 'dreamweave', ACJS_WORLD_MAP_URL: '/assets/worldmap/v1/' }).config;
-      expect(on.worldMapUrl).toBe('/assets/worldmap/v1/');
-      expect(on).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), worldMapUrl: '/assets/worldmap/v1/' }));
-      expect(resolveRuntimeConfig(on, '', false).worldMapUrl).toBe('/assets/worldmap/v1/');
-      for (const bad of ['https://x.example/worldmap/v1/', '//x.example/worldmap/v1/', '/worldmap/v1', '/chargen/v1/', '/a b/worldmap/v1/', '/x;/worldmap/v1/', '/a"/worldmap/v1/']) {
+      const on = run({ ACJS_ENV: 'dreamweave', ACJS_WORLD_MAP_URL: '/maps/worldmap/v1/' }).config;
+      expect(on.worldMapUrl).toBe('/maps/worldmap/v1/');
+      expect(on).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), worldMapUrl: '/maps/worldmap/v1/' }));
+      expect(resolveRuntimeConfig(on, '', false).worldMapUrl).toBe('/maps/worldmap/v1/');
+      for (const bad of ['https://x.example/worldmap/v1/', '//x.example/worldmap/v1/', '/worldmap/v1', '/chargen/v1/', '/a b/worldmap/v1/', '/x;/worldmap/v1/', '/a"/worldmap/v1/', '/a\\b/worldmap/v1/', '/a\tb/worldmap/v1/']) {
         expect(() => run({ ACJS_ENV: 'dreamweave', ACJS_WORLD_MAP_URL: bad }), bad).toThrow();
         expect(() => buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', worldMapUrl: bad }), bad).toThrow();
       }
+    });
+
+    it('the world map path pattern is the same in the static release and the runtime config', () => {
+      expect(RELEASE_WORLD_MAP.source).toBe(WORLD_MAP_PATH.source);
     });
 
     it('an unknown ACJS_ENV is refused', () => {
