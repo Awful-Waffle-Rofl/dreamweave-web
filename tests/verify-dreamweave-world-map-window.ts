@@ -11,7 +11,7 @@ import {
   WorldMapWindow, clampWorldMapGeometry, loadWorldMapSaved, resizeFromBottomRight, scaleToSlider, sliderToScale,
   worldMapStorageKey, WORLD_MAP_MIN_H, WORLD_MAP_MIN_W, type WorldMapWindowDeps,
 } from '../packages/renderer/src/dreamweave/map/WorldMapWindow.ts';
-import { installWorldMap, houseToMapHouse, worldToMapCell } from '../packages/renderer/src/dreamweave/map/worldMapHost.ts';
+import { installWorldMap, worldMapHouse, hudDesignScale, worldMapSessionEnd } from '../packages/renderer/src/dreamweave/map/worldMapHost.ts';
 import { WorldMapImageStore } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
 import { imageUrl, pointerUrl, serializeWorldMapPointer, type WorldMapPointer } from '../packages/renderer/src/dreamweave/map/worldMapFormat.ts';
 import { coordsToCell } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
@@ -22,6 +22,7 @@ import { EOR_ERA_ID } from '../packages/renderer/src/era/EraProfiles.ts';
 import { dispatchGameAction, type ActionHost } from '../packages/renderer/src/input/ActionDispatch.ts';
 import { routeGameKeyDown } from '../packages/renderer/src/input/GameKeyDown.ts';
 import { isKeyboardField } from '../packages/renderer/src/input/BrowserDefaults.ts';
+import { MapView } from '../packages/renderer/src/dreamweave/map/MapView.ts';
 import { WORLD_MAP_ACTION } from '../packages/renderer/src/input/KeybindClientActions.ts';
 import { ACT } from '../packages/renderer/src/input/KeybindDefaults.ts';
 import { loadEraKeybinds } from '../packages/renderer/src/input/EraKeymaps.ts';
@@ -352,7 +353,7 @@ describe('layers and zoom', () => {
 });
 
 describe('keyboard isolation of the search field', () => {
-  it('typed keys stop at the field: no game handler sees them, and the router answers "text"', async () => {
+  it('typed keys stop at the field (keyup excepted): no game handler sees them, and the router answers "text"', async () => {
     const f = fx = fixture();
     f.win.open();
     await settle();
@@ -372,7 +373,9 @@ describe('keyboard isolation of the search field', () => {
     doc.removeEventListener('keydown', spy);
     doc.removeEventListener('keyup', spy);
     doc.removeEventListener('keypress', spy);
-    expect(seen).toEqual([]);
+    // keydown and keypress stop at the field; keyup reaches the document, so a movement key released while the
+    // field has focus still ends the run.
+    expect(seen).toEqual(['keyup']);
     const dispatched: number[] = [];
     const route = routeGameKeyDown({ code: 'KeyW', repeat: false }, {
       textFocused: () => isKeyboardField(doc.activeElement), automationHotkey: () => false, syncMaps: () => undefined,
@@ -438,6 +441,96 @@ describe('close leaves nothing behind', () => {
   });
 });
 
+describe('review fixes: pose, house, close, scale', () => {
+  it('opening indoors with a stored indoor pose gives outside=false: no marker, no follow, no lock', async () => {
+    const f = fx = fixture();
+    const poses: boolean[][] = [];
+    const orig = MapView.prototype.setPlayerPose;
+    const spy = vi.spyOn(MapView.prototype, 'setPlayerPose').mockImplementation(function (this: MapView, x: number, y: number, h: number, outside: boolean) {
+      poses.push([outside]);
+      return orig.call(this, x, y, h, outside);
+    });
+    try {
+      f.win.setPlayerPose(1000, 1000, 0.5, false);
+      f.win.open();
+      await settle();
+      expect(poses).toEqual([[false]]);
+      expect(q(f, '[data-world-map-at]').textContent).toBe('-');
+      q<HTMLButtonElement>(f, '[data-world-map-lock]').click();
+      expect(f.win.mapView!.getView().locked).toBe(false); // an indoor pose cannot be locked to
+      const before = f.win.mapView!.getView();
+      f.win.setPlayerPose(1200, 1200, 0.5, false);
+      expect(f.win.mapView!.getView()).toEqual(before); // and the view does not follow it
+    } finally { spy.mockRestore(); }
+  });
+
+  it('close deactivates the view before disposing it', async () => {
+    const f = fx = fixture();
+    f.win.open();
+    await settle();
+    const order: string[] = [];
+    const view = f.win.mapView!;
+    const a = vi.spyOn(view, 'setActive').mockImplementation((on: boolean) => { order.push(`active:${on}`); });
+    const d = vi.spyOn(view, 'dispose').mockImplementation(() => { order.push('dispose'); });
+    f.win.close();
+    expect(order).toEqual(['active:false', 'dispose']);
+    a.mockRestore();
+    d.mockRestore();
+    view.dispose();
+  });
+
+  it('setPlayerPose while closed does no layout, no draw and no DOM work', () => {
+    let rafs = 0;
+    const f = fx = fixture({ viewDeps: { raf: () => { rafs++; return 1; }, caf: () => undefined, dpr: 1 } });
+    const doc = domWindow.document as Document;
+    let created = 0;
+    const orig = doc.createElement.bind(doc);
+    doc.createElement = ((...a: Parameters<typeof orig>) => { created++; return orig(...a); }) as typeof doc.createElement;
+    const kids = f.parent.childElementCount;
+    try {
+      for (let i = 0; i < 50; i++) f.win.setPlayerPose(1000 + i, 1000, 0, true);
+    } finally { doc.createElement = orig; }
+    expect(created).toBe(0);
+    expect(rafs).toBe(0);
+    expect(f.parent.childElementCount).toBe(kids);
+    expect(f.win.element).toBeNull();
+    expect(f.win.mapView).toBeNull();
+  });
+
+  it('a null house reaches the MapView while open', async () => {
+    const f = fx = fixture();
+    f.win.open();
+    await settle();
+    const spy = vi.spyOn(f.win.mapView!, 'setHouse');
+    f.win.setHouse({ cell: { x: 10.5, y: 10.5 }, iconId: 1 });
+    f.win.setHouse(null);
+    expect(spy.mock.calls.map((c) => c[0])).toEqual([{ cell: { x: 10.5, y: 10.5 }, iconId: 1 }, null]);
+    expect(f.win.currentHouse).toBeNull();
+  });
+
+  it('a drag at HUD scale 0.5 moves the window by client px / 0.5 design px', () => {
+    const f = fx = fixture({ pointerScale: () => ({ x: 0.5, y: 0.5 }) });
+    f.storage.setItem(worldMapStorageKey('acct:Hero'), JSON.stringify({ x: 100, y: 100, w: 500, h: 400 }));
+    f.win.open();
+    mouse('pointerdown', 300, 200, q(f, '[data-world-map-title]'));
+    mouse('pointermove', 330, 220);
+    expect(f.win.geometry).toMatchObject({ x: 160, y: 140 });
+    mouse('pointerup', 330, 220);
+    mouse('pointerdown', 400, 400, q(f, '[data-world-map-grip]'));
+    mouse('pointermove', 420, 410);
+    expect(f.win.geometry).toMatchObject({ w: 540, h: 420 });
+    mouse('pointerup', 420, 410);
+  });
+
+  it('the house label reaches the MapView', async () => {
+    const seen: Array<(() => string) | undefined> = [];
+    const f = fx = fixture({ houseLabel: () => 'Your House' });
+    f.win.open();
+    seen.push((f.win.mapView as unknown as { deps: { houseLabel?: () => string } }).deps.houseLabel);
+    expect(seen[0]?.()).toBe('Your House');
+  });
+});
+
 describe('Map unavailable', () => {
   it('shows the message and Retry, and Retry calls store.retry() and recovers', async () => {
     const f = fx = fixture({}, { pointerOk: false });
@@ -467,7 +560,7 @@ describe('host glue', () => {
       domWindow.document.body.appendChild(parent);
       const win = installWorldMap({
         parent, storage: store, scope: () => 's', screen: () => ({ w: 1024, h: 768 }), era: () => era,
-        worldMapUrl: () => undefined, textureUrl: () => null, register: (fn) => { toggle = fn; },
+        textureUrl: () => null, houseLabel: () => 'Your House', register: (fn) => { toggle = fn; },
         viewDeps: { raf: () => 1, caf: () => undefined, dpr: 1 }, document: domWindow.document,
       });
       return { win, toggle: () => toggle!(), parent };
@@ -497,13 +590,36 @@ describe('host glue', () => {
     }
   });
 
-  it('the feeds: world metres to cell space, and a house to its outdoor cell centre (an apartment to none)', () => {
-    expect(worldToMapCell(24 * 1020.5, 24 * 1019.5)).toEqual({ x: 1020.5, y: 2040 - 1019.5 });
-    expect(houseToMapHouse(4, { cell: 0xa9b40019, x: 10, y: 10 })).toBeNull();
-    expect(houseToMapHouse(1, null)).toBeNull();
-    const h = houseToMapHouse(1, { cell: 0xa9b40019, x: 10, y: 10 })!;
+  it('a house maps to its outdoor cell centre in view cells (an apartment or no position to none)', () => {
+    expect(worldMapHouse(4, { cell: 0xa9b40019, x: 10, y: 10 })).toBeNull();
+    expect(worldMapHouse(1, null)).toBeNull();
+    const h = worldMapHouse(1, { cell: 0xa9b40019, x: 10, y: 10 })!;
     expect(h.cell.x % 1).toBe(0.5);
+    expect(h.cell.y % 1).toBe(0.5);
     expect(h.iconId).toBe(0x06004d11);
+  });
+
+  it('hudDesignScale is GameUI designScale: client px per design px, 1 for an unsized HUD', () => {
+    expect(hudDesignScale({ offsetWidth: 800, offsetHeight: 600, getBoundingClientRect: () => ({ width: 400, height: 300 }) as DOMRect })).toEqual({ x: 0.5, y: 0.5 });
+    expect(hudDesignScale({ offsetWidth: 0, offsetHeight: 0, getBoundingClientRect: () => ({ width: 0, height: 0 }) as DOMRect })).toEqual({ x: 1, y: 1 });
+  });
+
+  it('worldMapSessionEnd closes an open window and clears the house; it is safe on none and on a closed window', async () => {
+    worldMapSessionEnd(null);
+    const f = fx = fixture();
+    f.win.setHouse({ cell: { x: 5.5, y: 5.5 }, iconId: 1 });
+    f.win.open();
+    await settle();
+    const spy = vi.spyOn(f.win.mapView!, 'setHouse');
+    worldMapSessionEnd(f.win);
+    expect(f.win.isOpen).toBe(false);
+    expect(f.parent.querySelector('#hud-world-map')).toBeNull();
+    expect(f.store.refCount).toBe(0);
+    expect(f.win.currentHouse).toBeNull();
+    expect(spy).not.toHaveBeenCalled(); // already closed when the house was cleared: nothing to draw into
+    worldMapSessionEnd(f.win);
+    f.win.open();
+    expect(f.win.currentHouse).toBeNull();
   });
 
   it('GameUI.toggleWorldMap calls the registered function, and does nothing without one', () => {
