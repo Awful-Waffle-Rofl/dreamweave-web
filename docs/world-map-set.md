@@ -17,6 +17,18 @@ game-data request.
   by `npm run world-map` (`tools/build-world-map.ts`). A run measured 13.6 s.
 - The wire format (the contract) is `packages/renderer/src/dreamweave/map/worldMapFormat.ts`.
 
+## Bake versions
+
+`pointer.json` carries `bake`, the bake algorithm's version (`WORLD_MAP_BAKE_VERSION`).
+
+- 2 (2026-12-05): the world's outermost vertex ring copies its inward neighbour. In the DATs that ring is not sea
+  (type 11 on the west edge, types 6 and 11 on the south edge), so bake 1 left a one pixel land-coloured strip down the
+  west side of the picture and along its south side, a thin line inside the ocean, and the JPEG encoder spread faint
+  ringing over the 8 x 8 block holding it. A client keeps working with a bake-1 set: on load it repairs the west
+  columns 0-7 and the last block of rows (`worldMapEdge.ts`) by snapping every pixel near the sea colour to exactly the
+  sea colour, and giving a non-sea strip pixel its inward neighbour. That repair is APPROXIMATE (sea pixels land within
+  about 1 of the re-bake; a coast pixel within L1 40 of the sea colour is flattened to sea, and a strip pixel on a real coast stays approximate); only a re-bake and upload (owner) is exact.
+
 ## Regenerate and upload (owner)
 
 ```

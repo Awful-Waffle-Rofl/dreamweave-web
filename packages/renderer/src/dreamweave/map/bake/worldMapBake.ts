@@ -12,10 +12,13 @@
  * Geometry: image pixel (px, py) is north-up; landblock (0, 0) is the south-west
  * corner, so landblock row lby covers image rows up to FULL_SIZE - lby * 16.
  */
-import { FULL_SIZE, MAP_CELLS } from '../worldMapFormat.ts';
+import { FULL_SIZE, MAP_CELLS, SEA_RGB } from '../worldMapFormat.ts';
 
-/** Bumped on any visual change to the bake (any constant here, the tone, the source decoding). */
-export const WORLD_MAP_BAKE_VERSION = 1;
+/**
+ * Bumped on any visual change to the bake (any constant here, the tone, the source decoding).
+ * 2: the outermost terrain vertices of the world copy their inward neighbour (clampBoundaryTypes).
+ */
+export const WORLD_MAP_BAKE_VERSION = 2;
 /** Landblocks a side. */
 export const LANDBLOCKS = 255;
 /** Image pixels per landblock side: 8 cells x FULL_PX_PER_CELL (2). */
@@ -52,7 +55,7 @@ export const GRAIN_TILE = 64;
 export const GRAIN_AMPLITUDE = 0.15;
 
 // ---- water
-export const SEA_COLOR: readonly [number, number, number] = [46, 78, 92];
+export const SEA_COLOR: readonly [number, number, number] = SEA_RGB;
 export const FRESH_COLOR: readonly [number, number, number] = [60, 98, 110];
 export const WATER_EDGE_LO = 0.25;
 export const WATER_EDGE_HI = 0.75;
@@ -149,6 +152,23 @@ export function downscale(rgba: ArrayLike<number>, from: number, to: number): Ui
   return out;
 }
 
+/**
+ * The world's outermost vertex ring is not ocean in the DATs: on the west edge (landblock x = 0, vertex x = 0)
+ * 1895 of 2295 vertices are terrain type 11, on the south edge (landblock y = 0, vertex y = 0) 1900 of 2295 are
+ * types 6 and 11, while the ring just inside is sea. Drawn as land they left a one pixel parchment strip down the
+ * west side of the picture and along its south side. The ring only closes the terrain grid, so each boundary
+ * vertex takes its inward neighbour's type (rewrites `vt`, 81 types indexed x * 9 + y, in place).
+ */
+export function clampBoundaryTypes(vt: Uint8Array, lbx: number, lby: number): void {
+  const last = LANDBLOCKS - 1;
+  for (let k = 0; k < VERTS; k++) {
+    if (lbx === 0) vt[k] = vt[VERTS + k];
+    if (lbx === last) vt[(VERTS - 1) * VERTS + k] = vt[(VERTS - 2) * VERTS + k];
+    if (lby === 0) vt[k * VERTS] = vt[k * VERTS + 1];
+    if (lby === last) vt[k * VERTS + VERTS - 1] = vt[k * VERTS + VERTS - 2];
+  }
+}
+
 const smoothstep = (a: number, b: number, x: number): number => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -202,6 +222,7 @@ export function bakeWorldMap(src: WorldMapSource): Uint8ClampedArray {
       for (let i = 0; i < 81; i++) Hh[i] = src.heightTable[lb.heights[i] & 255] ?? 0;
       const vt = new Uint8Array(81), vroad = new Uint8Array(81);
       for (let i = 0; i < 81; i++) { vt[i] = (T[i] >> 2) & 31; vroad[i] = (T[i] & 3) !== 0 ? 1 : 0; }
+      clampBoundaryTypes(vt, lbx, lby);
 
       for (let py = 0; py < PX_PER_LANDBLOCK; py++) {
         for (let px = 0; px < PX_PER_LANDBLOCK; px++) {
