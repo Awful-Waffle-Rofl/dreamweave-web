@@ -10657,6 +10657,9 @@ async function main() {
     // nonWorldRecords (declared with storedItemStash) keeps the CreateObject of each of those.
     const objectBlobGate = createObjectBlobGate({
       queue: pendingPlayScripts,
+      // BUG.released-object-revive-behind-gate - the gate asks before it queues (see reviveReleased below).
+      reviveReleased: (guid, instanceSequence) => reviveReleased(guid, instanceSequence),
+      forgetReleased: (guid, instanceSequence) => serverObjectManager?.forgetReleased(guid, instanceSequence),
       worldInstance: (guid) => {
         const o = serverObjectManager?.getObject(guid);
         return o ? o.instanceSequence : null;
@@ -10687,13 +10690,17 @@ async function main() {
      * sends no new CreateObject, so without this a fellow or monster moving
      * beside us stayed invisible until ACE forgot it (Claude Bulwark, 8 min
      * in Mountain Keep 0x01D2010C, 2026-10-17; ServerObjectManager.takeReleasedRecord).
+     * The object blob gate calls this (deps.reviveReleased) BEFORE it queues a
+     * message for a guid with no object: the handlers sit behind the gate, so
+     * a call from inside one is never reached for such a guid
+     * (BUG.released-object-revive-behind-gate).
      */
-    const reviveReleased = (guid: number): void => {
-      if (guid === aceCharGuid) return;
-      serverObjectManager?.reviveReleased(guid, (rec) => {
+    const reviveReleased = (guid: number, instanceSequence?: number): boolean => {
+      if (guid === aceCharGuid) return false;
+      return serverObjectManager?.reviveReleased(guid, (rec) => {
         console.log(`[AC] 0x${(rec.guid >>> 0).toString(16)} "${rec.name}" heard from again after the client let it go: re-made (the server still counts it as known)`);
         handleObjectCreateOrUpdate(rec, false);
-      });
+      }, instanceSequence) ?? false;
     };
     const handleObjectCreateOrUpdateInner = (data: CreateObjectData, isUpdate: boolean): void => {
         // ServerSaysContainID @ 0058be40 already listed it in one of our packs (GDLE's spawn order).
@@ -11243,7 +11250,6 @@ async function main() {
           }
           return; // don't move our mesh — camera follows playerWorldX/Z
         }
-        reviveReleased(data.guid);
         // BUG.ac1999-drop-not-shown — HandleReceivedPosition @ 00453fd0 (1999 @ 0x0040fb7d) →
         // MoveOrTeleport @ 00516330 (1999 @ 0x004337b0): a known object with no cell enters the
         // world at this position (a drop, a corpse's spilled contents), with no new CreateObject.
@@ -11304,7 +11310,6 @@ async function main() {
         // (GameUI onTeleportAnimationFinished → loginCompleteNotifier).
       },
       onMovementEvent: (data) => {
-        reviveReleased(data.guid);
         serverObjectManager!.handleMovementEvent(data);
       },
       onSetState: (data) => {
@@ -11312,7 +11317,6 @@ async function main() {
           applyPlayerPhysicsState(data.physicsState);
           return;
         }
-        reviveReleased(data.guid);
         serverObjectManager!.setPhysicsState(data.guid, data.physicsState, data.stateSequence);
         refreshHeldCopy(data.guid);
       },
@@ -11327,7 +11331,6 @@ async function main() {
           applyPlayerAppearance(data);
           return;
         }
-        reviveReleased(data.guid);
         const sd = worldStreamingDats;
         const target = sd ? serverObjectManager!.getObject(data.guid) : undefined;
         if (sd && target?.setupId) {
@@ -13849,7 +13852,6 @@ async function main() {
         // never changed: retail drops our own, as here.
         // ACE GameMessageVectorUpdate.cs.
         if (data.guid !== aceCharGuid) {
-          reviveReleased(data.guid);
           serverObjectManager?.applyVectorUpdate(
             data.guid, data.velocity.x, data.velocity.y, data.velocity.z,
             data.omega.x, data.omega.y, data.omega.z, data.vectorSequence,

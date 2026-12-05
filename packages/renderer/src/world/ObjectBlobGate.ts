@@ -23,6 +23,17 @@
  * sends a wielded item's ParentEvent before its CreateObject
  * (BUG.wielded-item-left-behind-on-teleport), and a DeleteObject racing a
  * CreateObject was lost, leaving the object in the world.
+ *
+ * BUG.released-object-revive-behind-gate - an object ObjectMaint let go of
+ * (25 s out of sight) is "no object" here too, so the gate would queue every
+ * later message for it, and ACE, which still counts it as known, sends no
+ * CreateObject to end the wait. Retail has no such case: ACE is not retail's
+ * server, and the retail queue would simply expire. So the gate asks the
+ * owner to re-make a released object BEFORE it decides (deps.reviveReleased),
+ * for the messages that mean the server still tracks it (position, movement,
+ * state, ObjDesc, vector, a ParentEvent's holder, a create's parent), and to
+ * forget the kept record for a DeleteObject. A revive inside the handler
+ * itself, after the gate, was unreachable for exactly these guids.
  */
 import type { ServerMessageHandlers } from '../network/ServerMessageHandler.js';
 
@@ -32,6 +43,24 @@ export const OBJECT_BLOB_HANDLERS = [
   'onObjDescEvent', 'onPickupEvent', 'onVectorUpdate',
 ] as const satisfies ReadonlyArray<keyof ServerMessageHandlers>;
 
+/**
+ * What the gate does with a message for a guid it has no object for, before it
+ * queues: `revive` re-makes an object ObjectMaint let go (the server still
+ * counts it as known); `forget` drops the kept record (the server deleted it).
+ * Absent: queue only (retail's behaviour).
+ */
+export type UnknownGuidAction = 'revive' | 'forget';
+
+/** Per handler: what a message for a guid with no object first does (see {@link UnknownGuidAction}). */
+const UNKNOWN_GUID_ACTION: Partial<Record<(typeof OBJECT_BLOB_HANDLERS)[number], UnknownGuidAction>> = {
+  onObjectDelete: 'forget',
+  onUpdatePosition: 'revive',
+  onMovementEvent: 'revive',
+  onSetState: 'revive',
+  onObjDescEvent: 'revive',
+  onVectorUpdate: 'revive',
+};
+
 export interface ObjectBlobGate {
   /**
    * Queue `replay` for `guid` and return true when the message cannot be
@@ -40,7 +69,7 @@ export interface ObjectBlobGate {
    * when the message names an older instance than the object
    * (NETBLOB_OLD_INSTANCE: dropped); false = apply it now.
    */
-  defer(guid: number, instanceSequence: number | undefined, replay: () => void): boolean;
+  defer(guid: number, instanceSequence: number | undefined, replay: () => void, onUnknown?: UnknownGuidAction): boolean;
   /**
    * HandleCreateObject @ 00454c80's first test: a CreateObject whose
    * PhysicsDesc parent is not known yet is queued ON THE PARENT, whole, and
@@ -59,8 +88,9 @@ export function gateObjectHandlers(handlers: ServerMessageHandlers, gate: Object
   for (const key of OBJECT_BLOB_HANDLERS) {
     const inner = handlers[key] as ((d: { guid: number; instanceSequence?: number }) => void) | undefined;
     if (!inner) continue;
+    const onUnknown = UNKNOWN_GUID_ACTION[key];
     const wrapped = (d: { guid: number; instanceSequence?: number }): void => {
-      if (gate.defer(d.guid, d.instanceSequence, () => wrapped(d))) return;
+      if (gate.defer(d.guid, d.instanceSequence, () => wrapped(d), onUnknown)) return;
       inner(d);
     };
     (out as Record<string, unknown>)[key] = wrapped;
@@ -71,7 +101,7 @@ export function gateObjectHandlers(handlers: ServerMessageHandlers, gate: Object
       // HandleParentEvent: the stamp is the HOLDER's instance (ACE
       // GameMessageParentEvent writes creature.Sequences ObjectInstance), so
       // the holder is checked with it; then the item need only exist.
-      if (gate.defer(d.creatureGuid, d.instanceSequence, () => wrappedParent(d))) return;
+      if (gate.defer(d.creatureGuid, d.instanceSequence, () => wrappedParent(d), 'revive')) return;
       if (gate.defer(d.wieldedGuid, undefined, () => wrappedParent(d))) return;
       parent(d);
     };
@@ -91,6 +121,16 @@ export interface ObjectBlobGateDeps {
   worldInstance(guid: number): number | undefined | null;
   /** True for an object the client knows without a world record (ourselves, our pack, an open chest's contents). */
   knownWithoutWorldRecord(guid: number): boolean;
+  /**
+   * Re-make an object ObjectMaint let go of (and the items it held) through the
+   * create path, so it has a world record again; true when one was made.
+   * `instanceSequence` is the message's stamp: one that differs from the kept
+   * record's (older, or newer and so waiting for its own create) re-makes
+   * nothing. Absent: no revive.
+   */
+  reviveReleased?(guid: number, instanceSequence?: number): boolean;
+  /** Drop the kept record of a released object (the server deleted it; an older instance's delete keeps it). Absent: nothing kept. */
+  forgetReleased?(guid: number, instanceSequence?: number): void;
   isNewer(a: number, b: number): boolean;
   now(): number;
   /** A message dropped as NETBLOB_OLD_INSTANCE (its stamp, the object's) — logged by the owner. */
@@ -102,13 +142,22 @@ export function createObjectBlobGate(deps: ObjectBlobGateDeps): ObjectBlobGate {
   return {
     deferUntilKnown: (guid, replay) => {
       if (deps.worldInstance(guid) !== null || deps.knownWithoutWorldRecord(guid)) return false;
+      // A create that names a released parent: the server still tracks it.
+      if (deps.reviveReleased?.(guid) && deps.worldInstance(guid) !== null) return false;
       deps.queue.queue(guid, replay, deps.now());
       return true;
     },
-    defer: (guid, instanceSequence, replay) => {
-      const instance = deps.worldInstance(guid);
+    defer: (guid, instanceSequence, replay, onUnknown) => {
+      let instance = deps.worldInstance(guid);
       if (instance === null) {
         if (deps.knownWithoutWorldRecord(guid)) return false;
+        // The delete itself still queues below, as retail's QueueBlobForObject does: only the kept record goes.
+        if (onUnknown === 'forget') deps.forgetReleased?.(guid, instanceSequence);
+        // The revive runs the create path, whose replay of what was queued
+        // for the guid comes first, so the order of arrival holds.
+        else if (onUnknown === 'revive' && deps.reviveReleased?.(guid, instanceSequence)) instance = deps.worldInstance(guid);
+      }
+      if (instance === null) {
         deps.queue.queue(guid, replay, deps.now());
         return true;
       }
