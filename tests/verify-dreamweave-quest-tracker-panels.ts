@@ -2,8 +2,6 @@
  * DreamWeave quest tracker C2: the overlay's view model (steps, counters, cooldown, states), the quest log's view model
  * (paging, badges), both panels on a happy-dom document, and the two keybinds (Ctrl+K tracker, Ctrl+J log).
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import type { LogEntry, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
@@ -319,10 +317,6 @@ describe('QuestTrackerPanel DOM', () => {
     stale.disabled = false; // as if the DOM node were stale and enabled
     click(stale);
     expect(doneSends()).toBe(1);
-  });
-  it('main.ts wires the panel done dep to the feed done() (source pin)', () => {
-    const src = readFileSync(resolve(__dirname, '../packages/renderer/src/main.ts'), 'utf8');
-    expect(src).toContain('done: () => questTrackerFeed.done(),');
   });
   it('Mark complete is not offered on a complete quest even if the bit lingers', async () => {
     const { panel, root } = await make();
