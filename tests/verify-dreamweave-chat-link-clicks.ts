@@ -20,7 +20,7 @@ import type { ACFont, FontCharDesc } from '../packages/dat-parser/src/file-types
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { CHAT_TAB_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import { coordLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
-import { CHAT_LINK_HOVER_CLASS, canvasPoint, chatLinkRects, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
+import { CHAT_LINK_HOVER_CLASS, canvasPoint, chatLinkRects, clientRect, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
 import { ChatMessageType } from '../packages/shared/src/enums/ChatMessageType.js';
 
 const DOM_GLOBALS = [
@@ -277,6 +277,20 @@ describe('chat links - canvas point', () => {
   });
 });
 
+describe('chat links - client rectangle', () => {
+  it('is the inverse of canvasPoint through the on-screen box (a half-size HUD, a full-size one, no layout)', () => {
+    const half = { left: 100, top: 50, width: 150, height: 5 };
+    expect(clientRect(half, 300, 10, { x: 40, y: 2, w: 60, h: 10 })).toEqual({ left: 120, top: 51, width: 30, height: 5 });
+    const full = { left: 100, top: 50, width: 300, height: 10 };
+    expect(clientRect(full, 300, 10, { x: 40, y: 2, w: 60, h: 10 })).toEqual({ left: 140, top: 52, width: 60, height: 10 });
+    expect(clientRect({ left: 0, top: 0, width: 0, height: 0 }, 300, 10, { x: 7, y: 3, w: 4, h: 5 })).toEqual({ left: 7, top: 3, width: 4, height: 5 });
+    // Round trip: a canvas point inside the rectangle maps to a client point inside the client rectangle, and back.
+    const rc = clientRect(half, 300, 10, { x: 40, y: 2, w: 60, h: 10 });
+    const back = canvasPoint(half, 300, 10, rc.left + rc.width / 2, rc.top + rc.height / 2);
+    expect(back).toEqual({ x: 70, y: 7 });
+  });
+});
+
 describe('chat links - coordinate matches', () => {
   it('links real pairs, however punctuated, but not one glued to a following letter or digit', () => {
     const values = (t: string): string[] => coordLinks(t).map((l) => l.value);
@@ -397,12 +411,37 @@ describe('chat links - coordinate clicks', () => {
     const row = rowOf(r.logOf('main'), 'meet at');
     const p = centre(row);
     const ev = clickAt(row, p.x, p.y, { shift: true });
-    expect(got).toEqual([{ value: '12.3N, 45.6E', coords: { ns: 12.3, ew: 45.6 }, modifiers: { shift: true, ctrl: false, alt: false, meta: false } }]);
+    const rect = chatLinkRects(row)![0];
+    // No layout in happy-dom (a zero box): the client rectangle is the canvas rectangle, 1:1.
+    expect(got).toEqual([{
+      value: '12.3N, 45.6E', coords: { ns: 12.3, ew: 45.6 }, modifiers: { shift: true, ctrl: false, alt: false, meta: false },
+      clientX: p.x, clientY: p.y, rect: { left: rect.x, top: rect.y, width: rect.w, height: rect.h },
+    }]);
     expect(ev.defaultPrevented).toBe(true);
     expect(r.entry().value).toBe(''); // a coordinate click does not touch the entry
     setChatCoordClickHandler(null);
     clickAt(row, p.x, p.y);
     expect(got).toHaveLength(1);
+  });
+
+  it('the hook gets the click position and the link\'s box in CLIENT pixels, mapped back through a scaled canvas box', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    const got: ChatCoordClick[] = [];
+    setChatCoordClickHandler((c) => got.push(c));
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
+    const row = rowOf(r.logOf('main'), 'meet at');
+    // A HUD scaled to half size: the canvas (wrap width x one 10 px row) is shown at half that size at (100, 50).
+    expect(row.height).toBe(10);
+    const shown = { left: 100, top: 50, width: row.width / 2, height: 5 };
+    row.getBoundingClientRect = () => ({ ...shown, right: shown.left + shown.width, bottom: 55, x: 100, y: 50, toJSON() {} }) as DOMRect;
+    const rect = chatLinkRects(row)![0];
+    // The pointer in the middle of the link: canvas (cx, 5) is client (100 + cx / 2, 50 + 5 / 2).
+    const cx = rect.x + rect.w / 2;
+    clickAt(row, 100 + cx / 2, 52.5);
+    expect(got).toHaveLength(1);
+    expect(got[0].clientX).toBe(100 + cx / 2);
+    expect(got[0].clientY).toBe(52.5);
+    expect(got[0].rect).toEqual({ left: 100 + rect.x / 2, top: 50, width: rect.w / 2, height: 5 });
   });
 
   it('a click on the text layer\'s span above the canvas (where the pointer really lands) reaches the hook too', async () => {
@@ -564,6 +603,9 @@ describe('chat links - rewrap and refont', () => {
     const second = rects[1];
     clickAt(after, second.x + second.w / 2, second.y + second.h / 2);
     expect(got.map((g) => g.value)).toEqual(['12.3N, 45.6E']);
+    // The box is the clicked line's segment of the pair, not the whole wrapped link.
+    expect(got[0].rect).toEqual({ left: second.x, top: second.y, width: second.w, height: second.h });
+    expect(got[0].rect).not.toEqual({ left: rects[0].x, top: rects[0].y, width: rects[0].w, height: rects[0].h });
     // ...and the name span of the rewrapped run still fills the entry.
     clickSpan(nameSpans(log, 'come to')[0]);
     expect(r.entry().value).toBe('/tell Ossin, ');

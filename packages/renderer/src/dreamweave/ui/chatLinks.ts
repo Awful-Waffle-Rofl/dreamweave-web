@@ -55,8 +55,13 @@ export function linkHitRects(runRects: ReadonlyArray<ReadonlyArray<WrappedRunRec
   return out;
 }
 
+/** The rectangle (one line's segment of a link) under canvas point (x, y), or null. */
+export function linkRectAt(rects: ReadonlyArray<LinkRect>, x: number, y: number): LinkRect | null {
+  for (const r of rects) if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r;
+  return null;
+}
+
 /** The link under canvas point (x, y), or null. */
 export function linkAt(rects: ReadonlyArray<LinkRect>, x: number, y: number): ChatLink | null {
-  for (const r of rects) if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r.link;
-  return null;
+  return linkRectAt(rects, x, y)?.link ?? null;
 }

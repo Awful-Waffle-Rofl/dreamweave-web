@@ -5,7 +5,7 @@
  * host installs nothing in another edition.
  */
 import { parseGoCoords, type GoCoords } from '@ac/shared';
-import { linkAt, type ChatLink, type LinkRect } from './chatLinks.js';
+import { linkRectAt, type ChatLink, type LinkRect } from './chatLinks.js';
 
 /** What a coordinate click hands the plugged-in handler. `coords` is null when the text does not parse. */
 export interface ChatCoordClick {
@@ -14,6 +14,16 @@ export interface ChatCoordClick {
   /** The parsed position (GoArrow units: north and east positive), or null when `value` does not parse. */
   coords: GoCoords | null;
   modifiers: { shift: boolean; ctrl: boolean; alt: boolean; meta: boolean };
+  /** The click's position in client (viewport) pixels: where the pointer was when the link was clicked. */
+  clientX: number;
+  clientY: number;
+  /**
+   * The clicked link's bounding box in client (viewport) pixels (`left`, `top`, `width`, `height`, as
+   * getBoundingClientRect reports): anchor a popover next to the link with it. It is the segment of the link under
+   * the pointer - a pair that wrapped over two lines gives the line that was clicked, not both - mapped back from
+   * canvas pixels through the canvas's on-screen box, so it is right on a scaled HUD too.
+   */
+  rect: { left: number; top: number; width: number; height: number };
 }
 
 let coordHandler: ((click: ChatCoordClick) => void) | null = null;
@@ -70,6 +80,19 @@ export function canvasPoint(
 }
 
 /**
+ * The inverse of canvasPoint for a rectangle: a canvas-pixel rectangle as a client-pixel one, through the
+ * canvas's on-screen box (a zero-sized box maps 1:1 from its origin).
+ */
+export function clientRect(
+  box: { left: number; top: number; width: number; height: number }, canvasW: number, canvasH: number,
+  r: { x: number; y: number; w: number; h: number },
+): { left: number; top: number; width: number; height: number } {
+  const sx = box.width > 0 && canvasW > 0 ? canvasW / box.width : 1;
+  const sy = box.height > 0 && canvasH > 0 ? canvasH / box.height : 1;
+  return { left: box.left + r.x / sx, top: box.top + r.y / sy, width: r.w / sx, height: r.h / sy };
+}
+
+/**
  * The canvas that carries link rectangles for `el`: `el` itself, or - when the run sits in the selectable text
  * layer's wrapper (div.dw-chat-run, chatTextLayer.ts) - the wrapper's canvas, since the pointer then lands on the
  * transparent text spans above it, not on the canvas.
@@ -83,14 +106,16 @@ function linkCanvasOf(el: HTMLElement): HTMLCanvasElement | null {
   return null;
 }
 
-/** The link under the pointer for `ev` inside `log`, with the canvas it is on. */
-function linkUnder(log: HTMLElement, ev: MouseEvent): ChatLink | null {
+/** The link under the pointer for `ev` inside `log`, with its hit rectangle in client pixels. */
+function linkUnder(log: HTMLElement, ev: MouseEvent): { link: ChatLink; rect: ChatCoordClick['rect'] } | null {
   let el = ev.target as HTMLElement | null;
   while (el && el !== log) {
     const canvas = linkCanvasOf(el);
     if (canvas) {
-      const p = canvasPoint(canvas.getBoundingClientRect(), canvas.width, canvas.height, ev.clientX, ev.clientY);
-      return linkAt(rectsByCanvas.get(canvas)!, p.x, p.y);
+      const box = canvas.getBoundingClientRect();
+      const p = canvasPoint(box, canvas.width, canvas.height, ev.clientX, ev.clientY);
+      const hit = linkRectAt(rectsByCanvas.get(canvas)!, p.x, p.y);
+      return hit ? { link: hit.link, rect: clientRect(box, canvas.width, canvas.height, hit) } : null;
     }
     el = el.parentElement;
   }
@@ -123,17 +148,20 @@ export function installChatLinkListeners(log: HTMLElement): void {
   // The text moves under a still pointer when the log scrolls (wheel, scrollbar, a new line): no mousemove follows, so the cursor would go stale.
   log.addEventListener('scroll', () => setCursor(false));
   log.addEventListener('click', (ev) => {
-    const link = linkUnder(log, ev);
-    if (!link) return;
+    const hit = linkUnder(log, ev);
+    if (!hit) return;
     // A click that ends a text selection drag keeps the selection (the text layer makes chat text selectable).
     const sel = log.ownerDocument.getSelection?.();
     if (sel && !sel.isCollapsed && sel.toString() !== '') return;
     ev.preventDefault();
     ev.stopPropagation();
     dispatchChatCoordClick({
-      value: link.value,
-      coords: parseGoCoords(link.value),
+      value: hit.link.value,
+      coords: parseGoCoords(hit.link.value),
       modifiers: { shift: ev.shiftKey, ctrl: ev.ctrlKey, alt: ev.altKey, meta: ev.metaKey },
+      clientX: ev.clientX,
+      clientY: ev.clientY,
+      rect: hit.rect,
     });
   });
 }
