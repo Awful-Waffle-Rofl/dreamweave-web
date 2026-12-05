@@ -18,6 +18,8 @@ import {
 import { clampWindowPosition, type FloatyWindowState } from '../FloatyWindowModel.js';
 import { wheelNotches } from '../wheelScroll.js';
 import { RadarSprites } from './RadarSprites.js';
+import { watchDragAbort, type SnapDrag } from '../../dreamweave/ui/snap/snapDrag.js';
+import type { Rect } from '../../dreamweave/ui/snap/snapModel.js';
 import type { DungeonRadarLayer, DungeonRadarView } from './DungeonRadarLayer.js';
 import {
   RADAR_SIZE_DEFAULT, RADAR_SIZE_MAX, RADAR_SIZE_MIN, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN,
@@ -104,6 +106,14 @@ export interface SquareRadarDeps {
   pointerScale?: () => { x: number; y: number };
   /** Paints the strip's text on its canvas (GameUI passes the AC bitmap font); default: monospace fillText. */
   renderCoords?: (canvas: HTMLCanvasElement, text: string) => void;
+  /**
+   * Window snapping: starts the hook bookkeeping for one move drag (null: snapping is off, the drag is unchanged).
+   * The drag then reports each placement (`move`, with the Alt state) and ends with `end` (the window moved) or
+   * `cancel` (blur, pointer cancel, the radar disposed), which gives the radar its snapped rect or puts it back.
+   */
+  snapDrag?: () => SnapDrag | null;
+  /** Window snapping: a resize placed the radar at `r` (design px); returns the rect to use (the snapped position). */
+  onResize?: (r: Rect) => Rect;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -133,6 +143,8 @@ export function edgeArrowInto(
 
 export class SquareRadar {
   readonly root: HTMLDivElement;
+  /** The window's root element (the snap layer measures and places it). */
+  get element(): HTMLElement { return this.root; }
   readonly canvas: HTMLCanvasElement;
   readonly stripCanvas: HTMLCanvasElement;
   readonly lockButton: HTMLDivElement;
@@ -479,7 +491,9 @@ export class SquareRadar {
     const s = this.screen();
     const startLeft = this.left ?? Math.max(0, s.w - this.size);
     const startTop = this.top;
+    const anchored = this.left;
     let moved = false;
+    const snap = this.deps.snapDrag?.() ?? null;
     const onMove = (me: MouseEvent): void => {
       const sc = this.screen();
       const p = clampWindowPosition(
@@ -490,18 +504,36 @@ export class SquareRadar {
       this.left = p.x;
       this.top = p.y;
       this.layout();
+      snap?.move({ x: p.x, y: p.y, w: this.size, h: this.windowHeight }, me.altKey);
     };
-    const onUp = (): void => {
+    const onUp = (ue: MouseEvent): void => {
       cleanup();
+      if (snap) {
+        const here = { x: this.left ?? startLeft, y: this.top, w: this.size, h: this.windowHeight };
+        const dropped = snap.end(here, ue.altKey, here.x !== startLeft || here.y !== startTop);
+        if (dropped) { this.left = dropped.x; this.top = dropped.y; this.layout(); }
+      }
       // A click that never moved leaves the right-anchored default: nothing to save.
       if (moved) this.persist();
     };
+    const stopWatching = snap ? watchDragAbort(document, () => abort()) : null;
     const cleanup = (): void => {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
+      stopWatching?.();
       this.dragCleanup = null;
     };
-    this.dragCleanup = cleanup;
+    // Blur, pointer cancel, or the radar going away mid-drag: no drop, the radar goes back to where the press found it.
+    const abort = (): void => {
+      cleanup();
+      if (!snap) return;
+      snap.cancel();
+      if (this.disposed) return;
+      this.left = anchored;
+      this.top = startTop;
+      this.layout();
+    };
+    this.dragCleanup = snap ? abort : cleanup;
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   }
@@ -515,6 +547,14 @@ export class SquareRadar {
     const s0 = this.screen();
     const start = { left: this.left ?? Math.max(0, s0.w - this.size), top: this.top, size: this.size };
     let moved = false;
+    // Window snapping: a snapped radar keeps its edge or its leader as the size changes.
+    const snapTo = (): void => {
+      if (!this.deps.onResize) return;
+      const at = this.deps.onResize({ x: this.left ?? Math.max(0, this.screen().w - this.size), y: this.top, w: this.size, h: this.windowHeight });
+      this.left = at.x;
+      this.top = at.y;
+      this.layout();
+    };
     const onMove = (me: MouseEvent): void => {
       const sc = this.screen();
       const r = resizeFromBottomLeft(start, (me.clientX - startX) / ps.x, (me.clientY - startY) / ps.y, sc.w, sc.h);
@@ -523,10 +563,11 @@ export class SquareRadar {
       this.left = r.left;
       this.top = r.top;
       this.layout();
+      snapTo();
     };
     const onUp = (): void => {
       cleanup();
-      if (moved) this.persist();
+      if (moved) { snapTo(); this.persist(); }
     };
     const cleanup = (): void => {
       document.removeEventListener('mousemove', onMove);
