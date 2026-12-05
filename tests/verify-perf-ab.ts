@@ -5,7 +5,7 @@
  * the floor is above 0 make a trivial-data run fail), and every comparison is perf-stats. The statistical calibration of the whole procedure is
  * tools/perf-ab.selftest.ts (run by tests/verify-perf-lab-selftests.ts).
  */
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -1301,6 +1301,42 @@ describe('N5: the screening wiring (build, serve, spawn) and its budget', () => 
     expect(exitCode).toBe(1);
     expect(result.interrupted?.reason).toMatch(/exited 1/);
     expect(events).toEqual(['ensureBuild', 'setRoot', 'spawn']);
+  });
+
+  it('F7: a row the screening run writes is stamped when that run ENDS, minutes after runAb took its clock: it must still count (2026-12-04 and 12-05 nights: "left no usable row")', async () => {
+    // The real shape of /home/danie/perf-lab/runs/screen-town-noon-objects.hidden-20261205T214509Z/ablate.json (schema, label, options, ablations.<name> with work/phases/...),
+    // written by a child that ran 4 minutes after runAb read its clock.
+    let wall = NOW.getTime();
+    const runs = mkRuns();
+    const events: string[] = [];
+    const tg = target(runs, events, {
+      spawnChild: async (args) => {
+        wall += 4 * 60_000;
+        const scenario = args[args.indexOf('--scenario') + 1];
+        const label = args[args.indexOf('--label') + 1];
+        mkdirSync(join(runs, label), { recursive: true });
+        writeFileSync(join(runs, label, 'ablate.json'), JSON.stringify({
+          schema: 1, kind: 'ablate', label, scenario, at: new Date(wall).toISOString(),
+          options: { ablate: ['objects.hidden'], slices: 8, sliceMs: 4000, settleMs: 400, seed: 20261204, settlePopulation: false },
+          primaryMetric: 'work', baseWorkMs: 12.65,
+          ablations: { 'objects.hidden': { refused: false, slices: 8, work: { deltaMs: -2.899999976158142, ci95: [-3.25, -2.699999986588955], floorMs: 0.15, lowPower: false, verdict: 'improved' }, attribution: 'costly' } },
+        }));
+        return 0;
+      },
+    });
+    const { exitCode, result } = await runAb({ ...CFG, screen: 'objects.hidden' }, deps(fake([0, 0]), { screen: screenDeps({ runsDir: runs }, [], () => undefined, tg), now: () => new Date(wall) }));
+    expect(exitCode).toBe(0);
+    expect(result.interrupted ?? null).toBeNull();
+    const sc = result.scenarios[SC[0].name].screen!;
+    expect(sc.ablation).toBe('objects.hidden');
+    expect(sc.costMs).toBeCloseTo(2.9, 6);
+    expect(sc.costCi95[0]).toBeCloseTo(2.7, 6);
+    expect(sc.costCi95[1]).toBeCloseTo(3.25, 6);
+    expect(result.scenarios[SC[0].name].verdict).not.toBe('screened-out'); // 2.9 ms is above the 0.5 ms threshold: the A/B runs
+    // control: judged against the clock runAb read at its start (the old behaviour), the same row is refused as more than 60 s in the future
+    const row = JSON.parse(readFileSync(join(runs, readdirSync(runs).find((d) => d.startsWith('screen-'))!, 'ablate.json'), 'utf8'));
+    expect(pickLatestAblate([{ file: 'f', json: row }], row.scenario, 'objects.hidden', 7 * 86_400_000, NOW)).toBeNull();
+    expect(pickLatestAblate([{ file: 'f', json: row }], row.scenario, 'objects.hidden', 7 * 86_400_000, new Date(wall))).not.toBeNull();
   });
 
   it('F6: with AC_URL set the child ignores the static server, so nothing is built or served (the spawn still runs)', async () => {
