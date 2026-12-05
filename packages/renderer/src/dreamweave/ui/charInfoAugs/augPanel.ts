@@ -7,6 +7,9 @@
  * to the window. Text goes through the client's AC font when GameUI hands over `renderText`, else it is
  * plain DOM text in the panel's colours.
  */
+import { nearestAugNpc, type NsEw } from '../../pins/pinAugNpc.js';
+import { setPinCursor } from '../../pins/pinCursor.js';
+import type { AugNpc } from './augTable.js';
 import {
   AUG_COLORS, buildAugSections, buildAugTooltip, findAugEntry, toggleAugGroup,
   type AugGroupView, type AugPropReader, type AugRowView, type AugSectionView, type AugTooltipView,
@@ -25,6 +28,12 @@ export interface AugListDeps {
   zIndex: string;
   /** Width of the panel text column (262 px). */
   width: number;
+  /** World pins: a click on a row with a pinnable NPC. Absent outside DreamWeave, so rows do nothing. */
+  pinNpc?: (npc: AugNpc, rowRect: DOMRect) => void;
+  /** World pins: whether pinning is on right now (pins enabled). Read on hover and click. */
+  isPinnable?: () => boolean;
+  /** The player's map coordinates (north and east positive), to pick the nearest NPC; null when unknown. */
+  viewer?: () => NsEw | null;
 }
 
 export interface AugListHandle {
@@ -188,6 +197,19 @@ export function mountAugList(deps: AugListDeps): AugListHandle {
     b.appendChild(dot);
     b.appendChild(nameBox);
     b.appendChild(count);
+
+    // World pins: the NPC a click would pin, or null (no pin action, no pin cursor).
+    const pinTarget = (): AugNpc | null => {
+      if (!deps.pinNpc || !deps.isPinnable?.()) return null;
+      const entry = findAugEntry(r.id);
+      return entry ? nearestAugNpc(entry.npcs, deps.viewer?.() ?? null) : null;
+    };
+    b.addEventListener('mouseenter', () => setPinCursor(b, pinTarget() !== null));
+    b.addEventListener('mouseleave', () => setPinCursor(b, false));
+    b.addEventListener('click', () => {
+      const n = pinTarget();
+      if (n) deps.pinNpc!(n, b.getBoundingClientRect());
+    });
 
     const light = (on: boolean): void => { b.style.background = on ? 'rgba(255,255,255,0.08)' : 'none'; };
     b.addEventListener('mouseenter', (e) => { light(true); showTip(r.id, (e as MouseEvent).clientX, (e as MouseEvent).clientY); });

@@ -75,6 +75,7 @@ import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
 import { setPinCursor } from '../dreamweave/pins/pinCursor.js';
+import { openAugNpcPopover } from '../dreamweave/pins/pinAugNpc.js';
 import { openMapPopover, openMapPopoverAtCoords } from '../dreamweave/pins/pinMapView.js';
 import { enhancedMapRecentlyFailed, mountEnhancedMapPanel, type EnhancedMapPanel, type EnhancedMapHost } from '../dreamweave/map/EnhancedMapPanel.js';
 import { worldMapImage } from '../dreamweave/map/worldMapImage.js';
@@ -184,7 +185,7 @@ import { collapseHiddenElements, datRect, placeRect } from './CollapseHidden.js'
 import { fellowshipOneRow, FELLOWSHIP_BUTTONS_TOP, FELLOWSHIP_BUTTONS_BOTTOM, FELLOWSHIP_LIST_IDS } from './FellowshipButtonRow.js';
 import {
   MAP_IMAGE, mapClickTeleportCell, MAP_HOUSE_ICON_MEDIA, MAP_HOUSE_ICON_SIZE, MAP_PLAYER_ICON_MEDIA, MAP_PLAYER_ICON_SIZE,
-  houseMarkerPosition, houseIconPlacement, playerMarkerUpdate, radarCoordinateReadout, journalLocationText,
+  houseMarkerPosition, houseIconPlacement, playerMarkerUpdate, inqPlayerCoords, radarCoordinateReadout, journalLocationText,
   JOURNAL_NO_LOCATION_TEXT, type CellPosition,
 } from './MapMarkers.js';
 import {
@@ -26545,6 +26546,12 @@ export class GameUI {
         renderText: (t, c) => this.renderACText(t, c),
         measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.measureText(t) : null),
         zIndex: zLayer(ZLayer.TOOLTIP), width: WRAP_W,
+        pin: {
+          pinNpc: openAugNpcPopover,
+          isPinnable: () => isDreamWeave() && !!this.pinsMap?.active(),
+          // The radar's own coordinate source (CPlayerSystem::InqPlayerCoords); null in a dungeon or building.
+          viewer: () => inqPlayerCoords(this.playerMapCell.x, this.playerMapCell.y, this.playerMapCell.outside),
+        },
       });
     }
     body.appendChild(viewport);
