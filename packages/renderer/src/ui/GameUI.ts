@@ -555,6 +555,8 @@ import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapCha
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
+import { attachChatCommandSuggest, type ChatSuggestHandle } from '../dreamweave/ui/chatCommandSuggestView.js';
+import type { SuggestCommand } from '../dreamweave/ui/chatCommandSuggest.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -1204,6 +1206,10 @@ export interface GameUICallbacks {
   /** gmFriendsUI Remove: CM_Social::Event_RemoveFriend(id). */
   onRemoveFriend?: (guid: number) => void;
   onChatSend?: (message: string) => void;
+  /** DreamWeave chat command suggestions: the client's own command rows (dreamweave/chat/clientCommandInfo.ts), read when the popup opens. */
+  chatSuggestClientCommands?: () => readonly SuggestCommand[];
+  /** DreamWeave chat command suggestions: the server's command rows (dreamweave/chat/commandList.ts), empty until it answers. */
+  chatSuggestServerCommands?: () => readonly SuggestCommand[];
   /** Link Status panel (gmLinkStatusUI) — send a PingRequest
    *  (CM_Character::Event_RequestPing, GameAction 0x01E9). The matching
    *  PingResponse comes back through `recvLinkStatusPing`. */
@@ -2211,6 +2217,8 @@ export class GameUI {
   // key once a character actually enters the world.
   private chatHistoryState: ChatHistoryState = ChatHistoryState.loadFrom(pageStorage('local'));
   private chatHistoryIndex = -1;
+  /** DreamWeave: the command suggestion popup on the main chat input (rebuilt with the input). */
+  private chatSuggest: ChatSuggestHandle | null = null;
   /** BUG.chat-history-leaks-across-characters — re-scope the chat recall
    *  buffer to this account+character's own storage key so it doesn't
    *  carry over another character's history from earlier in the same
@@ -13094,6 +13102,15 @@ export class GameUI {
 
     const chatInput = document.getElementById('chat-input') as HTMLInputElement;
     if (chatInput) {
+      // DreamWeave: the command suggestion popup. Attached BEFORE the keydown handler below so it sees the keys first.
+      this.chatSuggest?.destroy();
+      this.chatSuggest = isDreamWeave()
+        ? attachChatCommandSuggest(chatInput, {
+          clientCommands: () => this.callbacks.chatSuggestClientCommands?.() ?? [],
+          serverCommands: () => this.callbacks.chatSuggestServerCommands?.() ?? [],
+          zIndex: zLayer(ZLayer.CONTEXT_MENU),
+        })
+        : null;
       chatInput.addEventListener('focus', () => {
         this.uiManager.inputFocused = true;
         this.applyMainChatOpacity(true);
@@ -28902,6 +28919,7 @@ export class GameUI {
     chatInput.value = text;
     chatInput.focus();
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    this.chatSuggest?.refresh(); // DreamWeave: the "/" key opens chat prefilled with the prefix, which opens the command list
   }
 
   /**
