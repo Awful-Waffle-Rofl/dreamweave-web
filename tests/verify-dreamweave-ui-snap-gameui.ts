@@ -10,6 +10,7 @@ import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/ga
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import type { WindowSnapHooks } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
 import type { Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
+import { CHAT_TAB_STRIP_HEIGHT } from '../packages/renderer/src/dreamweave/ui/chatTabs/strip.js';
 import { createSnapGuides } from '../packages/renderer/src/dreamweave/ui/snap/snapGuides.js';
 import { UI_LAYOUT_RESET_LABEL } from '../packages/renderer/src/dreamweave/ui/snap/snapLabels.js';
 import { SquareRadar, type SquareRadarDeps } from '../packages/renderer/src/ui/radar/SquareRadar.js';
@@ -354,6 +355,25 @@ describe('DreamWeave UI snap: GameUI hook sites', () => {
     expect([strip.style.left, strip.style.top]).toEqual(['874px', '0px']);
     expect(H.ui.storedWindowPosition(12)).toEqual({ x: 874, y: 0 });
     expect(H.ui.storedWindowPosition(13)).toBeNull();
+  });
+
+  it('applySnapPositions keeps the main chat (8) below the chat tab strip, as the reclamp does; with tabs off it takes y 0', () => {
+    const chat = H.win.document.createElement('div');
+    Object.assign(chat.style, { position: 'absolute', left: '0px', top: '400px', width: '410px', height: '100px' });
+    dragHost.appendChild(chat);
+    H.ui.chatContainer = chat;
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    H.ui.chatTabsFlag = true;
+    H.ui.applySnapPositions(new Map([[8, { x: 0, y: 0 }]]));
+    expect(chat.style.top).toBe(`${CHAT_TAB_STRIP_HEIGHT}px`);
+    expect(H.ui.storedWindowPosition(8)).toEqual({ x: 0, y: CHAT_TAB_STRIP_HEIGHT });
+    H.ui.chatTabsFlag = false;
+    H.ui.applySnapPositions(new Map([[8, { x: 0, y: 0 }]]));
+    expect(chat.style.top).toBe('0px');
+    // A snapped bottom-left chat (y = screen - h) is untouched by the clamp.
+    H.ui.chatTabsFlag = true;
+    H.ui.applySnapPositions(new Map([[8, { x: 0, y: 668 }]]));
+    expect(chat.style.top).toBe('668px');
   });
 
   it('storedWindowPosition ignores the snap overlay, so the controller\'s fallback cannot loop', () => {

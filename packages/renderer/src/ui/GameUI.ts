@@ -2080,7 +2080,8 @@ export class GameUI {
 
   // DOM element references
   private screenContainer: HTMLDivElement;
-  private hudContainer: HTMLDivElement;
+  /** The HUD root (design-px space); the snap guide overlay is hosted here. */
+  hudContainer: HTMLDivElement;
 
   // HUD element references — vitals cluster + indicator strip from
   // LayoutRenderer (CORE.5.b: EoL floaty windows, not the classic statusbar)
@@ -11815,9 +11816,11 @@ export class GameUI {
    */
   applySnapPositions(positions: ReadonlyMap<number, { x: number; y: number }>): void {
     const elements = this.snapWindowElements();
-    for (const [id, p] of positions) {
+    for (const [id, pos] of positions) {
       const el = elements.get(id);
       if (!el) continue;
+      // The main chat keeps its tab strip on screen, as reclampFloatyWindowsToScreen does (a top-snapped chat resolves to y 0).
+      const p = id === MAIN_CHAT_WINDOW_ID ? { x: pos.x, y: Math.max(pos.y, this.mainChatMinTop()) } : pos;
       const stored = this.storedFloatyWindowGeometry(id);
       const differs = stored.x !== p.x || stored.y !== p.y;
       const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
