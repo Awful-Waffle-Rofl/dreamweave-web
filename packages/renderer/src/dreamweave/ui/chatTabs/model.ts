@@ -9,7 +9,8 @@
 import {
   FLOATY_CHAT_WINDOWS,
   MAIN_CHAT_DEFAULT_FILTER,
-} from '../../../ui/FloatyChatModel';
+  MAIN_CHAT_WINDOW_ID,
+} from '../../../ui/FloatyChatModel.js';
 
 export type ChatTabId = 'main' | 1 | 2 | 3 | 4;
 
@@ -18,11 +19,11 @@ export const CHAT_TAB_IDS: readonly ChatTabId[] = ['main', 1, 2, 3, 4];
 
 /** The ONLY tab -> chat window id table. */
 export const CHAT_TAB_WINDOW_IDS: Readonly<Record<string, number>> = {
-  main: 8,
-  1: 2,
-  2: 3,
-  3: 4,
-  4: 5,
+  main: MAIN_CHAT_WINDOW_ID,
+  1: FLOATY_CHAT_WINDOWS[0].windowId,
+  2: FLOATY_CHAT_WINDOWS[1].windowId,
+  3: FLOATY_CHAT_WINDOWS[2].windowId,
+  4: FLOATY_CHAT_WINDOWS[3].windowId,
 };
 
 export const CHAT_TAB_NAME_MAX = 16;
@@ -170,9 +171,11 @@ export function setTabRect(state: ChatTabsState, id: ChatTabId, rect: ChatTabRec
   return { ...state, tabs };
 }
 
-/** Trim, cap at 16 chars, empty -> default name (stored as no name). */
+/** Strip control chars, trim, cap at 16 code points, empty -> default name (stored as no name). */
 export function normalizeTabName(raw: string): string {
-  return raw.trim().slice(0, CHAT_TAB_NAME_MAX).trim();
+  // eslint-disable-next-line no-control-regex
+  const clean = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return Array.from(clean).slice(0, CHAT_TAB_NAME_MAX).join('').trim();
 }
 
 export function rename(state: ChatTabsState, id: ChatTabId, raw: string): ChatTabsState {

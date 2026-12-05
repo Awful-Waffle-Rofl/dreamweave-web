@@ -27,7 +27,7 @@ import {
   type ChatTabId,
   type ChatTabsState,
   type ChatTabsStorage,
-} from '../packages/renderer/src/dreamweave/ui/chatTabs/model';
+} from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import {
   FLOATY_CHAT_WINDOWS,
   MAIN_CHAT_DEFAULT_FILTER,
@@ -42,6 +42,9 @@ describe('tab table and defaults', () => {
     expect(CHAT_TAB_WINDOW_IDS).toEqual({ main: 8, 1: 2, 2: 3, 3: 4, 4: 5 });
     expect(fresh().tabs.map((t) => t.windowId)).toEqual([8, 2, 3, 4, 5]);
     expect(CHAT_TAB_IDS).toEqual(['main', 1, 2, 3, 4]);
+  });
+  it('pins main to window 8', () => {
+    expect(CHAT_TAB_WINDOW_IDS.main).toBe(8);
   });
   it('floaty window ids agree with FLOATY_CHAT_WINDOWS', () => {
     for (const w of FLOATY_CHAT_WINDOWS) expect(CHAT_TAB_WINDOW_IDS[String(w.index)]).toBe(w.windowId);
@@ -143,6 +146,18 @@ describe('rename', () => {
   it('16 exactly is kept', () => {
     expect(rename(fresh(), 2, 'abcdefghijklmnop').tabs[2].name).toBe('abcdefghijklmnop');
   });
+  it('strips control characters', () => {
+    expect(rename(fresh(), 1, 'a\nb').tabs[1].name).toBe('ab');
+    expect(rename(fresh(), 1, 'x\ty').tabs[1].name).toBe('xy');
+    expect(rename(fresh(), 1, '\n\u007f').tabs[1].name).toBeUndefined();
+  });
+  it('caps by code points, never splitting a surrogate pair', () => {
+    const name = 'a'.repeat(15) + '\u{1F600}' + 'zzz';
+    const got = rename(fresh(), 1, name).tabs[1].name!;
+    expect(got).toBe('a'.repeat(15) + '\u{1F600}');
+    expect(Array.from(got).length).toBe(16);
+    expect(rename(fresh(), 1, 'a'.repeat(16) + '\u{1F600}').tabs[1].name).toBe('a'.repeat(16));
+  });
   it('whitespace-only and empty fall back to the default name', () => {
     let s = rename(fresh(), 'main', 'Quests');
     expect(tabDisplayName(s.tabs[0])).toBe('Quests');
@@ -234,6 +249,10 @@ describe('storage record', () => {
     ).toEqual(def);
     expect(parseChatTabsRecord(JSON.stringify({ activeTab: '1' })).activeTab).toBe('main');
     expect(parseChatTabsRecord(JSON.stringify({ mainRect: { x: 0, y: 0, w: 0, h: 5 } })).mainRect).toBeNull();
+  });
+  it('sanitizes a corrupt stored mainTitle', () => {
+    expect(parseChatTabsRecord(JSON.stringify({ mainTitle: 'Lo\not' })).mainTitle).toBe('Loot');
+    expect(parseChatTabsRecord(JSON.stringify({ mainTitle: 'a'.repeat(15) + '\u{1F600}zz' })).mainTitle).toBe('a'.repeat(15) + '\u{1F600}');
   });
   it('keeps valid fields beside invalid ones', () => {
     const r = parseChatTabsRecord(JSON.stringify({ mainTitle: 'A', mainPoppedOut: 3, activeTab: 4 }));
