@@ -551,7 +551,9 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
       for (const s of sc) {
         if (!live.has(s.name)) continue;
         const maxAge = SCREEN_MAX_AGE_DAYS * 86_400_000;
-        let ev = sd.latest(s.name, cfg.screen, maxAge, now);
+        // The age is judged against the clock NOW, not `now` (taken once at the top of runAb): a row the screening run writes is stamped when that run ENDS, minutes
+        // after `now`, and pickLatestAblate drops a row stamped more than 60 s in the future, so the fresh row was refused as "no usable row" (2026-12-04 and 12-05 nights).
+        let ev = sd.latest(s.name, cfg.screen, maxAge, deps.now());
         if (!ev) {
           log(`[perf-ab] ${s.name}: no ${cfg.screen} ablate result under ${SCREEN_MAX_AGE_DAYS} days old; running perf-ablate with ${SCREEN_SLICES} slices`);
           await sd.prepare?.();
@@ -560,7 +562,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
           try { r = await sd.runAblate(s.name, cfg.screen, SCREEN_SLICES); } catch (e) { spent += clock() - t0; throw e; }
           spent += Math.max(clock() - t0, r.wallMs);
           if (r.exitCode !== 0) throw new RunStop(r.exitCode, `the screening perf-ablate run for ${s.name} / ${cfg.screen} exited ${r.exitCode}`);
-          ev = sd.latest(s.name, cfg.screen, maxAge, now);
+          ev = sd.latest(s.name, cfg.screen, maxAge, deps.now());
           if (!ev) throw new RunStop(3, `the screening perf-ablate run for ${s.name} / ${cfg.screen} left no usable row (refused or missing)`);
         }
         res[s.name].screen = { ablation: cfg.screen, costMs: ev.costMs, costCi95: ev.costCi95, minTargetMs: cfg.minTargetMs, source: ev.file };
