@@ -42,6 +42,8 @@ export interface ChatTabPopupHost {
   renderLabel: (text: string, color: string) => HTMLElement;
   /** The tab's display name (custom or default). */
   tabName(id: ChatTabId): string;
+  /** The tab's default name (what an empty field means). */
+  defaultName(id: ChatTabId): string;
   /** Rename; empty = back to the default name. */
   rename(id: ChatTabId, raw: string): void;
   /** Effective state of one channel checkbox of the tab's window. */
@@ -85,6 +87,11 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
   let root: HTMLElement | null = null;
   let tabId: ChatTabId | null = null;
   let nameInput: HTMLInputElement | null = null;
+  /** The name the field was last in step with (open, Reset, an outside rename); the field is "edited" when it differs. */
+  let openName = '';
+  /** The element that had focus when the popup opened (the chat entry); focus returns to it on close. */
+  let prevFocus: HTMLElement | null = null;
+  let escapeKey: ((e: Event) => void) | null = null;
   let countEl: HTMLElement | null = null;
   let popBtn: HTMLElement | null = null;
   let popBtnText = '';
@@ -98,20 +105,32 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
     return el;
   };
 
+  /** Rename only when the field differs from what it was in step with: closing an untouched popup writes nothing. */
   const commitName = (): void => {
     if (tabId === null || !nameInput) return;
-    host.rename(tabId, nameInput.value);
+    const typed = nameInput.value.trim() || host.defaultName(tabId);
+    if (typed !== openName) host.rename(tabId, nameInput.value);
   };
 
   const close = (): void => {
     if (!root) return;
-    commitName(); // an outside click or Done keeps what was typed
+    commitName(); // an outside click, Enter or Done keeps what was typed
+    if (escapeKey) {
+      doc.removeEventListener('keydown', escapeKey);
+      escapeKey = null;
+    }
+    const active = doc.activeElement;
+    const focusLost = !active || active === doc.body || root.contains(active);
+    const back = prevFocus;
     if (outsideDown) {
       doc.removeEventListener('mousedown', outsideDown, true);
       doc.removeEventListener('pointerdown', outsideDown, true);
       outsideDown = null;
     }
     root.remove();
+    // Focus that would fall to the body goes back to the chat entry the player had.
+    if (focusLost && back && back.isConnected) back.focus();
+    prevFocus = null;
     root = null;
     tabId = null;
     nameInput = null;
@@ -143,6 +162,11 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
 
   const refresh = (): void => {
     if (!root || tabId === null) return;
+    // The name follows a rename made elsewhere (/title) unless the player is mid-edit.
+    if (nameInput && nameInput.value === openName) {
+      openName = host.tabName(tabId);
+      nameInput.value = openName;
+    }
     let on = 0;
     for (const ch of CHAT_POPUP_CHANNELS) {
       const checked = host.channelOn(tabId, ch.suffix);
@@ -211,7 +235,8 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
     const input = doc.createElement('input');
     input.type = 'text';
     input.maxLength = CHAT_TAB_NAME_MAX;
-    input.value = host.tabName(id);
+    openName = host.tabName(id);
+    input.value = openName;
     input.dataset.chatPopupName = '1';
     Object.assign(input.style, {
       flex: '1', minWidth: '0', background: '#120d07', color: GOLD, border: `1px solid ${BORDER}`,
@@ -220,8 +245,12 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
     // The game's key handlers must not see typing in this field.
     for (const type of ['keydown', 'keyup', 'keypress']) input.addEventListener(type, (e) => e.stopPropagation());
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === 'Escape') {
+      if (e.key === 'Enter') {
         e.preventDefault();
+        close();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        input.value = openName; // Escape cancels the edit
         close();
       }
     });
@@ -264,7 +293,7 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
     buttons.appendChild(button('reset', 'Reset', () => {
       if (tabId === null) return;
       host.reset(tabId);
-      if (nameInput) nameInput.value = host.tabName(tabId);
+      if (nameInput) { openName = host.tabName(tabId); nameInput.value = openName; }
       refresh();
     }));
     popBtn = button('pop', '', () => {
@@ -288,7 +317,17 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
       if (root && tabId !== id) close();
       if (!root) {
         tabId = id;
+        const act = doc.activeElement as HTMLElement | null;
+        prevFocus = act && act !== doc.body ? act : null;
         build(id);
+        // Escape with focus elsewhere (every control blurs after a click): a document listener that does not stop the event,
+        // like the auto-play tray's. With the name field focused its own handler consumed the key first.
+        escapeKey = (e: Event) => {
+          if ((e as KeyboardEvent).key !== 'Escape' || !root) return;
+          if (nameInput) nameInput.value = openName;
+          close();
+        };
+        doc.addEventListener('keydown', escapeKey);
         outsideDown = (e: Event) => {
           if (root && root.contains(e.target as Node | null)) return;
           close();

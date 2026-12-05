@@ -14956,10 +14956,7 @@ export class GameUI {
    * ChannelSend / Abuse / Help) stay always-on, exactly like retail.
    */
   private mainChatTypeVisible(type: number): boolean {
-    const filter = computeChatWindowFilter(
-      (key) => typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined,
-      'main',
-    );
+    const filter = computeChatWindowFilter(this.chatFilterSetting, 'main');
     return floatyTypeIsActive(filter, type);
   }
 
@@ -16857,6 +16854,7 @@ export class GameUI {
     this.activeChatTabChanged();
     this.chatTabStrip?.flushNow();
     this.persistChatTabsRecord();
+    this.chatTabPopup?.refresh();
   }
 
   /** The visible log changed: show it, point the scrollbar and the new-text indicator at it. */
@@ -16945,6 +16943,7 @@ export class GameUI {
     this.persistFloatyChatState(inst.def.index);
     this.persistChatTabsRecord();
     this.chatTabStrip?.flushNow();
+    this.chatTabPopup?.refresh(); // a pop-out / dock from the keys or the window's own controls
   }
 
   /** Main's pop-out state, rect, name and the active tab: the localStorage record (per character). */
@@ -16957,8 +16956,19 @@ export class GameUI {
   private syncChatTabNameState(id: ChatTabId, name: string | undefined): void {
     this.chatTabsState = chatTabRename(this.chatTabsState, id, name ?? '');
     this.chatTabStrip?.markDirty();
+    this.chatTabPopup?.refresh();
     if (this.optionsPanelVisible && this.optionsTab === 'chat') this.renderOptionsPanel(); // its section headers carry the tab names
   }
+
+  /**
+   * The checkbox values the chat filters are computed from. Main's Gameplay key only counts while chat tabs are
+   * wanted: with the flag or the edition off the main window keeps its always-on Gameplay bits, whatever a
+   * rolled-back session left in the settings.
+   */
+  private readonly chatFilterSetting = (key: string): boolean | undefined => {
+    if (key === 'chatMainWindowGameplay' && !this.chatTabsWanted()) return undefined;
+    return typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined;
+  };
 
   /** The Options-key suffixes' bit masks: the 12 channel checkboxes plus Gameplay. */
   private static chatChannelMask(suffix: string): bigint {
@@ -16967,10 +16977,7 @@ export class GameUI {
 
   /** Effective state of one channel checkbox of a chat window (the stored key, else the window's default). */
   chatChannelOn(windowKey: ChatTabId, suffix: string): boolean {
-    const filter = computeChatWindowFilter(
-      (key) => typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined,
-      windowKey,
-    );
+    const filter = computeChatWindowFilter(this.chatFilterSetting, windowKey);
     return (filter & GameUI.chatChannelMask(suffix)) !== 0n;
   }
 
@@ -17010,6 +17017,7 @@ export class GameUI {
         doc: document,
         renderLabel: (text, color) => this.renderACText(text, color),
         tabName: (tab) => this.chatTabName(tab),
+        defaultName: (tab) => defaultTabName(tab),
         rename: (tab, raw) => this.renameChatTab(tab, raw),
         channelOn: (tab, suffix) => this.chatChannelOn(tab, suffix),
         setChannel: (tab, suffix, on) => this.setChatChannel(tab, suffix, on),
@@ -17166,6 +17174,12 @@ export class GameUI {
     }
     this.saveOptionsSettings();
     if (this.floatyChatInstances.length > 0) this.renderFloatyChatWindows();
+    // The loop above wrote chat keys directly (applyOptionsBulk, the Options page's Defaults / Reset, is the other
+    // writer that bypasses setChatChannel): an open popup or Options page must show them.
+    if (this.chatTabsWanted()) {
+      this.chatTabPopup?.refresh();
+      if (this.optionsPanelVisible) this.renderOptionsPanel();
+    }
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
     // CORE.5.b.c — restore the non-chat floaty windows' geometry too
     // (vitals cluster re-renders through its own restore path; the fixed-
@@ -17213,8 +17227,7 @@ export class GameUI {
     // window keeps the others (the panels window, a toolbar never redrawn
     // this session, window ids we do not draw at all).
     const windows: Map<number, ChatWindowOptions> = windowsFromLiveModule(this.serverChatOptions);
-    const getSetting = (key: string): boolean | undefined =>
-      typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined;
+    const getSetting = this.chatFilterSetting;
     for (const inst of this.floatyChatInstances) {
       const def = inst.def;
       windows.set(def.windowId, {
@@ -17315,10 +17328,7 @@ export class GameUI {
       // adjusted by the Chat Options page checkboxes (option 0x1000007f;
       // ChatInterface::RecvNotice_GameplayOptionChanged applies changes to
       // the matching window id immediately).
-      const filter = computeChatWindowFilter(
-        (key) => typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined,
-        inst.def.index as 1 | 2 | 3 | 4,
-      );
+      const filter = computeChatWindowFilter(this.chatFilterSetting, inst.def.index as 1 | 2 | 3 | 4);
       if (!floatyTypeIsActive(filter, type)) continue;
       this.appendLineToTab(inst.def.windowId, makeLine);
     }

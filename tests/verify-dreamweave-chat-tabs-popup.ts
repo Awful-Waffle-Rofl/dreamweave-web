@@ -59,22 +59,25 @@ interface Rig {
 
 await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
 let domWindow: Any;
-let installed = false;
+const stubbedRaf: string[] = [];
 const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
 
 async function buildRig(opts: {
   flag?: boolean;
+  /** Leave the edition at its default (not DreamWeave). */
+  retail?: boolean;
   seed?: Record<string, string>;
   /** Server option blob applied after the first render (login's PlayerDescription). */
   server?: GameplayOptionsData;
 } = {}): Promise<Rig> {
   domWindow = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
   installDomGlobals(domWindow, DOM_GLOBALS, saved);
-  installed = true;
-  // The options page's scrollbar sync wants rAF; happy-dom's global scope has none here.
-  (globalThis as Any).requestAnimationFrame ??= () => 0;
-  (globalThis as Any).cancelAnimationFrame ??= () => {};
-  setEdition({ edition: 'dreamweave', features: { automation: false } });
+  // The options page's scrollbar sync wants rAF; happy-dom's global scope has none here (removed again in afterEach).
+  for (const name of ['requestAnimationFrame', 'cancelAnimationFrame'] as const) {
+    if ((globalThis as Any)[name] === undefined) { (globalThis as Any)[name] = () => 0; stubbedRaf.push(name); }
+  }
+  if (opts.retail) resetEdition();
+  else setEdition({ edition: 'dreamweave', features: { automation: false } });
   for (const [k, v] of Object.entries(opts.seed ?? {})) domWindow.localStorage.setItem(k, v);
   const sent: string[] = [];
   const handles: Any[] = [];
@@ -167,6 +170,12 @@ async function buildRig(opts: {
   return rig;
 }
 
+
+afterEach(() => {
+  resetEdition();
+  restoreDomGlobals(DOM_GLOBALS, saved);
+  for (const name of stubbedRaf.splice(0)) delete (globalThis as Any)[name];
+});
 
 const text = (el: HTMLElement): string => el.textContent ?? '';
 
@@ -336,7 +345,7 @@ describe('chat tabs popup - rename', () => {
     ctxMenu(r, '2');
     expect(nameField().value).toBe('Bargains');
     nameField().value = '   ';
-    key(r, nameField(), 'Escape');
+    key(r, nameField(), 'Enter');
     r.runFrames();
     expect(r.ui.chatTabName(2)).toBe('2');
     expect((r.ui.buildChatWindowOptionsData() as GameplayOptionsData).chatWindows.get(3)!.title).toBeUndefined();
@@ -513,5 +522,179 @@ describe('chat tabs - Options panel Chat tab (DreamWeave)', () => {
     const r3 = await buildRig({ flag: false, server: blob([[8, { filter: mainDefault & ~GAMEPLAY_FILTER_MASK }]]) });
     expect(r3.ui.optionsSettings.chatMainWindowGameplay).toBe(true);
     expect(filterOf(r3, 8)).toBe(mainDefault);
+  });
+});
+
+describe('chat tabs popup - review fixes', () => {
+  it('open + Done writes nothing: no dirty flag, no save; a stale field never overwrites a newer /title', async () => {
+    const r = await buildRig();
+    const saves: GameplayOptionsData[] = [];
+    r.ui.callbacks.onSaveChatWindowOptions = (d: GameplayOptionsData) => { saves.push(d); };
+    for (const tab of ['1', '3', 'main']) {
+      ctxMenu(r, tab);
+      click(r, action('done'));
+    }
+    expect(r.ui.chatOptionsDirty).toBe(false);
+    r.ui.flushChatOptionsSave();
+    expect(saves.length).toBe(0);
+    // /title while the popup is open: the field follows, and closing keeps the new title.
+    ctxMenu(r, '3');
+    r.ui.setChatWindowTitle(CHAT_TAB_WINDOW_IDS['3'], 'Bob');
+    expect(nameField().value).toBe('Bob');
+    doc().body.dispatchEvent(new r.win.MouseEvent('mousedown', { bubbles: true }));
+    expect(r.ui.chatTabName(3)).toBe('Bob');
+    // A field the player is mid-edit in is left alone.
+    ctxMenu(r, '3');
+    nameField().value = 'Zed';
+    r.ui.setChatWindowTitle(CHAT_TAB_WINDOW_IDS['3'], 'Carol');
+    expect(nameField().value).toBe('Zed');
+    key(r, nameField(), 'Enter');
+    expect(r.ui.chatTabName(3)).toBe('Zed');
+  });
+
+  it('an empty field on an unrenamed tab is also a no-op (empty means the default name)', async () => {
+    const r = await buildRig();
+    ctxMenu(r, '2');
+    nameField().value = '';
+    click(r, action('done'));
+    expect(r.ui.chatOptionsDirty).toBe(false);
+  });
+
+  it('pop-out / dock from elsewhere (keys, window Dock) refreshes the open popup: label and disabled state', async () => {
+    const r = await buildRig();
+    ctxMenu(r, '2');
+    expect(action('pop').dataset.chatPopupPop).toBe('pop-out');
+    r.ui.toggleFloatyChatWindow(2); // the 2 key: tab 2 pops out
+    expect(action('pop').dataset.chatPopupPop).toBe('dock');
+    r.ui.dockChatTab(2);
+    expect(action('pop').dataset.chatPopupPop).toBe('pop-out');
+    click(r, action('done'));
+    ctxMenu(r, 'main');
+    expect(action('pop').dataset.disabled).toBe('0');
+    for (const n of [1, 2, 3, 4]) r.ui.toggleFloatyChatWindow(n, true); // every other tab out: Main is the last docked
+    expect(action('pop').dataset.disabled).toBe('1');
+    r.ui.toggleFloatyChatWindow(3, false);
+    expect(action('pop').dataset.disabled).toBe('0');
+  });
+
+  it('Escape closes from the body (not stopped), and cancels a name edit; Enter commits', async () => {
+    const r = await buildRig();
+    ctxMenu(r, '2');
+    nameField().value = 'Zed';
+    let reached = false;
+    const spy = (): void => { reached = true; };
+    doc().documentElement.addEventListener('keydown', spy);
+    doc().body.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    doc().documentElement.removeEventListener('keydown', spy);
+    expect(popupEl()).toBeNull();
+    expect(r.ui.chatTabName(2)).toBe('2'); // cancelled
+    expect(reached).toBe(true); // the popup did not consume the key (focus was not in its field)
+    ctxMenu(r, '2');
+    nameField().value = 'Zed';
+    key(r, nameField(), 'Escape'); // in the field: cancels too
+    expect(popupEl()).toBeNull();
+    expect(r.ui.chatTabName(2)).toBe('2');
+    ctxMenu(r, '2');
+    nameField().value = 'Zed';
+    key(r, nameField(), 'Enter');
+    expect(r.ui.chatTabName(2)).toBe('Zed');
+    // Nothing is listening for Escape once closed.
+    doc().body.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(popupEl()).toBeNull();
+  });
+
+  it('closing hands focus back to the chat entry the player had when it would fall to the body', async () => {
+    const r = await buildRig();
+    const entry = doc().createElement('input');
+    doc().body.appendChild(entry);
+    entry.focus();
+    expect(doc().activeElement).toBe(entry);
+    ctxMenu(r, '2');
+    nameField().focus();
+    expect(doc().activeElement).toBe(nameField());
+    key(r, nameField(), 'Enter');
+    expect(popupEl()).toBeNull();
+    expect(doc().activeElement).toBe(entry);
+    // Focus the player moved elsewhere on purpose is not taken back.
+    const other = doc().createElement('input');
+    doc().body.appendChild(other);
+    ctxMenu(r, '2');
+    other.focus();
+    click(r, action('done'));
+    expect(doc().activeElement).toBe(other);
+  });
+
+  it('a server option blob applied while the popup and the Options page are open updates both', async () => {
+    const r = await buildRig();
+    openOptionsChat(r);
+    ctxMenu(r, 'main');
+    expect(checked('Gameplay')).toBe(true);
+    expect(optOn('chatMainWindowGameplay')).toBe(true);
+    r.ui.setServerChatWindowOptions(blob([[8, { filter: computeChatWindowFilter(() => undefined, 'main') & ~GAMEPLAY_FILTER_MASK }]]));
+    expect(checked('Gameplay')).toBe(false);
+    expect(countText()).toBe('10 of 13 channels');
+    expect(optOn('chatMainWindowGameplay')).toBe(false);
+  });
+
+  it('not DreamWeave (flag on): no strip, no popup, the retail options page, the blob loader leaves Main Gameplay alone', async () => {
+    const mainDefault = computeChatWindowFilter(() => undefined, 'main');
+    const r = await buildRig({ retail: true, server: blob([[8, { filter: mainDefault & ~GAMEPLAY_FILTER_MASK }]]) });
+    expect(r.tabEl('1')).toBeNull();
+    r.ui.openChatTabPopup(1, 10, 10);
+    expect(popupEl()).toBeNull();
+    openOptionsChat(r);
+    expect(optRow('chatMainWindowGameplay')).toBeNull();
+    expect(doc().body.textContent).toContain('Chat Window 1');
+    expect(r.ui.optionsSettings.chatMainWindowGameplay).toBe(true);
+  });
+
+  it('the popup goes with a HUD rebuild and with unhosting', async () => {
+    const r = await buildRig();
+    ctxMenu(r, '1');
+    expect(popupEl()).not.toBeNull();
+    r.ui.renderHUD();
+    expect(popupEl()).toBeNull();
+    const r2 = await buildRig();
+    ctxMenu(r2, '1');
+    expect(popupEl()).not.toBeNull();
+    r2.ui.layoutRenderer = null; // renderFloatyChatWindows with nothing to host: back to the retail layout
+    r2.ui.renderFloatyChatWindows();
+    expect(popupEl()).toBeNull();
+  });
+
+  it('renaming a popped-out tab (also from the popup) updates its floaty window title', async () => {
+    const r = await buildRig();
+    r.ui.popOutChatTab(2);
+    const titleOf = (): string | undefined => {
+      const panel = r.inst(2).panelEl as HTMLElement;
+      return r.handles.find((h: Any) => panel.contains(h.root))?.texts.get(0x100004d9);
+    };
+    r.ui.renameChatTab(2, 'Bargains');
+    expect(titleOf()).toBe('Bargains');
+    r.ui.openChatTabPopup(2, 100, 100); // a popped-out tab has no strip entry: reached through the hook directly
+    expect(nameField().value).toBe('Bargains');
+    nameField().value = 'Haggle';
+    key(r, nameField(), 'Enter');
+    expect(titleOf()).toBe('Haggle');
+    expect((r.ui.buildChatWindowOptionsData() as GameplayOptionsData).chatWindows.get(3)!.title).toBe('Haggle');
+  });
+
+  it('the Main Gameplay key counts only while chat tabs are wanted: a rollback cannot leave Main filtered', async () => {
+    const mainDefault = computeChatWindowFilter(() => undefined, 'main');
+    for (const opts of [{ flag: false }, { retail: true }] as const) {
+      const r = await buildRig(opts);
+      r.ui.optionsSettings.chatMainWindowGameplay = false; // left behind by a session with chat tabs on
+      r.ui.addSystemMessage('bcast kept', '#fff', ChatMessageType.Broadcast);
+      expect((doc().querySelector('#chat-messages') as HTMLElement).innerHTML).toContain('bcast kept');
+      expect(filterOf(r, 8)).toBe(mainDefault);
+      expect(r.ui.chatChannelOn('main', 'Gameplay')).toBe(true);
+    }
+    const on = await buildRig();
+    const mainHtml = (): string => (doc().querySelector('#chat-messages') as HTMLElement).innerHTML;
+    on.ui.addSystemMessage('bcast shown', '#fff', ChatMessageType.Broadcast);
+    expect(mainHtml()).toContain('bcast shown'); // positive control: this log renders lines in this rig
+    on.ui.optionsSettings.chatMainWindowGameplay = false;
+    on.ui.addSystemMessage('bcast hidden', '#fff', ChatMessageType.Broadcast);
+    expect(mainHtml()).not.toContain('bcast hidden');
   });
 });
