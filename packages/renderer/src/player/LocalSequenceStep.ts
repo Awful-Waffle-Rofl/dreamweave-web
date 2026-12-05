@@ -59,6 +59,15 @@ export function localSequenceStep(body: SequencedBody, dt: number, st: Interpret
   return { x: motion.frame.origin.x * scale, y: motion.frame.origin.y * scale };
 }
 
+/**
+ * CameraController.sequenceStep for the local player (main.ts wires this): the body's sequence offset, always -
+ * a server MoveTo's commands reach the same sequence (approachAnimInput), so its walk moves the body by it too
+ * (player/ServerMoveBody.ts). `scale` is read per call (the model's current scale).
+ */
+export function createLocalSequenceStep(body: SequencedBody, scale: () => number = () => 1): (dt: number, st: InterpretedMotion) => { x: number; y: number } | null {
+  return (dt, st) => localSequenceStep(body, dt, st, scale());
+}
+
 /** The turn flags of the input the controller reads (CameraController, or a server MoveTo's approachAnimInput view of it). */
 export interface TurnInput { readonly isTurningLeft: boolean; readonly isTurningRight: boolean }
 
