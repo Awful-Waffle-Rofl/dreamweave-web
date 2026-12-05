@@ -71,6 +71,7 @@ import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, r
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
+import { isEnhancedMapEnabled, setEnhancedMapEnabled, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
@@ -30345,6 +30346,8 @@ export class GameUI {
   private setOptionsPanelShown(show: boolean): void {
     this.optionsPanelVisible = show;
     if (show) {
+      // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
+      if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -30892,6 +30895,9 @@ export class GameUI {
         this.optionsSettings[TIPS_OPTION_KEY] = tipsEnabled();
         this.addToggleRow(content, TIPS_OPTION_LABEL, TIPS_OPTION_KEY, (on) => setTipsEnabled(on));
         this.addActionRow(content, TIPS_RESET_LABEL, () => resetTips());
+        // Enhanced map: kept in its own store (dreamweave/map/enhancedMapSetting.ts), not in the shared options save.
+        this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
+        this.addToggleRow(content, MAP_OPTION_LABEL, MAP_OPTION_KEY, (on) => setEnhancedMapEnabled(on));
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
@@ -31057,6 +31063,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true } : {}), // Enhanced map defaults ON
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -31101,6 +31108,8 @@ export class GameUI {
     // (Reset/Defaults reach them through UIOption_Slider::Apply).
     this.applyChatOpacityFromOptions();
     this.applyDecalPlugins(); // webac#18 — Reset / Defaults on the Config page
+    // Enhanced map is kept in its own store, so Reset / Defaults must write it back there.
+    if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -31725,7 +31734,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
