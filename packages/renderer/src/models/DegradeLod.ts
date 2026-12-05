@@ -478,7 +478,7 @@ interface PartEntry {
    *  distance); null = resolve as the part's parent at update time. */
   object: THREE.Object3D | null;
   chain: DegradeChain;
-  build: (gfxObjId: number) => THREE.Object3D | null;
+  build: (gfxObjId: number, level: number) => THREE.Object3D | null;
   /** Level → holder group (undefined = not built yet, null = INVALID / failed). */
   holders: (THREE.Object3D | null | undefined)[];
   /** Level-0 meshes as created (direct children of the part) — the GfxObj
@@ -764,7 +764,7 @@ export class DegradeLod {
   attachPart(
     part: THREE.Object3D,
     gfxObjId: number,
-    build: (gfxObjId: number) => THREE.Object3D | null,
+    build: (gfxObjId: number, level: number) => THREE.Object3D | null,
     object: THREE.Object3D | null = null,
   ): boolean {
     const chain = this.chainFor(gfxObjId);
@@ -950,7 +950,7 @@ export class DegradeLod {
       const id = entry.chain.levelIds[level];
       if (id !== INVALID_DID) {
         const epoch = datMissEpoch();
-        const built = entry.build(id);
+        const built = entry.build(id, level);
         if (!built && !noDatMissSince(epoch)) {
           // BUG.scenery-pop-in-order — the level GfxObj is not resident yet
           // (streamed DATs): don't cache "nothing" for the part's lifetime;
