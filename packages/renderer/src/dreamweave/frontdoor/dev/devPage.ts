@@ -2,6 +2,7 @@
  * Dev preview of the front door with fake services (no network, no game files, no engine). Open
  * /src/dreamweave/frontdoor/dev/index.html under `vite`, with query switches:
  *   ?files=choose|downloading|ready   ?account=created|wrong|unreachable|returning   ?tip=account|remember|files
+ *   ?status=checking|online|offline|unknown|hidden   (the header's server status pill; default online)
  * Not part of the shipped build (nothing imports it).
  */
 import { createFrontDoor, instantClock } from '../frontDoor.js';
@@ -25,7 +26,13 @@ const outcome: ListOutcome = acct === 'wrong' ? { kind: 'failed', reason: 'crede
     : acct === 'returning' ? { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] }
       : { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [] };
 
+// ?status=...: a fake relay answer for the header pill (checking = never answers, hidden = 404).
+const statusParam = params.get('status') ?? 'online';
+const fakeStatusFetch = (): Promise<{ status: number; ok: boolean; json(): Promise<unknown> }> => (statusParam === 'checking' ? new Promise(() => undefined)
+  : Promise.resolve({ status: statusParam === 'hidden' ? 404 : 200, ok: statusParam !== 'hidden', json: async () => ({ server: statusParam, checkedAt: null, since: null }) }));
+
 const door = createFrontDoor({
+  serverStatus: { url: 'http://fake/status', fetch: fakeStatusFetch },
   clock: instantClock(), // fake services: the ACE release gate never waits here
   account: { server: 'dreamweave', bridgeUrl: 'ws://fake', list: () => (acct === 'busy' ? new Promise<ListOutcome>(() => undefined) : Promise.resolve(outcome)), save: async () => undefined, getStored: async () => null, welcomeDelayMs: 3_600_000 },
   files: { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: params.get('folder') === 'missing' ? async () => ({ kind: 'missing' as const, missing: ['client_cell_1.dat'] }) : undefined },

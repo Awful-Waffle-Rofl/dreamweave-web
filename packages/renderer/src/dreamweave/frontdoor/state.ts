@@ -7,6 +7,7 @@
  */
 import type { CharacterSlot } from '../onboarding/headlessSession.js';
 import type { CharacterSummaries } from '../select/summaries.js';
+import type { ServerStatus } from './serverStatus.js';
 
 export type { CharacterSlot };
 export type ViewId = 'start' | 'character' | 'creator';
@@ -117,6 +118,8 @@ export interface FrontDoorState {
   play: PlayState | null;
   /** The signed-in "Game files" screen is open over the current view (frontDoor.ts). Absent = closed. */
   filesPanel?: boolean;
+  /** The header's server status pill (serverStatus.ts). Absent = `checking`. */
+  server?: ServerStatus;
 }
 
 export function initialState(): FrontDoorState {
@@ -126,6 +129,7 @@ export function initialState(): FrontDoorState {
     session: null,
     files: { kind: 'choose', consent: false, error: null },
     play: null,
+    server: 'checking',
   };
 }
 

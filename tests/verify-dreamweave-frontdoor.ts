@@ -19,7 +19,7 @@ import { DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, type DatRole } from '../packa
 import { emptyState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bootEntry.js';
 import { mountFrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
-import { createFrontDoor, FRONT_DOOR_Z, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import { createFrontDoor, FRONT_DOOR_Z, instantClock, type FrontDoor, type FrontDoorDeps } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { AccountFlow, normalizeAccountName, offerBrowserCredential } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
 import { FilesFlow, rowsFrom, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
@@ -630,7 +630,7 @@ interface Rig {
   saves: Array<[string, string, string]>;
   lists: Array<{ username: string; password: string }>;
 }
-async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null; saveFails?: string | true } = {}): Promise<Rig> {
+async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null; saveFails?: string | true; serverStatus?: FrontDoorDeps['serverStatus'] } = {}): Promise<Rig> {
   const { win, doc } = await dom();
   const client = fakeClient();
   const saves: Rig['saves'] = [];
@@ -648,6 +648,7 @@ async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; pas
     },
     files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
     prefill: async () => o.prefill ?? null,
+    serverStatus: o.serverStatus,
   });
   await ticks(2);
   return { door, doc, win, client, saves, lists };
@@ -695,7 +696,7 @@ describe('offerBrowserCredential', () => {
     Object.defineProperty(win.navigator, 'credentials', { configurable: true, value: { store: async (c: FakePasswordCredential) => { stored.push(c); return c; } } });
     const door = mountFrontDoor({
       bridgeUrl: 'wss://relay.test/relay', doc, onPlay: () => undefined,
-      overrides: { prefill: async () => null, account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 0 } },
+      overrides: { serverStatus: null, prefill: async () => null, account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 0 } },
     });
     try {
       await ticks(2);
@@ -900,6 +901,40 @@ describe('after Continue: the select screen, the header, sign out, Remember me',
     r.door.show('start');
     expect(q<HTMLElement>(r, '.dwfd-header').dataset.variant).toBe('start'); // the Start header: links, no chip
     expect(r.doc.querySelector('.dwfd-ready-chip')).toBeNull();
+  });
+
+  it('a server status change patches the pill in place: the header element, the pill and the buttons keep their identity (Start and app headers)', async () => {
+    const timers: Array<() => void> = [];
+    let answer = 'online';
+    const r = await rig({ serverStatus: {
+      url: 'https://relay.test/relay/status',
+      fetch: async () => ({ status: 200, ok: true, json: async () => ({ server: answer, checkedAt: null, since: null }) }),
+      setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => undefined,
+      visibility: { hidden: () => false, onChange: () => () => undefined },
+    } });
+    const pillOf = () => q<HTMLElement>(r, '[data-role="server-status"]');
+    const poll = async () => { timers.splice(0).forEach((f) => f()); await ticks(4); };
+    await ticks(4);
+    const startHeader = q<HTMLElement>(r, '.dwfd-header');
+    expect(startHeader.dataset.variant).toBe('start');
+    expect(pillOf().dataset.status).toBe('online');
+    answer = 'offline';
+    await poll();
+    expect(q<HTMLElement>(r, '.dwfd-header')).toBe(startHeader);
+    expect(pillOf().dataset.status).toBe('offline');
+    await signIn(r);
+    const appHeader = q<HTMLElement>(r, '.dwfd-header');
+    expect(appHeader.dataset.variant).toBe('app');
+    const entry = q<HTMLElement>(r, '[data-role="files-entry"]');
+    const pill = pillOf();
+    expect(pill.dataset.status).toBe('offline'); // the app header is built from the same state
+    answer = 'online';
+    await poll();
+    expect(q<HTMLElement>(r, '.dwfd-header')).toBe(appHeader);
+    expect(pillOf()).toBe(pill);
+    expect(q<HTMLElement>(r, '[data-role="files-entry"]')).toBe(entry);
+    expect(pill.dataset.status).toBe('online');
+    r.door.dispose();
   });
 
   it('the header shows download progress on the character view', async () => {

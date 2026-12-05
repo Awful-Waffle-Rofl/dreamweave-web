@@ -24,6 +24,7 @@ import { setFrontDoorActive } from '../return/wiring.js';
 import { ACE_RELEASE_MS } from './handoff.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
 import { notify as notifyTips } from '../tips/index.js';
+import { browserPollerDeps, createServerStatusPoller, type PollerDeps, type ServerStatusPoller } from './serverStatus.js';
 
 /** A door session that has not ended after this long is given up (the queue moves on; the caller gets an error). */
 export const SESSION_WATCHDOG_MS = 180_000;
@@ -116,6 +117,11 @@ export interface FrontDoorDeps {
   watchdog?: { set(fn: () => void, ms: number): unknown; clear(t: unknown): void };
   /** The stored account to prefill the form with (Remember me), or null. Read once at mount. */
   prefill?: () => Promise<{ username: string; password: string } | null>;
+  /**
+   * The header's server status pill (serverStatus.ts): the relay's status URL and, for tests, the poller's fetch, timers,
+   * clock and visibility source (default: the browser's). Absent or null = no poller, and the pill reads "Checking...".
+   */
+  serverStatus?: (Partial<Omit<PollerDeps, 'onStatus'>> & Pick<PollerDeps, 'url'>) | null;
 }
 
 /**
@@ -322,7 +328,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
 
   const headerModel = (s: Readonly<FrontDoorState>): HeaderModel => {
-    if (s.view === 'start') return { variant: 'start' };
+    if (s.view === 'start') return { variant: 'start', status: s.server };
     const f = s.files;
     const signedIn = s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null;
     return {
@@ -331,10 +337,15 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       files: f.kind === 'downloading' ? { kind: 'downloading', pct: f.pct, etaText: f.etaSeconds === null ? null : fmtEta(f.etaSeconds) } : f.kind === 'ready' ? { kind: 'ready' } : { kind: 'idle' },
       // Not while the game is taking over (a sign-in from here would open a second session beside the engine's).
       signedIn,
+      status: s.server,
     };
   };
 
   let suspended = false;
+  // The server status poller: runs while the door is up, never while it is suspended (the world is up) or disposed.
+  const poller: ServerStatusPoller | null = deps.serverStatus
+    ? createServerStatusPoller({ ...browserPollerDeps(doc), ...deps.serverStatus, onStatus: (server) => store.update((s) => (s.server === server ? s : { ...s, server })) })
+    : null;
   const render = (s: Readonly<FrontDoorState>): void => {
     if (suspended) return;
     root.dataset.view = s.view;
@@ -368,8 +379,10 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     try { doc.getElementById('dwfd-acct')?.focus(); } catch { /* a detached or headless document */ }
     // Mounted: the old stored-login return stays off while the door is up (README: the hand-off step clears it).
     setFrontDoorActive(true);
+    poller?.start();
   } catch (e) {
     // A first render that throws must not leave a dead door covering the page or the old auto-login suppressed.
+    poller?.stop();
     unsub();
     unsubPlay();
     files.dispose();
@@ -401,6 +414,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     suspend() {
       if (suspended) return;
       suspended = true;
+      poller?.stop();
       try { handle?.dispose?.(); } catch (e) { console.error('[DreamWeave] a front door view failed to dispose', e); }
       handle = null;
       handleFor = null;
@@ -421,6 +435,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       headerKey = '';
       headerHandle = null;
       setFrontDoorActive(true);
+      poller?.start();
       // One update, so the view is rebuilt once on the select screen with Play unlocked and the banner set.
       store.update((s) => ({
         ...s,
@@ -432,7 +447,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     },
     refresh,
     idle,
-    dispose() { epoch++; pendingRefresh = null; setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
+    dispose() { poller?.stop(); epoch++; pendingRefresh = null; setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 
