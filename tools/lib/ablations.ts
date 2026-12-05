@@ -383,6 +383,98 @@ const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
     if (som && rec.stub) { if (som.applyVisibility === rec.stub) { if (rec.own) som.applyVisibility = rec.fn; else delete som.applyVisibility; } else replaced = true; }
     if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
 
+/**
+ * progsort.on (perf-lab candidate 4, dreamweave/perf/programSort.ts): not a removal of work but the candidate itself, switched on inside one session so the
+ * screen can size it: `renderer.setOpaqueSort` gets the program-grouping comparator, and revert sets the sort back to three's default (null). The page
+ * task below is a second implementation of programSort.ts's comparator (a page task cannot import the module), kept equal by the catalog test that runs
+ * both on the same random items (tests/verify-perf-ablate.ts, 'progsort.on comparator').
+ *
+ * A negative deltaMs here is a SAVING (the ablated arm is faster). It only applies to a page whose sort is three's default: on a build that already
+ * installs the program sort (the DreamWeave default since this candidate) apply THROWS and the row is refused, because a second install would measure
+ * nothing; load the page with `?progsort=0` for that build's base arm. The ablated arm draws the opaque list in a different order, so it is NOT a pixel
+ * claim: pixels are the A/B's job (tools/perf-pixels.ts).
+ */
+export const PROGRAM_SORT_MARK = '__dwProgramSort';
+
+/** The comparator factory as a page expression (`(r) => (a, b) => number`); the numbers are three's constants (LessDepth 2, LessEqualDepth 3, NoBlending 0, NormalBlending 1). */
+export const PROGRAM_SORT_FACTORY_JS = `((r) => {
+    const PINNED = Number.MAX_SAFE_INTEGER;
+    const plain = (m) => !!(m.depthTest && m.depthWrite && m.colorWrite && (m.depthFunc === 2 || m.depthFunc === 3) && (m.blending === 0 || m.blending === 1) && !(m.stencilWrite && m.stencilWriteMask !== 0));
+    const progOf = (m) => { const p = r.properties.get(m); return p && p.currentProgram ? p.currentProgram.id : -1; };
+    const objectKey = (it) => {
+      const mat = it.object.material !== undefined ? it.object.material : it.material;
+      if (!Array.isArray(mat)) return plain(mat) ? progOf(mat) : PINNED;
+      let first = null;
+      for (let i = 0; i < mat.length; i++) { const m = mat[i]; if (!m) continue; if (!plain(m)) return PINNED; if (first === null || m.id < first.id) first = m; }
+      return first === null ? PINNED : progOf(first);
+    };
+    const keyOf = (it) => {
+      const stamp = r.info.render.frame;
+      if (it.psStamp === stamp && it.psKey !== undefined) return it.psKey;
+      const k = it.groupOrder === 0 && it.renderOrder === 0 ? objectKey(it) : 0;
+      it.psKey = k; it.psStamp = stamp; return k;
+    };
+    return (a, b) => {
+      if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+      if (a.renderOrder !== b.renderOrder) return a.renderOrder - b.renderOrder;
+      if (a.groupOrder === 0 && a.renderOrder === 0) { const ka = keyOf(a), kb = keyOf(b); if (ka !== kb) return ka < kb ? -1 : 1; }
+      if (a.material.id !== b.material.id) return a.material.id - b.material.id;
+      if (a.materialVariant !== b.materialVariant) return a.materialVariant - b.materialVariant;
+      if (a.z !== b.z) return a.z - b.z;
+      return a.id - b.id;
+    };
+  })`;
+
+/**
+ * Program changes per frame in the main scene's draws: consecutive renderBufferDirect calls whose material drew with a different program
+ * (renderer.properties.get(material).currentProgram.id, read after the call: three sets it inside). Draws of other scenes (the shadow and mirror carriers)
+ * are not counted.
+ */
+function observeProgramChangesJs(): string {
+  return `(async () => {
+    ${FRAMES_JS}
+    const r = window.__ac.sceneManager.renderer; const main = window.__ac.sceneManager.scene;
+    const progOf = (m) => { const p = r.properties && r.properties.get(m); return p && p.currentProgram ? p.currentProgram.id : -1; };
+    let n = 0; let prev = null;
+    const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect;
+    r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+      const ret = orig.call(this, camera, scene, geometry, material, object, group);
+      if (scene === main) { const p = progOf(material); if (p !== prev) n++; prev = p; }
+      return ret;
+    };
+    const start = f0();
+    try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
+    return n / ran(start);
+  })()`;
+}
+
+const progSortOnApply = `(() => {
+    const r = window.__ac.sceneManager.renderer; const S = (window.__perfAbl ||= {});
+    if (S['progsort.on']) return { already: true, touched: [] };
+    if (typeof r.setOpaqueSort !== 'function') throw new Error('progsort.on: renderer.setOpaqueSort is missing');
+    if (Object.prototype.hasOwnProperty.call(r, ${JSON.stringify(PROGRAM_SORT_MARK)})) throw new Error('progsort.on: this build already sorts the opaque list by program (programSort.ts); load the page with ?progsort=0 for the base arm');
+    const cmp = (${PROGRAM_SORT_FACTORY_JS})(r);
+    S['progsort.on'] = { cmp };
+    r.setOpaqueSort(cmp); r[${JSON.stringify(PROGRAM_SORT_MARK)}] = cmp;
+    return { installed: true, touched: [] };
+  })()`;
+
+const progSortOnRevert = `(() => {
+    const r = window.__ac.sceneManager.renderer; const S = window.__perfAbl; const rec = S && S['progsort.on'];
+    if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    let replaced = false;
+    if (r[${JSON.stringify(PROGRAM_SORT_MARK)}] === rec.cmp) { r.setOpaqueSort(null); delete r[${JSON.stringify(PROGRAM_SORT_MARK)}]; } else replaced = true;
+    delete S['progsort.on']; return { restored: !replaced, replacedByGame: replaced, gameOwned: [] };
+  })()`;
+
+const progSortOn: Ablation = {
+  name: 'progsort.on',
+  describe: 'puts the program-grouping opaque sort (dreamweave/perf/programSort.ts) on the renderer for the slice and sets three\'s default sort back at revert: a negative delta is the SAVING; only for a page whose sort is the default (a build that installs it by default refuses apply, use ?progsort=0 for its base arm); draw order changes, so this is not a pixel claim',
+  apply: progSortOnApply,
+  revert: progSortOnRevert,
+  control: { quantity: 'program changes per frame in the main scene\'s draws', observe: observeProgramChangesJs(), expect: { kind: 'dropBy', frac: 0.15 } },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -397,6 +489,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
   renderNull,
+  progSortOn,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -429,6 +522,7 @@ export function fingerprintTask(): string {
       'gameUI.updateHUD': own(ac.gameUI, 'updateHUD') ? idOf(ac.gameUI.updateHUD) : 'proto',
       'sceneManager.frameHook': idOf(sm.frameHook),
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
+      'renderer.programSort': own(sm.renderer, '__dwProgramSort') ? idOf(sm.renderer['__dwProgramSort']) : 'none',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
     };
     return { nodes, handles };

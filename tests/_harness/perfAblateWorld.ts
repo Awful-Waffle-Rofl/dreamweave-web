@@ -14,7 +14,9 @@
  *   - GameUI: `container` (ui/GameUI.ts:1553) and the prototype method `updateHUD()` (:14084), called each frame (main.ts:22537).
  *   - SceneManager: `scene`, `camera`, `renderer`, `frameHook` (a field, null by default) and `render()` (scene/SceneManager.ts:362, :378, :384).
  *   - WebGLRenderer: `render(scene, camera)` on the prototype, `renderBufferDirect(camera, scene, geometry, material, object, group)` an OWN property (three),
- *     `info.render.{calls,triangles}`.
+ *     `info.render.{calls,triangles,frame}`, `setOpaqueSort(fn)` (WebGLRenderer.js:891) and `properties.get(material).currentProgram.id`. `render` sorts the visible
+ *     meshes as three's opaque list does (groupOrder, renderOrder, material id, then z and object id, or the custom sort set with setOpaqueSort; WebGLRenderLists.js
+ *     painterSortStable) and increments `info.render.frame` after the sort (WebGLRenderer.js:1729).
  *   - TerrainRenderer.poolMeshes() (terrain/TerrainRenderer.ts:1239), SkyboxRenderer.skyObject / skyObjectsGroup (effects/SkyboxRenderer.ts:908, :963),
  *     LandblockObjectStreamer.loadedBuildingMeshes (a Map of arrays, world/LandblockObjectStreamer.ts:361), SceneryInstancePool meshes named
  *     `<prefix>_<gfxObjId hex8>` (terrain/SceneryInstancePool.ts:371) with the prefixes of main.ts:2528-2561.
@@ -85,9 +87,18 @@ export interface FakeWorld {
   drawsByPrefix(prefix: string, frames: number): number;
 }
 
+/** Three material classes, cycled over the meshes the world builds: three different shader programs, so the draw order decides how often the program changes. */
+let materialCycle = 0;
+const cycleMaterial = (): THREE.Material => {
+  const i = materialCycle++ % 3;
+  return i === 0 ? new THREE.MeshBasicMaterial() : i === 1 ? new THREE.MeshLambertMaterial() : new THREE.MeshPhongMaterial();
+};
+/** The fake renderer's program ids by material type (three keys programs by the shader the material compiles to; one id per class here). */
+const FAKE_PROGRAM_IDS: Record<string, number> = { MeshBasicMaterial: 1, MeshLambertMaterial: 2, MeshPhongMaterial: 3 };
+
 const mesh = (name: string, instanced = false): THREE.Mesh => {
   const geo = new THREE.BoxGeometry(1, 1, 1);
-  const mat = new THREE.MeshBasicMaterial();
+  const mat = cycleMaterial();
   const m = instanced ? new THREE.InstancedMesh(geo, mat, 4) : new THREE.Mesh(geo, mat);
   m.name = name;
   return m;
@@ -194,7 +205,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   const canvas = spec.canvas ?? { width: 1568, height: 775 };
   class FakeRenderer {
-    info = { render: { calls: 0, triangles: 0 } };
+    info = { render: { calls: 0, triangles: 0, frame: 0 } };
+    private opaqueSort: ((a: any, b: any) => number) | null = null;
+    /** WebGLRenderer.js:891: the custom opaque sort, null for three's default. */
+    setOpaqueSort(fn: ((a: any, b: any) => number) | null): void { this.opaqueSort = fn; }
+    /** WebGLProperties: the program a material last drew with (one id per material class here). */
+    properties = { get: (m: THREE.Material) => ({ currentProgram: { id: FAKE_PROGRAM_IDS[m.type] ?? 0 } }) };
     /** three's `domElement` (the canvas) and `getContext()`: what the renderer record reads (WEBGL_debug_renderer_info, 0x9246 = UNMASKED_RENDERER_WEBGL). */
     domElement = { width: canvas.width, height: canvas.height };
     getPixelRatio(): number { return spec.dpr ?? 1; }
@@ -209,7 +225,16 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
-      s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
+      const items: any[] = [];
+      s.traverseVisible((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        const m = o as THREE.Mesh;
+        items.push({ id: o.id, object: o, geometry: m.geometry, material: m.material, materialVariant: 0, groupOrder: 0, renderOrder: o.renderOrder, z: 0 });
+      });
+      // WebGLRenderLists.js painterSortStable (groupOrder, renderOrder, material.id, materialVariant, z, id), or the custom sort.
+      items.sort(this.opaqueSort ?? ((a, b) => (a.groupOrder - b.groupOrder) || (a.renderOrder - b.renderOrder) || (a.material.id - b.material.id) || (a.materialVariant - b.materialVariant) || (a.z - b.z) || (a.id - b.id)));
+      this.info.render.frame++;
+      for (const it of items) this.renderBufferDirect(cam, s, it.geometry, it.material, it.object, null);
     }
   }
   const renderer = new FakeRenderer();

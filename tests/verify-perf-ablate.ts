@@ -7,11 +7,12 @@
  * the objects.anim row cannot reach its expected -3.3 ms, and a control that would pass with zero draws everywhere is refused by judgeControl.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, PROGRAM_SORT_FACTORY_JS, PROGRAM_SORT_MARK, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
@@ -24,6 +25,7 @@ import type { SettleGateResult } from '../tools/lib/population.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
+import { createProgramSort, PROGRAM_SORT_MARK as MODULE_MARK, type SortItem } from '../packages/renderer/src/dreamweave/perf/programSort.js';
 import { SOFTWARE_RENDERER_RE, formatRenderer, isSoftwareRenderer, readRenderer } from '../tools/lib/perf-renderer.ts';
 
 const fp = async (w: ReturnType<typeof createFakeWorld>): Promise<SceneFingerprint> => (await w.page.evaluate(fingerprintTask())) as SceneFingerprint;
@@ -40,7 +42,7 @@ async function record(spec: WorldSpec, names: string[], cycles = CYCLES): Promis
 describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
-      'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'render.null',
+      'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'render.null', 'progsort.on',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -1381,5 +1383,108 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     await expect(runSchedule(w.page, buildSchedule(['objects.hidden'], 3), [ablationByName('objects.hidden')], RUN)).rejects.toThrow(/applyVisibility is missing/);
     expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
     expect(servers(w).filter((o) => !o.hiddenByGame).every((o) => o.mesh.visible)).toBe(true); // the roots the apply hid before it threw are shown again
+  });
+});
+
+describe('progsort.on', () => {
+  it('the catalog entry and the module agree on the marker the build and the ablation share', () => {
+    expect(PROGRAM_SORT_MARK).toBe(MODULE_MARK);
+  });
+
+  it('its page-task comparator orders random render items exactly as programSort.ts does (plain, pinned, arrays, bands, groups)', () => {
+    const progs = new Map<number, number>();
+    const renderer = { properties: { get: (m: THREE.Material) => ({ currentProgram: { id: progs.get(m.id) ?? -1 } }) }, info: { render: { frame: 1 } } };
+    const page = (runInNewContext(PROGRAM_SORT_FACTORY_JS) as (r: unknown) => (a: SortItem, b: SortItem) => number)(renderer);
+    const mod = createProgramSort(renderer as never);
+    let seed = 99; const rnd = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const mats: THREE.Material[] = [];
+    for (let i = 0; i < 24; i++) {
+      const m = i % 3 === 0 ? new THREE.MeshBasicMaterial() : i % 3 === 1 ? new THREE.MeshLambertMaterial() : new THREE.MeshPhongMaterial();
+      if (i % 8 === 7) m.depthTest = false; else if (i % 8 === 6) m.blending = THREE.CustomBlending; else if (i % 8 === 5) { m.stencilWrite = true; m.stencilWriteMask = 0x80; }
+      else if (i % 8 === 4) m.depthFunc = THREE.AlwaysDepth; else if (i % 8 === 3) m.colorWrite = false; else if (i % 8 === 2) { m.stencilWrite = true; m.stencilWriteMask = 0; } else if (i % 8 === 1) m.depthFunc = THREE.LessDepth;
+      mats.push(m); progs.set(m.id, Math.floor(rnd() * 6) - 1);
+    }
+    const items: SortItem[] = [];
+    for (let i = 0; i < 80; i++) {
+      const arr = rnd() < 0.3; const pick = (): THREE.Material => mats[Math.floor(rnd() * mats.length)];
+      const o = new THREE.Mesh(new THREE.BufferGeometry(), arr ? [pick(), pick(), pick()] : pick());
+      o.renderOrder = rnd() < 0.25 ? [-10, -5, -4, 0.0001, 3][Math.floor(rnd() * 5)] : 0;
+      const go = rnd() < 0.1 ? 2 : 0;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) items.push({ id: o.id, object: o, material: m, materialVariant: rnd() < 0.2 ? 2 : 0, groupOrder: go, renderOrder: o.renderOrder, z: Math.floor(rnd() * 3) });
+    }
+    const order = (cmp: (a: SortItem, b: SortItem) => number, frame: number): string[] => {
+      renderer.info.render.frame = frame;
+      // Items carry the cache the comparator writes: sort fresh copies so neither implementation sees the other's.
+      return items.map((i) => ({ ...i })).sort(cmp).map((i) => `${i.id}:${i.material.id}:${i.materialVariant}:${i.z}`);
+    };
+    for (let f = 2; f < 5; f++) {
+      const a = order(page, f), b = order(mod, f);
+      expect(a).toEqual(b);
+      expect(a.length).toBe(items.length);
+    }
+    // Not vacuous: the program sort differs from a plain material.id sort on these items.
+    const plainOrder = items.map((i) => ({ ...i })).sort((x, y) => (x.groupOrder - y.groupOrder) || (x.renderOrder - y.renderOrder) || (x.material.id - y.material.id) || (x.materialVariant - y.materialVariant) || (x.z - y.z) || (x.id - y.id)).map((i) => `${i.id}:${i.material.id}:${i.materialVariant}:${i.z}`);
+    expect(order(page, 9)).not.toEqual(plainOrder);
+  });
+
+  it('its control sees the effect: program changes per frame fall by far more than the control demands, and come back at revert', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('progsort.on');
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    await w.page.evaluate(a.apply);
+    const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(10);
+    expect(abl).toBeLessThanOrEqual(3); // three material classes, so three programs
+    expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
+    await w.page.evaluate(a.revert);
+    expect(await w.page.evaluate(a.control.observe)).toBe(base);
+  });
+
+  it('its control refuses a run where nothing changed, and counts only the main scene\'s draws', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('progsort.on');
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(judgeControl(a.control.expect, [base], [base]).ok).toBe(false);
+    expect(judgeControl(a.control.expect, [base], [base * 0.95]).ok).toBe(false);
+    expect(judgeControl(a.control.expect, [base], [base * 0.5]).ok).toBe(true);
+    // A second scene drawn through the same renderer (the shadow and mirror carriers) must not move the number.
+    const carrier = new THREE.Scene();
+    for (let i = 0; i < 9; i++) carrier.add(new THREE.Mesh(new THREE.BufferGeometry(), i % 2 ? new THREE.MeshBasicMaterial() : new THREE.MeshPhongMaterial()));
+    const inner = w.sceneManager.frameHook!;
+    w.sceneManager.frameHook = (r, draw) => { inner(r, draw); w.renderer.render(carrier, new THREE.PerspectiveCamera()); };
+    expect(await w.page.evaluate(a.control.observe)).toBe(base);
+  });
+
+  it('apply installs the build\'s own marker and revert removes exactly it', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('progsort.on');
+    await w.page.evaluate(a.apply);
+    expect(typeof w.renderer[PROGRAM_SORT_MARK]).toBe('function');
+    await w.page.evaluate(a.revert);
+    expect(Object.prototype.hasOwnProperty.call(w.renderer, PROGRAM_SORT_MARK)).toBe(false);
+  });
+
+  it('refuses on a build that already sorts by program, and leaves a sort the game replaced alone', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('progsort.on');
+    const theirs = (): number => 0;
+    w.renderer[PROGRAM_SORT_MARK] = theirs;
+    await expect(w.page.evaluate(a.apply)).rejects.toThrow(/already sorts the opaque list by program/);
+    expect(w.renderer[PROGRAM_SORT_MARK]).toBe(theirs);
+    delete w.renderer[PROGRAM_SORT_MARK];
+    await w.page.evaluate(a.apply);
+    w.renderer[PROGRAM_SORT_MARK] = theirs; // the game swapped its own in mid-slice
+    const info = (await w.page.evaluate(a.revert)) as { replacedByGame: boolean };
+    expect(info.replacedByGame).toBe(true);
+    expect(w.renderer[PROGRAM_SORT_MARK]).toBe(theirs);
+  });
+
+  it('draw counts do not change: the sort reorders, it never adds or drops a draw', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('progsort.on');
+    const n0 = w.drawsByPrefix('', 3);
+    await w.page.evaluate(a.apply);
+    expect(w.drawsByPrefix('', 3)).toBe(n0);
+    expect(n0).toBeGreaterThan(20);
   });
 });
