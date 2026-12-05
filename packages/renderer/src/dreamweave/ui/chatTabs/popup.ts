@@ -116,7 +116,7 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
     if (!root) return;
     commitName(); // an outside click, Enter or Done keeps what was typed
     if (escapeKey) {
-      doc.removeEventListener('keydown', escapeKey);
+      doc.removeEventListener('keydown', escapeKey, true);
       escapeKey = null;
     }
     const active = doc.activeElement;
@@ -320,14 +320,17 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
         const act = doc.activeElement as HTMLElement | null;
         prevFocus = act && act !== doc.body ? act : null;
         build(id);
-        // Escape with focus elsewhere (every control blurs after a click): a document listener that does not stop the event,
-        // like the auto-play tray's. With the name field focused its own handler consumed the key first.
+        // Escape closes the popup wherever focus is (every control blurs after a click). The listener is on the capture
+        // phase and consumes the key, so the game's document key router never also sees it (deselect, toggle Options,
+        // "Action interrupted"); only Escape is taken, every other key goes on to the game as usual.
         escapeKey = (e: Event) => {
           if ((e as KeyboardEvent).key !== 'Escape' || !root) return;
+          e.preventDefault();
+          e.stopPropagation();
           if (nameInput) nameInput.value = openName;
           close();
         };
-        doc.addEventListener('keydown', escapeKey);
+        doc.addEventListener('keydown', escapeKey, true);
         outsideDown = (e: Event) => {
           if (root && root.contains(e.target as Node | null)) return;
           close();

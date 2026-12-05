@@ -667,29 +667,44 @@ describe('chat tabs popup - review fixes', () => {
     expect(action('pop').dataset.disabled).toBe('0');
   });
 
-  it('Escape closes from the body (not stopped), and cancels a name edit; Enter commits', async () => {
+  it('Escape closes from the body and from the field, is consumed (the game\'s document key router never sees it), and cancels a name edit; Enter commits', async () => {
     const r = await buildRig();
+    // The game's router: a bubble-phase keydown listener on the document (main.ts).
+    const routed: string[] = [];
+    const router = (e: Event): void => { routed.push((e as KeyboardEvent).key); };
+    doc().addEventListener('keydown', router);
     ctxMenu(r, '2');
     nameField().value = 'Zed';
-    let reached = false;
-    const spy = (): void => { reached = true; };
-    doc().documentElement.addEventListener('keydown', spy);
-    doc().body.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    doc().documentElement.removeEventListener('keydown', spy);
+    const esc = new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    doc().body.dispatchEvent(esc);
     expect(popupEl()).toBeNull();
     expect(r.ui.chatTabName(2)).toBe('2'); // cancelled
-    expect(reached).toBe(true); // the popup did not consume the key (focus was not in its field)
+    expect(routed).toEqual([]); // consumed: the router did not see the Escape
+    expect(esc.defaultPrevented).toBe(true);
     ctxMenu(r, '2');
     nameField().value = 'Zed';
-    key(r, nameField(), 'Escape'); // in the field: cancels too
+    key(r, nameField(), 'Escape'); // in the field: cancels too, also consumed
     expect(popupEl()).toBeNull();
     expect(r.ui.chatTabName(2)).toBe('2');
+    expect(routed).toEqual([]);
+    // Only Escape is taken: another key with the popup open still reaches the game's router (control for the checks above).
+    ctxMenu(r, '2');
+    doc().body.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'F3', bubbles: true, cancelable: true }));
+    expect(routed).toEqual(['F3']);
+    expect(popupEl()).not.toBeNull();
+    click(r, action('done'));
+    doc().removeEventListener('keydown', router);
     ctxMenu(r, '2');
     nameField().value = 'Zed';
     key(r, nameField(), 'Enter');
     expect(r.ui.chatTabName(2)).toBe('Zed');
-    // Nothing is listening for Escape once closed.
+    // Nothing is listening for Escape once closed: it is not consumed any more.
+    let late = 0;
+    const lateSpy = (): void => { late++; };
+    doc().addEventListener('keydown', lateSpy);
     doc().body.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    doc().removeEventListener('keydown', lateSpy);
+    expect(late).toBe(1);
     expect(popupEl()).toBeNull();
   });
 
