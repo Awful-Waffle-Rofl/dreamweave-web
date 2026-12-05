@@ -2046,6 +2046,8 @@ export class GameUI {
   ];
   private vitalsContainer: HTMLDivElement | null = null;
   private indicatorsContainer: HTMLDivElement | null = null;
+  /** The built strip's real width (150 minus 20 per hidden icon); the position clamps and the framerate meter use it. */
+  private indicatorsStripWidth = INDICATORS_STRIP_WIDTH;
   private radarContainer: HTMLDivElement | null = null;
   // CORE.5.b.c — live geometry of the non-chat floaty windows (vitals
   // clusters 11/17, indicator strip 12, radar 14), keyed by DAT WindowID
@@ -11498,7 +11500,7 @@ export class GameUI {
     const handle = lr.render(0x2100000f, host, { subtreeElementId: 0x10000037, omitChildIds: omit, width: W, height: H });
     if (!handle) { host.remove(); return; }
     handle.resizeSubtree?.(W, H);
-    placeFramerateMeter(handle); // out from under the indicator strip; the reflow resets it, so after every one
+    placeFramerateMeter(handle, this.indicatorsStripWidth); // out from under the indicator strip; the reflow resets it, so after every one
     for (const el of host.querySelectorAll<HTMLElement>('*')) el.style.pointerEvents = 'none';
     handle.setVisible(FPS_ELEMENT_ID, this.framerateText !== null);
     if (this.framerateText !== null) handle.setText(FPS_ELEMENT_ID, this.framerateText);
@@ -11527,7 +11529,7 @@ export class GameUI {
     const h = this.viewportFrameHandle;
     if (!h) return;
     h.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
-    placeFramerateMeter(h);
+    placeFramerateMeter(h, this.indicatorsStripWidth);
   }
 
   private hudLogicalWidth(): number {
@@ -12303,9 +12305,9 @@ export class GameUI {
     // only — its root 0x10000610 has min = max = 150x30). Default (0,0).
     const geo = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - INDICATORS_STRIP_WIDTH)) : 0;
+    // x is clamped once the collapsed width is known (below), not against the full 150.
+    const x = hasPos ? Math.max(0, Math.round(geo.x!)) : 0;
     const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - 30)) : 0;
-    if (hasPos) this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
 
     const container = document.createElement('div');
     container.id = 'hud-indicators';
@@ -12343,6 +12345,9 @@ export class GameUI {
     const eraHiddenIndicators = hiddenBy(FEATURE_INDICATORS, this.eraUnsupported);
     // SWEEP1999.magic MAG-4 — one magic indicator in an era with one effects window.
     if (this.clientRules.combinedEffectsTitle !== null) eraHiddenIndicators.add('effects-harmful');
+    // DreamWeave (owner ruling 2026-12-04): no mini-game (chess) icon in any era; the strip
+    // collapses over its slot like an era-hidden icon.
+    eraHiddenIndicators.add('minigame');
     for (const ind of indicatorDefs) {
       const icon = this.indicatorsHandle?.elements.get(ind.elementId);
       if (!icon) continue;
@@ -12374,6 +12379,14 @@ export class GameUI {
       stripW -= collapseHiddenElements(strip, hiddenIcons, 'x', { shrinkSpanning: true });
     }
     if (stripW !== 150) container.style.width = `${stripW}px`;
+    this.indicatorsStripWidth = stripW;
+    if (hasPos) {
+      const cx = Math.max(0, Math.min(x, this.hudLogicalWidth() - stripW));
+      container.style.left = `${cx}px`;
+      this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x: cx, y });
+    }
+    // The meter sits 2 px right of the strip; a viewport frame built before the strip was placed for the full width.
+    if (this.viewportFrameHandle) placeFramerateMeter(this.viewportFrameHandle, stripW);
     // A rebuilt strip starts on the dark defaults — repaint the burden
     // state from the current load.
     this.burdenIndicatorState = -1;
@@ -16560,7 +16573,7 @@ export class GameUI {
     if (this.indicatorsContainer) {
       const g = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
       if (typeof g.x === 'number' && typeof g.y === 'number') {
-        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - 150));
+        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - this.indicatorsStripWidth));
         const y = Math.max(0, Math.min(Math.round(g.y), this.hudLogicalHeight() - 30));
         this.indicatorsContainer.style.left = `${x}px`;
         this.indicatorsContainer.style.top = `${y}px`;

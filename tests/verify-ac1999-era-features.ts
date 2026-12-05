@@ -231,11 +231,11 @@ for (const [era, features] of [['ac1999-retail', ERA_1999], ['eor', ERA_EOR]] as
       }
     });
 
-    it(is1999 ? 'the indicator strip has no mini-game icon' : 'the indicator strip keeps the mini-game icon', () => {
+    it('the indicator strip has no mini-game icon in any era', () => {
       // The toolbar test above rendered the HUD (the indicator strip with it).
       const icon = H.win.document.getElementById("hud-indicator-minigame") as HTMLElement | null;
       expect(icon).toBeTruthy();
-      expect(icon!.style.display === 'none').toBe(is1999);
+      expect(icon!.style.display).toBe('none');
       for (const id of ['connection', 'vitae', 'burden', 'effects-beneficial']) {
         expect((H.win.document.getElementById(`hud-indicator-${id}`) as HTMLElement).style.display, id).not.toBe('none');
       }
@@ -384,21 +384,37 @@ for (const [era, features] of [['ac1999-retail', ERA_1999], ['eor', ERA_EOR], ['
       return [el.style.left, el.style.top, el.style.width, el.style.height].map((v) => parseFloat(v));
     };
 
-    it(is1999
-      ? 'no 20 px hole where the mini-game icon was: the logout X and the right border move left, the strip is 130 wide'
-      : 'every icon and border on its DAT rect; the strip is 150 wide', () => {
+    it('no 20 px hole where the mini-game icon was: the logout X and the right border move left, the strip is 130 wide', () => {
       const container = H.win.document.getElementById('hud-indicators') as HTMLElement;
-      expect(parseFloat(container.style.width)).toBe(is1999 ? 130 : 150);
-      expect(rect(0x10000610)).toEqual([0, 0, is1999 ? 130 : 150, 30]);
+      expect(parseFloat(container.style.width)).toBe(130);
+      expect(rect(0x10000610)).toEqual([0, 0, 130, 30]);
       for (const [id, [x, y, w, h]] of STRIP_RECTS) {
         if (id === 0x100000f3) continue;
-        const past = is1999 && x >= 125;              // wholly right of the hidden icon (105..125)
-        const spans = is1999 && x <= 105 && x + w >= 125; // the top / bottom borders
+        const past = x >= 125;              // wholly right of the hidden icon (105..125)
+        const spans = x <= 105 && x + w >= 125; // the top / bottom borders
         expect(rect(id), id.toString(16)).toEqual([past ? x - 20 : x, y, spans ? w - 20 : w, h]);
       }
       // The icons before it keep their places; the X sits right after burden.
       expect(rect(0x100000f7)[0]).toBe(85);
-      expect(rect(0x100000fa)[0]).toBe(is1999 ? 105 : 125);
+      expect(rect(0x100000fa)[0]).toBe(105);
+    });
+
+    it('a persisted strip x of screenW - 130 survives a rebuild and an options restore (the clamp uses the collapsed width)', () => {
+      const ui = H.ui;
+      const container = () => H.win.document.getElementById('hud-indicators') as HTMLElement;
+      const x = ui.hudLogicalWidth() - 130;
+      ui.persistFloatyWindowGeometry(12, { x, y: 0 });
+      ui.renderIndicatorsStrip();
+      expect(parseFloat(container().style.width)).toBe(130);
+      expect(container().style.left).toBe(`${x}px`);
+      expect(ui.getFloatyWindowGeometry(12).x).toBe(x);
+      ui.setServerChatWindowOptions({ chatWindows: new Map() });
+      expect(container().style.left).toBe(`${x}px`);
+      expect(ui.getFloatyWindowGeometry(12).x).toBe(x);
+      // Past the right edge it clamps to screenW - 130, not screenW - 150.
+      ui.persistFloatyWindowGeometry(12, { x: x + 500, y: 0 });
+      ui.renderIndicatorsStrip();
+      expect(container().style.left).toBe(`${x}px`);
     });
   });
 }
