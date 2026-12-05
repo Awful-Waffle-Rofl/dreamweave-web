@@ -39,6 +39,10 @@ describe('nearForRetailVdst', () => {
       expect(nearForRetailVdst(fov, 0.1)).toBeCloseTo(0.25 / tanHalf(fov), 12);
     }
   });
+  it('returns the base near for a non-positive FOV', () => {
+    expect(nearForRetailVdst(0, 0.1)).toBe(0.1);
+    expect(nearForRetailVdst(-10, 0.1)).toBe(0.1);
+  });
   it('is continuous at v = 0.4', () => {
     const fovAtV04 = (2 * Math.atan(1 / 0.4) * 180) / Math.PI;
     const above = nearForRetailVdst(fovAtV04 - 1e-6, 0.1);
@@ -70,6 +74,13 @@ describe('PortalSpaceRenderer near plane during the exit zoom', () => {
     // The matrix the GPU reads agrees (projection row 3/2: near = e14 / (e10 - 1)).
     const e = zoomed.projectionMatrix.elements;
     expect(Math.abs(e[14] / (e[10] - 1) - zoomed.near) / zoomed.near).toBeLessThan(1e-3);
+
+    // A resize mid-zoom must not lose the near plane.
+    r.resize(1000, 900);
+    r.render();
+    const resized = drawn[drawn.length - 1];
+    expect(resized.fov).toBeGreaterThan(170);
+    expect(resized.near).toBeCloseTo(0.25 / tanHalf(resized.fov), 12);
 
     r.setView(0, null);
     r.render();

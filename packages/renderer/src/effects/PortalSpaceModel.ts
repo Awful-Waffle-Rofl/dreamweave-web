@@ -141,7 +141,7 @@ export function nearForFovChange(baseNear: number, baseFovDeg: number, zoomedFov
  */
 export function nearForRetailVdst(fovDeg: number, baseNear: number): number {
   const v = 1 / Math.tan((fovDeg * Math.PI) / 360);
-  if (!Number.isFinite(v)) return baseNear;
+  if (!(v > 0) || !Number.isFinite(v)) return baseNear;
   return v < 0.4 ? 0.25 * v : baseNear;
 }
 

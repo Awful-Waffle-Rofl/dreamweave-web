@@ -321,10 +321,12 @@ export class PortalSpaceRenderer {
     this.animClock.anim = this.anim;
     this.builtAcrossMiss = !noDatMissSince(epoch);
     if (this.object) {
-      // The camera sits INSIDE the tunnel (two half-annuli of radius 51 about
-      // it), whose 360 polygons are all SidesType 0 facing outward, yet the
-      // retail viewport shows their inner faces — so this view draws them
-      // unculled. The shared world materials are back-face culled
+      // The camera sits INSIDE the tunnel: a ring whose centre line has radius
+      // 51, with an opaque wall tube of radius about 5.5. The camera is about
+      // 0.84 off the tube's centre line, so the wall is about 4.7-6.4 from it
+      // in every frame. Its 360 polygons are all SidesType 0 facing outward,
+      // yet the retail viewport shows their inner faces — so this view draws
+      // them unculled. The shared world materials are back-face culled
       // (VISUAL.lifestone-crystal-opacity), so the tunnel takes its own
       // double-sided copies (the shader patch carried over), freed on dispose.
       this.ownMaterials = doubleSidedCopies(this.object);
