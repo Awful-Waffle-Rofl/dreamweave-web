@@ -62,6 +62,16 @@ describe('sunset model: colours', () => {
     const sun = raw(0xff96a0);
     expect(Math.max(g0.r, g0.g, g0.b) - Math.min(g0.r, g0.g, g0.b)).toBeGreaterThan(Math.max(sun.r, sun.g, sun.b) - Math.min(sun.r, sun.g, sun.b));
   });
+  it('golden g0, upper and belt for sun ff96a0 / fog 5a3c3c / ambient c864ff, hand-computed from the formulas', () => {
+    // l = 0.2126 r + 0.7152 g + 0.0722 b = 0.6786078431372549 (sun luma)
+    // g0 = clamp01(l + (c - l) * 1.4) = [1 (1.1250 clamped), 0.552086274509804, 0.6069882352941176]; at S = 0 the glow is g0 (luma 0.65, under the cap)
+    // upper = g0 lerp ambient(c864ff = [0.784313.., 0.392156.., 1]) by 0.6; belt = same by 0.5 (both luma < 1, so the cap leaves them)
+    deriveSunsetColours({ sun: raw(0xff96a0), fog: raw(0x5a3c3c), ambient: raw(0xc864ff) }, 0, out);
+    const near = (c: THREE.Color, want: readonly number[]) => { expect(c.r).toBeCloseTo(want[0], 9); expect(c.g).toBeCloseTo(want[1], 9); expect(c.b).toBeCloseTo(want[2], 9); };
+    near(out.glow, [1, 0.552086274509804, 0.6069882352941176]);
+    near(out.upper, [0.8705882352941177, 0.45612862745098043, 0.8427952941176471]);
+    near(out.belt, [0.892156862745098, 0.472121568627451, 0.8034941176470588]);
+  });
   it('fogPull = 1 at s = 1 puts the glow exactly on the fog colour (fog already under the luma cap)', () => {
     const fog = raw(0x5a3c3c);
     expect(sunsetLuma(fog)).toBeLessThan(SUNSET_MAX_LUMA);
@@ -133,13 +143,16 @@ describe.skipIf(!existsSync(datPath))('sunset model: all 20 retail day groups', 
     }
     expect(n).toBe(20 * 34 * 4);
   });
-  it('hue sanity at t 0.88: Sunny #0 glow is gold (g > b); Cloudy #12 glow is pink (b >= g)', () => {
+  it('hue sanity at t 0.88, S = 1 (the raw S Task 4 passes; W is applied afterwards): Sunny #0 glow is gold (g > b); Cloudy #12 glow is red-dominant', () => {
     expect(sb.dayGroups[0].name).toBe('Sunny');
     expect(sb.dayGroups[12].name).toBe('Cloudy');
     const out = createSunsetColours();
-    deriveSunsetColours(inputsAt(0, 0.88), 0, out); // S = 0: the saturated sun, before the fog pull shifts the hue
+    // Sunny #0 glow  = (0.6980, 0.6326, 0.4321): r > g > b, gold
+    deriveSunsetColours(inputsAt(0, 0.88), 1, out);
     expect(out.glow.g).toBeGreaterThan(out.glow.b);
-    deriveSunsetColours(inputsAt(12, 0.88), 0, out);
-    expect(out.glow.b).toBeGreaterThanOrEqual(out.glow.g);
+    // Cloudy #12 glow = (0.7412, 0.5233, 0.4872): sun ffd0d3 pulled toward the sandy fog c7b6a8 leaves it red-dominant (salmon), not b >= g pink
+    deriveSunsetColours(inputsAt(12, 0.88), 1, out);
+    expect(out.glow.r).toBeGreaterThan(out.glow.g);
+    expect(out.glow.r).toBeGreaterThan(out.glow.b);
   });
 });
