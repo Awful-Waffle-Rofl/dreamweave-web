@@ -33,6 +33,11 @@ export const FULL_PX_PER_CELL = 2;
 export const FULL_SIZE = MAP_CELLS * FULL_PX_PER_CELL;
 /** The overview: a quarter of the full picture a side (0.5 px per cell). */
 export const OVERVIEW_SIZE = FULL_SIZE / 4;
+/**
+ * The first bake version whose picture has no land-coloured strip along the west and south edges; older
+ * pictures get repaired on load (worldMapEdge.ts). Mirrors WORLD_MAP_BAKE_VERSION's bump to 2.
+ */
+export const EDGE_FIXED_BAKE = 2;
 /** Sanity ceiling on a declared image size (the real full map is ~3.7 MB). */
 export const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 

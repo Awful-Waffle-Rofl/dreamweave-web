@@ -9,7 +9,8 @@
  * ends in 'unavailable' with the reason kept in `reason`; nothing here throws to a caller.
  */
 import { DAT_PINS } from '../files/pins.ts';
-import { imageUrl, parseWorldMapPointer, pointerUrl, type WorldMapPointer } from './worldMapFormat.ts';
+import { EDGE_FIXED_BAKE, imageUrl, parseWorldMapPointer, pointerUrl, type WorldMapPointer } from './worldMapFormat.ts';
+import { repairEdgeStrips } from './worldMapEdge.ts';
 
 export type WorldMapImageState = 'idle' | 'loading' | 'ready' | 'unavailable';
 export type WorldMapLevel = 'overview' | 'full';
@@ -24,6 +25,8 @@ export interface WorldMapImageDeps {
   baseUrl: string;
   fetchFn: (url: string, init?: { cache?: 'no-cache' | 'default'; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text(): Promise<string>; blob(): Promise<Blob> }>;
   decode: (blob: Blob) => Promise<ImageBitmap>;
+  /** Fixes the edge strip of a picture baked before EDGE_FIXED_BAKE; must return the bitmap itself when it cannot. */
+  repairEdges: (bm: ImageBitmap) => Promise<ImageBitmap>;
   pins: { cell: string; portal: string };
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
@@ -36,6 +39,7 @@ function defaultDeps(): WorldMapImageDeps {
     baseUrl: '/',
     fetchFn: (url, init) => fetch(url, init),
     decode: (blob) => createImageBitmap(blob),
+    repairEdges: (bm) => repairEdgeStrips(bm),
     pins: { cell: DAT_PINS.cell!.sha256, portal: DAT_PINS.portal!.sha256 },
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -174,10 +178,17 @@ export class WorldMapImageStore {
     void this.loadOverview(gen);
   }
 
-  private async fetchBitmap(url: string): Promise<ImageBitmap> {
+  private async fetchBitmap(url: string, pointer: WorldMapPointer): Promise<ImageBitmap> {
     const r = await this.deps.fetchFn(url, { signal: this.abort?.signal });
     if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-    return this.deps.decode(await r.blob());
+    const bm = await this.deps.decode(await r.blob());
+    if (pointer.bake >= EDGE_FIXED_BAKE) return bm;
+    try {
+      return await this.deps.repairEdges(bm);
+    } catch (e) {
+      this.deps.log(`edge repair skipped: ${errText(e)}`);
+      return bm; // cosmetic only: show the picture as baked
+    }
   }
 
   private async loadOverview(gen: number): Promise<void> {
@@ -188,7 +199,7 @@ export class WorldMapImageStore {
       const pointer = parseWorldMapPointer(await r.text(), this.deps.pins);
       if (gen !== this.gen) return;
       this.pointer = pointer;
-      const bm = await this.fetchBitmap(imageUrl(pointer.overview.hash, base));
+      const bm = await this.fetchBitmap(imageUrl(pointer.overview.hash, base), pointer);
       if (gen !== this.gen) { bm.close(); return; }
       this.overview = bm;
       this.st = 'ready';
@@ -219,7 +230,7 @@ export class WorldMapImageStore {
   private async loadFull(gen: number, pointer: WorldMapPointer): Promise<void> {
     this.fullLoading = true;
     try {
-      const bm = await this.fetchBitmap(imageUrl(pointer.full.hash, this.deps.baseUrl));
+      const bm = await this.fetchBitmap(imageUrl(pointer.full.hash, this.deps.baseUrl), pointer);
       if (gen !== this.gen) { bm.close(); return; }
       this.fullLoading = false;
       this.full = bm;

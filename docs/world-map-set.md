@@ -17,6 +17,16 @@ game-data request.
   by `npm run world-map` (`tools/build-world-map.ts`). A run measured 13.6 s.
 - The wire format (the contract) is `packages/renderer/src/dreamweave/map/worldMapFormat.ts`.
 
+## Bake versions
+
+`pointer.json` carries `bake`, the bake algorithm's version (`WORLD_MAP_BAKE_VERSION`).
+
+- 2 (2026-12-05): the world's outermost vertex ring copies its inward neighbour. In the DATs that ring is not sea
+  (type 11 on the west edge, types 6 and 11 on the south edge), so bake 1 left a one pixel land-coloured strip down the
+  west side of the picture and along its south side, a thin line inside the ocean. A client keeps working with a bake-1
+  set: it copies the neighbouring column and row over the strip when it loads the picture (`worldMapEdge.ts`). Only a
+  re-bake and upload (owner) removes the strip from the hosted files.
+
 ## Regenerate and upload (owner)
 
 ```
