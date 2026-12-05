@@ -5,7 +5,7 @@
  */
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
-import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
+import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 
 export const QUEST_LOG_ROOT_ID = 'dw-quest-log';
 const STYLE_ID = 'dw-quest-log-style';
@@ -37,7 +37,7 @@ ${r} .dwql-info{flex:1;min-width:0}
 ${r} .dwql-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${r} .dwql-sub{display:flex;gap:4px;flex-wrap:wrap;align-items:center;color:#b9ae8a;font-size:11px}
 ${r} .dwql-badge{border:1px solid #c9a04a;border-radius:4px;padding:0 4px;color:#e4cc83}
-${r} .dwql-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 10px;font:inherit;cursor:pointer}
+${r} .dwql-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 8px;font:inherit;font-size:12px;cursor:pointer}
 ${r} .dwql-btn:disabled{opacity:.4;cursor:default}
 ${r} .dwql-note{color:#b9ae8a;padding:6px 0}
 `;
@@ -48,6 +48,11 @@ export class QuestLogPanel {
   private lastView: LogView | null = null;
   private lastRevision = -1;
   private lastDrawMs = -Infinity;
+  /** The page a request for which was dropped (rate limit, not subscribed yet); retried from update() until one is sent. */
+  private pendingPage: number | null = null;
+  private lastRetryMs = -Infinity;
+  /** What the window currently shows: an identical redraw is skipped, so the list's scroll, focus and hover survive a tick. */
+  private lastSig = '';
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: QuestLogPanelDeps) {}
 
@@ -76,13 +81,30 @@ export class QuestLogPanel {
     this.root = root;
     this.lastRevision = -1;
     this.lastDrawMs = -Infinity;
-    this.deps.requestPage(0);
+    this.lastSig = '';
+    this.request(0);
     this.render(this.lastView ?? { loaded: false, page: 0, pages: 0, pageText: '', hasPrev: false, hasNext: false, rows: [] });
   }
 
   close(): void {
     this.root?.remove();
     this.root = null;
+    this.pendingPage = null;
+  }
+
+  /** The world session ended: the window goes and the previous character's page is forgotten. */
+  endSession(): void {
+    this.close();
+    this.lastView = null;
+    this.lastSig = '';
+    this.lastRevision = -1;
+  }
+
+  /** Sends a page request; a dropped one is remembered and retried. */
+  private request(page: number): void {
+    const sent = this.deps.requestPage(page);
+    this.pendingPage = sent ? null : page;
+    if (sent) this.lastRetryMs = -Infinity;
   }
 
   toggle(): void { if (this.root) this.close(); else this.open(); }
@@ -91,6 +113,14 @@ export class QuestLogPanel {
   update(nowMs: number, revision: number, build: () => LogView, disabled: boolean): void {
     if (disabled) { this.close(); return; }
     if (!this.root) return;
+    if (this.pendingPage !== null) {
+      if (this.lastRetryMs === -Infinity) this.lastRetryMs = nowMs; // the drop just happened: the first retry is a second away
+      else if (nowMs - this.lastRetryMs >= QUEST_LOG_REFRESH_MS) {
+        this.lastRetryMs = nowMs;
+        this.request(this.pendingPage);
+        this.lastRevision = -1; // redraw: the retry line goes away once a request is out
+      }
+    }
     const tick = this.lastView?.rows.some((r) => r.cooldownText !== null) === true && nowMs - this.lastDrawMs >= QUEST_LOG_REFRESH_MS;
     if (revision === this.lastRevision && !tick) return;
     this.lastRevision = revision;
@@ -102,6 +132,9 @@ export class QuestLogPanel {
     this.lastView = view;
     const root = this.root;
     if (!root) return;
+    const sig = `${this.pendingPage !== null ? 1 : 0}${JSON.stringify(view)}`;
+    if (sig === this.lastSig) return;
+    this.lastSig = sig;
     const d = this.doc;
     const el = (tag: string, cls: string, text?: string): HTMLElement => {
       const e = d.createElement(tag);
@@ -128,7 +161,7 @@ export class QuestLogPanel {
     this.wireDrag(title);
 
     const head = el('div', 'dwql-head');
-    const go = (page: number): void => { this.deps.requestPage(page); };
+    const go = (page: number): void => { this.request(page); };
     head.append(
       btn('Random', () => this.deps.random()),
       btn('Prev', () => go(Math.max(0, view.page - 1)), !view.loaded || !view.hasPrev),
@@ -137,7 +170,7 @@ export class QuestLogPanel {
     );
 
     const parts: HTMLElement[] = [title, head];
-    if (!view.loaded) parts.push(el('div', 'dwql-note', LOG_LOADING_TEXT));
+    if (!view.loaded) parts.push(el('div', 'dwql-note', this.pendingPage !== null ? LOG_RETRY_TEXT : LOG_LOADING_TEXT));
     else if (view.rows.length === 0) parts.push(el('div', 'dwql-note', LOG_EMPTY_TEXT));
     else {
       const list = el('div', 'dwql-list');
@@ -163,10 +196,9 @@ export class QuestLogPanel {
     return row;
   }
 
-  /** Track, then ask for the same page again so the Primary badge moves to the new quest. */
+  /** One request: the tracker's reply moves the Primary badge (main.ts passes the tracked quest into the view). */
   private trackRow(questId: string): void {
     this.deps.track(questId);
-    this.deps.requestPage(this.lastView?.page ?? 0);
   }
 
   private wireDrag(handle: HTMLElement): void {

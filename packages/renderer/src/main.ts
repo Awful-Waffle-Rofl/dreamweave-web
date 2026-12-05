@@ -243,7 +243,7 @@ import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
-import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
+import { PINS_PANEL_ROOT_ID, PinsPanel } from './dreamweave/pins/PinsPanel.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
@@ -267,7 +267,7 @@ import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { QuestTrackerPanel } from './dreamweave/quests/QuestTrackerPanel.js';
 import { QuestLogPanel } from './dreamweave/quests/QuestLogPanel.js';
-import { buildTrackerView, parseTrackerUi } from './dreamweave/quests/questTrackerPanelModel.js';
+import { buildTrackerView, openWikiUrl, parseTrackerUi } from './dreamweave/quests/questTrackerPanelModel.js';
 import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
@@ -6873,7 +6873,7 @@ async function main() {
     if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
-    questTrackerPanel.endSession(); questLogPanel.close();
+    questTrackerPanel.endSession(); questLogPanel.endSession();
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
@@ -9820,8 +9820,9 @@ async function main() {
     untrack: () => { questTrackerFeed.untrack(); },
     random: () => { questTrackerFeed.random(); },
     openLog: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
-    openUrl: (url) => { window.open(url, '_blank', 'noopener'); },
-    radarBottom: () => document.getElementById('hud-radar')?.getBoundingClientRect().bottom ?? 0,
+    openUrl: (url) => { openWikiUrl(url, window); },
+    // Under the radar and under an open Pins panel (both sit at the right edge), whichever is lower.
+    dockBottom: () => Math.max(document.getElementById('hud-radar')?.getBoundingClientRect().bottom ?? 0, document.getElementById(PINS_PANEL_ROOT_ID)?.getBoundingClientRect().bottom ?? 0),
     loadPosition: () => savedWindowPos(QUEST_TRACKER_WINDOW_ID),
     savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_TRACKER_WINDOW_ID, p),
     loadUi: () => parseTrackerUi(pageStorage('local').getItem(questUiKey())),
@@ -22876,7 +22877,7 @@ async function main() {
           const qNow = performance.now();
           const qRev = questTrackerStore.revision;
           questTrackerPanel.update(qNow, qRev, () => buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()));
-          questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now()), questTrackerStore.disabled);
+          questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled);
         }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read

@@ -24,8 +24,8 @@ export interface QuestTrackerPanelDeps {
   random(): void;
   openLog(): void;
   openUrl(url: string): void;
-  /** Bottom edge of the radar in viewport pixels (0 when there is none): the overlay docks under it. */
-  radarBottom(): number;
+  /** The lowest bottom edge, in viewport pixels, of what already sits at the right edge (the radar, an open Pins panel); 0 for none. The overlay docks under it. */
+  dockBottom(): number;
   loadPosition(): { x: number; y: number } | null;
   savePosition(p: { x: number; y: number }): void;
   loadUi(): TrackerUiState;
@@ -56,8 +56,8 @@ ${r} .dwqt-step.dwqt-hidden .dwqt-text{opacity:.5}
 ${r} .dwqt-tag{color:#b9ae8a;font-size:11px}
 ${r} .dwqt-note{color:#b9ae8a;font-size:12px}
 ${r} .dwqt-status{color:#7fc47f;font-weight:600}
-${r} .dwqt-buttons{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:2px}
-${r} .dwqt-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 10px;font:inherit;cursor:pointer}
+${r} .dwqt-buttons{display:flex;gap:5px;justify-content:flex-end;margin-top:2px}
+${r} .dwqt-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 7px;font:inherit;font-size:12px;cursor:pointer}
 `;
 }
 
@@ -68,6 +68,9 @@ export class QuestTrackerPanel {
   private lastView: TrackerView | null = null;
   private lastRevision = -1;
   private lastDrawMs = -Infinity;
+  /** What the window currently shows (the view plus the collapsed flag): an identical redraw is skipped, so scroll, selection and focus survive a tick. */
+  private lastSig = '';
+  private lastDockTop = -1;
   /** The player dragged it (or had a saved spot): the radar dock no longer decides its top. */
   private placed = false;
 
@@ -115,6 +118,8 @@ export class QuestTrackerPanel {
     this.root = root;
     this.lastRevision = -1;
     this.lastDrawMs = -Infinity;
+    this.lastSig = '';
+    this.lastDockTop = -1;
     if (this.lastView) this.render(this.lastView);
   }
 
@@ -130,11 +135,13 @@ export class QuestTrackerPanel {
     this.uiLoaded = false;
     this.lastView = null;
     this.lastRevision = -1;
+    this.lastSig = '';
   }
 
   /** The window's own close control: the player closed it, so a new tracked quest does not reopen it. */
   userClose(): void {
-    this.setUi({ closed: true });
+    // Only a close of a shown quest is a choice; peeking at the empty state and closing it again must not silence later quests.
+    if (this.lastView?.mode === 'quest') this.setUi({ closed: true });
     this.close();
   }
 
@@ -157,6 +164,7 @@ export class QuestTrackerPanel {
    * or a cooldown line is counting down and QUEST_TRACKER_REFRESH_MS passed.
    */
   update(nowMs: number, revision: number, build: () => TrackerView): void {
+    this.applyDock(); // the radar or the Pins panel may have moved, or the window resized, with no store change
     const changed = revision !== this.lastRevision;
     if (!changed && !(this.root && this.lastView && trackerNeedsTick(this.lastView) && nowMs - this.lastDrawMs >= QUEST_TRACKER_REFRESH_MS)) return;
     const view = build();
@@ -175,18 +183,27 @@ export class QuestTrackerPanel {
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
-    const d = this.doc;
+    const sig = `${this.ui.collapsed ? 1 : 0}${JSON.stringify(view)}`;
+    if (sig === this.lastSig) return;
+    this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
     if (!this.ui.collapsed) {
       if (view.mode === 'empty') parts.push(...this.buildEmpty());
       else parts.push(...this.buildQuest(view));
     }
     root.replaceChildren(...parts);
-    if (!this.placed) {
-      const w = d.defaultView;
-      const top = Math.max(0, Math.round(this.deps.radarBottom())) + DOCK_GAP;
-      root.style.top = `${Math.min(top, Math.max(0, (w?.innerHeight ?? 768) - 60))}px`;
-    }
+    this.applyDock();
+  }
+
+  /** While the player has not placed the window: under the radar and under an open Pins panel, whichever is lower. */
+  private applyDock(): void {
+    const root = this.root;
+    if (!root || this.placed) return;
+    const w = this.doc.defaultView;
+    const top = Math.min(Math.max(0, Math.round(this.deps.dockBottom())) + DOCK_GAP, Math.max(0, (w?.innerHeight ?? 768) - 60));
+    if (top === this.lastDockTop) return;
+    this.lastDockTop = top;
+    root.style.top = `${top}px`;
   }
 
   private el(tag: string, cls: string, text?: string): HTMLElement {

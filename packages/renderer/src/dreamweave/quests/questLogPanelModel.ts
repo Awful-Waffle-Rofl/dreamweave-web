@@ -3,10 +3,11 @@
  */
 import type { LogEntry } from './questTracker.js';
 import type { LogState } from './questTrackerStore.js';
-import { cooldownLine, serverNowFor } from './questTrackerPanelModel.js';
+import { cooldownTextFor, serverNowFor } from './questTrackerPanelModel.js';
 
 export const LOG_LOADING_TEXT = 'Loading the quest log...';
 export const LOG_EMPTY_TEXT = 'No quests to list.';
+export const LOG_RETRY_TEXT = 'The server is busy. Trying again...';
 
 /** Badges in a fixed order. */
 export type LogBadge = 'Primary' | 'Started' | 'Complete' | 'Cooldown' | 'Exclusive' | 'Eligible';
@@ -54,16 +55,23 @@ export function logBadges(e: LogEntry): LogBadge[] {
   return out;
 }
 
-export function buildLogView(state: LogState | null, localNowMs: number): LogView {
+/**
+ * `trackedId` is the tracker's quest ('' when none is tracked): the log page may be older than a Track, so the Primary badge
+ * follows the tracker when it is given. Leave it undefined to trust the page's own flags.
+ */
+export function buildLogView(state: LogState | null, localNowMs: number, trackedId?: string): LogView {
   if (!state) return { loaded: false, page: 0, pages: 0, pageText: '', hasPrev: false, hasNext: false, rows: [] };
   const pages = Math.max(1, state.pages);
   const page = Math.min(state.page, pages - 1);
   const now = serverNowFor(state, localNowMs);
   return {
     loaded: true, page, pages, pageText: `Page ${page + 1} / ${pages}`, hasPrev: page > 0, hasNext: page < pages - 1,
-    rows: state.entries.map((e) => ({
-      questId: e.questId, title: e.title, levelText: levelRangeText(e.levelMin, e.levelMax), badges: logBadges(e),
-      cooldownText: e.cooldown ? cooldownLine(e.availableAtUnix, now) : null, canTrack: !e.primary,
-    })),
+    rows: state.entries.map((raw) => {
+      const e = trackedId === undefined ? raw : { ...raw, primary: raw.questId === trackedId };
+      return {
+        questId: e.questId, title: e.title, levelText: levelRangeText(e.levelMin, e.levelMax), badges: logBadges(e),
+        cooldownText: cooldownTextFor(e.cooldown, e.availableAtUnix, now), canTrack: !e.primary,
+      };
+    }),
   };
 }

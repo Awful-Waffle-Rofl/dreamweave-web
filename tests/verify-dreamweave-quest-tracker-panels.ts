@@ -8,9 +8,9 @@ import type { LogEntry, TrackerQuest, TrackerStep } from '../packages/renderer/s
 import type { LogState, TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import {
   TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, buildTrackerView, cooldownLine, formatRemaining,
-  parseTrackerUi, safeWikiUrl, trackerAutoShows, type TrackerUiState, type TrackerView,
+  ON_COOLDOWN_TEXT, openWikiUrl, parseTrackerUi, safeWikiUrl, trackerAutoShows, type TrackerUiState,
 } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
-import { buildLogView, levelRangeText, logBadges } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
+import { LOG_LOADING_TEXT, LOG_RETRY_TEXT, buildLogView, levelRangeText, logBadges } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import { QUEST_TRACKER_ROOT_ID, QuestTrackerPanel, type QuestTrackerPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import {
@@ -18,6 +18,7 @@ import {
   WORLD_MAP_ACTION, questTrackerHiddenKeybindActions,
 } from '../packages/renderer/src/input/KeybindClientActions.js';
 import { dispatchGameAction, type ActionHost } from '../packages/renderer/src/input/ActionDispatch.js';
+import { keyDownConsumed, routeGameKeyDown } from '../packages/renderer/src/input/GameKeyDown.js';
 import { keybindDefaultsFor, loadEraKeybinds } from '../packages/renderer/src/input/EraKeymaps.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 
@@ -64,6 +65,11 @@ describe('cooldown line', () => {
     expect(v(SERVER_NOW + 30)).toBe('Available again in less than a minute');
     expect(v(SERVER_NOW + 2 * 86400 + 3600)).toBe('Available again in 2d 1h');
     expect(v(SERVER_NOW - 1)).toBe('Available now');
+  });
+  it('a Cooldown flag with no time reads "On cooldown" in the tracker AND the log', () => {
+    expect(buildTrackerView(tstate({ cooldown: true, availableAtUnix: 0 }, []), false, NOW_MS).cooldownText).toBe(ON_COOLDOWN_TEXT);
+    const v = buildLogView(lstate({ entries: [entry({ cooldown: true, availableAtUnix: 0 })] }), NOW_MS);
+    expect(v.rows[0].cooldownText).toBe(ON_COOLDOWN_TEXT);
   });
   it('is absent without the Cooldown flag, whatever availableAtUnix holds', () => {
     expect(buildTrackerView(tstate({ cooldown: false, availableAtUnix: SERVER_NOW + 999 }, []), false, NOW_MS).cooldownText).toBeNull();
@@ -112,6 +118,17 @@ describe('buildTrackerView', () => {
   });
 });
 
+describe('openWikiUrl', () => {
+  it('opens a new tab with noopener and noreferrer, and refuses a non-http(s) link', () => {
+    const calls: unknown[][] = [];
+    const win = { open: (...a: unknown[]) => { calls.push(a); return null; } };
+    expect(openWikiUrl('https://wiki.example/x', win)).toBe(true);
+    expect(calls).toEqual([['https://wiki.example/x', '_blank', 'noopener,noreferrer']]);
+    expect(openWikiUrl('javascript:alert(1)', win)).toBe(false);
+    expect(calls.length).toBe(1);
+  });
+});
+
 describe('auto show and saved choices', () => {
   const quest1 = buildTrackerView(tstate({}, [step()]), false, NOW_MS);
   const none = buildTrackerView(null, false, NOW_MS);
@@ -152,6 +169,13 @@ describe('quest log model', () => {
     expect(levelRangeText(5, 5)).toBe('Lv 5');
     expect(levelRangeText(0, 0)).toBe('');
   });
+  it('the tracker decides the Primary badge when it is given, so a Track needs no second log request', () => {
+    const st = lstate({ entries: [entry({ questId: 'a', primary: true }), entry({ questId: 'b' })] });
+    const moved = buildLogView(st, NOW_MS, 'b');
+    expect(moved.rows.map((r) => [r.badges, r.canTrack])).toEqual([[[], true], [['Primary'], false]]);
+    expect(buildLogView(st, NOW_MS, '').rows.every((r) => r.canTrack)).toBe(true);
+    expect(buildLogView(st, NOW_MS).rows.map((r) => r.canTrack)).toEqual([false, true]);
+  });
   it('rows: title, levels, cooldown from the server clock, and no Track button on the primary quest', () => {
     const v = buildLogView(lstate({ entries: [
       entry({ questId: 'a', title: 'A', primary: true, levelMin: 1, levelMax: 15 }),
@@ -172,7 +196,7 @@ describe('QuestTrackerPanel DOM', () => {
     const saves: TrackerUiState[] = [];
     const panel = new QuestTrackerPanel(doc, doc.body, {
       untrack: () => calls.push('untrack'), random: () => calls.push('random'), openLog: () => calls.push('log'), openUrl: (u) => urls.push(u),
-      radarBottom: () => 140, loadPosition: () => null, savePosition: () => {}, loadUi: () => ({ ...ui }),
+      dockBottom: () => 140, loadPosition: () => null, savePosition: () => {}, loadUi: () => ({ ...ui }),
       saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); }, isDisabled: () => false, ...over,
     });
     const root = () => doc.getElementById(QUEST_TRACKER_ROOT_ID);
@@ -283,6 +307,58 @@ describe('QuestTrackerPanel DOM', () => {
     p2.update(0, 1, b2); p2.update(5000, 1, b2);
     expect(plain).toBe(1);
   });
+  it('F1: docks under the lower of the radar and an open Pins panel, follows resize and the Pins panel opening, and stops following once dragged', async () => {
+    let bottom = 140;
+    const { panel, root, doc } = await make({ dockBottom: () => bottom });
+    panel.update(0, 1, () => questView());
+    expect(root()!.style.top).toBe('148px');
+    bottom = 330; // the Pins panel opened below the radar
+    panel.update(16, 1, () => questView());
+    expect(root()!.style.top).toBe('338px');
+    bottom = 140;
+    panel.update(32, 1, () => questView());
+    expect(root()!.style.top).toBe('148px');
+    // A short window clamps the dock.
+    const w = doc.defaultView as unknown as { innerHeight: number };
+    w.innerHeight = 200;
+    bottom = 500;
+    panel.update(48, 1, () => questView());
+    expect(root()!.style.top).toBe('140px');
+    // Dragging places it: no more following.
+    const W = doc.defaultView as any;
+    const title = root()!.querySelector('.dwqt-title') as HTMLElement;
+    title.dispatchEvent(new W.MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 600, clientY: 160 }));
+    W.dispatchEvent(new W.MouseEvent('mousemove', { clientX: 400, clientY: 100 }));
+    W.dispatchEvent(new W.MouseEvent('mouseup', {}));
+    const placed = root()!.style.top;
+    bottom = 90;
+    panel.update(64, 1, () => questView());
+    expect(root()!.style.top).toBe(placed);
+  });
+  it('F2: a cooldown tick that does not change the text keeps the step list node and its scroll; a text change redraws', async () => {
+    const { panel, root } = await make();
+    const at = (leftSec: number) => () => questView({ cooldown: true, availableAtUnix: SERVER_NOW + leftSec });
+    panel.update(0, 1, at(3600 + 30));
+    const list = root()!.querySelector('.dwqt-steps') as HTMLElement;
+    list.scrollTop = 40;
+    panel.update(1000, 1, at(3600 + 29));
+    expect(root()!.querySelector('.dwqt-steps')).toBe(list);
+    expect(list.scrollTop).toBe(40);
+    panel.update(2000, 1, at(3600 - 31)); // crossed into the next minute
+    expect(root()!.querySelector('.dwqt-cooldown')!.textContent).toBe('Available again in 59m');
+    expect(root()!.querySelector('.dwqt-steps')).not.toBe(list);
+  });
+  it('F5: closing the empty state does not persist a close; a quest tracked later still opens it', async () => {
+    const { panel, saves } = await make();
+    panel.update(0, 1, () => buildTrackerView(null, false, NOW_MS));
+    panel.toggle();
+    expect(panel.isOpen).toBe(true);
+    panel.toggle();
+    expect(panel.isOpen).toBe(false);
+    expect(saves.at(-1)).toEqual({ closed: false, collapsed: false });
+    panel.update(10, 2, () => questView());
+    expect(panel.isOpen).toBe(true);
+  });
   it('endSession removes the window and re-reads the saved choice', async () => {
     const { panel } = await make();
     panel.update(0, 1, () => questView());
@@ -312,7 +388,7 @@ describe('QuestLogPanel DOM', () => {
     expect(pages).toEqual([0]);
     expect(root()!.textContent).toContain('Loading');
   });
-  it('rows show title, level range and badges; Track sends the id and re-requests the same page', async () => {
+  it('rows show title, level range and badges; Track sends the id', async () => {
     const { panel, pages, tracked, root } = await make();
     panel.open();
     const st = lstate({ page: 1, pages: 3, entries: [
@@ -330,7 +406,7 @@ describe('QuestLogPanel DOM', () => {
     expect((rows[1].querySelector('button') as HTMLButtonElement).disabled).toBe(true);
     (rows[0].querySelector('button') as HTMLButtonElement).click();
     expect(tracked).toEqual(['a']);
-    expect(pages.at(-1)).toBe(1);
+    expect(pages).toEqual([0]); // no second request: the tracker's reply moves the Primary badge
   });
   it('header: Random, and Prev/Next request the neighbouring page and are disabled at the ends', async () => {
     const { panel, pages, calls, root } = await make();
@@ -346,6 +422,63 @@ describe('QuestLogPanel DOM', () => {
     expect(btn(root()!, 'Prev').disabled).toBe(true);
     panel.update(20, 3, () => buildLogView(lstate({ page: 2, pages: 3 }), NOW_MS), false);
     expect(btn(root()!, 'Next').disabled).toBe(true);
+  });
+  it('F4: a dropped first request shows a retry line, retries each second, and stops once a page arrives', async () => {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const sent: number[] = [];
+    let accept = false;
+    const panel = new QuestLogPanel(doc, doc.body, {
+      requestPage: (p) => { sent.push(p); return accept; }, track: () => {}, random: () => {}, loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+    });
+    const root = () => doc.getElementById(QUEST_LOG_ROOT_ID)!;
+    panel.open();
+    panel.update(0, 1, () => buildLogView(null, NOW_MS), false);
+    expect(sent).toEqual([0]);
+    expect(root().textContent).toContain(LOG_RETRY_TEXT);
+    panel.update(500, 1, () => buildLogView(null, NOW_MS), false);
+    expect(sent.length).toBe(1);
+    panel.update(1000, 1, () => buildLogView(null, NOW_MS), false);
+    expect(sent).toEqual([0, 0]);
+    accept = true;
+    panel.update(2000, 1, () => buildLogView(null, NOW_MS), false);
+    expect(sent).toEqual([0, 0, 0]);
+    expect(root().textContent).toContain(LOG_LOADING_TEXT);
+    panel.update(4000, 2, () => buildLogView(lstate(), NOW_MS), false);
+    panel.update(6000, 2, () => buildLogView(lstate(), NOW_MS), false);
+    expect(sent.length).toBe(3);
+  });
+  it('Track costs exactly one request', async () => {
+    const { panel, pages, tracked, root } = await make();
+    panel.open();
+    panel.update(0, 1, () => buildLogView(lstate({ entries: [entry({ questId: 'a' })] }), NOW_MS), false);
+    (root()!.querySelector('.dwql-row button') as HTMLButtonElement).click();
+    expect(tracked).toEqual(['a']);
+    expect(pages).toEqual([0]);
+  });
+  it('F2: a cooldown tick with unchanged text keeps the list node and its scroll', async () => {
+    const { panel, root } = await make();
+    panel.open();
+    const view = (left: number) => () => buildLogView(lstate({ entries: [entry({ cooldown: true, availableAtUnix: SERVER_NOW + left })] }), NOW_MS);
+    panel.update(0, 1, view(3600 + 30), false);
+    const list = root()!.querySelector('.dwql-list') as HTMLElement;
+    list.scrollTop = 25;
+    panel.update(1000, 1, view(3600 + 30), false);
+    expect(root()!.querySelector('.dwql-list')).toBe(list);
+    expect(list.scrollTop).toBe(25);
+    panel.update(2000, 1, view(60 + 30), false); // text changes: redraw
+    expect(root()!.querySelector('.dwql-list')).not.toBe(list);
+    expect(root()!.querySelector('.dwql-cooldown')!.textContent).toBe('Available again in 1m');
+  });
+  it('F7: endSession forgets the previous character\'s page', async () => {
+    const { panel, root } = await make();
+    panel.open();
+    panel.update(0, 1, () => buildLogView(lstate({ entries: [entry({ title: 'Old character quest' })] }), NOW_MS), false);
+    panel.endSession();
+    expect(panel.isOpen).toBe(false);
+    panel.open();
+    expect(root()!.textContent).not.toContain('Old character quest');
+    expect(root()!.textContent).toContain(LOG_LOADING_TEXT);
   });
   it('Disabled closes it and it will not open', async () => {
     let disabled = false;
@@ -393,6 +526,44 @@ describe('quest tracker keybinds', () => {
       const reg = loadEraKeybinds(km, null);
       expect(reg.resolveOrBare('Ctrl+KeyK')).toBe(QUEST_TRACKER_ACTION);
       expect(reg.resolveOrBare('Ctrl+KeyJ')).toBe(QUEST_LOG_ACTION);
+    }
+  });
+  it('F8: Ctrl+K / Ctrl+J route to the host, are consumed (preventDefault), and a key repeat is held with no second toggle', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    for (const km of ['eor', 'ac1999'] as const) {
+      const reg = loadEraKeybinds(km, null);
+      const calls: string[] = [];
+      const host = { ui: {}, camera: {}, emoteMotion: () => undefined, toggleQuestTracker: () => calls.push('tracker'), toggleQuestLog: () => calls.push('log') } as unknown as ActionHost;
+      const press = (code: string, repeat: boolean, textFocused = false) => routeGameKeyDown({ code, ctrlKey: true, repeat }, {
+        textFocused: () => textFocused, automationHotkey: () => false, syncMaps: () => undefined,
+        resolve: (c) => reg.resolveOrBare(c), dispatch: (id) => dispatchGameAction(id, host),
+      });
+      const k = press('KeyK', false);
+      const j = press('KeyJ', false);
+      expect([k, j]).toEqual(['dispatched', 'dispatched']);
+      expect(keyDownConsumed(k) && keyDownConsumed(j)).toBe(true);
+      expect(calls).toEqual(['tracker', 'log']);
+      const held = press('KeyK', true);
+      expect(held).toBe('held');
+      expect(keyDownConsumed(held)).toBe(true);
+      expect(calls).toEqual(['tracker', 'log']);
+      expect(press('KeyK', false, true)).toBe('text'); // a focused text field keeps its keys
+    }
+  });
+  it('F8: a saved layout from before gets the new defaults, unless its save already binds the chord to something else', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    for (const km of ['eor', 'ac1999'] as const) {
+      const oldSave = JSON.parse(loadEraKeybinds(km, null).serialize()) as Record<string, unknown>;
+      delete oldSave[String(QUEST_TRACKER_ACTION)];
+      delete oldSave[String(QUEST_LOG_ACTION)];
+      const fresh = loadEraKeybinds(km, { getItem: () => JSON.stringify(oldSave), setItem: () => undefined });
+      expect(fresh.resolve('Ctrl+KeyK')).toBe(QUEST_TRACKER_ACTION);
+      expect(fresh.resolve('Ctrl+KeyJ')).toBe(QUEST_LOG_ACTION);
+      const ACT_ANY = Number(Object.keys(oldSave).find((id) => Number(id) !== QUEST_TRACKER_ACTION && Number(id) !== QUEST_LOG_ACTION));
+      const taken = { ...oldSave, [String(ACT_ANY)]: ['Ctrl+KeyK', null, null] };
+      const t = loadEraKeybinds(km, { getItem: () => JSON.stringify(taken), setItem: () => undefined });
+      expect(t.resolve('Ctrl+KeyK')).toBe(ACT_ANY);
+      expect(t.getMappings(QUEST_TRACKER_ACTION)).toEqual([null, null, null]);
     }
   });
   it('other editions get no default, so the chords keep their old meaning', () => {

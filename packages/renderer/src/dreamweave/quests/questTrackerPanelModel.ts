@@ -80,9 +80,30 @@ export function serverNowFor(state: { skewSec: number }, localNowMs: number): nu
   return localNowMs / 1000 + state.skewSec;
 }
 
+/** Shown by the tracker AND the log when the Cooldown flag is set but the server sent no time. */
+export const ON_COOLDOWN_TEXT = 'On cooldown';
+
+/** The cooldown line for a flag and a time: null without the flag, "On cooldown" with no time, else the countdown. */
+export function cooldownTextFor(flag: boolean, availableAtUnix: number, serverNowUnix: number): string | null {
+  if (!flag) return null;
+  if (availableAtUnix <= 0) return ON_COOLDOWN_TEXT;
+  return cooldownLine(availableAtUnix, serverNowUnix);
+}
+
+/**
+ * Opens a wiki link in a new tab with no opener and no referrer; refuses anything that is not an http(s) link.
+ * Returns whether it opened. `win` is the page's window (a fake in tests).
+ */
+export function openWikiUrl(url: string, win: { open(url: string, target: string, features: string): unknown }): boolean {
+  const safe = safeWikiUrl(url);
+  if (!safe) return false;
+  win.open(safe, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
 function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'attributionText'> {
   return {
-    cooldownText: q.cooldown ? cooldownLine(q.availableAtUnix, serverNowFor(state, localNowMs)) ?? 'Available now' : null,
+    cooldownText: cooldownTextFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
     attributionText: q.attributed && q.attribution ? `Source: ${q.attribution}` : null,
   };
 }
@@ -111,7 +132,7 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
 
 /** Whether a view needs the once-a-second redraw (a cooldown line counts down). */
 export function trackerNeedsTick(view: TrackerView): boolean {
-  return view.cooldownText !== null && view.cooldownText !== 'Available now';
+  return view.cooldownText !== null && view.cooldownText !== 'Available now' && view.cooldownText !== ON_COOLDOWN_TEXT;
 }
 
 /** The player's saved overlay choices: closed (they closed it, so a new quest does not reopen it) and collapsed (title bar only). */
