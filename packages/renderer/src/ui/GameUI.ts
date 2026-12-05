@@ -17423,20 +17423,24 @@ export class GameUI {
   }
 
   /**
-   * The text entry a click in `log` fills: the main entry for the main log and for every docked tab's log
+   * The text entry a click in `log` fills: the main entry for a docked Main log and for every docked tab's log
    * (the five logs share the main window), the log's own window entry for a floaty log that is not docked
-   * (hosting off, or a tab popped out of the host). Null when the log is not one of ours.
+   * (hosting off, or a tab popped out of the host) - Main's popped-out window (its fifth panel, which shows the
+   * main log itself) included. Null when the log is not one of ours.
    */
   private chatEntryForLog(log: HTMLElement): HTMLInputElement | null {
     const mainEntry = (): HTMLInputElement | null => document.getElementById('chat-input') as HTMLInputElement | null;
-    if (log === this.chatMessages || log === this.chatTabMainLog) return mainEntry();
+    const entryOf = (inst: FloatyChatInstance): HTMLInputElement | null => inst.panelEl.querySelector<HTMLInputElement>('input');
+    if (log === this.chatMessages || log === this.chatTabMainLog) {
+      return this.isChatTabPoppedOut('main') && this.chatTabMainFloaty ? entryOf(this.chatTabMainFloaty) : mainEntry();
+    }
     const inst = this.floatyChatInstances.find((i) => i.logEl === log);
     if (!inst) return null;
     if (this.chatTabsHosted) {
       const tab = this.chatTabsState.tabs.find((t) => t.windowId === inst.def.windowId);
       if (!tab || !tab.poppedOut) return mainEntry();
     }
-    return inst.panelEl.querySelector<HTMLInputElement>('input');
+    return entryOf(inst);
   }
 
   /**

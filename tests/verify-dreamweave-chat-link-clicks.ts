@@ -18,7 +18,7 @@ import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.js';
 import type { ACFont, FontCharDesc } from '../packages/dat-parser/src/file-types/ACFont.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
-import { CHAT_TAB_WINDOW_IDS, popOut } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
+import { CHAT_TAB_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import { channelLinkSender, coordLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
 import { canvasPoint, chatLinkRects, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
 import { ChatMessageType } from '../packages/shared/src/enums/ChatMessageType.js';
@@ -375,8 +375,7 @@ describe('chat links - clicks', () => {
   it('tabs on, tab 3 popped out: a click in its log fills that window\'s OWN entry, not the main one', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
     r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
-    r.ui.chatTabsState = popOut(r.ui.chatTabsState, 3);
-    expect(r.ui.chatTabsState.tabs.find((t: Any) => t.id === 3).poppedOut).toBe(true);
+    expect(r.ui.popOutChatTab(3)).toBe(true);
     const row = rowOf(r.logOf(3), 'Ossin says');
     const p = centre(row);
     clickAt(row, p.x, p.y);
@@ -389,6 +388,29 @@ describe('chat links - clicks', () => {
     const q = centre(mainRow);
     clickAt(mainRow, q.x, q.y);
     expect(r.entry().value).toBe('/t Ossin, ');
+  });
+
+  it('Main popped out: a click in the main log (now in its own window) fills THAT window\'s entry; docked again, the main entry', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    r.ui.addSystemMessage('Ossin says, "hi"', '#ffffff', ChatMessageType.Speech, 0, SAY);
+    expect(r.ui.popOutChatTab('main')).toBe(true);
+    const mainPopped = r.ui.chatTabMainFloaty.panelEl.querySelector('input') as HTMLInputElement;
+    expect(mainPopped).toBeTruthy();
+    expect(mainPopped).not.toBe(r.entry());
+    expect(r.ui.chatTabMainFloaty.panelEl.contains(r.logOf('main'))).toBe(true);
+    let row = rowOf(r.logOf('main'), 'Ossin says, "hi"');
+    let p = centre(row);
+    clickAt(row, p.x, p.y);
+    expect(mainPopped.value).toBe('/t Ossin, ');
+    expect(domWindow.document.activeElement).toBe(mainPopped);
+    expect(r.entry().value).toBe('');
+    mainPopped.value = '';
+    expect(r.ui.dockChatTab('main')).toBe(true);
+    row = rowOf(r.logOf('main'), 'Ossin says, "hi"');
+    p = centre(row);
+    clickAt(row, p.x, p.y);
+    expect(r.entry().value).toBe('/t Ossin, ');
+    expect(mainPopped.value).toBe('');
   });
 
   it('tabs off: a click in a floaty window fills THAT window\'s own entry, and the main log\'s fills the main entry', async () => {
