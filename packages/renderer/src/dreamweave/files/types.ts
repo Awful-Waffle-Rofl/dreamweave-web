@@ -16,6 +16,9 @@ export type AcquisitionStatus =
   | 'error'
   | 'cancelled';
 
+/** Where a download's bytes come from: mega (ranged GETs) or the archive.org copy of the same zip (one stream). */
+export type Mirror = 'mega' | 'archive';
+
 export type FilePhase = 'pending' | 'downloading' | 'inflating' | 'copying' | 'done' | 'error' | 'skipped';
 
 export interface FileProgress {
@@ -47,6 +50,12 @@ export interface AcquisitionProgress {
   networkBytes: number;
   /** Bytes this run found already done from an earlier, interrupted run. */
   resumedBytes: number;
+  /** The mirror this run reads from (absent from older workers: mega). Only meaningful for source 'mega'. */
+  mirror?: Mirror;
+  /** True while archive.org's speed is being measured because mega is slow (mega is held for those few seconds). */
+  probing?: boolean;
+  /** Set on the archive run that took over: 'fault' mega stopped working, 'slow' mega was much slower than archive.org. */
+  fellBack?: 'fault' | 'slow';
 }
 
 export interface ThrottleOptions {
@@ -72,6 +81,14 @@ export interface MegaStartOptions extends ThrottleOptions {
    * files are never overwritten: the start is refused with errorCode 'folder-has-game-files' before anything is fetched.
    */
   overwrite?: boolean;
+  /**
+   * Which mirror to read from. Absent: mega first, and the worker moves to archive.org by itself when mega stops
+   * working or is much slower (mirrorFallback.ts). 'archive': archive.org only. 'mega': mega, moving to archive.org
+   * only when mega stops working (the player chose mega after archive.org: no slow-switch).
+   */
+  mirror?: Mirror;
+  /** false: never switch by itself (a fault is then reported as it is). Default true. */
+  autoSwitch?: boolean;
 }
 
 export interface AcquisitionResult {
@@ -91,6 +108,12 @@ export interface AcquisitionResult {
    * held, so the page drops this worker and the next job gets a fresh one (GameFilesClient).
    */
   handlesHeld?: true;
+  /** The mirror the run ended on (a fallback run ends on 'archive'). */
+  mirror?: Mirror;
+  /** Mega failed in a way another mirror may not (link gone, quota, ignored ranges, retries out, not the pinned archive). */
+  mirrorFault?: true;
+  /** Both mirrors failed: each one's own message (the player text is `error`). */
+  mirrorErrors?: { mega: string; archive: string };
 }
 
 /** Result of a command that is not a job (cancel with discard, sweep). */

@@ -10,7 +10,7 @@ import { assertAllowedRange, contiguousBytes, doneBytes, planEntryRanges, rangeC
 import { inflateRaw } from '../packages/renderer/src/dreamweave/files/inflate.js';
 import { validateDatHeader } from '../packages/renderer/src/dreamweave/files/datHeader.js';
 import { bootReadiness, emptyState, parseDatState, serializeDatState, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
-import { ARCHIVE_ENTRIES, DAT_PINS, MEGA_ARCHIVE, REQUIRED_DAT_BYTES } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { ARCHIVE_ENTRIES, ARCHIVE_ORG_MIRROR, DAT_PINS, MEGA_ARCHIVE, REQUIRED_DAT_BYTES } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { checkStorage } from '../packages/renderer/src/dreamweave/files/storageCheck.js';
 import { resolveMegaDownload } from '../packages/renderer/src/dreamweave/files/megaApi.js';
 import { buildZip, syntheticDat } from './_harness/dreamweave-files-fixtures.js';
@@ -21,6 +21,15 @@ describe('pins', () => {
     expect(ARCHIVE_ENTRIES.map((e) => e.role)).toEqual(['local', 'cell', 'portal']);
     expect(REQUIRED_DAT_BYTES).toBe(1_276_116_992);
     for (const e of ARCHIVE_ENTRIES) expect(DAT_PINS[e.role]!.size).toBe(e.uncompressedSize);
+  });
+
+  it('the archive.org copy is the same zip: same size and hash, https archive.org /cors/ URL (the one with CORS headers)', () => {
+    expect(ARCHIVE_ORG_MIRROR.size).toBe(MEGA_ARCHIVE.size);
+    expect(ARCHIVE_ORG_MIRROR.sha256).toBe(MEGA_ARCHIVE.sha256);
+    const u = new URL(ARCHIVE_ORG_MIRROR.url);
+    expect(u.origin).toBe('https://archive.org');
+    expect(u.pathname.startsWith('/cors/')).toBe(true);
+    expect(new URL(ARCHIVE_ORG_MIRROR.page).origin).toBe('https://archive.org');
   });
 });
 

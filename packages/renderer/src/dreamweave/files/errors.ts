@@ -27,6 +27,20 @@ export class MegaPermanentError extends Error {
 export const isMegaPermanentError = (e: unknown): e is MegaPermanentError => (e as { name?: string })?.name === 'MegaPermanentError';
 
 /**
+ * The mega source failed in a way another source may not: the link or its quota is gone, the host ignores ranges,
+ * retries ran out, or what it served is not the pinned archive. The mirror fallback (mirrorFallback.ts) starts the
+ * archive.org run on exactly these. Not for storage, folder, abort or lock failures: those are the player's machine.
+ */
+export class MirrorError extends FatalDownloadError {
+  constructor(message: string) { super(message); this.name = 'MirrorError'; }
+}
+
+export const isMirrorError = (e: unknown): e is MirrorError => (e as { name?: string })?.name === 'MirrorError';
+
+/** True when switching to the other mirror can help: a MirrorError, or mega's own permanent answer. */
+export const isMirrorFault = (e: unknown): boolean => isMirrorError(e) || isMegaPermanentError(e);
+
+/**
  * Why a download into a folder the player chose (Mode B) cannot go on. The worker never asks for permission itself
  * (that needs a click on the page); it reports this and stops, keeping every finished file and the partial download.
  * - 'folder-permission': the browser has not granted 'readwrite' on the folder (or took it back mid-download). The page

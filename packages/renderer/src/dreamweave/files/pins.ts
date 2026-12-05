@@ -10,7 +10,8 @@
  * central directory (offset 507897836, 254 bytes, no zip64).
  *
  * DreamWeave never hosts these files. The archive is a community archive on
- * mega; the player opts in and the browser fetches it directly from mega.
+ * mega, with a copy of the same zip on archive.org as the fallback (ARCHIVE_ORG_MIRROR); the player opts in
+ * and the browser fetches it directly from mega, or from archive.org when mega is unavailable or slow.
  */
 
 export type DatRole = 'portal' | 'cell' | 'local' | 'highres';
@@ -102,11 +103,36 @@ export const MEGA_ARCHIVE = {
   centralDirectoryOffset: 507_897_836,
   centralDirectorySize: 254,
   /**
-   * Local-header offset of acclient.exe, the archive's fourth entry. The client
-   * never fetches it: every planned range must end at or before this offset
-   * (rangePlan.ts asserts it). DreamWeave does not distribute a game client.
+   * Local-header offset of acclient.exe, the archive's fourth entry. Never
+   * requested from mega (every planned range must end at or before this offset;
+   * rangePlan.ts asserts it), and never read or stored from any source: the
+   * archive.org stream is cancelled at this offset and a chunk that crosses it is
+   * cut here before anything is written or hashed (owner ruling 2026-12-05).
+   * DreamWeave does not distribute a game client.
    */
   forbiddenFromOffset: 506_179_566,
+} as const;
+
+/**
+ * The same zip on archive.org (item `ac-updates`), the fallback source. Only the `/cors/` endpoint can be read from a
+ * page (it answers with Access-Control-Allow-Origin; `/download/` has none) and it IGNORES Range, so the fallback is
+ * one full GET that the client cancels at MEGA_ARCHIVE.forbiddenFromOffset (archiveStream.ts). Same size, same entry
+ * offsets and sizes as the mega zip (ARCHIVE_ENTRIES), so the spool, state.json and the per-entry pins are shared by
+ * both sources.
+ */
+export const ARCHIVE_ORG_MIRROR = {
+  url: 'https://archive.org/cors/ac-updates/ac-updates.zip',
+  /** The item page, for the player-facing source name. */
+  page: 'https://archive.org/details/ac-updates',
+  size: MEGA_ARCHIVE.size,
+  md5: '968e92e9325ed19d7a9188734dfae090',
+  sha1: '08791a685ab01af02adcfd5bf0cbbab4aa6d1084',
+  /**
+   * SHA-256 of the whole zip served by archive.org: checked equal to MEGA_ARCHIVE.sha256 by hashing the full
+   * `/download/` file on 2026-12-05. Like the mega one it is provenance only: the stream is cut at forbiddenFromOffset,
+   * so the whole file is never read here; each entry is checked against its own DAT pin.
+   */
+  sha256: '66e90236326c8713be014b4cd5b0bf7ac7331970d0d3e9a2552c2e78f92ed3d6',
 } as const;
 
 /** One zip entry to fetch, from the central directory. */
@@ -124,6 +150,9 @@ export interface ArchiveEntryPin {
 
 /**
  * The entries to fetch, in DOWNLOAD order: local, cell, portal.
+ *
+ * This is the mega order. The archive.org stream is one sequential read, so it takes the entries in ARCHIVE order
+ * (cell, local, portal; sorted by localOffset), whatever this list says.
  *
  * Why this order: the 258 KB language file goes first, so the whole pipeline
  * (mega key, ranged GET, AES-CTR seek, zip local header, inflate, SHA-256 pin)

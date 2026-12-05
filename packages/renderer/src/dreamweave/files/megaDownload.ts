@@ -35,10 +35,11 @@
  * never acclient.exe). Each written DAT is checked against its own pin instead,
  * which covers decryption, range assembly and inflation end to end.
  */
-import { MEGA_ARCHIVE, ARCHIVE_ENTRIES, DAT_PINS, DEFAULT_CONCURRENCY, DEFAULT_RANGE_SIZE, OPFS_DATS_DIR, OPFS_WORK_DIR, spoolNameFor, type ArchiveEntryPin } from './pins.js';
+import { MEGA_ARCHIVE, ARCHIVE_ORG_MIRROR, ARCHIVE_ENTRIES, DAT_PINS, DEFAULT_CONCURRENCY, DEFAULT_RANGE_SIZE, OPFS_DATS_DIR, OPFS_WORK_DIR, spoolNameFor, type ArchiveEntryPin } from './pins.js';
 import { MegaDecryptor, deriveMegaKeyFromFragment } from './megaCrypto.js';
 import { resolveMegaDownload, type FetchFn, type MegaDownloadTarget } from './megaApi.js';
-import { assertAllowedRange, contiguousBytes, doneBytes, planEntryRanges, type PlannedRange } from './rangePlan.js';
+import { assertAllowedRange, contiguousBytes, doneBytes, planEntryRanges, rangeCount, type PlannedRange } from './rangePlan.js';
+import { isFinalStreamError, streamArchiveOnce, type StreamWork } from './archiveStream.js';
 import { checkLocalHeaderAgainstPin, localHeaderLength, parseLocalHeader } from './zipLocalHeader.js';
 import { inflateRaw } from './inflate.js';
 import { Sha256 } from './sha256.js';
@@ -46,7 +47,7 @@ import { matchesPin, type DatFileStateV1, type MegaResumeV1, type PinTable } fro
 import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore, StoredFile } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
-import { FatalDownloadError, guardWrite, isMegaPermanentError, isStorageWriteError, storageFailureMessage } from './errors.js';
+import { FatalDownloadError, MirrorError, guardWrite, isMegaPermanentError, isMirrorFault, isStorageWriteError, storageFailureMessage } from './errors.js';
 import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep, boundedSettle, untilAborted, type SettleOutcome } from './throttle.js';
 import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, FilePhase, FileProgress, MegaStartOptions, ThrottleOptions } from './types.js';
 import { FolderTargetError, isFolderTargetError, isStorageLocked } from './errors.js';
@@ -65,6 +66,10 @@ export interface ArchiveConfig {
   forbiddenFromOffset: number;
   entries: readonly ArchiveEntryPin[];
   pins: PinTable;
+  /** The archive.org zip's URL (default: pins.ts ARCHIVE_ORG_MIRROR.url). Tests point it at a fake. */
+  archiveOrgUrl?: string;
+  /** The whole zip's size, which the archive.org Content-Length must equal (default MEGA_ARCHIVE.size). */
+  archiveSize?: number;
 }
 
 export const PINNED_ARCHIVE: ArchiveConfig = {
@@ -77,6 +82,11 @@ export const PINNED_ARCHIVE: ArchiveConfig = {
 export interface MegaDownloadDeps {
   store: GameFileStore;
   fetch: FetchFn;
+  /**
+   * Where the bytes come from: 'mega' (ranged GETs, the default) or 'archive' (one stream from archive.org, cut at
+   * forbiddenFromOffset; archiveStream.ts). Both fill the same spools and state.json, so a run of either continues the other's.
+   */
+  source?: 'mega' | 'archive';
   archive?: ArchiveConfig;
   /** Default: the mega `g` API call (megaApi.ts). */
   resolveTarget?: (signal: AbortSignal) => Promise<MegaDownloadTarget>;
@@ -120,6 +130,8 @@ const DEFAULT_CLEANUP_MS = 3000;
 const DEFAULT_ABORT_GRACE_MS = 10_000;
 const INFLATE_CHUNK = 4 * 1024 * 1024;
 const RATE_WINDOW_MS = 5000;
+/** Fixed part of a zip local header; the name follows (the extra field is unknown until the header is read). */
+const LOCAL_HEADER_ESTIMATE = 30;
 
 interface Work {
   pin: ArchiveEntryPin;
@@ -143,6 +155,9 @@ export class MegaDownload {
   private readonly archive: ArchiveConfig;
   private readonly now: () => number;
   private readonly arrivals = new Notifier();
+  private readonly source: 'mega' | 'archive';
+  /** Archive source: offset of the next byte of the current stream attempt (for the estimate). */
+  private streamOffset = 0;
   private status: AcquisitionStatus = 'idle';
   private works: Work[] = [];
   private skipped: FileProgress[] = [];
@@ -171,6 +186,7 @@ export class MegaDownload {
   constructor(private readonly deps: MegaDownloadDeps, opts: MegaStartOptions) {
     if (opts?.consent !== true) throw new Error('the download needs the player\'s consent first');
     this.archive = deps.archive ?? PINNED_ARCHIVE;
+    this.source = deps.source ?? 'mega';
     this.gate = deps.gate ?? new PauseGate();
     this.now = deps.now ?? (() => performance.now());
     this.rangeSize = opts.rangeSize ?? DEFAULT_RANGE_SIZE;
@@ -239,12 +255,13 @@ export class MegaDownload {
         return this.result(true);
       }
       ctl.signal.throwIfAborted?.();
-      const decryptor = await MegaDecryptor.create(deriveMegaKeyFromFragment(this.archive.key), this.deps.subtle);
-      await this.readHeaders(decryptor, ctl);
+      // The archive.org stream needs no key and no ranged header probes: it reads each entry's header as it passes.
+      const decryptor = this.source === 'mega' ? await MegaDecryptor.create(deriveMegaKeyFromFragment(this.archive.key), this.deps.subtle) : null;
+      if (decryptor) await this.readHeaders(decryptor, ctl);
       this.setStatus(this.gate.paused ? 'paused' : 'downloading');
       const fail = (e: unknown) => { if (!isAbort(e) && !this.rootError) this.rootError = e; ctl.abort(); };
       await Promise.all([
-        this.download(decryptor, ctl).catch((e) => { fail(e); }),
+        (decryptor ? this.download(decryptor, ctl) : this.streamAll(ctl)).catch((e) => { fail(e); }),
         this.inflateAll(ctl).catch((e) => { fail(e); }),
       ]);
       if (this.rootError) throw this.rootError;
@@ -268,6 +285,8 @@ export class MegaDownload {
       } else {
         this.status = 'error';
         out = this.result(false, (err as Error)?.message ?? String(err), isFolderTargetError(err) ? err.code : isStorageLocked(err) ? 'storage-locked' : undefined);
+        // The mirror fallback acts on this (mirrorFallback.ts): mega's own failures, not the player's disk or a cancel.
+        if (isMirrorFault(err)) out.mirrorFault = true;
       }
     } finally {
       if (timer) clearInterval(timer);
@@ -330,7 +349,7 @@ export class MegaDownload {
   }
 
   private result(ok: boolean, error?: string, errorCode?: FolderTargetError['code'] | 'storage-locked'): AcquisitionResult {
-    return { ok, status: this.status, error, perFile: this.perFile(), state: this.keeper?.state ?? null, ...(errorCode ? { errorCode } : {}) };
+    return { ok, status: this.status, error, perFile: this.perFile(), state: this.keeper?.state ?? null, mirror: this.source, ...(errorCode ? { errorCode } : {}) };
   }
 
   /** Load state, decide what is left, restore resume progress, check free space. */
@@ -477,11 +496,11 @@ export class MegaDownload {
           (late) => { void late.body?.cancel().catch(() => {}); });
         if (res.status === 509) {
           if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
-          throw new FatalDownloadError('Mega\'s download quota for this connection is used up. Try again in a few hours.');
+          throw new MirrorError('Mega\'s download quota for this connection is used up. Try again in a few hours.');
         }
         if (res.status === 200) {
           if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
-          throw new FatalDownloadError('Mega ignored the byte-range request, so the download cannot continue safely.');
+          throw new MirrorError('Mega ignored the byte-range request, so the download cannot continue safely.');
         }
         if (res.status !== 206 || !res.body) {
           if (res.body) await boundedSettle(res.body.cancel(), this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS);
@@ -521,7 +540,7 @@ export class MegaDownload {
         attemptCtl.abort();
       }
     }
-    throw new FatalDownloadError(`The download kept failing (${(lastErr as Error)?.message ?? lastErr}). Check the connection and try again.`);
+    throw new MirrorError(`The download kept failing (${(lastErr as Error)?.message ?? lastErr}). Check the connection and try again.`);
   }
 
   /** Fetch and check each entry's zip local header; it decides where the compressed data starts. */
@@ -538,7 +557,8 @@ export class MegaDownload {
           header = parseLocalHeader(plain);
           checkLocalHeaderAgainstPin(header, w.pin);
         } catch (e) {
-          throw new FatalDownloadError((e as Error).message);
+          // The archive at the link is not the pinned one: another source may still be.
+          throw new MirrorError((e as Error).message);
         }
         const dataStart = start + header.dataOffset;
         assertAllowedRange(dataStart, dataStart + w.pin.compressedSize, this.archive.forbiddenFromOffset);
@@ -557,17 +577,24 @@ export class MegaDownload {
     }
     const tasks = new Set<Promise<void>>();
     let failure: unknown = null;
-    for (const item of queue) {
-      await this.gate.wait(signal);
-      await this.sem.acquire(signal);
-      if (failure || signal.aborted) { this.sem.release(); break; }
-      const t: Promise<void> = this.fetchRange(dec, item.w, item.r, signal)
-        .catch((e) => { failure ??= e; ctl.abort(); })
-        .finally(() => { this.sem.release(); tasks.delete(t); });
-      tasks.add(t);
-    }
+    // A failed range aborts the run, which also rejects the wait for a free slot below: that abort is the failure's
+    // echo, so the failure is what gets reported (a spool write that failed must not surface as a bare "aborted", and a
+    // mega fault must reach the mirror fallback as one).
+    let waitError: unknown = null;
+    try {
+      for (const item of queue) {
+        await this.gate.wait(signal);
+        await this.sem.acquire(signal);
+        if (failure || signal.aborted) { this.sem.release(); break; }
+        const t: Promise<void> = this.fetchRange(dec, item.w, item.r, signal)
+          .catch((e) => { failure ??= e; ctl.abort(); })
+          .finally(() => { this.sem.release(); tasks.delete(t); });
+        tasks.add(t);
+      }
+    } catch (e) { waitError = e; }
     await Promise.all([...tasks]);
     if (failure) throw failure;
+    if (waitError) throw waitError;
     if (signal.aborted) throw new AbortedError();
   }
 
@@ -577,32 +604,116 @@ export class MegaDownload {
     try {
       const cipher = await this.fetchBytes(r.start, r.end, signal, (n) => { mine += n; w.inflight += n; });
       const plain = await dec.decryptAt(cipher, r.start);
+      const released = mine;
+      mine = 0;
+      // From here the range's in-flight bytes are commitRange's to release (as the range becomes done).
+      await this.commitRange(w, r.index, r.spoolOffset, plain, signal, released);
+    } finally {
+      w.inflight -= mine;
+    }
+  }
+
+  /**
+   * The seam both sources share: write one range's plain (decrypted) compressed bytes into the entry's spool at its
+   * entry-relative offset, flush, and only then count the range as done and record it. `inflightBytes` (bytes of this
+   * range counted in w.inflight while it arrived) is released at the moment the range becomes done, or on failure.
+   */
+  private async commitRange(w: Work, index: number, spoolOffset: number, plain: Uint8Array, signal: AbortSignal, inflightBytes: number): Promise<void> {
+    let held = inflightBytes;
+    try {
       if (!w.spool) throw new AbortedError();
       const spool = w.spool;
       try {
         // Raced against the abort: a write or flush that never returns must not hold up a cancel. An abandoned one
         // throws here, so its range is never marked done.
-        await untilAborted(guardWrite(spoolNameFor(w.pin.name), () => spool.write(plain, r.spoolOffset)), signal);
+        await untilAborted(guardWrite(spoolNameFor(w.pin.name), () => spool.write(plain, spoolOffset)), signal);
         await untilAborted(guardWrite(spoolNameFor(w.pin.name), () => spool.flush()), signal);
       } catch (e) {
         if (isStorageWriteError(e)) throw await this.storageFailed(w, e);
         throw e;
       }
       // Only after the bytes are flushed does the range count as done.
-      w.done.add(r.index);
+      w.done.add(index);
       w.resume.rangesDone = [...w.done].sort((a, b) => a - b);
-      w.inflight -= mine;
-      mine = 0;
+      w.inflight -= held;
+      held = 0;
       this.arrivals.notify();
       // The range is durable; only its record waits on this save (a later save, or the final one, also carries it).
       await untilAborted(this.keeper!.save(), signal);
     } finally {
-      w.inflight -= mine;
+      w.inflight -= held;
     }
   }
 
+  /** The works as a StreamWork: what archiveStream.ts needs, and nothing of MegaDownload's internals. */
+  private streamWork(w: Work, signal: AbortSignal): StreamWork {
+    const rs = this.rangeSize;
+    const total = rangeCount(w.pin.compressedSize, rs);
+    return {
+      pin: w.pin,
+      rangeSize: rs,
+      dataStart: () => w.resume.dataStart,
+      setDataStart: async (n) => { w.resume.dataStart = n; await untilAborted(this.keeper!.save(), signal); },
+      isDone: (i) => w.done.has(i),
+      remaining: () => total - w.done.size,
+      addInflight: (n) => { if (w.phase === 'pending') w.phase = 'downloading'; w.inflight += n; },
+      commit: (i, bytes) => this.commitRange(w, i, i * rs, bytes, signal, bytes.length),
+    };
+  }
+
+  /**
+   * The archive.org source: stream the zip from byte 0 and fill the ranges still missing (archiveStream.ts), retrying a
+   * broken stream from byte 0 (the spool keeps every finished range). Cancels at the last range needed, and never reads past forbiddenFromOffset.
+   */
+  private async streamAll(ctl: AbortController): Promise<void> {
+    const signal = ctl.signal;
+    const works = [...this.works].sort((a, b) => a.pin.localOffset - b.pin.localOffset).map((w) => this.streamWork(w, signal));
+    const maxAttempts = this.deps.maxAttempts ?? 4;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) await abortableSleep(Math.min(30_000, (this.deps.retryDelayMs ?? 1000) * 2 ** (attempt - 1)), signal);
+      await this.gate.wait(signal);
+      try {
+        await streamArchiveOnce({
+          fetch: this.deps.fetch, url: this.archive.archiveOrgUrl ?? ARCHIVE_ORG_MIRROR.url, size: this.archive.archiveSize ?? MEGA_ARCHIVE.size, limit: this.archive.forbiddenFromOffset,
+          works, signal, gate: this.gate, limiter: this.limiter, stallMs: this.deps.stallTimeoutMs ?? DEFAULT_STALL_MS,
+          cleanupMs: this.deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_MS,
+          onNetworkBytes: (n) => { this.networkBytes += n; },
+          onOffset: (o) => { this.streamOffset = o; },
+        });
+        return;
+      } catch (e) {
+        if (signal.aborted) throw new AbortedError();
+        if (isFinalStreamError(e)) throw e;
+        lastErr = e;
+      }
+    }
+    throw new MirrorError(`The download from archive.org kept failing (${(lastErr as Error)?.message ?? lastErr}). Check the connection and try again.`);
+  }
+
+  /**
+   * Archive bytes still to read from the start of the zip to the end of the last range any entry is missing, counted
+   * from where the current stream is (0 before one starts). 0 also when nothing is missing or the run has not prepared yet.
+   */
+  archiveBytesToStream(): number {
+    let end = 0;
+    for (const w of this.works) {
+      const total = rangeCount(w.pin.compressedSize, this.rangeSize);
+      let last = -1;
+      for (let i = total - 1; i >= 0; i--) if (!w.done.has(i)) { last = i; break; }
+      if (last < 0) continue;
+      const dataStart = w.resume.dataStart ?? w.pin.localOffset + LOCAL_HEADER_ESTIMATE + w.pin.name.length;
+      end = Math.max(end, dataStart + Math.min(w.pin.compressedSize, (last + 1) * this.rangeSize));
+    }
+    end = Math.min(end, this.archive.forbiddenFromOffset);
+    return Math.max(0, end - (this.source === 'archive' ? this.streamOffset : 0));
+  }
+
   private async inflateAll(ctl: AbortController): Promise<void> {
-    for (const w of this.works) await this.inflateEntry(w, ctl.signal);
+    // The archive.org stream is one pass in archive order (cell first), so the entries inflate in that order too: the
+    // first one is unpacked while it arrives instead of after the whole zip. The mega order is this.works's.
+    const order = this.source === 'archive' ? [...this.works].sort((a, b) => a.pin.localOffset - b.pin.localOffset) : this.works;
+    for (const w of order) await this.inflateEntry(w, ctl.signal);
   }
 
   private async inflateEntry(w: Work, signal: AbortSignal): Promise<void> {
@@ -716,7 +827,8 @@ export class MegaDownload {
     Object.assign(w.file, { sha256: sha, pinned: false, complete: false, resume: null, error: message });
     w.done.clear();
     await this.keeper!.save();
-    throw new FatalDownloadError(message);
+    // Bad bytes are the source's fault: the other mirror may serve the right ones (mirrorFault on the result says which ended).
+    throw new MirrorError(message);
   }
 
   // -- folder target ---------------------------------------------------------
@@ -780,9 +892,11 @@ export class MegaDownload {
     const [t0, b0] = this.samples[0];
     const rateBps = t - t0 > 0 && this.status === 'downloading' ? ((this.networkBytes - b0) / (t - t0)) * 1000 : 0;
     const remaining = bytesTotal - bytesDone;
+    // The stream re-reads what is already on disk, so its estimate is the bytes left to READ, not the bytes left to write.
+    const eta = remaining === 0 ? 0 : rateBps > 0 ? (this.source === 'archive' ? this.archiveBytesToStream() : remaining) / rateBps : null;
     return {
-      source: 'mega', status: this.status, bytesDone, bytesTotal, perFile, rateBps,
-      etaSeconds: remaining === 0 ? 0 : rateBps > 0 ? remaining / rateBps : null,
+      source: 'mega', mirror: this.source, status: this.status, bytesDone, bytesTotal, perFile, rateBps,
+      etaSeconds: eta,
       networkBytes: this.networkBytes, resumedBytes: this.resumedBytes,
     };
   }
