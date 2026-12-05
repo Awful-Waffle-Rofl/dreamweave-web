@@ -136,7 +136,8 @@ export const FRONT_DOOR_Z = ZLayer.BOOT_NOTICE;
 export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const doc = deps.doc ?? document;
   installKit(doc);
-  const store: Store = createStore(initialState());
+  // No poller (no usable bridge URL, or turned off): the pill has nothing to say, so it is hidden, never "Checking..." forever.
+  const store: Store = createStore({ ...initialState(), server: deps.serverStatus ? 'checking' : 'hidden' });
   const files = new FilesFlow(store, deps.files);
   const show = (view: ViewId): void => { store.update((s) => ({ ...s, view })); };
   /** The lost-connection banner's marker (see noteStatus below); declared first so no early store update can reach it unset. */
@@ -467,6 +468,9 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
         ...s,
         play: null,
         filesPanel: false,
+        // The pill value left from before the world is stale: "Checking..." until the poller's first answer (set here,
+        // not through onStatus, so the banner swap's down/online tracking never sees it).
+        server: poller ? 'checking' : s.server,
         view: s.session ? 'character' : 'start',
         session: s.session ? { ...s.session, notice, noticeKind: notice === null ? 'info' : 'error' } : null,
       }));

@@ -21,12 +21,13 @@ export const STATUS_HIDDEN_RETRY_MS = 300_000;
 
 /**
  * The relay's status URL from the bridge URL: `wss:` becomes `https:` and `ws:` becomes `http:`, a trailing `/` goes,
- * `/status` is appended (path kept, so `wss://h/relay` gives `https://h/relay/status`). Null for anything else.
+ * `/status` is appended (path kept, so `wss://h/relay` gives `https://h/relay/status`). A query or fragment on the
+ * bridge URL (a Custom world's `?proto=ac1999`) is dropped, never carried into the path. Null for anything else.
  */
 export function statusUrl(bridgeUrl: string): string | null {
   const m = /^(wss?):\/\/(.+)$/i.exec(bridgeUrl.trim());
   if (!m) return null;
-  const rest = m[2].replace(/\/+$/, '');
+  const rest = m[2].replace(/[?#].*$/s, '').replace(/\/+$/, '');
   if (rest === '') return null;
   return `${m[1].toLowerCase() === 'wss' ? 'https' : 'http'}://${rest}/status`;
 }

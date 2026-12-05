@@ -50,6 +50,7 @@ Each session speaks end of retail unless something says 1999
 ## HTTP endpoints (same port as the WebSocket)
 
 - `GET /healthz`: `{"up":true,"mode","sessions","perServer":{id:{name,sessions}},"serversList":{source,servers,ageSeconds,lastError},"uptimeSeconds"}`. Always public.
+- `GET /status` and `GET /relay/status` (`/relay/` is the prefix a reverse proxy forwards unstripped): `{"server":"online"|"offline"|"unknown","checkedAt","since"}`, the pinned game server's state for the DreamWeave front door's status pill (`upstreamStatus.ts`). Pinned mode only; answers 404 in multi mode, for the AC1999 era, and with `BRIDGE_STATUS_PROBE=off`. See the `BRIDGE_STATUS_PROBE` row below.
 - `GET /metrics`: Prometheus text (`?format=json` for JSON). Includes active
   sessions (total and per server), connects, closes by reason, rejects by
   reason (`origin`, `global_cap`, `ip_rate`, `ip_cap`, `unknown_server`,

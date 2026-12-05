@@ -90,6 +90,14 @@ describe('statusUrl: the bridge URL rule', () => {
     expect(statusUrl('wss://dw.test/')).toBe('https://dw.test/status');
     expect(statusUrl('WSS://dw.test/relay')).toBe('https://dw.test/relay/status');
   });
+  it('a query or fragment is dropped, never glued into the path (a Custom world\'s ?proto=ac1999)', () => {
+    expect(statusUrl('wss://dw.test/relay?proto=ac1999')).toBe('https://dw.test/relay/status');
+    expect(statusUrl('wss://dw.test/relay/?x=1&y=2')).toBe('https://dw.test/relay/status');
+    expect(statusUrl('ws://localhost:9080?x=1')).toBe('http://localhost:9080/status');
+    expect(statusUrl('wss://dw.test/relay#frag')).toBe('https://dw.test/relay/status');
+    expect(statusUrl('wss://dw.test/relay?a=1#frag')).toBe('https://dw.test/relay/status');
+    expect(statusUrl('wss://?x=1')).toBeNull();
+  });
   it('anything that is not ws or wss has no status URL', () => {
     for (const bad of ['', 'https://dw.test/relay', 'dw.test', 'wss://', 'wss:///']) expect(statusUrl(bad), bad).toBeNull();
   });
@@ -376,7 +384,26 @@ describe('the front door pill', () => {
       expect(r.net.calls.length).toBe(2);
     } finally { r.d.dispose(); resetReturnWiring(); }
   });
-  it('a door without serverStatus never fetches and keeps the pill on Checking...', async () => {
+  it('resume() shows "Checking..." at once (the pre-world value is stale), before the first fetch answers', async () => {
+    const r = await door();
+    try {
+      await flush();
+      expect(pill(r.doc).dataset.status).toBe('online');
+      r.d.suspend();
+      r.net.hold = true; // the first fetch after resume does not answer until released
+      r.d.resume({ notice: null });
+      expect(pill(r.doc).dataset.status).toBe('checking');
+      expect(pill(r.doc).textContent).toBe(HEADER_COPY.statusChecking);
+      await flush();
+      expect(r.net.calls.length).toBe(2);
+      expect(pill(r.doc).dataset.status).toBe('checking');
+      r.net.hold = false;
+      r.net.release();
+      await flush();
+      expect(pill(r.doc).dataset.status).toBe('online');
+    } finally { r.d.dispose(); resetReturnWiring(); }
+  });
+  it('a door without serverStatus never fetches and hides the pill (never "Checking..." forever)', async () => {
     const { doc } = await dom();
     const d = createFrontDoor({
       doc, clock: instantClock(),
@@ -384,7 +411,7 @@ describe('the front door pill', () => {
       files: { client: () => fakeClient() as unknown as FilesClientLike, pick: async () => [] },
       prefill: async () => null,
     });
-    try { expect(pill(doc).dataset.status).toBe('checking'); } finally { d.dispose(); resetReturnWiring(); }
+    try { expect([pill(doc).dataset.status, pill(doc).hidden]).toEqual(['hidden', true]); } finally { d.dispose(); resetReturnWiring(); }
   });
 
   describe('mountFrontDoor derives the status URL from the bridge URL', () => {
@@ -396,7 +423,7 @@ describe('the front door pill', () => {
       win.fetch = async (url: string) => { calls.push(url); return { status: 200, ok: true, json: async () => ({ server: 'online' }) }; };
       const d = mountFrontDoor({ bridgeUrl, doc, onPlay: () => undefined, overrides: { prefill: async () => null } });
       await flush();
-      return { d, calls, restore: () => { win.fetch = prior; d.dispose(); resetReturnWiring(); } };
+      return { d, doc, calls, restore: () => { win.fetch = prior; d.dispose(); resetReturnWiring(); } };
     }
     it('wss://dw.test/relay fetches https://dw.test/relay/status first', async () => {
       const m = await mount('wss://dw.test/relay');
@@ -404,7 +431,7 @@ describe('the front door pill', () => {
     });
     it('an empty bridge URL makes no call', async () => {
       const m = await mount('');
-      try { expect(m.calls).toEqual([]); } finally { m.restore(); }
+      try { expect(m.calls).toEqual([]); expect([pill(m.doc).dataset.status, pill(m.doc).hidden]).toEqual(['hidden', true]); } finally { m.restore(); }
     });
   });
 });
