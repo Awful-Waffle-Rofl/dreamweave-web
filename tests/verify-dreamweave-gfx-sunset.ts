@@ -701,8 +701,13 @@ describe('sunset: clouds', () => {
     const sun = sunsetSun(r.env, VIEWER, createSunsetSun());
     const want = createSunsetColours();
     deriveSunsetColours({ sun: r.sunLight.color, fog: r.fog, ambient: r.amb.color }, sunsetStrength(sun.elevationDeg), want);
-    expect((u.dwCloudGlow.value as THREE.Color).equals(want.tint)).toBe(true);
-    expect((u.dwCloudUpper.value as THREE.Color).equals(want.upperTint)).toBe(true);
+    // The cloud term multiplies the LINEAR diffuse colour (before colorspace_fragment): the tints arrive converted from display space.
+    const lin = (c: THREE.Color): THREE.Color => c.clone().convertSRGBToLinear();
+    expect((u.dwCloudGlow.value as THREE.Color).equals(lin(want.tint))).toBe(true);
+    expect((u.dwCloudUpper.value as THREE.Color).equals(lin(want.upperTint))).toBe(true);
+    expect((u.dwCloudGlow.value as THREE.Color).equals(want.tint)).toBe(false);   // fails if the conversion is removed
+    const sum = (c: THREE.Color): number => c.r + c.g + c.b;
+    expect(sum(u.dwCloudGlow.value as THREE.Color)).toBeLessThan(sum(want.tint));
     expect(want.tint.r + want.tint.g + want.tint.b).toBeGreaterThan(0);
     expect((u.dwCloudGlowAz.value as THREE.Vector3).toArray()).toEqual(sun.azimuth.toArray());
     expect(r.info().cloudMaterials).toBe(1);
@@ -774,12 +779,24 @@ describe('sunset: clouds', () => {
     expect(scatter).toBeGreaterThan(on);
     expect(glow).toBeGreaterThan(scatter);                // after the scatter line
     expect(glow).toBeLessThan(opaque);
-    // The glow branch closes before the dwCloudOn block does: its braces nest inside it.
-    const tail = fs.slice(glow);
-    const closeGlow = tail.indexOf('\n\t\t}\n\t}');
-    expect(closeGlow).toBeGreaterThan(0);
-    expect(tail.slice(0, closeGlow)).toContain('diffuseColor.rgb *= mix( vec3( 1.0 ), dwCgTint');
-    expect(tail.slice(0, closeGlow)).toContain('dwCloudGlowSide(');
+    // Brace depth from the dwCloudOn block start: the glow branch opens and closes while that block is still open.
+    let depth = 0;
+    let glowOpenDepth = -1, glowClosed = false, onClosed = false;
+    for (let i = on; i < fs.length && !onClosed; i++) {
+      if (i === glow) glowOpenDepth = depth;
+      const ch = fs[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (glowOpenDepth >= 0 && !glowClosed && depth === glowOpenDepth) glowClosed = true;
+        else if (depth === 0) onClosed = true;
+      }
+    }
+    expect(glowOpenDepth).toBe(1);   // one level inside the dwCloudOn block
+    expect(glowClosed).toBe(true);
+    expect(onClosed).toBe(true);
+    const glowBody = fs.slice(glow, fs.indexOf('}', fs.indexOf('diffuseColor.rgb *= mix( vec3( 1.0 ), dwCgTint', glow)));
+    expect(glowBody).toContain('dwCloudGlowSide(');
     // Exactly one glow branch, one multiply of the cloud colour by the tint, and the probe still comes last.
     expect(fs.split('if ( dwCloudGlowS > 0.0 )')).toHaveLength(2);
     // The helper the branch calls is the shipped text, evaluated against the TS mirror.
@@ -823,6 +840,23 @@ describe('sunset: clouds', () => {
     expect(u.dwCloudGlowS.value).toBe(0);
     r.st.sealed = false; r.frame();
     expect(u.dwCloudGlowS.value).toBeCloseTo(full, 9);
+  });
+
+  it('a day-group rebuild: the old cloud material is zeroed and forgotten, the new one is driven', () => {
+    const r = rig({ t: 0.88, clouds: true });
+    r.frame();
+    const old = cloudUniformsOf(r.cloudMat);
+    expect(old.dwCloudGlowS.value).toBeGreaterThan(0.9);
+    const fresh = skyMaterial(dataTex(256, 256));
+    const pivot = new THREE.Group();
+    pivot.userData.skyCloud = true;
+    pivot.add(new THREE.Mesh(new THREE.BufferGeometry(), fresh));
+    r.group.children.find((c) => c.userData.skyCloud === true)!.removeFromParent();
+    r.group.add(pivot);
+    r.frame();
+    expect(old.dwCloudGlowS.value).toBe(0);
+    expect(cloudUniformsOf(fresh).dwCloudGlowS.value).toBeGreaterThan(0.9);
+    expect(r.info().cloudMaterials).toBe(1);
   });
 
   it('cloud glow writes allocate nothing per frame after the first', () => {
