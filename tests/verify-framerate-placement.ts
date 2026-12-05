@@ -18,6 +18,12 @@ describe('placeFramerateMeter', () => {
     expect(el.style.left).toBe(`${FPS_METER_LEFT}px`);
   });
 
+  it('sits 2 px right of the strip width it is given (the collapsed strip is 130 wide)', () => {
+    const el = { style: { left: '0px' } } as unknown as HTMLElement;
+    placeFramerateMeter({ elements: new Map([[FPS_ELEMENT_ID, el]]) }, 130);
+    expect(el.style.left).toBe('132px');
+  });
+
   it('is a no-op when the layout has no meter element', () => {
     expect(() => placeFramerateMeter({ elements: new Map() })).not.toThrow();
   });
@@ -38,8 +44,8 @@ describe('GameUI places the meter after the frame reflows', () => {
     };
     fx.ui.resizeViewportFrame();
     expect(calls).toEqual(['reflow']);
-    expect(div.style.left).toBe(`${FPS_METER_LEFT}px`);
-    expect(Number.parseFloat(div.style.left)).toBeGreaterThanOrEqual(INDICATORS_STRIP_WIDTH);
+    // The meter follows the built strip's real width (this fixture has no layout renderer, so no collapse: 150).
+    expect(div.style.left).toBe(`${fx.ui.indicatorsStripWidth + 2}px`);
     fx.ui.viewportFrameHandle = null;
   });
 });

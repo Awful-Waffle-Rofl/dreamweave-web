@@ -70,7 +70,7 @@ describe('FAITHFUL.256 → CORE.5.b — no fellowship / pk-status strip indicato
 
   it('the built strip registers real indicators but no fellowship or pk-status def', () => {
     const ids = [...H.ui.indicatorTexById.keys()];
-    expect(ids).toContain('minigame'); // sanity: the strip was built
+    expect(ids).toContain('vitae'); // sanity: the strip was built
     expect(ids).not.toContain('fellowship');
     expect(ids).not.toContain('pk-status');
     expect(H.win.document.getElementById('hud-indicator-fellowship')).toBeNull();
