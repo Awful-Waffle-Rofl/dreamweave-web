@@ -26,10 +26,22 @@
  * Background (2026-12-03 live runs): at yaw 210 every nonzero diff (1-9 px, maxD 1) came with a nonzero repeat
  * (1-13 px) on both presets, before this freeze. Exit 0 all pass, 1 a row failed, 2 the page lacks the debug hooks.
  *
+ * AB=casters (perf-lab candidate doorway-cull-casters): the cull stays ON on both sides and the A/B is the caster rule,
+ * `acDebug.setCullCasters(off)` against `(on)`: A keeps a clipped furniture mesh or object part that casts a sun shadow in
+ * the world draw (the old rule), B hides it for the world draw and lets the shadow pass show it
+ * (dreamweave/gfx/shadows/live.ts cullHiddenCasters). Defaults change for this mode: PRESETS=high (the shadow pass only
+ * exists there), TIMES=0.5,0.9533 (noon, and the dusk of the town-40fps capture; one pass of the outdoor pose per time of
+ * day), no indoor pose, and one more pose, the town-40fps scenario (perf-lab/scenarios/town-40fps.json, pinned by
+ * gotoScenarioTask, run once at the scenario's own time of day). Pass, per row: diff 0 and sameModeRepeatDiff 0; and at
+ * the town pose the toggle must have taken effect (B's furnitureCulled + objectPartsCulled above A's, read from the stats
+ * the toggle answers): without that a no-op toggle would pass on diff 0. The park pose logs the two counts only. Not run
+ * from CI or by the builder of the candidate: a live run, like the rest of this tool.
+ *
  * Usage (env): AC_URL / AC_BASE / AC_ACCOUNT as tools/lib/game-session.ts; TELE; INDOOR_TELE ('' skips the indoor
- * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; SETTLE_MS=30000; FREEZE=1; LOCATE=1; CONTROL=nulls; PARTICLES=hide|show; TAG names the output
+ * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; TIMES (AB=casters); AB=cull|casters; SETTLE_MS=30000; FREEZE=1; LOCATE=1; CONTROL=nulls; PARTICLES=hide|show; TAG names the output
  * file; --attach [endpoint] / AC_ATTACH attaches to a running browser.
  *   npx tsx tools/probe-doorway-cull-ab.ts
+ *   AB=casters npx tsx tools/probe-doorway-cull-ab.ts
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -37,13 +49,19 @@ import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.
 import { hideParticlesTask, pixelAB, restoreParticlesTask, type PixelResult } from './lib/inline-ab.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
 import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
+import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
+const AB = process.env.AB ?? 'cull';
+if (AB !== 'cull' && AB !== 'casters') throw new Error(`AB=${AB}: use cull or casters`);
+const CASTERS = AB === 'casters';
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
-const INDOOR_TELE = process.env.INDOOR_TELE ?? '@teleloc 0xA9B4016A [77.4 36.2 94.01] 1 0 0 0';
+const INDOOR_TELE = process.env.INDOOR_TELE ?? (CASTERS ? '' : '@teleloc 0xA9B4016A [77.4 36.2 94.01] 1 0 0 0');
 const YAWS = (process.env.YAWS ?? '150,180,210,240,270').split(',').map(Number);
-const PRESETS = (process.env.PRESETS ?? 'classic,high').split(',').map((s) => s.trim()).filter(Boolean);
+const PRESETS = (process.env.PRESETS ?? (CASTERS ? 'high' : 'classic,high')).split(',').map((s) => s.trim()).filter(Boolean);
 const TIME_OF_DAY = Number(process.env.TIME_OF_DAY ?? 0.5);
+const TIMES = (process.env.TIMES ?? (CASTERS ? '0.5,0.9533' : String(TIME_OF_DAY))).split(',').map(Number);
+if (TIMES.some((t) => !Number.isFinite(t))) throw new Error(`TIMES=${process.env.TIMES}: numbers separated by commas`);
 const SETTLE_MS = Number(process.env.SETTLE_MS ?? 30000);
 const TAG = process.env.TAG ?? 'holtburg';
 const FREEZE = process.env.FREEZE !== '0';
@@ -58,9 +76,10 @@ const CONTROL = process.env.CONTROL ?? '';
 const PARTICLES = process.env.PARTICLES ?? 'hide';
 if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
 if (CONTROL !== '' && CONTROL !== 'nulls') throw new Error(`CONTROL=${CONTROL}: the only control is 'nulls'`);
+if (CASTERS && CONTROL) throw new Error('AB=casters has no CONTROL variant');
 
 
-interface Row { preset: string; pose: 'outdoor' | 'indoor'; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
+interface Row { preset: string; pose: 'outdoor' | 'indoor' | 'town'; time: number | null; casterCulled?: { a: number; b: number }; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
 
 // --attach [endpoint] / AC_ATTACH attach to a running browser (the live-stack Edge); otherwise launch on the GPU.
 const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
@@ -70,31 +89,60 @@ try {
   const hooks = await page.evaluate(`(() => {
     const ac = window.__ac, d = window.acDebug;
     if (!d || typeof d.setDoorwayRectCull !== 'function') return 'acDebug.setDoorwayRectCull';
+    if (CASTERS && typeof d.setCullCasters !== 'function') return 'acDebug.setCullCasters';
     if (typeof d.setPlayerYaw !== 'function' || typeof d.freezeTimeOfDay !== 'function') return 'acDebug.setPlayerYaw/freezeTimeOfDay';
     if (!ac || !ac.sceneManager || !ac.gfx || typeof ac.gfx.setPreset !== 'function') return '__ac.sceneManager/gfx';
     return '';
   })()`) as string;
   if (hooks) { console.error(`[probe-doorway-cull-ab] the page lacks ${hooks} (a build without the cull, or not the DreamWeave edition)`); code = 2; }
   else {
-    await page.evaluate(`window.acDebug.freezeTimeOfDay(${TIME_OF_DAY})`);
-    if (!CONTROL) await page.evaluate(`window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b)`);
-    const poses: Array<{ pose: 'outdoor' | 'indoor'; tele: string; yaws: number[] }> = [{ pose: 'outdoor', tele: TELE, yaws: YAWS }];
-    if (INDOOR_TELE) poses.push({ pose: 'indoor', tele: INDOOR_TELE, yaws: [YAWS[0]] });
-    for (const { pose, tele, yaws } of poses) {
-      if (tele) await adminCommand(page, tele);
-      await page.waitForTimeout(SETTLE_MS);
-      for (const preset of PRESETS) {
+    await page.evaluate(`window.acDebug.freezeTimeOfDay(${TIMES[0]})`);
+    if (!CONTROL) {
+      // AB=casters: the cull stays on, A = the old caster rule, B = casters culled; every switch is logged with the culled count the toggle answered.
+      await page.evaluate(CASTERS
+        ? `(() => { window.acDebug.setDoorwayRectCull(true); window.__abLog = []; window.__abSet = (b) => { const r = window.acDebug.setCullCasters(!!b); window.__abLog.push({ on: !!b, culled: (r.furnitureCulled | 0) + (r.objectPartsCulled | 0) }); return r; }; })()`
+        : `window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b)`);
+    }
+    interface Run { pose: 'outdoor' | 'indoor' | 'town'; tele: string; yaws: number[]; time: number | null; scenario?: PerfScenario }
+    const runs: Run[] = [];
+    for (const time of CASTERS ? TIMES : [TIMES[0]]) {
+      runs.push({ pose: 'outdoor', tele: TELE, yaws: YAWS, time });
+      if (INDOOR_TELE) runs.push({ pose: 'indoor', tele: INDOOR_TELE, yaws: [YAWS[0]], time });
+    }
+    if (CASTERS) {
+      // The owner's captured town view (perf-lab/scenarios/town-40fps.json): its own preset, tier rows and time of day, pinned by gotoScenarioTask.
+      const sc = loadScenario('town-40fps');
+      runs.push({ pose: 'town', tele: sc.teleport, yaws: [(yawForCompass(sc.heading) * 180) / Math.PI], time: sc.pins.timeOfDay, scenario: sc });
+    }
+    let lastTele = '';
+    for (const { pose, tele, yaws, time, scenario } of runs) {
+      if (scenario) {
+        const g = await gotoScenarioTask(page, scenario);
+        lastTele = '';
+        if (!g.arrived || !g.report?.held) {
+          const bad = !g.arrived ? 'the teleport never landed' : g.report!.checks.filter((c) => !c.ok).map((c) => c.pin).join(', ');
+          console.log(`[town] FAIL scenario ${scenario.name} not pinned: ${bad}`);
+          code = 1;
+          rows.push({ preset: scenario.preset, pose, time, indoorView: false, cullStats: null, pixels: [], pass: false, why: [`scenario ${scenario.name} not pinned: ${bad}`], particlesHidden: {} });
+          continue;
+        }
+      } else {
+        if (tele && tele !== lastTele) { await adminCommand(page, tele); await page.waitForTimeout(SETTLE_MS); lastTele = tele; }
+        await page.evaluate(`window.acDebug.freezeTimeOfDay(${time})`);
+      }
+      for (const preset of scenario ? [scenario.preset] : PRESETS) {
         await page.evaluate(`(() => {
           const ac = window.__ac;
-          ac.gfx.setPreset(${JSON.stringify(preset)}, { persist: false, clearOverrides: true });
+          if (${!scenario}) ac.gfx.setPreset(${JSON.stringify(preset)}, { persist: false, clearOverrides: true });
           if (ac.gfxDebug && typeof ac.gfxDebug.set === 'function') { try { ac.gfxDebug.set('waterMirrorFullRate', true); } catch {} }
         })()`);
-        await page.waitForTimeout(5000); // program warm-up after the switch
+        await page.waitForTimeout(scenario ? 1000 : 5000); // program warm-up after the switch
         const active = await page.evaluate('window.__ac.gfx.get().active') as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
+        if (CASTERS) await page.evaluate('window.__abLog = []');
         const nullCounts = new Map<number, number>();
         const particlesHidden = new Map<number, number>();
-        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}] ${s}`), {
+        const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${s}`), {
           freeze: FREEZE, locate: LOCATE, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
           beforeCapture: async (yaw) => {
             if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
@@ -119,22 +167,30 @@ try {
             if (pose === 'outdoor' && n === 0) why.push(`yaw ${p.yaw}: control built no null draws (the cull hides nothing here)`);
             else if (p.callsB - p.callsA < n) why.push(`yaw ${p.yaw}: control callsB - callsA = ${p.callsB - p.callsA}, expected at least ${n} (null draws not drawn)`);
           }
-        } else if (pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
+        } else if (!CASTERS && pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
+        let casterCulled: { a: number; b: number } | undefined;
+        if (CASTERS) {
+          // What the toggle took out of the world draw, as the stats it answered on each switch (the cull's last update on that side).
+          const log = await page.evaluate('window.__abLog') as Array<{ on: boolean; culled: number }>;
+          casterCulled = { a: Math.max(0, ...log.filter((l) => !l.on).map((l) => l.culled)), b: Math.max(0, ...log.filter((l) => l.on).map((l) => l.culled)) };
+          console.log(`[${preset} ${pose} ${time}] casters: furniture + object parts culled A (old rule) ${casterCulled.a}, B ${casterCulled.b}`);
+          if (pose === 'town' && !(casterCulled.b > casterCulled.a)) why.push(`town: B culled ${casterCulled.b} casters, A ${casterCulled.a} (the toggle changed nothing, so diff 0 proves nothing)`);
+        }
         if (pose === 'indoor' && !after.indoorView) why.push('indoor pose: the indoor view is not active (the camera is not in a cell that sees outside); move INDOOR_TELE');
         const pass = why.length === 0;
         if (!pass) code = 1;
-        console.log(`[${preset} ${pose}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
-        rows.push({ preset, pose, indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
+        console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
+        rows.push({ preset, pose, time, ...(casterCulled ? { casterCulled } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
       }
     }
   }
 } finally {
   await page.evaluate(restoreParticlesTask()).catch(() => {});
-  await page.evaluate(`(() => { try { window.acDebug.setDoorwayRectCull(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
+  await page.evaluate(`(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`).catch(() => {});
   await browser.close();
 }
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/doorway-cull-ab-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}.json`);
-writeFileSync(file, JSON.stringify({ tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, particles: PARTICLES, rows }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ ab: AB, times: TIMES, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, particles: PARTICLES, rows }, null, 1) + '\n');
 console.log('wrote', file, code === 0 ? 'ALL PASS' : code === 1 ? 'FAILED' : 'NO HOOKS');
 process.exit(code);

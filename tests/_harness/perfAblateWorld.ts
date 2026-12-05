@@ -15,6 +15,9 @@
  *   - SceneManager: `scene`, `camera`, `renderer`, `frameHook` (a field, null by default) and `render()` (scene/SceneManager.ts:362, :378, :384).
  *   - WebGLRenderer: `render(scene, camera)` on the prototype, `renderBufferDirect(camera, scene, geometry, material, object, group)` an OWN property (three),
  *     `info.render.{calls,triangles}`.
+ *   - The doorway cull's casters (doorway_held group, `heldCasters` meshes with castShadow): while `acDebug.setCullCasters` is on (its default) each
+ *     frame hides them for the world draw and tags them with the cull's key (dreamweave/world/doorwayRectCull.ts, which also drops the tag after the render),
+ *     and the fake renderer's shadow pass draws every one with scene null (three's WebGLShadowMap.renderObject), tagged or not.
  *   - TerrainRenderer.poolMeshes() (terrain/TerrainRenderer.ts:1239), SkyboxRenderer.skyObject / skyObjectsGroup (effects/SkyboxRenderer.ts:908, :963),
  *     LandblockObjectStreamer.loadedBuildingMeshes (a Map of arrays, world/LandblockObjectStreamer.ts:361), SceneryInstancePool meshes named
  *     `<prefix>_<gfxObjId hex8>` (terrain/SceneryInstancePool.ts:371) with the prefixes of main.ts:2528-2561.
@@ -51,6 +54,10 @@ export interface WorldSpec {
   cellMeshes?: number;
   /** How many of the remote objects the game has culled (applyVisibility keeps their mesh hidden): the first live run had 4 of 10. */
   culled?: number;
+  /** Furniture and object parts held to a doorway punch that cast a sun shadow (the cull-casters candidate hides them for the world draw). Default 0. */
+  heldCasters?: number;
+  /** No shadow pass draws in the fake (Classic, or the sun is down): the held casters are culled with nothing to show them to. */
+  noShadowPass?: boolean;
   /** The WebGL renderer string the fake context answers for UNMASKED_RENDERER_WEBGL (a real GPU by default). */
   gpu?: string;
   /** The canvas drawing-buffer size and the window's devicePixelRatio the page reports. */
@@ -64,7 +71,7 @@ export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3 };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean }
@@ -147,6 +154,15 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   if (spec.veil) { add(mesh('dw_veil_sky')); add(mesh('dw_veil_stars')); }
   for (let i = 0; i < spec.particles; i++) { const g = new THREE.Group(); g.name = `particles_${i}`; g.add(mesh(`particle_gfx${i}`)); add(g); }
 
+  // Doorway-held casters: nested under one group (not top-level, so HiddenSubtreeMatrixSkip is not involved), outside every server object.
+  const held: THREE.Mesh[] = [];
+  if ((spec.heldCasters ?? 0) > 0) {
+    const g = new THREE.Group(); g.name = 'doorway_held';
+    for (let i = 0; i < (spec.heldCasters ?? 0); i++) { const m = mesh(`held_caster_${i}`); m.castShadow = true; held.push(m); g.add(m); }
+    add(g);
+  }
+  let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
+
   const ME = 0x50000001;
   const objects = new Map<number, FakeObject>();
   // AnimatedEntity: `update(dt, motion)` is a prototype method (the manager steps each entry of animatedObjects, ServerObjectManager.ts:3238).
@@ -210,6 +226,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
       s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
+      // The shadow pass (inside the world draw, ahead of it in the real frame; order is irrelevant to the counts): the doorway cull's tagged casters are
+      // revealed for it, so it draws every held caster, with scene null as three's caster renderer does.
+      if (!spec.noShadowPass) for (const m of held) this.renderBufferDirect(cam, null, m.geometry, m.material, m, null);
     }
   }
   const renderer = new FakeRenderer();
@@ -228,6 +247,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const framePhases = new FramePhaseTimer(() => clock, true);
   const win: Record<string, any> = {
     devicePixelRatio: spec.dpr ?? 1,
+    // main.ts acDebug.setCullCasters: no argument reports only.
+    acDebug: { setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; } },
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI,
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
@@ -254,7 +275,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     framePhases.mark(PHASE.stream);
     gameUI.updateHUD();
     framePhases.mark(PHASE.hud);
+    // DoorwayRectCull.update (main.ts applyDoorwayRectCull, just before the draw): with the cull-casters rule on, the held casters are hidden for the draw and tagged.
+    if (cullCastersOn) for (const m of held) { m.visible = false; m.userData.dwDoorwayCullEpoch = frameNo; }
     sceneManager.render();
+    for (const m of held) { delete m.userData.dwDoorwayCullEpoch; m.visible = true; } // DoorwayRectCull.afterRender
     framePhases.mark(PHASE.render);
     if (spec.reshowScenery) for (const c of scene.children) if (c.name.startsWith('sceneryinst_')) c.visible = true; // the game wins the race
     if (clock < t0 + 16.7) clock = t0 + 16.7; // vsync

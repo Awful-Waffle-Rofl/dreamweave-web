@@ -31,23 +31,32 @@
  * Furniture (dreamweave/world/furnitureClip.ts): a furniture mesh whose next draw is held to the punch bit (its
  * cell clipped, the furniture clip on) is culled by the same rule, from its world bounding sphere's box (the
  * instance pools keep an InstancedMesh's sphere over its instances current; its matrices are brought up to date
- * first, as animated stabs move). Two differences from the walls: a furniture mesh that casts a sun shadow is
- * kept while the shadow pass can draw (gfx/shadows/live.ts: the pass reads `visible`, so hiding it would drop its
- * shadow; `castShadow` alone lingers after shadows leave the effects, so it is not the test), and the hide lasts ONE draw:
- * `afterRender` restores it, because the instance pools and the degrade levels own furniture visibility and
- * write it between frames.
+ * first, as animated stabs move). Two differences from the walls: the hide lasts ONE draw (`afterRender` restores it,
+ * because the instance pools and the degrade levels own furniture visibility and write it between frames), and a mesh
+ * that casts a sun shadow is handled by the caster rule below.
  *
  * Server objects (dreamweave/world/objectClip.ts): a part of an object held to the punch (it stands in a clipped
- * cell, the object clip on) is culled the same way as furniture, for one draw, from its own sphere; parts that cast
- * a sun shadow while the shadow pass can draw, and skinned parts, are kept. Only parts are hidden, never the object's root, whose `visible` the light
+ * cell, the object clip on) is culled the same way as furniture, for one draw, from its own sphere; skinned parts are
+ * kept. Only parts are hidden, never the object's root, whose `visible` the light
  * carrier reads (effects/ObjectLights.ts:104-106) and ServerObjectManager.applyVisibility owns.
+ *
+ * Casters (`cullCasters`, `?cullcasters=0` and acDebug.setCullCasters(false) restore the old rule). The sun shadow
+ * pass reads `visible`, so a furniture mesh or object part with `castShadow` used to be kept whenever the pass could
+ * draw (gfx/shadows/live.ts; `castShadow` alone lingers after shadows leave the effects, so it is not the test). Every
+ * clipped part carries castShadow, so that kept most of the doorway-held parts (about 300 of 580 object draws at the
+ * town view). With the rule on, a caster is culled like any other part and listed in `cullHiddenCasters`: the pass
+ * (gfx/shadows/pass.ts drawMaps) shows the list for its cascades and hides it again, so the shadows are unchanged and
+ * only the world draw loses the draw. That is correct only inside one window, main.ts's per-frame order: this
+ * update, then sceneManager.render() (the caster pass runs inside it, ahead of the world draw), then afterRender
+ * (which empties the list). A caller that renders the pass outside that window sees an empty list and draws nothing
+ * extra; one that hides a caster for a draw without listing it drops its shadow.
  */
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../../world/PortalPunch.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { furnitureClipped, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
-import { sunShadowsLive } from '../gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
 
 /** Widening of each punch rectangle, NDC units (0.02 = 1% of the half-width: about 16 px at 1568 wide). */
 export const DOORWAY_CULL_MARGIN_NDC = 0.02;
@@ -64,6 +73,11 @@ export const DOORWAY_CULLED_KEY = CULLED_KEY;
 export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
 /** `?doorwaycull=`: the doorway-rectangle cull of clipped building-cell walls (off in the upstream edition). */
 export const doorwayCullOn: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
+
+/** The DreamWeave edition's default: on (perf-lab candidate doorway-cull-casters). `?cullcasters=0` restores the keep-casters rule. */
+export const CULL_CASTERS_DREAMWEAVE_DEFAULT = true;
+/** `?cullcasters=`: cull clipped furniture and object parts that cast a sun shadow, the shadow pass drawing them from `cullHiddenCasters`. */
+export const cullCastersOn: () => boolean = pagePerfSwitch('cullcasters', CULL_CASTERS_DREAMWEAVE_DEFAULT);
 
 /** A doorway gate as the cull reads it (world/buildingCells.ts BuildingGate: the punch is PortalPunch's group). */
 export interface DoorwayCullGate { punch?: { visible: boolean } | null }
@@ -98,6 +112,8 @@ export interface DoorwayCullInputs {
   indoorView: unknown;
   /** SceneManager.renderer. */
   renderer: Parameters<typeof rendererHasStencil>[0];
+  /** cullCastersOn() and the acDebug.setCullCasters toggle (main.ts); absent means on. */
+  cullCasters?: boolean;
 }
 
 /** The conditions main.ts's applyDoorwayRectCull passes to doorwayCullEnabled, from what it reads. */
@@ -375,6 +391,11 @@ export class DoorwayRectCull {
   readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0 };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
+  /**
+   * Cull clipped casters and list them for the shadow pass (see the header). main.ts sets it each frame to
+   * cullCastersOn() and the acDebug.setCullCasters toggle; false keeps a caster while the pass can draw (the old rule).
+   */
+  cullCasters = true;
   private hidden: THREE.Object3D[] = [];
   /** Furniture hidden for the next draw only (afterRender restores it). */
   private readonly furnitureHidden: THREE.Object3D[] = [];
@@ -397,6 +418,7 @@ export class DoorwayRectCull {
 
   /** Restore every mesh this cull hid. */
   release(): void {
+    cullHiddenCasters.length = 0;
     for (const m of this.hidden) this.restore(m);
     this.hidden.length = 0;
     this.afterRender();
@@ -405,6 +427,7 @@ export class DoorwayRectCull {
 
   /** Right after the world draw: show the furniture hidden for it again. */
   afterRender(): void {
+    cullHiddenCasters.length = 0;
     const list = this.furnitureHidden;
     for (const m of list) {
       if (m.userData[CULLED_KEY] === undefined) continue;
@@ -441,6 +464,7 @@ export class DoorwayRectCull {
 
   /** Restore every mesh either list holds, and any mesh still tagged with this cull's latest epoch. */
   private releaseAfterFailure(): void {
+    cullHiddenCasters.length = 0;
     for (const m of this.nextHidden) this.restore(m);
     this.nextHidden.length = 0;
     this.release();
@@ -506,6 +530,9 @@ export class DoorwayRectCull {
         }
       }
     }
+    // Sections 3 and 3b must agree on four things: this one read of the switch, the reveal push, the clear points
+    // (afterRender, release, releaseAfterFailure), and the never-drawn-yet guard (wallDrawnOnce).
+    const cullCasters = this.cullCasters;
     // 3. Furniture of drawn clipped cells, for this draw only.
     for (const block of registry.values()) {
       for (const cell of block.meshes.values()) {
@@ -520,7 +547,7 @@ export class DoorwayRectCull {
           const mesh = o as THREE.Mesh;
           if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
           st.furnitureClipped++;
-          if (mesh.castShadow && sunShadowsLive.on) continue;
+          if (mesh.castShadow && sunShadowsLive.on && !cullCasters) continue;
           if (!furnitureNdcRect(mesh, e, rect)) continue;
           if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
           // As the walls: never before its first draw (that draw uploads it; see wallDrawnOnce).
@@ -528,6 +555,7 @@ export class DoorwayRectCull {
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           this.furnitureHidden.push(mesh);
+          if (mesh.castShadow) cullHiddenCasters.push(mesh);
           st.furnitureCulled++;
         }
       }
@@ -546,13 +574,14 @@ export class DoorwayRectCull {
         // Never the root: the light carrier and ServerObjectManager.applyVisibility read the root's `visible`.
         if (o === root || !mesh.isMesh || !objectPartClipped(mesh)) continue;
         st.objectPartsClipped++;
-        if ((mesh.castShadow && sunShadowsLive.on) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
+        if ((mesh.castShadow && sunShadowsLive.on && !cullCasters) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
         if (!furnitureNdcRect(mesh, e, rect)) continue;
         if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
         if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
         mesh.visible = false;
         mesh.userData[CULLED_KEY] = epoch;
         this.furnitureHidden.push(mesh);
+        if (mesh.castShadow) cullHiddenCasters.push(mesh);
         st.objectPartsCulled++;
       }
     }
@@ -581,5 +610,6 @@ export class DoorwayRectCull {
  */
 export function runDoorwayRectCull(cull: DoorwayRectCull, inputs: DoorwayCullInputs,
   registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
+  cull.cullCasters = inputs.cullCasters ?? true;
   cull.safeFrame(doorwayCullEnabled(doorwayCullConditions(inputs)), registry, camera);
 }
