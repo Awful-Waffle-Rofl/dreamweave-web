@@ -16,11 +16,12 @@ import type { PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.
 import { appendPinRadarDots, appendQuestPinRadarDot, feedPinRadar } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
 import { MAP_MARKER_AREA } from '../packages/renderer/src/ui/MapMarkers.js';
 import { pinMapMarkers, renderPinMapIcons } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
+import { combineMapPins, pinsToMapPins, questMapPin } from '../packages/renderer/src/dreamweave/pins/pinMapView.js';
 import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { QuestTrackerPanel } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
 import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
-import { QUEST_MARKER_HINT_SCALE } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
+import { QUEST_MARKER_HINT_SCALE, addHintMarkers, type QuestMarkerObject } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 
 const OUTDOOR = 0xa9b40021;
@@ -308,5 +309,60 @@ describe('NPC hint', () => {
     overlay.setMarkers(choices);
     expect(overlay.isHinted(1)).toBe(false);
     expect(sx(1)).toBeCloseTo(sx(2));
+  });
+});
+
+describe('quest pin on the MapPin hosts (enhanced map, World Map window)', () => {
+  it('is a gold diamond or X at the pin cell, after the player pins, and gone when the pin is not effective', () => {
+    const d = questMapPin(qpin())!;
+    expect(d).toMatchObject({ color: QUEST_PIN_COLOR, kind: 'quest', label: 'Academy Greeter' });
+    expect(questMapPin(qpin({ mode: 'unreachable' }))!.kind).toBe('quest-x');
+    expect(questMapPin(qpin({ mode: 'unreachable', cellId: 0 }))).toBeNull();
+    expect(questMapPin(null)).toBeNull();
+    expect(questMapPin(effectiveQuestPin(tstate(qpin()), false, true))).toBeNull(); // Hide pin
+    expect(questMapPin(effectiveQuestPin(tstate(qpin()), true, false))).toBeNull(); // Disabled
+    expect(questMapPin(effectiveQuestPin(tstate(qpin(), { hasQuest: false }), false, false))).toBeNull(); // untracked
+    const ind = questMapPin(qpin({ mode: 'indoor', cellId: INDOOR }))!;
+    expect(ind.kind).toBe('quest'); // an indoor pin still shows, at its landblock's outdoor cell (the player pins' rule)
+  });
+  it('combineMapPins appends it after the player pins and leaves them untouched', () => {
+    const e: PinEntry = { slot: 1, flags: 0, cellId: 0xa9b40001, x: 100, y: 100, z: 50, realmId: 0, label: 'Camp', place: '' };
+    const players = pinsToMapPins([e]);
+    const q = questMapPin(qpin())!;
+    const all = combineMapPins(players, q);
+    expect(all).toHaveLength(2);
+    expect(all[0]).toBe(players[0]);
+    expect(all[1]).toBe(q);
+    expect(combineMapPins(players, null)).toBe(players);
+  });
+});
+
+describe('NPC hint marker for an NPC with no quest status', () => {
+  const me = { x: 0, y: 0, z: 0 };
+  const obj = (x: number): QuestMarkerObject => ({ x, y: 0, z: 0, height: 2 });
+  const own = { guid: 1, status: QuestStatus.InProgress, lift: 2, dist: 5 };
+  it('adds an Available-style choice for a hinted object without one, in range only, and keeps the ones it has', () => {
+    const out = addHintMarkers([own], new Map([[1, obj(5)], [2, obj(10)], [3, obj(90)]]), me);
+    expect(out.map((c) => [c.guid, c.status])).toEqual([[1, QuestStatus.InProgress], [2, QuestStatus.Available]]);
+    expect(out[1]!.dist).toBeCloseTo(10);
+    expect(out[1]!.lift).toBeGreaterThan(2);
+  });
+  it('no hinted object (the step changed) adds nothing, and the overlay drops the marker', () => {
+    const choices = addHintMarkers([], new Map([[2, obj(10)]]), me);
+    expect(choices).toHaveLength(1);
+    const scene = new THREE.Scene();
+    const overlay = new QuestMarkerOverlay(scene, () => null);
+    overlay.setMarkers(choices, new Set([2]));
+    expect(overlay.markerOf(2)).not.toBeNull();
+    expect(overlay.isHinted(2)).toBe(true);
+    const next = addHintMarkers([], new Map(), me);
+    overlay.setMarkers(next, new Set());
+    expect(overlay.markerOf(2)).toBeNull();
+  });
+  it('keeps hinted markers when the cap cuts the list', () => {
+    const many = Array.from({ length: 4 }, (_, i) => ({ guid: 10 + i, status: QuestStatus.Available, lift: 2, dist: i }));
+    const out = addHintMarkers(many, new Map([[99, obj(3)]]), me, 4);
+    expect(out).toHaveLength(4);
+    expect(out.some((c) => c.guid === 99)).toBe(true);
   });
 });

@@ -56,7 +56,8 @@ export interface MapViewDeps {
 export interface MapHouse { cell: Cell; iconId: number }
 
 /** A world pin on the map: its cell centre (view cells), slot colour and label (the hover text). */
-export interface MapPin { cell: Cell; color: string; label: string }
+/** `kind` absent or `pin`: a round player pin. `quest`: the quest pin's diamond. `quest-x`: an unreachable quest target's X. */
+export interface MapPin { cell: Cell; color: string; label: string; kind?: 'pin' | 'quest' | 'quest-x' }
 
 export interface MapViewCallbacks {
   onHover?: (text: string | null) => void;
@@ -527,9 +528,22 @@ export class MapView {
     for (const pin of this.pins) {
       const p = cellToScreen(this.ctx, this.view, pin.cell.x, pin.cell.y);
       if (p.x < -PIN_RADIUS_PX || p.y < -PIN_RADIUS_PX || p.x > this.ctx.vp.w + PIN_RADIUS_PX || p.y > this.ctx.vp.h + PIN_RADIUS_PX) continue;
-      g.beginPath(); g.arc(p.x, p.y, PIN_RADIUS_PX, 0, Math.PI * 2);
-      g.fillStyle = pin.color; g.fill();
-      g.lineWidth = 1.5; g.strokeStyle = INK; g.stroke();
+      if (pin.kind === 'quest') {
+        const r = PIN_RADIUS_PX + 1;
+        g.beginPath(); g.moveTo(p.x, p.y - r); g.lineTo(p.x + r, p.y); g.lineTo(p.x, p.y + r); g.lineTo(p.x - r, p.y); g.closePath();
+        g.fillStyle = pin.color; g.fill();
+        g.lineWidth = 1.5; g.lineJoin = 'round'; g.strokeStyle = INK; g.stroke();
+      } else if (pin.kind === 'quest-x') {
+        const r = PIN_RADIUS_PX;
+        g.beginPath(); g.moveTo(p.x - r, p.y - r); g.lineTo(p.x + r, p.y + r); g.moveTo(p.x + r, p.y - r); g.lineTo(p.x - r, p.y + r);
+        g.lineCap = 'round';
+        g.lineWidth = 4.5; g.strokeStyle = INK; g.stroke();
+        g.lineWidth = 2.5; g.strokeStyle = pin.color; g.stroke();
+      } else {
+        g.beginPath(); g.arc(p.x, p.y, PIN_RADIUS_PX, 0, Math.PI * 2);
+        g.fillStyle = pin.color; g.fill();
+        g.lineWidth = 1.5; g.strokeStyle = INK; g.stroke();
+      }
     }
   }
 

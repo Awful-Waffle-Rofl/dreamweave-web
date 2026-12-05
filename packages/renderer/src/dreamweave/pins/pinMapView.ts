@@ -11,6 +11,8 @@ import { openPinPopover, type PinPlace } from './PinPopover.js';
 import type { PinAnchorRect } from './pinPopoverModel.js';
 import type { PinStore } from './pinStore.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
+import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
+import type { TrackerPin } from '../quests/questTracker.js';
 
 /** The side of the box the popover is anchored to around a map click (px). */
 export const MAP_PIN_ANCHOR_PX = 8;
@@ -32,6 +34,23 @@ export function pinsToMapPins(entries: readonly PinEntry[]): MapPin[] {
     out.push({ cell: houseToMapHouse(l.x, l.y), color: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!, label: e.label });
   }
   return out;
+}
+
+/**
+ * The quest pin as a map pin (the effective pin; null for none): a gold diamond, or an X at an unreachable target. Null when it has no
+ * landscape cell. Same cell rule as the player pins: an indoor pin sits at its landblock's outdoor cell.
+ */
+export function questMapPin(pin: TrackerPin | null): MapPin | null {
+  const kind = pin ? questPinDecision(pin, false, 0).map : null;
+  if (!pin || !kind) return null;
+  const l = gidToLcoord(pin.cellId) ?? getOutsideLcoord({ cell: pin.cellId, x: pin.x, y: pin.y });
+  if (!l) return null;
+  return { cell: houseToMapHouse(l.x, l.y), color: QUEST_PIN_COLOR, label: pin.label, kind: kind === 'x' ? 'quest-x' : 'quest' };
+}
+
+/** The pins both maps draw: the player pins, then the quest pin when there is one. */
+export function combineMapPins(pins: readonly MapPin[], quest: MapPin | null): readonly MapPin[] {
+  return quest ? [...pins, quest] : pins;
 }
 
 /** An 8 px box centred on a click, in client px. */

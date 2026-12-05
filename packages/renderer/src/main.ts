@@ -246,7 +246,8 @@ import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PINS_PANEL_ROOT_ID, PinsPanel } from './dreamweave/pins/PinsPanel.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
-import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
+import { MapPinSource, combineMapPins, openMapPopover, questMapPin } from './dreamweave/pins/pinMapView.js';
+import type { MapPin } from './dreamweave/map/MapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
@@ -272,7 +273,7 @@ import { QuestLogPanel } from './dreamweave/quests/QuestLogPanel.js';
 import { buildTrackerView, openWikiUrl, parseTrackerUi } from './dreamweave/quests/questTrackerPanelModel.js';
 import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
-import { QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
+import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
@@ -1067,6 +1068,8 @@ let activeEra: EraProfile = eraProfile(EOR_ERA_ID)!;
 let worldMapWindow: WorldMapWindow | null = null;
 /** DreamWeave world pins as the two maps draw them (set where the popover host is installed). */
 let mapPinSource: MapPinSource | null = null;
+/** The quest pin as the two maps draw it (null: none, hidden, Disabled or untracked). */
+let questMapPinNow: MapPin | null = null;
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -7337,7 +7340,7 @@ async function main() {
     // World pins: a click opens the add-pin popover (this window has no teleport, so a PSR gets it too).
     pinAtCell: (gid, at) => { if (isDreamWeave() && pinsSession?.store.enabled) openMapPopover(gid, at); },
     pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled,
-    pins: () => mapPinSource?.pins ?? [],
+    pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow),
   });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
@@ -9835,6 +9838,13 @@ async function main() {
   });
   // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled, untracked or another realm). DreamWeave only.
   const activeQuestPin = (): TrackerPin | null => isDreamWeave() ? effectiveQuestPin(questTrackerStore.tracker, questTrackerStore.disabled, questTrackerPanel.pinHidden) : null;
+  // Both map hosts get the player pins plus the quest pin; redrawn when either changes.
+  function refreshMapPins(): void {
+    const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow);
+    gameUI.setMapPins(pins);
+    worldMapWindow?.setPins(pins);
+  }
+  let questMapSig = -1;
   aceConnection.on((e) => { if (e.type === 'disconnected') questTrackerSession.onEvent(e as { type: string }); });
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') pinsSession?.onConnectionEvent(e as { type: string }); });
   // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
@@ -9864,9 +9874,8 @@ async function main() {
       mapPinSource?.dispose();
       const source = new MapPinSource(session.store);
       mapPinSource = source;
-      gameUI.setMapPins(source.pins);
-      worldMapWindow?.setPins(source.pins);
-      source.onChange((pins) => { gameUI.setMapPins(pins); worldMapWindow?.setPins(pins); });
+      refreshMapPins();
+      source.onChange(() => refreshMapPins());
     }
   }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
@@ -21691,7 +21700,8 @@ async function main() {
   function updateQuestMarkers(now: number): void {
     if (now - questMarkersAt >= 250) {
       questMarkersAt = now;
-      questMarkersOn = isDreamWeave() && gameStarted && !!serverObjectManager && questStatusStore.size > 0
+      const hintWcid = currentStepNpcWcid(questTrackerStore.tracker, questTrackerStore.disabled);
+      questMarkersOn = isDreamWeave() && gameStarted && !!serverObjectManager && (questStatusStore.size > 0 || hintWcid !== null)
         && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value;
       if (!questMarkersOn || !serverObjectManager) { questMarkers.clear(); questMarkersOn = false; return; }
       const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
@@ -21699,8 +21709,8 @@ async function main() {
       const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
       const objects = new Map<number, QuestMarkerObject>();
       const r2 = QUEST_MARKER_RANGE * QUEST_MARKER_RANGE;
-      const hintWcid = currentStepNpcWcid(questTrackerStore.tracker, questTrackerStore.disabled);
       const hintable: Array<[number, number]> = [];
+      const hinted = new Map<number, QuestMarkerObject>();
       for (const guid of questStatusStore.guids()) {
         const o = serverObjectManager.getObject(guid);
         if (!o?.mesh?.visible || o.wielderId) continue;
@@ -21712,7 +21722,21 @@ async function main() {
         if (hintWcid !== null) hintable.push([guid, o.weenieClassId]);
         objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
       }
-      questMarkers.setMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()), npcHintGuids(hintWcid, hintable));
+      // The NPC hint: a visible object with the current step's wcid gets a marker even with no quest status of its own.
+      if (hintWcid !== null) {
+        for (const o of serverObjectManager.getAllObjects().values()) {
+          if (o.weenieClassId !== hintWcid || !o.mesh?.visible || o.wielderId) continue;
+          const p = o.mesh.getWorldPosition(nametagTmp);
+          const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
+          if (dx * dx + dy * dy + dz * dz > r2) continue;
+          const tag = nametags.spritesOf(o.guid);
+          const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+          const ob = objects.get(o.guid) ?? { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(o.guid, o.mesh)), nametagStack };
+          hinted.set(o.guid, ob);
+          hintable.push([o.guid, o.weenieClassId]);
+        }
+      }
+      questMarkers.setMarkers(addHintMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()), hinted, me), npcHintGuids(hintWcid, hintable));
       questMarkers.follow(nametagPos, sceneManager.camera);
     }
     if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera);
@@ -22890,6 +22914,8 @@ async function main() {
         if (isDreamWeave()) {
           const qNow = performance.now();
           const qRev = questTrackerStore.revision;
+          const qSig = qRev * 1024 + questTrackerPanel.pinRevision;
+          if (qSig !== questMapSig) { questMapSig = qSig; questMapPinNow = questMapPin(activeQuestPin()); refreshMapPins(); }
           questTrackerPanel.update(qNow, qRev, () => buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()));
           questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled);
         }

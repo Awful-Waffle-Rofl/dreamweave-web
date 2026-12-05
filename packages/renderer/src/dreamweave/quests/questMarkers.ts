@@ -44,6 +44,34 @@ export interface QuestMarkerChoice {
 /** The part of QuestStatusStore the selection reads. */
 export type QuestMarkerSource = Pick<QuestStatusStore, 'guids' | 'markerFor'>;
 
+/**
+ * Adds a marker (Available style, drawn enlarged by the overlay) for each hinted NPC that has none of its own: `hinted` holds the
+ * objects the tracker's current step names, in range and shown. Objects already in `choices` are left alone (their marker is enlarged by
+ * the overlay's hint). The hinted ones are kept when `max` cuts the list.
+ */
+export function addHintMarkers(
+  choices: readonly QuestMarkerChoice[],
+  hinted: ReadonlyMap<number, QuestMarkerObject>,
+  me: { x: number; y: number; z: number },
+  max: number = QUEST_MARKER_MAX,
+  range: number = QUEST_MARKER_RANGE,
+): QuestMarkerChoice[] {
+  const have = new Set(choices.map((c) => c.guid));
+  const extra: QuestMarkerChoice[] = [];
+  const r2 = range * range;
+  for (const [guid, o] of hinted) {
+    if (have.has(guid)) continue;
+    const dx = o.x - me.x, dy = o.y - me.y, dz = o.z - me.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > r2) continue;
+    extra.push({ guid, status: QuestStatus.Available, lift: nametagHeight(o.height, o.heritage) + (o.nametagStack ?? 0) + QUEST_MARKER_GAP, dist: Math.sqrt(d2) });
+  }
+  if (extra.length === 0) return choices.slice();
+  extra.sort((a, b) => a.dist - b.dist || a.guid - b.guid);
+  const room = Math.max(0, max - extra.length);
+  return [...choices.slice(0, room), ...extra];
+}
+
 export function chooseQuestMarkers(
   store: QuestMarkerSource,
   objects: ReadonlyMap<number, QuestMarkerObject>,
