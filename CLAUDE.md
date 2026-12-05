@@ -16,8 +16,15 @@ Read `NOTICE.md` for what this fork is and is not.
   own server and outside git, only the portal.dat entries the character creator's paper doll reads
   (heritage and body setups, starter clothing, hair, face and skin palettes and their textures), built by
   the chargen set tool from the pinned portal.dat. The client fetches each piece on demand while the
-  player uses the creator. No world data (cell.dat, landblocks, environments, regions, sounds) and no
-  other portal.dat entry is ever hosted, and the set is never committed to this repository.
+  player uses the creator. Apart from the world map set below, no world data (cell.dat, landblocks,
+  environments, regions, sounds) and no other portal.dat entry is ever hosted, and the set is never
+  committed to this repository.
+- A second owner-approved exception (2026-12-04): the world map set. DreamWeave hosts, on its own server
+  and outside git, one baked picture of the landscape (a 4080 px JPEG and a 1020 px overview), rendered
+  by the world map tool (`npm run world-map`) from the pinned cell.dat and portal.dat. It holds pixels
+  only: no landblock, terrain, height, object or texture data a client could parse back into world files.
+  It is fetched when the Map panel or World Map window opens, and is never committed to this repository
+  (`docs/world-map-set.md`). Nothing else derived from cell.dat is hosted.
 - In-game automation is allowed in the DreamWeave edition, except inside Threads, where it must be off
   (owner ruling 2026-12-01; the server rules ban automation in Threads only). It ships through the auto-play
   switch (Auto Fight and Patrol, design: `docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md`), which
