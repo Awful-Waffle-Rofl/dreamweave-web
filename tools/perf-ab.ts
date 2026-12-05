@@ -232,7 +232,21 @@ export function buildPriority(platform: string = process.platform, exists: (p: s
   return { nice: true, ionice: ['/usr/bin/ionice', '/bin/ionice'].some(exists) };
 }
 
-function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => void): ScreenDeps {
+/**
+ * The perf-ablate child of a screening: the command line, and an environment whose AC_BASE is perf-ab's OWN static server. Without it the child loads the
+ * dev-server default (http://localhost:3000/) and dies with net::ERR_CONNECTION_REFUSED (the night of 2026-12-04: two consecutive screen failures stopped the
+ * run). The page is the one the A/B sessions use, so its URL also carries `debug=1` (perf-ablate's `ablateGameUrl`). A caller's AC_URL still wins in both, as in
+ * the sessions.
+ */
+export function screenChild(scenario: string, ablation: string, slices: number, label: string, runsDir: string, passthrough: string[], serverUrl: string, env: NodeJS.ProcessEnv = process.env): { args: string[]; env: NodeJS.ProcessEnv } {
+  return {
+    args: ['tsx', join(resolve(import.meta.dirname, '.'), 'perf-ablate.ts'), '--scenario', scenario, '--ablate', ablation, '--slices', String(slices), '--label', label, '--runs-dir', runsDir, ...passthrough],
+    env: { ...env, AC_BASE: serverUrl },
+  };
+}
+
+/** `prepare` builds the screened revision and points the static server at it; it runs only when a child is actually spawned (a fresh cached result needs no build). */
+function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => void, target: { prepare: () => Promise<void>; serverUrl: () => string }): ScreenDeps {
   return {
     latest(scenario, ablation, maxAgeMs, now) {
       if (!existsSync(o.runsDir)) return null;
@@ -245,11 +259,12 @@ function screenDeps(o: AbOptions, passthrough: string[], log: (s: string) => voi
       return pickLatestAblate(results, scenario, ablation, maxAgeMs, now);
     },
     async runAblate(scenario, ablation, slices) {
+      await target.prepare(); // before the clock: the budget is charged with the ablate run, not with builds
       const t0 = Date.now();
       const label = `screen-${scenario}-${ablation}-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
-      const args = ['tsx', join(resolve(import.meta.dirname, '.'), 'perf-ablate.ts'), '--scenario', scenario, '--ablate', ablation, '--slices', String(slices), '--label', label, '--runs-dir', o.runsDir, ...passthrough];
-      log(`[perf-ab] running: npx ${args.join(' ')}`);
-      const code = await new Promise<number>((resolveP) => { spawn('npx', args, { stdio: 'inherit' }).once('close', (c) => resolveP(c ?? 1)); });
+      const child = screenChild(scenario, ablation, slices, label, o.runsDir, passthrough, target.serverUrl());
+      log(`[perf-ab] running: npx ${child.args.join(' ')} (AC_BASE=${child.env.AC_BASE})`);
+      const code = await new Promise<number>((resolveP) => { spawn('npx', child.args, { stdio: 'inherit', env: child.env }).once('close', (c) => resolveP(c ?? 1)); });
       return { exitCode: code, wallMs: Date.now() - t0 };
     },
   };
@@ -301,6 +316,12 @@ export async function main(argv: string[]): Promise<number> {
   const prepare = async (): Promise<void> => {
     for (const rev of new Set([baseSha, candSha])) await ensureBuild(rev, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log, lowPriority: buildPriority() });
   };
+  // The screening child measures the CANDIDATE (the ablation hooks it flips, such as the doorway cull's, exist only in the candidate's build): build it if needed
+  // and serve it, then the child's AC_BASE is this server (screenChild). The server's root is swapped again by each session.
+  const prepareScreen = async (): Promise<void> => {
+    await ensureBuild(candSha, { repoRoot, cacheDir: o.buildsDir, exec: realExec, log, lowPriority: buildPriority() });
+    server.setRoot(buildDirOf(candSha, o.buildsDir));
+  };
   const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
   const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server.setRoot(d), serverUrl: () => server.url, log, live: () => liveOptsFor(argv, server.url) });
   // Save the pixel captures next to the result as they arrive.
@@ -328,7 +349,7 @@ export async function main(argv: string[]): Promise<number> {
       screen: o.screen ?? undefined, minTargetMs: o.minTargetMs, noPixels: o.noPixels, seed: o.seed, bootIters: DEFAULT_BOOT_ITERS,
       interimMult: INTERIM_FLOOR_MULT, finalMult: FINAL_FLOOR_MULT,
     };
-    const deps: AbDeps = { ...common, floors: dirFloorStore(o.floorsDir) as FloorStore, screen: o.screen ? screenDeps(o, passthroughArgs(argv), log) : undefined };
+    const deps: AbDeps = { ...common, floors: dirFloorStore(o.floorsDir) as FloorStore, screen: o.screen ? screenDeps(o, passthroughArgs(argv), log, { prepare: prepareScreen, serverUrl: () => server.url }) : undefined };
     const { result, exitCode } = await runAb(cfg, deps);
     writeFileSync(join(dir, 'result.json'), JSON.stringify({ ...result, machine: { host: m.host, gpus: m.gpus, drivers: m.drivers, edge: m.edge, fingerprint: m.fingerprint } }, null, 2) + '\n');
     const report = formatReport(result);

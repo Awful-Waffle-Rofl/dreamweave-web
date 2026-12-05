@@ -344,11 +344,23 @@ export function formatSummary(r: AblateResult): string[] {
   return lines;
 }
 
+/**
+ * The URL one perf-ablate session loads: the perf account's login URL (page origin = AC_BASE, so `perf-ab --screen` points the child at its own static server by
+ * setting AC_BASE for it), `diag=1`, `debug=1` and the scenario's pins, then the user's `--param`s. `debug=1` is what a production-shaped build (the static
+ * server's) needs to install `window.__ac` / `window.acDebug` (the same reason as perf-ab-session's sessionGameUrl); the Vite dev server always has them, so it
+ * changes nothing there. It sits before the user's params so one can still rewrite the URL text (the page's gate is key presence, so `debug=0` does not turn
+ * the globals off).
+ */
+export async function ablateGameUrl(pins: Pick<PerfScenario, 'pins'>['pins'], env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): Promise<string> {
+  const { gameUrl, paramArgs, withToolDiagnostics } = await import('./lib/game-session.ts');
+  const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [], env });
+  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(pins.degmul)], ['renderAdapt', String(pins.renderAdapt)], ...paramArgs(argv)]);
+  return gameUrl({ role: 'perf', cb: 'perf-ablate', params, env });
+}
+
 async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
-  const { closeOwnPageWithBrowser, enterWorld, gameUrl, paramArgs, sessionArgs, withToolDiagnostics } = await import('./lib/game-session.ts');
-  const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [] });
-  const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs()]);
-  const url = gameUrl({ role: 'perf', cb: 'perf-ablate', params });
+  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
+  const url = await ablateGameUrl(s.pins);
   // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, no override (throws CrowdTargetError before any login; the page's own connection is judged after it, before the first command).
   if (hasCrowd(s)) assertLocalCrowdTarget(url);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });

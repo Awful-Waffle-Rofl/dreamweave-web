@@ -25,7 +25,8 @@ import { debugToolsEnabled } from '../packages/renderer/src/utils/debugTools.ts'
 import { ABLATIONS } from '../tools/lib/ablations.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { median, mulberry32, percentile } from '../tools/lib/perf-stats.ts';
-import { EXIT_USAGE, buildPriority, liveOptsFor, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
+import { EXIT_USAGE, buildPriority, liveOptsFor, parseArgs, parseMachineQuery, screenChild, startOnFreePort } from '../tools/perf-ab.ts';
+import { ablateGameUrl } from '../tools/perf-ablate.ts';
 import { makeRig } from './_harness/perfRecorderRig.ts';
 
 const rig = makeRig();
@@ -1186,6 +1187,44 @@ describe('N1: the live runner restores AC_BASE, so every session excludes the sa
     const req = { side: 'base', sha: 'x', index: 0, scenarios: [], profile: false, pixels: false, lockWaitSecs: 5 } as SessionRequest;
     await expect(mk(null, new Error('boom'))(req)).rejects.toThrow('boom');
     await expect(mk(10)(req)).rejects.toMatchObject({ exitCode: 10 });
+  });
+});
+
+describe('N4: the screening child loads the same served build and URL as the sessions (the 2026-12-04 night died on net::ERR_CONNECTION_REFUSED at localhost:3000)', () => {
+  const STATIC = 'http://127.0.0.1:3290/';
+  // The caller's environment as the night launcher has it: bridge and account set, NO AC_BASE (perf-ab sets it only around a session).
+  const CALLER = { AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacct', AC_PASSWORD: 'perfpw' } as NodeJS.ProcessEnv;
+  const child = (pass: string[] = []) => screenChild('town-40fps', 'objects.anim', 4, 'screen-x', '/r', pass, STATIC, CALLER);
+
+  it('the URL the child receives is the static server, with debug=1, and matches the session URL apart from the cache-buster tag', async () => {
+    const c = child();
+    const url = new URL(await ablateGameUrl(SC[0].pins, c.env, c.args));
+    expect(url.origin).toBe('http://127.0.0.1:3290');
+    expect(url.searchParams.get('debug')).toBe('1');
+    expect(url.searchParams.get('diag')).toBe('1');
+    expect(url.searchParams.get('cb')).toBe('perf-ablate');
+    const sess = new URL(await sessionGameUrl(SC[0], { ...CALLER, AC_BASE: STATIC } as NodeJS.ProcessEnv, []));
+    sess.searchParams.set('cb', 'perf-ablate');
+    expect([...url.searchParams].sort()).toEqual([...sess.searchParams].sort());
+    expect(url.pathname).toBe(sess.pathname);
+  });
+
+  it('control: the child env WITHOUT the screen wiring loads the dev-server default (the failure), and the env carries AC_BASE only through the child', async () => {
+    const failing = new URL(await ablateGameUrl(SC[0].pins, CALLER, []));
+    expect(failing.origin).toBe('http://localhost:3000');
+    expect(child().env.AC_BASE).toBe(STATIC);
+    expect(CALLER.AC_BASE).toBeUndefined(); // the caller's own environment is not touched
+  });
+
+  it('the pass-through args (--attach, --param) survive, and the child targets perf-ablate with the scenario, ablation, slices, label and runs dir', () => {
+    const c = child(['--attach', 'http://127.0.0.1:9345', '--param', 'foo=1']);
+    expect(c.args.slice(2)).toEqual(['--scenario', 'town-40fps', '--ablate', 'objects.anim', '--slices', '4', '--label', 'screen-x', '--runs-dir', '/r', '--attach', 'http://127.0.0.1:9345', '--param', 'foo=1']);
+    expect(c.args[1]).toMatch(/tools\/perf-ablate\.ts$/);
+  });
+
+  it('the consumer: the page gate (a production-shaped build) enables the globals for the child URL', async () => {
+    const c = child();
+    expect(debugToolsEnabled(false, new URL(await ablateGameUrl(SC[0].pins, c.env, c.args)).search, true)).toBe(true);
   });
 });
 
