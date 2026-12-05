@@ -35,6 +35,7 @@ import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
+import { animFreezeVerdict, type AnimFreezeConfig } from '../dreamweave/perf/animFreeze.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
@@ -3252,6 +3253,8 @@ export class ServerObjectManager {
     const now = performance.now() / 1000;
     const env = this.physicsEnv;
     const stepped = new Set<number>();
+    // dreamweave/perf/animFreeze.ts: this frame's camera and selection, read once (null = the switch is off).
+    const freeze = this.animFreeze ? { cfg: this.animFreeze, cam: this.animFreeze.camera(), selected: this.animFreeze.selectedGuid() } : null;
     for (const obj of this.objects.values()) {
       if (!obj.mesh) continue;
       // BUG.teleport-leaves-stale-objects — CPhysicsObj::update_object
@@ -3268,7 +3271,10 @@ export class ServerObjectManager {
       const anim = this.animatedObjects.get(obj.guid);
       let offset = null;
       let seqStep: SequenceStepInfo | undefined;
-      if (anim && obj.guid !== this.localPlayerGuid) {
+      if (anim && obj.guid !== this.localPlayerGuid && freeze && this.animFrozen(obj, anim, freeze)) {
+        // A far idle creature holds its pose: no sequence step, no part writes (its body below still runs, with no sequence offset).
+        stepped.add(obj.guid);
+      } else if (anim && obj.guid !== this.localPlayerGuid) {
         const mm = anim.motionManager;
         const physics = sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
         const motion = { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
@@ -3306,6 +3312,30 @@ export class ServerObjectManager {
       if (o?.lostCell || o?.outOfWorld) continue;
       anim.update(deltaTime);
     }
+  }
+
+  /**
+   * DreamWeave perf-lab `anim-freeze-far` (dreamweave/perf/animFreeze.ts): set by main.ts when `?animfreeze` is on, null (the
+   * default) = every animated object advances every frame, as before.
+   */
+  animFreeze: AnimFreezeConfig | null = null;
+
+  /** Whether `obj` holds its pose this frame (animFreezeVerdict over what the manager knows of it). */
+  private animFrozen(obj: ServerObject, anim: AnimatedEntity, f: { cfg: AnimFreezeConfig; cam: { x: number; y: number; z: number } | null; selected: number }): boolean {
+    if (!f.cam) return false;
+    const body = obj.physics;
+    const st = obj.motionState;
+    const dx = obj.worldX - f.cam.x, dy = obj.worldY - f.cam.y, dz = obj.worldZ - f.cam.z;
+    return animFreezeVerdict({
+      guid: obj.guid,
+      isLocalPlayer: obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid,
+      distSq: dx * dx + dy * dy + dz * dz,
+      idleFreezable: anim.idleFreezable,
+      styleId: anim.motionManager.currentStyleId,
+      stateReady: !st || (st.forward === MotionCommand.Ready && !st.sidestep && !st.turn),
+      stillOnGround: !!body && body.contact && !body.velocity.x && !body.velocity.y && !body.velocity.z
+        && !body.omega.x && !body.omega.y && !body.omega.z && !obj.moveTo?.isMovingTo(),
+    }, { rangeM: f.cfg.rangeM, selectedGuid: f.selected }) === 'freeze';
   }
 
   /** Copy an object's physics position (AC axes) onto its world coordinates and mesh (THREE axes). */
