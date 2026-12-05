@@ -556,6 +556,7 @@ describe('object batch: the flag', () => {
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1' })).toBe(true);
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1', urlOverrides: false })).toBe(true);
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=0', urlOverrides: false })).toBe(false);
+    expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1', dreamWeave: false, urlOverrides: false })).toBe(false);
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1', dreamWeave: false })).toBe(true);
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=0' })).toBe(false);
     expect(objectBatchOn()).toBe(false);

@@ -18,7 +18,7 @@
  * matrices inside render(), after the pre-draw hook) and never last frame's. Frustum culling is the BatchedMesh's own per-instance
  * sphere test; the batch itself is never frustum culled (three would cache a stale bounding sphere).
  *
- * Off (the default) nothing here is constructed, nothing sits on the proxy layer, and the draw is exactly today's.
+ * Off (`?objbatch=0`, or the upstream edition) nothing here is constructed, nothing sits on the proxy layer, and the draw is exactly today's.
  * With the viewer in a building cell that sees outside (scene/IndoorView.ts draws the scene several times with top-level
  * children toggled between passes) the registry is inactive: every part draws itself.
  */

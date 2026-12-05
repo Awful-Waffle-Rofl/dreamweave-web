@@ -10107,7 +10107,7 @@ async function main() {
     serverObjectManager.setPortalDb(worldPortalDb);
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
-    // DreamWeave perf spike (default off, `?objbatch=1`): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
+    // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
     if (objectBatchOn()) {
       const som = serverObjectManager;
       (objectBatchRegistry as ObjectBatchRegistry | null)?.dispose();

@@ -1,5 +1,5 @@
 /**
- * glsl-compile-check provider `objbatch`: the programs the object batch (dreamweave/perf/objectBatch, `?objbatch=1`)
+ * glsl-compile-check provider `objbatch`: the programs the object batch (dreamweave/perf/objectBatch, default on in DreamWeave)
  * compiles. A real ObjectBatchRegistry batches one shared part per material kind (Lambert front-side, Lambert double-sided,
  * Basic) into its BatchedMesh and a real three.js WebGLRenderer on the stub GL context draws it, so the sources captured at
  * gl.shaderSource are the batch material's own: the retail lighting or sampler-bias patch, then the layer fetch. Two shader
@@ -71,6 +71,6 @@ export function objbatchPrograms(): GlslProgram[] {
 
 export const OBJBATCH_PROVIDER: GlslProgramProvider = {
   id: 'objbatch',
-  description: 'Object batch (?objbatch=1): batched Lambert (front, double-sided) and Basic programs, retail and Enhanced scaffold',
+  description: 'Object batch (objbatch): batched Lambert (front, double-sided) and Basic programs, retail and Enhanced scaffold',
   programs: objbatchPrograms,
 };
