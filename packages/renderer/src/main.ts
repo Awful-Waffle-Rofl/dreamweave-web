@@ -241,7 +241,7 @@ import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
-import { closePinPopover, installPinPopover } from './dreamweave/pins/PinPopover.js';
+import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
