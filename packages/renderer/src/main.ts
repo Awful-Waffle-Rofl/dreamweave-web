@@ -164,7 +164,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -2953,7 +2953,7 @@ async function main() {
     runDoorwayRectCull(doorwayRectCull, {
       pageSwitch: doorwayCullOn(), debugOn: doorwayRectCullDebugOn, clipEnabled: surfaceCellClipEnabled,
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
-      cullCasters: cullCastersOn() && cullCastersDebugOn,
+      cullCastersPage: cullCastersOn(), cullCastersDebug: cullCastersDebugOn,
     }, surfaceCellRegistry, sceneManager.camera);
   }
   /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
@@ -17618,8 +17618,10 @@ async function main() {
       setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
       /** DreamWeave perf - A/B: cull clipped furniture and object parts that cast a sun shadow, the shadow pass drawing them from its list (default on; `?cullcasters=0` is the page switch); re-applied at once. */
       setCullCasters: (on?: boolean) => {
-        if (on === undefined) return { on: cullCastersDebugOn, ...doorwayRectCull.stats }; // no argument: report only (the perf-ablate fingerprint and revert read it)
-        cullCastersDebugOn = !!on; applyDoorwayRectCull(); return { on: cullCastersDebugOn, ...doorwayRectCull.stats };
+        const t = cullCastersToggle(cullCastersDebugOn, on); // no argument: report only (the perf-ablate fingerprint and revert read it)
+        cullCastersDebugOn = t.next;
+        if (t.reapply) applyDoorwayRectCull();
+        return { on: cullCastersDebugOn, ...doorwayRectCull.stats };
       },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {

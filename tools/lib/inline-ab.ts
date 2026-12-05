@@ -123,6 +123,12 @@ export interface PixelABOptions {
   locate?: boolean;
   /** userData key the B side sets on each mesh it hides (the doorway cull: 'dwDoorwayCullEpoch'). */
   locateHiddenKey?: string;
+  /**
+   * Extra renders before each of the A, B and repeat captures (default 0: one render per capture). A cadenced effect (the far shadow cascade,
+   * every SH_FAR_EVERY renders) only redraws on some renders, so a capture straight after a switch can sample the other side's map; with this many
+   * renders under the new state first, at least one of them is a cadence render.
+   */
+  rendersBeforeGrab?: number;
   /** Run after the heading is set and settled, before the capture (a control builds its B side for the heading). */
   beforeCapture?: (yaw: number) => Promise<void>;
 }
@@ -132,6 +138,7 @@ export function pixelAbTask(o: PixelABOptions): string {
   return `(() => {
       const sm = window.__ac.sceneManager; const gl = sm.renderer.getContext();
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const PRE = ${Math.max(0, Math.floor(o.rendersBeforeGrab ?? 0))};
       const FREEZE = ${o.freeze === true}, LOCATE = ${o.locate === true}, HIDDEN_KEY = ${JSON.stringify(o.locateHiddenKey ?? '')};
       const perf = window.performance, ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
       const realNow = perf.now.bind(perf), realDateNow = Date.now, realRandom = Math.random;
@@ -144,7 +151,7 @@ export function pixelAbTask(o: PixelABOptions): string {
         Date.now = () => d0; Math.random = seeded;
       }
       try {
-        const grab = () => { reseed(); sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return { px, calls: sm.renderer.info.render.calls }; };
+        const grab = () => { for (let i = 0; i < PRE; i++) { reseed(); sm.render(); } reseed(); sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return { px, calls: sm.renderer.info.render.calls }; };
         // JS state the draw reads, per object / material / geometry (only taken with LOCATE).
         const fingerprint = () => {
           const out = new Map();

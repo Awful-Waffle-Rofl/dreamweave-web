@@ -58,6 +58,16 @@ export interface Ablation {
   apply: string;
   revert: string;
   control: AblationControl;
+  /**
+   * The entry ADDS work (it puts a shipped optimisation back), so its measured delta is the candidate's SAVING, not a cost: a positive
+   * deltaMs reads as `costMs` positive for the screen (perf-ab-lib pickLatestAblate flips the sign for it). Absent on every entry that removes work.
+   */
+  addsWork?: true;
+}
+
+/** Whether the named catalog entry adds work (see Ablation.addsWork); false for an unknown name. */
+export function ablationAddsWork(name: string): boolean {
+  return ABLATIONS.find((a) => a.name === name)?.addsWork === true;
 }
 
 export interface ControlJudgement { ok: boolean; reason: string }
@@ -402,6 +412,7 @@ const AC_DEBUG = `window.acDebug`;
 
 const objectsCullCastersOff: Ablation = {
   name: CULL_CASTERS_NAME,
+  addsWork: true,
   describe: 'puts the old doorway-cull rule back: clipped furniture and object parts that cast a sun shadow are kept in the world draw instead of being culled and shown only to the shadow pass (acDebug.setCullCasters(false)); nothing else changes, so the row\'s delta is what the cull-casters candidate saves, and it needs a live shadow pass (High, sun up) to have anything to measure',
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setCullCasters !== 'function') throw new Error(${JSON.stringify(CULL_CASTERS_NAME)} + ': acDebug.setCullCasters is missing (renamed, or the page predates the candidate)');

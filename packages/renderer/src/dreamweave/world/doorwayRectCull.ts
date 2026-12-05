@@ -49,7 +49,8 @@
  * only the world draw loses the draw. That is correct only inside one window, main.ts's per-frame order: this
  * update, then sceneManager.render() (the caster pass runs inside it, ahead of the world draw), then afterRender
  * (which empties the list). A caller that renders the pass outside that window sees an empty list and draws nothing
- * extra; one that hides a caster for a draw without listing it drops its shadow.
+ * extra; one that hides a caster for a draw without listing it drops its shadow. The list is emptied in `afterRender`
+ * only: `release` and `releaseAfterFailure` both end in it, as does the start of every `update`.
  */
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../../world/PortalPunch.js';
@@ -78,6 +79,19 @@ export const doorwayCullOn: () => boolean = pagePerfSwitch('doorwaycull', DOORWA
 export const CULL_CASTERS_DREAMWEAVE_DEFAULT = true;
 /** `?cullcasters=`: cull clipped furniture and object parts that cast a sun shadow, the shadow pass drawing them from `cullHiddenCasters`. */
 export const cullCastersOn: () => boolean = pagePerfSwitch('cullcasters', CULL_CASTERS_DREAMWEAVE_DEFAULT);
+
+/** Whether casters are culled: the page switch (`?cullcasters=`) and the acDebug.setCullCasters toggle must both be on. */
+export function cullCastersInput(pageSwitch: boolean, debugOn: boolean): boolean {
+  return pageSwitch && debugOn;
+}
+
+/**
+ * acDebug.setCullCasters(on?) as a decision: no argument reports only (the toggle is unchanged and nothing is re-applied);
+ * a value sets the toggle and asks for the cull to be re-applied at once (a pixel A/B calls sceneManager.render directly).
+ */
+export function cullCastersToggle(current: boolean, on: boolean | undefined): { next: boolean; reapply: boolean } {
+  return on === undefined ? { next: current, reapply: false } : { next: !!on, reapply: true };
+}
 
 /** A doorway gate as the cull reads it (world/buildingCells.ts BuildingGate: the punch is PortalPunch's group). */
 export interface DoorwayCullGate { punch?: { visible: boolean } | null }
@@ -112,8 +126,17 @@ export interface DoorwayCullInputs {
   indoorView: unknown;
   /** SceneManager.renderer. */
   renderer: Parameters<typeof rendererHasStencil>[0];
-  /** cullCastersOn() and the acDebug.setCullCasters toggle (main.ts); absent means on. */
-  cullCasters?: boolean;
+}
+
+/**
+ * What main.ts's applyDoorwayRectCull hands runDoorwayRectCull: the conditions' inputs plus the caster rule's two switches. Both are required, so a caller
+ * that drops one is a type error (tsc is the only gate on main.ts's call: the hygiene ratchet bans a test that reads main.ts).
+ */
+export interface RunDoorwayCullInputs extends DoorwayCullInputs {
+  /** cullCastersOn() (the page switch). */
+  cullCastersPage: boolean;
+  /** The acDebug.setCullCasters toggle. */
+  cullCastersDebug: boolean;
 }
 
 /** The conditions main.ts's applyDoorwayRectCull passes to doorwayCullEnabled, from what it reads. */
@@ -418,7 +441,6 @@ export class DoorwayRectCull {
 
   /** Restore every mesh this cull hid. */
   release(): void {
-    cullHiddenCasters.length = 0;
     for (const m of this.hidden) this.restore(m);
     this.hidden.length = 0;
     this.afterRender();
@@ -464,7 +486,6 @@ export class DoorwayRectCull {
 
   /** Restore every mesh either list holds, and any mesh still tagged with this cull's latest epoch. */
   private releaseAfterFailure(): void {
-    cullHiddenCasters.length = 0;
     for (const m of this.nextHidden) this.restore(m);
     this.nextHidden.length = 0;
     this.release();
@@ -530,8 +551,8 @@ export class DoorwayRectCull {
         }
       }
     }
-    // Sections 3 and 3b must agree on four things: this one read of the switch, the reveal push, the clear points
-    // (afterRender, release, releaseAfterFailure), and the never-drawn-yet guard (wallDrawnOnce).
+    // Sections 3 and 3b must agree on three things: this one read of the switch, the reveal push, and the never-drawn-yet
+    // guard (wallDrawnOnce). The list's one clear point is afterRender (release and releaseAfterFailure reach it).
     const cullCasters = this.cullCasters;
     // 3. Furniture of drawn clipped cells, for this draw only.
     for (const block of registry.values()) {
@@ -608,8 +629,8 @@ export class DoorwayRectCull {
  * main.ts's whole per-frame cull call: the raw state it reads in, the guarded frame out (doorwayCullConditions ->
  * doorwayCullEnabled -> safeFrame). Kept here so a test drives exactly what the render loop runs.
  */
-export function runDoorwayRectCull(cull: DoorwayRectCull, inputs: DoorwayCullInputs,
+export function runDoorwayRectCull(cull: DoorwayRectCull, inputs: RunDoorwayCullInputs,
   registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
-  cull.cullCasters = inputs.cullCasters ?? true;
+  cull.cullCasters = cullCastersInput(inputs.cullCastersPage, inputs.cullCastersDebug);
   cull.safeFrame(doorwayCullEnabled(doorwayCullConditions(inputs)), registry, camera);
 }

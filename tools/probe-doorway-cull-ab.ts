@@ -34,7 +34,9 @@
  * day), no indoor pose, and one more pose, the town-40fps scenario (perf-lab/scenarios/town-40fps.json, pinned by
  * gotoScenarioTask, run once at the scenario's own time of day). Pass, per row: diff 0 and sameModeRepeatDiff 0; and at
  * the town pose the toggle must have taken effect (B's furnitureCulled + objectPartsCulled above A's, read from the stats
- * the toggle answers): without that a no-op toggle would pass on diff 0. The park pose logs the two counts only. Not run
+ * the toggle answers): without that a no-op toggle would pass on diff 0. The park pose logs the two counts only. Each capture
+ * is preceded by SH_FAR_EVERY renders under its side (pixelAB `rendersBeforeGrab`): the far shadow cascade redraws only every
+ * SH_FAR_EVERY renders, and the 5 renders of a plain capture could leave it holding the other side's map. Not run
  * from CI or by the builder of the candidate: a live run, like the rest of this tool.
  *
  * Usage (env): AC_URL / AC_BASE / AC_ACCOUNT as tools/lib/game-session.ts; TELE; INDOOR_TELE ('' skips the indoor
@@ -48,6 +50,7 @@ import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { hideParticlesTask, pixelAB, restoreParticlesTask, type PixelResult } from './lib/inline-ab.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
+import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
 import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
@@ -143,7 +146,7 @@ try {
         const nullCounts = new Map<number, number>();
         const particlesHidden = new Map<number, number>();
         const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${s}`), {
-          freeze: FREEZE, locate: LOCATE, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
+          freeze: FREEZE, locate: LOCATE, rendersBeforeGrab: CASTERS ? SH_FAR_EVERY : 0, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
           beforeCapture: async (yaw) => {
             if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
             if (!CONTROL) return;
