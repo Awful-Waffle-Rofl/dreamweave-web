@@ -16,7 +16,7 @@ import {
 import { mapCoordinateText } from '../../ui/MapMarkers.ts';
 import { pixelToCoords, type LandscapeMarker, type LandscapeMarkerType } from '../../ui/maps/landscapeMapModel.ts';
 import { TOWN_SPRITE_PATHS, MapView, type MapHouse, type MapPin, type MapViewDeps } from './MapView.ts';
-import { setPinCursor } from '../pins/pinCursor.ts';
+import { applyMapCursor } from '../pins/pinCursor.ts';
 import {
   POPOUT_BANDS, mapMarkers, nearestTown, screenToCell, searchTowns, setScale, SEARCH_MAX_HITS, SEARCH_MIN_CHARS,
   type MapMarker, type MapView as MapViewState, type MarkerKind,
@@ -146,6 +146,7 @@ export class WorldMapWindow {
   private pose: Pose | null = null;
   private house: MapHouse | null = null;
   private pinsLatest: readonly MapPin[] | null = null;
+  private dragging = false;
   private query = '';
   private unsubStore: (() => void) | null = null;
   private dragCleanup: (() => void) | null = null;
@@ -197,6 +198,7 @@ export class WorldMapWindow {
         d.pinAtCell?.(gid, at);
       },
       onViewChange: (v) => this.syncView(v),
+      onDragChange: (d) => { this.dragging = d; this.updateCanvasCursor(); },
     };
     view.canvas.addEventListener('pointermove', this.onCanvasMove);
     view.canvas.addEventListener('pointerleave', this.onCanvasLeave);
@@ -557,6 +559,7 @@ export class WorldMapWindow {
     });
     els.zoomText.textContent = zoomPercentText(v.s);
     els.slider.value = String(scaleToSlider(v.s));
+    this.updateCanvasCursor();
   }
 
   private onSlider(v: number): void {
@@ -619,12 +622,16 @@ export class WorldMapWindow {
 
   private onCanvasLeave = (): void => { if (this.els) this.els.cursor.textContent = '-'; };
   /** The pin cursor follows the host's answer, which can change at any time (the feature, a PSR grant): ask on entry. */
-  private onCanvasEnter = (): void => {
-    const canvas = this.view?.canvas;
-    if (!canvas) return;
-    setPinCursor(canvas, false);
-    if (this.deps.pinCursor?.()) setPinCursor(canvas, true);
-  };
+  private onCanvasEnter = (): void => { this.updateCanvasCursor(); };
+
+  /** Grab (grabbing while dragging) when the map is zoomed in (above the minimum scale); else the pin cursor when wanted. */
+  private updateCanvasCursor(): void {
+    const view = this.view;
+    if (!view) return;
+    const { s } = view.getView();
+    const zoomed = s > POPOUT_BANDS.sMin * (1 + 1e-6); // above the minimum zoom, as the panel's z > 1
+    applyMapCursor(view.canvas, { zoomed, dragging: this.dragging, pin: !!this.deps.pinCursor?.(), base: 'grab' });
+  }
 
   private showTip(text: string | null): void {
     const tip = this.els?.tip;

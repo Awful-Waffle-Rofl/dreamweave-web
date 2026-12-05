@@ -23,3 +23,14 @@ export function setPinCursor(el: HTMLElement, on: boolean): void {
     previous.delete(el);
   }
 }
+
+/**
+ * The cursor of a pannable map canvas. While the map is zoomed in (a drag pans it) it shows the grab hand, and grabbing
+ * during a drag; the pin cursor shows only when the map is not zoomed and `pin` is true. `base` is the cursor otherwise.
+ * A click that is not a drag opens the popover in every state: this only picks the cursor.
+ */
+export function applyMapCursor(canvas: HTMLElement, o: { zoomed: boolean; dragging: boolean; pin: boolean; base: string }): void {
+  setPinCursor(canvas, false);
+  canvas.style.cursor = o.dragging ? 'grabbing' : o.zoomed ? 'grab' : o.base;
+  if (o.pin && !o.zoomed && !o.dragging) setPinCursor(canvas, true);
+}

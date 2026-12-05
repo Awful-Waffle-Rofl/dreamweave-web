@@ -750,12 +750,37 @@ describe('world pins on the pop-out map', () => {
     const f = fx = fixture({ pinCursor: () => pinsOn.v });
     f.win.open();
     await settle();
-    const c = f.win.mapView!.canvas;
+    const view = f.win.mapView!;
+    view.setView({ cx: 1020, cy: 1020, s: 0.34, locked: false }); // the minimum zoom: not zoomed in
+    const c = view.canvas;
     c.dispatchEvent(new domWindow.Event('pointerenter'));
     expect(c.style.cursor).toBe(PIN_CURSOR);
     pinsOn.v = false;
     c.dispatchEvent(new domWindow.Event('pointerenter'));
     expect(c.style.cursor).toBe('grab');
+  });
+
+  it('cursor_zoomedPopout_showsGrab_unzoomedShowsPin_andClickStillOpens', async () => {
+    const f = fx = fixture({ pinCursor: () => true, pinAtCell: (gid, at) => openMapPopover(gid, at) });
+    f.win.open();
+    await settle();
+    const view = f.win.mapView!;
+    const c = view.canvas;
+    view.setView({ cx: 1020, cy: 1020, s: 0.34, locked: false }); // the minimum zoom: not zoomed in
+    c.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(c.style.cursor).toBe(PIN_CURSOR);
+    view.setView({ cx: 1020, cy: 1020, s: 8, locked: false });
+    c.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(c.style.cursor).toBe('grab');
+    const ev = (type: string, x: number): void => { c.dispatchEvent(new domWindow.MouseEvent(type, { clientX: x, clientY: 200, bubbles: true })); };
+    ev('pointerdown', 300); ev('pointermove', 310);
+    expect(c.style.cursor).toBe('grabbing');
+    ev('pointerup', 310);
+    expect(c.style.cursor).toBe('grab');
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_000); // past the drag's own click suppression
+    clickAt(f, 300, 300);
+    vi.restoreAllMocks();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('draws the host\'s pins at open and takes new ones through setPins', async () => {

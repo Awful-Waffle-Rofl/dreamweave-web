@@ -12,7 +12,7 @@
 import { getOutsideCellId, gidToLcoord, MAP_HOUSE_ICON_MEDIA, positionIsValid, type CellPosition } from '../../ui/MapMarkers.ts';
 import { houseToMapHouse } from './mapCells.ts';
 import { MapView, type MapPin } from './MapView.ts';
-import { setPinCursor } from '../pins/pinCursor.ts';
+import { applyMapCursor } from '../pins/pinCursor.ts';
 import { panelZ, type Cell, type MapView as MapViewState } from './mapViewModel.ts';
 import { loadWorldMapMarkers } from './worldMapMarkers.ts';
 import { RETRY_MIN_MS, worldMapImage, type WorldMapImageStore } from './worldMapImage.ts';
@@ -130,6 +130,7 @@ export class EnhancedMapPanel {
   private pose: { x: number; y: number; outside: boolean } | null = null;
   private houseCell: Cell | null = null;
   private pinsLatest: readonly MapPin[] | null = null;
+  private dragging = false;
   private readonly icons = new Map<number, HTMLImageElement>();
 
   constructor(host: EnhancedMapHost) {
@@ -291,6 +292,7 @@ export class EnhancedMapPanel {
         else this.host.teleportToCell(gid);
       },
       onViewChange: () => this.refreshChrome(),
+      onDragChange: (d) => { this.dragging = d; this.refreshChrome(); },
     };
     view.canvas.dataset.acTooltipDelay = '0';
     // The pin cursor follows the host's answer, which can change at any time (the feature, a PSR grant): ask on entry.
@@ -350,9 +352,7 @@ export class EnhancedMapPanel {
       this.readout.textContent = `${z.toFixed(1)}x${v.locked ? ' - locked' : ''}`;
     }
     this.lockBtn?.setAttribute('aria-pressed', v.locked ? 'true' : 'false');
-    setPinCursor(view.canvas, false);
-    view.canvas.style.cursor = zoomed ? 'grab' : 'default';
-    if (this.host.pinCursor?.()) setPinCursor(view.canvas, true);
+    applyMapCursor(view.canvas, { zoomed, dragging: this.dragging, pin: !!this.host.pinCursor?.(), base: 'default' });
   }
 }
 

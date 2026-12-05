@@ -63,6 +63,8 @@ export interface MapViewCallbacks {
   /** A click (never a drag's end). `at` is the click's position in client px, for anchoring a popover. */
   onClickCell?: (gid: number | null, at: { clientX: number; clientY: number }) => void;
   onViewChange?: (view: MapViewState) => void;
+  /** A drag (a press moved past DRAG_START_PX) started or ended: the host shows grabbing while it lasts. */
+  onDragChange?: (dragging: boolean) => void;
 }
 
 // ---- sprites, built once ----
@@ -354,6 +356,7 @@ export class MapView {
       if (Math.hypot(p.x - d.x, p.y - d.y) <= DRAG_START_PX) return;
       this.dragging = true;
       this.setHover(null);
+      this.callbacks.onDragChange?.(true);
     }
     this.applyView(panBy(this.ctx, this.view, p.x - d.lastX, p.y - d.lastY));
     d.lastX = p.x;
@@ -361,12 +364,14 @@ export class MapView {
   };
 
   private endPress(): void {
-    if (this.dragging) this.lastDragEnd = this.nowFn();
+    const wasDragging = this.dragging;
+    if (wasDragging) this.lastDragEnd = this.nowFn();
     this.dragging = false;
     if (this.down) {
       try { this.canvas.releasePointerCapture?.(this.down.id); } catch { /* already released */ }
     }
     this.down = null;
+    if (wasDragging) this.callbacks.onDragChange?.(false);
   }
 
   private onPointerUp = (): void => { this.endPress(); };

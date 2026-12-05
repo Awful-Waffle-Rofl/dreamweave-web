@@ -243,6 +243,32 @@ describe('the enhanced Map panel click rule', () => {
     expect(c.style.cursor).toBe('default');
   });
 
+  it('cursor_zoomedMap_showsGrab_unzoomedShowsPin_andClickStillOpens', async () => {
+    await openPanel();
+    const c = canvas();
+    // not zoomed (z = 1): the pin cursor
+    fire(c, 'pointerenter', 5, 5);
+    expect(c.style.cursor).toBe(PIN_CURSOR);
+    // zoomed in, where a drag pans: the grab hand, and grabbing while dragging
+    const p = centreOn(33.6, 42.0);
+    fire(c, 'pointerenter', 5, 5);
+    expect(c.style.cursor).toBe('grab');
+    fire(c, 'pointerdown', p.x, p.y); fire(c, 'pointermove', p.x + 10, p.y);
+    expect(c.style.cursor).toBe('grabbing');
+    fire(c, 'pointerup', p.x + 10, p.y);
+    expect(c.style.cursor).toBe('grab');
+    // a click that is not a drag still opens the popover, zoomed
+    const q = cellToScreen(view().getContext(), view().getView(), coordsToCell(33.6, 42.0).x, coordsToCell(33.6, 42.0).y);
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_000);
+    fire(c, 'click', q.x, q.y);
+    expect(open).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+    // back to not zoomed: the pin cursor again
+    view().setView({ cx: 1020, cy: 1020, s: panelScale(1, 284), locked: false });
+    fire(c, 'pointerenter', 5, 5);
+    expect(c.style.cursor).toBe(PIN_CURSOR);
+  });
+
   it('draws the pins the host has now, and a new list through setMapPins', async () => {
     const pin = { cell: coordsToCell(33.6, 42.0), color: '#ff4a4a', label: 'Camp' };
     H.ui.setMapPins([pin]);
