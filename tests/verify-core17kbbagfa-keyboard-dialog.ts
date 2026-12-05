@@ -194,14 +194,14 @@ describe('buildKeyboardSections — InitOptions @ 004dd8b0: one header per input
     expect(s[0].rows.find((row) => row.id === rot.id)?.codes).toEqual(['Numpad4', null, null]);
   });
 
-  it('the UI tab holds the 103 UI commands plus the 2 world pins commands, less the 5 hidden dead ends (HIDDEN_DEAD_END_ACTIONS), across its sections, with descriptions as tooltips', () => {
+  it('the UI tab holds the 103 UI commands plus the 2 world pins commands and the 2 quest tracker commands, less the 5 hidden dead ends (HIDDEN_DEAD_END_ACTIONS), across its sections, with descriptions as tooltips', () => {
     const r = new KeybindRegistry(DEFAULT_KEYBINDS);
     // As GameUI builds it for end of retail: the era hides 1999's Spell Research Page (SWEEP1999.input).
     const s = buildKeyboardSections(r, ActionClass.UI, undefined, keyboardHiddenActions(clientRuleHiddenActions(eraClientRules(null))));
     const rows = s.flatMap((x) => x.rows);
-    // Plus DreamWeave's two world pins commands and its Show/Hide World Map (0x1000f004): GameUI hides them outside DreamWeave, this model-level call does not.
-    expect(rows.length).toBe(101);
-    expect(new Set(rows.map((row) => row.id)).size).toBe(101);
+    // Plus DreamWeave's two world pins commands, its Show/Hide World Map (0x1000f004) and its two quest tracker commands (0x1000f005/6): GameUI hides them outside DreamWeave, this model-level call does not.
+    expect(rows.length).toBe(103);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(103);
     // Open Help, Display Plugin Manager (both KeyStone), Abuse Reporting, Urgent Assistance, Show/Hide Compass
     for (const id of [0x7b, 0x7c, 0x10000003, 0x1000000b, 0x1000001e]) expect(rows.some((row) => row.id === id)).toBe(false);
     expect(s.map((x) => x.header)).toEqual(['Chat', 'Toggle Chat Entry', 'Quickslots', 'Item Selection', 'UI']);

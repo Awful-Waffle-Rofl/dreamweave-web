@@ -65,6 +65,9 @@ export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
 export const POWERBAR_WINDOW_ID = 13;
 /** DreamWeave world pins panel (dreamweave/pins/PinsPanel): our own window id, position persistence only. Unused by retail's layouts. */
 export const PINS_WINDOW_ID = 20;
+/** DreamWeave quest tracker overlay and quest log (dreamweave/quests): our own window ids, position persistence only. */
+export const QUEST_TRACKER_WINDOW_ID = 21;
+export const QUEST_LOG_WINDOW_ID = 22;
 
 /** gmPowerbarUI's PowerBarMode → the widget state it selects. */
 export type PowerBarMode = 'jump' | 'melee' | 'missile' | 'ddd';
