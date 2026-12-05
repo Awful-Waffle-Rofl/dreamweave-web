@@ -197,6 +197,7 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
+import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
 import { buildLinkStatusPanelText, linkStatusPanelTitle } from './LinkStatusPanelText.js';
@@ -2049,6 +2050,8 @@ export class GameUI {
   ];
   private vitalsContainer: HTMLDivElement | null = null;
   private indicatorsContainer: HTMLDivElement | null = null;
+  /** The built strip's real width (150 minus 20 per hidden icon); the position clamps and the framerate meter use it. */
+  private indicatorsStripWidth = INDICATORS_STRIP_WIDTH;
   private radarContainer: HTMLDivElement | null = null;
   // CORE.5.b.c — live geometry of the non-chat floaty windows (vitals
   // clusters 11/17, indicator strip 12, radar 14), keyed by DAT WindowID
@@ -3001,6 +3004,8 @@ export class GameUI {
   private charInfoTextPanelHandle: PanelHandle | null = null;
   private charInfoTextPanelVisible = false;
   characterInfoSource: (() => CharacterInfoSource) | null = null;
+  /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
+  private charInfoAugList: AugListHandle | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -11506,7 +11511,7 @@ export class GameUI {
     const handle = lr.render(0x2100000f, host, { subtreeElementId: 0x10000037, omitChildIds: omit, width: W, height: H });
     if (!handle) { host.remove(); return; }
     handle.resizeSubtree?.(W, H);
-    placeFramerateMeter(handle); // out from under the indicator strip; the reflow resets it, so after every one
+    placeFramerateMeter(handle, this.indicatorsStripWidth); // out from under the indicator strip; the reflow resets it, so after every one
     for (const el of host.querySelectorAll<HTMLElement>('*')) el.style.pointerEvents = 'none';
     handle.setVisible(FPS_ELEMENT_ID, this.framerateText !== null);
     if (this.framerateText !== null) handle.setText(FPS_ELEMENT_ID, this.framerateText);
@@ -11535,7 +11540,7 @@ export class GameUI {
     const h = this.viewportFrameHandle;
     if (!h) return;
     h.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
-    placeFramerateMeter(h);
+    placeFramerateMeter(h, this.indicatorsStripWidth);
   }
 
   private hudLogicalWidth(): number {
@@ -12311,9 +12316,9 @@ export class GameUI {
     // only — its root 0x10000610 has min = max = 150x30). Default (0,0).
     const geo = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - INDICATORS_STRIP_WIDTH)) : 0;
+    // x is clamped once the collapsed width is known (below), not against the full 150.
+    const x = hasPos ? Math.max(0, Math.round(geo.x!)) : 0;
     const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - 30)) : 0;
-    if (hasPos) this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
 
     const container = document.createElement('div');
     container.id = 'hud-indicators';
@@ -12351,6 +12356,9 @@ export class GameUI {
     const eraHiddenIndicators = hiddenBy(FEATURE_INDICATORS, this.eraUnsupported);
     // SWEEP1999.magic MAG-4 — one magic indicator in an era with one effects window.
     if (this.clientRules.combinedEffectsTitle !== null) eraHiddenIndicators.add('effects-harmful');
+    // DreamWeave (owner ruling 2026-12-04): no mini-game (chess) icon in any era; the strip
+    // collapses over its slot like an era-hidden icon.
+    eraHiddenIndicators.add('minigame');
     for (const ind of indicatorDefs) {
       const icon = this.indicatorsHandle?.elements.get(ind.elementId);
       if (!icon) continue;
@@ -12382,6 +12390,14 @@ export class GameUI {
       stripW -= collapseHiddenElements(strip, hiddenIcons, 'x', { shrinkSpanning: true });
     }
     if (stripW !== 150) container.style.width = `${stripW}px`;
+    this.indicatorsStripWidth = stripW;
+    if (hasPos) {
+      const cx = Math.max(0, Math.min(x, this.hudLogicalWidth() - stripW));
+      container.style.left = `${cx}px`;
+      this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x: cx, y });
+    }
+    // The meter sits 2 px right of the strip; a viewport frame built before the strip was placed for the full width.
+    if (this.viewportFrameHandle) placeFramerateMeter(this.viewportFrameHandle, stripW);
     // A rebuilt strip starts on the dark defaults — repaint the burden
     // state from the current load.
     this.burdenIndicatorState = -1;
@@ -16568,7 +16584,7 @@ export class GameUI {
     if (this.indicatorsContainer) {
       const g = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
       if (typeof g.x === 'number' && typeof g.y === 'number') {
-        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - 150));
+        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - this.indicatorsStripWidth));
         const y = Math.max(0, Math.min(Math.round(g.y), this.hudLogicalHeight() - 30));
         this.indicatorsContainer.style.left = `${x}px`;
         this.indicatorsContainer.style.top = `${y}px`;
@@ -25474,7 +25490,7 @@ export class GameUI {
 
   /** The Character Information report's lines as the panel renders them ([] without a source) — for live probes. */
   characterInfoReportLines(): string[] {
-    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode) : [];
+    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined) : [];
   }
 
   /** Show / hide the character-info panel in its panels-window slot (setPanelsWindowPanel drives it). */
@@ -25485,12 +25501,24 @@ export class GameUI {
     } else {
       if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
       if (this.charInfoTextPanel) { this.charInfoTextPanel.remove(); this.charInfoTextPanel = null; }
+      this.disposeCharInfoAugs();
       this.panelsWindowFrameHandle = null;
       this.sweepDatScrollbarBindings();
     }
   }
 
+  /** DreamWeave edition, end-of-retail text: the augmentation list replaces the retail luminance and gem lines. */
+  private charInfoAugsOn(): boolean { return isDreamWeave() && charInfoAugsApply(this.characterInfoMode); }
+
+  private disposeCharInfoAugs(): void { this.charInfoAugList?.dispose(); this.charInfoAugList = null; }
+
+  /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
+  charInfoAugPropertyChanged(id: number): void {
+    if (this.charInfoAugList && isAugPropertyId(id)) this.charInfoAugList.refresh();
+  }
+
   private renderCharacterInfoTextPanel(): void {
+    this.disposeCharInfoAugs();
     if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
     if (this.charInfoTextPanel) this.charInfoTextPanel.remove();
     if (!this.layoutRenderer || !this.characterInfoSource) return;
@@ -25514,6 +25542,7 @@ export class GameUI {
       closeButtonId: 0x100000fc,
       onClose: () => {
         this.charInfoTextPanelVisible = false;
+        this.disposeCharInfoAugs();
         this.charInfoTextPanelHandle = null;
         this.charInfoTextPanel = null;
         this.panelsWindowFrameHandle = null;
@@ -25555,7 +25584,7 @@ export class GameUI {
     // Word-wrap to the text element's width (0x1000011d is 262 px wide) so
     // long sentences wrap inside it, as retail's multiline text element does.
     const WRAP_W = 262;
-    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode);
+    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined);
     if (lines.length === 0) {
       content.appendChild(this.renderACText('No character information available.', AC_COLORS.textDim, 1, WRAP_W));
     } else {
@@ -25568,6 +25597,15 @@ export class GameUI {
           content.appendChild(row);
         }
       }
+    }
+    if (this.charInfoAugsOn()) {
+      const source = this.characterInfoSource;
+      this.charInfoAugList = mountCharInfoAugs(content, {
+        doc: document, source,
+        renderText: (t, c) => this.renderACText(t, c),
+        measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.measureText(t) : null),
+        zIndex: zLayer(ZLayer.TOOLTIP), width: WRAP_W,
+      });
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);

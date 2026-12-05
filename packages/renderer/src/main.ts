@@ -12263,6 +12263,7 @@ async function main() {
         // A removed quality (GDLE 0x01D1) leaves the mirror, as retail's
         // CBaseQualities::RemoveInt drops the key (InqInt then fails).
         playerState.applyServerIntProp(data.key, val, data.removed);
+        if (isDreamWeave()) gameUI.charInfoAugPropertyChanged(data.key); // the Character Information augmentation list
         // CORE.17.d — the radar's Threat blip shape compares the local
         // player's own PK / PKLite bits against each object's.
         if (data.key === PropertyInt.PlayerKillerStatus) playerPKStatus = val;
