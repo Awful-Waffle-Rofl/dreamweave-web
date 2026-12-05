@@ -8,9 +8,9 @@ import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import { retailVerticalFovDeg } from '../scene/RetailCamera.js';
 import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { HOOK_DIR_BOTH, HOOK_DIR_FORWARD } from '../animation/AnimationPlayer.js';
-import { buildCreatureModeCamera, placeCreatureModeCamera, distantLightPosition } from '../ui/CreatureViewCamera.js';
+import { buildCreatureModeCamera, CREATURE_MODE_NEAR, placeCreatureModeCamera, distantLightPosition } from '../ui/CreatureViewCamera.js';
 import { currentObjectAmbientScale, inheritRetailLighting, setCellLighting, CULL_NONE_DEFINE } from '../models/RetailLighting.js';
-import { TELEPORT_ANIM_FPS, fovForViewDistanceRatio } from './PortalSpaceModel.js';
+import { TELEPORT_ANIM_FPS, fovForViewDistanceRatio, nearForRetailVdst } from './PortalSpaceModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias } from '../scene/RenderScale.js';
 
@@ -321,10 +321,12 @@ export class PortalSpaceRenderer {
     this.animClock.anim = this.anim;
     this.builtAcrossMiss = !noDatMissSince(epoch);
     if (this.object) {
-      // The camera sits INSIDE the tunnel (two half-annuli of radius 51 about
-      // it), whose 360 polygons are all SidesType 0 facing outward, yet the
-      // retail viewport shows their inner faces — so this view draws them
-      // unculled. The shared world materials are back-face culled
+      // The camera sits INSIDE the tunnel: a ring whose centre line has radius
+      // 51, with an opaque wall tube of radius about 5.5. The camera is about
+      // 0.84 off the tube's centre line, so the wall is about 4.7-6.4 from it
+      // in every frame. Its 360 polygons are all SidesType 0 facing outward,
+      // yet the retail viewport shows their inner faces — so this view draws
+      // them unculled. The shared world materials are back-face culled
       // (VISUAL.lifestone-crystal-opacity), so the tunnel takes its own
       // double-sided copies (the shader patch carried over), freed on dispose.
       this.ownMaterials = doubleSidedCopies(this.object);
@@ -405,6 +407,7 @@ export class PortalSpaceRenderer {
     this.runHooks();
     const fov = portalSpaceVerticalFovDeg(this.gameFovDeg, this.aspect);
     this.camera.fov = this.viewDistanceRatio === null ? fov : fovForViewDistanceRatio(fov, this.viewDistanceRatio);
+    this.camera.near = nearForRetailVdst(this.camera.fov, CREATURE_MODE_NEAR);
     this.camera.updateProjectionMatrix();
     // Frame::rotate((0, roll, 0)) turns the camera about AC +y, its view axis
     // (three's camera-local z under the (x, z, y) mapping).
