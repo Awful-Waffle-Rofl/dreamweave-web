@@ -104,7 +104,7 @@ describe('buildTrackerView', () => {
   });
   it('complete, guide missing, exclusive and the attribution line', () => {
     const v = buildTrackerView(tstate({ complete: true, guideMissing: true, exclusive: true, attributed: true, attribution: 'Fandom' }, []), false, NOW_MS);
-    expect(v).toMatchObject({ complete: true, guideMissing: true, exclusive: true, attributionText: 'Source: Fandom', wikiUrl: 'https://wiki.example/Mite_Maze' });
+    expect(v).toMatchObject({ complete: true, guideMissing: true, exclusive: true, attributionText: 'Fandom', wikiUrl: 'https://wiki.example/Mite_Maze' });
     expect(TRACKER_COMPLETE_TEXT).toBe('Complete');
     const plain = buildTrackerView(tstate({ attributed: false, attribution: 'Fandom' }, []), false, NOW_MS);
     expect(plain).toMatchObject({ complete: false, exclusive: false, attributionText: null });
@@ -223,7 +223,8 @@ describe('QuestTrackerPanel DOM', () => {
     const r = root()!;
     expect(r.querySelector('.dwqt-count')!.textContent).toBe('7 / 10');
     expect(r.querySelector('.dwqt-cooldown')!.textContent).toBe('Available again in 1h');
-    expect(r.querySelector('.dwqt-attribution')!.textContent).toBe('Source: Fandom');
+    expect(r.querySelector('.dwqt-attribution')!.textContent).toBe('Fandom'); // verbatim: the server's text is the whole credit
+    expect(r.querySelector('.dwqt-badge')!.getAttribute('title')).toBe('This quest is exclusive to DreamWeave.');
     expect(r.querySelector('.dwqt-badge')!.textContent).toBe('Exclusive');
   });
   it('the empty state offers Pick a random quest and Open quest log, and does not open by itself', async () => {

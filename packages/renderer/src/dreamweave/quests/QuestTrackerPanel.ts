@@ -260,7 +260,7 @@ export class QuestTrackerPanel {
     const out: HTMLElement[] = [];
     if (view.exclusive) {
       const b = this.el('span', 'dwqt-badge', 'Exclusive');
-      b.title = 'Only one quest of this kind can be active at a time.';
+      b.title = 'This quest is exclusive to DreamWeave.';
       out.push(b);
     }
     if (view.complete) out.push(this.el('div', 'dwqt-status', TRACKER_COMPLETE_TEXT));
@@ -283,7 +283,9 @@ export class QuestTrackerPanel {
   /** The pin line and its Hide pin / Show pin toggle, on a row of its own so the button row above never wraps. */
   private buildPinRow(line: { text: string; unreachable: boolean }): HTMLElement {
     const row = this.el('div', 'dwqt-pin');
-    row.appendChild(this.el('span', `dwqt-pin-text${line.unreachable ? ' dwqt-unreachable' : ''}`, line.text));
+    const text = this.el('span', `dwqt-pin-text${line.unreachable ? ' dwqt-unreachable' : ''}`, line.text);
+    text.title = line.text; // the line is cut with an ellipsis when long; the tooltip holds all of it
+    row.appendChild(text);
     const b = this.doc.createElement('button');
     b.type = 'button';
     b.className = 'dwqt-btn dwqt-pin-toggle';

@@ -9800,7 +9800,7 @@ async function main() {
   // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
   // DreamWeave quest tracker (dreamweave/quests): the primary quest, its steps and pin, and the quest log. Subscribed at
-  // LoginComplete beside the quest status feed; no UI reads the store yet.
+  // LoginComplete beside the quest status feed; the tracker overlay, the quest log, the quest pin and the NPC hint read it (below).
   const questTrackerStore = new QuestTrackerStore(() => Date.now());
   const questTrackerFeed = new QuestTrackerFeed({
     store: questTrackerStore,

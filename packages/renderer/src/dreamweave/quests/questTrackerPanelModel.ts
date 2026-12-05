@@ -107,7 +107,7 @@ export function openWikiUrl(url: string, win: { open(url: string, target: string
 function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'attributionText'> {
   return {
     cooldownText: cooldownTextFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
-    attributionText: q.attributed && q.attribution ? `Source: ${q.attribution}` : null,
+    attributionText: q.attributed && q.attribution ? q.attribution : null,
   };
 }
 

@@ -33,7 +33,8 @@ export function effectiveQuestPin(state: TrackerState | null, disabled: boolean,
 /** The tracker overlay's pin line: the unreachable text, the pin's label, or null with no pin. Independent of the hide choice. */
 export function questPinLine(state: TrackerState | null, disabled: boolean): { text: string; unreachable: boolean } | null {
   if (disabled || !state || !state.quest.hasQuest || !state.pin) return null;
-  if (state.pin.mode === 'unreachable') return { text: QUEST_PIN_UNREACHABLE_TEXT, unreachable: true };
+  // The server's reason ("Use a portal gem or recall", "In another realm") when it sent one, else the generic line.
+  if (state.pin.mode === 'unreachable') return { text: state.pin.label || QUEST_PIN_UNREACHABLE_TEXT, unreachable: true };
   return { text: state.pin.label ? `Pin: ${state.pin.label}` : 'Pin', unreachable: false };
 }
 

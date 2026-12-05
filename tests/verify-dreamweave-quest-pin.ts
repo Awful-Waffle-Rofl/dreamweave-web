@@ -79,11 +79,14 @@ describe('effectiveQuestPin and the pin line', () => {
     expect(effectiveQuestPin(tstate(qpin({ otherRealm: true })), false, false)).toBeNull();
   });
   it('the line says unreachable or names the pin, and does not follow the hide choice', () => {
-    expect(questPinLine(tstate(qpin({ mode: 'unreachable' })), false)).toEqual({ text: QUEST_PIN_UNREACHABLE_TEXT, unreachable: true });
+    expect(questPinLine(tstate(qpin({ mode: 'unreachable', label: '' })), false)).toEqual({ text: QUEST_PIN_UNREACHABLE_TEXT, unreachable: true });
+    // The server's reason is shown when it sent one.
+    expect(questPinLine(tstate(qpin({ mode: 'unreachable', label: 'Use a portal gem or recall' })), false)).toEqual({ text: 'Use a portal gem or recall', unreachable: true });
+    expect(questPinLine(tstate(qpin({ mode: 'unreachable', label: 'In another realm' })), false)?.text).toBe('In another realm');
     expect(questPinLine(tstate(qpin()), false)).toEqual({ text: 'Pin: Academy Greeter', unreachable: false });
     expect(questPinLine(tstate(null), false)).toBeNull();
     expect(questPinLine(tstate(qpin()), true)).toBeNull();
-    expect(buildTrackerView(tstate(qpin({ mode: 'unreachable' })), false, 0).pinLine?.text).toBe('Not reachable from here');
+    expect(buildTrackerView(tstate(qpin({ mode: 'unreachable', label: '' })), false, 0).pinLine?.text).toBe('Not reachable from here');
   });
   it('the saved choice reads only "1" as hidden', () => {
     expect([parsePinHidden('1'), parsePinHidden('0'), parsePinHidden(null), parsePinHidden('true')]).toEqual([true, false, false, false]);
@@ -266,9 +269,13 @@ describe('Pin show/hide toggle in the tracker overlay', () => {
   });
   it('starts from the saved choice and shows the unreachable line; no pin means no pin row', async () => {
     const { doc, panel } = await make(true);
-    panel.update(0, 1, () => buildTrackerView(tstate(qpin({ mode: 'unreachable' })), false, 0));
+    panel.update(0, 1, () => buildTrackerView(tstate(qpin({ mode: 'unreachable', label: '' })), false, 0));
     expect(panel.pinHidden).toBe(true);
     expect(root(doc).querySelector('.dwqt-pin-text')!.textContent).toBe('Not reachable from here');
+    panel.update(0, 3, () => buildTrackerView(tstate(qpin({ mode: 'unreachable', label: 'Use a portal gem or recall' })), false, 0));
+    const t = root(doc).querySelector('.dwqt-pin-text') as HTMLElement;
+    expect(t.textContent).toBe('Use a portal gem or recall');
+    expect(t.title).toBe('Use a portal gem or recall');
     expect(toggle(doc)!.textContent).toBe('Show pin');
     panel.update(0, 2, () => buildTrackerView(tstate(null), false, 0));
     expect(toggle(doc)).toBeNull();
