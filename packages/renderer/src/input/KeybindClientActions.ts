@@ -14,6 +14,12 @@ import type { KeybindAction } from './KeybindActions.generated.js';
 /** Show/Hide Spell Research Page (1999 SpellResearchPanel). Not an ActionMap id. */
 export const SPELL_RESEARCH_PAGE_ACTION = 0x1000f001;
 
+/**
+ * Show/Hide World Map (DreamWeave pop-out map window, default Ctrl+M). Not an ActionMap id. Free: no other
+ * id in 0x1000f000 and up is defined, and Ctrl+KeyM is bound to nothing (bare KeyM is Select Next Fellow).
+ */
+export const WORLD_MAP_ACTION = 0x1000f002;
+
 /** The UI input map (ClientUISystem::OnBeginCharacterSession's 0x10000009). */
 const UI_INPUT_MAP = 0x10000009;
 
@@ -22,11 +28,16 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     id: SPELL_RESEARCH_PAGE_ACTION, cls: ActionClass.UI, name: 'Show/Hide Spell Research Page',
     desc: 'Opens or closes the Create Spell page of the magic panel.',
   },
+  {
+    id: WORLD_MAP_ACTION, cls: ActionClass.UI, name: 'Show/Hide World Map',
+    desc: 'Opens or closes the pop-out World Map window.',
+  },
 ]);
 
 /** actionId → its input map, as ACTION_INPUT_MAP for the ActionMap's commands. */
 export const CLIENT_ACTION_INPUT_MAP: Readonly<Record<number, number>> = Object.freeze({
   [SPELL_RESEARCH_PAGE_ACTION]: UI_INPUT_MAP,
+  [WORLD_MAP_ACTION]: UI_INPUT_MAP,
 });
 
 /** The Keyboard Config rows for these commands, as KEYBIND_ACTION_ROWS. */

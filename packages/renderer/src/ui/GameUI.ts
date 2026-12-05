@@ -67,6 +67,7 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
+import { WORLD_MAP_ACTION } from '../input/KeybindClientActions.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
@@ -27879,6 +27880,7 @@ export class GameUI {
     const sections = buildKeyboardSections(this.keybindRegistry, cls, undefined,
       keyboardHiddenActions(new Set([
         ...hiddenBy(FEATURE_KEYBIND_ACTIONS, this.eraUnsupported),
+        ...(isDreamWeave() ? [] : [WORLD_MAP_ACTION]), // the pop-out World Map is a DreamWeave window
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),
       ])));

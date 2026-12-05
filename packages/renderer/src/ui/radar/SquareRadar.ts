@@ -38,12 +38,12 @@ export const RADAR_FRAME_WIDTH = 5;
  * skipped by the frame's inset). Unlocked: the interactive Dragbar/Resizebar edge (0x0600612a-d), a double bar.
  * Locked: the plain locked art (0x060074bf-c2), a single bar.
  */
-const FRAME_ROWS_UNLOCKED = ['#907854', '#67553b', '#907854', '#000000'] as const;
-const FRAME_ROWS_LOCKED = ['#67553b', '#907854', '#000000'] as const;
+export const FRAME_ROWS_UNLOCKED = ['#907854', '#67553b', '#907854', '#000000'] as const;
+export const FRAME_ROWS_LOCKED = ['#67553b', '#907854', '#000000'] as const;
 /** The unlocked frame's corner knob (0x06006129): face, highlight, shade. */
-const KNOB_FACE = '#a38455';
-const KNOB_LIGHT = '#b2956a';
-const KNOB_SHADE = '#231e17';
+export const KNOB_FACE = '#a38455';
+export const KNOB_LIGHT = '#b2956a';
+export const KNOB_SHADE = '#231e17';
 
 /** The strip's top above the square's bottom edge: clear of the frame and of a compass letter on the bottom edge. */
 export const RADAR_STRIP_TOP_FROM_BOTTOM = RADAR_FRAME_WIDTH + 14 + 14;
@@ -54,16 +54,16 @@ const HOVER_STROKE = '#ffffff';
 const LABEL_FILL = '#f2e6b3';
 const LABEL_FONT_PX = 11;
 
-const FRAME_BORDER = '#8a7235';
-const FRAME_FILL = 'rgba(10,16,24,0.88)';
+export const FRAME_BORDER = '#8a7235';
+export const FRAME_FILL = 'rgba(10,16,24,0.88)';
 const FOV_STROKE = 'rgba(232,217,160,0.28)';
 const RING_STROKE = 'rgba(127,214,255,0.55)'; // #7fd6ff at 0.55
 /** Half the field-of-view wedge's opening, radians (the lines always point up). */
 const FOV_HALF_ANGLE = Math.PI / 6;
-const GRIP_SIZE = 16;
-const CORNERS = ['tl', 'tr', 'bl', 'br'] as const;
+export const GRIP_SIZE = 16;
+export const CORNERS = ['tl', 'tr', 'bl', 'br'] as const;
 
-function frameShadow(rows: readonly string[]): string {
+export function frameShadow(rows: readonly string[]): string {
   return rows.map((c, i) => `inset 0 0 0 ${i + 1}px ${c}`).join(', ');
 }
 const LETTER_BOX = 14; // CSS px; also twice the compass inset

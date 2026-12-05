@@ -43,6 +43,7 @@ import {
 } from '../packages/renderer/src/era/EraFeatures.js';
 import { ERA_PROFILES } from '../packages/renderer/src/era/EraProfiles.js';
 import { GameUI } from '../packages/renderer/src/ui/GameUI.js';
+import { WORLD_MAP_ACTION, CLIENT_KEYBIND_ACTIONS } from '../packages/renderer/src/input/KeybindClientActions.js';
 
 const PLAYER = 0x50000001;
 const BF_CORPSE = 0x2000;
@@ -259,6 +260,19 @@ describe('every command the Keyboard Config lets a player bind does something', 
     // Compass (SendNotice_UpdateRadarVisibility reaches only the empty stub at 0x00508950).
     expect(HIDDEN_DEAD_END_ACTIONS.has(0x7c)).toBe(true);
     expect(HIDDEN_DEAD_END_ACTIONS.has(0x1000001e)).toBe(true);
+  });
+
+  it('Show/Hide World Map (DreamWeave, 0x1000f002) is a listed client command that the dispatcher handles', () => {
+    expect(WORLD_MAP_ACTION).toBe(0x1000f002);
+    expect(CLIENT_KEYBIND_ACTIONS.some((a) => a.id === WORLD_MAP_ACTION && a.name === 'Show/Hide World Map')).toBe(true);
+    expect(coverage(WORLD_MAP_ACTION)).toBe('handled');
+    const { host, calls } = recordingHost();
+    expect(dispatchGameAction(WORLD_MAP_ACTION, host)).toBe(true);
+    expect(calls).toEqual(['ui.toggleWorldMap']);
+    // Every era's dialog lists it (GameUI hides it outside the DreamWeave edition, an edition rule the era sets do not see).
+    for (const [name, profile] of ERAS) {
+      expect(dialogIds(profile, new KeybindRegistry(DEFAULT_KEYBINDS)), name).toContain(WORLD_MAP_ACTION);
+    }
   });
 
   it('1999\'s Default.map binds only handled commands (AutosortSelected = Place Selected Object in Inventory now works)', () => {
