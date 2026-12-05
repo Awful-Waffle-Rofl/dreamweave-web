@@ -27,7 +27,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0)) await c();
 });
 
-// ─── The probe datagram ───
+// --- The probe datagram ---
 
 /** The LoginRequest laid out by hand from PacketInboundLoginRequest.cs, independent of loginProbe.ts's helpers. */
 function handBuiltTrackerLogin(): Buffer {
@@ -133,7 +133,7 @@ describe('the tracker LoginRequest', () => {
   });
 });
 
-// ─── The UDP probe against a local stand-in for ACE ───
+// --- The UDP probe against a local stand-in for ACE ---
 
 async function fakeAce(reply: ((d: Buffer) => Buffer | null) | null): Promise<{ port: number; got: Buffer[]; from: Array<{ address: string; port: number }> }> {
   const got: Buffer[] = [];
@@ -262,7 +262,7 @@ describe('udpStatusProbe', () => {
   });
 });
 
-// ─── The cached state machine ───
+// --- The cached state machine ---
 
 function scripted() {
   let t = Date.parse('2026-12-04T12:00:00Z');
@@ -403,7 +403,7 @@ describe('UpstreamStatus', () => {
   });
 });
 
-// ─── The HTTP route, on a real bridge ───
+// --- The HTTP route, on a real bridge ---
 
 interface Got { status: number; headers: http.IncomingHttpHeaders; body: string }
 
