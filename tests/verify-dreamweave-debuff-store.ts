@@ -86,10 +86,24 @@ describe('DebuffStore', () => {
   });
   it('forget normalises signed guids', () => {
     const s = new DebuffStore();
-    s.apply(goldenSnapshot(), 0);
-    s.forget(A | 0);
+    s.apply(snap([one(0x80000001, 5), one(B, 5)]), 0);
+    expect(0x80000001 | 0).toBeLessThan(0);
+    s.forget(0x80000001 | 0);
     expect(s.size).toBe(1);
-    expect(s.entriesOf(A | 0).length).toBe(0);
+    expect(s.entriesOf(0x80000001).length).toBe(0);
+  });
+  it('a delta replacing a guid bumps version', () => {
+    const s = new DebuffStore();
+    s.apply(goldenSnapshot(), 0);
+    const v = s.version;
+    s.apply(delta([one(A, 10)]), 0);
+    expect(s.version).toBeGreaterThan(v);
+  });
+  it('disabled ignores any entries it carries', () => {
+    const s = new DebuffStore();
+    s.apply({ version: 1, kind: 'disabled', entries: [one(A, 5)] }, 0);
+    expect(s.disabled).toBe(true);
+    expect(s.size).toBe(0);
   });
 });
 
