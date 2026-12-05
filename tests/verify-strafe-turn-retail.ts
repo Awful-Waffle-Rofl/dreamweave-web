@@ -261,7 +261,7 @@ describe('createLocalTurnOmega', () => {
   const omega = (z: number) => ({ physics: () => ({ velocity: { x: 0, y: 0, z: 0 }, omega: { x: 0, y: 0, z } }), omega: { x: 0, y: 0, z } });
   it('is null with no table state, and in the air or dead; otherwise the table omega, after syncing the keys the update would read when a turn is at stake', () => {
     const seen: unknown[] = [];
-    const fake = (airborne: boolean, dead: boolean) => ({ airborne, dead, syncCommands: (i: unknown) => { seen.push(i); } });
+    const fake = (airborne: boolean, dead: boolean) => ({ airborne, suspended: dead, syncCommands: (i: unknown) => { seen.push(i); } });
     const turning = { isTurningLeft: false, isTurningRight: true };
     const idle = { isTurningLeft: false, isTurningRight: false };
     expect(createLocalTurnOmega({ motionTableState: null } as never, fake(false, false), () => turning)()).toBeNull();
@@ -317,5 +317,38 @@ describe.skipIf(!haveDat)('the early table sync takes no part in the jump charge
     tick(1, 0.1);
     expect(anim.jumpCharging).toBe(true);
     expect(anim.jumpPowerAt(clock.now)).toBe(0);
+  });
+});
+
+describe.skipIf(!haveDat)('the table does not steer while the controller ignores the keys or a server move drives', () => {
+  it('the server\'s Dead motion (mm.isDead, not our Health): D held, the factory returns null and the camera falls back to the key rate', () => {
+    const { mm, anim, cam, tick } = makeRig();
+    tick(2);
+    cam.handleKeyDown('KeyD', false, false);
+    tick(5);
+    const factory = createLocalTurnOmega(mm, anim, () => cam);
+    expect(factory()).not.toBeNull(); // alive: the table's omega
+    expect(mm.playDeath(0x11)).toBe(true);
+    expect(mm.isDead).toBe(true);
+    expect(anim.dead).toBe(false); // our own flag is not set: only the server's Dead motion
+    expect(anim.suspended).toBe(true);
+    expect(factory()).toBeNull();
+  });
+
+  it('a server move drives: the table is not read (main.ts turns the body itself), then the keys steer again', () => {
+    const { mm, anim, cam } = makeRig();
+    let driven = true;
+    cam.turnOmega = createLocalTurnOmega(mm, anim, () => cam, () => driven);
+    const seen: number[] = [];
+    const tick = () => { cam.update(FRAME); anim.update(FRAME, cam, 100 + seen.length * FRAME); };
+    tick(); tick();
+    cam.handleKeyDown('KeyD', false, false);
+    // Driven: no table omega, so the held key falls back to its constant rate (what it was before the table steered).
+    const y0 = cam.playerYaw;
+    for (let i = 0; i < 6; i++) { seen.push(i); tick(); }
+    expect(cam.playerYaw - y0).toBeCloseTo(TURN_OMEGA * 1.5 * 6 * FRAME, 9);
+    expect(createLocalTurnOmega(mm, anim, () => cam, () => true)()).toBeNull();
+    driven = false;
+    expect(createLocalTurnOmega(mm, anim, () => cam, () => false)()).not.toBeNull();
   });
 });

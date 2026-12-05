@@ -20455,7 +20455,7 @@ async function main() {
                       const step = localSequenceStep(sequenced, dt, st, playerModel?.scale.z ?? 1);
                       return step && playerMoveToDrive ? { x: 0, y: 0 } : step;
                     };
-                    cameraController.turnOmega = createLocalTurnOmega(sequenced.motionManager, animController!, playerAnimInput);
+                    cameraController.turnOmega = createLocalTurnOmega(sequenced.motionManager, animController!, playerAnimInput, () => playerMoveToDrive !== null);
                     cameraController.rootMotion = (st) => {
                       const pm = sequenced.motionManager;
                       const table = pm.activeMotionTable;

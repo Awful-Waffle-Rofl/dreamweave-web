@@ -173,6 +173,12 @@ export class CharacterAnimController {
   /** CommandInterpreter::PlayerIsDead @ 006b3d70 for the local player. */
   get dead(): boolean { return this.isDead; }
 
+  /**
+   * update() and syncCommands() ignore the keys: dead by our own Health = 0 or by the server's Dead motion
+   * (their first early return, exactly). The airborne early return is `airborne`.
+   */
+  get suspended(): boolean { return this.isDead || this.mm.isDead; }
+
   /** CPhysicsObj::motions_pending: an action, substate link or style change still playing. */
   get motionsPending(): boolean {
     return this.mm.motionsPending || this.mm.isChangingStyle || this.holdsServerSubstate;
@@ -675,7 +681,7 @@ export class CharacterAnimController {
    * the later update() a no-op for what this applied.
    */
   syncCommands(input: CameraController): void {
-    if (this.isDead || this.mm.isDead || this._airborne) return;
+    if (this.suspended || this._airborne) return;
     this.applyCommands(input);
   }
 

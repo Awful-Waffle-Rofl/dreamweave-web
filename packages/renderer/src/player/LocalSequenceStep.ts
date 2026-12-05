@@ -65,7 +65,8 @@ export interface TurnInput { readonly isTurningLeft: boolean; readonly isTurning
 /** What createLocalTurnOmega needs of the animation controller (CharacterAnimController). */
 export interface TurnOmegaAnim<I extends TurnInput> {
   readonly airborne: boolean;
-  readonly dead: boolean;
+  /** update() / syncCommands() ignore the keys (dead, by our Health or the server's Dead motion). */
+  readonly suspended: boolean;
   syncCommands(input: I): void;
 }
 
@@ -101,13 +102,17 @@ export interface TurnOmegaAnim<I extends TurnInput> {
  * sync, and it pulls the pre-fix counterfactual in
  * verify-bug-remote-running-jump-snapback.ts under its 0.7 m floor (0.68 m).
  *
- * In the air, and dead, the keys are not read (CharacterAnimController returns
+ * In the air, dead, and while a server move drives, the keys are not read (CharacterAnimController returns
  * before them), so the table state does not follow them and its last omega
  * would go on for good; the held key's constant rate stays in charge there.
  */
-export function createLocalTurnOmega<I extends TurnInput>(mm: MotionManager, anim: TurnOmegaAnim<I>, input: () => I): () => number | null {
+export function createLocalTurnOmega<I extends TurnInput>(mm: MotionManager, anim: TurnOmegaAnim<I>, input: () => I, serverDriven: () => boolean = () => false): () => number | null {
   return () => {
-    if (anim.airborne || anim.dead) return null;
+    // A server MoveTo / TurnTo (or use approach) turns the body itself (main.ts), and its turn is in the table too:
+    // the table's omega on top would turn twice. `serverDriven` is read before this frame's drive is recomputed, so
+    // on the frame a key hands control back it is still true: that one frame turns at the held key's constant rate.
+    if (serverDriven()) return null;
+    if (anim.airborne || anim.suspended) return null;
     const keys = input();
     if (keys.isTurningLeft || keys.isTurningRight || (mm.motionTableState?.omega.z ?? 0) !== 0) anim.syncCommands(keys);
     const state = mm.motionTableState;
