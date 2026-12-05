@@ -63,6 +63,8 @@ export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
  * 50..810 (p63/p61) at fixed height 25 (p62=p60).
  */
 export const POWERBAR_WINDOW_ID = 13;
+/** DreamWeave world pins panel (dreamweave/pins/PinsPanel): our own window id, position persistence only. Unused by retail's layouts. */
+export const PINS_WINDOW_ID = 20;
 
 /** gmPowerbarUI's PowerBarMode → the widget state it selects. */
 export type PowerBarMode = 'jump' | 'melee' | 'missile' | 'ddd';

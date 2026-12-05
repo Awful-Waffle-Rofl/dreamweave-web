@@ -236,6 +236,14 @@ import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
+import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
+import { PinOp } from './dreamweave/pins/pinWire.js';
+import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
+import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
+import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
+import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
+import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
@@ -592,6 +600,22 @@ import { GameplayUiShow } from './session/GameplayUiShow.js';
 import { skyObjectRoots } from './dat/streaming/DatClosure.js';
 import { appearanceRoots, arrivalCellOf, queuedObjectRoots, worldSessionLive } from './dat/streaming/ArrivalEvents.js';
 import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUME_PAGE_CAP_WINDOW_MS, RESUME_SILENT_AGAIN_WINDOW_MS } from './session/RetryPolicy.js';
+/** DreamWeave world pins session (dreamweave/pins); null until the connection is built. Later pin UI reads its store and sends through its feed. */
+let pinsSession: PinsSession | null = null;
+/** The Pins panel (built on first use) and the per-character scope its window position is saved under. */
+let pinsPanel: PinsPanel | null = null;
+let pinsPanelScope = '';
+const pinRadarFeed: PinRadarFeed = {
+  isDreamWeave: false, store: null, viewer: { x: 0, y: 0, z: 0 }, playerInDungeon: false, dungeonLandblockId: 0, currentSurfaceCellId: 0,
+};
+/** The panel's per-version row builder, hoisted so no closure is allocated per frame. Reads the feed set just before it. */
+const pinsPanelBuild = (): { rows: PinsPanelRow[]; enabled: boolean } => {
+  const st = pinsSession!.store;
+  return {
+    rows: pinsPanelRows(st.entries(), st.enabled, pinRadarFeed.viewer, pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId)),
+    enabled: st.enabled,
+  };
+};
 
 // BUG.ui-text-blank-iosurface-exhaustion — CPU-backed 2D canvases before any UI exists.
 installCpuBacked2dCanvases();
@@ -6814,6 +6838,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
+    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
@@ -9707,6 +9732,22 @@ async function main() {
   });
   // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') pinsSession?.onConnectionEvent(e as { type: string }); });
+  // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
+  pinsSession = wirePins({
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  // DreamWeave world pins: the map panel's right-click, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
+  if (isDreamWeave()) {
+    const session = pinsSession;
+    gameUI.pinsMap = {
+      active: () => isDreamWeave() && !!session && session.store.enabled,
+      place: (ns, ew) => { session?.feed.request({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
+      entries: () => session?.store.entries() ?? [],
+      version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
+    };
+  }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
   // beside the quest feed; unknown until it answers, so auto-play refuses to start until then.
   const threadZoneFeed = new ThreadZoneFeed({
@@ -9790,6 +9831,7 @@ async function main() {
       console.log('[AC] Sent LoginComplete (teleport animation finished)');
       chatOptionsRepair.loginCompleteSent();
       if (isDreamWeave()) questStatusFeed.subscribeOnce();
+      if (isDreamWeave()) pinsSession?.onLoginComplete();
       if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
@@ -15653,6 +15695,7 @@ async function main() {
       // recall buffer to this character before any chat can be sent,
       // since GameUI outlives character switches within one session.
       gameUI.setChatHistoryScope(aceAccount, slot.name);
+      pinsPanelScope = `${aceAccount}:${slot.name}`; // DreamWeave pins panel: its window position is per character
       worldCharacterName = slot.name;
       // (noteEnterWorldRequested above also remembers the choice for a
       // reconnect resume and clears any pending logout intent.)
@@ -20537,6 +20580,7 @@ async function main() {
           // (GameEvents are handled by the dedicated 'gameEvent' path above)
           const gameMsg = event.data as GameMessage;
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
+          if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
           if (gameMsg && gameMsg.type !== 'event') {
             serverMessageHandler.handleMessage(gameMsg);
@@ -20978,7 +21022,30 @@ async function main() {
   // BUG.keybind-use-closest-corpse — the command table lives in input/ActionDispatch.ts (tests run
   // it against every bindable command); this host is what only main.ts can reach.
   let mouseLookKeyHeld = false;
+  // DreamWeave world pins (dreamweave/pins): the panel and its two keybinds. Built on first use; null outside DreamWeave.
+  const getPinsPanel = (): PinsPanel | null => {
+    if (!isDreamWeave() || !pinsSession) return null;
+    const feed = pinsSession.feed;
+    return pinsPanel ??= new PinsPanel(document, document.body, {
+      request: (r) => feed.request(r),
+      selectedGuid: () => selectedObjectId(),
+      say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+      loadPosition: () => { const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[PINS_WINDOW_ID]; return s && typeof s.x === 'number' && typeof s.y === 'number' ? { x: s.x, y: s.y } : null; },
+      savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, PINS_WINDOW_ID, p),
+    });
+  };
   const actionHost: ActionHost = {
+    togglePinsPanel: () => { getPinsPanel()?.toggle(); },
+    pinSelectedTarget: () => {
+      if (!isDreamWeave() || !pinsSession) return;
+      const feed = pinsSession.feed;
+      const store = pinsSession.store;
+      pinSelectedTarget({
+        enabled: () => store.enabled,
+        selectedGuid: () => selectedObjectId(), request: (r) => feed.request(r),
+        say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+      });
+    },
     ui: gameUI,
     camera: cameraController,
     emoteMotion: (id) => emoteMotionForAction.get(id),
@@ -21432,6 +21499,35 @@ async function main() {
     sceneManager.scene.add(warm);
     rendererWarmup?.precompile(warm);
   }
+  // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
+  // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
+  const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  {
+    // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
+    if (isDreamWeave()) {
+      const warm = pinBeams.warmupObject();
+      sceneManager.scene.add(warm);
+      rendererWarmup?.precompile(warm);
+    }
+  }
+  const pinViewer = { x: 0, y: 0, z: 0 };
+  const pinViewerTmp = new THREE.Vector3();
+  function updatePinBeams(): void {
+    const store = pinsSession?.store;
+    if (!store || !serverObjectManager || !pinBeamsActive({
+      isDreamWeave: isDreamWeave(), hasStore: true, storeEnabled: store.enabled, gameStarted, hasObjects: true,
+      worldHiddenByPortalSpace: gameUI.worldHiddenByPortalSpace, teleportBusy: teleportBusy.value,
+    })) { pinBeams.clear(); return; }
+    const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
+    if (selfMesh) {
+      selfMesh.getWorldPosition(pinViewerTmp);
+      pinViewer.x = pinViewerTmp.x; pinViewer.y = pinViewerTmp.y; pinViewer.z = pinViewerTmp.z;
+    } else { pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ; }
+    const indoors = pinViewerIndoors(playerInDungeon, currentSurfaceCellId);
+    pinBeams.update(store.entries(), pinViewer, indoors, sceneManager.camera);
+  }
+  // The map panel's pin icons follow the store (re-drawn only when its version changes).
+  function updatePinMapIcons(): void { if (isDreamWeave()) gameUI.refreshPinMapIcons(); }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
   const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
@@ -21519,7 +21615,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePinMapIcons(); updatePatrolMarkers(now); goArrow?.frame(); }
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
@@ -22633,6 +22729,15 @@ async function main() {
         radarVisibility.beginFrame(performance.now() / 1000);
         radarSelectedGuid = selectedObjectId();
         gameUI.hudState.radarDots = radarDotFeed.build(serverObjectManager.getAllObjects().values(), radarFeedCtx);
+        // World pins: appended to the feed's reused array (retail has none; pinned places show as dots / border arrows).
+        pinRadarFeed.isDreamWeave = isDreamWeave(); pinRadarFeed.store = pinsSession?.store;
+        pinRadarFeed.viewer.x = playerWorldX; pinRadarFeed.viewer.y = playerFeetY; pinRadarFeed.viewer.z = playerWorldZ;
+        pinRadarFeed.playerInDungeon = playerInDungeon; pinRadarFeed.dungeonLandblockId = dungeonLandblockId;
+        pinRadarFeed.currentSurfaceCellId = currentSurfaceCellId;
+        feedPinRadar(gameUI.hudState.radarDots, pinRadarFeed);
+        if (pinsPanel?.isOpen && pinsSession) {
+          pinsPanel.update(performance.now(), pinsSession.store.version, pinsPanelBuild);
+        }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
           // cached state: the ring rechecks the wielded items twice a second, the cell's flags are read when the cell changes.
