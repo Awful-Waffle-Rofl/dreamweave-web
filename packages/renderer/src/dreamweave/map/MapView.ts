@@ -258,6 +258,8 @@ export class MapView {
     this.disposed = true;
     for (const l of this.listeners) this.canvas.removeEventListener(l.type, l.fn, l.opts);
     this.listeners.length = 0;
+    // A drag in progress ends with the view: the host must not keep showing grabbing.
+    if (this.dragging) { this.dragging = false; this.callbacks.onDragChange?.(false); }
     if (this.rafId !== null) { this.cafFn(this.rafId); this.rafId = null; }
     this.unsubStore();
     this.callbacks = {};

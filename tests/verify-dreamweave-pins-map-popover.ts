@@ -249,6 +249,11 @@ describe('the enhanced Map panel click rule', () => {
     // not zoomed (z = 1): the pin cursor
     fire(c, 'pointerenter', 5, 5);
     expect(c.style.cursor).toBe(PIN_CURSOR);
+    // a drag on the unzoomed map pans nothing: the pin cursor stays
+    fire(c, 'pointerdown', 5, 5); fire(c, 'pointermove', 25, 5);
+    expect(c.style.cursor).toBe(PIN_CURSOR);
+    fire(c, 'pointerup', 25, 5);
+    expect(c.style.cursor).toBe(PIN_CURSOR);
     // zoomed in, where a drag pans: the grab hand, and grabbing while dragging
     const p = centreOn(33.6, 42.0);
     fire(c, 'pointerenter', 5, 5);

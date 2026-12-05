@@ -183,6 +183,7 @@ export class WorldMapWindow {
     const s = d.screen();
     this.geo = clampWorldMapGeometry(saved, s.w, s.h);
 
+    this.dragging = false;
     this.build();
     const mapSize = this.mapSize();
     const view = new MapView({ mode: 'popout', vp: mapSize }, {

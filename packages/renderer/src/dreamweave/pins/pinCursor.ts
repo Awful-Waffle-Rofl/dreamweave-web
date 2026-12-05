@@ -31,6 +31,7 @@ export function setPinCursor(el: HTMLElement, on: boolean): void {
  */
 export function applyMapCursor(canvas: HTMLElement, o: { zoomed: boolean; dragging: boolean; pin: boolean; base: string }): void {
   setPinCursor(canvas, false);
-  canvas.style.cursor = o.dragging ? 'grabbing' : o.zoomed ? 'grab' : o.base;
-  if (o.pin && !o.zoomed && !o.dragging) setPinCursor(canvas, true);
+  // Grabbing only where a drag pans (zoomed); an unzoomed drag moves nothing, so the pin cursor stays through it.
+  canvas.style.cursor = o.zoomed ? (o.dragging ? 'grabbing' : 'grab') : o.base;
+  if (o.pin && !o.zoomed) setPinCursor(canvas, true);
 }

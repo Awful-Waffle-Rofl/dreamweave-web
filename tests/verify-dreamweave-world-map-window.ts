@@ -783,6 +783,24 @@ describe('world pins on the pop-out map', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
+  it('closing the window mid-drag does not leave the next open on grabbing', async () => {
+    const f = fx = fixture({ pinCursor: () => true });
+    f.win.open();
+    await settle();
+    let view = f.win.mapView!;
+    view.setView({ cx: 1020, cy: 1020, s: 8, locked: false });
+    const ev = (type: string, x: number): void => { view.canvas.dispatchEvent(new domWindow.MouseEvent(type, { clientX: x, clientY: 200, bubbles: true })); };
+    ev('pointerdown', 300); ev('pointermove', 310);
+    expect(view.canvas.style.cursor).toBe('grabbing');
+    f.win.close();
+    f.win.open();
+    await settle();
+    view = f.win.mapView!;
+    view.setView({ cx: 1020, cy: 1020, s: 8, locked: false });
+    view.canvas.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(view.canvas.style.cursor).toBe('grab');
+  });
+
   it('draws the host\'s pins at open and takes new ones through setPins', async () => {
     const pin = { cell: coordsToCell(33.6, 42.0), color: '#ff4a4a', label: 'Camp' };
     const f = fx = fixture({ pins: () => [pin] });
