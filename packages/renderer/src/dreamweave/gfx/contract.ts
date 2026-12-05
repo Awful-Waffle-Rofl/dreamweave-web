@@ -44,6 +44,8 @@ export interface GfxEffects {
   clouds: boolean;
   /** Sky detail: 1.5x moons with a clean, detailed disc, and smooth dithered sampling of the day dome (skydetail/index.ts). */
   skydetail: boolean;
+  /** Sunset: a glow on the day dome toward the sun at dusk and dawn, coloured from the live retail sun, fog and ambient (sunset/index.ts). */
+  sunset: boolean;
   /**
    * Enhanced water, Low: water texture flow and a subtle sky tint by view angle (water/index.ts). The three water
    * flags imply downward: waterdetail implies water and watermirror implies both (water/contract.ts waterLevel).
@@ -65,7 +67,7 @@ export interface GfxEffects {
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
-  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
+  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false, sunset: false,
   water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false,
 });
 

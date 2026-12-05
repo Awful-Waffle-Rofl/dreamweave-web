@@ -7,31 +7,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import {
   clearSkyLayer, SKY_LAYER_ORDER, setSkyLayer, skyLayerIds, type SkyLayer, type SkyLayerId,
 } from '../packages/renderer/src/dreamweave/gfx/skydetail/patchStack.js';
 import { compileWith, programSim } from './_harness/programSim.js';
-
-type SkyMat = THREE.MeshLambertMaterial & { map: THREE.DataTexture };
-
-/** A retail-lit sky material as SkyboxRenderer builds one (same construction as the skydetail test). */
-function skyMaterial(map: THREE.DataTexture, opts: { base?: boolean } = {}): SkyMat {
-  const m = new THREE.MeshLambertMaterial({
-    map, transparent: false, depthWrite: false, depthTest: false,
-    ...(opts.base ? { blending: THREE.NormalBlending } : {
-      blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
-    }),
-  });
-  applyRetailLighting(m, 'sky');
-  return m as SkyMat;
-}
-
-function dataTex(w: number, h: number): THREE.DataTexture {
-  const t = new THREE.DataTexture(new Uint8Array(w * h * 4), w, h);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
+import { dataTex, skyMaterial } from './_harness/skyMaterials.js';
 
 /** A fake layer: appends `// <tag>` before `void main() {`, with the uniform `dw<tag>`. */
 function fake(id: SkyLayerId, tag: string, over: Partial<SkyLayer> = {}): SkyLayer & { errors: unknown[] } {
