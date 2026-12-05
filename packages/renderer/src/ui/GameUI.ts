@@ -258,7 +258,7 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
-import { pinsHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
+import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
@@ -28863,6 +28863,7 @@ export class GameUI {
       keyboardHiddenActions(new Set([
         ...hiddenBy(FEATURE_KEYBIND_ACTIONS, this.eraUnsupported),
         ...pinsHiddenKeybindActions(isDreamWeave()), // DreamWeave world pins: no command without the feature
+        ...questTrackerHiddenKeybindActions(isDreamWeave()), // the quest tracker overlay and log: DreamWeave windows, same rule
         ...worldMapHiddenKeybindActions(isDreamWeave()), // the pop-out World Map is a DreamWeave window: same rule
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),

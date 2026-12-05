@@ -243,12 +243,12 @@ import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
-import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
+import { PINS_PANEL_ROOT_ID, PinsPanel } from './dreamweave/pins/PinsPanel.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
-import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
@@ -265,6 +265,10 @@ import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTou
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
+import { QuestTrackerPanel } from './dreamweave/quests/QuestTrackerPanel.js';
+import { QuestLogPanel } from './dreamweave/quests/QuestLogPanel.js';
+import { buildTrackerView, openWikiUrl, parseTrackerUi } from './dreamweave/quests/questTrackerPanelModel.js';
+import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
@@ -6869,6 +6873,7 @@ async function main() {
     if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
+    questTrackerPanel.endSession(); questLogPanel.endSession();
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
@@ -9796,6 +9801,34 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   const questTrackerSession = wireQuestTrackerSession(questTrackerFeed, isDreamWeave);
+  // The tracker overlay and the quest log (dreamweave/quests): DOM windows on the page, DreamWeave only. Their window positions and
+  // the overlay's closed/collapsed choice are saved per character under the same scope as the Pins panel.
+  const questUiKey = (): string => `dw-quest-tracker-ui:${pinsPanelScope}`;
+  const savedWindowPos = (id: number): { x: number; y: number } | null => {
+    const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[id];
+    return s && typeof s.x === 'number' && typeof s.y === 'number' ? { x: s.x, y: s.y } : null;
+  };
+  const questLogPanel = new QuestLogPanel(document, document.body, {
+    requestPage: (page) => questTrackerFeed.log(page),
+    track: (id) => { questTrackerFeed.track(id); questTrackerPanel.reveal(); },
+    random: () => { questTrackerFeed.random(); questTrackerPanel.reveal(); },
+    loadPosition: () => savedWindowPos(QUEST_LOG_WINDOW_ID),
+    savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_LOG_WINDOW_ID, p),
+    isDisabled: () => questTrackerStore.disabled,
+  });
+  const questTrackerPanel = new QuestTrackerPanel(document, document.body, {
+    untrack: () => { questTrackerFeed.untrack(); },
+    random: () => { questTrackerFeed.random(); },
+    openLog: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
+    openUrl: (url) => { openWikiUrl(url, window); },
+    // Under the radar and under an open Pins panel (both sit at the right edge), whichever is lower.
+    dockBottom: () => Math.max(document.getElementById('hud-radar')?.getBoundingClientRect().bottom ?? 0, document.getElementById(PINS_PANEL_ROOT_ID)?.getBoundingClientRect().bottom ?? 0),
+    loadPosition: () => savedWindowPos(QUEST_TRACKER_WINDOW_ID),
+    savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_TRACKER_WINDOW_ID, p),
+    loadUi: () => parseTrackerUi(pageStorage('local').getItem(questUiKey())),
+    saveUi: (s) => { try { pageStorage('local').setItem(questUiKey(), JSON.stringify(s)); } catch { /* storage disabled: the choice lasts the session */ } },
+    isDisabled: () => questTrackerStore.disabled,
+  });
   aceConnection.on((e) => { if (e.type === 'disconnected') questTrackerSession.onEvent(e as { type: string }); });
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') pinsSession?.onConnectionEvent(e as { type: string }); });
   // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
@@ -21129,6 +21162,9 @@ async function main() {
   };
   const actionHost: ActionHost = {
     togglePinsPanel: () => { getPinsPanel()?.toggle(); },
+    // DreamWeave quest tracker: the overlay and the log (nothing is bound outside the edition).
+    toggleQuestTracker: () => { if (isDreamWeave()) questTrackerPanel.toggle(); },
+    toggleQuestLog: () => { if (isDreamWeave()) questLogPanel.toggle(); },
     pinSelectedTarget: () => {
       if (!isDreamWeave() || !pinsSession) return;
       const feed = pinsSession.feed;
@@ -22836,6 +22872,12 @@ async function main() {
         feedPinRadar(gameUI.hudState.radarDots, pinRadarFeed);
         if (pinsPanel?.isOpen && pinsSession) {
           pinsPanel.update(performance.now(), pinsSession.store.version, pinsPanelBuild);
+        }
+        if (isDreamWeave()) {
+          const qNow = performance.now();
+          const qRev = questTrackerStore.revision;
+          questTrackerPanel.update(qNow, qRev, () => buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()));
+          questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled);
         }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
