@@ -1,0 +1,282 @@
+/**
+ * MOVE.strafe-turn-backward - Z (SideStepLeft), D (TurnRight), X (WalkBackwards)
+ * pressed in that order and held is a fast strafe in a STRAIGHT LINE in retail:
+ * the heading does not change. So is C, A, X.
+ *
+ * Why: CMotionTable::GetObjectSequence @ 00522860 pushes the sidestep substate
+ * a backward step displaces onto the modifier list (MotionState::
+ * add_modifier_no_check @ 00525ff0, at the head), and re_modify @ 005222e0 then
+ * takes the state's CURRENT head on each pass, which is the sidestep again. The
+ * sidestep's velocity is combined twice and the turn modifier is never
+ * re-combined: the sequence's omega is 0 while TurnRight is still held.
+ * CSequence::apply_physics @ 00524ab0 turns the body by that omega, so the
+ * heading holds. MotionTableState models the table; CameraController's keyboard
+ * turn takes its rate from the table state's omega (localTurnOmega).
+ *
+ * X, Z, D (the backward step first) keeps the turn: retail's own capture of it
+ * (sweep-triple-XZD-run) ends at heading 311.71.
+ *
+ * The dat block runs against the human motion table from the portal DAT; the
+ * fallback block (no motion table) needs no dats.
+ */
+import { beforeAll, describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import * as THREE from 'three';
+import type { MotionTable } from '@ac/dat-parser';
+import { CombatMode } from '@ac/shared';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { MotionTableState } from '../packages/renderer/src/animation/MotionTableState.js';
+import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
+import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
+import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
+import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
+import { KeybindRegistry } from '../packages/renderer/src/input/KeybindRegistry.js';
+import { DEFAULT_KEYBINDS, MOVEMENT_CANONICAL, activeInputMaps } from '../packages/renderer/src/input/KeybindDefaults.js';
+import { localSequenceStep, localTurnOmega } from '../packages/renderer/src/player/LocalSequenceStep.js';
+
+const PEACE = 0x8000003d;
+const RUN_RATE = 1.635;
+const FRAME = 1 / 60;
+const haveDat = existsSync(DAT_PATHS.portal);
+
+/** The dat's turn omega at speed 1: TurnRight is -1.5 rad/s about the vertical axis. */
+const TURN_OMEGA = 1.5;
+
+describe.skipIf(!haveDat)('MotionTableState: Z, D, X drops the turn and doubles the sidestep (GetObjectSequence / re_modify)', () => {
+  let table: MotionTable;
+  beforeAll(async () => {
+    const { MotionTable: MT, DatReader } = await import('@ac/dat-parser');
+    table = new MT(new DatReader(openDat(DAT_PATHS.portal).getFileData(0x09000001)!));
+  });
+  const make = () => {
+    const st = new MotionTableState(table, () => PEACE, () => undefined);
+    st.reset(MotionCommand.Ready);
+    return st;
+  };
+  const adj = (motion: number, running: boolean) => MotionManager.adjustMotion(motion, 1, running, RUN_RATE);
+  const press = (st: MotionTableState, motion: number, running: boolean) => { const a = adj(motion, running); st.doMotion(a.motion, a.speed); };
+
+  for (const running of [true, false]) {
+    const label = running ? 'run' : 'walk';
+    for (const [name, side, turn] of [['Z, D, X', MotionCommand.SideStepLeft, MotionCommand.TurnRight], ['C, A, X', MotionCommand.SideStepRight, MotionCommand.TurnLeft]] as const) {
+      it(`${name} (${label}): omega 0, the sidestep velocity counted twice, the turn still in the modifier list`, () => {
+        // The sidestep as ONE modifier of a backward step (X first, then the sidestep): its velocity once.
+        const ref = make();
+        press(ref, MotionCommand.WalkBackwards, running);
+        press(ref, side, running);
+        const once = ref.velocity.x;
+        expect(Math.abs(once)).toBeGreaterThan(0.5);
+
+        const st = make();
+        press(st, side, running);
+        expect(st.velocity.x).toBeCloseTo(0, 6); // the sidestep substate's cycle carries no velocity: it moves by its frames
+        press(st, turn, running);
+        expect(Math.abs(st.omega.z)).toBeCloseTo(TURN_OMEGA * (running ? 1.5 : 1), 5); // both held: the turn turns
+        press(st, MotionCommand.WalkBackwards, running);
+        expect(st.substate).toBe(MotionCommand.WalkForward);
+        // The turn is still HELD (in the list) but contributes nothing.
+        expect(st.modifiers.map((m) => m.motion)).toEqual([MotionCommand.SideStepRight, MotionCommand.TurnRight]);
+        expect(st.omega.z).toBe(0);
+        expect(st.velocity.x).toBeCloseTo(2 * once, 5);
+      });
+    }
+
+    it(`X, Z, D (${label}): the turn keeps its omega (retail's sweep-triple-XZD turns)`, () => {
+      const st = make();
+      press(st, MotionCommand.WalkBackwards, running);
+      press(st, MotionCommand.SideStepLeft, running);
+      press(st, MotionCommand.TurnRight, running);
+      expect(st.omega.z).toBeCloseTo(-TURN_OMEGA * (running ? 1.5 : 1), 5);
+    });
+
+    it(`plain D (${label}): omega ${(-TURN_OMEGA * (running ? 1.5 : 1)).toFixed(2)} rad/s, plain A the mirror`, () => {
+      const d = make();
+      press(d, MotionCommand.TurnRight, running);
+      expect(d.omega.z).toBeCloseTo(-TURN_OMEGA * (running ? 1.5 : 1), 5);
+      const a = make();
+      press(a, MotionCommand.TurnLeft, running);
+      expect(a.omega.z).toBeCloseTo(TURN_OMEGA * (running ? 1.5 : 1), 5);
+    });
+  }
+});
+
+describe.skipIf(!haveDat)('the local player\'s heading follows the motion table\'s omega (CameraController.turnOmega <- localTurnOmega)', () => {
+  const rig = (wired = true) => {
+    const mm = new MotionManager(openDat(DAT_PATHS.portal));
+    mm.loadMotionTable(0x09000001);
+    mm.setDefaultStance(1);
+    const anim = new CharacterAnimController(mm);
+    anim.runRate = RUN_RATE;
+    const cam = new CameraController(new THREE.PerspectiveCamera());
+    cam.runRate = RUN_RATE;
+    cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
+    if (wired) cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
+    const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
+    keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
+    cam.keyTranslator = (code: string) => { const id = keys.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
+    // The main loop's order: CameraController.update, then CharacterAnimController.update.
+    const tick = (n = 1) => { for (let i = 0; i < n; i++) { cam.update(FRAME); anim.update(FRAME, cam); } };
+    return { mm, anim, cam, tick };
+  };
+  const deg = (rad: number) => (rad * 180) / Math.PI;
+
+  it('Z, D, X held: a fast strafe at a constant heading (the turn is held but dropped by the table)', () => {
+    const { cam, tick, mm } = rig();
+    cam.handleKeyDown('KeyZ', false, false); tick(10);
+    cam.handleKeyDown('KeyD', false, false); tick(10);
+    cam.handleKeyDown('KeyX', false, false); tick(3);
+    // Past the key-presses' own few frames of D turning, the heading stops.
+    const settled = cam.playerYaw;
+    tick(120);
+    expect(cam.isTurningRight).toBe(true); // the key is still down
+    expect(cam.playerYaw).toBeCloseTo(settled, 9);
+    expect(mm.motionTableState!.omega.z).toBe(0);
+    expect(Math.abs(mm.motionTableState!.velocity.x)).toBeGreaterThan(2); // and it is strafing fast
+  });
+
+  it('C, A, X held: likewise a constant heading', () => {
+    const { cam, tick } = rig();
+    cam.handleKeyDown('KeyC', false, false); tick(10);
+    cam.handleKeyDown('KeyA', false, false); tick(10);
+    cam.handleKeyDown('KeyX', false, false); tick(3);
+    const settled = cam.playerYaw;
+    tick(120);
+    expect(cam.isTurningLeft).toBe(true);
+    expect(cam.playerYaw).toBeCloseTo(settled, 9);
+  });
+
+  it('X, Z, D held (the backward step first): the turn keeps turning, at the run turn rate', () => {
+    const { cam, tick } = rig();
+    cam.handleKeyDown('KeyX', false, false); tick(10);
+    cam.handleKeyDown('KeyZ', false, false); tick(10);
+    cam.handleKeyDown('KeyD', false, false); tick(5);
+    const before = cam.playerYaw;
+    tick(60);
+    expect(deg(cam.playerYaw - before)).toBeCloseTo(deg(TURN_OMEGA * 1.5), 1); // 1 s of turning, 128.9 deg
+  });
+
+  it('plain D then A: the same rate as the constant (1.5 rad/s walking, x1.5 running), both directions', () => {
+    for (const [shift, rate] of [[false, TURN_OMEGA * 1.5], [true, TURN_OMEGA]] as const) {
+      const { cam, tick } = rig();
+      if (shift) cam.handleKeyDown('ShiftLeft', false, false);
+      cam.handleKeyDown('KeyD', false, false); tick(3);
+      const d0 = cam.playerYaw; tick(60);
+      expect(cam.playerYaw - d0).toBeCloseTo(rate, 6);
+      cam.handleKeyUp('KeyD'); tick(3);
+      cam.handleKeyDown('KeyA', false, false); tick(3);
+      const a0 = cam.playerYaw; tick(60);
+      expect(cam.playerYaw - a0).toBeCloseTo(-rate, 6);
+    }
+  });
+
+  it('no frame of lag: a turn tap turns exactly its held frames, and the frame X goes down already turns nothing', () => {
+    const { cam, tick } = rig();
+    tick(2); // the controller builds the table state on its first update
+    const y0 = cam.playerYaw;
+    cam.handleKeyDown('KeyD', false, false);
+    tick(30);
+    cam.handleKeyUp('KeyD');
+    tick(10);
+    // Retail's key handler puts the command into the motion table before the same frame's update; localTurnOmega's
+    // syncTable does the same for our controller, which updates after the camera.
+    expect(cam.playerYaw - y0).toBeCloseTo(TURN_OMEGA * 1.5 * 30 * FRAME, 6);
+
+    const z = rig();
+    z.cam.handleKeyDown('KeyZ', false, false); z.tick(10);
+    z.cam.handleKeyDown('KeyD', false, false); z.tick(10);
+    const before = z.cam.playerYaw;
+    z.cam.handleKeyDown('KeyX', false, false); z.tick(1);
+    expect(z.cam.playerYaw).toBeCloseTo(before, 9);
+  });
+
+  it('without a motion table state (nothing wired) the constant rate stays: Z, D, X still turns', () => {
+    const { cam, tick } = rig(false);
+    cam.handleKeyDown('KeyZ', false, false); tick(10);
+    cam.handleKeyDown('KeyD', false, false); tick(10);
+    cam.handleKeyDown('KeyX', false, false); tick(3);
+    const settled = cam.playerYaw;
+    tick(60);
+    expect(cam.playerYaw - settled).toBeCloseTo(TURN_OMEGA * 1.5, 6);
+  });
+});
+
+describe.skipIf(!haveDat)('every press order of W, Z, D: what the motion table does to the heading (a MODEL pin, not a retail capture)', () => {
+  // Heading rate (rad/s, + = right) over 30 frames after each key goes down and after each goes up, in press order, run.
+  // These are what MotionTableState (GetObjectSequence @ 00522860 / re_modify @ 005222e0 / StopSequenceMotion @ 00522fc0 as
+  // written) gives; retail's own capture holds only the order W, Z, D (sweep-triple-W?? and X?? orders). A row that
+  // disagrees with a future retail capture of that order means the model has a gap: change the row with the model, not
+  // the other way round. R = the rate of one held run turn (2.25).
+  const R = TURN_OMEGA * 1.5;
+  const ORDERS: Array<[string[], number[], number[]]> = [
+    // [press order, rate after each press, rate after each release (in press order)]
+    [['KeyW', 'KeyZ', 'KeyD'], [0, 0, R], [R, R, 0]],
+    [['KeyW', 'KeyD', 'KeyZ'], [0, R, R], [2 * R, R, 0]], // W up: the turn doubles; D up: the turn goes on with no turn key
+    [['KeyD', 'KeyW', 'KeyZ'], [R, R, R], [0, 0, 0]],
+    [['KeyD', 'KeyZ', 'KeyW'], [R, R, 2 * R], [R, R, 0]], // W down: the turn doubles; D and Z up: the turn goes on with no turn key
+    [['KeyZ', 'KeyD', 'KeyW'], [0, R, 0], [0, -R, 0]], // W down: the turn is dropped (the trigger case); D up: the body turns LEFT
+    [['KeyZ', 'KeyW', 'KeyD'], [0, 0, R], [R, R, 0]],
+  ];
+  for (const [order, down, up] of ORDERS) {
+    it(`${order.map((k) => k[3]).join(', ')}: rate after each press ${down.join(' / ')}, after each release ${up.join(' / ')}`, () => {
+      const mm = new MotionManager(openDat(DAT_PATHS.portal));
+      mm.loadMotionTable(0x09000001);
+      mm.setDefaultStance(1);
+      const anim = new CharacterAnimController(mm);
+      anim.runRate = RUN_RATE;
+      const cam = new CameraController(new THREE.PerspectiveCamera());
+      cam.runRate = RUN_RATE;
+      cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
+      cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
+      const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
+      keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
+      cam.keyTranslator = (code: string) => { const id = keys.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
+      const tick = (n: number) => { for (let i = 0; i < n; i++) { cam.update(FRAME); anim.update(FRAME, cam); } };
+      const rate = () => { const y = cam.playerYaw; tick(30); return (cam.playerYaw - y) / (30 * FRAME); };
+      tick(2);
+      const gotDown: number[] = [];
+      const gotUp: number[] = [];
+      for (const k of order) { cam.handleKeyDown(k, false, false); tick(3); gotDown.push(rate()); }
+      for (const k of order) { cam.handleKeyUp(k); tick(3); gotUp.push(rate()); }
+      down.forEach((v, i) => expect(gotDown[i], `press ${i + 1}`).toBeCloseTo(v, 3));
+      up.forEach((v, i) => expect(gotUp[i], `release ${i + 1}`).toBeCloseTo(v, 3));
+    });
+  }
+});
+
+describe.skipIf(!haveDat)('a posture or state emote refuses the turn (GetObjectSequence @ 00522860: the substate cycle has bitfield & 1)', () => {
+  for (const [name, motion] of [['Crouch', MotionCommand.Crouch], ['Sitting', MotionCommand.Sitting], ['Sleeping', MotionCommand.Sleeping], ['a state emote (ShakeFistState)', MotionCommand.ShakeFistState]] as const) {
+    it(`${name} + D / A: the heading does not change`, () => {
+      const mm = new MotionManager(openDat(DAT_PATHS.portal));
+      mm.loadMotionTable(0x09000001);
+      mm.setDefaultStance(1);
+      const anim = new CharacterAnimController(mm);
+      anim.runRate = RUN_RATE;
+      const cam = new CameraController(new THREE.PerspectiveCamera());
+      cam.runRate = RUN_RATE;
+      cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
+      const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
+      keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
+      cam.keyTranslator = (code: string) => { const id = keys.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
+      cam.update(FRAME); anim.update(FRAME, cam);
+      expect(mm.motionTableState!.doMotion(motion >>> 0, 1)).toBe(true);
+      const y0 = cam.playerYaw;
+      for (const key of ['KeyD', 'KeyA']) {
+        cam.handleKeyDown(key, false, false);
+        for (let i = 0; i < 60; i++) { cam.update(FRAME); anim.update(FRAME, cam); }
+        cam.handleKeyUp(key);
+      }
+      expect(mm.motionTableState!.substate >>> 0).toBe(motion >>> 0);
+      expect(mm.motionTableState!.omega.z).toBe(0);
+      expect(cam.playerYaw).toBe(y0);
+    });
+  }
+});
+
+describe('localTurnOmega', () => {
+  it('is null with no table state, and in the air', () => {
+    expect(localTurnOmega({ motionTableState: null } as never, false, true)).toBeNull();
+    const state = { physics: () => ({ velocity: { x: 0, y: 0, z: 0 }, omega: { x: 0, y: 0, z: -2.25 } }) };
+    expect(localTurnOmega({ motionTableState: state } as never, false, true)).toBe(-2.25);
+    expect(localTurnOmega({ motionTableState: state } as never, true, true)).toBeNull();
+  });
+});

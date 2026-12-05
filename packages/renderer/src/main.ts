@@ -333,7 +333,7 @@ import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopC
 import { GameLoop } from './GameLoop.js';
 import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed as motionMaxSpeed } from './world/RemoteMotion.js';
-import { localSequenceStep } from './player/LocalSequenceStep.js';
+import { localSequenceStep, localTurnOmega } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
 import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
@@ -20453,6 +20453,7 @@ async function main() {
                       const step = localSequenceStep(sequenced, dt, st, playerModel?.scale.z ?? 1);
                       return step && playerMoveToDrive ? { x: 0, y: 0 } : step;
                     };
+                    cameraController.turnOmega = (turnKeyHeld) => localTurnOmega(sequenced.motionManager, (animController?.airborne ?? false) || (animController?.dead ?? false), turnKeyHeld, () => animController?.update(0, cameraController));
                     cameraController.rootMotion = (st) => {
                       const pm = sequenced.motionManager;
                       const table = pm.activeMotionTable;

@@ -20,9 +20,10 @@
  * 7.45 m in retail, 13.2 m when the body moved at the run cycle's averaged
  * velocity from the first frame.
  *
- * Heading stays with CameraController (the turn rate there matches the
- * capture); the sequence's omega is left out so the offset is pure
- * translation in the player's frame.
+ * Heading stays with CameraController (its keyboard turn takes the rate from
+ * the motion table's omega, localTurnOmega below); the sequence's omega is
+ * left out of the step so the offset is pure translation in the player's
+ * frame.
  */
 import type { SequenceMotion } from '../animation/SequenceFrame.js';
 import { identityFrame } from '../animation/SequenceFrame.js';
@@ -56,4 +57,40 @@ export function localSequenceStep(body: SequencedBody, dt: number, st: Interpret
   const motion: SequenceMotion = { frame: identityFrame(), velocity: physics.velocity, omega: { x: 0, y: 0, z: 0 } };
   body.update(dt, motion);
   return { x: motion.frame.origin.x * scale, y: motion.frame.origin.y * scale };
+}
+
+/**
+ * The local player's keyboard turn rate, rad/s about the vertical axis in the
+ * motion table's sign (TurnRight is negative), from the sequence omega the
+ * motion table's own state holds - or null when there is no table state to
+ * ask (no motion table loaded yet) or the controller is not following the
+ * keys (`suspended`: in the air or dead).
+ *
+ * Retail turns the body by the sequence's omega: CSequence::apply_physics
+ * @ 00524ab0 rotates the offset frame by omega * quantum on every
+ * UpdatePositionInternal @ 00512c30. The table state is the record of which
+ * held turns the motion table kept: a turn pressed after a sidestep that a
+ * backward step then demoted to a modifier is dropped by re_modify @ 005222e0
+ * (MotionTableState), so Z, D, X held is a straight fast strafe in retail,
+ * where a constant-rate turn would go on turning.
+ *
+ * `syncTable` brings the table up to the keys held right now (when a turn is
+ * at stake: `turnKeyHeld`, or the table still turns) before it is read (the controller's own update with no time passing): retail's key
+ * handler runs the motion command into the table at once, before the same
+ * frame's UpdatePositionInternal, while our controller updates after the
+ * camera, so without it every turn would start a frame late (about 2 degrees
+ * at the run turn rate, measured against the retail sweep).
+ *
+ * In the air, and dead, the keys are not read (CharacterAnimController returns
+ * before them), so the table state does not follow them and its last omega
+ * would go on for good; the held key's constant rate stays in charge there.
+ */
+export function localTurnOmega(mm: MotionManager, suspended: boolean, turnKeyHeld: boolean, syncTable?: () => void): number | null {
+  if (suspended) return null;
+  // The table is brought up to date only when a turn is at stake (a turn key
+  // is down, or the table still turns): any other frame leaves the
+  // controller's own update order, and the sequence step's timing, alone.
+  if (turnKeyHeld || (mm.motionTableState?.omega.z ?? 0) !== 0) syncTable?.();
+  const state = mm.motionTableState;
+  return state ? state.physics().omega.z : null;
 }
