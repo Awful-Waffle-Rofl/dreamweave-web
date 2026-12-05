@@ -258,7 +258,7 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
-import { pinsHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
+import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
@@ -2661,6 +2661,8 @@ export class GameUI {
     active: () => !!this.pinsMap?.active(),
     entries: () => this.pinsMap?.entries() ?? [],
     version: () => this.pinsMap?.version() ?? 0,
+    questPin: () => this.pinsMap?.questPin?.() ?? null,
+    questPinVersion: () => this.pinsMap?.questPinVersion?.() ?? 0,
   };
   /** DreamWeave world pins: the pins the enhanced map draws now; main.ts passes a new list when the pin store changes. */
   private mapPinsNow: readonly MapPin[] = [];
@@ -6888,6 +6890,13 @@ export class GameUI {
     this.playUISound(Sound.UI_EnterPortal);
     this.callbacks.onTeleportInProgressChanged?.(true);
     this.startTeleportLoop();
+    // BeginTeleportAnimation hides the SmartBox at once. With no world frame on the canvas (a login) the page's
+    // #111 is all that shows until the loop's next pass mounts the overlay, so mount it now, once; that pass's
+    // tunnelShown then skips its own mount. A pinned still mounts on its own pass, at the pinned time.
+    if (!this.pinningPortalSpace && this.portalSpaceOverlay === null && this.uiHost?.worldFramePresented?.() === false) {
+      this.mountPortalSpaceTunnel();
+      this.tunnelMountedAhead = this.portalSpaceOverlay !== null;
+    }
   }
 
   // ── The logoff fade (session/LogoutFlow.ts) ──
@@ -6952,6 +6961,10 @@ export class GameUI {
   get portalSpaceState(): TeleportAnimState { return this.teleportAnim.state; }
 
   private teleportAnim = new TeleportAnimation();
+  /** pinPortalSpace is inside showPortalSpace: no mount ahead of the loop's pass (the still mounts at the pinned time). */
+  private pinningPortalSpace = false;
+  /** showPortalSpace mounted the overlay itself (a login's tunnel): the pass that reports tunnelShown must not mount again. */
+  private tunnelMountedAhead = false;
   /** Seconds clock for the teleport animation (performance.now; pinned only by pinPortalSpace). */
   private portalClock: () => number = () => performance.now() / 1000;
   private portalClockPinned = false;
@@ -6969,7 +6982,8 @@ export class GameUI {
     const base = 1000;
     this.teleportAnim = new TeleportAnimation(rand);
     this.portalClock = () => base;
-    this.showPortalSpace();
+    this.pinningPortalSpace = true;
+    try { this.showPortalSpace(); } finally { this.pinningPortalSpace = false; }
     this.portalClock = () => base + seconds;
     this.portalClockPinned = true;
   }
@@ -7016,7 +7030,10 @@ export class GameUI {
     // PERF.firefox-cover-compile-stall - an arrival's tunnel waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the world's GPU warm; a logoff's never.
     const holdForWarm = !this.logOffFadeRunning && (this.uiHost?.portalTunnelHold?.() ?? false);
     const f = this.teleportAnim.update(now, this.portalSpaceRenderer?.animFrame ?? 0, holdForWarm);
-    if (f.tunnelShown) this.mountPortalSpaceTunnel();
+    if (f.tunnelShown) {
+      if (this.tunnelMountedAhead && this.portalSpaceOverlay !== null) this.tunnelMountedAhead = false;
+      else this.mountPortalSpaceTunnel();
+    }
     if (f.postNotice) this.displayErrorText(PORTAL_SPACE_NOTICE);
     if (this.portalSpaceRenderer && f.tunnelVisible) {
       this.portalSpaceRenderer.setView(f.rollDeg, f.viewDistanceRatio);
@@ -7076,7 +7093,8 @@ export class GameUI {
         if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
       };
       psRenderer.startAnimation();
-      this.tunnelReveal.mount(overlay, psRenderer);
+      // No world frame on the canvas yet (a login): nothing to freeze under the overlay, so it shows at once.
+      this.tunnelReveal.mount(overlay, psRenderer, this.uiHost?.worldFramePresented?.() ?? true);
     } catch (err) {
       this.tunnelReveal.unmount();
       console.error('[AC] Portal space renderer failed:', err);
@@ -7087,6 +7105,7 @@ export class GameUI {
   }
 
   private unmountPortalSpaceTunnel(): void {
+    this.tunnelMountedAhead = false;
     this.tunnelReveal.unmount();
     if (this.portalSpaceRenderer) {
       this.portalSpaceRenderer.dispose();
@@ -25838,18 +25857,22 @@ export class GameUI {
 
   private pinMapOn: boolean | null = null;
   private pinMapVersion = -1;
+  private questPinMapVersion = -1;
   /** DreamWeave pins: re-draws the map's pin icons when the store changed (or `force`), removes them when the feature is off. Cheap when the map is closed. */
   refreshPinMapIcons(force = false): void {
     const box = this.mapPlayerMarker?.parentElement;
     if (!box || !isDreamWeave() || !this.pinsMap) return;
     const on = this.pinsMap.active();
     const version = this.pinsMap.version();
-    if (!force && on === this.pinMapOn && version === this.pinMapVersion) return;
+    const qVersion = this.pinsMap.questPinVersion?.() ?? 0;
+    if (!force && on === this.pinMapOn && version === this.pinMapVersion && qVersion === this.questPinMapVersion) return;
     this.pinMapOn = on;
     this.pinMapVersion = version;
-    if (!on) { clearPinMapIcons(box); return; }
+    this.questPinMapVersion = qVersion;
+    const questPin = this.pinsMap.questPin?.() ?? null;
+    if (!on && !questPin) { clearPinMapIcons(box); return; }
     const map = this.clientRules.mapPanel;
-    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(this.pinsMap.entries(), map.markerArea, map.placement));
+    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin));
   }
 
   /** The map picture missed a streamed file: load it again when files land (onStreamedFilesArrived). */
@@ -29087,6 +29110,7 @@ export class GameUI {
       keyboardHiddenActions(new Set([
         ...hiddenBy(FEATURE_KEYBIND_ACTIONS, this.eraUnsupported),
         ...pinsHiddenKeybindActions(isDreamWeave()), // DreamWeave world pins: no command without the feature
+        ...questTrackerHiddenKeybindActions(isDreamWeave()), // the quest tracker overlay and log: DreamWeave windows, same rule
         ...worldMapHiddenKeybindActions(isDreamWeave()), // the pop-out World Map is a DreamWeave window: same rule
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),

@@ -87,7 +87,7 @@ npx tsx tools/perf-lab.ts backlog check
 npx tsx tools/perf-lab.ts night --dry-run [--until 07:00] [--max-candidates N] [--runs-dir D]   # plan only, spawns nothing; lists the floor steps and their worst case
 npx tsx tools/perf-lab.ts night [--until 07:00] [--skip-wait-min 10] [--no-floors]             # LIVE (through perf-ab); builds missing A/A floors first
 npx tsx tools/perf-lab.ts report --night 2026-12-04      # the date the night STARTED (a night that starts 22:00 on the 4th and ends 07:00 on the 5th is 2026-12-04); writes ~/perf-lab/nights/<date>.md and .html
-npx tsx tools/perf-lab.ts ledger check <id|text> [--retry --why "<reason>"]   # exit 3 when shelved or rejected
+npx tsx tools/perf-lab.ts ledger check <id|text> [--retry --why "<reason>"]   # searches ledger.d and backlog.json: exit 3 when shelved or rejected, 4 when a backlog entry (idea/queued/done) already holds it, 64 when backlog.json is unreadable
 npx tsx tools/perf-lab.ts ledger decide <id> accepted|rejected|shelved --reason "<text>"
 ```
 
@@ -95,4 +95,4 @@ npx tsx tools/perf-lab.ts ledger decide <id> accepted|rejected|shelved --reason 
 
 **Waiting and time limits in the live tools** (`tools/lib/perf-preflight.ts`). A run that waits for the live-stack lock or the vitest lock logs it: a line when the wait starts (with the holder when known: the live-stack lock has a `<lock>.holder` sidecar, the vitest lock its `owner.json`), one every 60 s, and one on acquisition. Preflight logs a start line and one line per check with its duration. Every check has a hard time limit (20 s default, `checkTimeoutMs` per check) and the whole preflight is capped at 60 s; a check that hits its limit is an error naming the check (exit 2, never a pass) and its command is killed by process group. The Windows CPU reading is a fact for the record, so a hang there is logged but not an error. The locks are released on every path. `withLiveLock` waits for the vitest lock holding NO flock (so a waiting run never blocks the live-stack lock), then takes the flock, then tries the vitest lock once and goes round again if it lost the race; a lock wait that runs out is exit 10 (a skip, retried by the night), not an error. Detached children (the flock waiter, preflight commands) are killed when the runner exits or gets SIGINT/SIGTERM; a SIGKILL of the runner cannot be caught, and a `flock -w` waiter then lives until its wait times out.
 
-Exit codes: 0 ok, 3 check failed, 64 usage. A report card for a neutral or undecided run states `minDetectableMs`: neutral means no effect at or above that size, never no effect.
+Exit codes: 0 ok, 3 check failed, 4 already filed (`ledger check` only), 64 usage. A report card for a neutral or undecided run states `minDetectableMs`: neutral means no effect at or above that size, never no effect.

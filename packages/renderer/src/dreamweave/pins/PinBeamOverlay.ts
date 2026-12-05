@@ -13,6 +13,8 @@
 import * as THREE from 'three';
 import { nametagTextCanvas, nametagTextureFromCanvas, type NametagTextureFactory } from '../../scene/Nametags.js';
 import type { PinEntry } from './pinWire.js';
+import { QUEST_PIN_COLOR, QUEST_PIN_INDOOR_COLUMN, questPinDecision } from '../quests/questPin.js';
+import type { TrackerPin } from '../quests/questTracker.js';
 import { PIN_COLORS, beamPlacement, beamVisible, formatPinDistance, pinWorld, type Vec3 } from './pinPlacement.js';
 
 /** Height of a beam above its pin, metres. */
@@ -21,6 +23,8 @@ export const PIN_BEAM_HEIGHT = 400;
 export const PIN_LABEL_RANGE = 60;
 /** The pool: one entry per slot. */
 export const PIN_SLOT_COUNT = 5;
+/** The quest pin's indoor marker radius, metres. */
+const INDOOR_COLUMN_RADIUS = 0.15;
 /** Name of every beam mesh (top-level scene child). */
 export const PIN_BEAM_NAME = 'pin-beam';
 export const PIN_RING_NAME = 'pin-ring';
@@ -107,12 +111,17 @@ export const canvasPinLabelFactory: NametagTextureFactory = (text, css) => {
   return canvas ? nametagTextureFromCanvas(canvas) : null;
 };
 
+/** What a slot draws: any pin-shaped place (a player pin entry or the quest pin). */
+type PinPoint = Pick<PinEntry, 'cellId' | 'x' | 'y' | 'z' | 'label'>;
+
 interface Slot {
+  /** CSS colour of the beam and label. */
+  css: string;
   beam: THREE.Mesh;
   ring: THREE.Mesh;
   label: THREE.Sprite;
   /** Entry and world position last computed (the store hands out the same entry objects until it changes). */
-  entry: PinEntry | null;
+  entry: PinPoint | null;
   world: Vec3;
   /** What the label texture shows now. */
   text: string;
@@ -137,11 +146,11 @@ export class PinBeamOverlay {
     private readonly scene: THREE.Object3D,
     private readonly textures: NametagTextureFactory = canvasPinLabelFactory,
   ) {
-    for (let i = 0; i < PIN_SLOT_COUNT; i++) this.slots.push(this.makeSlot(i));
+    for (let i = 0; i < PIN_SLOT_COUNT; i++) this.slots.push(this.makeSlot(i, PIN_COLORS[i]));
+    this.slots.push(this.makeSlot(PIN_SLOT_COUNT, QUEST_PIN_COLOR));
   }
 
-  private makeSlot(i: number): Slot {
-    const css = PIN_COLORS[i];
+  private makeSlot(i: number, css: string): Slot {
     const mat = new THREE.MeshBasicMaterial({
       color: css, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending,
       depthTest: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
@@ -170,7 +179,7 @@ export class PinBeamOverlay {
       // Indoors the world draws in two passes (scene/IndoorView.ts): each object is a top-level child placed by its own position.
       o.userData.indoorAnchor = (out: THREE.Vector3) => out.copy(o.position);
     }
-    return { beam, ring, label, entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '' };
+    return { css, beam, ring, label, entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '' };
   }
 
   /** Beams currently drawn (tests). */
@@ -212,7 +221,41 @@ export class PinBeamOverlay {
     for (let i = 0; i < PIN_SLOT_COUNT; i++) if (live[i] === 0) this.hide(this.slots[i]);
   }
 
-  private place(s: Slot, e: PinEntry, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
+  /** The quest pin's slot (tests). */
+  get questSlotIndex(): number { return PIN_SLOT_COUNT; }
+
+  /**
+   * Each frame: the quest pin in its own pooled entry (gold; it never takes a player slot). `pin` is the EFFECTIVE pin (questPin.ts
+   * effectiveQuestPin: null when disabled, untracked, hidden by the player or in another realm). Mode Beam draws the tall beam
+   * like a player pin (outdoors only); IndoorMarker draws a ring, a short column and a label while the viewer is indoors in the
+   * pin's landblock; Unreachable draws nothing in the world. `viewerCellId` is the radar's viewer cell.
+   */
+  updateQuest(pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: THREE.PerspectiveCamera): void {
+    const s = this.slots[PIN_SLOT_COUNT];
+    const d = questPinDecision(pin, viewerIndoors, viewerCellId);
+    if (pin && d.beam) { this.place(s, pin, viewer, camera); return; }
+    if (pin && d.indoorMarker) { this.placeIndoor(s, pin, viewer, camera); return; }
+    this.hide(s);
+  }
+
+  /** Ring, a short column and the label at an indoor pin: always shown (no range gate), never far. */
+  private placeIndoor(s: Slot, e: PinPoint, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
+    if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
+    const p = beamPlacement(viewer, s.world, camera.far);
+    const cp = camera.position;
+    const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
+    (s.beam.material as THREE.Material).userData[PIN_FAR_DEPTH_KEY].value = 0;
+    s.beam.position.set(p.x, p.y, p.z);
+    s.beam.scale.set(INDOOR_COLUMN_RADIUS, QUEST_PIN_INDOOR_COLUMN / PIN_BEAM_HEIGHT, INDOOR_COLUMN_RADIUS);
+    this.show(s.beam, true);
+    s.ring.position.set(p.x, p.y + RING_LIFT, p.z);
+    this.show(s.ring, true);
+    const at = this.indoorAt;
+    at.x = p.x; at.y = p.y + QUEST_PIN_INDOOR_COLUMN - LABEL_LIFT; at.z = p.z; at.distance = p.distance;
+    this.label(s, e, at, camDist, true);
+  }
+
+  private place(s: Slot, e: PinPoint, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
     const p = beamPlacement(viewer, s.world, camera.far);
     const cp = camera.position;
@@ -234,8 +277,12 @@ export class PinBeamOverlay {
     }
   }
 
-  private label(s: Slot, e: PinEntry, p: { x: number; y: number; z: number; distance: number }, camDist: number): void {
-    const dist10 = Math.round(p.distance / 10) * 10;
+  /** Reused label anchor of the indoor marker (no per-frame object). */
+  private readonly indoorAt = { x: 0, y: 0, z: 0, distance: 0 };
+
+  /** `fine`: under 10 m the distance reads in whole metres (an indoor marker is close, "0 m" says nothing). */
+  private label(s: Slot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number, fine = false): void {
+    const dist10 = fine && p.distance < 10 ? Math.round(p.distance) : Math.round(p.distance / 10) * 10;
     const mat = s.label.material;
     if (dist10 !== s.labelDist10 || e.label !== s.labelName) {
       s.labelDist10 = dist10;
@@ -243,7 +290,7 @@ export class PinBeamOverlay {
       const d = formatPinDistance(dist10);
       const text = e.label ? `${e.label} ${d}` : d;
       if (text !== s.text) {
-        const t = this.textures(text, PIN_COLORS[e.slot - 1]);
+        const t = this.textures(text, s.css);
         if (!t) {
           // Cannot draw (no 2D canvas): show nothing rather than the previous text, and do not retry every frame
           // (the key above is already recorded, so the next try is when the text next changes).

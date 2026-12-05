@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
+import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { GfxObjDegradeInfo, type GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 import { LruMap } from '../utils/LruMap.js';
 import { inheritPartState } from './PartMaterialState.js';
@@ -172,6 +173,27 @@ export function selectDegradeLevel(
     }
   }
   return n - 1;
+}
+
+/**
+ * Whether a chain's levels can never be drawn by selectDegradeLevel's distance walk: the last level is INVALID
+ * (the walk falls through to it) and every other level is INVALID or a zero-range level (min = ideal = max = 0),
+ * whose threshold `ideal - (ideal - max) * bias` (bias >= 0) and `(ideal - min) * bias + ideal` (bias < 0) are
+ * 0 for every bias, so `d < threshold` is never true for d >= 0. The 17 placeholder parts of a human setup
+ * (GfxObj 0x010001EC, a 5 cm triangle) are the case: level 0 is zero-range, level 1 INVALID. This is the distance
+ * walk only: `forceLevel`, `disabled` (SmartBox::DisableDegrades, the Map View) and a NO_DEGRADE / other-scene part
+ * select level 0 anyway, which is why {@link DegradeLod.neverDrawn} also asks that every level draw nothing.
+ */
+export function chainNeverDraws(degrades: readonly GfxObjLOD[]): boolean {
+  const n = degrades.length;
+  if (n === 0) return false;
+  const invalid = (id: number): boolean => id === 0 || id === 0xffffffff;
+  if (!invalid(degrades[n - 1].gfxObjId)) return false;
+  for (let i = 0; i < n - 1; i++) {
+    const l = degrades[i];
+    if (!invalid(l.gfxObjId) && !(l.minDist === 0 && l.idealDist === 0 && l.maxDist === 0)) return false;
+  }
+  return true;
 }
 
 /**
@@ -579,6 +601,7 @@ export class DegradeLod {
   disabled = false;
 
   private chains = new LruMap<number, DegradeChain | null>(4096);
+  private neverDrawnMemo = new LruMap<number, boolean>(4096);
   private parts = new Set<PartEntry>();
   private fpsEma = 0;
 
@@ -680,8 +703,55 @@ export class DegradeLod {
     return chain;
   }
 
+  /**
+   * Whether a part built from `gfxObjId` can never draw at any distance (chainNeverDraws on its chain). False for a
+   * GfxObj with no chain or one whose files have not streamed in yet, so a part is only judged on a chain that was read.
+   */
+  neverDrawn(gfxObjId: number): boolean {
+    const known = this.neverDrawnMemo.get(gfxObjId);
+    if (known !== undefined) return known;
+    const missEpoch = datMissEpoch();
+    const chain = this.chainFor(gfxObjId);
+    let never = false;
+    if (chain && this.portal && chainNeverDraws(chain.degrades)) {
+      never = chain.levelIds.every((id) => id === INVALID_DID || this.drawsNothing(id));
+    }
+    // RELEASE.streaming-regression-gate: a GfxObj / Surface that missed is judged again next time.
+    if (noDatMissSince(missEpoch)) this.neverDrawnMemo.set(gfxObjId, never);
+    return never;
+  }
+
+  /**
+   * Whether a GfxObj draws nothing wherever it is shown: every surface it lists is Translucent (0x10) at translucency 1,
+   * so the material's opacity is 1 - 1 = 0 (MaterialFactory.surfaceMaterialState, no depth write). A GfxObj with no
+   * surface, or a file that is missing, is not judged invisible.
+   */
+  private drawsNothing(gfxObjId: number): boolean {
+    const data = this.portal?.getFileData(gfxObjId);
+    if (!data) return false;
+    try {
+      const gfx = new GfxObj(new DatReader(data));
+      if (gfx.surfaces.length === 0) return false;
+      for (const sid of gfx.surfaces) {
+        const sd = this.portal!.getFileData(sid);
+        if (!sd) return false;
+        const surface = Surface.read(new DatReader(sd));
+        if ((surface.type & SurfaceType.Translucent) === 0 || surface.translucency < 1) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Test/debug: seed `neverDrawn`'s answer for a GfxObj without a DAT. */
+  setNeverDrawn(gfxObjId: number, never: boolean | null): void {
+    if (never === null) this.neverDrawnMemo.delete(gfxObjId); else this.neverDrawnMemo.set(gfxObjId, never);
+  }
+
   /** Test/debug: seed a chain without a DAT. */
   setChain(gfxObjId: number, chain: DegradeChain | null): void {
+    this.neverDrawnMemo.delete(gfxObjId);
     this.chains.set(gfxObjId, chain);
   }
 
@@ -973,6 +1043,7 @@ export class DegradeLod {
     this.parts.clear();
     this.unresolved.clear();
     this.chains.clear();
+    this.neverDrawnMemo.clear();
     this.retryUnresolved = false;
   }
 

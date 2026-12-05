@@ -6,16 +6,18 @@
 import { DEFAULT_KEYBINDS } from './KeybindDefaults.js';
 import { KEYBIND_DEFAULTS_1999 } from './KeyMap1999.js';
 import { KeybindRegistry } from './KeybindRegistry.js';
-import { WORLD_MAP_ACTION } from './KeybindClientActions.js';
+import { QUEST_LOG_ACTION, QUEST_TRACKER_ACTION, WORLD_MAP_ACTION } from './KeybindClientActions.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 
 export type EraKeymap = 'eor' | 'ac1999';
 
 /** The built-in default bindings (actionId → up to 3 codes) for `keymap`. */
 export function keybindDefaultsFor(keymap: EraKeymap): Record<number, string[]> {
-  if (keymap === 'ac1999') return { ...KEYBIND_DEFAULTS_1999 };
-  // The DreamWeave edition's pop-out World Map (the command is hidden in the other editions).
-  return isDreamWeave() ? { ...DEFAULT_KEYBINDS, [WORLD_MAP_ACTION]: ['Ctrl+KeyM'] } : DEFAULT_KEYBINDS;
+  // The DreamWeave edition's own commands (hidden in the other editions): the pop-out World Map (Ctrl+M, end of retail only:
+  // 1999 has no map chord) and the quest tracker overlay and log (Ctrl+K, Ctrl+J: free in both era tables, checked 2026-12-05).
+  const dw: Record<number, string[]> = { [QUEST_TRACKER_ACTION]: ['Ctrl+KeyK'], [QUEST_LOG_ACTION]: ['Ctrl+KeyJ'] };
+  if (keymap === 'ac1999') return isDreamWeave() ? { ...KEYBIND_DEFAULTS_1999, ...dw } : { ...KEYBIND_DEFAULTS_1999 };
+  return isDreamWeave() ? { ...DEFAULT_KEYBINDS, [WORLD_MAP_ACTION]: ['Ctrl+KeyM'], ...dw } : DEFAULT_KEYBINDS;
 }
 
 /**

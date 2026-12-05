@@ -1,0 +1,529 @@
+/**
+ * DreamWeave quest tracker C3: the Quest Pin's render decisions (questPin.ts), its pooled beam entry (PinBeamOverlay.updateQuest),
+ * the gold radar dot, the map markers, the Pin show/hide toggle (QuestTrackerPanel) and the NPC hint (QuestMarkerOverlay).
+ */
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { loadDomWindow } from './_harness/dom.js';
+import type { TrackerPin, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
+import {
+  QUEST_PIN_COLOR, QUEST_PIN_UNREACHABLE_TEXT, QuestPinWatch, currentStepNpcWcid, effectiveQuestPin, npcHintGuids, parsePinHidden, questPinDecision, questPinLine,
+} from '../packages/renderer/src/dreamweave/quests/questPin.js';
+import { PIN_BEAM_NAME, PIN_SLOT_COUNT, PinBeamOverlay } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
+import { PIN_COLORS, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
+import type { PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
+import { appendPinRadarDots, appendQuestPinRadarDot, feedPinRadar } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
+import { MAP_MARKER_AREA } from '../packages/renderer/src/ui/MapMarkers.js';
+import { pinMapMarkers, renderPinMapIcons } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
+import { combineMapPins, pinsToMapPins, questMapPin } from '../packages/renderer/src/dreamweave/pins/pinMapView.js';
+import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
+import { pinWorldGate, type PinWorldGateInput } from '../packages/renderer/src/dreamweave/pins/pinViewer.js';
+import { PINS_PANEL_ROOT_ID, PinsPanel } from '../packages/renderer/src/dreamweave/pins/PinsPanel.js';
+import { PINS_PANEL_WIDTH, pinsPanelDefaultRight } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.js';
+import { QUEST_TRACKER_DOCK_RIGHT, QUEST_TRACKER_WIDTH, questDockBottom } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
+import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
+import { QuestTrackerPanel } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
+import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
+import { QUEST_MARKER_HINT_SCALE, addHintMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
+import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
+
+const OUTDOOR = 0xa9b40021;
+const INDOOR = 0xa9b40105;
+const DUNGEON_LB = 0xa9b4ffff;
+
+const qpin = (over: Partial<TrackerPin> = {}): TrackerPin => ({
+  mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 30, realmId: 0, label: 'Academy Greeter', place: '', ...over,
+});
+const quest = (over: Partial<TrackerQuest> = {}): TrackerQuest => ({
+  hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, tier: 1, currentStep: 0,
+  availableAtUnix: 0, questId: 'q', title: 'Q', wikiUrl: '', attribution: '', ...over,
+});
+const step = (over: Partial<TrackerStep> = {}): TrackerStep => ({ state: 'todo', optional: false, manual: false, counter: null, npcWcid: null, text: 's', ...over });
+const tstate = (pin: TrackerPin | null, q: Partial<TrackerQuest> = {}, steps: TrackerStep[] = [step({ state: 'current' })]): TrackerState =>
+  ({ quest: quest(q), steps, pin, serverNowUnix: 1000, skewSec: 0 });
+
+describe('questPinDecision: pin mode to render decisions', () => {
+  it('beam: beam outdoors only, dot on the map, radar except from an indoor viewer in another landblock', () => {
+    const p = qpin();
+    expect(questPinDecision(p, false, OUTDOOR)).toEqual({ beam: true, indoorMarker: false, radar: true, map: 'dot' });
+    expect(questPinDecision(p, true, INDOOR)).toEqual({ beam: false, indoorMarker: false, radar: true, map: 'dot' }); // same landblock, indoors
+    expect(questPinDecision(p, true, 0x12340105)).toEqual({ beam: false, indoorMarker: false, radar: false, map: 'dot' }); // indoors elsewhere
+  });
+  it('indoor marker: only while the viewer is indoors in the same landblock', () => {
+    const p = qpin({ mode: 'indoor', cellId: INDOOR });
+    expect(questPinDecision(p, true, INDOOR)).toMatchObject({ beam: false, indoorMarker: true, radar: true });
+    expect(questPinDecision(p, true, DUNGEON_LB)).toMatchObject({ indoorMarker: true, radar: true });
+    expect(questPinDecision(p, true, 0x12340105)).toMatchObject({ indoorMarker: false, radar: false });
+    expect(questPinDecision(p, false, OUTDOOR)).toMatchObject({ indoorMarker: false, radar: false });
+  });
+  it('unreachable: no world mesh, no radar dot, an X on the map when a position was sent', () => {
+    const p = qpin({ mode: 'unreachable' });
+    expect(questPinDecision(p, false, OUTDOOR)).toEqual({ beam: false, indoorMarker: false, radar: false, map: 'x' });
+    expect(questPinDecision(qpin({ mode: 'unreachable', cellId: 0 }), false, OUTDOOR).map).toBeNull();
+  });
+  it('no pin decides nothing', () => {
+    expect(questPinDecision(null, false, OUTDOOR)).toEqual({ beam: false, indoorMarker: false, radar: false, map: null });
+  });
+});
+
+describe('effectiveQuestPin and the pin line', () => {
+  it('is null when disabled, hidden, untracked, absent or in another realm', () => {
+    const p = qpin();
+    expect(effectiveQuestPin(tstate(p), false, false)).toBe(p);
+    expect(effectiveQuestPin(tstate(p), true, false)).toBeNull();
+    expect(effectiveQuestPin(tstate(p), false, true)).toBeNull();
+    expect(effectiveQuestPin(tstate(p, { hasQuest: false }), false, false)).toBeNull();
+    expect(effectiveQuestPin(tstate(null), false, false)).toBeNull();
+    expect(effectiveQuestPin(null, false, false)).toBeNull();
+    expect(effectiveQuestPin(tstate(qpin({ otherRealm: true })), false, false)).toBeNull();
+  });
+  it('the line says unreachable or names the pin, and does not follow the hide choice', () => {
+    expect(questPinLine(tstate(qpin({ mode: 'unreachable', label: '' })), false)).toEqual({ text: QUEST_PIN_UNREACHABLE_TEXT, unreachable: true });
+    // The server's reason is shown when it sent one.
+    expect(questPinLine(tstate(qpin({ mode: 'unreachable', label: 'Use a portal gem or recall' })), false)).toEqual({ text: 'Use a portal gem or recall', unreachable: true });
+    expect(questPinLine(tstate(qpin({ mode: 'unreachable', label: 'In another realm' })), false)?.text).toBe('In another realm');
+    expect(questPinLine(tstate(qpin()), false)).toEqual({ text: 'Pin: Academy Greeter', unreachable: false });
+    expect(questPinLine(tstate(null), false)).toBeNull();
+    expect(questPinLine(tstate(qpin()), true)).toBeNull();
+    expect(buildTrackerView(tstate(qpin({ mode: 'unreachable', label: '' })), false, 0).pinLine?.text).toBe('Not reachable from here');
+  });
+  it('the saved choice reads only "1" as hidden', () => {
+    expect([parsePinHidden('1'), parsePinHidden('0'), parsePinHidden(null), parsePinHidden('true')]).toEqual([true, false, false, false]);
+  });
+});
+
+describe('the quest pin beam pool entry', () => {
+  function setup() {
+    const scene = new THREE.Scene();
+    const overlay = new PinBeamOverlay(scene, (text) => ({ texture: new THREE.Texture(), width: 100, height: 50, text }) as never);
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    return { scene, overlay, camera };
+  }
+  const player = (slot: number): PinEntry => ({ slot, flags: 0, cellId: 0xa9b40001, x: 10 * slot, y: 20, z: 30, realmId: 0, label: 'P', place: '' });
+  const far = (pin: TrackerPin) => { const w = pinWorld(pin); return { x: w.x - 500, y: w.y, z: w.z }; };
+
+  it('uses its own pool entry (index 5, gold) and leaves player slots 0-4 alone', () => {
+    const { scene, overlay, camera } = setup();
+    const p = qpin();
+    const entries = [1, 2, 3, 4, 5].map(player);
+    overlay.update(entries, far(p), false, camera);
+    expect(overlay.visibleCount).toBe(5);
+    overlay.updateQuest(p, far(p), false, OUTDOOR, camera);
+    expect(overlay.visibleCount).toBe(6);
+    expect(PIN_SLOT_COUNT).toBe(5);
+    expect(overlay.questSlotIndex).toBe(5);
+    const q = overlay.beamOf(6)!;
+    expect(q.visible).toBe(true);
+    expect((q.material as THREE.MeshBasicMaterial).color.getHexString()).toBe(new THREE.Color(QUEST_PIN_COLOR).getHexString());
+    for (let slot = 1; slot <= 5; slot++) {
+      expect((overlay.beamOf(slot)!.material as THREE.MeshBasicMaterial).color.getHexString()).toBe(new THREE.Color(PIN_COLORS[slot - 1]).getHexString());
+      expect(overlay.beamOf(slot)!.visible).toBe(true);
+    }
+    expect(scene.children.filter((c) => c.name === PIN_BEAM_NAME && c.visible)).toHaveLength(6);
+    // A player-pin update never touches the quest entry, and the quest update never touches the players.
+    overlay.update([], far(p), false, camera);
+    expect(overlay.beamOf(6)!.visible).toBe(true);
+    expect(overlay.visibleCount).toBe(1);
+    overlay.update(entries, far(p), false, camera);
+    overlay.updateQuest(null, far(p), false, OUTDOOR, camera);
+    expect(overlay.beamOf(6)!.visible).toBe(false);
+    expect(overlay.visibleCount).toBe(5);
+  });
+
+  it('indoors the tall beam never draws; an IndoorMarker is a short column with a ring and a label', () => {
+    const { overlay, camera } = setup();
+    const beam = qpin();
+    overlay.updateQuest(beam, far(beam), true, INDOOR, camera);
+    expect(overlay.visibleCount).toBe(0);
+    const ind = qpin({ mode: 'indoor', cellId: INDOOR });
+    overlay.updateQuest(ind, far(ind), true, INDOOR, camera);
+    expect(overlay.beamOf(6)!.visible).toBe(true);
+    expect(overlay.beamOf(6)!.scale.y).toBeCloseTo(3 / 400);
+    expect(overlay.ringOf(6)!.visible).toBe(true);
+    expect(overlay.labelOf(6)!.visible).toBe(true);
+    // Another landblock, or outdoors: nothing.
+    overlay.updateQuest(ind, far(ind), true, 0x12340105, camera);
+    expect(overlay.beamOf(6)!.visible).toBe(false);
+    overlay.updateQuest(ind, far(ind), false, OUTDOOR, camera);
+    expect(overlay.beamOf(6)!.visible).toBe(false);
+  });
+
+  it('unreachable draws nothing in the world, and clear() hides the entry', () => {
+    const { overlay, camera } = setup();
+    const un = qpin({ mode: 'unreachable' });
+    overlay.updateQuest(un, far(un), false, OUTDOOR, camera);
+    expect(overlay.visibleCount).toBe(0);
+    const p = qpin();
+    overlay.updateQuest(p, far(p), false, OUTDOOR, camera);
+    expect(overlay.visibleCount).toBe(1);
+    overlay.clear();
+    expect(overlay.visibleCount).toBe(0);
+  });
+});
+
+describe('quest pin radar dot', () => {
+  const at = (p: TrackerPin) => { const w = pinWorld(p); return { x: w.x - 30, y: p.z, z: w.z - 40 }; };
+  it('is one gold edge dot with a distance label, same-landblock indoor rule', () => {
+    const p = qpin();
+    const out: RadarDot[] = [];
+    expect(appendQuestPinRadarDot(out, p, at(p), OUTDOOR)).toBe(true);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ color: QUEST_PIN_COLOR, edge: true, guid: 0, label: '50 m', name: 'Academy Greeter' });
+    expect(out[0]!.dx).toBeCloseTo(30);
+    expect(out[0]!.dz).toBeCloseTo(-40);
+    const o2: RadarDot[] = [];
+    expect(appendQuestPinRadarDot(o2, p, at(p), 0x12340105)).toBe(false); // indoors in another landblock
+    const ind = qpin({ mode: 'indoor', cellId: INDOOR });
+    expect(appendQuestPinRadarDot(o2, ind, at(ind), OUTDOOR)).toBe(false); // an indoor pin from outdoors
+    expect(appendQuestPinRadarDot(o2, ind, at(ind), INDOOR)).toBe(true);
+    expect(appendQuestPinRadarDot(o2, qpin({ mode: 'unreachable' }), at(p), OUTDOOR)).toBe(false);
+    expect(appendQuestPinRadarDot(o2, null, at(p), OUTDOOR)).toBe(false);
+  });
+  it('feedPinRadar adds it with the pins feature off and never appends a player-pin colour for it', () => {
+    const p = qpin();
+    const out: RadarDot[] = [];
+    const base = { isDreamWeave: true, store: null, viewer: at(p), playerInDungeon: false, dungeonLandblockId: 0, currentSurfaceCellId: OUTDOOR, questPin: p };
+    expect(feedPinRadar(out, base)).toBe(true);
+    expect(out.map((d) => d.color)).toEqual([QUEST_PIN_COLOR]);
+    expect(PIN_COLORS).not.toContain(QUEST_PIN_COLOR);
+    expect(feedPinRadar([], { ...base, isDreamWeave: false })).toBe(false);
+    expect(feedPinRadar([], { ...base, questPin: null })).toBe(false);
+    // Player pins still come first and unchanged.
+    const out2: RadarDot[] = [];
+    const e: PinEntry = { slot: 2, flags: 0, cellId: 0xa9b40001, x: 10, y: 20, z: 30, realmId: 0, label: 'Camp', place: '' };
+    const store = { enabled: true, entries: () => [e] };
+    feedPinRadar(out2, { ...base, store });
+    expect(out2).toHaveLength(2);
+    const ref: RadarDot[] = [];
+    appendPinRadarDots(ref, [e], base.viewer, OUTDOOR);
+    expect(out2[0]!.color).toBe(ref[0]!.color);
+  });
+});
+
+describe('quest pin on the map', () => {
+  const A = MAP_MARKER_AREA;
+  it('a beam or indoor pin is a gold dot; an unreachable pin is an X; nothing without a pin', () => {
+    expect(pinMapMarkers([], A, 'eor', null)).toEqual([]);
+    const dot = pinMapMarkers([], A, 'eor', qpin());
+    expect(dot).toHaveLength(1);
+    expect(dot[0]).toMatchObject({ slot: 0, colour: QUEST_PIN_COLOR, kind: 'quest', label: 'Academy Greeter' });
+    const ind = pinMapMarkers([], A, 'eor', qpin({ mode: 'indoor', cellId: INDOOR }));
+    expect(ind[0]!.kind).toBe('quest');
+    expect(ind[0]!.x).toBe(dot[0]!.x); // an indoor pin sits at its landblock's outdoor cell, as player pins do
+    const x = pinMapMarkers([], A, 'eor', qpin({ mode: 'unreachable' }));
+    expect(x).toHaveLength(1);
+    expect(x[0]!.kind).toBe('quest-x');
+    expect(pinMapMarkers([], A, 'eor', qpin({ mode: 'unreachable', cellId: 0 }))).toEqual([]);
+  });
+  it('rides after the player pins without changing them, and renders a diamond and an X', async () => {
+    const e: PinEntry = { slot: 1, flags: 0, cellId: 0xa9b40001, x: 100, y: 100, z: 50, realmId: 0, label: 'Camp', place: '' };
+    const without = pinMapMarkers([e], A, 'eor');
+    const withQ = pinMapMarkers([e], A, 'eor', qpin());
+    expect(withQ[0]).toEqual(without[0]);
+    expect(withQ).toHaveLength(2);
+    const win = await loadDomWindow();
+    const box = win.document.createElement('div');
+    win.document.body.appendChild(box);
+    renderPinMapIcons(box, { left: 0, top: 0 }, withQ);
+    expect(box.querySelector('[data-pin-map="1"]')).not.toBeNull();
+    const d = box.querySelector('[data-pin-map="quest"]') as HTMLElement;
+    expect(d.style.transform).toBe('rotate(45deg)');
+    renderPinMapIcons(box, { left: 0, top: 0 }, pinMapMarkers([], A, 'eor', qpin({ mode: 'unreachable' })));
+    expect((box.querySelector('[data-pin-map="quest-x"]') as HTMLElement).textContent).toBe('X');
+    expect(box.querySelectorAll('[data-pin-map]')).toHaveLength(1);
+  });
+});
+
+describe('Pin show/hide toggle in the tracker overlay', () => {
+  async function make(initialHidden = false) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    let hidden = initialHidden;
+    const saved: boolean[] = [];
+    const panel = new QuestTrackerPanel(doc, doc.body, {
+      untrack: () => {}, random: () => {}, openLog: () => {}, openUrl: () => {}, dockBottom: () => 0, loadPosition: () => null, savePosition: () => {},
+      loadUi: () => ({ closed: false, collapsed: false }), saveUi: () => {},
+      loadPinHidden: () => hidden, savePinHidden: (h) => { hidden = h; saved.push(h); }, isDisabled: () => false,
+    });
+    return { doc, panel, saved };
+  }
+  const root = (doc: Document) => doc.getElementById('dw-quest-tracker')!;
+  const toggle = (doc: Document) => root(doc).querySelector('.dwqt-pin-toggle') as HTMLElement | null;
+
+  it('toggles, persists and bumps the revision; the choice is read per session', async () => {
+    const { doc, panel, saved } = await make();
+    panel.update(0, 1, () => buildTrackerView(tstate(qpin()), false, 0));
+    expect(toggle(doc)!.textContent).toBe('Hide pin');
+    expect(panel.pinHidden).toBe(false);
+    toggle(doc)!.click();
+    expect(panel.pinHidden).toBe(true);
+    expect(saved).toEqual([true]);
+    expect(panel.pinRevision).toBe(1);
+    expect(toggle(doc)!.textContent).toBe('Show pin');
+    // The hidden choice makes the effective pin null, which every drawer reads.
+    expect(effectiveQuestPin(tstate(qpin()), false, panel.pinHidden)).toBeNull();
+    toggle(doc)!.click();
+    expect(saved).toEqual([true, false]);
+    expect(effectiveQuestPin(tstate(qpin()), false, panel.pinHidden)).not.toBeNull();
+  });
+  it('starts from the saved choice and shows the unreachable line; no pin means no pin row', async () => {
+    const { doc, panel } = await make(true);
+    panel.update(0, 1, () => buildTrackerView(tstate(qpin({ mode: 'unreachable', label: '' })), false, 0));
+    expect(panel.pinHidden).toBe(true);
+    expect(root(doc).querySelector('.dwqt-pin-text')!.textContent).toBe('Not reachable from here');
+    panel.update(0, 3, () => buildTrackerView(tstate(qpin({ mode: 'unreachable', label: 'Use a portal gem or recall' })), false, 0));
+    const t = root(doc).querySelector('.dwqt-pin-text') as HTMLElement;
+    expect(t.textContent).toBe('Use a portal gem or recall');
+    expect(t.title).toBe('Use a portal gem or recall');
+    expect(toggle(doc)!.textContent).toBe('Show pin');
+    panel.update(0, 2, () => buildTrackerView(tstate(null), false, 0));
+    expect(toggle(doc)).toBeNull();
+  });
+  it('the main button row keeps its own row and never wraps', async () => {
+    const { doc, panel } = await make();
+    panel.update(0, 1, () => buildTrackerView(tstate(qpin(), { wikiUrl: 'https://w.example/x' }), false, 0));
+    const rows = root(doc).querySelectorAll('.dwqt-buttons');
+    expect(rows).toHaveLength(1);
+    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Open wiki', 'Untrack', 'Random', 'Log']);
+    expect(rows[0]!.querySelector('.dwqt-pin-toggle')).toBeNull();
+  });
+});
+
+describe('NPC hint', () => {
+  it('names the current step npc, and only while that step is live', () => {
+    const steps = [step({ state: 'done', npcWcid: 5 }), step({ state: 'current', npcWcid: 30991 }), step({ state: 'todo', npcWcid: 7 })];
+    expect(currentStepNpcWcid(tstate(null, { currentStep: 1 }, steps), false)).toBe(30991);
+    expect(currentStepNpcWcid(tstate(null, { currentStep: 1 }, steps), true)).toBeNull();
+    expect(currentStepNpcWcid(tstate(null, { currentStep: 1, complete: true }, steps), false)).toBeNull();
+    expect(currentStepNpcWcid(tstate(null, { currentStep: 0 }, [step({ state: 'current' })]), false)).toBeNull(); // no Npc flag
+    expect(currentStepNpcWcid(tstate(null, { currentStep: 0 }, [step({ state: 'hidden', npcWcid: 9 })]), false)).toBeNull();
+    // Fallback: the quest block's index marks the step when the server left it Todo.
+    expect(currentStepNpcWcid(tstate(null, { currentStep: 2 }, [step(), step(), step({ state: 'todo', npcWcid: 7 })]), false)).toBe(7);
+    expect(currentStepNpcWcid(tstate(null, { hasQuest: false }, steps), false)).toBeNull();
+  });
+  it('matches visible objects by wcid and nothing without a hint', () => {
+    const objs: Array<[number, number]> = [[1, 30991], [2, 5], [3, 30991]];
+    expect([...npcHintGuids(30991, objs)].sort()).toEqual([1, 3]);
+    expect(npcHintGuids(null, objs).size).toBe(0);
+    expect(npcHintGuids(99, objs).size).toBe(0);
+  });
+  it('enlarges only the hinted marker, and resets it when the hint goes', () => {
+    const scene = new THREE.Scene();
+    const overlay = new QuestMarkerOverlay(scene, () => null);
+    const choices = [1, 2].map((guid) => ({ guid, status: QuestStatus.Available, lift: 2, dist: guid }));
+    overlay.setMarkers(choices, new Set([1]));
+    const sx = (g: number) => Math.abs((overlay.markerOf(g)!.children[0] as THREE.Group).scale.y);
+    expect(overlay.isHinted(1)).toBe(true);
+    expect(overlay.isHinted(2)).toBe(false);
+    expect(sx(1) / sx(2)).toBeCloseTo(QUEST_MARKER_HINT_SCALE);
+    overlay.setMarkers(choices);
+    expect(overlay.isHinted(1)).toBe(false);
+    expect(sx(1)).toBeCloseTo(sx(2));
+  });
+});
+
+describe('quest pin on the MapPin hosts (enhanced map, World Map window)', () => {
+  it('is a gold diamond or X at the pin cell, after the player pins, and gone when the pin is not effective', () => {
+    const d = questMapPin(qpin())!;
+    expect(d).toMatchObject({ color: QUEST_PIN_COLOR, kind: 'quest', label: 'Academy Greeter' });
+    expect(questMapPin(qpin({ mode: 'unreachable' }))!.kind).toBe('quest-x');
+    expect(questMapPin(qpin({ mode: 'unreachable', cellId: 0 }))).toBeNull();
+    expect(questMapPin(null)).toBeNull();
+    expect(questMapPin(effectiveQuestPin(tstate(qpin()), false, true))).toBeNull(); // Hide pin
+    expect(questMapPin(effectiveQuestPin(tstate(qpin()), true, false))).toBeNull(); // Disabled
+    expect(questMapPin(effectiveQuestPin(tstate(qpin(), { hasQuest: false }), false, false))).toBeNull(); // untracked
+    const ind = questMapPin(qpin({ mode: 'indoor', cellId: INDOOR }))!;
+    expect(ind.kind).toBe('quest'); // an indoor pin still shows, at its landblock's outdoor cell (the player pins' rule)
+  });
+  it('combineMapPins appends it after the player pins and leaves them untouched', () => {
+    const e: PinEntry = { slot: 1, flags: 0, cellId: 0xa9b40001, x: 100, y: 100, z: 50, realmId: 0, label: 'Camp', place: '' };
+    const players = pinsToMapPins([e]);
+    const q = questMapPin(qpin())!;
+    const all = combineMapPins(players, q);
+    expect(all).toHaveLength(2);
+    expect(all[0]).toBe(players[0]);
+    expect(all[1]).toBe(q);
+    expect(combineMapPins(players, null)).toBe(players);
+  });
+});
+
+describe('NPC hint marker for an NPC with no quest status', () => {
+  const me = { x: 0, y: 0, z: 0 };
+  const obj = (x: number): QuestMarkerObject => ({ x, y: 0, z: 0, height: 2 });
+  const own = { guid: 1, status: QuestStatus.InProgress, lift: 2, dist: 5 };
+  it('adds an Available-style choice for a hinted object without one, in range only, and keeps the ones it has', () => {
+    const out = addHintMarkers([own], new Map([[1, obj(5)], [2, obj(10)], [3, obj(90)]]), me);
+    expect(out.map((c) => [c.guid, c.status])).toEqual([[1, QuestStatus.InProgress], [2, QuestStatus.Available]]);
+    expect(out[1]!.dist).toBeCloseTo(10);
+    expect(out[1]!.lift).toBeGreaterThan(2);
+  });
+  it('no hinted object (the step changed) adds nothing, and the overlay drops the marker', () => {
+    const choices = addHintMarkers([], new Map([[2, obj(10)]]), me);
+    expect(choices).toHaveLength(1);
+    const scene = new THREE.Scene();
+    const overlay = new QuestMarkerOverlay(scene, () => null);
+    overlay.setMarkers(choices, new Set([2]));
+    expect(overlay.markerOf(2)).not.toBeNull();
+    expect(overlay.isHinted(2)).toBe(true);
+    const next = addHintMarkers([], new Map(), me);
+    overlay.setMarkers(next, new Set());
+    expect(overlay.markerOf(2)).toBeNull();
+  });
+  it('keeps hinted markers when the cap cuts the list', () => {
+    const many = Array.from({ length: 4 }, (_, i) => ({ guid: 10 + i, status: QuestStatus.Available, lift: 2, dist: i }));
+    const out = addHintMarkers(many, new Map([[99, obj(3)]]), me, 4);
+    expect(out).toHaveLength(4);
+    expect(out.some((c) => c.guid === 99)).toBe(true);
+  });
+});
+
+describe('QuestPinWatch: the effective pin main.ts draws from', () => {
+  async function rig(tracker: TrackerState | null = null) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const loads = { ui: 0, pin: 0 };
+    let scope = 'A';
+    const saved: Record<string, boolean> = { A: false, B: true };
+    const panel = new QuestTrackerPanel(doc, doc.body, {
+      untrack: () => {}, random: () => {}, openLog: () => {}, openUrl: () => {}, dockBottom: () => 0, loadPosition: () => null, savePosition: () => {},
+      loadUi: () => { loads.ui++; return { closed: false, collapsed: false }; }, saveUi: () => {},
+      loadPinHidden: () => { loads.pin++; return saved[scope]!; }, savePinHidden: () => {}, isDisabled: () => false,
+    });
+    const store = { tracker, disabled: false };
+    let dw = true;
+    const watch = new QuestPinWatch({ isDreamWeave: () => dw, store, panel });
+    return { panel, store, watch, loads, setScope: (s: string) => { scope = s; }, setDw: (v: boolean) => { dw = v; } };
+  }
+
+  it('reads no saved state while there is no tracker (the character scope may not exist yet)', async () => {
+    const r = await rig(null);
+    for (let i = 0; i < 5; i++) expect(r.watch.get()).toBeNull();
+    expect(r.loads).toEqual({ ui: 0, pin: 0 });
+    r.store.disabled = true;
+    expect(r.watch.get()).toBeNull();
+    expect(r.loads).toEqual({ ui: 0, pin: 0 });
+  });
+  it('after endSession() the next read uses the new scope: character B inherits nothing from A', async () => {
+    const r = await rig(tstate(qpin()));
+    expect(r.watch.get()).not.toBeNull(); // scope A: shown
+    expect(r.loads.pin).toBe(1);
+    r.panel.endSession();
+    r.store.tracker = null; // teardown clears the store
+    r.setScope('B');
+    expect(r.watch.get()).toBeNull();
+    expect(r.loads.pin).toBe(1); // still no read before B's tracker
+    r.store.tracker = tstate(qpin());
+    expect(r.watch.get()).toBeNull(); // B saved hidden
+    expect(r.loads.pin).toBe(2);
+  });
+  it('is null outside DreamWeave without reading anything, and its version moves only when the pin changes', async () => {
+    const t = tstate(qpin());
+    const r = await rig(t);
+    r.setDw(false);
+    expect(r.watch.get()).toBeNull();
+    expect(r.loads.pin).toBe(0);
+    r.setDw(true);
+    r.watch.get();
+    const v = r.watch.version;
+    r.watch.get(); r.watch.get();
+    expect(r.watch.version).toBe(v); // the same pin object: no change
+    r.store.tracker = { ...t }; // a Log reply or any other store change keeping the same pin object
+    r.watch.get();
+    expect(r.watch.version).toBe(v);
+    r.store.tracker = tstate(qpin({ x: 5 }));
+    r.watch.get();
+    expect(r.watch.version).toBe(v + 1);
+    r.panel.setPinHidden(true);
+    expect(r.watch.get()).toBeNull();
+    expect(r.watch.version).toBe(v + 2);
+  });
+});
+
+describe('pinWorldGate and the marker gate', () => {
+  const base: PinWorldGateInput = { isDreamWeave: true, playerPinsOn: false, gameStarted: true, hasObjects: true, worldHiddenByPortalSpace: false, teleportBusy: false };
+  it('the quest pin draws with the player pins off; the player pins need their store; the world gate closes both', () => {
+    expect(pinWorldGate(base)).toEqual({ playerPins: false, questPin: true });
+    expect(pinWorldGate({ ...base, playerPinsOn: true })).toEqual({ playerPins: true, questPin: true });
+    for (const off of [{ isDreamWeave: false }, { gameStarted: false }, { hasObjects: false }, { worldHiddenByPortalSpace: true }, { teleportBusy: true }]) {
+      expect(pinWorldGate({ ...base, playerPinsOn: true, ...off })).toEqual({ playerPins: false, questPin: false });
+    }
+    expect(pinWorldGate(base)).toBe(pinWorldGate({ ...base })); // shared objects: no per-frame allocation
+  });
+  it('questMarkersActive runs with a status or a hint, and not outside the world gate', () => {
+    const g = { isDreamWeave: true, gameStarted: true, hasObjects: true, statusCount: 0, hintWcid: null as number | null, worldHiddenByPortalSpace: false, teleportBusy: false };
+    expect(questMarkersActive(g)).toBe(false);
+    expect(questMarkersActive({ ...g, statusCount: 2 })).toBe(true);
+    expect(questMarkersActive({ ...g, hintWcid: 30991 })).toBe(true);
+    expect(questMarkersActive({ ...g, hintWcid: 30991, teleportBusy: true })).toBe(false);
+    expect(questMarkersActive({ ...g, hintWcid: 30991, isDreamWeave: false })).toBe(false);
+  });
+  it('hintCandidates keeps only the hinted wcid that is drawn and not wielded', () => {
+    const o = (guid: number, weenieClassId: number, visible = true, wielderId = 0) => ({ guid, weenieClassId, wielderId, mesh: { visible } });
+    const out = hintCandidates([o(1, 30991), o(2, 5), o(3, 30991, false), o(4, 30991, true, 77), { guid: 5, weenieClassId: 30991, mesh: null }, o(6, 30991)], 30991);
+    expect(out.map((x) => x.guid)).toEqual([1, 6]);
+  });
+});
+
+describe('quest pin per-frame allocations and the indoor label', () => {
+  it('questPinDecision returns shared objects for the same answer', () => {
+    const p = qpin();
+    expect(questPinDecision(p, false, OUTDOOR)).toBe(questPinDecision(qpin({ x: 3 }), false, OUTDOOR));
+    expect(questPinDecision(null, false, 0)).toBe(questPinDecision(null, true, 5));
+    expect(Object.isFrozen(questPinDecision(p, false, OUTDOOR))).toBe(true);
+  });
+  it('the indoor label reads whole metres under 10 m and tens beyond', () => {
+    const drawn: string[] = [];
+    const overlay = new PinBeamOverlay(new THREE.Scene(), (text) => { drawn.push(text); return { texture: new THREE.Texture(), width: 100, height: 50 }; });
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const ind = qpin({ mode: 'indoor', cellId: INDOOR });
+    const w = pinWorld(ind);
+    overlay.updateQuest(ind, { x: w.x - 5, y: w.y, z: w.z }, true, INDOOR, camera);
+    overlay.updateQuest(ind, { x: w.x - 34, y: w.y, z: w.z }, true, INDOOR, camera);
+    expect(drawn).toEqual(['Academy Greeter 5 m', 'Academy Greeter 30 m']);
+  });
+});
+
+describe('Pins panel default spot and the overlay dock', () => {
+  const overlayRect = (vw: number) => ({ left: vw - QUEST_TRACKER_DOCK_RIGHT - QUEST_TRACKER_WIDTH, right: vw - QUEST_TRACKER_DOCK_RIGHT });
+  const pinsDefault = (vw: number) => { const r = pinsPanelDefaultRight(vw); return { left: vw - r - PINS_PANEL_WIDTH, right: vw - r }; };
+
+  it('the new default sits clear of the overlay with a gap, at 1280 and 1920 wide', () => {
+    for (const vw of [1280, 1920]) {
+      const o = overlayRect(vw), p = pinsDefault(vw);
+      expect(p.right).toBeLessThanOrEqual(o.left - 12); // 12 px gap, no intersection
+      expect(p.left).toBeGreaterThanOrEqual(0);
+      expect(pinsPanelDefaultRight(vw)).toBe(24 + 290 + 12);
+    }
+    expect(pinsPanelDefaultRight(1280)).toBe(326);
+  });
+  it('a viewport too narrow for both keeps the old spot (the dock rule then moves the overlay)', () => {
+    expect(pinsPanelDefaultRight(500)).toBe(24);
+  });
+  it('the panel opens at that default, and a saved position is untouched', async () => {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const mk = (pos: { x: number; y: number } | null) => new PinsPanel(doc, doc.body, { request: () => {}, selectedGuid: () => 0, say: () => {}, loadPosition: () => pos, savePosition: () => {} });
+    const a = mk(null);
+    a.open();
+    expect(doc.getElementById(PINS_PANEL_ROOT_ID)!.style.right).toBe(`${pinsPanelDefaultRight(doc.defaultView!.innerWidth)}px`);
+    a.close();
+    const b = mk({ x: 100, y: 200 });
+    b.open();
+    const r = doc.getElementById(PINS_PANEL_ROOT_ID)!;
+    expect([r.style.left, r.style.top, r.style.right]).toEqual(['100px', '200px', 'auto']);
+  });
+  it('dockBottom ignores a Pins panel beside the overlay and respects one over its column', () => {
+    const vw = 1280;
+    const radar = { left: vw - 120, right: vw, bottom: 140 };
+    const beside = { ...pinsDefault(vw), bottom: 420 };
+    expect(questDockBottom(vw, radar, beside)).toBe(140);
+    const o = overlayRect(vw);
+    const over = { left: o.left + 50, right: o.left + 50 + PINS_PANEL_WIDTH, bottom: 420 }; // dragged over the column (and partly past it)
+    expect(questDockBottom(vw, radar, over)).toBe(420);
+    expect(questDockBottom(vw, radar, { left: o.left - 100, right: o.left + 1, bottom: 420 })).toBe(420); // one pixel in
+    expect(questDockBottom(vw, radar, { left: o.left - 100, right: o.left, bottom: 420 })).toBe(140); // touching only
+    expect(questDockBottom(vw, null, null)).toBe(0);
+    expect(questDockBottom(vw, radar, null)).toBe(140);
+  });
+});

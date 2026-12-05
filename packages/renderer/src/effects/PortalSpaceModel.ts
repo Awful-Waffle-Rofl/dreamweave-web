@@ -131,6 +131,20 @@ export function nearForFovChange(baseNear: number, baseFovDeg: number, zoomedFov
   return Math.min(baseNear, Math.max(ZOOM_NEAR_FLOOR, scaled));
 }
 
+/**
+ * The retail near plane for a vertical FOV (degrees), as `Render::set_vdst @ 0054b240`
+ * sets it: with v = 1 / tan(fov/2), znear is `baseNear` while v >= 0.4 and
+ * 0.25 * v below that, so the clipped edge of a tube wall of radius R lands at
+ * screen radius v*R/(0.25 v) = 4R half-heights, always off screen. The portal
+ * tunnel camera (CreatureMode::Render @ 004529d0 calls set_vdst) needs this
+ * during the exit zoom; with a fixed near the wall is clipped to a shrinking disk.
+ */
+export function nearForRetailVdst(fovDeg: number, baseNear: number): number {
+  const v = 1 / Math.tan((fovDeg * Math.PI) / 360);
+  if (!(v > 0) || !Number.isFinite(v)) return baseNear;
+  return v < 0.4 ? 0.25 * v : baseNear;
+}
+
 /** What the renderer and HUD should show at one moment. */
 export interface TeleportAnimFrame {
   state: TeleportAnimState;

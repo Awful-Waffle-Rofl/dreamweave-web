@@ -7,10 +7,10 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
+import { formatBacklog, writeBacklogAtomic, type BacklogEntry } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
-  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, EXIT_USAGE, nightIdleOverrideRefusal, planFloors, spawnTimeoutMs, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
+  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, EXIT_USAGE, nightIdleOverrideRefusal, planFloors, spawnTimeoutMs, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerBacklogCheck, EXIT_ALREADY_FILED, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
   type Clock, type LedgerEntry, type NightOptions, type SpawnResult, type Spawner,
 } from '../tools/perf-lab.ts';
 
@@ -105,6 +105,102 @@ describe('ledger', () => {
     expect(code).toBe(3);
     expect(lines.join('\n')).toContain('refused');
     expect(await main(['ledger', 'check', 'e1', '--retry', '--why', 'again'], { log: () => {} }, { ledgerDir: dir })).toBe(0);
+  });
+});
+
+describe('ledger check also reads the backlog', () => {
+  const bEntry = (over: Partial<BacklogEntry>): BacklogEntry => ({
+    id: 'b1', statement: 'cull far animated parts', evidence: ['ev'], fidelity: 'transparent', scenarios: ['town-40fps'], screen: 'objects.hidden',
+    status: 'idea', ...over,
+  });
+  const backlog = (entries: BacklogEntry[]): string => {
+    const f = join(tmp(), 'backlog.json');
+    writeBacklogAtomic({ schema: 1, entries }, f);
+    return f;
+  };
+  it('a backlog-only shelved entry blocks with 3 and --retry --why passes it', () => {
+    const backlogFile = backlog([bEntry({ id: 'bs', status: 'shelved', pr: 'o/r#1' })]);
+    const dir = tmp();
+    const r = ledgerBacklogCheck('bs', { dir, backlogFile });
+    expect(r.code).toBe(EXIT_CHECK_FAILED);
+    expect(r.message).toContain('shelved');
+    expect(r.message).toContain('o/r#1');
+    expect(ledgerBacklogCheck('cull FAR', { dir, backlogFile }).code).toBe(EXIT_CHECK_FAILED);
+    expect(ledgerBacklogCheck('cull FAR', { dir, backlogFile, exact: true }).code).toBe(0);
+    expect(ledgerBacklogCheck('bs', { dir, backlogFile, retry: true }).code).toBe(EXIT_USAGE);
+    expect(ledgerBacklogCheck('bs', { dir, backlogFile, retry: true, why: 'new data' }).code).toBe(0);
+  });
+  it('a backlog-only queued, idea or done entry reports as already filed (4) with status, branch and PR', () => {
+    const backlogFile = backlog([bEntry({ id: 'bq', status: 'queued', branch: 'origin/perf/bq', base: 'abc' }), bEntry({ id: 'bi', statement: 'other' }), bEntry({ id: 'bd', statement: 'other2', status: 'done', pr: 'o/r#2' })]);
+    const dir = tmp();
+    const q = ledgerBacklogCheck('bq', { dir, backlogFile });
+    expect(q.code).toBe(EXIT_ALREADY_FILED);
+    expect(q.message).toContain('queued');
+    expect(q.message).toContain('origin/perf/bq');
+    expect(ledgerBacklogCheck('bi', { dir, backlogFile }).code).toBe(EXIT_ALREADY_FILED);
+    expect(ledgerBacklogCheck('bd', { dir, backlogFile }).message).toContain('o/r#2');
+  });
+  it('ledger-only results are unchanged, and no match anywhere is ok', () => {
+    const dir = tmp();
+    const backlogFile = backlog([bEntry({ id: 'other' })]);
+    writeLedgerEntry(entry({ id: 'sh', decision: 'shelved', reason: 'no effect' }), dir);
+    writeLedgerEntry(entry({ id: 'ok', decision: 'accepted' }), dir);
+    expect(ledgerBacklogCheck('sh', { dir, backlogFile }).code).toBe(EXIT_CHECK_FAILED);
+    expect(ledgerBacklogCheck('sh', { dir, backlogFile, retry: true, why: 'w' }).code).toBe(0);
+    expect(ledgerBacklogCheck('ok', { dir, backlogFile }).code).toBe(0);
+    const none = ledgerBacklogCheck('never-seen', { dir, backlogFile });
+    expect(none.code).toBe(0);
+    expect(none.message).toBe('ok: no prior entry');
+    expect(ledgerBacklogCheck(' ', { dir, backlogFile }).code).toBe(EXIT_USAGE);
+  });
+  it('an id in both: a rejected ledger entry plus a shelved backlog entry shows both and blocks; accepted ledger plus done backlog is filed', () => {
+    const dir = tmp();
+    writeLedgerEntry(entry({ id: 'both', decision: 'rejected', reason: 'pixels changed' }), dir);
+    writeLedgerEntry(entry({ id: 'acc', decision: 'accepted' }), dir);
+    const backlogFile = backlog([bEntry({ id: 'both', status: 'shelved', pr: 'o/r#3' }), bEntry({ id: 'acc', statement: 'x', status: 'done', pr: 'o/r#4' })]);
+    const r = ledgerBacklogCheck('both', { dir, backlogFile });
+    expect(r.code).toBe(EXIT_CHECK_FAILED);
+    expect(r.message).toContain('pixels changed');
+    expect(r.message).toContain('o/r#3');
+    expect(ledgerBacklogCheck('both', { dir, backlogFile, retry: true, why: 'w' }).code).toBe(0);
+    const a = ledgerBacklogCheck('acc', { dir, backlogFile });
+    expect(a.code).toBe(EXIT_ALREADY_FILED);
+    expect(a.message).toContain('o/r#4');
+  });
+  it('an unreadable or malformed backlog.json fails the gate loudly instead of passing it', () => {
+    const dir = tmp();
+    const bad = join(tmp(), 'backlog.json');
+    writeFileSync(bad, '{bad');
+    const noEntries = join(tmp(), 'backlog.json');
+    writeFileSync(noEntries, '{"schema":1}');
+    for (const f of [bad, noEntries, join(tmp(), 'missing.json')]) {
+      const r = ledgerBacklogCheck('anything', { dir, backlogFile: f });
+      expect(r.code).toBe(EXIT_USAGE);
+      expect(r.message).toContain(f);
+    }
+  });
+  it('--retry lifts a shelved match but never the already-filed report for a live match', () => {
+    const dir = tmp();
+    const both = backlog([bEntry({ id: 'sa', statement: 'shared words', status: 'shelved' }), bEntry({ id: 'qb', statement: 'shared words', status: 'queued', branch: 'origin/perf/qb', base: 'abc' })]);
+    const r = ledgerBacklogCheck('shared words', { dir, backlogFile: both, retry: true, why: 'new data' });
+    expect(r.code).toBe(EXIT_ALREADY_FILED);
+    expect(r.message).toContain('qb');
+    expect(r.message).toContain('retrying (new data)');
+    const only = backlog([bEntry({ id: 'live', status: 'idea' })]);
+    expect(ledgerBacklogCheck('live', { dir, backlogFile: only, retry: true, why: 'w' }).code).toBe(EXIT_ALREADY_FILED);
+    const done = ledgerBacklogCheck('d1', { dir, backlogFile: backlog([bEntry({ id: 'd1', status: 'done', pr: 'o/r#9' })]) });
+    expect(done.message).toContain('already built and measured');
+    expect(done.message).toContain('retryWhy');
+    const shelvedOnly = ledgerBacklogCheck('sa', { dir, backlogFile: backlog([bEntry({ id: 'sa', status: 'shelved' })]), retry: true, why: 'because' });
+    expect(shelvedOnly.code).toBe(0);
+    expect(shelvedOnly.message).toContain('retrying (because)');
+    expect(shelvedOnly.message).not.toContain('no prior entry');
+  });
+  it('the CLI uses the backlog file it is given and exits 4 for a filed idea', async () => {
+    const backlogFile = backlog([bEntry({ id: 'cli' })]);
+    const lines: string[] = [];
+    expect(await main(['ledger', 'check', 'cli'], { log: (s) => lines.push(s) }, { ledgerDir: tmp(), backlogFile })).toBe(4);
+    expect(lines.join('\n')).toContain('already filed');
   });
 });
 

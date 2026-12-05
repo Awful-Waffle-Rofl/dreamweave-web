@@ -370,6 +370,9 @@ export class SceneManager {
   /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
   matrixInvariant: MatrixInvariant | null = null;
 
+  /** DreamWeave perf (dreamweave/perf/objectBatch): run once per drawn frame, after the caller's doorway cull, before the frame hook and any pass. Null (the default) = nothing. */
+  preDrawHook: (() => void) | null = null;
+
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
   private readonly drawWorld = (): void => {
@@ -377,13 +380,24 @@ export class SceneManager {
     else this.renderer?.render(this.scene, this.camera);
   };
 
+  private framePresented = false;
+  /**
+   * The world canvas holds a frame the player has seen or can see: set by a draw, cleared when the
+   * canvas is hidden again. False while the canvas has never been drawn into (hidden pre-play, or
+   * shown at login but not yet drawn), and the portal-space tunnel does not freeze a world there is nothing of (PortalTunnelReveal).
+   */
+  get worldFramePresented(): boolean { return this.framePresented; }
+
   render(): void {
     if (this.renderer?.domElement?.style?.visibility === 'hidden') {
       this.skipDraw();
       return;
     }
+    // DreamWeave perf (objbatch, default off): the object batch reclassifies parts after the doorway cull and before any pass draws.
+    if (this.preDrawHook) this.preDrawHook();
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
+    if (this.renderer) this.framePresented = true;
     // PERF.integrated-gpu-cpu-bound — debug-only: every drawn node's world
     // matrix against a from-scratch stock recomputation (MatrixInvariant.ts).
     if (this.matrixInvariant) this.matrixInvariant.check(this.scene);
@@ -404,6 +418,7 @@ export class SceneManager {
   setWorldShown(shown: boolean): void {
     const style = this.renderer?.domElement?.style;
     if (style) style.visibility = shown ? 'visible' : 'hidden';
+    if (!shown) this.framePresented = false;
   }
 
   /**

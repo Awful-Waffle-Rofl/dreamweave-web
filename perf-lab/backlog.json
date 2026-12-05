@@ -64,12 +64,16 @@
       "id": "town-object-draw-submit",
       "statement": "The 534 server-object draws cost about 5 ms of 17 ms per-frame work at the owner's town-40fps view, almost all in render.submit; batching or merging object draws should cut it.",
       "evidence": [
-        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)"
+        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+        "tools/probe-object-batch.ts on perf/object-batch-probe 88df5526 (/home/danie/perf-lab/probes/object-batch-20261205T180315Z.json): high preset 68-82% of server-object main-pass draws foldable into 21-25 classes, texture layers byte-exact; candidate = #249 BatchedMesh proxy mirror with the switch on by default (perf/object-batch-ab)"
       ],
       "fidelity": "transparent",
-      "scenarios": ["town-40fps"],
+      "scenarios": ["town-40fps", "town-noon"],
       "screen": "objects.hidden",
-      "status": "idea"
+      "status": "queued",
+      "branch": "origin/perf/object-batch-ab",
+      "base": "03044af8",
+      "pr": "Awful-Waffle-Rofl/dreamweave-web#249"
     },
     {
       "id": "main-pass-program-sort",
@@ -112,6 +116,30 @@
       ],
       "fidelity": "transparent",
       "scenarios": ["town-40fps"],
+      "status": "shelved"
+    },
+    {
+      "id": "freeze-static-objects",
+      "statement": "Freezing the transforms (matrixAutoUpdate and matrixWorldAutoUpdate false) of building shells and never-moving server objects would cut the per-frame matrix walk. Shelved before build (web research doc 2026-12-05): terrain, overlay and scenery pools and interior cell children are already frozen (utils/freezeStatic.ts callers); hiding every building at the town view removes no measurable matrix time, and the whole matrix walk is about 1.8 ms of which server objects (mostly animated, so not freezable) are 0.5-0.65 ms. What a freeze could still reach is under the 0.5 ms screen.",
+      "evidence": [
+        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json buildings.hidden render.matrix +0.05 ms; objects.hidden render.matrix -0.65 ms; render.null render.matrix -1.85 ms (base work 17.07 ms)",
+        "/home/danie/perf-lab/runs/town-40fps-1/ablate.json buildings.hidden render.matrix 0 ms; objects.hidden render.matrix -0.50 ms; render.null render.matrix -1.70 ms"
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["town-40fps"],
+      "screen": "buildings.hidden",
+      "status": "shelved"
+    },
+    {
+      "id": "static-shadow-cache",
+      "statement": "Caching the shadow map of static casters and redrawing it only on a sun step or a fit change would cut shadow-pass draws. Shelved before build (web research doc 2026-12-05): the far cascade already redraws only every SH_FAR_EVERY (4) frames and at once on a sun step (gfx/shadows/pass.ts:284); the near cascade (18 m) is re-fitted to the camera every frame and holds the animated player and nearby NPCs, so caching it needs a second static-caster map plus compositing, which is not a small change. Re-open, with a shadows.off perf-ablate on town-noon first, if the pass proves expensive (same condition as far-shadow-casters).",
+      "evidence": [
+        "packages/renderer/src/dreamweave/gfx/shadows/pass.ts:19-21 cadence comment and :284 far-cascade gate; constants.ts:24 SH_FAR_EVERY = 4",
+        "no shadows.off cost measured yet: no run under /home/danie/perf-lab/runs carries a shadows.off row (checked 2026-12-05)"
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["town-noon"],
+      "screen": "shadows.off",
       "status": "shelved"
     }
   ]
