@@ -860,7 +860,7 @@ export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?:
   const appearMs = opts.appearMs ?? 120_000;
   // Either the screen appears, or the engine does (a non-DreamWeave page, or files already stored): window.__ac is only exposed after the gate.
   const appeared = await page.waitForFunction("!!document.querySelector('.first-run-file-input') || !!window.__ac", undefined, { timeout: appearMs, polling: 500 }).then(() => true, () => false);
-  if (!appeared) throw new Error(`AC_DW_FILES_DIR is set but neither the first-run screen (.first-run-file-input) nor window.__ac appeared within ${Math.round(appearMs / 1000)} s. Likely causes: the front-door variant of the boot screen (config \`frontDoor: true\` or ?frontDoor=1, a different UI this step does not drive), or a build without debug globals (no window.__ac).`);
+  if (!appeared) throw new Error(`AC_DW_FILES_DIR is set but neither the first-run screen (.first-run-file-input) nor window.__ac appeared within ${Math.round(appearMs / 1000)} s. Likely causes: the front-door variant of the boot screen (config \`frontDoor: true\` or ?frontDoor=1, a different UI this step does not drive), or a build without debug globals (no window.__ac: a VITE_ACJS_URL_OVERRIDES=1 production build installs them only with ?debug=1 on the URL, packages/renderer/src/utils/debugTools.ts).`);
   if (!(await page.evaluate(FIRST_RUN_SNAPSHOT_JS) as FirstRunSnapshot).inputPresent) { log('no first-run screen: game files already in place or not the DreamWeave edition'); return 'not-needed'; }
   const paths = plan.chosen.map((c) => join(dir, c.fileName));
   const sizes = plan.chosen.map((c) => `${c.fileName} ${Math.round(statSync(join(dir, c.fileName)).size / (1024 * 1024))} MB`);

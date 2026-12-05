@@ -20,7 +20,8 @@ import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-l
 import { ensureBuild, resolveSha, withPriority, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
 import { comparePngs, encodeCapture } from '../tools/lib/perf-pixels.ts';
-import { makeLiveSessionRunner, withAcBase } from '../tools/lib/perf-ab-session.ts';
+import { makeLiveSessionRunner, sessionGameUrl, withAcBase } from '../tools/lib/perf-ab-session.ts';
+import { debugToolsEnabled } from '../packages/renderer/src/utils/debugTools.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { median, mulberry32, percentile } from '../tools/lib/perf-stats.ts';
 import { EXIT_USAGE, buildPriority, liveOptsFor, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
@@ -1111,6 +1112,32 @@ describe('N1: the live runner restores AC_BASE, so every session excludes the sa
       await withAcBase('http://a/', async () => undefined);
       expect(process.env.AC_BASE).toBe('http://orig/');
     } finally { if (saved === undefined) delete process.env.AC_BASE; else process.env.AC_BASE = saved; }
+  });
+
+  it('the session URL carries debug=1: a production-shaped build installs window.__ac only then (the 2026-12-04 night never entered the world without it)', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090' } as NodeJS.ProcessEnv;
+    const url = new URL(await sessionGameUrl(SC[0], env, []));
+    expect(url.origin).toBe('http://127.0.0.1:3290');
+    expect(url.searchParams.get('debug')).toBe('1');
+    // The consumer: the page's own gate, as the static server's build (VITE_ACJS_URL_OVERRIDES=1, not DEV) evaluates it. The failing shape is the URL without `debug`.
+    expect(debugToolsEnabled(false, url.search, true)).toBe(true);
+    const without = new URL(url); without.searchParams.delete('debug');
+    expect(debugToolsEnabled(false, without.search, true)).toBe(false);
+    // The rest of the URL is unchanged: login, perf-ab cache-buster, diagnostics, the first scenario's pins.
+    expect(url.searchParams.get('account')).toBeTruthy();
+    expect(url.searchParams.get('cb')).toBe('perf-ab');
+    expect(url.searchParams.get('diag')).toBe('1');
+    expect(url.searchParams.get('degmul')).toBe(String(SC[0].pins.degmul));
+    expect(url.searchParams.get('renderAdapt')).toBe(String(SC[0].pins.renderAdapt));
+    expect(url.searchParams.get('bridge')).toBe('ws://127.0.0.1:9090');
+    expect(url.searchParams.getAll('debug')).toHaveLength(1);
+  });
+
+  it('a --param after the tool params still wins (debug included), and diag=0 stays honoured', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090' } as NodeJS.ProcessEnv;
+    const url = new URL(await sessionGameUrl(SC[0], env, ['--param', 'diag=0', '--param', 'debug=0']));
+    expect(url.searchParams.get('diag')).toBe('0');
+    expect(url.searchParams.getAll('debug')).toEqual(['0']);
   });
 
   it('a body that throws is rethrown, and a preflight skip is a RunStop with the skip code', async () => {
