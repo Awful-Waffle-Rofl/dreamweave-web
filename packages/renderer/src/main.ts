@@ -239,6 +239,7 @@ import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
+import { appendPinRadarDots } from './dreamweave/pins/pinRadar.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
@@ -597,6 +598,7 @@ import { appearanceRoots, arrivalCellOf, queuedObjectRoots, worldSessionLive } f
 import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUME_PAGE_CAP_WINDOW_MS, RESUME_SILENT_AGAIN_WINDOW_MS } from './session/RetryPolicy.js';
 /** DreamWeave world pins session (dreamweave/pins); null until the connection is built. Later pin UI reads its store and sends through its feed. */
 let pinsSession: PinsSession | null = null;
+const pinRadarViewer = { x: 0, z: 0 };
 
 // BUG.ui-text-blank-iosurface-exhaustion — CPU-backed 2D canvases before any UI exists.
 installCpuBacked2dCanvases();
@@ -22672,6 +22674,12 @@ async function main() {
         radarVisibility.beginFrame(performance.now() / 1000);
         radarSelectedGuid = selectedObjectId();
         gameUI.hudState.radarDots = radarDotFeed.build(serverObjectManager.getAllObjects().values(), radarFeedCtx);
+        // World pins: appended to the feed's reused array (retail has none; pinned places show as dots / border arrows).
+        if (isDreamWeave() && pinsSession?.store.enabled) {
+          pinRadarViewer.x = playerWorldX; pinRadarViewer.z = playerWorldZ;
+          appendPinRadarDots(gameUI.hudState.radarDots, pinsSession.store.entries(), pinRadarViewer,
+            (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0);
+        }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
           // cached state: the ring rechecks the wielded items twice a second, the cell's flags are read when the cell changes.
