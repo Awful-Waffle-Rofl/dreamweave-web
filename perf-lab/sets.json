@@ -8,7 +8,8 @@
     "town": [
       "holtburg-town-view",
       "holtburg-away",
-      "town-40fps"
+      "town-40fps",
+      "town-noon"
     ],
     "crowd": [
       "crowd-npcs"
@@ -17,6 +18,7 @@
       "holtburg-town-view",
       "holtburg-away",
       "town-40fps",
+      "town-noon",
       "a9b4-census",
       "dungeon-1"
     ]

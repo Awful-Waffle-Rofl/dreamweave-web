@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "name": "town-noon",
+  "teleport": "@teleloc 0xA9B30010 [34.67 169.39 93.77] 0.8823 0 0 -0.4708",
+  "heading": 56.17,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "509": 1,
+        "921": 1,
+        "5773": 1,
+        "25578": 1,
+        "1000063": 1,
+        "1000080": 1,
+        "1000086": 1,
+        "1000240": 1
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "stage",
+    "buildId": "2a42695889ef",
+    "at": "2026-12-04T22:32:05.508Z"
+  },
+  "notes": "Derived from town-40fps: the same cell, pose, camera, quality settings, population expectation and measure window; only the time-of-day pins differ (timeOfDay 0.5, dayGroup 0 = the clear-day group the shadow probe uses). town-40fps pins 0.9533 (dayGroup 15), where the sun is under SH_STRENGTH_FLOOR and the shadow caster pass does not run, so no shadow cost can be measured there; at noon gfxDebug.info().shadows.active is true. source is town-40fps's capture, not a new capture."
+}
