@@ -59,6 +59,16 @@ describe('PortalTunnelReveal', () => {
     expect(timers.due).toHaveLength(0);
   });
 
+  it('no world frame to freeze (a login): shown at mount, no hide, no timer', () => {
+    const timers = new FakeTimers();
+    const r = new PortalTunnelReveal(timers);
+    const el = { style: { opacity: '' } };
+    r.mount(el, workerTunnel(), false);
+    expect(el.style.opacity).toBe('');
+    expect(r.shown).toBe(true);
+    expect(timers.due).toHaveLength(0);
+  });
+
   it("a stale mount's first frame or cap does not touch the next mount", () => {
     const timers = new FakeTimers();
     const r = new PortalTunnelReveal(timers);
@@ -119,6 +129,37 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     expect(ui.portalTunnelRevealPending).toBe(false);
   });
 
+  // Login entry gap (owner capture 2026-12-05): the canvas is shown at the end of startGame with nothing
+  // ever drawn into it, so a hidden overlay left the page's #111 behind the built HUD for the whole cap.
+  it('a login (the world canvas holds no frame): the overlay is up at the first pass, never hidden', () => {
+    const ui = H.ui;
+    let presented = false;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => presented });
+    ui.showPortalSpace();
+    rig.holdMain = true; // the worker has not drawn: black backdrop only, as retail's tunnel viewport starts
+    ui.teleportTick(performance.now() / 1000);
+    expect(overlay()).not.toBeNull();
+    expect(overlay()?.style.opacity).toBe('');
+    expect(overlay()?.style.background).toBe('#000');
+    expect(ui.portalTunnelRevealPending).toBe(false);
+    rig.holdMain = false;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
+  it('an in-game teleport (the world canvas holds a frame): the overlay stays hidden over it until the first frame', () => {
+    const ui = H.ui;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
+    ui.showPortalSpace();
+    rig.holdMain = true;
+    ui.teleportTick(performance.now() / 1000);
+    expect(overlay()?.style.opacity).toBe('0');
+    expect(ui.portalTunnelRevealPending).toBe(true);
+    rig.holdMain = false;
+    rig.deliverMain();
+    expect(overlay()?.style.opacity).toBe('');
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
   it('never pending outside portal space, or after a teardown', () => {
     const ui = H.ui;
     ui.showPortalSpace();
@@ -130,5 +171,29 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     rig.deliverMain();
     expect(ui.portalTunnelRevealPending).toBe(false);
     expect(overlay()).toBeNull();
+  });
+});
+
+describe('SceneManager.worldFramePresented (the reveal holds the overlay only over a frame the canvas has)', () => {
+  it('false until the first draw, true after it, false again once the canvas is hidden', async () => {
+    const { SceneManager } = await import('../packages/renderer/src/scene/SceneManager.js');
+    const sm = new SceneManager();
+    const style = { visibility: 'hidden' };
+    let draws = 0;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (sm as any).renderer = { domElement: { style }, render: () => { draws++; }, info: { programs: [] } };
+    expect(sm.worldFramePresented).toBe(false);
+    sm.render(); // hidden canvas: no draw
+    expect(draws).toBe(0);
+    expect(sm.worldFramePresented).toBe(false);
+    sm.setWorldShown(true); // startGame's reveal: shown, nothing drawn yet
+    expect(sm.worldFramePresented).toBe(false);
+    sm.skipDraw(); // the world stops drawing under the tunnel
+    expect(sm.worldFramePresented).toBe(false);
+    sm.render();
+    expect(draws).toBe(1);
+    expect(sm.worldFramePresented).toBe(true);
+    sm.setWorldShown(false); // logout
+    expect(sm.worldFramePresented).toBe(false);
   });
 });

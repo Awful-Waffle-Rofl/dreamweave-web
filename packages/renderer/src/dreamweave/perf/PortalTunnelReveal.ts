@@ -16,6 +16,9 @@
  * whenFirstFrame (the main thread's PortalSpaceRenderer, drawn in the same
  * pass) shows at once, as before.
  *
+ * That only holds when the world canvas has a frame to show. At login it has none
+ * (mount's `worldFrameUp`), and the overlay shows at once: black beats the page background.
+ *
  * Hidden means opacity 0, not visibility: the overlay still takes the
  * pointer, as the opaque one did, so a click in the window does not reach the
  * world under it.
@@ -57,10 +60,18 @@ export class PortalTunnelReveal {
   /** The mounted overlay is showing (true when nothing is waiting). */
   get shown(): boolean { return this.shownValue; }
 
-  /** A tunnel mounted in `el`: hide `el` until the tunnel's first frame is drawn, or the cap passes. */
-  mount(el: TunnelRevealElement, tunnel: { whenFirstFrame?(cb: () => void): void } | null): void {
+  /**
+   * A tunnel mounted in `el`: hide `el` until the tunnel's first frame is drawn, or the cap passes.
+   *
+   * `worldFrameUp` is whether the world canvas holds a frame to freeze under the hidden overlay.
+   * With none (a login: the canvas was shown at the end of startGame and nothing has drawn into it,
+   * because the world stops drawing the moment the tunnel begins), the overlay shows at once: its
+   * opaque black backdrop is all there is to look at, and hiding it put the page's #111 behind the
+   * already-built HUD for up to the cap (owner capture 2026-12-05, about 0.38 s).
+   */
+  mount(el: TunnelRevealElement, tunnel: { whenFirstFrame?(cb: () => void): void } | null, worldFrameUp = true): void {
     this.unmount();
-    if (!tunnel?.whenFirstFrame) return;
+    if (!tunnel?.whenFirstFrame || !worldFrameUp) return;
     const token = {};
     this.token = token;
     this.el = el;

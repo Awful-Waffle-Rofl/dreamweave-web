@@ -7067,7 +7067,8 @@ export class GameUI {
         if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
       };
       psRenderer.startAnimation();
-      this.tunnelReveal.mount(overlay, psRenderer);
+      // No world frame on the canvas yet (a login): nothing to freeze under the overlay, so it shows at once.
+      this.tunnelReveal.mount(overlay, psRenderer, this.uiHost?.worldFramePresented?.() ?? true);
     } catch (err) {
       this.tunnelReveal.unmount();
       console.error('[AC] Portal space renderer failed:', err);
