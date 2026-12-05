@@ -112,6 +112,8 @@ describe('GameUI Options: Enhanced map row', () => {
     };
   });
   afterAll(() => { H.teardown(); resetEdition(); });
+  beforeEach(() => { H.win.localStorage.removeItem(MAP_STORE_KEY); resetEdition(); });
+  afterEach(() => { H.win.localStorage.removeItem(MAP_STORE_KEY); resetEdition(); });
 
   const row = (): HTMLElement | null => H.ui.optionsPanel?.querySelector(`[data-option-key="${MAP_OPTION_KEY}"]`) ?? null;
   const open = (): void => {
@@ -139,6 +141,50 @@ describe('GameUI Options: Enhanced map row', () => {
     const raw = H.win.localStorage.getItem('ac_options_settings_v1');
     expect(raw).not.toBeNull();
     expect(Object.keys(JSON.parse(raw!))).not.toContain(MAP_OPTION_KEY);
-    setEnhancedMapEnabled(true);
+  });
+  const dw = (): void => setEdition({ edition: 'dreamweave', features: { automation: false } });
+  const rowOn = (): string | undefined => row()?.dataset.optionOn;
+
+  it('R1: Reset (the opening snapshot) restores the store and the row after it was turned off', () => {
+    dw();
+    open();
+    H.ui.toggleOptionsPanel();
+    open(); // second open: the baseline is taken with the seeded key
+    expect(H.ui.optionsSnapshot[MAP_OPTION_KEY]).toBe(true);
+    row()!.click();
+    expect(isEnhancedMapEnabled()).toBe(false);
+    H.ui.applyOptionsBulk(H.ui.pickVisiblePageOptions(H.ui.optionsSnapshot));
+    expect(isEnhancedMapEnabled()).toBe(true);
+    expect(rowOn()).toBe('1');
+  });
+  it('R1: a first open seeds the key into the Reset baseline from the store', () => {
+    dw();
+    delete H.ui.optionsSettings[MAP_OPTION_KEY];
+    setEnhancedMapEnabled(false);
+    open();
+    expect(H.ui.optionsSnapshot[MAP_OPTION_KEY]).toBe(false);
+  });
+  it('R2: Defaults turns it back ON, DreamWeave only', () => {
+    dw();
+    setEnhancedMapEnabled(false);
+    open();
+    expect(rowOn()).toBe('0');
+    H.ui.applyOptionsBulk(H.ui.pickVisiblePageOptions(H.ui.optionsPageDefaults()));
+    expect(isEnhancedMapEnabled()).toBe(true);
+    expect(rowOn()).toBe('1');
+    setEdition({ edition: 'webac', features: { automation: true } });
+    expect(MAP_OPTION_KEY in H.ui.optionsPageDefaults()).toBe(false);
+  });
+});
+
+describe('a stale key in the shared options save', () => {
+  it('dwEnhancedMap:false written there before mounting does not turn the setting off', async () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const H = await mountGameUI({ clearStorage: false });
+    try {
+      H.win.localStorage.removeItem(MAP_STORE_KEY);
+      H.win.localStorage.setItem('ac_options_settings_v1', JSON.stringify({ [MAP_OPTION_KEY]: false }));
+      expect(isEnhancedMapEnabled()).toBe(true);
+    } finally { H.teardown(); resetEdition(); }
   });
 });

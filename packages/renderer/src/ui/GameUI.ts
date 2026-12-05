@@ -30308,6 +30308,8 @@ export class GameUI {
   private setOptionsPanelShown(show: boolean): void {
     this.optionsPanelVisible = show;
     if (show) {
+      // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
+      if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -31023,6 +31025,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true } : {}), // Enhanced map defaults ON
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -31067,6 +31070,8 @@ export class GameUI {
     // (Reset/Defaults reach them through UIOption_Slider::Apply).
     this.applyChatOpacityFromOptions();
     this.applyDecalPlugins(); // webac#18 — Reset / Defaults on the Config page
+    // Enhanced map is kept in its own store, so Reset / Defaults must write it back there.
+    if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
