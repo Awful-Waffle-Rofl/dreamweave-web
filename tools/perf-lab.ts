@@ -4,7 +4,7 @@
  *   npx tsx tools/perf-lab.ts backlog check
  *   npx tsx tools/perf-lab.ts ledger check <id|text> [--retry --why "<reason>"]
  *   npx tsx tools/perf-lab.ts ledger decide <id> accepted|rejected|shelved --reason "<text>"
- *   npx tsx tools/perf-lab.ts night [--until HH:MM] [--dry-run] [--runs-dir D] [--max-candidates N] [--skip-wait-min M]
+ *   npx tsx tools/perf-lab.ts night [--until HH:MM] [--dry-run] [--runs-dir D] [--max-candidates N] [--skip-wait-min M] [--no-floors]
  *   npx tsx tools/perf-lab.ts report --night <yyyy-mm-dd>
  *
  * The runner takes NO live-stack lock and runs no preflight: each perf-ab child does both per session, and a nested flock would
@@ -14,12 +14,23 @@
  * undecidable (nothing was measured about the idea): its ledger entry is written, its backlog entry stays queued for the next night, and
  * two failed attempts in a row stop the night. Any other verdict closes the entry (status done). A signal stops the night: the cut
  * candidate gets no ledger entry and stays queued.
+ *
+ * FLOORS: perf-ab never builds an A/A floor inside a candidate run (a missing or stale one is `not-comparable`), so before the first candidate
+ * `night` runs `perf-ab --aa --base <base> --scenarios <s>` once per distinct (base, scenario) of the candidates that will run. It does NOT look
+ * in the floor store itself: a floor's key holds the machine fingerprint (host, GPU, driver, Edge version), the build env, the settings hash and
+ * the static-server origin, and most of that is only known live inside perf-ab (powershell.exe, the attached Edge, the port it binds), so a copy of
+ * the key logic here could disagree with perf-ab and read a floor as present that perf-ab then rejects. perf-ab's own store decides: `--aa` on a
+ * fresh, complete floor (same origin) schedules no sessions, takes no lock and writes nothing, so it costs a few seconds. A floor run counts against
+ * --until at perf-ab's --aa budget (70 min, the worst case) and is not started when that would overrun. Exit 10 waits and retries as for a candidate.
+ * A floor run that fails (any exit but 0 or 10: 3 means the pool is still short of a floor) or is cut off stops the floor step for that scenario;
+ * the candidates that need it are skipped this night, stay queued and are reported as Re-queued "no floor". --no-floors skips the whole step.
+ * The floors are recorded in <nights dir>/<date>-floors.json for the report's Floors section.
  */
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { DEFAULT_BUDGET_MIN } from './lib/perf-ab-lib.ts';
+import { DEFAULT_AA_BUDGET_MIN, DEFAULT_BUDGET_MIN } from './lib/perf-ab-lib.ts';
 import { EXIT_PREFLIGHT_SKIP } from './lib/perf-preflight.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog, writeBacklogAtomic, type BacklogEntry, type BacklogFile } from './lib/perf-lab-backlog.ts';
 import { PERF_LAB_DIR } from './lib/perf-scenario.ts';
@@ -215,6 +226,12 @@ export interface NightOptions {
   yes?: boolean;
   backlogFile: string;
   ledgerDir: string;
+  /** Skip the A/A floor step (default: build missing floors first). */
+  noFloors?: boolean;
+  /** perf-ab --aa budget used for the floor time check, minutes (default DEFAULT_AA_BUDGET_MIN, 70). */
+  floorBudgetMin?: number;
+  /** Where the night's floors record is written for the report (default: not written). */
+  nightsDir?: string;
 }
 export interface NightDeps { spawn: Spawner; clock: Clock; log: (s: string) => void; /** True once a shutdown signal arrived (default: isShuttingDown). */ stop?: () => boolean; /** Exit code when stop() ended the night (default: shutdownCode). */ stopCode?: () => number }
 
@@ -225,6 +242,68 @@ export interface NightOutcome {
   recorded: string[];
   stopped: string | null;
   spawned: number;
+}
+
+// ---------------------------------------------------------------- floors
+export interface FloorStep { base: string; scenario: string; label: string; args: string[] }
+export type FloorStatus = 'built' | 'extended' | 'present' | 'failed' | 'skipped';
+export interface FloorRecord { base: string; scenario: string; label: string; status: FloorStatus; detail: string; /** aa.json relative to the perf-lab home, or null. */ result: string | null; exitCode?: number }
+export interface SkippedCandidate { id: string; scenarios: string[]; reason: string }
+export interface FloorsFile { schema: 1; date: string; floors: FloorRecord[]; skippedCandidates: SkippedCandidate[] }
+
+const floorLabel = (date: string, base: string, scenario: string): string => `night-${date}-floor-${base.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'base'}-${scenario}`;
+export function floorArgs(base: string, scenario: string, label: string, runsDir: string): string[] {
+  return ['tsx', 'tools/perf-ab.ts', '--aa', '--base', base, '--scenarios', scenario, '--label', label, '--runs-dir', runsDir];
+}
+/** The distinct (base, scenario) floors the candidates that will run need, in first-appearance order. */
+export function planFloors(entries: readonly BacklogEntry[], date: string, runsDir: string): FloorStep[] {
+  const seen = new Set<string>();
+  const out: FloorStep[] = [];
+  for (const e of entries) {
+    for (const scenario of e.scenarios) {
+      const k = `${e.base}\u0000${scenario}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const label = floorLabel(date, e.base!, scenario);
+      out.push({ base: e.base!, scenario, label, args: floorArgs(e.base!, scenario, label, runsDir) });
+    }
+  }
+  return out;
+}
+const floorKeyOf = (base: string | undefined, scenario: string): string => `${base}\u0000${scenario}`;
+
+function floorsFilePath(nightsDir: string, date: string): string { return join(nightsDir, `${date}-floors.json`); }
+export function readFloorsFile(nightsDir: string, date: string): FloorsFile | null {
+  try { const f = JSON.parse(readFileSync(floorsFilePath(nightsDir, date), 'utf8')) as FloorsFile; return f && Array.isArray(f.floors) ? { ...f, skippedCandidates: f.skippedCandidates ?? [] } : null; } catch { return null; }
+}
+/** Merge this run's records into the night's file: a later run of the same night replaces records of the same (base, scenario) and of the same candidate id. */
+function persistFloors(nightsDir: string | undefined, date: string, floors: FloorRecord[], skipped: SkippedCandidate[], attemptedIds: readonly string[]): void {
+  if (!nightsDir) return;
+  const prev = readFloorsFile(nightsDir, date);
+  const mine = new Set(floors.map((f) => floorKeyOf(f.base, f.scenario)));
+  const mineIds = new Set([...skipped.map((c) => c.id), ...attemptedIds]);
+  const next: FloorsFile = {
+    schema: 1, date,
+    floors: [...(prev?.floors ?? []).filter((f) => !mine.has(floorKeyOf(f.base, f.scenario))), ...floors],
+    skippedCandidates: [...(prev?.skippedCandidates ?? []).filter((c) => !mineIds.has(c.id)), ...skipped],
+  };
+  mkdirSync(nightsDir, { recursive: true });
+  writeAtomic(floorsFilePath(nightsDir, date), JSON.stringify(next, null, 2) + '\n');
+}
+
+/** What a finished `--aa` run did, from its aa.json: built (new pool), extended (a fresh pool grew) or present (nothing needed measuring). */
+function classifyFloor(step: FloorStep, runsDir: string): { status: 'built' | 'extended' | 'present'; detail: string; result: string | null } {
+  const file = join(runsDir, step.label, 'aa.json');
+  const rel = join(basename(runsDir), step.label, 'aa.json');
+  try {
+    const r = JSON.parse(readFileSync(file, 'utf8')) as { sessions?: unknown[]; floors?: Record<string, { sessions?: number; extended?: boolean; floor?: { value?: number } | null }> };
+    const f = r.floors?.[step.scenario];
+    const measured = r.sessions?.length ?? 0;
+    const pool = f?.sessions ?? 0;
+    const floor = typeof f?.floor?.value === 'number' ? `, floor ${f.floor.value.toFixed(3)} ms` : '';
+    if (measured === 0) return { status: 'present', detail: `already complete, nothing measured (${pool} pooled sessions${floor})`, result: rel };
+    return { status: f?.extended ? 'extended' : 'built', detail: `${measured} session(s) measured, ${pool} pooled${floor}`, result: rel };
+  } catch { return { status: 'present', detail: 'exit 0 (aa.json unreadable)', result: null }; }
 }
 
 export function abArgs(e: BacklogEntry, label: string, runsDir: string): string[] {
@@ -268,7 +347,54 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
   log(`perf-lab night: until ${localTime(deadline)}, ${plan.filter((p) => p.fits).length} candidate(s), est. end ${localTime(new Date(start.getTime() + plan.filter((p) => p.fits).length * o.budgetMin * 60_000))}`);
   for (const p of plan) log(`  ${p.id}: ${p.fits ? `start ~${p.startsAfter}: npx ${p.args.join(' ')}` : `skip (${p.skipped})`}`);
   const out: NightOutcome = { code: 0, plan, recorded: [], stopped: null, spawned: 0 };
+  const floorBudgetMin = o.floorBudgetMin ?? DEFAULT_AA_BUDGET_MIN;
+  const wanted = backlog.entries.filter((e) => e.status === 'queued' && plan.some((p) => p.id === e.id && p.fits && p.args.length > 0));
+  const floorSteps = o.noFloors ? [] : planFloors(wanted, nightDate, o.runsDir);
+  if (o.noFloors) log('perf-lab night: floors: skipped (--no-floors); a candidate whose floor is missing or stale will be not-comparable');
+  else {
+    log(`perf-lab night: floors: ${floorSteps.length} step(s) before the first candidate, worst case ${floorSteps.length * floorBudgetMin} min (${floorBudgetMin} min each; one that finds its floor complete takes seconds)`);
+    for (const f of floorSteps) log(`  floor ${f.base} / ${f.scenario}: npx ${f.args.join(' ')}`);
+    if (floorSteps.length) log(`perf-lab night: the candidate times above assume every floor is already complete; the real run follows the clock`);
+  }
   if (o.dryRun) return out;
+
+  const floorRecords: FloorRecord[] = [];
+  const skippedCands: SkippedCandidate[] = [];
+  const attemptedIds: string[] = [];
+  const floorOk = new Map<string, boolean>();
+  const failedScenarios = new Set<string>();
+  const persist = (): void => persistFloors(o.nightsDir, nightDate, floorRecords, skippedCands, attemptedIds);
+  const record = (step: FloorStep, status: FloorStatus, detail: string, result: string | null, exitCode?: number): void => {
+    floorRecords.push({ base: step.base, scenario: step.scenario, label: step.label, status, detail, result, ...(exitCode === undefined ? {} : { exitCode }) });
+    floorOk.set(floorKeyOf(step.base, step.scenario), status === 'built' || status === 'extended' || status === 'present');
+    log(`floor ${step.base} / ${step.scenario}: ${status}${detail ? ` (${detail})` : ''}`);
+  };
+  for (const step of floorSteps) {
+    if (stop()) { out.stopped = 'shutdown signal'; break; }
+    if (failedScenarios.has(step.scenario)) { record(step, 'skipped', `an earlier floor run for ${step.scenario} failed`, null); continue; }
+    let res: SpawnResult | null = null;
+    let why = '';
+    for (;;) {
+      if (stop()) { out.stopped = 'shutdown signal'; break; }
+      if (clock.now().getTime() + floorBudgetMin * 60_000 > deadline.getTime()) { why = `its ${floorBudgetMin} min budget would overrun --until ${o.until}`; break; }
+      rmSync(join(o.runsDir, step.label, 'aa.json'), { force: true });
+      res = await deps.spawn('npx', step.args);
+      out.spawned++;
+      if (stop()) { out.stopped = 'shutdown signal'; res = null; break; }
+      if (res.code !== EXIT_PREFLIGHT_SKIP) break;
+      const wait = o.skipWaitMin * 60_000;
+      if (clock.now().getTime() + wait + floorBudgetMin * 60_000 > deadline.getTime()) { why = `preflight skip and no time left to retry before --until ${o.until}`; res = null; break; }
+      log(`floor ${step.base} / ${step.scenario}: preflight skip (exit ${EXIT_PREFLIGHT_SKIP}); waiting ${o.skipWaitMin} min`);
+      await clock.sleep(wait);
+    }
+    if (out.stopped) break;
+    if (!res) { record(step, 'skipped', why, null); continue; }
+    if (res.code === 0) { const c = classifyFloor(step, o.runsDir); record(step, c.status, c.detail, c.result, 0); continue; }
+    failedScenarios.add(step.scenario);
+    record(step, 'failed', `perf-ab --aa exited ${res.code}${res.code === EXIT_CHECK_FAILED ? ' (floor still incomplete)' : ''}; ${res.tail.replace(/\s+/g, ' ').trim().slice(-300)}`, null, res.code);
+  }
+  persist();
+  if (out.stopped) { log(`perf-lab night: stopped, ${out.stopped}`); if (stop()) out.code = (deps.stopCode ?? shutdownCode)(); return out; }
 
   let attempted = 0;
   let errorsInARow = 0;
@@ -277,6 +403,17 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     const item = plan.find((p) => p.id === e.id);
     if (!item || (!item.fits && item.args.length === 0)) continue;
     if (attempted >= o.maxCandidates) break;
+    if (!o.noFloors) {
+      const missing = e.scenarios.filter((sc) => floorOk.get(floorKeyOf(e.base, sc)) !== true);
+      if (missing.length) {
+        const why = missing.map((sc) => { const r = floorRecords.find((f) => f.base === e.base && f.scenario === sc); return `${sc}: ${r ? `${r.status}, ${r.detail}` : 'no floor step ran'}`; }).join('; ');
+        skippedCands.push({ id: e.id, scenarios: missing, reason: `no floor (${why})` });
+        log(`${e.id}: skipped this night, no floor (${why}); it stays queued`);
+        persist();
+        continue;
+      }
+    }
+    attemptedIds.push(e.id);
     const label = item.label;
     let res: SpawnResult | null = null;
     for (;;) {
@@ -298,6 +435,7 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
     const entry = ledgerFromRun(e, label, res, o.runsDir, clock.now(), nightDate);
     const file = writeLedgerEntry(entry, o.ledgerDir);
     out.recorded.push(file);
+    persist();
     log(`${e.id}: ${entry.verdict} (exit ${res.code}) -> ${file}`);
     const fresh = readBacklog(o.backlogFile);
     const target = fresh.entries.find((x) => x.id === e.id);
@@ -517,8 +655,15 @@ function headline(c: Card): { delta: string; ci: string } {
   return best ? { delta: f2(best.d), ci: `[${f2(best.ci[0])}, ${f2(best.ci[1])}]` } : { delta: 'n/a', ci: '[n/a, n/a]' };
 }
 
-export function renderMarkdown(date: string, cards: Card[]): string {
+export function floorLines(f: FloorsFile | null | undefined): string[] {
+  if (!f || f.floors.length === 0) return [];
+  return f.floors.map((x) => `- ${x.base} / ${x.scenario}: ${x.status}${x.detail ? `; ${x.detail}` : ''}${x.result ? `; ${x.result}` : ''}`);
+}
+
+export function renderMarkdown(date: string, cards: Card[], floors?: FloorsFile | null): string {
   const L: string[] = [`# perf-lab night ${date}`, '', `${cards.length} experiment(s). Delta is candidate minus base in ms per frame of per-frame work: negative is faster.`, ''];
+  const fl = floorLines(floors);
+  if (fl.length) L.push('## Floors', '', ...fl, '');
   for (const c of cards) {
     const e = c.entry;
     L.push(`## ${e.id}: ${e.verdict} (${e.decision})`, '', ...(e.interrupted ? [`**interrupted: ${e.interrupted.reason}** (exit ${e.interrupted.exitCode}); the entry stays queued`, ''] : []), `- Hypothesis: ${e.hypothesis}`, `- Evidence: ${e.evidence.join('; ')}`, `- Branch / PR: ${e.branch ?? 'n/a'} / ${e.pr ?? 'n/a'}`, `- Base ${e.base ?? 'n/a'}, candidate ${e.cand ?? 'n/a'}`, `- Budget: ${budgetNote(c)}`);
@@ -530,9 +675,11 @@ export function renderMarkdown(date: string, cards: Card[]): string {
   }
   const requeued = cards.filter((c) => requeueReason(c.entry));
   const pending = cards.filter((c) => c.entry.decision === 'pending' && !requeueReason(c.entry));
+  const noFloor = (floors?.skippedCandidates ?? []).filter((c) => !cards.some((x) => x.entry.id === c.id));
   L.push('## Re-queued (no decision needed)', '');
-  if (!requeued.length) L.push('(none)');
+  if (!requeued.length && !noFloor.length) L.push('(none)');
   for (const c of requeued) L.push(`- ${c.entry.id}: ${c.entry.verdict}; ${requeueReason(c.entry)}`);
+  for (const c of noFloor) L.push(`- ${c.id}: not run; ${c.reason}`);
   L.push('', '## Pending', '');
   if (!pending.length) L.push('(none)');
   for (const c of pending) { const h = headline(c); L.push(`- ${c.entry.id}: ${c.entry.verdict} ${h.delta} ms (ci95 ${h.ci}); Choices: Accept | Reject`); }
@@ -541,7 +688,11 @@ export function renderMarkdown(date: string, cards: Card[]): string {
 
 const CSS = 'body{font:14px/1.45 system-ui,sans-serif;margin:1.5rem auto;max-width:60rem;padding:0 1rem;color:#1b1b1b}.card{border:1px solid #bbb;border-radius:6px;padding:.8rem 1rem;margin:1rem 0}h2{margin:.1rem 0}table{border-collapse:collapse;width:100%;margin:.5rem 0}td,th{border:1px solid #ccc;padding:.2rem .45rem;text-align:left;vertical-align:top}.v-improved{color:#0a6b2a}.v-regressed,.v-error,.v-pixels-changed{color:#b00020}.v-undecided,.v-undecided-budget,.v-undecided-interrupted,.v-not-comparable{color:#9a6700}.neutral,.v-neutral{color:#555}.note{background:#fff7d6;padding:.3rem .5rem;margin:.3rem 0}img{max-width:48%;border:1px solid #ccc}code{background:#f2f2f2;padding:0 .2rem}';
 
-export function renderHtml(date: string, cards: Card[]): string {
+export function renderHtml(date: string, cards: Card[], floors?: FloorsFile | null): string {
+  const fl = floorLines(floors);
+  const noFloor = (floors?.skippedCandidates ?? []).filter((c) => !cards.some((x) => x.entry.id === c.id));
+  const floorHtml = fl.length ? `<section class="card"><h2>Floors</h2><ul>${fl.map((l) => `<li>${esc(l.slice(2))}</li>`).join('')}</ul></section>\n` : '';
+  const noFloorHtml = noFloor.map((c) => `<section class="card"><h2>${esc(c.id)} <span class="v-not-comparable">not run</span></h2><div class="note"><b>Re-queued (no decision needed):</b> ${esc(c.reason)}</div></section>`).join('\n');
   const body = cards.map((c) => {
     const e = c.entry;
     const rows = scenarioRows(c);
@@ -558,7 +709,7 @@ ${notes}
 ${c.pngs.map((p) => `<img alt="${esc(p.name)}" src="${p.dataUri}">`).join('')}
 <p><b>Decision:</b> ${esc(e.decision)}${e.reason ? ` - ${esc(e.reason)}` : ''}</p></section>`;
   }).join('\n');
-  return `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>perf-lab night ${esc(date)}</title><style>${CSS}</style></head><body>\n<h1>perf-lab night ${esc(date)}</h1>\n<p>${cards.length} experiment(s). Delta is candidate minus base, ms per frame of per-frame work: negative is faster. Neutral means "no effect at or above minDetectableMs", never "no effect".</p>\n${body}\n</body></html>\n`;
+  return `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>perf-lab night ${esc(date)}</title><style>${CSS}</style></head><body>\n<h1>perf-lab night ${esc(date)}</h1>\n<p>${cards.length} experiment(s). Delta is candidate minus base, ms per frame of per-frame work: negative is faster. Neutral means "no effect at or above minDetectableMs", never "no effect".</p>\n${floorHtml}${body}\n${noFloorHtml}\n</body></html>\n`;
 }
 
 export function writeReport(date: string, o: { ledgerDir: string; runsDir: string; nightsDir: string }): { md: string; html: string; cards: number } {
@@ -566,8 +717,9 @@ export function writeReport(date: string, o: { ledgerDir: string; runsDir: strin
   mkdirSync(o.nightsDir, { recursive: true });
   const md = join(o.nightsDir, `${date}.md`);
   const html = join(o.nightsDir, `${date}.html`);
-  writeAtomic(md, renderMarkdown(date, cards));
-  writeAtomic(html, renderHtml(date, cards));
+  const floors = readFloorsFile(o.nightsDir, date);
+  writeAtomic(md, renderMarkdown(date, cards, floors));
+  writeAtomic(html, renderHtml(date, cards, floors));
   return { md, html, cards: cards.length };
 }
 
@@ -617,7 +769,7 @@ export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: 
       return r.code;
     }
     if (cmd === 'night') {
-      const { pos, flags } = parseFlags(rest, ['dry-run', 'yes']);
+      const { pos, flags } = parseFlags(rest, ['dry-run', 'yes', 'no-floors']);
       if (pos.length) throw new Error(`unexpected argument '${pos[0]}'`);
       const num = (k: string, d: number): number => { const v = flags.get(k); if (v === undefined) return d; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error(`--${k} must be a non-negative number`); return n; };
       const o: NightOptions = {
@@ -626,7 +778,7 @@ export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: 
         yes: flags.has('yes'),
         runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
         maxCandidates: num('max-candidates', Infinity), skipWaitMin: num('skip-wait-min', DEFAULT_SKIP_WAIT_MIN), budgetMin: CANDIDATE_BUDGET_MIN,
-        backlogFile, ledgerDir,
+        backlogFile, ledgerDir, noFloors: flags.has('no-floors'), nightsDir,
       };
       parseUntil(o.until, new Date());
       const full: NightDeps = {
