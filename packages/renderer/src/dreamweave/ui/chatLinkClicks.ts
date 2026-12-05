@@ -21,7 +21,8 @@ export interface ChatCoordClick {
    * The clicked link's bounding box in client (viewport) pixels (`left`, `top`, `width`, `height`, as
    * getBoundingClientRect reports): anchor a popover next to the link with it. It is the segment of the link under
    * the pointer - a pair that wrapped over two lines gives the line that was clicked, not both - mapped back from
-   * canvas pixels through the canvas's on-screen box, so it is right on a scaled HUD too.
+   * canvas pixels through the canvas's on-screen box, so it is right on a scaled HUD too. It is not clipped to the
+   * log's visible area: a link partly scrolled out of view reports its full box.
    */
   rect: { left: number; top: number; width: number; height: number };
 }

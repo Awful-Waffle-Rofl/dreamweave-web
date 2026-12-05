@@ -444,6 +444,50 @@ describe('chat links - coordinate clicks', () => {
     expect(got[0].rect).toEqual({ left: 100 + rect.x / 2, top: 50, width: rect.w / 2, height: 5 });
   });
 
+  it('on a scaled HUD, a click on the wrapper\'s text-layer span (where the pointer lands) gets the same client box', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    const got: ChatCoordClick[] = [];
+    setChatCoordClickHandler((c) => got.push(c));
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
+    const row = rowOf(r.logOf('main'), 'meet at');
+    const wrapper = runOf(row);
+    expect(wrapper.classList.contains('dw-chat-run')).toBe(true);
+    const span = wrapper.querySelector<HTMLElement>('.dw-tl-p')!;
+    expect(span).toBeTruthy();
+    const box = { left: 100, top: 50, width: row.width / 2, height: 5 };
+    row.getBoundingClientRect = () => ({ ...box, right: box.left + box.width, bottom: 55, x: 100, y: 50, toJSON() {} }) as DOMRect;
+    const rect = chatLinkRects(row)![0];
+    const cx = rect.x + rect.w / 2;
+    clickAt(span, 100 + cx / 2, 52.5); // the target is the span, not the canvas
+    expect(got).toHaveLength(1);
+    expect(got[0].value).toBe('12.3N, 45.6E');
+    expect(got[0].clientX).toBe(100 + cx / 2);
+    expect(got[0].rect).toEqual({ left: 100 + rect.x / 2, top: 50, width: rect.w / 2, height: 5 });
+  });
+
+  it('a coordinate pair wrapped over two lines: clicking each segment gives its own, different box', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    const got: ChatCoordClick[] = [];
+    setChatCoordClickHandler((c) => got.push(c));
+    const log = r.logOf('main');
+    r.ui.addSystemMessage('Ossin says, "come to 12.3N, 45.6E quickly before the drudges get there please friend"', '#ffffff', ChatMessageType.Speech, 0, null, null, OSSIN);
+    (log as Any).__setWidth(100); // narrow: the pair breaks across two rows
+    r.ui.rewrapChatLog(log);
+    const row = rowOf(log, 'come to');
+    const rects = chatLinkRects(row)!;
+    expect(rects.length).toBeGreaterThan(1);
+    // A half-size HUD, so the boxes are client pixels and not just the canvas ones.
+    const box = { left: 30, top: 10, width: row.width / 2, height: row.height / 2 };
+    row.getBoundingClientRect = () => ({ ...box, right: box.left + box.width, bottom: box.top + box.height, x: 30, y: 10, toJSON() {} }) as DOMRect;
+    const span = runOf(row).querySelector<HTMLElement>('.dw-tl-p')!;
+    for (const rc of rects) clickAt(span, box.left + (rc.x + rc.w / 2) / 2, box.top + (rc.y + rc.h / 2) / 2);
+    expect(got).toHaveLength(rects.length);
+    expect(got.map((g) => g.value)).toEqual(rects.map(() => '12.3N, 45.6E'));
+    got.forEach((g, i) => expect(g.rect).toEqual({ left: box.left + rects[i].x / 2, top: box.top + rects[i].y / 2, width: rects[i].w / 2, height: rects[i].h / 2 }));
+    expect(got[0].rect).not.toEqual(got[1].rect);
+    expect(got[0].rect.top).not.toBe(got[1].rect.top); // two rows
+  });
+
   it('a click on the text layer\'s span above the canvas (where the pointer really lands) reaches the hook too', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
     const got: ChatCoordClick[] = [];

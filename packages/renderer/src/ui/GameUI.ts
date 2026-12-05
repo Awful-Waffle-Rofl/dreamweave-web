@@ -13001,7 +13001,6 @@ export class GameUI {
           defaultH: MAIN_CHAT_WINDOW.height,
           // A drag re-wraps only the visible log; the other docked logs wait for the drag's end.
           onResizeStart: () => {
-            this.mainChatDragEnds = null; // a drag that ended at its start size never reached onResizeEnd
             this.mainChatDragEnds = this.captureDockedLogEnds();
           },
           onResize: () => this.onMainChatResized(undefined, 'active'),
