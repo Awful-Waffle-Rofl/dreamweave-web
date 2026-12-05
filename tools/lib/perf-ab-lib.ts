@@ -119,8 +119,10 @@ export interface SessionScenarioData {
   workFrames: number[];
   /** Per-frame ms per cost key (phases, render.matrix, render.submit). */
   phases: Record<string, number[]>;
-  /** Population fingerprint at the end of the recorder window (null when it could not be read). */
+  /** Population fingerprint taken BEFORE the recorder window, after the settle (null when it could not be read). */
   fingerprint: Fingerprint | null;
+  /** Why the population drifted DURING the recorder window (a second fingerprint right after it, compared with `fingerprint`): empty or absent = it did not. A drifted scenario is dropped like any other drift. */
+  populationDrift?: string[];
   /** Counts: never cost. */
   context: Record<string, unknown>;
   /** selfMsPerFrame by symbolicated function key, present only when the request asked for a profile. */
@@ -596,6 +598,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
             if (!data) { drop(name, `${side} session ${arm.length - 1} returned no data for the scenario`); continue; }
             const fp = data.fingerprint;
             if (!fp) { drop(name, `${side} session ${arm.length - 1}: the population could not be read`); continue; }
+            if (data.populationDrift?.length) { drop(name, `population drift DURING the recorder window of ${side} session ${arm.length - 1}: ${data.populationDrift.join('; ')}`); continue; }
             if (!refFp.has(name)) refFp.set(name, fp);
             else {
               const s = scenByName.get(name)!;
@@ -838,6 +841,13 @@ export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'compar
       for (const s of sc) {
         const fp = run.scenarios[s.name]?.fingerprint ?? null;
         if (!fp) { dropped.get(s.name)!.push({ index: have + i, reason: 'the population could not be read' }); continue; }
+        const during = run.scenarios[s.name]?.populationDrift;
+        if (during?.length) {
+          const reason = `population drifted during the recorder window: ${during.join('; ')}`;
+          dropped.get(s.name)!.push({ index: have + i, reason });
+          log(`[perf-ab --aa] ${s.name}: session ${have + i} dropped (${reason})`);
+          continue;
+        }
         const r = ref.get(s.name);
         if (!r) { ref.set(s.name, fp); kept.get(s.name)!.push(idx); continue; }
         const cmp = comparable(r, fp, popTol(s), DEFAULT_MIN_ABS, expectWcids(s));
