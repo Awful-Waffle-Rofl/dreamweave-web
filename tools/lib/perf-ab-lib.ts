@@ -290,6 +290,11 @@ export interface ScreenDeps {
   latest(scenario: string, ablation: string, maxAgeMs: number, now: Date): AblateEvidence | null;
   /** Run perf-ablate (SCREEN_SLICES slices) for the pair; its result is then visible to `latest`. exitCode follows the perf-lab convention. */
   runAblate(scenario: string, ablation: string, slices: number): Promise<{ exitCode: number; wallMs: number }>;
+  /**
+   * What `runAblate` needs standing before it can run (the screened revision built and served). Called by runAb right BEFORE the budget clock starts for a
+   * run, only when `latest` missed, so a build is never charged to the budget and a fresh cached result builds nothing. May be called once per scenario: idempotent.
+   */
+  prepare?(): Promise<void>;
 }
 
 /** The latest usable `work` row of one ablation in perf-ablate result JSONs (a parsed ablate.json each), judged by `at`. Pure. */
@@ -426,7 +431,7 @@ const NOTES = [
   'the calibrated false-positive bound (tools/perf-ab.selftest.ts) covers the PERF path only; pixels-changed has its own A/A p99 floor and is not part of that bound.',
   'the CPU profile and the pixel capture happen once per arm (first session of each). profileMovers is one capture per arm: indicative, not a statistic.',
   'counts under context are never cost.',
-  'budget is charged with the whole session call (lock wait, preflight, login, windows) and a screening ablate run, not with builds.',
+  'budget is charged with the whole session call (lock wait, preflight, login, windows) and a screening ablate run, not with builds (ScreenDeps.prepare, the screened revision\'s build, runs before the screening clock starts, as do beforeSessions\' builds).',
 ];
 
 function expectWcids(s: PerfScenario): string[] { return Object.keys(s.population.expect?.byWcid ?? {}); }
@@ -549,6 +554,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
         let ev = sd.latest(s.name, cfg.screen, maxAge, now);
         if (!ev) {
           log(`[perf-ab] ${s.name}: no ${cfg.screen} ablate result under ${SCREEN_MAX_AGE_DAYS} days old; running perf-ablate with ${SCREEN_SLICES} slices`);
+          await sd.prepare?.();
           const t0 = clock();
           let r: { exitCode: number; wallMs: number };
           try { r = await sd.runAblate(s.name, cfg.screen, SCREEN_SLICES); } catch (e) { spent += clock() - t0; throw e; }

@@ -8,7 +8,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PNG } from 'pngjs';
 import {
   AbConfig, AbDeps, DEFAULT_AA_BUDGET_MIN, DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_MODE, REGIME_RATIO_MAX, RunStop, START_SESSIONS, decideLook, formatReport, overallVerdict, pairOrder, pickLatestAblate, runAa, runAb,
@@ -20,11 +20,13 @@ import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-l
 import { ensureBuild, resolveSha, withPriority, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
 import { comparePngs, encodeCapture } from '../tools/lib/perf-pixels.ts';
-import { makeLiveSessionRunner, withAcBase } from '../tools/lib/perf-ab-session.ts';
+import { makeLiveSessionRunner, sessionGameUrl, withAcBase } from '../tools/lib/perf-ab-session.ts';
+import { debugToolsEnabled } from '../packages/renderer/src/utils/debugTools.ts';
 import { ABLATIONS } from '../tools/lib/ablations.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { median, mulberry32, percentile } from '../tools/lib/perf-stats.ts';
-import { EXIT_USAGE, buildPriority, liveOptsFor, parseArgs, parseMachineQuery, startOnFreePort } from '../tools/perf-ab.ts';
+import { EXIT_USAGE, buildPriority, liveOptsFor, main as perfAbMain, parseArgs, parseMachineQuery, screenChild, screenDeps, startOnFreePort, type ScreenTarget } from '../tools/perf-ab.ts';
+import { ablateGameUrl, main as perfAblateMain, parseArgs as parseAblateArgs, preflightPorts, preflightPortsFlag } from '../tools/perf-ablate.ts';
 import { makeRig } from './_harness/perfRecorderRig.ts';
 
 const rig = makeRig();
@@ -1138,6 +1140,44 @@ describe('N1: the live runner restores AC_BASE, so every session excludes the sa
     } finally { if (saved === undefined) delete process.env.AC_BASE; else process.env.AC_BASE = saved; }
   });
 
+  it('the session URL carries debug=1: a production-shaped build installs window.__ac only then (the 2026-12-04 night never entered the world without it)', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090' } as NodeJS.ProcessEnv;
+    const url = new URL(await sessionGameUrl(SC[0], env, []));
+    expect(url.origin).toBe('http://127.0.0.1:3290');
+    expect(url.searchParams.get('debug')).toBe('1');
+    // The consumer: the page's own gate, as the static server's build (VITE_ACJS_URL_OVERRIDES=1, not DEV) evaluates it. The failing shape is the URL without `debug`.
+    expect(debugToolsEnabled(false, url.search, true)).toBe(true);
+    const without = new URL(url); without.searchParams.delete('debug');
+    expect(debugToolsEnabled(false, without.search, true)).toBe(false);
+    // The rest of the URL is unchanged: login, perf-ab cache-buster, diagnostics, the first scenario's pins.
+    expect(url.searchParams.get('account')).toBeTruthy();
+    expect(url.searchParams.get('cb')).toBe('perf-ab');
+    expect(url.searchParams.get('diag')).toBe('1');
+    expect(url.searchParams.get('degmul')).toBe(String(SC[0].pins.degmul));
+    expect(url.searchParams.get('renderAdapt')).toBe(String(SC[0].pins.renderAdapt));
+    expect(url.searchParams.get('bridge')).toBe('ws://127.0.0.1:9090');
+    expect(url.searchParams.getAll('debug')).toHaveLength(1);
+  });
+
+  it('the session URL is the pre-debug URL (built by hand from the old inline code at a8c05bc9~1) with `debug=1` after diag and before the pins', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacct', AC_PASSWORD: 'perfpw' } as NodeJS.ProcessEnv;
+    const { degmul, renderAdapt } = SC[0].pins;
+    const old = `http://127.0.0.1:3290/?ace&bridge=ws://127.0.0.1:9090&account=perfacct&password=perfpw&cb=perf-ab&diag=1&degmul=${degmul}&renderAdapt=${renderAdapt}`;
+    const url = await sessionGameUrl(SC[0], env, []);
+    expect(url).toBe(old.replace('&diag=1&', '&diag=1&debug=1&'));
+    // The old URL is the new one with debug removed: nothing else moved or dropped (password and param order included).
+    expect(url.replace('&debug=1', '')).toBe(old);
+  });
+
+  it('a --param after the tool params still wins (debug included), and diag=0 stays honoured', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090' } as NodeJS.ProcessEnv;
+    const url = new URL(await sessionGameUrl(SC[0], env, ['--param', 'diag=0', '--param', 'debug=0']));
+    expect(url.searchParams.get('diag')).toBe('0');
+    expect(url.searchParams.getAll('debug')).toEqual(['0']);
+    // The REAL effect: the page's own gate tests key presence, so `debug=0` still installs the globals. `--param debug=0` rewrites the URL text only.
+    expect(debugToolsEnabled(false, url.search, true)).toBe(true);
+  });
+
   it('a body that throws is rethrown, and a preflight skip is a RunStop with the skip code', async () => {
     const mk = (code: number | null, err?: Error) => makeLiveSessionRunner({
       buildDirOf: () => '/b', setServerRoot: () => undefined, serverUrl: () => SERVER, log: () => undefined,
@@ -1147,6 +1187,164 @@ describe('N1: the live runner restores AC_BASE, so every session excludes the sa
     const req = { side: 'base', sha: 'x', index: 0, scenarios: [], profile: false, pixels: false, lockWaitSecs: 5 } as SessionRequest;
     await expect(mk(null, new Error('boom'))(req)).rejects.toThrow('boom');
     await expect(mk(10)(req)).rejects.toMatchObject({ exitCode: 10 });
+  });
+});
+
+describe('N4: the screening child loads the same served build and URL as the sessions (the 2026-12-04 night died on net::ERR_CONNECTION_REFUSED at localhost:3000)', () => {
+  const STATIC = 'http://127.0.0.1:3290/';
+  // The caller's environment as the night launcher has it: bridge and account set, NO AC_BASE (perf-ab sets it only around a session).
+  const CALLER = { AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacct', AC_PASSWORD: 'perfpw' } as NodeJS.ProcessEnv;
+  const child = (pass: string[] = []) => screenChild('town-40fps', 'objects.anim', 4, 'screen-x', '/r', pass, STATIC, [9345], CALLER);
+
+  it('the URL the child receives is the static server, with debug=1, and matches the session URL apart from the cache-buster tag', async () => {
+    const c = child();
+    const url = new URL(await ablateGameUrl(SC[0].pins, c.env, c.args));
+    expect(url.origin).toBe('http://127.0.0.1:3290');
+    expect(url.searchParams.get('debug')).toBe('1');
+    expect(url.searchParams.get('diag')).toBe('1');
+    expect(url.searchParams.get('cb')).toBe('perf-ablate');
+    const sess = new URL(await sessionGameUrl(SC[0], { ...CALLER, AC_BASE: STATIC } as NodeJS.ProcessEnv, []));
+    sess.searchParams.set('cb', 'perf-ablate');
+    expect([...url.searchParams].sort()).toEqual([...sess.searchParams].sort());
+    expect(url.pathname).toBe(sess.pathname);
+  });
+
+  it('control: the child env WITHOUT the screen wiring loads the dev-server default (the failure), and the env carries AC_BASE only through the child', async () => {
+    const failing = new URL(await ablateGameUrl(SC[0].pins, CALLER, []));
+    expect(failing.origin).toBe('http://localhost:3000');
+    expect(child().env.AC_BASE).toBe(STATIC);
+    expect(CALLER.AC_BASE).toBeUndefined(); // the caller's own environment is not touched
+  });
+
+  it('the pass-through args (--attach, --param) survive, and the child targets perf-ablate with the scenario, ablation, slices, label and runs dir', () => {
+    const c = child(['--attach', 'http://127.0.0.1:9345', '--param', 'foo=1']);
+    expect(c.args.slice(2)).toEqual(['--scenario', 'town-40fps', '--ablate', 'objects.anim', '--slices', '4', '--label', 'screen-x', '--runs-dir', '/r', '--preflight-ports', '9345', '--attach', 'http://127.0.0.1:9345', '--param', 'foo=1']);
+    expect(c.args[1]).toMatch(/tools\/perf-ablate\.ts$/);
+  });
+
+  it('the consumer: the page gate (a production-shaped build) enables the globals for the child URL', async () => {
+    const c = child();
+    expect(debugToolsEnabled(false, new URL(await ablateGameUrl(SC[0].pins, c.env, c.args)).search, true)).toBe(true);
+  });
+});
+
+describe('N5: the screening wiring (build, serve, spawn) and its budget', () => {
+  const STATIC = 'http://127.0.0.1:3290/';
+  const dirs: string[] = [];
+  afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+  const mkRuns = (): string => { const d = mkdtempSync(join(tmpdir(), 'screen-runs-')); dirs.push(d); return d; };
+  /** What perf-ablate leaves for `latest`: one ablate.json per scenario, `cost` ms per frame (perf-ablate's deltaMs is minus that). */
+  const writeAblate = (runsDir: string, scenario: string, cost: number, ablation = 'objects.anim'): void => {
+    mkdirSync(join(runsDir, `screen-${scenario}`), { recursive: true });
+    writeFileSync(join(runsDir, `screen-${scenario}`, 'ablate.json'), JSON.stringify({ kind: 'ablate', scenario, at: NOW.toISOString(), ablations: { [ablation]: { refused: false, work: { deltaMs: -cost, ci95: [-cost - 0.1, -cost + 0.1] } } } }));
+  };
+  /** A screen target made of fakes that record, in order, what ran. */
+  function target(runsDir: string, events: string[], o: Partial<ScreenTarget> & { spawnWritesCost?: number } = {}): ScreenTarget {
+    return {
+      ensureBuild: async () => { events.push('ensureBuild'); },
+      setRoot: () => { events.push('setRoot'); },
+      serverUrl: () => STATIC,
+      ports: () => [9345],
+      env: { AC_BRIDGE: 'ws://127.0.0.1:9090' } as NodeJS.ProcessEnv,
+      spawnChild: async (args, env) => {
+        events.push(`spawn AC_BASE=${env.AC_BASE} ${args.includes('--preflight-ports') ? `ports=${args[args.indexOf('--preflight-ports') + 1]}` : 'no-ports'}`);
+        writeAblate(runsDir, args[args.indexOf('--scenario') + 1], o.spawnWritesCost ?? 0.1);
+        return 0;
+      },
+      ...o,
+    };
+  }
+  const run = async (runsDir: string, t: ScreenTarget, extra: NonNullable<Parameters<typeof deps>[1]> = {}) => runAb({ ...CFG, screen: 'objects.anim' }, deps(fake([0, 0]), { screen: screenDeps({ runsDir }, [], () => undefined, t), ...extra }));
+
+  it('F1: the build is not charged to the budget: prepare runs before the clock, so spent is the ablate runs only', async () => {
+    let t = 0;
+    const events: string[] = [];
+    const runs = mkRuns();
+    const tg = target(runs, events, {
+      ensureBuild: async () => { t += 600_000; events.push('ensureBuild'); }, // a cold 10 minute build
+      spawnChild: async (args) => { t += 60_000; writeAblate(runs, args[args.indexOf('--scenario') + 1], 0.1); return 0; },
+    });
+    const { result } = await run(runs, tg, { clock: () => t });
+    expect(result.verdict).toBe('screened-out');
+    // two scenarios, one minute each (the child's wall); the builds (10 min each call, the second is a cache hit in real life) are not in it.
+    expect(result.budget.spentMs).toBe(2 * 60_000);
+    expect(events).toEqual(['ensureBuild', 'setRoot', 'ensureBuild', 'setRoot']);
+  });
+
+  it('F2: ensure-build, then setRoot, then the spawn with AC_BASE = the static server and the sessions\' preflight ports; the screened-out row is read from what the child wrote', async () => {
+    const events: string[] = [];
+    const runs = mkRuns();
+    const { result } = await run(runs, target(runs, events));
+    expect(events.slice(0, 3)).toEqual(['ensureBuild', 'setRoot', `spawn AC_BASE=${STATIC} ports=9345`]);
+    expect(result.scenarios[SC[0].name].screen).toMatchObject({ ablation: 'objects.anim' });
+    expect(result.scenarios[SC[0].name].verdict).toBe('screened-out');
+  });
+
+  it('F2: a fresh cached screen result builds, serves and spawns nothing', async () => {
+    const events: string[] = [];
+    const runs = mkRuns();
+    for (const s of SC) writeAblate(runs, s.name, 0.1);
+    const { result } = await run(runs, target(runs, events));
+    expect(events).toEqual([]);
+    expect(result.verdict).toBe('screened-out');
+    // and only the scenario that is missing builds: one cached, one not
+    const runs2 = mkRuns(); writeAblate(runs2, SC[0].name, 0.1);
+    const ev2: string[] = [];
+    await run(runs2, target(runs2, ev2));
+    expect(ev2).toEqual(['ensureBuild', 'setRoot', `spawn AC_BASE=${STATIC} ports=9345`]);
+  });
+
+  it('F2: a child that fails stops the run with its exit code, after the build and serve', async () => {
+    const events: string[] = [];
+    const runs = mkRuns();
+    const { exitCode, result } = await run(runs, target(runs, events, { spawnChild: async () => { events.push('spawn'); return 1; } }));
+    expect(exitCode).toBe(1);
+    expect(result.interrupted?.reason).toMatch(/exited 1/);
+    expect(events).toEqual(['ensureBuild', 'setRoot', 'spawn']);
+  });
+
+  it('F6: with AC_URL set the child ignores the static server, so nothing is built or served (the spawn still runs)', async () => {
+    const events: string[] = [];
+    const runs = mkRuns();
+    await run(runs, target(runs, events, { env: { AC_URL: 'http://localhost:3000/?ace' } as NodeJS.ProcessEnv }));
+    expect(events[0]).toMatch(/^spawn /);
+    expect(events.filter((e) => e === 'ensureBuild' || e === 'setRoot')).toEqual([]);
+  });
+
+  it('F3: the child keeps the caller\'s AC_BASE port exemption: the sessions\' list is passed explicitly, and without it the child would flag the caller\'s own stack', () => {
+    const caller = { AC_BASE: 'http://localhost:3215/' } as NodeJS.ProcessEnv; // a pre-started stack on a default-listed port
+    const ports = liveOptsFor([], STATIC, caller).ports;
+    expect(ports).toEqual([9345]);
+    const c = screenChild('town-40fps', 'objects.anim', 4, 'screen-x', '/r', [], STATIC, ports, caller);
+    expect(preflightPorts(c.args.slice(2), c.env)).toEqual([9345]);
+    // control: the failure is reachable (the child's AC_BASE is the static server, so 3215 looks foreign) when the list is not passed
+    const noList = c.args.filter((_, i, a) => a[i] !== '--preflight-ports' && a[i - 1] !== '--preflight-ports');
+    expect(preflightPorts(noList.slice(2), c.env)).toEqual([3215, 9345]);
+    // an attach exemption survives the same way, and "none" is an empty list
+    const attached = { AC_BASE: 'http://localhost:3215/', AC_ATTACH: 'http://127.0.0.1:9345' } as NodeJS.ProcessEnv;
+    expect(screenChild('s', 'a', 4, 'l', '/r', [], STATIC, liveOptsFor([], STATIC, attached).ports, attached).args).toContain('none');
+  });
+
+  it('--preflight-ports: parsed, validated, and accepted by perf-ablate\'s argument parser', () => {
+    expect(preflightPortsFlag(['--x'])).toBeNull();
+    expect(preflightPortsFlag(['--preflight-ports', '3215,9345'])).toEqual([3215, 9345]);
+    expect(preflightPortsFlag(['--preflight-ports', 'none'])).toEqual([]);
+    for (const bad of ['', 'a', '0', '70000', '3215,', '3215;9345']) expect(() => preflightPortsFlag(['--preflight-ports', bad]), bad).toThrow(/--preflight-ports/);
+    expect(() => preflightPortsFlag(['--preflight-ports'])).toThrow(/needs a value/);
+    expect(parseAblateArgs(['--scenario', 'holtburg-town-view', '--ablate', 'hud.hidden', '--preflight-ports', '9345']).scenario).toBe('holtburg-town-view');
+    expect(() => parseAblateArgs(['--scenario', 'holtburg-town-view', '--ablate', 'hud.hidden', '--preflight-ports', 'x'])).toThrow(/--preflight-ports/);
+  });
+
+  it('F4: a bad PERF_IDLE_MIN_SECS stops perf-ab and perf-ablate at start, naming the variable, before any lock or login', async () => {
+    const saved = process.env.PERF_IDLE_MIN_SECS;
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { lines.push(a.join(' ')); });
+    try {
+      process.env.PERF_IDLE_MIN_SECS = 'soon';
+      expect(await perfAbMain(['--base', 'x', '--cand', 'y'])).toBe(EXIT_USAGE);
+      expect(await perfAblateMain(['--scenario', 'holtburg-town-view', '--ablate', 'hud.hidden'])).toBe(EXIT_USAGE);
+    } finally { spy.mockRestore(); if (saved === undefined) delete process.env.PERF_IDLE_MIN_SECS; else process.env.PERF_IDLE_MIN_SECS = saved; }
+    expect(lines.filter((l) => /PERF_IDLE_MIN_SECS="soon" is not a valid idle minimum/.test(l))).toHaveLength(2);
   });
 });
 

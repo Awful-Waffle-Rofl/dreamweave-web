@@ -32,7 +32,7 @@ import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync,
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DEFAULT_AA_BUDGET_MIN, DEFAULT_BUDGET_MIN } from './lib/perf-ab-lib.ts';
-import { EXIT_PREFLIGHT_SKIP } from './lib/perf-preflight.ts';
+import { EXIT_PREFLIGHT_SKIP, IDLE_MIN_ENV } from './lib/perf-preflight.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog, writeBacklogAtomic, type BacklogEntry, type BacklogFile } from './lib/perf-lab-backlog.ts';
 import { PERF_LAB_DIR } from './lib/perf-scenario.ts';
 
@@ -746,7 +746,16 @@ function parseFlags(argv: string[], boolFlags: string[]): { pos: string[]; flags
   return { pos, flags };
 }
 
-export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: { backlogFile?: string; ledgerDir?: string; nightsDir?: string } = {}): Promise<number> {
+/**
+ * A night is unattended, so it must not inherit the owner-present idle override: a PERF_IDLE_MIN_SECS left exported from a daytime A/B would switch the owner
+ * guard off for every child of the whole night (they inherit the environment). The night refuses to start while it is set, whatever its value.
+ */
+export function nightIdleOverrideRefusal(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env[IDLE_MIN_ENV] === undefined) return null;
+  return `refused: ${IDLE_MIN_ENV} is set (${JSON.stringify(env[IDLE_MIN_ENV])}). It lowers the owner-present idle check for one command and would reach every child of this unattended night. Unset it (\`unset ${IDLE_MIN_ENV}\`) and start the night again`;
+}
+
+export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: { backlogFile?: string; ledgerDir?: string; nightsDir?: string } = {}, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const log = deps.log ?? ((s: string) => console.log(s));
   const backlogFile = dirs.backlogFile ?? BACKLOG_FILE;
   const ledgerDir = dirs.ledgerDir ?? LEDGER_DIR;
@@ -775,6 +784,8 @@ export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: 
       return r.code;
     }
     if (cmd === 'night') {
+      const refusal = nightIdleOverrideRefusal(env);
+      if (refusal) { log(`perf-lab night: ${refusal}`); return EXIT_USAGE; }
       const { pos, flags } = parseFlags(rest, ['dry-run', 'yes', 'no-floors']);
       if (pos.length) throw new Error(`unexpected argument '${pos[0]}'`);
       const num = (k: string, d: number): number => { const v = flags.get(k); if (v === undefined) return d; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error(`--${k} must be a non-negative number`); return n; };

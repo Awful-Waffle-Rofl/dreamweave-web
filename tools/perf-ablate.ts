@@ -35,7 +35,7 @@ import {
   ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, buildSchedule, runSchedule,
   type AblateAnalysis, type AblationRow,
 } from './lib/perf-ablate-lib.ts';
-import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
+import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
@@ -113,11 +113,29 @@ export function ownPorts(argv: string[] = process.argv.slice(2), env: NodeJS.Pro
 }
 
 /**
+ * `--preflight-ports <a,b|none>`: the busy-port list stated by the caller, which wins over the one derived from AC_BASE / --attach. `perf-ab --screen` passes the
+ * list ITS sessions use (computed from its own environment: the caller's AC_BASE and attach ports exempt), because the child's AC_BASE is perf-ab's static server
+ * and could not tell which stack port the caller owns. Null when the flag is absent; a malformed list throws (a mistyped port must not silently check less).
+ */
+export function preflightPortsFlag(argv: string[]): number[] | null {
+  const i = argv.indexOf('--preflight-ports');
+  if (i < 0) return null;
+  const v = argv[i + 1];
+  if (v === undefined || v.startsWith('--')) throw new Error('--preflight-ports needs a value (a comma list of ports, or none)');
+  if (v === 'none') return [];
+  const ports = v.split(',').map((x) => (/^\d+$/.test(x.trim()) ? Number(x) : NaN));
+  if (ports.some((n) => !Number.isInteger(n) || n < 1 || n > 65535)) throw new Error(`--preflight-ports must be a comma list of ports or none, got '${v}'`);
+  return ports;
+}
+
+/**
  * The preflight's busy-port list for THIS run: perf-preflight's DEFAULT_PORTS (Vite 3215, Edge debugging 9345) minus the ports the run itself needs
  * (CLAUDE.md "Live gfx-ab": the stack is started BEFORE the tool, so those ports are listening by design). Another session on the stack is still
  * caught by the live-stack flock and the bridge session count.
  */
 export function preflightPorts(argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): number[] {
+  const given = preflightPortsFlag(argv);
+  if (given) return given;
   const own = new Set(ownPorts(argv, env));
   return DEFAULT_PORTS.filter((p) => !own.has(p));
 }
@@ -133,13 +151,13 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
     if (['json', 'list', 'settle-population', 'attended'].includes(key)) { flags.set(key, true); continue; }
-    if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
     if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
     if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
     i++;
-    if (key === 'param') continue; // read by game-session's paramArgs
+    if (key === 'param' || key === 'preflight-ports') continue; // read by game-session's paramArgs / preflightPorts
     flags.set(key, v);
   }
   const int = (k: string, dflt: number, min: number): number => {
@@ -149,6 +167,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     if (typeof raw !== 'string' || !Number.isInteger(n) || n < min) throw new Error(`--${k} must be an integer >= ${min}, got '${String(raw)}'`);
     return n;
   };
+  preflightPortsFlag(argv); // a malformed list stops here, before any lock
   const scenario = flags.get('scenario');
   if (typeof scenario !== 'string') throw new Error('--scenario <name> is required');
   const ablateRaw = flags.get('ablate');
@@ -344,11 +363,23 @@ export function formatSummary(r: AblateResult): string[] {
   return lines;
 }
 
+/**
+ * The URL one perf-ablate session loads: the perf account's login URL (page origin = AC_BASE, so `perf-ab --screen` points the child at its own static server by
+ * setting AC_BASE for it), `diag=1`, `debug=1` and the scenario's pins, then the user's `--param`s. `debug=1` is what a production-shaped build (the static
+ * server's) needs to install `window.__ac` / `window.acDebug` (the same reason as perf-ab-session's sessionGameUrl); the Vite dev server always has them, so it
+ * changes nothing there. It sits before the user's params so one can still rewrite the URL text (the page's gate is key presence, so `debug=0` does not turn
+ * the globals off).
+ */
+export async function ablateGameUrl(pins: Pick<PerfScenario, 'pins'>['pins'], env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): Promise<string> {
+  const { gameUrl, paramArgs, withToolDiagnostics } = await import('./lib/game-session.ts');
+  const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [], env });
+  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(pins.degmul)], ['renderAdapt', String(pins.renderAdapt)], ...paramArgs(argv)]);
+  return gameUrl({ role: 'perf', cb: 'perf-ablate', params, env });
+}
+
 async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
-  const { closeOwnPageWithBrowser, enterWorld, gameUrl, paramArgs, sessionArgs, withToolDiagnostics } = await import('./lib/game-session.ts');
-  const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [] });
-  const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs()]);
-  const url = gameUrl({ role: 'perf', cb: 'perf-ablate', params });
+  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
+  const url = await ablateGameUrl(s.pins);
   // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, no override (throws CrowdTargetError before any login; the page's own connection is judged after it, before the first command).
   if (hasCrowd(s)) assertLocalCrowdTarget(url);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
@@ -386,6 +417,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
   try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] | --list'); return EXIT_USAGE; }
+  if (!opts.attended) { const bad = idleOverrideProblem(); if (bad) { log(`[perf-ablate] ${bad}`); return EXIT_USAGE; } } // --attended sets its own minimum, so the variable is never read
   const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log, { argv, attended: opts.attended }));
   if (result) {
     if (opts.json) console.log(JSON.stringify(result, null, 2));

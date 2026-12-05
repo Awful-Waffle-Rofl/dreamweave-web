@@ -1,0 +1,44 @@
+{
+  "id": "npc-lod-earlier",
+  "date": "2026-12-05",
+  "at": "2026-12-05T09:42:27.594Z",
+  "hypothesis": "Capping the Degrade Distance for creature parts at 20 m drops distant NPCs to lower dat degrade levels sooner, removing about 170 of 578 object draws at the town view (NPCs there are 64-136 m away, 5-12 px tall); a visible fidelity trade.",
+  "evidence": [
+    "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+    "tools/probe-npc-lod.ts on origin/perf/npc-lod-earlier 47ac1729: pass draws 1311 -> 1141 at cap 20 m"
+  ],
+  "branch": "origin/perf/npc-lod-earlier",
+  "pr": "Awful-Waffle-Rofl/dreamweave-web#217",
+  "base": "390cc8186e35ea3a0fd09003d742466d3294bca9",
+  "cand": "47ac1729e74ebaa9eb5dabf101ddf4028fbb084a",
+  "result": "runs/night-2026-12-05-npc-lod-earlier/result.json",
+  "label": "night-2026-12-05-npc-lod-earlier",
+  "verdict": "neutral",
+  "perScenario": {
+    "town-40fps": {
+      "verdict": "neutral",
+      "reason": "final look: perf-stats verdict against floor x 1",
+      "deltaMs": -1.5999999642372131,
+      "ci95": [
+        -1.800000011920929,
+        0.40000009536743164
+      ],
+      "minDetectableMs": 1.9036796496652777,
+      "sessionsPerArm": 6
+    },
+    "crowd-npcs": {
+      "verdict": "neutral",
+      "reason": "final look: perf-stats verdict against floor x 1",
+      "deltaMs": -0.34999996423721313,
+      "ci95": [
+        -0.4999999403953552,
+        0.10000002533197402
+      ],
+      "minDetectableMs": 0.30500006675720187,
+      "sessionsPerArm": 6
+    }
+  },
+  "decision": "rejected",
+  "reason": "owner rejected 2026-12-05: both ranges cross zero, no gain shown",
+  "exitCode": 0
+}

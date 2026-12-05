@@ -1,0 +1,44 @@
+{
+  "id": "anim-freeze-far",
+  "date": "2026-12-05",
+  "at": "2026-12-05T09:56:40.817Z",
+  "hypothesis": "Idle (NonCombat Ready) creatures more than 20 m from the camera hold their pose instead of advancing animation; the owner expects distant breathing idles to be unnoticeable. Built at the owner's request although the microbenchmark predicts about 0.1-0.25 ms, likely neutral at the A/B floor; a visible fidelity trade.",
+  "evidence": [
+    "tools/bench-anim-idle.ts on origin/perf/anim-freeze-far f21edb8a: 4.21 us per NPC-frame, 0.088 ms for 21 NPCs",
+    "/home/danie/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
+  ],
+  "branch": "origin/perf/anim-freeze-far",
+  "pr": "Awful-Waffle-Rofl/dreamweave-web#221",
+  "base": "cb2d9efb4a76a5d325dafa349edc80bbe3e2d027",
+  "cand": "1e1905fc8b0e8c60e43de5647454e5b8f82cba18",
+  "result": "runs/night-2026-12-05-anim-freeze-far/result.json",
+  "label": "night-2026-12-05-anim-freeze-far",
+  "verdict": "improved",
+  "perScenario": {
+    "crowd-npcs": {
+      "verdict": "neutral",
+      "reason": "|delta| is within 0.5 x the floor: stop early, neutral",
+      "deltaMs": -0.2999999523162842,
+      "ci95": [
+        -0.5,
+        1.1000001430511475
+      ],
+      "minDetectableMs": 0.6683677424181708,
+      "sessionsPerArm": 3
+    },
+    "town-40fps": {
+      "verdict": "improved",
+      "reason": "survives the interim rule (floor x 2)",
+      "deltaMs": -0.9000000953674316,
+      "ci95": [
+        -1.2000000476837158,
+        -0.6000000238418579
+      ],
+      "minDetectableMs": 0.24627761607468168,
+      "sessionsPerArm": 3
+    }
+  },
+  "decision": "accepted",
+  "reason": "owner accepted 2026-12-05: -0.90 ms town-40fps, crowd neutral, pixels identical; far-creature freeze trade-off accepted",
+  "exitCode": 0
+}

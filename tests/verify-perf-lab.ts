@@ -10,7 +10,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
-  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, planFloors, spawnTimeoutMs, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
+  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, EXIT_USAGE, nightIdleOverrideRefusal, planFloors, spawnTimeoutMs, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
   type Clock, type LedgerEntry, type NightOptions, type SpawnResult, type Spawner,
 } from '../tools/perf-lab.ts';
 
@@ -222,6 +222,25 @@ describe('night floors', () => {
     expect(await on.code).toBe(0);
     expect(on.r.calls.filter(isFloor)).toHaveLength(1);
     expect(existsSync(join(on.r.home, 'nights', '2026-12-04-floors.json'))).toBe(true);
+  });
+  it('F4: a night refuses to start while PERF_IDLE_MIN_SECS is set (its children would inherit the owner-present override), and starts normally without it', async () => {
+    const run = (env: NodeJS.ProcessEnv) => {
+      const r = rig([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult('town-40fps', 0) } : { code: 0, result: abResult() }));
+      const lines: string[] = [];
+      const code = main(['night', '--until', '07:00', '--runs-dir', r.runsDir], { spawn: r.spawn, clock: r.clock, log: (l) => lines.push(l) }, { backlogFile: r.backlogFile, ledgerDir: r.ledgerDir, nightsDir: join(r.home, 'nights') }, env);
+      return { r, lines, code };
+    };
+    for (const v of ['0', '600', 'soon', '']) {
+      const refused = run({ PERF_IDLE_MIN_SECS: v });
+      expect(await refused.code, JSON.stringify(v)).toBe(EXIT_USAGE);
+      expect(refused.r.calls, JSON.stringify(v)).toHaveLength(0); // nothing was spawned
+      expect(refused.lines.join('\n')).toMatch(/PERF_IDLE_MIN_SECS is set .*unset/);
+    }
+    const ok = run({});
+    expect(await ok.code).toBe(0);
+    expect(ok.r.calls.length).toBeGreaterThan(0);
+    expect(nightIdleOverrideRefusal({})).toBeNull();
+    expect(nightIdleOverrideRefusal({ PERF_IDLE_MIN_SECS: '0' })).toMatch(/refused/);
   });
   it('--no-floors spawns no floor run', async () => {
     const r = withFloors([q('a1')], () => ({ code: 0, result: abResult() }), { noFloors: true });
@@ -645,7 +664,8 @@ describe('report and backlog formatting review fixes', () => {
     const b = readBacklog(f);
     writeBacklogAtomic(b, f);
     expect(readFileSync(f, 'utf8')).toBe(before);
-    b.entries[0].status = 'done';
+    // A flip to a status the first entry does not already have (the committed file's own statuses move as ideas get decided).
+    b.entries[0].status = b.entries[0].status === 'done' ? 'shelved' : 'done';
     writeBacklogAtomic(b, f);
     const a = before.split('\n'), z = readFileSync(f, 'utf8').split('\n');
     expect(z.length).toBe(a.length);
