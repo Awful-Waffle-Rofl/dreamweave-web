@@ -197,17 +197,6 @@ export class MotionManager {
     return this.playingAction && this.chainKind === 'substate';
   }
 
-  /**
-   * The sequence is the plain Ready cycle of the object's style and nothing is queued behind it: no action, link chain,
-   * held node or missed animation (a death plays its own cycle, so its key is not Ready). A pose held while this is true is the pose the cycle would go on playing
-   * (dreamweave/perf/animFreeze.ts freezes a far idle creature on it); any motion change makes it false at once.
-   */
-  get isIdleCycle(): boolean {
-    if (this.held || this.playingAction || this.actionQueue.length > 0 || this.linkQueue.length > 0) return false;
-    if (this._animationMissed || !this.player.isPlaying) return false;
-    return this.currentMotion === MotionManager.compositeKey(this._currentStyleId, MotionCommand.Ready);
-  }
-
   /** Whether the entity is dead (holds death pose, no return to idle). */
   get isDead(): boolean {
     return this._isDead;

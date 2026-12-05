@@ -16,6 +16,14 @@ visual change — if the screenshots differ, it's not a perf fix, it's a
 regression. If a genuine fidelity/perf tradeoff ever seems necessary, file it
 with evidence and STOP — Jake decides.
 
+Retail's own distance rules are fidelity, not a trade. The retail client leaves a physics object more than
+96 m from the player inert (`CPhysicsObj::update_object @ 00515d10` clears its active bit, and
+`UpdateObjectInternal @ 005156b0` then skips its sequence, hooks, physics and MoveTo step), so porting that
+rule (`dreamweave/perf/activityGate.ts`, `?activitygate=0` turns it off) is allowed and is not "skipping
+animation work": the object looks and behaves as it does in the retail client. A rule is retail only if
+the decomp shows it; a distance of our own choosing (the withdrawn 20 m idle freeze, perf-lab #221) is a
+tradeoff and is Jake's call.
+
 ## Perf testing standard: which check a change runs (2026-12-03)
 
 Live GPU runs cost a game server, a browser, an account lock and often 30+ minutes each, and they

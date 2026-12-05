@@ -1,17 +1,17 @@
 /**
  * bench-anim-idle - what ONE idle NPC costs per frame in ServerObjectManager.updateAnimations, on the real dats (Node only).
  *
- * Measures the animation work a far-idle freeze / rate cut skips, step by step, for a humanoid idle in the Ready cycle
+ * Measures the animation work the retail 96 m activity gate skips for an inactive object (dreamweave/perf/activityGate.ts), step by step, for a humanoid idle in the Ready cycle
  * (default Setup 0x02000001, motion table 0x09000001), with the same calls updateAnimations makes per animated remote object:
  *   seq     sequencePhysicsFor + takeSteps + anim.update (MotionManager.update -> AnimationPlayer.update) + takeSteps
  *   getPT   MotionManager.getPartTransforms (a Frame[] slice) inside AnimatedEntity.update
  *   apply   applyPartTransforms: position.set + quaternion.set on every part
- *   body    RemotePhysicsObject.update on a flat world (NOT skipped by the candidates; context only)
+ *   body    RemotePhysicsObject.update on a flat world (the gate skips it too; reported separately as context)
  * `anim` is the whole AnimatedEntity.update path (seq + getPT + apply); `frame` is anim + body.
  *
  *   ACJS_DAT_DIR=$HOME/ace-dats npx tsx tools/bench-anim-idle.ts [--npcs 21] [--frames 4000] [--rounds 9] [--setup 0x02000001] [--motion 0x09000001]
  *
- * Prints microseconds per NPC-frame (median of rounds) and the projected ms per frame for --npcs frozen NPCs. Timing is process.hrtime.
+ * Prints microseconds per NPC-frame (median of rounds) and the projected ms per frame for --npcs inactive NPCs (anim+body). Timing is process.hrtime.
  */
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -116,6 +116,6 @@ const f1 = (n: number): string => n.toFixed(2);
 console.log(`setup 0x${SETUP.toString(16)} parts=${partCount} motion 0x${MOTION.toString(16)}; ${NPCS} NPCs x ${FRAMES} frames x ${ROUNDS} rounds (median), dt=1/60`);
 console.log(`anim (whole AnimatedEntity.update path incl. sequencePhysicsFor + takeSteps): ${f1(anim)} us per NPC-frame`);
 console.log(`  of which getPartTransforms alone: ${f1(getPT)} us; applyPartTransforms alone: ${f1(apply)} us`);
-console.log(`body.update (not skipped): ${f1(body)} us; anim+body: ${f1(frame)} us per NPC-frame`);
-console.log(`projected saving for ${NPCS} frozen NPCs: ${f1(anim * NPCS / 1000 * 1000)} us = ${(anim * NPCS / 1000).toFixed(3)} ms per frame`);
-for (const n of [21, 42, 100]) console.log(`  ${n} frozen NPCs: ${(anim * n / 1000).toFixed(3)} ms per frame`);
+console.log(`body.update (an inactive object skips it too): ${f1(body)} us; anim+body: ${f1(frame)} us per NPC-frame`);
+console.log(`projected saving for ${NPCS} inactive NPCs (anim+body): ${f1(frame * NPCS)} us = ${(frame * NPCS / 1000).toFixed(3)} ms per frame`);
+for (const n of [21, 42, 100]) console.log(`  ${n} inactive NPCs: ${(frame * n / 1000).toFixed(3)} ms per frame`);
