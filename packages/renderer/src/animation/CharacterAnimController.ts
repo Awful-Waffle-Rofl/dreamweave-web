@@ -173,6 +173,12 @@ export class CharacterAnimController {
   /** CommandInterpreter::PlayerIsDead @ 006b3d70 for the local player. */
   get dead(): boolean { return this.isDead; }
 
+  /**
+   * update() and syncCommands() ignore the keys: dead by our own Health = 0 or by the server's Dead motion
+   * (their first early return, exactly). The airborne early return is `airborne`.
+   */
+  get suspended(): boolean { return this.isDead || this.mm.isDead; }
+
   /** CPhysicsObj::motions_pending: an action, substate link or style change still playing. */
   get motionsPending(): boolean {
     return this.mm.motionsPending || this.mm.isChangingStyle || this.holdsServerSubstate;
@@ -661,6 +667,25 @@ export class CharacterAnimController {
       return;
     }
 
+    this.applyCommands(input);
+  }
+
+  /**
+   * Put the held keys into the motion table NOW, without the rest of update():
+   * no clock, no jump charge, nothing the dead and airborne early returns do
+   * not already skip. Retail's key handler runs the motion command into the
+   * table when the key goes down, before that frame's UpdatePositionInternal
+   * (CSequence::apply_physics @ 00524ab0 turns the body by the table's omega);
+   * our controller updates after the camera, so the camera calls this first
+   * (player/LocalSequenceStep.createLocalTurnOmega). The per-frame diff makes
+   * the later update() a no-op for what this applied.
+   */
+  syncCommands(input: CameraController): void {
+    if (this.suspended || this._airborne) return;
+    this.applyCommands(input);
+  }
+
+  private applyCommands(input: CameraController): void {
     // An action (a windup, a swing, an emote) or a style change playing does
     // not hold the commands back: GetObjectSequence keeps the playing links
     // and appends the new substate after them (remove_cyclic_anims;
@@ -696,9 +721,16 @@ export class CharacterAnimController {
     if (sideCmd) this._heldSubstate = 0;
     const turnCmd = input.isTurningLeft ? MotionCommand.TurnLeft : input.isTurningRight ? MotionCommand.TurnRight : 0;
     const fwdRuns = fwdCmd === MotionCommand.WalkForward ? (input.isForwardRunning ?? isRunning) : isRunning;
-    const fwd = MotionManager.adjustMotion(fwdCmd, 1.0, fwdRuns, this.runRate);
+    const fwdAdjusted = MotionManager.adjustMotion(fwdCmd, 1.0, fwdRuns, this.runRate);
+    // A server MoveTo's forward command carries its own speed (the interpreted state's forward_speed, adjust_motion's
+    // result: a melee charge sends 1.5 x the run rate): the sequence moves the body by it (approachAnimInput).
+    const fwd = fwdCmd === MotionCommand.WalkForward && input.moveToForwardSpeed !== undefined
+      ? { motion: fwdAdjusted.motion, speed: input.moveToForwardSpeed } : fwdAdjusted;
     const side = sideCmd ? MotionManager.adjustMotion(sideCmd, 1.0, isRunning, this.runRate) : null;
-    const turn = turnCmd ? MotionManager.adjustMotion(turnCmd, 1.0, isRunning, this.runRate) : null;
+    const turnAdjusted = turnCmd ? MotionManager.adjustMotion(turnCmd, 1.0, isRunning, this.runRate) : null;
+    // A server MoveTo's turn (an aux turn at a charge's speed 1.5, the run factor in) turns the body by its own speed
+    // (ServerMoveBody), so its animation plays at it too; the sign is already in the adjusted TurnRight speed.
+    const turn = turnAdjusted && input.moveToTurnSpeed !== undefined ? { motion: turnAdjusted.motion, speed: input.moveToTurnSpeed } : turnAdjusted;
 
     // The motion table decides which of them plays as the substate cycle
     // and which as modifiers, from its own history (MotionTableState).

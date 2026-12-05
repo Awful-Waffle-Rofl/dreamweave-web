@@ -63,6 +63,7 @@ import { isAutomationOutcome, sanitizeClientAutomation } from './clientAutomatio
 import { RecentEventIds } from './eventIds.js';
 import { type LookupFn, resolveTarget } from './targets.js';
 import { encodeSppHeader, stripSppHeader } from './spp.js';
+import { UpstreamStatus, udpStatusProbe } from './upstreamStatus.js';
 import { compatFor } from './serverCompat.js';
 import { RoutineTokens, handleRoutines, readCharacterList, readCharacterList1999 } from './routines.js';
 import { AgentRelay, accountKey, type RelayPeer } from './relay.js';
@@ -71,7 +72,7 @@ import { OAuthServer } from './oauth.js';
 import { handleOAuth } from './oauthHttp.js';
 import { RoutineStore } from './routineStore.js';
 import {
-  type SessionProtocol, sessionProtocol, readGrant1999Ids, readTime1999, buildDisconnectPacket1999,
+  type SessionProtocol, sessionProtocol, isAc1999Era, readGrant1999Ids, readTime1999, buildDisconnectPacket1999,
 } from './protocol.js';
 import {
   EARLY_RESEND_MS, type EgressLease, type EgressManager, type LoginCredentialShape, loginCredentialShape, loginRefusedFields,
@@ -337,8 +338,20 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const tokenSweep = setInterval(() => routineTokens.sweep(), 60_000);
   tokenSweep.unref?.();
 
+  // GET /status, /relay/status: pinned ACE mode only (the ping is ACE's launcher login), lazy (a probe runs only for a request that finds the cache stale).
+  const upstreamStatus = pinned && config.statusProbe && !isAc1999Era(config.era)
+    ? new UpstreamStatus({ probe: udpStatusProbe({ host: config.aceHost, port: config.aceAuthPort, spp: config.spp.pinned }), log })
+    : null;
+  // One line at startup so the switch's effect is visible; a value that is neither on nor off is read as on and named.
+  log(config.statusProbeRaw === null ? 'info' : 'warn', 'status_probe', {
+    enabled: upstreamStatus !== null,
+    mode: config.mode,
+    ...(config.statusProbeRaw === null ? {} : { unrecognised: config.statusProbeRaw, note: 'BRIDGE_STATUS_PROBE is neither on nor off: read as on' }),
+  });
+
   const baseHandler = makeHttpHandler(metrics, snapshot, {
     metricsToken: config.metricsToken,
+    status: upstreamStatus ? () => upstreamStatus.get() : null,
     clientErrors: (body, req) => {
       const ip = clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader);
       if (!clientErrorRate.hit(ip)) return 429;

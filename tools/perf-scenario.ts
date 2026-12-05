@@ -4,9 +4,9 @@
  *   npx tsx tools/perf-scenario.ts list                     scenarios and sets
  *   npx tsx tools/perf-scenario.ts check [<name>|--all]     validate scenario files (default --all) and sets.json; no browser
  *   npx tsx tools/perf-scenario.ts import <file>            validate a captured dwscene-<name>.json, write perf-lab/scenarios/<name>.json
- *   npx tsx tools/perf-scenario.ts goto <name>              LIVE: log in, teleport to the scenario, apply its pins, report each pin
+ *   npx tsx tools/perf-scenario.ts goto <name>              LIVE: log in, teleport to the scenario, (spawn its crowd,) apply its pins, report each pin, remove the crowd
  *
- * Exit codes: 0 ok; 2 bad arguments or an invalid file; 3 (goto) the teleport never landed or a pin did not hold;
+ * Exit codes: 0 ok; 2 bad arguments or an invalid file; 3 (goto) the teleport never landed, a spawn failed (CrowdSpawnError) or a pin did not hold;
  * 75 (goto) another tool holds the account (game-session). `goto` is the live gate for every later perf tool's pins: it
  * claims the perf account like any live tool, so run it under the live-stack lock (CLAUDE.md "Live gfx-ab").
  */
@@ -16,6 +16,7 @@ import {
   SCENARIO_DIR, SETS_FILE, readPinsTask, gotoScenarioTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, scenarioPath, serializeScenario,
   type PinReport,
 } from './lib/perf-scenario.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd } from './lib/crowd-spawn.ts';
 
 const out = (s: string): void => { console.log(s); };
 
@@ -23,7 +24,8 @@ export function cmdList(dir = SCENARIO_DIR, setsFile = SETS_FILE): string[] {
   const lines: string[] = [];
   for (const n of listScenarioNames(dir)) {
     const s = loadScenario(n, dir);
-    lines.push(`${n}  ${s.teleport.replace('@teleloc ', '')}  heading ${s.heading}  ${s.preset}  tod ${s.pins.timeOfDay}`);
+    const spawned = (s.population.spawn ?? []).reduce((a, e) => a + (e.count ?? e.offsets?.length ?? 0), 0);
+    lines.push(`${n}  ${s.teleport.replace('@teleloc ', '')}  heading ${s.heading}  ${s.preset}  tod ${s.pins.timeOfDay}${spawned ? `  spawns ${spawned}` : ''}`);
   }
   const sets = readSets(setsFile).sets;
   for (const k of Object.keys(sets)) lines.push(`set ${k}: ${loadSet(k, setsFile, dir).join(', ')}`);
@@ -63,18 +65,34 @@ async function cmdGoto(name: string): Promise<number> {
   const base = gameUrl({ role: 'perf', cb: 'perf-scenario', params: [] });
   const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs()]);
   const url = gameUrl({ role: 'perf', cb: 'perf-scenario', params });
+  // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, no override. The URL is judged here, before any login; the page's own connection (an attached browser included) is judged after it, before the first command.
+  if (hasCrowd(s)) {
+    try { assertLocalCrowdTarget(url); } catch (e) {
+      if (e instanceof CrowdTargetError) { console.error(`[perf-scenario] ${name}: refused: ${e.message}`); return 2; }
+      throw e;
+    }
+  }
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-scenario', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   const perfPage = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
-  const { arrived, report } = await gotoScenarioTask(perfPage, s);
-  if (!arrived || !report) { console.error(`[perf-scenario] ${name}: the teleport never reached its target cell and position (within 2 m)`); return 3; }
-  for (const l of formatReport(report)) out(`[perf-scenario] ${l}`);
-  // A second PURE read (nothing written) 2 s on: the pins must still hold after more frames have run since the first judgement.
-  await perfPage.waitForTimeout(2000);
-  const again = await readPinsTask(perfPage, s);
-  if (!report.held || !again.held) { console.error(`[perf-scenario] ${name}: a pin did not hold`); return 3; }
-  out(`[perf-scenario] ${name}: every pin held`);
-  return 0;
+  try {
+    const { arrived, report } = await gotoScenarioTask(perfPage, s);
+    if (!arrived || !report) { console.error(`[perf-scenario] ${name}: the teleport never reached its target cell and position (within 2 m)`); return 3; }
+    for (const l of formatReport(report)) out(`[perf-scenario] ${l}`);
+    // A second PURE read (nothing written) 2 s on: the pins must still hold after more frames have run since the first judgement.
+    await perfPage.waitForTimeout(2000);
+    const again = await readPinsTask(perfPage, s);
+    if (!report.held || !again.held) { console.error(`[perf-scenario] ${name}: a pin did not hold`); return 3; }
+    out(`[perf-scenario] ${name}: every pin held`);
+    return 0;
+  } catch (e) {
+    if (e instanceof CrowdSpawnError) { console.error(`[perf-scenario] ${name}: ${e.message}`); return 3; }
+    if (e instanceof CrowdTargetError) { console.error(`[perf-scenario] ${name}: refused: ${e.message}`); return 2; }
+    throw e;
+  } finally {
+    // A scenario with population.spawn: take its crowd away again (PERF_CROWD_KEEP=1 leaves it; the 3600 s lifespan expires it either way).
+    await cleanupCrowdIfAny(perfPage, s, (m) => out(`[perf-scenario] ${m}`));
+  }
 }
 
 async function main(argv: string[]): Promise<number> {

@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "name": "crowd-npcs",
+  "teleport": "@teleloc 0xA9B30012 [48 30 94] -0.6088 0 0 -0.7934",
+  "heading": 255,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.9533,
+    "dayGroup": 15,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "spawn": [
+      {
+        "wcid": 31959,
+        "count": 7,
+        "ring": {
+          "radiusM": 12,
+          "jitterM": 4,
+          "arcDeg": 100
+        }
+      },
+      {
+        "wcid": 31960,
+        "count": 7,
+        "ring": {
+          "radiusM": 12,
+          "jitterM": 4,
+          "arcDeg": 100
+        }
+      },
+      {
+        "wcid": 31839,
+        "count": 7,
+        "ring": {
+          "radiusM": 12,
+          "jitterM": 4,
+          "arcDeg": 100
+        }
+      },
+      {
+        "wcid": 31959,
+        "count": 7,
+        "ring": {
+          "radiusM": 38,
+          "jitterM": 14,
+          "arcDeg": 100
+        }
+      },
+      {
+        "wcid": 31960,
+        "count": 7,
+        "ring": {
+          "radiusM": 38,
+          "jitterM": 14,
+          "arcDeg": 100
+        }
+      },
+      {
+        "wcid": 31839,
+        "count": 7,
+        "ring": {
+          "radiusM": 38,
+          "jitterM": 14,
+          "arcDeg": 100
+        }
+      }
+    ],
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "31839": 14,
+        "31959": 14,
+        "31960": 14
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "hand-authored",
+    "at": "2026-12-04T23:30:00.000Z"
+  },
+  "notes": "Animation-experiment crowd: 42 Academy NPCs (wcids 31959 Baggs, 31960 Klars, 31839 Markis; local world DB ace_world: weenie type 10, Setup 0x02000001, MotionTable 0x09000001, Attackable false, no heartbeat emote, no generator) spawned by the session around the player, 21 on rings of 12 m +-4 (8-16 m) and 21 on rings of 38 m +-14 (24-52 m), spread over 100 degrees centred on the heading (255, west-south-west, downhill: the ground falls about 10 m over 60 m). Radii are from the player; the camera boom (2.87 m) adds about that much. Spot (cell 0xA9B30012, x 48, y 30) is the flattest 0xA9B3 spot with no landblock static or building within 80 m and at most one within 120 m (dat scan of LandblockInfo over 0xA8-0xAA x 0xB1-0xB5, 2026-12-04); z 94 is the dat terrain height there (TerrainCollision over CellLandblock heights through the region LandHeightTable; the same method reproduces town-40fps z 93.77). The NonCombat Ready cycle of motion table 0x09000001 is animation 0x03000001, 33 frames at 30 fps (the breathing idle). Pins as town-40fps. population.spawn: see tools/lib/crowd-spawn.ts (local server only, @createliveops with a 3600 s lifespan, removed by the end-of-run cleanup or perf-world-reset --crowd crowd-npcs)."
+}

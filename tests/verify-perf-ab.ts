@@ -15,7 +15,7 @@ import {
   runWallEstimateMin, seriesOfFrames, sessionWallEstimateS,
   type ScreenDeps, type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
 } from '../tools/lib/perf-ab-lib.ts';
-import { DEFAULT_AA_POOL, buildEnvHash, buildFloorFile, dirFloorStore, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
+import { DEFAULT_AA_POOL, buildEnvHash, buildFloorFile, dirFloorStore, floorComplete, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
 import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-lock.ts';
 import { ensureBuild, resolveSha, withPriority, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
@@ -47,7 +47,7 @@ function makeFloor(name: string, ageDays = 0, n = START_SESSIONS): FloorFile {
   const rnd = mulberry32(4242);
   const sessions = Array.from({ length: 10 }, () => ({ median: median(recorded(14, gauss(rnd), 1 + Math.floor(rnd() * 1e6)).workFrames), at: NOW.toISOString(), sha: 'b' }));
   const sc = SC.find((s) => s.name === name)!;
-  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), buildEnv: 'be', sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5, origin: ORIGIN });
+  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), buildEnv: 'be', sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5, origin: ORIGIN, poolTarget: 10 });
   if (ageDays) { f.startedAt = new Date(NOW.getTime() - ageDays * 86_400_000).toISOString(); }
   return f;
 }
@@ -59,7 +59,7 @@ interface Fake {
   runner: SessionRunner;
 }
 /** Sessions whose cand arm is shifted by `effects[i]` (ms) in scenario i; session-to-session wobble is tiny so sizes are relative to the floor. */
-function fake(effects: number[], o: { wallMs?: number; fingerprint?: (req: SessionRequest, scenario: string) => typeof FP | null } = {}): Fake {
+function fake(effects: number[], o: { wallMs?: number; fingerprint?: (req: SessionRequest, scenario: string) => typeof FP | null; populationDrift?: (req: SessionRequest, scenario: string) => string[] | undefined } = {}): Fake {
   const requests: SessionRequest[] = [];
   const runner: SessionRunner = async (req) => {
     requests.push(req);
@@ -68,6 +68,8 @@ function fake(effects: number[], o: { wallMs?: number; fingerprint?: (req: Sessi
       const si = SC.findIndex((x) => x.name === s.name);
       const wobble = (((req.index * 7 + (req.side === 'cand' ? 3 : 0)) % 5) - 2) * 0.03;
       const d: SessionScenarioData = { ...recorded(14, wobble + (req.side === 'cand' ? effects[si] : 0), 100 + req.index + (req.side === 'cand' ? 50 : 0)), fingerprint: o.fingerprint ? o.fingerprint(req, s.name) : FP, context: { serverObjects: 20 } };
+      const during = o.populationDrift?.(req, s.name);
+      if (during) d.populationDrift = during;
       if (req.profile) d.profile = { 'updateAnimations src/x.ts:1': req.side === 'cand' ? 3 : 1 };
       if (req.pixels) d.pixels = { png: Buffer.from(`${req.side}`), maskedPct: 1 };
       scenarios[s.name] = d;
@@ -364,6 +366,14 @@ describe('population gate per session', () => {
     expect(result.verdict).toBe('not-comparable'); // one scenario is unusable, so the run cannot call itself neutral
   });
 
+  it('a population that drifted DURING the recorder window drops that scenario (not-comparable) and the other goes on; an empty drift list is no drift', async () => {
+    const during = (req: SessionRequest, name: string): string[] | undefined => (name === SC[0].name && req.side === 'base' && req.index === 1 ? ['total 40 vs 22', 'wcid 31959: 14 vs 3'] : name === SC[1].name ? [] : undefined);
+    const { result } = await runAb(CFG, deps(fake([0, 0], { populationDrift: during })));
+    expect(result.scenarios[SC[0].name].verdict).toBe('not-comparable');
+    expect(result.scenarios[SC[0].name].reason).toMatch(/population drift DURING the recorder window of base session 1: total 40 vs 22; wcid 31959: 14 vs 3/);
+    expect(result.scenarios[SC[1].name].verdict).toBe('neutral');
+  });
+
   it('an unreadable population is not-comparable, and a vanished expected wcid is drift even when small', async () => {
     const f = fake([0, 0], { fingerprint: (req, n) => (n === SC[1].name && req.side === 'base' && req.index === 0 ? null : FP) });
     expect((await runAb(CFG, deps(f))).result.scenarios[SC[1].name].reason).toMatch(/population could not be read/);
@@ -383,6 +393,25 @@ describe('--aa', () => {
   };
   const aaDeps = (f: Fake, store: ReturnType<typeof aaStore>) => ({ scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: (a: Buffer, b: Buffer) => (a.equals(b) ? 0 : 2), now: () => NOW, log: () => undefined });
   const AA = { base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 };
+
+  it('saves the pool after EVERY session: a run killed mid-way (the next session never returns) leaves the completed sessions in the floor file, and the final file is unchanged in shape', async () => {
+    const store = aaStore();
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    const inner = fake([0, 0]);
+    const stored: number[] = [];
+    const watching = { ...inner, runner: (req: SessionRequest) => { stored.push(store.read(key)?.sessions.length ?? 0); return inner.runner(req); } };
+    const { result } = await runAa(AA, aaDeps(watching as Fake, store));
+    // before session i is requested, sessions 0..i-1 are already in the store
+    expect(stored).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const file = store.read(key)!;
+    expect(file.sessions).toHaveLength(10);
+    expect(file.sessionWalls).toHaveLength(10);
+    expect(new Set(file.sessions.map((x) => x.at)).size).toBe(1);
+    expect(result.floors[SC[0].name].extended).toBe(false);
+    // a second run that extends reports extended from the START state
+    const r2 = await runAa({ ...AA, pool: 12 }, aaDeps(fake([0, 0]), store));
+    expect(r2.result.floors[SC[0].name]).toMatchObject({ sessions: 12, extended: true });
+  });
 
   it('builds a floor from base-vs-base sessions: pool of 10, a real perf-stats floor, every session on the base sha', async () => {
     const f = fake([0, 0]);
@@ -427,6 +456,55 @@ describe('--aa', () => {
     const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     expect(store.read(key)!.floor).toBeNull();
     expect(floorStatus(store.read(key)!, NOW).state).toBe('missing');
+  });
+
+  it('R1: a run cut short saves an INCOMPLETE pool (a floor value but complete=false, exit 3); runAb calls it "floor short"; the next --aa extends it to complete', async () => {
+    const store = aaStore();
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    const cut = await runAa({ ...AA, budgetMs: 850_000 }, aaDeps(fake([0, 0], { wallMs: 100_000 }), store));
+    const partial = store.read(key)!;
+    expect(partial.sessions.length).toBeGreaterThanOrEqual(7);
+    expect(partial.sessions.length).toBeLessThan(10);
+    expect(partial.floor).not.toBeNull(); // enough for a value ...
+    expect(partial.complete).toBe(false); // ... but not a full pool
+    expect(cut.exitCode).toBe(3);
+    expect(cut.result.floors[SC[0].name].complete).toBe(false);
+    expect(floorStatus(partial, NOW).state).toBe('short');
+    const ab = await runAb(CFG, { ...deps(fake([0, 0])), floors: store });
+    expect(ab.result.scenarios[SC[0].name].verdict).toBe('not-comparable');
+    expect(ab.result.scenarios[SC[0].name].reason).toMatch(/floor short: floor pool incomplete/);
+    // the night runner's --aa extends it
+    const done = await runAa(AA, aaDeps(fake([0, 0]), store));
+    expect(done.exitCode).toBe(0);
+    expect(store.read(key)!.sessions).toHaveLength(10);
+    expect(store.read(key)!.complete).toBe(true);
+    expect(store.read(key)!.startedAt).toBe(partial.startedAt);
+    const ab2 = await runAb(CFG, { ...deps(fake([0, 0])), floors: store });
+    expect(ab2.result.scenarios[SC[0].name].reason ?? '').not.toMatch(/floor short/);
+  });
+
+  it('R1: an older floor file without the field is complete when it holds a full pool (DEFAULT_AA_POOL), short otherwise', () => {
+    const full = { ...FLOORS[0], complete: undefined, sessions: Array.from({ length: 20 }, () => FLOORS[0].sessions[0]) } as FloorFile;
+    expect(floorStatus(full, NOW).state).toBe('fresh');
+    expect(floorComplete(full)).toBe(true);
+    const small = { ...full, sessions: full.sessions.slice(0, 10) } as FloorFile;
+    expect(floorComplete(small)).toBe(false);
+    expect(floorStatus(small, NOW).state).toBe('short');
+    expect(floorStatus({ ...small, complete: true } as FloorFile, NOW).state).toBe('fresh');
+  });
+
+  it('R1: pixel pairs are compared incrementally: a pool of 10 costs C(10,2)=45 comparisons in total, not a re-compare of the whole pool after every session', async () => {
+    const store = aaStore();
+    let calls = 0;
+    const d = { ...aaDeps(fake([0, 0]), store), comparePixels: (a: Buffer, b: Buffer) => { calls++; return a.equals(b) ? 0 : 2; } };
+    await runAa({ ...AA, noPixels: false }, d);
+    expect(calls).toBe(2 * 45); // two scenarios
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)!.pixelPairDiffs).toHaveLength(45);
+    calls = 0;
+    await runAa({ ...AA, pool: 12, noPixels: false }, d);
+    expect(store.read(key)!.pixelPairDiffs).toHaveLength(66);
+    expect(calls).toBe(2 * (66 - 45));
   });
 
   it('with pixels, every A session captures and the pairwise diffs give the pixel floor', async () => {
@@ -961,7 +1039,8 @@ describe('F10 / F11: locks and floor files', () => {
       lock: async <T,>(k: string, fn: () => Promise<T>): Promise<T> => { held.add(k); try { return await fn(); } finally { held.delete(k); } },
     });
     await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
-    expect(writesWhileHeld).toEqual([true, true]);
+    expect(writesWhileHeld.length).toBeGreaterThanOrEqual(2);
+    expect(writesWhileHeld.every(Boolean)).toBe(true);
   });
 
   it('concurrent --aa runs on one floor lose no update: the read-modify-write runs under the floor lock', async () => {
@@ -991,6 +1070,16 @@ describe('F12: the population gate applies to A/A sessions', () => {
     expect(b.sessions).toBe(10);
     const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     expect(store.read(key)!.refFingerprint).toEqual(FP);
+  });
+
+  it('drops and flags an A/A session whose population drifted DURING its recorder window', async () => {
+    const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
+    const f = fake([0, 0], { populationDrift: (req, name) => (req.index === 3 && name === SC[0].name ? ['total 40 vs 22'] : undefined) });
+    const { result } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    const a = result.floors[SC[0].name];
+    expect(a.dropped).toHaveLength(1);
+    expect(a.dropped[0]).toMatchObject({ index: 3 });
+    expect(a.dropped[0].reason).toMatch(/population drifted during the recorder window: total 40 vs 22/);
   });
 });
 

@@ -49,7 +49,7 @@ function installStrip(H: GameUIFixture, getResolvedLayout: (id: number) => any) 
     renderPanel: (id: number, p: HTMLElement) => makeHandle(id, p),
     getResolvedLayout,
   };
-  for (const tex of [0x060074a2, 0x060074a3, 0x060074a4, 0x0600749b, 0x06004ce8]) {
+  for (const tex of [0x060074a2, 0x060074a3, 0x060074a4, 0x0600749b]) {
     H.ui.uiTextures.set(tex, `fake://tex-${tex.toString(16)}`);
   }
   H.ui.renderHUD();
@@ -65,7 +65,7 @@ function fixtureLayout() {
   const children = new Map();
   for (const [id, action] of Object.entries(actions)) {
     const hl = { elementId: 0x100000f2, children: new Map(), properties: new Map(), media: [],
-      states: new Map([[3, { media: [{ type: 1, file: Number(id) === 0x100000f3 ? 0x06004ce8 : 0x0600749b }] }]]) };
+      states: new Map([[3, { media: [{ type: 1, file: 0x0600749b }] }]]) };
     children.set(Number(id), { elementId: Number(id), properties: new Map([[0x12, { valueEnum: action }]]),
       states: new Map(), media: [], children: new Map([[0x100000f2, hl]]) });
   }
@@ -92,7 +92,7 @@ describe('GAP.indicator-bar-interactive — strip buttons (fixture layout)', () 
   it('link status and burden are always live: a click fires their InputAction', () => {
     // Hit-testable (LayoutRenderer renders custom-class elements with
     // pointer-events: none, which swallowed every live click).
-    for (const id of ['connection', 'effects-beneficial', 'effects-harmful', 'vitae', 'burden', 'minigame']) {
+    for (const id of ['connection', 'effects-beneficial', 'effects-harmful', 'vitae', 'burden']) {
       expect(el(id).style.pointerEvents).toBe('auto');
     }
     fired.length = 0;
@@ -105,15 +105,15 @@ describe('GAP.indicator-bar-interactive — strip buttons (fixture layout)', () 
     fired.length = 0;
     click(H, el('vitae'));
     click(H, el('effects-harmful'));
-    click(H, el('minigame'));
+    click(H, el('effects-beneficial'));
     expect(fired).toEqual([]);
     H.ui.setIndicatorActive('vitae', true);
     H.ui.setIndicatorActive('effects-harmful', true);
-    H.ui.setIndicatorActive('minigame', true);
+    H.ui.setIndicatorActive('effects-beneficial', true);
     click(H, el('vitae'));
     click(H, el('effects-harmful'));
-    click(H, el('minigame'));
-    expect(fired).toEqual([0x1000000c, 0x10000007, 0x1000000a]);
+    click(H, el('effects-beneficial'));
+    expect(fired).toEqual([0x1000000c, 0x10000007, 0x10000006]);
   });
 
   it('pressing shows the child state-3 highlight until release; never on a dark indicator', () => {
@@ -126,12 +126,12 @@ describe('GAP.indicator-bar-interactive — strip buttons (fixture layout)', () 
     H.ui.setIndicatorActive('effects-beneficial', false);
     el('effects-beneficial').dispatchEvent(new H.win.MouseEvent('mousedown', { bubbles: true, button: 0 }));
     expect(hl('effects-beneficial').style.display).toBe('none');
-    // The mini-game's frame is its own art.
-    expect(hl('minigame').style.backgroundImage).toContain('6004ce8');
+    // The mini-game icon is removed from the strip in every era (owner ruling 2026-12-04); its panel opens on BeginGame.
+    expect(el('minigame').style.display).toBe('none');
   });
 
   it('no indicator (nor the logout X) carries a tooltip', () => {
-    for (const id of ['connection', 'effects-beneficial', 'effects-harmful', 'vitae', 'burden', 'minigame', 'logout']) {
+    for (const id of ['connection', 'effects-beneficial', 'effects-harmful', 'vitae', 'burden', 'logout']) {
       expect(el(id).hasAttribute('title')).toBe(false);
     }
   });
@@ -178,16 +178,16 @@ describe.skipIf(!fs.existsSync(LANG_PATH) || !fs.existsSync(PORTAL_PATH))(
     afterAll(() => H?.teardown());
 
     it('each indicator fires its DAT InputAction (the keybind Show/Hide panel commands)', () => {
-      for (const id of ['vitae', 'effects-beneficial', 'effects-harmful', 'minigame']) H.ui.setIndicatorActive(id, true);
-      const order = ['connection', 'effects-beneficial', 'effects-harmful', 'vitae', 'burden', 'minigame'];
+      for (const id of ['vitae', 'effects-beneficial', 'effects-harmful']) H.ui.setIndicatorActive(id, true);
+      const order = ['connection', 'effects-beneficial', 'effects-harmful', 'vitae', 'burden'];
       for (const id of order) click(H, H.win.document.getElementById(`hud-indicator-${id}`));
-      expect(fired).toEqual([0x10000009, 0x10000006, 0x10000007, 0x1000000c, 0x10000005, 0x1000000a]);
+      expect(fired).toEqual([0x10000009, 0x10000006, 0x10000007, 0x1000000c, 0x10000005]);
     });
 
     it('the pressed highlight is the DAT child 0x100000f2 state-3 art', () => {
       const f = (id: string) => H.win.document.querySelector(`[data-indicator-highlight="${id}"]`) as HTMLElement;
       expect(f('vitae').style.backgroundImage).toContain('600749b');
-      expect(f('minigame').style.backgroundImage).toContain('6004ce8');
+      expect((H.win.document.getElementById('hud-indicator-minigame') as HTMLElement).style.display).toBe('none');
     });
   },
 );

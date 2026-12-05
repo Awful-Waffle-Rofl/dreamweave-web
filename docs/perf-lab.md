@@ -17,9 +17,13 @@ One engineer per hypothesis, in its own worktree, on branch `perf/<id>` from `or
 
 A `fidelity: tradeoff` entry (anything that changes what the player sees beyond the pixel floor) is measured like any other, but never becomes a PR from the loop: it becomes a proposal card for the owner.
 
+A scene that needs objects the world does not have (a crowd of NPCs for an animation experiment) gets them from the scenario, not from a hand-run `@create`: `population.spawn` in `perf-lab/scenarios/<name>.json` (see "Spawned crowds" in `perf-lab/README.md`; the example is `crowd-npcs`). The perf tools create the objects on the LOCAL server through the perf account's admin commands, confirm each arrived, and remove them at the end of the run. A session that finds leftovers (a run that died) runs `npx tsx tools/perf-world-reset.ts --crowd <name>` (deletes the ledger's guids; `--sweep` for every crowd-wcid object near the spot). The tools refuse a non-local target, with no override, judged twice: the game URL before the login, and the bridge the page really connects to (so an attached Edge is fine) before the first command. Never point this at stage or prod.
+
 ## 3. Night
 
 `npx tsx tools/perf-lab.ts night --dry-run` first, then `night` as a background call. It prints its deadline and refuses a window longer than 14 hours (for example a 15:00 start with the default `--until 07:00`) unless given `--yes`. It runs one candidate at a time through `perf-ab`, never starts one whose 35 minute budget overruns `--until`, and waits and retries when preflight skips (the owner is at the PC, a game session is open, or acclient.exe is running). Never wrap it in `flock` and never run another live tool beside it.
+
+Before the first candidate the night builds any missing A/A floor: one `perf-ab --aa` run per distinct (base, scenario) of the candidates it will run. A floor that is already complete costs seconds; a missing or stale one is built within the 70 minute `--aa` budget, and the plan charges every floor step that worst case against `--until`. A floor that fails or stays short re-queues that scenario's candidates ("no floor") while the others still run. `--no-floors` skips the step. A night that includes a spawning scenario (`crowd-npcs`) is launched with `PERF_CROWD_KEEP=1`, so the crowd is spawned once instead of per session, and the morning runs `npx tsx tools/perf-world-reset.ts --crowd crowd-npcs` to remove it.
 
 ## 4. Morning
 

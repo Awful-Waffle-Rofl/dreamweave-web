@@ -16,6 +16,9 @@
 	header /chargen/v1/p/* Cache-Control "public, max-age=31536000, immutable"
 	header /chargen/v1/o/* Cache-Control "public, max-age=31536000, immutable"
 	header /chargen/v1/pointer.json Cache-Control "no-cache"
+	# The world map set (docs/world-map-set.md): images are named by content hash, the pointer is not.
+	header /worldmap/v1/*.jpg Cache-Control "public, max-age=31536000, immutable"
+	header /worldmap/v1/pointer.json Cache-Control "no-cache"
 	header /version.json Cache-Control "no-store"
 	header {
 		Content-Security-Policy "{$ACJS_CSP}"

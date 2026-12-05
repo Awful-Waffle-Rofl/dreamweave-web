@@ -12,29 +12,35 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, parseScenario, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
+import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
-const SEEDS = ['a9b4-census', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps'];
+const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps', 'town-noon'];
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
 
 describe('seeds', () => {
-  it('ship exactly the seed scenarios (the four built here plus the owner stage capture town-40fps) and each validates and is in canonical form', () => {
+  it('ship exactly the seed scenarios (the four built here, the spawned-crowd scenario crowd-npcs, and the owner stage capture town-40fps) and each validates and is in canonical form', () => {
     expect(listScenarioNames()).toEqual(SEEDS);
     for (const n of SEEDS) {
       const s = loadScenario(n);
       expect(serializeScenario(s)).toBe(readFileSync(join(SCENARIO_DIR, `${n}.json`), 'utf8'));
     }
   });
-  it('sets: smoke has 2, town is the two holtburg views plus town-40fps, nightly is all', () => {
+  it('sets: smoke has 2, town is the two holtburg views plus town-40fps and its noon twin town-noon, nightly is an explicit list WITHOUT the spawned crowd, crowd is its own set', () => {
     expect(loadSet('smoke')).toHaveLength(2);
-    expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps']);
-    expect(loadSet('nightly')).toEqual(SEEDS);
+    expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps', 'town-noon']);
+    expect(loadSet('crowd')).toEqual(['crowd-npcs']);
+    // nightly is a plain list: a scenario that spawns server objects (and so needs the local server, a Developer account and a cleanup) is never in it by accident
+    expect(readSets().sets.nightly).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps', 'town-noon', 'a9b4-census', 'dungeon-1']);
+    expect(loadSet('nightly')).not.toContain('crowd-npcs');
+    expect([...loadSet('nightly'), ...loadSet('crowd')].sort()).toEqual(SEEDS);
+    for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
   it('holtburg-town-view teleports to the cell the owner\'s map coordinates (43.1N 32.6E) give, facing the Holtburg POI', () => {
@@ -74,6 +80,15 @@ describe('seeds', () => {
       const compass = (((-acHeadingFromQuaternion(q.w, q.x, q.y, q.z) * 180) / Math.PI) + 720) % 360;
       expect(circ(compass, s.heading), n).toBeLessThanOrEqual(0.5);
     }
+  });
+  it('town-noon is town-40fps except for its name, notes and the two time pins', () => {
+    const strip = (n: string): Record<string, any> => {
+      const s = JSON.parse(JSON.stringify(loadScenario(n))) as Record<string, any>;
+      delete s.name; delete s.notes; delete s.pins.timeOfDay; delete s.pins.dayGroup;
+      return s;
+    };
+    expect(strip('town-noon')).toEqual(strip('town-40fps'));
+    expect(loadScenario('town-noon').pins.timeOfDay).toBe(0.5);
   });
   it('the a9b4 seed sits on the census park spot (global x 32532, north 34567)', () => {
     const m = /^@teleloc 0x([0-9A-F]{4})([0-9A-F]{4}) \[(\S+) (\S+) (\S+)\]/.exec(loadScenario('a9b4-census').teleport)!;
@@ -210,7 +225,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(3);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(4);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
@@ -233,7 +248,7 @@ describe('heading and teleport helpers', () => {
 });
 
 /** A fake window recording every write applyPinsJs makes. */
-interface FakeOpts { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string; highRes?: boolean; stubbornOverride?: boolean; noopSetters?: boolean; cell?: number; x?: number; y?: number }
+interface FakeOpts { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string; highRes?: boolean; stubbornOverride?: boolean; noopSetters?: boolean; cell?: number; x?: number; y?: number; /** The bridge URL the page's session connection holds (default local; null = no connection object). */ bridge?: string | null }
 function fakeWindow(over: FakeOpts = {}) {
   const calls: string[] = [];
   const emitters = [{ object3D: { visible: true } }, { object3D: { visible: true } }];
@@ -277,7 +292,7 @@ function fakeWindow(over: FakeOpts = {}) {
     sendChat: (t: string) => { calls.push(`sendChat ${t}`); },
     collisionState: () => ({ loginComplete: true, cellId: over.cell ?? 0xA8B5000B, serverFrame: { cellId: over.cell ?? 0xA8B5000B, x: over.x ?? 36.5, y: over.y ?? 60.5, z: 28 } }),
   };
-  const win = { __ac: ac, acDebug, location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
+  const win = { __ac: ac, acDebug, ...(over.bridge === null ? {} : { __aceConnection: { bridgeUrl: over.bridge ?? 'ws://localhost:9090' } }), location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
   return { win, calls, emitters, gfxState, ac };
 }
 type Fake = ReturnType<typeof fakeWindow>;
@@ -380,6 +395,38 @@ describe('readPinsTask', () => {
 });
 
 describe('gotoScenarioTask', () => {
+  const crowdSeed = (): PerfScenario => loadScenario('crowd-npcs');
+  it('a scenario with population.spawn runs the spawn step after the arrival and BEFORE the pins; one without never calls it', async () => {
+    const events: string[] = [];
+    const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });
+    const page = { evaluate: async (js: string) => { events.push(/^window\.acDebug\.sendChat/.test(js) ? 'sendChat' : /setPreset|gfxabTierOptions/.test(js) ? 'pins' : 'read'); return runInNewContext(js, ctx(w)); }, waitForTimeout: async () => {} };
+    const s = crowdSeed();
+    const r = await gotoScenarioTask(page, s, { spawn: async (p, sc) => { events.push(`spawn ${sc.name} samePage=${p === page}`); } });
+    expect(r.arrived).toBe(true);
+    expect(events.filter((e) => e.startsWith('spawn'))).toEqual(['spawn crowd-npcs samePage=true']);
+    expect(events.indexOf('spawn crowd-npcs samePage=true')).toBeGreaterThan(events.indexOf('sendChat'));
+    expect(events.indexOf('spawn crowd-npcs samePage=true')).toBeLessThan(events.indexOf('pins'));
+    const none: string[] = [];
+    await gotoScenarioTask(pageFor(fakeWindow()), seed(), { spawn: async () => { none.push('called'); } });
+    expect(none).toEqual([]);
+  });
+  it('a scenario with population.spawn is refused BEFORE its own @teleloc when the page\'s session connection is not local (also with spawn:false, which goes on to @delete); a local one proceeds; a scenario with no spawn never asks', async () => {
+    const remote = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30, bridge: 'wss://stage.example.com/ws' });
+    await expect(gotoScenarioTask(pageFor(remote), crowdSeed(), { spawn: async () => undefined })).rejects.toThrow(CrowdTargetError);
+    await expect(gotoScenarioTask(pageFor(remote), crowdSeed(), { spawn: false })).rejects.toThrow(CrowdTargetError);
+    expect(remote.calls).toEqual([]); // not one sendChat, not one pin
+    const local = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30, bridge: 'ws://127.0.0.1:9090' });
+    expect((await gotoScenarioTask(pageFor(local), crowdSeed(), { spawn: async () => undefined })).arrived).toBe(true);
+    // a scenario with no spawn is not judged, whatever its page connects to
+    const plainRemote = fakeWindow({ bridge: 'wss://stage.example.com/ws' });
+    await expect(gotoScenarioTask(pageFor(plainRemote), seed(), {})).resolves.toBeDefined();
+  });
+  it('spawn:false skips the step (perf-world-reset removes the crowd instead of making it), and a spawn that throws propagates', async () => {
+    const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });
+    await gotoScenarioTask(pageFor(w), crowdSeed(), { spawn: false });
+    expect(w.calls.filter((c) => c.startsWith('sendChat'))).toEqual([`sendChat ${crowdSeed().teleport}`]); // the teleport only: no @teleloc to a stand point, no @createliveops
+    await expect(gotoScenarioTask(pageFor(fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 })), crowdSeed(), { spawn: async () => { throw new Error('crowd short'); } })).rejects.toThrow('crowd short');
+  });
   it('sends the teleport, waits for the cell and position, then judges a pure read taken after frames', async () => {
     const s = seed();
     const w = fakeWindow();

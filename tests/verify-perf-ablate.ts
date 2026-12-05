@@ -21,6 +21,7 @@ import { compareArms, diffOfMedians, median, noiseFloor, sessionMedians } from '
 import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
+import { CrowdSpawnError, CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -41,7 +42,7 @@ async function record(spec: WorldSpec, names: string[], cycles = CYCLES): Promis
 describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
-      'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'render.null',
+      'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
@@ -105,7 +106,7 @@ describe('apply then revert', () => {
 describe('controls', () => {
   for (const a of ABLATIONS) {
     it(`${a.name}: observed quantity is above 0 in base and passes its control once applied`, async () => {
-      const w = createFakeWorld(FULL_WORLD);
+      const w = createFakeWorld(a.name === 'shadows.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
       expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
@@ -328,6 +329,80 @@ describe('analysis (known cost model)', () => {
     expect(a.ablations['hud.hidden'].refused).toBe(false);
   });
 
+  describe('shadows.off', () => {
+    const SH = 12;
+    const NOON: WorldSpec = { ...FULL_WORLD, shadows: { draws: SH } };
+    it('with the caster pass running, the control reads the shadow draws in base and 0 ablated, and the row prices them (draws x FAKE_COSTS.draw)', async () => {
+      const { records, ablations } = await record(NOON, ['shadows.off', 'hud.hidden']);
+      const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+      const row = a.ablations['shadows.off'];
+      expect(row.refused).toBe(false);
+      expect(Math.min(...row.control.base)).toBe(SH);
+      expect(Math.max(...row.control.ablated)).toBe(0);
+      expect(row.work!.deltaMs).toBeLessThan(0);
+      expect(Math.abs(row.work!.deltaMs - -SH * FAKE_COSTS.draw)).toBeLessThan(0.15);
+    });
+    it('is refused as vacuous when the pass was not running in the base slices (the town-40fps night: nothing calls shadowMap.render)', async () => {
+      const { records, ablations } = await record(FULL_WORLD, ['shadows.off', 'hud.hidden']);
+      const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+      expect(a.ablations['shadows.off'].refused).toBe(true);
+      expect(a.ablations['shadows.off'].reason).toMatch(/vacuous/);
+      expect(a.ablations['hud.hidden'].refused).toBe(false);
+    });
+    it('the control fails a stub that does not stop the pass (a no-op apply is refused as not taking effect)', async () => {
+      const world = createFakeWorld(NOON);
+      const real = ablationByName('shadows.off');
+      const noop: Ablation = { ...real, apply: '({ touched: [] })', revert: '({ restored: true, gameOwned: [] })' };
+      const records = await runSchedule(world.page, buildSchedule(['shadows.off'], CYCLES), [noop], RUN);
+      const a = analyze(records, [noop], { cycles: CYCLES, seed: 5 });
+      expect(a.ablations['shadows.off'].refused).toBe(true);
+      expect(a.ablations['shadows.off'].reason).toMatch(/did not take effect/);
+    });
+    it('the control counts only draws made inside shadowMap.render: main-pass draws do not satisfy it', async () => {
+      const w = createFakeWorld(NOON);
+      const real = ablationByName('shadows.off');
+      const base = (await w.page.evaluate(real.control.observe)) as number;
+      expect(base).toBe(SH);
+      expect(w.drawsByPrefix('', 1)).toBeGreaterThan(SH); // the frame draws far more than the casters
+    });
+    it('a throwing shadowMap.render rejects the control with that error (the fake host loop lets the frame error escape the page task)', async () => {
+      const w = createFakeWorld(NOON);
+      const boom = new Error('shadow boom');
+      w.renderer.shadowMap.render = () => { throw boom; };
+      await expect(w.page.evaluate(ablationByName('shadows.off').control.observe)).rejects.toBe(boom);
+    });
+    it('when the game loop survives a throwing shadowMap.render (as a browser rAF does), the observation still ends with shadowMap.render and renderBufferDirect at their original identity', async () => {
+      const w = createFakeWorld(NOON);
+      const sm = w.renderer.shadowMap; const rbd = w.renderer.renderBufferDirect;
+      const boom = new Error('shadow boom');
+      const thrower = (): never => { throw boom; };
+      sm.render = thrower;
+      const hook = w.sceneManager.frameHook!; const caught: unknown[] = [];
+      w.sceneManager.frameHook = (r, draw) => { try { hook(r, draw); } catch (e) { caught.push(e); } };
+      const n = (await w.page.evaluate(ablationByName('shadows.off').control.observe)) as number;
+      expect(caught.length).toBeGreaterThan(0);
+      expect(caught.every((e) => e === boom)).toBe(true);
+      expect(n).toBe(0);
+      expect(sm.render).toBe(thrower);
+      expect(w.renderer.renderBufferDirect).toBe(rbd);
+    });
+    it('apply stubs shadowMap.render as an own property and revert puts the same function back; a game-replaced render refuses the revert', async () => {
+      const w = createFakeWorld(NOON);
+      const sm = w.renderer.shadowMap; const orig = sm.render;
+      await w.page.evaluate(ablationByName('shadows.off').apply);
+      expect(sm.render).not.toBe(orig);
+      w.tick();
+      const rev = (await w.page.evaluate(ablationByName('shadows.off').revert)) as { restored: boolean; replacedByGame: boolean };
+      expect(sm.render).toBe(orig);
+      expect(rev).toMatchObject({ restored: true, replacedByGame: false });
+      await w.page.evaluate(ablationByName('shadows.off').apply);
+      const gameFn = (): void => {}; sm.render = gameFn;
+      const rev2 = (await w.page.evaluate(ablationByName('shadows.off').revert)) as { replacedByGame: boolean };
+      expect(rev2.replacedByGame).toBe(true);
+      expect(sm.render).toBe(gameFn);
+    });
+  });
+
   it('refuses a row whose revert left the scene changed', async () => {
     const world = createFakeWorld(FULL_WORLD);
     const real = ablationByName('scenery.hidden');
@@ -495,6 +570,63 @@ describe('perf-ablate CLI', () => {
       ...over,
     }).d;
   }
+  it('a scenario with a crowd: the cleanup runs on the open page after the run, before the page closes (and while the lock is held)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const d = lockOrder(w, events, { cleanup: async (page, s) => { events.push(`cleanup ${s.name} samePage=${page === w.page}`); } });
+    expect((await runAblate(opts(), d)).exitCode).toBe(0);
+    const at = (e: string): number => events.findIndex((x) => x.startsWith(e));
+    expect(events).toContain('cleanup fake-view samePage=true');
+    expect(at('cleanup')).toBeGreaterThan(at('open'));
+    expect(at('cleanup')).toBeLessThan(at('close'));
+  });
+  it('a failed spawn step refuses the run (exit 3), logs why, and still runs the cleanup', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const base = lockOrder(w, events, {
+      goto: async () => { throw new CrowdSpawnError('spot 0.3 (wcid 31959): no new object appeared'); },
+      cleanup: async () => { events.push('cleanup'); },
+    });
+    const logs: string[] = [];
+    const d: PerfAblateDeps = { ...base, log: (m) => logs.push(m) };
+    expect((await runAblate(opts(), d)).exitCode).toBe(EXIT_REFUSED);
+    expect(logs.join('\n')).toMatch(/the spawn step failed: spot 0\.3 \(wcid 31959\): no new object appeared/);
+    expect(events).toContain('cleanup');
+    expect(events.indexOf('cleanup')).toBeLessThan(events.findIndex((x) => x.startsWith('close')));
+  });
+  it('a non-local target (or --attach) for a crowd scenario refuses the run (exit 3) with nothing sent: no teleport, no spawn, no cleanup page to delete through', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const base = lockOrder(w, events, {
+      openSession: async () => { events.push('open'); throw new CrowdTargetError('crowd spawning is local only: the target is "stage.example.com"'); },
+      goto: async () => { events.push('goto'); return { arrived: true, report: null }; },
+      cleanup: async () => { events.push('cleanup'); },
+    });
+    const logs: string[] = [];
+    expect((await runAblate(opts(), { ...base, log: (m) => logs.push(m) })).exitCode).toBe(EXIT_REFUSED);
+    expect(logs.join('\n')).toMatch(/refused: crowd spawning is local only/);
+    expect(events).not.toContain('goto');
+    expect(events).not.toContain('cleanup');
+  });
+  it('a page whose own connection is not local (an attached browser) refuses the run at the goto, exit 3, and the cleanup still runs on that page', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const base = lockOrder(w, events, {
+      goto: async () => { events.push('goto'); throw new CrowdTargetError('crowd spawning is local only: the page\'s session connection points at "stage.example.com"'); },
+      cleanup: async () => { events.push('cleanup'); },
+    });
+    const logs: string[] = [];
+    expect((await runAblate(opts(), { ...base, log: (m) => logs.push(m) })).exitCode).toBe(EXIT_REFUSED);
+    expect(logs.join('\n')).toMatch(/refused: crowd spawning is local only/);
+    expect(events.indexOf('cleanup')).toBeGreaterThan(events.indexOf('goto'));
+  });
+  it('a cleanup that throws is logged and never replaces the run\'s result', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const logs: string[] = [];
+    const base = lockOrder(w, [], { cleanup: async () => { throw new Error('delete refused'); } });
+    expect((await runAblate(opts(), { ...base, log: (m) => logs.push(m) })).exitCode).toBe(0);
+    expect(logs.join('\n')).toMatch(/crowd cleanup failed: delete refused/);
+  });
   it('F2: when openSession throws part-way, the page it opened is closed before the lock is released', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const events: string[] = [];
@@ -1218,7 +1350,18 @@ describe('objects.anim.remote: projectiles and swapped maps (N1, N2)', () => {
 });
 
 describe('Classic (frameHook null) world (F11)', () => {
-  for (const a of ABLATIONS) {
+  it('shadows.off: Classic has no shadow pass, so the control reads 0 in base and the row would be refused as vacuous; apply/revert still restore the fingerprint', async () => {
+    const a = ablationByName('shadows.off');
+    const w = createFakeWorld({ ...FULL_WORLD, classic: true });
+    const before = await fp(w);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBe(0);
+    expect(judgeControl(a.control.expect, [base], [0]).ok).toBe(false);
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.revert);
+    expect(diffFingerprints(before, await fp(w))).toEqual([]);
+  });
+  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off')) {
     it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
       const w = createFakeWorld({ ...FULL_WORLD, classic: true });
       const before = await fp(w);

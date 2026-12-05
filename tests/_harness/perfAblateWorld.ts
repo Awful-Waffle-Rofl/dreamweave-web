@@ -58,6 +58,11 @@ export interface WorldSpec {
   heldCasters?: number;
   /** No shadow pass draws in the fake (Classic, or the sun is down): the held casters are culled with nothing to show them to. */
   noShadowPass?: boolean;
+  /**
+   * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
+   * `true`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls shadowMap.render.
+   */
+  shadows?: boolean | { draws: number };
   /** The WebGL renderer string the fake context answers for UNMASKED_RENDERER_WEBGL (a real GPU by default). */
   gpu?: string;
   /** The canvas drawing-buffer size and the window's devicePixelRatio the page reports. */
@@ -222,6 +227,15 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     }
     // three assigns renderBufferDirect in its constructor, so it is an OWN property.
     renderBufferDirect = (_camera: unknown, _scene: unknown, _geometry: unknown, _material: unknown, _object: unknown, _group: unknown): void => { this.info.render.calls++; this.info.render.triangles += 12; advance(FAKE_COSTS.draw); };
+    /** three's WebGLShadowMap assigns `render` in its constructor, so it is an OWN property of the shadow map. */
+    shadowMap = {
+      enabled: false,
+      render: (_lights: unknown, s: THREE.Scene, cam: THREE.Camera): void => {
+        const n = typeof spec.shadows === 'object' ? spec.shadows.draws : 12;
+        let i = 0;
+        s.traverseVisible((o) => { if (i < n && (o as THREE.Mesh).isMesh) { i++; this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); } });
+      },
+    };
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
@@ -236,7 +250,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   class FakeSceneManager {
     scene = scene; camera = camera; renderer = renderer;
     // DreamWeave's gfx install sets a frameHook that wraps the world draw (dreamweave/gfx/install.ts); classic leaves it null.
-    frameHook: ((r: unknown, draw: () => void) => void) | null = spec.classic ? null : (_r, draw) => { advance(FAKE_COSTS.gfxHook); draw(); };
+    frameHook: ((r: unknown, draw: () => void) => void) | null = spec.classic ? null : (_r, draw) => { advance(FAKE_COSTS.gfxHook); if (spec.shadows) renderer.shadowMap.render([], scene, camera); draw(); };
     render(): void {
       const draw = (): void => renderer.render(scene, camera);
       if (this.frameHook) this.frameHook(renderer, draw); else draw();

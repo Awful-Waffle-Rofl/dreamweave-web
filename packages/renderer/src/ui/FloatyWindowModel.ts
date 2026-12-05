@@ -63,6 +63,8 @@ export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
  * 50..810 (p63/p61) at fixed height 25 (p62=p60).
  */
 export const POWERBAR_WINDOW_ID = 13;
+/** DreamWeave world pins panel (dreamweave/pins/PinsPanel): our own window id, position persistence only. Unused by retail's layouts. */
+export const PINS_WINDOW_ID = 20;
 
 /** gmPowerbarUI's PowerBarMode → the widget state it selects. */
 export type PowerBarMode = 'jump' | 'melee' | 'missile' | 'ddd';
@@ -197,7 +199,11 @@ export function setLiveWindowOptions<M extends LiveWindowModule>(
 ): M | LiveWindowModule {
   const target: LiveWindowModule = module ?? { chatWindows: new Map() };
   const cur = target.chatWindows.get(windowId) ?? {};
-  target.chatWindows.set(windowId, { ...cur, ...opts });
+  const merged: LiveWindowOptions = { ...cur, ...opts };
+  // An explicit `title: undefined` is a CLEAR (a window renamed back to its default): the old title must
+  // not survive the merge, or the cleared name comes back on the next save and the next login.
+  if ('title' in opts && opts.title === undefined) delete merged.title;
+  target.chatWindows.set(windowId, merged);
   return target;
 }
 

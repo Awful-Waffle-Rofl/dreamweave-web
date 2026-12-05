@@ -63,7 +63,7 @@ const GOLDEN_HUD = [
   '      div#hud-indicator-effects-harmful[data-el=100000f6] {background: center center / 20px 20px no-repeat transparent; pointer-events: auto;}',
   '      div#hud-indicator-vitae[data-el=100000f4] {background: center center / 20px 20px no-repeat transparent; pointer-events: auto;}',
   '      div#hud-indicator-burden[data-el=100000f7] {background: center center / 20px 20px no-repeat transparent; pointer-events: auto;}',
-  '      div#hud-indicator-minigame[data-el=100000f3] {background: center center / 20px 20px no-repeat transparent; pointer-events: auto;}',
+  '      div#hud-indicator-minigame[data-el=100000f3] {display: none;}',
   '      div[data-el=10000610]',
   '      div#hud-indicator-logout[data-el=100000fa] {background: center center / 20px 20px no-repeat transparent; cursor: pointer; pointer-events: auto;}',
   '  div#hud-spew-box {position: absolute; top: 20px; left: 287px; width: 450px; height: 72px; overflow: hidden; pointer-events: none; z-index: 1;}',

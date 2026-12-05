@@ -3,13 +3,14 @@
  * time budget, and the report. No live stack: the child-process spawner and the clock are injected, and every file lives in a temp dir.
  */
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
-  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
+  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, planFloors, spawnTimeoutMs, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
   type Clock, type LedgerEntry, type NightOptions, type SpawnResult, type Spawner,
 } from '../tools/perf-lab.ts';
 
@@ -28,7 +29,7 @@ describe('backlog validator', () => {
   it('accepts a good entry and the committed backlog', () => {
     expect(validateBacklog(file(good()), NAMES)).toEqual([]);
     expect(validateBacklog(JSON.parse(readFileSync(BACKLOG_FILE, 'utf8')), realNames())).toEqual([]);
-    expect(readBacklog().entries[0].id).toBe('town-object-draw-submit');
+    expect(readBacklog().entries.length).toBeGreaterThan(0); // the committed queue changes nightly: pin validity, not its contents
   });
   const bad = (patch: Record<string, unknown>, match: RegExp) => {
     const p = validateBacklog(file({ ...good(), ...patch }), NAMES);
@@ -122,8 +123,8 @@ function abResult(over: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
-interface Rig { runsDir: string; ledgerDir: string; backlogFile: string; clock: Clock & { t: number }; calls: string[][]; o: NightOptions; spawn: Spawner; log: string[]; home: string }
-function rig(entries: object[], script: (n: number, args: string[]) => { code: number; wallMin?: number; result?: object }, opts: Partial<NightOptions> = {}): Rig {
+interface Rig { spawnOpts: (({ budgetMin?: number }) | undefined)[]; runsDir: string; ledgerDir: string; backlogFile: string; clock: Clock & { t: number }; calls: string[][]; o: NightOptions; spawn: Spawner; log: string[]; home: string }
+function rig(entries: object[], script: (n: number, args: string[]) => { code: number; wallMin?: number; result?: object; aa?: object }, opts: Partial<NightOptions> = {}): Rig {
   const home = tmp();
   const runsDir = join(home, 'runs');
   const ledgerDir = join(home, 'ledger.d');
@@ -132,19 +133,200 @@ function rig(entries: object[], script: (n: number, args: string[]) => { code: n
   writeFileSync(backlogFile, JSON.stringify({ schema: 1, entries }));
   const clock = { t: new Date(2026, 11, 4, 22, 0, 0).getTime(), now() { return new Date(this.t); }, sleep(ms: number) { this.t += ms; return Promise.resolve(); } };
   const calls: string[][] = [];
-  const spawn: Spawner = (_cmd, args) => {
+  const spawnOpts: ({ budgetMin?: number } | undefined)[] = [];
+  const spawn: Spawner = (_cmd, args, so) => {
     const n = calls.push(args);
+    spawnOpts.push(so);
     const s = script(n, args);
     clock.t += (s.wallMin ?? 20) * 60_000;
     const label = args[args.indexOf('--label') + 1];
     if (s.result) { mkdirSync(join(runsDir, label), { recursive: true }); writeFileSync(join(runsDir, label, 'result.json'), JSON.stringify(s.result)); }
+    if (s.aa) { mkdirSync(join(runsDir, label), { recursive: true }); writeFileSync(join(runsDir, label, 'aa.json'), JSON.stringify(s.aa)); }
     return Promise.resolve<SpawnResult>({ code: s.code, tail: `tail of attempt ${n}` });
   };
-  const o: NightOptions = { until: '07:00', dryRun: false, runsDir, maxCandidates: Infinity, skipWaitMin: 10, budgetMin: CANDIDATE_BUDGET_MIN, backlogFile, ledgerDir, ...opts };
-  return { runsDir, ledgerDir, backlogFile, clock, calls, o, spawn, log: [], home };
+  const o: NightOptions = { until: '07:00', dryRun: false, runsDir, maxCandidates: Infinity, skipWaitMin: 10, budgetMin: CANDIDATE_BUDGET_MIN, backlogFile, ledgerDir, noFloors: true, nightsDir: join(home, 'nights'), ...opts };
+  return { spawnOpts, runsDir, ledgerDir, backlogFile, clock, calls, o, spawn, log: [], home };
 }
 const queued = (id: string, over: object = {}) => ({ ...good(), id, status: 'queued', branch: `perf/${id}`, base: 'origin/main', screen: 'objects.hidden', ...over });
+const FLOOR_LABEL = `night-2026-12-04-floor-originmain-${createHash('sha1').update('origin/main').digest('hex').slice(0, 6)}-town-40fps`;
+const isFloor = (args: string[]): boolean => args.includes('--aa');
+const aaResult = (scenario: string, measured: number, extended = false) => ({ kind: 'aa', sessions: Array.from({ length: measured }, (_, i) => ({ index: i, wallMs: 1 })), floors: { [scenario]: { key: 'k', sessions: 20, floor: { value: 0.42, pairs: 100 }, extended } } });
 const run = (r: Rig, stop?: () => boolean) => runNight(r.o, { spawn: r.spawn, clock: r.clock, log: (s) => r.log.push(s), stop: stop ?? (() => false) });
+
+describe('realSpawner per-call budget', () => {
+  it('a spawn with {budgetMin} arms its hard-kill timer at (budget + 25) min, one without at the spawner default', async () => {
+    const delays: number[] = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...a: unknown[]) => { if (typeof ms === 'number' && ms >= 60_000) delays.push(ms); return real(fn, ms, ...a); }) as typeof setTimeout);
+    try {
+      const sp = realSpawner(CANDIDATE_BUDGET_MIN, { quiet: true });
+      await sp('true', []);
+      await sp('true', [], { budgetMin: 70 });
+    } finally { spy.mockRestore(); }
+    expect(delays.filter((d) => d === 60 * 60_000)).toHaveLength(1);
+    expect(delays.filter((d) => d === 95 * 60_000)).toHaveLength(1);
+  });
+});
+
+describe('night floors', () => {
+  const withFloors = (entries: object[], script: Parameters<typeof rig>[1], opts: Partial<NightOptions> = {}) => rig(entries, script, { noFloors: false, ...opts });
+  const q = (id: string, over: object = {}) => queued(id, { scenarios: ['town-40fps'], screen: undefined, ...over });
+  const floorCalls = (r: Rig) => r.calls.filter(isFloor);
+  const candCalls = (r: Rig) => r.calls.filter((c) => !isFloor(c));
+  const floorsFile = (r: Rig) => JSON.parse(readFileSync(join(r.home, 'nights', '2026-12-04-floors.json'), 'utf8')) as { floors: { base: string; scenario: string; status: string; result: string | null }[]; skippedCandidates: { id: string; reason: string }[] };
+
+  it('runs one perf-ab --aa per distinct (base, scenario) BEFORE the first candidate, with the perf-ab args', async () => {
+    const r = withFloors([q('a1'), q('a2'), q('a3', { base: 'origin/other', scenarios: ['town-40fps', 'holtburg-away'] })], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult(args[args.indexOf('--scenarios') + 1]!, 0) } : { code: 0, result: abResult() }));
+    const out = await run(r);
+    expect(out.code).toBe(0);
+    expect(r.calls.slice(0, 3).every(isFloor)).toBe(true);
+    expect(r.calls.slice(3).every((c) => !isFloor(c))).toBe(true);
+    expect(floorCalls(r).map((c) => [c[c.indexOf('--base') + 1], c[c.indexOf('--scenarios') + 1]])).toEqual([['origin/main', 'town-40fps'], ['origin/other', 'town-40fps'], ['origin/other', 'holtburg-away']]);
+    expect(floorCalls(r)[0]).toEqual(['tsx', 'tools/perf-ab.ts', '--aa', '--base', 'origin/main', '--scenarios', 'town-40fps', '--label', FLOOR_LABEL, '--runs-dir', r.runsDir]);
+    expect(candCalls(r)).toHaveLength(3);
+    // the floors file feeds the report
+    expect(floorsFile(r).floors.map((f) => f.status)).toEqual(['present', 'present', 'present']);
+    expect(floorsFile(r).floors[0]!.result).toBe(`runs/${FLOOR_LABEL}/aa.json`);
+  });
+  it('F1: a floor run is spawned with its own 70 min budget (hard kill at 95 min), a candidate with the default spawner budget', async () => {
+    const r = withFloors([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult('town-40fps', 0) } : { code: 0, result: abResult() }));
+    await run(r);
+    expect(r.spawnOpts[0]).toEqual({ budgetMin: 70 });
+    expect(r.spawnOpts[1]).toBeUndefined();
+    expect(spawnTimeoutMs(70)).toBe(95 * 60_000);
+    expect(spawnTimeoutMs(CANDIDATE_BUDGET_MIN)).toBe(60 * 60_000);
+    const custom = withFloors([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult('town-40fps', 0) } : { code: 0, result: abResult() }), { floorBudgetMin: 50 });
+    await run(custom);
+    expect(custom.spawnOpts[0]).toEqual({ budgetMin: 50 });
+  });
+  it('F6: two bases whose first 12 alphanumerics agree get different floor labels', () => {
+    const e = (base: string) => ({ ...q('x'), base }) as never;
+    const steps = planFloors([e('refs/heads/feature-x'), e('refs/heads/feature-y')], '2026-12-04', '/runs');
+    expect(steps).toHaveLength(2);
+    expect(steps[0]!.label).not.toBe(steps[1]!.label);
+    expect(steps[0]!.label).toMatch(/^night-2026-12-04-floor-refsheadsfea-[0-9a-f]{6}-town-40fps$/);
+  });
+  it('F7: main(night) wires --no-floors and the nights dir through to runNight', async () => {
+    const mk = (extra: string[]) => {
+      const r = rig([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult('town-40fps', 0) } : { code: 0, result: abResult() }));
+      const lines: string[] = [];
+      const code = main(['night', '--until', '07:00', '--runs-dir', r.runsDir, ...extra], { spawn: r.spawn, clock: r.clock, log: (l) => lines.push(l) }, { backlogFile: r.backlogFile, ledgerDir: r.ledgerDir, nightsDir: join(r.home, 'nights') });
+      return { r, lines, code };
+    };
+    const off = mk(['--no-floors']);
+    expect(await off.code).toBe(0);
+    expect(off.r.calls.some(isFloor)).toBe(false);
+    expect(off.r.calls).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(off.r.home, 'nights', '2026-12-04-floors.json'), 'utf8')).floors).toEqual([]);
+    const on = mk([]);
+    expect(await on.code).toBe(0);
+    expect(on.r.calls.filter(isFloor)).toHaveLength(1);
+    expect(existsSync(join(on.r.home, 'nights', '2026-12-04-floors.json'))).toBe(true);
+  });
+  it('--no-floors spawns no floor run', async () => {
+    const r = withFloors([q('a1')], () => ({ code: 0, result: abResult() }), { noFloors: true });
+    await run(r);
+    expect(floorCalls(r)).toHaveLength(0);
+    expect(candCalls(r)).toHaveLength(1);
+  });
+  it('a floor that measured sessions is reported built, an extended one extended', async () => {
+    const r = withFloors([q('a1'), q('a2', { base: 'origin/other' })], (_n, args) => {
+      if (!isFloor(args)) return { code: 0, result: abResult() };
+      return { code: 0, wallMin: 60, aa: aaResult('town-40fps', 20, args.includes('origin/other')) };
+    });
+    await run(r);
+    expect(floorsFile(r).floors.map((f) => f.status)).toEqual(['built', 'extended']);
+  });
+  it('a FAILED floor stops that scenario: the candidates that need it are skipped, stay queued, and are reported "no floor"; other scenarios still run', async () => {
+    const r = withFloors([q('a1'), q('a2'), q('b1', { scenarios: ['holtburg-away'] })], (_n, args) => {
+      if (isFloor(args)) return args[args.indexOf('--scenarios') + 1] === 'town-40fps' ? { code: 2, wallMin: 3 } : { code: 0, wallMin: 1, aa: aaResult('holtburg-away', 0) };
+      return { code: 0, result: abResult() };
+    });
+    const out = await run(r);
+    expect(candCalls(r).map((c) => c[c.indexOf('--cand') + 1])).toEqual(['perf/b1']);
+    expect(JSON.parse(readFileSync(r.backlogFile, 'utf8')).entries.map((x: { status: string }) => x.status)).toEqual(['queued', 'queued', 'done']);
+    expect(out.recorded).toHaveLength(1);
+    const f = floorsFile(r);
+    expect(f.skippedCandidates.map((c) => c.id)).toEqual(['a1', 'a2']);
+    expect(f.skippedCandidates[0]!.reason).toMatch(/^no floor/);
+    expect(f.floors.find((x) => x.scenario === 'town-40fps')!.status).toBe('failed');
+    const md = renderMarkdown('2026-12-04', [], { schema: 1, date: '2026-12-04', floors: f.floors as never, skippedCandidates: f.skippedCandidates as never });
+    expect(md).toMatch(/## Floors/);
+    expect(md).toMatch(/## Re-queued[\s\S]*- a1: not run; no floor/);
+  });
+  it('after a failed floor for a scenario, later floors for that scenario (another base) are not started', async () => {
+    const r = withFloors([q('a1'), q('a2', { base: 'origin/other' })], (_n, args) => (isFloor(args) ? { code: 3, wallMin: 3 } : { code: 0, result: abResult() }));
+    await run(r);
+    expect(floorCalls(r)).toHaveLength(1);
+    expect(candCalls(r)).toHaveLength(0);
+    expect(floorsFile(r).floors.map((f) => f.status)).toEqual(['failed', 'skipped']);
+  });
+  it('a floor run counts against --until: it is not started when its 70 min budget would overrun; its candidates are skipped, others run', async () => {
+    // the night starts 22:00: a 70 min floor run would end 23:10, past --until 23:05
+    const r = withFloors([q('a1')], () => ({ code: 0, result: abResult() }), { until: '23:05' });
+    const out = await run(r);
+    expect(r.calls).toHaveLength(0);
+    expect(floorsFile(r).floors[0]).toMatchObject({ status: 'skipped' });
+    expect(floorsFile(r).skippedCandidates.map((c) => c.id)).toEqual(['a1']);
+    expect(out.recorded).toHaveLength(0);
+    // the second floor does not fit after the first one has spent its time
+    const r2 = withFloors([q('a1'), q('b1', { scenarios: ['holtburg-away'] })], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 70, aa: aaResult(args[args.indexOf('--scenarios') + 1]!, 20) } : { code: 0, result: abResult(), wallMin: 5 }), { until: '00:00' });
+    await run(r2);
+    expect(floorCalls(r2)).toHaveLength(1);
+    expect(floorsFile(r2).floors.map((f) => f.status)).toEqual(['built', 'skipped']);
+    expect(candCalls(r2).map((c) => c[c.indexOf('--cand') + 1])).toEqual(['perf/a1']);
+  });
+  it('exit 10 during a floor run waits --skip-wait-min and retries the same floor', async () => {
+    const r = withFloors([q('a1')], (n, args) => (isFloor(args) ? (n === 1 ? { code: 10, wallMin: 1 } : { code: 0, wallMin: 5, aa: aaResult('town-40fps', 0) }) : { code: 0, result: abResult() }));
+    const t0 = r.clock.t;
+    await run(r);
+    expect(r.calls.slice(0, 2).every(isFloor)).toBe(true);
+    expect(r.calls[0]).toEqual(r.calls[1]);
+    expect(r.clock.t - t0).toBe((1 + 10 + 5 + 20) * 60_000);
+    expect(candCalls(r)).toHaveLength(1);
+  });
+  it('exit 10 on a floor until the deadline: no more floor runs, the candidate is skipped as no floor', async () => {
+    const r = withFloors([q('a1')], () => ({ code: 10, wallMin: 1 }), { until: '00:30' });
+    await run(r);
+    expect(candCalls(r)).toHaveLength(0);
+    expect(floorsFile(r).skippedCandidates.map((c) => c.id)).toEqual(['a1']);
+    expect(floorsFile(r).floors[0]!.status).toBe('skipped');
+  });
+  it('a signal during the floor step stops the night with no candidate run', async () => {
+    let n = 0;
+    const r = withFloors([q('a1')], () => ({ code: 0, wallMin: 1, aa: aaResult('town-40fps', 0) }));
+    const out = await run(r, () => ++n > 2);
+    expect(out.stopped).toBe('shutdown signal');
+    expect(candCalls(r)).toHaveLength(0);
+  });
+  it('a stale floor result.json-style leftover aa.json is removed before the floor run', async () => {
+    const r = withFloors([q('a1')], (_n, args) => ({ code: isFloor(args) ? 2 : 0 }));
+    mkdirSync(join(r.runsDir, FLOOR_LABEL), { recursive: true });
+    writeFileSync(join(r.runsDir, FLOOR_LABEL, 'aa.json'), JSON.stringify(aaResult('town-40fps', 5)));
+    await run(r);
+    expect(floorsFile(r).floors[0]!.status).toBe('failed');
+  });
+  it('--dry-run lists the floor steps and their worst-case time and spawns nothing', async () => {
+    const r = withFloors([q('a1'), q('a2'), q('b1', { scenarios: ['holtburg-away'] })], () => ({ code: 0 }), { dryRun: true });
+    await run(r);
+    expect(r.calls).toHaveLength(0);
+    const log = r.log.join('\n');
+    expect(log).toMatch(/floors: 2 step\(s\) before the first candidate, worst case 140 min \(70 min each/);
+    expect(log).toMatch(/floor origin\/main \/ town-40fps: npx tsx tools\/perf-ab\.ts --aa --base origin\/main --scenarios town-40fps/);
+    expect(existsSync(join(r.home, 'nights'))).toBe(false);
+    const none = withFloors([q('a1')], () => ({ code: 0 }), { dryRun: true, noFloors: true });
+    await run(none);
+    expect(none.log.join('\n')).toMatch(/floors: skipped \(--no-floors\)/);
+  });
+  it('the report shows a Floors section from the night file and merges a second run of the same night', async () => {
+    const r = withFloors([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 1, aa: aaResult('town-40fps', 3) } : { code: 0, result: abResult() }));
+    await run(r);
+    const w = writeReport('2026-12-04', { ledgerDir: r.ledgerDir, runsDir: r.runsDir, nightsDir: join(r.home, 'nights') });
+    const md = readFileSync(w.md, 'utf8');
+    expect(md).toMatch(/## Floors\n\n- origin\/main \/ town-40fps: built; 3 session\(s\) measured, 20 pooled, floor 0\.420 ms; runs\/night-2026-12-04-floor-originmain-[0-9a-f]{6}-town-40fps\/aa\.json/);
+    expect(readFileSync(w.html, 'utf8')).toMatch(/<h2>Floors<\/h2>/);
+  });
+});
 
 describe('night', () => {
   it('exit 0 with improved: ledger entry written from result.json, backlog marked done, perf-ab args correct', async () => {

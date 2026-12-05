@@ -10,7 +10,7 @@
  *    files are ready (at once, or as soon as they finish). The door does NOT enter the world itself.
  * See README.md in this folder.
  */
-import { fmtEta } from './copy.js';
+import { SELECT_COPY, fmtEta } from './copy.js';
 import { FRONT_DOOR_ROOT_ID, ICONS, createHeader, headerShape, h, installKit, type HeaderHandle, type HeaderModel } from './kit.js';
 import { createStore, filesPlayable, initialState, type CharacterSlot, type FrontDoorState, type Session, type Store, type ViewId } from './state.js';
 import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
@@ -21,9 +21,10 @@ import { createSelectView, localSelectionMemory, type LookPreviewLike, type Sele
 import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
-import { ACE_RELEASE_MS } from './handoff.js';
+import { ACE_RELEASE_MS, type NoticeCause } from './handoff.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
 import { notify as notifyTips } from '../tips/index.js';
+import { browserPollerDeps, createServerStatusPoller, type PollerDeps, type ServerStatus, type ServerStatusPoller } from './serverStatus.js';
 
 /** A door session that has not ended after this long is given up (the queue moves on; the caller gets an error). */
 export const SESSION_WATCHDOG_MS = 180_000;
@@ -74,7 +75,7 @@ export interface FrontDoor {
    * Back from the engine (logout, Exit Game, a failed enter): shown again on the select screen of the same account
    * (Start when signed out), Play unlocked, `notice` as an error banner (null clears the line).
    */
-  resume(o: { notice: string | null; engineEnded?: boolean }): void;
+  resume(o: { notice: string | null; engineEnded?: boolean; cause?: NoticeCause }): void;
   /** List the signed-in account again (with summaries), as after the creator. */
   refresh(): Promise<void>;
   /**
@@ -116,6 +117,11 @@ export interface FrontDoorDeps {
   watchdog?: { set(fn: () => void, ms: number): unknown; clear(t: unknown): void };
   /** The stored account to prefill the form with (Remember me), or null. Read once at mount. */
   prefill?: () => Promise<{ username: string; password: string } | null>;
+  /**
+   * The header's server status pill (serverStatus.ts): the relay's status URL and, for tests, the poller's fetch, timers,
+   * clock and visibility source (default: the browser's). Absent or null = no poller, and the pill reads "Checking...".
+   */
+  serverStatus?: (Partial<Omit<PollerDeps, 'onStatus'>> & Pick<PollerDeps, 'url'>) | null;
 }
 
 /**
@@ -130,9 +136,12 @@ export const FRONT_DOOR_Z = ZLayer.BOOT_NOTICE;
 export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const doc = deps.doc ?? document;
   installKit(doc);
-  const store: Store = createStore(initialState());
+  // No poller (no usable bridge URL, or turned off): the pill has nothing to say, so it is hidden, never "Checking..." forever.
+  const store: Store = createStore({ ...initialState(), server: deps.serverStatus ? 'checking' : 'hidden' });
   const files = new FilesFlow(store, deps.files);
   const show = (view: ViewId): void => { store.update((s) => ({ ...s, view })); };
+  /** The lost-connection banner's marker (see noteStatus below); declared first so no early store update can reach it unset. */
+  let lossBanner: { text: string; sawDown: boolean } | null = null;
   // -- the door's own headless ACE sessions (sign-in, re-list, create) -------------------------------------------
   // ACE keeps a session for 2 s after its connection ends, and refuses a second login of the account meanwhile ("two
   // accounts logged on"). So every session the door starts is serialized through `gated`: it starts only after the
@@ -232,6 +241,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const play = (guid: number): void => {
     const s = store.get();
     if (s.play || !s.session || !s.session.characters.some((c) => c.guid === guid && !c.deleted)) return;
+    lossBanner = null; // Play ends the marker: no "server is back" line over an enter under way
     if (filesPlayable(s.files)) handOff(guid);
     else store.update((x) => ({ ...x, play: { guid, phase: 'waiting' } }));
   };
@@ -249,6 +259,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
   let lastView: ViewId = store.get().view;
   const unsubPlay = store.subscribe((s) => {
+    if (lossBanner && s.session?.notice !== lossBanner.text) lossBanner = null; // any other notice (or none) ends the marker
     const was = lastView;
     lastView = s.view;
     // Leaving the select screen drops a Play that is still waiting for the files.
@@ -322,7 +333,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
 
   const headerModel = (s: Readonly<FrontDoorState>): HeaderModel => {
-    if (s.view === 'start') return { variant: 'start' };
+    if (s.view === 'start') return { variant: 'start', status: s.server };
     const f = s.files;
     const signedIn = s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null;
     return {
@@ -331,10 +342,34 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       files: f.kind === 'downloading' ? { kind: 'downloading', pct: f.pct, etaText: f.etaSeconds === null ? null : fmtEta(f.etaSeconds) } : f.kind === 'ready' ? { kind: 'ready' } : { kind: 'idle' },
       // Not while the game is taking over (a sign-in from here would open a second session beside the engine's).
       signedIn,
+      status: s.server,
     };
   };
 
   let suspended = false;
+  // The server status poller: runs while the door is up, never while it is suspended (the world is up) or disposed.
+  //
+  // The lost-connection banner (resume's cause 'connection_lost') is swapped for an info line once the server answers
+  // online again. The rule: an offline or unknown answer must arrive while that banner is up, and then an online one. A
+  // first online answer after a short blip (the status was online all along, also the value left from before the
+  // world) is "the server never went away", and "The server is back" would be wrong. `lossBanner` is the marker: it
+  // holds the banner's exact text, and any other notice (a sign-in error, a refusal, an account taken elsewhere)
+  // never carries it, so none is swapped. It is dropped when the notice changes, on Play, on suspend and on swap.
+  // Nothing here starts a session: the swap is a text change in the store.
+  const noteStatus = (server: ServerStatus): void => {
+    if (!lossBanner) return;
+    if (server === 'offline' || server === 'unknown') { lossBanner.sawDown = true; return; }
+    if (server !== 'online' || !lossBanner.sawDown) return;
+    const text = lossBanner.text;
+    lossBanner = null;
+    store.update((s) => (s.session && s.session.notice === text ? { ...s, session: { ...s.session, notice: SELECT_COPY.serverBack, noticeKind: 'info' } } : s));
+  };
+  const poller: ServerStatusPoller | null = deps.serverStatus
+    ? createServerStatusPoller({
+      ...browserPollerDeps(doc), ...deps.serverStatus,
+      onStatus: (server) => { store.update((s) => (s.server === server ? s : { ...s, server })); noteStatus(server); },
+    })
+    : null;
   const render = (s: Readonly<FrontDoorState>): void => {
     if (suspended) return;
     root.dataset.view = s.view;
@@ -368,8 +403,10 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     try { doc.getElementById('dwfd-acct')?.focus(); } catch { /* a detached or headless document */ }
     // Mounted: the old stored-login return stays off while the door is up (README: the hand-off step clears it).
     setFrontDoorActive(true);
+    poller?.start();
   } catch (e) {
     // A first render that throws must not leave a dead door covering the page or the old auto-login suppressed.
+    poller?.stop();
     unsub();
     unsubPlay();
     files.dispose();
@@ -401,6 +438,8 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     suspend() {
       if (suspended) return;
       suspended = true;
+      lossBanner = null;
+      poller?.stop();
       try { handle?.dispose?.(); } catch (e) { console.error('[DreamWeave] a front door view failed to dispose', e); }
       handle = null;
       handleFor = null;
@@ -412,7 +451,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       root.style.display = 'none';
       setFrontDoorActive(false);
     },
-    resume({ notice, engineEnded }) {
+    resume({ notice, engineEnded, cause }) {
       notifyTips({ type: 'worldLeft' }); // tutorial tips: the card and the in-memory queue go; what was seen stays
       // The engine's session just ended (logout, Exit Game, a failed enter): the next door session waits it out too.
       if (engineEnded) lastSessionEndedAt = Math.max(lastSessionEndedAt, clock.now());
@@ -421,18 +460,24 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       headerKey = '';
       headerHandle = null;
       setFrontDoorActive(true);
+      // Marked before the poller starts, so no answer can arrive unmarked (a bare banner or none: no marker).
+      lossBanner = cause === 'connection_lost' && notice !== null ? { text: notice, sawDown: false } : null;
+      poller?.start();
       // One update, so the view is rebuilt once on the select screen with Play unlocked and the banner set.
       store.update((s) => ({
         ...s,
         play: null,
         filesPanel: false,
+        // The pill value left from before the world is stale: "Checking..." until the poller's first answer (set here,
+        // not through onStatus, so the banner swap's down/online tracking never sees it).
+        server: poller ? 'checking' : s.server,
         view: s.session ? 'character' : 'start',
         session: s.session ? { ...s.session, notice, noticeKind: notice === null ? 'info' : 'error' } : null,
       }));
     },
     refresh,
     idle,
-    dispose() { epoch++; pendingRefresh = null; setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
+    dispose() { poller?.stop(); epoch++; pendingRefresh = null; setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 

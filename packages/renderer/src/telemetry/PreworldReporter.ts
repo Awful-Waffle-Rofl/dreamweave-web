@@ -61,9 +61,10 @@ export type HandoverPath = 'adopt' | 'relogin';
  * logoff from the world completing, or OK on a refused login / failed
  * connection's dialog, or (BUG.old-tab-quit-steals-account) Quit Game on the
  * Disconnected screen after the server or another login ended the account's
- * session ('account_ended'). Every return to the server select now says which.
+ * session ('account_ended'), or (DreamWeave front door) the in-world connection loss that sent the player back to the
+ * door instead ('connection_lost'; an account-level end there is 'account_ended' too). Every return to the server select now says which.
  */
-export const LAUNCHER_LEAVE_REASONS = ['world_box', 'exit_game', 'exit_logoff', 'refused', 'account_ended'] as const;
+export const LAUNCHER_LEAVE_REASONS = ['world_box', 'exit_game', 'exit_logoff', 'refused', 'account_ended', 'connection_lost'] as const;
 export type LauncherLeaveReason = typeof LAUNCHER_LEAVE_REASONS[number];
 
 /**

@@ -1,0 +1,5 @@
+# Golden PinUpdate bodies (no opcode), lowercase hex, copied VERBATIM from the ACE repo's
+# Docs/WebClient/pins-v1.md (Golden samples). The sample clock serverNowUnix is 1795000000 (c086fd6a).
+# Format: "name: hex".
+snapshot: 0100000000000200c086fd6a1b0001002200b4a90000a9420080cc420000a041000003004875620000260003070501ab0100004041000060c00000c04001000500436169726e09004d697465204d617a65
+disabled: 0100000002000000c086fd6a

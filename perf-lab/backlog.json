@@ -2,6 +2,65 @@
   "schema": 1,
   "entries": [
     {
+      "id": "doorway-cull-casters",
+      "statement": "The doorway rect cull keeps about 300 invisible doorway-held caster parts (NPCs inside shops) in the main pass because of the castShadow keep-rule; hiding them from the main pass while still drawing them into both shadow cascades should cut object draw submission at the town view with no pixel change.",
+      "evidence": [
+        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+        "/home/danie/perf-lab/probes/doorway-cull-ab-2026-12-05T01-48-34-024Z-casters-4.json town pose 1317 -> 1022 draws, 295 casters hidden, A-vs-B diff 0"
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["town-40fps", "town-noon"],
+      "screen": "objects.hidden",
+      "status": "queued",
+      "branch": "origin/perf/doorway-cull-casters",
+      "base": "8829733c",
+      "pr": "Awful-Waffle-Rofl/dreamweave-web#197"
+    },
+    {
+      "id": "object-one-program",
+      "statement": "Double-sided opaque sub-meshes of overridden server objects (NPCs) force shader program and cull-state switches inside one object; emitting reversed-winding copies onto one front-side program cuts object program changes 141 -> 37 at the town view for +11.6% object triangles, pixels identical.",
+      "evidence": [
+        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+        "tools/probe-one-program.ts on origin/perf/object-one-program b264fe18: main-pass program changes 333 -> 229, object draws 578 -> 564"
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["town-40fps", "town-noon"],
+      "screen": "objects.hidden",
+      "status": "queued",
+      "branch": "origin/perf/object-one-program",
+      "base": "17b41c8c",
+      "pr": "Awful-Waffle-Rofl/dreamweave-web#211"
+    },
+    {
+      "id": "npc-lod-earlier",
+      "statement": "Capping the Degrade Distance for creature parts at 20 m drops distant NPCs to lower dat degrade levels sooner, removing about 170 of 578 object draws at the town view (NPCs there are 64-136 m away, 5-12 px tall); a visible fidelity trade.",
+      "evidence": [
+        "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+        "tools/probe-npc-lod.ts on origin/perf/npc-lod-earlier 47ac1729: pass draws 1311 -> 1141 at cap 20 m"
+      ],
+      "fidelity": "tradeoff",
+      "scenarios": ["town-40fps", "crowd-npcs"],
+      "screen": "objects.hidden",
+      "status": "queued",
+      "branch": "origin/perf/npc-lod-earlier",
+      "base": "390cc818",
+      "pr": "Awful-Waffle-Rofl/dreamweave-web#217"
+    },
+    {
+      "id": "anim-freeze-far",
+      "statement": "Idle (NonCombat Ready) creatures more than 20 m from the camera hold their pose instead of advancing animation; the owner expects distant breathing idles to be unnoticeable. Built at the owner's request although the microbenchmark predicts about 0.1-0.25 ms, likely neutral at the A/B floor; a visible fidelity trade.",
+      "evidence": [
+        "tools/bench-anim-idle.ts on origin/perf/anim-freeze-far f21edb8a: 4.21 us per NPC-frame, 0.088 ms for 21 NPCs",
+        "/home/danie/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
+      ],
+      "fidelity": "tradeoff",
+      "scenarios": ["crowd-npcs", "town-40fps"],
+      "status": "queued",
+      "branch": "origin/perf/anim-freeze-far",
+      "base": "cb2d9efb",
+      "pr": "Awful-Waffle-Rofl/dreamweave-web#221"
+    },
+    {
       "id": "town-object-draw-submit",
       "statement": "The 534 server-object draws cost about 5 ms of 17 ms per-frame work at the owner's town-40fps view, almost all in render.submit; batching or merging object draws should cut it.",
       "evidence": [
@@ -11,6 +70,49 @@
       "scenarios": ["town-40fps"],
       "screen": "objects.hidden",
       "status": "idea"
+    },
+    {
+      "id": "main-pass-program-sort",
+      "statement": "Regrouping opaque draws by shader program cuts program changes. Shelved: made pixel-safe (part-family key, server/building/envcell roots pinned) the gain is -12 program changes at the town view; the -62 variant reorders server and building draws and brings back cross-object coplanar pixel risk.",
+      "evidence": [
+        "tools/probe-program-sort.ts on perf/main-pass-program-sort cf4bc92 (PR #216, closed): 236 -> 224 at 0xA9B3, 58 -> 49 at 0xA9B4 under the pixel-safe free set"
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["town-40fps"],
+      "status": "shelved",
+      "pr": "Awful-Waffle-Rofl/dreamweave-web#216"
+    },
+    {
+      "id": "anim-rate-far",
+      "statement": "Advancing idle animation every 4th/8th frame beyond 20/40 m saves animation time. Shelved before build: idle animation costs about 4.2 us per humanoid NPC-frame, about 0.1 ms for 21 NPCs, under the A/B floor (about 1 ms).",
+      "evidence": [
+        "tools/bench-anim-idle.ts on origin/perf/anim-freeze-far f21edb8a: 4.21 us per NPC-frame, 0.088 ms for 21 NPCs",
+        "/home/danie/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
+      ],
+      "fidelity": "tradeoff",
+      "scenarios": ["crowd-npcs"],
+      "status": "shelved"
+    },
+    {
+      "id": "far-shadow-casters",
+      "statement": "Dropping small or distant shadow casters cuts shadow-pass draws. Shelved before build: at noon the best rule removes about 22 of 139.5 shadow draws per frame (instanced pool draws cannot be culled per instance), and the shadow pass is off at the town-40fps pin. Re-open with a shadows.off measurement on town-noon if the pass proves expensive.",
+      "evidence": [
+        "census probe tools/probe-far-casters.ts (uncommitted, /home/danie/repos/dw-web-wt-perf-shadow) at origin/main 30d2b997: near 71 + far 274/4 = 139.5 shadow draws per frame at noon, best non-instanced rule 22"
+      ],
+      "fidelity": "tradeoff",
+      "scenarios": ["town-noon"],
+      "screen": "shadows.off",
+      "status": "shelved"
+    },
+    {
+      "id": "visibility-on-change",
+      "statement": "Writing Object3D.visible only when it changes saves per-frame matrix work. Shelved: the HiddenSubtreeMatrixSkip visible setter already no-ops on unchanged values.",
+      "evidence": [
+        "packages/renderer/src/dreamweave/perf/HiddenSubtreeMatrixSkip.ts:64-77 setter returns early when the value is unchanged"
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["town-40fps"],
+      "status": "shelved"
     }
   ]
 }

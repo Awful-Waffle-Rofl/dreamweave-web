@@ -1,0 +1,82 @@
+/**
+ * DreamWeave world pins: drawing pins on the map panel.
+ *
+ * GameUI keeps one hook (the icon sync in updateMapMarkers); everything else lives here so it can be tested without the
+ * panel. The host (main.ts) answers `active()` (DreamWeave and the feature on) and lends the store's entries. The map's left-click (the popover, or the PSR
+ * teleport) is in GameUI and pinMapView.ts.
+ */
+import {
+  gidToLcoord, getOutsideLcoord, mapClickTeleportCell, mapCoordsOfCell, placeMarkerAtCell,
+  type MapMarkerArea, type MapPlacement,
+} from '../../ui/MapMarkers.js';
+import { PIN_COLORS } from './pinPlacement.js';
+import { PinFlag, type PinEntry } from './pinWire.js';
+
+export interface PinsMapHost {
+  /** DreamWeave edition with the pins feature on for this character. */
+  active(): boolean;
+  entries(): readonly PinEntry[];
+  /** Changes whenever the entries (or the feature flag) change; lets the per-frame refresh skip an unchanged store. */
+  version(): number;
+}
+
+/** A pin's icon on the map panel, drawn as a square of this many pixels. */
+export const PIN_MAP_ICON_SIZE = 9;
+
+const round1 = (v: number): number => Math.round(v * 10) / 10 + 0;
+
+/**
+ * The map coordinates under a pixel of the map picture (the inverse of gmMapUI::PlaceMarkerOnMap, taking the pointer
+ * as the icon's centre), or null outside the marker box. Rounded to a tenth, the precision players type.
+ */
+export function mapPixelToPinCoords(area: MapMarkerArea, px: number, py: number, placement: MapPlacement): { ns: number; ew: number } | null {
+  if (!mapClickTeleportCell(area, px, py, placement)) return null;
+  const width = area.x1 - area.x0 + 1;
+  const height = area.y1 - area.y0 + 1;
+  if (placement === 'ac1999') {
+    const lx = Math.floor(((px - area.x0) * 2048) / width);
+    const ly = 2047 - Math.floor(((py - area.y0) * 2048) / height);
+    const c = mapCoordsOfCell(lx, ly);
+    return { ns: round1(c.ns), ew: round1(c.ew) };
+  }
+  const ew = (((px - area.x0) * 2048) / width - 1024) / 10;
+  const ns = ((2047 - ((py - area.y0) * 2048) / height) - 1024) / 10;
+  return { ns: round1(ns), ew: round1(ew) };
+}
+
+export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number }
+
+/** The pins the map panel draws: those not hidden or in another realm, at their landscape cell (an indoor pin at its landblock's outdoor cell). */
+export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement): PinMapMarker[] {
+  const out: PinMapMarker[] = [];
+  for (const e of entries) {
+    if (e.flags & (PinFlag.Hidden | PinFlag.OtherRealm)) continue;
+    // The same rule as the enhanced map and the World Map window (pinsToMapPins): an indoor pin sits at its landblock's outdoor cell.
+    const l = gidToLcoord(e.cellId) ?? getOutsideLcoord({ cell: e.cellId, x: e.x, y: e.y });
+    if (!l) continue;
+    const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);
+    out.push({ slot: e.slot, colour: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!, label: e.label, x: at.x, y: at.y });
+  }
+  return out;
+}
+
+/** Replaces the pin icons inside `container` (offset by the map's origin in it). Icons take no pointer events, so a PSR left-click reaches the canvas. */
+export function renderPinMapIcons(container: HTMLElement, origin: { left: number; top: number }, markers: readonly PinMapMarker[]): void {
+  container.querySelectorAll('[data-pin-map]').forEach((n) => n.remove());
+  const doc = container.ownerDocument;
+  for (const m of markers) {
+    const el = doc.createElement('div');
+    el.dataset.pinMap = String(m.slot);
+    Object.assign(el.style, {
+      position: 'absolute', left: `${origin.left + m.x}px`, top: `${origin.top + m.y}px`,
+      width: `${PIN_MAP_ICON_SIZE}px`, height: `${PIN_MAP_ICON_SIZE}px`, boxSizing: 'border-box',
+      background: m.colour, border: '1px solid #000', borderRadius: '50%', pointerEvents: 'none',
+    });
+    container.appendChild(el);
+  }
+}
+
+/** Removes every pin icon from `container` (the feature went off). */
+export function clearPinMapIcons(container: HTMLElement): void {
+  container.querySelectorAll('[data-pin-map]').forEach((n) => n.remove());
+}

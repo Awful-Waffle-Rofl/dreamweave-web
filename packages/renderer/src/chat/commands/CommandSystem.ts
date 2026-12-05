@@ -431,22 +431,27 @@ export class CommandSystem<C extends CoreCommandContext> {
     return [...this.table.values()];
   }
 
-  /** OnChatCommand @ 00581320. */
-  onChatCommand(text: string, source: number): void {
+  /**
+   * OnChatCommand @ 00581320. `fromMainEntry` says the line was typed in the main window's entry (the one the
+   * Chat button's talk focus drives); it defaults to "source is a talk-focus window" (retail: the source id was
+   * the only signal). DreamWeave chat tabs type every tab's lines in the main entry with the visible tab's window
+   * id as `source` (so feedback, /title and /clear act on that tab), so they pass `true` explicitly.
+   */
+  onChatCommand(text: string, source: number, fromMainEntry: boolean = TALK_FOCUS_SOURCES.includes(source)): void {
     const line = text.trim();
     switch (line.charAt(0)) {
       case '/':
-        this.doCommand('@' + line.slice(1), source);
+        this.doCommand('@' + line.slice(1), source, fromMainEntry);
         return;
       case '@':
-        this.doCommand(line, source);
+        this.doCommand(line, source, fromMainEntry);
         return;
       case ':':
       case ';':
-        this.doCommand('@emote' + ' ' + line.slice(1), source);
+        this.doCommand('@emote' + ' ' + line.slice(1), source, fromMainEntry);
         return;
     }
-    if (!TALK_FOCUS_SOURCES.includes(source)) {
+    if (!fromMainEntry) {
       publicChat(this.ctx, line);
       return;
     }
@@ -489,7 +494,7 @@ export class CommandSystem<C extends CoreCommandContext> {
   }
 
   /** DoCommand @ 0057e2e0. `line` starts with '@'. */
-  doCommand(line: string, source: number): boolean {
+  doCommand(line: string, source: number, fromMainEntry: boolean = TALK_FOCUS_SOURCES.includes(source)): boolean {
     const words = findAllWords(line);
     if (words.length === 0) return false;
     const command = words[0].slice(1).replace(/,+$/, '');
@@ -500,7 +505,7 @@ export class CommandSystem<C extends CoreCommandContext> {
       command,
       line,
       reply: (text, chatType = CHAT_TYPE_COMMAND) => this.ctx.print(text, chatType, source),
-      dispatch: (next) => this.onChatCommand(next, source),
+      dispatch: (next) => this.onChatCommand(next, source, fromMainEntry),
       lookup: (name) => this.lookup(name),
       entries: () => this.entries(),
       spam: this.spam,
