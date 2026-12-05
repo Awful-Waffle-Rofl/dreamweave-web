@@ -132,6 +132,62 @@ describe('quest tracker v1: golden messages', () => {
   it('Disabled', () => {
     expect(ok(GOLDEN.disabled)).toEqual({ version: 1, kind: 'disabled', serverNowUnix: NOW });
   });
+  // The six goldens below are the server's pins from WaffleACE #2530 (c681550b3). Expected values are the server test's builders.
+  const HIVE_URL = 'https://wiki.example/Hive_Cleanup';
+  const hiveQuest = (over: Record<string, unknown> = {}) => ({
+    hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, tier: 1, currentStep: 0, availableAtUnix: 0,
+    questId: 'Hive_Cleanup', title: 'Hive Cleanup', wikiUrl: HIVE_URL, attribution: '', ...over,
+  });
+  it('IndoorMarker pin: mode, no flags, the indoor cell, the Foreman label, a Done step and the Npc step', () => {
+    const m = ok(GOLDEN.trackerIndoorMarker) as QuestTrackerTracker;
+    expect(m.serverNowUnix).toBe(NOW);
+    expect(m.quest).toEqual(hiveQuest({ currentStep: 1 }));
+    expect(m.steps).toEqual([
+      { state: 'done', optional: false, manual: false, counter: null, npcWcid: null, text: 'Enter the hive' },
+      { state: 'current', optional: false, manual: false, counter: null, npcWcid: 29331, text: 'Speak to the Foreman' },
+    ]);
+    expect(m.pin).toEqual({ mode: 'indoor', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0x01ab0105, x: 12.5, y: -3.5, z: 6, realmId: 0, label: 'Foreman', place: '' });
+  });
+  it('Beam pin with Gated and RouteWaypoint: both flags, the portal label and the place', () => {
+    const m = ok(GOLDEN.trackerRouteWaypointGated) as QuestTrackerTracker;
+    expect(m.quest).toEqual(hiveQuest());
+    expect(m.steps).toEqual([{ state: 'current', optional: false, manual: false, counter: null, npcWcid: null, text: 'Reach the hive' }]);
+    expect(m.pin).toEqual({ mode: 'beam', gated: true, routeWaypoint: true, otherRealm: false, cellId: 0xa9b40022, x: 84.5, y: 102.25, z: 20, realmId: 0, label: 'Portal to Holtburg', place: 'Holtburg' });
+  });
+  it('Unreachable pin whose label is the reason, with no flags and no place', () => {
+    const m = ok(GOLDEN.trackerUnreachableLabel) as QuestTrackerTracker;
+    expect(m.quest.tier).toBe(2);
+    expect(m.quest.questId).toBe('Mite_Maze');
+    expect(m.steps).toEqual([{ state: 'current', optional: false, manual: false, counter: null, npcWcid: null, text: 'Find the lever' }]);
+    expect(m.pin).toEqual({ mode: 'unreachable', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0x01ab0105, x: 12, y: -3.5, z: 6, realmId: 0, label: 'Use a portal gem or recall', place: '' });
+  });
+  it('Complete and on cooldown: the flags, the cooldown time, no current step, every step done, no pin', () => {
+    const m = ok(GOLDEN.trackerCompleteCooldown) as QuestTrackerTracker;
+    expect(m.quest).toEqual(hiveQuest({ exclusive: true, complete: true, cooldown: true, currentStep: null, availableAtUnix: 1795003600 }));
+    expect(m.steps).toEqual([
+      { state: 'done', optional: false, manual: false, counter: null, npcWcid: null, text: 'Enter the hive' },
+      { state: 'done', optional: false, manual: false, counter: null, npcWcid: 29331, text: 'Speak to the Foreman' },
+    ]);
+    expect(m.pin).toBeNull();
+  });
+  it('GuideMissing: no tier, the id, title and wiki URL kept, no steps, no pin', () => {
+    const m = ok(GOLDEN.trackerGuideMissing) as QuestTrackerTracker;
+    expect(m.quest).toEqual({
+      hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: true, tier: 0, currentStep: null, availableAtUnix: 0,
+      questId: 'Old_Quest', title: 'Old Quest', wikiUrl: 'https://wiki.example/Old_Quest', attribution: '',
+    });
+    expect(m.steps).toEqual([]);
+    expect(m.pin).toBeNull();
+  });
+  it('Log page 3 of 5 (zero-based page 2): the page and total and both entries\' flags', () => {
+    const m = ok(GOLDEN.logPage2Of5) as QuestTrackerLog;
+    expect(m.kind).toBe('log');
+    expect([m.page, m.pages]).toEqual([2, 5]);
+    expect(m.entries).toEqual([
+      { primary: false, started: false, complete: false, cooldown: false, exclusive: true, eligible: true, tier: 1, levelMin: 20, levelMax: 0, availableAtUnix: 0, questId: 'Hive_Cleanup', title: 'Hive Cleanup' },
+      { primary: false, started: true, complete: true, cooldown: true, exclusive: false, eligible: false, tier: 3, levelMin: 0, levelMax: 0, availableAtUnix: 1795003600, questId: 'Old_Quest', title: 'Old Quest' },
+    ]);
+  });
   it('Disabled ignores bytes after the header', () => {
     expect(ok(cat(GOLDEN.disabled, Uint8Array.of(9, 9, 9))).kind).toBe('disabled');
   });
