@@ -566,6 +566,21 @@ describe('chat tabs popup - a popped-out window reaches its settings', () => {
   });
 });
 
+describe('chat tabs popup - the log readers are not vacuous', () => {
+  it('text() sees a shown line in every rig variant (tabs on, flag off, retail), so a `not.toContain` on a log can fail', async () => {
+    for (const opts of [{}, { flag: false }, { retail: true }] as const) {
+      const r = await buildRig(opts);
+      r.ui.addSystemMessage('probe line', '#fff', ChatMessageType.Broadcast);
+      const mainEl = doc().querySelector('#chat-messages') as HTMLElement;
+      // The rig draws no bitmap font, so a line is a span with real text. If a rig ever gets a ready font renderer a
+      // line becomes a canvas (textContent empty) and this fails first, instead of every negative below going vacuous;
+      // the canvas form is read through data-ac-chat-text / innerHTML.
+      expect(text(mainEl)).toContain('probe line');
+      expect(mainEl.innerHTML).toContain('probe line');
+    }
+  });
+});
+
 describe('chat tabs - Options panel Chat tab (DreamWeave)', () => {
   it('sections are labelled by tab name; Main gets a Gameplay row; a rename updates an open page', async () => {
     const r = await buildRig();
