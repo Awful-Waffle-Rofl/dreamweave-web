@@ -138,6 +138,25 @@ export function trackerNeedsTick(view: TrackerView): boolean {
   return view.cooldownText !== null && view.cooldownText !== 'Available now' && view.cooldownText !== ON_COOLDOWN_TEXT;
 }
 
+/** The overlay's width and its right margin (px), shared with the Pins panel's default spot and the dock rule. */
+export const QUEST_TRACKER_WIDTH = 290;
+export const QUEST_TRACKER_DOCK_RIGHT = 24;
+
+export interface DockRect { left: number; right: number; bottom: number }
+
+/**
+ * The lowest bottom edge (viewport px) the overlay must dock under: the radar always, and the Pins panel only when it overlaps the
+ * overlay's own column horizontally (its default spot sits beside the overlay, so it does not push the overlay down; one dragged over the
+ * column does). 0 for none.
+ */
+export function questDockBottom(viewportWidth: number, radar: DockRect | null, pins: DockRect | null): number {
+  const colRight = viewportWidth - QUEST_TRACKER_DOCK_RIGHT;
+  const colLeft = colRight - QUEST_TRACKER_WIDTH;
+  let bottom = radar ? radar.bottom : 0;
+  if (pins && pins.left < colRight && pins.right > colLeft) bottom = Math.max(bottom, pins.bottom);
+  return bottom;
+}
+
 /** The player's saved overlay choices: closed (they closed it, so a new quest does not reopen it) and collapsed (title bar only). */
 export interface TrackerUiState { closed: boolean; collapsed: boolean }
 export const DEFAULT_TRACKER_UI: TrackerUiState = { closed: false, collapsed: false };

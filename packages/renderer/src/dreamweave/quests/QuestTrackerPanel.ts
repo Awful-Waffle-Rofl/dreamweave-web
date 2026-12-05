@@ -6,7 +6,7 @@
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import {
-  TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_HINT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, trackerAutoShows, trackerNeedsTick,
+  QUEST_TRACKER_DOCK_RIGHT, QUEST_TRACKER_WIDTH, TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_HINT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, trackerAutoShows, trackerNeedsTick,
   type TrackerRowView, type TrackerUiState, type TrackerView,
 } from './questTrackerPanelModel.js';
 
@@ -14,10 +14,10 @@ export const QUEST_TRACKER_ROOT_ID = 'dw-quest-tracker';
 const STYLE_ID = 'dw-quest-tracker-style';
 /** A redraw at most this often when only a cooldown line is counting down. */
 export const QUEST_TRACKER_REFRESH_MS = 1000;
-const WIDTH = 290;
+const WIDTH = QUEST_TRACKER_WIDTH;
 /** Gap under the radar, and the right margin shared with the Pins panel. */
 const DOCK_GAP = 8;
-const DOCK_RIGHT = 24;
+const DOCK_RIGHT = QUEST_TRACKER_DOCK_RIGHT;
 
 export interface QuestTrackerPanelDeps {
   untrack(): void;

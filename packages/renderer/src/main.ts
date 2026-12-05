@@ -271,7 +271,7 @@ import { QuestTrackerPanel } from './dreamweave/quests/QuestTrackerPanel.js';
 import { QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
 import type { TrackerPin } from './dreamweave/quests/questTracker.js';
 import { QuestLogPanel } from './dreamweave/quests/QuestLogPanel.js';
-import { buildTrackerView, openWikiUrl, parseTrackerUi } from './dreamweave/quests/questTrackerPanelModel.js';
+import { buildTrackerView, openWikiUrl, parseTrackerUi, questDockBottom } from './dreamweave/quests/questTrackerPanelModel.js';
 import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
@@ -9829,7 +9829,7 @@ async function main() {
     openLog: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
     openUrl: (url) => { openWikiUrl(url, window); },
     // Under the radar and under an open Pins panel (both sit at the right edge), whichever is lower.
-    dockBottom: () => Math.max(document.getElementById('hud-radar')?.getBoundingClientRect().bottom ?? 0, document.getElementById(PINS_PANEL_ROOT_ID)?.getBoundingClientRect().bottom ?? 0),
+    dockBottom: () => questDockBottom(window.innerWidth, document.getElementById('hud-radar')?.getBoundingClientRect() ?? null, document.getElementById(PINS_PANEL_ROOT_ID)?.getBoundingClientRect() ?? null),
     loadPosition: () => savedWindowPos(QUEST_TRACKER_WINDOW_ID),
     savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_TRACKER_WINDOW_ID, p),
     loadUi: () => parseTrackerUi(pageStorage('local').getItem(questUiKey())),

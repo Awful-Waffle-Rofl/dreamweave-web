@@ -19,6 +19,9 @@ import { pinMapMarkers, renderPinMapIcons } from '../packages/renderer/src/dream
 import { combineMapPins, pinsToMapPins, questMapPin } from '../packages/renderer/src/dreamweave/pins/pinMapView.js';
 import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
 import { pinWorldGate, type PinWorldGateInput } from '../packages/renderer/src/dreamweave/pins/pinViewer.js';
+import { PINS_PANEL_ROOT_ID, PinsPanel } from '../packages/renderer/src/dreamweave/pins/PinsPanel.js';
+import { PINS_PANEL_WIDTH, pinsPanelDefaultRight } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.js';
+import { QUEST_TRACKER_DOCK_RIGHT, QUEST_TRACKER_WIDTH, questDockBottom } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { QuestTrackerPanel } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
 import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
@@ -471,5 +474,49 @@ describe('quest pin per-frame allocations and the indoor label', () => {
     overlay.updateQuest(ind, { x: w.x - 5, y: w.y, z: w.z }, true, INDOOR, camera);
     overlay.updateQuest(ind, { x: w.x - 34, y: w.y, z: w.z }, true, INDOOR, camera);
     expect(drawn).toEqual(['Academy Greeter 5 m', 'Academy Greeter 30 m']);
+  });
+});
+
+describe('Pins panel default spot and the overlay dock', () => {
+  const overlayRect = (vw: number) => ({ left: vw - QUEST_TRACKER_DOCK_RIGHT - QUEST_TRACKER_WIDTH, right: vw - QUEST_TRACKER_DOCK_RIGHT });
+  const pinsDefault = (vw: number) => { const r = pinsPanelDefaultRight(vw); return { left: vw - r - PINS_PANEL_WIDTH, right: vw - r }; };
+
+  it('the new default sits clear of the overlay with a gap, at 1280 and 1920 wide', () => {
+    for (const vw of [1280, 1920]) {
+      const o = overlayRect(vw), p = pinsDefault(vw);
+      expect(p.right).toBeLessThanOrEqual(o.left - 12); // 12 px gap, no intersection
+      expect(p.left).toBeGreaterThanOrEqual(0);
+      expect(pinsPanelDefaultRight(vw)).toBe(24 + 290 + 12);
+    }
+    expect(pinsPanelDefaultRight(1280)).toBe(326);
+  });
+  it('a viewport too narrow for both keeps the old spot (the dock rule then moves the overlay)', () => {
+    expect(pinsPanelDefaultRight(500)).toBe(24);
+  });
+  it('the panel opens at that default, and a saved position is untouched', async () => {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const mk = (pos: { x: number; y: number } | null) => new PinsPanel(doc, doc.body, { request: () => {}, selectedGuid: () => 0, say: () => {}, loadPosition: () => pos, savePosition: () => {} });
+    const a = mk(null);
+    a.open();
+    expect(doc.getElementById(PINS_PANEL_ROOT_ID)!.style.right).toBe(`${pinsPanelDefaultRight(doc.defaultView!.innerWidth)}px`);
+    a.close();
+    const b = mk({ x: 100, y: 200 });
+    b.open();
+    const r = doc.getElementById(PINS_PANEL_ROOT_ID)!;
+    expect([r.style.left, r.style.top, r.style.right]).toEqual(['100px', '200px', 'auto']);
+  });
+  it('dockBottom ignores a Pins panel beside the overlay and respects one over its column', () => {
+    const vw = 1280;
+    const radar = { left: vw - 120, right: vw, bottom: 140 };
+    const beside = { ...pinsDefault(vw), bottom: 420 };
+    expect(questDockBottom(vw, radar, beside)).toBe(140);
+    const o = overlayRect(vw);
+    const over = { left: o.left + 50, right: o.left + 50 + PINS_PANEL_WIDTH, bottom: 420 }; // dragged over the column (and partly past it)
+    expect(questDockBottom(vw, radar, over)).toBe(420);
+    expect(questDockBottom(vw, radar, { left: o.left - 100, right: o.left + 1, bottom: 420 })).toBe(420); // one pixel in
+    expect(questDockBottom(vw, radar, { left: o.left - 100, right: o.left, bottom: 420 })).toBe(140); // touching only
+    expect(questDockBottom(vw, null, null)).toBe(0);
+    expect(questDockBottom(vw, radar, null)).toBe(140);
   });
 });
