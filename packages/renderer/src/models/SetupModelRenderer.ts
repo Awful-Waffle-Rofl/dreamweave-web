@@ -96,16 +96,18 @@ export class SetupModelRenderer {
     paletteColors?: number[],
     /** A LandBlockInfo building's parts (ModelRenderer.createMesh `buildingPass`). */
     buildingPass = false,
+    /** DreamWeave perf (ModelRenderer.createMesh `oneProgram`): a server object's opaque double-sided parts draw FrontSide. */
+    oneProgram = false,
   ): THREE.Group | null {
     // PERF.override-material-share — one object build: an object identical to
     // an earlier one (same override materials in the same order) draws that
     // object's materials, part for part (MaterialFactory.endObjectBuild).
     const factory = (this.modelRenderer as Partial<ModelRenderer>).factory;
-    if ((!perPartTextureOverrides && !paletteColors) || !factory) return this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass);
+    if ((!perPartTextureOverrides && !paletteColors) || !factory) return this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram);
     factory.beginObjectBuild();
     let group: THREE.Group | null = null;
     try {
-      group = this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass);
+      group = this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram);
     } finally {
       factory.endObjectBuild(group);
     }
@@ -119,6 +121,7 @@ export class SetupModelRenderer {
     perPartTextureOverrides: Map<number, Map<number, number>> | undefined,
     paletteColors: number[] | undefined,
     buildingPass: boolean,
+    oneProgram: boolean,
   ): THREE.Group | null {
     const setup = this.loadSetupModel(setupId);
     if (!setup || setup.parts.length === 0) return null;
@@ -138,7 +141,7 @@ export class SetupModelRenderer {
       // Get texture overrides for THIS specific part only (per ACE/ACViewer behavior)
       const partTexOverrides = perPartTextureOverrides?.get(placement.partIndex);
 
-      const partMesh = this.modelRenderer.createMesh(gfxObjId, partTexOverrides, paletteColors, buildingPass);
+      const partMesh = this.modelRenderer.createMesh(gfxObjId, partTexOverrides, paletteColors, buildingPass, oneProgram);
 
       if (!partMesh) {
         partObjects.push(null);
@@ -156,7 +159,7 @@ export class SetupModelRenderer {
       // (the level GfxObjs list the identical surfaces as level 0).
       if (this.degradeLod) {
         this.degradeLod.attachPart(partMesh, gfxObjId,
-          (levelId) => this.modelRenderer.createMesh(levelId, partTexOverrides, paletteColors, buildingPass));
+          (levelId) => this.modelRenderer.createMesh(levelId, partTexOverrides, paletteColors, buildingPass, oneProgram));
       }
 
       poseSetupPart(partMesh, placement.frame);

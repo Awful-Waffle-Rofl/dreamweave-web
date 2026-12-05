@@ -75,3 +75,13 @@ export const warmSliceOn: () => boolean = pagePerfSwitch('warmslice', WARM_SLICE
  */
 export const WARM_CENSUS_DREAMWEAVE_DEFAULT = false;
 export const warmCensusOn: () => boolean = pagePerfSwitch('warmcensus', WARM_CENSUS_DREAMWEAVE_DEFAULT);
+
+/**
+ * Perf-lab candidate 3 (oneprog, dreamweave/perf/oneProgramMesh.ts): a server object's opaque double-sided sub-meshes draw FrontSide with a reversed
+ * copy of each triangle, so a part's sub-meshes share one shader program and one cull state. Pixels are meant to be unchanged. On in DreamWeave
+ * pending the in-game A/B; `?oneprog=0` restores the old sub-meshes.
+ */
+export const ONE_PROG_DREAMWEAVE_DEFAULT = true;
+
+/** `?oneprog=`: build a server object's opaque double-sided sub-meshes FrontSide (ModelRenderer.createMesh `oneProgram`). */
+export const oneProgOn: () => boolean = pagePerfSwitch('oneprog', ONE_PROG_DREAMWEAVE_DEFAULT);
