@@ -122,9 +122,17 @@ export class MirrorRun implements MirrorHandle {
         first = await this.runOne('mega', this.megaCtl.signal, storagePersisted);
       } finally {
         signal.removeEventListener('abort', onOuter);
+        // The mega run is over: a probe still measuring belongs to it and must not outlive it (it would hold the next run's gate
+        // and race its stream), and the policy has nothing left to decide.
+        this.megaCtl.abort();
+        this.probing = false;
+        this.syncGate();
       }
       if (first.ok || signal.aborted || first.handlesHeld || !autoSwitch) return first;
-      const reason: 'fault' | 'slow' | null = this.switchReason === 'slow' ? 'slow' : first.mirrorFault ? 'fault' : null;
+      // A switch by slowness is the policy's own abort, which MegaDownload reports as 'cancelled'; any other ending while the
+      // flag is set (a full disk, a folder refusal) is that failure and not a reason to move.
+      const slow = this.switchReason === 'slow' && first.status === 'cancelled';
+      const reason: 'fault' | 'slow' | null = slow ? 'slow' : first.mirrorFault ? 'fault' : null;
       if (!reason) return first;
       this.fellBack = reason;
       const second = await this.runOne('archive', signal, storagePersisted);
