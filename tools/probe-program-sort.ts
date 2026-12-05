@@ -171,6 +171,75 @@ async function main(): Promise<number> {
       if (a.groupOrder === 0 && a.renderOrder === 0) { const pa = rootKey(a.object), pb = rootKey(b.object); if (pa !== pb) return pa - pb; }
       return painter(a, b);
     };
+    // Free-set matrix (review round 1): which roots may be regrouped, with ONE key per family (a Group parent's mesh children, or the pool meshes of one
+    // GfxObj level, which share a name): the program of the family's lowest-id material. Pinned items sort last in default order, so this is a LOWER bound on
+    // what any pinned-in-place scheme could keep.
+    const rootName = (o: any): string => (rootOfObj(o).name ?? '') as string;
+    const famOf = (o: any): any => (o.parent && o.parent.isGroup ? o.parent : rootName(o));
+    const famMat = new Map<any, any>();
+    for (const it of pre) { const f = famOf(it.object); const ms = f && f.isGroup ? (() => { const out: any[] = []; f.children.forEach((c: any) => { if (c.isMesh) out.push(...materialsOf(c, c.material)); }); return out; })() : materialsOf(it.object, it.material); for (const m of ms) { const c = famMat.get(f); if (m && (!c || m.id < c.id)) famMat.set(f, m); } }
+    const famMats = new Map<any, any[]>();
+    for (const it of pre) { const f = famOf(it.object); const l = famMats.get(f) ?? []; const ms = f && f.isGroup ? (() => { const out: any[] = []; f.children.forEach((c: any) => { if (c.isMesh) out.push(...materialsOf(c, c.material)); }); return out; })() : materialsOf(it.object, it.material); for (const m of ms) if (m && !l.includes(m)) l.push(m); famMats.set(f, l); }
+    /** Prefix-max key: the highest program among the family's materials with id <= this item's: non-decreasing along the family's default order, so order inside a family is kept by construction. */
+    const prefixKey = (it: any): number => { let k = -1; for (const m of famMats.get(famOf(it.object)) ?? []) if (m.id <= it.material.id) k = Math.max(k, progOf(m)); return Math.max(k, progOf(it.material)); };
+    const matrix = (label: string, prefixes: string[], mode: 'min' | 'prefix' = 'min'): any[] => {
+      const free = (o: any): boolean => prefixes.some((p) => rootName(o).startsWith(p));
+      const keyF = (it: any): number => (mode === 'min' ? progOf(famMat.get(famOf(it.object))) : prefixKey(it));
+      const cm = (a: any, b: any): number => {
+        if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+        if (a.renderOrder !== b.renderOrder) return a.renderOrder - b.renderOrder;
+        if (a.groupOrder === 0 && a.renderOrder === 0) {
+          const ka = free(a.object) && objPlain(a.object, a.material) ? keyF(a) : Number.MAX_SAFE_INTEGER;
+          const kb = free(b.object) && objPlain(b.object, b.material) ? keyF(b) : Number.MAX_SAFE_INTEGER;
+          if (ka !== kb) return ka < kb ? -1 : 1;
+        }
+        return painter(a, b);
+      };
+      const out = pre.map((i) => ({ ...i })).sort(cm);
+      console.error(`  free ${(label + (mode === 'prefix' ? ' [prefix-max key]' : '')).padEnd(52)} items ${String(pre.filter((i: any) => free(i.object)).length).padStart(5)}  offline program changes ${progSeq(out, prog)} (default ${progSeq(sortedDefault, prog)})`);
+      return out;
+    };
+    console.error('free-set matrix (family key, pinned last):');
+    const ruled = matrix('sceneryinst+staticinst (the ruling)', ['sceneryinst_', 'staticinst_']);
+    matrix('+ bldginst', ['sceneryinst_', 'staticinst_', 'bldginst_']);
+    matrix('+ envcell', ['sceneryinst_', 'staticinst_', 'envcell']);
+    matrix('+ server (server_, player_)', ['sceneryinst_', 'staticinst_', 'server_', 'player_']);
+    matrix('server only', ['server_', 'player_']);
+    matrix('everything', ['']);
+    matrix('sceneryinst+staticinst (the ruling)', ['sceneryinst_', 'staticinst_'], 'prefix');
+    matrix('+ bldginst', ['sceneryinst_', 'staticinst_', 'bldginst_'], 'prefix');
+    matrix('everything', [''], 'prefix');
+    {
+      // The ruled set's reordered pairs: how many, and how many of those two roots' world boxes overlap (an upper bound on depth ties), by kind pair.
+      const idOf = (it: any): string => `${it.id}:${it.material.id}:${it.group ? it.group.start : '-'}`;
+      const posD = new Map<string, number>(), posR = new Map<string, number>();
+      sortedDefault.forEach((it: any, i: number) => posD.set(idOf(it), i)); ruled.forEach((it: any, i: number) => posR.set(idOf(it), i));
+      const byId = new Map<string, any>(); for (const it of pre) byId.set(idOf(it), it);
+      const ks = [...posD.keys()]; let pairsMoved = 0, overlap = 0; const kinds = new Map<string, number>();
+      const bx = new Map<any, THREE.Box3>(); const boxOfRoot = (o: any): THREE.Box3 => { const r0 = rootOfObj(o); let b = bx.get(r0); if (!b) { b = new THREE.Box3().setFromObject(r0); bx.set(r0, b); } return b; };
+      for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) {
+        if ((posD.get(ks[i])! < posD.get(ks[j])!) === (posR.get(ks[i])! < posR.get(ks[j])!)) continue;
+        pairsMoved++; const a = byId.get(ks[i]), b = byId.get(ks[j]);
+        if (rootOfObj(a.object) === rootOfObj(b.object)) continue;
+        if (boxOfRoot(a.object).intersectsBox(boxOfRoot(b.object))) { overlap++; const k = [kindOf(a.object), kindOf(b.object)].sort().join(' x '); kinds.set(k, (kinds.get(k) ?? 0) + 1); }
+      }
+      console.error(`ruled set: reordered pairs ${pairsMoved}, of two different roots with overlapping world boxes ${overlap}: ${[...kinds.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join('; ') || 'none'}`);
+    }
+    // Bound for ANY reorder (comparator or not) that keeps every family in its default relative order: greedy chain merge of the band-0 items,
+    // staying on the current program while any family's next item has it (families as chains, default order inside each).
+    {
+      const band0 = sortedDefault.filter((i: any) => i.groupOrder === 0 && i.renderOrder === 0);
+      const chains = new Map<any, any[]>(); for (const it of band0) { const f = famOf(it.object); const c = chains.get(f) ?? []; c.push(it); chains.set(f, c); }
+      const heads = [...chains.values()].map((c) => ({ c, i: 0 }));
+      const out: any[] = []; let cur = -2;
+      for (let left = band0.length; left > 0; left--) {
+        const live = heads.filter((h) => h.i < h.c.length);
+        let pick = live.find((h) => progOf(h.c[h.i].material) === cur);
+        if (!pick) { const count = new Map<number, number>(); for (const h of live) { const k = progOf(h.c[h.i].material); count.set(k, (count.get(k) ?? 0) + 1); } const best = [...count.entries()].sort((a, b) => b[1] - a[1])[0][0]; pick = live.find((h) => progOf(h.c[h.i].material) === best)!; }
+        const it = pick.c[pick.i++]; out.push(it); cur = progOf(it.material);
+      }
+      console.error(`chain-merge (any order that keeps each family's default order, band 0 only, ${chains.size} families): program changes ${progSeq(out, prog)} vs default band 0 ${progSeq(band0, prog)}; distinct programs ${new Set(band0.map(prog)).size}`);
+    }
     const sortedRoot = pre.map((i) => ({ ...i })).sort(rootCmp);
     console.error(`offline program changes with a ROOT-level key (a whole top-level subtree keeps default order): ${progSeq(sortedRoot, prog)}`);
     console.error(`captured opaque list: ${pre.length} items; offline program changes: default ${progSeq(sortedDefault, prog)}, shipped ${progSeq(sortedShipped, prog)}, unconstrained (own-material key) ${progSeq(sortedUnc, prog)}; distinct programs ${new Set(pre.map(prog)).size}`);
@@ -193,7 +262,7 @@ async function main(): Promise<number> {
     const draws = new Map<string, Draw>(); { const seen = new Map<string, number>(); for (const d of A) { const base = `${d.objId}:${d.matId}`; const n = seen.get(base) ?? 0; seen.set(base, n + 1); draws.set(`${base}#${n}`, d); } }
     const keys = [...posA.keys()].filter((k) => posB.has(k));
     const missing = posA.size - keys.length + (posB.size - keys.length);
-    const violations = { sameObject: 0, band: 0, notPlain: 0 };
+    const violations = { sameObject: 0, band: 0, notPlain: 0 }; let sameParent = 0;
     const swaps = new Map<string, number>(); const overlapKinds = new Map<string, number>(); let free = 0, overlapping = 0;
     const box = new Map<number, THREE.Box3>();
     const boxOf = (d: Draw): THREE.Box3 => { let b = box.get(d.objId); if (!b) { b = new THREE.Box3().setFromObject(d.obj); box.set(d.objId, b); } return b; };
@@ -203,6 +272,7 @@ async function main(): Promise<number> {
         const kj = keys[j];
         if ((posA.get(ki)! < posA.get(kj)!) === (posB.get(ki)! < posB.get(kj)!)) continue;
         const dj = draws.get(kj)!;
+        if (di.objId !== dj.objId && di.obj.parent && di.obj.parent === dj.obj.parent && di.obj.parent.isGroup) sameParent++;
         if (di.objId === dj.objId) violations.sameObject++;
         else if (di.ro !== dj.ro || di.go !== dj.go) violations.band++;
         else if (!di.plain || !dj.plain) violations.notPlain++;
@@ -214,10 +284,12 @@ async function main(): Promise<number> {
       }
     }
     const pairs = keys.length * (keys.length - 1) / 2;
-    console.error(`audit: ${keys.length} opaque draws matched across the two frames (${missing} unmatched), ${pairs} pairs; reordered pairs: same object ${violations.sameObject}, different band ${violations.band}, non-plain ${violations.notPlain} (all three must be 0); free swaps of two objects in the shared band ${free}, of which the two objects' world boxes overlap ${overlapping}`);
+    console.error(`audit: ${keys.length} opaque draws matched across the two frames (${missing} unmatched), ${pairs} pairs; reordered pairs: same object ${violations.sameObject}, different band ${violations.band}, non-plain ${violations.notPlain} (all three must be 0); reordered pairs of two sibling Meshes under ONE Group parent (one part: the review's bug) ${sameParent}; free swaps of two objects in the shared band ${free}, of which the two objects' world boxes overlap ${overlapping}`);
     const top = [...swaps.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
     for (const [k, n] of top) console.error(`  swaps ${String(n).padStart(7)}  ${k}`);
     for (const [k, n] of [...overlapKinds.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)) console.error(`  overlapping ${String(n).padStart(6)}  ${k}`);
+    const band0NotPlain = A.filter((d) => d.go === 0 && d.ro === 0 && !d.plain).length;
+    console.error(`band 0 (shared) opaque draws that are NOT plain: ${band0NotPlain} (must be 0); envcell draws in the opaque list: ${A.filter((d) => d.kind.startsWith('envcell')).length}`);
     const bands = new Map<string, number>(); for (const d of A) { const k = `go ${d.go} ro ${d.ro} ${d.plain ? 'plain' : 'NOT plain'}`; bands.set(k, (bands.get(k) ?? 0) + 1); }
     console.error(`opaque draws by band: ${[...bands.entries()].map(([k, n]) => `${k}: ${n}`).join('; ')}`);
     void nTrans;
@@ -238,7 +310,7 @@ async function main(): Promise<number> {
     gfx.installation.uninstall(); clock.uninstall();
     console.log = quiet;
     console.log(`PROGSORT ${JSON.stringify(result)}`);
-    return violations.sameObject + violations.band + violations.notPlain + missing === 0 ? 0 : 1;
+    return violations.sameObject + violations.band + violations.notPlain + missing + band0NotPlain === 0 ? 0 : 1;
   } finally { console.log = quiet; }
 }
 
