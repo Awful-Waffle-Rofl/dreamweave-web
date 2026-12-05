@@ -36,8 +36,8 @@ describe('command list wire', () => {
   });
 
   it('reads UTF-8 text', () => {
-    const r = parseCommandListResponse(body({ v: 1, commands: [{ name: 'café', description: 'déjà vu' }] }));
-    expect(r?.[0]).toMatchObject({ name: 'café', description: 'déjà vu' });
+    const r = parseCommandListResponse(body({ v: 1, commands: [{ name: 'caf\u00e9', description: 'd\u00e9j\u00e0 vu' }] }));
+    expect(r?.[0]).toMatchObject({ name: 'caf\u00e9', description: 'd\u00e9j\u00e0 vu' });
   });
 
   it('ignores a short, empty, wrong-version or truncated message', () => {

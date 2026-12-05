@@ -7,7 +7,7 @@
  * presses on a row are default-prevented so the input keeps the caret.
  */
 import {
-  CLOSED_STATE, MAX_VISIBLE_ROWS, applyKey, completeValue, mergeCandidates, rowLabel, stateForInput,
+  CLOSED_STATE, MAX_VISIBLE_ROWS, applyKey, completeValue, mergeCandidates, rowLabel, stateForInput, typingContext,
   type SuggestCommand, type SuggestKey, type SuggestState,
 } from './chatCommandSuggest.js';
 
@@ -36,6 +36,8 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
   const doc = input.ownerDocument;
   let state: SuggestState = CLOSED_STATE;
   let candidates: readonly SuggestCommand[] = [];
+  /** The command word (prefix + text) the player dismissed with Escape: it stays closed until the word changes or the input is refocused. */
+  let dismissed: string | null = null;
 
   const box = doc.createElement('div');
   box.dataset.chatCommandSuggest = '1';
@@ -88,7 +90,12 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
         row.appendChild(d);
       }
       // Keep the caret in the input: a press here must not move focus.
-      row.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); complete(c); });
+      row.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.button !== 0) return; // only the primary button completes
+        complete(c);
+      });
       box.appendChild(row);
     });
     box.style.display = 'block';
@@ -106,7 +113,16 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
     render();
   };
 
+  const wordKey = (): string | null => {
+    const ctx = typingContext(input.value, input.selectionStart ?? input.value.length);
+    return ctx ? ctx.prefix + ctx.query : null;
+  };
+
   const refresh = (): void => {
+    if (dismissed !== null) {
+      if (wordKey() === dismissed) return; // still the dismissed word: stay closed
+      dismissed = null;
+    }
     if (!state.open) candidates = mergeCandidates(deps.clientCommands(), deps.serverCommands());
     set(stateForInput(candidates, input.value, input.selectionStart ?? input.value.length, state));
   };
@@ -119,10 +135,16 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
   }
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (!state.open || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    if (!state.open || e.isComposing) return; // an IME's Enter or arrows belong to the IME
     if (!HANDLED_KEYS.has(e.key)) return;
-    if (e.shiftKey && e.key !== 'Enter') return;
+    if (e.ctrlKey || e.altKey || e.metaKey || (e.shiftKey && e.key !== 'Enter')) {
+      // The input acts on this key (history recall, caret moves): the list's rows would go stale under it, so close it.
+      dismissed = state.prefix + state.query;
+      set(CLOSED_STATE);
+      return;
+    }
     const out = applyKey(state, e.key as SuggestKey);
+    if (e.key === 'Escape') dismissed = state.prefix + state.query;
     const done = out.complete ? completeValue(input.value, state.prefix, out.complete.name) : null;
     set(out.state);
     if (done) {
@@ -137,12 +159,15 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
   };
   const onKeyUp = (e: KeyboardEvent): void => { if (NAV_KEYS.has(e.key)) refresh(); };
   const onBlur = (): void => set(CLOSED_STATE);
+  const onFocus = (): void => { dismissed = null; refresh(); };
 
   input.addEventListener('keydown', onKeyDown);
   input.addEventListener('keyup', onKeyUp);
   input.addEventListener('input', refresh);
-  input.addEventListener('focus', refresh);
+  input.addEventListener('focus', onFocus);
   input.addEventListener('blur', onBlur);
+  // A mouse click can move the caret past the command word or back into it (caret KEYS are read on keyup).
+  input.addEventListener('mouseup', refresh);
 
   return {
     refresh,
@@ -151,8 +176,9 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
       input.removeEventListener('keydown', onKeyDown);
       input.removeEventListener('keyup', onKeyUp);
       input.removeEventListener('input', refresh);
-      input.removeEventListener('focus', refresh);
+      input.removeEventListener('focus', onFocus);
       input.removeEventListener('blur', onBlur);
+      input.removeEventListener('mouseup', refresh);
       box.remove();
     },
   };

@@ -72,10 +72,19 @@ function typeText(r: Rig, text: string): void {
   r.input.setSelectionRange(text.length, text.length);
   r.input.dispatchEvent(new r.H.win.Event('input', { bubbles: true }));
 }
-function pressKey(r: Rig, k: string): KeyboardEvent {
-  const ev = new r.H.win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }) as KeyboardEvent;
+function pressKey(r: Rig, k: string, init: Record<string, unknown> = {}): KeyboardEvent {
+  const ev = new r.H.win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }) as KeyboardEvent;
   r.input.dispatchEvent(ev);
   return ev;
+}
+/** A key released (the caret keys move the caret between the keydown and this). */
+function releaseKey(r: Rig, k: string): void {
+  r.input.dispatchEvent(new r.H.win.KeyboardEvent('keyup', { key: k, bubbles: true, cancelable: true }));
+}
+/** Put the caret somewhere and release the mouse, as a click in the field does. */
+function clickCaret(r: Rig, at: number): void {
+  r.input.setSelectionRange(at, at);
+  r.input.dispatchEvent(new r.H.win.MouseEvent('mouseup', { bubbles: true, button: 0 }));
 }
 
 let rig: Rig | null = null;
@@ -251,6 +260,113 @@ describe('DreamWeave edition', () => {
     expect(rowsOf(r)).not.toEqual([]);
     r.H.ui.beginChatWith('/tell Bob, ');
     expect(rowsOf(r)).toEqual([]);
+  });
+
+  it('a modified ArrowUp/ArrowDown (Shift, Ctrl) closes the list, so the input recalls history and no stale row completes over it', () => {
+    const r = rig!;
+    for (const m of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      typeText(r, 'first'); pressKey(r, 'Enter');
+      typeText(r, 'second'); pressKey(r, 'Enter');
+      r.sent.length = 0;
+      r.input.focus();
+      typeText(r, '/ad');
+      expect(rowsOf(r)).toHaveLength(3);
+      pressKey(r, 'ArrowUp', m);
+      expect(rowsOf(r)).toEqual([]);
+      expect(r.input.value).toBe('second'); // GameUI's history recall ran
+      // The next Enter sends the recalled text: it must not complete a stale row over it.
+      pressKey(r, 'Enter');
+      expect(r.sent).toEqual(['second']);
+      r.input.focus();
+    }
+  });
+
+  it('a mouse click that moves the caret out of (or back into) the command word refreshes the list', () => {
+    const r = rig!;
+    typeText(r, '/adm bob');
+    expect(rowsOf(r)).toEqual([]);
+    clickCaret(r, 4);
+    expect(rowsOf(r)).toEqual(['/adminhelp', '/admin']);
+    clickCaret(r, 8);
+    expect(rowsOf(r)).toEqual([]);
+    clickCaret(r, 2);
+    expect(rowsOf(r)).toHaveLength(3); // "/a": admin, adminhelp, advance
+    clickCaret(r, 0); // before the "/"
+    expect(rowsOf(r)).toEqual([]);
+  });
+
+  it('caret keys re-read the word (ArrowLeft into it opens, End out of it closes)', () => {
+    const r = rig!;
+    typeText(r, '/adm bob');
+    r.input.setSelectionRange(4, 4);
+    releaseKey(r, 'ArrowLeft');
+    expect(rowsOf(r)).toEqual(['/adminhelp', '/admin']);
+    r.input.setSelectionRange(8, 8);
+    releaseKey(r, 'End');
+    expect(rowsOf(r)).toEqual([]);
+  });
+
+  it('Escape keeps the list closed through caret keys until the word changes or the input is refocused', () => {
+    const r = rig!;
+    typeText(r, '/adm');
+    pressKey(r, 'Escape');
+    expect(rowsOf(r)).toEqual([]);
+    for (const k of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+      releaseKey(r, k);
+      expect(rowsOf(r)).toEqual([]);
+    }
+    clickCaret(r, 4);
+    expect(rowsOf(r)).toEqual([]);
+    typeText(r, '/admi'); // the word changed
+    expect(rowsOf(r)).toEqual(['/adminhelp', '/admin']);
+    pressKey(r, 'Escape');
+    r.input.blur();
+    r.input.focus(); // refocus: the dismissal is over
+    expect(rowsOf(r)).toEqual(['/adminhelp', '/admin']);
+  });
+
+  it('only the primary mouse button completes a row (the others leave the list and the input alone)', () => {
+    const r = rig!;
+    typeText(r, '/ad');
+    const target = rowEls(r).find((e) => (e.firstChild as HTMLElement).textContent === '/advance')!;
+    for (const button of [1, 2]) {
+      const down = new r.H.win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button }) as MouseEvent;
+      target.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true); // focus stays in the input
+      expect(r.input.value).toBe('/ad');
+      expect(rowsOf(r)).toHaveLength(3);
+    }
+  });
+
+  it('keys during IME composition are not the popup\'s: it neither moves nor completes nor stops them', async () => {
+    const { attachChatCommandSuggest } = await import('../packages/renderer/src/dreamweave/ui/chatCommandSuggestView.js');
+    const doc = rig!.H.win.document as Document;
+    const field = doc.createElement('input');
+    doc.body.appendChild(field);
+    const handle = attachChatCommandSuggest(field, { clientCommands: () => CLIENT, serverCommands: () => SERVER, zIndex: '1' });
+    try {
+      field.focus();
+      field.value = '/ad';
+      field.setSelectionRange(3, 3);
+      field.dispatchEvent(new rig!.H.win.Event('input', { bubbles: true }));
+      expect(handle.isOpen).toBe(true);
+      const key = (k: string, isComposing: boolean): KeyboardEvent => {
+        const ev = new rig!.H.win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }) as KeyboardEvent;
+        Object.defineProperty(ev, 'isComposing', { value: isComposing }); // happy-dom may not carry the init field
+        field.dispatchEvent(ev);
+        return ev;
+      };
+      // Control: the same key outside composition is consumed (so a stop below means something).
+      expect(key('ArrowUp', false).defaultPrevented).toBe(true);
+      const rowsBefore = doc.querySelectorAll('[data-suggest-row]').length;
+      for (const k of ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'Escape']) {
+        expect(key(k, true).defaultPrevented).toBe(false);
+      }
+      expect(handle.isOpen).toBe(true);
+      expect(doc.querySelectorAll('[data-suggest-row]').length).toBe(rowsBefore);
+      expect(doc.querySelector('[aria-selected="true"]')).not.toBeNull(); // the highlight from the control press is still there
+      expect(field.value).toBe('/ad');
+    } finally { handle.destroy(); field.remove(); }
   });
 
   it('blur closes the popup', () => {
