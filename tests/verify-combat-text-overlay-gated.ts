@@ -187,7 +187,7 @@ describe.skipIf(!existsSync(DECOMP))('retail ground truth: combat + speech handl
     'ClientCommunicationSystem::Handle_Communication__HearEmote',
     'gmCCommunicationSystem::HandleRangedTalkEvent',
   ]) {
-    it(`${fn} → AddTextToScroll, and no other UI/render output`, () => {
+    it(`${fn} -> AddTextToScroll, and no other UI/render output`, () => {
       const body = functionBody(src, fn);
       expect(body).toContain('ClientSystem::AddTextToScroll');
       const others = [...new Set(body.match(OUTPUT_CALLS) ?? [])].filter((c) => !ALLOWED.has(c));

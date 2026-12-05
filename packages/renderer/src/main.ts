@@ -3385,6 +3385,8 @@ async function main() {
   const gameLoop = new GameLoop(10);
   gameLoop.setPlayerState(playerState);
   let playerModel: THREE.Group | null = null;
+  /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
+  let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
   let playerInCellLighting = false;
   let playerAnimated: AnimatedEntity | null = null;
@@ -3569,6 +3571,7 @@ async function main() {
         // FX.player-transplant-kills-part-emitters — same CPhysicsObj, same parts:
         // its part emitters, UV scroll and script values follow the new nodes.
         physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+        playerModelRebuilds++;
         playerAnimated?.refreshParts();
         // gmPaperDollUI::RecvNotice_PlayerObjDescChanged @ 004a4350 →
         // RedressCreature: the portrait wears the new look at once.
@@ -3612,6 +3615,7 @@ async function main() {
     })();
     if (!rebuilt || !playerModel) return;
     physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+    playerModelRebuilds++;
     playerAnimated?.refreshParts();
     gameUI.onPlayerObjDescChanged();
     refreshSelfExamineFigure?.();
@@ -21710,9 +21714,11 @@ async function main() {
     refreshCombatViewport();
     window.addEventListener('resize', refreshCombatViewport); // measured here, never inside frame()
     const combatSelfGuid = (): number => aceCharGuid ?? myPlayerGuid ?? 0;
-    // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's, measured when the
-    // model instance changes (a rebuilt model is a new object, so a stale height is not kept).
+    // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's. The parts are
+    // rebuilt IN PLACE (the same playerModel instance) when its look or streamed files change, so the height is measured
+    // again after each rebuild (playerModelRebuilds) and whenever the last measure came up empty (parts not drawn yet).
     let combatSelfModel: THREE.Object3D | null = null;
+    let combatSelfRebuilds = -1;
     let combatSelfHeight = 0;
     combatOverlay = new CombatOverlayWiring({
       document,
@@ -21733,8 +21739,9 @@ async function main() {
         let drawnHeight: number;
         if (guid === combatSelfGuid()) {
           if (!playerModel) return false;
-          if (combatSelfModel !== playerModel) {
+          if (combatSelfModel !== playerModel || combatSelfRebuilds !== playerModelRebuilds || combatSelfHeight <= 0) {
             combatSelfModel = playerModel;
+            combatSelfRebuilds = playerModelRebuilds;
             nametagBox.setFromObject(playerModel);
             combatSelfHeight = nametagBox.isEmpty() ? 0 : Math.max(0.3, nametagBox.max.y - playerModel.position.y);
           }
@@ -21743,14 +21750,15 @@ async function main() {
           heritage = playerState.heritage;
         } else {
           const o = serverObjectManager?.getObject(guid);
-          if (!o?.mesh) return false;
+          // Hidden, NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its
+          // own, so this is the gate (as the nametags' nametagPos and the quest markers do).
+          if (!o?.mesh?.visible) return false;
           o.mesh.getWorldPosition(combatTmp);
           physicsHeight = o.collisionHeight;
           drawnHeight = nametagMeshHeight(guid, o.mesh);
-          heritage = nametagAppraisal(agentAppraisals.get(guid >>> 0))?.heritage;
+          heritage = agentAppraisals.get(guid >>> 0)?.int[188]; // PropertyInt.HeritageGroup, what nametagAppraisal reads; no object built per frame
         }
-        const tag = nametags.spritesOf(guid);
-        const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+        const nametagStack = nametags.stackHeightOf(guid); // 0 with no tag shown (always, in DreamWeave: nametags need automation)
         out.x = combatTmp.x;
         out.y = combatTmp.y + headLiftM(physicsHeight, drawnHeight, heritage) + nametagStack;
         out.z = combatTmp.z;
@@ -23090,11 +23098,14 @@ async function main() {
       const reappraise = gameUI.examineUseTime(performance.now() / 1000, !combatController.isInCombat);
       if (reappraise && sendIdentifyAction) sendIdentifyAction(reappraise, true);
 
-      // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
-      // updateHUD also runs between frames, where a mark would charge the idle time to a phase).
       // DreamWeave combat overlays: numbers and debuff rows follow their targets, after the camera commit. performance.now()
       // is the clock the wiring's own now() reads (workStart), not the rAF `now`. Its time lands in the hud phase.
-      if (draw && isDreamWeave()) combatOverlay?.frame(workStart);
+      // The projection needs current camera matrices, and the render that normally refreshes them runs after this: refresh
+      // them here (cheap, no allocation) rather than rely on an unrelated call (the particle viewer lookup) having done it.
+      if (draw && isDreamWeave() && combatOverlay) { sceneManager.camera.updateMatrixWorld(); combatOverlay.frame(workStart); }
+
+      // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
+      // updateHUD also runs between frames, where a mark would charge the idle time to a phase).
       gameUI.radarDrawMark = radarDrawMark;
       try { gameUI.updateHUD(); } finally { gameUI.radarDrawMark = null; } // a throwing draw must not leave the hook set for the next call
       framePhases.mark(PHASE.hud);
