@@ -1,0 +1,183 @@
+/**
+ * PERF.lod-material-share (2026-12-05, town-object-draw-submit spike) - a part's degrade level is built lazily
+ * (DegradeLod.holderFor), long after its object's build scope closed, so MaterialFactory.getMaterial made one
+ * fresh override material per level per object: 461 server-object draws (12 headings, classic preset, A9B4)
+ * used per-object copies, almost all under `lod_1`..`lod_5`. SetupModelRenderer now builds each level inside a
+ * scope tagged with the object's build signature, the part and the level, so identical objects draw the same
+ * level materials while two parts of one object never share (three.js sorts opaque draws by material id first).
+ * Drives the real SetupModelRenderer / DegradeLod / MaterialFactory / ObjectTranslucency code; only the
+ * GfxObj mesh builder (one plain mesh per surface call) and the surface lookup are faked.
+ */
+import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
+import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
+import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
+import { DegradeLod, DegradeMode, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { isSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
+import { Surface } from '@ac/dat-parser/file-types/Surface.js';
+
+const SURFACE = 0x08000123;
+const SETUP = 0x02000001;
+const PART_A = 0x01000001, PART_B = 0x01000002;
+const LOD_A1 = 0x01000011, LOD_B1 = 0x01000012;
+
+function factory(): MaterialFactory {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mf = new MaterialFactory({ getFileData: () => null } as any, {} as any);
+  const surface = Object.assign(Object.create(Surface.prototype), { type: 0x1, colorValue: 0xff808080, translucency: 0, luminosity: 0, diffuse: 1, origTextureId: 0, origPaletteId: 0 });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (mf as any).loadSurface = (id: number) => (id === SURFACE ? surface : null);
+  return mf;
+}
+
+const palette = (seed: number) => Array.from({ length: 2048 }, (_, i) => (i * 2654435761 + seed) >>> 0);
+
+function chain(infoId: number, base: number, lod1: number): DegradeChain {
+  const levels = [
+    { gfxObjId: base, degradeMode: DegradeMode.Normal, minDist: 0, idealDist: 20, maxDist: 20 },
+    { gfxObjId: lod1, degradeMode: DegradeMode.Normal, minDist: 20, idealDist: 5000, maxDist: 5000 },
+    { gfxObjId: 0, degradeMode: DegradeMode.Normal, minDist: 3e38, idealDist: 3e38, maxDist: 3e38 },
+  ];
+  return { infoId, degrades: levels, levelIds: levels.map(l => l.gfxObjId), sortCenter: new THREE.Vector3() };
+}
+
+function world() {
+  const mf = factory();
+  // One mesh per surface call, the way ModelRenderer.createMesh builds a part (one material per call).
+  const modelRenderer = {
+    factory: mf,
+    createMesh: (_id: number, tex?: Map<number, number>, pal?: number[]) => {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(new THREE.BufferGeometry(), mf.getMaterial(SURFACE, undefined, tex, pal)));
+      return g;
+    },
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const sr = new SetupModelRenderer({ getFileData: () => null } as any, modelRenderer as any);
+  const lod = new DegradeLod(null);
+  lod.setChain(PART_A, chain(0x11000001, PART_A, LOD_A1));
+  lod.setChain(PART_B, chain(0x11000002, PART_B, LOD_B1));
+  sr.setDegradeLod(lod);
+  const setup = { parts: [PART_A, PART_B], placementFrames: new Map(), defaultScale: [], parentIndex: [], holdingLocations: new Map(), connectionPoints: new Map() };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sr.loadSetupModel = () => setup as any;
+  const scene = new THREE.Scene();
+  const build = (pal: number[], x: number): THREE.Group => {
+    const g = sr.createSetupMeshWithOverrides(SETUP, undefined, undefined, new Map([[0, new Map([[1, 2]])]]), pal)!;
+    g.position.set(x, 0, 0);
+    scene.add(g);
+    return g;
+  };
+  /** Update the degrade levels for a viewer `distance` m out on +z (level 1 from 70 m: the 20 m threshold plus the 50 m Degrade Distance preference). */
+  const view = (distance: number) => {
+    scene.updateMatrixWorld(true);
+    lod.updateParts(new THREE.Vector3(0, 0, distance), scene);
+  };
+  return { mf, sr, lod, build, view };
+}
+
+/** The meshes of part `partIndex`'s level-`level` holder. */
+function holderMeshes(g: THREE.Object3D, partIndex: number, level: number): THREE.Mesh[] {
+  const holder = g.getObjectByName(`part_${partIndex}`)!.getObjectByName(`lod_${level}`)!;
+  const out: THREE.Mesh[] = [];
+  holder.traverse(o => { if ((o as THREE.Mesh).isMesh) out.push(o as THREE.Mesh); });
+  return out;
+}
+const matOf = (m: THREE.Mesh) => m.material as THREE.Material;
+
+describe('PERF.lod-material-share - degrade level meshes draw the shared override materials', () => {
+  it('two identical objects at degrade level 1 draw the same material instances (identity), marked shared', () => {
+    const { build, view } = world();
+    const a = build(palette(1), 0);
+    const b = build(palette(1), 10);
+    view(100);
+    for (const part of [0, 1]) {
+      const ma = holderMeshes(a, part, 1).map(matOf);
+      const mb = holderMeshes(b, part, 1).map(matOf);
+      expect(ma.length).toBeGreaterThan(0);
+      expect(mb).toEqual(ma);
+      for (const m of ma) expect(isSharedMaterial(m)).toBe(true);
+    }
+  });
+
+  it('two parts of one object never share a level material, and keep their build order (the draw order)', () => {
+    const { build, view } = world();
+    const a = build(palette(2), 0);
+    view(100);
+    const m0 = matOf(holderMeshes(a, 0, 1)[0]);
+    const m1 = matOf(holderMeshes(a, 1, 1)[0]);
+    expect(m0).not.toBe(m1);
+    expect((m0 as unknown as { id: number }).id).toBeLessThan((m1 as unknown as { id: number }).id);
+    // and a twin built later draws the same pair, not a mix
+    const b = build(palette(2), 10);
+    view(100);
+    expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(m0);
+    expect(matOf(holderMeshes(b, 1, 1)[0])).toBe(m1);
+  });
+
+  it('a different palette is its own set', () => {
+    const { build, view } = world();
+    const a = build(palette(3), 0);
+    const b = build(palette(4), 10);
+    view(100);
+    expect(matOf(holderMeshes(b, 0, 1)[0])).not.toBe(matOf(holderMeshes(a, 0, 1)[0]));
+  });
+
+  it('a translucency fade on one object copies its level materials and never touches its twin', () => {
+    const { build, view } = world();
+    const a = build(palette(5), 0);
+    const b = build(palette(5), 10);
+    view(100);
+    const shared = matOf(holderMeshes(a, 0, 1)[0]);
+    expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(shared);
+    setObjectTranslucency(a, 0.6);
+    const faded = matOf(holderMeshes(a, 0, 1)[0]);
+    expect(faded).not.toBe(shared);
+    expect(faded.opacity).toBeCloseTo(0.4, 6);
+    expect(shared.opacity).toBe(1);
+    expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(shared);
+    expect(matOf(holderMeshes(b, 0, 1)[0]).opacity).toBe(1);
+  });
+
+  it('a level built AFTER the object faded inherits the fade on a copy, not on the shared material', () => {
+    const { build, view } = world();
+    const near = build(palette(6), 0);   // 2 m from the viewer: level 0
+    const far = build(palette(6), 10);   // 100 m: level 1 builds the shared set first
+    near.position.z = 2; far.position.z = 100;
+    view(0);
+    const shared = matOf(holderMeshes(far, 0, 1)[0]);
+    expect(near.getObjectByName('part_0')!.getObjectByName('lod_1')).toBeUndefined();
+    setObjectTranslucency(near, 0.5);
+    near.position.z = 100;           // now it degrades: lod_1 is built after the fade
+    view(0);
+    const inherited = matOf(holderMeshes(near, 0, 1)[0]);
+    expect(inherited).not.toBe(shared);
+    expect(inherited.opacity).toBeCloseTo(0.5, 6);
+    expect(shared.opacity).toBe(1);
+    expect(matOf(holderMeshes(far, 0, 1)[0])).toBe(shared);
+  });
+
+  it('a viewer fade (clone) on one object leaves the shared level material alone', () => {
+    const { build, view } = world();
+    const a = build(palette(7), 0);
+    const b = build(palette(7), 10);
+    view(100);
+    const shared = matOf(holderMeshes(a, 1, 1)[0]);
+    applyViewerFade(a, 0.5);
+    expect(matOf(holderMeshes(a, 1, 1)[0])).not.toBe(shared);
+    expect(shared.opacity).toBe(1);
+    expect(matOf(holderMeshes(b, 1, 1)[0])).toBe(shared);
+  });
+
+  it('an object with no override materials builds its levels as before (no signature, no scope)', () => {
+    const { sr, lod } = world();
+    const g = sr.createSetupMeshWithOverrides(SETUP)!;
+    const scene = new THREE.Scene(); scene.add(g);
+    expect(g.userData.acObjectBuildSig).toBeUndefined();
+    scene.updateMatrixWorld(true);
+    lod.updateParts(new THREE.Vector3(0, 0, 100), scene);
+    expect(holderMeshes(g, 0, 1).length).toBeGreaterThan(0);
+  });
+});

@@ -4,6 +4,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { ModelRenderer } from './ModelRenderer.js';
+import { OBJECT_BUILD_SIG_KEY } from './MaterialFactory.js';
 import type { DegradeLod } from './DegradeLod.js';
 import { getPartPlacements, PLACEMENT_RESTING } from './SetupModelGroup.js';
 import { LruMap } from '../utils/LruMap.js';
@@ -193,7 +194,8 @@ export class SetupModelRenderer {
       // (the level GfxObjs list the identical surfaces as level 0).
       if (this.degradeLod) {
         this.degradeLod.attachPart(partMesh, gfxObjId,
-          (levelId) => this.modelRenderer.createMesh(levelId, partTexOverrides, paletteColors, buildingPass, oneProgram));
+          (levelId) => this.buildDegradeLevel(group, placement.partIndex, levelId,
+            () => this.modelRenderer.createMesh(levelId, partTexOverrides, paletteColors, buildingPass, oneProgram)));
       }
 
       poseSetupPart(partMesh, placement.frame);
@@ -217,6 +219,30 @@ export class SetupModelRenderer {
     }
 
     return group;
+  }
+
+  /**
+   * PERF.lod-material-share - a degrade level is built lazily, long after its object's build scope closed, so its
+   * override materials used to be one fresh copy per level per object (MaterialFactory.getMaterial outside a scope).
+   * An object whose build recorded a signature (OBJECT_BUILD_SIG_KEY, set once its build ends) builds the level
+   * inside a scope tagged with that signature, the part and the level: identical objects then draw the same level
+   * materials, part for part. The part index in the tag keeps two parts of one object on distinct materials (an
+   * object's parts must not share one: three.js sorts opaque draws by material id first, so a shared material
+   * reorders coplanar layers). An object with no signature (no overrides, or a build that met a DAT miss) builds
+   * as before.
+   */
+  private buildDegradeLevel(group: THREE.Group, partIndex: number, levelId: number, create: () => THREE.Object3D | null): THREE.Object3D | null {
+    const factory = (this.modelRenderer as Partial<ModelRenderer>).factory;
+    const sig = group.userData[OBJECT_BUILD_SIG_KEY];
+    if (!factory || typeof sig !== 'string') return create();
+    factory.beginObjectBuild(`${sig}\n#lod:${partIndex}:${levelId.toString(16)}`);
+    let built: THREE.Object3D | null = null;
+    try {
+      built = create();
+    } finally {
+      factory.endObjectBuild(built);
+    }
+    return built;
   }
 
   /**

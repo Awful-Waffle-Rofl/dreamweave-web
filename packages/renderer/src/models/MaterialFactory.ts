@@ -358,6 +358,13 @@ export function surfaceRenderOrder(material: THREE.Material): number {
 /** userData tag: the magenta stand-in for a surface that is not in the DAT (never cached by content). */
 const MISSING_SURFACE_KEY = 'acMissingSurface';
 /** Probe-only (__acUniqueOverrideMaterials): an object's own material → the shared one it would draw now. */
+/**
+ * userData key on an object's root: the signature its whole-object build was
+ * keyed by (MaterialFactory.endObjectBuild). Set only when the build recorded
+ * override materials, so a root without it has no per-object materials to share.
+ */
+export const OBJECT_BUILD_SIG_KEY = 'acObjectBuildSig';
+
 const uniqueToShared = new WeakMap<THREE.Material, THREE.Material>();
 /** A composite palette's hash, per array (one array serves every part of an object). */
 const paletteHashes = new WeakMap<number[], string>();
@@ -403,7 +410,7 @@ export class MaterialFactory {
   private textureManager: TextureManager;
   private materialCache = new Map<string, THREE.Material>();
   /** PERF.override-material-share — open object builds (innermost last). */
-  private readonly buildScopes: Array<{ calls: Array<{ key: string; palette: number[] | undefined; mat: THREE.Material }>; epoch: number }> = [];
+  private readonly buildScopes: Array<{ calls: Array<{ key: string; palette: number[] | undefined; mat: THREE.Material }>; epoch: number; tag: string }> = [];
   /** PERF.override-material-share — each build sequence's materials, shared by the objects that repeat it. */
   private readonly objectSets = new Map<string, { mats: THREE.Material[]; palettes: Array<number[] | undefined> }>();
 
@@ -495,8 +502,8 @@ export class MaterialFactory {
    * materials made until the matching endObjectBuild are recorded. Builds
    * nest (a held item built inside its holder's build records into its own).
    */
-  beginObjectBuild(): void {
-    this.buildScopes.push({ calls: [], epoch: datMissEpoch() });
+  beginObjectBuild(tag = ''): void {
+    this.buildScopes.push({ calls: [], epoch: datMissEpoch(), tag });
   }
 
   /**
@@ -507,12 +514,22 @@ export class MaterialFactory {
    * disposed; otherwise this object's materials become the set later
    * identical objects share (marked shared: per-object writes copy them).
    * A build that met a DAT miss is left alone (its rebuild comes later).
+   *
+   * `tag` (beginObjectBuild) prefixes the set's signature. A whole-object
+   * build records its own signature on `root` (OBJECT_BUILD_SIG_KEY) so a
+   * part's degrade level, built later outside that scope, can open a scope
+   * tagged with it plus the part and level (SetupModelRenderer): the level's
+   * materials are then shared by the objects that built identically (the
+   * set is that object family's, per part and level), never between two
+   * parts of one object.
    */
   endObjectBuild(root: THREE.Object3D | null): void {
     const scope = this.buildScopes.pop();
     if (!scope || scope.calls.length === 0 || !root) return;
     if (!noDatMissSince(scope.epoch) || scope.calls.some(c => c.mat.userData[MISSING_SURFACE_KEY] === true)) return;
-    const signature = scope.calls.map(c => c.key).join('\n');
+    const callsKey = scope.calls.map(c => c.key).join('\n');
+    const signature = scope.tag ? `${scope.tag}\n${callsKey}` : callsKey;
+    if (!scope.tag) root.userData[OBJECT_BUILD_SIG_KEY] = signature;
     const set = this.objectSets.get(signature);
     const probe = (globalThis as { __acUniqueOverrideMaterials?: boolean }).__acUniqueOverrideMaterials === true;
     if (set && set.mats.length === scope.calls.length && scope.calls.every((c, i) => samePalette(set.palettes[i], c.palette))) {
