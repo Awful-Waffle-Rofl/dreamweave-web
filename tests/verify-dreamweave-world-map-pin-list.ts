@@ -13,6 +13,7 @@ import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.ts';
 import { PinFlag, PinOp, type PinEntry, type PinRequestArgs } from '../packages/renderer/src/dreamweave/pins/pinWire.ts';
 import { PINS_OFF_TEXT } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.ts';
 import { PIN_LIST_EMPTY_TEXT, pinMapCoordText, worldMapPinListSource } from '../packages/renderer/src/dreamweave/pins/pinMapList.ts';
+import { mapCoordinateText, mapCoordsOfCell } from '../packages/renderer/src/ui/MapMarkers.ts';
 import { PIN_COLORS } from '../packages/renderer/src/dreamweave/pins/pinPlacement.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -106,9 +107,26 @@ describe('pin list under Find a town', () => {
     expect(hits.parentElement!.nextElementSibling).toBe(pins);
   });
 
-  it('uses the exact position, not the cell centre', () => {
-    expect(pinMapCoordText(entry(1, { x: 78, y: 6 }))).toBe('42.1N, 33.6E');
-    expect(pinMapCoordText(entry(1, { x: 78 + 24, y: 6 }))).toBe('42.1N, 33.7E');
+  it('coordinates are the floor cell, as the HUD formula reads them', () => {
+    const hud = (cx: number, cy: number): string => mapCoordinateText(mapCoordsOfCell(cx, cy));
+    // Cell (3, 0) of landblock 0xA9B4: the cell centre (x = 24k + 12) must equal the HUD text, which is also the map-click label.
+    const cx = 0xa9 * 8 + 3;
+    const cy = 0xb4 * 8;
+    expect(pinMapCoordText(entry(1, { x: 3 * 24 + 12, y: 12 }))).toBe(hud(cx, cy));
+    expect(hud(cx, cy)).toBe('42.1N, 33.6E');
+    // Any offset inside the cell reads the same.
+    const texts = [0, 12, 23.9].map((o) => pinMapCoordText(entry(1, { x: 3 * 24 + o, y: o })));
+    expect(new Set(texts).size).toBe(1);
+    expect(texts[0]).toBe(hud(cx, cy));
+    // The next cell east is one step (0.1) up.
+    expect(pinMapCoordText(entry(1, { x: 4 * 24 + 12, y: 12 }))).toBe(hud(cx + 1, cy));
+  });
+
+  it('south and west coordinates read as the HUD formula does', () => {
+    const cell = (((0x40 << 24) | (0x40 << 16) | 1) >>> 0);
+    const text = pinMapCoordText(entry(1, { cellId: cell, x: 5 * 24 + 12, y: 2 * 24 + 23.9 }));
+    expect(text).toBe(mapCoordinateText(mapCoordsOfCell(0x40 * 8 + 5, 0x40 * 8 + 2)));
+    expect(text).toMatch(/S, .*W$/);
   });
 
   it('Clear on a player pin sends PinOp.Clear with that slot, and nothing else', async () => {
@@ -159,5 +177,25 @@ describe('pin list under Find a town', () => {
     expect(spy).not.toHaveBeenCalled();
     rows(f)[0]!.dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true }));
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Clear is a real button with an accessible name', async () => {
+    const f = await fixture([entry(1)]);
+    const b = q<HTMLElement>(f, '[data-world-map-pin-clear="1"]')!;
+    expect(b.tagName).toBe('BUTTON');
+    expect(b.getAttribute('type')).toBe('button');
+    expect(b.getAttribute('aria-label')).toBe('Clear pin');
+  });
+
+  it('a hidden pin says so', async () => {
+    const f = await fixture([entry(1, { flags: PinFlag.Hidden })]);
+    expect(rows(f)[0]!.querySelector('[data-world-map-pin-where]')!.textContent).toBe('42.1N, 33.6E (hidden)');
+  });
+
+  it('with no pins session the list does not claim pins are off', async () => {
+    const f = await fixture([entry(1)]);
+    f.win.setPinList(null);
+    expect(q(f, '[data-world-map-pins-note]')!.textContent).toBe(PIN_LIST_EMPTY_TEXT);
+    expect(rows(f)).toHaveLength(0);
   });
 });

@@ -1,9 +1,9 @@
 /**
  * DreamWeave world pins: the pin list in the World Map window's sidebar (under "Find a town"). Rows come from the PinStore
  * entries; Clear sends PinOp.Clear (a quest pin is the server's, so it shows a lock instead); a click on a row centres the map.
- * Coordinates are the pin's EXACT position (landblock + local x/y), not its cell centre. Labels reach the DOM by textContent only.
+ * Coordinates are the pin's floor cell (cellId + local x/y), as the HUD and the map-click label read them. Labels reach the DOM by textContent only.
  */
-import { getOutsideLcoord, gidToLcoord, landscapeCoordToMapCoord, mapCoordinateText } from '../../ui/MapMarkers.js';
+import { getOutsideLcoord, gidToLcoord, mapCoordinateText, mapCoordsOfCell } from '../../ui/MapMarkers.js';
 import { houseToMapHouse } from '../map/mapCells.js';
 import type { Cell } from '../map/mapViewModel.js';
 import { PINS_OFF_TEXT, PIN_SLOTS } from './pinsPanelModel.js';
@@ -12,9 +12,6 @@ import { PinFlag, PinOp, type PinEntry, type PinRequestArgs } from './pinWire.js
 import type { PinStore } from './pinStore.js';
 
 export const PIN_LIST_EMPTY_TEXT = 'No pins yet. Click the map to add one.';
-/** Metres per landscape cell and per landblock side. */
-const CELL_M = 24;
-const LB_M = 192;
 
 export interface PinMapRow {
   slot: number;
@@ -28,13 +25,10 @@ export interface PinMapRow {
   centre: Cell | null;
 }
 
-/** The pin's map coordinate text from its EXACT position: (landblock * 192 + x) / 24 is its fractional landscape cell. */
+/** The pin's map coordinate text: its floor cell's coordinates, the same text the HUD and a map-click label give for that cell. */
 export function pinMapCoordText(e: PinEntry): string {
-  const lbx = (e.cellId >>> 24) & 0xff;
-  const lby = (e.cellId >>> 16) & 0xff;
-  const ew = landscapeCoordToMapCoord((lbx * LB_M + e.x) / CELL_M);
-  const ns = landscapeCoordToMapCoord((lby * LB_M + e.y) / CELL_M);
-  return mapCoordinateText({ ns: Math.round(ns * 10) / 10 + 0, ew: Math.round(ew * 10) / 10 + 0 });
+  const l = getOutsideLcoord({ cell: e.cellId, x: e.x, y: e.y });
+  return l ? mapCoordinateText(mapCoordsOfCell(l.x, l.y)) : '';
 }
 
 /** One row per occupied slot, slot order; nothing while the server has pins off. */
@@ -48,7 +42,8 @@ export function pinMapRows(entries: readonly PinEntry[], enabled: boolean): PinM
       slot: e.slot,
       colour: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!,
       label: e.label,
-      where: e.flags & PinFlag.OtherRealm ? 'another realm' : e.flags & PinFlag.Indoor ? `inside ${e.place || 'a dungeon'}` : pinMapCoordText(e),
+      where: (e.flags & PinFlag.OtherRealm ? 'another realm' : e.flags & PinFlag.Indoor ? `inside ${e.place || 'a dungeon'}` : pinMapCoordText(e))
+        + (e.flags & PinFlag.Hidden ? ' (hidden)' : ''),
       isQuest: (e.flags & PinFlag.Quest) !== 0,
       hidden: (e.flags & PinFlag.Hidden) !== 0,
       centre: drawn && l ? houseToMapHouse(l.x, l.y) : null,
@@ -88,8 +83,8 @@ export class PinMapList {
     if (v === this.built) return;
     this.built = v;
     const d = this.doc;
-    const enabled = !!src && src.enabled();
-    const rows = src ? pinMapRows(src.entries(), enabled) : [];
+    const enabled = !src || src.enabled();
+    const rows = src ? pinMapRows(src.entries(), src.enabled()) : [];
     const head = d.createElement('div');
     head.style.cssText = `font-size:12px;color:${this.hooks.muted};`;
     head.dataset.worldMapPinsHead = '';
@@ -129,17 +124,20 @@ export class PinMapList {
       const c = r.centre;
       row.addEventListener('click', () => this.hooks.centreOn(c));
     }
-    const btn = d.createElement('span');
+    const btn = d.createElement(r.isQuest ? 'span' : 'button');
     if (r.isQuest) {
       btn.dataset.worldMapPinLock = '';
+      btn.setAttribute('aria-label', 'Set by a quest');
       btn.title = 'Set by a quest';
       btn.textContent = '#';
       btn.style.cssText = 'flex:none;width:20px;text-align:center;color:#8f7c55;';
     } else {
+      (btn as HTMLButtonElement).type = 'button';
+      btn.setAttribute('aria-label', 'Clear pin');
       btn.dataset.worldMapPinClear = String(r.slot);
       btn.title = 'Clear pin';
       btn.textContent = 'x';
-      btn.style.cssText = 'flex:none;width:20px;height:20px;line-height:20px;text-align:center;cursor:pointer;color:#f1e2b8;border:1px solid #6b5326;border-radius:3px;';
+      btn.style.cssText = 'flex:none;width:20px;height:20px;line-height:20px;text-align:center;cursor:pointer;color:#f1e2b8;border:1px solid #6b5326;border-radius:3px;background:none;padding:0;font:inherit;';
       btn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
       btn.addEventListener('click', (e) => { e.stopPropagation(); this.src?.clear(r.slot); });
     }
